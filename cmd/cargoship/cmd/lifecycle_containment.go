@@ -276,10 +276,10 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 // under the prefix cleaned, rooted, or in a sibling dataset's root a prior
 // key places was taken for one in no upload's root and tagged with the flag.
 // One in such a root of any tree another root of which, in any spelling,
-// holds a manifest is kept (upperRoots, treesHolding). Only one in no root,
-// or in a root of a tree none of whose roots holds one, is in no upload's
-// root, as a balance before #1637 stored a chunk under the prefix "uploads"
-// at uploads/<id>/… (#2769).
+// holds a manifest is kept (spelledUploadRoots, treesHolding). Only one in
+// no root, or in a root of a tree none of whose roots holds one, is in no
+// upload's root, as a balance before #1637 stored a chunk under the prefix
+// "uploads" at uploads/<id>/… (#2769).
 func (j *tagJudge) judgeTaggedAt(ctx context.Context, o dataObject, at string) *keptObject {
 	k := &keptObject{Key: o.key, NamedBy: o.by, prior: o.prior != "" && at == o.prior, copied: o.copyRoot != ""}
 	if at != o.key {
@@ -326,7 +326,7 @@ func (j *tagJudge) judgeTaggedAt(ctx context.Context, o dataObject, at string) *
 	// holds one is it in no upload's root, as a balance before #1637 stored
 	// a chunk under the prefix "uploads" at uploads/<id>/… (#2769), which
 	// the flag tags.
-	roots, trees := upperRoots(spellings)
+	roots, trees := spelledUploadRoots(spellings)
 	for i, tree := range trees {
 		live, err := j.treesHolding(ctx, tree)
 		if err != nil {
@@ -386,11 +386,11 @@ func (j *tagJudge) holding(ctx context.Context, spellings []string) (string, err
 	return "", nil
 }
 
-// upperRoots returns, for the spellings of a key, the upload roots each is
-// in, deepest first, "<base>/uploads/<id>/" (manifest.UploadRootsOf), and
-// their trees, "<base>/uploads/", each once, as dataset prune's judgment
-// lists them (#2773).
-func upperRoots(spellings []string) (roots, trees []string) {
+// spelledUploadRoots returns, for the spellings of a key, the upload roots
+// each is in, deepest first, "<base>/uploads/<id>/" (manifest.UploadRootsOf),
+// and their trees, "<base>/uploads/", each once, as dataset prune's judgment
+// lists them for one key (upperRoots, #2773), under a name of its own.
+func spelledUploadRoots(spellings []string) (roots, trees []string) {
 	for _, key := range spellings {
 		for _, r := range manifest.UploadRootsOf(key) {
 			if !strings.HasPrefix(key, r) {
@@ -409,12 +409,12 @@ func upperRoots(spellings []string) (roots, trees []string) {
 }
 
 // treesHolding returns a root of tree, an uploads/ tree, or of another
-// spelling of it (treeForms), that holds a manifest, final or partial, ""
+// spelling of it (treeSpellings), that holds a manifest, final or partial, ""
 // for none: a LIST of each spelling for its roots, one per 1,000, and one
 // of each root until one holds one, each spelling listed once a run, as
 // dataset prune's judgment lists them (#2773).
 func (j *tagJudge) treesHolding(ctx context.Context, tree string) (string, error) {
-	for _, f := range treeForms(tree) {
+	for _, f := range treeSpellings(tree) {
 		j.mu.Lock()
 		live, ok := j.listed[f]
 		j.mu.Unlock()
@@ -434,9 +434,10 @@ func (j *tagJudge) treesHolding(ctx context.Context, tree string) (string, error
 	return "", nil
 }
 
-// treeForms returns tree, "<base>/uploads/", and each spelling of it a
-// lister walks, manifest.UploadsPrefixes of its base.
-func treeForms(tree string) []string {
+// treeSpellings returns tree, "<base>/uploads/", and each spelling of it a
+// lister walks, manifest.UploadsPrefixes of its base, as dataset prune's
+// treeForms does (#2773).
+func treeSpellings(tree string) []string {
 	forms := []string{tree}
 	for _, f := range manifest.UploadsPrefixes(strings.TrimSuffix(tree, "uploads/")) {
 		if !slices.Contains(forms, f) {
