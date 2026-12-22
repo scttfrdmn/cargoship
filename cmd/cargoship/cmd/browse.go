@@ -85,7 +85,7 @@ Examples:
   cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 --tier standard --wait
 `,
 		Args: cobra.RangeArgs(1, 2),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			ctx := context.Background()
 			s3URL := args[0]
 
@@ -170,6 +170,16 @@ Examples:
 				}
 			}
 
+			// #2661: once the files are chosen, SIGINT and SIGTERM stop the
+			// restore, as they stop restore's (#2619): it removes the
+			// temporary files of the files it was writing, and exits 130 or
+			// 143. The terminal UI took Ctrl-C as its quit key until then.
+			ctx, signals := catchReadSignals("restore", "restored")
+			defer func() { err = signals.outcome(cmd.ErrOrStderr(), err) }()
+			const again = "run the same browse command again"
+			signals.finishBy(destDir, againUnder(&existing, again, " and select the files again", "restore the rest"),
+				again+" and select the files again")
+
 			// SetBucket: fetch from the bucket this manifest was just read from,
 			// not the one recorded inside it. Without it the Glacier pre-flight
 			// below checks `bucket` while the download goes somewhere else — the
@@ -248,6 +258,7 @@ Examples:
 			// #2512: as restore, it reads none of the files the pre-flight
 			// kept, whose chunks it may not have checked.
 			stats, err := se.SetKeptTargets(plan.kept).BatchRestore(ctx, result.SelectedPaths, destDir)
+			signals.read(stats)
 			if err != nil {
 				return fmt.Errorf("restore failed: %w", err)
 			}
