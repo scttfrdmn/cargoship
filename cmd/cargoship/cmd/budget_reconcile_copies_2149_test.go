@@ -104,9 +104,7 @@ func TestListReconcileLocation_CountsTheCopiesAResumeKept(t *testing.T) {
 		{name: "files under both roots (#2103), and copies of those under the prefix as typed",
 			files: map[string]int64{"a.txt": 10, "b.txt": 20, "d/uploads/B/x.txt": 5}, cleaned: []string{"a.txt"},
 			stored: map[string]int64{"files/b.txt": 20, "files/d/uploads/B/x.txt": 5}, want: standard(60, 5)},
-		{name: "a root S3 denies listing", denied: ".",
-			warns: `warning: S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" ` +
-				`(list "s3://b/x/y/uploads/V/": api error AccessDenied: Access Denied)` + refusedV},
+		{name: "a root S3 denies listing", denied: ".", warns: deniedXY},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := tc.files

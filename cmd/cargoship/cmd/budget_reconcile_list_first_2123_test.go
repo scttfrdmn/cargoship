@@ -105,46 +105,37 @@ func TestListReconcileLocation_ListsTheCleanedRootBeforeTheManifest(t *testing.T
 	}
 }
 
-// TestListReconcileLocation_ADeniedListingOfTheCleanedRootReadsTheManifest
-// pins #2123's fallback. S3 denying the listing of the upload's root under
-// the prefix cleaned, as a policy whose s3:ListBucket has an s3:prefix
-// condition does, says nothing of what is there, so the manifest is read, as
-// before #2123: an upload it records no file there of, nor a file a resume
-// may have kept a copy of there, is counted; one it can't read is left
-// unmeasured, and warned of.
-//
-// #2149: a manifest that records a file in its files/ root under the prefix
-// as typed records one a resume may have kept a copy of there (#2125), which
-// reconcile counts now, so its upload is left unmeasured, and warned of, as
-// one whose manifest records a file there is. So every direct upload under
-// such a prefix is: one whose manifest records its files under the prefix
-// cleaned, as each before #2052 does, already was. Only a manifest that
-// records no file there, nor one a copy can be of, is counted, and no
-// release writes one: the first row is synthetic, a file at
-// x//y/uploads/V/t.txt, outside the files/ root a copy is taken from
-// (manifest.CleanedCopyKey). It pins that the hold is of the copies.
-func TestListReconcileLocation_ADeniedListingOfTheCleanedRootReadsTheManifest(t *testing.T) {
+// deniedXY is the warning of an upload V at x//y held because S3 denied
+// listing its root under the prefix cleaned (#2656, maintainer decision D1).
+const deniedXY = `warning: S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" ` +
+	`(list "s3://b/x/y/uploads/V/": api error AccessDenied: Access Denied; allow s3:ListBucket on bucket "b" for the ` +
+	`prefix "x/y/uploads/" to measure it)` + refusedV
+
+// TestListReconcileLocation_ADeniedListingOfTheCleanedRootHoldsTheUpload
+// pins #2656 (maintainer decision D1) over #2123 and #2149. Where S3 denies
+// listing an upload's root under the prefix cleaned, reconcile read its
+// manifest, and counted an upload it records no file there of, nor a file a
+// resume may have kept a copy of there. But anyone who may PutObject under
+// the prefix can store a manifest again that records none, over a direct
+// upload's files there, which --apply then booked deleted while they stay
+// billed. The upload is held now whatever its manifest records, and the
+// manifest isn't read: the warning names the root and the grant.
+func TestListReconcileLocation_ADeniedListingOfTheCleanedRootHoldsTheUpload(t *testing.T) {
+	held := cost.ListedUpload{Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY}
 	for _, tc := range []struct {
 		name   string
 		unread bool // the manifest has no body: a GET of it answers NoSuchKey
 		// outside is the upload's file at x//y/uploads/V/t.txt, outside its
 		// files/ root, as no release stores one.
 		outside bool
-		want    cost.ListedUpload
-		warns   string
 	}{
-		{name: "a manifest that records no file a copy can be of, which no release writes", outside: true, want: typedV},
-		{name: "a manifest that records a file a copy there can be of",
-			want: cost.ListedUpload{Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY},
-			warns: `warning: S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" ` +
-				`(list "s3://b/x/y/uploads/V/": api error AccessDenied: Access Denied)` + refusedV},
-		{name: "a manifest S3 doesn't serve", unread: true,
-			want: cost.ListedUpload{Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY},
-			warns: `warning: read the manifest "s3://b/x//y/uploads/V/manifest.json.gz": NoSuchKey: The specified key does not exist.` +
-				refusedV},
+		{name: "a manifest that records no file a copy can be of, which no release writes", outside: true},
+		{name: "a manifest that records a file a copy there can be of"},
+		{name: "a manifest S3 doesn't serve", unread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, f := typedUploadV()
+			want := held
 			if tc.outside {
 				const outside = "x//y/uploads/V/t.txt"
 				f = &fakeBuckets{pageSize: 1000}
@@ -162,9 +153,9 @@ func TestListReconcileLocation_ADeniedListingOfTheCleanedRootReadsTheManifest(t 
 			var warned bytes.Buffer
 			got, _, err := listReconcileLocation(context.Background(), f, "b", "x//y", &warned)
 			require.NoError(t, err)
-			assert.Equal(t, tc.warns, warned.String())
-			assert.Equal(t, map[string]cost.ListedUpload{"V": tc.want}, withoutSmall(t, got))
-			assert.Equal(t, []string{key}, f.got, "the manifest is read")
+			assert.Equal(t, deniedXY, warned.String())
+			assert.Equal(t, map[string]cost.ListedUpload{"V": want}, withoutSmall(t, got))
+			assert.Empty(t, f.got, "the manifest isn't read: no manifest shows what the listing would")
 		})
 	}
 }
@@ -268,7 +259,8 @@ func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
 		{name: "a later page denied", pageSize: 1, denied: true, want: refused,
 			requests: append(slices.Clone(read), "LIST "+root+" after "+root+"files/a.txt"),
 			warns:    `S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" (`},
-		{name: "the first page denied", pageSize: 1, first: true, want: refused, requests: read[:2],
+		// #2656 (D1): held, and the manifest isn't read.
+		{name: "the first page denied", pageSize: 1, first: true, want: refused, requests: read[:1],
 			warns: `S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" (`},
 		// #2137 review, round 2, Low: an empty first page that is truncated
 		// isn't an empty root. Taken for one, the upload was counted from

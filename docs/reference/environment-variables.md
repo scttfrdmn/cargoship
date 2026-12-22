@@ -49,7 +49,7 @@ These are the only `CARGOSHIP_*` variables CargoShip reads.
 | `CARGOSHIP_SLACK_WEBHOOK_URL` | alert delivery | Slack webhook URL. |
 | `CARGOSHIP_WEBHOOK_URL` | alert delivery | Custom webhook URL. |
 | `CARGOSHIP_GPG_PASSPHRASE` | `create keys` | Passphrase for the generated key, for non-interactive use. |
-| `CARGOSHIP_UPLOAD_HISTORY` | upload, `cost history` | `1`/`true` (or a file path) records a metadata-only history of each upload's parameters and outcome. Off by default. Beats the config file's `cost_control.upload_history_location`. |
+| `CARGOSHIP_UPLOAD_HISTORY` | upload, `cost history` | `1`/`true` (or a file path) records a metadata-only history of each upload's parameters and outcome. Off by default. Beats the config file's `cost_control.upload_history_location`, so `0`/`false` turns it off whatever the file sets. Since v0.55.0 `true` and `false` are read in any spelling the config file's boolean keys take (`True`, `yes`, `off`) ([#2664](https://github.com/scttfrdmn/cargoship/issues/2664)); before, any spelling but `1` and `true` was a relative path, so `True` kept the history in a file named `True` in the directory the command ran in, and `false` turned it on, in `./false`. |
 
 ::: warning Alert secrets come only from the environment
 `cargoship alerts configure` never saves an SMTP password or a webhook URL. Every

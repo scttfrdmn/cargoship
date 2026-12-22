@@ -198,6 +198,9 @@ Examples:
 				}
 			}
 			kept := cleanedRootsKept(ctx, s3Client, bucket, prefix, listed)
+			if err := refuseUnlistedCleaned(bucket, prefix, kept); err != nil {
+				return err // #2656
+			}
 			// #2161 review: and what a release before v0.44.0 stored of a
 			// direct upload to s3://b//x//y under /x/y/uploads/<id>/, which
 			// it refuses to leave, in a dry run too.
