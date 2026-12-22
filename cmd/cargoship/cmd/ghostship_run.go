@@ -140,8 +140,9 @@ Examples:
 			// #1632: checked as sync checks it. With a config, which sets them
 			// on each watch path, the flags are refused rather than dropped.
 			if configURL != "" || configPath != "" {
+				// #2708: an explicit --allow-empty-source=false asks for nothing.
 				if err := flagsApplyOnly(cmd, "with SOURCE_DIR S3_URL: a config sets allow_empty_source and "+
-					"max_delete_percent on each watch path", "allow-empty-source", "max-delete-percent"); err != nil {
+					"max_delete_percent on each watch path", askingFlags(cmd, "allow-empty-source", "max-delete-percent")...); err != nil {
 					return err
 				}
 				// #2430 review I1: nor may a flag on the agent host widen the

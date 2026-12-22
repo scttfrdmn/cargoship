@@ -171,7 +171,11 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		if estimateFormat == "json" {
 			// #2320: a document of zeros. stdout was empty, which a JSON
 			// reader fails on.
-			return outputJSON(emptyEstimate(resolveRegion(ctx, estimateRegion), storageClass), nil, nil, nil)
+			resolved, err := resolveRegion(ctx, estimateRegion) // #2708
+			if err != nil {
+				return err
+			}
+			return outputJSON(emptyEstimate(resolved, storageClass), nil, nil, nil)
 		}
 		return nil
 	}
@@ -184,7 +188,10 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	}
 
 	// #986: price in --region, else AWS_REGION / the profile's region.
-	region := resolveRegion(context.Background(), estimateRegion)
+	region, err := resolveRegion(context.Background(), estimateRegion) // #2708
+	if err != nil {
+		return err
+	}
 	var calculator *costs.Calculator
 	if offline {
 		calculator = costs.NewOfflineCalculator(region)

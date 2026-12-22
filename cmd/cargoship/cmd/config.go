@@ -250,11 +250,21 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 
 	// Validate AWS Configuration
 	fmt.Println("AWS Configuration:")
-	if settings.Region == "" {
+	// #2616: what the commands refuse with exit 2 (refused > 0, below).
+	refused := 0
+	switch {
+	case settings.Region == "":
 		// #989: optional; commands use AWS_REGION / the profile, else the
 		// bucket's own region.
 		fmt.Println("  ℹ️  Region: Not set (commands use AWS_REGION / your profile, else the bucket's region)")
-	} else {
+	case !cargoconfig.IsRegionName(settings.Region) && !s3EndpointSet(endpointConfig(fileProfile(settings))):
+		// #2708: as a command that takes its region from the file refuses it
+		// (checkRegionShape).
+		errors = append(errors, fmt.Sprintf("aws.region %q isn't %s; a command that takes its region from this "+
+			"file refuses to run with it: fix it", settings.Region, regionShapeHelp))
+		refused++
+		fmt.Printf("  ❌ Region: %s (not an AWS Region's name)\n", settings.Region)
+	default:
 		fmt.Printf("  ✅ Region: %s\n", settings.Region)
 	}
 
@@ -298,7 +308,6 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// refuses. #2616: and one they refuse is refused here, exit 2, as they
 	// refuse it (writerStorageClass); LoadConfig refused it, exit 1, before
 	// the report.
-	refused := 0
 	if sc := cfg.Storage.DefaultStorageClass; settings.StorageClass != "" {
 		if sc == "" {
 			sc = settings.StorageClass
