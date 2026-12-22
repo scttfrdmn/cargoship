@@ -157,3 +157,64 @@ func TestBudgetReconcile_CountsACompactedVersionAsV054Did(t *testing.T) {
 		})
 	}
 }
+
+// TestPrintKeptMergedFiles pins #2689 review round 4's Kept line for delete
+// and prune: the files of the uploads a prune before v0.52.0 merged into a
+// compacted version are said apart, by the uploads they are of, each key
+// listed, a rooted one's too, and the rest of what is kept is returned, in
+// order, for the lines that say it. Nothing merged prints nothing.
+func TestPrintKeptMergedFiles(t *testing.T) {
+	merged := map[string]bool{"x/y/uploads/v1/files/data.bin": true, "x/y/uploads/v2/files/notes.txt": true,
+		"x/y/uploads/v1/files/more.txt": true, "/x/y/uploads/v4/files/a.txt": true}
+	for _, tc := range []struct {
+		name       string
+		kept, rest []string
+		says       string // "" for nothing
+	}{
+		{name: "two uploads' files", kept: []string{"x/y/uploads/v1/files/data.bin", "x//y/uploads/v3/shard-0/chunk-0.tar.zst",
+			"x/y/uploads/v2/files/notes.txt", "x/y/uploads/v1/files/more.txt"},
+			rest: []string{"x//y/uploads/v3/shard-0/chunk-0.tar.zst"},
+			says: "   Kept:             3 files of uploads v1, v2, which a prune before v0.52.0 merged into a version it compacted"},
+		{name: "one rooted file", kept: []string{"/x/y/uploads/v4/files/a.txt"},
+			says: "   Kept:             1 file of upload v4, which a prune before v0.52.0 merged"},
+		{name: "none merged", kept: []string{"x//y/uploads/v3/a", "x//y/uploads/v3/b"},
+			rest: []string{"x//y/uploads/v3/a", "x//y/uploads/v3/b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			rest := printKeptMergedFiles(&out, "b", "x//y", tc.kept, func(k string) bool { return merged[k] })
+			assert.Equal(t, tc.rest, rest)
+			if tc.says == "" {
+				assert.Empty(t, out.String())
+				return
+			}
+			assert.Contains(t, out.String(), tc.says)
+			assert.Contains(t, out.String(), "not deleted, since a manifest under the prefix as typed can name them too")
+			for _, k := range tc.kept {
+				if merged[k] {
+					assert.Contains(t, out.String(), "     - s3://b/"+k+"\n")
+				}
+			}
+		})
+	}
+}
+
+// TestPrunedMergedFile pins what prune asks of its pruned versions for that
+// line (#2689 review round 4): whether a key is a file of an upload a prune
+// before v0.52.0 merged into one of them, as the read that loaded it marked
+// it (manifest.ObjectKeys.CompactedRootFile). The plan's manifests here are
+// built, not read, so none is marked, and nothing is a merged file: a
+// version's own file, a key of the merged shape, or a key no version names.
+func TestPrunedMergedFile(t *testing.T) {
+	m := &manifest.Manifest{Version: "2.3", UploadID: "v3", DatasetID: "v1", Prefix: "x//y", SourcePath: "/src",
+		Files: []manifest.FileEntry{
+			{Path: "/src/data.bin", S3Key: "x/y/uploads/v1/files/data.bin"},
+			{Path: "/src/more.txt", S3Key: "x/y/uploads/v3/files/more.txt"},
+		}}
+	merged := prunedMergedFile(&manifest.PrunePlan{Prune: []*manifest.Manifest{m}})
+	for _, k := range []string{"x/y/uploads/v1/files/data.bin", "x//y/x/y/uploads/v1/files/data.bin",
+		"x/y/uploads/v3/files/more.txt", "x//y/uploads/v9/files/z"} {
+		assert.False(t, merged(k), k)
+	}
+	assert.False(t, prunedMergedFile(&manifest.PrunePlan{})("x/y/uploads/v1/files/data.bin"), "no pruned version")
+}
