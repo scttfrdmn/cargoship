@@ -40,7 +40,10 @@ Two things to know:
   its prefix ([Ghost Ship](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated)).
   Before v0.52.0 a quiescent dataset did one full cycle a month.
 
-Use `--no-manifest-cache` to switch it off (every cycle becomes a full sync). If you
+Use `--no-manifest-cache` to switch it off (every cycle becomes a full sync). A
+`--manifest-cache-dir` given with it is ignored, as no directory is read or written;
+since v0.55.0 the agent says so in a warning at startup
+([#2630](https://github.com/scttfrdmn/cargoship/issues/2630)). If you
 ever suspect the cache, stop the agent and delete `manifest-cache/` from the
 `cargoship-state` volume: the next cycle is a full sync that rebuilds it.
 `ghostship run` has no `--force`. The heartbeat reports which source each cycle used —

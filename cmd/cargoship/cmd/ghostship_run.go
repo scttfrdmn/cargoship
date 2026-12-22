@@ -29,6 +29,11 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
+// manifestCacheDirIgnored is the warning ghostship run logs at startup for a
+// --manifest-cache-dir given with --no-manifest-cache (#2630).
+const manifestCacheDirIgnored = "--manifest-cache-dir is ignored: --no-manifest-cache turns the manifest cache off, " +
+	"so no directory is read or written (#2630)"
+
 func newGhostshipRunCmd() *cobra.Command {
 	var (
 		configPath    string
@@ -617,6 +622,15 @@ Examples:
 
 			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil)).With(
 				"component", "ghostship", "writer_id", displayWriterID(writerID))
+			// #2630: --no-manifest-cache turns the cache off, so a
+			// --manifest-cache-dir given with it was accepted and never read,
+			// with nothing said. It is said, once. It isn't refused: an agent
+			// whose operator added one flag beside the other must still start,
+			// as a refusal under `restart: unless-stopped` is a crash loop that
+			// stops its backups (the #1612 review's round E).
+			if noManifestCache && len(askingFlags(cmd, "manifest-cache-dir")) > 0 {
+				logger.Warn(manifestCacheDirIgnored, "manifest_cache_dir", manifestCacheDir)
+			}
 			if len(startupWidenings) > 0 {
 				logger.Warn("adopted config that widens scope (allow_scope_expansion=true)", "version", configVersion,
 					"widenings", strings.Join(startupWidenings, "; "))
@@ -1083,7 +1097,7 @@ Examples:
 	cmd.Flags().BoolVar(&noManifestCache, "no-manifest-cache", false,
 		"Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle")
 	cmd.Flags().StringVar(&manifestCacheDir, "manifest-cache-dir", "",
-		"Directory for the local manifest cache (default ~/.cargoship/manifest-cache)")
+		"Directory for the local manifest cache (default ~/.cargoship/manifest-cache); ignored, with a warning, under --no-manifest-cache (#2630)")
 	cmd.Flags().StringVar(&baselineDir, "config-baseline-dir", "",
 		"With --config-url: directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)")
 	cmd.Flags().BoolVar(&strict, "strict", false,
