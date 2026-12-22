@@ -551,6 +551,9 @@ type ChunkEntry struct {
 	// Checksums
 	Checksum string `json:"checksum,omitempty"` // SHA256 of compressed archive
 
+	// The release whose upload wrote the chunk, such as "0.55.0" (since v0.55.0)
+	WrittenBy string `json:"written_by,omitempty"`
+
 	// Random-access frame index (#436); absent for single-frame chunks
 	Frames []FrameEntry `json:"frames,omitempty"`
 }
@@ -578,6 +581,24 @@ whole-object hash is not computed (#522). A reader should therefore verify a
 framed chunk via its per-frame checksums and treat an empty `checksum` as
 "covered by frames," not "unverifiable"; unframed chunks always carry it as their
 object-level integrity.
+
+### `written_by` (since v0.55.0)
+
+The CargoShip release whose upload wrote the chunk, such as `"0.55.0"`. A
+restore and a `verify --deep` bound the decode of a chunk that records it by
+the sizes its entry and its files' entries record: twice the larger of
+`uncompressed_size` and the sum of its files' sizes, plus 16 KiB per file and
+8 MiB ([#2701](https://github.com/scttfrdmn/cargoship/issues/2701)). A chunk
+that decodes past that fails, as one that isn't the chunk the manifest records.
+A chunk an earlier release wrote records no `written_by`, and neither does one
+`balance --execute` writes, nor one an upload padded with an archive padding
+member (a library option, `EnableArchivePadding`, which `uncompressed_size`
+doesn't count), so its decode isn't bounded, as before v0.55.0. No
+manifest records which release wrote a chunk before this field, and before
+v0.42.0 ([#910](https://github.com/scttfrdmn/cargoship/issues/910)) a file that
+grew after the scan could be stored whole, past every size its manifest
+records. A compaction keeps the field as each chunk records it. The format
+`version` can't stand in for it, since a compaction records its own.
 
 ## `ShardEntry`
 
