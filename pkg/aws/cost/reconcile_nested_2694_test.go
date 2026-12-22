@@ -130,3 +130,38 @@ func TestPlanReconcile_AReattributionNeedsAMarginOfClockSkew(t *testing.T) {
 		})
 	}
 }
+
+// TestPlanReconcile_ARepricingMeasuresNoBytes pins the #2718 review's third
+// finding, round 2. A reconcile re-prices an entry whose listing agrees with
+// it, which measures none of its bytes: one after the nested upload's entry
+// was recorded closed the window of the rule for good, and the next run
+// booked the cut by the nested objects A's entry counted before as deleted
+// (resized), with an early deletion that didn't happen. A re-pricing is no
+// measurement: the correction before it is A's last.
+func TestPlanReconcile_ARepricingMeasuresNoBytes(t *testing.T) {
+	const nest, nested = "s3://b/nest", "s3://b/nest/uploads/A/nested"
+	ia := config.StorageClassStandardIA
+	on := func(d int) time.Time { return day(2027, 2, d) }
+	a := testEntry("A", "p", ia, 100, 1, on(15))
+	a.UploadID, a.Location, a.StoredBytes, a.MinDays = "A", nest, 100, pricingfallback.MinStorageDays(ia)
+	a.Closes = []AccrualClose{{ID: "measured", At: on(19), RemainingBytes: 300, RemainingObjects: 2, Reason: CloseReconcile}}
+	// Re-priced on 02-22, after B's entry was recorded on 02-20.
+	a = repricedAt(a, on(22), scaledRate(a.Rate, 1, on(22)))
+	b := testEntry("B", "p", ia, 200, 1, on(20))
+	b.UploadID, b.Location, b.StoredBytes, b.MinDays = "B", nested, 200, pricingfallback.MinStorageDays(ia)
+	written := on(18)
+	listings := []ReconcileListing{
+		listingAt(nest, map[string]ListedUpload{"A": {Data: datedAt(dataIn(string(ia), 100, 1), on(15), on(15)), Manifest: true,
+			Newest: on(15), Nested: []ListedNested{{Upload: "B", Location: nested, Class: string(ia), Bytes: 200, Written: written}}}}),
+		listingAt(nested, map[string]ListedUpload{"B": {Data: datedAt(dataIn(string(ia), 200, 1), written, written), Manifest: true,
+			Newest: on(20)}}),
+	}
+	out, rep := planOf(t, ReconcileRequest{Project: "p", At: day(2027, 3, 1), Listings: listings}, a, b)
+	require.NoError(t, out.Validate())
+	require.Len(t, rep.Changes, 1, "only A changes: %v", codesOf(rep))
+	c := rep.Changes[0]
+	assert.Equal(t, ReconcileReattributed, c.Code, c.Detail)
+	assert.Equal(t, [4]int64{300, 2, 100, 1}, [4]int64{c.FromBytes, c.FromObjects, c.ToBytes, c.ToObjects})
+	assert.Zero(t, c.DeletedBytes)
+	assert.Zero(t, c.EarlyDeletion.ListCost, "a count that moved books no early deletion")
+}

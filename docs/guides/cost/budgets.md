@@ -1414,8 +1414,16 @@ are left out of A's, as `delete` takes them
 ([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)). They are
 counted so only once the run has listed that location: a nested upload
 whose location S3 denied listing stays counted in A's entry, and in its
-own, which errs high, and A's entry isn't cut by it. One whose entry
-records no location (before v0.52.0) is still counted in A's.
+own, which errs high, and A's entry isn't cut by it. Where such a run
+also corrected A's entry for another reason, such as a deletion of A's own
+data, that correction counted the nested upload's objects after its entry
+was recorded. The first `--apply` that lists the location then cuts them
+from A's entry as `resized`, booked as deleted with their early deletion:
+once, which errs high, as on the upgrade below. The ledger doesn't record
+which locations a run couldn't list;
+[#2729](https://github.com/scttfrdmn/cargoship/issues/2729) is to tell
+such a run apart. One whose entry records no location (before v0.52.0) is
+still counted in A's.
 
 A run while the nested upload is still storing its objects, before its
 entry is recorded, counts them in A's entry, since nothing else stands for

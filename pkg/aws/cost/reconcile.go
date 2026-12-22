@@ -1981,10 +1981,17 @@ func countedTwiceDetail(key, at string, more bool) string {
 }
 
 // measuredAt is when a reconcile last measured e against a listing, and
-// false when none has: the listing time of its last correction, or of its
-// last re-pricing, which a reconcile writes only where the listing agrees
-// with it; or, for an entry a reconcile opened, its start. Its record, or a
-// close of another kind, measured none of what a listing finds (#2694).
+// false when none has: the listing time of its last correction, or, for an
+// entry a reconcile opened, its start. Its record, or a close of another
+// kind, measured none of what a listing finds (#2694). Nor does a
+// re-pricing, which changes its rate and none of its bytes (the #2718
+// review, round 2): one after a nested upload's entry was recorded closed
+// the window of nestedCounted for good, and the next run booked the cut by
+// the nested objects e counted before as deleted, with an early deletion
+// that didn't happen. A correction by a run S3 denied the nested upload's
+// location, which counted its objects in e's upload's, isn't told apart:
+// the close records no listing it lacked, so its cut errs high
+// (#2729).
 func (e *AccrualEntry) measuredAt() (time.Time, bool) {
 	var at time.Time
 	if e.Origin == AccrualReconciled {
@@ -1993,11 +2000,6 @@ func (e *AccrualEntry) measuredAt() (time.Time, bool) {
 	for _, c := range e.Closes {
 		if c.Reason == CloseReconcile && !c.Whole && c.At.After(at) {
 			at = c.At.UTC()
-		}
-	}
-	for _, r := range e.Repricings {
-		if r.At.After(at) {
-			at = r.At.UTC()
 		}
 	}
 	return at, !at.IsZero()
