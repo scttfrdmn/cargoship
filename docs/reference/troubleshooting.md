@@ -33,8 +33,18 @@ in it holds an apostrophe.
 ## Configuration
 
 **Config file not found.** CargoShip searches `~/.cargoship.yaml`,
+`$XDG_CONFIG_HOME/cargoship/.cargoship.yaml` (when `XDG_CONFIG_HOME` is set),
 `~/.config/cargoship/.cargoship.yaml`, then `./.cargoship.yaml`, and uses the
-first it finds. Generate one with `cargoship setup` (wizard), or with
+first it finds. A `./.cargoship.yaml` you don't own, that others can write to, or a
+group other than your own private group (one `/etc/group` and `/etc/passwd` give no
+one else; members a directory service adds aren't seen), that has another hard link, or that is a
+symbolic link someone else owns, is skipped with a warning that says so, and none
+of its settings apply
+([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). `setup` and `config --edit`
+refuse to write a `./.cargoship.yaml` that is a symbolic link; name the file it links to with
+`setup --output` or `config --file`. Nor do they write a new `~/.cargoship.yaml` in place of
+a `./.cargoship.yaml` the search skips: they exit `1`, naming it and why; fix it as that
+says, or name the file to write with `--output` or `--file`. Generate one with `cargoship setup` (wizard), or with
 `cargoship config --generate > new.yaml` merged into your file by hand. `config`
 also takes `--file /path/to/config.yaml`.
 
