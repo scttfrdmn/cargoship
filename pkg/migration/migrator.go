@@ -25,6 +25,10 @@ import (
 type Migrator struct {
 	s3Client *s3.Client
 	config   *MigratorConfig
+
+	// freeSpace is the free space of the filesystem a path is on:
+	// getAvailableDiskSpace, which a test replaces.
+	freeSpace func(path string) (int64, error)
 }
 
 // MigratorConfig contains configuration for the migrator
@@ -92,8 +96,9 @@ func (m *Migrator) pricer() Pricer {
 // NewMigrator creates a new migrator instance
 func NewMigrator(config *MigratorConfig) *Migrator {
 	return &Migrator{
-		s3Client: config.S3Client,
-		config:   config,
+		s3Client:  config.S3Client,
+		config:    config,
+		freeSpace: getAvailableDiskSpace,
 	}
 }
 
@@ -326,6 +331,13 @@ func (m *Migrator) validate(ctx context.Context, req *MigrateRequest) error {
 	return nil
 }
 
+// extractLimit is the most an extraction may write to a filesystem with free
+// bytes free: 90% of them, so that a tenth is left, and at least 1, since 0
+// is no limit (#2736).
+func extractLimit(free int64) int64 {
+	return max(free-free/10, 1)
+}
+
 // extractArchive downloads and extracts the archive to a temporary directory
 func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, source *S3Location) (string, *extractionStats, error) {
 	// Create temp directory
@@ -366,6 +378,17 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 		},
 	}
 
+	// #2736: nothing records what a user's archive decodes to, and a few KiB
+	// of zstd can decode to GiBs, so the extraction stops before it fills the
+	// disk its temp dir is on.
+	free, freeErr := m.freeSpace(tempDir)
+	if freeErr != nil {
+		slog.Warn("could not read the free space for the extraction, so what it writes is not limited",
+			"temp_dir", tempDir, "error", freeErr)
+	} else {
+		extractorConfig.MaxBytes = extractLimit(free)
+	}
+
 	extractor, err := extraction.NewExtractor(extractorConfig)
 	if err != nil {
 		if cleanupErr := os.RemoveAll(tempDir); cleanupErr != nil {
@@ -380,6 +403,11 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 		// Cleanup temp directory on failure
 		if cleanupErr := os.RemoveAll(tempDir); cleanupErr != nil {
 			slog.Warn("failed to cleanup temp directory", "path", tempDir, "error", cleanupErr)
+		}
+		if errors.Is(err, extraction.ErrMaxBytes) {
+			err = fmt.Errorf("%w; the limit is 90%% of the %d bytes free at %s, so that the extraction can't fill "+
+				"the disk: free space there, or migrate with a temp dir (--temp-dir) on a disk with more", err, free,
+				tempDirBase)
 		}
 		return "", nil, fmt.Errorf("extraction failed: %w", err)
 	}
