@@ -64,7 +64,12 @@ cargoship restore s3://my-bucket/.../20260721-a1b2c3d4e5f60718 ./out \
 name. A relative path matches the recorded path that ends with it, and a bare name
 matches by file name; if more than one file matches, the restore is refused and
 the candidates are listed, so it never picks one silently. `cargoship list` shows
-the recorded paths.
+the recorded paths. A file named more than once, by one name or by two (such as
+`train.csv` and `data/train.csv`), is restored once and counted once. A
+`--dry-run` counts it once too, and so does `restore jobs download` for a file
+a Glacier restore's job names twice. Before v0.55.0 it was written, then
+reported failed, exit 1
+([#2702](https://github.com/scttfrdmn/cargoship/issues/2702)).
 
 Since v0.52.0, a `--file` holding a `\`, such as `sub\y.txt` copied from a
 Windows listing, is matched as written first, since on macOS and Linux a file

@@ -93,7 +93,7 @@ type ShardBalance struct {
 	MaxSize        int64        // Size of largest shard
 	MinSize        int64        // Size of smallest shard
 	SizeVariance   float64      // Max/Avg ratio (imbalance factor)
-	IsBalanced     bool         // True if within threshold
+	IsBalanced     bool         // True if within threshold; false with UnattributedEntries, which the counts leave out
 	ShardStats     []ShardStats // Per-shard statistics
 	ImbalanceRatio float64      // Actual imbalance ratio detected
 	Recommendation string       // Human-readable recommendation
@@ -312,6 +312,11 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 	b.OtherUploadsFiles, b.OtherUploads = own.otherFiles, own.others
 	b.UnattributedEntries, b.UnattributedKeys = own.unattributed, own.unattributedKeys
 	if b.UnattributedEntries > 0 {
+		// The review of #2665, round 8: counts that leave those entries out
+		// can't say the shards are balanced. IsBalanced came from them, so
+		// --format json said true while the table said UNKNOWN and a
+		// balance refused the manifest.
+		b.IsBalanced = false
 		b.Recommendation = "A balance refuses this upload: it can't tell which upload stored some of the objects " +
 			"its manifest names (below)"
 		return b, nil
