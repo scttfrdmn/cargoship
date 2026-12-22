@@ -136,9 +136,23 @@ func candidatesOfKey(key string) []keyCandidate {
 // is that upload's object, not one of the upload at the cleaned prefix whose
 // root it is in, unless a listing found that one's manifest or control
 // object there (withCleaned).
+//
+// #2687: an upload stored under another's root, at <p>/uploads/<A>/nested,
+// has its objects at keys whose outermost upload is A, so they were taken
+// for A's: a delete of the inner upload closed A's entries with what it
+// deleted, and left the inner upload's open on data that was gone. Of the
+// uploads a key may be an object of, the innermost one the budget store has
+// an open entry of at that very location (located, withLocated) is the
+// key's. A mirror's copy of another upload's objects, as above, isn't taken
+// for that upload's: its entry records where it is stored, not the mirror's
+// root. An entry with no location (recorded before v0.52.0) is matched as
+// before.
 type uploadOwners struct {
 	tracked   map[string]bool
 	manifests map[uploadAt]bool
+	// located is the uploads with an open entry at their location
+	// (locatedOpenEntries).
+	located map[uploadAt]bool
 	// cleaned is the upload each file under the prefix cleaned is an object
 	// of, and files those of each upload.
 	cleaned map[string]uploadAt
@@ -217,12 +231,26 @@ func (o uploadOwners) of(key string) (uploadAt, bool) {
 			return u, true
 		}
 	}
-	for _, u := range uploadsOfKey(key) {
+	uploads := uploadsOfKey(key)
+	for i := len(uploads) - 1; i > 0; i-- {
+		if o.located[uploads[i]] { // #2687: an upload nested in another's root
+			return uploads[i], true
+		}
+	}
+	for _, u := range uploads {
 		if o.tracked[u.id] || o.manifests[u] {
 			return u, true
 		}
 	}
 	return uploadAt{}, false
+}
+
+// withLocated is o, with located the uploads the budget store has an open
+// entry of at their location (locatedOpenEntries): the one of those a key
+// may be an object of that is nested deepest is the key's (#2687).
+func (o uploadOwners) withLocated(located map[uploadAt]bool) uploadOwners {
+	o.located = located
+	return o
 }
 
 // withRooted is o, with each object under a rooted root of an upload of
@@ -758,7 +786,7 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 	}
 	tracked := uploadsWithOpenEntries(mgr.AccrualLedger())
 	r.listOutside(ctx, errW, after, tracked) // #2216
-	owners := newUploadOwners(tracked, r.before, after)
+	owners := newUploadOwners(tracked, r.before, after).withLocated(locatedOpenEntries(mgr.AccrualLedger(), r.bucket))
 	kept := r.sweptKept(ctx, after, owners, tracked) // #2163
 	owners = owners.withCleaned(kept.cleaned).withRooted(r.rooted)
 	before, left := byUpload(r.before, owners), byUpload(after, owners)
@@ -1021,6 +1049,25 @@ func uploadsWithOpenEntries(l cost.AccrualLedger) map[string]bool {
 		if _, closed := e.ClosedAt(); !closed && e.Origin != cost.AccrualCarried {
 			out[e.UploadID] = true
 		}
+	}
+	return out
+}
+
+// locatedOpenEntries is the uploads l has an open entry of at a location in
+// bucket, as uploadsWithOpenEntries counts them: each at the prefix its
+// entry's location names, normalized as uploadsOfKey normalizes one. An
+// entry with no location, or one that can't be parsed, is left out (#2687).
+func locatedOpenEntries(l cost.AccrualLedger, bucket string) map[uploadAt]bool {
+	out := map[uploadAt]bool{}
+	for _, e := range l.Entries {
+		if _, closed := e.ClosedAt(); closed || e.Origin == cost.AccrualCarried || e.Location == "" {
+			continue
+		}
+		b, prefix, err := cost.ParseLocation(e.Location)
+		if err != nil || b != bucket {
+			continue
+		}
+		out[uploadAt{prefix: manifest.NormalizePrefix(prefix), id: e.UploadID}] = true
 	}
 	return out
 }

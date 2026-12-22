@@ -286,7 +286,7 @@ func TestRunOneSync_SaysWhatItTrusted(t *testing.T) {
 // said to pass it. create upload --resume's refusal names the `cargoship
 // upload --resume --incremental` that takes it, as it does for
 // --trust-plaintext-manifest. #2620: `cargoship resume` takes it, and its
-// refusal names it.
+// refusal names it. #2664: and create upload --resume's names that.
 func TestResumes_NameTheCommandThatTrustsAManifestKey(t *testing.T) {
 	e := newUploadEmulator(t)
 	key, other := e.newKey(t), e.newKey(t)
@@ -306,7 +306,9 @@ func TestResumes_NameTheCommandThatTrustsAManifestKey(t *testing.T) {
 				return
 			}
 			assert.ErrorContains(t, err, by+" takes no --trust-manifest-key")
-			assert.ErrorContains(t, err, "--resume --incremental --trust-manifest-key "+other)
+			// #2664: the `cargoship resume` that takes it (#2620).
+			assert.ErrorContains(t, err, "run `cargoship resume U --trust-manifest-key "+other+"`")
+			assert.NotContains(t, err.Error(), "--prev-manifest")
 		})
 	}
 }

@@ -29,19 +29,25 @@ func TestSync_InterruptedBeforeItStoresAnything(t *testing.T) {
 	src := interruptedSource(t)
 	const prefix = "sync-nothing-stored-2627"
 
-	// Hold every write under the prefix, so nothing is stored before the signal.
+	// Hold every write under the prefix, so nothing is stored before the
+	// signal, and fail it once the gate closes or its client goes: it is never
+	// forwarded. #2691: it was, and under -race a held PUT whose client had
+	// given up mid-body still had a live request context (the server sees a
+	// client go only once its body is read), so the proxy sent the emulator
+	// the part that had arrived. The emulator stored it, truncated, and the
+	// guard below failed.
 	held := make(chan struct{}, 1)
 	gate := make(chan struct{})
 	var first sync.Once
 	useEndpoint(t, requestProxy(t, func(r *http.Request) bool {
 		return (r.Method == http.MethodPut || r.Method == http.MethodPost) && strings.Contains(r.URL.Path, "/"+prefix+"/")
-	}, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
+	}, func(w http.ResponseWriter, r *http.Request, _ http.Handler) {
 		first.Do(func() { held <- struct{}{} })
 		select {
 		case <-gate:
 		case <-r.Context().Done():
 		}
-		forward.ServeHTTP(w, r)
+		http.Error(w, "a write held until the sync was stopped is not forwarded", http.StatusBadRequest)
 	}))
 
 	var release sync.Once
