@@ -9,8 +9,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// openFlags are the flags the search opens a config file with.
-const openFlags = os.O_RDONLY
+// cwdOpenFlags are the flags the search opens a config file in the working
+// directory with.
+const cwdOpenFlags = os.O_RDONLY
 
 // untrustedConfig says why the config file f in the working directory, open,
 // must not be read, or "" when it may be (#2709). On Windows that is when

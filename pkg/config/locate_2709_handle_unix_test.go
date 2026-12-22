@@ -117,4 +117,69 @@ func TestLoadConfigFile_ReadsTheHandleItChecked(t *testing.T) {
 			t.Fatal("the search blocked in the open of a FIFO")
 		}
 	})
+
+	// #2709 review: O_NONBLOCK was on every candidate's open, so a config
+	// in the home directory that is a FIFO, as a secrets or dotfile daemon
+	// feeds, read as empty when the daemon hadn't written yet: the command
+	// ran with no settings and no warning. It blocked until the data came
+	// before, and does again. ResolveConfigFile doesn't open it at all.
+	t.Run("a home FIFO is read in full, when its writer writes it", func(t *testing.T) {
+		home, _ := isolate(t)
+		p := filepath.Join(home, cwdConfigSuffix)
+		require.NoError(t, unix.Mkfifo(p, 0o600))
+
+		resolved := make(chan string, 1)
+		go func() {
+			got, _, _ := ResolveConfigFile("")
+			resolved <- got
+		}()
+		select {
+		case got := <-resolved:
+			assert.Equal(t, p, got)
+		case <-time.After(10 * time.Second):
+			t.Fatal("ResolveConfigFile waited for the FIFO's writer")
+		}
+
+		wrote := make(chan error, 1)
+		go func() { wrote <- writeFIFOLater(p, checkedConfig, 200*time.Millisecond) }()
+		type found struct {
+			cf  *ConfigFile
+			err error
+		}
+		done := make(chan found, 1)
+		go func() {
+			cf, _, err := LoadConfigFile("")
+			done <- found{cf, err}
+		}()
+		select {
+		case got := <-done:
+			require.NoError(t, got.err)
+			require.NotNil(t, got.cf)
+			require.NoError(t, got.cf.Err)
+			assert.Equal(t, checkedConfig, string(got.cf.Data), "the FIFO read before its writer wrote")
+		case <-time.After(10 * time.Second):
+			t.Fatal("the read of the FIFO didn't return")
+		}
+		select {
+		case err := <-wrote:
+			assert.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Error("the FIFO's writer found no reader")
+		}
+	})
+}
+
+// writeFIFOLater writes text to the FIFO p after delay. Its open waits for a
+// reader.
+func writeFIFOLater(p, text string, delay time.Duration) error {
+	time.Sleep(delay)
+	f, err := os.OpenFile(p, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

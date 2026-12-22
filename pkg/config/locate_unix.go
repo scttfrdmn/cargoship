@@ -8,11 +8,13 @@ import (
 	"syscall"
 )
 
-// openFlags are the flags the search opens a config file with. With
-// O_NONBLOCK, the open of a FIFO someone else put in the working directory
-// returns, and its owner is checked, where it blocked until something wrote
-// to it, and every command run there hung (#2709).
-const openFlags = os.O_RDONLY | syscall.O_NONBLOCK
+// cwdOpenFlags are the flags the search opens a config file in the working
+// directory with. With O_NONBLOCK, the open of a FIFO someone else put
+// there returns, and the file is skipped, as one that isn't a regular file,
+// where the open blocked until something wrote to it, and every command run
+// there hung (#2709). The other candidates are opened as before: a FIFO a
+// secrets or dotfile daemon feeds is read as it writes it (#2709 review).
+const cwdOpenFlags = os.O_RDONLY | syscall.O_NONBLOCK
 
 // untrustedConfig says why the config file f in the working directory, open,
 // of which info is what f.Stat says, must not be read, or "" when it may be

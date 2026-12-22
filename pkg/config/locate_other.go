@@ -4,8 +4,9 @@ package config
 
 import "os"
 
-// openFlags are the flags the search opens a config file with.
-const openFlags = os.O_RDONLY
+// cwdOpenFlags are the flags the search opens a config file in the working
+// directory with.
+const cwdOpenFlags = os.O_RDONLY
 
 // untrustedConfig says why the config file f in the working directory must
 // not be read (#2709): on a platform with neither POSIX file ownership nor

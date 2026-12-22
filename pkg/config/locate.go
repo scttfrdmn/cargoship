@@ -101,7 +101,7 @@ func shadowWarning(read, xdg, dotConfig string) string {
 // reader of the file reads it with LoadConfigFile, which reads the bytes
 // from the handle it checked, not the path again.
 func ResolveConfigFile(explicit string) (path, warning string, err error) {
-	cf, warning, err := findConfigFile(explicit, openConfig, false)
+	cf, warning, err := findConfigFile(explicit, openCwdConfig, false)
 	if cf != nil {
 		path = cf.Path
 	}
@@ -125,12 +125,13 @@ type ConfigFile struct {
 // handle, so a file put at the path after the check is never read (#2709).
 // Read through ParseFileSettings or ReadInto, nothing reads the path again.
 func LoadConfigFile(explicit string) (*ConfigFile, string, error) {
-	return findConfigFile(explicit, openConfig, true)
+	return findConfigFile(explicit, openCwdConfig, true)
 }
 
-// openConfig opens p, a config file the search looks for, with openFlags.
-func openConfig(p string) (*os.File, error) {
-	return os.OpenFile(p, openFlags, 0)
+// openCwdConfig opens p, a config file the search looks for in the working
+// directory, with cwdOpenFlags.
+func openCwdConfig(p string) (*os.File, error) {
+	return os.OpenFile(p, cwdOpenFlags, 0)
 }
 
 // Settings returns the settings of cf (ParseFileSettings), or why it
@@ -152,15 +153,16 @@ func (cf *ConfigFile) ReadInto(v *viper.Viper) error {
 	return v.ReadConfig(bytes.NewReader(cf.Data))
 }
 
-// findConfigFile is ResolveConfigFile, with each candidate opened with
-// open, and, with read, the one it finds read (LoadConfigFile).
+// findConfigFile is ResolveConfigFile, with each candidate in the working
+// directory opened with open, and, with read, the one it finds read
+// (LoadConfigFile). The others are opened with os.Open, and only to be read.
 func findConfigFile(explicit string, open func(string) (*os.File, error), read bool) (*ConfigFile, string, error) {
 	if explicit != "" {
 		ext := strings.ToLower(filepath.Ext(explicit))
 		if ext != "" && !isYAMLExt(ext) {
 			return nil, "", fmt.Errorf("%w: %s (CargoShip reads YAML only: .yaml or .yml)", ErrUnsupportedConfigFormat, explicit)
 		}
-		// A path the user names is opened as named, without openFlags: a
+		// A path the user names is opened as named, without cwdOpenFlags: a
 		// FIFO, such as a shell's <(...), is read as its writer writes it.
 		cf := &ConfigFile{Path: explicit}
 		if read {
@@ -174,7 +176,11 @@ func findConfigFile(explicit string, open func(string) (*os.File, error), read b
 	for _, dir := range dirs {
 		for _, ext := range yamlExts {
 			p := filepath.Join(dir, configBaseName+ext)
-			cf, reason, found := openCandidate(p, open, dir == ".", read)
+			opener, cwd := os.Open, dir == "."
+			if cwd {
+				opener = open
+			}
+			cf, reason, found := openCandidate(p, opener, cwd, read)
 			if !found {
 				continue
 			}
@@ -214,8 +220,18 @@ func findConfigFile(explicit string, open func(string) (*os.File, error), read b
 // in use, and cf.Err says why it can't be read, as before #2709, when the
 // search stat'ed each candidate. In the working directory, where its owner
 // can't be checked then, it is skipped.
+//
+// With neither check nor read, p is only stat'ed, as before #2709: an open
+// of a FIFO a daemon feeds would wait for it to write, and take what it
+// wrote from the read that follows (#2709 review).
 func openCandidate(p string, open func(string) (*os.File, error), check, read bool) (cf *ConfigFile, reason string,
 	found bool) {
+	if !check && !read {
+		if !fileExists(p) {
+			return nil, "", false
+		}
+		return &ConfigFile{Path: p}, "", true
+	}
 	f, err := open(p)
 	if err != nil {
 		if !fileExists(p) {
