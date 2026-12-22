@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/user"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -55,8 +56,9 @@ func untrustedFor(info os.FileInfo, id identity) string {
 type identity struct {
 	uid, gid         int
 	sudoUID, sudoGID int
-	// privateGroup says why gid, uid's primary group, isn't a group of
-	// uid's alone, or "" when it is (userPrivateGroup).
+	// privateGroup says why gid, uid's primary group, isn't uid's private
+	// group, as far as CargoShip can tell, or "" when it is
+	// (userPrivateGroup).
 	privateGroup func(uid, gid int) string
 	// loginGroup is uid's primary group in the user database, or an error
 	// where it can't be looked up (userLoginGroup); nil looks up none.
@@ -111,7 +113,7 @@ func (id identity) owns(owner int) bool {
 
 // groupReason says why group, the group of a file owned by owner, a user
 // id owns, isn't that user's own, or "" when it is: their primary group, and
-// a group of theirs alone (privateGroup).
+// their private group, as far as CargoShip can tell (privateGroup).
 //
 // #2709 review round 9, 1: the primary group was only the one CargoShip
 // runs as, its egid, or SUDO_GID under sudo. After newgrp or sg, or under a
@@ -166,19 +168,27 @@ func userLoginGroup(uid int) (int, error) {
 	return gid, nil
 }
 
-// userPrivateGroup says why gid, uid's primary group, isn't a group of
-// uid's alone, or "" when it is (privateGroupReason, from the user
-// database).
+// userPrivateGroup says why gid, uid's primary group, isn't uid's private
+// group, or "" when it is (privateGroupReason, from the user database and
+// the files /etc/group and /etc/passwd).
 func userPrivateGroup(uid, gid int) string {
-	return privateGroupReason(uid, gid, user.LookupId, user.LookupGroupId)
+	return privateGroupReason(uid, gid, user.LookupId, user.LookupGroupId, os.ReadFile)
 }
 
-// privateGroupReason says why gid, uid's primary group, isn't a group of
-// uid's alone, or "" when it is: the user private group Debian, Ubuntu,
-// Fedora and RHEL give each user, with a umask of 002, so a file the user
-// creates is 0664. lookupUser and lookupGroup, the user database, must give
-// uid the primary group gid, named as uid's user is; macOS's staff, every
-// user's primary group there, isn't one.
+// privateGroupReason says why gid, uid's primary group, isn't uid's private
+// group, as far as CargoShip can tell, or "" when it is: the user private
+// group Debian, Ubuntu, Fedora and RHEL give each user, with a umask of 002,
+// so a file the user creates is 0664. lookupUser and lookupGroup, the user
+// database, must give uid the primary group gid, named as uid's user is;
+// macOS's staff, every user's primary group there, isn't one. Nor is one
+// that the files readFile reads give another user (otherInGroup).
+//
+// #2709 review round 11: a group named as its user can have members
+// (usermod -aG alice bob, to share a project directory), and bob could
+// then change alice's 0664 ./.cargoship.yaml. /etc/group's member list and
+// /etc/passwd's primary groups are read, where readable; members a
+// directory service (LDAP, SSSD) adds aren't seen, nor are any where a
+// lookup fails and the group's number is taken (below).
 //
 // #2709 review round 7, 3: a build without cgo, as CargoShip's releases
 // are, can't look up an LDAP, SSSD or AD user, so no group was one, and such
@@ -188,9 +198,9 @@ func userPrivateGroup(uid, gid int) string {
 // there. Round 7 took the number first, without a lookup, so a group "devs"
 // that others are in, numbered as one of them, was taken as theirs alone.
 func privateGroupReason(uid, gid int, lookupUser func(string) (*user.User, error),
-	lookupGroup func(string) (*user.Group, error)) string {
+	lookupGroup func(string) (*user.Group, error), readFile func(string) ([]byte, error)) string {
 	numbered := gid == uid && uid != 0
-	unnumbered := fmt.Sprintf("it isn't numbered as your uid, %d, is, as a group of yours alone is", uid)
+	unnumbered := fmt.Sprintf("it isn't numbered as your uid, %d, is, as a user private group is", uid)
 	u, err := lookupUser(strconv.Itoa(uid))
 	if err != nil {
 		if numbered {
@@ -212,7 +222,55 @@ func privateGroupReason(uid, gid int, lookupUser func(string) (*user.User, error
 	if g.Name != u.Username {
 		return fmt.Sprintf("it is %s, not a group named as you (%s) are, so others may be in it", g.Name, u.Username)
 	}
+	if other := otherInGroup(gid, u.Username, readFile); other != "" {
+		return fmt.Sprintf("it is named as you (%s) are, but %s, so they can write to the file", u.Username, other)
+	}
 	return ""
+}
+
+// otherInGroup names a user other than name whom group gid holds, as
+// /etc/group lists its members and /etc/passwd its users' primary groups,
+// read through readFile (#2709 review round 11): "" for none, and for a
+// file it can't read. A NIS entry (+ or -) isn't read.
+func otherInGroup(gid int, name string, readFile func(string) ([]byte, error)) string {
+	id := strconv.Itoa(gid)
+	for _, f := range colonEntries(readFile, "/etc/group", 4) { // name:password:gid:members
+		if f[2] != id {
+			continue
+		}
+		for _, m := range strings.Split(f[3], ",") {
+			if m = strings.TrimSpace(m); m != "" && m != name {
+				return fmt.Sprintf("/etc/group lists %s in it", m)
+			}
+		}
+	}
+	for _, f := range colonEntries(readFile, "/etc/passwd", 4) { // name:password:uid:gid:...
+		if f[3] == id && f[0] != name {
+			return fmt.Sprintf("/etc/passwd makes it %s's primary group too", f[0])
+		}
+	}
+	return ""
+}
+
+// colonEntries is the colon-separated entries of the file path, read through
+// readFile, that have at least n fields: none when it can't be read.
+// Comments, blank lines and NIS entries (+ or -) are left out.
+func colonEntries(readFile func(string) ([]byte, error), path string, n int) [][]string {
+	data, err := readFile(path)
+	if err != nil {
+		return nil
+	}
+	var out [][]string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") {
+			continue
+		}
+		if f := strings.Split(line, ":"); len(f) >= n {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // keepOwner gives tmp, the file writeFileAtomic renames over path, the one
@@ -317,8 +375,9 @@ func ownedBy(owner int, id identity) string {
 // group of their own and a umask of 002, so the user's own
 // ./.cargoship.yaml there is 0664, and was skipped, its
 // security.require_encryption with it: an upload ran unencrypted. It is
-// read now when the group is the user's own primary group, and a group of
-// theirs alone (identity.groupReason). One others can write to is skipped
+// read now when the group is the user's own primary group, and their
+// private group, as far as CargoShip can tell (identity.groupReason). One
+// others can write to is skipped
 // always, as is every file on a FAT, exFAT or SMB mount, which shows each
 // file as 0777. Review round 7, 3: the warning says why the group isn't
 // the user's own, and what to run.

@@ -36,7 +36,8 @@ in it holds an apostrophe.
 `$XDG_CONFIG_HOME/cargoship/.cargoship.yaml` (when `XDG_CONFIG_HOME` is set),
 `~/.config/cargoship/.cargoship.yaml`, then `./.cargoship.yaml`, and uses the
 first it finds. A `./.cargoship.yaml` you don't own, that others can write to, or a
-group other than your own private group, that has another hard link, or that is a
+group other than your own private group (one `/etc/group` and `/etc/passwd` give no
+one else; members a directory service adds aren't seen), that has another hard link, or that is a
 symbolic link someone else owns, is skipped with a warning that says so, and none
 of its settings apply
 ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). `setup` and `config --edit`

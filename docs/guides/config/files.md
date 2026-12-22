@@ -139,7 +139,12 @@ you create there is `0664`. Your primary group is the one the user database
 gives you, even when you run CargoShip as another group, after `newgrp` or
 `sg`. Where CargoShip can't look you or the group up, as
 for an LDAP, SSSD or AD user, a group numbered as your uid is enough (SSSD's
-`auto_private_groups` numbers the group so). Any other group, macOS's `staff`
+`auto_private_groups` numbers the group so). A group named as you isn't yours
+when `/etc/group` lists anyone else in it, or `/etc/passwd` makes it anyone
+else's primary group, where those files can be read. CargoShip can't see members
+a directory service (LDAP, SSSD) adds, nor any of a group it takes by its
+number, so if others are in your group that way, `chmod g-w` the file. Any
+other group, macOS's `staff`
 included, must not be able to write to it (`chmod g-w .cargoship.yaml`); the
 warning says why the group isn't yours. A file on a FAT, exFAT or
 SMB mount shows as writable by everyone (`0777`), so one there is never read.

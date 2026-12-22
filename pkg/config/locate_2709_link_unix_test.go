@@ -156,7 +156,7 @@ func TestUserPrivateGroup(t *testing.T) {
 	// user.Current found the user; the number only without a group.
 	want := gid == uid && uid != 0
 	if g, err := user.LookupGroupId(u.Gid); err == nil {
-		want = g.Name == u.Username
+		want = g.Name == u.Username && otherInGroup(gid, u.Username, os.ReadFile) == "" // round 11
 	}
 	assert.Equal(t, want, userPrivateGroup(uid, gid) == "", "the user's primary group, %s", u.Gid)
 	other := gid + 1

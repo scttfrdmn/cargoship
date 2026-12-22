@@ -163,6 +163,7 @@ func TestModeReason(t *testing.T) {
 func TestPrivateGroupReason(t *testing.T) {
 	noUser := func(uid string) (*user.User, error) { return nil, user.UnknownUserIdError(1000) }
 	noGroup := func(gid string) (*user.Group, error) { return nil, user.UnknownGroupIdError(gid) }
+	noFiles := func(p string) ([]byte, error) { return nil, os.ErrNotExist }
 	named := func(name, gid string) func(string) (*user.User, error) {
 		return func(uid string) (*user.User, error) { return &user.User{Uid: uid, Gid: gid, Username: name}, nil }
 	}
@@ -171,21 +172,21 @@ func TestPrivateGroupReason(t *testing.T) {
 	}
 
 	// No lookup: the number.
-	assert.Empty(t, privateGroupReason(1000, 1000, noUser, noGroup), "a group numbered as its user, no lookup")
-	why := privateGroupReason(1000, 5000, noUser, noGroup)
+	assert.Empty(t, privateGroupReason(1000, 1000, noUser, noGroup, noFiles), "a group numbered as its user, no lookup")
+	why := privateGroupReason(1000, 5000, noUser, noGroup, noFiles)
 	for _, want := range []string{"it isn't numbered as your uid, 1000, is", "can't look you up", "LDAP, SSSD or AD"} {
 		assert.Contains(t, why, want)
 	}
-	assert.Contains(t, privateGroupReason(0, 0, noUser, noGroup), "numbered", "root's group 0, BSD's wheel")
-	assert.Empty(t, privateGroupReason(1000, 1000, named("ana", "1000"), noGroup), "no group lookup: the number")
-	assert.Contains(t, privateGroupReason(1000, 5000, named("ana", "5000"), noGroup), "can't look the group up")
+	assert.Contains(t, privateGroupReason(0, 0, noUser, noGroup, noFiles), "numbered", "root's group 0, BSD's wheel")
+	assert.Empty(t, privateGroupReason(1000, 1000, named("ana", "1000"), noGroup, noFiles), "no group lookup: the number")
+	assert.Contains(t, privateGroupReason(1000, 5000, named("ana", "5000"), noGroup, noFiles), "can't look the group up")
 
 	// A lookup: its answer, whatever the number.
-	assert.Contains(t, privateGroupReason(1000, 1000, named("ana", "1000"), group("devs")),
+	assert.Contains(t, privateGroupReason(1000, 1000, named("ana", "1000"), group("devs"), noFiles),
 		"it is devs, not a group named as you (ana) are, so others may be in it", "a shared group numbered as you")
-	assert.Empty(t, privateGroupReason(1000, 5000, named("ana", "5000"), group("ana")), "named as its user")
-	assert.Contains(t, privateGroupReason(501, 20, named("ana", "20"), group("staff")), "it is staff, not a group named as you")
-	assert.Contains(t, privateGroupReason(1000, 1000, named("ana", "100"), group("ana")), "gives you primary group 100")
+	assert.Empty(t, privateGroupReason(1000, 5000, named("ana", "5000"), group("ana"), noFiles), "named as its user")
+	assert.Contains(t, privateGroupReason(501, 20, named("ana", "20"), group("staff"), noFiles), "it is staff, not a group named as you")
+	assert.Contains(t, privateGroupReason(1000, 1000, named("ana", "100"), group("ana"), noFiles), "gives you primary group 100")
 }
 
 // TestLoadConfigFile_AFileItsOwnGroupCanWrite pins #2709 review round 6, 1
@@ -309,6 +310,54 @@ func TestIdentityOf(t *testing.T) {
 			assert.Equal(t, tc.sudoGID, id.sudoGID)
 		})
 	}
+}
+
+// TestPrivateGroupReason_OthersInTheGroup pins #2709 review round 11: a
+// group named as its user was taken as theirs alone, though it can have
+// members (usermod -aG alice bob, to share a project directory), and bob
+// could then change alice's 0664 ./.cargoship.yaml: its endpoint, bucket or
+// KMS key, or its security.require_encryption. A member /etc/group lists,
+// or a user /etc/passwd gives it as their primary group, makes it not hers.
+// The files are read through a seam; members only a directory service
+// knows of aren't seen, nor any where the group's number is taken.
+func TestPrivateGroupReason_OthersInTheGroup(t *testing.T) {
+	alice := func(uid string) (*user.User, error) { return &user.User{Uid: uid, Gid: "1000", Username: "alice"}, nil }
+	hers := func(gid string) (*user.Group, error) { return &user.Group{Gid: gid, Name: "alice"}, nil }
+	files := func(group, passwd string) func(string) ([]byte, error) {
+		return func(p string) ([]byte, error) {
+			switch {
+			case p == "/etc/group" && group != "":
+				return []byte(group), nil
+			case p == "/etc/passwd" && passwd != "":
+				return []byte(passwd), nil
+			}
+			return nil, os.ErrNotExist
+		}
+	}
+	reason := func(read func(string) ([]byte, error)) string {
+		return privateGroupReason(1000, 1000, alice, hers, read)
+	}
+
+	assert.Equal(t, "it is named as you (alice) are, but /etc/group lists bob in it, so they can write to the file",
+		reason(files("root:x:0:\nalice:x:1000:alice,bob\n", "")))
+	assert.Equal(t, "it is named as you (alice) are, but /etc/passwd makes it bob's primary group too, so they can "+
+		"write to the file", reason(files("alice:x:1000:\n", "alice:x:1000:1000::/home/alice:/bin/sh\n"+
+		"bob:x:1001:1000::/home/bob:/bin/sh\n")))
+	assert.Empty(t, reason(files("# groups\nalice:x:1000:alice\n+devs::1000:bob\n",
+		"alice:x:1000:1000::/home/alice:/bin/sh\n+bob::1001:1000::\n")), "only her, and NIS entries aren't read")
+	assert.Empty(t, reason(files("", "")), "files it can't read: the group as the user database gives it")
+	noUser := func(uid string) (*user.User, error) { return nil, user.UnknownUserIdError(1000) }
+	noGroup := func(gid string) (*user.Group, error) { return nil, user.UnknownGroupIdError(gid) }
+	assert.Empty(t, privateGroupReason(1000, 1000, noUser, noGroup, files("alice:x:1000:bob\n", "")),
+		"the number, where a lookup fails, as before")
+
+	// The skip says so, and what to run.
+	id := identity{uid: 1000, gid: 1000, privateGroup: func(u, g int) string {
+		return privateGroupReason(u, g, alice, hers, files("alice:x:1000:bob\n", ""))
+	}}
+	why := modeReason(".cargoship.yaml", 0o664, 1000, 1000, id)
+	assert.Contains(t, why, "/etc/group lists bob in it")
+	assert.Contains(t, why, "run chmod g-w ./.cargoship.yaml to have it read")
 }
 
 // TestModeReason_RunAsAnotherGroup pins #2709 review round 9, 1: the
