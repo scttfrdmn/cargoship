@@ -53,12 +53,36 @@ func TestMergeChain_ARecaseProofCountsEveryEntryAndStopsAtATombstone(t *testing.
 			v(1, false, []FileEntry{stored(1, "/src/a.txt")}),
 			v(2, true, []FileEntry{stored(2, "/src/A.txt"), unstored("/src/a.txt")}),
 		}, []string{"/src/A.txt", "/src/a.txt"}, []string{}, entryAt{1, 0}, false, false},
+		// Found by TestMergeChain_RecaseModel: v2's own tombstone of a.txt
+		// left A.TXT the one file before it. But v2's record is also a.txt
+		// renamed and A.TXT deleted, read through A.txt, so not tombstoned.
+		{"the renaming version's own tombstone of the other file", []*Manifest{
+			v(1, false, []FileEntry{stored(1, "/src/a.txt"), stored(1, "/src/A.TXT")}),
+			v(2, true, []FileEntry{stored(2, "/src/A.txt")}, "/src/a.txt"),
+		}, []string{"/src/A.TXT", "/src/A.txt"}, []string{"/src/a.txt"}, entryAt{1, 1}, false, false},
 		{"a tombstone before the rename", []*Manifest{
 			v(1, true, []FileEntry{stored(1, "/src/a.txt")}),
 			v(2, false, nil, "/src/a.txt"),
 			v(3, false, []FileEntry{stored(3, "/src/a.txt")}), // another file
 			v(4, true, []FileEntry{stored(4, "/src/A.txt")}),
 		}, []string{"/src/A.txt"}, []string{"/src/a.txt"}, entryAt{3, 0}, false, false},
+
+		// Found by TestMergeChain_RecaseModel: v3 renamed the file back,
+		// recorded with no S3Key, so v1's a.txt is its newest copy.
+		{"a file recorded at the old name again", []*Manifest{
+			v(1, false, []FileEntry{stored(1, "/src/a.txt")}),
+			v(2, true, []FileEntry{stored(2, "/src/A.txt")}),
+			v(3, false, []FileEntry{unstored("/src/a.txt")}, "/src/A.txt"),
+		}, []string{"/src/a.txt"}, []string{"/src/A.txt"}, entryAt{2, 0}, false, false},
+
+		// Found by TestMergeChain_RecaseModel: as above, after the renamed
+		// file was deleted.
+		{"a file recorded at the old name again after a delete", []*Manifest{
+			v(1, false, []FileEntry{stored(1, "/src/a.txt")}),
+			v(2, true, []FileEntry{stored(2, "/src/A.txt")}),
+			v(3, false, []FileEntry{stored(3, "/src/b.txt")}, "/src/A.txt"),
+			v(4, false, []FileEntry{unstored("/src/a.txt")}),
+		}, []string{"/src/a.txt", "/src/b.txt"}, []string{"/src/A.txt"}, entryAt{3, 0}, false, false},
 
 		// Still proved: an unstored entry of the same spelling is the file.
 		{"an unstored entry of the file's own name", []*Manifest{

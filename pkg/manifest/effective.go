@@ -659,9 +659,11 @@ type entryAt struct{ depth, i int }
 //     equal but for case, excluded or not, read one name at the place;
 //   - it records files at the place under one spelling only, and stores
 //     one (round 5: an entry with no S3Key counts, as a file it records);
-//   - the versions before it, tombstones applied and renames made, held one
-//     file at the place, under another spelling, each entry counted, stored
-//     or not (round 5). The place is compared folded whole, root included,
+//   - the versions before it, their tombstones applied and renames made,
+//     held one file at the place, under another spelling, each entry
+//     counted, stored or not (round 5). Its own tombstones don't count: a
+//     scan that ignores case may read a deleted name through the new one,
+//     and record no tombstone of it (round 5). The place is compared folded whole, root included,
 //     so under --allow-mixed-roots /Data/a.txt of a version at /Data counts
 //     beside /data/a.txt;
 //   - and the two spellings are under one root, as their keys spell it
@@ -809,14 +811,24 @@ func newRecaseLedger(chain []*Manifest, key func(depth int, p string) string) *r
 // renamed reports whether a newer version renamed chain[depth].Files[i], a
 // stored entry, only in case (recaseLedger), and succ, the newest stored
 // entry of its file since: renamed, changed under that name, or renamed
-// again, until a tombstone. #2728 review round 5: a tombstone of its name
-// before the first rename ends it there. A file at the place since is
-// another, however a newer version renames that one: given v1 storing a.txt,
-// v2 deleting it, v3 storing a new a.txt and v4, on a source that ignores
-// case, storing A.txt, v4 renamed v3's file, not v1's. A tombstone after a
-// rename ends the renamed file, and the entry stays hidden: it is the file
-// under its old name, which the rename took out of the dataset before the
-// file was deleted.
+// again. #2728 review round 5:
+//
+//   - A tombstone of its name before the first rename ends it there. A file
+//     at the place since is another, however a newer version renames that
+//     one: given v1 storing a.txt, v2 deleting it, v3 storing a new a.txt and
+//     v4, on a source that ignores case, storing A.txt, v4 renamed v3's
+//     file, not v1's.
+//   - A tombstone after a rename ends the renamed file, and the entry stays
+//     hidden: it is the file under its old name, which the rename took out
+//     of the dataset before the file was deleted.
+//   - But a file recorded at its name again once a rename took it away,
+//     stored or not, deleted since or not, is the file there from then on
+//     (the model test): given v1 storing a.txt, v2, on a source that ignores
+//     case, storing A.txt, and v3 deleting A.txt and recording a.txt with no
+//     S3Key, renamed back, v1's entry is the newest copy of a.txt, which the
+//     source holds, so it isn't hidden unless a newer version renames that
+//     file too. A stored one decides the name in the merge, which takes it
+//     over the entry either way.
 func (l *recaseLedger) renamed(depth, i int) (succ entryAt, ok bool) {
 	c, hit := l.hits[entryAt{depth, i}]
 	if !hit {
@@ -824,17 +836,27 @@ func (l *recaseLedger) renamed(depth, i int) (succ entryAt, ok bool) {
 	}
 	pl := l.places[c]
 	pl.work(l.chain)
-	cur := l.key(depth, l.chain[depth].Files[i].Path)
+	own := l.key(depth, l.chain[depth].Files[i].Path)
+	cur := own // the file's name, or "" once it is deleted
 	for d := depth - 1; d >= 0; d-- {
-		if st, renamed := pl.steps[d]; renamed && st.from == cur {
+		if st, renamed := pl.steps[d]; renamed && cur != "" && st.from == cur {
 			cur, succ, ok = st.to.k, st.to.at, true
+			continue
+		}
+		if _, kind, mentioned := pl.at(d, own); ok && cur != own && mentioned && kind != recaseTombstone {
+			cur, ok = own, false // recorded at its name again
+			continue
+		}
+		if cur == "" {
 			continue
 		}
 		at, kind, mentioned := pl.at(d, cur)
 		switch {
 		case !mentioned:
+		case kind == recaseTombstone && !ok:
+			return entryAt{}, false // deleted before a rename: not renamed
 		case kind == recaseTombstone:
-			return succ, ok // deleted: before a rename, not renamed; after one, succ is the last of it
+			cur = "" // renamed, then deleted: succ is the last of it
 		case kind == recaseStored && ok:
 			succ = at
 		}
@@ -877,7 +899,6 @@ func (pl *recasePlace) work(chain []*Manifest) {
 		var files []recaseMention
 		for _, m := range ms {
 			if m.kind == recaseTombstone {
-				delete(held, m.k)
 				continue
 			}
 			switch j := slices.IndexFunc(files, func(s recaseMention) bool { return s.k == m.k }); {
@@ -887,6 +908,13 @@ func (pl *recasePlace) work(chain []*Manifest) {
 				files[j] = m
 			}
 		}
+		// Round 5's model test: the files the versions before it left, before
+		// its own tombstones. Applied first, v1, on a source that keeps case,
+		// holding a.txt and A.TXT, and v2, on one that ignores case, deleting
+		// a.txt and storing A.txt, proved a rename of A.TXT. But a scan that
+		// reads a deleted name through the new one, as one that ignores case
+		// may, records no tombstone of it, so v2's record is also that of
+		// a.txt renamed and A.TXT deleted.
 		if foldsCase(chain[depth]) && len(files) == 1 && files[0].kind == recaseStored && len(held) == 1 {
 			to := files[0]
 			for from, was := range held {
@@ -894,6 +922,11 @@ func (pl *recasePlace) work(chain []*Manifest) {
 					pl.steps[depth] = recaseStep{from: from, to: to}
 					delete(held, from)
 				}
+			}
+		}
+		for _, m := range ms {
+			if m.kind == recaseTombstone {
+				delete(held, m.k)
 			}
 		}
 		for _, m := range files {
