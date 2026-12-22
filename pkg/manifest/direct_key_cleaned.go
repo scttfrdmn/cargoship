@@ -2,6 +2,8 @@ package manifest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"path"
 	"slices"
@@ -158,30 +160,47 @@ func cleanedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 // compactedAncestorKey returns the upload ID of the root f's key is in, and
 // ok, when f, an entry of m, records the key the direct uploader before
 // #2052 stored a file of another upload at, under m's prefix as path.Join
-// cleaned it (cleanedFileKeyOf), and m is a version a dataset prune
-// compacted: a full version of a dataset whose root is another upload, with
-// no parent (#2689). A prune before v0.52.0 merged the entries of the
-// versions it removed into the version it compacted, keys and all, and
-// removed their manifests, so only the compacted version names their files:
-// the root's, and those of each version between the root and it.
+// cleaned it (mergedFileKeyOf), with the SHA-256 of its bytes
+// (recordsSHA256), and m is a version a dataset prune compacted: a full
+// version of a dataset whose root is another upload, with no parent (#2689).
+// A prune before v0.52.0 merged the entries of the versions it removed into
+// the version it compacted, keys and all, and removed their manifests, so
+// only the compacted version names their files: the root's, and those of
+// each version between the root and it.
 //
 // #2689 review round 4: it took only the root's, m.DatasetID, so a prune that
 // kept the newest of three syncs left the second's files read under the
 // prefix as typed, where nothing was stored. It takes any upload ID's root
-// in the cleaned prefix's uploads/ tree now, which is no wider: a key there
-// is read only when no manifest is stored in any of that prefix's trees
-// (cleanedPrefixHoldsUpload), and a manifest planted under the prefix as
-// typed can name any root there as its dataset's anyway. m's own root is
-// cleanedFileKey's, read under #2088 review H1's binding.
+// in the cleaned prefix's uploads/ tree now, which is no wider: a manifest
+// planted under the prefix as typed can name any root there as its
+// dataset's anyway. m's own root is cleanedFileKey's, read under #2088
+// review H1's binding.
+//
+// #2689 review round 5: what binds such a file to m is the SHA-256 m records
+// for it, which every reader checks the bytes it reads there against, with
+// verification off too (markCompactedAncestors). One with none is read
+// under the prefix as typed, as every other key of m is.
 func compactedAncestorKey(m *Manifest, f *FileEntry) (id string, ok bool) {
-	if m.PreviousManifestID != "" {
+	if m.PreviousManifestID != "" || !recordsSHA256(m, f) {
 		return "", false
 	}
 	return mergedUploadKey(m, f)
 }
 
-// mergedUploadKey is compactedAncestorKey of m whatever parent it records:
-// of m as a compaction of it is written, with none (UnrecordableCleanedKeys).
+// recordsSHA256 reports whether f, an entry of m, records the SHA-256 of
+// its file's bytes: m records the sha256 algorithm, and f a checksum of 64
+// hex digits.
+func recordsSHA256(m *Manifest, f *FileEntry) bool {
+	if m.ChecksumAlgorithm != ChecksumAlgorithmSHA256 || len(f.Checksum) != 2*sha256.Size {
+		return false
+	}
+	_, err := hex.DecodeString(f.Checksum)
+	return err == nil
+}
+
+// mergedUploadKey is compactedAncestorKey of m whatever parent and checksum
+// it records: of m as a compaction of it is written, with no parent
+// (UnrecordableCleanedKeys).
 func mergedUploadKey(m *Manifest, f *FileEntry) (id string, ok bool) {
 	c := cleanedPrefix(m.Prefix)
 	if c == "" || m.DatasetID == m.UploadID || !IsUploadIDSegment(m.DatasetID) || !IsUploadIDSegment(m.UploadID) {
@@ -192,10 +211,39 @@ func mergedUploadKey(m *Manifest, f *FileEntry) (id string, ok bool) {
 		return "", false
 	}
 	id, _, _ = strings.Cut(rest, "/")
-	if id == m.UploadID || !cleanedFileKeyOf(m, f, id) {
+	if id == m.UploadID || !mergedFileKeyOf(m, f, id) {
 		return "", false
 	}
 	return id, true
+}
+
+// mergedFileKeyOf reports whether f, an entry of m, records a key the
+// direct uploader before #2052 stored a file of upload id at, under m's
+// prefix as path.Join cleaned it: one in that upload's files/ directory
+// there, by a path with no ".", ".." or empty segment that ends in the base
+// name of f's path, or as cleanedFileKeyOf has it.
+//
+// #2689 review round 5, 3: it was cleanedFileKeyOf alone, which takes the
+// path the file's key ends in from m's source root. A prune merges versions
+// whatever source each was synced from, so the file of one synced from
+// another path, /data/src/sub/a.txt from /data/src into a version synced
+// from /mnt/src, wasn't recognised, and was read under the prefix as typed,
+// where nothing was stored. The files/ directory holds an upload's files
+// alone, and the checksum binds the bytes (compactedAncestorKey).
+func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
+	if cleanedFileKeyOf(m, f, id) {
+		return true
+	}
+	c := cleanedPrefix(m.Prefix)
+	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !IsUploadIDSegment(id) {
+		return false
+	}
+	rel, ok := strings.CutPrefix(strings.TrimLeft(f.S3Key, "/"), c+"/"+uploadsDir+id+"/"+directFilesDir)
+	if !ok || !plainPath(rel) {
+		return false
+	}
+	base := path.Base(rel)
+	return base == path.Base(f.Path) || base == f.Path[strings.LastIndexAny(f.Path, `/\`)+1:]
 }
 
 // markCompactedAncestors marks each entry of m that records the file of an
@@ -224,6 +272,21 @@ func mergedUploadKey(m *Manifest, f *FileEntry) (id string, ok bool) {
 // stored them with (b) never checked: download, restore jobs download and shell
 // read another dataset's file for a manifest planted under the prefix as
 // typed. Unmarked, no reader reaches that key, whether it asks or not.
+//
+// #2689 review round 5: the listing can't tell every such dataset. One
+// synced before v0.52.0 to x/./y, or x///y, keeps its manifests under that
+// spelling, which path.Join cleans to x/y too, and there is no end of those;
+// an upload stored at x/y that hasn't saved its first manifest (#1691) has
+// none. A manifest planted under x//y could claim either's files. So what
+// binds a marked file to m is what is read, not what is listed: only an
+// entry that records the file's SHA-256 is marked (compactedAncestorKey),
+// and every reader checks the bytes it reads there against it, with
+// verification off too: restore, browse, download, restore jobs download
+// and shell's get, cat and head (SelectiveExtractor.digestMismatch), and
+// verify and verify --deep (DeepVerifier.VerifyMergedFiles). A planter who
+// can't read the file can't record its SHA-256, which no ETag gives; one
+// who can could copy its bytes under x//y anyway. The listing stays, as a
+// first filter that reads nothing of a dataset it finds.
 func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket string, m *Manifest) {
 	var marked []int
 	var roots []string
@@ -248,6 +311,37 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 		}
 		m.Files[i].ancestorKey = true
 	}
+}
+
+// directMismatch is why the restore of entry, a direct object whose bytes
+// don't match the SHA-256 it records, fails. For a file of an upload a prune
+// before v0.52.0 merged into the version (FileEntry.ancestorKey), it names
+// where it was read, and what a mismatch there means (#2689 review round 5).
+func (se *SelectiveExtractor) directMismatch(entry *FileEntry) error {
+	if !entry.ancestorKey {
+		return fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path)
+	}
+	return fmt.Errorf("checksum mismatch for %s: s3://%s/%s, where a direct upload before v0.52.0 stored a file of "+
+		"another upload that a prune before v0.52.0 merged into this version, doesn't match the SHA-256 the version "+
+		"records for it, so it isn't this dataset's file, or it changed. This check is made with --no-verify too (#2689)",
+		entry.Path, se.objectBucket(), strings.TrimLeft(entry.S3Key, "/"))
+}
+
+// VerifyMergedFiles checks each file of the manifest that a prune before
+// v0.52.0 merged into it from another upload, read where a direct upload
+// before v0.52.0 stored it (FileEntry.ancestorKey), against the SHA-256 the
+// manifest records for it, as VerifyFiles checks a direct file, and returns
+// their results: none when it has no such file. Plain verify reads them, as
+// every reader of such a file checks it, since its checksum is what binds it
+// to the dataset (markCompactedAncestors, #2689 review round 5).
+func (dv *DeepVerifier) VerifyMergedFiles(ctx context.Context) []FileVerifyResult {
+	var results []FileVerifyResult
+	for i := range dv.manifest.Files {
+		if f := &dv.manifest.Files[i]; f.ancestorKey {
+			results = append(results, dv.verifyStandaloneObject(ctx, f))
+		}
+	}
+	return results
 }
 
 // compactedRootError is why a read can't tell whether the files of an

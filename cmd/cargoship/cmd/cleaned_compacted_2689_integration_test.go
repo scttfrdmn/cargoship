@@ -4,6 +4,8 @@ package cmd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -240,16 +242,31 @@ func TestDelete_KeepsTheFilesOfEveryVersionAnOldPruneMerged(t *testing.T) {
 // planted2689 stores, under prefix, the manifest of a direct upload id that
 // claims to be a compacted version of the dataset whose root is ds: a full
 // version with no parent, whose files, at the paths of files under /src,
-// are at the keys they map to.
+// are at the keys they map to, each with the SHA-256 of the object stored
+// there, as a planter who can read it would record it. So only the listing
+// decides where they are read (#2689 review round 5): an entry with no
+// SHA-256 is never read where a merged upload stored its file.
 func (e *uploadEmulator) planted2689(t *testing.T, prefix, id, ds string, files map[string]string) {
+	t.Helper()
+	e.plantedSums2689(t, prefix, id, ds, files, func(key string) string {
+		sum := sha256.Sum256(e.object(t, key))
+		return hex.EncodeToString(sum[:])
+	})
+}
+
+// plantedSums2689 is planted2689 with the checksum sum gives each file's
+// key, none for "".
+func (e *uploadEmulator) plantedSums2689(t *testing.T, prefix, id, ds string, files map[string]string,
+	sum func(key string) string) {
 	t.Helper()
 	b, err := manifest.NewBuilder(id, "/src", e.bucket, prefix, testRegion)
 	require.NoError(t, err)
+	b.SetShardCount(1) // as a direct upload records its shards, so verify validates it
 	now := time.Now()
 	for rel, key := range files {
 		p := "/src/" + rel
 		b.AddFile(manifest.FileEntry{Path: p, Size: 4096, ModTime: now})
-		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: 4096, ModTime: now, Mode: 0o600})
+		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: 4096, ModTime: now, Mode: 0o600, Checksum: sum(key)})
 	}
 	m := b.Finalize()
 	m.DatasetID, m.VersionOrdinal, m.SyncType = ds, 2, manifest.SyncTypeFull

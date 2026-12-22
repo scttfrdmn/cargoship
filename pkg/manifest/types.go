@@ -414,9 +414,11 @@ type FileEntry struct {
 	// ancestorKey is whether S3Key is where a direct upload before #2052
 	// stored a file of an upload a dataset prune before v0.52.0 merged into
 	// the version it compacted, the dataset's root or a version between,
-	// which that version names, and the read that loaded that version
-	// found no dataset at the prefix as path.Join cleaned it that could own
-	// the key (markCompactedAncestors, #2689). ancestorErr, with ancestorKey
+	// which that version names with its SHA-256, and the read that loaded
+	// that version found no dataset at the prefix as path.Join cleaned it
+	// that could own the key (markCompactedAncestors, #2689). Every reader
+	// checks such a file against its SHA-256, with verification off too
+	// (#2689 review round 5). ancestorErr, with ancestorKey
 	// false, is why such a read couldn't tell: the key is read under the
 	// prefix as typed. MergeChain keeps both, as it keeps the version's other
 	// fields of the entry. Not serialized.

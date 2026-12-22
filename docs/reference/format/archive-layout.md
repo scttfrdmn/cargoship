@@ -174,14 +174,25 @@ direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
 prefix names the files of the versions it merged there too, each under its own
 version's upload ID: its dataset's first version, and every version between
 that one and itself, as a prune that keeps only the newest of several syncs
-merges. Since v0.55.0 they are read there when no upload's manifest is stored
-under the cleaned prefix, nor under it with a leading slash (`/x/y/uploads/` and `/x/y//uploads/`, where a
-release before v0.44.0 stored a dataset at `s3://b//x/y`, whose new chunks a
-balance since then writes under `x/y/uploads/`), and under the prefix as typed
-otherwise, where nothing was stored, so a manifest written under `x//y` can't
-name the objects of a dataset stored at `x/y` or `s3://b//x/y`
-([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). When the
-listing that decides this fails, as it does for a role whose `s3:ListBucket`
+merges. Since v0.55.0 such a file is read there when its entry records the
+SHA-256 of its bytes, and every reader checks what it reads there against it,
+with `--no-verify` too: restore, browse, download, `restore jobs download`,
+shell's `get`, `cat` and `head`, and `verify` and `verify --deep`. Restore keeps
+the file in a temporary file until it is checked, so one that doesn't match
+leaves nothing at the destination
+([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). The checksum,
+not the location, binds the file to the dataset: no listing can tell whether a
+dataset stored at the cleaned prefix owns it, since one synced to `x/./y` or
+`x///y` keeps its manifests under that spelling, and an upload that hasn't
+saved its first manifest has none. A manifest written under `x//y` by someone
+who can't read the file can't record its SHA-256, which no ETag gives; someone
+who can read it could copy its bytes under `x//y` anyway. A file whose entry
+records no SHA-256 is read under the prefix as typed, where nothing was stored.
+As a first filter, such a file is also read under the prefix as typed when an
+upload's manifest is stored under the cleaned prefix, or under it with a
+leading slash (`/x/y/uploads/` and `/x/y//uploads/`, where a release before
+v0.44.0 stored a dataset at `s3://b//x/y`, whose new chunks a balance since
+then writes under `x/y/uploads/`). When the listing that decides this fails, as it does for a role whose `s3:ListBucket`
 covers only `x//y`, such a file is read under the prefix as typed, and
 restore, browse, verify, download, `restore jobs download` and shell's `get` and
 `cat` refuse it before they read anything, naming the listing and the

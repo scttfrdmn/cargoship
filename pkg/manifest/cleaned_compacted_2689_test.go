@@ -3,6 +3,8 @@ package manifest
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -20,13 +22,25 @@ import (
 // compacted2689 returns the version a prune before v0.52.0 compacted under
 // x//y: upload v2 of the dataset whose root is v1, a full version with no
 // parent, naming the root's data.bin where the direct uploader before #2052
-// stored it, under x/y, and its own notes.txt under x/y too.
+// stored it, under x/y, and its own notes.txt under x/y too, each with the
+// SHA-256 of its bytes (body2689).
 func compacted2689() *Manifest {
 	return &Manifest{Version: "2.2", UploadID: "v2", DatasetID: "v1", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
-		Files: []FileEntry{
-			{Path: "/src/data.bin", S3Key: "x/y/uploads/v1/files/data.bin"},
-			{Path: "/src/notes.txt", S3Key: "x/y/uploads/v2/files/notes.txt"},
+		ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
+			fileOf2689("/src/data.bin", "x/y/uploads/v1/files/data.bin"),
+			fileOf2689("/src/notes.txt", "x/y/uploads/v2/files/notes.txt"),
 		}}
+}
+
+// body2689 is the content of the file at path in the manifests of
+// compacted2689 and pruned2689.
+func body2689(path string) string { return "cargoship-test 2689 " + path + "\n" }
+
+// fileOf2689 is the entry of the file at path, stored at key, with its size
+// and the SHA-256 of its content (body2689).
+func fileOf2689(path, key string) FileEntry {
+	sum := sha256.Sum256([]byte(body2689(path)))
+	return FileEntry{Path: path, S3Key: key, Size: int64(len(body2689(path))), Checksum: hex.EncodeToString(sum[:])}
 }
 
 // TestCompactedAncestorKey pins which entries #2689 reads where the upload
@@ -196,10 +210,10 @@ func TestMarkCompactedAncestors(t *testing.T) {
 // review round 4). It is v0.51.1's cleaned-direct-compacted-head fixture's.
 func pruned2689() *Manifest {
 	return &Manifest{Version: "2.3", UploadID: "v3", DatasetID: "v1", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
-		Files: []FileEntry{
-			{Path: "/src/data.bin", S3Key: "x/y/uploads/v1/files/data.bin"},
-			{Path: "/src/notes.txt", S3Key: "x/y/uploads/v2/files/notes.txt"},
-			{Path: "/src/more.txt", S3Key: "x/y/uploads/v3/files/more.txt"},
+		ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
+			fileOf2689("/src/data.bin", "x/y/uploads/v1/files/data.bin"),
+			fileOf2689("/src/notes.txt", "x/y/uploads/v2/files/notes.txt"),
+			fileOf2689("/src/more.txt", "x/y/uploads/v3/files/more.txt"),
 		}}
 }
 

@@ -218,3 +218,32 @@ func TestPrunedMergedFile(t *testing.T) {
 	}
 	assert.False(t, prunedMergedFile(&manifest.PrunePlan{})("x/y/uploads/v1/files/data.bin"), "no pruned version")
 }
+
+// TestPrintMergedFiles pins what plain verify says of the files a prune
+// before v0.52.0 merged into a version from other uploads, which it reads
+// and checks against their SHA-256 (#2689 review round 5): that they match,
+// or which don't, and why, and that the verify fails. A version with none
+// says nothing of them.
+func TestPrintMergedFiles(t *testing.T) {
+	var out bytes.Buffer
+	assert.True(t, printMergedFiles(&out, nil))
+	assert.Empty(t, out.String())
+
+	ok := manifest.FileVerifyResult{Path: "/src/data.bin", Status: manifest.ChunkVerifyOK}
+	assert.True(t, printMergedFiles(&out, []manifest.FileVerifyResult{ok, ok}))
+	assert.Equal(t, "✅ Merged files: the 2 files a prune before v0.52.0 merged into this version from other uploads "+
+		"were read, and match their SHA-256\n\n", out.String())
+
+	out.Reset()
+	bad := manifest.FileVerifyResult{Path: "/src/notes.txt", Status: manifest.ChunkVerifyMismatch,
+		Detail: "stored bytes do not match the per-file checksum recorded at upload"}
+	gone := manifest.FileVerifyResult{Path: "/src/more.txt", Status: manifest.ChunkVerifyMissing,
+		Detail: "object x/y/uploads/v2/files/more.txt could not be fetched: NoSuchKey"}
+	assert.False(t, printMergedFiles(&out, []manifest.FileVerifyResult{ok, bad, gone}))
+	for _, want := range []string{"❌ Merged files: 2 of the 3 files a prune before v0.52.0 merged",
+		"restore refuses them, with --no-verify too", "   ✗ /src/notes.txt: " + bad.Detail + "\n",
+		"   ✗ /src/more.txt: " + gone.Detail + "\n"} {
+		assert.Contains(t, out.String(), want)
+	}
+	assert.NotContains(t, out.String(), "/src/data.bin")
+}
