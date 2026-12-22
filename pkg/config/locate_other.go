@@ -26,7 +26,7 @@ func untrustedPath(_ string, _ os.FileInfo) string {
 
 // hardLinks is how many hard links a file has: 1, as CargoShip can't count
 // them here.
-func hardLinks(_ os.FileInfo) uint64 {
+func hardLinks(_ string, _ os.FileInfo) uint64 {
 	return 1
 }
 

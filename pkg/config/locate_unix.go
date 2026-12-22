@@ -275,9 +275,9 @@ func linkOwnerReason(owner int, id identity) string {
 	return "it is a symbolic link " + ownedBy(owner, id) + linkAdvice
 }
 
-// hardLinks is how many hard links the file of which info is what os.Lstat
-// says has.
-func hardLinks(info os.FileInfo) uint64 {
+// hardLinks is how many hard links the file p, of which info is what
+// os.Lstat says, has.
+func hardLinks(_ string, info os.FileInfo) uint64 {
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
 		return uint64(st.Nlink)
 	}

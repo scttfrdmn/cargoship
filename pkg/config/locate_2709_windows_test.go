@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,4 +87,40 @@ func TestLoadConfigFile_ALinkInTheWorkingDirectoryOnWindows(t *testing.T) {
 		_, err = WriteTarget("")
 		assert.ErrorIs(t, err, ErrLinkedConfig)
 	})
+}
+
+// TestRefuseCwdLink_CountsHardLinksOnWindows pins #2709 review round 9, 2:
+// os.Lstat doesn't count hard links on Windows, so hardLinks was 1 always.
+// setup and config --edit wrote through a hard-linked ./.cargoship.yaml,
+// and config --edit didn't say of one made while the editor ran. They are
+// counted on a handle now.
+func TestRefuseCwdLink_CountsHardLinksOnWindows(t *testing.T) {
+	_, cwd := isolate(t)
+	t.Cleanup(UnpinConfigFile)
+	p := filepath.Join(cwd, ".cargoship.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	info, err := os.Lstat(p)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), hardLinks(p, info))
+	require.NoError(t, refuseCwdLink(p))
+
+	e, err := StartConfigEdit("", "")
+	require.NoError(t, err)
+	victim := filepath.Join(t.TempDir(), "victim.yaml")
+	require.NoError(t, os.WriteFile(victim, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	require.NoError(t, os.Remove(p))
+	if err := os.Link(victim, p); err != nil {
+		t.Skipf("hard links unavailable here: %v", err)
+	}
+	info, err = os.Lstat(p)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), hardLinks(p, info))
+	err = refuseCwdLink(p)
+	require.ErrorIs(t, err, ErrLinkedConfig)
+	assert.Contains(t, err.Error(), "has 2 hard links")
+
+	_, err = e.Finish(time.Minute)
+	require.ErrorIs(t, err, ErrLinkedConfig, "a hard link made while the editor ran")
+	assert.Contains(t, err.Error(), "became a link while you edited it")
+	assert.Equal(t, uint64(1), hardLinks(filepath.Join(cwd, "missing.yaml"), nil), "a file it can't open")
 }

@@ -533,7 +533,7 @@ func refuseCwdLink(p string) error {
 		return fmt.Errorf("%w: %s is a symbolic link; edit the file it links to, or name that file with --output "+
 			"(setup) or --file (config --edit)", ErrLinkedConfig, p)
 	}
-	if n := hardLinks(info); n > 1 {
+	if n := hardLinks(p, info); n > 1 {
 		return fmt.Errorf("%w: %s has %d hard links; edit it by another of its names, or replace it with a copy "+
 			"of its own", ErrLinkedConfig, p, n)
 	}

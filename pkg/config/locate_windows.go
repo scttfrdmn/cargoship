@@ -92,11 +92,33 @@ func untrustedPath(p string, _ os.FileInfo) string {
 	return ""
 }
 
-// hardLinks is how many hard links the file of which info is what os.Lstat
-// says has: 1, as os.Lstat doesn't count them on Windows. The search
-// counts them on the open handle (untrustedConfig).
-func hardLinks(_ os.FileInfo) uint64 {
-	return 1
+// hardLinks is how many hard links the file p, of which info is what
+// os.Lstat says, has, counted on a handle (GetFileInformationByHandle), as
+// the search counts them (untrustedConfig). The handle is opened for the
+// file's attributes only, and on the link itself, not what a link links
+// to; where it can't be opened, 1, and the write finds what is wrong.
+//
+// #2709 review round 9, 2: it was 1 always, as os.Lstat doesn't count hard
+// links on Windows, so setup and config --edit wrote through a hard-linked
+// ./.cargoship.yaml, and config --edit didn't say of one made while the
+// editor ran.
+func hardLinks(p string, _ os.FileInfo) uint64 {
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return 1
+	}
+	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return 1
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return 1
+	}
+	return uint64(info.NumberOfLinks)
 }
 
 // handleOwner says who owns the file open as h, as ownerMismatch says it,
