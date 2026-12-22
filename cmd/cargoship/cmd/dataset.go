@@ -27,7 +27,6 @@ import (
 
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
-	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -155,10 +154,12 @@ prune compacts a few more, before it plans and again before it stores: of up
 to three of the objects its compaction names in each upload root, or of each
 version's at the prefix root, and of the object that shows how to store the
 compaction. The compaction reads the chain again before it stores anything,
-and judges it again unless each manifest is the object judged, by its ETag;
-how its data is stored it reads again either way. It is stored under the KMS
-key of the data a read of it judges it by, or, when none of its data is
-under one, the key its manifest is stored under, with that object's
+and judges it again unless each manifest is the object judged, by its ETag:
+only then does it HEAD again what the judgment of the chain HEADs. Either way
+it HEADs again, just before it stores, the objects above: those the
+compaction names, and the one that shows how to store it. It is stored under
+the KMS key of the data a read of it judges it by, or, when none of its data
+is under one, the key its manifest is stored under, with that object's
 algorithm and Bucket Key setting: not the key the manifest's content
 records, which whoever wrote it chose. That data is the compaction's own,
 under its upload's root, which vouches for the older versions' data under
@@ -174,14 +175,15 @@ before it stores anything, in a dry run too, exit 1. The data a compaction
 is judged by is what it names, not what a version superseded. A flag's
 effect is per run, and never launders: the compaction of a chain
 --trust-plaintext-manifest let a version of through, an older one too, is
-stored as that version's manifest was, never under its data's key, so a read
-without the flag refuses it as before. Where that manifest is under the key
-of the compaction's data, or one that can't be shown (data stored over, or a
-HEAD S3 refused), the compaction is stored with SSE-S3; where S3 reports no
-encryption for it, or a HEAD fails otherwise, prune refuses, exit 1, in a dry
-run too. Each object a compaction is judged by is judged by S3's date of it,
-as a version's own data is: one stored over since its version's manifest
-shows no key.
+stored as that version's manifest was, never under a key of its data, so a
+read without the flag refuses it as before; over data under more than one key
+too, which prune refuses without the flag. Where that manifest is under the
+key, or one of the keys, of the compaction's data, or one that can't be shown
+(data stored over, or a HEAD S3 refused), the compaction is stored with
+SSE-S3; where S3 reports no encryption for it, or a HEAD fails otherwise,
+prune refuses, exit 1, in a dry run too. Each object a compaction is judged
+by is judged by S3's date of it, as a version's own data is: one stored over
+since its version's manifest shows no key.
 
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one
@@ -1836,7 +1838,9 @@ func (t pruneTrust) compactionSSE(ctx context.Context, g *manifest.ManifestStora
 // reports no encryption for it, as a store may that reports none: stored as
 // the bucket stores objects by default, the compaction could be under its
 // data's key; and when CompactionKey fails otherwise (the #2638 review,
-// round 6, 2).
+// round 6, 2). Where the chain's data is under more than one key
+// (manifest.CompactionKeysError), the compaction is stored with SSE-S3 when
+// that manifest is under any of them (round 8, 1).
 func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
 	srcs map[string]manifest.ManifestSource, again bool) (manifest.StoredSSE, error) {
 	ids := g.TrustedPlaintext()
@@ -1868,12 +1872,8 @@ func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageG
 		return sse, nil
 	}
 	_, enc, err := compactionKey(ctx, g, merged, again)
-	switch {
-	case errors.Is(err, manifest.ErrCompactionKeys):
-		return sse, nil // no key a read of the compaction trusts it under
-	case keyUnshown(err), err == nil && enc.KMS() && encryption.SameKey(enc.KMSKeyID, sse.KMSKeyID):
-		return manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAes256}, nil
-	case err != nil:
+	stored, err := trustedStoredSSE(sse, enc, err)
+	if err != nil {
 		// The #2638 review, round 6, 2: a HEAD that failed otherwise
 		// (throttled, a 5xx, the run cancelled) shows nothing of the key,
 		// and an SSE-S3 compaction over it, which no flag asked for, would be
@@ -1881,6 +1881,39 @@ func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageG
 		return manifest.StoredSSE{}, fmt.Errorf("--trust-plaintext-manifest let the manifest of upload %s, %s, "+
 			"through, and how to store the compaction so it isn't under the KMS key of its data can't be told: %w",
 			id, at, err)
+	}
+	return stored, nil
+}
+
+// trustedStoredSSE returns how trustedSSE stores a compaction whose trusted
+// manifest is stored as sse, under a KMS key, by what CompactionKey found of
+// its data, enc and err: with SSE-S3 when sse is under the key a read of the
+// compaction judges it by, or that key can't be shown (keyUnshown), and as
+// sse otherwise. err is returned when CompactionKey failed otherwise.
+//
+// The #2638 review, round 8, 1: where the chain's data is under more than one
+// key (manifest.CompactionKeysError), a read of the compaction judges each
+// object by the key the compaction is stored under, so stored under one of
+// them it vouches for the data under it. The compaction of a chain with data
+// under K1 and K2, whose flagged version's manifest is under K1, was stored
+// under K1, and every read after served the files whose data is under K1 with
+// no flag. It is stored with SSE-S3 when sse is under any of them. Round 8,
+// 2: keys are compared by manifest.SameStoredKey, as CompactionKey compares
+// them, so on a store that reports SSE-KMS with no key ID, a manifest under
+// the key of its data is seen to be.
+func trustedStoredSSE(sse manifest.StoredSSE, enc manifest.ObjectEncryption, err error) (manifest.StoredSSE, error) {
+	sseS3 := manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAes256}
+	var keys *manifest.CompactionKeysError
+	switch {
+	case errors.As(err, &keys):
+		if slices.ContainsFunc(keys.Keys, func(k string) bool { return manifest.SameStoredKey(k, sse.KMSKeyID) }) {
+			return sseS3, nil
+		}
+		return sse, nil // no key a read of the compaction trusts it under
+	case keyUnshown(err), err == nil && enc.KMS() && manifest.SameStoredKey(enc.KMSKeyID, sse.KMSKeyID):
+		return sseS3, nil
+	case err != nil:
+		return manifest.StoredSSE{}, err
 	}
 	return sse, nil
 }
@@ -1944,9 +1977,7 @@ func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGu
 		return manifest.StoredSSE{}, fmt.Errorf("read how s3://%s/%s is stored: %w", t.judge.bucket, key, err)
 	}
 	sse := manifest.StoredSSEOf(head)
-	// The #2638 review, round 6, 4: as the guard compares keys, an ARN and
-	// the bare key ID it ends in are one key.
-	if object != "" && (!sse.KMS() || !encryption.SameKey(sse.KMSKeyID, enc.KMSKeyID)) {
+	if storedAgain(object, sse, enc) {
 		return manifest.StoredSSE{}, fmt.Errorf("s3://%s/%s, whose key showed its data's, %s, isn't stored under it "+
 			"now: it was stored again since", t.judge.bucket, key, enc.KMSKeyID)
 	}
@@ -1958,6 +1989,17 @@ func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGu
 		sse.Algorithm = types.ServerSideEncryptionAes256
 	}
 	return sse, nil
+}
+
+// storedAgain reports whether object, the data object whose key, enc, shows
+// how to store a compaction (CompactionKey), is now stored as sse, under
+// another key or outside KMS: stored again since. "" is no such object.
+// Keys are compared as the guard compares them: an ARN and the bare key ID
+// it ends in are one key (the #2638 review, round 6, 4), and so are two a
+// store reports with no key ID (manifest.SameStoredKey, round 8, 2), where
+// encryption.SameKey refused every compaction a prune stores there.
+func storedAgain(object string, sse manifest.StoredSSE, enc manifest.ObjectEncryption) bool {
+	return object != "" && (!sse.KMS() || !manifest.SameStoredKey(sse.KMSKeyID, enc.KMSKeyID))
 }
 
 // manifestStoredAs returns how the manifest of upload id that prune read as

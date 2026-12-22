@@ -102,10 +102,12 @@ prune compacts a few more, before it plans and again before it stores: of up
 to three of the objects its compaction names in each upload root, or of each
 version's at the prefix root, and of the object that shows how to store the
 compaction. The compaction reads the chain again before it stores anything,
-and judges it again unless each manifest is the object judged, by its ETag;
-how its data is stored it reads again either way. It is stored under the KMS
-key of the data a read of it judges it by, or, when none of its data is
-under one, the key its manifest is stored under, with that object's
+and judges it again unless each manifest is the object judged, by its ETag:
+only then does it HEAD again what the judgment of the chain HEADs. Either way
+it HEADs again, just before it stores, the objects above: those the
+compaction names, and the one that shows how to store it. It is stored under
+the KMS key of the data a read of it judges it by, or, when none of its data
+is under one, the key its manifest is stored under, with that object's
 algorithm and Bucket Key setting: not the key the manifest's content
 records, which whoever wrote it chose. That data is the compaction's own,
 under its upload's root, which vouches for the older versions' data under
@@ -121,14 +123,15 @@ before it stores anything, in a dry run too, exit 1. The data a compaction
 is judged by is what it names, not what a version superseded. A flag's
 effect is per run, and never launders: the compaction of a chain
 --trust-plaintext-manifest let a version of through, an older one too, is
-stored as that version's manifest was, never under its data's key, so a read
-without the flag refuses it as before. Where that manifest is under the key
-of the compaction's data, or one that can't be shown (data stored over, or a
-HEAD S3 refused), the compaction is stored with SSE-S3; where S3 reports no
-encryption for it, or a HEAD fails otherwise, prune refuses, exit 1, in a dry
-run too. Each object a compaction is judged by is judged by S3's date of it,
-as a version's own data is: one stored over since its version's manifest
-shows no key.
+stored as that version's manifest was, never under a key of its data, so a
+read without the flag refuses it as before; over data under more than one key
+too, which prune refuses without the flag. Where that manifest is under the
+key, or one of the keys, of the compaction's data, or one that can't be shown
+(data stored over, or a HEAD S3 refused), the compaction is stored with
+SSE-S3; where S3 reports no encryption for it, or a HEAD fails otherwise,
+prune refuses, exit 1, in a dry run too. Each object a compaction is judged
+by is judged by S3's date of it, as a version's own data is: one stored over
+since its version's manifest shows no key.
 
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one

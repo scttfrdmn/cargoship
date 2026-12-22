@@ -18,6 +18,32 @@ import (
 // none of it (#2638 review).
 var ErrCompactionKeys = errors.New("its compaction would vouch for none of the data it names, which is under more than one KMS key")
 
+// CompactionKeysError is CompactionKey's error when the data of the chain is
+// under more than one KMS key (ErrCompactionKeys, which it wraps). Keys are
+// those keys, as S3 reported the first object found under each: a caller
+// that stores the compaction under another object's key compares that key
+// with each (the #2638 review, round 8, 1).
+type CompactionKeysError struct {
+	Keys []string
+	msg  string
+}
+
+// Error returns the error's message, which names an object under each key.
+func (e *CompactionKeysError) Error() string { return e.msg }
+
+// Unwrap returns ErrCompactionKeys.
+func (e *CompactionKeysError) Unwrap() error { return ErrCompactionKeys }
+
+// SameStoredKey reports whether a and b, the KMS key IDs S3 reported two
+// objects stored under, name one key: as encryption.SameKey compares them,
+// or both empty (the #2638 review, round 8, 2). encryption.SameKey takes an
+// empty ID for no key, so on a store that reports SSE-KMS with no key ID,
+// two objects under it were under two keys, and a check of a key against
+// another always failed.
+func SameStoredKey(a, b string) bool {
+	return a == "" && b == "" || encryption.SameKey(a, b)
+}
+
 // CompactionKey returns how merged, the compaction of the chain the guard
 // judged, is to be stored for a read of it to judge it as the chain was
 // judged (#2638 review): object, a data object under a KMS key, and enc, how
@@ -35,7 +61,7 @@ var ErrCompactionKeys = errors.New("its compaction would vouch for none of the d
 // names none, vouches for nothing, and a read judges each object it reads
 // under a KMS key by the key the compaction is stored under. So the data it
 // names must then be under one key, and object is the first found; under
-// more than one, err wraps ErrCompactionKeys and names them. DataKey alone,
+// more than one, err is a CompactionKeysError, which names them. DataKey alone,
 // the newest version's key, stored the compaction of a deletion-only version
 // over data under K1 and K2 under K2, and a read of it refused the data under
 // K1. That data is what the compaction names, as many objects of each upload
@@ -114,9 +140,7 @@ func (g *ManifestStorageGuard) compactionKey(ctx context.Context, merged *Manife
 	}
 	var found []keyed
 	add := func(id, key string, e ObjectEncryption) {
-		if !slices.ContainsFunc(found, func(k keyed) bool {
-			return encryption.SameKey(k.enc.KMSKeyID, e.KMSKeyID) || k.enc.KMSKeyID == "" && e.KMSKeyID == ""
-		}) {
+		if !slices.ContainsFunc(found, func(k keyed) bool { return SameStoredKey(k.enc.KMSKeyID, e.KMSKeyID) }) {
 			found = append(found, keyed{id: id, key: key, enc: e})
 		}
 	}
@@ -179,13 +203,15 @@ func (g *ManifestStorageGuard) compactionKey(ctx context.Context, merged *Manife
 	case 1:
 		return found[0].key, found[0].enc, nil
 	}
-	names := make([]string, 0, len(found))
+	names, keys := make([]string, 0, len(found)), make([]string, 0, len(found))
 	for _, k := range found {
 		names = append(names, fmt.Sprintf("s3://%s/%s, of upload %s, under %s", g.bucket, k.key, k.id, k.enc.KMSKeyID))
+		keys = append(keys, k.enc.KMSKeyID)
 	}
-	return "", ObjectEncryption{}, fmt.Errorf("%w: none of what it names under upload %s's own root is under a KMS key, "+
-		"so a read of it judges each object under one by the key it is stored under, and the version chain's data is "+
-		"under %d: %s", ErrCompactionKeys, newest.id, len(found), strings.Join(names, "; "))
+	return "", ObjectEncryption{}, &CompactionKeysError{Keys: keys, msg: fmt.Sprintf("%v: none of what it names under "+
+		"upload %s's own root is under a KMS key, so a read of it judges each object under one by the key it is "+
+		"stored under, and the version chain's data is under %d: %s", ErrCompactionKeys, newest.id, len(found),
+		strings.Join(names, "; "))}
 }
 
 // judgedBy returns the place in the chain of the version data object key, one

@@ -652,9 +652,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   under the dataset's key, with the operator's credentials, and deleted those
   files' data for good. Readers then trusted the compaction, so `verify --deep`
   passed. The compaction reads the chain again before it stores anything, and
-  judges it again unless each manifest is the object judged, by its ETag. It
-  reads how its data is stored again either way, so data stored over after the
-  plan is judged as it is then. It
+  judges it again unless each manifest is the object judged, by its ETag: only
+  then does it read again the objects the judgment of the chain reads. Either
+  way, just before it stores, it reads again how these are stored: the objects
+  the compaction names whose key it reads (up to three in each upload root, and
+  each version's at the prefix root), and the one that shows how to store it,
+  so data stored over after the plan is judged as it is then. It
   is stored under the KMS key of the data a read of it judges it
   by, or, when none of its data is under one, the key its manifest is stored
   under, with that object's algorithm (`aws:kms:dsse` too) and Bucket Key
@@ -681,10 +684,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   `--trust-plaintext-manifest` prunes such a chain anyway. A flag's effect is
   per run, and never launders: the compaction it then stores is stored as the
   manifest of the version the flag let through was, an older version's too
-  under a genuine head, never under its data's key, so readers still refuse
-  it without the flag. Where that manifest is under the key of the
-  compaction's data, or one that can't be shown (data stored over, or a HEAD
-  S3 refused), the compaction is stored with SSE-S3; where S3 reports no
+  under a genuine head, never under a key of its data, so readers still refuse
+  it without the flag; over data under more than one key too, which prune
+  refuses without the flag. Where that manifest is under the key, or one of
+  the keys, of the compaction's data, or one that can't be shown (data stored
+  over, or a HEAD S3 refused), the compaction is stored with SSE-S3; where S3
+  reports no
   encryption for it, or a HEAD fails otherwise, prune refuses. Pass the
   flag only once you know the manifest is genuine.
 - **A plaintext version over an encrypted one.** Since

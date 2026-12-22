@@ -3870,7 +3870,6 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 // sample, and only the bucket's controls close it (#2569).
 func (g *ManifestStorageGuard) otherKeysOf(ctx context.Context, k int, o *ownData) ([]ownData, error) {
 	var others []ownData
-	sameKey := func(a, b string) bool { return encryption.SameKey(a, b) || a == "" && b == "" }
 	for _, key := range g.chain.versions[k].own {
 		at, out, err := g.headData(ctx, key)
 		switch {
@@ -3894,8 +3893,8 @@ func (g *ManifestStorageGuard) otherKeysOf(ctx context.Context, k int, o *ownDat
 			}
 			continue
 		}
-		if sameKey(enc.KMSKeyID, o.enc.KMSKeyID) ||
-			slices.ContainsFunc(others, func(x ownData) bool { return sameKey(x.enc.KMSKeyID, enc.KMSKeyID) }) {
+		if SameStoredKey(enc.KMSKeyID, o.enc.KMSKeyID) ||
+			slices.ContainsFunc(others, func(x ownData) bool { return SameStoredKey(x.enc.KMSKeyID, enc.KMSKeyID) }) {
 			continue
 		}
 		switch over, err := g.storedOver(ctx, k, at, stored, enc); {
