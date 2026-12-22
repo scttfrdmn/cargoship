@@ -116,3 +116,30 @@ func TestModeReason(t *testing.T) {
 		modeReason(0o664, 501, 501))
 	assert.Contains(t, modeReason(0o602, 501, 501), "(mode 0602)")
 }
+
+// TestResolveConfigFile_AWorkingDirectoryItCantSearch pins #2709 review
+// round 6, 3: in a working directory the user can't search (no x bit), the
+// Lstat of each candidate fails, and each counted as a file found and
+// skipped, so every command there warned twice, "skipping …: CargoShip
+// can't check its owner". Nothing can be read there, as v0.54.0's
+// fileExists had it: no file is found, and nothing is said.
+func TestResolveConfigFile_AWorkingDirectoryItCantSearch(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches any directory")
+	}
+	_, cwd := isolate(t)
+	touch(t, filepath.Join(cwd, ".cargoship.yaml"))
+	require.NoError(t, os.Chmod(cwd, 0o600))
+	t.Cleanup(func() { _ = os.Chmod(cwd, 0o700) })
+	_, err := os.Lstat(".cargoship.yaml")
+	require.ErrorIs(t, err, os.ErrPermission, "the directory can't be searched")
+
+	got, w, err := ResolveConfigFile("")
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.Empty(t, w, "a warning for a directory that can't be searched")
+	cf, w, err := LoadConfigFile("")
+	require.NoError(t, err)
+	assert.Nil(t, cf)
+	assert.Empty(t, w)
+}

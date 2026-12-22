@@ -392,11 +392,13 @@ func openCandidate(p string, read bool) (cf *ConfigFile, found bool) {
 // files, linked there by someone else.
 func (s cwdSearch) candidate(p string, read bool) (cf *ConfigFile, reason string, found bool) {
 	link, err := os.Lstat(p)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	if err != nil {
+		// #2709 review round 6, 3: not found, whatever the error, as
+		// v0.54.0's fileExists had it. In a working directory the user
+		// can't search, each candidate's Lstat failed, and counted as a
+		// file found and skipped, so every command there warned twice of
+		// files it can't read anyway: the open fails as the Lstat did.
 		return nil, "", false
-	case err != nil:
-		return nil, fmt.Sprintf("CargoShip can't check its owner (%v)", err), true
 	}
 	isLink := link.Mode()&fs.ModeSymlink != 0
 	flag := cwdOpenFlags | noFollowFlag
