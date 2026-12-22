@@ -104,6 +104,12 @@ func TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles(t *testing.T) {
 			stored: map[string]int64{"files/gone.txt": 9, "files/left.txt": 4, "g.txt": 3, "h/i.txt": 4},
 			warns:  strayBesideV("x/y/uploads/V/g.txt", "1 more object", "2 more objects")},
 		{name: "a file the manifest records beside files/", recorded: "c.txt", want: standard(35, 3)},
+		// A zero-byte folder marker holds no bytes, and no file has an
+		// empty name, so it is passed over.
+		{name: "a folder marker beside files/", stored: map[string]int64{"d/": 0}, want: standard(30, 2)},
+		{name: "the folder marker of the upload's root", stored: map[string]int64{"": 0}, want: standard(30, 2)},
+		{name: "a folder marker beside files/ that holds bytes", stored: map[string]int64{"d/": 3},
+			warns: strayBesideV("x/y/uploads/V/d/", "", "")},
 		{name: "an object beside files/ in an upload root below the upload's own that holds a manifest",
 			stored: map[string]int64{"d/uploads/B/x.txt": 5, "d/uploads/B/manifest.json.gz": 1}, want: standard(30, 2)},
 		{name: "an object beside files/ in a root below the upload's own S3 denies checking",

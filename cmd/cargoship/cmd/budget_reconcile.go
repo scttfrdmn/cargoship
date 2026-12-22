@@ -1590,7 +1590,12 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 		return false
 	}
 	if !strings.HasPrefix(key, k.root) {
-		k.besideFiles(ctx, key)
+		if !folderMarker(strings.TrimSuffix(k.root, "files/"), o) {
+			k.besideFiles(ctx, key)
+		}
+		return false
+	}
+	if folderMarker(k.root, o) {
 		return false
 	}
 	if !manifest.IsCleanedLeftover(k.root, key) {
@@ -1620,6 +1625,22 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 		k.addStray(key)
 	}
 	return false
+}
+
+// folderMarker reports whether o, an object listed under base, is a folder
+// marker, as the S3 console's Create folder and FUSE mounts such as s3fs
+// write: a zero-byte key ending in "/", whose only empty segment is that
+// last one, base itself included. It holds no bytes, so counting it or
+// passing over it can't err, and reconcile passes over it, as before the
+// #2764 review's fourth finding: a hold for one would be a manifest_only no
+// release before gave. No file has an empty name, so beside files/ it isn't
+// one of the upload's either (#2696).
+func folderMarker(base string, o s3types.Object) bool {
+	key := aws.ToString(o.Key)
+	if aws.ToInt64(o.Size) != 0 || !strings.HasSuffix(key, "/") {
+		return false
+	}
+	return key == base || manifest.IsCleanedLeftover(base, strings.TrimSuffix(key, "/"))
 }
 
 // addStray notes key, a stray under files/ (sweptKept).

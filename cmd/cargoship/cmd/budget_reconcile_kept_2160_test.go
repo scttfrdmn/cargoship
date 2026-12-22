@@ -94,8 +94,15 @@ func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *tes
 			warns: oddStrayV("x/y/uploads/V/files/./f.txt", "", true)},
 		{name: "an object with a .. segment there", stored: map[string]int64{"files/d/../f.txt": 3},
 			warns: oddStrayV("x/y/uploads/V/files/d/../f.txt", "", true)},
-		{name: "a folder marker there", stored: map[string]int64{"files/d/": 0},
+		// A zero-byte key ending in "/", whose only empty segment is that
+		// last one, is a folder marker, as the S3 console's Create folder
+		// writes: it holds no bytes, so it is passed over, as before.
+		{name: "a folder marker there", stored: map[string]int64{"files/d/": 0}, want: standard(30, 2)},
+		{name: "the folder marker of files/", stored: map[string]int64{"files/": 0}, want: standard(30, 2)},
+		{name: "a folder marker that holds bytes", stored: map[string]int64{"files/d/": 3},
 			warns: oddStrayV("x/y/uploads/V/files/d/", "", true)},
+		{name: "a zero-byte key with an empty segment before its last", stored: map[string]int64{"files/d//e/": 0},
+			warns: oddStrayV("x/y/uploads/V/files/d//e/", "", true)},
 		{name: "two objects with a . segment there", stored: map[string]int64{"files/./f.txt": 3, "files/./g.txt": 4},
 			warns: oddStrayV("x/y/uploads/V/files/./f.txt", "1 more object", true)},
 		{name: "one with a . segment there, and one the sweep deletes", stored: map[string]int64{"files/./f.txt": 3, "files/gone.txt": 9},
