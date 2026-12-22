@@ -70,3 +70,60 @@ func TestSync_AFullVersionInPlaceOfALegacyChainIsNumberedAfterEveryVersion(t *te
 		"holds, so it is the dataset's HEAD")
 	assert.Empty(t, full.ReplacesManifestID, "the legacy version isn't a head of the dataset: version 3 continues its line")
 }
+
+// TestSync_AFullVersionInPlaceOfAChainNotAllListedContinuesItsDataset pins
+// #2726's review. The chain the sync read can hold a version the listing
+// doesn't: a parent held rooted, which a release before v0.44.0 stored under
+// /x/uploads/<id>/ (#2486), is read there, and no lister walks it. A chain
+// written before #521 records no dataset, so its dataset is told by walking
+// it to its root, and numbering the full version among the listed manifests
+// alone lost the root: the full version started a new dataset, which undid
+// #1642, and a prune could take the old chain for an orphan. It is numbered
+// among the listed manifests and the chain's.
+func TestSync_AFullVersionInPlaceOfAChainNotAllListedContinuesItsDataset(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2705 a\n", "b.txt": "cargoship-test 2705 b\n"})
+	abs, err := filepath.Abs(src)
+	require.NoError(t, err)
+	put := func(key string, m *manifest.Manifest) {
+		t.Helper()
+		for _, rel := range []string{"a.txt", "b.txt"} {
+			m.Files = append(m.Files, manifest.FileEntry{Path: filepath.Join(abs, rel), Size: 1,
+				ModTime: time.Unix(1_600_000_000, 0).UTC(), S3Key: "uploads/" + m.UploadID + "/files/" + rel})
+		}
+		data, err := m.ToJSONCompressed()
+		require.NoError(t, err)
+		_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key),
+			Body: bytes.NewReader(data)})
+		require.NoError(t, err)
+	}
+	// Two versions from before #521, with no dataset or ordinal: the root
+	// held rooted, and the child at the current location.
+	root := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "20200101-rooted01", Bucket: e.bucket,
+		Prefix: "/x", SourcePath: abs, CreatedAt: time.Now().Add(-2 * time.Hour)}
+	put("/x/uploads/"+root.UploadID+"/"+manifest.ManifestFileNameGZ, root)
+	child := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "20200102-child002", Bucket: e.bucket,
+		Prefix: "x", SourcePath: abs, PreviousManifestID: root.UploadID, CreatedAt: time.Now().Add(-time.Hour)}
+	put("x/uploads/"+child.UploadID+"/"+manifest.ManifestFileNameGZ, child)
+	listed, err := manifest.ListAllManifestsWithDecryption(ctx, e.s3, nil, e.bucket, "x")
+	require.NoError(t, err)
+	require.Len(t, listed, 1, "the test needs a root the listing doesn't hold")
+
+	out, err := runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/x", "--region", testRegion)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "#2141", "a full version in place of a chain with a version held rooted")
+	known := map[string]bool{root.UploadID: true, child.UploadID: true}
+	var full *manifest.Manifest
+	for _, k := range finalManifestKeys(t, e) {
+		if id := uploadIDOfManifestKey(k); !known[id] {
+			full, err = manifest.DownloadFromS3(ctx, e.s3, e.bucket, "x", id)
+			require.NoError(t, err)
+		}
+	}
+	require.NotNil(t, full, "the sync stored a version")
+	assert.Empty(t, full.PreviousManifestID, "a full version")
+	assert.Equal(t, root.UploadID, full.DatasetID, "it continues the chain's dataset, told by its root")
+	assert.Equal(t, 2, full.VersionOrdinal, "after the child, which records no ordinal and counts as version 1")
+	assert.Equal(t, child.UploadID, full.ReplacesManifestID, "in place of the child, the dataset's only head")
+}

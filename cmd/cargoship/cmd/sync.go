@@ -370,7 +370,10 @@ version instead.
 						// numbered among every manifest listed, as a --force
 						// version is: a version of the dataset recorded for another
 						// directory isn't in the chain, and can be numbered higher.
-						replaced, stored, replacedDataset = legacy.chain[0], listed, legacy.dataset
+						// #2726 review: and among the chain's, which tell a chain
+						// from before #521 its dataset, and the listing may not
+						// hold, as a parent held rooted (#2486).
+						replaced, stored, replacedDataset = legacy.chain[0], withChain(listed, legacy.chain), legacy.dataset
 						legacyClause = legacy.chainClause()
 					} else {
 						// #1973: the dataset of this directory under another spelling.
@@ -711,11 +714,14 @@ version instead.
 			// listed, for --force and for a full version in place of a chain
 			// of two roots (#1870) or of legacy chunks (#1642) alike. In a
 			// fork it may be another writer's tip, so the full version
-			// records none and continues nothing.
+			// records none and continues nothing. #2726 review: among
+			// stored, which holds every manifest listed and, in place of a
+			// legacy chain, the chain's too (withChain): a version whose
+			// dataset can't be told is taken for another head.
 			var replaces string
 			if id, ord, ok := manifest.NextFullVersion(ctx, replaced, stored); ok {
 				datasetID, versionOrdinal = id, ord
-				if listed != nil && manifest.OnlyHead(ctx, replaced, listed) {
+				if listed != nil && manifest.OnlyHead(ctx, replaced, stored) {
 					replaces = replaced.UploadID
 				}
 			}
@@ -3234,6 +3240,26 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 			listErr: rooted.listErr, rooted: rooted}
 	}
 	return mergedDataset(chain), chain, nil
+}
+
+// withChain returns listed, the manifests a sync listed, with each version of
+// chain, a chain it read, that listed doesn't hold by upload ID (#2726
+// review). A chain read finds a version no lister walks, as a parent held
+// rooted (#2486), and a chain from before #521, which records no dataset, is
+// told its dataset by its root (manifest.DatasetIDOf).
+func withChain(listed, chain []*manifest.Manifest) []*manifest.Manifest {
+	held := make(map[string]bool, len(listed))
+	for _, m := range listed {
+		held[m.UploadID] = true
+	}
+	out := slices.Clip(listed)
+	for _, m := range chain {
+		if !held[m.UploadID] {
+			held[m.UploadID] = true
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // mergedDataset merges chain, newest first, into the dataset it describes.
