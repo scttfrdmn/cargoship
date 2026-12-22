@@ -1416,10 +1416,12 @@ are left out of A's, as `delete` takes them
 ([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)). They are
 counted so only once the run has listed that location. Where S3 denied
 the run the listing of it, as it may another project's, A's listing can't
-tell the nested upload's objects from A's own. The run then counts none of
-A's data there, and neither raises nor cuts A's entries: it skips them as
-`manifest_only`, with the reason `S3 denied listing "<location>", where an
-upload stored inside its root is recorded, …`. They stay as booked until a
+tell the nested upload's objects from A's own. That holds for an upload
+nested deeper, inside one nested in A, too, whatever the run listed between
+them. The run then counts none of A's data there, and neither raises nor
+cuts A's entries: it skips them as `manifest_only`, with the reason `S3
+denied listing "<location>", where an upload stored inside its root is
+recorded, …`. They stay as booked until a
 run lists the location. That run books a deletion of A's own data
 meanwhile from its snapshot, late, which errs high, and growth of it from
 its snapshot on too, as any reconcile books growth, which errs low for as

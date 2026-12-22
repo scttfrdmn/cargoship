@@ -17,20 +17,21 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
-// The #2718 review, round 3: a model of an upload, A, at modelOuter, and an
-// upload stored inside A's root, B, at modelNested, over 80 days of random
-// reconcile runs with --apply, each run's ledger the last one's. It checks
-// what the ledger books for both against what S3 stores, in GB-months of
-// storage and of early deletion (the rest of a minimum, as a charge books
-// it), summed over classes:
+// The #2718 review, rounds 3 and 4: a model of an upload, A, at modelOuter,
+// an upload stored inside A's root, B, at modelNested, and, in half the
+// histories, an upload stored inside B's root, C, at modelDeeper, over 80
+// days of random reconcile runs with --apply, each run's ledger the last
+// one's. It checks what the ledger books for all three against what S3
+// stores, in GB-months of storage and of early deletion (the rest of a
+// minimum, as a charge books it), summed over classes:
 //
 //   - never below it;
 //   - above it only by the documented allowances (modelAllowance): a
 //     change counted from the snapshot of the first run that measures it
-//     (a deletion, a transition, B's deletion), and B's objects counted in
-//     A's entry from the run that counted them there, before B's entry was
-//     recorded, to the run that cuts them, with that cut's early deletion,
-//     booked once.
+//     (a deletion, a transition, a nested upload's deletion), and a nested
+//     upload's objects counted in an outer upload's entry from the run that
+//     counted them there, before the nested upload's entry was recorded, to
+//     the run that cuts them, with that cut's early deletion, booked once.
 //
 // What reconcile can't see before a listing finds it, it doesn't book:
 // data an upload records is billed from its record's Start, and data it
@@ -39,23 +40,32 @@ import (
 // sighting) from the snapshot that first measures it, as the docs say
 // (`resized`, `class_opened`, `adopted`). The model's truth counts them so.
 //
-// A run listing A's location counts what the cmd's lister does
-// (listReconcileLocationCounting): B's objects are left out of A's, in
-// Nested, once B's entry is open and the run has listed its location; while
-// it isn't, they are A's; and where S3 denied the run that location, A is
-// left unmeasured, with no data counted (TestBudgetReconcile_ADeniedNested
-// LocationLeavesTheOuterUploadUnmeasured pins the cmd).
+// A run's listing of an upload's location counts what the cmd's lister does
+// (listReconcileLocationCounting), for each object under the root of an
+// upload nested in the listed one's, at any depth: where S3 denied the run
+// the location of any upload whose root holds it, below the listed one's,
+// the listed upload is left unmeasured, with no data counted; else it is
+// the deepest such upload's whose entry is open and whose location the run
+// listed, in Nested; else the listed upload's own. The cmd's tests pin each:
+// TestBudgetReconcile_ADeniedNestedLocationLeavesTheOuterUploadUnmeasured,
+// and, three levels deep,
+// TestBudgetReconcile_ADeniedUploadNestedTwoDeepLeavesTheOuterUploadUnmeasured.
+// A lister that gave an object to the deepest listed upload before it looked
+// for a denied one below it, as the cmd's did before the #2718 review, round
+// 4, books within the allowances too: the outer entry's cut by C's objects
+// is the same once-only cut, on an earlier run, its reason naming B.
 //
-// A listing counts sizes, so it can't tell a deletion of A's own data from
-// a write beside it of as much: a run between them sees nothing change,
-// and books no early deletion for the deletion. That holds for any upload,
-// nested or not, so the model keeps them apart: a forced run of every
-// project, which S3 denies nothing, measures A between any two of A's
-// changes (a deletion, a write, the lifecycle transition, B's first
-// write). A's own deletions are of its first objects, and come before the
-// transition; nothing written later, or moved to GLACIER_IR, is deleted, as
-// a deletion of those, before their own minimum and after the entry's, is
-// booked no early deletion (the minimum counts from the entry's record).
+// A listing counts sizes, so it can't tell a deletion from a write beside
+// it of as much: a run between them sees nothing change, and books no
+// early deletion for the deletion. That holds for any upload, nested or
+// not, so the model keeps them apart: a forced run of every project, which
+// S3 denies nothing, measures every upload between any two changes of what
+// is stored (a deletion of A's, a write of A's, the lifecycle transition, a
+// nested upload's first write, its deletion). A's own deletions are of its
+// first objects, and come before the transition; nothing written later, or
+// moved to GLACIER_IR, is deleted, as a deletion of those, before their own
+// minimum and after the entry's, is booked no early deletion (the minimum
+// counts from the entry's record).
 //
 // CARGOSHIP_RECONCILE_MODEL_ITERATIONS runs that many histories, from
 // CARGOSHIP_RECONCILE_MODEL_SEED (default 1); -short and the default run
@@ -64,6 +74,7 @@ import (
 const (
 	modelOuter  = "s3://b/nest"
 	modelNested = "s3://b/nest/uploads/A/nested"
+	modelDeeper = "s3://b/nest/uploads/A/nested/uploads/B/deeper"
 	modelMiB    = 1 << 20
 	// modelSkew bounds each uploader's clock against the store's and S3's:
 	// twice the 15 minutes a reconcile waits after a record (MinAge).
@@ -71,7 +82,7 @@ const (
 	modelDefaultIterations = 2000
 )
 
-// modelObject is one object of A's own data, or of B's.
+// modelObject is one object of A's own data, or of a nested upload's.
 type modelObject struct {
 	bytes   int64
 	written time.Time // its LastModified, by S3's clock
@@ -79,16 +90,56 @@ type modelObject struct {
 	class   string    // its class when written
 }
 
+// modelNestedUpload is an upload stored inside another's root: B inside
+// A's, at modelNested, or C inside B's, at modelDeeper.
+type modelNestedUpload struct {
+	id, location string
+	in           string // the upload whose root it is stored inside
+	project      string
+	write        time.Time // when its upload stored its objects; zero for never
+	record       time.Time // when it recorded its entry, by the store's clock
+	skew         time.Duration
+	gone         time.Time // when it was deleted, its manifest too; zero for never
+	objects      []modelObject
+	manifest     int64 // its manifest's size, under the outer roots too
+}
+
+// stored reports whether u's objects are stored at t.
+func (u *modelNestedUpload) stored(t time.Time) bool {
+	return !u.write.IsZero() && u.write.Before(t) && (u.gone.IsZero() || u.gone.After(t))
+}
+
+// bytes is the size of u's data objects.
+func (u *modelNestedUpload) bytes() int64 {
+	var n int64
+	for _, o := range u.objects {
+		n += o.bytes
+	}
+	return n
+}
+
 // modelRun is one reconcile run of the model, with --apply.
 type modelRun struct {
 	at      time.Time
 	project string // "" for every project
 	adopt   bool
-	denied  string // the location S3 denies the run: "", modelNested or modelOuter
-	forced  bool   // a run of every project that measures A between two of A's changes
+	denied  []string // the locations S3 denies the run: only another project's
+	forced  bool     // a run of every project that measures every upload between two changes
 }
 
-// nestModel is one history of A and B.
+// modelMode is the lister the model mirrors: this build's, or one a review
+// found wrong, which a meta-test checks the model catches.
+type modelMode int
+
+const (
+	modelLister modelMode = iota
+	// modelCountDenied counts a nested upload's objects in the outer
+	// upload's where S3 denied its location, as the cmd's lister did before
+	// the #2718 review, round 3.
+	modelCountDenied
+)
+
+// nestModel is one history of A, B, and C.
 type nestModel struct {
 	seed      uint64
 	t0, end   time.Time
@@ -97,13 +148,7 @@ type nestModel struct {
 	skewA     time.Duration // A's uploader's clock, against the store's
 	own       []modelObject // A's own data
 	transfer  time.Time     // when a lifecycle rule moves A's own data to GLACIER_IR; zero for never
-	bProject  string
-	bWrite    time.Time // when B's upload stored its objects
-	bRecord   time.Time // when it recorded its entry, by the store's clock
-	skewB     time.Duration
-	bGone     time.Time // when B was deleted, its manifest too; zero for never
-	bObjects  []modelObject
-	bManifest int64 // its manifest's size, under A's root too
+	nested    []*modelNestedUpload
 	priceAt   time.Time
 	priceK    float64
 	runs      []modelRun
@@ -130,7 +175,7 @@ func modelIterations(t *testing.T) (n int, first uint64) {
 func newNestModel(seed uint64) *nestModel {
 	r := rand.New(rand.NewPCG(seed, 2718))
 	t0 := day(2027, 1, 1)
-	m := &nestModel{seed: seed, t0: t0, end: t0.AddDate(0, 0, 80), bManifest: 20 << 10}
+	m := &nestModel{seed: seed, t0: t0, end: t0.AddDate(0, 0, 80)}
 	skew := func() time.Duration { return time.Duration(r.Int64N(int64(2*modelSkew)+1)) - modelSkew }
 	between := func(from, to time.Time) time.Time {
 		if !to.After(from) {
@@ -138,29 +183,39 @@ func newNestModel(seed uint64) *nestModel {
 		}
 		return from.Add(time.Duration(r.Int64N(int64(to.Sub(from)))))
 	}
+	project := func() string {
+		if r.Float64() < 0.5 {
+			return "q"
+		}
+		return "p"
+	}
 	ia := string(config.StorageClassStandardIA)
-	m.skewA, m.skewB = skew(), skew()
+	m.skewA = skew()
 	m.aRecorded = r.Float64() < 0.7
-	m.bProject = "p"
+	b := &modelNestedUpload{id: "B", location: modelNested, in: "A", project: project(), skew: skew(), manifest: 20 << 10}
+	for range 2 {
+		b.objects = append(b.objects, modelObject{bytes: modelMiB, class: ia})
+	}
+	m.nested = []*modelNestedUpload{b}
+	var c *modelNestedUpload
 	if r.Float64() < 0.5 {
-		m.bProject = "q"
+		c = &modelNestedUpload{id: "C", location: modelDeeper, in: "B", project: project(), skew: skew(), manifest: 12 << 10,
+			objects: []modelObject{{bytes: modelMiB, class: ia}}}
+		m.nested = append(m.nested, c)
 	}
 	for range 4 {
 		m.own = append(m.own, modelObject{bytes: modelMiB, written: t0, class: ia})
 	}
 	m.aRecord = t0.Add(10 * time.Minute)
-	writeB := func(at time.Time) {
-		m.bWrite = at
-		m.bRecord = at.Add(10*time.Minute + time.Duration(r.Int64N(int64(8*time.Hour))))
-		for range 2 {
-			m.bObjects = append(m.bObjects, modelObject{bytes: modelMiB, written: at, class: ia})
-		}
-		if r.Float64() < 0.4 {
-			m.bGone = m.bRecord.Add(24*time.Hour + time.Duration(r.Int64N(int64(20*24*time.Hour))))
+	write := func(u *modelNestedUpload, at time.Time) {
+		u.write = at
+		u.record = at.Add(10*time.Minute + time.Duration(r.Int64N(int64(8*time.Hour))))
+		for i := range u.objects {
+			u.objects[i].written = at
 		}
 	}
 	changesFrom := t0.Add(time.Hour)
-	kinds := []string{"b"}
+	var kinds []string
 	if !m.aRecorded {
 		// A run that records A's first sighting, then one that adopts it.
 		// B may store its objects before either: before the sighting, A's
@@ -169,43 +224,69 @@ func newNestModel(seed uint64) *nestModel {
 		adopted := between(sighted.Add(4*time.Hour), sighted.Add(72*time.Hour))
 		switch x := r.Float64(); {
 		case x < 0.25:
-			writeB(between(t0.Add(30*time.Minute), sighted.Add(-30*time.Minute)))
-			kinds = nil
+			write(b, between(t0.Add(30*time.Minute), sighted.Add(-30*time.Minute)))
 		case x < 0.5:
-			writeB(between(sighted.Add(30*time.Minute), adopted.Add(-2*time.Hour)))
-			kinds = nil
+			write(b, between(sighted.Add(30*time.Minute), adopted.Add(-2*time.Hour)))
 		}
 		m.runs = append(m.runs, modelRun{at: sighted, project: "p", forced: true},
 			modelRun{at: adopted, project: "p", adopt: true, forced: true})
 		changesFrom = adopted.Add(time.Hour)
 	}
 
-	// A's changes, in a random order: B's first write, up to two deletions
-	// of A's first objects, a write of A's own, and a transition, after the
-	// deletions. A forced run measures A between each two.
+	// The changes, in a random order: up to two deletions of A's first
+	// objects, a write of A's own, B's first write unless it came before
+	// A's adoption, C's after B's, each nested upload's deletion after its
+	// write, and a transition, last. A forced run measures every upload
+	// between each two.
 	for range r.IntN(3) {
 		kinds = append(kinds, "delete")
 	}
 	if r.Float64() < 0.5 {
 		kinds = append(kinds, "write")
 	}
-	if r.Float64() < 0.4 {
-		kinds = append(kinds, "transfer")
+	if b.write.IsZero() {
+		kinds = append(kinds, "b")
 	}
 	r.Shuffle(len(kinds), func(i, j int) { kinds[i], kinds[j] = kinds[j], kinds[i] })
-	if slices.Contains(kinds, "transfer") {
-		kinds = append(slices.DeleteFunc(kinds, func(k string) bool { return k == "transfer" }), "transfer")
+	after := func(kind, first string) {
+		from := slices.Index(kinds, first) + 1 // 0 where first came before these
+		i := from + r.IntN(len(kinds)-from+1)
+		kinds = slices.Insert(kinds, i, kind)
+	}
+	if c != nil {
+		after("c", "b")
+		if r.Float64() < 0.3 {
+			after("c-gone", "c")
+		}
+	}
+	if r.Float64() < 0.4 {
+		after("b-gone", "b")
+	}
+	if r.Float64() < 0.4 {
+		kinds = append(kinds, "transfer")
 	}
 	at, prev := changesFrom, time.Time{}
 	deleted := 0
 	for _, k := range kinds {
 		at = at.Add(6*time.Hour + time.Duration(r.Int64N(int64(9*24*time.Hour))))
+		switch k {
+		case "b-gone":
+			at = latest(at, b.record.Add(24*time.Hour))
+		case "c-gone":
+			at = latest(at, c.record.Add(24*time.Hour))
+		}
 		if !prev.IsZero() {
 			m.runs = append(m.runs, modelRun{at: between(prev.Add(time.Hour), at.Add(-time.Hour)), forced: true})
 		}
 		switch k {
 		case "b":
-			writeB(at)
+			write(b, at)
+		case "c":
+			write(c, at)
+		case "b-gone":
+			b.gone = at
+		case "c-gone":
+			c.gone = at
 		case "delete":
 			m.own[deleted].gone = at
 			deleted++
@@ -216,18 +297,23 @@ func newNestModel(seed uint64) *nestModel {
 		}
 		prev = at
 	}
+	if m.end.Before(prev.Add(4 * time.Hour)) {
+		m.end = prev.Add(4 * time.Hour)
+	}
 	if r.Float64() < 0.5 {
 		m.priceAt, m.priceK = between(t0, m.end), []float64{0.8, 1.25}[r.IntN(2)]
 	}
-	// Random runs, two near B's record, none within 20 minutes before a
-	// forced run, which would leave A recent then.
+	// Random runs, two near each nested upload's record, none within 20
+	// minutes before a forced run, which would leave an upload recent then.
 	forced := slices.Clone(m.runs)
 	var times []time.Time
 	for range 6 + r.IntN(9) {
 		times = append(times, between(t0.Add(time.Hour), m.end.Add(-3*time.Hour)))
 	}
-	for range 2 {
-		times = append(times, m.bRecord.Add(time.Duration(r.Int64N(int64(100*time.Minute)))-40*time.Minute))
+	for _, u := range m.nested {
+		for range 2 {
+			times = append(times, u.record.Add(time.Duration(r.Int64N(int64(100*time.Minute)))-40*time.Minute))
+		}
 	}
 	for _, at := range times {
 		if at.Before(t0.Add(time.Hour)) || slices.ContainsFunc(forced, func(f modelRun) bool {
@@ -242,13 +328,17 @@ func newNestModel(seed uint64) *nestModel {
 		case x < 0.8:
 			run.project = "p"
 			run.adopt = r.Float64() < 0.3
-			if m.bProject == "q" && r.Float64() < 0.5 {
-				run.denied = modelNested
-			}
 		default:
 			run.project = "q"
 			if r.Float64() < 0.3 {
-				run.denied = modelOuter
+				run.denied = append(run.denied, modelOuter)
+			}
+		}
+		if run.project != "" {
+			for _, u := range m.nested {
+				if u.project != run.project && r.Float64() < 0.5 {
+					run.denied = append(run.denied, u.location)
+				}
 			}
 		}
 		m.runs = append(m.runs, run)
@@ -276,9 +366,36 @@ func (m *nestModel) classAt(o modelObject, t time.Time) string {
 	return o.class
 }
 
-// bStored reports whether B's objects are stored at t.
-func (m *nestModel) bStored(t time.Time) bool {
-	return !m.bWrite.IsZero() && m.bWrite.Before(t) && (m.bGone.IsZero() || m.bGone.After(t))
+// locationOf is upload's location.
+func (m *nestModel) locationOf(upload string) string {
+	if upload == "A" {
+		return modelOuter
+	}
+	for _, u := range m.nested {
+		if u.id == upload {
+			return u.location
+		}
+	}
+	return ""
+}
+
+// chain is the uploads whose roots hold u's objects below outer's, outer's
+// first: [B] for B in A, [B, C] for C in A, [C] for C in B; nil where u
+// isn't stored inside outer's root.
+func (m *nestModel) chain(outer string, u *modelNestedUpload) []*modelNestedUpload {
+	var up []*modelNestedUpload
+	for v := u; ; {
+		up = append(up, v)
+		if v.in == outer {
+			slices.Reverse(up)
+			return up
+		}
+		i := slices.IndexFunc(m.nested, func(x *modelNestedUpload) bool { return x.id == v.in })
+		if i < 0 {
+			return nil
+		}
+		v = m.nested[i]
+	}
 }
 
 // modelEntry is upload's entry as its upload records it, at location.
@@ -313,58 +430,116 @@ func addTo(u *ListedUpload, class string, bytes int64, written time.Time) {
 	u.Newest = latest(u.Newest, written)
 }
 
-// listings is what run's listings find, as the cmd's lister counts them,
-// with the locations S3 denied the run and those it is given. counted is
-// whether A's listing counted B's objects in A's.
-func (m *nestModel) listings(l AccrualLedger, run modelRun, countDenied bool) (ls []ReconcileListing, unlisted, given []string, counted bool) {
+// modelCounted is, by the upload a listing was of, the nested uploads whose
+// objects it counted in its own data.
+type modelCounted map[string]map[string]bool
+
+// listings is what run's listings find, as the cmd's lister (mode) counts
+// them, with the locations S3 denied the run and those it is given, and
+// what each listing counted of a nested upload's objects in the listed
+// upload's.
+func (m *nestModel) listings(l AccrualLedger, run modelRun, mode modelMode) (ls []ReconcileListing, unlisted, given []string,
+	counted modelCounted) {
 	t := run.at
-	aOpen, bOpen := openOf(l, "A", modelOuter), openOf(l, "B", modelNested)
-	if !aOpen {
+	counted = modelCounted{}
+	open := map[string]bool{"A": openOf(l, "A", modelOuter)}
+	for _, u := range m.nested {
+		open[u.id] = openOf(l, u.id, u.location)
+	}
+	denied := func(upload string) bool { return slices.Contains(run.denied, m.locationOf(upload)) }
+	if !open["A"] {
 		given = []string{modelOuter} // --location, to find A
 	}
-	nestedListed := bOpen && run.denied != modelNested
-	if bOpen && !nestedListed {
-		unlisted = append(unlisted, modelNested)
+	listed := map[string]bool{"A": !open["A"] || !denied("A")}
+	for _, u := range m.nested {
+		listed[u.id] = open[u.id] && !denied(u.id)
 	}
-	if aOpen && run.denied == modelOuter {
-		unlisted = append(unlisted, modelOuter)
-	} else {
+	for _, id := range append([]string{"A"}, "B", "C") {
+		if open[id] && denied(id) {
+			unlisted = append(unlisted, m.locationOf(id))
+		}
+	}
+	std := string(config.StorageClassStandard)
+	// list is the listing of outer's location: its own objects, and those
+	// of the uploads nested in its root.
+	list := func(outer string, own ListedUpload, has bool) ReconcileListing {
+		var nested []ListedNested
+		why := ""
+		for _, u := range m.nested {
+			ch := m.chain(outer, u)
+			if ch == nil || !u.stored(t) {
+				continue
+			}
+			var deniedIn, locatedIn *modelNestedUpload
+			for _, v := range ch {
+				if open[v.id] && denied(v.id) && deniedIn == nil {
+					deniedIn = v
+				}
+				if listed[v.id] {
+					locatedIn = v
+				}
+			}
+			switch {
+			case mode == modelLister && deniedIn != nil:
+				if why == "" {
+					why = fmt.Sprintf("S3 denied listing %q, where an upload stored inside its root is recorded", deniedIn.location)
+				}
+				has = true
+				continue
+			case locatedIn != nil:
+				for _, o := range u.objects {
+					nested = append(nested, ListedNested{Upload: locatedIn.id, Location: locatedIn.location, Class: o.class, Bytes: o.bytes})
+				}
+				nested = append(nested, ListedNested{Upload: locatedIn.id, Location: locatedIn.location, Class: std, Bytes: u.manifest})
+				continue
+			}
+			for _, o := range u.objects {
+				addTo(&own, o.class, o.bytes, o.written)
+			}
+			addTo(&own, std, u.manifest, u.write)
+			has = true
+			if counted[outer] == nil {
+				counted[outer] = map[string]bool{}
+			}
+			counted[outer][u.id] = true
+		}
+		up := map[string]ListedUpload{}
+		x := listingAt(m.locationOf(outer), up)
+		switch {
+		case why != "":
+			own.Data, own.Small, own.Nested = nil, nil, nil
+			own.Unmeasured = why
+			delete(counted, outer)
+			up[outer] = own
+		case has:
+			own.Nested = nested
+			up[outer] = own
+		case len(nested) > 0:
+			x.Nested = map[string][]ListedNested{outer: nested}
+		}
+		return x
+	}
+	if listed["A"] {
 		a := ListedUpload{Manifest: true, Newest: m.t0}
 		for _, o := range m.own {
 			if o.stored(t) {
 				addTo(&a, m.classAt(o, t), o.bytes, o.written)
 			}
 		}
-		std := string(config.StorageClassStandard)
-		switch {
-		case !m.bStored(t):
-		case nestedListed:
-			for _, o := range m.bObjects {
-				a.Nested = append(a.Nested, ListedNested{Upload: "B", Location: modelNested, Class: o.class, Bytes: o.bytes})
-			}
-			a.Nested = append(a.Nested, ListedNested{Upload: "B", Location: modelNested, Class: std, Bytes: m.bManifest})
-		case bOpen && !countDenied:
-			a.Data = nil
-			a.Unmeasured = fmt.Sprintf("S3 denied listing %q, where an upload stored inside its root is recorded", modelNested)
-		default:
-			for _, o := range m.bObjects {
-				addTo(&a, o.class, o.bytes, o.written)
-			}
-			addTo(&a, std, m.bManifest, m.bWrite)
-			counted = true
-		}
-		ls = append(ls, listingAt(modelOuter, map[string]ListedUpload{"A": a}))
+		ls = append(ls, list("A", a, true))
 	}
-	if nestedListed {
-		up := map[string]ListedUpload{}
-		if m.bStored(t) {
-			b := ListedUpload{Manifest: true}
-			for _, o := range m.bObjects {
-				addTo(&b, o.class, o.bytes, o.written)
-			}
-			up["B"] = b
+	for _, u := range m.nested {
+		if !listed[u.id] {
+			continue
 		}
-		ls = append(ls, listingAt(modelNested, up))
+		own, has := ListedUpload{}, u.stored(t)
+		if has {
+			own.Manifest = true
+			for _, o := range u.objects {
+				addTo(&own, o.class, o.bytes, o.written)
+			}
+		}
+		ls = append(ls, list(u.id, own, has))
 	}
 	return ls, unlisted, given, counted
 }
@@ -378,51 +553,57 @@ func (m *nestModel) reprice(e *AccrualEntry, at time.Time) (AccrualRate, string)
 	return scaledRate(e.Rate, m.priceK, m.priceAt), ""
 }
 
-// modelSeen is what one run did of A and B.
+// modelSeen is what one run did of A, B, and C.
 type modelSeen struct {
-	run       modelRun
-	aMeasured bool // its listing of A counted A's data, and it reconciled A's entries, or adopted A
-	bMeasured bool
-	counted   bool // and that listing counted B's objects in A's
-	adopted   bool
-	codes     []string
+	run      modelRun
+	measured map[string]bool // its listing of the upload counted its data, and it reconciled its entries, or adopted A
+	counted  modelCounted    // the nested uploads whose objects a listing it measured counted in the listed upload's
+	adopted  bool
+	codes    []string
 }
 
 // play runs m's history: each run's ledger is the last one's, with each
-// upload's entry once it recorded it. countDenied counts B's objects in A's
-// on a run S3 denied B's location, as the cmd's lister did before the #2718
-// review, round 3.
-func (m *nestModel) play(t *testing.T, countDenied bool) (AccrualLedger, []modelSeen) {
+// upload's entry once it recorded it, its listings as mode counts them.
+func (m *nestModel) play(t *testing.T, mode modelMode) (AccrualLedger, []modelSeen) {
 	t.Helper()
 	var l AccrualLedger
 	if m.aRecorded {
 		l.Entries = append(l.Entries, modelEntry("A", "p", modelOuter, 4*modelMiB, 4, m.aRecord.Add(m.skewA)))
 	}
-	bAdded := false
+	added := map[string]bool{}
 	var seen []modelSeen
 	for _, run := range m.runs {
-		if !bAdded && !m.bRecord.IsZero() && m.bRecord.Before(run.at) {
-			l.Entries = append(l.Entries, modelEntry("B", m.bProject, modelNested, 2*modelMiB, 2, m.bRecord.Add(m.skewB)))
-			bAdded = true
+		for _, u := range m.nested {
+			if !added[u.id] && !u.record.IsZero() && u.record.Before(run.at) {
+				l.Entries = append(l.Entries, modelEntry(u.id, u.project, u.location, u.bytes(), int64(len(u.objects)), u.record.Add(u.skew)))
+				added[u.id] = true
+			}
 		}
-		aOpen, bOpen := openOf(l, "A", modelOuter), openOf(l, "B", modelNested)
-		ls, unlisted, given, counted := m.listings(l, run, countDenied)
+		open := map[string]bool{"A": openOf(l, "A", modelOuter)}
+		project := map[string]string{"A": "p"}
+		for _, u := range m.nested {
+			open[u.id], project[u.id] = openOf(l, u.id, u.location), u.project
+		}
+		ls, unlisted, given, counted := m.listings(l, run, mode)
 		req := ReconcileRequest{Project: run.project, At: run.at, MinAge: DefaultReconcileMinAge, Listings: ls, Unlisted: unlisted,
 			Given: given, Adopt: run.adopt}
 		out, rep, err := planReconcile(l, req, testOpen, m.reprice)
 		require.NoError(t, err, "seed %d, run at %s", m.seed, run.at)
 		require.NoError(t, out.Validate(), "seed %d, run at %s", m.seed, run.at)
 		l = out
-		s := modelSeen{run: run}
+		s := modelSeen{run: run, measured: map[string]bool{}, counted: modelCounted{}}
 		skipped := func(upload string) bool {
 			return slices.ContainsFunc(rep.Skipped, func(x ReconcileSkip) bool { return x.UploadID == upload })
 		}
 		s.adopted = slices.ContainsFunc(rep.Changes, func(c ReconcileChange) bool { return c.UploadID == "A" && c.Code == ReconcileAdopted })
-		outerListed := !slices.Contains(unlisted, modelOuter)
-		s.aMeasured = outerListed && (run.project == "" || run.project == "p") && (aOpen && !skipped("A") || s.adopted)
-		s.bMeasured = slices.ContainsFunc(ls, func(x ReconcileListing) bool { return x.Location == modelNested }) &&
-			(run.project == "" || run.project == m.bProject) && bOpen && !skipped("B")
-		s.counted = counted && s.aMeasured
+		for id := range open {
+			listedHere := slices.ContainsFunc(ls, func(x ReconcileListing) bool { return x.Location == m.locationOf(id) })
+			mine := run.project == "" || run.project == project[id]
+			s.measured[id] = listedHere && mine && (open[id] && !skipped(id) || id == "A" && s.adopted)
+			if s.measured[id] {
+				s.counted[id] = counted[id]
+			}
+		}
 		for _, c := range rep.Changes {
 			s.codes = append(s.codes, c.UploadID+":"+string(c.Code))
 		}
@@ -462,32 +643,32 @@ func (m *nestModel) booked(l AccrualLedger) float64 {
 	return total
 }
 
-// aEntry is A's first entry in STANDARD_IA, which stands for A's first
-// objects: its upload's record, or its adoption.
-func aEntry(l AccrualLedger) (AccrualEntry, bool) {
+// firstEntry is upload's first entry in STANDARD_IA, which stands for its
+// first objects: its upload's record, or A's adoption.
+func firstEntry(l AccrualLedger, upload string) (AccrualEntry, bool) {
 	var a AccrualEntry
 	found := false
 	for _, e := range l.Entries {
-		if e.UploadID == "A" && e.listedClass() == string(config.StorageClassStandardIA) && (!found || e.Start.Before(a.Start)) {
+		if e.UploadID == upload && e.listedClass() == string(config.StorageClassStandardIA) && (!found || e.Start.Before(a.Start)) {
 			a, found = e, true
 		}
 	}
 	return a, found
 }
 
-// measuredAfter is the first run of seen after at that measured A (b:
-// B), and m.end where none did.
-func (m *nestModel) measuredAfter(seen []modelSeen, at time.Time, b bool) time.Time {
+// measuredAfter is the first run of seen after at that measured upload,
+// and m.end where none did.
+func (m *nestModel) measuredAfter(seen []modelSeen, at time.Time, upload string) time.Time {
 	for _, s := range seen {
-		if s.run.at.After(at) && (!b && s.aMeasured || b && s.bMeasured) {
+		if s.run.at.After(at) && s.measured[upload] {
 			return s.run.at
 		}
 	}
 	return m.end
 }
 
-// truth is what S3 stores to m.end of A's data and B's, in GB-months, as
-// reconcile can know it (see the model's doc): storage, and the rest of
+// truth is what S3 stores to m.end of A's data, B's and C's, in GB-months,
+// as reconcile can know it (see the model's doc): storage, and the rest of
 // each minimum a deletion or a transition before it ends.
 func (m *nestModel) truth(l AccrualLedger, seen []modelSeen) float64 {
 	var total float64
@@ -499,11 +680,11 @@ func (m *nestModel) truth(l AccrualLedger, seen []modelSeen) float64 {
 			total += gibOf(bytes) * storageMonths(from, to)
 		}
 	}
-	if a, ok := aEntry(l); ok {
+	if a, ok := firstEntry(l, "A"); ok {
 		start, minEnd := a.Start, a.minimumEnd()
 		for _, o := range m.own {
 			if !m.first(o) {
-				span(o.bytes, m.measuredAfter(seen, o.written, false), m.end) // a write of A's own, never deleted
+				span(o.bytes, m.measuredAfter(seen, o.written, "A"), m.end) // a write of A's own, never deleted
 				continue
 			}
 			left := m.end
@@ -512,7 +693,7 @@ func (m *nestModel) truth(l AccrualLedger, seen []modelSeen) float64 {
 			}
 			if !m.transfer.IsZero() && m.transfer.Before(left) {
 				left = m.transfer
-				span(o.bytes, m.measuredAfter(seen, m.transfer, false), m.end) // in GLACIER_IR
+				span(o.bytes, m.measuredAfter(seen, m.transfer, "A"), m.end) // in GLACIER_IR
 			}
 			span(o.bytes, start, left)
 			if left.Before(m.end) {
@@ -520,18 +701,19 @@ func (m *nestModel) truth(l AccrualLedger, seen []modelSeen) float64 {
 			}
 		}
 	}
-	if !m.bRecord.IsZero() {
-		start := m.bRecord.Add(m.skewB)
+	for _, u := range m.nested {
+		if u.record.IsZero() {
+			continue
+		}
+		start := u.record.Add(u.skew)
 		minEnd := start.AddDate(0, 0, pricingfallback.MinStorageDays(config.StorageClassStandardIA))
-		for _, o := range m.bObjects {
-			left := m.end
-			if !m.bGone.IsZero() {
-				left = m.bGone
-			}
-			span(o.bytes, start, left)
-			if left.Before(m.end) {
-				span(o.bytes, left, minEnd)
-			}
+		left := m.end
+		if !u.gone.IsZero() {
+			left = u.gone
+		}
+		span(u.bytes(), start, left)
+		if left.Before(m.end) {
+			span(u.bytes(), left, minEnd)
 		}
 	}
 	return total
@@ -539,9 +721,10 @@ func (m *nestModel) truth(l AccrualLedger, seen []modelSeen) float64 {
 
 // allowance is how far above the truth the documented allowances let the
 // ledger book, in GB-months: each change counted from the snapshot of the
-// first run that measures it, and B's objects counted in A's entry from
-// the run that counted them there, while B's entry wasn't recorded, to the
-// run that cuts them, with that cut's early deletion, once.
+// first run that measures it, and a nested upload's objects counted in an
+// outer upload's entry from the run that counted them there, while the
+// nested upload's entry wasn't recorded, to the run that cuts them, with
+// that cut's early deletion, once.
 func (m *nestModel) allowance(l AccrualLedger, seen []modelSeen) float64 {
 	var total float64
 	span := func(bytes int64, from, to time.Time) {
@@ -552,48 +735,47 @@ func (m *nestModel) allowance(l AccrualLedger, seen []modelSeen) float64 {
 			total += gibOf(bytes) * storageMonths(from, to)
 		}
 	}
-	a, ok := aEntry(l)
 	for _, o := range m.own {
 		if !o.gone.IsZero() {
-			span(o.bytes, o.gone, m.measuredAfter(seen, o.gone, false))
+			span(o.bytes, o.gone, m.measuredAfter(seen, o.gone, "A"))
 		}
 		if m.first(o) && !m.transfer.IsZero() && (o.gone.IsZero() || m.transfer.Before(o.gone)) {
-			span(o.bytes, m.transfer, m.measuredAfter(seen, m.transfer, false))
+			span(o.bytes, m.transfer, m.measuredAfter(seen, m.transfer, "A"))
 		}
 	}
-	if !m.bGone.IsZero() {
-		for _, o := range m.bObjects {
-			span(o.bytes, m.bGone, m.measuredAfter(seen, m.bGone, true))
+	for _, u := range m.nested {
+		if !u.gone.IsZero() {
+			span(u.bytes(), u.gone, m.measuredAfter(seen, u.gone, u.id))
 		}
 	}
-	// The window in which A's entry counted B's objects, before B's entry
-	// was recorded, and the early deletion of its cut.
-	from := -1
-	for i, s := range seen {
-		if s.counted && s.run.at.Before(m.bRecord) {
-			from = i
-			break
+	// Each window in which an outer upload's entry counted a nested
+	// upload's objects, before the nested upload's entry was recorded, and
+	// the early deletion of its cut.
+	for _, outer := range []string{"A", "B"} {
+		e, ok := firstEntry(l, outer)
+		if !ok {
+			continue
 		}
-	}
-	if from >= 0 && ok {
-		start := seen[from].run.at
-		if seen[from].adopted {
-			start = a.Start // adopted from its first sighting
-		}
-		cut := m.end
-		for _, s := range seen[from+1:] {
-			if s.aMeasured && !s.counted {
-				cut = s.run.at
-				break
+		for _, u := range m.nested {
+			from := slices.IndexFunc(seen, func(s modelSeen) bool { return s.counted[outer][u.id] && s.run.at.Before(u.record) })
+			if from < 0 {
+				continue
 			}
-		}
-		var bytes int64
-		for _, o := range m.bObjects {
-			bytes += o.bytes
-		}
-		span(bytes+m.bManifest, start, cut)
-		if cut.Before(m.end) {
-			span(bytes, cut, a.minimumEnd())
+			start := seen[from].run.at
+			if outer == "A" && seen[from].adopted {
+				start = e.Start // adopted from its first sighting
+			}
+			cut := m.end
+			for _, s := range seen[from+1:] {
+				if s.measured[outer] && !s.counted[outer][u.id] {
+					cut = s.run.at
+					break
+				}
+			}
+			span(u.bytes()+u.manifest, start, cut)
+			if cut.Before(m.end) {
+				span(u.bytes(), cut, e.minimumEnd())
+			}
 		}
 	}
 	return total
@@ -608,23 +790,26 @@ func (m *nestModel) describe(seen []modelSeen) string {
 		}
 		return t.Sub(m.t0).Round(time.Minute).String()
 	}
-	fmt.Fprintf(&b, "seed %d: A recorded %v (clock %s), B in %q (clock %s): written %s, recorded %s, gone %s; transfer %s; price x%g at %s\n",
-		m.seed, m.aRecorded, m.skewA, m.bProject, m.skewB, at(m.bWrite), at(m.bRecord), at(m.bGone), at(m.transfer), m.priceK, at(m.priceAt))
+	fmt.Fprintf(&b, "seed %d: A recorded %v (clock %s); transfer %s; price x%g at %s\n",
+		m.seed, m.aRecorded, m.skewA, at(m.transfer), m.priceK, at(m.priceAt))
+	for _, u := range m.nested {
+		fmt.Fprintf(&b, "  %s in %s, project %q (clock %s): written %s, recorded %s, gone %s\n",
+			u.id, u.in, u.project, u.skew, at(u.write), at(u.record), at(u.gone))
+	}
 	for _, o := range m.own {
 		fmt.Fprintf(&b, "  A's object written %s, gone %s\n", at(o.written), at(o.gone))
 	}
 	for _, s := range seen {
-		fmt.Fprintf(&b, "  run %s project %q adopt %v denied %q forced %v: A measured %v counted B %v, B measured %v: %s\n",
-			at(s.run.at), s.run.project, s.run.adopt, s.run.denied, s.run.forced, s.aMeasured, s.counted, s.bMeasured,
-			strings.Join(s.codes, ", "))
+		fmt.Fprintf(&b, "  run %s project %q adopt %v denied %q forced %v: measured %v counted %v: %s\n",
+			at(s.run.at), s.run.project, s.run.adopt, s.run.denied, s.run.forced, s.measured, s.counted, strings.Join(s.codes, ", "))
 	}
 	return b.String()
 }
 
 // modelCheck plays m and reports how what it books compares with the truth.
-func modelCheck(t *testing.T, m *nestModel, countDenied bool) (low, high bool, detail string) {
+func modelCheck(t *testing.T, m *nestModel, mode modelMode) (low, high bool, detail string) {
 	t.Helper()
-	l, seen := m.play(t, countDenied)
+	l, seen := m.play(t, mode)
 	booked, truth, allowed := m.booked(l), m.truth(l, seen), m.allowance(l, seen)
 	eps := 1e-9 * math.Max(1, truth)
 	excess := booked - truth
@@ -633,13 +818,13 @@ func modelCheck(t *testing.T, m *nestModel, countDenied bool) (low, high bool, d
 }
 
 // TestReconcile_ANestedUploadIsNeverBookedLow is the model (see above): no
-// history books A and B below what S3 stores, or above it beyond the
+// history books A, B, and C below what S3 stores, or above it beyond the
 // documented allowances.
 func TestReconcile_ANestedUploadIsNeverBookedLow(t *testing.T) {
 	n, first := modelIterations(t)
 	for seed := first; seed < first+uint64(n); seed++ {
 		m := newNestModel(seed)
-		low, high, detail := modelCheck(t, m, false)
+		low, high, detail := modelCheck(t, m, modelLister)
 		if low {
 			t.Errorf("booked below the truth:\n%s", detail)
 		}
@@ -656,7 +841,7 @@ func TestReconcile_ANestedUploadIsNeverBookedLow(t *testing.T) {
 // it again, booked deleted with its early deletion.
 func TestReconcile_TheModelCatchesADeniedNestedListingCountedInTheOuter(t *testing.T) {
 	for seed := uint64(1); seed <= modelDefaultIterations; seed++ {
-		if _, high, _ := modelCheck(t, newNestModel(seed), true); high {
+		if _, high, _ := modelCheck(t, newNestModel(seed), modelCountDenied); high {
 			return
 		}
 	}

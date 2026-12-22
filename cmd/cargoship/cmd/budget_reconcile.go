@@ -733,7 +733,12 @@ func setOf(ss []string) map[string]bool {
 // run neither raises its entries nor cuts them. Its listing can't tell
 // that upload's objects from its own, and counted in its, they raised its
 // entry on every run S3 denied that listing, and the next run that listed
-// it cut it again, booked deleted with its early deletion each time.
+// it cut it again, booked deleted with its early deletion each time. Round
+// 4: so is one whose root holds an object of an upload nested deeper than
+// one the run listed, C inside B inside A. The object went to B, the
+// deepest upload located, and cut A's entry on a run that left B
+// unmeasured, since B's root holds C's object, and so counted C's in no
+// entry it measured; the cut's reason named B.
 //
 // #2110, item 4: not under a prefix that cleans to the bucket root, as x/..
 // and . do, which manifest.CleanedPrefix names no root for. A direct upload
@@ -765,13 +770,16 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 			if !ok {
 				return
 			}
+			// Round 4: a denied location below id's is looked for before the
+			// deepest located upload, so an upload nested in one the run
+			// listed leaves id unmeasured too.
+			if loc, ok := unlistedWithin(aws.ToString(o.Key), lp, id, unlisted); ok && denied[id] == "" {
+				denied[id] = loc
+			}
 			if in, ok := nestedElsewhere(aws.ToString(o.Key), lp, id, located); ok {
 				nested[id] = append(nested[id], cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
 					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size)})
 				return
-			}
-			if loc, ok := unlistedWithin(aws.ToString(o.Key), lp, id, unlisted); ok && denied[id] == "" {
-				denied[id] = loc
 			}
 			u := uploads[id]
 			switch {
