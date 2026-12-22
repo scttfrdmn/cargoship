@@ -28,22 +28,34 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 	// another is the manifest of another upload, stored in the rooted root:
 	// #2656, the listing shows what is there is that upload's.
 	const another = root + "manifest.json"
-	// manifestAs is a manifest of upload id that records prefix.
-	manifestAs := func(id, prefix string) []byte {
+	// fileBytes is the file a.txt, as a direct upload stored it under the
+	// root, and file its key there.
+	fileBytes := []byte("cargoship-test 2713 a.txt")
+	const file = root + "files/a.txt"
+	// manifestRecording is a manifest of upload id that records prefix and
+	// its file a.txt as f records it, at its key under the root.
+	manifestRecording := func(id, prefix string, f manifest.FileEntry) []byte {
 		t.Helper()
 		// #2141 (c) review: a manifest that records x//y names its file under
 		// x/y/uploads/V/, where such an upload stored it. One that named it
 		// under the rooted root would be held by what is there.
-		key := root + "files/a.txt"
+		f.Path, f.S3Key = "/src/a.txt", file
 		if !manifest.IsRootedPrefix(prefix) {
-			key = strings.TrimPrefix(key, "/")
+			f.S3Key = strings.TrimPrefix(f.S3Key, "/")
 		}
 		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src",
-			TotalFiles: 1, Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: key, Size: 1}}}
+			TotalFiles: 1, ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256, Files: []manifest.FileEntry{f}}
 		data, err := m.ToJSON()
 		require.NoError(t, err)
 		return data
 	}
+	// manifestAs is a manifest of upload id that records prefix, and a.txt
+	// as fileBytes: a copy of it, stored there, holds it (#2713 review).
+	manifestAs := func(id, prefix string) []byte {
+		t.Helper()
+		return manifestRecording(id, prefix, manifest.FileEntry{Size: int64(len(fileBytes)), Checksum: sha256Hex2713(fileBytes)})
+	}
+	vBytes := []byte("cargoship-test 2713 V's a.txt")
 	manifestOf := func(prefix string) []byte {
 		t.Helper()
 		return manifestAs("V", prefix)
@@ -73,7 +85,31 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		// whose root it is, "/x/y" for /x/y/uploads/V/.
 		{name: "an upload that records x//y: another's objects there", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", another},
-			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), another: manifestAs("A", "/x/y")}, gets: true},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), another: manifestAs("A", "/x/y"),
+				file: fileBytes}, gets: true},
+		// #2713 review: a key alone shows nothing. Another upload's manifest
+		// there shows V's file its own only at the size, and the ETag where
+		// it records one, the listing shows, and a checksum its bytes match.
+		{name: "an upload that records x//y, and another's manifest there that names its file at another size", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", file, another},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: vBytes,
+				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes)) + 1, Checksum: sha256Hex2713(vBytes)})},
+			gets: true,
+			want: []string{"aren't named by the manifest of another upload stored there (s3://b//x/y/uploads/V/manifest.json, of " +
+				"upload A), at the size the listing shows", "(s3://b/" + file + ")", "Nothing was deleted"}},
+		{name: "an upload that records x//y, and another's manifest there that names its file recording no checksum", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", file, another},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: vBytes,
+				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes))})},
+			gets: true,
+			want: []string{"the manifest of upload A names s3://b/" + file + ", but records no checksum of it", "Nothing was deleted"}},
+		{name: "an upload that records x//y, and another's manifest there that names its file with another checksum",
+			sweep:  "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", file, another},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), file: vBytes,
+				another: manifestRecording("A", "/x/y", manifest.FileEntry{Size: int64(len(vBytes)), Checksum: sha256Hex2713(fileBytes)})},
+			gets: true,
+			want: []string{"at the size the listing shows and a checksum their bytes match", "(s3://b/" + file + ")"}},
 		{name: "an upload that records x//y, and a manifest there that records /x//y", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt", another},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y"), another: manifestAs("A", "/x//y")}, gets: true,
@@ -134,7 +170,8 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		// and an upload that records x/y has nothing of its own there.
 		{name: "a prefix path.Join leaves", sweep: "x/y/",
 			stored: []string{"x/y/uploads/V/manifest.json", root + "files/a.txt", another},
-			bodies: map[string][]byte{"x/y/uploads/V/manifest.json": manifestOf("x/y"), another: manifestAs("A", "/x/y")}, gets: true},
+			bodies: map[string][]byte{"x/y/uploads/V/manifest.json": manifestOf("x/y"), another: manifestAs("A", "/x/y"),
+				file: fileBytes}, gets: true},
 		{name: "a prefix path.Join leaves, and its own manifest there that records /x/y", sweep: "x/y/",
 			stored: []string{"x/y/uploads/V/manifest.json", root + "files/a.txt", another},
 			bodies: map[string][]byte{"x/y/uploads/V/manifest.json": manifestOf("x/y"), another: manifestOf("/x/y")}, gets: true,
@@ -144,7 +181,11 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeBuckets{deniedPrefixes: map[string]bool{}, bodies: map[string]map[string][]byte{"b": tc.bodies}}
 			for _, k := range tc.stored {
-				f.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+				size := int64(1)
+				if body, ok := tc.bodies[k]; ok {
+					size = int64(len(body)) // #2713 review: as a copy's manifest records it
+				}
+				f.put("b", k, size, s3types.ObjectStorageClassStandard, cleanedAt)
 			}
 			ctx := context.Background()
 			before, err := listObjectsUnder(ctx, f, "b", []string{tc.sweep})

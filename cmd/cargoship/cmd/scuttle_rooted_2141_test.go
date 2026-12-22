@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -78,19 +80,39 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		copied   = "p/uploads/W/manifest.json"
 		copiedP  = "p/uploads/W/manifest.partial.json.gz"
 	)
-	// manifestAsNaming is a manifest of upload id that records prefix and
-	// names chunkKeys.
-	manifestAsNaming := func(id, prefix string, chunkKeys ...string) []byte {
+	// manifestAsRecording is a manifest of upload id that records prefix
+	// and chunks.
+	manifestAsRecording := func(id, prefix string, chunks ...manifest.ChunkEntry) []byte {
 		t.Helper()
 		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src",
-			TotalChunks: len(chunkKeys)}
-		for _, k := range chunkKeys {
-			m.Chunks = append(m.Chunks, manifest.ChunkEntry{S3Key: k, CompressedSize: 1})
-		}
+			TotalChunks: len(chunks), ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256, Chunks: chunks}
 		data, err := m.ToJSON()
 		require.NoError(t, err)
 		return data
 	}
+	// manifestAsNaming is a manifest of upload id that records prefix and
+	// names chunkKeys, each a chunk of chunkBytes: a copy of it, stored
+	// where it names them, holds them (#2713 review).
+	manifestAsNaming := func(id, prefix string, chunkKeys ...string) []byte {
+		t.Helper()
+		var chunks []manifest.ChunkEntry
+		for _, k := range chunkKeys {
+			chunks = append(chunks, manifest.ChunkEntry{S3Key: k, CompressedSize: int64(len(chunkBytes2713)), Checksum: chunkSum2713})
+		}
+		return manifestAsRecording(id, prefix, chunks...)
+	}
+	// withChunk is bodies with the chunk under the rooted root holding
+	// chunkBytes, as a copy of manifestAs's upload stores it there.
+	withChunk := func(bodies map[string][]byte) map[string][]byte {
+		bodies[chunk] = chunkBytes2713
+		return bodies
+	}
+	// vBytes are upload V's own bytes, in its chunk under the rooted root.
+	vBytes := []byte("cargoship-test 2713 V's data")
+	vSum, otherSum := sha256Hex2713(vBytes), sha256Hex2713([]byte("cargoship-test 2713 other bytes"))
+	// predictable is the chunk under the rooted root by the name upload A
+	// gives its first chunk, which a manifest of A read as a copy there names.
+	const predictable = "uploads/A/shard-0/chunk-0.tar.zst"
 	manifestAs := func(id, prefix string) []byte {
 		t.Helper()
 		return manifestAsNaming(id, prefix, "uploads/"+id+"/shard-0/chunk-0.tar.zst")
@@ -113,6 +135,7 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		want      []string
 		notWant   []string
 		notListed []string // prefixes that are never listed
+		notGot    []string // objects that are never read
 	}{
 		{name: "a resume of an upload to s3://b//p", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", chunk, "/p/uploads/V/shard-0/chunk-1.tar.zst"},
@@ -154,7 +177,7 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			stored: []string{sealed, "/p/uploads/V/other-tool.bin"}, bodies: map[string][]byte{sealed: manifestOf("p")}},
 		{name: "an encrypted manifest that records p, and another upload's manifest under the rooted root", sweep: "p/",
 			stored: []string{sealed, chunk, "/p/uploads/V/manifest.json"},
-			bodies: map[string][]byte{sealed: manifestOf("p"), "/p/uploads/V/manifest.json": manifestAs("A", "/p")}},
+			bodies: withChunk(map[string][]byte{sealed: manifestOf("p"), "/p/uploads/V/manifest.json": manifestAs("A", "/p")})},
 		// #2667 review round 5, B9: a manifest of upload V itself there shows
 		// the objects V's, not another upload's.
 		{name: "an encrypted manifest that records p, and its own manifest under the rooted root that records /p", sweep: "p/",
@@ -272,7 +295,8 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		// #2656: another upload's, as the listing shows by its manifest.
 		{name: "an upload that records p: another's objects there", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
-			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": manifestAs("A", "/p")}},
+			bodies: withChunk(map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.json": manifestAs("A", "/p")})},
 		// #2656: a manifest stored again to record p, as anyone who may
 		// PutObject under p can store, over an upload a v0.44.0-v0.51.1
 		// resume split, doesn't show that what is under /p/uploads/V/ is
@@ -285,13 +309,14 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 				"there are shaped as an upload's own, and no other upload's manifest that records its rooted prefix is stored there",
 				"objects are under s3://b//p/uploads/V/", scuttleV}},
 		{name: "a manifest that records p, and another upload's manifest under the rooted root", sweep: "p/",
-			stored:  []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
-			bodies:  map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": manifestAs("A", "/p")},
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: withChunk(map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.json": manifestAs("A", "/p")}),
 			notWant: []string{"upload V"}},
 		{name: "a manifest that records p, and another upload's compressed manifest under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json.gz"},
-			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
-				"/p/uploads/V/manifest.json.gz": gzipped2667(t, manifestAs("A", "/p"))}},
+			bodies: withChunk(map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.json.gz": gzipped2667(t, manifestAs("A", "/p"))})},
 		// #2713: another upload's manifest there shows only the objects it
 		// names another's, read as a copy stored there is (re-keyed to V).
 		// Anyone who may store objects under the prefix can store one that
@@ -308,8 +333,8 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		{name: "a manifest that records p, and another upload's manifest under the rooted root that names one of two chunks",
 			sweep:  "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/shard-0/chunk-1.tar.zst", "/p/uploads/V/manifest.json.gz"},
-			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
-				"/p/uploads/V/manifest.json.gz": gzipped2667(t, manifestAs("A", "/p"))},
+			bodies: withChunk(map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.json.gz": gzipped2667(t, manifestAs("A", "/p"))}),
 			want: []string{"aren't named by the manifest of another upload stored there (s3://b//p/uploads/V/manifest.json.gz, of upload A)",
 				"(s3://b//p/uploads/V/shard-0/chunk-1.tar.zst)", scuttleV},
 			notWant: []string{"s3://b/" + chunk}},
@@ -322,7 +347,46 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		{name: "a manifest that records p, and another upload's manifest under the rooted root that names all but another tool's object",
 			sweep:  "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/other-tool.bin", "/p/uploads/V/manifest.json"},
-			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": manifestAs("A", "/p")}},
+			bodies: withChunk(map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.json": manifestAs("A", "/p")})},
+		// #2713 review: a key alone shows nothing, since an upload names its
+		// objects predictably. Another upload's manifest there that names
+		// V's chunk by the name A gives its first chunk, read as a copy there
+		// is (re-keyed to V), credited it to A, and the scuttle deleted V's
+		// manifest and closed V's entry. It is A's only at the size the
+		// listing shows and a checksum its bytes match.
+		{name: "another upload's manifest under the rooted root that names V's chunk by its name, recording no checksum",
+			sweep:  "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
+				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
+					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes))})},
+			want: []string{"aren't named by the manifest of another upload stored there (s3://b//p/uploads/V/manifest.json, of " +
+				"upload A), at the size the listing shows and a checksum their bytes match", "the manifest of upload A names s3://b/" +
+				chunk + ", but records no checksum of it", "(s3://b/" + chunk + ")", "Nothing was deleted"},
+			notGot: []string{chunk}},
+		{name: "another upload's manifest under the rooted root that names V's chunk by its name, at its size, with another checksum",
+			sweep:  "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
+				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
+					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)), Checksum: otherSum})},
+			want:    []string{"at the size the listing shows and a checksum their bytes match", "(s3://b/" + chunk + ")"},
+			notWant: []string{"records no checksum"}},
+		{name: "another upload's manifest under the rooted root that names V's chunk by its name, at another size", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
+				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
+					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)) + 1, Checksum: vSum})},
+			want:   []string{"at the size the listing shows and a checksum their bytes match", "(s3://b/" + chunk + ")"},
+			notGot: []string{chunk}},
+		{name: "another upload's manifest under the rooted root that names V's chunk by its name, at its size and checksum",
+			sweep:  "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			// The residual: one who may read V's chunk can record its checksum.
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
+				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
+					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)), Checksum: vSum})}},
 		// #2667 review round 5, B9: upload V's own manifest under its rooted
 		// root, which records "/p", shows the objects there V's: that is what
 		// the root holds of an upload a release before v0.44.0 stored for
@@ -372,7 +436,11 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeBuckets{pageSize: 100, deniedPrefixes: map[string]bool{}, bodies: map[string]map[string][]byte{"b": tc.bodies}}
 			for _, k := range tc.stored {
-				f.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+				size := int64(1)
+				if body, ok := tc.bodies[k]; ok {
+					size = int64(len(body)) // #2713 review: as a copy's manifest records it
+				}
+				f.put("b", k, size, s3types.ObjectStorageClassStandard, cleanedAt)
 			}
 			ctx := context.Background()
 			before, err := listObjectsUnder(ctx, f, "b", []string{tc.sweep})
@@ -391,6 +459,9 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			for _, p := range tc.notListed {
 				assert.NotContains(t, f.listed, p, "never listed")
 			}
+			for _, k := range tc.notGot {
+				assert.NotContains(t, f.got, k, "never read")
+			}
 			if tc.want == nil {
 				require.NoError(t, err)
 				return
@@ -404,6 +475,20 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			}
 		})
 	}
+}
+
+// chunkBytes2713 is a chunk a copy of another upload stores under a rooted
+// root, and chunkSum2713 its checksum, as that upload's manifest records it
+// (#2713 review).
+var (
+	chunkBytes2713 = []byte("cargoship-test 2713 a copy's chunk")
+	chunkSum2713   = sha256Hex2713(chunkBytes2713)
+)
+
+// sha256Hex2713 is the SHA-256 of b, in hex, as a manifest records it.
+func sha256Hex2713(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // rootedDeniedLister is f under a role whose s3:ListBucket has the

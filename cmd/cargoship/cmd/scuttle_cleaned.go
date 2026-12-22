@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 
@@ -309,6 +310,9 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 			objects []string // the first keys listed there
 			more    bool     // and more are there
 			listErr error
+			// listed is what the first page of the listing shows of each
+			// object on it (#2713 review).
+			listed map[string]rootedListed
 		}
 		var at []found
 		for _, root := range rootedOrphanRoots(u.prefix, u.id) {
@@ -338,9 +342,13 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 			if len(out.Contents) == 0 {
 				continue
 			}
-			f := found{root: root, more: len(out.Contents) > rootedSweepNamed || aws.ToBool(out.IsTruncated)}
-			for _, o := range out.Contents[:min(len(out.Contents), rootedSweepNamed)] {
-				f.objects = append(f.objects, aws.ToString(o.Key))
+			f := found{root: root, more: len(out.Contents) > rootedSweepNamed || aws.ToBool(out.IsTruncated),
+				listed: map[string]rootedListed{}}
+			for i, o := range out.Contents {
+				if i < rootedSweepNamed {
+					f.objects = append(f.objects, aws.ToString(o.Key))
+				}
+				f.listed[aws.ToString(o.Key)] = rootedListedOf(o)
 			}
 			at = append(at, f)
 		}
@@ -348,8 +356,8 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 			continue
 		}
 		sm := readSweptManifest(ctx, client, read, bucket, listing, u)
-		var named string                // a key the manifest names under a rooted root
-		var unclaimed map[string]string // #2656: by root, why what is there is taken as its own
+		var named string                     // a key the manifest names under a rooted root
+		var unclaimed map[string]rootedClaim // #2656: by root, why what is there is taken as its own
 		if sm.m != nil {
 			named = sweptRootedKey(sm.m, bucket, rootedOrphanRoots(u.prefix, u.id))
 			if named == "" && !recordsRootedPrefix(sm.m, u.prefix) {
@@ -366,14 +374,14 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				// (holdRootedRoots), so the scuttle that closes it judges
 				// the listing alike.
 				// #2713: naming the objects no other upload's manifest
-				// there names.
-				unclaimed = map[string]string{}
+				// there shows are its own.
+				unclaimed = map[string]rootedClaim{}
 				held := at[:0]
 				for _, f := range at {
-					why, named, more := rootedRootUnclaimed(ctx, client, bucket, f.root, f.objects, f.more, f.listErr)
-					if why != "" {
-						unclaimed[f.root] = why
-						f.objects, f.more = named, more
+					c := rootedRootUnclaimed(ctx, client, bucket, f.root, f.objects, f.listed, f.more, f.listErr)
+					if c.why != "" {
+						unclaimed[f.root] = c
+						f.objects, f.more = c.objects, c.more
 						held = append(held, f)
 					}
 				}
@@ -394,9 +402,9 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 					u.id, sm.what, "s3://"+bucket+"/"+sm.key, rooted, sm.err, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			case recordsRootedPrefix(sm.m, u.prefix):
 				why = whose + " " + heldRootedClauseAt(bucket, sm.m.Bucket, sm.m.Prefix, u.id, f.root, f.listErr)
-			case unclaimed[f.root] != "":
+			case unclaimed[f.root].why != "":
 				why = fmt.Sprintf("%s records the prefix %q and names nothing under its rooted roots, but %s, %s", whose,
-					sm.m.Prefix, unclaimed[f.root], unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
+					sm.m.Prefix, unclaimed[f.root].why, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
 			default:
 				why = fmt.Sprintf("%s records the prefix %q but names s3://%s/%s, %s", whose, sm.m.Prefix,
 					bucket, named, unreadRootedFiles(bucket, u.prefix, f.root, f.listErr))
@@ -440,16 +448,68 @@ func isKMSAccessDenied(err error) bool {
 // refuseRootedSweep refuses for it names.
 const rootedSweepNamed = 10
 
-// rootedRootUnclaimed says why the objects listed in root, a rooted root of
-// an upload whose manifest records the prefix as typed and names nothing
-// there, are taken as that upload's own, or "" when the
-// listing shows they aren't (#2656): another upload's manifest, directly in
-// root, names each of them that is shaped as an upload's own object
-// (rootedOwnShaped), or none of them is so shaped, as another tool's isn't.
-// objects are the first keys listed there, and more is whether more are
-// there, which it lists. named, with more, is the objects to name: those
-// objects, or, when another upload's manifest is there, those it doesn't
-// name. listErr is S3 failing that listing, which no manifest stands for
+// rootedListed is what a listing of a rooted root shows of an object there:
+// its size and ETag (#2713 review).
+type rootedListed struct {
+	size int64
+	etag string
+}
+
+// rootedListedOf is o as a listing shows it.
+func rootedListedOf(o s3types.Object) rootedListed {
+	return rootedListed{size: aws.ToInt64(o.Size), etag: aws.ToString(o.ETag)}
+}
+
+// rootedProof is how an object of an upload's own shape in a rooted root
+// stands to the manifests of other uploads stored there (rootedNamedBy).
+type rootedProof int
+
+const (
+	// rootedStray: none of them names it, or what the listing or its bytes
+	// show of it isn't what the one that names it records.
+	rootedStray rootedProof = iota
+	// rootedUnproven: one names it, at the size listed where it records
+	// one, but records no checksum of it, or it can't be read to compare.
+	rootedUnproven
+	// rootedProven: one names it, at the size listed where it records one,
+	// and its bytes match a checksum that one records.
+	rootedProven
+)
+
+// rootedVerdict is rootedNamedBy's verdict on an object there: its proof,
+// and for one rootedUnproven, the upload whose manifest names it (by) and
+// why nothing shows it is that upload's.
+type rootedVerdict struct {
+	proof   rootedProof
+	by, why string
+}
+
+// rootedClaim is what rootedRootUnclaimed finds of a rooted root of an
+// upload whose manifest records the prefix as typed and names nothing there.
+type rootedClaim struct {
+	// why says why objects there are taken as the upload's own, "" when the
+	// listing shows they aren't.
+	why string
+	// objects, the first rootedSweepNamed, and more, whether there are
+	// more, are the objects to name.
+	objects []string
+	more    bool
+	// manifests is each other upload's manifest there, as
+	// "s3://<bucket>/<key>, of upload <id>", and strays and unproven every
+	// object of an upload's own shape there that none shows another's:
+	// rootedStray, and rootedUnproven (#2713 review).
+	manifests, strays, unproven []string
+}
+
+// rootedRootUnclaimed says, in rootedClaim.why, why the objects listed in
+// root, a rooted root of an upload whose manifest records the prefix as
+// typed and names nothing there, are taken as that upload's own, or "" when
+// the listing shows they aren't (#2656): another upload's manifest, directly
+// in root, shows each of them that is shaped as an upload's own object
+// (rootedOwnShaped) another's, or none of them is so shaped, as another
+// tool's isn't. objects are the first keys listed there, listed what the
+// listing shows of each, and more is whether more are there, which it lists.
+// listErr is S3 failing that listing, which no manifest stands for
 // (maintainer decision D1): such a root is held whatever the manifest
 // records.
 //
@@ -469,25 +529,37 @@ const rootedSweepNamed = 10
 // the prefix can store one that names nothing, and a scuttle of the prefix
 // took the upload's chunks there for another's, closed its entry and
 // deleted its manifest, which left them billed with nothing naming them.
-func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, root string, objects []string, more bool,
-	listErr error) (why string, named []string, namedMore bool) {
+// The review: and one that names them, since an upload names its objects
+// predictably (shard-0/chunk-0.tar.zst). So it shows another's only an
+// object it names at the size the listing shows, where it records one, and
+// whose bytes match a checksum it records: evidence one who may store
+// objects but not list or read them can't give. One who may read them too
+// can still give it.
+func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, root string, objects []string,
+	listed map[string]rootedListed, more bool, listErr error) rootedClaim {
 	if listErr != nil {
-		return "no manifest shows what that listing would: anyone who may store objects under the prefix can store one again",
-			objects, more
+		return rootedClaim{why: "no manifest shows what that listing would: anyone who may store objects under the prefix can " +
+			"store one again", objects: objects, more: more}
 	}
 	if more {
-		all, err := listObjectsUnder(ctx, client, bucket, []string{root})
-		if err != nil {
-			return fmt.Sprintf("whose objects are there can't be told: the listing of s3://%s/%s failed (%v)", bucket, root, err),
-				objects, more
+		listed = map[string]rootedListed{}
+		missing, err := listEveryObject(ctx, client, bucket, root, func(o s3types.Object) {
+			listed[aws.ToString(o.Key)] = rootedListedOf(o)
+		})
+		if err == nil && missing {
+			err = errors.New("S3 answers that the bucket doesn't exist")
 		}
-		objects = slices.Sorted(maps.Keys(all))
+		if err != nil {
+			return rootedClaim{why: fmt.Sprintf("whose objects are there can't be told: the listing of s3://%s/%s failed (%v)",
+				bucket, root, err), objects: objects, more: more}
+		}
+		objects = slices.Sorted(maps.Keys(listed))
 	}
 	// A final manifest directly in root, of another ID than root's, that
 	// records the prefix rooted is another upload's, the one stored there;
 	// Holding would find this upload's own under the prefix.
 	var manifests []string // each such manifest, and the upload it records
-	byAnother := map[string]bool{}
+	verdicts := map[string]rootedVerdict{}
 	for _, k := range objects {
 		rel, ok := strings.CutPrefix(k, root)
 		if !ok || rel != manifest.ManifestFileName && rel != manifest.ManifestFileNameGZ {
@@ -498,52 +570,201 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 			continue
 		}
 		manifests = append(manifests, fmt.Sprintf("s3://%s/%s, of upload %s", bucket, k, m.UploadID))
-		byAnother[k] = true
-		maps.Copy(byAnother, rootedNamedBy(m, root))
+		rootedNamedBy(ctx, client, bucket, m, root, listed, verdicts)
 	}
-	unnamed := slices.DeleteFunc(slices.Clone(objects), func(k string) bool { return byAnother[k] })
-	if !slices.ContainsFunc(unnamed, func(k string) bool { return rootedOwnShaped(root, k) }) {
-		return "", nil, false
+	var c rootedClaim
+	var unproven []string // why each unproven object is
+	for _, k := range objects {
+		if !rootedOwnShaped(root, k) {
+			continue
+		}
+		switch v := verdicts[k]; v.proof {
+		case rootedProven:
+		case rootedUnproven:
+			c.unproven = append(c.unproven, k)
+			unproven = append(unproven, fmt.Sprintf("the manifest of upload %s names s3://%s/%s, but %s", v.by, bucket, k, v.why))
+		default:
+			c.strays = append(c.strays, k)
+		}
+	}
+	if len(c.strays)+len(c.unproven) == 0 {
+		return rootedClaim{}
 	}
 	if len(manifests) == 0 {
-		return "objects there are shaped as an upload's own, and no other upload's manifest that records its rooted prefix is " +
-			"stored there, so they are taken as its own: anyone who may store objects under the prefix can store its manifest " +
-			"again to record it", objects[:min(len(objects), rootedSweepNamed)], len(objects) > rootedSweepNamed
+		return rootedClaim{why: "objects there are shaped as an upload's own, and no other upload's manifest that records its " +
+			"rooted prefix is stored there, so they are taken as its own: anyone who may store objects under the prefix can " +
+			"store its manifest again to record it",
+			objects: objects[:min(len(objects), rootedSweepNamed)], more: len(objects) > rootedSweepNamed}
 	}
-	return fmt.Sprintf("objects there shaped as an upload's own aren't named by the manifest of another upload stored there "+
-			"(%s), so they are taken as its own: anyone who may store objects under the prefix can store such a manifest",
-			strings.Join(manifests, "; ")),
-		unnamed[:min(len(unnamed), rootedSweepNamed)], len(unnamed) > rootedSweepNamed
+	c.manifests = manifests
+	c.why = fmt.Sprintf("objects there shaped as an upload's own aren't named by the manifest of another upload stored there "+
+		"(%s), at the size the listing shows and a checksum their bytes match, so they are taken as its own: anyone who may "+
+		"store objects under the prefix can store such a manifest, naming objects by the names an upload gives them",
+		strings.Join(manifests, "; "))
+	if len(unproven) > 0 {
+		c.why += " (" + strings.Join(unproven[:min(len(unproven), rootedSweepNamed)], "; ")
+		if len(unproven) > rootedSweepNamed {
+			c.why += "; and more"
+		}
+		c.why += ")"
+	}
+	named := slices.Concat(c.strays, c.unproven)
+	c.objects, c.more = named[:min(len(named), rootedSweepNamed)], len(named) > rootedSweepNamed
+	return c
 }
 
-// rootedNamedBy is the set of keys m, another upload's manifest stored
-// directly in root (recordsRootedRoot), names there, read as a copy stored
-// there is read: re-keyed to root's upload ID (manifest.RelocateUploadID,
-// as a restore of the root with --allow-relocated reads it), each key
-// resolved under the rooted prefix it records, and at every other key a read
-// may find it at (manifest.ObjectKeys.Alternates). m is changed (#2713).
-func rootedNamedBy(m *manifest.Manifest, root string) map[string]bool {
+// rootedNamedBy judges, in verdicts, each object of an upload's own shape
+// listed in root (listed) that m, another upload's manifest stored directly
+// there (recordsRootedRoot), names, read as a copy stored there is read:
+// re-keyed to root's upload ID (manifest.RelocateUploadID, as a restore of
+// the root with --allow-relocated reads it), each key resolved under the
+// rooted prefix it records, and at every other key a read may find it at
+// (manifest.ObjectKeys.Alternates). An object another entry, or another
+// such manifest, proves better keeps that verdict. m is changed (#2713).
+//
+// The review: a key alone shows nothing, since an upload names its objects
+// predictably. A chunk is judged by its entry (ChunkEntry): the size its
+// writer recorded it wrote (manifest.StoredChunkSize, its CompressedSize)
+// against the size listed, then its bytes against its Checksum, or each
+// frame's (FrameEntry.Checksum), as deep verify proves a chunk
+// (manifest.ProveChunkObject). A direct upload's file is judged by its
+// entry (FileEntry): its Size and, where it records one, its ObjectETag
+// against the listing, then its bytes against its Checksum
+// (manifest.ProveFileObject). A chunked file's key names its chunk, which
+// the chunk's entry judges.
+func rootedNamedBy(ctx context.Context, client reconcileClient, bucket string, m *manifest.Manifest, root string,
+	listed map[string]rootedListed, verdicts map[string]rootedVerdict) {
+	by := m.UploadID
 	_, id := path.Split(strings.TrimSuffix(root, "/"))
 	manifest.RelocateUploadID(m, id)
 	at := manifest.NewObjectKeys(m, m.Prefix)
-	named := map[string]bool{}
-	add := func(k string) {
-		if k == "" {
+	// keysOf is each key a read may find the object at s3Key at that the
+	// listing shows there, of an upload's own shape.
+	keysOf := func(s3Key string) []string {
+		if s3Key == "" {
+			return nil
+		}
+		k := at.Key(s3Key)
+		var found []string
+		for _, c := range append([]string{k}, at.Alternates(k)...) {
+			if _, ok := listed[c]; ok && rootedOwnShaped(root, c) && !slices.Contains(found, c) {
+				found = append(found, c)
+			}
+		}
+		return found
+	}
+	judge := func(k string, prove func(rootedListed) rootedVerdict) {
+		cur, ok := verdicts[k]
+		if ok && cur.proof == rootedProven {
 			return
 		}
-		k = at.Key(k)
-		named[k] = true
-		for _, alt := range at.Alternates(k) {
-			named[alt] = true
+		v := prove(listed[k])
+		v.by = by
+		if !ok || v.proof > cur.proof {
+			verdicts[k] = v
 		}
 	}
+	chunks := map[string]bool{}
 	for i := range m.Chunks {
-		add(m.Chunks[i].S3Key)
+		c := &m.Chunks[i]
+		for _, k := range keysOf(c.S3Key) {
+			chunks[k] = true
+			judge(k, func(o rootedListed) rootedVerdict {
+				if n := manifest.StoredChunkSize(c, m.Version); n > 0 && n != o.size {
+					return rootedVerdict{proof: rootedStray}
+				}
+				return proveRootedObject(ctx, client, bucket, k, o, func(r io.Reader) (bool, bool, error) {
+					return manifest.ProveChunkObject(r, c, m.ChecksumAlgorithm)
+				})
+			})
+		}
 	}
 	for i := range m.Files {
-		add(m.Files[i].S3Key)
+		f := &m.Files[i]
+		for _, k := range keysOf(f.S3Key) {
+			if chunks[k] {
+				continue
+			}
+			judge(k, func(o rootedListed) rootedVerdict {
+				if f.Size != o.size || f.ObjectETag != "" && strings.Trim(f.ObjectETag, "\"") != strings.Trim(o.etag, "\"") {
+					return rootedVerdict{proof: rootedStray}
+				}
+				return proveRootedObject(ctx, client, bucket, k, o, func(r io.Reader) (bool, bool, error) {
+					return manifest.ProveFileObject(r, f, m.ChecksumAlgorithm)
+				})
+			})
+		}
 	}
-	return named
+}
+
+// proveRootedObject reads the object at key k, listed as o, through prove
+// (manifest.ProveChunkObject or ProveFileObject) for rootedNamedBy, with a
+// GET only when its entry records a checksum to compare: proven when its
+// bytes match it, a stray when they don't, and unproven when it records
+// none, or the object can't be read, or holds another size than listed,
+// read to one byte past it, so it changed since.
+func proveRootedObject(ctx context.Context, client reconcileClient, bucket, k string, o rootedListed,
+	prove func(io.Reader) (proven, recorded bool, err error)) rootedVerdict {
+	obj := &lazyObject{open: func() (io.ReadCloser, error) {
+		out, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
+		if err != nil {
+			return nil, err
+		}
+		return out.Body, nil
+	}}
+	defer obj.close()
+	r := &countingReader{r: io.LimitReader(obj, o.size+1)}
+	proven, recorded, err := prove(r)
+	switch {
+	case !recorded:
+		return rootedVerdict{proof: rootedUnproven, why: "records no checksum of it"}
+	case err != nil:
+		return rootedVerdict{proof: rootedUnproven, why: fmt.Sprintf("it can't be read to compare with the checksum recorded (%v)", err)}
+	case r.n != o.size:
+		return rootedVerdict{proof: rootedUnproven, why: "it changed since it was listed"}
+	case !proven:
+		return rootedVerdict{proof: rootedStray}
+	}
+	return rootedVerdict{proof: rootedProven}
+}
+
+// countingReader counts what is read of r.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+// Read implements io.Reader.
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// lazyObject reads the body open returns, which it calls on the first
+// read, so that an object nothing reads isn't fetched.
+type lazyObject struct {
+	open func() (io.ReadCloser, error)
+	body io.ReadCloser
+	err  error
+}
+
+// Read implements io.Reader.
+func (l *lazyObject) Read(p []byte) (int, error) {
+	if l.body == nil && l.err == nil {
+		l.body, l.err = l.open()
+	}
+	if l.err != nil {
+		return 0, l.err
+	}
+	return l.body.Read(p)
+}
+
+// close closes the body, once one was opened.
+func (l *lazyObject) close() {
+	if l.body != nil {
+		_ = l.body.Close()
+	}
 }
 
 // recordsRootedRoot reports whether m, a manifest stored directly in root,

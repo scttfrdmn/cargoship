@@ -157,7 +157,15 @@ manifest and those objects
 ([#2713](https://github.com/scttfrdmn/cargoship/issues/2713)): before, such a
 manifest cleared the whole root, so one that named nothing let the scuttle close
 the upload's entry and delete its manifest, which left its objects billed with
-nothing naming them. A manifest there that records the upload's own ID shows the
+nothing naming them. An upload names its objects predictably (`shard-0/chunk-0.tar.zst`),
+so a name alone shows nothing either. The manifest has to record each object at the
+size the listing shows, and at the ETag the listing shows if it records one, and its
+bytes have to match a checksum the manifest records: a chunk's, or each of its frames'
+(as `verify --deep` checks them), or a direct upload file's. The scuttle reads each such
+object to compare. An object the manifest records no checksum of, or that can't be
+read, refuses the scuttle too, and the refusal says why. Someone who may store objects
+under `p` but not list or read them can't give that evidence. Someone who may also read
+them can. A manifest there that records the upload's own ID shows the
 objects its own, and a partial manifest or a prune's backup there shows nothing.
 Anyone who may store objects under `p` can store a manifest again that records `p`
 ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)).
