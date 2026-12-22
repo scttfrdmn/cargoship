@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -74,6 +75,9 @@ type resumeIndex struct {
 	matched    map[string]recheckStat
 	sourcePath string
 	mounts     *smbMounts
+	// storedOver is whether sameObject has warned of an object stored over
+	// since the interrupted run stored it (#2700).
+	storedOver atomic.Bool
 }
 
 // unchanged reports whether the resume may take e's file, which the scan
@@ -210,7 +214,7 @@ func (p *Pipeline) alreadyStored(ctx context.Context, job *Job, client storedObj
 		return false, nil // can't check: upload it again
 	}
 	key := objectKeyFor(prefix, chunk.S3Key)
-	size, stored, err := p.resumeIdx.storedSize(ctx, client, bucket, chunkListRoot(prefix, chunk.S3Key), key)
+	size, _, stored, err := p.resumeIdx.storedSize(ctx, client, bucket, chunkListRoot(prefix, chunk.S3Key), key)
 	if err != nil {
 		return false, fmt.Errorf("check stored chunk %s: %w", key, err)
 	}
@@ -284,9 +288,10 @@ func keyDir(key string) string {
 }
 
 // storedSize returns the size S3 holds the object at key at, a stored
-// object a resume would skip, which is under root in bucket, and whether S3
-// holds one (#2270). It is looked up in the listing of root (storedListings).
-// Where that listing failed, key is HEADed, as the check did before: a role
+// object a resume would skip, which is under root in bucket, its ETag, as S3
+// gives it ("" where it gives none, #2700), and whether S3 holds one
+// (#2270). It is looked up in the listing of root (storedListings). Where
+// that listing failed, key is HEADed, as the check did before: a role
 // or a store that answers a HEAD and not a listing of the upload, as a proxy
 // that refuses the listing does, resumes as it did. A HEAD that fails too,
 // for any reason but a 404, is the check's error, which names both.
@@ -294,29 +299,30 @@ func keyDir(key string) string {
 // #2270 review: so is a client that can't list (and the S3 client always
 // can), and a root of "", which says there is no root to list. A check whose
 // context ends returns that context's error, and HEADs nothing.
-func (ix *resumeIndex) storedSize(ctx context.Context, client headObjectAPI, bucket, root, key string) (int64, bool, error) {
+func (ix *resumeIndex) storedSize(ctx context.Context, client headObjectAPI, bucket, root, key string) (int64, string, bool, error) {
 	var err error
 	if lister, ok := client.(listObjectsAPI); ok && root != "" {
 		var size int64
+		var etag string
 		var listed bool
-		size, listed, err = ix.listed.size(ctx, lister, bucket, root, key)
+		size, etag, listed, err = ix.listed.size(ctx, lister, bucket, root, key)
 		if err == nil {
-			return size, listed, nil
+			return size, etag, listed, nil
 		}
 		if endedBy(ctx, err) {
-			return 0, false, err
+			return 0, "", false, err
 		}
 	}
 	out, herr := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	switch {
 	case herr == nil:
-		return aws.ToInt64(out.ContentLength), true, nil
+		return aws.ToInt64(out.ContentLength), aws.ToString(out.ETag), true, nil
 	case isNoSuchKeyErr(herr):
-		return 0, false, nil
+		return 0, "", false, nil
 	case err == nil:
-		return 0, false, herr
+		return 0, "", false, herr
 	}
-	return 0, false, fmt.Errorf("%w; and a HEAD of it failed: %w", err, herr)
+	return 0, "", false, fmt.Errorf("%w; and a HEAD of it failed: %w", err, herr)
 }
 
 // endedBy reports whether err is the end of ctx, the check's own, and not a
@@ -358,19 +364,22 @@ type storedListings struct {
 	retryDelay time.Duration
 }
 
-// storedListing is one root's listing: the size of each object under it,
-// by key, once a listing succeeds. turn is held by the one check that lists
-// the root, or reads what it listed, at a time, and guards the rest.
+// storedListing is one root's listing: the size and the ETag (#2700) of each
+// object under it, by key, once a listing succeeds. turn is held by the one
+// check that lists the root, or reads what it listed, at a time, and guards
+// the rest.
 type storedListing struct {
 	turn     chan struct{}
 	sizes    map[string]int64
+	etags    map[string]string
 	failures int
 	err      error // the last failure's
 }
 
 // size returns the size S3 lists the object at key at, from the listing of
-// root, which key is under, in bucket, and whether S3 lists the object.
-func (s *storedListings) size(ctx context.Context, client listObjectsAPI, bucket, root, key string) (int64, bool, error) {
+// root, which key is under, in bucket, its ETag, as S3 lists it (#2700), and
+// whether S3 lists the object.
+func (s *storedListings) size(ctx context.Context, client listObjectsAPI, bucket, root, key string) (int64, string, bool, error) {
 	s.mu.Lock()
 	if s.roots == nil {
 		s.roots = make(map[string]*storedListing, 1)
@@ -390,7 +399,7 @@ func (s *storedListings) size(ctx context.Context, client listObjectsAPI, bucket
 	select {
 	case l.turn <- struct{}{}:
 	case <-ctx.Done():
-		return 0, false, ctx.Err()
+		return 0, "", false, ctx.Err()
 	}
 	defer func() { <-l.turn }()
 	for l.sizes == nil && l.failures < storedListAttempts {
@@ -400,16 +409,16 @@ func (s *storedListings) size(ctx context.Context, client listObjectsAPI, bucket
 			case <-t.C:
 			case <-ctx.Done():
 				t.Stop()
-				return 0, false, ctx.Err()
+				return 0, "", false, ctx.Err()
 			}
 		}
-		sizes, err := listStoredSizes(ctx, client, bucket, root)
+		sizes, etags, err := listStoredObjects(ctx, client, bucket, root)
 		if err == nil {
-			l.sizes = sizes
+			l.sizes, l.etags = sizes, etags
 			break
 		}
 		if endedBy(ctx, err) {
-			return 0, false, err // not the listing's failure: the next check makes it again
+			return 0, "", false, err // not the listing's failure: the next check makes it again
 		}
 		l.failures++
 		l.err = err
@@ -418,10 +427,10 @@ func (s *storedListings) size(ctx context.Context, client listObjectsAPI, bucket
 		}
 	}
 	if l.sizes == nil {
-		return 0, false, l.err
+		return 0, "", false, l.err
 	}
 	n, ok := l.sizes[key]
-	return n, ok, nil
+	return n, l.etags[key], ok, nil
 }
 
 // all returns the size of each object S3 lists under root in bucket, by
@@ -430,7 +439,7 @@ func (s *storedListings) size(ctx context.Context, client listObjectsAPI, bucket
 // once). Once made, a root's sizes are never written again, so they are
 // read here without its turn, which size took and gave back after them.
 func (s *storedListings) all(ctx context.Context, client listObjectsAPI, bucket, root string) (map[string]int64, error) {
-	if _, _, err := s.size(ctx, client, bucket, root, root); err != nil {
+	if _, _, _, err := s.size(ctx, client, bucket, root, root); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
@@ -465,13 +474,20 @@ func (s *storedListings) warn(err error) {
 // object under the root. url.QueryUnescape decodes it, as S3 encodes a
 // space as "+".
 func listStoredSizes(ctx context.Context, client listObjectsAPI, bucket, root string) (map[string]int64, error) {
-	sizes := map[string]int64{}
+	sizes, _, err := listStoredObjects(ctx, client, bucket, root)
+	return sizes, err
+}
+
+// listStoredObjects is listStoredSizes, and the ETag of each object, by key,
+// as S3 lists it (#2700).
+func listStoredObjects(ctx context.Context, client listObjectsAPI, bucket, root string) (map[string]int64, map[string]string, error) {
+	sizes, etags := map[string]int64{}, map[string]string{}
 	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
 		Prefix: aws.String(root), EncodingType: types.EncodingTypeUrl})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			return nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 		}
 		for _, o := range page.Contents {
 			key := aws.ToString(o.Key)
@@ -481,9 +497,40 @@ func listStoredSizes(ctx context.Context, client listObjectsAPI, bucket, root st
 				}
 			}
 			sizes[key] = aws.ToInt64(o.Size)
+			etags[key] = aws.ToString(o.ETag)
 		}
 	}
-	return sizes, nil
+	return sizes, etags, nil
+}
+
+// sameObject reports whether etag, the ETag S3 lists or HEADs the object at
+// e's key at, is the one e records the interrupted run's PUT returned
+// (#2700). A resume skipped a direct file whose object S3 held at its
+// recorded size, whatever bytes the object held: one stored over since at
+// that size, as a resume stopped before it saved its progress leaves when it
+// sent the file again (a file changed, then put back), kept the other
+// bytes, and the upload completed naming them, which only verify --deep and
+// a restore found. An entry that records no ETag, one written before
+// v0.55.0, is judged by its size, as before. One that records one, of an
+// object S3 gives none for, is sent again. The first object stored over is
+// warned of, once a resume.
+func (ix *resumeIndex) sameObject(e manifest.FileEntry, etag string) bool {
+	if e.ObjectETag == "" {
+		return true
+	}
+	if etag != "" && strings.Trim(etag, `"`) == strings.Trim(e.ObjectETag, `"`) {
+		return true
+	}
+	if ix.storedOver.CompareAndSwap(false, true) {
+		got := etag
+		if got == "" {
+			got = "none"
+		}
+		fmt.Fprintf(os.Stderr, "⚠️  %q: the object the interrupted run stored for it has the ETag %s, not the %s that run "+
+			"recorded, so something stored over it since; this run stores the file again, and any other it finds "+
+			"stored over (#2700)\n", e.Path, got, e.ObjectETag)
+	}
+	return false
 }
 
 // chunkFiles lists job's files in the form BindChunkFiles takes.
@@ -578,12 +625,15 @@ func (p *Pipeline) directFileStored(ctx context.Context, file chunking.File, key
 	if client == nil {
 		return false, nil // can't check: send it again
 	}
-	size, stored, err := p.resumeIdx.storedSize(ctx, client, bucket, p.directListRoot(e.S3Key, key), e.S3Key)
+	size, etag, stored, err := p.resumeIdx.storedSize(ctx, client, bucket, p.directListRoot(e.S3Key, key), e.S3Key)
 	if err != nil {
 		return false, fmt.Errorf("check stored file %s: %w", e.S3Key, err)
 	}
 	if !stored || size != e.Size {
 		return false, nil // not stored: recorded but gone, so send it again
+	}
+	if !p.resumeIdx.sameObject(e, etag) {
+		return false, nil // #2700: stored over since: send it again
 	}
 	// #2369 review: last, the file is still the one the re-read found at
 	// its checksum.

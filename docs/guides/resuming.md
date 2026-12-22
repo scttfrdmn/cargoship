@@ -268,6 +268,24 @@ only `create upload --resume --skip-existing` did, so a resume after a
 completed with a manifest naming objects that were gone. `--skip-existing` is
 deprecated, and has no effect.
 
+In direct mode the object must also be the one the interrupted run stored:
+since v0.55.0 the partial manifest records the ETag S3 returned for each
+file's PUT (`object_etag`), and the resume skips a file only while S3 lists
+its object at that ETag
+([#2700](https://github.com/scttfrdmn/cargoship/issues/2700)). An object
+stored over since, at the same size, holds other bytes. That is what a resume
+stopped before it saved its progress leaves when it had sent a changed file
+again and the file was then put back. Such a file is stored again, with a
+warning, once a resume: `⚠️  "PATH": the object the interrupted run stored for
+it has the ETag …, not the … that run recorded, so something stored over it
+since; this run stores the file again, and any other it finds stored over
+(#2700)`. Before v0.55.0 the resume skipped it: it exited `0`, and the
+completed upload named an object holding other bytes, which only
+`verify --deep` and a restore found. A partial manifest saved before v0.55.0
+records no ETag, so its files are judged by their size alone, as before.
+Chunks don't need the check: a resume never stores a chunk under a key the
+partial manifest records.
+
 The check lists the upload's `uploads/<upload-id>/` once, with
 `ListObjectsV2`, at one request per 1,000 objects, on the first object the
 resume would skip
