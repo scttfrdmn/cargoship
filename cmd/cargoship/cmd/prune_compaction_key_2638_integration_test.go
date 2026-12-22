@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -251,6 +252,86 @@ func TestPrune_ATrustedCompactionIsStoredAsTheHeadWas(t *testing.T) {
 	assert.Empty(t, e.manifestSSEKey(t, prefix, head.UploadID), "stored as the head was, not under its data's key")
 	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
 	require.Error(t, err, "a read without the flag refuses the compaction as it refused the head:\n%s", out)
+	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
+	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--trust-plaintext-manifest", "--region", testRegion)
+	require.NoError(t, err, "and with the flag it reads:\n%s", out)
+}
+
+// genuineOver2638 stores, as a sync under key would, a version at a new
+// upload ID that builds on base: c.txt of v2 stored again, its data and
+// then its manifest under key. It returns the version's manifest.
+func (e *uploadEmulator) genuineOver2638(t *testing.T, prefix, key string, v2, base *manifest.Manifest) *manifest.Manifest {
+	t.Helper()
+	ctx := context.Background()
+	id, err := manifest.NewUploadID(time.Now())
+	require.NoError(t, err)
+	m := *v2
+	m.UploadID = id
+	m.PreviousManifestID = base.UploadID
+	m.VersionOrdinal = base.VersionOrdinal + 1
+	m.SyncType = manifest.SyncTypeIncremental
+	m.DeletedPaths = nil
+	m.CreatedAt = time.Now()
+	var f manifest.FileEntry
+	for _, x := range v2.Files {
+		if filepath.Base(x.Path) == "c.txt" {
+			f = x
+		}
+	}
+	require.NotEmpty(t, f.S3Key, "v2 stores c.txt")
+	body := e.objectBody(t, manifest.NewObjectKeys(v2, prefix).Key(f.S3Key))
+	f.S3Key = strings.Replace(f.S3Key, v2.UploadID, id, 1)
+	m.Files, m.Chunks = []manifest.FileEntry{f}, nil
+	m.TotalFiles, m.TotalBytes, m.TotalChunks = 1, f.Size, 0
+	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.NewObjectKeys(&m, prefix).Key(f.S3Key)), Body: bytes.NewReader(body),
+		ServerSideEncryption: types.ServerSideEncryptionAwsKms, SSEKMSKeyId: aws.String(key)})
+	require.NoError(t, err)
+	require.NoError(t, m.UploadToS3(ctx, e.s3, true, manifest.StoredUnder(manifest.StoredSSE{
+		Algorithm: types.ServerSideEncryptionAwsKms, KMSKeyID: key})))
+	return &m
+}
+
+// TestPrune_ACompactionOverATrustedVersionIsStoredAsThatVersionWas pins the
+// #2638 review, round 5, B1: a trust flag's effect is per run and never
+// launders. A chain whose head is genuine, under the dataset's key, over a
+// version a read refuses (a plant, stored outside KMS, that tombstones
+// a.txt), compacted with --trust-plaintext-manifest, was stored as its head
+// was, under that key: the compaction carries the plant's tombstones, and
+// every read after trusted it with no flag. It is stored as the version the
+// flag let through was, and a read without the flag refuses it.
+func TestPrune_ACompactionOverATrustedVersionIsStoredAsThatVersionWas(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	key := e.newKey(t)
+	const prefix = "compaction-over-trusted-2638"
+	v1, v2 := e.keyedDataset2614(t, prefix, key)
+	plant := e.plantTombstones2614(t, prefix, v1, v2, "a.txt")
+	// Stored again, as it is, under SSE-S3: as S3 stores an object that asks
+	// for no encryption in a bucket whose default is SSE-S3.
+	plantKey := manifest.UploadKey(prefix, plant.UploadID, manifest.ManifestFileNameGZ)
+	_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(plantKey),
+		Body: bytes.NewReader(e.objectBody(t, plantKey)), ServerSideEncryption: types.ServerSideEncryptionAes256})
+	require.NoError(t, err)
+	head := e.genuineOver2638(t, prefix, key, v2, plant)
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + head.UploadID
+	out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+	require.ErrorIs(t, err, manifest.ErrManifestDowngrade, "a read refuses the chain, for the plant:\n%s", out)
+	assert.Contains(t, err.Error(), plant.UploadID)
+
+	out, err = e.prune2614(t, prefix, v2.DatasetID, "--trust-plaintext-manifest")
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "trusted on request")
+	require.Contains(t, out, "Compacted upload")
+	h, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, head.UploadID, manifest.ManifestFileNameGZ))})
+	require.NoError(t, err)
+	assert.Equal(t, types.ServerSideEncryptionAes256, h.ServerSideEncryption,
+		"stored as the plant was, not as the head was (under %s)", aws.ToString(h.SSEKMSKeyId))
+	assert.Empty(t, aws.ToString(h.SSEKMSKeyId))
+	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+	require.Error(t, err, "a read without the flag refuses the compaction, which carries the plant's tombstones:\n%s", out)
 	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--trust-plaintext-manifest", "--region", testRegion)
 	require.NoError(t, err, "and with the flag it reads:\n%s", out)

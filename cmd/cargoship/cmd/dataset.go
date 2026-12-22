@@ -27,6 +27,7 @@ import (
 
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -166,9 +167,13 @@ tell how to store a compaction, as when the data that shows its key was
 stored over since its manifest, or can't store it under one key, refuses
 before it stores anything, in a dry run too, exit 1. The data a compaction
 is judged by is what it names, not what a version superseded. A flag's
-effect is per run: the compaction of a chain --trust-plaintext-manifest let
-through is stored as the version's manifest was, not under its data's key,
-so a read without the flag refuses it as before.
+effect is per run, and never launders: the compaction of a chain
+--trust-plaintext-manifest let a version of through, an older one too, is
+stored as that version's manifest was, never under its data's key, so a read
+without the flag refuses it as before. Where that manifest is under the key
+of the compaction's data, or one that can't be shown, the compaction is
+stored with SSE-S3; where S3 reports no encryption for it, prune refuses,
+exit 1, in a dry run too.
 
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one
@@ -1304,8 +1309,9 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	}
 	// #2614: and the chain, as read here, is one a read trusts, before
 	// anything is stored. sse is how its data was found stored, which the
-	// compaction is stored as.
-	sse, trusted, err := trust.judgeChain(ctx, warn, chain, merged, reads, origKey)
+	// compaction is stored as, or, of a chain a trust flag let a version of
+	// through, how that version's manifest is stored (trustedSSE).
+	sse, err := trust.judgeChain(ctx, warn, chain, merged, reads, origKey)
 	if err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}
@@ -1317,13 +1323,6 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	asRead, err := manifestStoredAs(ctx, s3Client, bucket, uploadID, origKey, src)
 	if err != nil {
 		return false, err
-	}
-	// The #2638 review, round 4: and the compaction too, of a chain that
-	// passed only on a trust flag. A flag's effect is per run: stored under
-	// its data's key, a head a read refuses, possibly planted, was trusted
-	// by every read after, without the flag.
-	if trusted {
-		sse = asRead
 	}
 	storedUnder := manifest.StoredUnder(sse)
 	// #1858 review round 5: the compaction is stored at the normalized key,
@@ -1678,18 +1677,23 @@ func (t pruneTrust) judgeKept(ctx context.Context, warn io.Writer, datasetID str
 			return err
 		}
 		g, err := t.judge.judge(ctx, warn, chain, sources, pruneKept)
-		if err == nil && trustUsed(g) {
-			continue // stored as its manifest is (judgeChain), which a HEAD tells
+		if err != nil {
+			// The #2638 review, round 5 (nit): a refusal of the chain, as
+			// the loop above words one.
+			return fmt.Errorf("refusing to prune dataset %s, so nothing was changed: the version chain of kept "+
+				"version %s, which the prune compacts, isn't one a read trusts, and prune would merge it into one "+
+				"manifest, store that under the dataset's key, and delete the data of the versions it removes on "+
+				"its word: %w", datasetID, id, err)
 		}
-		if err == nil {
-			// The compaction as it will be stored, of the chain as listed:
-			// MergeChain copies what it changes.
-			merged := manifest.MergeChain(chain)
-			asCompaction(merged, t.judge.bucket, t.judge.prefix, id, datasetID)
-			var origKey string
-			if origKey, err = compactionSourceKey(ctx, t.judge.s3, t.judge.bucket, t.judge.prefix, id); err == nil {
-				_, err = t.storedSSE(ctx, g, merged, origKey)
-			}
+		// The compaction as it will be stored, of the chain as listed:
+		// MergeChain copies what it changes. Of a chain a trust flag let a
+		// version of through, as that version's manifest is stored, which a
+		// HEAD of it tells (trustedSSE; the #2638 review, round 5, B1).
+		merged := manifest.MergeChain(chain)
+		asCompaction(merged, t.judge.bucket, t.judge.prefix, id, datasetID)
+		var origKey string
+		if origKey, err = compactionSourceKey(ctx, t.judge.s3, t.judge.bucket, t.judge.prefix, id); err == nil {
+			_, err = t.compactionSSE(ctx, g, merged, sources, origKey)
 		}
 		if err != nil {
 			return fmt.Errorf("refusing to prune dataset %s, so nothing was changed: how to store the compaction of "+
@@ -1702,24 +1706,90 @@ func (t pruneTrust) judgeKept(ctx context.Context, warn io.Writer, datasetID str
 // judgeChain judges chain, the versions of the upload prune compacts as the
 // compaction read them (srcs), newest first, as judgeKept judges a kept
 // version's chain, and returns how merged, its compaction, is to be stored
-// (storedSSE), its manifest being at origKey (#2614). warn gets the guard's
-// notes. trusted is whether a trust flag let the chain through on this run
-// (trustUsed): its compaction is then stored as the manifest read is, and
-// sse is the zero StoredSSE (the #2638 review, round 4).
+// (storedSSE), its manifest being at origKey (#2614): of a chain a trust
+// flag let a version of through on this run (trustUsed), as that version's
+// manifest is stored (trustedSSE; the #2638 review, rounds 4 and 5). warn
+// gets the guard's notes.
 func (t pruneTrust) judgeChain(ctx context.Context, warn io.Writer, chain []*manifest.Manifest, merged *manifest.Manifest,
-	srcs map[string]manifest.ManifestSource, origKey string) (sse manifest.StoredSSE, trusted bool, err error) {
+	srcs map[string]manifest.ManifestSource, origKey string) (manifest.StoredSSE, error) {
 	g, err := t.judge.judge(ctx, warn, chain, srcs, pruneKept)
 	if err != nil {
-		return manifest.StoredSSE{}, false, fmt.Errorf("its version chain, as read again to compact it, isn't one a "+
+		return manifest.StoredSSE{}, fmt.Errorf("its version chain, as read again to compact it, isn't one a "+
 			"read trusts, so it isn't compacted: %w", err)
 	}
+	sse, err := t.compactionSSE(ctx, g, merged, srcs, origKey)
+	if err != nil {
+		return manifest.StoredSSE{}, fmt.Errorf("%w, so it isn't compacted", err)
+	}
+	return sse, nil
+}
+
+// compactionSSE returns how prune stores merged, the compaction of the chain
+// g judged, the version's manifest being at origKey: as storedSSE finds,
+// or, when a trust flag let a version of the chain through on this run, as
+// trustedSSE finds.
+func (t pruneTrust) compactionSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
+	srcs map[string]manifest.ManifestSource, origKey string) (manifest.StoredSSE, error) {
 	if trustUsed(g) {
-		return manifest.StoredSSE{}, true, nil
+		return t.trustedSSE(ctx, g, merged, srcs)
 	}
-	if sse, err = t.storedSSE(ctx, g, merged, origKey); err != nil {
-		return manifest.StoredSSE{}, false, fmt.Errorf("%w, so it isn't compacted", err)
+	return t.storedSSE(ctx, g, merged, origKey)
+}
+
+// trustedSSE returns how prune stores merged, the compaction of a chain g let
+// a version of through on request on this run (trustUsed): as the manifest
+// of the newest version it let through is stored, read from its object in
+// srcs, with SSE-S3 kept explicit (manifestStoredAs), and never under the
+// KMS key of the compaction's data (the #2638 review, round 5, B1). The
+// compaction carries what that version records, its tombstones too. Stored
+// as the chain's head is, which is under its data's key when the head is
+// genuine, the compaction of a planted version under a genuine head was
+// trusted by every read after, with no flag. Where that manifest is under
+// the KMS key a read of the compaction judges it by (CompactionKey), or
+// under a key and that one can't be shown, as when the flag let it through
+// for data stored over, the compaction is stored with SSE-S3, which a read
+// without the flag refuses over data under a KMS key. It is an error when
+// that manifest was stored again since it was read, and when S3 reports no
+// encryption for it, as a store may that reports none: stored as the bucket
+// stores objects by default, the compaction could be under its data's key.
+func (t pruneTrust) trustedSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
+	srcs map[string]manifest.ManifestSource) (manifest.StoredSSE, error) {
+	ids := g.TrustedPlaintext()
+	if len(ids) == 0 {
+		// Prune takes no --trust-manifest-key, and refuses an encrypted
+		// version before it judges any (refuseForgedPruneVersion).
+		return manifest.StoredSSE{}, errors.New("a trust flag let a version of its chain through, and prune can't " +
+			"tell which, to store the compaction as that version's manifest is stored")
 	}
-	return sse, false, nil
+	id := ids[0]
+	src, ok := srcs[id]
+	if !ok || src.Key == "" {
+		return manifest.StoredSSE{}, fmt.Errorf("--trust-plaintext-manifest let the manifest of upload %s through, "+
+			"which prune stores the compaction as, and that manifest's object isn't known", id)
+	}
+	sse, err := manifestStoredAs(ctx, t.judge.s3, t.judge.bucket, id, src.Key, src)
+	if err != nil {
+		return manifest.StoredSSE{}, err
+	}
+	at := "s3://" + t.judge.bucket + "/" + src.Key
+	switch {
+	case sse.Algorithm == "":
+		return manifest.StoredSSE{}, fmt.Errorf("--trust-plaintext-manifest let the manifest of upload %s, %s, "+
+			"through, which prune stores the compaction as, and S3 reports no encryption for it: stored as the "+
+			"bucket stores objects by default, the compaction could be under its data's KMS key, which every read "+
+			"after would trust with no flag. Store that manifest again with the encryption it is to have "+
+			"(SSE-S3), and prune again", id, at)
+	case !sse.KMS():
+		return sse, nil
+	}
+	_, enc, err := g.CompactionKey(ctx, merged)
+	switch {
+	case errors.Is(err, manifest.ErrCompactionKeys):
+		return sse, nil // no key a read of the compaction trusts it under
+	case err != nil, enc.KMS() && encryption.SameKey(enc.KMSKeyID, sse.KMSKeyID):
+		return manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAes256}, nil
+	}
+	return sse, nil
 }
 
 // trustUsed reports whether g let a refusal through on request on this run,

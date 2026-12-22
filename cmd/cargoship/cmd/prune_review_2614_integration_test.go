@@ -113,11 +113,19 @@ func TestPrune_RefusesUpFrontAKeyItCantShow(t *testing.T) {
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.Equal(t, before, e.keys(t, prefix), "nothing written or deleted")
 
+	// The #2638 review, round 5, B1: never under its data's key. v2's
+	// manifest, which the flag let through, is under the dataset's key, and
+	// the key of the compaction's data can't be shown, so it is stored with
+	// SSE-S3.
 	out, err = e.prune2614(t, prefix, v1.DatasetID, "--trust-plaintext-manifest")
 	t.Log(out)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "Compacted upload")
-	assert.Equal(t, key, e.manifestSSEKey(t, prefix, v2.UploadID), "stored as v2's manifest was")
+	assert.Empty(t, e.manifestSSEKey(t, prefix, v2.UploadID), "not under the key v2's manifest is under")
+	h, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, v2.UploadID, manifest.ManifestFileNameGZ))})
+	require.NoError(t, err)
+	assert.Equal(t, types.ServerSideEncryptionAes256, h.ServerSideEncryption)
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2.UploadID
 	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
 	require.Error(t, err, "a read without the flag refuses the compaction as it refused the chain:\n%s", out)

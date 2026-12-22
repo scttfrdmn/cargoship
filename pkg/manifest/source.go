@@ -1811,6 +1811,9 @@ type ManifestStorageGuard struct {
 	// trustedPlaintext and trustedKeys record that Trust, and TrustKeys, let
 	// a refusal through on this run (TrustUsed).
 	trustedPlaintext, trustedKeys bool
+	// trustedPlaintextIDs are the versions whose plaintext manifest Trust let
+	// through on this run, in the order judged (TrustedPlaintext).
+	trustedPlaintextIDs []string
 }
 
 // storedManifest is what the guard found for one version's manifest.
@@ -2036,6 +2039,27 @@ func (g *ManifestStorageGuard) TrustUsed() (plaintext, keys bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.trustedPlaintext, g.trustedKeys
+}
+
+// TrustedPlaintext returns the upload IDs of the versions whose plaintext
+// manifest Trust (--trust-plaintext-manifest) let a refusal of through on
+// this run, in the order the guard judged them, each once. What a writer
+// stores from a chain such a version is in, as dataset prune stores the
+// chain merged into one manifest, carries what that version records, and is
+// stored as its manifest is, not under the chain's data's key (the #2638
+// review, round 5, B1).
+func (g *ManifestStorageGuard) TrustedPlaintext() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.trustedPlaintextIDs...)
+}
+
+// trustedPlaintextOf records that Trust let upload id's plaintext manifest
+// through (TrustedPlaintext).
+func (g *ManifestStorageGuard) trustedPlaintextOf(id string) {
+	if id != "" && !slices.Contains(g.trustedPlaintextIDs, id) {
+		g.trustedPlaintextIDs = append(g.trustedPlaintextIDs, id)
+	}
 }
 
 // CheckHead judges the manifest read, the newest version of the chain, as a
@@ -4273,6 +4297,7 @@ func (g *ManifestStorageGuard) headFailed(sm *storedManifest, refusal *Unauthent
 			// #2404 review round 7, nit 1: a writer, which reads no data,
 			// notes it in the words it gives it in (forWriter).
 			g.trustedPlaintext = true
+			g.trustedPlaintextOf(sm.uploadID)
 			g.notes = append(g.notes, fmt.Sprintf("trusted on request: %v: upload %s: %v", ErrManifestUnchecked,
 				sm.uploadID, sm.err))
 		case passingFailure(sm.err):
@@ -4290,6 +4315,7 @@ func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) err
 	if g.trust {
 		refusal.trusted = true // #2591 review, n3
 		g.trustedPlaintext = true
+		g.trustedPlaintextOf(refusal.UploadID)
 		g.notes = append(g.notes, "trusted on request: "+refusal.Error())
 		return nil
 	}
@@ -4320,6 +4346,9 @@ func (g *ManifestStorageGuard) uncheckedOf(sm *storedManifest, lookup error) err
 	if trusted {
 		g.trustedPlaintext = g.trustedPlaintext || !sm.encrypted
 		g.trustedKeys = g.trustedKeys || sm.encrypted
+		if !sm.encrypted {
+			g.trustedPlaintextOf(id)
+		}
 		g.notes = append(g.notes, fmt.Sprintf("trusted on request: upload %s's manifest %s couldn't be checked against "+
 			"how the data it reads is stored: %v", id, sm.location, lookup))
 		return nil
