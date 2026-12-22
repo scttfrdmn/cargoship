@@ -57,6 +57,18 @@ For each upload it finds one of these, each with a code that --json gives:
                  (as --adopt does) while it had no location, which counts
                  all of that class stored there: it is closed, up to what
                  that one counts.
+  reattributed   an upload stored inside another upload's root
+                 (&lt;prefix&gt;/uploads/&lt;A&gt;/nested) is counted in its own entry,
+                 and A's entry counted its objects too: a reconcile measured
+                 A's entry while that upload was storing them, before its
+                 entry was recorded. A's entry is cut by those objects
+                 written before that measurement, at the snapshot, as a
+                 count that moved, not data deleted, so the cut books no
+                 early deletion; what A's entry counted beyond them is
+                 closed as any close is. An entry measured after the nested
+                 upload's entry was recorded, as a release before v0.55.0
+                 measured it, isn't cut so: that cut is resized, booked as
+                 deleted, which errs high.
   located        an entry with no location (one adopted from a release before
                  v0.52.0) was matched by its upload ID to one location, where
                  its upload's other open entries are recorded or a location

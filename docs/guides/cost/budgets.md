@@ -1411,20 +1411,35 @@ each upload's data objects by storage class. An upload stored inside another
 upload's root, at `<prefix>/uploads/<A>/nested` say, whose open entry records
 that location, is counted in the listing of that location, and its objects
 are left out of A's, as `delete` takes them
-([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)). Before
-v0.55.0 reconcile counted them in A's entry too, and opened an entry of A's
-for the nested upload's manifest, so the ledger counted the nested upload
-twice. The first `reconcile --apply` of such a ledger cuts the nested
-upload's objects from A's entry as deleted, and closes the entry of A's for
-its manifest: where their class has a minimum duration, the cut books an
-early deletion that didn't happen, which errs high. So does a run while the
-nested upload is still storing its objects, before its entry is recorded:
-that run counts them in A's, and the first `--apply` after the nested
-upload records its entry cuts them from A's again. One whose entry records
-no location (before v0.52.0) is still counted in A's, and so is one whose
-location the run can't list (S3 denied it): its objects stay counted in
-A's entry, and in its own, which errs high, and A's entry isn't cut by
-them. Every object under
+([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)). They are
+counted so only once the run has listed that location: a nested upload
+whose location S3 denied listing stays counted in A's entry, and in its
+own, which errs high, and A's entry isn't cut by it. One whose entry
+records no location (before v0.52.0) is still counted in A's.
+
+A run while the nested upload is still storing its objects, before its
+entry is recorded, counts them in A's entry, since nothing else stands for
+them yet. The first `--apply` after the nested upload records its entry
+cuts them from A's entry as `reattributed`: the objects written before
+that run measured A moved to the nested upload's entry, so the cut books
+no early deletion. Only what A's entry counted beyond them is closed as
+deleted, with its early deletion.
+
+**Upgrading from v0.52.0 to v0.54.x.** A reconcile by one of those
+releases counted a nested upload's objects in A's entry even after the
+nested upload's entry was recorded, and opened an entry of A's for its
+manifest, so the ledger counted the nested upload twice. The ledger doesn't
+record which release measured A, so the first `reconcile --apply` after
+upgrading cuts those objects from A's entry as `resized`, booked as
+deleted, and closes A's entry for the manifest. Where their class has a
+minimum storage duration, the cut books an early deletion that didn't
+happen: once, which errs high. A dry run shows it first. The `resized`
+line of A's entry ends `… upload "<nested id>" stores N objects (… B) in
+its class inside its upload's root, which their entries count: where a
+reconcile counted them in this entry after those entries were recorded, as
+one before v0.55.0 did, the cut by them is booked as deleted, with its
+early deletion, which errs high`, followed by `early deletion $…` for the
+charge. Every object under
 `uploads/<id>/` is data except cargoship's manifests, partial manifests
 (`manifest.partial*`) and compaction backups (`*.pre-compact.bak`). That
 covers a chunked upload's `shard-N/` chunks and a direct upload's files,
@@ -1605,6 +1620,7 @@ zero-width space, shows as an escape.
 | `gone` | none of the upload's objects is stored where its entry is recorded, nor under another location listed that no other open entry of it is recorded under (`moved`) | a close of its entry at the snapshot |
 | `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
 | `counted_twice` | the upload's files under a prefix path.Join cleans (`s3://b/x/y` for `s3://b/x//y`) are counted by its entry where its final manifest is, which stands for them too, as `--adopt` opened one before v0.54.0 ([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)). Or an entry of the upload's record is in one class beside an entry reconcile opened (as `--adopt` does) while the record's had no location, which counts all of that class stored there, so the two count the same data ([#2532](https://github.com/scttfrdmn/cargoship/issues/2532)) | a close of its entry under the prefix cleaned, or a cut to what else is stored there; or a close of the record's entry. None of the files was deleted: where the entry counted nothing else, the close books no early deletion; where it counted more, the part counted there too is closed so, and only the rest books early deletion. Either is at the snapshot, so what the two entries counted before it stays counted twice. An entry priced on its raw size is judged by its objects, where it records them |
+| `reattributed` | an upload stored inside the upload's root (`<prefix>/uploads/<A>/nested`) is counted by its own entry, and a reconcile counted its objects in this entry too, while it was storing them, before its entry was recorded ([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)) | a cut of this entry, at the snapshot, by those objects written before that reconcile measured it, with no early deletion: nothing was deleted. What the entry counted beyond them is closed as any close is, with its early deletion. An entry measured after the nested upload's entry was recorded, as a release before v0.55.0 measured it, is `resized` instead, which errs high, and its reason names the nested upload |
 | `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
 | `located` | an entry with no location was matched by its upload ID to one location, where its upload's other open entries are recorded or a location listed holds the upload: one that holds it, or that a `--location` names | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |

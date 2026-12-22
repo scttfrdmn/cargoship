@@ -184,6 +184,25 @@ type ListedUpload struct {
 	// was deleted (#2539). The listing record keeps it
 	// (ListingUpload.FilesAt), so a later run decides alike.
 	FilesAt string `json:"files_at,omitempty"`
+	// Nested is each object the listing found under the upload's root that
+	// is an object of an upload stored inside that root, at a location the
+	// run listed, whose open entry there counts it: it is left out of Data,
+	// and counted in the listing of that location (#2694). A reconcile
+	// that measured the upload's entry before the nested upload's entry was
+	// recorded counted it in this upload's: its cut by it is a count that
+	// moved, not data deleted (ReconcileReattributed).
+	Nested []ListedNested `json:"nested,omitempty"`
+}
+
+// ListedNested is one object of ListedUpload.Nested: the upload nested in
+// the listed one's root whose object it is, at Location, the class S3 lists
+// it in, its size, and its LastModified, Written.
+type ListedNested struct {
+	Upload   string    `json:"upload"`
+	Location string    `json:"location"`
+	Class    string    `json:"class"`
+	Bytes    int64     `json:"bytes"`
+	Written  time.Time `json:"written,omitzero"`
 }
 
 // ListedSmall is, of one class of an upload's data a listing found
@@ -406,6 +425,20 @@ const (
 	// same data, and it is closed up to what that one counts (countedBeside,
 	// #2532).
 	ReconcileCountedTwice ReconcileCode = "counted_twice"
+	// ReconcileReattributed is an entry cut, or closed, by the objects of an
+	// upload stored inside its upload's root (ListedUpload.Nested, #2694)
+	// that it counted: those in its class written before its last
+	// measurement (measuredAt), which was taken before the nested upload's
+	// entry was recorded at its location, so the listing then counted them
+	// in this upload's. A reconcile that ran while the nested upload was
+	// storing them did. They are counted in the nested upload's entry, so
+	// the cut ends a count, not data (AccrualClose.Duplicate), and books no
+	// early deletion; what the entry counted beyond them is closed as any
+	// reconcile close is, with its early deletion. An entry measured after
+	// the nested upload's entry was recorded isn't cut so, even where a
+	// release before v0.55.0 measured it, which counted them: that cut is
+	// booked as deleted, which errs high.
+	ReconcileReattributed ReconcileCode = "reattributed"
 )
 
 // Why reconcile leaves an entry, or an upload, as it is.
@@ -1531,8 +1564,21 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 				continue
 			}
 		}
+		// #2694: what of an upload nested in its root it counted, before
+		// that upload's entry was recorded, is that upload's now.
+		var nc nestedCount
+		if k.cohort == "" {
+			nc = p.nestedCounted(e, u.Nested)
+		}
+		if nc.moved.Bytes > 0 || nc.moved.Objects > 0 {
+			bytes, objects, _ := e.openSize()
+			if !ok || m.Bytes < bytes || m.Objects < objects {
+				p.countedTwiceAs(ReconcileReattributed, i, m, !ok, nc.moved, func(more bool) string { return reattributedDetail(key, nc.movedOf, more) })
+				continue
+			}
+		}
 		if ok {
-			p.resize(i, m)
+			p.resize(i, m, nestedNote(nc.other, nc.otherOf))
 		} else {
 			p.closeWhole(i, ReconcileClassClosed, classClosedDetail(k, e.Chunks, data))
 		}
@@ -1648,6 +1694,13 @@ func (p *reconcilePlan) closeWhole(i int, code ReconcileCode, detail string) {
 // none is judged by its bytes, so that gap is closed as what may have been
 // deleted, which errs high (round 3, nit 2).
 func (p *reconcilePlan) countedTwice(i int, m ListedClass, whole bool, counted ListedClass, detail func(more bool) string) {
+	p.countedTwiceAs(ReconcileCountedTwice, i, m, whole, counted, detail)
+}
+
+// countedTwiceAs is countedTwice, reported as code: ReconcileCountedTwice,
+// or ReconcileReattributed, where counted is what an upload nested in the
+// entry's upload's root counts that the entry counted too (#2694).
+func (p *reconcilePlan) countedTwiceAs(code ReconcileCode, i int, m ListedClass, whole bool, counted ListedClass, detail func(more bool) string) {
 	e := &p.out.Entries[i]
 	bytes, objects, _ := e.openSize()
 	if whole {
@@ -1662,18 +1715,18 @@ func (p *reconcilePlan) countedTwice(i int, m ListedClass, whole bool, counted L
 	stamp := p.at.Format(time.RFC3339Nano)
 	if rest.Bytes == 0 && rest.Objects == 0 {
 		if whole {
-			p.closeAt(i, p.at, ReconcileCountedTwice, detail(false), true)
+			p.closeAt(i, p.at, code, detail(false), true)
 			return
 		}
-		p.correct(i, m, ReconcileCountedTwice, detail(false), counted, true)
+		p.correct(i, m, code, detail(false), counted, true)
 		return
 	}
 	if dup.Bytes == 0 && dup.Objects == 0 {
 		if whole {
-			p.closeAt(i, p.at, ReconcileCountedTwice, detail(true), false)
+			p.closeAt(i, p.at, code, detail(true), false)
 			return
 		}
-		p.correct(i, m, ReconcileCountedTwice, detail(true), counted, false)
+		p.correct(i, m, code, detail(true), counted, false)
 		return
 	}
 	seen := e.lastSeen()
@@ -1689,7 +1742,7 @@ func (p *reconcilePlan) countedTwice(i int, m ListedClass, whole bool, counted L
 	if whole {
 		e.dropRepricingsPastClose()
 	}
-	p.change(e, ReconcileCountedTwice, &ReconcileChange{
+	p.change(e, code, &ReconcileChange{
 		FromBytes: bytes, FromObjects: objects, ToBytes: m.Bytes, ToObjects: m.Objects,
 		DeletedBytes: rest.Bytes, DeletedObjects: rest.Objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionBy(c.ID), SeenAt: seen,
 	}, detail(true))
@@ -1846,7 +1899,10 @@ func (p *reconcilePlan) closeAt(i int, at time.Time, code ReconcileCode, detail 
 // left for a raw-basis entry, whose bytes a listing can't compare. A
 // raw-basis entry is otherwise measured from the snapshot on, nothing
 // deleted. A rise is a correction too.
-func (p *reconcilePlan) resize(i int, m ListedClass) {
+//
+// note, when it isn't "", is added to the reason where it cuts the entry
+// (nestedNote, #2694).
+func (p *reconcilePlan) resize(i int, m ListedClass, note string) {
 	e := &p.out.Entries[i]
 	bytes, objects, _ := e.openSize()
 	if bytes == m.Bytes && objects == m.Objects {
@@ -1858,6 +1914,9 @@ func (p *reconcilePlan) resize(i int, m ListedClass) {
 	detail := "corrected to the size listed"
 	if !e.measured() {
 		detail = "measured: it was priced on its raw size (its past stays as recorded)"
+	}
+	if m.Bytes < bytes || m.Objects < objects {
+		detail += note
 	}
 	p.correct(i, m, ReconcileResized, detail, ListedClass{}, false)
 }
@@ -1878,6 +1937,148 @@ func countedTwiceDetail(key, at string, more bool) string {
 	}
 	return d + "; none of them was deleted, so no early deletion is booked, and what the two counted before this run stays " +
 		"counted twice, as when the entry there began to count them can't be told"
+}
+
+// measuredAt is when a reconcile last measured e against a listing, and
+// false when none has: the listing time of its last correction, or of its
+// last re-pricing, which a reconcile writes only where the listing agrees
+// with it; or, for an entry a reconcile opened, its start. Its record, or a
+// close of another kind, measured none of what a listing finds (#2694).
+func (e *AccrualEntry) measuredAt() (time.Time, bool) {
+	var at time.Time
+	if e.Origin == AccrualReconciled {
+		at = e.Start.UTC()
+	}
+	for _, c := range e.Closes {
+		if c.Reason == CloseReconcile && !c.Whole && c.At.After(at) {
+			at = c.At.UTC()
+		}
+	}
+	for _, r := range e.Repricings {
+		if r.At.After(at) {
+			at = r.At.UTC()
+		}
+	}
+	return at, !at.IsZero()
+}
+
+// nestedCounted divides, of nested, the objects listed under e's upload's
+// root that are those of uploads nested in it (ListedUpload.Nested, #2694),
+// those in e's class into what e counted (moved) and the rest (other). e
+// counted those written before it was last measured (measuredAt), when the
+// nested upload's entry at its location wasn't yet recorded. The listing then counted them in e's upload's, as every
+// listing of its location did until that entry was. One written after it,
+// one with no LastModified, and one of a nested upload whose entry was
+// recorded by then, e didn't count, or may not have, so its cut by them is
+// booked as any is. A listing after that entry was recorded that counted
+// them all the same, by a release before v0.55.0 or with that location
+// unlisted, isn't told apart: that cut is booked as deleted, which errs
+// high.
+func (p *reconcilePlan) nestedCounted(e *AccrualEntry, nested []ListedNested) nestedCount {
+	var nc nestedCount
+	if len(nested) == 0 {
+		return nc
+	}
+	measured, ok := p.measuredBefore(e)
+	moved, other := map[string]bool{}, map[string]bool{}
+	class := e.listedClass()
+	recorded := map[[2]string]time.Time{}
+	for _, n := range nested {
+		if normClass(n.Class) != class {
+			continue
+		}
+		at := [2]string{n.Location, n.Upload}
+		since, seen := recorded[at]
+		if !seen {
+			since = p.recordedSince(at)
+			recorded[at] = since
+		}
+		if ok && !n.Written.IsZero() && n.Written.Before(measured) && !since.IsZero() && measured.Before(since) {
+			nc.moved.Bytes += n.Bytes
+			nc.moved.Objects++
+			moved[n.Upload] = true
+			continue
+		}
+		nc.other.Bytes += n.Bytes
+		nc.other.Objects++
+		other[n.Upload] = true
+	}
+	nc.movedOf, nc.otherOf = slices.Sorted(maps.Keys(moved)), slices.Sorted(maps.Keys(other))
+	return nc
+}
+
+// nestedCount is what nestedCounted finds of an entry's class among the
+// objects of uploads nested in its upload's root: moved, what it counted
+// before their entries were recorded, and other, the rest, each with the
+// uploads whose objects they are.
+type nestedCount struct {
+	moved, other     ListedClass
+	movedOf, otherOf []string
+}
+
+// nestedNote is what a cut of an entry says of other, the objects of
+// uploads of nested in its upload's root that it may have counted after
+// their entries were recorded (nestedCounted): a reconcile before v0.55.0
+// did, and the cut by them is booked as deleted, which errs high (#2694).
+// "" is for none.
+func nestedNote(other ListedClass, of []string) string {
+	if other.Objects == 0 && other.Bytes == 0 {
+		return ""
+	}
+	who := "upload " + strings.Join(quoted(of), ", ") + " stores"
+	if len(of) > 1 {
+		who = "uploads " + strings.Join(quoted(of), ", ") + " store"
+	}
+	return fmt.Sprintf("; %s %d objects (%d B) in its class inside its upload's root, which their entries count: where a "+
+		"reconcile counted them in this entry after those entries were recorded, as one before v0.55.0 did, the cut by them "+
+		"is booked as deleted, with its early deletion, which errs high", who, other.Objects, other.Bytes)
+}
+
+// measuredBefore is e's measuredAt, as the ledger stood before this run.
+func (p *reconcilePlan) measuredBefore(e *AccrualEntry) (time.Time, bool) {
+	at, ok := e.measuredAt()
+	if ok && !at.Before(p.at) {
+		// A close this run wrote: none is written before the judgment
+		// that reads this, but a later write than the snapshot knows of
+		// is no measurement this run can date.
+		return time.Time{}, false
+	}
+	return at, ok
+}
+
+// recordedSince is the earliest record of the entries the plan began with
+// of at's upload at its location, at[0]: when the upload was first recorded
+// there, and zero when none is.
+func (p *reconcilePlan) recordedSince(at [2]string) time.Time {
+	g := p.groups[at]
+	if g == nil {
+		return time.Time{}
+	}
+	var since time.Time
+	for _, i := range g.entries {
+		if r := p.out.Entries[i].recordedAt().UTC(); since.IsZero() || r.Before(since) {
+			since = r
+		}
+	}
+	return since
+}
+
+// reattributedDetail is why an entry under key is cut, or closed, as
+// ReconcileReattributed: it counted objects of uploads, of, stored inside
+// its upload's root, which their entries count (nestedCounted, #2694).
+// With more, it counted more than those, which may have been deleted.
+func reattributedDetail(key string, of []string, more bool) string {
+	who := "upload " + strings.Join(quoted(of), ", ") + " stores"
+	if len(of) > 1 {
+		who = "uploads " + strings.Join(quoted(of), ", ") + " store"
+	}
+	d := fmt.Sprintf("a reconcile counted in it, before their entries there were recorded, objects %s inside its upload's "+
+		"root under %q, which those entries count now, so the two counted them twice", who, key)
+	if more {
+		return d + ", but it counted more than those, and that may have been deleted: the count that moved books no early " +
+			"deletion, and the rest's close is booked as any reconcile close is"
+	}
+	return d + "; none of them was deleted, so no early deletion is booked"
 }
 
 // correct books entry i's correction to m, what its upload stores in its

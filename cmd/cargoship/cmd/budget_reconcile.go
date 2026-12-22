@@ -126,6 +126,18 @@ For each upload it finds one of these, each with a code that --json gives:
                  (as --adopt does) while it had no location, which counts
                  all of that class stored there: it is closed, up to what
                  that one counts.
+  reattributed   an upload stored inside another upload's root
+                 (<prefix>/uploads/<A>/nested) is counted in its own entry,
+                 and A's entry counted its objects too: a reconcile measured
+                 A's entry while that upload was storing them, before its
+                 entry was recorded. A's entry is cut by those objects
+                 written before that measurement, at the snapshot, as a
+                 count that moved, not data deleted, so the cut books no
+                 early deletion; what A's entry counted beyond them is
+                 closed as any close is. An entry measured after the nested
+                 upload's entry was recorded, as a release before v0.55.0
+                 measured it, isn't cut so: that cut is resized, booked as
+                 deleted, which errs high.
   located        an entry with no location (one adopted from a release before
                  v0.52.0) was matched by its upload ID to one location, where
                  its upload's other open entries are recorded or a location
@@ -698,7 +710,10 @@ func setOf(ss []string) map[string]bool {
 // listed that location (runBudgetReconcile). The outer
 // upload's entry counted the nested upload's chunks, and a reconcile opened
 // an entry of the outer upload for the nested one's manifest, while the
-// nested upload's entry counted them too. An entry that records no location
+// nested upload's entry counted them too. Each such object is kept in the
+// outer upload's Nested, where the listing finds the outer upload stored,
+// so the planner can tell a count that moved from data deleted
+// (cost.ReconcileReattributed). An entry that records no location
 // (one before v0.52.0) is no help: its upload's objects are still the outer
 // upload's.
 //
@@ -724,10 +739,16 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 	uploads, counts := map[string]cost.ListedUpload{}, cleanedCounts{}
 	cleaned := manifest.CleanedPrefix(prefix)
 	manifests := map[string]listedPlaintextManifest{}
+	nested := map[string][]cost.ListedNested{} // by the upload whose root they are under
 	for li, lp := range manifest.UploadsPrefixes(prefix) {
 		missing, err := listEveryObject(ctx, c, bucket, lp, func(o s3types.Object) {
 			id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
-			if !ok || nestedElsewhere(aws.ToString(o.Key), lp, id, located) {
+			if !ok {
+				return
+			}
+			if in, ok := nestedElsewhere(aws.ToString(o.Key), lp, id, located); ok {
+				nested[id] = append(nested[id], cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
+					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size), Written: aws.ToTime(o.LastModified).UTC()})
 				return
 			}
 			u := uploads[id]
@@ -756,6 +777,14 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 			return nil, nil, missing, err
 		}
 	}
+	// #2694 review: what of an upload nested in a listed one's root its
+	// entry may have counted, for an upload the listing found stored.
+	for id, ns := range nested {
+		if u, ok := uploads[id]; ok {
+			u.Nested = ns
+			uploads[id] = u
+		}
+	}
 	// #2106 review, Low: a chunked upload, whose root holds a chunk, stores
 	// no file under the cleaned prefix, and its manifest can run to tens of
 	// MB. addCleanedFiles reads it only when its root there holds objects,
@@ -774,19 +803,18 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 // nestedElsewhere reports whether key, listed under lp as an object of
 // upload id there, is the object of an upload nested in id's root that
 // located holds: one whose open entry records a location the run has listed
-// (locatedWithin, #2694).
-func nestedElsewhere(key, lp, id string, located map[uploadAt]bool) bool {
+// (locatedWithin, #2694). It returns that upload, at its location.
+func nestedElsewhere(key, lp, id string, located map[uploadAt]bool) (uploadAt, bool) {
 	if len(located) == 0 {
-		return false
+		return uploadAt{}, false
 	}
 	at := uploadAt{prefix: manifest.NormalizePrefix(strings.TrimSuffix(lp, "uploads/")), id: id}
 	uploads := uploadsOfKey(key)
 	outer := slices.Index(uploads, at)
 	if outer < 0 {
-		return false
+		return uploadAt{}, false
 	}
-	_, ok := locatedWithin(uploads, outer, located)
-	return ok
+	return locatedWithin(uploads, outer, located)
 }
 
 // cleanedCounts is, by upload, what the listing of a prefix path.Join
@@ -1921,7 +1949,7 @@ func describeChange(c cost.ReconcileChange) string {
 			formatBytes(c.FromBytes), c.FromObjects, c.Detail, c.SeenAt.UTC().Format(time.RFC3339))
 	case cost.ReconcileMovedClosed:
 		fmt.Fprintf(&b, "%s in %d objects closed at %s (%s)", formatBytes(c.FromBytes), c.FromObjects, c.At.UTC().Format(time.RFC3339), c.Detail)
-	case cost.ReconcileCountedTwice: // #2480: nothing left, or was deleted
+	case cost.ReconcileCountedTwice, cost.ReconcileReattributed: // #2480, #2694: nothing left, or was deleted
 		if countedTwiceClosed(c) {
 			fmt.Fprintf(&b, "%s in %d objects closed at the snapshot (%s)", formatBytes(c.FromBytes), c.FromObjects, c.Detail)
 			if c.DeletedBytes > 0 || c.DeletedObjects > 0 {
@@ -1971,8 +1999,9 @@ func describeChange(c cost.ReconcileChange) string {
 	return b.String()
 }
 
-// countedTwiceClosed reports whether c, a ReconcileCountedTwice change,
-// closed its entry whole, not cut it to what else is stored (#2480).
+// countedTwiceClosed reports whether c, a ReconcileCountedTwice or
+// ReconcileReattributed change, closed its entry whole, not cut it to what
+// else is stored (#2480, #2694).
 func countedTwiceClosed(c cost.ReconcileChange) bool {
 	return c.ToBytes == 0 && c.ToObjects == 0
 }
@@ -1988,7 +2017,7 @@ func tally(rep cost.ReconcileReport) string {
 			closes++
 		case cost.ReconcileResized:
 			resized++
-		case cost.ReconcileCountedTwice:
+		case cost.ReconcileCountedTwice, cost.ReconcileReattributed:
 			if countedTwiceClosed(c) {
 				closes++
 			} else {
