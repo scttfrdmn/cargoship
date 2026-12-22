@@ -292,6 +292,19 @@ a scope widening, so that version needs `allow_scope_expansion: true` too, and
 `validate-config --baseline` reports it as `WIDENS-SCOPE`. `validate-config` can't
 see a moved link: the pin is the agent's own record, on the agent's disk.
 
+The pins drop for every followed path, whatever the version widens, so a link that was
+repointed on the box (to another share, say) is followed from that version on. Since
+v0.55.0 ([#2712](https://github.com/scttfrdmn/cargoship/issues/2712)) the writer keeps
+each dropped pin's directory in its baseline until it pins the path again. The cycle that
+pins it to another directory logs that at WARN
+(`msg="re-pinned a symbolic-link watch path to another directory"`, with `directory` and
+`previous_directory`). That cycle's heartbeat entry for the source records both, as
+`repinned_from` and `repinned_to`, and a `warning` that `fleet status` shows and
+`fleet monitor` alerts on. The next cycle's entry doesn't. A re-pin to the same directory is
+logged at INFO and records nothing. Before, a re-pin was logged at INFO, with the same text
+as a first pin, and the heartbeat said nothing of it. If the link wasn't meant to move, point
+it back and publish another version with `allow_scope_expansion: true`.
+
 With a config file (`--config`) there is no baseline, so a pin lasts only as long as
 the process: a restart pins the link afresh. `ghostship run SOURCE_DIR S3_URL` can't
 opt in, so it refuses a `SOURCE_DIR` that is a link, or has one above it: pass the

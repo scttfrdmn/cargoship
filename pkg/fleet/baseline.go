@@ -35,6 +35,14 @@ type Baseline struct {
 	// allow_scope_expansion: true starts with none, so its links are pinned
 	// afresh.
 	RootLinks map[string]string `json:"root_links,omitempty"`
+	// RepinFrom is the directory each pin such a config dropped pointed to,
+	// by watch path, kept until the path is pinned again (#2712). The cycle
+	// that pins it then compares the two, so a link repointed on the box,
+	// which a widening config lets the writer follow, is told from a first
+	// pin: it is logged at warn, naming both directories, and recorded in
+	// that cycle's heartbeat (SourceStatus.RepinnedFrom). An agent before
+	// v0.55.0 doesn't write it.
+	RepinFrom map[string]string `json:"repin_from,omitempty"`
 }
 
 // Bound reports whether the baseline's signature was bound to the writer and

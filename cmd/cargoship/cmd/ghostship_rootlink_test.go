@@ -101,6 +101,8 @@ func TestWatchRoot(t *testing.T) {
 // watch paths that still follow a link, and drops them all when the new config
 // sets allow_scope_expansion, which is how an operator lets it follow a link
 // that moved (#1359). The same config again keeps them whatever it sets.
+// #2712: the pins it drops are kept as the directories to compare the next
+// pin with, until each path is pinned again, for the paths still followed.
 func TestCarryRootLinks(t *testing.T) {
 	prev := rootLinks{"/data/latest": "/data/run-42", "/data/old": "/data/run-1"}
 	cfg := func(expand bool, paths ...launch.WatchPath) *launch.GhostShipConfig {
@@ -108,14 +110,41 @@ func TestCarryRootLinks(t *testing.T) {
 	}
 	followed := launch.WatchPath{Path: "/data/latest", FollowRootSymlink: true}
 	plain := launch.WatchPath{Path: "/data/latest"}
+	other := launch.WatchPath{Path: "/data/other", FollowRootSymlink: true}
+	waiting := rootLinks{"/data/other": "/data/run-7", "/data/gone": "/data/run-9"}
 
-	assert.Equal(t, rootLinks{"/data/latest": "/data/run-42"}, carryRootLinks(prev, true, cfg(false, followed)),
-		"a removed watch path loses its pin")
-	assert.Equal(t, rootLinks{}, carryRootLinks(prev, true, cfg(false, plain)), "a path no longer followed loses its pin")
-	assert.Equal(t, rootLinks{}, carryRootLinks(prev, true, cfg(true, followed)), "allow_scope_expansion re-pins")
-	assert.Equal(t, rootLinks{"/data/latest": "/data/run-42"}, carryRootLinks(prev, false, cfg(true, followed)),
-		"the same config again keeps its pins")
-	assert.Equal(t, rootLinks{}, carryRootLinks(nil, true, cfg(false, followed)))
+	for _, tc := range []struct {
+		name            string
+		prev, prevRepin rootLinks
+		changed         bool
+		next            *launch.GhostShipConfig
+		pins, repin     rootLinks
+	}{
+		{"a removed watch path loses its pin", prev, nil, true, cfg(false, followed),
+			rootLinks{"/data/latest": "/data/run-42"}, rootLinks{}},
+		{"a path no longer followed loses its pin", prev, nil, true, cfg(false, plain), rootLinks{}, rootLinks{}},
+		{"allow_scope_expansion re-pins, keeping the dropped pin to compare with", prev, nil, true, cfg(true, followed),
+			rootLinks{}, rootLinks{"/data/latest": "/data/run-42"}},
+		{"allow_scope_expansion drops no pin of a path no longer followed", prev, nil, true, cfg(true, plain),
+			rootLinks{}, rootLinks{}},
+		{"the same config again keeps its pins", prev, nil, false, cfg(true, followed),
+			rootLinks{"/data/latest": "/data/run-42"}, rootLinks{}},
+		{"no pins", nil, nil, true, cfg(false, followed), rootLinks{}, rootLinks{}},
+		{"a dropped pin waits for the path's next pin, across configs", prev, waiting, true, cfg(false, followed, other),
+			rootLinks{"/data/latest": "/data/run-42"}, rootLinks{"/data/other": "/data/run-7"}},
+		{"and across another widening config", prev, waiting, true, cfg(true, followed, other),
+			rootLinks{}, rootLinks{"/data/latest": "/data/run-42", "/data/other": "/data/run-7"}},
+		{"and across the same config again", nil, waiting, false, cfg(true, other),
+			rootLinks{}, rootLinks{"/data/other": "/data/run-7"}},
+		{"a path no longer followed drops it", nil, waiting, true, cfg(false, launch.WatchPath{Path: "/data/other"}),
+			rootLinks{}, rootLinks{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pins, repin := carryRootLinks(tc.prev, tc.prevRepin, tc.changed, tc.next)
+			assert.Equal(t, tc.pins, pins)
+			assert.Equal(t, tc.repin, repin)
+		})
+	}
 }
 
 // TestBuildRunPlan_FollowRootSymlink: the config's per-path opt-in reaches the

@@ -758,7 +758,10 @@ Examples:
 			// refused unless the config sets follow_root_symlink on it; then the
 			// first cycle pins the directory it points to (saved in the baseline in
 			// pull mode), and a later cycle refuses it once it points anywhere else.
-			followRoot := func(p syncRunParams) (syncRunParams, error) {
+			// #2712: repinnedFrom is the directory the path was pinned to before
+			// a widening config dropped its pins, when this cycle pinned it to
+			// another one.
+			followRoot := func(p syncRunParams) (_ syncRunParams, repinnedFrom string, _ error) {
 				links := memLinks
 				if running != nil {
 					if running.rootLinks == nil {
@@ -768,23 +771,47 @@ Examples:
 				}
 				dir, pin, wErr := watchRoot(p.sourcePath, p.followRootSymlink, links[p.sourcePath], linkHints)
 				if wErr != nil {
-					return p, wErr
+					return p, "", wErr
 				}
 				if pin {
 					links[p.sourcePath] = dir
+					// #2712: the pin a widening config dropped, if any, is
+					// consumed with this one's save, and kept if it fails.
+					var from string
+					var repin bool
+					if running != nil {
+						from, repin = running.repinFrom[p.sourcePath]
+						delete(running.repinFrom, p.sourcePath)
+					}
 					if puller != nil {
 						// #1419: a pin that isn't saved is lost on restart, which
 						// then pins the link afresh wherever it points, so the
 						// path isn't backed up until the pin can be saved.
 						if reload, sErr := puller.savePin(running, p.sourcePath, dir); sErr != nil {
 							delete(links, p.sourcePath)
+							if repin {
+								running.repinFrom[p.sourcePath] = from
+							}
 							if reload { // #1614, #2408
 								reloadBaseline = true
 							}
-							return p, sErr
+							return p, "", sErr
 						}
 					}
-					logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
+					switch {
+					case repin && from != dir:
+						// #2712: a link repointed on the box is followed once a
+						// config widens the scope, whatever it widens, so the
+						// move is named, not logged as a first pin.
+						logger.Warn("re-pinned a symbolic-link watch path to another directory",
+							"source", p.sourcePath, "directory", dir, "previous_directory", from)
+						repinnedFrom = from
+					case repin:
+						logger.Info("re-pinned a symbolic-link watch path to the directory it was pinned to before",
+							"source", p.sourcePath, "directory", dir)
+					default:
+						logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
+					}
 				}
 				asWritten := cacheKeyPathAsWritten(p.sourcePath, dir) // #1939
 				if dir != p.sourcePath {
@@ -825,7 +852,7 @@ Examples:
 				// #2273: it reads through one handle on it, opened here, to
 				// whose identity it is pinned (holdingRoot); the loop closes
 				// it once the cycle is done.
-				return p.holdingRoot(watch), nil
+				return p.holdingRoot(watch), repinnedFrom, nil
 			}
 
 			cycle := func(ctx context.Context) error {
@@ -862,7 +889,7 @@ Examples:
 					ss := statusBySource[p.sourcePath]
 					// #1359: a symlinked watch path is refused, or, with
 					// follow_root_symlink, followed to the directory it is pinned to.
-					run, rerr := followRoot(p)
+					run, repinnedFrom, rerr := followRoot(p)
 					var res *syncRunResult
 					if rerr == nil {
 						if run.sourcePath != p.sourcePath {
@@ -875,6 +902,7 @@ Examples:
 					if rerr != nil {
 						srcLog.Error("sync cycle failed", "err", rerr)
 						recordCycleFailure(ss, res, rerr)
+						recordRepin(ss, repinnedFrom, run.sourcePath) // #2712
 						if res != nil && res.ModeWarning != "" {
 							// #1854: the cycle's manifest may be stored (#1622),
 							// and with it a version that mixes the dataset.
@@ -899,6 +927,7 @@ Examples:
 						continue
 					}
 					recordCycleResult(ss, res, time.Now())
+					recordRepin(ss, repinnedFrom, run.sourcePath) // #2712
 					if left := res.Result.SkippedError(); left != nil {
 						// #1766: the cycle stored the rest; the heartbeat carries
 						// it as a warning (amber), and --once exits 1.
@@ -1584,6 +1613,23 @@ func recordCycleFailure(ss *fleet.SourceStatus, res *syncRunResult, err error) {
 	if res != nil {
 		ss.Warning = joinWarnings(res.ModeWarning, res.PendingWarning)
 	}
+}
+
+// recordRepin records in ss, a source's heartbeat entry, after its cycle's
+// result, whether the cycle pinned the watch path's symbolic link to dir, not
+// to from, the directory it was pinned to before a widening config dropped
+// its pins (#2712). from is empty when it didn't. A link repointed on the box
+// was adopted at the next config with allow_scope_expansion, whatever that
+// config widened, and only the agent's log at info said so, as a first pin.
+func recordRepin(ss *fleet.SourceStatus, from, dir string) {
+	ss.RepinnedFrom, ss.RepinnedTo = "", ""
+	if from == "" {
+		return
+	}
+	ss.RepinnedFrom, ss.RepinnedTo = from, dir
+	ss.Warning = joinWarnings(ss.Warning, fmt.Sprintf("the watch path's symbolic link is now pinned to %s, not %s, which it was "+
+		"pinned to before a config with allow_scope_expansion dropped the pins (#2712): if the link wasn't meant to "+
+		"move, point it back at %s and publish a config version with allow_scope_expansion: true", dir, from, from))
 }
 
 // recordCycleResult updates ss, a source's heartbeat entry, after a cycle of

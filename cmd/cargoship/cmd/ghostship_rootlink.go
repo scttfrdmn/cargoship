@@ -365,15 +365,31 @@ func rootLinkTarget(path string) string {
 // prev's, not the same bytes again. A changed config that sets
 // allow_scope_expansion keeps none, so the writer pins each link afresh: that
 // is how an operator lets a writer follow a link that moved.
-func carryRootLinks(prev rootLinks, changed bool, next *launch.GhostShipConfig) rootLinks {
-	out := rootLinks{}
-	if changed && next.AllowScopeExpansion {
-		return out
-	}
+//
+// #2712: repin is the directories of the pins such a config dropped, by
+// watch path, which the cycle that pins the path again compares with the
+// directory it pins: a link repointed on the box was adopted at the next
+// widening config, logged as a first pin. prevRepin is the ones prev's
+// config kept, which carry over until the path is pinned again, for next's
+// watch paths that still follow a link.
+func carryRootLinks(prev, prevRepin rootLinks, changed bool, next *launch.GhostShipConfig) (pins, repin rootLinks) {
+	pins, repin = rootLinks{}, rootLinks{}
+	drop := changed && next.AllowScopeExpansion
 	for _, wp := range next.WatchPaths {
-		if dir, ok := prev[wp.Path]; ok && wp.FollowRootSymlink {
-			out[wp.Path] = dir
+		if !wp.FollowRootSymlink {
+			continue
+		}
+		dir, pinned := prev[wp.Path]
+		switch {
+		case pinned && !drop:
+			pins[wp.Path] = dir
+		case pinned:
+			repin[wp.Path] = dir
+		default:
+			if from, ok := prevRepin[wp.Path]; ok {
+				repin[wp.Path] = from
+			}
 		}
 	}
-	return out
+	return pins, repin
 }
