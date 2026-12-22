@@ -76,18 +76,18 @@ func TestMergeChain_ATypeChangeOnlyInCaseHidesTheOlderEntries(t *testing.T) {
 				return []*Manifest{foldingVersion(t, "", "v2", "Data/x"), foldingVersion(t, "true", "v1", "a", "data")}
 			},
 			want: map[string]string{"a": "v1", "data": "v1", "Data/x": "v2"}},
-		// A rename that only changes case isn't a type change: the restore
-		// takes the newer name (#1043), as it did.
+		// A rename that only changes case isn't a type change. #2703: the
+		// newer name hides the older one at its place, and nothing else.
 		{name: "a file renamed in case is no type change",
 			chain: func(t *testing.T) []*Manifest {
 				return []*Manifest{foldingVersion(t, "true", "v2", "README"), foldingVersion(t, "true", "v1", "Readme")}
 			},
-			want: map[string]string{"Readme": "v1", "README": "v2"}},
+			want: map[string]string{"README": "v2"}},
 		{name: "a directory renamed in case is no type change",
 			chain: func(t *testing.T) []*Manifest {
 				return []*Manifest{foldingVersion(t, "true", "v2", "dir/x"), foldingVersion(t, "true", "v1", "Dir/x", "Dir/y")}
 			},
-			want: map[string]string{"Dir/x": "v1", "Dir/y": "v1", "dir/x": "v2"}},
+			want: map[string]string{"Dir/y": "v1", "dir/x": "v2"}},
 		// Only ASCII letters are folded: every filesystem that ignores case
 		// folds them alike, and a merge that folded a name more than the
 		// source did would hide a file the source still holds.
