@@ -308,11 +308,14 @@ func (c rootedCheck) text() string {
 // (manifest), or an object that is neither a chunk nor under files/. err is
 // the listing of the root failing, when whether one is there can't be told
 // (rootedListFailed), and grant what lets S3 list it, when S3 denied that.
+// sealed is the decrypt of key, an encrypted manifest, as one of the upload
+// whose root it is, failing (rootedOwnManifest, #2780).
 type rootedUnknown struct {
 	bucket, root, key string
 	manifest          bool
 	err               error
 	grant             string
+	sealed            error
 }
 
 // rootedListFailed is the rootedUnknown of root, a rooted root in bucket
@@ -347,13 +350,20 @@ func (u rootedUnknown) text(sweep string) string {
 			"whose each object there is can't be told. %s. Where it can't be listed, find out whose each object there is "+
 			"before you remove any. %s", root, u.err, how, move)
 	}
-	what := "which is neither a chunk nor under files/"
-	if u.manifest {
+	what, tell := "which is neither a chunk nor under files/", ""
+	switch {
+	case u.sealed != nil:
+		_, id := path.Split(strings.TrimSuffix(u.root, "/"))
+		what = fmt.Sprintf("an encrypted manifest that doesn't decrypt here as one of upload %q (%v)", id, u.sealed)
+		if isKMSAccessDenied(u.sealed) {
+			tell = fmt.Sprintf("Allow kms:Decrypt on the KMS key it is sealed under, and %s tells whether it is the upload's. ", sweep)
+		}
+	case u.manifest:
 		what = "a manifest that can't be read here"
 	}
 	return fmt.Sprintf("Find out whose each object under %q is before you remove any, and don't scuttle that root, which "+
-		"deletes every object there: %q, %s, may be another upload's or another tool's. %s", root,
-		"s3://"+u.bucket+"/"+u.key, what, move)
+		"deletes every object there: %q, %s, may be another upload's or another tool's. %s%s", root,
+		"s3://"+u.bucket+"/"+u.key, what, tell, move)
 }
 
 // rootedUnknownIn is, of the objects held under root, a rooted root in
@@ -371,7 +381,7 @@ func (u rootedUnknown) text(sweep string) string {
 // (rootedClaim.listErr), is one: whether any object there is another's
 // can't be told, and a scuttle of the root deletes those never listed too
 // (the #2774 review round 2, finding 1).
-func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root string, c rootedClaim,
+func rootedUnknownIn(ctx context.Context, client reconcileClient, read sweepManifests, bucket, root string, c rootedClaim,
 	listed map[string]rootedListed, more bool) (rootedUnknown, bool) {
 	var keys []string
 	switch {
@@ -400,8 +410,8 @@ func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root s
 		switch {
 		case !ok || rel == "":
 		case manifest.IsManifestObjectName(rel):
-			if !rootedOwnManifest(ctx, client, bucket, k, rootID, c.own) {
-				return rootedUnknown{bucket: bucket, root: root, key: k, manifest: true}, true
+			if own, sealed := rootedOwnManifest(ctx, client, read, bucket, k, rootID, c.own); !own {
+				return rootedUnknown{bucket: bucket, root: root, key: k, manifest: true, sealed: sealed}, true
 			}
 		case !rootedChunkShaped(root, k) && !strings.HasPrefix(rel, "files/"):
 			return rootedUnknown{bucket: bucket, root: root, key: k}, true
@@ -420,12 +430,63 @@ func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root s
 // manifest an interrupted run before v0.44.0 stored there, which a resume
 // finished under p/uploads/<id>/, was taken for one that may be another
 // upload's, and no way on was named.
-func rootedOwnManifest(ctx context.Context, client reconcileClient, bucket, key, id string, read map[string]bool) bool {
-	if own, ok := read[key]; ok {
-		return own
+//
+// #2780: an encrypted one, final or partial, is decrypted with the caller's
+// own KMS access (sweepManifests.sealed), bound to id (CSH-SEC-004), and is
+// the upload's when that succeeds; sealed is why it didn't. It is never
+// read as plaintext: anyone who may store objects under the prefix can
+// store a plaintext manifest at its name.
+func rootedOwnManifest(ctx context.Context, client reconcileClient, read sweepManifests, bucket, key, id string,
+	judged map[string]bool) (own bool, sealed error) {
+	if own, ok := judged[key]; ok {
+		return own, nil
 	}
-	m, err := readListedManifestAsRecorded(ctx, client, bucket, key)
-	return err == nil && m.UploadID == id
+	if !isSealedManifestName(path.Base(key)) {
+		m, err := readListedManifestAsRecorded(ctx, client, bucket, key)
+		return err == nil && m.UploadID == id, nil
+	}
+	if read.sealed == nil {
+		return false, nil
+	}
+	data, err := readManifestObject(ctx, client, bucket, key)
+	if err != nil {
+		return false, nil // one that can't be read here
+	}
+	m, err := read.sealed(ctx, key, data, id)
+	switch {
+	case err != nil:
+		return false, err
+	case m.UploadID != id:
+		return false, fmt.Errorf("it records upload %q", m.UploadID)
+	}
+	return true, nil
+}
+
+// isSealedManifestName reports whether name is that of an encrypted
+// manifest object: a final one, plain or compressed, or a partial one.
+func isSealedManifestName(name string) bool {
+	return name == manifest.EncryptedManifestFileName || name == manifest.EncryptedManifestFileNameGZ ||
+		name == manifest.PartialEncryptedManifestFileNameGZ
+}
+
+// readManifestObject is the object at key in bucket, a manifest object,
+// read whole, up to manifest.MaxManifestObjectBytes, as
+// readListedManifestAsRecorded reads one.
+func readManifestObject(ctx context.Context, c reconcileClient, bucket, key string) ([]byte, error) {
+	where := "s3://" + bucket + "/" + key
+	got, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err != nil {
+		return nil, fmt.Errorf("read the manifest %q: %w", where, err)
+	}
+	defer func() { _ = got.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(got.Body, manifest.MaxManifestObjectBytes+1))
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("read the manifest %q: %w", where, err)
+	case int64(len(data)) > manifest.MaxManifestObjectBytes:
+		return nil, fmt.Errorf("the manifest %q can't be read: it exceeds %d bytes", where, manifest.MaxManifestObjectBytes)
+	}
+	return data, nil
 }
 
 // rootedCommand is cmd with args, each quoted for the shell (shellArg), or,
@@ -677,7 +738,7 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 					way.unknowns = append(way.unknowns, rootedListFailed(bucket, f.root, f.listErr))
 					continue
 				}
-				if n, ok := rootedUnknownIn(ctx, client, bucket, f.root, c, f.listed, f.more); ok {
+				if n, ok := rootedUnknownIn(ctx, client, read, bucket, f.root, c, f.listed, f.more); ok {
 					way.unknowns = append(way.unknowns, n)
 					continue
 				}
@@ -1056,10 +1117,14 @@ func rootedChunkShaped(root, key string) bool {
 // upload ID it records when that is another. partial reads an interrupted
 // upload's partial manifest, decrypted when it is encrypted, as delete reads
 // one, whatever upload ID it records: a partial manifest isn't re-keyed
-// (#2514). A nil one reads nothing.
+// (#2514). sealed decrypts data, the encrypted manifest object stored at
+// key, final or partial, as one of upload id, with the caller's own KMS
+// access, bound to id (CSH-SEC-004), for a manifest found in a rooted root
+// by its key (rootedOwnManifest, #2780). A nil one reads nothing.
 type sweepManifests struct {
 	final   func(ctx context.Context, bucket string, u uploadAt) (*manifest.Manifest, string, error)
 	partial func(ctx context.Context, bucket string, u uploadAt) (*manifest.Manifest, error)
+	sealed  func(ctx context.Context, key string, data []byte, id string) (*manifest.Manifest, error)
 }
 
 // s3SweepManifests is sweepManifests through client and kmsClient: the
@@ -1075,6 +1140,12 @@ func s3SweepManifests(client *s3.Client, kmsClient *kms.Client) sweepManifests {
 		},
 		partial: func(ctx context.Context, bucket string, u uploadAt) (*manifest.Manifest, error) {
 			return manifest.DownloadPartialManifestFromS3WithDecryption(ctx, client, kmsClient, bucket, u.prefix, u.id)
+		},
+		sealed: func(ctx context.Context, key string, data []byte, id string) (*manifest.Manifest, error) {
+			if path.Base(key) == manifest.PartialEncryptedManifestFileNameGZ {
+				return manifest.DecryptPartialManifest(ctx, kmsClient, data, id)
+			}
+			return manifest.DecryptManifestObject(ctx, kmsClient, data, strings.HasSuffix(key, ".gz"), id)
 		},
 	}
 }

@@ -156,16 +156,20 @@ upload from v0.31.0 to v0.43.x stored its files at `uploads/<id>/<path>`, not un
 ([#2696](https://github.com/scttfrdmn/cargoship/issues/2696)). Before, such an object
 was taken for another tool's, and the scuttle deleted the upload's manifest and closed
 its entry while the file stayed billed. When what is held there includes a manifest
-that can't be read as one that records the upload's own ID (an encrypted one, or one
-that records another upload ID, such as another upload's partial manifest or a prune's
-backup of its manifest), or an object that is neither a chunk nor under `files/`, or
+that can't be read as one that records the upload's own ID (an encrypted one that
+doesn't decrypt as the upload's, or one that records another upload ID, such as another
+upload's partial manifest or a prune's backup of its manifest), or an object that is neither a chunk nor under `files/`, or
 when the listing of the root fails, on its first page or a later one, the refusal names
 no command that deletes anything there: an object there may be another upload's or
 another tool's, and a scuttle of the root deletes every object in it. Find out whose
 each object is, move each that isn't the upload's out of the root to a prefix where no
 upload is stored, remove the upload's own, and scuttle again. A manifest there that
 records the upload's own ID, such as the partial manifest an interrupted upload before
-v0.44.0 stored there, is the upload's. It doesn't refuse
+v0.44.0 stored there, is the upload's. Since v0.55.0 an encrypted one there is
+decrypted with your own KMS access, bound to the upload's ID, and is the upload's when
+it decrypts ([#2780](https://github.com/scttfrdmn/cargoship/issues/2780)); where KMS
+denies the decrypt, the refusal names `kms:Decrypt` on its key, after which the scuttle
+tells. It doesn't refuse
 when every object there is named by another upload's final manifest
 (`manifest.json` or `manifest.json.gz`) in the root that can be read and records
 the rooted prefix whose root it is: `/p` in `/p/uploads/<id>/`, or `/x/y` in

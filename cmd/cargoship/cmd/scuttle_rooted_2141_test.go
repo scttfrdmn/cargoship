@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -600,6 +601,42 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots",
 				unknownAt("/p/uploads/V/", "/p/uploads/V/manifest.encrypted.json.gz", unreadManifest)},
 			notWant: []string{scuttleV, "delete-object"}},
+		// #2780: an encrypted manifest there that decrypts, with the
+		// caller's own KMS access, as one of the upload whose root it is
+		// (CSH-SEC-004) is that upload's. It was taken for one that may be
+		// another upload's, and no way on was named. One that doesn't
+		// decrypt so names why, and, where KMS denied the decrypt, the grant
+		// that tells.
+		{name: "a manifest that records p, and its own encrypted manifest under the rooted root", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.encrypted.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.encrypted.json.gz": sealed2780(manifestOf("/p"))},
+			want:    []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV},
+			notWant: []string{"Find out whose"}},
+		{name: "a manifest that records p and names a key under the rooted root, and its own encrypted partial manifest there",
+			sweep:  "p/",
+			stored: []string{"p/uploads/V/manifest.json", chunk, "/p/uploads/V/manifest.partial.encrypted.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestNaming("p", chunk),
+				"/p/uploads/V/manifest.partial.encrypted.json.gz": sealed2780(manifestOf("/p"))},
+			want:    []string{"upload \"V\", whose manifest records the prefix \"p\" but names", scuttleV},
+			notWant: []string{"Find out whose"}},
+		{name: "a manifest that records p, and an encrypted manifest under the rooted root sealed for another upload", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.encrypted.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.encrypted.json.gz": sealed2780(manifestAs("A", "/p"))},
+			want: []string{"Find out whose each object under \"s3://b//p/uploads/V/\" is before you remove any",
+				"\"s3://b//p/uploads/V/manifest.encrypted.json.gz\", an encrypted manifest that doesn't decrypt here as one of " +
+					"upload \"V\" (", "InvalidCiphertextException"},
+			notWant: []string{scuttleV, "cargoship delete", "delete-object", "Allow kms:Decrypt"}},
+		{name: "a manifest that records p, and its own encrypted manifest under the rooted root that KMS won't decrypt", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.encrypted.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.encrypted.json.gz": sealed2780(manifestOf("/p"))},
+			kms: []string{"/p/uploads/V/manifest.encrypted.json.gz"},
+			want: []string{"\"s3://b//p/uploads/V/manifest.encrypted.json.gz\", an encrypted manifest that doesn't decrypt here as one " +
+				"of upload \"V\" (", "AccessDeniedException", "may be another upload's or another tool's. Allow kms:Decrypt on the KMS " +
+				"key it is sealed under, and this scuttle tells whether it is the upload's. Move each that isn't the upload's out"},
+			notWant: []string{scuttleV, "cargoship delete", "delete-object"}},
 		{name: "a manifest that records p, and a manifest that can't be read under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": []byte("not json")},
@@ -984,7 +1021,35 @@ func fakeSweepManifestsDenying(f *fakeBuckets, denied, s3Denied []string) sweepM
 			return m, from, nil
 		},
 		partial: read(manifest.PartialEncryptedManifestFileNameGZ, manifest.PartialManifestFileNameGZ),
+		// #2780: an encrypted manifest by its key, as a plaintext one, bound
+		// to id: one KMS won't decrypt, or one that records another upload
+		// ID, as the identity binding (CSH-SEC-004) refuses it, fails.
+		sealed: func(_ context.Context, key string, data []byte, id string) (*manifest.Manifest, error) {
+			if slices.Contains(denied, key) {
+				return nil, fmt.Errorf("decrypt %s: %w", key, &smithy.GenericAPIError{Code: "AccessDeniedException",
+					Message: "not authorized to perform: kms:Decrypt"})
+			}
+			plain, ok := bytes.CutPrefix(data, []byte(sealedAs2780))
+			if !ok {
+				return nil, errors.New("not sealed")
+			}
+			m, err := manifest.FromJSONAuto(plain)
+			if err == nil && m.UploadID != id {
+				err = &smithy.GenericAPIError{Code: "InvalidCiphertextException", Message: "sealed for another upload"}
+			}
+			return m, err
+		},
 	}
+}
+
+// sealedAs2780 starts what sealed2780 stores.
+const sealedAs2780 = "sealed:"
+
+// sealed2780 is data as fakeSweepManifestsDenying's sealed reader decrypts
+// it, and no plaintext read reads it: an encrypted manifest stored in a
+// rooted root, found by its key (#2780).
+func sealed2780(data []byte) []byte {
+	return append([]byte(sealedAs2780), data...)
 }
 
 // gzipped2667 is data gzip-compressed, as a manifest.json.gz is stored.
