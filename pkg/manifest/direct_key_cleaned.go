@@ -167,6 +167,26 @@ func cleanedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 	return key == root+directFilesDir+rel || key == root+rel
 }
 
+// ownDuplicateKey reports whether f, an entry of m, is a --enable-dedup
+// duplicate that records the key the direct uploader before #2052 stored
+// another file of m's own upload at, under m's prefix as path.Join cleaned
+// it, with the SHA-256 of its bytes (#2745). A direct upload from v0.31.0 to
+// v0.50.x with --enable-dedup gave each duplicate the key of the file whose
+// content it has (Builder.PatchDuplicateLocations), and stored no object of
+// its own. cleanedFileKey binds an entry's own path alone, so such a
+// duplicate was read there only through the original's entry, which marks
+// the key (ObjectKeys): once a later version changed or deleted the
+// original, a chain's merged view held the duplicate alone, which was read
+// under the prefix as typed, where nothing was stored, and its restore got
+// a 404. The key is one in the upload's own root, by a path with no ".",
+// ".." or empty segment (mergedFileKeyOf), and what binds the bytes there to
+// the entry is its SHA-256, which every reader checks, with verification off
+// too (FileEntry.dupKey), as for a compacted version's merged file
+// (compactedAncestorKey).
+func ownDuplicateKey(m *Manifest, f *FileEntry) bool {
+	return f.IsDuplicate && recordsSHA256(m, f) && !cleanedFileKey(m, f) && mergedFileKeyOf(m, f, m.UploadID)
+}
+
 // compactedAncestorKey returns the upload ID of the root f's key is in, and
 // ok, when f, an entry of m, records the key the direct uploader before
 // #2052 stored a file of another upload at, under m's prefix as path.Join
@@ -413,7 +433,8 @@ func sharedAncestorKeys(m *Manifest) map[string]bool {
 	shared := map[string]bool{}
 	for i := range m.Files {
 		f := &m.Files[i]
-		if merged[f.S3Key] && !f.ancestorKey && !f.cleanedKey && !cleanedFileKey(m, f) {
+		// #2745: a duplicate read by its upload's key is checked too.
+		if merged[f.S3Key] && !f.ancestorKey && !f.cleanedKey && !cleanedFileKey(m, f) && !f.dupKey && !ownDuplicateKey(m, f) {
 			shared[f.S3Key] = true
 		}
 	}
@@ -768,6 +789,13 @@ func uploaderPath(sourcePath, p string) (rel string, ok bool) {
 // parent, so it isn't one (mergedUploadKey: m is the chain's merged view,
 // which records the parent the compaction drops). #2689 review round 4:
 // whichever upload's it is, the root's or a version's between.
+//
+// #2745: an older version's --enable-dedup duplicate read by the key of
+// another file of its upload (FileEntry.dupKey) is one, though a compaction
+// would name it as such a merged file: only a listing as the compaction is
+// read binds one (markCompactedAncestors), and prune's check of the
+// compaction it plans reads the key as typed, where nothing is stored, and
+// refused it with a cause that isn't this one (refuseUnstoredKeptObjects).
 func UnrecordableCleanedKeys(m *Manifest) []string {
 	var paths []string
 	for i := range m.Files {
@@ -776,6 +804,7 @@ func UnrecordableCleanedKeys(m *Manifest) []string {
 		switch {
 		case f.cleanedKey && !cleanedFileKey(m, f):
 		case f.ancestorKey && !merged:
+		case f.dupKey && !ownDuplicateKey(m, f):
 		default:
 			continue
 		}

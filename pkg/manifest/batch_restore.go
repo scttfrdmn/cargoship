@@ -565,9 +565,12 @@ func (se *SelectiveExtractor) checksumMismatch(entry *FileEntry, content []byte)
 // #2689 review round 5: a file of an upload a prune before v0.52.0 merged
 // into the version, read where a direct upload before v0.52.0 stored it
 // (FileEntry.ancestorKey), is checked with verification off too. Its SHA-256
-// is what binds it to the dataset (markCompactedAncestors).
+// is what binds it to the dataset (markCompactedAncestors). #2745: so is a
+// --enable-dedup duplicate read by the key of another file of its upload
+// there (FileEntry.dupKey).
 func (se *SelectiveExtractor) digestMismatch(entry *FileEntry, sum []byte) bool {
-	if (!se.verify && !entry.ancestorKey) || entry.Checksum == "" {
+	bound := entry.ancestorKey || entry.dupKey || ownDuplicateKey(se.manifest, entry)
+	if (!se.verify && !bound) || entry.Checksum == "" {
 		return false
 	}
 	if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {

@@ -473,6 +473,15 @@ type FileEntry struct {
 	ancestorKey bool
 	ancestorErr error
 
+	// dupKey is whether S3Key is the key a direct upload before #2052 stored
+	// another file of the entry's own upload at, under its prefix as
+	// path.Join cleaned it, which a --enable-dedup duplicate records with
+	// its SHA-256, as the version that recorded it says (ownDuplicateKey,
+	// #2745). Every reader checks such a file against its SHA-256, with
+	// verification off too. MergeChain sets it, as it sets cleanedKey. Not
+	// serialized.
+	dupKey bool
+
 	// recordedIn is the prefix and bucket the version that recorded this
 	// entry records, when they aren't those of the manifest the entry is read
 	// through (#2151). MergeChain sets it, as it sets fullKey: the merged

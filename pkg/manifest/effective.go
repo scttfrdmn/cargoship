@@ -559,6 +559,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 			f.chainDepth = depth // #1043
 			f.fullKey = f.fullKey || full
 			f.cleanedKey = f.cleanedKey || cleanedFileKey(mm, &mm.Files[i]) // #2052
+			f.dupKey = f.dupKey || ownDuplicateKey(mm, &mm.Files[i])        // #2745
 			// #2151: its key is resolved against its own version's prefix
 			// and bucket, which the merged view, taking the newest's, would
 			// drop.
