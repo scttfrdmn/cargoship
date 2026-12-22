@@ -708,7 +708,8 @@ func rootedHeldObjects(bucket string, held []rootedHeld) string {
 // it (no checksum and no frame index, or a format before 2.1) by the
 // CompressedSize it records all the same; one that records none is held. A direct upload's file is judged by its entry (FileEntry): its
 // Size and, where it records one, its ObjectETag against the listing. A
-// chunked file's key names its chunk, which the chunk's entry judges.
+// chunked file's key names its chunk, which the chunk's entry judges; one
+// that names a chunk the manifest doesn't list shows nothing (round 4).
 func rootedNamedBy(m *manifest.Manifest, root string, listed map[string]rootedListed, verdicts map[string]rootedVerdict) {
 	by := m.UploadID
 	_, id := path.Split(strings.TrimSuffix(root, "/"))
@@ -766,6 +767,14 @@ func rootedNamedBy(m *manifest.Manifest, root string, listed map[string]rootedLi
 			if chunks[k] {
 				continue
 			}
+			// Round 4: an entry of a chunk's member, by its ChunkID or a key
+			// of a chunk's shape, shows nothing of the object as a direct
+			// file, whose size it doesn't record: one its manifest doesn't
+			// list as a chunk is held.
+			if f.ChunkID != 0 || rootedChunkShaped(root, k) {
+				judge(k, rootedVerdict{why: "which " + of + " names only as a chunk it doesn't list"})
+				continue
+			}
 			o := listed[k]
 			if f.Size != o.size {
 				judge(k, rootedVerdict{why: fmt.Sprintf("which %s records at %d bytes, where S3 lists %d", of, f.Size, o.size)})
@@ -810,6 +819,14 @@ func rootedOwnShaped(root, key string) bool {
 		return strings.HasPrefix(dir, "shard-") || dir == "files"
 	}
 	return strings.HasPrefix(rel, "chunk-")
+}
+
+// rootedChunkShaped reports whether key, under root, has the shape of a
+// chunk there (rootedOwnShaped), not of a direct upload's file, under files/
+// (#2713 review round 4).
+func rootedChunkShaped(root, key string) bool {
+	rel, ok := strings.CutPrefix(key, root)
+	return ok && rootedOwnShaped(root, key) && !strings.HasPrefix(rel, "files/")
 }
 
 // sweepManifests reads, for rootedSweepHeld, what a plaintext final

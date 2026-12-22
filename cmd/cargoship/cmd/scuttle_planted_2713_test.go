@@ -97,6 +97,25 @@ func TestRootedNamedBy_Evidence(t *testing.T) {
 			key: direct, listed: rootedListed{size: size}, want: true},
 		{name: "a file at its size, recording no checksum", m: fileAt(manifest.FileEntry{Size: size}), key: direct,
 			listed: rootedListed{size: size}, want: true},
+		// Round 4: an entry of a chunk's member, by its ChunkID or a key of
+		// a chunk's shape, shows nothing of the object as a direct file. A
+		// chunk only such entries name is held.
+		{name: "a file naming a chunk its manifest doesn't list",
+			m: func() *manifest.Manifest {
+				m := chunkAt(manifest.ChunkEntry{})
+				m.Files, m.Chunks = []manifest.FileEntry{{Path: "/src/a.txt", S3Key: m.Chunks[0].S3Key, Size: size}}, nil
+				return m
+			}(), key: chunk, listed: rootedListed{size: size},
+			why: "which the manifest of upload \"A\" names only as a chunk it doesn't list"},
+		{name: "a file naming a chunk its manifest doesn't list, at another size",
+			m: func() *manifest.Manifest {
+				m := chunkAt(manifest.ChunkEntry{})
+				m.Files, m.Chunks = []manifest.FileEntry{{Path: "/src/a.txt", S3Key: m.Chunks[0].S3Key, Size: 1}}, nil
+				return m
+			}(), key: chunk, listed: rootedListed{size: size},
+			why: "which the manifest of upload \"A\" names only as a chunk it doesn't list"},
+		{name: "a file of a chunk by its ChunkID", m: fileAt(manifest.FileEntry{Size: size, ChunkID: 2}), key: direct,
+			listed: rootedListed{size: size}, why: "which the manifest of upload \"A\" names only as a chunk it doesn't list"},
 		{name: "a chunked file, judged by its chunk",
 			m: func() *manifest.Manifest {
 				m := chunkAt(manifest.ChunkEntry{CompressedSize: size, Checksum: sum})

@@ -92,6 +92,16 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		require.NoError(t, err)
 		return data
 	}
+	// manifestNamingFiles is a manifest of upload id that records prefix,
+	// files, and no chunks (#2713 review round 4).
+	manifestNamingFiles := func(id, prefix string, files ...manifest.FileEntry) []byte {
+		t.Helper()
+		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: "/src",
+			TotalFiles: int64(len(files)), ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256, Files: files}
+		data, err := m.ToJSON()
+		require.NoError(t, err)
+		return data
+	}
 	// manifestBefore21 is manifestAsRecording of format 2.0, before #445,
 	// whose chunks' entries don't show their writer wrote the size they
 	// record (manifest.StoredChunkSize; #2713 review round 4).
@@ -385,6 +395,17 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			want: []string{"aren't named by the manifest of another upload stored there (s3://b//p/uploads/V/manifest.json, of " +
 				"upload \"A\"), at the size the listing shows", "(s3://b/" + chunk + ", which the manifest of upload \"A\" records no " +
 				"size of)", "Nothing was deleted", checkV("manifest.json")},
+			notWant: []string{"delete-object", scuttleV}},
+		// #2713 review round 4: a file entry that names V's chunk, of a chunk
+		// the manifest doesn't list, shows nothing of it: it isn't judged as
+		// a direct file, by the file's size.
+		{name: "another upload's manifest under the rooted root that names V's chunk only as a file's chunk", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
+				"/p/uploads/V/manifest.json": manifestNamingFiles("A", "/p",
+					manifest.FileEntry{Path: "/src/a.txt", S3Key: predictable, Size: int64(len(vBytes))})},
+			want: []string{"(s3://b/" + chunk + ", which the manifest of upload \"A\" names only as a chunk it doesn't list)",
+				"Nothing was deleted", checkV("manifest.json")},
 			notWant: []string{"delete-object", scuttleV}},
 		// #2713 review round 4: a copy of an upload before format 2.1, whose
 		// chunks' entries don't show their writer wrote the size they record,
