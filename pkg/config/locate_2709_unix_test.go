@@ -48,9 +48,11 @@ func TestResolveConfigFile_SkipsAWorkingDirConfigOthersCanWrite(t *testing.T) {
 				"none of its settings apply", "chmod o-w", "#2709"} {
 				assert.Contains(t, w, want)
 			}
-			got, err = WriteTarget("")
-			require.NoError(t, err)
-			assert.NotEqual(t, filepath.Join(".", ".cargoship.yaml"), got, "setup and config --edit write the skipped file")
+			// #2709 review round 10, 2: nor do setup and config --edit write
+			// another file in its place.
+			_, err = WriteTarget("")
+			require.ErrorIs(t, err, ErrSkippedConfig, "setup and config --edit write another file")
+			assert.Contains(t, err.Error(), "skipping "+abs+": ")
 		})
 	}
 

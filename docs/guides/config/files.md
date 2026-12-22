@@ -283,7 +283,9 @@ unchanged, as some do unless told to wait, the check ran before you saved: the
 command warns, so run `cargoship config --validate` once you have saved.
 
 The editor edits the file itself. `config --edit` refuses a
-`./.cargoship.yaml` that is a link before the editor runs. If the file is a link
+`./.cargoship.yaml` that is a link before the editor runs, and one the search
+skips: it exits `1`, naming the file and why, rather than open a new
+`~/.cargoship.yaml` in its place (name that with `--file`). If the file is a link
 once the editor exits (in the working directory, a symbolic or a hard link;
 elsewhere, a symbolic link where there was none), your save may have gone into
 the file it links to, and the command fails, saying so. It can't stop such a

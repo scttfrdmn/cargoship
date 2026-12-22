@@ -14,7 +14,11 @@ working directory, when you own the file there
 (see [config files](/guides/config/files)), else a new `~/.cargoship.yaml`. If that file is a
 symlink, as a dotfile manager makes, setup updates the file it points to and keeps
 the link. A `./.cargoship.yaml` that is a symbolic link, setup refuses to write:
-name the file it links to with `--output`.
+name the file it links to with `--output`. Nor does it write a new
+`~/.cargoship.yaml` in place of a `./.cargoship.yaml` the search skips (someone
+else's, one others or a group not yours can write to, or a link someone else
+owns): it exits `1`, naming the file and why. Fix it as that says, or name the
+file to write with `--output`.
 
 ```bash
 cargoship setup

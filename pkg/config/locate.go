@@ -515,6 +515,32 @@ func linksReason(n uint64) string {
 var ErrLinkedConfig = errors.New("setup and config --edit don't write a config file in the working directory " +
 	"that is a link (#2709)")
 
+// ErrSkippedConfig is the error setup and config --edit return when the
+// search skipped a config file in the working directory, and found none
+// before it (#2709 review round 10, 2).
+var ErrSkippedConfig = errors.New("setup and config --edit don't write another config file while the search skips " +
+	"the one in the working directory (#2709)")
+
+// skippedCwdConfig returns ErrSkippedConfig, naming the file and why, when
+// cwd, the search's check of the working directory, skips a config file
+// there (cwdSearch.candidate): someone else's, one others or a group not
+// the user's own can write to, or a link someone else owns.
+//
+// #2709 review round 10, 2: setup and config --edit dropped the search's
+// warning, and wrote a new ~/.cargoship.yaml, which every later search
+// finds first: the file the user meant to change was left as it was, and
+// shadowed. A user who wants the home file names it (--output, --file).
+func skippedCwdConfig(cwd cwdSearch) error {
+	for _, ext := range yamlExts {
+		p := filepath.Join(".", configBaseName+ext)
+		if _, reason, found := cwd.candidate(p, false); found && reason != "" {
+			return fmt.Errorf("%w: %s; fix it as that says, or name the file to write with --output (setup) or --file "+
+				"(config --edit)", ErrSkippedConfig, skipWarning(p, reason))
+		}
+	}
+	return nil
+}
+
 // refuseCwdLink returns ErrLinkedConfig when p, a config file the search
 // found in the working directory, is a symbolic link or has more than one
 // hard link (hardLinks): writing it would write the file it links to, which
@@ -576,6 +602,9 @@ func WriteTarget(explicit string) (string, error) {
 		return "", err
 	}
 	if cf == nil {
+		if err := skippedCwdConfig(theCwdSearch()); err != nil {
+			return "", err
+		}
 		return homeConfig()
 	}
 	if cf.cwd {
@@ -589,7 +618,8 @@ func WriteTarget(explicit string) (string, error) {
 // LoadWriteTarget is WriteTarget, with the file it returns read as
 // LoadConfigFile reads it, from the handle the search checked (#2709): cf is
 // nil when there is no file there yet. cf.WriteKeys writes it only while it
-// holds what cf read.
+// holds what cf read. With no file found, a config file the search skips
+// in the working directory is refused (skippedCwdConfig).
 func LoadWriteTarget(explicit string) (path string, cf *ConfigFile, err error) {
 	cf, _, err = LoadConfigFile(explicit)
 	if err != nil {
@@ -605,6 +635,11 @@ func LoadWriteTarget(explicit string) (path string, cf *ConfigFile, err error) {
 			}
 		}
 		return cf.Path, cf, nil
+	}
+	if explicit == "" {
+		if err := skippedCwdConfig(theCwdSearch()); err != nil {
+			return "", nil, err
+		}
 	}
 	path, err = homeConfig()
 	return path, nil, err

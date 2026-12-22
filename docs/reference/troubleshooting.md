@@ -41,7 +41,9 @@ symbolic link someone else owns, is skipped with a warning that says so, and non
 of its settings apply
 ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). `setup` and `config --edit`
 refuse to write a `./.cargoship.yaml` that is a symbolic link; name the file it links to with
-`setup --output` or `config --file`. Generate one with `cargoship setup` (wizard), or with
+`setup --output` or `config --file`. Nor do they write a new `~/.cargoship.yaml` in place of
+a `./.cargoship.yaml` the search skips: they exit `1`, naming it and why; fix it as that
+says, or name the file to write with `--output` or `--file`. Generate one with `cargoship setup` (wizard), or with
 `cargoship config --generate > new.yaml` merged into your file by hand. `config`
 also takes `--file /path/to/config.yaml`.
 

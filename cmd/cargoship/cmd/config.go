@@ -64,7 +64,8 @@ Configuration file locations (searched in order):
 - ~/.config/cargoship/.cargoship.yaml
 - ./.cargoship.yaml, only when you own it and no one else can write to it, and
   it has no other hard link; a symbolic link there only when you own the link,
-  and --edit refuses to open one
+  and --edit refuses to open one, or a new ~/.cargoship.yaml in place of one
+  the search skips (name that with --file)
 
 --edit runs your editor on the file itself, and checks it once the editor
 exits. In a directory others can create entries in, /tmp included, sticky or

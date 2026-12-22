@@ -22,7 +22,9 @@ The wizard writes the config file CargoShip reads: the first of
 to it,
 else a new ~/.cargoship.yaml. A symlinked
 config is updated through the link, but not one in the working directory, which
-setup refuses to write. If the file exists, its current values are
+setup refuses to write. Nor does it write a new ~/.cargoship.yaml in place of a
+./.cargoship.yaml the search skips: it exits 1, naming the file and why; name
+the file to write with --output. If the file exists, its current values are
 the defaults, setup asks before changing it (or needs --force), only the
 settings it asks about are updated, and the previous file is kept as .bak.
 

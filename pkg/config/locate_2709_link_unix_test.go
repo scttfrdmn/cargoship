@@ -67,9 +67,13 @@ func TestLoadConfigFile_ALinkInTheWorkingDirectory(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, cf, "a file of yours, linked into the working directory, was read")
 		assert.Contains(t, w, "it has 2 hard links, and may be one of your files, linked there by someone else")
-		got, err := WriteTarget("")
-		require.NoError(t, err)
-		assert.Equal(t, filepath.Join(home, ".cargoship.yaml"), got, "setup and config --edit write the linked file")
+		// #2709 review round 10, 2: setup and config --edit write neither
+		// it nor a new ~/.cargoship.yaml in its place.
+		_, err = WriteTarget("")
+		require.ErrorIs(t, err, ErrSkippedConfig, "setup and config --edit write another file")
+		got, err := WriteTarget(filepath.Join(home, ".cargoship.yaml"))
+		require.NoError(t, err, "the home file, named")
+		assert.Equal(t, filepath.Join(home, ".cargoship.yaml"), got)
 	})
 
 	t.Run("a symbolic link of yours is read, and not written through", func(t *testing.T) {
@@ -378,4 +382,57 @@ func TestStartConfigEdit_ADanglingLinkAtFile(t *testing.T) {
 	assert.Contains(t, err.Error(), link+" is a symbolic link to a file that isn't there, so it was left unchanged")
 	_, err = os.Lstat(target)
 	assert.True(t, os.IsNotExist(err), "nothing is written where it links: %v", err)
+}
+
+// TestSkippedCwdConfig pins #2709 review round 10, 2: when the search
+// skipped a config file in the working directory, and found none before it,
+// setup and config --edit dropped the warning and wrote a new
+// ~/.cargoship.yaml, which every later search finds first. They refuse now,
+// naming the file and why. Named, the home file is written.
+func TestSkippedCwdConfig(t *testing.T) {
+	t.Run("a link someone else owns", func(t *testing.T) {
+		home, cwd := isolate(t)
+		t.Cleanup(UnpinConfigFile)
+		target := filepath.Join(home, "victim.yaml")
+		require.NoError(t, os.WriteFile(target, []byte("aws:\n  region: us-west-2\n"), 0o600))
+		require.NoError(t, os.Symlink(target, filepath.Join(cwd, ".cargoship.yaml")))
+		planted := theCwdSearch()
+		planted.linkReason = func(string, os.FileInfo) string { return linkOwnerReason(1001, identity{uid: 1000}) }
+
+		err := skippedCwdConfig(planted)
+		require.ErrorIs(t, err, ErrSkippedConfig)
+		assert.Contains(t, err.Error(), "skipping "+filepath.Join(cwd, ".cargoship.yaml")+": ")
+		assert.Contains(t, err.Error(), "owned by uid 1001")
+		assert.Contains(t, err.Error(), "name the file to write with --output (setup) or --file (config --edit)")
+		assert.NoError(t, skippedCwdConfig(theCwdSearch()), "the user's own link isn't skipped")
+	})
+
+	t.Run("a file others can write to", func(t *testing.T) {
+		home, cwd := isolate(t)
+		t.Cleanup(UnpinConfigFile)
+		p := filepath.Join(cwd, ".cargoship.yaml")
+		require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+		require.NoError(t, os.Chmod(p, 0o666))
+		homeFile := filepath.Join(home, ".cargoship.yaml")
+
+		_, _, err := LoadWriteTarget("")
+		require.ErrorIs(t, err, ErrSkippedConfig)
+		assert.Contains(t, err.Error(), "(mode 0666)")
+		_, err = WriteTarget("")
+		require.ErrorIs(t, err, ErrSkippedConfig)
+		_, err = StartConfigEdit("", "# example\n")
+		require.ErrorIs(t, err, ErrSkippedConfig)
+		_, err = os.Stat(homeFile)
+		assert.True(t, os.IsNotExist(err), "a home file was created: %v", err)
+
+		got, cf, err := LoadWriteTarget(homeFile)
+		require.NoError(t, err, "the home file, named")
+		assert.Equal(t, homeFile, got)
+		assert.Nil(t, cf)
+
+		require.NoError(t, os.Chmod(p, 0o600))
+		got, _, err = LoadWriteTarget("")
+		require.NoError(t, err, "the file, once only you can write to it")
+		assert.Equal(t, filepath.Join(".", ".cargoship.yaml"), got)
+	})
 }
