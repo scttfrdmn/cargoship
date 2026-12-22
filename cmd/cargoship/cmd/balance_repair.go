@@ -26,6 +26,9 @@ type balanceRepairOptions struct {
 	execute bool // store the repair; a dry run otherwise
 	accept  bool // --accept-unresolved
 	json    bool // --format json
+	// refused is why --repair --execute would be refused, which a dry run
+	// says, and exits 1 (the review of #2665, round 5); nil for none.
+	refused error
 }
 
 // balanceRepairReport is balance --repair's JSON report.
@@ -123,6 +126,10 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 		if err := writeRepairReport(out, r, opt, stored); err != nil {
 			return err
 		}
+	}
+	if !opt.execute && opt.refused != nil {
+		_, _ = fmt.Fprintf(text, "\n⛔ This balance --repair --execute would be REFUSED: %v\n", opt.refused)
+		return ErrSilent
 	}
 	switch {
 	case !opt.execute && r.Failed():

@@ -67,9 +67,13 @@ manifest names an object whose key names no upload under its prefix
 another version's, and it deletes the chunks it vacates. It tells a compacted
 version by the entries of the versions it merged and by the backup dataset
 prune keeps beside it (manifest.json.gz.pre-compact.bak), which it HEADs for a
-manifest with such a key: a HEAD that fails other than as a missing object's
-is refused, exit 1. Every entry of an upload, or of a full version a sync
-stored, is its own, whatever its key.
+manifest with such a key. A HEAD that fails other than as a missing object's
+leaves that unknown: the analysis warns and goes on, a dry run (of a balance
+or a --repair) says --execute would be refused and exits 1, and --execute and
+--repair --execute refuse, exit 1. S3 answers a HEAD of a missing key with 403
+to a caller without s3:ListBucket on the bucket, so a role that balances such
+a version needs s3:ListBucket. Every entry of an upload, or of a full version
+a sync stored, is its own, whatever its key.
 
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
@@ -320,7 +324,23 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	// version, which only the backup it keeps beside it says
 	// (manifest.NoteCompactionBackup).
 	bak, err := manifest.NoteCompactionBackup(ctx, s3Client, m, bucket, prefix)
-	if err != nil {
+	// The review of #2665, round 5: a HEAD that fails but as a missing
+	// object's leaves that unknown. S3 answers a HEAD of a missing key with
+	// 403 to a caller without s3:ListBucket, so a read-only role that had
+	// the analysis in v0.54.0 got a refusal. The analysis, which writes
+	// nothing, warns and goes on as before; a dry run says its --execute
+	// would be refused, and exits 1; --execute refuses.
+	var unknown *manifest.CompactionBackupUnknownError
+	switch {
+	case errors.As(err, &unknown):
+		if balanceExecute {
+			return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
+		}
+		if !balanceDryRun && !balanceRepair {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %v. The analysis takes every entry of the manifest for its "+
+				"upload's own, as v0.54.0 did, and --execute would be refused\n\n", err)
+		}
+	case err != nil:
 		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
 	}
 	if bak != "" {
@@ -361,7 +381,8 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	if balanceRepair {
 		return runBalanceRepair(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix,
-			balanceRepairOptions{execute: balanceExecute, accept: balanceAccept, json: balanceFormat == "json"})
+			balanceRepairOptions{execute: balanceExecute, accept: balanceAccept, json: balanceFormat == "json",
+				refused: errOrNil(unknown)})
 	}
 
 	// If execute or dry-run, perform rebalancing
@@ -381,10 +402,11 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun); err != nil {
 			return err
 		}
-		if relocated == nil && refusal == nil {
+		backup := errOrNil(unknown) // round 5: --execute refuses it
+		if relocated == nil && refusal == nil && backup == nil {
 			return nil
 		}
-		for _, why := range []error{relocated, refusal} {
+		for _, why := range []error{relocated, refusal, backup} {
 			if why != nil {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n⛔ This balance --execute would be REFUSED: %v\n", why)
 			}
@@ -408,6 +430,15 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	default:
 		return fmt.Errorf("unsupported format: %s", balanceFormat)
 	}
+}
+
+// errOrNil is e as an error, nil for a nil e: a typed nil pointer in an
+// error is no nil error.
+func errOrNil(e *manifest.CompactionBackupUnknownError) error {
+	if e == nil {
+		return nil
+	}
+	return e
 }
 
 // balanceReads names the upload a balance reads in refuseUnclaimedSeal's

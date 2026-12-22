@@ -441,8 +441,16 @@ compacted but the keys of the merged versions' entries, so for a manifest with
 such a key `balance` HEADs the `.pre-compact.bak` that `dataset prune` keeps
 beside a version it compacts, and says when it finds one: `🔗 dataset prune
 compacted <id> (its backup is s3://…), so its manifest may list other
-uploads' entries`. A HEAD that fails other than as a missing object's fails
-the command, exit `1`: a backup that may be there isn't taken as gone.
+uploads' entries`. A HEAD that fails other than as a missing object's leaves
+that unknown, as a backup that may be there isn't taken as gone: the analysis
+warns, `⚠ couldn't tell whether dataset prune compacted upload <id> …`, and
+goes on as v0.54.0 did; a dry run, of a balance or a `--repair`, says `⛔ This
+balance --execute would be REFUSED: …` (or `--repair --execute`) and exits
+`1`; `--execute` and `--repair --execute` refuse, exit `1`. S3 answers a HEAD
+of a missing key with 403, as it answers one it denies, to a caller without
+`s3:ListBucket` on the bucket. So a role that balances, or dry-runs a balance
+of, a version whose manifest has such a key needs `s3:ListBucket`, beside the
+`s3:GetObject` it reads the manifest with.
 
 To plan a redistribution without touching data, use `--dry-run`; to actually
 rewrite chunk placement, use `--execute`:

@@ -31,9 +31,9 @@ type ObjectHeadClient interface {
 // It looks only for a manifest whose entries EntryOwners would take as its
 // own though some of their keys name no upload (takesUnnamedAsOwn): for any
 // other the backup changes nothing, so nothing is read. A HEAD that fails
-// but as a missing object's does is an error, as the check of balanced files
-// takes it (rebalanceChecker.backup): a backup that may be stored isn't
-// taken as gone.
+// but as a missing object's does is a *CompactionBackupUnknownError, and m
+// is left as it was read: a backup that may be stored isn't taken as gone,
+// nor for there. The caller decides what that unknown allows.
 func NoteCompactionBackup(ctx context.Context, c ObjectHeadClient, m *Manifest, bucket, readPrefix string) (key string, err error) {
 	if m.IsDirectUpload() || !NewEntryOwners(m).takesUnnamedAsOwn() {
 		return "", nil
@@ -45,13 +45,40 @@ func NoteCompactionBackup(ctx context.Context, c ObjectHeadClient, m *Manifest, 
 			m.compacted = true
 			return k, nil
 		case !isNotFound(err):
-			return "", fmt.Errorf("couldn't check for the compaction backup s3://%s/%s, which tells whether dataset "+
-				"prune compacted upload %s, and so whether its manifest may list another upload's entries: %w",
-				bucket, k, m.UploadID, err)
+			return "", &CompactionBackupUnknownError{Bucket: bucket, Key: k, UploadID: m.UploadID, Err: err}
 		}
 	}
 	return "", nil
 }
+
+// CompactionBackupUnknownError is NoteCompactionBackup's error when the HEAD
+// of an upload's compaction backup fails but as a missing object's, so
+// whether dataset prune compacted the upload, and so whether its manifest
+// may list another upload's entries, can't be told. The review of #2665,
+// round 5: S3 answers a HEAD of a missing key with 403, as it answers one it
+// denies, to a caller without s3:ListBucket on the bucket, so a role that
+// may read the prefix's objects and not list them gets it for every upload
+// prune didn't compact. The error says so.
+type CompactionBackupUnknownError struct {
+	// Bucket and Key are the backup's location the HEAD asked.
+	Bucket, Key string
+	// UploadID is the upload whose backup it is.
+	UploadID string
+	// Err is the HEAD's error.
+	Err error
+}
+
+// Error says what can't be told, why, and the permission that lets a HEAD
+// tell a missing backup from a denied one.
+func (e *CompactionBackupUnknownError) Error() string {
+	return fmt.Sprintf("couldn't tell whether dataset prune compacted upload %s, and so whether its manifest may "+
+		"list another upload's entries: the HEAD of its compaction backup s3://%s/%s failed: %v. S3 answers a HEAD "+
+		"of a missing key with 403, as it answers one it denies, to a caller without s3:ListBucket on the bucket: "+
+		"with s3:ListBucket, the HEAD tells a missing backup from one it can't read", e.UploadID, e.Bucket, e.Key, e.Err)
+}
+
+// Unwrap returns the HEAD's error.
+func (e *CompactionBackupUnknownError) Unwrap() error { return e.Err }
 
 // compactionBackupKeys are the keys a compaction backup of upload id, of
 // manifest m read from readPrefix, may have, beside its manifest: under
