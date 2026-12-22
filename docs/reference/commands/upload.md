@@ -45,7 +45,7 @@ exit code is the same as without `--json`. The
 | `direct` | boolean | `true` when each file was stored as its own object (a [direct upload](/intro/concepts#direct-upload)) rather than packed into chunks. Since v0.54.0, with `unchanged` it is how the version the run follows stores its files, and with `dry_run` how the sync would store them; it was `false` for both. |
 | `storage_class` | string | The class the data was stored in. Empty with `--auto-tier`, which picks a class per chunk (per file in direct mode). |
 | `auto_tier` | boolean | `true` with `--auto-tier`; omitted otherwise. |
-| `skipped.symlinks`, `skipped.special` | number | Entries not scanned, which no upload stores: symbolic links inside the tree, and FIFOs, sockets and devices. They don't change the exit code. |
+| `skipped.symlinks`, `skipped.special`, `skipped.restore_temp_files` | number | Entries not scanned, which no upload stores: symbolic links inside the tree, FIFOs, sockets and devices, and, since v0.55.0, files named as [a stopped restore's temporary files](/intro/data-safety#a-stopped-restore-s-temporary-files) ([#2660](https://github.com/scttfrdmn/cargoship/issues/2660)). They don't change the exit code. |
 | `previous_upload_id` | string | The upload this one builds on, for an incremental run. Omitted otherwise. |
 | `dataset_id`, `version` | string, number | `sync` only: the dataset version written, or the current one when `unchanged`. |
 | `deleted` | number | `sync --track-deletes` only: the deletions recorded. Omitted when `0`. |

@@ -72,6 +72,9 @@ type IncrementalScanner struct {
 	// regular files, once each, and seen the paths among them.
 	notRegular []NotRegularEntry
 	seen       map[string]bool
+	// restoreTemps are the paths of the files FilterFiles left out for
+	// their names, those of a stopped restore's temporary files (#2660).
+	restoreTemps []string
 	// excludes are the upload's exclude patterns (Exclude, #2197).
 	excludes []string
 }
@@ -127,6 +130,17 @@ func (s *IncrementalScanner) NotRegular() []NotRegularEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.notRegular)
+}
+
+// RestoreTemps returns the paths, as the walk found them, of the regular
+// files FilterFiles left out of the change set for their names, those of a
+// stopped restore's temporary files (manifest.IsRestoreTempName, #2660), in
+// the order it found them. The pipeline's scan leaves them out too. A caller
+// names each (manifest.RestoreTempNote).
+func (s *IncrementalScanner) RestoreTemps() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.restoreTemps)
 }
 
 // Exclude makes FilterFiles leave out what patterns, a sync's --exclude,
@@ -281,7 +295,8 @@ func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 
 // FilterFiles walks rootPath and returns the relative paths (relative to rootPath)
 // of files for which ShouldUpload returns true, leaving out what the exclude
-// patterns match (Exclude).
+// patterns match (Exclude), and a stopped restore's temporary files, which it
+// records (RestoreTemps).
 //
 // The returned slice is suitable for direct assignment to
 // PipelineConfig.IncludeOnlyFiles.
@@ -308,6 +323,15 @@ func (s *IncrementalScanner) FilterFiles(rootPath string) ([]string, error) {
 			return walkErr
 		}
 		if info.IsDir() {
+			return nil
+		}
+		// #2660: as the pipeline's scan leaves it out. In the change set, a
+		// file it leaves out made a run of nothing but such a file a version
+		// of no file.
+		if info.Mode().IsRegular() && manifest.IsRestoreTempName(info.Name()) {
+			s.mu.Lock()
+			s.restoreTemps = append(s.restoreTemps, path)
+			s.mu.Unlock()
 			return nil
 		}
 		relPath, err := filepath.Rel(rootPath, path)

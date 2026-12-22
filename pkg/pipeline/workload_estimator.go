@@ -38,11 +38,12 @@ func EstimateWorkload(ctx context.Context, sourcePath string) (fileCount int64, 
 			return nil
 		}
 
-		// Count what the scanner stores, by its own rule (storedByScan): regular
+		// Count what the scanner stores, by its own rule (scanStores): regular
 		// files, dotfiles included. Symlinks, FIFOs, sockets and devices made the
 		// counts disagree with the manifest (#1239); skipping dotfiles, which the
-		// scanner stores, under-counted a tree with .git or .cache (#1283).
-		if !storedByScan(d.Type()) {
+		// scanner stores, under-counted a tree with .git or .cache (#1283). A
+		// stopped restore's temporary file isn't stored either (#2660).
+		if !scanStores(d.Name(), d.Type()) {
 			return nil
 		}
 
@@ -78,7 +79,7 @@ func workloadOf(ctx context.Context, cfg *PipelineConfig, rootPath string) (file
 
 // estimateIncluded is EstimateWorkload of the files include names, relative
 // to root, each by its Lstat, without a walk: a regular file counts
-// (storedByScan), each name once, as the scan's include set takes it. One
+// (scanStores), each name once, as the scan's include set takes it. One
 // that is gone, or can't be stat'ed, is passed over, as the walk passes it
 // over. A root that can't be stat'ed is the walk's error.
 func estimateIncluded(ctx context.Context, root string, include []string) (fileCount, totalSize int64, err error) {
@@ -95,7 +96,7 @@ func estimateIncluded(ctx context.Context, root string, include []string) (fileC
 		}
 		seen[rel] = true
 		info, err := os.Lstat(filepath.Join(root, rel))
-		if err != nil || !storedByScan(info.Mode()) {
+		if err != nil || !scanStores(info.Name(), info.Mode()) {
 			continue
 		}
 		fileCount++

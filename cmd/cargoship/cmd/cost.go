@@ -1024,6 +1024,7 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 	// Calculate total stored size. Direct uploads (len(Chunks)==0) have no
 	// shards; each file is stored as its own object, uncompressed, so the stored
 	// size is the sum of file sizes (#487 — otherwise cost showed $0).
+	// #2686: otherwise of the chunks m names, as list reports it (#2679).
 	var totalCompressedSize int64
 	if len(m.Chunks) == 0 {
 		for i := range m.Files {
@@ -1032,9 +1033,7 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 			}
 		}
 	} else {
-		for _, shard := range m.Shards {
-			totalCompressedSize += shard.CompressedSize
-		}
+		totalCompressedSize = compressedSizeOf(m, false)
 	}
 
 	// Calculate storage duration
