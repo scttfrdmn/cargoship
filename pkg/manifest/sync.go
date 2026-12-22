@@ -389,7 +389,9 @@ func ScanLocalFilesExcluding(rootPath string, excludePatterns []string) ([]FileI
 // ScanLocalTree is ScanLocalFilesExcluding that also reports what the scan
 // skipped: the symbolic links, which are never followed, and the FIFOs, sockets
 // and device nodes (#1239). A caller warns about them, and refuses a tree that
-// holds nothing else (LocalTree.NothingToUpload).
+// holds nothing else (LocalTree.NothingToUpload). It reports, too, the
+// temporary files of a stopped restore it left out (#2660), which a caller
+// names.
 //
 // It is ScanLocalTreeAt of rootPath's absolute path, opened for the scan.
 func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error) {
@@ -530,6 +532,13 @@ func ScanLocalTreeAt(root *sourcefs.Root, excludePatterns []string) (*LocalTree,
 		}
 		if !info.Mode().IsRegular() {
 			tree.skipUnder(path, relPath, info.Mode())
+			return nil
+		}
+		// #2660: a temporary file a stopped restore left is left out, and
+		// recorded, so the caller names it. The pipeline's scanner has the same
+		// rule, or the delta would list it as new each run, and never store it.
+		if IsRestoreTempName(filepath.Base(relPath)) {
+			tree.RestoreTemps = append(tree.RestoreTemps, path)
 			return nil
 		}
 

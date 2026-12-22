@@ -1220,6 +1220,9 @@ Examples:
 					}
 				}
 				planSkipped = noteNotRegular(cmd.ErrOrStderr(), plan.notRegular)
+				// #2660: and the restore's temporary files the plan left out,
+				// which the scan of the change set doesn't see.
+				planSkipped.RestoreTemps = noteRestoreTemps(cmd.ErrOrStderr(), plan.restoreTemps)
 
 				if !quiet && plan.full {
 					fmt.Printf("📊 Full version: %d files (#2141)\n\n", len(plan.files))
@@ -1931,6 +1934,7 @@ Examples:
 			jsonRes.setFromPipeline(pipe, result, encryptManifest)
 			jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
 			jsonRes.Skipped.Special += planSkipped.Special
+			jsonRes.Skipped.RestoreTemps += planSkipped.RestoreTemps // #2660
 			jsonRes.PreviousUploadID = prevUploadID
 			// #1766: the files it left out, and #2213: a DVC step that failed.
 			// Either exits 1, with the upload stored.
@@ -2668,6 +2672,9 @@ type incrementalPlan struct {
 	// excludes are the exclude patterns the scan left out (#2197), so a
 	// plan made again against prev's own files leaves them out too.
 	excludes []string
+	// restoreTemps are the paths of the files kept out of files for their
+	// names, those of a stopped restore's temporary files (#2660).
+	restoreTemps []string
 }
 
 // noteNotRegular names on w the entries an incremental plan kept out of its
@@ -2693,6 +2700,18 @@ func noteNotRegular(w io.Writer, entries []pipeline.NotRegularEntry) skippedEntr
 			"none is stored, and where the previous version has a file, its copy stands\n", len(entries))
 	}
 	return skipped
+}
+
+// noteRestoreTemps names on w each of paths, the files a scan left out for
+// their names, those of a stopped restore's temporary files (#2660), with
+// the line every scan writes for one, and returns how many there are, as the
+// JSON result counts them. Each is named, with no cap: a stopped restore
+// leaves at most one for each file it was writing.
+func noteRestoreTemps(w io.Writer, paths []string) int64 {
+	for _, p := range paths {
+		_, _ = fmt.Fprint(w, manifest.RestoreTempNote(p))
+	}
+	return int64(len(paths))
 }
 
 // planIncremental compares the source tree at absPath with the previous
@@ -2925,6 +2944,7 @@ func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manife
 		stats:          sc.Stats(),
 		notRegular:     sc.NotRegular(),
 		excludes:       excludes,
+		restoreTemps:   sc.RestoreTemps(),
 	}
 	if chained {
 		plan.effective = sc.Previous()
@@ -4011,7 +4031,8 @@ func (w incrementalWay) chain() chainRole {
 // trust is the way past the chain judgment's refusal of a plaintext manifest
 // it can't authenticate, when the manifest is known to be genuine:
 // --trust-plaintext-manifest, which upload takes with --incremental (#1740),
-// and `cargoship resume` (#2620); create upload --resume names upload's.
+// and `cargoship resume` (#2620). create upload --resume takes none, and
+// names `cargoship resume`'s (#2664).
 func (w incrementalWay) trust() string {
 	switch w.by {
 	case "":
@@ -4020,17 +4041,18 @@ func (w incrementalWay) trust() string {
 		return fmt.Sprintf("if you know the manifest is genuine (%s), run `cargoship resume %s%s --trust-plaintext-manifest`",
 			plaintextGenuineWhy, shellArg(w.resumed), w.flags)
 	}
-	return fmt.Sprintf("if you know the manifest is genuine (%s), resume upload %s with `cargoship upload SOURCE "+
-		"s3://BUCKET/PREFIX --resume --incremental --trust-plaintext-manifest`, its source and destination, and the "+
-		"manifest of the version it builds on as --prev-manifest", plaintextGenuineWhy, w.resumed)
+	return fmt.Sprintf("%s takes no --trust-plaintext-manifest: if you know the manifest is genuine (%s), run "+
+		"`cargoship resume %s --trust-plaintext-manifest`, which resumes the upload from the same local state",
+		w.by, plaintextGenuineWhy, shellArg(w.resumed))
 }
 
 // trustKey is the way past the chain judgment's refusal of an encrypted
 // manifest sealed under key, for a resume (#2363 review): `cargoship resume`
-// with --trust-manifest-key, which it takes since #2620, and for create
-// upload --resume, which takes none, upload's, with --incremental. "" for
-// upload, whose refusal names it as it is, and for a manifest whose key KMS
-// didn't report, which the flag can't name (#2363 review 2).
+// with --trust-manifest-key, which it takes since #2620, named by create
+// upload --resume too, which takes none (#2664). It named upload's, with
+// --incremental, which needs the version's manifest as --prev-manifest. ""
+// for upload, whose refusal names it as it is, and for a manifest whose key
+// KMS didn't report, which the flag can't name (#2363 review 2).
 func (w incrementalWay) trustKey(key string) string {
 	if w.by == "" || key == "" {
 		return ""
@@ -4039,9 +4061,9 @@ func (w incrementalWay) trustKey(key string) string {
 		return fmt.Sprintf("if %s is a key of this dataset, run `cargoship resume %s%s --trust-manifest-key %s`", key,
 			shellArg(w.resumed), w.flags, shellArg(key))
 	}
-	return fmt.Sprintf("%s takes no --trust-manifest-key: if %s is a key of this dataset, resume upload %s with "+
-		"`cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental --trust-manifest-key %s`, its source and "+
-		"destination, and the manifest of the version it builds on as --prev-manifest", w.by, key, w.resumed, shellArg(key))
+	return fmt.Sprintf("%s takes no --trust-manifest-key: if %s is a key of this dataset, run `cargoship resume %s "+
+		"--trust-manifest-key %s`, which resumes the upload from the same local state", w.by, key, shellArg(w.resumed),
+		shellArg(key))
 }
 
 // encryption is refuseWeakerEncryption's way past: pass, the flag that keeps

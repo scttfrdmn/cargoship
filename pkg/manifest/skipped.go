@@ -52,6 +52,13 @@ type LocalTree struct {
 	// under a path that is now a link or a special file isn't taken for a
 	// deleted one. Abs gives an entry's absolute path.
 	SkippedPaths map[string]fs.FileMode
+	// RestoreTemps holds the absolute path of every regular file the scan
+	// left out for its name, that of a temporary file a stopped restore or
+	// download left (IsRestoreTempName, #2660), in the order it found them.
+	// A caller names each (RestoreTempNote). With delete tracking, a file of
+	// that name a version before v0.55.0 stored is recorded deleted, as a
+	// file an exclude pattern now matches is.
+	RestoreTemps []string
 	// Root is the absolute source root the scan walked.
 	Root string
 
@@ -154,10 +161,12 @@ func (p NotRegularPath) Note(path string) string {
 // NothingToUpload returns a *NothingToUploadError when the scan found entries
 // but no regular file, and nil otherwise. An empty tree is not an error.
 func (t *LocalTree) NothingToUpload(root string) error {
-	if len(t.Files) > 0 || t.Symlinks+t.NonRegular == 0 {
+	temps := int64(len(t.RestoreTemps)) // #2660 review: they are skipped entries too
+	if len(t.Files) > 0 || t.Symlinks+t.NonRegular+temps == 0 {
 		return nil
 	}
-	return &NothingToUploadError{Root: root, Symlinks: t.Symlinks, NonRegular: t.NonRegular, RootTarget: t.rootTarget}
+	return &NothingToUploadError{Root: root, Symlinks: t.Symlinks, NonRegular: t.NonRegular, RestoreTemps: temps,
+		RootTarget: t.rootTarget}
 }
 
 // skipRoot records a source root that is a symbolic link to target, which the
@@ -173,11 +182,15 @@ func (t *LocalTree) skipRoot(path string, mode fs.FileMode, target string) {
 // NothingToUploadError reports a source that holds entries but no regular file
 // (#1239): only symbolic links, which are not followed, or FIFOs, sockets and
 // device nodes, which can't be archived. Uploading it wrote a manifest with no
-// files and reported success.
+// files and reported success. #2660 review: or the temporary files of a
+// stopped restore, which aren't backed up (IsRestoreTempName).
 type NothingToUploadError struct {
 	Root       string
 	Symlinks   int64
 	NonRegular int64
+	// RestoreTemps counts the regular files left out for their names, those
+	// of a stopped restore's temporary files (#2660).
+	RestoreTemps int64
 	// RootTarget is where Root points when Root itself is a symbolic link the
 	// scan didn't follow (#1359). upload and sync resolve such a root before
 	// they scan; a caller that doesn't gets this.
@@ -197,9 +210,24 @@ func (e *NothingToUploadError) Error() string {
 		skipped = append(skipped, countNoun(e.NonRegular,
 			"non-regular file (FIFO, socket or device)", "non-regular files (FIFOs, sockets or devices)"))
 	}
-	return fmt.Sprintf("nothing to upload: %s skipped, and %s holds no regular files. CargoShip stores "+
-		"regular files only and does not follow symbolic links: point it at the directory that holds "+
-		"the files themselves", strings.Join(skipped, " and "), e.Root)
+	const links = "CargoShip stores regular files only and does not follow symbolic links: point it at the directory " +
+		"that holds the files themselves"
+	if e.RestoreTemps == 0 {
+		return fmt.Sprintf("nothing to upload: %s skipped, and %s holds no regular files. %s",
+			strings.Join(skipped, " and "), e.Root, links)
+	}
+	// #2660 review: a restore's temporary file is a regular file, so the
+	// source holds nothing else, not "no regular files".
+	skipped = append(skipped, countNoun(e.RestoreTemps, "temporary file of a stopped restore or download",
+		"temporary files of a stopped restore or download"))
+	why := "A file named as a restore's temporary file (.cargoship-restore-<24 hex digits>.tmp) isn't backed up " +
+		"(#2660): delete them once no restore or download into the directory is running, or rename one that is " +
+		"yours to back it up"
+	if e.Symlinks+e.NonRegular > 0 {
+		why = links + ". " + why
+	}
+	return fmt.Sprintf("nothing to upload: %s skipped, and %s holds nothing else. %s", strings.Join(skipped, " and "),
+		e.Root, why)
 }
 
 func countNoun(n int64, one, many string) string {

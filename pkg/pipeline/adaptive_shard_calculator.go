@@ -316,8 +316,9 @@ func (asc *AdaptiveShardCalculator) estimateCompression(
 		// #1283: sample what the scanner stores, by its rule. Anything but a
 		// directory used to be sampled, so a FIFO was opened, which blocks until a
 		// writer appears, and the upload hung before it started; dotfiles, which the
-		// scan stores, were skipped.
-		if err != nil || !storedByScan(d.Type()) {
+		// scan stores, were skipped. #2660: nor a stopped restore's temporary
+		// file, which the scan leaves out.
+		if err != nil || !scanStores(d.Name(), d.Type()) {
 			return nil
 		}
 

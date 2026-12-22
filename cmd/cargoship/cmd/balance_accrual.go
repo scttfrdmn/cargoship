@@ -246,7 +246,7 @@ func (r *rebalanceRecord) othersVacated(l cost.AccrualLedger, after map[string]l
 		done[k] = true
 	}
 	tracked := uploadsWithOpenEntries(l)
-	owners := newUploadOwners(tracked, r.before, after)
+	owners := newUploadOwners(tracked, r.before, after).withLocated(locatedOpenEntries(l, r.bucket)) // #2687
 	before, left := byUpload(r.before, owners), byUpload(after, owners)
 	var ds []cost.AccrualDeletion
 	for _, u := range r.others {
