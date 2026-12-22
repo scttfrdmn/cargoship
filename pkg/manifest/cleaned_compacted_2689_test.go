@@ -68,7 +68,9 @@ func TestCompactedAncestorKey(t *testing.T) {
 		}, want: "v9"},
 		{name: "the version's own root", edit: func(m *Manifest) { m.Files[0].S3Key = "x/y/uploads/v2/files/data.bin" }},
 		{name: "in the prefix as typed", edit: func(m *Manifest) { m.Files[0].S3Key = "x//y/uploads/v1/files/data.bin" }},
-		{name: "another file's path", edit: func(m *Manifest) { m.Files[0].Path = "/src/other.bin" }},
+		// Review round 7: another file's object, as a --enable-dedup
+		// duplicate records it; its SHA-256 binds it.
+		{name: "another file's object", edit: func(m *Manifest) { m.Files[0].Path = "/src/other.bin" }, want: "v1"},
 		{name: "a prefix path.Join leaves", edit: func(m *Manifest) {
 			m.Prefix, m.Files[0].S3Key = "x/y", "x/y/uploads/v1/files/data.bin"
 		}},

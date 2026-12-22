@@ -3,7 +3,9 @@ package manifest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,9 +23,12 @@ import (
 //
 // And, review round 5, 3: a file of a version synced from another source
 // path than the compacted version's is one, judged by the files/ directory
-// it is in, by a path that ends in its own name. It was judged by the
-// compacted version's source root, and read under x//y, where nothing was
-// stored.
+// it is in. It was judged by the compacted version's source root, and read
+// under x//y, where nothing was stored. Review round 7: by a clean path
+// there, whatever file's: a --enable-dedup duplicate of a direct upload
+// from v0.31.0 to v0.50.x records the key of the file whose content it has,
+// in files/ or, from v0.31.0 to v0.43.x, in the root itself, where only a
+// duplicate is read by another file's key.
 func TestCompactedAncestorKey_BindsAFileByItsSHA256(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -42,8 +47,17 @@ func TestCompactedAncestorKey_BindsAFileByItsSHA256(t *testing.T) {
 		{name: "a version synced from a Windows source path", edit: func(_ *Manifest, f *FileEntry) {
 			f.Path, f.S3Key = `C:\data\sub\data.bin`, "x/y/uploads/v9/files/sub/data.bin"
 		}, want: "v9"},
-		{name: "another file's name in the root's files/", edit: func(_ *Manifest, f *FileEntry) {
+		{name: "another file's object in the root's files/", edit: func(_ *Manifest, f *FileEntry) {
 			f.Path, f.S3Key = "/data/src/sub/data.bin", "x/y/uploads/v9/files/sub/other.bin"
+		}, want: "v9"},
+		{name: "a duplicate's, another file's object in a root of v0.31.0 to v0.43.x", edit: func(_ *Manifest, f *FileEntry) {
+			f.Path, f.S3Key, f.IsDuplicate = "/src/copy.bin", "x/y/uploads/v9/sub/data.bin", true
+		}, want: "v9"},
+		{name: "another file's object in a root of v0.31.0 to v0.43.x, not a duplicate", edit: func(_ *Manifest, f *FileEntry) {
+			f.Path, f.S3Key = "/src/copy.bin", "x/y/uploads/v9/sub/data.bin"
+		}},
+		{name: "a duplicate's, a dot segment in a root of v0.31.0 to v0.43.x", edit: func(_ *Manifest, f *FileEntry) {
+			f.Path, f.S3Key, f.IsDuplicate = "/src/copy.bin", "x/y/uploads/v9/./data.bin", true
 		}},
 		{name: "a dot segment in the root's files/", edit: func(_ *Manifest, f *FileEntry) {
 			f.Path, f.S3Key = "/data/src/sub/data.bin", "x/y/uploads/v9/files/sub/./data.bin"
@@ -84,6 +98,51 @@ func TestMarkCompactedAncestors_ListsNothingForAFileWithNoSHA256(t *testing.T) {
 	k := NewObjectKeys(m, "x//y")
 	assert.Equal(t, typed, k.Key(m.Files[0].S3Key))
 	require.NoError(t, k.CompactedRootErr(typed))
+}
+
+// TestSelectiveExtractor_RestoresAMergedDuplicateFromTheObjectItShares pins
+// #2689 review round 7. A direct upload from v0.31.0 to v0.50.x with
+// --enable-dedup stored a file whose content another file has once, and
+// recorded the duplicate with that file's key. A prune before v0.52.0 merged
+// both into the version it compacted. The duplicate wasn't read where its
+// upload stored the object, as its key doesn't end in its own name: restore
+// read it under x//y, where nothing was stored. It is restored from the
+// object it shares now, with its SHA-256 checked, with verification off too,
+// in the files/ layout and in the root of v0.31.0 to v0.43.x.
+func TestSelectiveExtractor_RestoresAMergedDuplicateFromTheObjectItShares(t *testing.T) {
+	for _, key := range []string{"x/y/uploads/v1/files/data.bin", "x/y/uploads/v1/data.bin"} {
+		for _, verify := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, verify %v", key, verify), func(t *testing.T) {
+				m := compacted2689()
+				m.Files[0].S3Key = key
+				dup := fileOf2689("/src/data.bin", key)
+				dup.Path, dup.IsDuplicate, dup.DuplicateOfHash = "/src/copy.bin", true, dup.Checksum
+				m.Files = append(m.Files, dup)
+				markCompactedAncestors(context.Background(), &treeLister{}, "b", m)
+				require.True(t, m.Files[2].ancestorKey, "the duplicate is read where its upload stored the object")
+
+				body := body2689("/src/data.bin")
+				c := &mockS3Client{chunks: map[string][]byte{key: []byte(body)}}
+				dest := t.TempDir()
+				stats, err := NewSelectiveExtractor(m, c, 0).SetVerify(verify).BatchRestore(context.Background(),
+					[]string{"/src/data.bin", "/src/copy.bin"}, dest)
+				require.NoError(t, err)
+				require.EqualValues(t, 2, stats.Restored, "%v", stats.Errors)
+				for _, name := range []string{"data.bin", "copy.bin"} {
+					got, rerr := os.ReadFile(filepath.Join(dest, name))
+					require.NoError(t, rerr)
+					assert.Equal(t, body, string(got), name)
+				}
+
+				c.chunks[key] = []byte(strings.Repeat("p", len(body)))
+				dest = t.TempDir()
+				stats, err = NewSelectiveExtractor(m, c, 0).SetVerify(verify).BatchRestore(context.Background(),
+					[]string{"/src/copy.bin"}, dest)
+				require.NoError(t, err)
+				assert.EqualValues(t, 0, stats.Restored, "the duplicate is checked against its SHA-256")
+			})
+		}
+	}
 }
 
 // TestSelectiveExtractor_ChecksAMergedFileWithVerificationOff pins #2689

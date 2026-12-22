@@ -220,8 +220,10 @@ func mergedUploadKey(m *Manifest, f *FileEntry) (id string, ok bool) {
 // mergedFileKeyOf reports whether f, an entry of m, records a key the
 // direct uploader before #2052 stored a file of upload id at, under m's
 // prefix as path.Join cleaned it: one in that upload's files/ directory
-// there, by a path with no ".", ".." or empty segment that ends in the base
-// name of f's path, or as cleanedFileKeyOf has it.
+// there, by a path with no ".", ".." or empty segment, or as cleanedFileKeyOf
+// has it. For a --enable-dedup duplicate, a key directly in the upload's root
+// by such a path is one too, as v0.31.0 to v0.43.x keyed a file, with no
+// files/.
 //
 // #2689 review round 5, 3: it was cleanedFileKeyOf alone, which takes the
 // path the file's key ends in from m's source root. A prune merges versions
@@ -230,6 +232,17 @@ func mergedUploadKey(m *Manifest, f *FileEntry) (id string, ok bool) {
 // from /mnt/src, wasn't recognised, and was read under the prefix as typed,
 // where nothing was stored. The files/ directory holds an upload's files
 // alone, and the checksum binds the bytes (compactedAncestorKey).
+//
+// #2689 review round 7: the key's path also had to end in the base name of
+// f's path, so an entry that names another file's object wasn't recognised,
+// and was read under the prefix as typed. A direct upload from v0.31.0 to
+// v0.50.x with --enable-dedup records each duplicate with the key of the
+// file whose content it has (Builder.PatchDuplicateLocations), and stores no
+// object of its own. v0.51.0 stopped that: --enable-dedup packs an upload
+// into chunks (#1461). The SHA-256 binds the bytes, whichever file's object
+// holds them. In a root of v0.31.0 to v0.43.x, which holds the upload's
+// chunks and manifests beside its files, only a duplicate is read by a key
+// that isn't its own path's (cleanedFileKeyOf).
 func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 	if cleanedFileKeyOf(m, f, id) {
 		return true
@@ -238,12 +251,13 @@ func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !IsUploadIDSegment(id) {
 		return false
 	}
-	rel, ok := strings.CutPrefix(strings.TrimLeft(f.S3Key, "/"), c+"/"+uploadsDir+id+"/"+directFilesDir)
-	if !ok || !plainPath(rel) {
-		return false
+	root := c + "/" + uploadsDir + id + "/"
+	key := strings.TrimLeft(f.S3Key, "/")
+	if rel, ok := strings.CutPrefix(key, root+directFilesDir); ok {
+		return plainPath(rel)
 	}
-	base := path.Base(rel)
-	return base == path.Base(f.Path) || base == f.Path[strings.LastIndexAny(f.Path, `/\`)+1:]
+	rel, ok := strings.CutPrefix(key, root)
+	return ok && f.IsDuplicate && plainPath(rel)
 }
 
 // markCompactedAncestors marks each entry of m that records the file of an
