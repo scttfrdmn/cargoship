@@ -185,6 +185,19 @@ type Manifest struct {
 	// Files - array of all files with their locations
 	Files []FileEntry `json:"files"`
 
+	// UnstoredFiles is, in a view of a chain (MergeView) such as a
+	// compaction or a manifest cache's entry, the entries with no S3Key of
+	// the versions it merged that the rule for a file renamed only in case
+	// still counts (#2703, #2747): only a version written before v0.42.0
+	// (#902) records such an entry. They are kept apart from Files, so a
+	// reader that lists, verifies or restores the view ignores them, as
+	// MergeChain drops such an entry of a chain; only that rule reads them
+	// (#2728 review round 7). Omitempty; a reader that doesn't know it
+	// ignores it, and a writer that doesn't know it drops it when it
+	// rewrites the manifest, which leaves the rule to count what the
+	// versions it merged record of their files with a copy.
+	UnstoredFiles []FileEntry `json:"unstored_files,omitempty"`
+
 	// Chunks - array of all chunks with their metadata
 	Chunks []ChunkEntry `json:"chunks"`
 

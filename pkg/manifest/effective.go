@@ -358,10 +358,11 @@ func MergeChain(chain []*Manifest) *Manifest {
 
 // MergeView is MergeChain as the view of the dataset a later merge builds
 // on: the one a fleet writer's manifest cache saves (#691) and the one a
-// prune compacts a kept version into (#1022). It holds each entry with no
-// S3Key that MergeChain's rule for a file renamed only in case still counts
-// at its place (recaseLedger), where the view holds no stored file under
-// that name, as a version records it, with no S3Key.
+// prune compacts a kept version into (#1022). Its Files are MergeChain's,
+// and its UnstoredFiles each entry with no S3Key that MergeChain's rule for
+// a file renamed only in case still counts at its place (recaseLedger),
+// where the view holds no stored file under that name, as a version records
+// it.
 //
 // #2728 review round 6: the rule counts each entry, stored or not (round
 // 5), while a merged view held only stored ones, so a merge over the view
@@ -374,8 +375,41 @@ func MergeChain(chain []*Manifest) *Manifest {
 // entries too (#2747): the next version then read as a rename of a file
 // the records no longer showed. Only a version written before #902 records
 // such an entry, so a view of a dataset of none is MergeChain's.
+//
+// #2728 review round 7: apart from its Files. A compaction that held them
+// in Files was read as a version that records them, so each reader of a
+// dataset of the compaction alone read what MergeChain drops: verify failed
+// each as a file that names no stored object, and restore and download
+// failed on its empty key, where each passed the chain. A merge counts a
+// version's UnstoredFiles as entries of it with no S3Key (withUnstored).
 func MergeView(chain []*Manifest) *Manifest {
 	return mergeChain(chain, nil, true)
+}
+
+// withUnstored is chain with each version's UnstoredFiles after its Files,
+// each with no S3Key, as a version before #902 records such an entry, for a
+// merge: those of a view (MergeView) are entries of the versions it merged,
+// which the rule for a rename only in case counts (recaseLedger), and a
+// merge decides nothing by an entry with no S3Key. A version's own entries
+// keep their indexes. chain itself when no version holds any.
+func withUnstored(chain []*Manifest) []*Manifest {
+	if !slices.ContainsFunc(chain, func(m *Manifest) bool { return len(m.UnstoredFiles) > 0 }) {
+		return chain
+	}
+	out := slices.Clone(chain)
+	for depth, mm := range chain {
+		if len(mm.UnstoredFiles) == 0 {
+			continue
+		}
+		c := *mm
+		c.Files = slices.Concat(mm.Files, mm.UnstoredFiles)
+		for i := len(mm.Files); i < len(c.Files); i++ {
+			c.Files[i].S3Key = "" // a record of the file, never a copy of it
+		}
+		c.UnstoredFiles = nil
+		out[depth] = &c
+	}
+	return out
 }
 
 // mergeChain is MergeChain. recased, when not nil, is told of each stored
@@ -386,10 +420,11 @@ func MergeView(chain []*Manifest) *Manifest {
 // when the view holds succ (PrunePlan.DroppedPaths, #2728 review), so the
 // rule that hides it lives here alone. view makes it MergeView.
 func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), view bool) *Manifest {
-	newest := chain[0]
 	if len(chain) == 1 {
-		return newest
+		return chain[0]
 	}
+	chain = withUnstored(chain) // #2728 review round 7
+	newest := chain[0]
 
 	// Walk newest -> oldest. The newest MENTION of a path wins, whether that
 	// mention is a file (include) or a delete (tombstone). `decided` records
@@ -607,12 +642,14 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 			totalBytes += f.Size // a part's Size is its own length
 		}
 	}
-	if view { // MergeView: and each entry with no S3Key the rule still counts
+	// MergeView: and, apart from them, each entry with no S3Key the rule
+	// still counts (#2728 review round 7).
+	eff.UnstoredFiles = nil
+	if view {
 		for _, at := range renames.heldUnstored() {
 			f := chain[at.depth].Files[at.i]
 			if len(fileByPath[key(at.depth, f.Path)]) == 0 {
-				f.chainDepth = at.depth
-				eff.Files = append(eff.Files, f)
+				eff.UnstoredFiles = append(eff.UnstoredFiles, f)
 			}
 		}
 	}

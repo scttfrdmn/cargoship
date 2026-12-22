@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -30,7 +31,8 @@ import (
 // entries with no S3Key, and, when it tracks deletes, tombstones. A chain is
 // sometimes compacted, as a prune compacts its oldest kept version, into a
 // merged view (MergeView), which holds the entries with no S3Key the rule
-// still counts (round 6, #2747). Then, as of each version:
+// still counts (round 6, #2747), apart from its files (round 7). Then, as of
+// each version:
 //
 //	(a) MergeChain hides an entry as renamed only when the file the generator
 //	    says it holds is the one the successor it names holds;
@@ -47,7 +49,12 @@ import (
 //	    entry of it as one over the chain does (#2728 review round 6);
 //	(e) each stored entry the view holds is the newest at its path since
 //	    the path's last tombstone;
-//	(f) a chain under a UNC root merges as under a POSIX one.
+//	(f) a chain under a UNC root merges as under a POSIX one;
+//	(g) a view's files are MergeChain's, and a reader of the older part's
+//	    compaction alone, or of the cache, finds every entry a reader of the
+//	    chain finds, and no other, and the validator judges the compaction
+//	    as it judges MergeChain's view: the entries with no S3Key the view
+//	    keeps for the rule are no files of it (#2728 review round 7).
 //
 // Each version records a root: mostly the files', as spelled or with a
 // trailing slash, and now and then none, one above its files, or one they
@@ -278,6 +285,15 @@ func genRecaseModel(rng *rand.Rand) *recaseModel {
 				}
 				deleted = append(deleted, recaseModelRoot+"/"+name)
 			}
+			// #1004: now and then a version records a file it couldn't
+			// store deleted too, as a separator mismatch did (#2728 review
+			// round 7).
+			for _, e := range files {
+				if e.S3Key == "" && rng.IntN(4) == 0 && !slices.Contains(deleted, e.Path) {
+					deleted = append(deleted, e.Path)
+					events = append(events, "record "+strings.TrimPrefix(e.Path, recaseModelRoot+"/")+" deleted too")
+				}
+			}
 			sort.Strings(deleted)
 		}
 		// A file new to the records, first recorded at a place where they
@@ -325,7 +341,7 @@ func genRecaseModel(rng *rand.Rand) *recaseModel {
 			m.log = append(m.log, fmt.Sprintf("compacted v1..v%d into %s", v, c.UploadID))
 			m.compacted = true
 			known, recorded = map[string]knownFile{}, map[int]bool{}
-			for _, f := range c.Files {
+			for _, f := range slices.Concat(c.Files, c.UnstoredFiles) {
 				id, err := strconv.Atoi(strings.TrimPrefix(f.Checksum, "f"))
 				if err != nil {
 					panic(err)
@@ -609,6 +625,12 @@ func (m *recaseModel) checkViews(st *recaseModelStats) string {
 			name string
 			m    *Manifest
 		}{{"the cached view", roundTrip(modelView(older))}, {"the compaction", asModelCompaction(modelView(older))}}
+		if msg := readsAsTheChain(older, bases[1].m, "the compaction"); msg != "" {
+			return msg
+		}
+		if msg := validatesAsTheChain(older, bases[1].m); msg != "" {
+			return msg
+		}
 		for a := s; a < len(m.versions); a++ {
 			whole := newestFirstOf(m.versions, a+1)
 			want, wantHid := modelHead(whole)
@@ -648,6 +670,54 @@ func (m *recaseModel) checkViews(st *recaseModelStats) string {
 				chain[0].UploadID, got, want)
 		}
 		cached = roundTrip(modelView(chain))
+		if msg := readsAsTheChain(newestFirstOf(m.versions, a+1), cached, "the cache"); msg != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
+// validatesAsTheChain checks (g) of compacted, the compaction of chain: the
+// validator verify runs on each version judges it as it judges the
+// compaction a release before v0.55.0 stored, MergeChain's view (#2728
+// review round 7). The model's versions record no chunks or shards, so it
+// fails both the same way; what the view keeps for the rule must add no
+// failure.
+func validatesAsTheChain(chain []*Manifest, compacted *Manifest) string {
+	verdict := func(m *Manifest) string {
+		r := NewValidator(m).Validate()
+		var errs []string
+		for _, e := range r.Errors {
+			errs = append(errs, e.Message)
+		}
+		slices.Sort(errs)
+		return fmt.Sprintf("valid=%v %q", r.Valid, errs)
+	}
+	if got, want := verdict(compacted), verdict(asModelCompaction(MergeChain(chain))); got != want {
+		return fmt.Sprintf("(g) as of %s, the validator judges the compaction %s, and MergeChain's view as a compaction %s",
+			chain[0].UploadID, got, want)
+	}
+	return ""
+}
+
+// readsAsTheChain checks (g) of view, a view of chain (MergeView) as it is
+// stored, which a reader of the dataset may read alone: what a reader lists,
+// verifies and restores of it, every entry of its files, is MergeChain's of
+// chain (#2728 review round 7).
+func readsAsTheChain(chain []*Manifest, view *Manifest, what string) string {
+	if got, want := MergeView(chain).Files, MergeChain(chain).Files; !reflect.DeepEqual(got, want) {
+		return fmt.Sprintf("(g) as of %s, the view's files are %v, and MergeChain's %v", chain[0].UploadID, got, want)
+	}
+	files := func(m *Manifest) []string {
+		out := []string{}
+		for _, f := range m.Files {
+			out = append(out, f.Path+"="+f.Checksum+"@"+f.S3Key)
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got, want := files(MergeChain([]*Manifest{view})), files(MergeChain(chain)); !slices.Equal(got, want) {
+		return fmt.Sprintf("(g) as of %s, a reader of %s alone finds %v, and of the chain %v", chain[0].UploadID, what, got, want)
 	}
 	return ""
 }
@@ -733,9 +803,12 @@ func (m *recaseModel) checkUNC(st *recaseModelStats) string {
 		}
 		c := *v
 		c.SourcePath = toUNC(v.SourcePath)
-		c.Files = slices.Clone(v.Files)
+		c.Files, c.UnstoredFiles = slices.Clone(v.Files), slices.Clone(v.UnstoredFiles)
 		for j := range c.Files {
 			c.Files[j].Path = toUNC(c.Files[j].Path)
+		}
+		for j := range c.UnstoredFiles {
+			c.UnstoredFiles[j].Path = toUNC(c.UnstoredFiles[j].Path)
 		}
 		c.DeletedPaths = nil
 		for _, p := range v.DeletedPaths {
@@ -785,6 +858,9 @@ func (m *recaseModel) describe() string {
 				s = "unstored"
 			}
 			fmt.Fprintf(&b, " %s=%s(%s)", f.Path, f.Checksum, s)
+		}
+		for _, f := range v.UnstoredFiles {
+			fmt.Fprintf(&b, " %s=%s(kept unstored)", f.Path, f.Checksum)
 		}
 		for _, p := range v.DeletedPaths {
 			fmt.Fprintf(&b, " -%s", p)

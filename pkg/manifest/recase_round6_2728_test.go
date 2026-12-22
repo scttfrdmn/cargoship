@@ -29,7 +29,9 @@ func pathsOfView(eff *Manifest) []string {
 // keeps a.txt, but over the view of v1 and v2, as a fleet writer's manifest
 // cache saves it and as a prune compacts it, which held a.txt alone, v3
 // renamed it. The view now holds A.txt with no S3Key, and a merge over it is
-// the merge of the chain.
+// the merge of the chain. Round 7: apart from its files (UnstoredFiles), so
+// a reader of the view alone, as of a compaction, finds what a reader of the
+// chain does.
 func TestMergeView_HoldsTheEntriesTheRenameRuleCounts(t *testing.T) {
 	v1 := recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/a.txt", "d1a", 1), {Path: "/src/A.txt", Size: 1}})
 	v2 := recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/b", "d2b", 2)})
@@ -38,11 +40,12 @@ func TestMergeView_HoldsTheEntriesTheRenameRuleCounts(t *testing.T) {
 	require.Equal(t, want, pathsOfView(MergeChain([]*Manifest{v3, v2, v1})), "the chain keeps a.txt")
 
 	view := MergeView([]*Manifest{v2, v1})
-	i := slices.IndexFunc(view.Files, func(f FileEntry) bool { return f.Path == "/src/A.txt" })
-	require.GreaterOrEqual(t, i, 0, "the view holds A.txt: %v", view.Files)
-	assert.Empty(t, view.Files[i].S3Key, "with no S3Key")
-	assert.False(t, slices.ContainsFunc(MergeChain([]*Manifest{v2, v1}).Files, func(f FileEntry) bool { return f.S3Key == "" }),
-		"MergeChain, which a restore reads, holds no entry with no S3Key")
+	i := slices.IndexFunc(view.UnstoredFiles, func(f FileEntry) bool { return f.Path == "/src/A.txt" })
+	require.GreaterOrEqual(t, i, 0, "the view holds A.txt: %v", view.UnstoredFiles)
+	assert.Empty(t, view.UnstoredFiles[i].S3Key, "with no S3Key")
+	assert.Len(t, view.UnstoredFiles, 1)
+	assert.Equal(t, MergeChain([]*Manifest{v2, v1}).Files, view.Files,
+		"its files are MergeChain's, which a restore reads, with no entry with no S3Key")
 
 	cached := roundTrip(view)
 	assert.Equal(t, want, pathsOfView(MergeChain([]*Manifest{v3, cached})), "over the cached view")
@@ -51,7 +54,7 @@ func TestMergeView_HoldsTheEntriesTheRenameRuleCounts(t *testing.T) {
 
 	// #2747: the compaction keeps the record, so the version after it isn't
 	// a rename of a.txt, and a prune that keeps it drops nothing.
-	chain := []*Manifest{v3, compacted}
+	chain := withUnstored([]*Manifest{v3, compacted})
 	key, _ := mergeKeys(chain)
 	j := slices.IndexFunc(compacted.Files, func(f FileEntry) bool { return f.Path == "/src/a.txt" })
 	_, renamed := newRecaseLedger(chain, key, false).renamed(1, j)
@@ -145,6 +148,57 @@ func TestMergeChain_ARenameRestsOnTheRenamingVersionsRoot(t *testing.T) {
 			assert.Equal(t, tc.want, pathsOfView(MergeChain([]*Manifest{v2, v1})))
 			assert.Equal(t, tc.want, pathsOfView(MergeChain([]*Manifest{v2, roundTrip(MergeView([]*Manifest{v1}))})),
 				"over a view of v1")
+		})
+	}
+}
+
+// TestMergeView_KeepsWhatTheRuleCounts pins #2728's review round 7. A view
+// keeps apart from its files (UnstoredFiles) each entry with no S3Key the
+// rule for a rename only in case counts at the end of the chain, also one
+// the merge drops from the view's files: one its own version also records
+// deleted, which a version recording a file both ways, as #1004's separator
+// mismatch did, may hold, and one at a place a newer version's directory
+// hides, as #2195's state holds. Keeping only what the merge keeps, the
+// merge over the view counted one file fewer at the place than the merge
+// of the chain, and proved a rename of the other there that the chain
+// refuses: HEAD lost a.txt, or D, and a prune deleted its last copy. No
+// reader lists the entries kept, as the merge of the chain drops them.
+func TestMergeView_KeepsWhatTheRuleCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		v1, v2, v3 *Manifest
+		kept       string // the entry the view keeps
+		want       []string
+	}{{
+		name: "an entry its version also records deleted",
+		v1: recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/a.txt", "d1a", 1), {Path: "/src/A.txt", Size: 1}},
+			"/src/A.txt"),
+		v2:   recaseVersion(2, "u1", "/src", true, []FileEntry{fileEntry("/src/b", "d2b", 2)}),
+		v3:   recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/A.txt", "d3a", 3)}),
+		kept: "/src/A.txt",
+		want: []string{"/src/A.txt", "/src/a.txt", "/src/b"},
+	}, {
+		name: "an entry at a place a newer version's directory hides",
+		v1:   recaseVersion(1, "", "/src", false, []FileEntry{fileEntry("/src/D", "d1D", 1), {Path: "/src/d", Size: 1}}),
+		v2:   recaseVersion(2, "u1", "/src", false, []FileEntry{fileEntry("/src/d/y", "d2y", 2)}),
+		v3:   recaseVersion(3, "u2", "/src", true, []FileEntry{fileEntry("/src/d", "d3d", 3)}),
+		kept: "/src/d",
+		want: []string{"/src/D", "/src/d"},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, pathsOfView(MergeChain([]*Manifest{tc.v3, tc.v2, tc.v1})), "the merge of the chain")
+			view := MergeView([]*Manifest{tc.v2, tc.v1})
+			assert.Equal(t, MergeChain([]*Manifest{tc.v2, tc.v1}).Files, view.Files, "the view's files are MergeChain's")
+			assert.True(t, slices.ContainsFunc(view.UnstoredFiles, func(f FileEntry) bool { return f.Path == tc.kept }),
+				"the view keeps %s for the rule: %v", tc.kept, view.UnstoredFiles)
+			assert.Equal(t, tc.want, pathsOfView(MergeChain([]*Manifest{tc.v3, roundTrip(view)})), "over the cached view")
+			compacted := asModelCompaction(view)
+			assert.Equal(t, tc.want, pathsOfView(MergeChain([]*Manifest{tc.v3, compacted})), "over the compaction")
+			v3 := *tc.v3
+			v3.PreviousManifestID = compacted.UploadID
+			_, dropped := planOf(t, []*Manifest{compacted, &v3}, 1)
+			_, chainDropped := planOf(t, []*Manifest{tc.v1, tc.v2, tc.v3}, 1)
+			assert.Equal(t, chainDropped, dropped, "a prune over the compaction drops what one over the chain does")
 		})
 	}
 }

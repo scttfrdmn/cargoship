@@ -64,6 +64,7 @@
     "dvc_compatibility": { "type": ["object", "null"] },
     "dvc_pipeline": { "type": ["object", "null"] },
     "files": { "type": "array", "items": { "$ref": "#/definitions/fileEntry" } },
+    "unstored_files": { "type": "array", "items": { "$ref": "#/definitions/fileEntry" } },
     "chunks": { "type": "array", "items": { "$ref": "#/definitions/chunkEntry" } },
     "shards": { "type": "array", "items": { "$ref": "#/definitions/shardEntry" } }
   },

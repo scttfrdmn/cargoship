@@ -447,8 +447,11 @@ the new base. It keeps each entry recorded without stored data, as a version
 written before v0.42.0 may record a failed upload's, that the rule for a file
 renamed only in case still counts, so a later version reads the same over the
 base as over the versions it replaces
-([#2747](https://github.com/scttfrdmn/cargoship/issues/2747)). A `ghostship
-run` writer's manifest cache keeps them too. When that view holds files of a
+([#2747](https://github.com/scttfrdmn/cargoship/issues/2747)). It keeps them
+apart from its files (`unstored_files`), so `verify`, `restore` and every other
+reader read the compacted dataset as they read the versions it replaces: none
+of them lists such an entry. A `ghostship run` writer's manifest cache keeps
+them the same way. When that view holds files of a
 version that records that its source keeps case, the base records that too.
 Later versions are then compared exactly while the dataset holds any of the
 base's files, even after the pair is gone from the source, until `sync --force`

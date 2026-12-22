@@ -1330,7 +1330,7 @@ func FromJSON(data []byte) (*Manifest, error) {
 	}
 	// CSH-SEC-003: reject a manifest whose entry counts exceed finite safety
 	// limits before any downstream code allocates per-entry.
-	if err := validateManifestCounts(len(m.Files), len(m.Chunks)); err != nil {
+	if err := validateManifestCounts(len(m.Files)+len(m.UnstoredFiles), len(m.Chunks)); err != nil {
 		return nil, err
 	}
 	return &m, nil
@@ -1548,7 +1548,7 @@ func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress
 
 	// #1035: refuse a manifest the readers would reject, before it is stored.
 	const what = "manifest"
-	if err := checkWriteCounts(what, m.UploadID, len(m.Files), len(m.Chunks)); err != nil {
+	if err := checkWriteCounts(what, m.UploadID, len(m.Files)+len(m.UnstoredFiles), len(m.Chunks)); err != nil {
 		return err
 	}
 	data, err := m.ToJSON()
@@ -1642,7 +1642,7 @@ func (m *Manifest) UploadObjectToS3(ctx context.Context, s3Client *s3.Client, bu
 		return fmt.Errorf("%w: s3://%s/%s holds another manifest of %s", ErrNotThisManifest, bucket, key, m.UploadID)
 	}
 	const what = "manifest"
-	if err := checkWriteCounts(what, m.UploadID, len(m.Files), len(m.Chunks)); err != nil {
+	if err := checkWriteCounts(what, m.UploadID, len(m.Files)+len(m.UnstoredFiles), len(m.Chunks)); err != nil {
 		return err
 	}
 	if err := checkWriteJSON(what, m.UploadID, len(want)); err != nil {
@@ -1696,7 +1696,7 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 
 	// Serialize manifest to JSON. #1035: refuse one the readers would reject.
 	const what = "encrypted manifest"
-	if err := checkWriteCounts(what, m.UploadID, len(m.Files), len(m.Chunks)); err != nil {
+	if err := checkWriteCounts(what, m.UploadID, len(m.Files)+len(m.UnstoredFiles), len(m.Chunks)); err != nil {
 		return err
 	}
 	manifestJSON, err := m.ToJSON()

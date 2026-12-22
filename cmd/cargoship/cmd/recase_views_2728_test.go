@@ -20,7 +20,8 @@ import (
 // and records A.txt with no S3Key, and v2, on one that ignores case, stores
 // b. Each view held a.txt alone, so v3 storing A.txt read as a rename of
 // a.txt over it, which the chain, holding two files at the place, refused.
-// Each holds A.txt with no S3Key now.
+// Each holds A.txt with no S3Key now. Round 7: apart from its files
+// (UnstoredFiles), which a reader lists, verifies and restores.
 func TestViewsHoldTheEntriesTheRenameRuleCounts(t *testing.T) {
 	keeps, folds := false, true
 	at := func(id, prev string, f *bool, files ...manifest.FileEntry) *manifest.Manifest {
@@ -34,9 +35,11 @@ func TestViewsHoldTheEntriesTheRenameRuleCounts(t *testing.T) {
 	v2 := at("v2", "v1", &folds, stored("v2", "b"))
 	holdsUnstoredA := func(t *testing.T, m *manifest.Manifest) {
 		t.Helper()
-		i := slices.IndexFunc(m.Files, func(f manifest.FileEntry) bool { return f.Path == "/share/data/A.txt" })
-		require.GreaterOrEqual(t, i, 0, "the view holds A.txt: %v", m.Files)
-		assert.Empty(t, m.Files[i].S3Key)
+		i := slices.IndexFunc(m.UnstoredFiles, func(f manifest.FileEntry) bool { return f.Path == "/share/data/A.txt" })
+		require.GreaterOrEqual(t, i, 0, "the view holds A.txt: %v", m.UnstoredFiles)
+		assert.Empty(t, m.UnstoredFiles[i].S3Key)
+		assert.False(t, slices.ContainsFunc(m.Files, func(f manifest.FileEntry) bool { return f.S3Key == "" }),
+			"apart from its files: %v", m.Files)
 	}
 
 	t.Run("the manifest cache", func(t *testing.T) {
