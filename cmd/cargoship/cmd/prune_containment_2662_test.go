@@ -176,4 +176,24 @@ func TestPrunedOutsideJudgment(t *testing.T) {
 	assert.True(t, prunedObject{held: "p/sub/uploads/z/"}.another(),
 		"one in the root of an upload whose manifest is stored there, at any depth, is that upload's")
 	assert.False(t, prunedObject{}.another(), "one in no upload's root is no upload's")
+	assert.True(t, prunedObject{inRoot: "q/uploads/x/"}.another(),
+		"one in an upload root that holds no manifest, outside the prefix's own, is for the operator to remove (#2769)")
+}
+
+// TestUploadRootIn pins the upload root an object outside the prefix's own
+// trees is in, which no flag deletes in (the #2769 review, round 4): the
+// deepest, in any spelling, and none for a key in none.
+func TestUploadRootIn(t *testing.T) {
+	for _, tc := range []struct{ key, want string }{
+		{key: "q/uploads/20200101-0000000000002769/shard-0/chunk-0.tar.zst", want: "q/uploads/20200101-0000000000002769/"},
+		{key: "uploads/x/shard-0/chunk-rebalance-0.tar.zst", want: "uploads/x/"},
+		{key: "q//uploads/x/a", want: "q//uploads/x/"},
+		{key: "/q/uploads/x/a", want: "/q/uploads/x/"},
+		{key: "q/uploads/p/uploads/x/a", want: "q/uploads/p/uploads/x/"},
+		{key: "q/notes/keep.txt"},
+		{key: "q/uploads/x"},
+		{key: "q/myuploads/x/a"},
+	} {
+		assert.Equal(t, tc.want, uploadRootIn(tc.key), tc.key)
+	}
 }

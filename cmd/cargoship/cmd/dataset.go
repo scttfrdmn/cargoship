@@ -232,22 +232,18 @@ that the manifests are genuine, --allow-outside-objects deletes those in no
 upload's root with the versions, and names each, in a dry run too. It never deletes
 another upload's, in the root of an upload whose manifest is stored there,
 or its manifest: it leaves those in place, names them as Not deleted, and
-prunes the rest. Nor does it delete one in an upload root of another
-uploads/ tree that holds no manifest, as a balanced chunk's prior key under
-a prefix that ends in /uploads is in a root of the dataset one level up,
-while another root of that tree holds one: that dataset is stored, and the
-object may be its data, which a version a prune compacted names in roots
-that hold none. Once a HEAD shows S3 stores the object, it asks that of
-each uploads/ tree the object is in, as
-a root of q/uploads/<id>/uploads/ is in one of q/uploads/ too, with a LIST
-of the tree in each spelling, q/uploads/, the pre-#1012 q//uploads/, and
-/q/uploads/ and /q//uploads/, where a release before v0.44.0 stored the
-dataset at s3://b//q, and one of each root in it until one holds a
-manifest, and names the root either way. Under the prefix "uploads", a
-balance's chunk at the key that release read it at is in the bucket root's
-uploads/ tree, so while any dataset is stored at the bucket root the flag
-keeps it too: once you have checked whose it is, remove it by hand, with
-aws s3 rm on the key the dry run lists. An object
+prunes the rest. Nor does any flag delete one in any other upload root,
+<base>/uploads/<id>/ in any spelling (q/uploads/, the pre-#1012 q//uploads/,
+and /q/uploads/ and /q//uploads/, where a release before v0.44.0 stored the
+dataset at s3://b//q) and at any depth, that holds no manifest: it may be the
+data of a dataset at <base>, whose version a prune compacted, as a balanced
+chunk's prior key under a prefix that ends in /uploads is in a root of the
+dataset one level up. It leaves such an object in place and lists it as Not
+deleted, with the aws s3 rm command that removes it, which you run by hand
+once you have checked whose it is. So under the prefix "uploads", whose
+keys are in the bucket root's uploads/<x>/, a balance's chunk at the key
+that release read it at, and a direct upload's file in a directory, are
+always removed by hand. An object
 another manifest names is kept, and the prune goes on. One in the root of an upload that holds no manifest, final or
 partial, is a version's a prune removed, which a version that prune
 compacted names, and is deleted; it asks that of each such root with a LIST
@@ -791,10 +787,10 @@ held to the same promise; one built on any other records neither, as before.`,
 			"or at the keys a release before #1637 read their chunks at, which prune "+
 			"otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance "+
 			"--execute from v0.42.0 to v0.51.1 made under the prefix \"uploads\" or in a bucket named \"uploads\". Check the manifests are "+
-			"genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose "+
-			"manifest is stored in its root, at any depth under the prefix, nor an object in a root of a dataset at a "+
-			"prefix above whose manifest is stored in another root, as any dataset's at the bucket root under the prefix "+
-			"\"uploads\": those are left in place, and such a balance's chunk is for you to remove by hand once checked")
+			"genuine first: a planted one can name any object of the bucket. Never deletes one in any upload's root, "+
+			"<base>/uploads/<id>/ in any spelling and at any depth, nor an upload's manifest: those are left in place, "+
+			"and one in a root that holds no manifest is listed with the aws s3 rm command that removes it, for you to "+
+			"run once checked, as under the prefix \"uploads\" a balance's chunk is")
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
 			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+

@@ -13,7 +13,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -45,22 +44,15 @@ type prunedObject struct {
 	// prefix inside this one, or, from the bucket root, at any prefix (#2732
 	// review, finding 2).
 	held string
-	// upper is, for one in no root of the prefix's own uploads/ trees and in
-	// none that holds a manifest, the root "<base>/uploads/<id>/" of another
-	// tree it is in, which holds no manifest: a root of a dataset at <base>,
-	// as one at the prefix above this one is under a prefix that ends in
-	// "/uploads" (the #2769 review, finding 1). Of the roots it is in, the
-	// one whose tree has a root that holds a manifest (upperLive), or else
-	// the deepest (round 2, finding 1). "" for one in no such root.
-	upper string
-	// upperLive is, for one in such a root, a root of the same tree that
-	// holds a manifest, final or partial: the dataset at <base> is stored, and
-	// the object may be its data, as a version a prune compacted names its
-	// pruned ancestors' in roots that hold none. No flag deletes it. "" when
-	// no root of that tree holds one.
-	upperLive string
-	// upperTree is upper's tree, "<base>/uploads/".
-	upperTree string
+	// inRoot is, for one in no root of the prefix's own uploads/ trees and in
+	// none that holds a manifest, the upload root "<base>/uploads/<id>/" it
+	// is in, in any spelling (manifest.UploadRootsOf), the deepest: a root of
+	// a dataset at <base>, as one at the prefix above this one is under a
+	// prefix that ends in "/uploads", whose version a prune compacted, or a
+	// chunk a balance before #1637 stored there, which nothing here tells
+	// apart. No flag deletes it: the operator removes it by hand once checked
+	// (the #2769 review, round 4). "" for one in no upload root.
+	inRoot string
 	// priorOf is, for a chunk's prior key (#1637) outside the pruned
 	// versions' roots, the key of that chunk, which is in one of them, and
 	// others its other keys, that key and its pre-#1012 twin
@@ -96,9 +88,10 @@ type prunedObject struct {
 // deletablePriors, as v0.54.0 did; under a prefix that ends in "/uploads" it
 // is in the root of upload <id> of the dataset one level up, and the planter
 // picks <id>, so a version planted there had prune delete that dataset's
-// merged chunk. Such a balanced upload is refused as any other, and
-// --allow-outside-objects takes it, as delete takes it (#2653 review round 4,
-// finding 5).
+// merged chunk. Such a balanced upload is refused as any other (#2653 review
+// round 4, finding 5), and no flag deletes the chunk where its key is in an
+// upload root, as it is under the prefix "uploads" (the #2769 review, round
+// 4): the operator removes it by hand once checked.
 func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 	var roots []string
 	for _, m := range plan.Prune {
@@ -245,9 +238,11 @@ type prunedOutsideJudgment struct {
 // doesn't store, by a HEAD of it, is nothing the prune deletes. Any other
 // refuses the prune, unless allowOutside: one in no upload's root, which the
 // flag takes (prunedOutsideJudgment.taken), and one in the root of an upload
-// whose manifest is stored there, or another upload's manifest object, which
-// it leaves in place (kept). changed says what the prune changed so far, as
-// a refusal says it.
+// whose manifest is stored there, another upload's manifest object, or one
+// in any other upload root, in any spelling and at any depth, which it leaves
+// in place (kept), for the operator to remove by hand once checked where no
+// manifest is stored there (the #2769 review, round 4). changed says what the
+// prune changed so far, as a refusal says it.
 //
 // A root that holds no manifest may also be a run's that hasn't saved its
 // first one (#1691), whose objects nothing here tells apart from a pruned
@@ -273,7 +268,6 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 			"removes names: %w", datasetID, changed, what, bucket, key, err)
 	}
 	stored := manifest.NewStoredUploads(client, bucket)
-	trees := map[string]string{} // treeHolding's answer, by tree
 	var found []prunedObject
 	for _, o := range outside {
 		// #2732 review, finding 1: at each key the prune deletes it at.
@@ -327,24 +321,16 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 				return j, unable(o.key, "whether an upload's manifest is stored in a root of", err)
 			}
 			o.held = held
-			// The #2769 review, finding 1: in a root of another tree
-			// that holds no manifest, as a dataset's at the prefix above
-			// this one, whose other roots may. Round 2, finding 1: of
-			// every tree it is in, the deepest first, as a key there can be
-			// in a root of a dataset's at q/uploads/<id>/uploads and in that
-			// root, of the dataset at q, too.
-			roots, ts := upperRoots(o.key)
-			for i := 0; held == "" && i < len(roots); i++ {
-				live, err := treesHolding(ctx, client, stored, bucket, ts[i], trees)
-				if err != nil {
-					return j, unable(o.key, "whether a manifest is stored in an upload root of the tree holding", err)
-				}
-				if i == 0 || live != "" {
-					o.upper, o.upperTree, o.upperLive = roots[i], ts[i], live
-				}
-				if live != "" {
-					break
-				}
+			// The #2769 review, round 4: or in an upload root that holds
+			// none, in any spelling, a dataset's at a prefix above this one,
+			// whose version a prune compacted, or a balance's chunk before
+			// #1637, which nothing here tells apart, so no flag deletes it.
+			// Rounds 1 to 3 asked whether another root of its tree holds a
+			// manifest, with a LIST of each spelling of each tree: each round
+			// found another the flag deleted, and a LIST S3 refused refused a
+			// prune v0.54.0 ran.
+			if held == "" {
+				o.inRoot = uploadRootIn(o.key)
 			}
 		}
 		found = append(found, o)
@@ -378,106 +364,28 @@ func storesAny(ctx context.Context, client *s3.Client, bucket string, keys []str
 	return false, nil
 }
 
-// another reports whether o is another upload's: in the root of an upload
-// whose manifest is stored there, at any depth, or its manifest object, or
-// in a root of a tree another of whose roots holds one (upperLive).
+// another reports whether o is another upload's, which no flag deletes: in
+// the root of an upload whose manifest is stored there, at any depth, or its
+// manifest object, or in an upload root that holds none outside the prefix's
+// own trees (inRoot).
 func (o prunedObject) another() bool {
-	return o.live || o.manifestObject || o.held != "" || o.upperLive != ""
+	return o.live || o.manifestObject || o.held != "" || o.inRoot != ""
 }
 
-// upperRoots returns, for key, the upload roots it is in, deepest first,
-// each "<base>/uploads/<id>/" (manifest.UploadRootsOf), and their trees,
-// "<base>/uploads/"; none for a key in none (the #2769 review, finding 1,
-// and round 2, finding 1).
-func upperRoots(key string) (roots, trees []string) {
+// uploadRootIn returns the deepest upload root key is in, in any spelling
+// (manifest.UploadRootsOf), "<base>/uploads/<id>/" with <id> an upload ID's
+// shape; "" for none (the #2769 review, round 4).
+func uploadRootIn(key string) string {
 	for _, r := range manifest.UploadRootsOf(key) {
 		if !strings.HasPrefix(key, r) {
 			continue
 		}
 		dir := strings.TrimSuffix(r, "/")
-		id := dir[strings.LastIndex(dir, "/")+1:]
-		if !manifest.IsUploadIDSegment(id) {
-			continue
-		}
-		roots, trees = append(roots, r), append(trees, strings.TrimSuffix(r, id+"/"))
-	}
-	return roots, trees
-}
-
-// treesHolding returns a root of tree, an uploads/ tree of bucket, or of
-// another spelling of it (treeForms), that holds a manifest, final or
-// partial, "" for none: a LIST of each spelling for its roots, one per 1,000,
-// and one of each root until one holds one (manifest.StoredUploads), stored
-// caching each, and listed each spelling's answer (the #2769 review, finding
-// 1, and round 2, finding 2). Whether a manifest stored there names an object takes a GET of every
-// one, so the prune doesn't ask that: a dataset at the tree's base is
-// stored, and an object in one of its roots may be its data.
-func treesHolding(ctx context.Context, client *s3.Client, stored *manifest.StoredUploads, bucket, tree string,
-	listed map[string]string) (string, error) {
-	for _, f := range treeForms(tree) {
-		live, ok := listed[f]
-		if !ok {
-			var err error
-			if live, err = treeHolding(ctx, client, stored, bucket, f); err != nil {
-				return "", err
-			}
-			listed[f] = live
-		}
-		if live != "" {
-			return live, nil
+		if manifest.IsUploadIDSegment(dir[strings.LastIndex(dir, "/")+1:]) {
+			return r
 		}
 	}
-	return "", nil
-}
-
-// treeForms returns tree, "<base>/uploads/", and each other spelling of it
-// a lister walks, manifest.UploadsPrefixes of its base (the #2769 review,
-// round 2, finding 2): a dataset's manifests in q/uploads/ and a root of it
-// in q//uploads/, as a version a prune compacted names its ancestors' at the
-// keys they were stored at, are one dataset's. And the spellings a release
-// before v0.44.0 stored the dataset at s3://b//q in, and its sync's,
-// manifest.RootedUploadsPrefixes (round 3, finding 1), as delete lists them
-// (#2141, #2545): /q/uploads/ and /q//uploads/, while a release since stores
-// such a dataset's objects at the keys without the slash, as a balance or a
-// resume does, and q's under the rooted spellings are that dataset's too.
-func treeForms(tree string) []string {
-	base := strings.TrimSuffix(tree, "uploads/")
-	forms := []string{tree}
-	for _, f := range append(manifest.UploadsPrefixes(base), manifest.RootedUploadsPrefixes(base)...) {
-		if !slices.Contains(forms, f) {
-			forms = append(forms, f)
-		}
-	}
-	return forms
-}
-
-// treeHolding returns a root of tree that holds a manifest, as
-// treesHolding asks of one spelling of it.
-func treeHolding(ctx context.Context, client *s3.Client, stored *manifest.StoredUploads, bucket,
-	tree string) (string, error) {
-	p := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
-		Prefix: aws.String(tree), Delimiter: aws.String("/")})
-	for p.HasMorePages() {
-		page, err := p.NextPage(ctx)
-		if err != nil {
-			return "", fmt.Errorf("list s3://%s/%s: %w", bucket, tree, err)
-		}
-		for _, cp := range page.CommonPrefixes {
-			root := aws.ToString(cp.Prefix)
-			if !manifest.IsUploadIDSegment(strings.TrimSuffix(strings.TrimPrefix(root, tree), "/")) {
-				continue
-			}
-			// A key in root asks Holding of root, and its twin.
-			held, err := stored.Holding(ctx, root+manifest.ManifestFileNameGZ)
-			if err != nil {
-				return "", err
-			}
-			if held != "" {
-				return held, nil
-			}
-		}
-	}
-	return "", nil
+	return ""
 }
 
 // leave returns keys, what a prune under prefix deletes, less j.kept at
@@ -519,23 +427,16 @@ func (j prunedOutsideJudgment) print(w io.Writer, bucket, since string) {
 			_, _ = fmt.Fprintf(w, "     - %s\n", l)
 		}
 	}
-	upper := func(objs []prunedObject) bool {
-		return slices.ContainsFunc(objs, func(o prunedObject) bool { return o.upper != "" })
-	}
 	if n := storedCount(j.taken); n > 0 && since == "" {
-		// The #2769 review, finding 1: or in a root that holds none.
-		in := "in no upload's root"
-		if upper(j.taken) {
-			in = "in no upload's root, or in one that holds no manifest, as each says,"
-		}
-		_, _ = fmt.Fprintf(w, "  Outside: %d object(s) the pruned versions' manifests name %s which "+
-			"--allow-outside-objects deletes with them (#2662):\n", n, strings.TrimSuffix(in, ",")+",")
+		_, _ = fmt.Fprintf(w, "  Outside: %d object(s) the pruned versions' manifests name in no upload's root, which "+
+			"--allow-outside-objects deletes with them (#2662):\n", n)
 		list(j.taken)
 	}
 	if n := storedCount(j.kept); n > 0 {
 		in := "in the uploads/<id>/ of another upload whose manifest is stored there, or its manifest"
-		if upper(j.kept) {
-			in += ", or in the root of an upload of a dataset whose manifest is stored in another of its roots"
+		// The #2769 review, round 4.
+		if slices.ContainsFunc(j.kept, func(o prunedObject) bool { return o.inRoot != "" }) {
+			in += ", or in an upload root that holds none, which you remove by hand once you have checked whose it is"
 		}
 		_, _ = fmt.Fprintf(w, "  Not deleted%s: %d object(s) the pruned versions' manifests name %s: that upload's, "+
 			"which prune never deletes (#2662):\n", since, n, in)
@@ -560,11 +461,11 @@ func storedLines(bucket string, objs []prunedObject) []string {
 	var out []string
 	for _, o := range objs {
 		for _, k := range o.stored {
-			// The #2769 review, finding 1: where one in a root of another
-			// tree is.
+			// The #2769 review: where one in an upload root that holds no
+			// manifest is, and how to remove it.
 			where := ""
-			if o.upper != "" {
-				where = ": " + upperWhere(bucket, k, o)
+			if o.inRoot != "" {
+				where = ": " + inRootWhere(bucket, k, o)
 			}
 			if o.priorOf != "" {
 				out = append(out, fmt.Sprintf("s3://%s/%s (the key a release before #1637 read s3://%s/%s at, which "+
@@ -606,20 +507,21 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 		"stored each file at <prefix>/<path>: once you have checked that the manifests are genuine, "+
 		"--allow-outside-objects deletes those in no upload's root with the versions. No flag deletes another "+
 		"upload's, in the root of an upload whose manifest is stored there, at any depth under the prefix, or its "+
-		"manifest: the flag leaves those "+
-		"in place", datasetID, changed, storedCount(refused), manifest.UploadsPrefix(prefix))
+		"manifest: the flag leaves those in place. Nor does any flag delete one in an upload root that holds no "+
+		"manifest, in any spelling and at any depth, outside this prefix's: it may be the data of a dataset at a "+
+		"prefix above this one, whose version a prune compacted. The flag leaves it in place, and once you have "+
+		"checked whose it is, you remove it by hand, as its line says", datasetID, changed, storedCount(refused),
+		manifest.UploadsPrefix(prefix))
 	// #2769: and the one genuine layout of a prior key outside the roots.
 	if slices.ContainsFunc(refused, func(o prunedObject) bool { return o.priorOf != "" }) {
-		// The #2769 review, round 3, finding 2: or keeps them, where a
-		// dataset is stored in the tree that key is in.
+		// The #2769 review, round 4: under the prefix "uploads" that key is
+		// in an upload root, which no flag deletes in.
 		b.WriteString(". A balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it made at the key " +
 			"such a release read them at (#1637), under the prefix \"uploads\" or in a bucket named \"uploads\", and a " +
-			"manifest planted under the prefix places that key by the prefix and bucket it records. That key is in an " +
-			"upload root of a dataset at a prefix above this one: if the versions are genuine, --allow-outside-objects " +
-			"deletes those with them, except where a manifest is stored in another root of that dataset's, as any " +
-			"dataset's at the bucket root is under the prefix \"uploads\". No flag deletes one there, whose data it may " +
-			"be: the flag leaves it in place and lists it as Not deleted, and once you have checked whose it is, you " +
-			"remove it by hand, as each line below says")
+			"manifest planted under the prefix places that key by the prefix and bucket it records. Under the prefix " +
+			"\"uploads\", that key is in an upload root, uploads/<id>/, so no flag deletes such a chunk: once you have " +
+			"checked that the versions are genuine and the chunk theirs, you remove it by hand, as its line says. In a " +
+			"bucket named \"uploads\", --allow-outside-objects deletes those in no upload's root with the versions")
 	}
 	b.WriteString(":")
 	n := 0
@@ -632,13 +534,13 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 			where = "another upload's manifest object"
 		case o.held != "":
 			where = fmt.Sprintf("in s3://%s/%s, the root of an upload whose manifest is stored there", bucket, o.held)
-		case o.upper != "":
-			where = "" // upperWhere's, by key
+		case o.inRoot != "":
+			where = "" // inRootWhere's, by key
 		}
 		for _, k := range o.stored {
 			where := where
 			if where == "" {
-				where = upperWhere(bucket, k, o)
+				where = inRootWhere(bucket, k, o)
 			}
 			if n++; n == 11 {
 				fmt.Fprintf(&b, "\n  ... and %d more", storedCount(refused)-10)
@@ -662,25 +564,21 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 	return errors.New(b.String())
 }
 
-// upperWhere says where o, in a root of another tree that holds no manifest
-// (prunedObject.upper), is, in bucket, at key, one of o.stored (the #2769
-// review, finding 1). One a balance may have stored at its prior key, which
-// no flag deletes there, is for the operator to remove by hand once checked
-// (round 3, finding 2).
-func upperWhere(bucket, key string, o prunedObject) string {
-	base := strings.TrimSuffix(o.upperTree, "uploads/")
-	if o.upperLive != "" {
-		where := fmt.Sprintf("in s3://%s/%s, the root of an upload of the dataset at s3://%s/%s, which holds no "+
-			"manifest, but whose upload s3://%s/%s does: that dataset's data, as a version a prune compacted names its "+
-			"pruned ancestors' in roots that hold none, which no flag deletes", bucket, o.upper, bucket, base, bucket,
-			o.upperLive)
-		if o.priorOf != "" {
-			where += fmt.Sprintf(", or a chunk a balance --execute of a release from v0.42.0 to v0.51.1 stored there: "+
-				"once you have checked whose it is, remove it by hand: aws s3 rm %s", shellArg("s3://"+bucket+"/"+key))
-		}
-		return where
-	}
-	return fmt.Sprintf("in s3://%s/%s, the root of an upload of a dataset at s3://%s/%s, which holds no manifest, nor "+
-		"does any other root there: a chunk a balance --execute of a release from v0.42.0 to v0.51.1 stored there, "+
-		"or that dataset's, which nothing here tells apart", bucket, o.upper, bucket, base)
+// inRootWhere says where o, in an upload root that holds no manifest outside
+// the prefix's own trees (prunedObject.inRoot), is, in bucket, at key, one of
+// o.stored, and how to remove it by hand once checked, which no flag does
+// (the #2769 review, round 4).
+func inRootWhere(bucket, key string, o prunedObject) string {
+	return fmt.Sprintf("in s3://%s/%s, an upload root that holds no manifest: the data of a dataset at s3://%s/%s, whose "+
+		"version a prune compacted, a chunk a balance --execute of a release from v0.42.0 to v0.51.1 stored there, or "+
+		"another's, which nothing here tells apart, and which no flag deletes: once you have checked whose it is, "+
+		"remove it by hand: aws s3 rm %s", bucket, o.inRoot, bucket, uploadRootBase(o.inRoot), shellArg("s3://"+bucket+"/"+key))
+}
+
+// uploadRootBase returns the prefix of the dataset whose upload root root,
+// "<base>/uploads/<id>/", is: "<base>/", or "" at a bucket root.
+func uploadRootBase(root string) string {
+	dir := strings.TrimSuffix(root, "/")
+	dir = dir[:strings.LastIndex(dir, "/")+1]
+	return strings.TrimSuffix(dir, "uploads/")
 }

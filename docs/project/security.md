@@ -725,21 +725,20 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   `<id>` of the dataset one level up, and have prune delete it when that root
   holds no manifest, as a compacted version's doesn't
   ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)). Since
-  v0.55.0 prune names such an object as in that root, not in no upload's root,
-  and leaves it in place, flag or not, while a manifest is stored in another
-  root of an `uploads/` tree it is in (each of them, as a root of
-  `q/uploads/<id>/uploads/` is in one of `q/uploads/` too): a dataset is stored
-  there, and the object may be its data. Telling whether one of its manifests
-  names the object would take a GET of each, so prune asks only whether one is
-  stored, and only once a HEAD shows S3 stores the object: a LIST of each tree, in each of its spellings (`q/uploads/`, the
-  pre-#1012 `q//uploads/`, and `/q/uploads/` and `/q//uploads/`, where a
-  release before v0.44.0 stored the dataset at `s3://b//q`), and one of each
-  root in it until one holds a manifest. Where none
-  does, the flag deletes it, as the genuine layout above needs. Under the
-  prefix `uploads` that tree is the bucket root's `uploads/`, so while any
-  dataset is stored at the bucket root, such a balance's chunks are kept too
-  and listed as Not deleted: once you have checked whose they are, remove them
-  by hand (`aws s3 rm` on each key listed). It never
+  v0.55.0 no flag deletes an object in an upload root, `<base>/uploads/<id>/`
+  in any spelling (`q/uploads/`, the pre-#1012 `q//uploads/`, and
+  `/q/uploads/` and `/q//uploads/`, where a release before v0.44.0 stored
+  the dataset at `s3://b//q`) and at any depth: it may be the data of a
+  dataset at `<base>`, whose version a prune compacted, which nothing short of
+  a GET of each of its manifests tells apart. Prune leaves such an object in
+  place, flag or not, and lists it as Not deleted with the `aws s3 rm`
+  command that removes it, for you to run once you have checked whose it is.
+  It lists only the object's own root, to tell whether a manifest is stored
+  there, and no tree, so no LIST of another prefix, which a policy scoped to
+  this one may refuse, stops it. The cost is the genuine layouts
+  above under the prefix `uploads`, whose keys are in the bucket root's
+  `uploads/<x>/`: such a balance's chunks, and a direct upload's files in a
+  directory, are always removed by hand. It never
   deletes another upload's object, in the root of an upload whose manifest is
   stored there, or that manifest: it leaves them in place and prunes the
   rest. An object another manifest names is kept, as before. One in the root
