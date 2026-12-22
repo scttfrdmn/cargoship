@@ -317,8 +317,11 @@ services:
     # Hardening (#2630): it writes only to the cargoship-state volume above and to
     # /tmp, so the rest of the container's filesystem is read-only; it runs as a
     # non-root user and needs no Linux capability, and nothing in it may gain
-    # privileges. If you run it as root to read files owned by several users, add
-    # cap_add: [DAC_READ_SEARCH].
+    # privileges. These settings assume the image's own user, cargoship (uid 65532),
+    # which owns that volume: the agent keeps its config baseline there, under
+    # $HOME/.cargoship, and refuses a pulled config it can't save (#1419). Don't add
+    # user: root under them: root's home is /root, on the read-only filesystem, and
+    # with no capability root can't write a directory another user owns either.
     read_only: true
     tmpfs:
       - /tmp

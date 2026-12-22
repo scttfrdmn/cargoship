@@ -162,8 +162,8 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 	return issues
 }
 
-// WatchScopeWidenings reports the ways next broadens what a ghost ship reads or
-// deletes relative to prev (#614), or weakens how it encrypts what it writes
+// WatchScopeWidenings reports the ways next broadens what a ghost ship reads
+// relative to prev (#614), or weakens how it encrypts what it writes
 // (#990) — the primitive a config-pull loop uses to refuse silent scope
 // expansion. Results are human-readable and sorted; an empty result means next
 // does not widen prev. Narrowing (removing a path, adding an exclude) is
@@ -205,11 +205,13 @@ func WatchScopeWidenings(prev, next *GhostShipConfig) []string {
 	for _, r := range prev.ArchivalRules {
 		prevRules[r.Name] = r
 	}
+	// #2699 review: turning on delete_after_archive isn't a widening. No agent
+	// reads the key (ValidateConfig's warning, #2630), so it deletes nothing,
+	// and a pushed config that set it was refused without
+	// allow_scope_expansion for a change that does nothing. A change that
+	// wires the key into an agent must report it here again.
 	for _, nr := range next.ArchivalRules {
 		pr, existed := prevRules[nr.Name]
-		if nr.DeleteAfterArchive && (!existed || !pr.DeleteAfterArchive) {
-			w = append(w, fmt.Sprintf("rule %q enables delete_after_archive", nr.Name))
-		}
 		if existed {
 			if broadens(pr.FilePattern, nr.FilePattern) {
 				w = append(w, fmt.Sprintf("rule %q broadened file_pattern %q -> %q", nr.Name, pr.FilePattern, nr.FilePattern))
@@ -283,8 +285,9 @@ func validGlob(p string) bool {
 	return err == nil
 }
 
-// isBroadMatcher reports whether a rule matches essentially everything, so that
-// delete_after_archive on it is especially dangerous.
+// isBroadMatcher reports whether a rule matches essentially everything.
+// ValidateConfig warns of delete_after_archive on such a rule, which nothing
+// acts on (#2630).
 func isBroadMatcher(r ArchivalRule) bool {
 	return isBroadPattern(r.FilePattern) && isBroadPattern(r.PathPattern)
 }

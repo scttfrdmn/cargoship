@@ -420,9 +420,8 @@ whose `s3:ListBucket` covers only `PREFIX/*` can be refused.
 your contract pricing is worth on a figure.
 
 <a id="scope-expansion"></a>**Scope expansion** — A fleet config change that
-widens what a writer reads or deletes: a new or broader watch path, fewer
-excludes, following a link, enabling `delete_after_archive`, or dropping
-encryption. An agent refuses such a config unless it sets
+widens what a writer reads: a new or broader watch path, fewer excludes,
+following a link, or dropping encryption. An agent refuses such a config unless it sets
 `allow_scope_expansion: true`; `validate-config --baseline` reports each one as
 `WIDENS-SCOPE`.
 

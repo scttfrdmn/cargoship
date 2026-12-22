@@ -37,3 +37,32 @@ func TestValidateConfig_DeleteAfterArchiveSaysNothingActsOnIt(t *testing.T) {
 		}
 	}
 }
+
+// TestWatchScopeWidenings_DeleteAfterArchiveIsNoWidening pins #2699's
+// review: a config that turns on delete_after_archive, on a rule it had or
+// one it adds, widens nothing, since nothing reads the key. It was reported
+// as a widening, so a pushed config that set it was refused without
+// allow_scope_expansion.
+func TestWatchScopeWidenings_DeleteAfterArchiveIsNoWidening(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(c *GhostShipConfig)
+	}{
+		{name: "on a rule it had", edit: func(c *GhostShipConfig) { c.ArchivalRules[0].DeleteAfterArchive = true }},
+		{name: "on a rule it adds", edit: func(c *GhostShipConfig) {
+			r := c.ArchivalRules[0]
+			r.Name, r.DeleteAfterArchive = r.Name+"-2", true
+			c.ArchivalRules = append(c.ArchivalRules, r)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev, next := validConfig(), validConfig()
+			prev.ArchivalRules[0].DeleteAfterArchive = false
+			next.ArchivalRules[0].DeleteAfterArchive = false
+			tc.edit(next)
+			if w := WatchScopeWidenings(prev, next); len(w) != 0 {
+				t.Errorf("turning on delete_after_archive, which nothing reads, widens scope: %v", w)
+			}
+		})
+	}
+}
