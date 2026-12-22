@@ -1849,14 +1849,16 @@ Examples:
 			// again (--dvc-auto) and exit 0. The files it left out, which the
 			// summary would follow with, still exit 1.
 			if late := held.release(); late != nil {
-				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, recorded, uploadStepsLeft(uploadSteps{
-					dvcAuto: dvcAuto, dvcFiles: generateDVCFiles, dvcDir: dvcOutputDir, source: absPath,
-					metrics: metricsCollector != nil, url: uploadURL(bucket, prefix, result.UploadID)}))
+				steps := uploadSteps{dvcAuto: dvcAuto, dvcFiles: generateDVCFiles, dvcDir: dvcOutputDir, source: absPath,
+					metrics: metricsCollector != nil, url: uploadURL(bucket, prefix, result.UploadID)}
+				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, recorded, uploadStepsLeft(steps))
 				if !quiet {
 					printLegacyKept(os.Stdout, result.LegacyKept) // #2312: what it left in S3, as the summary says
 				}
 				setJSONResult()
-				return uploadOutcome(cmd.ErrOrStderr(), result, bucket, prefix, nil)
+				// #2754 review, round 3, 4: a DVC step it asked for, left
+				// untaken, exits 1, as one that fails does (#2213).
+				return uploadOutcome(cmd.ErrOrStderr(), result, bucket, prefix, skippedSteps(late, steps))
 			}
 
 			// #2213: a DVC step that was asked for and failed fails the run
@@ -4841,6 +4843,40 @@ func uploadStepsLeft(s uploadSteps) []string {
 		left = append(left, "its record in the upload history")
 	}
 	return left
+}
+
+// skippedStepsError is why an upload whose run a signal stopped once its
+// cost was recorded exits 1 (#2754 review, round 3, 4): it left untaken
+// steps it was asked for, --dvc-auto's and --generate-dvc-files's, which
+// exit 1 when they fail (#2213). It exited 0, with the success JSON, so a
+// script took the run for whole. Steps names each by its flag, as --json's
+// skipped_steps does. The steps the run takes as it can, the Prometheus
+// metrics and the upload history, exit 0 when they fail, and their being
+// left untaken does too, as the warning says.
+type skippedStepsError struct {
+	Signal os.Signal
+	Steps  []string
+}
+
+func (e *skippedStepsError) Error() string {
+	return fmt.Sprintf("%s stopped the run before %s, which it was asked for, as the warning above says",
+		signalName(e.Signal), strings.Join(e.Steps, " and "))
+}
+
+// skippedSteps is the skippedStepsError of the steps s asks for that a run
+// sig stopped once its cost was recorded left untaken, nil for none.
+func skippedSteps(sig os.Signal, s uploadSteps) error {
+	var steps []string
+	if s.dvcAuto {
+		steps = append(steps, "--dvc-auto")
+	}
+	if s.dvcFiles {
+		steps = append(steps, "--generate-dvc-files")
+	}
+	if len(steps) == 0 {
+		return nil
+	}
+	return &skippedStepsError{Signal: sig, Steps: steps}
 }
 
 // directObjectsStored is how many objects a direct upload stored, one per

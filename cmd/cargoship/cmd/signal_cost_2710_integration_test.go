@@ -287,7 +287,8 @@ func manifestPuts(t *testing.T) (endpoint string, puts *atomic.Int64) {
 // Once the cost is recorded, the run stops now. It says, once, that the
 // upload is complete and its cost recorded, and names each step it skipped
 // and the command that does it later, if one does. Never --resume: the
-// upload is complete. It exits with its own code.
+// upload is complete. It exits 1 for the steps it was asked for and left
+// untaken (#2754 review, round 3, 4).
 func TestUpload_ASignalOnceItsCostIsRecordedStopsTheRun(t *testing.T) {
 	for _, signalled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("signalled %v", signalled), func(t *testing.T) {
@@ -315,7 +316,13 @@ func TestUpload_ASignalOnceItsCostIsRecordedStopsTheRun(t *testing.T) {
 				require.NotEmpty(t, dvcs, "the run writes its .dvc files")
 				return
 			}
-			requireLateSignalSaid(t, killed, err, out, "SIGTERM", id)
+			// #2754 review, round 3, 4: the steps it was asked for, left
+			// untaken, exit 1, as one that fails does (#2213).
+			var stopped *skippedStepsError
+			require.ErrorAs(t, err, &stopped, out)
+			assert.Equal(t, []string{"--dvc-auto", "--generate-dvc-files"}, stopped.Steps)
+			assert.Equal(t, ExitError, ExitCode(err))
+			requireLateSignalSaid(t, killed, nil, out, "SIGTERM", id)
 			e.assertRecordedOnce(t, prefix, id, "p", cargoconfig.StorageClassStandard, lostCostBytes(lostCostFiles))
 			assert.EqualValues(t, 1, puts.Load(), "the DVC annotations' store of the manifest ran after the signal")
 			assert.Empty(t, dvcs, "the .dvc files were written after the signal")

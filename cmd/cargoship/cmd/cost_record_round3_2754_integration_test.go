@@ -3,7 +3,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -265,6 +267,76 @@ func TestUpload_TheRecordsBudgetAlertOutlivesItsLivePrices(t *testing.T) {
 			require.Positive(t, held.Load(), "the record asked the Price List for no live price: %s", out)
 			assert.Contains(t, warned(), "priced from CargoShip's built-in table")
 			assert.Positive(t, alerts.Load(), "the volume alert the record calls for wasn't sent:\n%s", out)
+		})
+	}
+}
+
+// uploadJSON runs `cargoship upload SRC s3://bucket/prefix --json ARGS...`
+// in-process, and returns its stdout, the JSON, and stderr apart, and its
+// error.
+func uploadJSON(t *testing.T, e *uploadEmulator, src, prefix string, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	c := NewUploadCmd()
+	c.SetArgs(append([]string{src, "s3://" + e.bucket + "/" + prefix, "--region", testRegion, "--quiet", "--ignore-budget",
+		"--json"}, args...))
+	c.SetOut(&out)
+	c.SetErr(&errOut)
+	c.SilenceUsage = true
+	err = c.Execute()
+	return out.String(), errOut.String(), err
+}
+
+// TestUpload_ASignalBeforeARequestedStepExitsOne pins the #2754 review,
+// round 3, 4. A signal caught once the upload completed stops the run when
+// its cost is recorded, before --dvc-auto's and --generate-dvc-files's
+// steps, and the run exited 0, with the plain success JSON: a script took
+// the run for whole, where #2213 exits 1 for such a step that fails. It
+// exits 1 now, with the upload stored, and --json's result names the steps
+// in skipped_steps. With no step it asked for skipped, it exits 0, as
+// before.
+func TestUpload_ASignalBeforeARequestedStepExitsOne(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args func(dvcDir string) []string
+		want []string
+	}{
+		{"--generate-dvc-files", func(dvcDir string) []string {
+			return []string{"--generate-dvc-files", "--dvc-output-dir", dvcDir}
+		}, []string{"--generate-dvc-files"}},
+		{"none asked for", func(string) []string { return nil }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			useBudgetStore(t)
+			killed, _ := signalAfterRun(t, syscall.SIGTERM)
+			src := writeSourceTree(t, lostCostFiles)
+			prefix := fmt.Sprintf("signal-steps-2754-%d", time.Now().UnixNano())
+			stdout, stderr, err := uploadJSON(t, e, src, prefix, append([]string{"--project", "p"},
+				tc.args(t.TempDir())...)...)
+			require.False(t, killed(), stderr)
+			ms := e.manifestsUnder(t, prefix)
+			require.Len(t, ms, 1, stderr)
+			var res struct {
+				UploadID     string   `json:"upload_id"`
+				SkippedSteps []string `json:"skipped_steps"`
+				Error        string   `json:"error"`
+				ExitCode     int      `json:"exit_code"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stdout), &res), "stdout is one JSON result: %s", stdout)
+			assert.Equal(t, ms[0].UploadID, res.UploadID, "the result names the stored upload")
+			assert.Equal(t, tc.want, res.SkippedSteps)
+			if tc.want == nil {
+				require.NoError(t, err, "the run's own exit code: %s", stderr)
+				assert.Zero(t, res.ExitCode)
+				return
+			}
+			require.Error(t, err, "a step it asked for was skipped, and it exited 0: %s", stderr)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.Equal(t, ExitError, res.ExitCode)
+			assert.Contains(t, res.Error, "upload "+ms[0].UploadID+" is stored")
+			assert.Contains(t, res.Error, "--generate-dvc-files")
+			assert.NotContains(t, err.Error(), "--resume", "an upload that is complete has nothing to resume")
 		})
 	}
 }

@@ -212,7 +212,10 @@ restore again later. See
   tracked by no budget (no project, and no budget store), or failed, as its
   warning says. They name the steps they didn't take, as `--dvc-auto`'s
   stage annotations, and `--generate-dvc-files`, which `cargoship dvc
-  export` writes later. The
+  export` writes later. A `--dvc-auto` or `--generate-dvc-files` step left
+  untaken exits `1`, with the upload stored, as one that fails does, and
+  `upload --json` names it in `skipped_steps`, with `error` and
+  `exit_code`; with none, the exit code is the run's. The
   record is bounded, its saves to a budget gate's `s3://` store too, and the
   signal cuts its live prices short: it is made at CargoShip's built-in
   prices, which it warns of, and still sends the budget alerts it calls
