@@ -292,6 +292,41 @@ a scope widening, so that version needs `allow_scope_expansion: true` too, and
 `validate-config --baseline` reports it as `WIDENS-SCOPE`. `validate-config` can't
 see a moved link: the pin is the agent's own record, on the agent's disk.
 
+The pins drop for every followed path, whatever the version widens, so a link that was
+repointed on the box (to another share, say) is followed from that version on. Since
+v0.55.0 ([#2712](https://github.com/scttfrdmn/cargoship/issues/2712)) the writer keeps
+each dropped pin's directory in its baseline until the next cycle that backs the path up,
+which compares the two and logs a move at WARN:
+
+- A pin of another directory logs
+  `msg="re-pinned a symbolic-link watch path to another directory"`.
+- A path that is now a directory, not a link, logs
+  `msg="a symbolic-link watch path is now a directory, not a link"` and is backed up as
+  that directory. The writer pins the directory to itself, so a link made there later
+  is a move like any other: it is refused until a config version with
+  `allow_scope_expansion: true`. Before ([#2731](https://github.com/scttfrdmn/cargoship/pull/2731)),
+  that link was pinned as a first pin, at INFO, wherever it pointed, `/etc` included.
+  The baseline keeps this pin as `dir_pins`, apart from the links' `root_links`. An
+  agent before v0.55.0 ignores `dir_pins`, so after a rollback it backs the directory
+  up as it did before. If that agent then saves its baseline, it drops `dir_pins`,
+  `repin_from` and `repins`, and after a return to v0.55.0 a link made there is pinned
+  as a first pin, as before v0.55.0.
+
+Both messages carry `directory` and `previous_directory`. The writer keeps the move in its
+baseline. Every heartbeat entry for the source reports it, as `repinned_from`,
+`repinned_to` and `repinned_at` (when the writer found it), with a `warning` that
+`fleet status` shows and `fleet monitor` alerts on. This lasts until the writer adopts a
+later config version, so a monitor that samples any heartbeat in between sees the move.
+Publishing that version is how you acknowledge it. Either way the dropped pin is then
+resolved, and the path is pinned to the directory it backs up, the link's or its own.
+
+A re-pin to the same directory is logged at INFO and records nothing. Before, a re-pin was
+logged at INFO, with the same text as a first pin, the heartbeat said nothing of it, and a
+link that had become a directory was backed up without a word. If the link wasn't meant to
+move, point it back and publish another version with `allow_scope_expansion: true`. If it
+wasn't meant to become a directory, make it a link again and do the same: the directory
+is pinned to itself, so the link is a move.
+
 With a config file (`--config`) there is no baseline, so a pin lasts only as long as
 the process: a restart pins the link afresh. `ghostship run SOURCE_DIR S3_URL` can't
 opt in, so it refuses a `SOURCE_DIR` that is a link, or has one above it: pass the
