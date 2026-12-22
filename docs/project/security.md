@@ -758,8 +758,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   it made at that key, under the prefix `uploads` or in a bucket named
   `uploads`: once you have checked that the manifests are genuine,
   `--allow-outside-objects` tags those in no upload's root and names each.
-  An object that already carries the tag fails nothing, so a later run needs
-  no flag. The flag changes nothing else: an object in another upload's root,
+  An object that already carries the tag is judged as any other, every
+  run: one skipped unjudged was tagged once its tag was removed, or it was
+  overwritten, before the tagging pass. So the objects in no upload's root
+  need the flag each run, and a kept one is named with the tag it carries,
+  which tag-existing never removes. The flag changes nothing else: an object in another upload's root,
   or in the root of an upload that holds no manifest yet, as a run still
   storing it may not, in a tree another root of which holds one, is kept with
   it too, by every spelling of its key (rooted, and under the prefix with its

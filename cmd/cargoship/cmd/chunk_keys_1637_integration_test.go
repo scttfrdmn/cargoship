@@ -714,9 +714,10 @@ func TestChunkKeys1637_RestorePreflightTriesEveryLocation(t *testing.T) {
 // writer before #1637 stored where that resolution named it.
 //
 // #2770: such a key is outside the upload's root, where a planted manifest
-// places any object, so tag-existing keeps it untagged, and exits 1, until
-// --allow-outside-objects is given, once: an object that carries the tag
-// fails nothing.
+// places any object, so tag-existing keeps it untagged, and exits 1, unless
+// --allow-outside-objects is given. The #2777 review, round 2, finding 4: an
+// object that carries the tag is judged as any other, so a later run without
+// the flag names it, still tagged, and exits 1.
 func TestChunkKeys1637_TagExistingFindsPriorLocations(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -749,7 +750,11 @@ func TestChunkKeys1637_TagExistingFindsPriorLocations(t *testing.T) {
 			assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, at)[lifecycle.ChunkTagKey], "%s must be tagged:\n%s", at, out)
 
 			out, err = e.tagExisting(t, prior1637)
-			require.NoError(t, err, "tagged, it fails nothing:\n%s", out)
+			require.Error(t, err, "tagged, it is judged as any other:\n%s", out)
+			assert.ErrorContains(t, err, "it already carries the tag")
+			assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, at)[lifecycle.ChunkTagKey], "tag-existing never removes it")
+			out, err = e.tagExisting(t, prior1637, "--allow-outside-objects")
+			require.NoError(t, err, out)
 		})
 	}
 }

@@ -47,7 +47,9 @@ still storing it may not, in a tree another root of which holds one, is kept
 with it too, by every spelling of its key (rooted, and under the prefix with its
 // or . or .. collapsed or not). An upload-shaped root is in no upload's root
 only in a tree none of whose roots holds a manifest. One that already carries
-the tag is left as it is.
+the tag is judged as any other, every run, so those in no upload's root need the
+flag each time: a kept one is named with the tag it carries, which tag-existing
+never removes.
 
 Under a prefix with an interior // or a . or .. segment, it also tags the copy
 of each direct-mode file that a resume kept where a direct upload before

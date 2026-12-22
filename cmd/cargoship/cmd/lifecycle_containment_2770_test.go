@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,8 +64,9 @@ func chunkedManifest2770(prefix, id string, keys ...string) *manifest.Manifest {
 // One in the root of an upload of the prefix that holds no manifest is a
 // pruned version's, and tagged, only when a manifest that names it records
 // a compaction (finding 2), and one in the root of an upload whose manifest
-// can't be read is kept (finding 1). One that already carries the tag, and
-// one S3 doesn't store, are left to the tagging pass.
+// can't be read is kept (finding 1). One that already carries the tag is
+// judged as any other (finding 4), and one S3 doesn't store is left to the
+// tagging pass.
 func TestJudgeTaggedOutside(t *testing.T) {
 	const prefix = "p"
 	chunk := map[string]string{lifecycle.ChunkTagKey: lifecycle.ChunkTagValue}
@@ -116,7 +119,8 @@ func TestJudgeTaggedOutside(t *testing.T) {
 		{name: "in no upload's root, with the flag", ms: []*manifest.Manifest{m("u1", "notes/x")},
 			stored: storedTags2770("p/notes/x"), allow: true, outside: []string{"p/notes/x"}},
 		{name: "already tagged", ms: []*manifest.Manifest{m("u1", "notes/x")},
-			stored: map[string]map[string]string{"p/notes/x": chunk}},
+			stored: map[string]map[string]string{"p/notes/x": chunk},
+			kept:   map[string]string{"p/notes/x": "it is in no upload's root"}, outsideKept: []string{"p/notes/x"}},
 		{name: "not stored", ms: []*manifest.Manifest{m("u1", "notes/x")}, stored: storedTags2770()},
 		{name: "a root that can't be listed", ms: []*manifest.Manifest{m("u1", "sub/uploads/u9/x")},
 			stored: storedTags2770("p/sub/uploads/u9/x"), unlisted: true,
@@ -459,4 +463,67 @@ func TestJudgeTaggedOutside_JudgesEverySpellingOfAnUploadsRoot(t *testing.T) {
 			assert.Empty(t, f.puts)
 		})
 	}
+}
+
+// untaggedBetweenPasses is a fakeTagging that removes the chunk tag from key
+// once its tags are first read, as the judging pass reads them, before the
+// tagging pass does.
+type untaggedBetweenPasses struct {
+	*fakeTagging
+	key   string
+	mu    sync.Mutex
+	reads int
+}
+
+func (u *untaggedBetweenPasses) GetObjectTagging(ctx context.Context, in *s3.GetObjectTaggingInput,
+	opts ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
+	out, err := u.fakeTagging.GetObjectTagging(ctx, in, opts...)
+	if aws.ToString(in.Key) == u.key {
+		u.mu.Lock()
+		u.reads++
+		first := u.reads == 1
+		u.mu.Unlock()
+		if first {
+			u.fakeTagging.mu.Lock()
+			delete(u.tags[u.key], lifecycle.ChunkTagKey)
+			u.fakeTagging.mu.Unlock()
+		}
+	}
+	return out, err
+}
+
+// TestJudgeTaggedOutside_JudgesAnObjectThatAlreadyCarriesTheTag pins the
+// #2777 review, round 2, finding 4: an object outside the roots of the
+// uploads that name it that already carried the tag was never judged, as
+// tag-existing doesn't change its tags. If the tag was removed, or the
+// object overwritten, before the tagging pass, which reads its tags again
+// (#2777 review, 3), it was tagged unjudged. It is judged as any other now:
+// already tagged means only that no PUT is needed. One it keeps is named
+// with the tag it carries, which tag-existing never removes.
+func TestJudgeTaggedOutside_JudgesAnObjectThatAlreadyCarriesTheTag(t *testing.T) {
+	const key = "p/notes/x"
+	f := &fakeTagging{tags: map[string]map[string]string{key: {lifecycle.ChunkTagKey: lifecycle.ChunkTagValue}}}
+	api := &untaggedBetweenPasses{fakeTagging: f, key: key}
+	ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "notes/x")}
+	judged, outside := judgeTaggedOutside(context.Background(), api, "b", "p", ms, nil, dataObjectKeys(ms, "p"), false)
+	assert.Empty(t, outside)
+	report := &tagExistingReport{Bucket: "b", Prefix: "p"}
+	tagExistingObjects(context.Background(), api, "b", judged, false, report)
+	assert.Empty(t, f.puts, "the tag removed between the passes, it is not tagged unjudged")
+	require.Len(t, report.KeptObjects, 1)
+	k := report.KeptObjects[0]
+	assert.Equal(t, key, k.Key)
+	assert.True(t, k.Outside)
+	assert.True(t, k.AlreadyTagged, "it carried the tag when it was judged")
+	assert.Contains(t, k.Reason, "it already carries the tag "+lifecycle.ChunkTagging+", which tag-existing never removes")
+
+	// With the flag it is tagged: in no upload's root.
+	api = &untaggedBetweenPasses{fakeTagging: f, key: key}
+	f.tags[key] = map[string]string{lifecycle.ChunkTagKey: lifecycle.ChunkTagValue}
+	judged, outside = judgeTaggedOutside(context.Background(), api, "b", "p", ms, nil, dataObjectKeys(ms, "p"), true)
+	assert.Equal(t, []string{key}, outside)
+	report = &tagExistingReport{Bucket: "b", Prefix: "p"}
+	tagExistingObjects(context.Background(), api, "b", judged, false, report)
+	assert.Equal(t, []string{key}, f.puts, "judged, it is tagged where it was judged")
+	assert.Equal(t, 1, report.Tagged)
 }

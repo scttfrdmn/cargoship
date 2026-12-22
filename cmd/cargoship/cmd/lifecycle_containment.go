@@ -61,6 +61,9 @@ type keptObject struct {
 	// Outside is whether it is in no upload's root, which
 	// --allow-outside-objects tags; it keeps the rest with that flag too.
 	Outside bool `json:"outside,omitempty"`
+	// AlreadyTagged is whether it carried the tag when it was judged, which
+	// tag-existing never removes (the #2777 review, round 2, finding 4).
+	AlreadyTagged bool `json:"already_tagged,omitempty"`
 	// prior is whether StoredAt is its prior key, and copied whether Key is
 	// the copy a resume kept under the prefix as path.Join cleaned it of a
 	// file the uploads name (#2126).
@@ -159,9 +162,13 @@ type compactionRecordCheck struct {
 //
 // Each object with a key or another key outside those roots is located
 // first, where tagDataObject then tags it (dataObject.located), and judged
-// where S3 stores it (judgeTaggedAt). One stored inside them, or that already
-// carries the tag, which tag-existing doesn't change, is tagged as before.
-// Each other is kept (dataObject.kept), and the rest are tagged: the #2777
+// where S3 stores it (judgeTaggedAt). One stored inside them is tagged as
+// before. One that already carries the tag is judged as any other (the #2777
+// review, round 2, finding 4): one skipped unjudged was tagged once its tag
+// was removed, or the object overwritten, before the tagging pass, which
+// reads its tags again; already tagged means only that no PUT is needed
+// (putChunkTag). Each other is kept (dataObject.kept), and the rest are
+// tagged: the #2777
 // review, round 2, as a refusal of the whole run had one unreadable manifest,
 // or one planted, keep every other upload's objects untagged. allowOutside
 // tags those in no upload's root instead, returned as outside; it changes
@@ -220,10 +227,13 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 				o := &judged[idx[n]]
 				l := locateDataObject(ctx, api, bucket, *o)
 				o.located = &l
-				if l.err != nil || inNamingRoots(roots, *o, l.at) || hasChunkTag(l.tags.TagSet) {
+				if l.err != nil || inNamingRoots(roots, *o, l.at) {
 					continue
 				}
-				kept[n] = j.judgeTaggedAt(ctx, *o, l.at)
+				if kept[n] = j.judgeTaggedAt(ctx, *o, l.at); kept[n] != nil && hasChunkTag(l.tags.TagSet) {
+					kept[n].AlreadyTagged = true
+					kept[n].Reason += "; it already carries the tag " + lifecycle.ChunkTagging + ", which tag-existing never removes"
+				}
 			}
 		}()
 	}
