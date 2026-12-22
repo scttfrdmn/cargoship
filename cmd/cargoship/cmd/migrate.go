@@ -48,10 +48,10 @@ with a manifest.
 
 The migrate command:
 1. Downloads the traditional archive from S3
-2. Extracts files to a temporary location, and stops once the files' bytes
-   pass 90% of the free space there (an archive's size says nothing of what
-   it decodes to). It counts bytes, not filesystem blocks or inodes, so an
-   archive of very many tiny files can still fill the disk (#2743)
+2. Extracts files to a temporary location, and stops once the 4 KiB blocks
+   its files take pass 90% of the free space there (an archive's size says
+   nothing of what it decodes to), or the files, directories and symlinks it
+   creates pass 90% of the free inodes there
 3. Re-uploads them as compressed, sharded chunks
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive

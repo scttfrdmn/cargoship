@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -45,6 +46,10 @@ const (
 // than ExtractorConfig.MaxBytes (#2736).
 var ErrMaxBytes = errors.New("the extraction's byte limit")
 
+// ErrMaxEntries is what an extraction fails with when it would create more
+// entries than ExtractorConfig.MaxEntries (#2743).
+var ErrMaxEntries = errors.New("the extraction's entry limit")
+
 // ErrDecodeLimit is what an extraction fails with when its tar stream
 // decodes to more than the decode limit MaxBytes sets (#2744 review).
 var ErrDecodeLimit = errors.New("the extraction's decode limit")
@@ -76,24 +81,46 @@ type ExtractorConfig struct {
 	PreservePermissions bool              // Preserve file permissions from archive (default: true)
 
 	// MaxBytes, if above 0, is the most bytes the extraction may write
-	// (#2736): each regular file's size, a sparse file's holes included, and
-	// the copy of a hard link the filesystem can't make, less the bytes of
-	// each regular file an entry replaces (one a hard link replaces only
-	// where no other link names it, and on Windows, whose link counts aren't
-	// read, never). An extraction that would write more fails with
-	// ErrMaxBytes before it does. MaxBytes also sets a decode limit on the
-	// whole tar stream (headers, members, and the entries it skips or can't
-	// extract): MaxBytes, plus 4 KiB for each file, hard link and symlink it
-	// extracts, plus the bytes it gave back for the files they replaced, at
-	// most MaxBytes in all, plus 1 MiB. So it is never more than twice
-	// MaxBytes, plus 4 KiB an entry and 1 MiB, however often an archive
-	// rewrites a file. An extraction that decodes more fails with
-	// ErrDecodeLimit. The write limit's credit has no cap. 0 is
+	// (#2736): each regular file's size, a sparse file's holes included, each
+	// symlink's target, and the copy of a hard link the filesystem can't
+	// make, less what each regular file or symlink an entry replaces had
+	// counted (a file a hard link or symlink replaces only where no other
+	// link names it, and on Windows, whose link counts aren't read, never).
+	// With BlockSize set, it counts them in blocks (#2743). An extraction
+	// that would write more fails with ErrMaxBytes before it does. MaxBytes
+	// also sets a decode limit on the whole tar stream (headers, members,
+	// and the entries it skips or can't extract): MaxBytes, plus 4 KiB for
+	// each file, hard link and symlink it extracts, plus the bytes of the
+	// files they replaced, at most MaxBytes in all, plus 1 MiB. So it is
+	// never more than twice MaxBytes, plus 4 KiB an entry and 1 MiB, however
+	// often an archive rewrites a file. An extraction that decodes more
+	// fails with ErrDecodeLimit. The write limit's credit has no cap. 0 is
 	// no limit. An archive's compressed size says nothing of what it decodes
-	// to: a few KiB of zstd can decode to GiBs. Both limits count bytes, not
-	// the filesystem blocks or inodes the entries take, so an archive of very
-	// many tiny entries can take far more of a disk than MaxBytes (#2743).
+	// to: a few KiB of zstd can decode to GiBs.
 	MaxBytes int64
+
+	// BlockSize, if above 0, is the block a filesystem stores a file in, and
+	// MaxBytes counts what an entry takes on disk in those blocks (#2743): a
+	// regular file's size, a symlink's target and a hard link's copy each
+	// rounded up to whole blocks, so a 1-byte file counts a block and an
+	// empty one none, and a block for each directory the extraction
+	// creates. Bytes alone undercount an archive of very many tiny files by
+	// up to the block size over each. A filesystem that stores a tiny file
+	// in less, inline, takes less than MaxBytes counts. 0 counts bytes, and
+	// directories as none.
+	BlockSize int64
+
+	// MaxEntries, if above 0, is the most inodes the extraction may create
+	// in OutputDir (#2743): one for each regular file, directory and symlink
+	// at a path that held nothing, and for each hard link the filesystem
+	// can't make, which it copies. A hard link it makes, and an entry that
+	// replaces another, create none, unless what it replaces is a regular
+	// file another hard link still names (on Windows, whose link counts
+	// aren't read, never). A filesystem has a fixed number of inodes, which
+	// an archive of very many empty entries uses up inside any byte limit.
+	// An extraction that would create more fails with ErrMaxEntries before
+	// it does. 0 is no limit.
+	MaxEntries int64
 
 	// Progress reporting
 	ProgressCallback func(ExtractProgress) // Optional callback for progress updates
@@ -117,6 +144,7 @@ type Extractor struct {
 	decode    *decodeLimit // the tar stream's decode limit, nil for none
 	extracted int          // the files, hard links and symlinks it has extracted
 	replaced  int64        // the bytes of the regular files its entries replaced
+	created   int64        // the inodes it has created, or is about to (#2743)
 
 	// link makes a hard link inside root; nil is (*os.Root).Link. A test
 	// sets one that fails, as a filesystem without hard links does.
@@ -162,6 +190,12 @@ func NewExtractor(config *ExtractorConfig) (*Extractor, error) {
 	if config.MaxBytes < 0 {
 		return nil, fmt.Errorf("MaxBytes cannot be negative: %d", config.MaxBytes)
 	}
+	if config.BlockSize < 0 {
+		return nil, fmt.Errorf("BlockSize cannot be negative: %d", config.BlockSize)
+	}
+	if config.MaxEntries < 0 {
+		return nil, fmt.Errorf("MaxEntries cannot be negative: %d", config.MaxEntries)
+	}
 
 	// Auto-detect compression format from file extension if not specified
 	if config.CompressionFormat == CompressionAuto {
@@ -181,7 +215,7 @@ func NewExtractor(config *ExtractorConfig) (*Extractor, error) {
 // Extract performs streaming extraction from S3 to local filesystem
 func (e *Extractor) Extract(ctx context.Context) (*ExtractionStats, error) {
 	e.startTime = time.Now()
-	e.written, e.decode, e.extracted, e.replaced = 0, nil, 0, 0
+	e.written, e.decode, e.extracted, e.replaced, e.created = 0, nil, 0, 0, 0
 
 	// Download from S3
 	result, err := e.config.S3Client.GetObject(ctx, &s3.GetObjectInput{
@@ -330,23 +364,86 @@ func (e *Extractor) spend(n int64, name string) error {
 	if e.config.MaxBytes <= 0 {
 		return nil
 	}
+	n = e.blocks(n)
 	if n > e.config.MaxBytes-e.written {
-		return fmt.Errorf("%s would write more than %d bytes, %w: %q adds %d", e.archive(), e.config.MaxBytes,
-			ErrMaxBytes, name, n)
+		var in string
+		if e.config.BlockSize > 0 {
+			in = fmt.Sprintf(" in %d-byte blocks", e.config.BlockSize)
+		}
+		return fmt.Errorf("%s would write more than %d bytes%s, %w: %q adds %d", e.archive(), e.config.MaxBytes,
+			in, ErrMaxBytes, name, n)
 	}
 	e.written += n
 	return nil
 }
 
-// credit gives back the bytes of fi, a regular file an entry replaces, to
-// the write limit, and lets the decode limit read as many more, since the
-// entry's bytes decode again (#2744 review), up to MaxBytes in all.
+// blocks is n bytes of an entry's content as MaxBytes counts them: in
+// whole blocks, with BlockSize set (#2743).
+func (e *Extractor) blocks(n int64) int64 {
+	b := e.config.BlockSize
+	switch {
+	case b <= 0:
+		return n
+	case n <= 0:
+		return 0
+	case (n-1)/b >= math.MaxInt64/b:
+		return math.MaxInt64
+	}
+	return ((n-1)/b + 1) * b
+}
+
+// newEntry counts an inode the extraction is about to create for the
+// entry name. It fails, so the inode isn't created, when it would take
+// the extraction past MaxEntries (#2743).
+func (e *Extractor) newEntry(name string) error {
+	if e.config.MaxEntries <= 0 {
+		return nil
+	}
+	if e.created >= e.config.MaxEntries {
+		return fmt.Errorf("%s would create more than %d entries, %w: %q is one more", e.archive(),
+			e.config.MaxEntries, ErrMaxEntries, name)
+	}
+	e.created++
+	return nil
+}
+
+// newDir counts the directory dir the extraction is about to create: an
+// inode, and with BlockSize set, a block (#2743).
+func (e *Extractor) newDir(dir string) error {
+	if err := e.newEntry(dir + "/"); err != nil {
+		return err
+	}
+	if e.config.BlockSize <= 0 {
+		return nil
+	}
+	return e.spend(e.config.BlockSize, dir+"/")
+}
+
+// newInode reports whether an entry at a path where Lstat found fi, or
+// failed with err, creates an inode: when nothing was there, or a regular
+// file another hard link names, whose inode stays (#2743).
+func newInode(fi os.FileInfo, err error) bool {
+	return err != nil || (fi.Mode().IsRegular() && otherLinks(fi))
+}
+
+// credit gives back what fi, a regular file or symlink an entry replaces,
+// counted to the write limit. For a regular file, it lets the decode limit
+// read as many more bytes, since the entry's bytes decode again (#2744
+// review), up to MaxBytes in all. A symlink's target is in its header,
+// which the decode limit allows for.
 func (e *Extractor) credit(fi os.FileInfo) {
-	if e.config.MaxBytes <= 0 || !fi.Mode().IsRegular() {
+	if e.config.MaxBytes <= 0 {
+		return
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		e.written -= e.blocks(fi.Size())
+		return
+	}
+	if !fi.Mode().IsRegular() {
 		return
 	}
 	before := min(e.replaced, e.config.MaxBytes)
-	e.written -= fi.Size()
+	e.written -= e.blocks(fi.Size())
 	e.replaced += fi.Size()
 	if e.decode != nil {
 		// #2744 review, round 2: the decode limit's credit is at most
@@ -473,9 +570,10 @@ func (e *Extractor) relOutputPath(outputPath string) (string, error) {
 	return filepath.ToSlash(rel), nil
 }
 
-// mkdirParentsContained creates the parent directories of relPath inside root.
-func mkdirParentsContained(root *os.Root, relPath string) error {
-	return mkdirContained(root, path.Dir(relPath), 0755)
+// mkdirParents creates the parent directories of relPath inside root, each
+// counted for the extraction's limits (#2743).
+func (e *Extractor) mkdirParents(root *os.Root, relPath string) error {
+	return mkdirContained(root, path.Dir(relPath), 0755, e.newDir)
 }
 
 // mkdirContained creates dir and each missing parent inside root, refusing to
@@ -487,7 +585,10 @@ func mkdirParentsContained(root *os.Root, relPath string) error {
 // (a legal relative symlink), then write "link/payload.txt" — and both entries
 // pass every lexical check individually. Walking component by component and
 // rejecting any symlink closes that, so an extracted path means what it says.
-func mkdirContained(root *os.Root, dir string, perm os.FileMode) error {
+//
+// made, if not nil, is called with each directory before it is created,
+// and an error it returns stops the walk before it is (#2743).
+func mkdirContained(root *os.Root, dir string, perm os.FileMode, made func(dir string) error) error {
 	if dir == "." || dir == "/" || dir == "" {
 		return nil
 	}
@@ -512,6 +613,11 @@ func mkdirContained(root *os.Root, dir string, perm os.FileMode) error {
 			}
 			continue
 		}
+		if made != nil {
+			if err := made(cur); err != nil {
+				return err
+			}
+		}
 		if err := root.Mkdir(cur, perm); err != nil && !os.IsExist(err) {
 			return fmt.Errorf("failed to create directory %s: %w", cur, err)
 		}
@@ -529,7 +635,7 @@ func (e *Extractor) createDirectory(root *os.Root, relPath string, header *tar.H
 
 	// mode comes from a tar header and carries type bits that Mkdir rejects; keep
 	// only the permission bits.
-	if err := mkdirContained(root, relPath, mode.Perm()); err != nil {
+	if err := mkdirContained(root, relPath, mode.Perm(), e.newDir); err != nil {
 		return err
 	}
 
@@ -548,7 +654,7 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 	}
 
 	// Create parent directories
-	if err := mkdirParentsContained(root, relPath); err != nil {
+	if err := e.mkdirParents(root, relPath); err != nil {
 		return err
 	}
 
@@ -565,11 +671,19 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 	if err == nil {
 		e.credit(existing)
 	}
+	// #2743: and keeps its inode, so only a file at a path that held nothing
+	// is a new one.
+	fresh := err != nil
 
 	// #2736: a sparse file's size counts its holes, which a filesystem
 	// without sparse files writes.
 	if err := e.spend(header.Size, header.Name); err != nil {
 		return err
+	}
+	if fresh {
+		if err := e.newEntry(header.Name); err != nil {
+			return err
+		}
 	}
 	e.extractedEntry()
 
@@ -654,13 +768,29 @@ func (e *Extractor) createSymlink(root *os.Root, relPath, outputPath string, hea
 	}
 
 	// Create parent directories
-	if err := mkdirParentsContained(root, relPath); err != nil {
+	if err := e.mkdirParents(root, relPath); err != nil {
 		return err
 	}
 
 	// Remove existing symlink if overwrite is enabled
-	if e.config.OverwriteExisting {
-		_ = root.Remove(relPath)
+	existing, lerr := root.Lstat(relPath)
+	if e.config.OverwriteExisting && lerr == nil && root.Remove(relPath) == nil {
+		// #2743: a symlink removed frees what it took, and a file only
+		// where no other link names it.
+		if existing.Mode()&os.ModeSymlink != 0 || soleLink(existing) {
+			e.credit(existing)
+		}
+	}
+
+	// #2743: a symlink takes its target, which a short one keeps in its
+	// inode, and a long one in a block.
+	if err := e.spend(int64(len(header.Linkname)), header.Name); err != nil {
+		return err
+	}
+	if newInode(existing, lerr) {
+		if err := e.newEntry(header.Name); err != nil {
+			return err
+		}
 	}
 
 	// Create symlink
@@ -736,10 +866,11 @@ func (e *Extractor) createHardLink(root *os.Root, relPath string, header *tar.He
 			return nil
 		}
 	}
-	if err := mkdirParentsContained(root, relPath); err != nil {
+	if err := e.mkdirParents(root, relPath); err != nil {
 		return err
 	}
-	if lfi, err := root.Lstat(relPath); err == nil {
+	lfi, lerr := root.Lstat(relPath)
+	if lerr == nil {
 		if lfi.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("refusing to extract %s: destination path is a symlink", relPath)
 		}
@@ -761,6 +892,12 @@ func (e *Extractor) createHardLink(root *os.Root, relPath string, header *tar.He
 		// #2736: a copy writes the target's bytes again.
 		if err := e.spend(fi.Size(), header.Name); err != nil {
 			return err
+		}
+		// #2743: and is an inode of its own.
+		if newInode(lfi, lerr) {
+			if err := e.newEntry(header.Name); err != nil {
+				return err
+			}
 		}
 		if err := copyContained(root, targetRel, relPath, fi.Mode().Perm()); err != nil {
 			return fmt.Errorf("hard link %s: %w", header.Name, err)

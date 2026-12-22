@@ -1313,14 +1313,14 @@ func TestMkdirContained(t *testing.T) {
 
 	// No-op inputs must not error.
 	for _, dir := range []string{".", "/", ""} {
-		if err := mkdirContained(root, dir, 0755); err != nil {
+		if err := mkdirContained(root, dir, 0755, nil); err != nil {
 			t.Errorf("mkdirContained(%q) = %v, want nil", dir, err)
 		}
 	}
 
 	// Nested creation, then idempotent re-creation over real directories.
 	for i := 0; i < 2; i++ {
-		if err := mkdirContained(root, "a/b/c", 0755); err != nil {
+		if err := mkdirContained(root, "a/b/c", 0755, nil); err != nil {
 			t.Fatalf("mkdirContained(a/b/c) attempt %d: %v", i+1, err)
 		}
 	}

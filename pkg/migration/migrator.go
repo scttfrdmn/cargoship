@@ -29,6 +29,11 @@ type Migrator struct {
 	// freeSpace is the free space of the filesystem a path is on:
 	// getAvailableDiskSpace, which a test replaces.
 	freeSpace func(path string) (int64, error)
+
+	// freeInodes is the free inodes of the filesystem a path is on, and
+	// whether it has a fixed number: getFreeInodes, which a test replaces
+	// (#2743).
+	freeInodes func(path string) (free int64, fixed bool, err error)
 }
 
 // MigratorConfig contains configuration for the migrator
@@ -96,9 +101,10 @@ func (m *Migrator) pricer() Pricer {
 // NewMigrator creates a new migrator instance
 func NewMigrator(config *MigratorConfig) *Migrator {
 	return &Migrator{
-		s3Client:  config.S3Client,
-		config:    config,
-		freeSpace: getAvailableDiskSpace,
+		s3Client:   config.S3Client,
+		config:     config,
+		freeSpace:  getAvailableDiskSpace,
+		freeInodes: getFreeInodes,
 	}
 }
 
@@ -332,12 +338,18 @@ func (m *Migrator) validate(ctx context.Context, req *MigrateRequest) error {
 }
 
 // extractLimit is the most bytes an extraction may write to a filesystem
-// with free bytes free: 90% of them, and at least 1, since 0 is no limit
-// (#2736). The bytes are the files', not the blocks or inodes they take
-// (#2743).
+// with free bytes free, or the most inodes it may create on one with free
+// inodes free: 90% of them, and at least 1, since 0 is no limit (#2736,
+// #2743).
 func extractLimit(free int64) int64 {
 	return max(free-free/10, 1)
 }
+
+// extractBlock is the block migrate counts an extraction's files in: the
+// one ext4, XFS, APFS and NTFS store a file in by default (#2743). A
+// filesystem's own report of its block is no surer: over NFS, it is the
+// transfer size.
+const extractBlock = 4 << 10
 
 // extractArchive downloads and extracts the archive to a temporary directory
 func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, source *S3Location) (string, *extractionStats, error) {
@@ -380,16 +392,27 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 	}
 
 	// #2736: nothing records what a user's archive decodes to, and a few KiB
-	// of zstd can decode to GiBs, so the extraction stops once the bytes it
-	// writes pass 90% of the free space where its temp dir is. It counts
-	// bytes, not the filesystem blocks or inodes its files take, so an
-	// archive of very many tiny files can still fill the disk (#2743).
+	// of zstd can decode to GiBs, so the extraction stops once what it
+	// writes passes 90% of the free space where its temp dir is. #2743: it
+	// counts the 4 KiB blocks its files take, not just their bytes, and stops
+	// once the files, directories and symlinks it creates pass 90% of the
+	// free inodes there, so an archive of very many tiny entries can't fill
+	// the disk either.
 	free, freeErr := m.freeSpace(tempDir)
 	if freeErr != nil {
 		slog.Warn("could not read the free space for the extraction, so what it writes is not limited",
 			"temp_dir", tempDir, "error", freeErr)
 	} else {
 		extractorConfig.MaxBytes = extractLimit(free)
+		extractorConfig.BlockSize = extractBlock
+	}
+	inodes, fixed, inodeErr := m.freeInodes(tempDir)
+	switch {
+	case inodeErr != nil:
+		slog.Warn("could not read the free inodes for the extraction, so the entries it creates are not limited",
+			"temp_dir", tempDir, "error", inodeErr)
+	case fixed:
+		extractorConfig.MaxEntries = extractLimit(inodes)
 	}
 
 	extractor, err := extraction.NewExtractor(extractorConfig)
@@ -411,6 +434,10 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 		case errors.Is(err, extraction.ErrMaxBytes):
 			err = fmt.Errorf("%w; the limit is 90%% of the %d bytes free at %s: free space there, or migrate with "+
 				"a temp dir (--temp-dir) on a disk with more", err, free, tempDirBase)
+		case errors.Is(err, extraction.ErrMaxEntries):
+			err = fmt.Errorf("%w; the limit is 90%% of the %d inodes free at %s, one for each file, directory and "+
+				"symlink: free some there, or migrate with a temp dir (--temp-dir) on a filesystem with more", err,
+				inodes, tempDirBase)
 		case errors.Is(err, extraction.ErrDecodeLimit):
 			// #2744 review: free space isn't what such an archive needs.
 			err = fmt.Errorf("%w; the byte limit is 90%% of the %d bytes free at %s. An archive whose tar stream "+
