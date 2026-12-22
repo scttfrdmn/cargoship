@@ -187,22 +187,23 @@ type ListedUpload struct {
 	// Nested is each object the listing found under the upload's root that
 	// is an object of an upload stored inside that root, at a location the
 	// run listed, whose open entry there counts it: it is left out of Data,
-	// and counted in the listing of that location (#2694). A reconcile
-	// that measured the upload's entry before the nested upload's entry was
-	// recorded counted it in this upload's: its cut by it is a count that
-	// moved, not data deleted (ReconcileReattributed).
+	// and counted in the listing of that location (#2694). An entry of the
+	// upload that counted them too, as one a reconcile measured while the
+	// nested upload was storing them, before its entry was recorded, did, is
+	// cut by them as by data deleted, with its early deletion, once, which
+	// errs high; its reason names them (nestedNote). The ledger records no
+	// listing that would tell such a cut apart (#2729).
 	Nested []ListedNested `json:"nested,omitempty"`
 }
 
 // ListedNested is one object of ListedUpload.Nested: the upload nested in
 // the listed one's root whose object it is, at Location, the class S3 lists
-// it in, its size, and its LastModified, Written.
+// it in, and its size.
 type ListedNested struct {
-	Upload   string    `json:"upload"`
-	Location string    `json:"location"`
-	Class    string    `json:"class"`
-	Bytes    int64     `json:"bytes"`
-	Written  time.Time `json:"written,omitzero"`
+	Upload   string `json:"upload"`
+	Location string `json:"location"`
+	Class    string `json:"class"`
+	Bytes    int64  `json:"bytes"`
 }
 
 // ListedSmall is, of one class of an upload's data a listing found
@@ -248,12 +249,8 @@ type ReconcileListing struct {
 	Uploads map[string]ListedUpload `json:"-"`
 	// Nested is, by upload ID, the objects found under the root of an
 	// upload it found nothing else of, none in Uploads, that are those of
-	// uploads nested in that root (ListedUpload.Nested, #2694). The #2718
-	// review, round 2: the upload's entries closed as gone booked them
-	// deleted, with their early deletion, though they are stored, and an
-	// entry that counted them before the nested upload's was recorded
-	// counted a count that moved (ReconcileReattributed), as ListedUpload's
-	// Nested is for an upload found there.
+	// uploads nested in that root (ListedUpload.Nested, #2694): the reason
+	// an entry of it closed as gone gives names them, as stored.
 	Nested map[string][]ListedNested `json:"-"`
 }
 
@@ -434,20 +431,6 @@ const (
 	// same data, and it is closed up to what that one counts (countedBeside,
 	// #2532).
 	ReconcileCountedTwice ReconcileCode = "counted_twice"
-	// ReconcileReattributed is an entry cut, or closed, by the objects of an
-	// upload stored inside its upload's root (ListedUpload.Nested, #2694)
-	// that it counted: those in its class written before its last
-	// measurement (measuredAt), which was taken before the nested upload's
-	// entry was recorded at its location, so the listing then counted them
-	// in this upload's. A reconcile that ran while the nested upload was
-	// storing them did. They are counted in the nested upload's entry, so
-	// the cut ends a count, not data (AccrualClose.Duplicate), and books no
-	// early deletion; what the entry counted beyond them is closed as any
-	// reconcile close is, with its early deletion. An entry measured after
-	// the nested upload's entry was recorded isn't cut so, even where a
-	// release before v0.55.0 measured it, which counted them: that cut is
-	// booked as deleted, which errs high.
-	ReconcileReattributed ReconcileCode = "reattributed"
 )
 
 // Why reconcile leaves an entry, or an upload, as it is.
@@ -1423,7 +1406,8 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		if _, ok := p.moves[g.upload]; !ok {
 			p.moveOrder = append(p.moveOrder, g.upload)
 		}
-		p.moves[g.upload] = append(p.moves[g.upload], &reconcileMove{at: key, entries: scoped, to: elsewhere, where: where, covered: covered})
+		p.moves[g.upload] = append(p.moves[g.upload], &reconcileMove{at: key, entries: scoped, to: elsewhere, where: where, covered: covered,
+			nested: nested})
 		return nil
 	case ls.BucketMissing:
 		// An entry with no location isn't given one in a bucket S3 says is
@@ -1494,7 +1478,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			return nil
 		}
 		for _, i := range scoped {
-			p.closeGone(i, key, why, nested)
+			p.closeGone(i, why, nested)
 		}
 		return nil
 	}
@@ -1577,23 +1561,17 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 				continue
 			}
 		}
-		// #2694: what of an upload nested in its root it counted, before
-		// that upload's entry was recorded, is that upload's now.
-		var nc nestedCount
-		if k.cohort == "" {
-			nc = p.nestedCounted(e, u.Nested)
-		}
-		if nc.moved.Bytes > 0 || nc.moved.Objects > 0 {
-			bytes, objects, _ := e.openSize()
-			if !ok || m.Bytes < bytes || m.Objects < objects {
-				p.countedTwiceAs(ReconcileReattributed, i, m, !ok, nc.moved, func(more bool) string { return reattributedDetail(key, nc.movedOf, more) })
-				continue
-			}
+		// #2694: the objects of uploads nested in its root are their own
+		// entries', and left out of m. A cut by those it counted is booked
+		// as deleted, which errs high, and the reason names them.
+		var note string
+		if k.cohort == "" { // a balance's chunks are its upload's own
+			note = nestedNote(e, u.Nested)
 		}
 		if ok {
-			p.resize(i, m, nestedNote(nc.other, nc.otherOf))
+			p.resize(i, m, note)
 		} else {
-			p.closeWhole(i, ReconcileClassClosed, classClosedDetail(k, e.Chunks, data))
+			p.closeWhole(i, ReconcileClassClosed, classClosedDetail(k, e.Chunks, data)+note)
 		}
 	}
 	region := cmp.Or(p.out.Entries[open[0]].Region, ls.Region)
@@ -1688,31 +1666,18 @@ func (p *reconcilePlan) closeWhole(i int, code ReconcileCode, detail string) {
 }
 
 // closeGone closes entry i whole, none of whose upload's own objects is
-// stored under key (why), as ReconcileGone. The #2718 review, round 2: the
-// objects of uploads nested in its upload's root that it counted before
-// their entries were recorded (nestedCounted) are still stored, and their
-// entries count them, so that share is closed as a count that moved
-// (ReconcileReattributed), with no early deletion, and the rest as gone,
-// with its early deletion. Before #2694 the listing counted them in the
-// upload's, which kept its entry open on them; once they were left out of
-// its listing, an upload with nothing else left was closed as gone, all of
-// it booked deleted, their bytes and early deletion with it.
-func (p *reconcilePlan) closeGone(i int, key, why string, nested []ListedNested) {
+// stored under key (why), as ReconcileGone. The objects of uploads nested
+// in its upload's root that it counted (the #2718 review, round 2) are
+// still stored, and their entries count them: the reason names them, as
+// resize's does (nestedNote). Their share is booked deleted, with its
+// early deletion, once, which errs high. Before #2694 the listing counted
+// them in the upload's, which kept its entry open on them, counted twice.
+func (p *reconcilePlan) closeGone(i int, why string, nested []ListedNested) {
 	e := &p.out.Entries[i]
-	var nc nestedCount
 	if e.cohort() == "" { // a balance's chunks are its upload's own
-		nc = p.nestedCounted(e, nested)
+		why += nestedNote(e, nested)
 	}
-	if nc.moved.Bytes == 0 && nc.moved.Objects == 0 {
-		p.closeWhole(i, ReconcileGone, why+nestedNote(nc.other, nc.otherOf))
-		return
-	}
-	p.countedTwiceAs(ReconcileReattributed, i, ListedClass{}, true, nc.moved, func(more bool) string {
-		if more {
-			return reattributedDetail(key, nc.movedOf, true) + "; " + why
-		}
-		return reattributedDetail(key, nc.movedOf, false)
-	})
+	p.closeWhole(i, ReconcileGone, why)
 }
 
 // countedTwice closes entry i whole, or cuts it to m, what is listed of its
@@ -1735,13 +1700,6 @@ func (p *reconcilePlan) closeGone(i int, key, why string, nested []ListedNested)
 // none is judged by its bytes, so that gap is closed as what may have been
 // deleted, which errs high (round 3, nit 2).
 func (p *reconcilePlan) countedTwice(i int, m ListedClass, whole bool, counted ListedClass, detail func(more bool) string) {
-	p.countedTwiceAs(ReconcileCountedTwice, i, m, whole, counted, detail)
-}
-
-// countedTwiceAs is countedTwice, reported as code: ReconcileCountedTwice,
-// or ReconcileReattributed, where counted is what an upload nested in the
-// entry's upload's root counts that the entry counted too (#2694).
-func (p *reconcilePlan) countedTwiceAs(code ReconcileCode, i int, m ListedClass, whole bool, counted ListedClass, detail func(more bool) string) {
 	e := &p.out.Entries[i]
 	bytes, objects, _ := e.openSize()
 	if whole {
@@ -1756,18 +1714,18 @@ func (p *reconcilePlan) countedTwiceAs(code ReconcileCode, i int, m ListedClass,
 	stamp := p.at.Format(time.RFC3339Nano)
 	if rest.Bytes == 0 && rest.Objects == 0 {
 		if whole {
-			p.closeAt(i, p.at, code, detail(false), true)
+			p.closeAt(i, p.at, ReconcileCountedTwice, detail(false), true)
 			return
 		}
-		p.correct(i, m, code, detail(false), counted, true)
+		p.correct(i, m, ReconcileCountedTwice, detail(false), counted, true)
 		return
 	}
 	if dup.Bytes == 0 && dup.Objects == 0 {
 		if whole {
-			p.closeAt(i, p.at, code, detail(true), false)
+			p.closeAt(i, p.at, ReconcileCountedTwice, detail(true), false)
 			return
 		}
-		p.correct(i, m, code, detail(true), counted, false)
+		p.correct(i, m, ReconcileCountedTwice, detail(true), counted, false)
 		return
 	}
 	seen := e.lastSeen()
@@ -1783,7 +1741,7 @@ func (p *reconcilePlan) countedTwiceAs(code ReconcileCode, i int, m ListedClass,
 	if whole {
 		e.dropRepricingsPastClose()
 	}
-	p.change(e, code, &ReconcileChange{
+	p.change(e, ReconcileCountedTwice, &ReconcileChange{
 		FromBytes: bytes, FromObjects: objects, ToBytes: m.Bytes, ToObjects: m.Objects,
 		DeletedBytes: rest.Bytes, DeletedObjects: rest.Objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionBy(c.ID), SeenAt: seen,
 	}, detail(true))
@@ -1980,162 +1938,37 @@ func countedTwiceDetail(key, at string, more bool) string {
 		"counted twice, as when the entry there began to count them can't be told"
 }
 
-// measuredAt is when a reconcile last measured e against a listing, and
-// false when none has: the listing time of its last correction, or, for an
-// entry a reconcile opened, its start. Its record, or a close of another
-// kind, measured none of what a listing finds (#2694). Nor does a
-// re-pricing, which changes its rate and none of its bytes (the #2718
-// review, round 2): one after a nested upload's entry was recorded closed
-// the window of nestedCounted for good, and the next run booked the cut by
-// the nested objects e counted before as deleted, with an early deletion
-// that didn't happen. A correction by a run S3 denied the nested upload's
-// location, which counted its objects in e's upload's, isn't told apart:
-// the close records no listing it lacked, so its cut errs high
-// (#2729).
-func (e *AccrualEntry) measuredAt() (time.Time, bool) {
-	var at time.Time
-	if e.Origin == AccrualReconciled {
-		at = e.Start.UTC()
-	}
-	for _, c := range e.Closes {
-		if c.Reason == CloseReconcile && !c.Whole && c.At.After(at) {
-			at = c.At.UTC()
-		}
-	}
-	return at, !at.IsZero()
-}
-
-// reattributeMargin is how far apart nestedCounted needs the three times it
-// compares, each by its own clock: a nested object's LastModified (S3's),
-// when an entry was measured (the budget store's), and when the nested
-// upload's entry was recorded (its uploader's, or the store's). The #2718
-// review, round 2: with the nested uploader's clock 10 minutes fast, its
-// entry looked recorded after a measurement that followed it, and measured
-// none of its objects, so a deletion of the outer upload's own data was
-// taken for a count that moved, and booked no early deletion, which errs
-// low. Within the margin a cut is booked as deleted, which errs high.
-const reattributeMargin = 15 * time.Minute
-
-// nestedCounted divides, of nested, the objects listed under e's upload's
-// root that are those of uploads nested in it (ListedUpload.Nested, #2694),
-// those in e's class into what e counted (moved) and the rest (other). e
-// counted those written before it was last measured (measuredAt), when the
-// nested upload's entry at its location wasn't yet recorded. The listing
-// then counted them in e's upload's, as every listing of its location did
-// until that entry was. Each holds only by reattributeMargin, for the skew
-// of the clocks that date them. One written after it, or within the margin
-// of it, one with no LastModified, and one of a nested upload whose entry
-// was recorded by then, or within the margin of it, e didn't count, or may
-// not have, so its cut by them is booked as any is. A listing after that
-// entry was recorded that counted them all the same, by a release before
-// v0.55.0 or with that location unlisted, isn't told apart: that cut is
-// booked as deleted, which errs high.
-func (p *reconcilePlan) nestedCounted(e *AccrualEntry, nested []ListedNested) nestedCount {
-	var nc nestedCount
-	if len(nested) == 0 {
-		return nc
-	}
-	measured, ok := p.measuredBefore(e)
-	moved, other := map[string]bool{}, map[string]bool{}
-	class := e.listedClass()
-	recorded := map[[2]string]time.Time{}
+// nestedNote is what a cut, or close, of e says of the objects of uploads
+// nested in its upload's root, in its class, that the listing left out of
+// its upload's (ListedUpload.Nested, #2694), and "" for none. Their
+// entries count them. Where e counted them too, as a reconcile that
+// measured it while a nested upload was storing them, before its entry was
+// recorded, did, or one before v0.55.0, the cut by them is booked as
+// deleted, with its early deletion, once, which errs high. The ledger
+// records no listing that would tell that cut from a deletion of e's own
+// data (#2729), and a cut that books no early deletion where it can't tell
+// would book a deletion's low: the #2718 review, rounds 1 to 3.
+func nestedNote(e *AccrualEntry, nested []ListedNested) string {
+	var bytes, objects int64
+	of := map[string]bool{}
 	for _, n := range nested {
-		if normClass(n.Class) != class {
-			continue
+		if normClass(n.Class) == e.listedClass() {
+			bytes, objects = bytes+n.Bytes, objects+1
+			of[n.Upload] = true
 		}
-		at := [2]string{n.Location, n.Upload}
-		since, seen := recorded[at]
-		if !seen {
-			since = p.recordedSince(at)
-			recorded[at] = since
-		}
-		if ok && !n.Written.IsZero() && n.Written.Before(measured.Add(-reattributeMargin)) && !since.IsZero() &&
-			measured.Before(since.Add(-reattributeMargin)) {
-			nc.moved.Bytes += n.Bytes
-			nc.moved.Objects++
-			moved[n.Upload] = true
-			continue
-		}
-		nc.other.Bytes += n.Bytes
-		nc.other.Objects++
-		other[n.Upload] = true
 	}
-	nc.movedOf, nc.otherOf = slices.Sorted(maps.Keys(moved)), slices.Sorted(maps.Keys(other))
-	return nc
-}
-
-// nestedCount is what nestedCounted finds of an entry's class among the
-// objects of uploads nested in its upload's root: moved, what it counted
-// before their entries were recorded, and other, the rest, each with the
-// uploads whose objects they are.
-type nestedCount struct {
-	moved, other     ListedClass
-	movedOf, otherOf []string
-}
-
-// nestedNote is what a cut of an entry says of other, the objects of
-// uploads of nested in its upload's root that it may have counted after
-// their entries were recorded (nestedCounted): a reconcile before v0.55.0
-// did, and the cut by them is booked as deleted, which errs high (#2694).
-// "" is for none.
-func nestedNote(other ListedClass, of []string) string {
-	if other.Objects == 0 && other.Bytes == 0 {
+	if objects == 0 {
 		return ""
 	}
-	who := "upload " + strings.Join(quoted(of), ", ") + " stores"
-	if len(of) > 1 {
-		who = "uploads " + strings.Join(quoted(of), ", ") + " store"
+	ids := slices.Sorted(maps.Keys(of))
+	who := "upload " + strings.Join(quoted(ids), ", ") + " stores"
+	if len(ids) > 1 {
+		who = "uploads " + strings.Join(quoted(ids), ", ") + " store"
 	}
-	return fmt.Sprintf("; %s %d objects (%d B) in its class inside its upload's root, which their entries count: where a "+
-		"reconcile counted them in this entry after those entries were recorded, as one before v0.55.0 did, the cut by them "+
-		"is booked as deleted, with its early deletion, which errs high", who, other.Objects, other.Bytes)
-}
-
-// measuredBefore is e's measuredAt, as the ledger stood before this run.
-func (p *reconcilePlan) measuredBefore(e *AccrualEntry) (time.Time, bool) {
-	at, ok := e.measuredAt()
-	if ok && !at.Before(p.at) {
-		// A close this run wrote: none is written before the judgment
-		// that reads this, but a later write than the snapshot knows of
-		// is no measurement this run can date.
-		return time.Time{}, false
-	}
-	return at, ok
-}
-
-// recordedSince is the earliest record of the entries the plan began with
-// of at's upload at its location, at[0]: when the upload was first recorded
-// there, and zero when none is.
-func (p *reconcilePlan) recordedSince(at [2]string) time.Time {
-	g := p.groups[at]
-	if g == nil {
-		return time.Time{}
-	}
-	var since time.Time
-	for _, i := range g.entries {
-		if r := p.out.Entries[i].recordedAt().UTC(); since.IsZero() || r.Before(since) {
-			since = r
-		}
-	}
-	return since
-}
-
-// reattributedDetail is why an entry under key is cut, or closed, as
-// ReconcileReattributed: it counted objects of uploads, of, stored inside
-// its upload's root, which their entries count (nestedCounted, #2694).
-// With more, it counted more than those, which may have been deleted.
-func reattributedDetail(key string, of []string, more bool) string {
-	who := "upload " + strings.Join(quoted(of), ", ") + " stores"
-	if len(of) > 1 {
-		who = "uploads " + strings.Join(quoted(of), ", ") + " store"
-	}
-	d := fmt.Sprintf("a reconcile counted in it, before their entries there were recorded, objects %s inside its upload's "+
-		"root under %q, which those entries count now, so the two counted them twice", who, key)
-	if more {
-		return d + ", but it counted more than those, and that may have been deleted: the count that moved books no early " +
-			"deletion, and the rest's close is booked as any reconcile close is"
-	}
-	return d + "; none of them was deleted, so no early deletion is booked"
+	return fmt.Sprintf("; %s %d objects (%d B) in its class inside its upload's root, which their entries count: where this "+
+		"entry counted them too, as a reconcile did while they were being stored, before those entries were recorded, or one "+
+		"before v0.55.0 did, the cut by them is booked as deleted, with its early deletion, once, which errs high", who, objects,
+		bytes)
 }
 
 // correct books entry i's correction to m, what its upload stores in its
@@ -2634,6 +2467,10 @@ type reconcileMove struct {
 	to      []string // the locations listed holding the upload (movedElsewhere)
 	where   string   // the reason's lead, naming both
 	covered bool     // they count what it stores there (movedElsewhere)
+	// nested is the objects of uploads nested in its root there, which
+	// their entries count (ListedUpload.Nested): the close's reason names
+	// those it counted (nestedNote, the #2718 review, round 3).
+	nested []ListedNested
 }
 
 // movedData is a moved upload's data under one location that the run that
@@ -2880,8 +2717,12 @@ func (p *reconcilePlan) planMoves() error {
 		for _, mv := range moves {
 			from = append(from, mv.at)
 			for _, i := range mv.entries {
+				var note string
+				if e := &p.out.Entries[i]; e.cohort() == "" { // a balance's chunks are its upload's own
+					note = nestedNote(e, mv.nested)
+				}
 				p.closeMoved(i, end, mv.where+": moved there, which S3 bills as a copy there and a delete here: "+closed+
-					fmt.Sprintf(", with the rest of its minimum, and the data there adopted into project %q (moved_opened)", p.req.Project))
+					fmt.Sprintf(", with the rest of its minimum, and the data there adopted into project %q (moved_opened)", p.req.Project)+note)
 			}
 		}
 		slices.Sort(from)

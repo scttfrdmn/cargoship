@@ -39,7 +39,12 @@ For each upload it finds one of these, each with a code that --json gives:
                  to the size listed from the snapshot on. A measured entry
                  that shrank is charged as deleted, early deletion with it.
                  An entry priced on its raw size is measured from then on;
-                 its past stays as recorded.
+                 its past stays as recorded. An upload stored inside its
+                 upload's root (&lt;prefix&gt;/uploads/&lt;A&gt;/nested) is counted in
+                 its own entry, and left out of A's: where A's entry counted
+                 its objects too, as a reconcile did while they were being
+                 stored, the cut by them is charged as deleted too, once,
+                 which errs high, and the reason names them.
   counted_twice  a direct upload before v0.52.0 to a prefix path.Join changes
                  (s3://b/x//y) stored its files under the prefix cleaned
                  (s3://b/x/y), and its entries where the manifest is stand
@@ -57,18 +62,6 @@ For each upload it finds one of these, each with a code that --json gives:
                  (as --adopt does) while it had no location, which counts
                  all of that class stored there: it is closed, up to what
                  that one counts.
-  reattributed   an upload stored inside another upload's root
-                 (&lt;prefix&gt;/uploads/&lt;A&gt;/nested) is counted in its own entry,
-                 and A's entry counted its objects too: a reconcile measured
-                 A's entry while that upload was storing them, before its
-                 entry was recorded. A's entry is cut by those objects
-                 written before that measurement, at the snapshot, as a
-                 count that moved, not data deleted, so the cut books no
-                 early deletion; what A's entry counted beyond them is
-                 closed as any close is. An entry measured after the nested
-                 upload's entry was recorded, as a release before v0.55.0
-                 measured it, isn't cut so: that cut is resized, booked as
-                 deleted, which errs high.
   located        an entry with no location (one adopted from a release before
                  v0.52.0) was matched by its upload ID to one location, where
                  its upload's other open entries are recorded or a location

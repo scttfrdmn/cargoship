@@ -70,17 +70,17 @@ func deleteUnder2718(f *fakeBuckets, bucket, prefix string) {
 }
 
 // TestBudgetReconcile_AnOuterUploadWithNothingOfItsOwnLeft pins the #2718
-// review's first finding, round 2. The outer upload's entry counted the
-// nested upload's chunk while that was storing it, before the nested
-// upload's entry was recorded. Then every object of the outer upload's own
-// is deleted, its manifest with them, and only the nested upload's are left
-// under its root. The listing left them out, as the nested upload's, and
-// dropped them, so the outer upload wasn't listed at all, and its entry was
-// closed as gone: all 300 B booked deleted, with the early deletion of the
-// nested upload's 200 B, which are stored. Before #2694 they kept the outer
-// upload listed. Its entry now closes the nested chunk's share as a count
-// that moved, with no early deletion, and its own chunk as deleted, with
-// its early deletion.
+// review's first finding, round 2, as round 3 settles it. The outer
+// upload's entry counted the nested upload's chunk while that was storing
+// it, before the nested upload's entry was recorded. Then every object of
+// the outer upload's own is deleted, its manifest with them, and only the
+// nested upload's are left under its root. The listing leaves them out, as
+// the nested upload's, so the outer upload's entry is closed as gone, all
+// 300 B booked deleted. That books the early deletion of the nested
+// upload's 200 B, which are stored: once, which errs high, and the reason
+// names them. The ledger records no listing that would tell their share
+// from a deletion of the outer upload's own (#2729). Before #2694 they kept
+// the outer upload listed, and its entry counted them twice for good.
 func TestBudgetReconcile_AnOuterUploadWithNothingOfItsOwnLeft(t *testing.T) {
 	reconcileStore(t)
 	base := time.Now().UTC().Truncate(time.Second)
@@ -107,28 +107,19 @@ func TestBudgetReconcile_AnOuterUploadWithNothingOfItsOwnLeft(t *testing.T) {
 	changes := reconcileChanges(t, f, outer2687)
 	require.Len(t, changes, 1, "%+v", changes)
 	c := changes[0]
-	assert.Equal(t, cost.ReconcileReattributed, c.Code, c.Detail)
+	assert.Equal(t, cost.ReconcileGone, c.Code, c.Detail)
 	assert.Equal(t, [4]int64{300, 2, 0, 0}, [4]int64{c.FromBytes, c.FromObjects, c.ToBytes, c.ToObjects})
-	assert.Equal(t, [2]int64{100, 1}, [2]int64{c.DeletedBytes, c.DeletedObjects}, "only the outer upload's own chunk was deleted")
-	assert.Positive(t, c.EarlyDeletion.ListCost, "and its early deletion is booked")
-	assert.Contains(t, c.Detail, `objects upload "`+inner2687+`" stores inside its upload's root`)
+	assert.Positive(t, c.EarlyDeletion.ListCost, "booked deleted, the nested chunk's share too, which errs high")
 	assert.Contains(t, c.Detail, "none of its upload's objects is stored under")
+	assert.Contains(t, c.Detail, `upload "`+inner2687+`" stores 1 objects (200 B) in its class inside its upload's root, which their `+
+		`entries count`)
+	assert.Contains(t, c.Detail, "the cut by them is booked as deleted, with its early deletion, once, which errs high")
 	assert.False(t, openOf(t, outer2687), "the outer upload's entry is closed")
-
-	var closes []cost.AccrualClose
 	for _, e := range accrualEntryOf(t, outer2687) {
-		if e.Class == cargoconfig.StorageClassStandardIA {
-			closes = e.Closes
+		for _, cl := range e.Closes {
+			assert.False(t, cl.Duplicate, "no share of it is closed as a count that moved")
 		}
 	}
-	require.NotEmpty(t, closes)
-	var dup int64
-	for _, cl := range closes {
-		if cl.Duplicate {
-			dup += cl.StoredBytes
-		}
-	}
-	assert.Equal(t, int64(200), dup, "the nested chunk's share closes as a count that moved")
 	assert.Empty(t, reconcileChanges(t, f, inner2687), "the nested upload's entry stands")
 	assert.Empty(t, reconcileChanges(t, f, outer2687), "a rerun changes nothing")
 }
