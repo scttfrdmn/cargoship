@@ -655,27 +655,42 @@ func compactedRootTrees(prefix string) []string {
 // roots, with nothing fewer for one of large ones (#2689 review round 9). A page that says more follow but holds no key, or gives no way on,
 // is an error, not a tree that holds none, as StoredUploads.Holding has it.
 func uploadsTreeHoldsManifest(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, base string) (string, error) {
+	held := ""
+	err := walkUploadsTree(ctx, c, bucket, base, func(_, name, key string) bool {
+		if !strings.Contains(name, "/") && IsManifestObjectName(name) {
+			held = key
+		}
+		return held != ""
+	})
+	return held, err
+}
+
+// walkUploadsTree lists the uploads/ tree base as uploadsTreeHoldsManifest
+// does, and calls visit with each key it reads in an upload root,
+// "<base><id>/<name>", until visit returns true (#2778 review, 2).
+func walkUploadsTree(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, base string,
+	visit func(id, name, key string) bool) error {
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base), MaxKeys: aws.Int32(1000)}
 	for {
 		out, err := s3list.ListObjectsV2(ctx, c, in)
 		if err != nil {
-			return "", fmt.Errorf("list s3://%s/%s: %w", bucket, base, err)
+			return fmt.Errorf("list s3://%s/%s: %w", bucket, base, err)
 		}
 		last := ""
 		for _, o := range out.Contents {
 			key := aws.ToString(o.Key)
-			if _, name, ok := strings.Cut(strings.TrimPrefix(key, base), "/"); ok && strings.HasPrefix(key, base) &&
-				!strings.Contains(name, "/") && IsManifestObjectName(name) {
-				return key, nil
+			if id, name, ok := strings.Cut(strings.TrimPrefix(key, base), "/"); ok && strings.HasPrefix(key, base) &&
+				visit(id, name, key) {
+				return nil
 			}
 			last = max(last, key)
 		}
 		if more := out.IsTruncated; more != nil && !*more || more == nil && aws.ToString(out.NextContinuationToken) == "" {
-			return "", nil
+			return nil
 		}
 		next := nextUploadsTreeStart(base, last)
 		if last == "" || next <= aws.ToString(in.StartAfter) {
-			return "", fmt.Errorf("list s3://%s/%s: S3 said more objects follow, but gave none to list on from", bucket, base)
+			return fmt.Errorf("list s3://%s/%s: S3 said more objects follow, but gave none to list on from", bucket, base)
 		}
 		in.StartAfter = aws.String(next)
 	}

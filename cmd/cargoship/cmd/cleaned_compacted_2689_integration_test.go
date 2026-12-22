@@ -368,10 +368,11 @@ func TestRestoreAndVerify_NameTheListingS3Denies(t *testing.T) {
 // (review round 3), a page at a time, once for each read of the compacted
 // version, not each root in it. They listed each root, on each read.
 //
-// #2738: and, for each of the two versions whose own files a release
-// before #2052 stored under archives/dataset, a LIST of that version's own
-// root in each of the four trees for a manifest (markOwnCleanedRoots), once
-// for each read: that is four LISTs a version, not one for each root either.
+// #2738: and a listing of each of the four trees for the manifests in the
+// own roots of the versions whose own files a release before #2052 stored
+// under archives/dataset (markOwnCleanedRoots), once for each read, however
+// many versions it reads. #2778 review, 2: it listed each version's root in
+// each tree, four LISTs a version.
 func TestCommands_ListTheCleanedUploadsTreeNotEachRoot(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix, ids := e.replayCleanedCompacted2689(t)
@@ -396,7 +397,7 @@ func TestCommands_ListTheCleanedUploadsTreeNotEachRoot(t *testing.T) {
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ids[2]
 	got := restoredTree(t, e, prefix, ids[2])
 	assert.Len(t, got["data.bin"], 4096)
-	const own = 2 * 4 // #2738: each own root of ids[1] and ids[2], in each tree
+	const own = 4 // #2738: each tree, once, for the own roots of ids[1] and ids[2]
 	assert.Equal(t, 4+own, lists("restore"), "a LIST of each of 63 roots")
 	for _, args := range [][]string{{url}, {url, "--deep"}} {
 		out, err := runOut(t, NewVerifyCmd(), append(args, "--region", testRegion)...)

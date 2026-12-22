@@ -56,10 +56,11 @@ func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucke
 	if len(own) == 0 {
 		return
 	}
-	held, err := cachedRootHoldsManifest(ctx, c, bucket, cleaned, m.UploadID)
-	if err != nil || held == "" {
+	keys, err := ownRootManifests(ctx, c, bucket, cleaned, m.UploadID)
+	if err != nil || len(keys) == 0 {
 		return
 	}
+	held := keys[0]
 	files := UploadsPrefix(cleaned) + m.UploadID + "/"
 	if IsRootedPrefix(m.Prefix) && !m.readUnrooted && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
 		files = "/" + files // read as stored, rooted (#2143)
@@ -68,6 +69,91 @@ func markOwnCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucke
 		f.ancestorErr = &cleanedRootHeldError{bucket: bucket, prefix: m.Prefix, cleaned: cleaned, version: m.UploadID,
 			files: files, manifest: held}
 	}
+}
+
+// rootManifests is what a listing of the uploads/ trees of the datasets
+// stored at a prefix found (cleanedRootManifests, #2778 review, 2): by
+// upload ID, each upload root it read a key of in any of them, with the keys
+// of the objects with a manifest object's name (IsManifestObjectName)
+// directly in it, in tree order, none for a root that holds none.
+type rootManifests map[string][]string
+
+// cleanedRootManifests lists each uploads/ tree of the datasets stored at
+// prefix (compactedRootTrees) once, as uploadsTreeHoldsManifest lists it,
+// but to its end, and returns the roots it read (#2778 review, 2).
+// markOwnCleanedRoots listed each version's own root in each tree, four
+// LISTs a version, so a chain of 5,000 versions made 20,000 where v0.54.0
+// made about 4.
+func cleanedRootManifests(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (rootManifests, error) {
+	roots := rootManifests{}
+	for _, base := range compactedRootTrees(prefix) {
+		err := walkUploadsTree(ctx, c, bucket, base, func(id, name, key string) bool {
+			keys, seen := roots[id]
+			if !strings.Contains(name, "/") && IsManifestObjectName(name) {
+				keys = append(keys, key)
+			} else if !seen {
+				keys = []string{}
+			}
+			roots[id] = keys
+			return false
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return roots, nil
+}
+
+// rootListings holds the listings of cleanedRootManifests this process
+// made, per S3 client, bucket and prefix, as heldVerdicts holds
+// cachedPrefixHoldsUpload's.
+var rootListings struct {
+	sync.Mutex
+	of map[heldVerdictKey]rootManifests
+}
+
+// ownRootManifests returns the keys of the manifest objects directly in
+// upload root id of any uploads/ tree of the datasets stored at prefix
+// (markOwnCleanedRoots). The trees are listed once in the process for each
+// S3 client c, bucket and prefix (cleanedRootManifests); an error isn't
+// kept. A root that listing didn't read, one stored since, is listed on its
+// own (cachedRootHoldsManifest): an upload stored at the prefix since has an
+// ID a manifest read later can claim. A client that isn't an *s3.Client
+// lists each time.
+func ownRootManifests(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, id string) ([]string, error) {
+	client, ok := c.(*s3.Client)
+	var roots rootManifests
+	if ok && client != nil {
+		key := heldVerdictKey{client: weak.Make(client), bucket: bucket, prefix: prefix}
+		rootListings.Lock()
+		roots = rootListings.of[key]
+		rootListings.Unlock()
+		if roots == nil {
+			var err error
+			if roots, err = cleanedRootManifests(ctx, c, bucket, prefix); err != nil {
+				return nil, err
+			}
+			rootListings.Lock()
+			if rootListings.of == nil || len(rootListings.of) >= maxHeldVerdicts {
+				rootListings.of = map[heldVerdictKey]rootManifests{}
+			}
+			rootListings.of[key] = roots
+			rootListings.Unlock()
+		}
+	} else {
+		var err error
+		if roots, err = cleanedRootManifests(ctx, c, bucket, prefix); err != nil {
+			return nil, err
+		}
+	}
+	if keys, seen := roots[id]; seen {
+		return keys, nil
+	}
+	held, err := cachedRootHoldsManifest(ctx, c, bucket, prefix, id)
+	if err != nil || held == "" {
+		return nil, err
+	}
+	return []string{held}, nil
 }
 
 // rootHoldsManifest returns the key of an object with a manifest object's
