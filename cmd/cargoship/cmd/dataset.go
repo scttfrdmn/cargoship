@@ -211,8 +211,10 @@ under the prefix can store one that names any object of the bucket
 anything, in a dry run too, prune refuses, exits 1, and names each object,
 when one it would delete is outside the uploads/<id>/ of every version it
 removes and no other manifest here names it, and S3 stores it (a HEAD of
-it): in no upload's root, another upload's manifest object, or in the root
-of an upload whose manifest is stored there. A direct upload before v0.31.0
+it), at the key a manifest names or at another key prune deletes such an
+object at, its pre-#1012 twin or its copy under the prefix with its //
+collapsed: in no upload's root, another upload's manifest object, or in the
+root of an upload whose manifest is stored there. A direct upload before v0.31.0
 stored each file at <prefix>/<path>: once you have checked that the
 manifests are genuine, --allow-outside-objects deletes those in no upload's
 root with the versions, and names each, in a dry run too. It never deletes
@@ -779,7 +781,8 @@ held to the same promise; one built on any other records neither, as before.`,
 // #1117: a version a pre-#1012 sync stored under "<prefix>//uploads/…" has its
 // chunks there (restore reads them there, #1113), so each data key's legacy
 // slashed form is deleted too; deleting one that doesn't exist is a no-op. A twin
-// a kept version names is left alone.
+// a kept version names is left alone, and so is the twin of a key outside every
+// upload's root, where no release stored one (prunedLegacyTwin, #2732 review).
 //
 // #1637: so is the PriorObjectKey of each chunk a balance before #1637 may have
 // stored there (plan.PrunablePriorKeys). The prune deletes one only when it
@@ -798,7 +801,7 @@ func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
 		}
 	}
 	for _, k := range data {
-		if legacy, ok := manifest.LegacySlashedKey(prefix, k); ok && !plan.KeepObjectKeys[legacy] {
+		if legacy, ok := prunedLegacyTwin(prefix, plan, k); ok {
 			add(legacy)
 		}
 	}

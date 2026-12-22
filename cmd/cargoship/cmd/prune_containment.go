@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -19,6 +20,13 @@ import (
 type prunedObject struct {
 	key string
 	by  []string // the pruned versions whose manifests name it
+	// keys are the keys the prune deletes it at: key, then the others an
+	// earlier release stored such an object at (prunedOtherKeys), which it
+	// deletes with it (#2732 review, finding 1).
+	keys []string
+	// stored are those of keys S3 stores, by a HEAD of each
+	// (judgePrunedOutside).
+	stored []string
 	// root is the ID of the upload whose uploads/<id>/ under the prefix, in
 	// either form, holds it, under a name no manifest object has; "" for an
 	// object in no such root, or that is another upload's manifest object.
@@ -59,13 +67,14 @@ func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 			}
 		}
 	}
+	others := prunedOtherKeys(prefix, plan)
 	trees := manifest.UploadsPrefixes(prefix)
 	var out []prunedObject
 	for _, k := range plan.PrunableObjectKeys() {
 		if cleaned[k] || len(underRoots([]string{k}, roots)) > 0 {
 			continue
 		}
-		o := prunedObject{key: k, by: by[k]}
+		o := prunedObject{key: k, by: by[k], keys: append([]string{k}, others[k]...)}
 		for _, t := range trees {
 			id, name, ok := manifest.UploadIDFromKey(t, k)
 			if !ok || !manifest.IsUploadIDSegment(id) {
@@ -81,6 +90,55 @@ func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 		out = append(out, o)
 	}
 	return out
+}
+
+// prunedOtherKeys maps each of plan's data objects (PrunableObjectKeys), read
+// under prefix, to the other keys a prune deletes it at (pruneDeletionKeys),
+// where an earlier release stored such an object: its pre-#1012 twin
+// (prunedLegacyTwin), its prior key (manifest.PrunePlan.PrunablePriorKeys),
+// and the copy a resume kept under the prefix with its // collapsed
+// (manifest.PrunePlan.PrunableCleanedCopies). #2732 review, finding 1: the
+// check of a data object outside the pruned versions' roots judged only its
+// key, and S3 not storing that let a plant have prune delete another upload's
+// object at one of these.
+func prunedOtherKeys(prefix string, plan *manifest.PrunePlan) map[string][]string {
+	out := map[string][]string{}
+	priors := plan.PrunablePriorKeys()
+	for _, prior := range slices.Sorted(maps.Keys(priors)) {
+		if of := priors[prior]; len(of) > 0 {
+			out[of[0]] = append(out[of[0]], prior)
+		}
+	}
+	copies := plan.PrunableCleanedCopies()
+	for _, k := range plan.PrunableObjectKeys() {
+		if legacy, ok := prunedLegacyTwin(prefix, plan, k); ok {
+			out[k] = append([]string{legacy}, out[k]...)
+		}
+		if c, _, ok := manifest.CleanedCopyKey(prefix, k); ok {
+			if _, taken := copies[c]; taken {
+				out[k] = append(out[k], c)
+			}
+		}
+	}
+	return out
+}
+
+// prunedLegacyTwin returns the pre-#1012 twin of key (manifest.LegacySlashedKey),
+// a data object of plan read under prefix, that a prune deletes with it: one
+// in an upload's root under the prefix, where a sync before #1012 stored a
+// chunked archive's chunks, p//uploads/<id>/ for p/uploads/<id>/ (#1117),
+// that no kept version names. #2732 review, finding 1: no release stored an
+// object at the twin of a key outside every upload's root, so a prune deleted
+// there only what a manifest that names such a key had it delete.
+func prunedLegacyTwin(prefix string, plan *manifest.PrunePlan, key string) (string, bool) {
+	if _, _, ok := manifest.UploadIDFromKey(manifest.UploadsPrefix(prefix), key); !ok {
+		return "", false
+	}
+	legacy, ok := manifest.LegacySlashedKey(prefix, key)
+	if !ok || plan.KeepObjectKeys[legacy] {
+		return "", false
+	}
+	return legacy, true
 }
 
 // prunedOutsideJudgment is what judgePrunedOutside found of the objects a
@@ -123,42 +181,49 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 	if len(outside) == 0 {
 		return j, nil
 	}
-	keys := make([]string, len(outside))
-	for i, o := range outside {
-		keys[i] = o.key
+	var keys []string
+	for _, o := range outside {
+		keys = append(keys, o.keys...)
 	}
 	free := map[string]bool{}
 	for _, k := range keysNotNamedBy(keys, all, plan.Prune, prefix) {
 		free[k] = true
 	}
-	unable := func(o prunedObject, what string, err error) error {
+	unable := func(key, what string, err error) error {
 		return fmt.Errorf("refusing to prune dataset %s, so %s: unable to tell %s s3://%s/%s, which a version it "+
-			"removes names: %w", datasetID, changed, what, bucket, o.key, err)
+			"removes names: %w", datasetID, changed, what, bucket, key, err)
 	}
 	stored := manifest.NewStoredUploads(client, bucket)
 	var found []prunedObject
 	for _, o := range outside {
-		if !free[o.key] {
+		// #2732 review, finding 1: at each key the prune deletes it at.
+		at := slices.DeleteFunc(slices.Clone(o.keys), func(k string) bool { return !free[k] })
+		if len(at) == 0 {
 			continue
 		}
 		if o.root != "" {
 			live, err := rootHoldsManifest(ctx, stored, o)
 			if err != nil {
-				return j, unable(o, "whether an upload's manifest is stored in the root of", err)
+				return j, unable(o.key, "whether an upload's manifest is stored in the root of", err)
 			}
 			if !live {
 				continue
 			}
 			o.live = true
 		}
-		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(o.key)})
-		switch {
-		case manifest.IsNotFound(err):
-			continue
-		case err != nil:
-			return j, unable(o, "whether S3 stores", err)
+		for _, k := range at {
+			_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
+			switch {
+			case manifest.IsNotFound(err):
+				continue
+			case err != nil:
+				return j, unable(k, "whether S3 stores", err)
+			}
+			o.stored = append(o.stored, k)
 		}
-		found = append(found, o)
+		if len(o.stored) > 0 {
+			found = append(found, o)
+		}
 	}
 	if len(found) > 0 && !allowOutside {
 		return j, prunedOutsideRefusal(bucket, prefix, datasetID, changed, found)
@@ -177,10 +242,10 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 // whose manifest is stored there, or its manifest object.
 func (o prunedObject) another() bool { return o.live || o.manifestObject }
 
-// leave returns keys, what a prune under prefix deletes, less j.kept and
-// the other keys a prune deletes them at: their legacy slashed twin
-// (manifest.LegacySlashedKey) and the copy a resume kept under the prefix
-// cleaned (manifest.CleanedCopyKey).
+// leave returns keys, what a prune under prefix deletes, less j.kept at
+// every key a prune deletes them at (prunedObject.keys), their legacy
+// slashed twin (manifest.LegacySlashedKey) and the copy a resume kept under
+// the prefix cleaned (manifest.CleanedCopyKey) among them.
 func (j prunedOutsideJudgment) leave(prefix string, keys []string) []string {
 	if len(j.kept) == 0 {
 		return keys
@@ -188,6 +253,9 @@ func (j prunedOutsideJudgment) leave(prefix string, keys []string) []string {
 	drop := map[string]bool{}
 	for _, o := range j.kept {
 		drop[o.key] = true
+		for _, k := range o.keys {
+			drop[k] = true
+		}
 		if legacy, ok := manifest.LegacySlashedKey(prefix, o.key); ok {
 			drop[legacy] = true
 		}
@@ -204,25 +272,54 @@ func (j prunedOutsideJudgment) leave(prefix string, keys []string) []string {
 // are said again just before the deletes.
 func (j prunedOutsideJudgment) print(w io.Writer, bucket, since string) {
 	list := func(objs []prunedObject) {
-		for i, o := range objs {
+		lines := storedLines(bucket, objs)
+		for i, l := range lines {
 			if i == 10 {
-				_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(objs)-10)
+				_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(lines)-10)
 				break
 			}
-			_, _ = fmt.Fprintf(w, "     - s3://%s/%s (named by version %s)\n", bucket, o.key, strings.Join(o.by, ", "))
+			_, _ = fmt.Fprintf(w, "     - %s\n", l)
 		}
 	}
-	if n := len(j.taken); n > 0 && since == "" {
+	if n := storedCount(j.taken); n > 0 && since == "" {
 		_, _ = fmt.Fprintf(w, "  Outside: %d object(s) the pruned versions' manifests name in no upload's root, which "+
 			"--allow-outside-objects deletes with them (#2662):\n", n)
 		list(j.taken)
 	}
-	if n := len(j.kept); n > 0 {
+	if n := storedCount(j.kept); n > 0 {
 		_, _ = fmt.Fprintf(w, "  Not deleted%s: %d object(s) the pruned versions' manifests name in the uploads/<id>/ of "+
 			"another upload whose manifest is stored there, or its manifest: that upload's, which prune never deletes "+
 			"(#2662):\n", since, n)
 		list(j.kept)
 	}
+}
+
+// storedCount is how many keys S3 stores the objects of objs at
+// (prunedObject.stored).
+func storedCount(objs []prunedObject) int {
+	n := 0
+	for _, o := range objs {
+		n += len(o.stored)
+	}
+	return n
+}
+
+// storedLines says, for each key S3 stores an object of objs at, in bucket,
+// which pruned version names it: by that key, or by the key the object has
+// another key of (#2732 review, finding 1).
+func storedLines(bucket string, objs []prunedObject) []string {
+	var out []string
+	for _, o := range objs {
+		for _, k := range o.stored {
+			if k == o.key {
+				out = append(out, fmt.Sprintf("s3://%s/%s (named by version %s)", bucket, k, strings.Join(o.by, ", ")))
+				continue
+			}
+			out = append(out, fmt.Sprintf("s3://%s/%s (another key of s3://%s/%s, which version %s names)", bucket, k,
+				bucket, o.key, strings.Join(o.by, ", ")))
+		}
+	}
+	return out
 }
 
 // rootHoldsManifest reports whether an upload's manifest, final or partial,
@@ -238,8 +335,9 @@ func rootHoldsManifest(ctx context.Context, stored *manifest.StoredUploads, o pr
 // changed says what the prune changed so far.
 func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []prunedObject) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "refusing to prune dataset %s, so %s: the manifests of the versions it removes name %d data "+
-		"object(s) outside the roots those versions store their objects in, which no other manifest here names "+
+	fmt.Fprintf(&b, "refusing to prune dataset %s, so %s: it would delete %d data object(s) outside the roots the "+
+		"versions it removes store their objects in, at keys their manifests name or at another key an earlier "+
+		"release stored such an object at, which no other manifest here names "+
 		"(https://github.com/scttfrdmn/cargoship/issues/2662). CargoShip has stored every upload's objects in its own "+
 		"%s<id>/ since v0.31.0, and a version a prune compacted names its pruned ancestors' in theirs, which hold no "+
 		"manifest; a manifest planted under the prefix by anyone who may write there can name any object of the "+
@@ -247,12 +345,9 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 		"stored each file at <prefix>/<path>: once you have checked that the manifests are genuine, "+
 		"--allow-outside-objects deletes those in no upload's root with the versions. No flag deletes another "+
 		"upload's, in the root of an upload whose manifest is stored there, or its manifest: the flag leaves those "+
-		"in place:", datasetID, changed, len(refused), manifest.UploadsPrefix(prefix))
-	for i, o := range refused {
-		if i == 10 {
-			fmt.Fprintf(&b, "\n  ... and %d more", len(refused)-10)
-			break
-		}
+		"in place:", datasetID, changed, storedCount(refused), manifest.UploadsPrefix(prefix))
+	n := 0
+	for _, o := range refused {
 		where := "in no upload's root"
 		switch {
 		case o.live:
@@ -260,7 +355,19 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 		case o.manifestObject:
 			where = "another upload's manifest object"
 		}
-		fmt.Fprintf(&b, "\n  - s3://%s/%s, named by version %s: %s", bucket, o.key, strings.Join(o.by, ", "), where)
+		for _, k := range o.stored {
+			if n++; n == 11 {
+				fmt.Fprintf(&b, "\n  ... and %d more", storedCount(refused)-10)
+				return errors.New(b.String())
+			}
+			if k == o.key {
+				fmt.Fprintf(&b, "\n  - s3://%s/%s, named by version %s: %s", bucket, k, strings.Join(o.by, ", "), where)
+				continue
+			}
+			// #2732 review, finding 1.
+			fmt.Fprintf(&b, "\n  - s3://%s/%s, another key of s3://%s/%s, which version %s names: %s", bucket, k, bucket,
+				o.key, strings.Join(o.by, ", "), where)
+		}
 	}
 	return errors.New(b.String())
 }

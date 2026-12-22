@@ -159,8 +159,10 @@ under the prefix can store one that names any object of the bucket
 anything, in a dry run too, prune refuses, exits 1, and names each object,
 when one it would delete is outside the uploads/&lt;id&gt;/ of every version it
 removes and no other manifest here names it, and S3 stores it (a HEAD of
-it): in no upload's root, another upload's manifest object, or in the root
-of an upload whose manifest is stored there. A direct upload before v0.31.0
+it), at the key a manifest names or at another key prune deletes such an
+object at, its pre-#1012 twin or its copy under the prefix with its //
+collapsed: in no upload's root, another upload's manifest object, or in the
+root of an upload whose manifest is stored there. A direct upload before v0.31.0
 stored each file at &lt;prefix&gt;/&lt;path&gt;: once you have checked that the
 manifests are genuine, --allow-outside-objects deletes those in no upload's
 root with the versions, and names each, in a dry run too. It never deletes

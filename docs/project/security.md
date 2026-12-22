@@ -701,7 +701,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   v0.55.0, before it changes anything, in a dry run too, prune refuses (exit
   `1`) when an object it would delete is outside the `uploads/<id>/` of every
   version it removes, no other manifest under the prefix names it, and S3
-  stores it. That is an object in no upload's root, another upload's manifest
+  stores it, at the key a manifest names or at another key prune deletes such
+  an object at: its pre-#1012 twin, `<prefix>//<rest>`, or its copy under the
+  prefix with its `//` collapsed. That is an object in no upload's root, another upload's manifest
   object, or one in the root of an upload whose manifest, final or partial, is
   stored there. A direct upload before v0.31.0 stored each file at
   `<prefix>/<path>`: once you have checked that the manifests are genuine,
