@@ -135,8 +135,10 @@ takes anyway), as sync does; the AWS managed key alias/aws/s3, a bucket's
 default with no key named, resolves by kms:DescribeKey alone. A read of the
 default that fails other than by S3's refusal, as a throttle past the SDK's
 retries, is the run's error, exit 1, and refuses no key, and so is a resolve
-of an alias that fails other than by KMS's answer (the key not found, or
-access denied) where no other key vouches. That data is
+of an alias that fails other than by KMS's answer about the key (not found,
+access denied, a key state or key store that refuses it, or a request KMS
+rejects as invalid), as a throttle, a 5xx, an expired login or a TLS error
+does, where no other key vouches. That data is
 the compaction's own, under its upload's root, which vouches for the older
 versions' data under another key. A compaction with no data of its own under a KMS key, as one of
 a version a deletion-only sync wrote, vouches for none, and a read judges

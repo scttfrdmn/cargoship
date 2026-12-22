@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/smithy-go"
@@ -169,9 +169,10 @@ func (k *pruneKeys) vouches(ctx context.Context, key, id string) (bool, string, 
 // takes no data key but S3's, so it resolves by kms:DescribeKey alone.
 //
 // why is KMS's answer that the alias can't be resolved, which stands, and
-// is kept for the run. err is a failure that may pass (the #2697 review,
-// round 6): throttled, a 5xx, no answer, the run cancelled, once the SDK has
-// retried it. It isn't kept, so a later call asks again. Kept, it refused
+// is kept for the run (kmsAnswered). err is a failure that may pass (the
+// #2697 review, rounds 6 and 7): throttled, a 5xx, no answer, an expired
+// login, a TLS error, the run cancelled, once the SDK has retried it, or
+// anything else that isn't KMS's answer about the key. It isn't kept, so a later call asks again. Kept, it refused
 // every compaction under the key, with advice to pass the --kms-key-id the
 // operator had passed.
 func (k *pruneKeys) resolve(ctx context.Context, name, id string) (arn string, why, err error) {
@@ -195,14 +196,16 @@ func (k *pruneKeys) resolve(ctx context.Context, name, id string) (arn string, w
 // by kms:DescribeKey, then by a data key generated under it, telling apart
 // why, KMS's answer that it can't (kmsAnswered) to both, and err, a failure
 // of either that may pass, as a later run's may not (the #2697 review, round
-// 6). why is worded as resolveKeyName words it.
+// 6). why is worded as resolveKeyName words it. An error encryption.ResolveKey
+// wraps nothing in is its own, from what KMS answered: a data key whose key
+// KMS didn't name (round 7, 1).
 func resolvePruneKey(ctx context.Context, keys keyResolverAPI, name, id string) (arn string, why, err error) {
 	out, derr := keys.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(name)})
 	if derr == nil {
 		if out.KeyMetadata != nil && encryption.NamesOneKey(aws.ToString(out.KeyMetadata.Arn)) {
 			return aws.ToString(out.KeyMetadata.Arn), nil, nil
 		}
-		derr = errors.New("KMS reported no key ARN")
+		derr = errNoKeyARN
 	}
 	arn, gerr := encryption.ResolveKey(ctx, keys, name, encryption.ManifestIdentity{UploadID: id})
 	switch {
@@ -210,41 +213,135 @@ func resolvePruneKey(ctx context.Context, keys keyResolverAPI, name, id string) 
 		return arn, nil, nil
 	case !kmsAnswered(derr):
 		return "", nil, fmt.Errorf("resolve KMS key %s, which takes kms:DescribeKey on it: %w", name, derr)
-	case !kmsAnswered(gerr):
+	case !kmsAnswered(gerr) && errors.Unwrap(gerr) != nil:
 		return "", nil, fmt.Errorf("resolve KMS key %s by a data key generated under it, which takes "+
 			"kms:GenerateDataKey: %w", name, gerr)
 	}
 	return "", fmt.Errorf("resolve KMS key %s, which takes kms:DescribeKey on it: %w", name, derr), nil
 }
 
+// errNoKeyARN is resolvePruneKey's error for a kms:DescribeKey KMS answered
+// with no key ARN, which is KMS's answer (kmsAnswered).
+var errNoKeyARN = errors.New("KMS reported no key ARN")
+
+// kmsStandingCodes are the error codes of KMS's that are its answer about
+// a key, which another request gets too (kmsAnswered): the key or alias
+// isn't found or isn't one, the role may not use it, its state or kind
+// refuses the request, or the request names it as KMS can't take. Codes
+// that begin "CustomKeyStore", "XksKey" or "CloudHsmCluster" are such
+// answers too: the key store a key is in refuses it.
+var kmsStandingCodes = map[string]bool{
+	"NotFoundException": true, "AccessDeniedException": true, "AccessDenied": true, "NotAuthorized": true,
+	"DisabledException": true, "KMSInvalidStateException": true, "InvalidKeyUsageException": true,
+	"IncorrectKeyException": true, "InvalidArnException": true, "InvalidAliasNameException": true,
+	"InvalidGrantTokenException": true, "ValidationException": true, "ValidationError": true,
+	"UnsupportedOperationException": true,
+}
+
+// kmsPassingCodes are the error codes, other than the SDK's throttle and
+// retryable codes, of a request that may get another answer later
+// (kmsAnswered): KMS's fault, or the caller's credentials, which say nothing
+// of the key. Codes that begin "XksProxy" are such a fault too: an external
+// key store's proxy that didn't answer.
+var kmsPassingCodes = map[string]bool{
+	"KMSInternalException": true, "DependencyTimeoutException": true, "KeyUnavailableException": true,
+	"InternalFailure": true, "ServiceUnavailable": true, "ServiceUnavailableException": true,
+	"ExpiredTokenException": true, "ExpiredToken": true, "UnrecognizedClientException": true,
+	"InvalidClientTokenId": true, "InvalidSignatureException": true, "IncompleteSignature": true,
+	"MissingAuthenticationToken": true, "MissingAuthenticationTokenException": true,
+	"SignatureDoesNotMatch": true, "RequestExpired": true, "RequestTimeTooSkewed": true,
+}
+
 // kmsAnswered reports whether err, a KMS request's, is KMS's answer about
-// the key, which another request gets too: the key or alias isn't found,
-// the role may not use it, or the key's state or kind refuses the request.
-// An error of ours from what KMS answered ("KMS reported no key ARN") is
-// one, as is a request KMS answered with no error code but 403. Any other,
-// as a throttle, a 5xx, no answer or a cancelled run, may pass (the #2697
-// review, round 6).
+// the key, which another request gets too: one of kmsStandingCodes, or
+// another code of KMS's answered with a 4xx status, but 429, or, where no
+// status is known, a client fault, that isn't a throttle, a retryable code
+// of the SDK's, or one of kmsPassingCodes. errNoKeyARN, from what KMS
+// answered, is one too.
+//
+// The #2697 review, round 7: nothing else is. Not a throttle, a 5xx, or
+// KMS's own fault (round 6), and not an error that holds no answer of KMS's
+// at all, as an expired login, a credential provider's request (SSO's or
+// STS's, whose API error is that service's), a TLS error, a network error,
+// or the run cancelled: those may pass, and are the run's error. Round 6
+// took any error that held no API error for KMS's answer, which refused the
+// key for the run with advice to pass the --kms-key-id the operator passed;
+// and any code it didn't list, as ValidationException, for one that may
+// pass, so every run failed, asking for another that never would.
 func kmsAnswered(err error) bool {
-	var ae smithy.APIError
-	if errors.As(err, &ae) {
-		switch ae.ErrorCode() {
-		case "NotFoundException", "AccessDeniedException", "AccessDenied", "DisabledException",
-			"KMSInvalidStateException", "InvalidKeyUsageException", "InvalidArnException":
-			return true
+	if errors.Is(err, errNoKeyARN) {
+		return true
+	}
+	answers, other := kmsAnswers(err, "", 0)
+	if other || len(answers) == 0 {
+		return false
+	}
+	for _, a := range answers {
+		if !a.stands() {
+			return false
 		}
+	}
+	return true
+}
+
+// kmsAnswer is an API error of a KMS request's (kmsAnswers).
+type kmsAnswer struct {
+	api smithy.APIError
+	// status is the HTTP status of the response the error came in, 0 when
+	// none is known.
+	status int
+}
+
+// stands reports whether a is KMS's answer about the key (kmsAnswered).
+func (a kmsAnswer) stands() bool {
+	code := a.api.ErrorCode()
+	_, throttle := retry.DefaultThrottleErrorCodes[code]
+	_, retryable := retry.DefaultRetryableErrorCodes[code]
+	switch {
+	case kmsStandingCodes[code], strings.HasPrefix(code, "CustomKeyStore"), strings.HasPrefix(code, "XksKey"),
+		strings.HasPrefix(code, "CloudHsmCluster"):
+		return true
+	case throttle, retryable, kmsPassingCodes[code], strings.HasPrefix(code, "XksProxy"):
 		return false
+	case a.status != 0:
+		return a.status >= 400 && a.status < 500 && a.status != http.StatusTooManyRequests
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
+	return a.api.ErrorFault() == smithy.FaultClient
+}
+
+// kmsAnswers returns the API errors in err, each Unwrap() error and Unwrap()
+// []error down, that KMS answered: each whose innermost enclosing
+// *smithy.OperationError is KMS's, or that none encloses, as a client's of
+// ours, service being the one that encloses err ("" for none) and status the
+// HTTP status of the response err is in (0 for none). other is whether err
+// holds anything else that wraps nothing: no answer of KMS's, as an expired
+// login, a TLS error, an API error of a credential provider's request, or
+// the SDK's retry quota joined to a throttled request's error.
+func kmsAnswers(err error, service string, status int) (answers []kmsAnswer, other bool) {
+	switch e := err.(type) {
+	case nil:
+		return nil, false
+	case *smithy.OperationError:
+		service = e.ServiceID
+	case *awshttp.ResponseError:
+		status = e.HTTPStatusCode()
+	case smithy.APIError:
+		if service != "" && service != kms.ServiceID {
+			return nil, true
+		}
+		return []kmsAnswer{{api: e, status: status}}, false
 	}
-	var re *awshttp.ResponseError
-	if errors.As(err, &re) {
-		return re.HTTPStatusCode() == http.StatusForbidden
+	switch u := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			a, o := kmsAnswers(e, service, status)
+			answers, other = append(answers, a...), other || o
+		}
+		return answers, other
+	case interface{ Unwrap() error }:
+		return kmsAnswers(u.Unwrap(), service, status)
 	}
-	// Neither an API error nor a response: ours, from what KMS answered, or
-	// no answer at all (a network error).
-	var ne net.Error
-	return !errors.As(err, &ne)
+	return nil, true
 }
 
 // writersKeyError is prune's refusal to store what, the compaction of

@@ -686,8 +686,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   bucket's default with no key named, resolves by `kms:DescribeKey` alone. A
   read of the default that fails other than by S3's refusal, as a throttle
   past the SDK's retries, is the run's error, exit `1`, and refuses no key,
-  and so is a resolve of an alias that fails other than by KMS's answer (the
-  key not found, or access denied) where no other key vouches.
+  and so is a resolve of an alias that fails other than by KMS's answer
+  about the key (not found, access denied, a key state or key store that
+  refuses it, or a request KMS rejects as invalid), as a throttle, a 5xx, an
+  expired login or a TLS error does, where no other key vouches.
   A run with
   `--trust-plaintext-manifest` refuses the same way for the manifest it
   stores the compaction as, and for the version's own, which the backup is

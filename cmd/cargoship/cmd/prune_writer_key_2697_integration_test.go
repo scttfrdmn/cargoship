@@ -1104,3 +1104,56 @@ func TestPrune_AThrottledResolveOfAnAliasIsTheRunsError(t *testing.T) {
 	assert.Contains(t, out, "Compacted upload "+head.UploadID)
 	assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID), "under the key the operator vouches for")
 }
+
+// TestPrune_KMSsStandingAnswerToAnAliasIsTheRefusal pins the #2697 review,
+// round 7, 2: KMS's answer that stands, here a ValidationException to
+// kms:DescribeKey and kms:GenerateDataKey on the alias the operator names,
+// is kept for the run, and the compaction under the writer's key refused,
+// in a dry run too, as a key no other vouches for. Round 6 took any code it
+// didn't list for a failure that may pass: every run failed, asking for
+// another once KMS answered, which it had.
+func TestPrune_KMSsStandingAnswerToAnAliasIsTheRefusal(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	const prefix = "compaction-alias-invalid-2697"
+	_, head := e.plainDataset2697(t, prefix)
+	writers := e.newKey(t)
+	e.storeAgain2697(t, prefix, head.UploadID, nil, writers)
+	alias := fmt.Sprintf("alias/cargoship-test-2697-invalid-%d", time.Now().UnixNano())
+	_, err := e.kms.CreateAlias(context.Background(), &kms.CreateAliasInput{AliasName: aws.String(alias),
+		TargetKeyId: aws.String(writers)})
+	require.NoError(t, err)
+
+	var answered atomic.Int32
+	invalid := &raceStep{every: true,
+		match: func(r *http.Request) bool {
+			target := r.Header.Get("X-Amz-Target")
+			return target == "TrentService.DescribeKey" || target == "TrentService.GenerateDataKey"
+		},
+		serve: func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+			answered.Add(1)
+			w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"__type":"ValidationException","message":"cargoship-test 2697: invalid key"}`)
+		}}
+	raceProxy(t, invalid)
+	before := e.keys(t, prefix)
+	for _, dry := range []bool{true, false} {
+		args := []string{"--kms-key-id", alias}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		answered.Store(0)
+		out, err := e.prune2614(t, prefix, head.DatasetID, args...)
+		t.Log(out)
+		require.Error(t, err, "dry run %v:\n%s", dry, out)
+		assert.Equal(t, ExitError, ExitCode(err), "dry run %v: %v", dry, err)
+		var w *writersKeyError
+		require.True(t, errors.As(err, &w), "dry run %v: KMS's answer refuses the key: %v", dry, err)
+		assert.Equal(t, writers, w.key, "dry run %v", dry)
+		assert.Contains(t, w.why, "the key --kms-key-id names, "+alias+", can't be resolved", "dry run %v", dry)
+		assert.Contains(t, w.why, "ValidationException", "dry run %v", dry)
+		assert.NotContains(t, err.Error(), "Run prune again once KMS answers", "dry run %v", dry)
+		assert.Equal(t, int32(2), answered.Load(), "dry run %v: the answer, asked for once, is kept for the run", dry)
+	}
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+}
