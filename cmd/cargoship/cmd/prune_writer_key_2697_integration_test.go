@@ -506,13 +506,12 @@ func TestPrune_DataStoredOverIsNoPassForTheBackupsKey(t *testing.T) {
 	// v1's a.txt, stored over under the writer's key after every manifest,
 	// in a later second than each, as S3 dates objects: a read refuses v1,
 	// whose manifest records no key, for it, and the flag lets v1 through.
+	// The head's manifest is the last stored; the wait is by S3's clock
+	// (#2604), not this machine's.
 	keys := namedDataKeys2614(v1, prefix)
 	require.NotEmpty(t, keys)
-	last, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
-		Key: aws.String(manifest.UploadKey(prefix, head.UploadID, manifest.ManifestFileNameGZ))})
-	require.NoError(t, err)
-	time.Sleep(time.Until(aws.ToTime(last.LastModified).Add(1100 * time.Millisecond)))
-	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+	inALaterSecond2081(t, e, manifest.UploadKey(prefix, head.UploadID, manifest.ManifestFileNameGZ))
+	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
 		Key: aws.String(keys[0]), Body: bytes.NewReader(e.objectBody(t, keys[0])),
 		ServerSideEncryption: types.ServerSideEncryptionAwsKms, SSEKMSKeyId: aws.String(writers)})
 	require.NoError(t, err)
