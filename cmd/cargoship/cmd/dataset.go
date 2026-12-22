@@ -52,7 +52,7 @@ read-only; 'prune' performs destructive, irreversible garbage collection.`,
 func newDatasetPruneCmd() *cobra.Command {
 	var region, datasetID string
 	var keepLast int
-	var dryRun, force, allowMixed, allowDropping, acceptUnresolved, trustPlaintext bool
+	var dryRun, force, allowMixed, allowDropping, acceptUnresolved, trustPlaintext, allowOutside bool
 	cmd := &cobra.Command{
 		Use:   "prune S3_URL --dataset-id ID --keep-last N",
 		Short: "Delete old versions of a dataset, keeping the newest N (garbage collection)",
@@ -212,15 +212,17 @@ anything, in a dry run too, prune refuses, exits 1, and names each object,
 when one it would delete is outside the uploads/<id>/ of every version it
 removes and no other manifest here names it, and S3 stores it (a HEAD of
 it): in no upload's root, another upload's manifest object, or in the root
-of an upload whose manifest is stored there. No flag prunes past it. An
-object another manifest names is kept, and the prune goes on. One in the
-root of an upload that holds no manifest, final or partial, is a version's a
-prune removed, which a version that prune compacted names, and is deleted;
-it asks that of each such root with a LIST or two, and again just before it
-deletes, once it has compacted. A direct upload before v0.31.0 stored each
-file at <prefix>/<path>, so prune refuses such a version: write a full
-version (sync --force), then delete the versions before it, newest first,
-with cargoship delete.
+of an upload whose manifest is stored there. A direct upload before v0.31.0
+stored each file at <prefix>/<path>: once you have checked that the
+manifests are genuine, --allow-outside-objects deletes those in no upload's
+root with the versions, and names each, in a dry run too. It never deletes
+another upload's, in the root of an upload whose manifest is stored there,
+or its manifest: it leaves those in place, names them as Not deleted, and
+prunes the rest. An object another manifest names is kept, and the prune
+goes on. One in the root of an upload that holds no manifest, final or
+partial, is a version's a prune removed, which a version that prune
+compacted names, and is deleted; it asks that of each such root with a LIST
+or two, and again just before it deletes, once it has compacted.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
@@ -447,14 +449,16 @@ held to the same promise; one built on any other records neither, as before.`,
 			}
 			// #2662: and every object it deletes is in a root a version it
 			// removes stores its objects in, or is named by another manifest
-			// here, which keeps it, in a dry run too. A manifest planted over a
-			// pruned version had prune delete any object of the bucket it named.
-			if err := refusePrunedOutside(ctx, s3Client, bucket, prefix, datasetID,
-				"nothing was changed", plan, all); err != nil {
+			// here, which keeps it, in a dry run too, or --allow-outside-objects
+			// takes it. A manifest planted over a pruned version had prune
+			// delete any object of the bucket it named.
+			outside, err := judgePrunedOutside(ctx, s3Client, bucket, prefix, datasetID, "nothing was changed", plan,
+				all, allowOutside)
+			if err != nil {
 				return err
 			}
 
-			deletionKeys := pruneDeletionKeys(prefix, plan)
+			deletionKeys := outside.leave(prefix, pruneDeletionKeys(prefix, plan))
 			priors := plan.PrunablePriorKeys()
 			ownObjects := plan.PrunableOwnObjectKeys() // #2088 review, R2
 			// #2126: and the copies of the pruned files a resume kept under
@@ -516,6 +520,7 @@ held to the same promise; one built on any other records neither, as before.`,
 				atPrior = fmt.Sprintf(" (%d may be at an earlier release's key)", n)
 			}
 			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s)%s + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), atPrior, len(plan.Prune))
+			outside.print(out, bucket, "")
 			// #1981 review, F4: and the chunks a balance of a pruned version
 			// wrote that no manifest names, as a balance that failed leaves
 			// them, in a dry run too, so the plan, the prompt and what is
@@ -670,10 +675,16 @@ held to the same promise; one built on any other records neither, as before.`,
 			deletionKeys = keysNotNamedBy(deletionKeys, after, plan.Prune, prefix)
 			//    #2662: and no upload has stored its manifest meanwhile in a
 			//    root the plan took for a pruned ancestor's, asked again.
-			if err := refusePrunedOutside(ctx, s3Client, bucket, prefix, datasetID,
-				"nothing was deleted (the compacted versions are valid)", plan, after); err != nil {
+			again, err := judgePrunedOutside(ctx, s3Client, bucket, prefix, datasetID,
+				"nothing was deleted (the compacted versions are valid)", plan, after, allowOutside)
+			if err != nil {
 				return err
 			}
+			again.kept = slices.DeleteFunc(again.kept, func(o prunedObject) bool {
+				return slices.ContainsFunc(outside.kept, func(k prunedObject) bool { return k.key == o.key })
+			})
+			again.print(out, bucket, " (an upload's manifest was stored in their root since the plan)")
+			deletionKeys = again.leave(prefix, deletionKeys)
 			//    #1637: and no upload stored at an earlier release's key
 			//    meanwhile.
 			deletionKeys, keptNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), deletionKeys, priors, ownObjects, present)
@@ -743,6 +754,11 @@ held to the same promise; one built on any other records neither, as before.`,
 		"Compact a kept version whose chain's versions were uploaded from different source directories into one manifest "+
 			"(restore then refuses it, and readers warn, without the same flag)")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #2614
+	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
+		"Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, which prune "+
+			"otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifests are "+
+			"genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose "+
+			"manifest is stored in its root: those are left in place")
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
 			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+

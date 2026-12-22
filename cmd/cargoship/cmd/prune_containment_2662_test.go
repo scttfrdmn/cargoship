@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,7 +93,8 @@ func TestPrunedOutsideRefusal(t *testing.T) {
 		"refusing to prune dataset ds, so nothing was changed",
 		"issues/2662",
 		"p/uploads/<id>/",
-		"no flag prunes past this",
+		"--allow-outside-objects deletes those in no upload's root",
+		"No flag deletes another upload's",
 		"before v0.31.0",
 		"s3://b/p/notes/keep.txt, named by version v1: in no upload's root",
 		"s3://b/p/uploads/x/a, named by version v1, v2: in the uploads/<id>/ of upload x, whose manifest is stored there",
@@ -108,4 +110,33 @@ func TestPrunedOutsideRefusal(t *testing.T) {
 	assert.ErrorContains(t, err, "s3://b/p/k09")
 	assert.NotContains(t, err.Error(), "s3://b/p/k10")
 	assert.ErrorContains(t, err, "... and 2 more")
+}
+
+// TestPrunedOutsideJudgment pins what --allow-outside-objects does with the
+// objects outside the pruned versions' roots: it leaves another upload's in
+// place, at each key a prune deletes such an object at, and names what it
+// takes and what it leaves.
+func TestPrunedOutsideJudgment(t *testing.T) {
+	j := prunedOutsideJudgment{
+		taken: []prunedObject{{key: "p/notes/keep.txt", by: []string{"v1"}}},
+		kept:  []prunedObject{{key: "p/uploads/x/a", by: []string{"v1"}, root: "x", live: true}},
+	}
+	keys := []string{"p/uploads/v1/files/a", "p/notes/keep.txt", "p/uploads/x/a", "p//uploads/x/a"}
+	assert.Equal(t, []string{"p/uploads/v1/files/a", "p/notes/keep.txt"}, j.leave("p", keys),
+		"another upload's object is left, at its legacy twin too")
+	assert.Equal(t, keys, prunedOutsideJudgment{taken: j.taken}.leave("p", keys), "what it takes is deleted")
+
+	var b strings.Builder
+	j.print(&b, "b", "")
+	assert.Contains(t, b.String(), "Outside: 1 object(s)")
+	assert.Contains(t, b.String(), "s3://b/p/notes/keep.txt (named by version v1)")
+	assert.Contains(t, b.String(), "Not deleted: 1 object(s)")
+	assert.Contains(t, b.String(), "s3://b/p/uploads/x/a (named by version v1)")
+	b.Reset()
+	j.print(&b, "b", " (since)")
+	assert.NotContains(t, b.String(), "Outside:", "what it takes is said once, at the plan")
+	assert.Contains(t, b.String(), "Not deleted (since): 1 object(s)")
+
+	assert.True(t, prunedObject{manifestObject: true}.another(), "another upload's manifest is that upload's")
+	assert.False(t, prunedObject{root: "x"}.another(), "an object in a root with no manifest is a pruned ancestor's")
 }

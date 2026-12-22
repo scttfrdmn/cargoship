@@ -537,9 +537,9 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 		// prune's summary counts, rather than its key.
 		atPrior bool
 		// refused is whether prune refuses, in a dry run too, with nothing
-		// changed: #2662, a direct file before v0.31.0 is at <prefix>/<path>,
-		// outside every upload's root, where a manifest planted under the
-		// prefix can name any object.
+		// changed, unless --allow-outside-objects: #2662, a direct file
+		// before v0.31.0 is at <prefix>/<path>, outside every upload's root,
+		// where a manifest planted under the prefix can name any object.
 		refused bool
 	}{
 		{
@@ -598,20 +598,27 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 					assert.Equal(t, before, e.keys(t, prior1637), "%v: nothing written or deleted", args)
 				}
 				restoresAll(t, base, tt.v2, "--dataset-id", ds)
-				return
+			}
+			var allow []string
+			if tt.refused {
+				allow = []string{"--allow-outside-objects"}
 			}
 
-			out, err := runOut(t, NewDatasetCmd(), "prune", base, "--dataset-id", ds, "--keep-last", "1",
-				"--dry-run", "--region", testRegion)
+			out, err := runOut(t, NewDatasetCmd(), append([]string{"prune", base, "--dataset-id", ds, "--keep-last", "1",
+				"--dry-run", "--region", testRegion}, allow...)...)
 			require.NoError(t, err, out)
 			if tt.atPrior {
 				assert.Contains(t, out, "(1 may be at an earlier release's key)", "the summary counts the objects at their prior keys")
 			} else {
 				assert.NotContains(t, out, "earlier release's key")
 			}
+			if tt.refused {
+				assert.Contains(t, out, "Outside: 1 object(s)", "the dry run names what the flag takes")
+				assert.Contains(t, out, "s3://"+e.bucket+"/"+at)
+			}
 
-			out, err = runOut(t, NewDatasetCmd(), "prune", base, "--dataset-id", ds, "--keep-last", "1",
-				"--force", "--region", testRegion)
+			out, err = runOut(t, NewDatasetCmd(), append([]string{"prune", base, "--dataset-id", ds, "--keep-last", "1",
+				"--force", "--region", testRegion}, allow...)...)
 			require.NoError(t, err, out)
 			assert.NotContains(t, e.keys(t, prior1637), at, "prune left the pruned version's object behind:\n%s", out)
 			restoresAll(t, base, tt.v2, "--dataset-id", ds)

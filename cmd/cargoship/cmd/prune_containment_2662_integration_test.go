@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -77,11 +78,14 @@ func (e *uploadEmulator) otherUpload2662(t *testing.T, prefix string) *manifest.
 // under the prefix, its a.txt entry naming another object of the bucket, had
 // `dataset prune --keep-last 1 --force` delete that object, exit 0, and leave
 // v1's own a.txt billed, named by nothing. Prune now refuses, exit 1, with
-// nothing changed, in a dry run too, and no flag prunes past it, when an
-// object it would delete is outside the roots the pruned versions store
-// their objects in: in no upload's root, another upload's manifest object, or
-// in the root of an upload whose manifest is stored there. One another
-// manifest names is kept, and the prune goes on, as v0.54.0 kept it.
+// nothing changed, in a dry run too, when an object it would delete is
+// outside the roots the pruned versions store their objects in: in no
+// upload's root, another upload's manifest object, or in the root of an
+// upload whose manifest is stored there. --allow-outside-objects takes the
+// first, as a direct upload before v0.31.0 stored its files there, and names
+// it, and leaves the others in place, as another upload's, and prunes the
+// rest. One another manifest names is kept, and the prune goes on, as
+// v0.54.0 kept it.
 func TestPrune_DeletesNothingOutsideThePrunedVersions(t *testing.T) {
 	tests := []struct {
 		name string
@@ -92,8 +96,11 @@ func TestPrune_DeletesNothingOutsideThePrunedVersions(t *testing.T) {
 		// and goes on.
 		named bool
 		why   string
+		// taken is whether --allow-outside-objects deletes target: else it
+		// leaves it in place, and says so.
+		taken bool
 	}{
-		{name: "an object in no upload's root", why: "in no upload's root",
+		{name: "an object in no upload's root", why: "in no upload's root", taken: true,
 			target: func(prefix string, _ *manifest.Manifest) string { return prefix + "/notes/keep.txt" }},
 		{name: "another upload's object its manifest doesn't name",
 			why: "whose manifest is stored there",
@@ -120,6 +127,7 @@ func TestPrune_DeletesNothingOutsideThePrunedVersions(t *testing.T) {
 			targetBody := e.objectBody(t, target)
 			e.plantKey2662(t, prefix, v1, target)
 			before := e.keys(t, prefix)
+			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + other.UploadID
 
 			for _, dry := range []bool{true, false} {
 				var args []string
@@ -143,14 +151,41 @@ func TestPrune_DeletesNothingOutsideThePrunedVersions(t *testing.T) {
 				assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+target)
 				assert.ErrorContains(t, err, tt.why)
 				assert.ErrorContains(t, err, "issues/2662")
+				assert.ErrorContains(t, err, "--allow-outside-objects")
 				assert.Equal(t, before, e.keys(t, prefix), "dry run %v: nothing written or deleted", dry)
 			}
-			assert.Equal(t, targetBody, e.objectBody(t, target), "the object the plant names is as it was")
 			if tt.named {
-				url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + other.UploadID
+				assert.Equal(t, targetBody, e.objectBody(t, target), "the object the plant names is as it was")
 				out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
 				require.NoError(t, err, "the other upload reads as before:\n%s", out)
+				return
 			}
+
+			// --allow-outside-objects: the dry run names it and changes
+			// nothing; the prune takes it, or leaves it as another upload's.
+			out, err := e.prune2614(t, prefix, v2.DatasetID, "--allow-outside-objects", "--dry-run")
+			t.Log(out)
+			require.NoError(t, err, "the flag prunes past it:\n%s", out)
+			assert.Contains(t, out, "s3://"+e.bucket+"/"+target)
+			if tt.taken {
+				assert.Contains(t, out, "Outside: 1 object(s)")
+			} else {
+				assert.Contains(t, out, "Not deleted: 1 object(s)")
+			}
+			assert.Equal(t, before, e.keys(t, prefix), "a dry run writes and deletes nothing")
+			out, err = e.prune2614(t, prefix, v2.DatasetID, "--allow-outside-objects")
+			t.Log(out)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "s3://"+e.bucket+"/"+target, "the prune names it")
+			_, err = manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, v1.UploadID)
+			assert.True(t, manifest.IsNotFound(err), "v1 is pruned: %v", err)
+			if tt.taken {
+				assert.NotContains(t, e.keys(t, prefix), target, "the flag deletes it with the versions")
+				return
+			}
+			assert.Equal(t, targetBody, e.objectBody(t, target), "the flag never deletes another upload's")
+			out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+			require.NoError(t, err, "the other upload reads as before:\n%s", out)
 		})
 	}
 }
@@ -202,6 +237,17 @@ func TestPrune_DeletesTheObjectsACompactedVersionNamesInItsAncestorsRoots(t *tes
 // up the version it compacts, is another upload's, and prune refuses with
 // nothing deleted, as at the plan.
 func TestPrune_AsksAgainBeforeItDeletesWhetherAnUploadIsStoredThere(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("--allow-outside-objects=%v", allow), func(t *testing.T) {
+			asksAgain2662(t, allow)
+		})
+	}
+}
+
+// asksAgain2662 is TestPrune_AsksAgainBeforeItDeletesWhetherAnUploadIsStoredThere,
+// with --allow-outside-objects when allow: it leaves the object in place,
+// says so, and prunes the rest.
+func asksAgain2662(t *testing.T, allow bool) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
 	const prefix = "prune-containment-again-2662"
@@ -223,9 +269,20 @@ func TestPrune_AsksAgainBeforeItDeletesWhetherAnUploadIsStoredThere(t *testing.T
 		stored = err == nil
 	})
 
-	out, err := e.prune2614(t, prefix, v2.DatasetID)
+	var args []string
+	if allow {
+		args = append(args, "--allow-outside-objects")
+	}
+	out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
 	t.Log(out)
 	require.True(t, stored, "the upload's manifest was stored as prune backed up the version it compacts")
+	if allow {
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "Not deleted (an upload's manifest was stored in their root since the plan): 1 object(s)")
+		assert.Contains(t, out, "s3://"+e.bucket+"/"+extra)
+		assert.Contains(t, e.keys(t, prefix), extra, "the object is as it was")
+		return
+	}
 	require.Error(t, err, "prune deleted an object in the root of an upload whose manifest is stored there:\n%s", out)
 	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.ErrorContains(t, err, "so nothing was deleted (the compacted versions are valid)")
