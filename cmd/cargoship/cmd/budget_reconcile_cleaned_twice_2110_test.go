@@ -20,7 +20,7 @@ import (
 // for the tests of a listing, which judge what it found; the run takes the
 // counts too (#2442 review, Nit 4).
 func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (map[string]cost.ListedUpload, bool, error) {
-	uploads, _, _, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, nil, nil, nil, warn)
+	uploads, _, _, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, nil, nil, nil, nil, warn)
 	return uploads, missing, err
 }
 
@@ -322,18 +322,20 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 			// which counts V's objects there beside its files/ when it
 			// measures V (holdOwed); with none, they hold V.
 			atXY := &besideCleaned{at: "s3://b/x/y", cleaned: "x/y", open: map[string]bool{"V": true}, owed: map[string]cleanedHold{}}
+			keys := &listedKeys{ids: atXY.open, keys: map[string]map[string]bool{}}
 			for _, prefix := range []string{"x//y", "x/y"} {
-				beside := atXY
+				beside, noted := atXY, (*listedKeys)(nil)
 				if prefix == "x/y" {
-					beside = nil
+					beside, noted = nil, keys
 				}
-				uploads, _, counts, missing, err := listReconcileLocationCounting(context.Background(), f, "b", prefix, nil, nil, beside, nil)
+				uploads, _, counts, missing, err := listReconcileLocationCounting(context.Background(), f, "b", prefix, nil, nil, beside,
+					noted, nil)
 				require.NoError(t, err)
 				require.False(t, missing)
 				listings = append(listings, cost.ReconcileListing{Location: cost.UploadLocation("b", prefix), Uploads: uploads})
 				counted = append(counted, counts)
 			}
-			holdOwed(listings[0].Uploads, counted[0], atXY, &listings[1], nil)
+			holdOwed(listings[0].Uploads, counted[0], atXY, &listings[1], keys, nil)
 			require.NotEmpty(t, counted[0], "the listing of x//y counts V's files under x/y, or the test tests nothing")
 			leaveCleanedCounted(listings, counted, nil, nil)
 			left, held := withoutSmall(t, listings[1].Uploads)["V"]

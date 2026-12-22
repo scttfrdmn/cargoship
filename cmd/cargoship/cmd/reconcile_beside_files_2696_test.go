@@ -298,6 +298,31 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 			},
 			besideKey: "x/y/uploads/V/d/uploads/W/c.txt",
 			want:      map[string]int64{"s3://b/x/y STANDARD": 30, "s3://b/x//y STANDARD": 35}},
+		// The #2764 review, round 3, finding 1: the listing of x/y counts
+		// other data of V's there, x.txt and B's manifest in the root of B
+		// below V's, which the check at x//y passes over, as that root holds
+		// a manifest (B's root sorts first: after the first object beside
+		// files/ that holds V, the rest are counted with no check). Their 6
+		// bytes covered c.txt's 5 by class, so V was measured at x//y at 30
+		// and c.txt booked deleted, while the listing of x/y counted c.txt in
+		// W's entry.
+		{name: "the listing of x/y counts other data of V's, but c.txt in an upload nested in V's root",
+			setup: func(t *testing.T, f *fakeBuckets) {
+				record(t, "s3://b/x/y", "p", 36)
+				mgr, err := loadCostManager(context.Background())
+				require.NoError(t, err)
+				require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), "W", []cost.ClassUsage{{
+					StorageClass: cargoconfig.StorageClassStandard, SizeBytes: 5, StoredBytes: 5, Objects: 1,
+					Location: "s3://b/x/y/uploads/V/d"}}, "us-east-1", "W", "p", nil))
+				f.objects["b"] = slices.DeleteFunc(f.objects["b"], func(o s3types.Object) bool { return aws.ToString(o.Key) == beside })
+				at := time.Now().Add(-48 * time.Hour)
+				f.put("b", "x/y/uploads/V/d/uploads/W/c.txt", 5, s3types.ObjectStorageClassStandard, at)
+				f.put("b", "x/y/uploads/V/a/uploads/B/x.txt", 5, s3types.ObjectStorageClassStandard, at)
+				f.put("b", "x/y/uploads/V/a/uploads/B/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+			},
+			besideKey: "x/y/uploads/V/d/uploads/W/c.txt",
+			before:    map[string]int64{"s3://b/x/y STANDARD": 36, "s3://b/x//y STANDARD": 35},
+			want:      map[string]int64{"s3://b/x/y STANDARD": 36, "s3://b/x//y STANDARD": 35}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
