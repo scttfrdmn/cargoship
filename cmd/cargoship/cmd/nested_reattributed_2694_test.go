@@ -69,17 +69,26 @@ func storeOuter2694(f *fakeBuckets, chunks int, at time.Time) {
 // count that moved (reattributed), with no early deletion.
 func TestBudgetReconcile_ANestedUploadCountedWhileItWasStoringIsReattributed(t *testing.T) {
 	reconcileStore(t)
+	// #2718 review, round 2: each time is an hour from the next, well past
+	// the margin for the skew of the clocks that date them
+	// (reattributeMargin).
+	base := time.Now().UTC().Truncate(time.Second)
+	at := pinClock2718(t, base)
 	recordUploadAt(t, "p", outer2687, "s3://b/nest", cargoconfig.StorageClassStandardIA, 100, 1)
-	written := time.Now().Add(-time.Hour)
+	recordedAt2718(t, outer2687, base)
+	written := base.Add(-time.Hour)
 	f := &fakeBuckets{pageSize: 1000}
 	storeOuter2694(f, 1, written)
 	// The nested upload has stored its chunk, and recorded no entry yet.
 	f.put("b", nested2687+"/uploads/"+inner2687+"/shard-0/chunk-0.tar.zst", 200, s3types.ObjectStorageClassStandardIa, written)
 
+	at(time.Hour)
 	reconcileChanges(t, f, outer2687)
 	require.Equal(t, [2]int64{300, 2}, openOuter2694(t), "the run while it was storing counted its chunk in the outer upload's entry")
 
 	recordUploadAt(t, "p", inner2687, "s3://b/"+nested2687, cargoconfig.StorageClassStandardIA, 200, 1)
+	recordedAt2718(t, inner2687, base.Add(2*time.Hour))
+	at(3 * time.Hour)
 	changes := reconcileChanges(t, f, outer2687)
 	require.Len(t, changes, 1, "%+v", changes)
 	c := changes[0]
@@ -104,16 +113,22 @@ func TestBudgetReconcile_ANestedUploadCountedWhileItWasStoringIsReattributed(t *
 // before: a later deletion of its own chunk is booked whole.
 func TestBudgetReconcile_ADeletionOfTheOuterUploadBesideANestedOneIsStillBooked(t *testing.T) {
 	reconcileStore(t)
+	base := time.Now().UTC().Truncate(time.Second) // each time an hour apart, as above
+	at := pinClock2718(t, base)
 	recordUploadAt(t, "p", outer2687, "s3://b/nest", cargoconfig.StorageClassStandardIA, 300, 3)
-	written := time.Now().Add(-time.Hour)
+	recordedAt2718(t, outer2687, base)
+	written := base.Add(-time.Hour)
 	f := &fakeBuckets{pageSize: 1000}
 	storeOuter2694(f, 3, written)
 	f.put("b", nested2687+"/uploads/"+inner2687+"/shard-0/chunk-0.tar.zst", 200, s3types.ObjectStorageClassStandardIa, written)
+	at(time.Hour)
 	reconcileChanges(t, f, outer2687)
 	require.Equal(t, [2]int64{500, 4}, openOuter2694(t))
 	recordUploadAt(t, "p", inner2687, "s3://b/"+nested2687, cargoconfig.StorageClassStandardIA, 200, 1)
+	recordedAt2718(t, inner2687, base.Add(2*time.Hour))
 
 	f.objects["b"] = f.objects["b"][1:] // the outer upload's chunk-0, deleted outside CargoShip
+	at(3 * time.Hour)
 	changes := reconcileChanges(t, f, outer2687)
 	require.Len(t, changes, 1, "%+v", changes)
 	c := changes[0]
@@ -124,6 +139,7 @@ func TestBudgetReconcile_ADeletionOfTheOuterUploadBesideANestedOneIsStillBooked(
 	assert.Contains(t, c.Detail, "it counted more than those, and that may have been deleted")
 
 	f.objects["b"] = f.objects["b"][1:] // its chunk-1
+	at(4 * time.Hour)
 	changes = reconcileChanges(t, f, outer2687)
 	require.Len(t, changes, 1, "%+v", changes)
 	c = changes[0]

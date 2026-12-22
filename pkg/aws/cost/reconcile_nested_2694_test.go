@@ -75,3 +75,58 @@ func TestPlanReconcile_AnOuterEntryThatCountedANestedUpload(t *testing.T) {
 		})
 	}
 }
+
+// TestPlanReconcile_AReattributionNeedsAMarginOfClockSkew pins the #2718
+// review's second finding, round 2. The rule compares three clocks: the
+// nested object's LastModified (S3's), when the outer entry was measured
+// (the budget store's), and when the nested upload's entry was recorded
+// (its uploader's). With the nested uploader's clock 10 minutes fast, its
+// entry looked recorded after a measurement that followed it, which
+// measured none of its objects, so a deletion of the outer upload's own
+// data was taken for a count that moved, and booked no early deletion:
+// low. Each of the two must hold by reattributeMargin, or the cut is booked
+// as deleted, with its early deletion, which errs high.
+func TestPlanReconcile_AReattributionNeedsAMarginOfClockSkew(t *testing.T) {
+	const nest, nested = "s3://b/nest", "s3://b/nest/uploads/A/nested"
+	ia := config.StorageClassStandardIA
+	measured := day(2027, 2, 19)
+	for _, tc := range []struct {
+		name              string
+		written, recorded time.Duration // from the measurement
+		code              ReconcileCode
+	}{
+		{"written and recorded outside the margin", -20 * time.Minute, 20 * time.Minute, ReconcileReattributed},
+		{"written within it", -10 * time.Minute, 20 * time.Minute, ReconcileResized},
+		{"recorded within it: the nested uploader's clock 10 minutes fast", -20 * time.Minute, 10 * time.Minute, ReconcileResized},
+		{"both within it", -10 * time.Minute, 10 * time.Minute, ReconcileResized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := testEntry("A", "p", ia, 100, 1, day(2027, 2, 15))
+			a.UploadID, a.Location, a.StoredBytes, a.MinDays = "A", nest, 100, pricingfallback.MinStorageDays(ia)
+			a.Closes = []AccrualClose{{ID: "measured", At: measured, RemainingBytes: 300, RemainingObjects: 2, Reason: CloseReconcile}}
+			b := testEntry("B", "p", ia, 200, 1, measured.Add(tc.recorded))
+			b.UploadID, b.Location, b.StoredBytes, b.MinDays = "B", nested, 200, pricingfallback.MinStorageDays(ia)
+			written := measured.Add(tc.written)
+			listings := []ReconcileListing{
+				listingAt(nest, map[string]ListedUpload{"A": {Data: datedAt(dataIn(string(ia), 100, 1), day(2027, 2, 15), day(2027, 2, 15)),
+					Manifest: true, Newest: day(2027, 2, 15),
+					Nested: []ListedNested{{Upload: "B", Location: nested, Class: string(ia), Bytes: 200, Written: written}}}}),
+				listingAt(nested, map[string]ListedUpload{"B": {Data: datedAt(dataIn(string(ia), 200, 1), written, written), Manifest: true,
+					Newest: written}}),
+			}
+			out, rep := planOf(t, ReconcileRequest{Project: "p", At: day(2027, 3, 1), Listings: listings}, a, b)
+			require.NoError(t, out.Validate())
+			require.Len(t, rep.Changes, 1, "only A changes: %v", codesOf(rep))
+			c := rep.Changes[0]
+			assert.Equal(t, tc.code, c.Code, c.Detail)
+			if tc.code == ReconcileReattributed {
+				assert.Zero(t, c.DeletedBytes)
+				assert.Zero(t, c.EarlyDeletion.ListCost, "a count that moved books no early deletion")
+				return
+			}
+			assert.Equal(t, int64(200), c.DeletedBytes, "booked as deleted")
+			assert.Positive(t, c.EarlyDeletion.ListCost, "with its early deletion, which errs high")
+			assert.Contains(t, c.Detail, `upload "B" stores 1 objects (200 B) in its class inside its upload's root`)
+		})
+	}
+}

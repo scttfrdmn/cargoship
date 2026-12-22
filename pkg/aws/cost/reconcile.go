@@ -2003,18 +2003,31 @@ func (e *AccrualEntry) measuredAt() (time.Time, bool) {
 	return at, !at.IsZero()
 }
 
+// reattributeMargin is how far apart nestedCounted needs the three times it
+// compares, each by its own clock: a nested object's LastModified (S3's),
+// when an entry was measured (the budget store's), and when the nested
+// upload's entry was recorded (its uploader's, or the store's). The #2718
+// review, round 2: with the nested uploader's clock 10 minutes fast, its
+// entry looked recorded after a measurement that followed it, and measured
+// none of its objects, so a deletion of the outer upload's own data was
+// taken for a count that moved, and booked no early deletion, which errs
+// low. Within the margin a cut is booked as deleted, which errs high.
+const reattributeMargin = 15 * time.Minute
+
 // nestedCounted divides, of nested, the objects listed under e's upload's
 // root that are those of uploads nested in it (ListedUpload.Nested, #2694),
 // those in e's class into what e counted (moved) and the rest (other). e
 // counted those written before it was last measured (measuredAt), when the
-// nested upload's entry at its location wasn't yet recorded. The listing then counted them in e's upload's, as every
-// listing of its location did until that entry was. One written after it,
-// one with no LastModified, and one of a nested upload whose entry was
-// recorded by then, e didn't count, or may not have, so its cut by them is
-// booked as any is. A listing after that entry was recorded that counted
-// them all the same, by a release before v0.55.0 or with that location
-// unlisted, isn't told apart: that cut is booked as deleted, which errs
-// high.
+// nested upload's entry at its location wasn't yet recorded. The listing
+// then counted them in e's upload's, as every listing of its location did
+// until that entry was. Each holds only by reattributeMargin, for the skew
+// of the clocks that date them. One written after it, or within the margin
+// of it, one with no LastModified, and one of a nested upload whose entry
+// was recorded by then, or within the margin of it, e didn't count, or may
+// not have, so its cut by them is booked as any is. A listing after that
+// entry was recorded that counted them all the same, by a release before
+// v0.55.0 or with that location unlisted, isn't told apart: that cut is
+// booked as deleted, which errs high.
 func (p *reconcilePlan) nestedCounted(e *AccrualEntry, nested []ListedNested) nestedCount {
 	var nc nestedCount
 	if len(nested) == 0 {
@@ -2034,7 +2047,8 @@ func (p *reconcilePlan) nestedCounted(e *AccrualEntry, nested []ListedNested) ne
 			since = p.recordedSince(at)
 			recorded[at] = since
 		}
-		if ok && !n.Written.IsZero() && n.Written.Before(measured) && !since.IsZero() && measured.Before(since) {
+		if ok && !n.Written.IsZero() && n.Written.Before(measured.Add(-reattributeMargin)) && !since.IsZero() &&
+			measured.Before(since.Add(-reattributeMargin)) {
 			nc.moved.Bytes += n.Bytes
 			nc.moved.Objects++
 			moved[n.Upload] = true
