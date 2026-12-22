@@ -254,10 +254,9 @@ var kmsPassingCodes = map[string]bool{
 
 // kmsAnswered reports whether err, a KMS request's, is KMS's answer about
 // the key, which another request gets too: one of kmsStandingCodes, or
-// another code of KMS's answered with a 4xx status, but 429, or, where no
-// status is known, a client fault, that isn't a throttle, a retryable code
-// of the SDK's, or one of kmsPassingCodes. errNoKeyARN, from what KMS
-// answered, is one too.
+// another code of KMS's answered 400, 403 or 404 that isn't a throttle, a
+// retryable code of the SDK's, or one of kmsPassingCodes. errNoKeyARN, from
+// what KMS answered, is one too.
 //
 // The #2697 review, round 7: nothing else is. Not a throttle, a 5xx, or
 // KMS's own fault (round 6), and not an error that holds no answer of KMS's
@@ -303,10 +302,16 @@ func (a kmsAnswer) stands() bool {
 		return true
 	case throttle, retryable, kmsPassingCodes[code], strings.HasPrefix(code, "XksProxy"):
 		return false
-	case a.status != 0:
-		return a.status >= 400 && a.status < 500 && a.status != http.StatusTooManyRequests
 	}
-	return a.api.ErrorFault() == smithy.FaultClient
+	// The #2697 review, round 8: an unlisted code stands only as KMS answers
+	// a request it rejects, refuses or finds nothing for. Any other 4xx, as
+	// a 408 or 409, or a proxy's code KMS doesn't use, may pass, as may a 5xx,
+	// and a code with no status known.
+	switch a.status {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
+		return true
+	}
+	return false
 }
 
 // kmsAnswers returns the API errors in err, each Unwrap() error and Unwrap()

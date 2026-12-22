@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
@@ -172,11 +173,13 @@ func TestPruneKeys_KeepsOnlyADefaultThatStands(t *testing.T) {
 	}
 }
 
-// TestKMSAnswered pins the #2697 review, rounds 6 and 7: only KMS's answer
+// TestKMSAnswered pins the #2697 review, rounds 6 to 8: only KMS's answer
 // about a key is kept for the run, by an allowlist both ways. A failure that
 // may pass isn't, nor is an error that holds no answer of KMS's: round 6
 // took any error that held no API error for KMS's answer, and any code it
-// didn't list, as ValidationException, for one that may pass.
+// didn't list, as ValidationException, for one that may pass. Round 7 took
+// an unlisted code answered with any 4xx but 429 for KMS's answer, a 408
+// too; only a 400, 403 or 404 is.
 func TestKMSAnswered(t *testing.T) {
 	api := func(code string) error { return &smithy.GenericAPIError{Code: code, Message: "cargoship-test 2697"} }
 	// of is code as the SDK returns it for a request of service's that got
@@ -202,9 +205,17 @@ func TestKMSAnswered(t *testing.T) {
 		{name: "an invalid alias name", err: api("InvalidAliasNameException"), want: true},
 		{name: "a custom key store's state", err: api("CustomKeyStoreInvalidStateException"), want: true},
 		{name: "an external key not found", err: api("XksKeyNotFoundException"), want: true},
-		{name: "an unlisted code KMS answered 4xx", err: of("KMS", "OptInRequired", http.StatusForbidden), want: true},
-		{name: "an unlisted client fault", err: &smithy.GenericAPIError{Code: "cargoship-test-2697",
-			Fault: smithy.FaultClient}, want: true},
+		{name: "an unlisted code KMS answered 403", err: of("KMS", "OptInRequired", http.StatusForbidden), want: true},
+		{name: "an unlisted code KMS answered 400", err: of("KMS", "cargoship-test-2697", http.StatusBadRequest),
+			want: true},
+		{name: "an unlisted code KMS answered 404", err: of("KMS", "cargoship-test-2697", http.StatusNotFound),
+			want: true},
+		// Round 8: any other 4xx may pass, as may a code with no status.
+		{name: "an unlisted code answered 408", err: of("KMS", "cargoship-test-2697", http.StatusRequestTimeout)},
+		{name: "an unlisted code answered 409", err: of("KMS", "cargoship-test-2697", http.StatusConflict)},
+		{name: "an unlisted code answered 410", err: of("KMS", "cargoship-test-2697", http.StatusGone)},
+		{name: "an unlisted client fault, no status", err: &smithy.GenericAPIError{Code: "cargoship-test-2697",
+			Fault: smithy.FaultClient}},
 		{name: "ours, from KMS's answer", err: fmt.Errorf("resolve: %w", errNoKeyARN), want: true},
 		{name: "throttled", err: api("ThrottlingException")},
 		{name: "throttled, past the retry quota", err: errors.Join(throttled,
@@ -311,4 +322,66 @@ func TestResolvePruneKey_AnUnnamedKeyIsKMSsAnswer(t *testing.T) {
 	assert.Empty(t, arn)
 	require.Error(t, why)
 	assert.ErrorIs(t, why, errNoKeyARN)
+}
+
+// TestPruneKeys_AnUnlistedCodeStandsOnlyAsKMSRejectsTheRequest pins the
+// #2697 review, round 8: a code kmsStandingCodes doesn't list is KMS's
+// answer about the key, kept for the run, only when KMS answered it 400,
+// 403 or 404. Round 7 took any 4xx but 429 for one: a 408, or a proxy's 4xx
+// with a code KMS doesn't use, refused every compaction under the
+// operator's own alias for the run.
+func TestPruneKeys_AnUnlistedCodeStandsOnlyAsKMSRejectsTheRequest(t *testing.T) {
+	const (
+		key   = "arn:aws:kms:us-east-1:123456789012:key/cargoship-test-2697"
+		other = "arn:aws:kms:us-east-1:123456789012:key/cargoship-test-2697-default"
+		alias = "alias/cargoship-test-2697"
+	)
+	for _, tc := range []struct {
+		name   string
+		status int
+		stands bool
+	}{
+		{name: "408", status: http.StatusRequestTimeout},
+		{name: "409", status: http.StatusConflict},
+		{name: "400", status: http.StatusBadRequest, stands: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked atomic.Int32
+			kmsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				asked.Add(1)
+				w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, `{"__type":"CargoshipTest2697Exception","message":"cargoship-test 2697"}`)
+			}))
+			t.Cleanup(kmsServer.Close)
+			client := kms.New(kms.Options{Region: "us-east-1", BaseEndpoint: aws.String(kmsServer.URL),
+				RetryMaxAttempts: 1, Credentials: aws.CredentialsProviderFunc(
+					func(context.Context) (aws.Credentials, error) {
+						return aws.Credentials{AccessKeyID: "cargoship-test", SecretAccessKey: "cargoship-test"}, nil
+					})})
+			k := newPruneKeys(&defaultAnswers{key: other}, client, "cargoship-test-bucket",
+				givenKey{name: alias, from: "--kms-key-id"})
+			for i, id := range []string{"20991231-0000000000026976", "20991231-0000000000026977"} {
+				ok, why, err := k.vouches(context.Background(), key, id)
+				assert.False(t, ok, "compaction %d", i)
+				if tc.stands {
+					require.NoError(t, err, "compaction %d", i)
+					assert.Contains(t, why, "the key --kms-key-id names, "+alias+", can't be resolved", "compaction %d", i)
+					assert.Contains(t, why, "CargoshipTest2697Exception", "compaction %d", i)
+					continue
+				}
+				assert.Empty(t, why, "compaction %d: no refusal of the key", i)
+				require.Error(t, err, "compaction %d", i)
+				assert.ErrorContains(t, err, "Run prune again once KMS answers", "compaction %d", i)
+				assert.ErrorContains(t, err, "CargoshipTest2697Exception", "compaction %d", i)
+			}
+			// DescribeKey, then GenerateDataKey, once a check, and once a run
+			// for KMS's answer.
+			want := int32(4)
+			if tc.stands {
+				want = 2
+			}
+			assert.Equal(t, want, asked.Load(), "requests to KMS")
+		})
+	}
 }
