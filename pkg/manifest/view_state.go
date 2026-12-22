@@ -21,15 +21,23 @@ import (
 // keeps which files those are (ancestorOf), and MarkCachedView judges them
 // again.
 //
+// The #2704 review, round 2, 3: nor readUnrooted, the verdict of HeldRooted's
+// listing that nothing of a manifest recording "/p" is under
+// /p/uploads/<id>/, so its keys are read under p, as a moved upload's are.
+// Kept, every read back took the view for moved, and no cycle listed there
+// again, so objects stored there since, by a resume of an upload before
+// #2132, were missed. Read back, the view is read held rooted, with the
+// other spelling of each key as the alternate, as v0.54.0 read it back, and
+// a cycle judges it again (refuseRootedChain, HeldRootedAt).
+//
 // FileEntry.unordered isn't kept: placeFiles sets it on the entry it places,
 // never on Files. Nor are UnstoredFiles: a merge reads them as entries with
 // no S3Key (withUnstored), which no key, and no depth, is read for.
 type viewState struct {
-	ReadUnrooted bool         `json:"read_unrooted,omitempty"`
-	Merged       bool         `json:"merged,omitempty"`
-	Compacted    bool         `json:"compacted,omitempty"`
-	Files        []fileState  `json:"files,omitempty"`
-	Chunks       []chunkState `json:"chunks,omitempty"`
+	Merged    bool         `json:"merged,omitempty"`
+	Compacted bool         `json:"compacted,omitempty"`
+	Files     []fileState  `json:"files,omitempty"`
+	Chunks    []chunkState `json:"chunks,omitempty"`
 }
 
 // fileState is what viewState keeps of the FileEntry at Index of Files.
@@ -98,7 +106,7 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 	if m == nil {
 		return nil, errors.New("manifest: view state: nil manifest")
 	}
-	s := viewState{ReadUnrooted: m.readUnrooted, Merged: m.merged, Compacted: m.compacted}
+	s := viewState{Merged: m.merged, Compacted: m.compacted}
 	for i := range m.Files {
 		f := &m.Files[i]
 		fs := fileState{Index: i, Path: f.Path, S3Key: f.S3Key, ChainDepth: f.chainDepth, FullKey: f.fullKey,
@@ -117,7 +125,7 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 			s.Chunks = append(s.Chunks, cs)
 		}
 	}
-	if !s.ReadUnrooted && !s.Merged && !s.Compacted && len(s.Files) == 0 && len(s.Chunks) == 0 {
+	if !s.Merged && !s.Compacted && len(s.Files) == 0 && len(s.Chunks) == 0 {
 		return nil, nil
 	}
 	data, err := json.Marshal(s)
@@ -172,7 +180,7 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 		}
 		prev = cs.Index
 	}
-	m.readUnrooted, m.merged, m.compacted = s.ReadUnrooted, s.Merged, s.Compacted
+	m.merged, m.compacted = s.Merged, s.Compacted
 	for _, fs := range s.Files {
 		f := &m.Files[fs.Index]
 		f.chainDepth, f.fullKey, f.cleanedKey = fs.ChainDepth, fs.FullKey, fs.CleanedKey

@@ -87,7 +87,7 @@ func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 	view.Chunks[1].writerVersion, view.Chunks[1].recordedIn = "2.0", entryPrefix{prefix: "q", set: true}
 
 	back := readBackView(t, view)
-	assert.True(t, back.readUnrooted)
+	assert.False(t, back.readUnrooted, "the #2704 review, round 2, 3: a listing's verdict, never kept")
 	assert.True(t, back.merged)
 	assert.True(t, back.compacted)
 	for i := range view.Files {
