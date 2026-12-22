@@ -36,13 +36,30 @@ type Baseline struct {
 	// afresh.
 	RootLinks map[string]string `json:"root_links,omitempty"`
 	// RepinFrom is the directory each pin such a config dropped pointed to,
-	// by watch path, kept until the path is pinned again (#2712). The cycle
-	// that pins it then compares the two, so a link repointed on the box,
-	// which a widening config lets the writer follow, is told from a first
-	// pin: it is logged at warn, naming both directories, and recorded in
-	// that cycle's heartbeat (SourceStatus.RepinnedFrom). An agent before
-	// v0.55.0 doesn't write it.
+	// by watch path, kept until the cycle that backs the path up next
+	// resolves it (#2712): one that pins the path again, or finds it a
+	// directory, no longer a link. That cycle compares the two, so a link
+	// repointed on the box, which a widening config lets the writer follow,
+	// is told from a first pin: a move is logged at warn, naming both
+	// directories, and kept in Repins. An agent before v0.55.0 doesn't write
+	// it.
 	RepinFrom map[string]string `json:"repin_from,omitempty"`
+	// Repins is each such move, by watch path, which the writer reports in
+	// every heartbeat (SourceStatus.RepinnedFrom) until it adopts a later
+	// config version (#2712). An agent before v0.55.0 doesn't write it.
+	Repins map[string]Repin `json:"repins,omitempty"`
+}
+
+// Repin is a move of a followed symbolic-link watch path that a changed
+// config with allow_scope_expansion let the writer make (#2712): From is the
+// directory the path was pinned to before that config dropped its pins, To
+// the directory the writer backs up now, the one it pinned the path to, or
+// the watch path itself once it is a directory, no longer a link. At is when
+// the writer found it.
+type Repin struct {
+	From string    `json:"from"`
+	To   string    `json:"to"`
+	At   time.Time `json:"at"`
 }
 
 // Bound reports whether the baseline's signature was bound to the writer and

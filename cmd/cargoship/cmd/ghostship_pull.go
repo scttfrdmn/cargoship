@@ -45,9 +45,12 @@ type adoptedConfig struct {
 	rootLinks rootLinks
 	adoptedAt time.Time
 	// repinFrom is the directories of the pins the config dropped (#2712),
-	// by watch path, until each path is pinned again (carryRootLinks), saved
-	// in the baseline with the pins.
+	// by watch path, until a cycle resolves each (carryRootLinks, takeRepin),
+	// and repins the moves those cycles found, which every heartbeat reports
+	// until the writer adopts a later config version (carryRepins). Both are
+	// saved in the baseline with the pins.
 	repinFrom rootLinks
+	repins    map[string]fleet.Repin
 }
 
 func (a *adoptedConfig) bound() bool { return a.signature.Bound() }
@@ -60,7 +63,7 @@ func (a *adoptedConfig) reference() *configReference {
 	}
 	ref := newConfigReference(a.cfg, a.raw, a.signature)
 	ref.rootLinks = a.rootLinks
-	ref.repinFrom = a.repinFrom
+	ref.repinFrom, ref.repins = a.repinFrom, a.repins
 	return ref
 }
 
@@ -77,9 +80,11 @@ type configReference struct {
 	bound  bool                    // signed in a format bound to the writer
 	// rootLinks are the pins recorded with it (#1359), which a config that
 	// replaces it carries over (carryRootLinks), and repinFrom the
-	// directories of the pins it dropped (#2712).
+	// directories of the pins it dropped, and repins the moves found since
+	// (#2712).
 	rootLinks rootLinks
 	repinFrom rootLinks
+	repins    map[string]fleet.Repin
 }
 
 func newConfigReference(cfg *launch.GhostShipConfig, raw []byte, sig fleet.ConfigSignature) *configReference {
@@ -152,7 +157,7 @@ func (p *configPuller) baseline() (ref *configReference, fallback *adoptedConfig
 	}
 	ref = newConfigReference(cfg, b.Config, b.Signature)
 	// #1359: the pins guard even when the config can't run.
-	ref.rootLinks, ref.repinFrom = b.RootLinks, b.RepinFrom
+	ref.rootLinks, ref.repinFrom, ref.repins = b.RootLinks, b.RepinFrom, b.Repins
 	if unverified { // err names the file
 		return ref, nil, unrunnableBaselineNote(adopted + ": " + err.Error()), nil
 	}
@@ -161,6 +166,7 @@ func (p *configPuller) baseline() (ref *configReference, fallback *adoptedConfig
 		return ref, nil, unrunnableBaselineNote(err.Error()), nil
 	}
 	fallback.rootLinks, fallback.repinFrom = carryRootLinks(b.RootLinks, b.RepinFrom, false, cfg)
+	fallback.repins = carryRepins(b.Repins, false, cfg)
 	fallback.adoptedAt = b.AdoptedAt
 	return ref, fallback, "", nil
 }
@@ -197,8 +203,9 @@ func (p *configPuller) pull(ctx context.Context, prev *configReference) (*adopte
 	}
 	// #1359: keep the pins of the config it replaces.
 	if prev != nil {
-		next.rootLinks, next.repinFrom = carryRootLinks(prev.rootLinks, prev.repinFrom,
-			fleet.ConfigDigest(next.raw) != prev.digest, next.cfg)
+		changed := fleet.ConfigDigest(next.raw) != prev.digest
+		next.rootLinks, next.repinFrom = carryRootLinks(prev.rootLinks, prev.repinFrom, changed, next.cfg)
+		next.repins = carryRepins(prev.repins, changed, next.cfg) // #2712
 	}
 	return next, nil
 }
@@ -262,7 +269,8 @@ func (p *configPuller) planAs(raw []byte, sig fleet.ConfigSignature, what string
 // with the same pins (#1359).
 func (p *configPuller) save(a, prev *adoptedConfig) error {
 	same := prev != nil && bytes.Equal(prev.raw, a.raw) && prev.signature == a.signature
-	if same && maps.Equal(prev.rootLinks, a.rootLinks) && maps.Equal(prev.repinFrom, a.repinFrom) {
+	if same && maps.Equal(prev.rootLinks, a.rootLinks) && maps.Equal(prev.repinFrom, a.repinFrom) &&
+		maps.EqualFunc(prev.repins, a.repins, sameRepin) {
 		return nil
 	}
 	switch {
@@ -346,7 +354,7 @@ func (p *configPuller) savePins(a *adoptedConfig) error {
 	return p.store.Save(fleet.Baseline{
 		Control: p.control(), WriterID: p.writerID, Version: a.cfg.Version,
 		Config: a.raw, Signature: a.signature, AdoptedAt: a.adoptedAt, RootLinks: a.rootLinks,
-		RepinFrom: a.repinFrom,
+		RepinFrom: a.repinFrom, Repins: a.repins,
 	}, p.pub)
 }
 

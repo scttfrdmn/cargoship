@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -145,6 +146,61 @@ func TestCarryRootLinks(t *testing.T) {
 			assert.Equal(t, tc.repin, repin)
 		})
 	}
+}
+
+// TestCarryRepins: a move of a followed link (#2712) is reported until the
+// writer adopts a later config version, which acknowledges it.
+func TestCarryRepins(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	prev := map[string]fleet.Repin{"/data/latest": {From: "/data/run-42", To: "/data/run-43", At: at}}
+	followed := launch.WatchPath{Path: "/data/latest", FollowRootSymlink: true}
+	for _, tc := range []struct {
+		name    string
+		prev    map[string]fleet.Repin
+		changed bool
+		next    *launch.GhostShipConfig
+		want    map[string]fleet.Repin
+	}{
+		{"the same config again keeps reporting it", prev, false, &launch.GhostShipConfig{WatchPaths: []launch.WatchPath{followed}}, prev},
+		{"a later config version acknowledges it", prev, true, &launch.GhostShipConfig{WatchPaths: []launch.WatchPath{followed}}, nil},
+		{"a path no longer followed drops it", prev, false,
+			&launch.GhostShipConfig{WatchPaths: []launch.WatchPath{{Path: "/data/latest"}}}, map[string]fleet.Repin{}},
+		{"none", nil, false, &launch.GhostShipConfig{WatchPaths: []launch.WatchPath{followed}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, carryRepins(tc.prev, tc.changed, tc.next))
+		})
+	}
+}
+
+// TestTakeRepin: a cycle that backs a path up resolves its dropped pin
+// (#2712), recording a move to another directory, and undo puts both back.
+func TestTakeRepin(t *testing.T) {
+	now := time.Date(2026, 12, 2, 3, 4, 5, 0, time.UTC)
+	var none *adoptedConfig
+	from, ok, undo := none.takeRepin("/data/latest", "/data/run-43", now)
+	assert.False(t, ok)
+	assert.Empty(t, from)
+	undo()
+	assert.Nil(t, none.repinOf("/data/latest"))
+
+	a := &adoptedConfig{repinFrom: rootLinks{"/data/latest": "/data/run-42"}}
+	from, ok, undo = a.takeRepin("/data/latest", "/data/run-43", now)
+	assert.True(t, ok)
+	assert.Equal(t, "/data/run-42", from)
+	assert.Empty(t, a.repinFrom, "resolved")
+	assert.Equal(t, &fleet.Repin{From: "/data/run-42", To: "/data/run-43", At: now}, a.repinOf("/data/latest"))
+	undo()
+	assert.Equal(t, rootLinks{"/data/latest": "/data/run-42"}, a.repinFrom)
+	assert.Nil(t, a.repinOf("/data/latest"))
+
+	_, ok, _ = a.takeRepin("/data/latest", "/data/run-42", now)
+	assert.True(t, ok)
+	assert.Empty(t, a.repinFrom, "a re-pin to the same directory resolves it too")
+	assert.Nil(t, a.repinOf("/data/latest"), "and is no move")
+
+	_, ok, _ = a.takeRepin("/data/latest", "/data/run-43", now)
+	assert.False(t, ok, "once resolved, the path's next pin is a first pin")
 }
 
 // TestBuildRunPlan_FollowRootSymlink: the config's per-path opt-in reaches the

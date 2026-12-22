@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -47,6 +48,31 @@ func (f *fleetPull) repinFromOf(t *testing.T, writerID string) map[string]string
 	return b.RepinFrom
 }
 
+// repinsOf is the moves saved in writerID's baseline (#2712), by watch path.
+func (f *fleetPull) repinsOf(t *testing.T, writerID string) map[string]fleet.Repin {
+	t.Helper()
+	var b struct {
+		Repins map[string]fleet.Repin `json:"repins"`
+	}
+	require.NoError(t, json.Unmarshal(f.savedBaseline(t, writerID), &b))
+	return b.Repins
+}
+
+// monitorWarns runs fleet monitor --once over the fleet at the bucket root,
+// where the agent's writers keep their data, and returns its warned-writer
+// line, or "" when it passed.
+func (f *fleetPull) monitorWarns(t *testing.T) string {
+	t.Helper()
+	out, err := f.e.monitorOnce(t, "s3://"+f.e.bucket, "--threshold", "1h")
+	line := logLine(out, "writer warned: its last cycle worked around a problem without failing")
+	if line == "" {
+		require.NoError(t, err, out)
+		return ""
+	}
+	require.Error(t, err, "fleet monitor --once passed a warned writer:\n%s", out)
+	return line
+}
+
 // hasAttr reports whether line, slog's text, has the attribute key=value,
 // with value quoted or not, as the handler writes it.
 func hasAttr(line, key, value string) bool {
@@ -67,6 +93,7 @@ const (
 	repinElsewhere = "re-pinned a symbolic-link watch path to another directory"
 	repinSame      = "re-pinned a symbolic-link watch path to the directory it was pinned to before"
 	firstPin       = "pinned a symbolic-link watch path to its directory"
+	nowADirectory  = "a symbolic-link watch path is now a directory, not a link"
 )
 
 // TestGhostshipRun_ARepinToAnotherDirectoryIsWarnedAndRecorded pins #2712.
@@ -75,8 +102,10 @@ const (
 // followed at the next such config, logged at info as a first pin, and the
 // heartbeat said nothing. Now the cycle that pins it to another directory
 // logs it at warn, naming both, and its heartbeat source entry records both
-// (repinned_from, repinned_to) and warns. The next cycle's doesn't. A re-pin
-// to the same directory stays at info, and records nothing.
+// (repinned_from, repinned_to), when (repinned_at), and warns. The review:
+// so does every heartbeat after it, until the writer adopts a later config
+// version, so a fleet monitor that samples a later one still alerts. A
+// re-pin to the same directory stays at info, and records nothing.
 func TestGhostshipRun_ARepinToAnotherDirectoryIsWarnedAndRecorded(t *testing.T) {
 	f := newFleetPull(t)
 	latest, run42, run43 := linkedRuns(t)
@@ -108,17 +137,38 @@ func TestGhostshipRun_ARepinToAnotherDirectoryIsWarnedAndRecorded(t *testing.T) 
 	warning, _ := src["warning"].(string)
 	assert.Contains(t, warning, "now pinned to "+run43+", not "+run42)
 	assert.Contains(t, warning, "allow_scope_expansion")
+	assert.NotEmpty(t, src["repinned_at"])
+	assert.Equal(t, run43, f.repinsOf(t, "w1")[latest].To)
 
-	// The next cycle re-pins nothing, so its heartbeat records nothing.
+	// The next cycle, a restart under the same config, re-pins nothing, and
+	// its heartbeat still reports the move, as found, so a fleet monitor that
+	// samples it alerts (#2712 review).
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	assert.Empty(t, logLine(out, repinElsewhere), out)
+	later := f.heartbeatSource(t, "w1")
+	assert.Equal(t, run42, later["repinned_from"])
+	assert.Equal(t, run43, later["repinned_to"])
+	assert.Equal(t, src["repinned_at"], later["repinned_at"], "dated when the writer found it")
+	assert.Equal(t, warning, later["warning"])
+	line = f.monitorWarns(t)
+	require.NotEmpty(t, line, "fleet monitor sampled a later heartbeat and didn't warn")
+	assert.Contains(t, line, "now pinned to "+run43+", not "+run42)
+
+	// A later config version acknowledges it.
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 3, "", latest, true))
 	out, err = f.runOnce(t, "w1")
 	require.NoError(t, err, out)
 	src = f.heartbeatSource(t, "w1")
 	assert.NotContains(t, src, "repinned_from")
 	assert.NotContains(t, src, "repinned_to")
+	assert.NotContains(t, src, "repinned_at")
 	assert.NotContains(t, src, "warning")
+	assert.Empty(t, f.repinsOf(t, "w1"))
+	assert.Empty(t, f.monitorWarns(t))
 
 	// A re-pin to the directory it was pinned to stays at info.
-	f.publish(t, "w1", "w1", f.linkConfig("w1", 3, "allow_scope_expansion: true\n", latest, true))
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 4, "allow_scope_expansion: true\n", latest, true))
 	out, err = f.runOnce(t, "w1")
 	require.NoError(t, err, out)
 	line = logLine(out, repinSame)
@@ -161,4 +211,65 @@ func TestGhostshipRun_ADroppedPinIsComparedAfterARestart(t *testing.T) {
 	assert.Equal(t, run42, src["repinned_from"])
 	assert.Equal(t, run43, src["repinned_to"])
 	assert.Empty(t, f.repinFromOf(t, "w1"))
+}
+
+// TestGhostshipRun_ALinkThatBecameADirectoryIsWarnedAndResolved pins the
+// #2712 review. A followed link that is a directory once a widening config
+// dropped its pin was backed up as one silently, and the dropped pin stayed in
+// the baseline. Months on, when the path was a link again, its pin was
+// compared with that stale one and reported a move that had long been
+// resolved. Now the cycle that finds the directory warns, naming the
+// directory the link was pinned to, every heartbeat reports it until a later
+// config version, and the dropped pin is resolved.
+func TestGhostshipRun_ALinkThatBecameADirectoryIsWarnedAndResolved(t *testing.T) {
+	f := newFleetPull(t)
+	latest, run42, run43 := linkedRuns(t)
+
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 1, "", latest, true))
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+
+	// The link is replaced by a directory, and a widening config follows.
+	require.NoError(t, os.Remove(latest))
+	require.NoError(t, os.Mkdir(latest, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(latest, "local.txt"), []byte("cargoship-test 2712 local\n"), 0o600))
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 2, "allow_scope_expansion: true\n", latest, true))
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	line := logLine(out, nowADirectory)
+	assert.NotEmpty(t, line, "the directory is named as a move:\n%s", out) // and the test goes on to the next pin
+	assert.Contains(t, line, "level=WARN")
+	assert.True(t, hasAttr(line, "previous_directory", run42), line)
+	assert.Empty(t, f.repinFromOf(t, "w1"), "the dropped pin is resolved")
+	assert.Empty(t, f.rootLinksOf(t, "w1"), "a directory has no pin")
+	src := f.heartbeatSource(t, "w1")
+	assert.Equal(t, run42, src["repinned_from"])
+	assert.Equal(t, latest, src["repinned_to"])
+	warning, _ := src["warning"].(string)
+	assert.Contains(t, warning, "now a directory, not a symbolic link to "+run42)
+
+	// A later sample still warns, until a later config version.
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	assert.Empty(t, logLine(out, nowADirectory), "found once")
+	assert.Contains(t, f.monitorWarns(t), "now a directory")
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 3, "", latest, true))
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	assert.NotContains(t, f.heartbeatSource(t, "w1"), "repinned_from")
+	assert.Empty(t, f.monitorWarns(t))
+
+	// Months on the path is a link again: its pin is a first pin, compared
+	// with nothing stale, and nothing alerts.
+	require.NoError(t, os.RemoveAll(latest))
+	require.NoError(t, os.Symlink(run43, latest))
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	assert.NotEmpty(t, logLine(out, firstPin), out)
+	assert.Empty(t, logLine(out, repinElsewhere), "a resolved pin isn't compared again:\n%s", out)
+	src = f.heartbeatSource(t, "w1")
+	assert.NotContains(t, src, "repinned_from")
+	assert.NotContains(t, src, "warning")
+	assert.Empty(t, f.monitorWarns(t))
+	assert.Equal(t, map[string]string{latest: run43}, f.rootLinksOf(t, "w1"))
 }

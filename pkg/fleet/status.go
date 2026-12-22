@@ -152,18 +152,23 @@ type SourceStatus struct {
 	// couldn't be confirmed; its scan found far fewer files than before
 	// (#1639); or its version mixes the dataset's transfer modes, so `dataset
 	// prune` refuses the dataset (#1854), which a failed cycle whose manifest
-	// may be stored (#1622) says too; or its watch path's symbolic link was
-	// pinned to another directory than before (RepinnedFrom, #2712). Empty
-	// when there was none.
+	// may be stored (#1622) says too; or its watch path, a followed symbolic
+	// link, moved to another directory than before (RepinnedFrom, #2712).
+	// Empty when there was none.
 	Warning string `json:"warning,omitempty"`
-	// RepinnedFrom is set by the cycle that pinned the watch path, a followed
-	// symbolic link, to another directory than the one it was pinned to
-	// before a changed config with allow_scope_expansion dropped its pins
-	// (#2712): that directory. RepinnedTo is the one it is pinned to now.
-	// That cycle's Warning says so too. A re-pin to the same directory, and
-	// a first pin, set neither. An agent before v0.55.0 doesn't write them.
-	RepinnedFrom string `json:"repinned_from,omitempty"`
-	RepinnedTo   string `json:"repinned_to,omitempty"`
+	// RepinnedFrom is the directory the watch path, a followed symbolic link,
+	// was pinned to before a changed config with allow_scope_expansion
+	// dropped its pins, when the writer has since backed up another one
+	// (#2712). RepinnedTo is that one: the directory it pinned the path to,
+	// or the watch path itself once it is a directory, no longer a link.
+	// RepinnedAt is when the writer found the move. Every heartbeat carries
+	// them, and a Warning that says so, until the writer adopts a later config
+	// version, so a monitor that samples any of them sees it. A re-pin to the
+	// same directory, and a first pin, set none. An agent before v0.55.0
+	// doesn't write them.
+	RepinnedFrom string    `json:"repinned_from,omitempty"`
+	RepinnedTo   string    `json:"repinned_to,omitempty"`
+	RepinnedAt   time.Time `json:"repinned_at,omitzero"`
 	// Note is a standing condition of the source's last cycle that the
 	// operator should know of but needs no action now (#2016 review): its
 	// manifest cache entry, written before v0.52.0, records no chain, which

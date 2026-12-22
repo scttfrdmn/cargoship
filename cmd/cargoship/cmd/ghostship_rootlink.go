@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/launch"
 )
 
@@ -367,11 +369,11 @@ func rootLinkTarget(path string) string {
 // is how an operator lets a writer follow a link that moved.
 //
 // #2712: repin is the directories of the pins such a config dropped, by
-// watch path, which the cycle that pins the path again compares with the
-// directory it pins: a link repointed on the box was adopted at the next
-// widening config, logged as a first pin. prevRepin is the ones prev's
-// config kept, which carry over until the path is pinned again, for next's
-// watch paths that still follow a link.
+// watch path, which the next cycle that backs the path up compares with the
+// directory it backs up (takeRepin): a link repointed on the box was adopted
+// at the next widening config, logged as a first pin. prevRepin is the ones
+// prev's config kept, which carry over until a cycle resolves them, for
+// next's watch paths that still follow a link.
 func carryRootLinks(prev, prevRepin rootLinks, changed bool, next *launch.GhostShipConfig) (pins, repin rootLinks) {
 	pins, repin = rootLinks{}, rootLinks{}
 	drop := changed && next.AllowScopeExpansion
@@ -392,4 +394,81 @@ func carryRootLinks(prev, prevRepin rootLinks, changed bool, next *launch.GhostS
 		}
 	}
 	return pins, repin
+}
+
+// carryRepins returns the moves of followed links (#2712) a writer keeps
+// reporting when it adopts next in place of the config whose moves are prev:
+// those of next's followed watch paths when next is the same config again,
+// as on a restart, and none when changed reports another one. A later config
+// version acknowledges them: the operator who publishes one has had every
+// heartbeat since the move to see it in. A move found under that version
+// (takeRepin) is reported until the one after it.
+func carryRepins(prev map[string]fleet.Repin, changed bool, next *launch.GhostShipConfig) map[string]fleet.Repin {
+	if changed || len(prev) == 0 {
+		return nil
+	}
+	repins := map[string]fleet.Repin{}
+	for _, wp := range next.WatchPaths {
+		if r, ok := prev[wp.Path]; ok && wp.FollowRootSymlink {
+			repins[wp.Path] = r
+		}
+	}
+	return repins
+}
+
+// sameRepin reports whether a and b record one move.
+func sameRepin(a, b fleet.Repin) bool { return a.From == b.From && a.To == b.To && a.At.Equal(b.At) }
+
+// takeRepin resolves the pin a widening config dropped of watch path src
+// (#2712), if a has one, once a cycle backs src up as dir: the directory it
+// pins the path to, or src itself, a directory, no longer a link. from is
+// that pin's directory, and ok whether there was one. A move to another
+// directory is recorded in a.repins at now, which every heartbeat then
+// reports until the writer adopts a later config version (carryRepins).
+// undo puts a's records back as they were, for a cycle that can't save them.
+// A nil a, a writer that runs a local config, has none.
+func (a *adoptedConfig) takeRepin(src, dir string, now time.Time) (from string, ok bool, undo func()) {
+	if a == nil {
+		return "", false, func() {}
+	}
+	if from, ok = a.repinFrom[src]; !ok {
+		return "", false, func() {}
+	}
+	prev, had := a.repins[src]
+	delete(a.repinFrom, src)
+	moved := from != dir
+	if moved {
+		if a.repins == nil {
+			a.repins = map[string]fleet.Repin{}
+		}
+		a.repins[src] = fleet.Repin{From: from, To: dir, At: now.UTC().Round(0)}
+	}
+	return from, true, func() {
+		a.repinFrom[src] = from
+		switch {
+		case had:
+			a.repins[src] = prev
+		case moved:
+			delete(a.repins, src)
+		}
+	}
+}
+
+// repinOf is the move of watch path src that a's heartbeats report (#2712),
+// or nil.
+func (a *adoptedConfig) repinOf(src string) *fleet.Repin {
+	if a == nil {
+		return nil
+	}
+	r, ok := a.repins[src]
+	if !ok {
+		return nil
+	}
+	return &r
+}
+
+// isDirectory reports whether path is a directory itself, not a link to one.
+func isDirectory(path string) bool {
+	st, err := os.Lstat(path)
+	return err == nil && st.IsDir()
 }

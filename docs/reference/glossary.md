@@ -356,9 +356,11 @@ when the upload completes.
 agent's first cycle, kept in the [baseline](#baseline) as `root_links`. Once the
 link points anywhere else, the agent refuses that path, until a config version
 that sets `allow_scope_expansion: true` lets it pin afresh. The baseline keeps
-the dropped pin as `repin_from` until then, and a new pin of another directory is
-logged at WARN and put in that cycle's heartbeat as `repinned_from` and
-`repinned_to`, with a warning (#2712).
+the dropped pin as `repin_from` until the next cycle that backs the path up. That
+cycle logs a move at WARN: a pin of another directory, or a path that is now a
+directory, not a link. The move is kept in the baseline as `repins`, and every
+heartbeat reports it as `repinned_from`, `repinned_to` and `repinned_at`, with a
+warning, until the writer adopts a later config version (#2712).
 
 <a id="pinned-watch-root"></a>**Pinned watch root** — The directory a fleet watch
 path is held to. For a path set with `follow_root_symlink`, it is the
