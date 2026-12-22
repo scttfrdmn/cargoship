@@ -193,8 +193,12 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 				if change != "" {
 					touchFile(t, src, "a.txt", change, time.Now().Add(-time.Hour))
 				}
-				out, err := runGhostship(t, append([]string{"run", src, "s3://" + e.bucket + "/ro", "--writer-id", "w1",
-					"--once", "--ignore-budget", "--region", testRegion, "--manifest-cache-dir", cache}, tc.args...)...)
+				args := []string{"run", src, "s3://" + e.bucket + "/ro", "--writer-id", "w1", "--once", "--ignore-budget",
+					"--region", testRegion}
+				if tc.args == nil {
+					args = append(args, "--manifest-cache-dir", cache) // #2630: refused with --no-manifest-cache
+				}
+				out, err := runGhostship(t, append(args, tc.args...)...)
 				require.NoError(t, err, out)
 				t.Log(out)
 				st, found, err := fleet.ReadWriterStatus(context.Background(), e.s3, e.bucket, prefix)
