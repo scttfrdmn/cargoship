@@ -1707,9 +1707,12 @@ Examples:
 			// at a prompt still ends the process at once.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := pipe.Run(runCtx, absPath)
-			stopSignals()
+			// #2710: the handler is held until the run's cost is recorded,
+			// below (holdSignals). A run that saw the signal's cancellation
+			// finds it caught now: the handler records it first.
 			sig := caughtSignal()
 			if interruptedRun(sig, result, err) {
+				stopSignals()
 				if metricsCollector != nil {
 					metricsCollector.RecordUploadError(ctx, pipelineConfig.UploadID, "interrupted", "pipeline")
 				}
@@ -1723,6 +1726,11 @@ Examples:
 				// failed on its own, and that failure is reported (#2038 review).
 				warnRunSignal(cmd.ErrOrStderr(), sig, pipelineConfig.UploadID, result, err)
 			}
+			runErr := err
+			releaseSignals := holdSignals(caughtSignal, stopSignals, sig, func(late os.Signal) {
+				warnRunSignal(cmd.ErrOrStderr(), late, pipelineConfig.UploadID, result, runErr)
+			})
+			defer releaseSignals()
 			if err != nil {
 				// Record error metrics if enabled. result may be nil when the
 				// pipeline fails before producing one (e.g. stage startup), so
@@ -1817,6 +1825,9 @@ Examples:
 			} else if budgetStoreExists() {
 				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored, nil, run)
 			}
+			// #2710: recorded, so a signal from here on has its default
+			// handling again, and one caught since the run is said.
+			releaseSignals()
 
 			// #2213: a DVC step that was asked for and failed fails the run
 			// (exit 1) once the rest is done, with the upload kept. It only

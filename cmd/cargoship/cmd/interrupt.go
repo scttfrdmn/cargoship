@@ -50,6 +50,29 @@ func warnSignalOnFailure(w io.Writer, sig os.Signal, what string) {
 		signalName(sig), what)
 }
 
+// holdSignals keeps a run's signal handler, whose caught and stop
+// signalHandler returned, past the run that didn't stop for a signal, until
+// what follows it records the run's cost (#2710). The handler was stopped as
+// the run ended, so a signal between that and the record had its default
+// handling, which ended the process, and the run's cost went unrecorded.
+// said is the signal the run's end said (warnRunSignal), nil if none. The
+// returned release stops the handler, and then says, with say, a signal it
+// caught that wasn't said. It does so once, however often it is called, so
+// a caller defers it as well, for the returns before the record.
+func holdSignals(caught func() os.Signal, stop func(), said os.Signal, say func(os.Signal)) (release func()) {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			stop()
+			// caught reports the first signal only, so one said is the one
+			// caught.
+			if sig := caught(); sig != nil && said == nil {
+				say(sig)
+			}
+		})
+	}
+}
+
 // warnRunSignal warns on w of sig, which reached the run of upload id, ended
 // with result and err, without stopping it (interruptedRun): after the upload
 // completed, which stands, or as the run failed on its own.

@@ -826,8 +826,13 @@ version instead.
 			// shutdown killed it mid-run and saved nothing.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := pipe.Run(runCtx, absPath)
-			stopSignals()
-			if sig := caughtSignal(); interruptedRun(sig, result, err) {
+			// #2710: the handler is held until the run's cost is recorded,
+			// below, or what a refused version leaves is (holdSignals). A
+			// run that saw the signal's cancellation finds it caught now:
+			// the handler records it first.
+			sig := caughtSignal()
+			if interruptedRun(sig, result, err) {
+				stopSignals()
 				// #2314 review: resumable only when the run saved a state. One
 				// stopped before its first write (with no result: the upload
 				// ID check's listing) saved none.
@@ -839,6 +844,11 @@ version instead.
 				// review), as upload says it.
 				warnRunSignal(cmd.ErrOrStderr(), sig, pipelineConfig.UploadID, result, err)
 			}
+			runErr := err
+			releaseSignals := holdSignals(caughtSignal, stopSignals, sig, func(late os.Signal) {
+				warnRunSignal(cmd.ErrOrStderr(), late, pipelineConfig.UploadID, result, runErr)
+			})
+			defer releaseSignals()
 			if err != nil {
 				return fmt.Errorf("sync failed: %w", err)
 			}
@@ -865,6 +875,9 @@ version instead.
 					StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects()}},
 				location: cost.UploadLocation(bucket, prefix),
 			})
+			// #2710: recorded, so a signal from here on has its default
+			// handling again, and one caught since the run is said.
+			releaseSignals()
 
 			// Success summary
 			if !quiet {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"time"
 
@@ -233,9 +234,11 @@ Each state file contains upload progress, configuration, and file hashes.
 			// context nothing cancelled, so a signal killed it mid-run.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := pipe.Run(runCtx, state.SourceDir)
-			stopSignals()
+			// #2710: the handler is held until the run's cost is recorded,
+			// below (holdSignals), as upload's is.
 			sig := caughtSignal()
 			if interruptedRun(sig, result, err) {
+				stopSignals()
 				return &resumeInterruptedError{&InterruptedError{Signal: sig, UploadID: state.UploadID}, flags}
 			}
 			if sig != nil {
@@ -243,6 +246,11 @@ Each state file contains upload progress, configuration, and file hashes.
 				// (#2038 review), as upload says it.
 				warnRunSignal(cmd.ErrOrStderr(), sig, state.UploadID, result, err)
 			}
+			runErr := err
+			releaseSignals := holdSignals(caughtSignal, stopSignals, sig, func(late os.Signal) {
+				warnRunSignal(cmd.ErrOrStderr(), late, state.UploadID, result, runErr)
+			})
+			defer releaseSignals()
 			if err != nil {
 				return fmt.Errorf("resume failed: %w", err)
 			}
@@ -284,6 +292,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				usage: uploadClassUsage(state.StorageClass, result, bytes, stored), tags: tags,
 				location: cost.UploadLocation(state.Bucket, state.Prefix), resumed: resumedRunOf(state, result),
 			}, result)
+			releaseSignals() // #2710: recorded
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			// #2312: the copies a direct upload before v0.44.0 left, which it kept.
 			printLegacyKept(cmd.OutOrStdout(), result.LegacyKept)

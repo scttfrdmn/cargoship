@@ -212,12 +212,21 @@ Examples:
 			// killed it mid-run and left the extraction directory behind.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := migrator.Migrate(runCtx, req)
-			stopSignals()
-			if sig := caughtSignal(); stoppedBySignal(sig, err) {
+			// #2710: the handler is held until what the migration stored is
+			// recorded, below (holdSignals), as upload's is. A migration
+			// that saw the signal's cancellation finds it caught now.
+			sig := caughtSignal()
+			if stoppedBySignal(sig, err) {
+				stopSignals()
 				return newMigrateInterruptedError(sig, err)
 			} else if sig != nil {
 				warnMigrateSignal(cmd.ErrOrStderr(), sig, result, err)
 			}
+			migrateErr := err
+			releaseSignals := holdSignals(caughtSignal, stopSignals, sig, func(late os.Signal) {
+				warnMigrateSignal(cmd.ErrOrStderr(), late, result, migrateErr)
+			})
+			defer releaseSignals()
 			if u := unconfirmedMigration(err, destBucket, destPrefix); u != nil {
 				return u // #2314 review
 			}
@@ -240,6 +249,7 @@ Examples:
 					location: cost.UploadLocation(destBucket, destPrefix),
 				})
 			}
+			releaseSignals() // #2710: recorded
 
 			// Display result
 			if !quiet {
