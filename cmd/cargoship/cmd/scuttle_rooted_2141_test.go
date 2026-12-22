@@ -328,32 +328,28 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": manifestAsNaming("A", "/p")},
 			want: []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots, but " +
 				"objects there shaped as an upload's own aren't named by the manifest of another upload stored there " +
-				"(s3://b//p/uploads/V/manifest.json, of upload A)", "(s3://b/" + chunk + ")",
-				// #2713 review: the way forward deletes only the objects the
-				// manifest doesn't show A's, by their keys, and leaves the
-				// manifest and what it names: a scuttle of the root deleted A's.
-				"delete only the objects it doesn't show its upload's, one at a time, first (which records nothing in the " +
-					"budget store: this scuttle closes the upload's entry after it): " + deleteKey(chunk),
-				"Don't scuttle or delete anything else there: s3://b//p/uploads/V/manifest.json, of upload A, and the objects " +
-					"it names at the size and checksum it records, belong to that upload, so leave them in place",
-				"Then scuttle this prefix again"},
-			notWant: []string{"s3://b//p/uploads/V/manifest.json)", scuttleV, "Tell whose"}},
+				"(s3://b//p/uploads/V/manifest.json, of upload A)", "(s3://b/" + chunk + ", which no other upload's manifest there names)",
+				// #2713 review: the way forward deletes nothing there: a
+				// scuttle of the root deleted A's copy, and a delete of an
+				// object held can delete one of it.
+				checkV("manifest.json")},
+			notWant: []string{"s3://b//p/uploads/V/manifest.json)", scuttleV, "delete-object"}},
 		{name: "a manifest that records p, and another upload's manifest under the rooted root that names one of two chunks",
 			sweep:  "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/shard-0/chunk-1.tar.zst", "/p/uploads/V/manifest.json.gz"},
 			bodies: withChunk(map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
 				"/p/uploads/V/manifest.json.gz": gzipped2667(t, manifestAs("A", "/p"))}),
 			want: []string{"aren't named by the manifest of another upload stored there (s3://b//p/uploads/V/manifest.json.gz, of upload A)",
-				"(s3://b//p/uploads/V/shard-0/chunk-1.tar.zst)", deleteKey("/p/uploads/V/shard-0/chunk-1.tar.zst"),
-				"s3://b//p/uploads/V/manifest.json.gz, of upload A, and the objects it names"},
-			notWant: []string{"s3://b/" + chunk, deleteKey(chunk), scuttleV}},
+				"(s3://b//p/uploads/V/shard-0/chunk-1.tar.zst, which no other upload's manifest there names)", checkV("manifest.json.gz")},
+			notWant: []string{"s3://b/" + chunk, "delete-object", scuttleV}},
 		{name: "a manifest that records p, and another upload's manifest under the rooted root that names a key of its own root",
 			sweep:  "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
 				"/p/uploads/V/manifest.json": manifestAsNaming("A", "/p", "uploads/A/shard-0/chunk-7.tar.zst")},
-			want:    []string{"aren't named by the manifest of another upload stored there", "(s3://b/" + chunk + ")", deleteKey(chunk)},
-			notWant: []string{scuttleV}},
+			want: []string{"aren't named by the manifest of another upload stored there",
+				"(s3://b/" + chunk + ", which no other upload's manifest there names)", checkV("manifest.json")},
+			notWant: []string{scuttleV, "delete-object"}},
 		{name: "a manifest that records p, and another upload's manifest under the rooted root that names all but another tool's object",
 			sweep:  "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/other-tool.bin", "/p/uploads/V/manifest.json"},
@@ -363,8 +359,8 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		// objects predictably. Another upload's manifest there that names
 		// V's chunk by the name A gives its first chunk, read as a copy there
 		// is (re-keyed to V), credited it to A, and the scuttle deleted V's
-		// manifest and closed V's entry. It is A's only at the size the
-		// listing shows and a checksum its bytes match.
+		// manifest and closed V's entry. Round 2: each object held is named
+		// with why, and no command deletes it, since it may be A's.
 		{name: "another upload's manifest under the rooted root that names V's chunk by its name, recording no checksum",
 			sweep:  "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
@@ -372,11 +368,8 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
 					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes))})},
 			want: []string{"aren't named by the manifest of another upload stored there (s3://b//p/uploads/V/manifest.json, of " +
-				"upload A), at the size the listing shows and a checksum their bytes match", "the manifest of upload A names s3://b/" +
-				chunk + ", but records no checksum of it", "(s3://b/" + chunk + ")", "Nothing was deleted",
-				// #2713 review: no command deletes it, since it may be A's.
-				"Tell whose s3://b/" + chunk + " is before you delete any: such a manifest names it, but nothing shows it is " +
-					"its upload's, and while it is there, this scuttle is refused"},
+				"upload A), at the size the listing shows", "(s3://b/" + chunk + ", which the manifest of upload A records no checksum of)",
+				"Nothing was deleted", checkV("manifest.json")},
 			notWant: []string{"delete-object", scuttleV},
 			notGot:  []string{chunk}},
 		{name: "another upload's manifest under the rooted root that names V's chunk by its name, at its size, with another checksum",
@@ -385,15 +378,17 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
 				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
 					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)), Checksum: otherSum})},
-			want:    []string{"at the size the listing shows and a checksum their bytes match", "(s3://b/" + chunk + ")", deleteKey(chunk)},
-			notWant: []string{"records no checksum", scuttleV}},
+			want: []string{"(s3://b/" + chunk + ", whose bytes don't match the checksum the manifest of upload A records)",
+				checkV("manifest.json")},
+			notWant: []string{"delete-object", scuttleV}},
 		{name: "another upload's manifest under the rooted root that names V's chunk by its name, at another size", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
 				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p",
 					manifest.ChunkEntry{S3Key: predictable, CompressedSize: int64(len(vBytes)) + 1, Checksum: vSum})},
-			want:    []string{"at the size the listing shows and a checksum their bytes match", "(s3://b/" + chunk + ")", deleteKey(chunk)},
-			notWant: []string{scuttleV},
+			want: []string{fmt.Sprintf("(s3://b/%s, which the manifest of upload A records at %d bytes, where S3 lists %d)", chunk,
+				len(vBytes)+1, len(vBytes)), checkV("manifest.json")},
+			notWant: []string{"delete-object", scuttleV},
 			notGot:  []string{chunk}},
 		{name: "another upload's manifest under the rooted root that names V's chunk by its name, at its size and checksum",
 			sweep:  "p/",
@@ -492,10 +487,15 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 	}
 }
 
-// deleteKey is the command a refusal names to delete the object at key in
-// bucket b alone (#2713 review).
-func deleteKey(key string) string {
-	return "aws s3api delete-object --bucket b --key " + shellArg(key)
+// checkV is how a refusal says to go on from objects held under upload V's
+// rooted root /p/uploads/V/ in bucket b, which holds upload A's manifest
+// there, named name (#2713 review): no scuttle of the root, and no delete
+// there by an object's key.
+func checkV(name string) string {
+	return "Check whose the objects held under s3://b//p/uploads/V/ are, and don't scuttle that root: it holds the manifest " +
+		"of another upload. If s3://b//p/uploads/V/" + name + ", of upload A, isn't a genuine upload's manifest, delete it. If it " +
+		"is, move that upload's copy out of s3://b//p/uploads/V/ first, its manifest and every object it names, held or not, " +
+		"for example to s3://b//p/uploads/A/, where its manifest names them as it records them. Then scuttle this prefix again"
 }
 
 // chunkBytes2713 is a chunk a copy of another upload stores under a rooted

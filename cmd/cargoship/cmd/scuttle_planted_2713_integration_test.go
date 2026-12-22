@@ -55,20 +55,24 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 		return []manifest.ChunkEntry{c}
 	}
 	otherSum := sha256.Sum256([]byte("cargoship-test 2713 other bytes"))
-	// #2713 review: the way forward deletes only what the manifest doesn't
-	// show A's, by its key, and never the root, which holds A's manifest.
-	strayDelete := "aws s3api delete-object --bucket " + shellArg(e.bucket) + " --key " + shellArg(chunk)
+	// #2713 review round 2: the way forward deletes nothing there, by a
+	// scuttle of the root or by an object's key, since either can delete a
+	// genuine copy of A: it says to check whose the objects are.
+	check := fmt.Sprintf("Check whose the objects held under s3://%[1]s/%[2]s are, and don't scuttle that root: it holds the "+
+		"manifest of another upload. If s3://%[1]s/%[2]s%[3]s, of upload A, isn't a genuine upload's manifest, delete it. If it "+
+		"is, move that upload's copy out of s3://%[1]s/%[2]s first, its manifest and every object it names, held or not",
+		e.bucket, root, manifest.ManifestFileName)
 	for _, plant := range []struct {
 		name   string
 		chunks []manifest.ChunkEntry
-		way    string // what the refusal names to do of the chunk
+		why    string // why the chunk is held
 	}{
-		{name: "naming nothing", way: strayDelete},
+		{name: "naming nothing", why: "which no other upload's manifest there names"},
 		{name: "naming V's chunk by its name, at its size", chunks: byName(manifest.ChunkEntry{CompressedSize: int64(len(vData))}),
-			way: "Tell whose s3://" + e.bucket + "/" + chunk + " is before you delete any"},
-		{name: "naming V's chunk by its name, at its size and another checksum",
-			chunks: byName(manifest.ChunkEntry{CompressedSize: int64(len(vData)), Checksum: hex.EncodeToString(otherSum[:])}),
-			way:    strayDelete},
+			why: "which the manifest of upload A records no checksum of"},
+		{name: "naming V's chunk by its name, at another size",
+			chunks: byName(manifest.ChunkEntry{CompressedSize: int64(len(vData)) + 1, Checksum: hex.EncodeToString(otherSum[:])}),
+			why:    fmt.Sprintf("which the manifest of upload A records at %d bytes, where S3 lists %d", len(vData)+1, len(vData))},
 	} {
 		planted, err := (&manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "A", Bucket: e.bucket, Prefix: "/" + prefix,
 			SourcePath: "/src", ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256, TotalChunks: len(plant.chunks),
@@ -86,15 +90,12 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 			assert.Contains(t, err.Error(), fmt.Sprintf("upload %s, whose manifest records the prefix %q and names nothing under "+
 				"its rooted roots, but objects there shaped as an upload's own aren't named by the manifest of another upload "+
 				"stored there (s3://%s/%s%s, of upload A)", id, prefix, e.bucket, root, manifest.ManifestFileName), "%s %v", plant.name, args)
-			assert.Contains(t, err.Error(), "(s3://"+e.bucket+"/"+chunk+")", "%s %v: it names the chunk", plant.name, args)
+			assert.Contains(t, err.Error(), "(s3://"+e.bucket+"/"+chunk+", "+plant.why+")", "%s %v: it names the chunk, and why",
+				plant.name, args)
 			assert.Contains(t, err.Error(), "Nothing was deleted", "%s %v", plant.name, args)
-			assert.Contains(t, err.Error(), plant.way, "%s %v", plant.name, args)
-			assert.Contains(t, err.Error(), "Don't scuttle or delete anything else there: s3://"+e.bucket+"/"+root+
-				manifest.ManifestFileName+", of upload A", "%s %v", plant.name, args)
+			assert.Contains(t, err.Error(), check, "%s %v", plant.name, args)
 			assert.NotContains(t, err.Error(), "--prefix "+shellArg(root), "%s %v: the root isn't named to scuttle", plant.name, args)
-			if plant.way != strayDelete {
-				assert.NotContains(t, err.Error(), "delete-object", "%s %v: nothing shows whose the chunk is", plant.name, args)
-			}
+			assert.NotContains(t, err.Error(), "delete-object", "%s %v: no command deletes an object there", plant.name, args)
 			assert.Equal(t, manifests, e.keysUnder(t, prefix, id), "%s %v: V's manifest is kept", plant.name, args)
 			assert.ElementsMatch(t, rooted, e.keys(t, strings.TrimSuffix(root, "/")), "%s %v: and what is under the rooted root",
 				plant.name, args)

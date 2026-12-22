@@ -165,12 +165,15 @@ bytes have to match a checksum the manifest records: a chunk's, or each of its f
 object to compare. An object the manifest records no checksum of, or that can't be
 read, refuses the scuttle too, and the refusal says why. Someone who may store objects
 under `p` but not list or read them can't give that evidence. Someone who may also read
-them can. For such a root the refusal doesn't name a scuttle of the root, which would
-delete the other upload's manifest and objects too. It names an
-`aws s3api delete-object` command for each object the manifest doesn't show is its
-upload's, and says to leave the manifest and the objects it names in place. An object
-the manifest names but can't prove gets no command: the refusal asks you to find out
-whose it is first. A manifest there that records the upload's own ID shows the
+them can. For such a root, the refusal names each object it holds and why: the manifest doesn't
+name it, or records another size, ETag or checksum, or records no checksum. It gives no
+command that deletes anything there. A scuttle of the root would delete the other
+upload's manifest and copy too, and an object can be that copy's even when its ETag
+differs, since a copy or SSE-KMS gives the same bytes a new ETag. Instead, the
+refusal tells you to check whose the objects are. If the manifest isn't a genuine
+upload's, delete it and scuttle again. If it is, move that upload's copy (its manifest
+and every object it names) out of the root first, for example to that upload's own
+root, and scuttle again. A manifest there that records the upload's own ID shows the
 objects its own, and a partial manifest or a prune's backup there shows nothing.
 Anyone who may store objects under `p` can store a manifest again that records `p`
 ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)).
