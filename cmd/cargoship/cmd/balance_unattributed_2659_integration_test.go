@@ -88,6 +88,8 @@ func TestBalance_RefusesACompactedVersionWithAnEntryItCantAttribute(t *testing.T
 
 	for _, args := range [][]string{{"--execute", "--yes"}, {"--dry-run"}} {
 		out, err := e.balance(t, prefix, v2, nil, append(args, "--threshold", "1.5")...)
+		// The review of #2665, round 4: told by the backup prune keeps.
+		assert.Contains(t, out, "dataset prune compacted "+v2+" (its backup is s3://")
 		_, gone := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(legacy)})
 		assert.NoError(t, gone, "%v: v1's chunk is where it was:\n%s", args, out)
 		after := e.manifestOf(t, prefix, v2)

@@ -186,9 +186,14 @@ type Manifest struct {
 
 	// merged is whether MergeChain merged the manifest from a chain whose
 	// older versions it holds an entry of, so it lists another upload's
-	// entries (EntryOwners). Not serialized: a compaction stored of it
-	// records what the compaction records instead (compactedIdentity).
+	// entries (EntryOwners). Not serialized: a compaction stored of it is
+	// told by the backup prune keeps beside it (compacted).
 	merged bool
+
+	// compacted is whether NoteCompactionBackup found the backup dataset
+	// prune keeps beside a version it compacted, so the manifest may list
+	// another upload's entries (EntryOwners). Not serialized.
+	compacted bool
 }
 
 // VersionInfo holds dataset version and experiment tracking metadata (Issue #172).

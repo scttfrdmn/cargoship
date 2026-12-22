@@ -415,57 +415,92 @@ func (o *EntryOwners) named(key string) (string, bool) {
 	return "", false
 }
 
+// takesUnnamedAsOwn reports whether o takes an entry whose key names no
+// upload for the manifest's own (whollyOwn): whether a record that the
+// manifest may list another upload's entries would change what Owner says
+// (NoteCompactionBackup).
+func (o *EntryOwners) takesUnnamedAsOwn() bool {
+	if !o.wholly {
+		return false
+	}
+	unnamed := func(key string) bool {
+		_, ok := o.named(key)
+		return key != "" && !ok
+	}
+	for i := range o.m.Files {
+		if unnamed(o.m.Files[i].S3Key) {
+			return true
+		}
+	}
+	for i := range o.m.Chunks {
+		if unnamed(o.m.Chunks[i].S3Key) {
+			return true
+		}
+	}
+	return false
+}
+
 // whollyOwn reports whether every entry of the manifest is its own upload's:
-// whether no merge of a chain wrote it. Only a merge (MergeChain) lists
-// another upload's entries, as the view of a chain a reader merges does, and
-// the compaction dataset prune stores of one, which lists the entries of each
-// version it merged, each with its own upload's key (#1451). The review of
+// whether it can list no other upload's entry. A merge of a chain
+// (MergeChain) lists other uploads' entries, as the view of a chain a reader
+// merges does, and the compaction dataset prune stores of one, which lists
+// the entries of each version it merged, each with its own upload's key
+// (#1451). So can an incremental version, which can list a file in its
+// ancestor's chunk (the review of #2665, round 4, finding 5). The review of
 // #2665, round 3, finding 2: an entry in a layout Owner doesn't recognize was
 // no upload's, so a balance refused every manifest with one
-// (UnattributedEntries), and its --dry-run too, though only a merge can list
-// another upload's entries.
+// (UnattributedEntries), and its --dry-run too, though most can list no
+// other upload's entry.
 //
-// A manifest a merge may have written is one that is a merged view, that
-// records what a compaction records (compactedIdentity), that lists an entry
-// whose key names another upload, or that holds, beside its chunks, a file
-// stored as its own object, as only a merge of a direct and a chunked version
-// does. The rest are wholly their own: an upload, a version of a dataset as
-// its sync stored it, a manifest a balance or a repair rewrote.
+// A manifest that may list another upload's entries is one that is a merged
+// view, one dataset prune compacted as its backup shows
+// (NoteCompactionBackup), one that builds on a previous version
+// (PreviousManifestID), one that lists an entry whose key names another
+// upload, or one that holds, beside its chunks, a file stored as its own
+// object, as only a merge of a direct and a chunked version does. The rest
+// are wholly their own: an upload, a full version a sync stored, a manifest a
+// balance or a repair rewrote of one.
+//
+// The review of #2665, round 4, finding 2: a compaction was told by what it
+// records of its version, a full version of a dataset past its first, which
+// a full version a sync stores in place of an incremental one records too,
+// as does a version that records a dataset and no ordinal. Such a version
+// was refused. Nothing a compacted manifest records says it was compacted
+// but the entries of the versions it merged, whose keys name those
+// versions' uploads, and the backup prune keeps beside it.
 func (o *EntryOwners) whollyOwn() bool {
 	m := o.m
-	if m.merged || compactedIdentity(m) {
+	if m.merged || m.compacted || m.PreviousManifestID != "" {
 		return false
 	}
 	other := func(key string) bool {
 		id, ok := o.named(key)
 		return ok && id != m.UploadID
 	}
+	// The review of #2665, round 4, finding 3: by the object each key
+	// resolves to (ObjectKeys), as everything else compares them. A file key
+	// qualified with the bucket, beside its chunk's relative key, names the
+	// chunk too, and was taken for a direct file's.
 	chunks := make(map[string]bool, len(m.Chunks))
 	for i := range m.Chunks {
-		if other(m.Chunks[i].S3Key) {
+		key := m.Chunks[i].S3Key
+		if other(key) {
 			return false
 		}
-		chunks[m.Chunks[i].S3Key] = true
+		if key != "" {
+			chunks[o.keys.Key(key)] = true
+		}
 	}
 	for i := range m.Files {
 		f := &m.Files[i]
 		if f.S3Key == "" {
 			continue // never stored (#902)
 		}
-		if other(f.S3Key) || (len(chunks) > 0 && !f.IsDuplicate && !chunks[f.S3Key]) {
+		if other(f.S3Key) || (len(chunks) > 0 && !f.IsDuplicate && !chunks[o.keys.Key(f.S3Key)]) {
 			return false
 		}
 	}
 	return true
-}
-
-// compactedIdentity reports whether m records what the compaction dataset
-// prune stores records (asCompaction): a full version of a dataset, building
-// on nothing, that isn't the dataset's first version, whose ordinal it
-// records (#521). A full version a sync stores in place of an incremental
-// one records that too, and is taken for one a merge may have written.
-func compactedIdentity(m *Manifest) bool {
-	return m.PreviousManifestID == "" && m.DatasetID != "" && m.VersionOrdinal != 1
 }
 
 // Own reports whether the manifest's own upload wrote the object key names:
@@ -493,21 +528,29 @@ func (o *EntryOwners) Unattributed(key string) bool {
 // and their keys, sorted, each once. A direct upload's are none: it stores
 // each file as its own object, which a balance never moves, and a release
 // before v0.31.0 keyed those under no upload. So are those of a manifest
-// wholly its own upload's, which no merge wrote (the review of #2665, round
-// 3): only one a merge may have written, as dataset prune's compaction is,
-// can have any. A balance refuses a manifest with any (the review of #2665):
+// wholly its own upload's (the review of #2665, round 3): only one that may
+// list another upload's entries, as dataset prune's compaction and an
+// incremental version can, can have any. A balance refuses a manifest with
+// any (the review of #2665):
 // it recounts the shards from the manifest's own entries
 // (RecomputeShardStats), which counts none of those, and deletes the chunks
 // it vacates. A repair of one keeps the statistics the manifest records
 // (RepairRebalancedFiles).
 func UnattributedEntries(m *Manifest) (n int, keys []string) {
+	return NewEntryOwners(m).unattributedEntries()
+}
+
+// unattributedEntries is UnattributedEntries of o's manifest, its entries as
+// they are, each judged by o: whether the manifest may list another upload's
+// entries is as it was when o was made (NewEntryOwners).
+func (o *EntryOwners) unattributedEntries() (n int, keys []string) {
+	m := o.m
 	if m.IsDirectUpload() {
 		return 0, nil
 	}
-	owners := NewEntryOwners(m)
 	seen := map[string]bool{}
 	note := func(key string) {
-		if !owners.Unattributed(key) {
+		if !o.Unattributed(key) {
 			return
 		}
 		n++

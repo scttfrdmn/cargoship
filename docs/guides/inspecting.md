@@ -424,17 +424,25 @@ repair before v0.55.0 counted that file in shard 0, though no move can take
 it out of there.
 
 `balance` tells whose an entry is from its key: the `<id>` of its
-`uploads/<id>/`. Only a compacted version lists another upload's entries,
-so every entry of an upload no merge wrote is its own, whatever its key.
-Since v0.55.0 `balance` refuses, before reading or writing anything, as
-`--execute` and as a dry run, a compacted version, or any manifest that lists
-another upload's entries, that names an object whose key names no upload
-under its prefix: `refusing to rebalance: 1 entry of the manifest names an
-object whose key names no upload under its prefix (uploads/<id>/): …`
-(`UnattributedEntries` and `UnattributedKeys` in `--format json`). It can't
-tell whether such an entry is the version's own or a merged version's, and it
-deletes the chunks it vacates. A direct upload is not refused: a balance moves
-none of its files.
+`uploads/<id>/`. Only a compacted version, which lists the entries of the
+versions it merged, and an incremental version, which can list a file in its
+ancestor's chunk, list another upload's entries. So every entry of an upload,
+or of a full version a sync stored, is its own, whatever its key. Since
+v0.55.0 `balance` refuses, before reading a chunk or writing anything, as
+`--execute` and as a dry run, a compacted or an incremental version, or any manifest that
+lists another upload's entries, that names an object whose key names no
+upload under its prefix: `refusing to rebalance: 1 entry of the manifest
+names an object whose key names no upload under its prefix (uploads/<id>/):
+…` (`UnattributedEntries` and `UnattributedKeys` in `--format json`). It
+can't tell whether such an entry is the version's own or another version's,
+and it deletes the chunks it vacates. A direct upload is not refused: a
+balance moves none of its files. Nothing in a compacted manifest says it was
+compacted but the keys of the merged versions' entries, so for a manifest with
+such a key `balance` HEADs the `.pre-compact.bak` that `dataset prune` keeps
+beside a version it compacts, and says when it finds one: `🔗 dataset prune
+compacted <id> (its backup is s3://…), so its manifest may list other
+uploads' entries`. A HEAD that fails other than as a missing object's fails
+the command, exit `1`: a backup that may be there isn't taken as gone.
 
 To plan a redistribution without touching data, use `--dry-run`; to actually
 rewrite chunk placement, use `--execute`:
@@ -769,13 +777,18 @@ such a dataset.
 
 A repair that points a file back at its original chunk recounts the shard
 statistics from the version's own entries, as a balance does. Since v0.55.0,
-of a compacted version whose manifest names an object whose key names no
-upload under its prefix, which a recount can't count in any shard, it keeps
-the statistics the manifest records instead, and says so: `⚠ The shard
-statistics are kept as the manifest records them, not recounted: 1 entry of
-the manifest names an object whose key names no upload under its prefix
-(uploads/<id>/): …` (`shard_stats_kept` in `--format json`). It still
-repairs and marks the version.
+of a compacted or an incremental version whose manifest names an object whose
+key names no upload under its prefix, which a recount can't count in any
+shard, it keeps the statistics the manifest records instead, and says so: `⚠
+The shard statistics are kept as the manifest records them, not recounted: 1
+entry of the manifest names an object whose key names no upload under its
+prefix (uploads/<id>/): …` (`shard_stats_kept` in `--format json`). Each file
+it repairs it moves in them, out of the shard the rebalance chunk is in and
+into the one a recount counts it in, and prints each move, such as `⚠ In them
+a.txt (38 bytes) is no longer counted in shard 1: its original chunk is in no
+shard of this upload` (`shard_stats_moved` in `--format json`, with
+`from_shard` and `to_shard`, `-1` for none). It still repairs and marks the
+version.
 
 `--repair` records nothing in the budget store. It writes no data object and
 deletes none. The pre-#1012 manifest copy it removes is a manifest, and no

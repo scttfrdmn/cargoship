@@ -61,11 +61,15 @@ the analysis says how many (#2659). Before, it took their shard IDs for the
 version's own, moved some of them, writing their bytes again under the
 version's root and deleting the other upload's chunks it vacated, and never
 counted one in a shard past the version's shard count. It refuses, before
-reading or writing anything, a compacted version whose manifest names an object
-whose key names no upload under its prefix (uploads/<id>/): it can't tell
-whether that entry is the version's own or a merged version's, and it deletes
-the chunks it vacates. Every entry of an upload no merge wrote is its own,
-whatever its key.
+reading a chunk or writing anything, a compacted or an incremental version whose
+manifest names an object whose key names no upload under its prefix
+(uploads/<id>/): it can't tell whether that entry is the version's own or
+another version's, and it deletes the chunks it vacates. It tells a compacted
+version by the entries of the versions it merged and by the backup dataset
+prune keeps beside it (manifest.json.gz.pre-compact.bak), which it HEADs for a
+manifest with such a key: a HEAD that fails other than as a missing object's
+is refused, exit 1. Every entry of an upload, or of a full version a sync
+stored, is its own, whatever its key.
 
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
@@ -172,10 +176,12 @@ would be refused, exit 1, as it does of a copied or moved upload, which
 --execute, --dry-run and --repair refuse, exit 1, an upload read from its
 encrypted manifest whose content records no manifest encryption: CargoShip
 seals only a manifest that records it, so another writer stored it (#2463).
-Since v0.55.0 --repair of a compacted version whose manifest names an object
-whose key names no upload under its prefix keeps the shard statistics the
-manifest records, and says so, rather than recount them from the version's own
-entries, which can't count that object. It still repairs and marks it.
+Since v0.55.0 --repair of a compacted or an incremental version whose manifest
+names an object whose key names no upload under its prefix keeps the shard
+statistics the manifest records, and says so, rather than recount them from
+the version's own entries, which can't count that object. It moves each file
+it repairs in them, out of the shard it was counted in and into the one a
+recount counts it in, and prints each move. It still repairs and marks it.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
@@ -311,6 +317,18 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	}
 
 	_, _ = fmt.Fprintf(progress, "✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
+
+	// The review of #2665, round 4: whether dataset prune compacted the
+	// version, which only the backup it keeps beside it says
+	// (manifest.NoteCompactionBackup).
+	bak, err := manifest.NoteCompactionBackup(ctx, s3Client, m, bucket, prefix)
+	if err != nil {
+		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
+	}
+	if bak != "" {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "🔗 dataset prune compacted %s (its backup is s3://%s/%s), so its manifest may "+
+			"list other uploads' entries\n\n", uploadID, bucket, bak)
+	}
 
 	// #2463: a manifest read from its encrypted object whose content records
 	// no manifest encryption, which CargoShip never seals, is refused before
