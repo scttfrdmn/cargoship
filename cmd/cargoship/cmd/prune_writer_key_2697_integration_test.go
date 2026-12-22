@@ -655,3 +655,60 @@ func TestPrune_VouchesForEveryKeyTheOperatorNames(t *testing.T) {
 		})
 	}
 }
+
+// TestPrune_RefusesTheBackupOfAHeadUnderAWritersKeyOverKeyedData pins the
+// #2697 review, round 4, 1. Without a trust flag, prune checked the key of
+// the version's manifest only where none of the data the compaction names
+// is under a KMS key. A head with no data of its own, stored under the
+// planter's key over data under the dataset's key, had its compaction
+// stored under the dataset's key, as its data is, and its backup, and the
+// backup's checked copy, under the planter's: an undo stored back a
+// manifest only that key's owner let anyone read. Now prune refuses, exit
+// 1, in a dry run too, with no backup stored, unless the operator vouches
+// for that key.
+func TestPrune_RefusesTheBackupOfAHeadUnderAWritersKeyOverKeyedData(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	const prefix = "compaction-backup-writer-key-2697"
+	key := e.newKey(t)
+	v1, v2 := e.keyedDataset2614(t, prefix, key)
+	head := e.plantTombstones2614(t, prefix, v1, v2, "a.txt")
+	writers := e.newKey(t)
+	e.storeAgain2697(t, prefix, head.UploadID, nil, writers)
+
+	var backups atomic.Int32
+	raceProxy(t, &raceStep{every: true,
+		match: func(r *http.Request) bool {
+			return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, preCompactBackupSuffix)
+		},
+		run: func(*http.Request) { backups.Add(1) }})
+	before := e.keys(t, prefix)
+	for _, dry := range []bool{true, false} {
+		var args []string
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := e.prune2614(t, prefix, head.DatasetID, args...)
+		t.Log(out)
+		require.Error(t, err, "dry run %v:\n%s", dry, out)
+		assert.Equal(t, ExitError, ExitCode(err), "dry run %v", dry)
+		assert.ErrorContains(t, err, "the backup of its manifest", "dry run %v", dry)
+		assert.ErrorContains(t, err, "under KMS key "+writers, "dry run %v", dry)
+		assert.ErrorContains(t, err, "--kms-key-id "+writers, "dry run %v", dry)
+	}
+	assert.Zero(t, backups.Load(), "no backup is stored under the writer's key")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+	assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID))
+
+	// The operator who vouches for the key prunes, as before the fix: the
+	// compaction under its data's key, the backup under the writer's.
+	out, err := e.prune2614(t, prefix, head.DatasetID, "--kms-key-id", writers)
+	t.Log(out)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "Compacted upload")
+	assert.Equal(t, key, e.manifestSSEKey(t, prefix, head.UploadID), "the compaction, under its data's key")
+	assert.NotZero(t, backups.Load())
+	bak, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, head.UploadID, manifest.ManifestFileNameGZ) + preCompactBackupSuffix)})
+	require.NoError(t, err)
+	assert.Equal(t, writers, aws.ToString(bak.SSEKMSKeyId), "the backup, as the manifest prune read is stored")
+}

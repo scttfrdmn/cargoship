@@ -1954,7 +1954,7 @@ func (t pruneTrust) compactionSSE(ctx context.Context, g *manifest.ManifestStora
 	if trustUsed(g) {
 		return t.trustedSSE(ctx, g, merged, srcs, origKey, origSSE, again)
 	}
-	return t.storedSSE(ctx, g, merged, origKey, again)
+	return t.storedSSE(ctx, g, merged, origKey, origSSE, again)
 }
 
 // trustedSSE returns how prune stores merged, the compaction of a chain g let
@@ -2180,7 +2180,12 @@ func trustUsed(g *manifest.ManifestStorageGuard) bool {
 // default encryption, when S3 reports none for it. Where none of the data
 // it names is under a KMS key, none of it found included, and that manifest
 // is under a KMS key the operator doesn't vouch for, it is a
-// *writersKeyError (refuseWritersKey; the #2697 review, and round 2, 1). Not under the key the manifest's content records
+// *writersKeyError (refuseWritersKey; the #2697 review, and round 2, 1).
+// The backup of the version's manifest, and its checked copy, are stored as
+// that manifest is (origSSE, compactionSource), which an undo stores back:
+// where the compaction is stored as its data is, a manifest under another KMS
+// key the operator doesn't vouch for is a *writersKeyError too (round 4, 1).
+// Not under the key the manifest's content records
 // (applyManifestSSE), which whoever wrote the
 // manifest chose: a planted version recorded the dataset's key, and its
 // compaction was stored under it with the operator's credentials. A key that
@@ -2193,7 +2198,7 @@ func trustUsed(g *manifest.ManifestStorageGuard) bool {
 // whose data is under more than one key can't be stored under any: that is
 // an error too (manifest.ErrCompactionKeys), which names the way out.
 func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGuard, merged *manifest.Manifest,
-	origKey string, again bool) (manifest.StoredSSE, error) {
+	origKey string, origSSE manifest.StoredSSE, again bool) (manifest.StoredSSE, error) {
 	object, enc, unkeyed, err := compactionKey(ctx, g, merged, again)
 	switch {
 	case errors.Is(err, manifest.ErrCompactionKeys):
@@ -2230,6 +2235,17 @@ func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGu
 	if object == "" && unkeyed && sse.KMS() {
 		if err := t.refuseWritersKey(ctx, "its compaction, and the backup of its manifest,", merged, key,
 			sse.KMSKeyID); err != nil {
+			return manifest.StoredSSE{}, err
+		}
+	}
+	// Round 4, 1: and where the compaction is stored as its data is
+	// (object), the backup is stored as the version's manifest is, which a
+	// head with no data of its own, planted under its planter's key over
+	// data under the dataset's, had stored under the planter's key, its
+	// checked copy too, and an undo stored back.
+	if object != "" && origSSE.KMS() && !manifest.SameStoredKey(origSSE.KMSKeyID, enc.KMSKeyID) {
+		if err := t.refuseWritersKey(ctx, "the backup of its manifest", merged, origKey,
+			origSSE.KMSKeyID); err != nil {
 			return manifest.StoredSSE{}, err
 		}
 	}
