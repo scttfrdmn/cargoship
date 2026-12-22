@@ -371,13 +371,12 @@ Exit Codes:
 						return nil
 					}
 
-					// #2689 review round 5: the files a prune before v0.52.0
-					// merged into this version from other uploads are bound to
-					// the dataset by their SHA-256 alone, so verify reads and
-					// checks them, as every reader of them does.
-					if !checkMergedFiles(ctx, os.Stdout, manifest.NewDeepVerifier(m, s3Client).SetBucket(bucket).SetPrefix(prefix)) {
-						return ErrSilent
-					}
+					// #2689 review round 6: the files a prune before v0.52.0
+					// merged into the dataset from other uploads are bound to
+					// it by their SHA-256 alone, which every reader checks, and
+					// --deep checks now. Without it verify reads no data, as for
+					// any upload: it says so, of the chain's merged view.
+					fmt.Print(mergedFilesNote(manifest.MergedFileCount(eff)))
 
 					// "verified" would overstate this: nothing was downloaded or hashed
 					// here. This path checks that the manifest is internally consistent
@@ -1034,39 +1033,20 @@ func compactedRootErr(m *manifest.Manifest, prefix string) error {
 	return nil
 }
 
-// checkMergedFiles prints to w what DeepVerifier.VerifyMergedFiles finds of
-// dv's manifest's files that a prune before v0.52.0 merged into it from
-// other uploads, and reports whether each matched its SHA-256: true for a
-// manifest with none (#2689 review round 5).
-func checkMergedFiles(ctx context.Context, w io.Writer, dv *manifest.DeepVerifier) bool {
-	return printMergedFiles(w, dv.VerifyMergedFiles(ctx))
-}
-
-// printMergedFiles prints to w the results of checkMergedFiles, and reports
-// whether each is a match: true for none.
-func printMergedFiles(w io.Writer, results []manifest.FileVerifyResult) bool {
-	if len(results) == 0 {
-		return true
+// mergedFilesNote is what verify without --deep says of the n files a prune
+// before v0.52.0 merged into the dataset from older uploads
+// (manifest.MergedFileCount): "" for none. It reads none of them (#2689
+// review round 6).
+func mergedFilesNote(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return "ℹ️  Merged files: 1 file a prune before v0.52.0 merged into this dataset from an older upload is " +
+			"checked against its recorded SHA-256 when it is read, and verify --deep checks it now\n\n"
 	}
-	var bad []manifest.FileVerifyResult
-	for _, r := range results {
-		if r.Status != manifest.ChunkVerifyOK {
-			bad = append(bad, r)
-		}
-	}
-	if len(bad) == 0 {
-		_, _ = fmt.Fprintf(w, "✅ Merged files: the %d files a prune before v0.52.0 merged into this version from other "+
-			"uploads were read, and match their SHA-256\n\n", len(results))
-		return true
-	}
-	_, _ = fmt.Fprintf(w, "❌ Merged files: %d of the %d files a prune before v0.52.0 merged into this version from other "+
-		"uploads can't be read, or don't match their SHA-256, which is what ties them to the dataset; restore refuses "+
-		"them, with --no-verify too:\n", len(bad), len(results))
-	for _, r := range bad {
-		_, _ = fmt.Fprintf(w, "   ✗ %s: %s\n", r.Path, r.Detail)
-	}
-	_, _ = fmt.Fprintln(w)
-	return false
+	return fmt.Sprintf("ℹ️  Merged files: %d files a prune before v0.52.0 merged into this dataset from older uploads "+
+		"are checked against their recorded SHA-256 when they are read, and verify --deep checks them now\n\n", n)
 }
 
 // readRefusal prints to w what storage noted while verb read an upload's data,

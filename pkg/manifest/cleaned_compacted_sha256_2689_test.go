@@ -141,29 +141,15 @@ func TestSelectiveExtractor_ChecksAMergedFileWithVerificationOff(t *testing.T) {
 	}
 }
 
-// TestDeepVerifier_VerifyMergedFiles pins what plain verify reads of a
-// version a prune before v0.52.0 compacted (#2689 review round 5): each file
-// a prune merged into it, where its upload stored it, checked against its
-// SHA-256, and nothing else, nor anything for a manifest with no such file.
-func TestDeepVerifier_VerifyMergedFiles(t *testing.T) {
+// TestMergedFileCount pins the count verify without --deep gives of the
+// files a prune before v0.52.0 merged into a version from other uploads
+// (#2689 review round 6): those its read marked, and none of a version
+// unmarked. The chain's merged view keeps the marks (MergeChain), as
+// TestVerify_ChecksTheMergedFilesOfAChainOnlyWithDeep shows through verify.
+func TestMergedFileCount(t *testing.T) {
 	ctx := context.Background()
 	m := pruned2689()
 	markCompactedAncestors(ctx, &treeLister{}, "b", m)
-	c := &mockS3Client{chunks: map[string][]byte{
-		"x/y/uploads/v1/files/data.bin":  []byte(body2689("/src/data.bin")),
-		"x/y/uploads/v2/files/notes.txt": []byte("planted\n"),
-	}}
-	got := NewDeepVerifier(m, c).SetBucket("b").SetPrefix("x//y").VerifyMergedFiles(ctx)
-	require.Len(t, got, 2)
-	assert.Equal(t, "/src/data.bin", got[0].Path)
-	assert.Equal(t, ChunkVerifyOK, got[0].Status, got[0].Detail)
-	assert.Equal(t, "/src/notes.txt", got[1].Path)
-	assert.Equal(t, ChunkVerifyMismatch, got[1].Status)
-	assert.ElementsMatch(t, []string{"x/y/uploads/v1/files/data.bin", "x/y/uploads/v2/files/notes.txt"}, c.requestedKeys(),
-		"the version's own more.txt isn't read")
-
-	unmarked := pruned2689()
-	c = &mockS3Client{}
-	assert.Empty(t, NewDeepVerifier(unmarked, c).SetBucket("b").SetPrefix("x//y").VerifyMergedFiles(ctx))
-	assert.Empty(t, c.requestedKeys())
+	assert.Equal(t, 2, MergedFileCount(m))
+	assert.Zero(t, MergedFileCount(pruned2689()))
 }

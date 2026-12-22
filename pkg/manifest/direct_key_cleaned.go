@@ -283,7 +283,10 @@ func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 // and every reader checks the bytes it reads there against it, with
 // verification off too: restore, browse, download, restore jobs download
 // and shell's get, cat and head (SelectiveExtractor.digestMismatch), and
-// verify and verify --deep (DeepVerifier.VerifyMergedFiles). A planter who
+// verify --deep (DeepVerifier.VerifyFiles), which reads them through the
+// chain's merged view as restore does. verify without --deep reads no data,
+// as for any upload, and says how many there are (MergedFileCount, #2689
+// review round 6). A planter who
 // can't read the file can't record its SHA-256, which no ETag gives; one
 // who can could copy its bytes under x//y anyway. The listing stays, as a
 // first filter that reads nothing of a dataset it finds.
@@ -327,21 +330,22 @@ func (se *SelectiveExtractor) directMismatch(entry *FileEntry) error {
 		entry.Path, se.objectBucket(), strings.TrimLeft(entry.S3Key, "/"))
 }
 
-// VerifyMergedFiles checks each file of the manifest that a prune before
-// v0.52.0 merged into it from another upload, read where a direct upload
-// before v0.52.0 stored it (FileEntry.ancestorKey), against the SHA-256 the
-// manifest records for it, as VerifyFiles checks a direct file, and returns
-// their results: none when it has no such file. Plain verify reads them, as
-// every reader of such a file checks it, since its checksum is what binds it
-// to the dataset (markCompactedAncestors, #2689 review round 5).
-func (dv *DeepVerifier) VerifyMergedFiles(ctx context.Context) []FileVerifyResult {
-	var results []FileVerifyResult
-	for i := range dv.manifest.Files {
-		if f := &dv.manifest.Files[i]; f.ancestorKey {
-			results = append(results, dv.verifyStandaloneObject(ctx, f))
+// MergedFileCount returns how many files of m, a version or a chain's
+// merged view (MergeChain), a prune before v0.52.0 merged into it from
+// another upload, and are read where a direct upload before v0.52.0 stored
+// them (FileEntry.ancestorKey). Only their SHA-256 binds them to the
+// dataset, which every reader checks them against (markCompactedAncestors),
+// and verify --deep checks them with the rest of the data (VerifyFiles).
+// verify without --deep reads no data, and gives this count (#2689 review
+// round 6).
+func MergedFileCount(m *Manifest) int {
+	n := 0
+	for i := range m.Files {
+		if m.Files[i].ancestorKey {
+			n++
 		}
 	}
-	return results
+	return n
 }
 
 // compactedRootError is why a read can't tell whether the files of an

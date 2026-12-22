@@ -177,9 +177,10 @@ that one and itself, as a prune that keeps only the newest of several syncs
 merges. Since v0.55.0 such a file is read there when its entry records the
 SHA-256 of its bytes, and every reader checks what it reads there against it,
 with `--no-verify` too: restore, browse, download, `restore jobs download`,
-shell's `get`, `cat` and `head`, and `verify` and `verify --deep`. Restore keeps
+shell's `get`, `cat` and `head`, and `verify --deep`. Restore keeps
 the file in a temporary file until it is checked, so one that doesn't match
-leaves nothing at the destination
+leaves nothing at the destination. `verify` without `--deep` reads no data, as
+for any upload: it says how many such files the version holds
 ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). The checksum,
 not the location, binds the file to the dataset: no listing can tell whether a
 dataset stored at the cleaned prefix owns it, since one synced to `x/./y` or

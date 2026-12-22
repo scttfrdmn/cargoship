@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -110,13 +111,13 @@ func jobDownload2689(t *testing.T, pl mergedPlant2689, dest string) (string, err
 	return runOut(t, newRestoreJobsDownloadCmd(), job.ID)
 }
 
-// assertRefused2689 asserts that each reader refuses the plant's data.bin:
-// it fails, writes nothing to its destination, and prints none of the
-// victim's bytes, and its output or error says what wants says.
-func assertRefused2689(t *testing.T, pl mergedPlant2689, wants func(reader string) []string) {
+// assertRefused2689 asserts that each of readers refuses the plant's
+// data.bin: it fails, writes nothing to its destination, and prints none of
+// the victim's bytes, and its output or error says what wants says.
+func assertRefused2689(t *testing.T, pl mergedPlant2689, readers []reader2689, wants func(reader string) []string) {
 	t.Helper()
 	t.Setenv("XDG_DATA_HOME", t.TempDir()) // restore jobs' store
-	for _, r := range readers2689() {
+	for _, r := range readers {
 		t.Run(r.name, func(t *testing.T) {
 			dest := filepath.Join(t.TempDir(), "dest")
 			require.NoError(t, os.Mkdir(dest, 0o700))
@@ -146,36 +147,44 @@ func assertRefused2689(t *testing.T, pl mergedPlant2689, wants func(reader strin
 func TestReaders_RefuseAMergedFileAPlantRecordsNoSHA256For(t *testing.T) {
 	e := newUploadEmulator(t)
 	pl := e.mergedPlant2689(t, "")
-	assertRefused2689(t, pl, func(string) []string { return []string{"archives///dataset/" + pl.victim} })
+	assertRefused2689(t, pl, readers2689(), func(string) []string { return []string{"archives///dataset/" + pl.victim} })
 }
 
 // TestReaders_CheckAMergedFilesSHA256WithVerificationOff pins #2689 review
 // round 5 for a plant that records a checksum, which isn't the victim's: a
 // planter who can't read it can't record its SHA-256, which no ETag gives.
 // Every reader checks the file against it, restore and download with
-// --no-verify too, which wrote it, and verify, which passed it, reads it.
-// restore keeps it in a temporary file until it is checked, so a mismatch
-// leaves nothing at the destination.
+// --no-verify too, which wrote it, and verify --deep. restore keeps it in a
+// temporary file until it is checked, so a mismatch leaves nothing at the
+// destination. verify without --deep reads no data (#2689 review round 6):
+// it passes the plant, reads nothing of the victim, and says that the
+// file is checked when it is read, and by --deep.
 func TestReaders_CheckAMergedFilesSHA256WithVerificationOff(t *testing.T) {
 	e := newUploadEmulator(t)
 	pl := e.mergedPlant2689(t, strings.Repeat("0", 64))
-	assertRefused2689(t, pl, func(reader string) []string {
-		switch reader {
-		case "verify":
-			return []string{"❌ Merged files: 1 of the 1 files", "stored bytes do not match the per-file checksum"}
-		case "verify --deep":
+	readers := slices.DeleteFunc(readers2689(), func(r reader2689) bool { return r.name == "verify" })
+	assertRefused2689(t, pl, readers, func(reader string) []string {
+		if reader == "verify --deep" {
 			return []string{"stored bytes do not match the per-file checksum"}
 		}
 		return []string{"checksum mismatch for /src/data.bin: s3://" + e.bucket + "/" + pl.victim}
+	})
+
+	t.Run("verify", func(t *testing.T) {
+		gets := mergedGets2689(t, e.bucket, pl.victim, false)
+		out, err := runOut(t, NewVerifyCmd(), pl.url, "--region", testRegion)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "Merged files: 1 file a prune before v0.52.0 merged into this dataset")
+		assert.Zero(t, gets.Load(), "verify read the victim")
 	})
 }
 
 // TestReaders_ReadTheMergedFilesOfTheV0511Fixtures pins that the real
 // v0.51.1 fixtures, whose entries record each file's SHA-256, still read:
 // the head of each restores every file with --no-verify, each with its own
-// bytes, and verify and verify --deep pass it. Plain verify reads and checks
-// the files the prune merged into the version, which only their SHA-256
-// binds to the dataset (#2689 review round 5), and says so.
+// bytes, and verify and verify --deep pass it. verify without --deep says
+// how many files the prune merged into the dataset, which only their
+// SHA-256 binds to it, and reads none (#2689 review round 6).
 func TestReaders_ReadTheMergedFilesOfTheV0511Fixtures(t *testing.T) {
 	for _, tc := range []struct {
 		dir    string
@@ -187,7 +196,7 @@ func TestReaders_ReadTheMergedFilesOfTheV0511Fixtures(t *testing.T) {
 			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ids[2]
 			out, err := runOut(t, NewVerifyCmd(), url, "--region", testRegion)
 			require.NoError(t, err, out)
-			assert.Contains(t, out, fmt.Sprintf("✅ Merged files: the %d files a prune before v0.52.0 merged", tc.merged))
+			assert.Contains(t, out, mergedFilesNote(tc.merged))
 			out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
 			require.NoError(t, err, out)
 
