@@ -38,6 +38,13 @@ func untrustedConfig(_ *os.File, info os.FileInfo) string {
 	return linksReason(uint64(st.Nlink))
 }
 
+// untrustedPath is untrustedConfig of the config file p in the working
+// directory, which the search couldn't open, of which info is what
+// os.Stat says (#2709 review): untrustedConfig judges info alone here.
+func untrustedPath(_ string, info os.FileInfo) string {
+	return untrustedConfig(nil, info)
+}
+
 // linkReason says why the symbolic link p in the working directory, of
 // which link is what os.Lstat says, must not be followed, or "" when it may
 // be (#2709 review): it isn't owned by the user CargoShip runs as.

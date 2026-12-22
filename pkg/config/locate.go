@@ -279,9 +279,16 @@ func openCandidate(p string, read bool) (cf *ConfigFile, found bool) {
 // candidate is openCandidate for p, a config file in the working
 // directory, which is opened, read or not, to be checked: reason is why it
 // must not be read (untrustedConfig), judged by the open handle, when it is
-// there (found). With read, cf.Data is its bytes, read from that handle. A
-// file that is there but can't be opened is skipped: its owner can't be
-// checked then.
+// there (found). With read, cf.Data is its bytes, read from that handle.
+//
+// #2709 review: a file that is there but can't be opened was skipped, as
+// one whose owner couldn't be checked, so a file of the user's own that
+// they can't read (mode 0200), with a security.require_encryption in it,
+// was dropped with a warning, and config --validate passed it. Every
+// reader failed on it before #2709, with ErrUnreadableConfig (#1349), and
+// does again: its owner and mode are checked by its path then
+// (unopenedReason), and one that passes is found, with cf.Err the open's
+// error. One that fails is still skipped.
 //
 // #2709 review: the check was of the file the open reached, so a symbolic
 // link someone else put there, to a file of the user's own, passed it, and
@@ -314,7 +321,10 @@ func (s cwdSearch) candidate(p string, read bool) (cf *ConfigFile, reason string
 		if !fileExists(p) {
 			return nil, "", false
 		}
-		return nil, fmt.Sprintf("CargoShip can't open it to check its owner (%v)", err), true
+		if reason := unopenedReason(p, link, err); reason != "" {
+			return nil, reason, true
+		}
+		return &ConfigFile{Path: p, Err: err, cwd: true}, "", true
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
@@ -341,6 +351,28 @@ func (s cwdSearch) candidate(p string, read bool) (cf *ConfigFile, reason string
 		cf.Data, cf.Err = io.ReadAll(f)
 	}
 	return cf, "", true
+}
+
+// unopenedReason is why candidate must skip p, a config file in the working
+// directory it couldn't open (openErr), of which link is what os.Lstat said
+// before the open, judged by its path (untrustedPath): "" when it passes,
+// and is still the file link was. A symbolic link's own owner passed
+// before the open; the file it links to is judged.
+func unopenedReason(p string, link os.FileInfo, openErr error) string {
+	now, err := os.Lstat(p)
+	if err != nil || now.Mode().Type() != link.Mode().Type() || !os.SameFile(link, now) {
+		return "it changed while CargoShip checked it"
+	}
+	info := now
+	if now.Mode()&fs.ModeSymlink != 0 {
+		if info, err = os.Stat(p); err != nil {
+			return fmt.Sprintf("CargoShip can't open it to check its owner (%v)", openErr)
+		}
+	}
+	if !info.Mode().IsRegular() {
+		return "it isn't a regular file"
+	}
+	return untrustedPath(p, info)
 }
 
 // linkAdvice ends the reason the search skips a symbolic link someone else

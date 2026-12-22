@@ -18,6 +18,12 @@ func linkReason(_ string, _ os.FileInfo) string {
 	return "it is a symbolic link, and CargoShip can't tell who owns it on this platform"
 }
 
+// untrustedPath is untrustedConfig of the config file p in the working
+// directory, which the search couldn't open (#2709 review).
+func untrustedPath(_ string, _ os.FileInfo) string {
+	return "CargoShip can't tell who owns it on this platform"
+}
+
 // hardLinks is how many hard links a file has: 1, as CargoShip can't count
 // them here.
 func hardLinks(_ os.FileInfo) uint64 {

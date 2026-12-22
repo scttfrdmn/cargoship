@@ -72,6 +72,26 @@ func linkReason(p string, _ os.FileInfo) string {
 	return ""
 }
 
+// untrustedPath is untrustedConfig of the config file p in the working
+// directory, which the search couldn't open (#2709 review): its owner,
+// read by its path, which an owner may read whatever the file's ACL says.
+// Its hard links can't be counted without a handle, but a file the search
+// can't open is never read: every reader fails on it.
+func untrustedPath(p string, _ os.FileInfo) string {
+	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Sprintf("CargoShip can't read its owner (%v)", err)
+	}
+	who, err := descriptorOwner(sd)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("CargoShip can't read its owner (%v)", err)
+	case who != "":
+		return ownerAdvice(who)
+	}
+	return ""
+}
+
 // hardLinks is how many hard links the file of which info is what os.Lstat
 // says has: 1, as os.Lstat doesn't count them on Windows. The search
 // counts them on the open handle (untrustedConfig).
@@ -86,6 +106,12 @@ func handleOwner(h windows.Handle) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return descriptorOwner(sd)
+}
+
+// descriptorOwner is handleOwner of a file whose security descriptor, with
+// its owner, is sd.
+func descriptorOwner(sd *windows.SECURITY_DESCRIPTOR) (string, error) {
 	owner, _, err := sd.Owner()
 	if err != nil {
 		return "", err

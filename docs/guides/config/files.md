@@ -136,7 +136,9 @@ group or others (`chmod go-w .cargoship.yaml`). On Windows it must be owned by
 that user, or by the Administrators group when CargoShip runs elevated; its
 ACL isn't checked. A file that fails is skipped with one warning that names it
 and says why, and the search goes on. A shared project tree, or `/tmp`, can't
-set your settings that way.
+set your settings that way. A file that passes but can't be read, such as one
+of yours with mode `0200`, isn't skipped: like any config file that can't be
+read, it stops every command (see below).
 
 A link there could be someone else's way to one of your own files, which
 passes those checks. So a symbolic link at `./.cargoship.yaml` is followed
