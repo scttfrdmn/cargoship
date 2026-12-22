@@ -369,6 +369,16 @@ func (s cwdSearch) candidate(p string, read bool) (cf *ConfigFile, reason string
 	if reason := untrustedConfig(f, info); reason != "" {
 		return nil, reason, true
 	}
+	// #2709 review round 4: and the path must reach the file opened, now.
+	// Without this, nothing tied the handle to the path. A link to another
+	// of the user's files put there for the open alone, then the file or
+	// the user's own link put back, passed every check above: on Windows,
+	// where the open follows a link, and on Unix, with a link of the
+	// user's renamed aside and back. A file renamed over the path after
+	// the open is skipped too, where the handle's was read.
+	if reached, err := os.Stat(p); err != nil || !os.SameFile(info, reached) {
+		return nil, "it changed while CargoShip checked it", true
+	}
 	cf = &ConfigFile{Path: p, cwd: true}
 	if read {
 		cf.Data, cf.Err = io.ReadAll(f)

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -53,6 +52,8 @@ func swapAfterOpen(t *testing.T, swapIn string) cwdSearch {
 // it in between, one others can write to, was read. The search now opens
 // each candidate once, checks the open handle, and reads the bytes from it.
 func TestLoadConfigFile_ReadsTheHandleItChecked(t *testing.T) {
+	// Review round 4: the opened file was read, from its handle. The path
+	// must reach the handle's file once it is open now, so neither is.
 	t.Run("a file others can write to, put at the path after the open, is not read", func(t *testing.T) {
 		_, cwd := isolate(t)
 		p := filepath.Join(cwd, cwdConfigSuffix)
@@ -62,20 +63,11 @@ func TestLoadConfigFile_ReadsTheHandleItChecked(t *testing.T) {
 
 		cf, w, err := findConfigFile("", swapAfterOpen(t, swapIn), true)
 		require.NoError(t, err)
-		require.NotNil(t, cf)
-		assert.Empty(t, w)
-		require.NoError(t, cf.Err)
-		assert.Equal(t, checkedConfig, string(cf.Data), "the bytes are not those of the file that was checked")
+		assert.Nil(t, cf, "the file swapped in, or the one opened, was read")
+		assert.Contains(t, w, "it changed while CargoShip checked it")
 		data, err := os.ReadFile(p)
 		require.NoError(t, err)
 		require.Equal(t, writableConfig, string(data), "the swap didn't happen")
-
-		s, err := cf.Settings()
-		require.NoError(t, err)
-		assert.Equal(t, "us-east-1", s.Region)
-		v := viper.New()
-		require.NoError(t, cf.ReadInto(v))
-		assert.Equal(t, "us-east-1", v.GetString("aws.region"), "viper read the path again")
 	})
 
 	t.Run("a file others can write to, opened, is refused whatever is at the path", func(t *testing.T) {
@@ -185,4 +177,69 @@ func writeFIFOLater(p, text string, delay time.Duration) error {
 		err = cerr
 	}
 	return err
+}
+
+// TestLoadConfigFile_TheHandleIsTheFileThePathReaches pins the #2709 review
+// round 4: after the open, nothing tied the handle to what the path held,
+// so a swap around the open read a file of the user's that no link the
+// search checked pointed to. Each swap here puts a link to victim at the
+// path for the open alone, then puts back what was there, so the path
+// looks as it did when the search looked: a regular file, as on Windows,
+// where the open follows a link, or a link of the user's own, renamed
+// aside and back. The handle is compared with the file the path reaches
+// now, and the candidate is skipped.
+func TestLoadConfigFile_TheHandleIsTheFileThePathReaches(t *testing.T) {
+	const victimConfig = "aws:\n  region: ap-south-1\n"
+	// swapAround is the search of the working directory, with an open that
+	// renames what is at the path aside, puts a link to victim there, opens
+	// it with flag less O_NOFOLLOW, as on Windows, and puts back what was
+	// there.
+	swapAround := func(t *testing.T, victim string) cwdSearch {
+		t.Helper()
+		s := theCwdSearch()
+		s.open = func(p string, flag int) (*os.File, error) {
+			aside := p + ".aside"
+			require.NoError(t, os.Rename(p, aside))
+			require.NoError(t, os.Symlink(victim, p))
+			f, err := os.OpenFile(p, flag&^unix.O_NOFOLLOW, 0)
+			require.NoError(t, os.Remove(p))
+			require.NoError(t, os.Rename(aside, p))
+			return f, err
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, home, p string)
+	}{
+		{name: "a regular file", plant: func(t *testing.T, _, p string) { plantConfig(t, p, checkedConfig, 0o600) }},
+		{name: "a link of yours", plant: func(t *testing.T, home, p string) {
+			target := filepath.Join(home, "mine.yaml")
+			plantConfig(t, target, checkedConfig, 0o600)
+			require.NoError(t, os.Symlink(target, p))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, cwd := isolate(t)
+			victim := filepath.Join(home, "victim.yaml")
+			plantConfig(t, victim, victimConfig, 0o600)
+			p := filepath.Join(cwd, cwdConfigSuffix)
+			tc.plant(t, home, p)
+
+			for _, read := range []bool{true, false} {
+				cf, w, err := findConfigFile("", swapAround(t, victim), read)
+				require.NoError(t, err)
+				if cf != nil {
+					assert.NotEqual(t, victimConfig, string(cf.Data), "the victim was read")
+				}
+				assert.Nil(t, cf, "a file the path didn't reach was taken")
+				assert.Contains(t, w, "it changed while CargoShip checked it")
+			}
+			cf, w, err := LoadConfigFile("")
+			require.NoError(t, err)
+			require.NotNil(t, cf, "what was put back is read")
+			assert.Empty(t, w)
+			assert.Equal(t, checkedConfig, string(cf.Data))
+		})
+	}
 }

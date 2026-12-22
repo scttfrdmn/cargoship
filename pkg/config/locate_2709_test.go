@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -139,4 +140,20 @@ func TestWriteKeys_OnlyIntoTheFileThatWasRead(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "work", s.Profile)
 	})
+}
+
+// TestConfigFile_ReadsItsBytesNotThePath pins the #2709 review: viper and
+// the settings read the bytes the search read from the handle it checked,
+// never the path again, where another file may be by then.
+func TestConfigFile_ReadsItsBytesNotThePath(t *testing.T) {
+	_, cwd := isolate(t)
+	p := filepath.Join(cwd, ".cargoship.yaml")
+	touch(t, p)
+	cf := &ConfigFile{Path: p, Data: []byte("aws:\n  region: eu-north-1\n")}
+	v := viper.New()
+	require.NoError(t, cf.ReadInto(v))
+	assert.Equal(t, "eu-north-1", v.GetString("aws.region"), "viper read the path")
+	s, err := cf.Settings()
+	require.NoError(t, err)
+	assert.Equal(t, "eu-north-1", s.Region, "the settings read the path")
 }
