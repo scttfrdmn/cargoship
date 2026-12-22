@@ -696,6 +696,19 @@ manifest key (or remove the delete marker over the encrypted manifest), then run
 `verify --deep` again. Rotate the credentials that wrote it, and review who can
 write to the bucket. See the [security model](/project/security#plaintext-manifests-over-kms-encrypted-data).
 
+Since v0.55.0 `balance --execute`, its dry run and `--repair` make this check
+of the upload's version chain before they plan or write anything.
+`--execute` and `--repair --execute` refuse such a manifest, exit `1`, and
+change nothing. A dry run says the run would be refused, and exits `1`
+([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). Before, a
+balance rewrote the files such a manifest names into new chunks outside KMS
+and deleted the chunks under the key, and `--repair --execute` stored it again
+under the key its content records, after which readers trusted it. For a
+genuine manifest, pass `balance --trust-plaintext-manifest`. What that run
+stores of it is stored as the manifest was, so readers still refuse it
+without the flag: store it again under its data's key, as above, to have
+them trust it.
+
 `sync`, `upload --incremental` and a `ghostship` cycle make the same check of
 the version chain they build on, and refuse such a manifest too: `sync` and
 `upload --incremental` exit `1`, and a cycle fails with the refusal as the
@@ -706,6 +719,19 @@ manifest, pass `sync` or `upload --incremental` `--trust-plaintext-manifest`.
 Otherwise store a full version that doesn't build on it: `sync --force`, an
 `upload` without `--incremental`, or, for a fleet writer, the full-version
 command its refusal names.
+
+Since v0.55.0 `dataset prune` makes the check too, of each version it keeps
+and the versions each builds on, before it plans anything, in a dry run too.
+It refuses such a manifest, exits `1`, and changes nothing
+([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). Before, it
+compacted a planted version, stored the compaction under the dataset's key, and
+deleted the data of the files the plant recorded deleted, and `verify --deep`
+then passed. For a genuine manifest, pass `dataset prune`
+`--trust-plaintext-manifest`. A kept version it compacts is then stored again
+as its manifest was, and readers still refuse it without the flag: store it
+again under its data's key, as above, to have them trust it. A kept version
+it doesn't compact stays as it was. If the manifest isn't genuine, treat it
+as an incident, as above, before you prune.
 
 #### Data stored over since its manifest
 
@@ -1395,7 +1421,13 @@ beside it. Since v0.52.0 the error says which case it is.
    `aws s3api head-object` command and the ETag (or SHA-256) the error gives:
    a `balance` of the version may have stored its own manifest there since,
    and the backup would replace it. When the error says a balance's manifest
-   stands, don't store the backup over it.
+   stands, don't store the backup over it. Once the version is settled, the
+   error says what to do with the backup, by one rule: keep it, marked
+   checked, while the version's manifest is a compaction (it records no
+   `previous_manifest_id`), and delete it once the manifest builds on the
+   version before it, as it then marks nothing and stops every later prune
+   from compacting the version (since v0.55.0,
+   [#2659](https://github.com/scttfrdmn/cargoship/issues/2659)).
 3. **Run `verify --deep` on the version.** If it fails, don't prune the dataset
    or delete the version until it is repaired
    ([When `verify --deep` reports MISBALANCED](#when-verify-deep-reports-misbalanced)).

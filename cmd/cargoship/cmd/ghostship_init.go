@@ -191,7 +191,7 @@ Example:
 		"are in (default: the agent uses AWS_REGION, else the bucket's region; the policy's partition is the --kms-key-arn's, else "+
 		"that of AWS_REGION, the profile or the config file's aws.region, else of us-east-1, which is in aws)")
 	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile to use for --mint, and whose region gives the policy's partition when --region and --kms-key-arn are unset")
-	cmd.Flags().BoolVar(&mint, "mint", false, "Provision the IAM identity live (create user + write-only policy + access key) and write credentials into the bundle; requires iam:Create* on the caller")
+	cmd.Flags().BoolVar(&mint, "mint", false, "Provision the IAM identity live (create user + write-only policy + access key) and write credentials into the bundle; requires iam:Create* and iam:GetUser on the caller")
 	_ = cmd.MarkFlagRequired("public-key")
 	return cmd
 }
@@ -314,6 +314,21 @@ services:
       # - /volume1/Documents:/volume1/Documents:ro
     restart: unless-stopped
     # The agent is outbound-only and opens no inbound port.
+    # Hardening (#2630): it writes only to the cargoship-state volume above and to
+    # /tmp, so the rest of the container's filesystem is read-only; it runs as a
+    # non-root user and needs no Linux capability, and nothing in it may gain
+    # privileges. These settings assume the image's own user, cargoship (uid 65532),
+    # which owns that volume: the agent keeps its config baseline there, under
+    # $HOME/.cargoship, and refuses a pulled config it can't save (#1419). Don't add
+    # user: root under them: root's home is /root, on the read-only filesystem, and
+    # with no capability root can't write a directory another user owns either.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 volumes:
   cargoship-state:
 `, image, composeHostnameLine(id), bucket, base, id, composeRegionArgs(region))

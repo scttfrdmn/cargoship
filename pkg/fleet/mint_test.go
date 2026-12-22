@@ -94,6 +94,15 @@ func (f *fakeIAM) DeleteUser(_ context.Context, in *iam.DeleteUserInput, _ ...fu
 	return &iam.DeleteUserOutput{}, nil
 }
 
+// GetUser finds the user under the name asked for, as created, but when
+// listKeysErr says it is gone (#2711; foldingIAM folds case).
+func (f *fakeIAM) GetUser(_ context.Context, in *iam.GetUserInput, _ ...func(*iam.Options)) (*iam.GetUserOutput, error) {
+	if isNoSuchEntity(f.listKeysErr) {
+		return nil, f.listKeysErr
+	}
+	return &iam.GetUserOutput{User: &iamtypes.User{UserName: in.UserName}}, nil
+}
+
 func (f *fakeIAM) ListPolicies(_ context.Context, in *iam.ListPoliciesInput, _ ...func(*iam.Options)) (*iam.ListPoliciesOutput, error) {
 	f.calls = append(f.calls, "ListPolicies:"+aws.ToString(in.PathPrefix))
 	var out []iamtypes.Policy

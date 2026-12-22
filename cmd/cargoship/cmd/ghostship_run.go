@@ -29,6 +29,11 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
+// manifestCacheDirIgnored is the warning ghostship run logs at startup for a
+// --manifest-cache-dir given with --no-manifest-cache (#2630).
+const manifestCacheDirIgnored = "--manifest-cache-dir is ignored: --no-manifest-cache turns the manifest cache off, " +
+	"so no directory is read or written (#2630)"
+
 func newGhostshipRunCmd() *cobra.Command {
 	var (
 		configPath    string
@@ -140,8 +145,9 @@ Examples:
 			// #1632: checked as sync checks it. With a config, which sets them
 			// on each watch path, the flags are refused rather than dropped.
 			if configURL != "" || configPath != "" {
+				// #2708: an explicit --allow-empty-source=false asks for nothing.
 				if err := flagsApplyOnly(cmd, "with SOURCE_DIR S3_URL: a config sets allow_empty_source and "+
-					"max_delete_percent on each watch path", "allow-empty-source", "max-delete-percent"); err != nil {
+					"max_delete_percent on each watch path", askingFlags(cmd, "allow-empty-source", "max-delete-percent")...); err != nil {
 					return err
 				}
 				// #2430 review I1: nor may a flag on the agent host widen the
@@ -395,6 +401,17 @@ Examples:
 					defer func() { _ = lock.Close() }()
 				}
 
+				// #2630 area E: a config file that sets a security policy
+				// nothing enforces refuses the run (#2318) before a config is
+				// pulled, adopted and saved as the baseline. It was refused
+				// after, so the pulled config became the baseline of a run
+				// that never ran. The storage classes are checked once the
+				// config is pulled (pulledConfigClassRefusal), and with the
+				// sources' below.
+				if err := refuseFilePolicies(settings, "run"); err != nil {
+					return err
+				}
+
 				// #1027: check the pulled config against the last one this writer
 				// adopted, persisted across restarts, not only against one held in
 				// memory since this process started. If it is refused, run that
@@ -605,6 +622,15 @@ Examples:
 
 			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil)).With(
 				"component", "ghostship", "writer_id", displayWriterID(writerID))
+			// #2630: --no-manifest-cache turns the cache off, so a
+			// --manifest-cache-dir given with it was accepted and never read,
+			// with nothing said. It is said, once. It isn't refused: an agent
+			// whose operator added one flag beside the other must still start,
+			// as a refusal under `restart: unless-stopped` is a crash loop that
+			// stops its backups (the #1612 review's round E).
+			if noManifestCache && len(askingFlags(cmd, "manifest-cache-dir")) > 0 {
+				logger.Warn(manifestCacheDirIgnored, "manifest_cache_dir", manifestCacheDir)
+			}
 			if len(startupWidenings) > 0 {
 				logger.Warn("adopted config that widens scope (allow_scope_expansion=true)", "version", configVersion,
 					"widenings", strings.Join(startupWidenings, "; "))
@@ -755,25 +781,91 @@ Examples:
 					}
 					links = running.rootLinks
 				}
-				dir, pin, wErr := watchRoot(p.sourcePath, p.followRootSymlink, links[p.sourcePath], linkHints)
+				pinned := links[p.sourcePath]
+				if pinned == "" && running != nil {
+					pinned = running.dirPins[p.sourcePath] // #2731 review round 3
+				}
+				dir, pin, wErr := watchRoot(p.sourcePath, p.followRootSymlink, pinned, linkHints)
 				if wErr != nil {
 					return p, wErr
 				}
 				if pin {
 					links[p.sourcePath] = dir
+					// #2712: the pin a widening config dropped, if any, is
+					// resolved with this one's save, and kept if it fails.
+					from, moved, repin, undo := running.takeRepin(p.sourcePath, dir, false, time.Now())
 					if puller != nil {
 						// #1419: a pin that isn't saved is lost on restart, which
 						// then pins the link afresh wherever it points, so the
 						// path isn't backed up until the pin can be saved.
 						if reload, sErr := puller.savePin(running, p.sourcePath, dir); sErr != nil {
 							delete(links, p.sourcePath)
+							undo()
 							if reload { // #1614, #2408
 								reloadBaseline = true
 							}
 							return p, sErr
 						}
 					}
-					logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
+					switch {
+					case repin && moved: // #2731 review round 2: a relative pin as it resolves
+						// #2712: a link repointed on the box is followed once a
+						// config widens the scope, whatever it widens, so the
+						// move is named, not logged as a first pin.
+						logger.Warn("re-pinned a symbolic-link watch path to another directory",
+							"source", p.sourcePath, "directory", dir, "previous_directory", from)
+					case repin:
+						logger.Info("re-pinned a symbolic-link watch path to the directory it was pinned to before",
+							"source", p.sourcePath, "directory", dir)
+					default:
+						logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
+					}
+				} else if dir == p.sourcePath && running != nil {
+					// #2712 review: a followed link that is a directory once a
+					// widening config dropped its pin is backed up as one, as
+					// for a path that never was a link. That is a move too, so
+					// it is named, and the dropped pin is resolved: kept, it
+					// made the path's next pin, maybe months on, a move.
+					// #2731 review round 2: resolved and unpinned, a link made
+					// there later, to /etc say, was pinned as a first pin and
+					// backed up under a config without allow_scope_expansion.
+					// The directory is pinned to itself, as it resolves, so
+					// that link is a move, refused until a config with it.
+					// Round 3: in dirPins, not the links' pins, which an
+					// agent rolled back to v0.54.0 reads, and refuses a path
+					// pinned there that no link reaches on every cycle.
+					if _, dropped := running.repinFrom[p.sourcePath]; dropped && isDirectory(p.sourcePath) {
+						self := resolvedPin(p.sourcePath)
+						if self == "" {
+							return p, fmt.Errorf("watch path %s is now a directory, not a symbolic link, but it can't be "+
+								"resolved to pin it (#1359), so it isn't backed up until it can", p.sourcePath)
+						}
+						from, moved, _, undo := running.takeRepin(p.sourcePath, self, true, time.Now())
+						if running.dirPins == nil {
+							running.dirPins = rootLinks{}
+						}
+						running.dirPins[p.sourcePath] = self
+						if puller != nil {
+							// #1419: as for a link's pin, one that isn't saved
+							// is lost on restart, so the path isn't backed up
+							// until it can be saved.
+							if reload, sErr := puller.savePin(running, p.sourcePath, self); sErr != nil {
+								delete(running.dirPins, p.sourcePath)
+								undo()
+								if reload { // #1614, #2408
+									reloadBaseline = true
+								}
+								return p, sErr
+							}
+						}
+						if moved {
+							logger.Warn("a symbolic-link watch path is now a directory, not a link",
+								"source", p.sourcePath, "directory", self, "previous_directory", from)
+						} else {
+							logger.Info("re-pinned a symbolic-link watch path to the directory it was pinned to before",
+								"source", p.sourcePath, "directory", self)
+						}
+					}
 				}
 				asWritten := cacheKeyPathAsWritten(p.sourcePath, dir) // #1939
 				if dir != p.sourcePath {
@@ -864,6 +956,7 @@ Examples:
 					if rerr != nil {
 						srcLog.Error("sync cycle failed", "err", rerr)
 						recordCycleFailure(ss, res, rerr)
+						recordRepin(ss, running.repinOf(p.sourcePath)) // #2712
 						if res != nil && res.ModeWarning != "" {
 							// #1854: the cycle's manifest may be stored (#1622),
 							// and with it a version that mixes the dataset.
@@ -888,6 +981,7 @@ Examples:
 						continue
 					}
 					recordCycleResult(ss, res, time.Now())
+					recordRepin(ss, running.repinOf(p.sourcePath)) // #2712
 					if left := res.Result.SkippedError(); left != nil {
 						// #1766: the cycle stored the rest; the heartbeat carries
 						// it as a warning (amber), and --once exits 1.
@@ -1071,7 +1165,7 @@ Examples:
 	cmd.Flags().BoolVar(&noManifestCache, "no-manifest-cache", false,
 		"Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle")
 	cmd.Flags().StringVar(&manifestCacheDir, "manifest-cache-dir", "",
-		"Directory for the local manifest cache (default ~/.cargoship/manifest-cache)")
+		"Directory for the local manifest cache (default ~/.cargoship/manifest-cache); ignored, with a warning, under --no-manifest-cache (#2630)")
 	cmd.Flags().StringVar(&baselineDir, "config-baseline-dir", "",
 		"With --config-url: directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)")
 	cmd.Flags().BoolVar(&strict, "strict", false,
@@ -1573,6 +1667,32 @@ func recordCycleFailure(ss *fleet.SourceStatus, res *syncRunResult, err error) {
 	if res != nil {
 		ss.Warning = joinWarnings(res.ModeWarning, res.PendingWarning)
 	}
+}
+
+// recordRepin records in ss, a source's heartbeat entry, after its cycle's
+// result, r, the move of its watch path the writer reports (#2712), or nil.
+// A link repointed on the box was adopted at the next config with
+// allow_scope_expansion, whatever that config widened, and only the agent's
+// log at info said so, as a first pin. Every heartbeat reports a move until
+// the writer adopts a later config version (carryRepins): one cycle's alone
+// was missed by a fleet monitor that sampled another's.
+func recordRepin(ss *fleet.SourceStatus, r *fleet.Repin) {
+	ss.RepinnedFrom, ss.RepinnedTo, ss.RepinnedAt = "", "", time.Time{}
+	if r == nil {
+		return
+	}
+	ss.RepinnedFrom, ss.RepinnedTo, ss.RepinnedAt = r.From, r.To, r.At
+	at := r.At.UTC().Format(time.RFC3339)
+	w := fmt.Sprintf("the watch path's symbolic link is now pinned to %s, not %s, which it was pinned to before a "+
+		"config with allow_scope_expansion dropped the pins (re-pinned at %s, #2712): if the link wasn't meant to "+
+		"move, point it back at %s and publish a config version with allow_scope_expansion: true", r.To, r.From, at, r.From)
+	if r.NotALink {
+		w = fmt.Sprintf("the watch path is now a directory, not a symbolic link to %s, which it was pinned to before a "+
+			"config with allow_scope_expansion dropped the pins, and is backed up as one (since %s, #2712): if it "+
+			"wasn't meant to change, make it a link to %s again and publish a config version with "+
+			"allow_scope_expansion: true, since the writer pinned the directory to itself (#2731)", r.From, at, r.From)
+	}
+	ss.Warning = joinWarnings(ss.Warning, w+". The writer reports this until it adopts a later config version")
 }
 
 // recordCycleResult updates ss, a source's heartbeat entry, after a cycle of

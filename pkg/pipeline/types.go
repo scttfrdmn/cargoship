@@ -82,6 +82,10 @@ type Job struct {
 	// archivedBytesSet (#1820). Guarded by archivedMu; read by uncompressedSize.
 	archivedBytes    int64
 	archivedBytesSet bool
+	// padded is whether the archiver wrote an archive padding member to the
+	// chunk, which archivedBytes doesn't count (the #2716 review, round 3).
+	// Guarded by archivedMu; read by chunkWriter.
+	padded bool
 
 	// #436: per-file data offset within the chunk's uncompressed tar stream,
 	// captured by the archiver's framer, keyed like fileChecksums (path, or

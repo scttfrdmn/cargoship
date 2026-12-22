@@ -225,7 +225,7 @@ func (e *uploadEmulator) rebalanceRead(m *manifest.Manifest, src manifest.Manife
 	c.SetIn(strings.NewReader(""))
 	c.SetOut(&out)
 	c.SetErr(&out)
-	err := runRebalancing(context.Background(), c, m, src, e.s3, e.kms, e.bucket, prefix, id, false)
+	err := runRebalancing(context.Background(), c, m, src, e.s3, e.kms, e.bucket, prefix, id, false, nil)
 	return out.String(), err
 }
 
@@ -398,7 +398,7 @@ func TestUndoIfAncestorChanged_SaysWhenItCantUndo(t *testing.T) {
 	var warn strings.Builder
 	marked := false
 	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads, &sent,
-		original, &compacted, func() { marked = true })
+		original, &compacted, func() { marked = true }, manifest.StoredSSE{}, manifest.StoredSSE{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "undoing the compaction failed")
 	assert.False(t, marked, "the backup, the version as it was, doesn't record a check: another prune keeps what it builds on")

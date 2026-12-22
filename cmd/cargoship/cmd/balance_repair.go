@@ -26,6 +26,14 @@ type balanceRepairOptions struct {
 	execute bool // store the repair; a dry run otherwise
 	accept  bool // --accept-unresolved
 	json    bool // --format json
+	// store is how each write of the manifest is stored: as it was read, by
+	// a run a trust flag let it through (balanceStoredAs); none otherwise.
+	store []manifest.WriteOption
+	// refused is why --repair --execute would be refused, which a dry run
+	// says, and exits 1 (the review of #2665, round 5); nil for none. Round
+	// 6, finding 3: only a repair that changes the manifest is refused, as
+	// nothing else is stored.
+	refused error
 }
 
 // balanceRepairReport is balance --repair's JSON report.
@@ -35,35 +43,45 @@ type balanceRepairReport struct {
 	DryRun bool `json:"dry_run"`
 	// Stored is whether the repaired manifest is stored.
 	Stored bool `json:"stored"`
+	// Refused is why --repair --execute refuses this repair, or would, ""
+	// when it doesn't (the review of #2665, round 6, finding 3).
+	Refused string `json:"refused,omitempty"`
 }
 
 // refuseBalanceRepairFlags refuses flags balance --repair doesn't use (#1940):
 // it writes no chunk and deletes none, and it doesn't rebalance, so they
 // would be accepted and ignored. Without --repair, it refuses --yes and
 // --tag-chunks without --execute (#2213), for the same reason, and
-// --accept-unresolved without --execute or --dry-run, which check the
-// upload (#2450): the analysis checks nothing.
+// --accept-unresolved, --trust-plaintext-manifest and --trust-manifest-key
+// without --execute or --dry-run, which check the upload (#2450, #2614): the
+// analysis checks nothing.
 func refuseBalanceRepairFlags(cmd *cobra.Command) error {
 	repair, _ := cmd.Flags().GetBool("repair")
 	if !repair {
 		execute, _ := cmd.Flags().GetBool("execute")
 		dryRun, _ := cmd.Flags().GetBool("dry-run")
-		if cmd.Flags().Changed("accept-unresolved") && !execute && !dryRun {
+		// #2708: an explicit =false asks for nothing (askingFlags), here
+		// and below.
+		if len(askingFlags(cmd, "accept-unresolved")) > 0 && !execute && !dryRun {
 			return fmt.Errorf("%w: --accept-unresolved goes with --repair, --execute or --dry-run", ErrUsage)
+		}
+		for _, flag := range []string{"trust-plaintext-manifest", "trust-manifest-key"} {
+			if cmd.Flags().Changed(flag) && !execute && !dryRun {
+				return fmt.Errorf("%w: --%s goes with --repair, --execute or --dry-run, which judge the upload's "+
+					"manifests; the analysis judges none", ErrUsage, flag)
+			}
 		}
 		// #2213: they are --execute's. The analysis and a dry run write no
 		// chunk and delete none, so `balance URL --yes --tag-chunks` did
 		// nothing with them and exited 0.
 		if !execute {
-			return flagsApplyOnly(cmd, "with --execute", "yes", "tag-chunks")
+			return flagsApplyOnly(cmd, "with --execute", askingFlags(cmd, "yes", "tag-chunks")...)
 		}
 		return nil
 	}
-	for _, flag := range []string{"threshold", "tag-chunks", "yes"} {
-		if cmd.Flags().Changed(flag) {
-			return fmt.Errorf("%w: --repair writes no chunk and deletes none, and doesn't rebalance, so --%s doesn't "+
-				"apply to it; drop --%s", ErrUsage, flag, flag)
-		}
+	if set := askingFlags(cmd, "threshold", "tag-chunks", "yes"); len(set) > 0 {
+		return fmt.Errorf("%w: --repair writes no chunk and deletes none, and doesn't rebalance, so --%s doesn't "+
+			"apply to it; drop --%s", ErrUsage, set[0], set[0])
 	}
 	return nil
 }
@@ -93,14 +111,33 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 		// #2063 review round 1, L4: a stored repair marks the version, so a
 		// rerun has nothing to repair, but a pre-#1012 copy whose removal
 		// failed after the store is removed now.
-		if err := removeLegacyRepairCopies(ctx, text, s3Client, m, src, bucket, ""); err != nil {
+		if err := removeLegacyRepairCopies(ctx, text, s3Client, m, src, bucket, "", opt.store); err != nil {
 			return err
 		}
+	}
+	// The review of #2665, round 6, finding 3: a repair that changes nothing
+	// stores nothing, so nothing refuses it. A dry run exited 1 on it.
+	var refused error
+	if r.Changed() {
+		refused = opt.refused
+	} else if opt.refused != nil {
+		_, _ = fmt.Fprintf(text, "⚠ %v. This repair changes nothing, so that doesn't stop it\n\n", opt.refused)
+	}
+	if opt.execute && refused != nil {
+		printRepairFindings(text, r, repairDry)
+		err := fmt.Errorf("refusing to balance %s, so nothing was changed: %w", m.UploadID, refused)
+		if opt.json {
+			if jerr := writeRepairReport(out, r, opt, false, refused); jerr != nil {
+				return errors.Join(err, jerr)
+			}
+		}
+		return err
 	}
 	state, stored := repairDry, false
 	if opt.execute && r.Changed() {
 		var serr error
-		if stored, serr = storeRepairedManifest(ctx, text, errOut, s3Client, kmsClient, m, src, bucket, prefix, before); serr != nil {
+		if stored, serr = storeRepairedManifest(ctx, text, errOut, s3Client, kmsClient, m, src, bucket, prefix, before,
+			opt.store); serr != nil {
 			state = repairNotStored
 			if stored {
 				state = repairStored // what failed came after the store
@@ -109,7 +146,7 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 			if opt.json {
 				// #2063 review round 1, N4: the report says what was found, and
 				// whether the repair is stored.
-				if err := writeRepairReport(out, r, opt, stored); err != nil {
+				if err := writeRepairReport(out, r, opt, stored, nil); err != nil {
 					return errors.Join(serr, err)
 				}
 			}
@@ -120,9 +157,13 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 	printRepairFindings(text, r, state)
 	printRepairOutcome(text, m, r, opt, stored)
 	if opt.json {
-		if err := writeRepairReport(out, r, opt, stored); err != nil {
+		if err := writeRepairReport(out, r, opt, stored, refused); err != nil {
 			return err
 		}
+	}
+	if refused != nil {
+		_, _ = fmt.Fprintf(text, "\n⛔ This balance --repair --execute would be REFUSED: %v\n", refused)
+		return ErrSilent
 	}
 	switch {
 	case !opt.execute && r.Failed():
@@ -134,11 +175,16 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 }
 
 // writeRepairReport writes r, balance --repair's report, to w as JSON
-// (--format json): stored is whether the repaired manifest is stored.
-func writeRepairReport(w io.Writer, r *manifest.RebalanceRepairResult, opt balanceRepairOptions, stored bool) error {
+// (--format json): stored is whether the repaired manifest is stored, and
+// refused why --repair --execute refuses it, or would, nil for none.
+func writeRepairReport(w io.Writer, r *manifest.RebalanceRepairResult, opt balanceRepairOptions, stored bool, refused error) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(balanceRepairReport{RebalanceRepairResult: r, DryRun: !opt.execute, Stored: stored}); err != nil {
+	report := balanceRepairReport{RebalanceRepairResult: r, DryRun: !opt.execute, Stored: stored}
+	if refused != nil {
+		report.Refused = refused.Error()
+	}
+	if err := enc.Encode(report); err != nil {
 		return fmt.Errorf("write the JSON report: %w", err)
 	}
 	return nil
@@ -174,6 +220,28 @@ func printRepairFindings(w io.Writer, r *manifest.RebalanceRepairResult, state r
 		default:
 			p("   ✗ %s MISBALANCED: it holds another version's bytes (%s); --execute points it back at %s, its "+
 				"original chunk\n", f.Path, f.Key, f.Original)
+		}
+	}
+	if len(r.Repaired) > 0 && r.ShardStatsKept != "" {
+		// The review of #2665, round 3: a recount would count those in no shard.
+		p("   ⚠ The shard statistics are kept as the manifest records them, not recounted: %s, which a recount "+
+			"counts in no shard\n", r.ShardStatsKept)
+		// Round 4: and each repaired file is moved in them, as a recount moves it.
+		for _, mv := range r.ShardStatsMoved {
+			name := mv.Path
+			if mv.PartIndex > 0 {
+				name = fmt.Sprintf("%s part %d", mv.Path, mv.PartIndex)
+			}
+			switch {
+			case mv.From >= 0 && mv.To >= 0:
+				p("   ⚠ In them %s (%d bytes) is now counted in shard %d, no longer in shard %d\n", name, mv.Size, mv.To,
+					mv.From)
+			case mv.From >= 0:
+				p("   ⚠ In them %s (%d bytes) is no longer counted in shard %d: its original chunk is in no shard of "+
+					"this upload\n", name, mv.Size, mv.From)
+			default:
+				p("   ⚠ In them %s (%d bytes) is now counted in shard %d\n", name, mv.Size, mv.To)
+			}
 		}
 	}
 	for _, f := range r.Unrepaired {
@@ -246,9 +314,11 @@ func printRepairOutcome(w io.Writer, m *manifest.Manifest, r *manifest.Rebalance
 // review round 7). The manifest is then read back, and each entry the
 // repair changed, and its mark, must be stored as written. before is m's
 // files before the repair. stored is whether the repaired manifest is
-// stored, an error or not.
+// stored, an error or not. Each write of it is stored as store says
+// (balanceRepairOptions.store).
 func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s3.Client, kmsClient *kms.Client,
-	m *manifest.Manifest, src manifest.ManifestSource, bucket, prefix string, before []manifest.FileEntry) (stored bool, err error) {
+	m *manifest.Manifest, src manifest.ManifestSource, bucket, prefix string, before []manifest.FileEntry,
+	store []manifest.WriteOption) (stored bool, err error) {
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
 	if !src.GuardsWriteOf(m, false) {
 		_, _ = fmt.Fprintf(errOut, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so this repair can't check "+
@@ -258,7 +328,8 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 	p("📤 Storing the repaired manifest...\n")
 	var sent manifest.SentObject
 	var ours manifest.ManifestSource
-	if werr := m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(src), manifest.RecordSent(&sent)); werr != nil {
+	if werr := m.UploadToS3(ctx, s3Client, true, append([]manifest.WriteOption{manifest.IfUnchanged(src),
+		manifest.RecordSent(&sent)}, store...)...); werr != nil {
 		switch {
 		case errors.Is(werr, manifest.ErrManifestChanged) && manifest.IsNotFound(werr):
 			// #2063 review round 1, L5: a prune deletes the manifest of a
@@ -289,7 +360,7 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 	ctx, cancelGrace := pipeline.GraceContext(ctx)
 	defer cancelGrace()
 
-	if err := removeLegacyRepairCopies(ctx, w, s3Client, m, ours, bucket, "repaired, but "); err != nil {
+	if err := removeLegacyRepairCopies(ctx, w, s3Client, m, ours, bucket, "repaired, but ", store); err != nil {
 		return true, err
 	}
 	return true, checkRepairedManifest(ctx, s3Client, kmsClient, m, bucket, prefix, before)
@@ -302,16 +373,17 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 // calls it too, so a removal that failed after the store is done then (#2063
 // review round 1, L4). A copy S3 stored after m is kept, and it says why: a
 // release before v0.44.0 may have stored it since, as the only manifest that
-// names its chunks (#2063 review round 2, R4). lead begins each error.
+// names its chunks (#2063 review round 2, R4). lead begins each error, and
+// store says how m is stored again (balanceRepairOptions.store).
 func removeLegacyRepairCopies(ctx context.Context, w io.Writer, s3Client *s3.Client, m *manifest.Manifest,
-	ours manifest.ManifestSource, bucket, lead string) error {
+	ours manifest.ManifestSource, bucket, lead string, store []manifest.WriteOption) error {
 	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
 	// #2096 review, L2: restoring is whether m is being stored again, so a
 	// failure of that write isn't said to be one to remove the copy.
 	var restoring bool
 	restore := func(ctx context.Context) error {
 		restoring = true
-		return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours))
+		return m.UploadToS3(ctx, s3Client, true, append([]manifest.WriteOption{manifest.IfUnchanged(ours)}, store...)...)
 	}
 	var kept []pipeline.KeptLegacyManifest
 	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current, restore,

@@ -113,7 +113,20 @@ lets CargoShip clean up interrupted uploads). `s3:GetEncryptionConfiguration`
 reads the bucket's default encryption: `create upload --resume` on a host
 without the upload's resume state checks the objects the upload stored against
 it, and without it refuses only softly a resume that would store the rest
-outside their KMS key (see [Security model](/project/security)).
+outside their KMS key (see [Security model](/project/security)). Since
+v0.55.0 `balance --execute` reads it too, when a chunk it moves files out of
+is under a KMS key, to tell whether its new chunks would be under that key,
+and refuses without it
+([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). When that
+default names its key by an alias, or names none (the AWS managed `aws/s3`
+key, which S3 reports a chunk under by the key's ARN), `balance --execute`
+also resolves it with `kms:DescribeKey` to compare, once a run, and refuses
+without that too, naming it. A `balance --execute` that
+`--trust-plaintext-manifest` lets the manifest through reads the default too,
+to tell whether its new chunks would be stored as that manifest is, and
+refuses without it. `balance --dry-run` makes the same reads, and without
+either permission says the new chunks' storage class is unknown, and why,
+rather than failing.
 
 Add these only if you use the matching features:
 
@@ -121,7 +134,8 @@ Add these only if you use the matching features:
 - **KMS encryption** — `kms:GenerateDataKey`, `kms:Decrypt` and `kms:DescribeKey`
   on your key. `kms:DescribeKey` resolves an alias for the check above, so grant
   it on the AWS managed `aws/s3` key too if the bucket's default encryption is
-  SSE-KMS with no key named, as the check resolves that key the same way.
+  SSE-KMS with no key named, as the check, and `balance --execute`, resolve
+  that key the same way.
   Since v0.54.0 every read and writer also resolves with it an alias that a
   version's manifest records (`--kms-key-id alias/…`), below an encrypted
   version ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)). A
@@ -197,9 +211,13 @@ releases stored some uploads
   those of an upload held rooted there, and `delete` refuses them until it
   can list the rooted roots. The grant is the only way past that refusal; no
   flag deletes them without it
-  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). `budget reconcile` can hold an
-  upload's entry open on every run instead, when the upload's manifest isn't
-  readable in plaintext.
+  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). Since
+  v0.55.0 a scuttle refuses every upload under the prefix while S3 denies
+  listing its roots there, whatever its manifest records, and names the grant
+  ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)): anyone who
+  may store objects under the prefix can store a manifest again. `budget
+  reconcile` holds such an upload's entry open on every run instead, with a
+  warning that names the grant.
 - **`delete` of an interrupted direct upload to a prefix such as `x//y`**,
   made by a release from v0.31.0 to v0.51.1, lists and deletes its files
   under the prefix cleaned, `x/y/uploads/<upload-id>/`, where that release

@@ -142,7 +142,51 @@ by an interrupted upload's partial manifest, and one copied or moved from anothe
 upload ID by the prefix and keys it records. When that can't be read, scuttle refuses
 while such a root holds objects or its listing fails, and names the grant that would
 tell: `s3:ListBucket` on `/p/uploads/`, or `kms:Decrypt` on the manifest's key when KMS
-refused the decrypt.
+refused the decrypt. Since v0.55.0 a root whose listing S3 denies refuses the scuttle
+whatever the upload's manifest records, and so does an upload's root under the prefix
+with its `//` or `.` or `..` collapsed (`x/y/uploads/<id>/` for `x//y`). A listed root
+that holds objects shaped as an upload's own (chunks or `files/`) refuses it
+too when the upload's manifest, plaintext or encrypted, records `p`. It doesn't
+when every such object there is named by another upload's final manifest
+(`manifest.json` or `manifest.json.gz`) in the root that can be read and records
+the rooted prefix whose root it is: `/p` in `/p/uploads/<id>/`, or `/x/y` in
+`/x/y/uploads/<id>/` under `x//y`. Such a manifest names its objects as a copy
+stored there is read, its keys moved to the root's upload ID. Since v0.55.0 an
+object it doesn't name still refuses the scuttle, and the refusal names that
+manifest and those objects
+([#2713](https://github.com/scttfrdmn/cargoship/issues/2713)): before, such a
+manifest cleared the whole root, so one that named nothing let the scuttle close
+the upload's entry and delete its manifest, which left its objects billed with
+nothing naming them. An upload names its objects predictably (`shard-0/chunk-0.tar.zst`),
+so a name alone shows nothing either. The manifest has to record each object at the
+size the listing shows: a chunk at the size its entry records (for a copy of an upload
+before format 2.1, or a chunk with no checksum or frame index, that is the size it
+records, which nothing shows its writer wrote), or a direct upload's file at its size,
+and at the ETag the listing shows if the manifest records one. The scuttle judges by the listing alone and reads no object, so a dry run
+costs no transfer, and an object in GLACIER or one you may not read is judged as any
+other. Someone who may only store objects under `p` can't give that evidence. Anyone
+who may also list the objects, HEAD or GET them (either answers an object's size), or
+who knows their sizes some other way, can give it, leaving the ETag out, and so clear
+the root: that leaves the upload's objects billed with nothing naming them, but deletes
+none of them. For such a
+root, the refusal names each object it holds and why: the manifest doesn't name it,
+records another size or ETag, or records no size of a chunk. It gives no command
+that deletes anything there. A scuttle of the root would delete the other upload's
+manifest and copy too, and an object can be that copy's even when its ETag differs from
+the one the manifest records, since a copy or SSE-KMS gives the same bytes a new ETag.
+Instead, the refusal tells you to check whose the objects are. If the manifest isn't a genuine
+upload's, delete it and scuttle again. If it is, move that upload's copy (its manifest
+and every object it names) out of the root first, to a prefix where no upload is
+stored, and scuttle again. List that prefix first to check that it's empty: the
+refusal names no prefix to move it to, since the upload ID a manifest records is
+anyone's to write, and the root of the upload it names may hold that upload. The
+refusal quotes each ID, and a manifest whose ID no upload can have (empty, `.`, or
+with `/`, `\` or `..` in it) isn't a genuine upload's: it shows none of the objects
+its own, and the refusal says to delete it. A manifest there that records the upload's
+own ID shows the objects its own, and a partial manifest or a prune's backup there
+shows nothing.
+Anyone who may store objects under `p` can store a manifest again that records `p`
+([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)).
 :::
 
 Other commands also remove data. `dataset prune`, `balance --execute` and

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -73,6 +74,34 @@ func (j *Job) setArchivedBytes(n int64) {
 	j.archivedMu.Lock()
 	defer j.archivedMu.Unlock()
 	j.archivedBytes, j.archivedBytesSet = n, true
+}
+
+// setPadded records that the archiver writes an archive padding member to
+// the job's chunk, before it writes any of it.
+func (j *Job) setPadded() {
+	j.archivedMu.Lock()
+	defer j.archivedMu.Unlock()
+	j.padded = true
+}
+
+// chunkWriter is what the job's chunk entry records as its writer
+// (ChunkEntry.WrittenBy): this release, so a restore and a verify --deep
+// bound its decode by the sizes the entry records (#2701), or "" for a chunk
+// holding an archive padding member, which isn't bounded, as no chunk an
+// earlier release wrote is.
+//
+// The #2716 review, round 3: the entry's UncompressedSize is the file bytes
+// archived (setArchivedBytes), and the padding member is written after them,
+// up to MaxPaddingRatio of the archive. The bound allows twice the file bytes
+// and 8 MiB, so a ratio over about a half made an intact chunk fail every
+// restore and verify --deep. No field of the entry records the padding.
+func (j *Job) chunkWriter() string {
+	j.archivedMu.Lock()
+	defer j.archivedMu.Unlock()
+	if j.padded {
+		return ""
+	}
+	return version.Version
 }
 
 // uncompressedSize returns the file bytes the job's chunk holds: what the

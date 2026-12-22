@@ -150,16 +150,20 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 		if r.MinAge > 0 && r.MaxAge > 0 && r.MinAge > r.MaxAge {
 			add(SeverityError, field+".max_age", fmt.Sprintf("min_age (%s) exceeds max_age (%s)", r.MinAge, r.MaxAge))
 		}
+		// #2630: no agent reads delete_after_archive. It said the rule deleted
+		// source files after upload, which nothing does.
 		if r.DeleteAfterArchive && isBroadMatcher(r) {
 			add(SeverityWarn, field+".delete_after_archive",
-				"delete_after_archive is enabled with a broad matcher — this deletes source files after upload; narrow file_pattern/path_pattern or disable")
+				"delete_after_archive is set on a rule with a broad matcher, but nothing acts on it: ghostship run "+
+					"ignores archival_rules and backs up each watch path whole, and no cargoship agent deletes a "+
+					"source file after upload; remove the rule, or the key (#2630)")
 		}
 	}
 	return issues
 }
 
-// WatchScopeWidenings reports the ways next broadens what a ghost ship reads or
-// deletes relative to prev (#614), or weakens how it encrypts what it writes
+// WatchScopeWidenings reports the ways next broadens what a ghost ship reads
+// relative to prev (#614), or weakens how it encrypts what it writes
 // (#990) — the primitive a config-pull loop uses to refuse silent scope
 // expansion. Results are human-readable and sorted; an empty result means next
 // does not widen prev. Narrowing (removing a path, adding an exclude) is
@@ -201,11 +205,25 @@ func WatchScopeWidenings(prev, next *GhostShipConfig) []string {
 	for _, r := range prev.ArchivalRules {
 		prevRules[r.Name] = r
 	}
+	// #2699 review: turning on delete_after_archive isn't a widening. No agent
+	// reads the key (ValidateConfig's warning, #2630), so it deletes nothing,
+	// and a pushed config that set it was refused without
+	// allow_scope_expansion for a change that does nothing. A change that
+	// wires the key into an agent must report it here again.
+	//
+	// #2723: broadening a rule's file_pattern or path_pattern stays a
+	// widening, though ghostship run ignores archival_rules (buildRunPlan
+	// warns of them). The dormant pkg/launch daemon (cmd/ghost-ship, kept
+	// because that surface is deferred, not deleted) picks the files it
+	// archives by them (findArchivalCandidates), so a rule broadened to "*"
+	// widens what it reads, and validate-config --baseline reports a config
+	// that does as WIDENS-SCOPE for any agent that runs it. It refuses no
+	// config a writer needs: dropping the rules, which ghostship run warns
+	// it ignores, is no widening. Unlike delete_after_archive above, which
+	// no agent reads, dropping this check would be wrong the day that
+	// daemon runs a pulled config.
 	for _, nr := range next.ArchivalRules {
 		pr, existed := prevRules[nr.Name]
-		if nr.DeleteAfterArchive && (!existed || !pr.DeleteAfterArchive) {
-			w = append(w, fmt.Sprintf("rule %q enables delete_after_archive", nr.Name))
-		}
 		if existed {
 			if broadens(pr.FilePattern, nr.FilePattern) {
 				w = append(w, fmt.Sprintf("rule %q broadened file_pattern %q -> %q", nr.Name, pr.FilePattern, nr.FilePattern))
@@ -279,8 +297,9 @@ func validGlob(p string) bool {
 	return err == nil
 }
 
-// isBroadMatcher reports whether a rule matches essentially everything, so that
-// delete_after_archive on it is especially dangerous.
+// isBroadMatcher reports whether a rule matches essentially everything.
+// ValidateConfig warns of delete_after_archive on such a rule, which nothing
+// acts on (#2630).
 func isBroadMatcher(r ArchivalRule) bool {
 	return isBroadPattern(r.FilePattern) && isBroadPattern(r.PathPattern)
 }

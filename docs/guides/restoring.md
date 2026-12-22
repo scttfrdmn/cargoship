@@ -64,7 +64,12 @@ cargoship restore s3://my-bucket/.../20260721-a1b2c3d4e5f60718 ./out \
 name. A relative path matches the recorded path that ends with it, and a bare name
 matches by file name; if more than one file matches, the restore is refused and
 the candidates are listed, so it never picks one silently. `cargoship list` shows
-the recorded paths.
+the recorded paths. A file named more than once, by one name or by two (such as
+`train.csv` and `data/train.csv`), is restored once and counted once. A
+`--dry-run` counts it once too, and so does `restore jobs download` for a file
+a Glacier restore's job names twice. Before v0.55.0 it was written, then
+reported failed, exit 1
+([#2702](https://github.com/scttfrdmn/cargoship/issues/2702)).
 
 Since v0.52.0, a `--file` holding a `\`, such as `sub\y.txt` copied from a
 Windows listing, is matched as written first, since on macOS and Linux a file
@@ -126,8 +131,13 @@ latest version continues, as `--version` does. `browse --as-of` and
 newest version recorded on or before the day, whatever it built on.
 
 Two names from different versions can differ only in case or Unicode
-normalization (`Data.csv` in version 1, `data.csv` in version 2). The manifest
-can't tell a rename from two separate files, and a case-insensitive destination
+normalization (`Data.csv` in version 1, `data.csv` in version 2). Since v0.55.0,
+when the newer version records that its source ignores case, as a sync from
+macOS's APFS or from NTFS does, a name that differs only in the case of its
+ASCII letters is one place there, and the dataset's latest version holds only
+the newer name ([#2703](https://github.com/scttfrdmn/cargoship/issues/2703)).
+`--version` of the older version still restores the older name. Otherwise the
+manifest can't tell a rename from two separate files, and a case-insensitive destination
 (macOS, Windows) or a normalizing one (macOS) can hold only one of them. By
 default such a restore is refused before anything is written, and the error names
 each pair. Restore to a destination that tells the names apart (a case-sensitive
@@ -529,6 +539,73 @@ from a chunk that wasn't retrieved or priced. It fails, and the restore says to
 run it again, which checks the file's chunk, prices its read and requests any
 retrieval it needs first
 ([#2512](https://github.com/scttfrdmn/cargoship/issues/2512)).
+
+### Stopping a restore
+
+Ctrl-C (`SIGINT`) or `SIGTERM` stops a restore or a download, which exits
+`130` or `143`, since v0.55.0
+([#2619](https://github.com/scttfrdmn/cargoship/issues/2619)). The files it
+finished are kept. Each file is written to a temporary file,
+`.cargoship-restore-<hex>.tmp`, beside where it goes, and the temporary files
+of the files it was still writing are removed. The error says how to finish:
+run the same command again with `--skip-existing`, which keeps the files
+already restored. With `--overwrite` or `--skip-existing` already given, run the
+same command again. A second signal ends the command at once. It exits `130`
+or `143` only when the signal stopped every file that failed. A file counts as
+stopped by the signal only if its download was cut short: the signal came
+before the file's data arrived in full, and its download ended cancelled, with
+the connection closed or reset under it, or short of its length. Anything
+else, including a timeout or a corrupt stored object, is reported as the
+file's own failure, whenever it happens:
+- a checksum or size that doesn't match the manifest, or data that doesn't
+  decode, such as a corrupt zstd frame or a bad tar header, for data that
+  arrived in full, even while the rest of the chunk holding it was still
+  downloading;
+- a timeout, of the request or of its data, or a failure to connect;
+- a refusal of its path, of what is at its name, or of how its data is stored;
+- an error S3 answered with, such as `AccessDenied`, `NoSuchKey` or
+  `InvalidObjectState`.
+
+A restore with such a failure keeps exit `1` and its error, and so does one
+whose read the signal stopped when its manifest or its data's storage is then
+refused. A warning says the signal came and counts any files it stopped.
+Before v0.55.0
+the signal killed the command, and the file it was writing was left as a
+temporary file, whole or part-written, which nothing removed and a later
+`upload` or `sync` of the directory stored.
+
+Since v0.55.0 these other commands stop this way, with the same exit codes
+([#2661](https://github.com/scttfrdmn/cargoship/issues/2661)):
+- `browse`, once its files are chosen. Until then, in the terminal UI, Ctrl-C
+  quits it without restoring. To finish, run the same `browse` command again
+  and select the files again, with `--skip-existing` unless it had
+  `--overwrite` or `--skip-existing`.
+- `restore jobs download`. A stopped download sets its job back to `ready`,
+  so the retrieval already paid for isn't lost. Before, the job was left
+  `downloading`, which its next download refused. To finish, run the same
+  command again, with `--skip-existing` unless the job or the command already
+  applies `--overwrite` or `--skip-existing`. A download that the signal
+  stopped some files of, while others failed on their own, exits `1` and also
+  leaves its job `ready`: the same command again reads the files the signal
+  stopped, and tries the others again.
+- The archive shell's `get`. A signal during a `get` stops it, removes its
+  temporary file, and ends the shell, which exits as the `get` did: `130` or
+  `143` when the signal stopped it, `1` when it failed on its own, `0` when it
+  had finished. Open the shell again and run the same `get`.
+- The archive shell's `cat` and `head`, as they read the file or print it.
+  The shell ends as it does for a `get`, and the `cargoship-cat-*` or
+  `cargoship-head-*` directory the file was read into is removed. Before, the
+  signal killed the shell and left that directory, in the system's temporary
+  directory, with the file in it.
+
+A restore or download names on stderr the temporary files already in the
+directories it writes to, as such a run left them, and leaves them as they
+are, since a restore running there now may be writing one:
+`⚠️  1 temporary file(s) of a restore or download are already in the directories this one writes to: "…/.cargoship-restore-….tmp". …`.
+It names up to five and counts the rest. It leaves out any name the upload
+holds a file under: before v0.55.0 a `sync` could store such a file, and a
+restore of that upload writes it back. Unless one is a file of yours, delete
+them once no restore or download into that directory is running.
 
 ### File permissions
 

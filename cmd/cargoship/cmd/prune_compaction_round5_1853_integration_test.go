@@ -65,7 +65,7 @@ func (e *uploadEmulator) balanceVia(prefix, id string, rt http.RoundTripper) (st
 	c.SetIn(strings.NewReader(""))
 	c.SetOut(&out)
 	c.SetErr(&out)
-	err = runRebalancing(ctx, c, m, src, client, e.kms, e.bucket, prefix, id, false)
+	err = runRebalancing(ctx, c, m, src, client, e.kms, e.bucket, prefix, id, false, nil)
 	return out.String(), err
 }
 
@@ -182,13 +182,22 @@ func TestPrune_ACompactionOfALegacyVersionThatStoresFirstStopsTheBalance(t *test
 // compaction is at, the one the balance read, so of the two, the one that
 // lands second fails: the balance, and v2 builds on v1 again; or the undo,
 // which says so and keeps the backup, and v2 is the balance's.
+//
+// #2715: on S3 the legacy manifest's removal leaves the compaction at the
+// normalized key, so the next write of v2's manifest is the undo. On a store
+// that keeps both keys' bodies in one file, as the emulator did before
+// v0.136.0, the removal takes the compaction's body too, and its restore
+// comes first (foldingSteps). Each runs on both.
 func TestPrune_TheUndoOfALegacyCompactionAndABalanceOfItSerialize(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		balanceFirst bool
+		folds        bool // the store keeps both keys' bodies in one file
 	}{
-		{"the undo lands first", false},
-		{"the balance lands first", true},
+		{"the undo lands first", false, false},
+		{"the balance lands first", true, false},
+		{"the undo lands first, on a store that folds the bodies", false, true},
+		{"the balance lands first, on a store that folds the bodies", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -230,20 +239,25 @@ func TestPrune_TheUndoOfALegacyCompactionAndABalanceOfItSerialize(t *testing.T) 
 					Key: aws.String(prefix + "//uploads/" + pruned + "/" + manifest.ManifestFileNameGZ), Body: bytes.NewReader(data)})
 				require.NoError(t, err)
 			}}
-			// The emulator keeps both keys' bodies in one file, so the legacy
-			// manifest's removal deletes the compaction there too, and it is
-			// stored again, on condition that it is still the object there
-			// (#1858 review round 6). That write comes before the undo's.
-			restore := &raceStep{match: afterStep(race, isManifestWrite(kept)), run: func(*http.Request) {}}
+			// On a store that folds the bodies, the legacy manifest's
+			// removal deletes the compaction there too, and it is stored
+			// again, on condition that it is still the object there (#1858
+			// review round 6). That write comes before the undo's.
+			steps, beforeUndo := []*raceStep{race}, race
+			removed, folded := foldingSteps(kept)
+			restore := &raceStep{match: afterStep(folded, isManifestWrite(kept)), run: func(*http.Request) {}}
+			if tc.folds {
+				steps, beforeUndo = append(steps, removed, folded, restore), restore
+			}
 			// The balance's write lands just before the undo's, once the undo
 			// has found the compaction still stored.
-			undo := &raceStep{match: afterStep(restore, isManifestWrite(kept)), run: func(*http.Request) {
+			undo := &raceStep{match: afterStep(beforeUndo, isManifestWrite(kept)), run: func(*http.Request) {
 				if tc.balanceFirst {
 					let()
 					<-balanced
 				}
 			}}
-			raceProxy(t, race, restore, undo)
+			raceProxy(t, append(steps, undo)...)
 
 			out, err := e.pruneKeeping(t, prefix, dataset, 1)
 			let()
@@ -255,7 +269,10 @@ func TestPrune_TheUndoOfALegacyCompactionAndABalanceOfItSerialize(t *testing.T) 
 				t.Fatalf("the balance of the compaction didn't reach its write: %v\n%s", balanceErr, balanceOut)
 			}
 			requireMovedFiles(t, balanceOut)
-			require.True(t, restore.fired.Load(), "the prune stored its compaction again:\n%s", out)
+			if tc.folds {
+				require.True(t, folded.fired.Load(), "the read-back found the compaction's body gone:\n%s", out)
+				require.True(t, restore.fired.Load(), "the prune stored its compaction again:\n%s", out)
+			}
 			require.True(t, undo.fired.Load(), "the prune wrote its undo:\n%s", out)
 			require.Error(t, err, out)
 			assert.Equal(t, ExitError, ExitCode(err), "%v", err)

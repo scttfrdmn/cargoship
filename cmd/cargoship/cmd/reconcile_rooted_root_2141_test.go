@@ -380,11 +380,11 @@ func TestRecordFoundCompleted_KeepsARootedLocation(t *testing.T) {
 // under /p/uploads/V/ as deleted while S3 bills it, which errs low. For an
 // entry the allowlist doesn't skip (rootedEntries), it lists the rooted roots
 // of an upload whose manifest is stored too, and holds the entry as it is
-// while they hold objects. Where S3 denies listing them, it reads the
-// manifest: one that records "/p", or can't be read, holds the entry, and
-// one that records "p", as every upload's since v0.44.0 does, leaves it as
-// the listing has it, so a role whose s3:ListBucket covers only p/* isn't
-// left with every adopted entry held.
+// while they hold objects. Where S3 denies listing them, it read the
+// manifest, and one that records "p" and no key under a rooted root left the
+// entry as the listing has it. #2656 (maintainer decision D1): anyone who
+// may PutObject under p can store one again that does, so the entry is held
+// whatever the manifest records, and the hold names the grant.
 func TestBudgetReconcile_HoldsASplitRootedUpload(t *testing.T) {
 	const (
 		own    = "p/uploads/V/shard-0/chunk-0.tar.zst"
@@ -396,6 +396,7 @@ func TestBudgetReconcile_HoldsASplitRootedUpload(t *testing.T) {
 	deniedBy := lead + `S3 denied listing "s3://b//p/uploads/", where a release before v0.52.0 stored an upload to s3://b//p and ` +
 		`"s3://b//p//uploads/", where a release before v0.52.0 stored an upload to s3://b//p/ (api error AccessDenied: Access ` +
 		`Denied), so whether objects of it are stored there can't be told, and `
+	const d1 = `its manifest doesn't tell, as anyone who may store objects under the prefix can store one again (#2656)`
 	const allow = `. It holds the entry until those listings succeed: allow s3:ListBucket on bucket "b" for the prefixes ` +
 		`"/p/uploads/" and "/p//uploads/"`
 	manifestOf := func(prefix string, keys ...string) *manifest.Manifest {
@@ -416,18 +417,16 @@ func TestBudgetReconcile_HoldsASplitRootedUpload(t *testing.T) {
 	}{
 		{name: "split", stored: []string{own, rooted}, m: manifestOf("/p", own, rooted), why: heldBy},
 		{name: "split, its rooted roots denied", stored: []string{own, rooted}, m: manifestOf("/p", own, rooted), denied: true,
-			why: deniedBy + `its manifest records the prefix "/p"` + tail + allow},
+			why: deniedBy + d1 + tail + allow},
 		{name: "its rooted roots denied, an encrypted manifest", stored: []string{own, "p/uploads/V/shard-0/chunk-2.tar.zst"},
-			denied: true, why: deniedBy + `whether its manifest records the prefix "/p" can't be told: no manifest of it in plaintext ` +
-				`is stored under "s3://b/p"` + tail + allow},
+			denied: true, why: deniedBy + d1 + tail + allow},
 		// The coordinator's #2581 row: a manifest that records "p" but names a
 		// chunk under /p/uploads/V/ is judged by that key.
 		{name: "split, its rooted roots denied, a manifest that records p", stored: []string{own, rooted},
 			m: manifestOf("p", own, rooted), denied: true,
-			why: deniedBy + `its manifest records an object at "s3://b//p/uploads/V/shard-0/chunk-1.tar.zst", under its rooted roots` +
-				tail + allow},
+			why: deniedBy + d1 + tail + allow},
 		{name: "its rooted roots denied, a manifest that records p", stored: []string{own, "p/uploads/V/shard-0/chunk-2.tar.zst"},
-			m: manifestOf("p", own, "p/uploads/V/shard-0/chunk-2.tar.zst"), denied: true, unchanged: true},
+			m: manifestOf("p", own, "p/uploads/V/shard-0/chunk-2.tar.zst"), denied: true, why: deniedBy + d1 + tail + allow},
 		// #2581 review, I1: a plaintext manifest at the twin root a writer
 		// before #1012 stored a sync of s3://b/p/ in, which records "p/"
 		// and names nothing under a rooted root, is read there. It was
@@ -435,7 +434,7 @@ func TestBudgetReconcile_HoldsASplitRootedUpload(t *testing.T) {
 		{name: "its rooted roots denied, a manifest under p//uploads/V/ that records p/",
 			stored: []string{"p//uploads/V/shard-0/chunk-0.tar.zst", "p//uploads/V/shard-0/chunk-2.tar.zst"},
 			m:      manifestOf("p/", "uploads/V/shard-0/chunk-0.tar.zst", "uploads/V/shard-0/chunk-2.tar.zst"), at: "p//uploads/V/",
-			denied: true, unchanged: true},
+			denied: true, why: deniedBy + d1 + tail + allow},
 		{name: "moved back from the rooted prefix", stored: []string{own, "p/uploads/V/shard-0/chunk-2.tar.zst"},
 			m: manifestOf("/p", own, "p/uploads/V/shard-0/chunk-2.tar.zst"), unchanged: true},
 	} {

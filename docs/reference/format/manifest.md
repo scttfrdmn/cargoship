@@ -124,6 +124,11 @@ type Manifest struct {
 	// written before v0.52.0. Omitempty; see below.
 	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
 
+	// Compaction records that dataset prune stored this manifest as the
+	// compaction of its version (since v0.55.0). Nil on any other manifest,
+	// and on a compaction stored before v0.55.0. Omitempty; see below.
+	Compaction *CompactionRecord `json:"compaction,omitempty"`
+
 	// SourceFoldsCase records whether the filesystem the files were read
 	// from opens a name under another case as the same file (#2297): true
 	// on a source that ignores case, false on one that keeps it, or whose
@@ -182,6 +187,12 @@ type Manifest struct {
 
 	// Files - array of all files with their locations
 	Files []FileEntry `json:"files"`
+
+	// UnstoredFiles is, in a compaction (since v0.55.0), the entries with
+	// no stored copy of the versions it merged that the rule for a rename
+	// only in case still counts. No reader lists, verifies or restores
+	// them. Omitempty; see below.
+	UnstoredFiles []FileEntry `json:"unstored_files,omitempty"`
 
 	// Chunks - array of all chunks with their metadata
 	Chunks []ChunkEntry `json:"chunks"`
@@ -326,6 +337,9 @@ type FileEntry struct {
 	// nil = not recorded; a recorded 0 (a mode-0000 file) is written as 0.
 	Mode *uint32 `json:"mode,omitempty"`
 
+	// The ETag of the PUT that stored a direct-upload file (#2700, since v0.55.0).
+	ObjectETag string `json:"object_etag,omitempty"`
+
 	// Optional metadata
 	Checksum    string            `json:"checksum,omitempty"`     // SHA256 checksum (optional)
 	ContentHash string            `json:"content_hash,omitempty"` // MD5 hex digest for DVC compatibility (Issue #172)
@@ -385,6 +399,18 @@ A `mode` of `0` is a recorded mode: the file was mode `0000` (RHEL ships
 does (both since v0.48.0, #1342). Absent and `0` are different. v0.47.x wrote no
 key for a `0000` file, so its entry reads as not recorded, and a v0.47.x reader
 treats `"mode": 0` the same way.
+
+### `object_etag` (since v0.55.0)
+
+`object_etag` holds the ETag S3 returned for the PUT that stored a
+[direct-upload](/intro/concepts#direct-upload) file's object, as S3 gives it,
+quotes included. A resume checks it: it skips sending a file the interrupted run
+stored only while S3 lists the object at that ETag, as well as at the recorded
+size. An object stored over since, at the same size, holds other bytes, so the
+file is sent again (#2700). An entry written before v0.55.0 has no `object_etag`,
+and its object is judged by its size, as before. Chunked files don't carry it.
+The field is additive and omitted when not recorded, so a reader that predates it
+ignores the key. It is not an integrity check of the bytes: `checksum` is.
 
 ::: warning Two different hashes — know which is which
 - `Checksum` is a **SHA256** and is the integrity signal for the file.
@@ -477,6 +503,60 @@ rejects the header fails the balance before its manifest is written, and the
 new chunks are removed; one that drops it leaves the chunk to the content
 checks.
 
+### `compaction` (since v0.55.0)
+
+`compaction` marks a manifest that `dataset prune` stored as the compaction of
+its version: the merge of the version and every version it built on, so it
+lists their entries, each with the key its own upload wrote:
+
+```go
+type CompactionRecord struct {
+	CompactedAt      time.Time `json:"compacted_at"`      // when prune built it
+	CargoshipVersion string    `json:"cargoship_version"` // the release that built it
+}
+```
+
+`balance` takes a manifest that records it for one that may list another
+upload's entries, as it takes one with a `.pre-compact.bak` beside it. Before
+v0.55.0 that backup was the only record of a compaction, and prune's recovery
+advice said to delete it
+([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). Either record is
+enough; a compaction stored before v0.55.0 whose backup is gone has neither.
+What a compaction records of the versions it merged belongs in this object
+too.
+
+The field is additive and omitted when not recorded, so the format version
+stays `2.3` and it isn't a required feature: every release reads the manifest,
+and one before v0.55.0 ignores it. Such a release drops it when it rewrites
+the manifest (its `balance --execute`), which leaves the backup as the only
+record, as before v0.55.0.
+
+### `unstored_files` (since v0.55.0)
+
+A version written before v0.42.0 may record a file with an empty `s3_key`: a
+failed run's entry, never stored
+([#902](https://github.com/scttfrdmn/cargoship/issues/902)). The merged view of
+a chain drops such an entry, so no reader lists, verifies or restores it. But
+the merge still counts it as a file at its name when it decides whether a newer
+version renamed a file only in case (see `source_folds_case`). A compaction
+`dataset prune` stores, and a fleet writer's manifest cache entry, keep each
+such entry that the rule still counts in `unstored_files`, apart from `files`.
+So a later merge over the compaction decides as the merge of the versions it
+replaced does
+([#2747](https://github.com/scttfrdmn/cargoship/issues/2747)). Each entry is a
+`FileEntry` with an empty `s3_key`, and readers treat it as they treat such an
+entry of a merged chain: they ignore it. A reader refuses a manifest whose
+`unstored_files` holds an entry with an `s3_key`, or with a path that is empty,
+holds a NUL byte, or is only separators, `.` and `..`, and names the field
+(`unstored_files[N].s3_key` or `unstored_files[N].path`). A compaction never
+records such an entry.
+
+The field is additive and omitted when empty, so the format version stays `2.3`
+and it isn't a required feature. A release before v0.55.0 ignores it, and drops
+it when it rewrites the manifest. The rule then counts only the merged
+versions' entries that have a stored copy. The entries count toward the limit on
+a manifest's files.
+
 ### The `Metadata` map
 
 Several attributes are carried as string keys in the `metadata` map rather than
@@ -536,6 +616,9 @@ type ChunkEntry struct {
 	// Checksums
 	Checksum string `json:"checksum,omitempty"` // SHA256 of compressed archive
 
+	// The release whose upload wrote the chunk, such as "0.55.0" (since v0.55.0)
+	WrittenBy string `json:"written_by,omitempty"`
+
 	// Random-access frame index (#436); absent for single-frame chunks
 	Frames []FrameEntry `json:"frames,omitempty"`
 }
@@ -564,6 +647,29 @@ framed chunk via its per-frame checksums and treat an empty `checksum` as
 "covered by frames," not "unverifiable"; unframed chunks always carry it as their
 object-level integrity.
 
+### `written_by` (since v0.55.0)
+
+The CargoShip release that wrote the chunk, such as `"0.55.0"`: an upload's,
+or, since [#2725](https://github.com/scttfrdmn/cargoship/issues/2725), a
+`balance --execute`'s. A restore and a `verify --deep` bound the decode of a
+chunk that records it by the sizes its entry and its files' entries record:
+twice the larger of `uncompressed_size` and the sum of its files' sizes, plus
+16 KiB per file and 8 MiB
+([#2701](https://github.com/scttfrdmn/cargoship/issues/2701)). A chunk that
+decodes past that fails, as one that isn't the chunk the manifest records. A
+balance reading the chunk to move its files, and the check of the files a
+balance before v0.52.0 moved, bound its decode the same way (#2725).
+
+A chunk an earlier release wrote records no `written_by`, and neither does one
+an upload padded with an archive padding member (a library option,
+`EnableArchivePadding`, which `uncompressed_size` doesn't count), so its decode
+isn't bounded, as before v0.55.0. No manifest records which release wrote a
+chunk before this field, and before v0.42.0
+([#910](https://github.com/scttfrdmn/cargoship/issues/910)) a file that grew
+after the scan could be stored whole, past every size its manifest records. A
+compaction keeps the field as each chunk records it. The format `version` can't
+stand in for it, since a compaction records its own.
+
 ## `ShardEntry`
 
 One entry per shard (S3 prefix), with rollup statistics.
@@ -584,6 +690,26 @@ type ShardEntry struct {
 	ChunkKeys []string `json:"chunk_keys"` // All chunk S3 keys in this shard
 }
 ```
+
+The statistics count the manifest's own entries: the files and chunks under
+its own `uploads/<id>/`, as its upload recorded them when it stored each
+chunk. A version `dataset prune` compacted also lists the
+entries of the versions it merged, each with the shard ID of the upload that
+stored it, and they count in none of its shards. The compaction keeps the
+newest version's statistics, which count its own entries, and since v0.55.0 a
+`balance` recounts them the same way
+([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). A balance before v0.55.0 counted a merged entry in the shard
+with its shard ID, and none past the shard count. In a compacted version, an
+entry whose key names no upload under the manifest's prefix counts in none
+either: `balance` refuses such a version, and `balance --repair` keeps the
+statistics it records rather than recount them, moving only each file it
+repairs, out of its rebalance chunk's shard and into the shard a recount
+counts it in, if any. So it does in an incremental
+version, which can list a file in its ancestor's chunk. Only those list
+another upload's entries, so in an upload, or a full version a sync stored,
+every entry with a key is its own. An entry that has no key (never
+stored) counts in none: the upload counted a file a failed run listed with no
+key ([#902](https://github.com/scttfrdmn/cargoship/issues/902)) in no shard.
 
 ## Provenance blocks (v2.0, optional)
 
@@ -768,9 +894,11 @@ A well-formed manifest satisfies:
 - `total_files == len(files)` (counting parts of split files as entries),
   `total_chunks == len(chunks)`, `shard_count == len(shards)`.
 - Every `FileEntry.chunk_id` refers to a chunk in `chunks`; every
-  `chunk.shard_id` refers to a shard in `shards`.
+  `chunk.shard_id` of the manifest's own refers to a shard in `shards` (a
+  compacted version's merged chunk is in a shard of the upload that stored
+  it).
 - Each `FileEntry.s3_key` equals the `s3_key` of its chunk, and each shard's
-  `chunk_keys` lists exactly the chunks with that `shard_id`.
+  `chunk_keys` lists exactly the manifest's own chunks with that `shard_id`.
 - `compression_ratio` is at least `0.0`. It is the sum of the chunks'
   `compressed_size` over the sum of their `uncompressed_size` (`1.0` with no
   chunks), so it is at most about `1.0`: a little over when nothing compressed,

@@ -642,6 +642,82 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   leaves behind when they replace an encrypted manifest with a plaintext one, say
   one that leaves files out. A manifest written before the v0.44.0 release gets a
   warning instead, since CargoShip stored them that way then.
+- **What `dataset prune` does with one.** Since v0.55.0, before it plans
+  anything, in a dry run too, prune judges each version it keeps, and the
+  versions each builds on, as `sync` judges the chain it builds on. It refuses
+  one a read refuses: exit `1`, nothing changed
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). Before, a
+  plaintext version planted at a dataset's head with `s3:PutObject` alone,
+  recording files deleted, was kept and compacted. Prune stored the compaction
+  under the dataset's key, with the operator's credentials, and deleted those
+  files' data for good. Readers then trusted the compaction, so `verify --deep`
+  passed. The compaction reads the chain again before it stores anything, and
+  judges it again unless each manifest is the object judged, by its ETag: only
+  then does it read again the objects the judgment of the chain reads. Either
+  way, just before it stores, it reads again how these are stored: the objects
+  the compaction names whose key it reads (up to three in each upload root, and
+  each version's at the prefix root), and the one that shows how to store it,
+  so data stored over after the plan is judged as it is then. It
+  is stored under the KMS key of the data a read of it judges it
+  by, or, when none of its data is under one, the key its manifest is stored
+  under, with that object's algorithm (`aws:kms:dsse` too) and Bucket Key
+  setting. That data is the compaction's own, under its upload's root, which
+  vouches for the older versions' data under another key. A compaction with no
+  data of its own under a KMS key, as one of a deletion-only version, vouches
+  for none, and a read judges each object by the key it is stored under. So
+  prune refuses one over data under more than one key, as after a change of
+  key, before it stores anything, in a dry run too: write a full version
+  (`sync --force`) first. The key the manifest's content records isn't used:
+  whoever wrote the manifest chose it. Nor is it when a compaction is undone,
+  or stored again over its undo
+  ([#2655](https://github.com/scttfrdmn/cargoship/issues/2655)). The undo
+  stores the version's manifest as it was stored when prune read it, and so
+  do its `.pre-compact.bak` backup and the copy that records the compaction
+  checked: stored under the data's key, the backup of a manifest a read
+  refuses would read as genuine once put back. The compaction stored again
+  is stored as it was first. A prune that can't tell
+  how to store a compaction, as when the data that shows its key was stored
+  over since its manifest, refuses before it stores anything, in a dry run
+  too. Each object a compaction is judged by is judged by S3's date of it,
+  as a version's own data is: one stored over since its version's manifest
+  shows no key.
+  `--trust-plaintext-manifest` prunes such a chain anyway. A flag's effect is
+  per run, and never launders: the compaction it then stores is stored as the
+  manifest of the version the flag let through was, an older version's too
+  under a genuine head, never under a key of its data, so readers still refuse
+  it without the flag; over data under more than one key too, which prune
+  refuses without the flag. Where that manifest is under the key, or one of
+  the keys, of the compaction's data, or one that can't be shown (data stored
+  over, or a HEAD S3 refused), the compaction is stored with SSE-S3; where S3
+  reports no
+  encryption for it, or a HEAD fails otherwise, prune refuses. Pass the
+  flag only once you know the manifest is genuine.
+- **What `dataset prune` deletes.** A version's manifest names the objects
+  prune deletes with it, and a manifest planted under the prefix with
+  `s3:PutObject` alone can name any object of the bucket. Before v0.55.0, a
+  plant stored over an older version had `prune --keep-last 1 --force` delete
+  the objects it named, another upload's manifest too, and exit `0`
+  ([#2662](https://github.com/scttfrdmn/cargoship/issues/2662)). Since
+  v0.55.0, before it changes anything, in a dry run too, prune refuses (exit
+  `1`) when an object it would delete is outside the `uploads/<id>/` of every
+  version it removes, no other manifest under the prefix names it, and S3
+  stores it, at the key a manifest names or at another key prune deletes such
+  an object at: its pre-#1012 twin, `<prefix>//<rest>`, or its copy under the
+  prefix with its `//` collapsed. That is an object in no upload's root, another upload's manifest
+  object, or one in the root of an upload whose manifest, final or partial, is
+  stored there, at any depth under the prefix, as another dataset's at
+  `<prefix>/<sub>/uploads/<id>/` is. A direct upload before v0.31.0 stored each file at
+  `<prefix>/<path>`: once you have checked that the manifests are genuine,
+  `--allow-outside-objects` deletes those in no upload's root with the
+  versions and names each, as `delete`'s flag of that name does
+  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). It never
+  deletes another upload's object, in the root of an upload whose manifest is
+  stored there, or that manifest: it leaves them in place and prunes the
+  rest. An object another manifest names is kept, as before. One in the root
+  of an upload that holds no manifest is taken for a version an earlier prune
+  removed, whose objects the version it compacted names, and is deleted;
+  prune asks that again just before it deletes. Such a root could also be a
+  run's that hasn't saved its first manifest, which nothing tells apart.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against
@@ -696,6 +772,59 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   days). Then pass it to `--trust-manifest-key`. If it
   is no key the alias named, someone else stored the encrypted version again
   ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
+- **What `balance` does with one.** Since v0.55.0 `balance --execute`, its dry
+  run and `--repair` judge the upload's version chain as `sync` judges the chain
+  it builds on, before they plan or write anything
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). `--execute`
+  and `--repair --execute` refuse a chain a read refuses: exit `1`, nothing
+  changed. A dry run shows its plan or report, says the run would be refused,
+  and exits `1`. Before, balance refused an upload under a KMS key only by what
+  its manifest's content records (#903). So a manifest stored again with
+  `s3:PutObject` alone, its encryption left out, had balance rewrite the files
+  it names into new chunks outside KMS and delete the chunks under the key. One
+  stored outside KMS that kept its encryption had `--repair --execute` store it
+  again under the key it records, with the operator's credentials, and readers
+  then trusted it. `--trust-plaintext-manifest` and `--trust-manifest-key`
+  take such a chain as readers take it. Pass either only once you know the
+  manifest is genuine. A flag's effect is per run, and never launders: a run
+  either flag let a manifest through stores the rebalanced or repaired
+  manifest as that manifest was stored, not under its data's key, so a read
+  without the flag refuses it after as before. And balance doesn't write on
+  data stored under a KMS key on a manifest a read refuses: `--execute`
+  refuses it when `--trust-plaintext-manifest` let the manifest through, since
+  it writes its new chunks as the bucket stores objects by default. Nor does
+  it write them apart from that manifest: such a run's `--execute` refuses
+  when the bucket's default is SSE-KMS or DSSE-KMS and the manifest isn't
+  stored with it under its key, as the new chunks would be under the key and
+  the manifest outside it, which every read after, and balance without the
+  flag, refuses. A run the flag let nothing through is as one without it. A version the upload builds
+  on is read as `sync` reads it, under the rooted prefix too (#2486). One that
+  isn't there, or isn't a manifest the chain can use (its bytes, read in full,
+  aren't one, or it records another upload or dataset), is refused, as `sync`
+  refuses it, and no flag gets past that. Anything else that stops a read of
+  one, as when S3 or KMS refuses or throttles it, or its response is cut
+  short, where it is stored now or where a release before v0.44.0 stored it,
+  says nothing of the manifest: the run fails with that error, exit `1`, a
+  dry run too, and no refusal. So does a
+  failed HEAD of how its data, or a manifest a trust flag let through, is
+  stored, where nothing is refused; a HEAD of its data S3 denies is judged by
+  the key its manifest records, as a read judges it.
+- **Chunks `balance` moves.** The guard judges an upload by a few of its
+  objects. Since v0.55.0 `balance --execute` also judges every chunk it moves
+  files out of, by the HEAD that reads its storage class before it writes
+  anything, and refuses, exit `1`, one stored
+  under a KMS key its new chunks wouldn't be stored under: it writes them as
+  the bucket stores objects by default, which it reads then
+  (`s3:GetEncryptionConfiguration`), resolving a key that default names by an
+  alias, or the AWS managed `aws/s3` key it stands for when it names none,
+  with `kms:DescribeKey`, once a run. A dry run says `--execute` would refuse,
+  and exits `1`. One that can't tell, as when S3 fails a read or the role may
+  not make it, says the storage class is unknown, and why, which `--execute`
+  would fail on, and goes on to say every refusal it found. A signal
+  interrupts it (exit `130` or `143`), as it does `--execute`. An upload whose first chunks are outside
+  KMS and the rest under a key, as a resume before v0.51.0 that added the key
+  left one (#1527), had the rest rewritten outside the key, and the originals
+  deleted.
 - **Data stored over since its manifest.** A version is judged by the first of
   its data objects found (of up to three it samples). One outside KMS shows no
   key. So someone who can write

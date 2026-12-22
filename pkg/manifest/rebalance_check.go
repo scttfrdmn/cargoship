@@ -205,17 +205,7 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 		return r, nil, nil
 	}
 	r.cleared, r.unknown, r.failed = map[entryKey]bool{}, map[entryKey]bool{}, map[entryKey]bool{}
-	var entries []*FileEntry
-	for i := range m.Files {
-		f := &m.Files[i]
-		if f.RebalancedFrom != "" || !IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key) {
-			continue
-		}
-		if ck.only != nil && !slices.Contains(ck.only, uploadOfKey(m.Prefix, m.Bucket, f.S3Key)) {
-			continue
-		}
-		entries = append(entries, f)
-	}
+	entries := ck.moved()
 	r.Unrecorded = len(entries)
 	if len(entries) == 0 {
 		return r, nil, nil
@@ -304,6 +294,25 @@ func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, [
 	return r, left, nil
 }
 
+// moved is the entries of m the check checks: those that name a rebalance
+// chunk and record no original (RebalancedFrom), of ck.only's uploads when
+// it is set. Nothing is read to tell them.
+func (ck *rebalanceChecker) moved() []*FileEntry {
+	m := ck.m
+	var entries []*FileEntry
+	for i := range m.Files {
+		f := &m.Files[i]
+		if f.RebalancedFrom != "" || !IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key) {
+			continue
+		}
+		if ck.only != nil && !slices.Contains(ck.only, uploadOfKey(m.Prefix, m.Bucket, f.S3Key)) {
+			continue
+		}
+		entries = append(entries, f)
+	}
+	return entries
+}
+
 // rebalanceChecker holds what CheckRebalancedFiles has read of m's bucket.
 type rebalanceChecker struct {
 	c          RebalanceCheckClient
@@ -317,6 +326,7 @@ type rebalanceChecker struct {
 	backups    map[string]*backupInfo // by upload ID
 	marks      map[string]bool        // by chunk key, as recorded
 	chunks     map[string]*chunkRead  // by chunk key, as recorded
+	bounds     chunkBounds            // on the decodes of m's chunks (#2725)
 }
 
 // newRebalanceChecker is a checker of m, read from bucket and readPrefix.
@@ -539,24 +549,15 @@ func (ck *rebalanceChecker) backup(ctx context.Context, id string) (*backupInfo,
 }
 
 // backupKeys are the keys a compaction backup of upload id may have, beside
-// its manifest: under each of UploadsPrefixes(readPrefix), then, for m
-// recording the prefix "/p" (IsRootedPrefix) and read from p, under
-// "/p/uploads/" (rootedUploadsPrefixOf), or "/p//uploads/" for one that
-// records "/p/" (#2545). A release before v0.44.0 stored an upload to
-// s3://b//p there, and a prune of it, up to v0.43.1, left its backup beside
-// it. Missing it, the check took a version a balance from
-// v0.42.0 to v0.43.1 then left naming only its own chunks for one never
-// compacted, and its files for clean (#2144). It is HEADed whether or not a
-// listing found m under it (HeldRooted): a member prune merged into m may
-// be there, and the HEAD only costs a request. m read from another prefix
-// is a copy, whose objects are under that one, as ObjectKeys reads them.
+// its manifest (compactionBackupKeys). Missing the rooted one, the check took
+// a version a balance from v0.42.0 to v0.43.1 then left naming only its own
+// chunks for one never compacted, and its files for clean (#2144). It is
+// HEADed whether or not a listing found m under it (HeldRooted): a member
+// prune merged into m may be there, and the HEAD only costs a request. m
+// read from another prefix is a copy, whose objects are under that one, as
+// ObjectKeys reads them.
 func (ck *rebalanceChecker) backupKeys(id string) []string {
-	name := ManifestFileNameGZ + CompactionBackupSuffix
-	keys := uploadKeyCandidates(ck.readPrefix, id, name)
-	if IsRootedPrefix(ck.m.Prefix) && NormalizePrefix(ck.readPrefix) == NormalizePrefix(ck.m.Prefix) {
-		keys = append(keys, rootedUploadsPrefixOf(ck.m.Prefix)+id+"/"+name)
-	}
-	return keys
+	return compactionBackupKeys(ck.m, ck.readPrefix, id)
 }
 
 // readBackup reads the compaction backup at key, of the storage class its
@@ -681,7 +682,8 @@ func (ck *rebalanceChecker) compressedSize(key string) int64 {
 // members named in want whose size is the one want gives: the bytes stream
 // through the hash, so a large file isn't held in memory. A chunk that isn't
 // stored has no members; one in an archival class that isn't restored says
-// so. The read is bounded as deep verify's is (CSH-SEC-003).
+// so. The read is bounded as deep verify's is (CSH-SEC-003), and its decode
+// by what m records the chunk holds, as restore's is (#2725).
 func (ck *rebalanceChecker) readMembers(ctx context.Context, key string, want map[string]int64) (*chunkRead, error) {
 	obj := ck.objectKey(key)
 	got := &chunkRead{members: map[string]*chunkMember{}}
@@ -722,6 +724,10 @@ func (ck *rebalanceChecker) readMembers(ctx context.Context, key string, want ma
 		defer func() { _ = gz.Close() }()
 		in = gz
 	}
+	// #2725: a chunk of zstd RLE blocks decodes to terabytes ahead of the
+	// members wanted; one that decodes past what m records it holds isn't
+	// the chunk recorded, and fails the check (#2701).
+	in = decodeBounded(in, ck.bounds.of(ck.m, key))
 	// After tr.Next() reads a header, the count is where the member's data
 	// starts, as the archiver records it (#436).
 	cr := &countingReader{r: in}

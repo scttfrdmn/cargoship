@@ -292,6 +292,41 @@ a scope widening, so that version needs `allow_scope_expansion: true` too, and
 `validate-config --baseline` reports it as `WIDENS-SCOPE`. `validate-config` can't
 see a moved link: the pin is the agent's own record, on the agent's disk.
 
+The pins drop for every followed path, whatever the version widens, so a link that was
+repointed on the box (to another share, say) is followed from that version on. Since
+v0.55.0 ([#2712](https://github.com/scttfrdmn/cargoship/issues/2712)) the writer keeps
+each dropped pin's directory in its baseline until the next cycle that backs the path up,
+which compares the two and logs a move at WARN:
+
+- A pin of another directory logs
+  `msg="re-pinned a symbolic-link watch path to another directory"`.
+- A path that is now a directory, not a link, logs
+  `msg="a symbolic-link watch path is now a directory, not a link"` and is backed up as
+  that directory. The writer pins the directory to itself, so a link made there later
+  is a move like any other: it is refused until a config version with
+  `allow_scope_expansion: true`. Before ([#2731](https://github.com/scttfrdmn/cargoship/pull/2731)),
+  that link was pinned as a first pin, at INFO, wherever it pointed, `/etc` included.
+  The baseline keeps this pin as `dir_pins`, apart from the links' `root_links`. An
+  agent before v0.55.0 ignores `dir_pins`, so after a rollback it backs the directory
+  up as it did before. If that agent then saves its baseline, it drops `dir_pins`,
+  `repin_from` and `repins`, and after a return to v0.55.0 a link made there is pinned
+  as a first pin, as before v0.55.0.
+
+Both messages carry `directory` and `previous_directory`. The writer keeps the move in its
+baseline. Every heartbeat entry for the source reports it, as `repinned_from`,
+`repinned_to` and `repinned_at` (when the writer found it), with a `warning` that
+`fleet status` shows and `fleet monitor` alerts on. This lasts until the writer adopts a
+later config version, so a monitor that samples any heartbeat in between sees the move.
+Publishing that version is how you acknowledge it. Either way the dropped pin is then
+resolved, and the path is pinned to the directory it backs up, the link's or its own.
+
+A re-pin to the same directory is logged at INFO and records nothing. Before, a re-pin was
+logged at INFO, with the same text as a first pin, the heartbeat said nothing of it, and a
+link that had become a directory was backed up without a word. If the link wasn't meant to
+move, point it back and publish another version with `allow_scope_expansion: true`. If it
+wasn't meant to become a directory, make it a link again and do the same: the directory
+is pinned to itself, so the link is a move.
+
 With a config file (`--config`) there is no baseline, so a pin lasts only as long as
 the process: a restart pins the link afresh. `ghostship run SOURCE_DIR S3_URL` can't
 opt in, so it refuses a `SOURCE_DIR` that is a link, or has one above it: pass the
@@ -825,12 +860,13 @@ was denied. A missing or invalid `--writer-id` exits `2` too; it exited `1`. The
 walks through signing + uploading the config and `docker compose up -d`.
 
 **`--mint` (turnkey provisioning).** If the control-machine credentials have
-`iam:Create*`, `ghostship init --mint` provisions the identity live: it creates the IAM
+`iam:Create*` and `iam:GetUser`, `ghostship init --mint` provisions the identity live: it creates the IAM
 user `cargoship-writer-<id>`, attaches the write-only policy, creates an access key,
 writes `aws-credentials` (0600) into the bundle, and runs the #529 access preflight.
 Decommission with **`cargoship ghostship scuttle <id>`** — it deletes the access keys,
 detaches + deletes the cargoship-managed policy, and deletes the user (idempotent; only
-the cargoship policy is deleted). It deletes the policy's non-default versions first,
+the cargoship policy is deleted). It first reads the user, so the operator role needs
+**`iam:GetUser`** (see the next paragraph). It deletes the policy's non-default versions first,
 which IAM requires before it deletes a policy, so a policy edited in place no longer
 stops `scuttle` before `--purge-data`
 ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). A policy that another
@@ -867,6 +903,32 @@ leading slash, and the root is one S3 listed and the delete deletes, as it delet
 is the scuttle of that root (`cargoship scuttle --bucket BUCKET --prefix /<BASE>/writers/<id>/uploads/<upload-id>/`),
 which records nothing: the purge closes the upload's entry after it.
 Then re-run the purge. A purge that fails after deleting objects says how many it deleted.
+
+**Writer IDs that differ only in case.** Writer IDs keep case, so `nas1` and `NAS1` are
+two writers with two `writers/<id>/` prefixes. IAM user and policy names ignore case, so
+`cargoship-writer-NAS1` finds `nas1`'s user. Before v0.55.0 a scuttle of `NAS1` deleted
+`nas1`'s access key and user and left its policy orphaned
+([#2711](https://github.com/scttfrdmn/cargoship/issues/2711)). Now `scuttle` reads the
+user first (`iam:GetUser`). It refuses, deleting nothing, unless IAM stores the user's name
+as `cargoship-writer-<id>` exactly. The refusal names the writer the user belongs to.
+Such a writer can't have an IAM identity of its own, so with `--purge-data` the scuttle
+warns that it has none to revoke and leaves the other writer's identity untouched. It
+then purges the writer's data and config as usual. A policy of the writer's own name
+exactly, which a mint before v0.55.0 could leave beside the other writer's user, is
+deleted when no principal holds it, with or without `--purge-data`, and the scuttle
+names it. One that a principal holds is left, and the scuttle gives the
+`aws iam delete-policy --policy-arn` command for it. An operator role without
+`iam:GetUser` gets an error naming it, and nothing is deleted. For the same reason
+`init --mint` refuses a writer ID that differs from an existing writer's only in case.
+When a name it creates already exists, it reads the user to tell whose it is. Without
+`iam:GetUser` it refuses with an error naming the permission, and deletes the policy it
+had just created; before, it took the user it couldn't read for none of another writer's
+and advised a scuttle.
+The error names that writer and asks for an ID that differs in more than case. It no
+longer advises a scuttle, which was the step that revoked the other writer. A policy of
+the writer's own name that an earlier mint left beside the other writer's user is
+deleted when no principal holds it. Otherwise the error gives the
+`aws iam delete-policy --policy-arn` command for it.
 
 For a writer you created yourself (without `--mint`), `ghostship iam-policy` emits the
 same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a
@@ -1054,6 +1116,16 @@ The emitted compose sets `restart: unless-stopped`, and `hostname:` to the write
 name, so `fleet status` shows it as HOST rather than a container id that changes
 on every recreate. It passes `--region` only if you gave `init` one. Without it the agent uses `AWS_REGION` if set, else the bucket's own
 region; since v0.46.0 a region that isn't the bucket's is corrected automatically.
+Since v0.55.0 it also runs the agent with a read-only root filesystem
+(`read_only: true`, with a `tmpfs` at `/tmp`), `cap_drop: [ALL]` and
+`no-new-privileges:true`: the agent writes only to the `cargoship-state` volume and
+`/tmp`, and runs as a non-root user that needs no capability. These settings assume
+the image's own user, `cargoship` (uid 65532), which owns the `cargoship-state`
+volume: the agent keeps its config baseline, resume state and manifest cache there,
+under `$HOME/.cargoship`, and refuses a pulled config it can't save
+([#1419](https://github.com/scttfrdmn/cargoship/issues/1419)). Don't add
+`user: root` under them: root's home is `/root`, on the read-only filesystem, and
+with no capability root can't write a directory another user owns either.
 
 A plain `docker run` also works if you manage the config + credentials yourself
 (mount the signed config's public key and a credentials file at
@@ -1253,9 +1325,9 @@ writer ([#1027](https://github.com/scttfrdmn/cargoship/issues/1027)).
 :::
 
 **No silent scope-widening.** A signature proves the operator authored a config, but a
-pulled config that *widens* what the writer reads or deletes — adds/broadens a watch
-path, flips `recursive` on, adds includes, removes excludes, or enables
-`delete_after_archive` — is refused unless it also sets `allow_scope_expansion: true`
+pulled config that *widens* what the writer reads — adds/broadens a watch path, flips
+`recursive` on, adds includes, or removes excludes — is refused unless it also sets
+`allow_scope_expansion: true`
 (itself inside the signed bytes). Without that explicit opt-in the daemon keeps the
 last-good config and reports `config_error`. Set `allow_scope_expansion: true` on the
 rollout that legitimately widens scope. `validate-config --baseline` (above) prints a
