@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 
@@ -70,8 +71,91 @@ func loadAWSConfigSource(ctx context.Context, o cargoconfig.RegionalConfigOption
 		}
 		return aws.Config{}, "", err
 	}
+	warnRegionShape(os.Stderr, cfg, source, s.Path)
 	slog.Debug("Resolved AWS region", "region", cfg.Region, "source", string(source))
 	return cfg, source, nil
+}
+
+// warnRegionShape writes a line to w when --region or the config file at
+// path chose the region cfg was loaded with (source), and it isn't an AWS
+// Region's name (cargoconfig.IsRegionName, #2708), and no S3 endpoint is set
+// for cfg (s3EndpointSet): "--region 12" and "aws.region: '12'" were sent on
+// without a word, and the command failed at its first request, against
+// s3.12.amazonaws.com. A region the SDK chain gave (AWS_REGION, the
+// profile's) is the SDK's to judge, and one the bucket gave is the bucket's.
+//
+// #2708 review: it is a warning, not a refusal. A store other than AWS names
+// its regions as it likes, and its endpoint can be set where a check may not
+// look, so a refusal would hinge on finding it: --region garage against a
+// Garage endpoint set in the AWS config file's services section was refused.
+// An unquoted number or boolean as aws.region is refused, whatever the
+// endpoint, as a file that can't be read is (config.LoadFileSettings).
+func warnRegionShape(w io.Writer, cfg aws.Config, source cargoconfig.RegionSource, path string) {
+	if source != cargoconfig.RegionFromFlag && source != cargoconfig.RegionFromConfigFile {
+		return
+	}
+	if cargoconfig.IsRegionName(cfg.Region) || s3EndpointSet(cfg) {
+		return
+	}
+	what := fmt.Sprintf("--region %q isn't", cfg.Region)
+	if source == cargoconfig.RegionFromConfigFile {
+		what = fmt.Sprintf("%s sets aws.region %q, which isn't", path, cfg.Region)
+	}
+	_, _ = fmt.Fprintf(w, "warning: %s %s. No S3 endpoint is set, so requests go to AWS in that region, as to s3.%s.amazonaws.com\n",
+		what, regionShapeHelp, cfg.Region)
+}
+
+// endpointConfig is the AWS config of profile, "" for the SDK's own, for
+// config --validate, which loads none (#2708): its endpoint, as far as
+// s3EndpointSet reads it, and its region, with where it came from, as the
+// SDK chain gives it, before the config file's aws.region. It sends no
+// request; a config that won't load gives none.
+func endpointConfig(profile string) (aws.Config, cargoconfig.RegionSource) {
+	cfg, source, err := cargoconfig.LoadRegionalConfig(context.Background(), cargoconfig.RegionalConfigOptions{Profile: profile})
+	if err != nil {
+		return aws.Config{}, ""
+	}
+	return cfg, source
+}
+
+// regionShapeHelp is the rest of warnRegionShape's warning, and of config
+// --validate's.
+const regionShapeHelp = "the name of an AWS Region, such as us-east-1, us-gov-west-1 or cn-north-1. For an " +
+	"S3-compatible store, whose regions are its own, set its endpoint: AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL, or " +
+	"endpoint_url in the AWS config file, in the profile or in its services section for s3"
+
+// s3EndpointSet reports whether an S3 endpoint is set for cfg, as a store
+// other than AWS uses, where the S3 client takes one from: cfg's
+// BaseEndpoint (AWS_ENDPOINT_URL, or endpoint_url in the AWS config file's
+// profile), or one for S3 alone, AWS_ENDPOINT_URL_S3 or endpoint_url under
+// s3 in the profile's services section (#2708 review), unless
+// AWS_IGNORE_CONFIGURED_ENDPOINT_URLS or ignore_configured_endpoint_urls
+// turns those off. Such a store, MinIO, Garage or R2, names its regions as
+// it likes ("auto", "garage"), so warnRegionShape doesn't judge them.
+func s3EndpointSet(cfg aws.Config) bool {
+	if aws.ToString(cfg.BaseEndpoint) != "" {
+		return true
+	}
+	ctx := context.Background()
+	for _, src := range cfg.ConfigSources {
+		if p, ok := src.(interface {
+			GetIgnoreConfiguredEndpoints(context.Context) (bool, bool, error)
+		}); ok {
+			if ignore, found, _ := p.GetIgnoreConfiguredEndpoints(ctx); found && ignore {
+				return false
+			}
+		}
+	}
+	for _, src := range cfg.ConfigSources {
+		if p, ok := src.(interface {
+			GetServiceBaseEndpoint(context.Context, string) (string, bool, error)
+		}); ok {
+			if url, found, err := p.GetServiceBaseEndpoint(ctx, s3.ServiceID); err == nil && found && url != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // fileProfile is the config file's aws.profile when the environment names no

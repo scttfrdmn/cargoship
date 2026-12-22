@@ -575,7 +575,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 		if s.config.ManifestBuilder != nil {
 			s.config.ManifestBuilder.RecordDirect(file.Path, manifest.DirectFileRecord{
 				S3Key: s3Key, Checksum: sent.checksum, ContentHash: sent.contentHash,
-				Size: sent.size, ModTime: sent.modTime, Mode: sent.mode,
+				Size: sent.size, ModTime: sent.modTime, Mode: sent.mode, ETag: sent.etag,
 			})
 		}
 		if s.config.OnFileStored != nil {
@@ -632,6 +632,7 @@ type sentFile struct {
 	size        int64
 	modTime     time.Time
 	mode        uint32 // Unix mode bits, as a tar header records them (#1241)
+	etag        string // the ETag S3 returned for the PUT (#2700); "" when it returned none
 }
 
 // putFile sends f as it is now and reports what was sent (#1015). The size and
@@ -687,7 +688,7 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		input.ServerSideEncryption = types.ServerSideEncryptionAwsKms
 		input.SSEKMSKeyId = aws.String(s.config.SSEKMSKeyID)
 	}
-	_, putErr := s.config.S3Client.PutObject(ctx, input)
+	out, putErr := s.config.S3Client.PutObject(ctx, input)
 	// #1766: a refused PUT stored nothing; any other may have stored the
 	// bytes it sent.
 	var left *skippedObject
@@ -721,6 +722,9 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		return sentFile{}, left, putErr
 	}
 	sent := sentFile{size: size, modTime: before.ModTime(), mode: manifest.UnixModeBits(before.Mode())}
+	if out != nil {
+		sent.etag = aws.ToString(out.ETag) // #2700
+	}
 	if hasher != nil {
 		sum, ok := hasher.sum(size)
 		if !ok {

@@ -331,6 +331,9 @@ type FileEntry struct {
 	// nil = not recorded; a recorded 0 (a mode-0000 file) is written as 0.
 	Mode *uint32 `json:"mode,omitempty"`
 
+	// The ETag of the PUT that stored a direct-upload file (#2700, since v0.55.0).
+	ObjectETag string `json:"object_etag,omitempty"`
+
 	// Optional metadata
 	Checksum    string            `json:"checksum,omitempty"`     // SHA256 checksum (optional)
 	ContentHash string            `json:"content_hash,omitempty"` // MD5 hex digest for DVC compatibility (Issue #172)
@@ -390,6 +393,18 @@ A `mode` of `0` is a recorded mode: the file was mode `0000` (RHEL ships
 does (both since v0.48.0, #1342). Absent and `0` are different. v0.47.x wrote no
 key for a `0000` file, so its entry reads as not recorded, and a v0.47.x reader
 treats `"mode": 0` the same way.
+
+### `object_etag` (since v0.55.0)
+
+`object_etag` holds the ETag S3 returned for the PUT that stored a
+[direct-upload](/intro/concepts#direct-upload) file's object, as S3 gives it,
+quotes included. A resume checks it: it skips sending a file the interrupted run
+stored only while S3 lists the object at that ETag, as well as at the recorded
+size. An object stored over since, at the same size, holds other bytes, so the
+file is sent again (#2700). An entry written before v0.55.0 has no `object_etag`,
+and its object is judged by its size, as before. Chunked files don't carry it.
+The field is additive and omitted when not recorded, so a reader that predates it
+ignores the key. It is not an integrity check of the bytes: `checksum` is.
 
 ::: warning Two different hashes — know which is which
 - `Checksum` is a **SHA256** and is the integrity signal for the file.

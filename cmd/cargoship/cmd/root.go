@@ -40,8 +40,12 @@ var (
 	// Profiling data
 	profile        bool
 	runtimeProfile bool
-	cpufile        *os.File
-	logger         *slog.Logger
+	// cpufile is the --profile CPU profile's file while it is written, and
+	// cpufileMu guards it: stopCPUProfile runs after every command's
+	// Execute (#2708).
+	cpufile   *os.File
+	cpufileMu sync.Mutex
+	logger    *slog.Logger
 )
 
 // NewRootCmd represents the base command when called without any subcommands
@@ -159,6 +163,10 @@ func (w errWriter) Write(p []byte) (int, error) { return w.cmd.ErrOrStderr().Wri
 
 func init() {
 	cobra.OnInitialize(initConfig)
+	// #2708: the CPU profile is stopped however the command ends. It was
+	// stopped in the root's PersistentPostRun, which cobra runs only after a
+	// RunE that succeeded, so a command that failed left the file empty.
+	cobra.OnFinalize(stopCPUProfile)
 
 	// Here you will define your flags and configuration settings.
 	// Cobra supports persistent flags, which, if defined here,
@@ -375,6 +383,14 @@ func globalPersistentPreRun(cmd *cobra.Command, _ []string) error {
 	// stdout (the root's out writer) carries help, shell completion and each
 	// command's results. This used to be cmd.OutOrStderr(), which on the root
 	// resolves to stdout.
+	//
+	// #2708: download, info, list, verify and budget reconcile each have a
+	// -v of their own, which shadows the root's, so `cargoship -v info …` set
+	// only the command's and never turned on debug logging. Theirs turns it
+	// on too, before the logger is installed.
+	if f := cmd.Flags().Lookup("verbose"); f != nil && f.Changed && f.Value.Type() == "bool" && f.Value.String() == "true" {
+		Verbose = true
+	}
 	setupLogging(cmd.ErrOrStderr())
 
 	// Initialize context awareness
@@ -413,26 +429,41 @@ func globalPersistentPreRun(cmd *cobra.Command, _ []string) error {
 	}
 	if profile {
 		slog.Info("enabling cpu profiling")
-		var err error
-		if cpufile, err = os.CreateTemp("", "cpuprofile"); err != nil {
+		f, err := os.CreateTemp("", "cpuprofile")
+		if err != nil {
 			return fmt.Errorf("--profile: create the CPU profile file: %w", err)
 		}
-		if err = pprof.StartCPUProfile(cpufile); err != nil {
+		if err = pprof.StartCPUProfile(f); err != nil {
+			_ = f.Close()
 			return fmt.Errorf("--profile: start the CPU profile: %w", err)
 		}
+		cpufileMu.Lock()
+		cpufile = f
+		cpufileMu.Unlock()
 	}
 	return nil
 }
 
-func globalPersistentPostRun(_ *cobra.Command, _ []string) {
-	if profile {
-		pprof.StopCPUProfile()
-		err := cpufile.Close()
-		if err != nil {
-			slog.Warn("error closing cpu profiler", "cpu-profile", cpufile.Name())
-		}
-		slog.Info("cpu profile created", "cpu-profile", cpufile.Name())
+// stopCPUProfile stops the --profile CPU profile, if one is being written,
+// and closes its file (#2708). It runs after every command's Execute, as a
+// cobra finalizer, whether the command succeeded or failed.
+func stopCPUProfile() {
+	cpufileMu.Lock()
+	f := cpufile
+	cpufile = nil
+	cpufileMu.Unlock()
+	if f == nil {
+		return
 	}
+	pprof.StopCPUProfile()
+	if err := f.Close(); err != nil {
+		slog.Warn("error closing cpu profiler", "cpu-profile", f.Name(), "error", err)
+	}
+	slog.Info("cpu profile created", "cpu-profile", f.Name())
+}
+
+func globalPersistentPostRun(_ *cobra.Command, _ []string) {
+	stopCPUProfile() // and again after Execute (cobra.OnFinalize), for a command that failed
 
 	// Empty out the outDir so multiple runs can happen
 	// outDir = ""
