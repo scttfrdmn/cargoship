@@ -197,11 +197,15 @@ func TestUserPrivateGroup(t *testing.T) {
 	require.NoError(t, err)
 	gid, err := strconv.Atoi(u.Gid)
 	require.NoError(t, err)
-	want := false
-	if g, err := user.LookupGroupId(u.Gid); err == nil {
-		want = g.Name == u.Username
+	want := gid == uid && uid != 0 // #2709 review round 7, 3
+	if g, err := user.LookupGroupId(u.Gid); err == nil && g.Name == u.Username {
+		want = true
 	}
-	assert.Equal(t, want, userPrivateGroup(uid, gid), "the user's primary group, %s", u.Gid)
-	assert.False(t, userPrivateGroup(uid, gid+1), "a group other than the user's primary one")
-	assert.False(t, userPrivateGroup(2147480000, gid), "a user the database doesn't know")
+	assert.Equal(t, want, userPrivateGroup(uid, gid) == "", "the user's primary group, %s", u.Gid)
+	other := gid + 1
+	if other == uid {
+		other++
+	}
+	assert.NotEmpty(t, userPrivateGroup(uid, other), "a group other than the user's primary one")
+	assert.NotEmpty(t, userPrivateGroup(2147480000, gid), "a user the database doesn't know")
 }

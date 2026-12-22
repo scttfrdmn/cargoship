@@ -4,6 +4,7 @@ package config
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -113,29 +114,70 @@ func octal(mode os.FileMode) string {
 // group of theirs alone, as umask 002 under user private groups makes a
 // user's own file, 0664. It was skipped whatever the group.
 func TestModeReason(t *testing.T) {
-	const uid, upg, staff = 1000, 1000, 20
-	own := identity{uid: uid, gid: upg, ownGroup: func(u, g int) bool { return u == uid && g == upg }}
-	shared := identity{uid: uid, gid: staff, ownGroup: func(int, int) bool { return false }}
+	const uid, upg, staff, name = 1000, 1000, 20, ".cargoship.yaml"
+	own := identity{uid: uid, gid: upg, privateGroup: func(u, g int) string {
+		if u == uid && g == upg {
+			return ""
+		}
+		return "it isn't private"
+	}}
+	shared := identity{uid: uid, gid: staff, privateGroup: func(int, int) string {
+		return "it is staff, which others may be in"
+	}}
 
-	assert.Empty(t, modeReason(0o644, uid, staff, shared))
-	assert.Empty(t, modeReason(0o600, 0, 0, identity{ownGroup: own.ownGroup}))
+	assert.Empty(t, modeReason(name, 0o644, uid, staff, shared))
+	assert.Empty(t, modeReason(name, 0o600, 0, 0, identity{privateGroup: own.privateGroup}))
 	assert.Equal(t, "it is owned by uid 1001, not by you (uid 1000): move its settings to ~/.cargoship.yaml if you trust them",
-		modeReason(0o600, 1001, upg, own))
-	assert.Contains(t, modeReason(0o600, 0, 0, own), "owned by uid 0", "root's file, read by another user")
+		modeReason(name, 0o600, 1001, upg, own))
+	assert.Contains(t, modeReason(name, 0o600, 0, 0, own), "owned by uid 0", "root's file, read by another user")
 
 	// A group of the reader's own can write to it: read.
-	assert.Empty(t, modeReason(0o664, uid, upg, own), "0664 with the user's own group")
-	assert.Empty(t, modeReason(0o620, uid, upg, own))
-	// Another group, or the reader's primary group shared with others.
-	assert.Equal(t, "its group, gid 20, which isn't a group of yours alone, can write to it (mode 0664), so none of "+
-		"its settings apply: run chmod g-w on it to have it read", modeReason(0o664, uid, staff, own))
-	assert.Contains(t, modeReason(0o664, uid, staff, shared), "gid 20", "macOS's staff, every user's group")
+	assert.Empty(t, modeReason(name, 0o664, uid, upg, own), "0664 with the user's own group")
+	assert.Empty(t, modeReason(name, 0o620, uid, upg, own))
+	// Another group, or the reader's primary group shared with others: the
+	// warning says which, and what to run (#2709 review round 7, 3).
+	assert.Equal(t, "its group, gid 20, can write to it (mode 0664), and that isn't your primary group, gid 1000, "+
+		"so others in it can write to the file: none of its settings apply; run chmod g-w ./.cargoship.yaml to "+
+		"have it read", modeReason(name, 0o664, uid, staff, own))
+	assert.Equal(t, "its group, gid 20, can write to it (mode 0664), and it is staff, which others may be in: none "+
+		"of its settings apply; run chmod g-w ./.cargoship.yml to have it read",
+		modeReason(".cargoship.yml", 0o664, uid, staff, shared), "macOS's staff, every user's group")
 	// Others can write to it: never read, nor on a mount that shows 0777.
 	for _, perm := range []os.FileMode{0o666, 0o602, 0o777} {
 		assert.Equal(t, "others can write to it (mode "+octal(perm)+"), as every file on a FAT, exFAT or SMB mount "+
-			"shows, so none of its settings apply: run chmod o-w on it to have it read, or move its settings to "+
-			"~/.cargoship.yaml", modeReason(perm, uid, upg, own))
+			"shows: none of its settings apply; run chmod o-w ./.cargoship.yaml to have it read, or move its "+
+			"settings to ~/.cargoship.yaml", modeReason(name, perm, uid, upg, own))
 	}
+}
+
+// TestPrivateGroupReason pins #2709 review round 7, 3: a build without
+// cgo, as CargoShip's releases are, can't look up an LDAP, SSSD or AD user,
+// so no group was a group of theirs alone, and their own 0664 file was
+// skipped. A group numbered as its user is one now, without a lookup, as
+// useradd and SSSD's auto_private_groups make it; root's group 0 isn't. The
+// lookup accepts the rest, and the reason says why a group isn't one.
+func TestPrivateGroupReason(t *testing.T) {
+	noUser := func(uid string) (*user.User, error) { return nil, user.UnknownUserIdError(1000) }
+	noGroup := func(gid string) (*user.Group, error) { return nil, user.UnknownGroupIdError(gid) }
+	named := func(name, gid string) func(string) (*user.User, error) {
+		return func(uid string) (*user.User, error) { return &user.User{Uid: uid, Gid: gid, Username: name}, nil }
+	}
+	group := func(name string) func(string) (*user.Group, error) {
+		return func(gid string) (*user.Group, error) { return &user.Group{Gid: gid, Name: name}, nil }
+	}
+
+	assert.Empty(t, privateGroupReason(1000, 1000, noUser, noGroup), "a group numbered as its user, no lookup")
+	why := privateGroupReason(1000, 5000, noUser, noGroup)
+	for _, want := range []string{"it isn't numbered as your uid, 1000, is", "can't look you up", "LDAP, SSSD or AD"} {
+		assert.Contains(t, why, want)
+	}
+	assert.Contains(t, privateGroupReason(0, 0, noUser, noGroup), "numbered", "root's group 0, BSD's wheel")
+
+	assert.Empty(t, privateGroupReason(1000, 5000, named("ana", "5000"), group("ana")), "named as its user")
+	assert.Contains(t, privateGroupReason(501, 20, named("ana", "20"), group("staff")),
+		"nor named as you (ana) are: it is staff, which others may be in")
+	assert.Contains(t, privateGroupReason(1000, 5000, named("ana", "100"), group("ana")), "gives you primary group 100")
+	assert.Contains(t, privateGroupReason(1000, 5000, named("ana", "5000"), noGroup), "can't look the group up")
 }
 
 // TestLoadConfigFile_AFileItsOwnGroupCanWrite pins #2709 review round 6, 1
@@ -152,7 +194,12 @@ func TestLoadConfigFile_AFileItsOwnGroupCanWrite(t *testing.T) {
 	gid := int(info.Sys().(*syscall.Stat_t).Gid)
 	search := func(ownGroup bool) cwdSearch {
 		s := theCwdSearch()
-		id := identity{uid: os.Geteuid(), gid: gid, ownGroup: func(int, int) bool { return ownGroup }}
+		id := identity{uid: os.Geteuid(), gid: gid, privateGroup: func(int, int) string {
+			if ownGroup {
+				return ""
+			}
+			return "it is staff, which others may be in"
+		}}
 		s.untrusted = func(_ *os.File, info os.FileInfo) string { return untrustedFor(info, id) }
 		return s
 	}
@@ -168,7 +215,8 @@ func TestLoadConfigFile_AFileItsOwnGroupCanWrite(t *testing.T) {
 	cf, w, err = findConfigFile("", search(false), true)
 	require.NoError(t, err)
 	assert.Nil(t, cf, "a file another group can write to is read")
-	assert.Contains(t, w, "its group, gid "+strconv.Itoa(gid)+", which isn't a group of yours alone")
+	assert.Contains(t, w, "its group, gid "+strconv.Itoa(gid)+", can write to it (mode 0664), and it is staff")
+	assert.Contains(t, w, "none of its settings apply; run chmod g-w ./.cargoship.yaml to have it read")
 }
 
 // TestResolveConfigFile_AWorkingDirectoryItCantSearch pins #2709 review
@@ -261,19 +309,27 @@ func TestIdentityOf(t *testing.T) {
 // warning names both users. A link the user who ran sudo owns is followed.
 func TestModeReason_UnderSudo(t *testing.T) {
 	const user = 1000
-	ownGroup := func(u, g int) bool { return u == user && g == user }
-	sudo := identity{uid: 0, gid: 0, sudoUID: user, sudoGID: user, ownGroup: ownGroup}
-	root := identity{uid: 0, gid: 0, ownGroup: ownGroup}
+	const name = ".cargoship.yaml"
+	privateGroup := func(u, g int) string {
+		if u == user && g == user {
+			return ""
+		}
+		return "it isn't private"
+	}
+	sudo := identity{uid: 0, gid: 0, sudoUID: user, sudoGID: user, privateGroup: privateGroup}
+	root := identity{uid: 0, gid: 0, privateGroup: privateGroup}
 
-	assert.Empty(t, modeReason(0o644, user, user, sudo), "the user's own file under sudo")
-	assert.Empty(t, modeReason(0o664, user, user, sudo), "and their own group's")
-	assert.Contains(t, modeReason(0o664, user, 20, sudo), "its group, gid 20")
-	assert.Contains(t, modeReason(0o666, user, user, sudo), "others can write to it")
-	assert.Empty(t, modeReason(0o644, 0, 0, sudo), "root's own file")
+	assert.Empty(t, modeReason(name, 0o644, user, user, sudo), "the user's own file under sudo")
+	assert.Empty(t, modeReason(name, 0o664, user, user, sudo), "and their own group's")
+	assert.Contains(t, modeReason(name, 0o664, user, 20, sudo), "its group, gid 20")
+	assert.Contains(t, modeReason(name, 0o664, user, user, identity{sudoUID: user, privateGroup: privateGroup}),
+		"sudo set no SUDO_GID, so CargoShip can't tell the primary group of uid 1000")
+	assert.Contains(t, modeReason(name, 0o666, user, user, sudo), "others can write to it")
+	assert.Empty(t, modeReason(name, 0o644, 0, 0, sudo), "root's own file")
 	assert.Equal(t, "it is owned by uid 1001, not by you (uid 0, run by uid 1000 with sudo): move its settings to "+
-		"~/.cargoship.yaml if you trust them", modeReason(0o644, 1001, 1001, sudo))
+		"~/.cargoship.yaml if you trust them", modeReason(name, 0o644, 1001, 1001, sudo))
 	assert.Equal(t, "it is owned by uid 1000, not by you (uid 0): move its settings to ~/.cargoship.yaml if you "+
-		"trust them", modeReason(0o644, user, user, root), "root without sudo")
+		"trust them", modeReason(name, 0o644, user, user, root), "root without sudo")
 
 	assert.Empty(t, linkOwnerReason(user, sudo))
 	assert.Empty(t, linkOwnerReason(0, sudo))

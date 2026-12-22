@@ -133,10 +133,13 @@ does a repository's configuration under `safe.directory`
 ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). On Linux and
 macOS it must be owned by the user CargoShip runs as, and not writable by
 others (`chmod o-w .cargoship.yaml`), nor by its group unless that group is
-your own: your primary group, named as you are, the group of your own that
-Debian, Ubuntu, Fedora and RHEL give each user with a umask of 002, so a file
-you create there is `0664`. Any other group, macOS's `staff` included, must not
-be able to write to it (`chmod g-w .cargoship.yaml`). A file on a FAT, exFAT or
+your own: your primary group, numbered as your uid is or named as you are, the
+group of your own that Debian, Ubuntu, Fedora and RHEL give each user with a
+umask of 002, so a file you create there is `0664`. The number alone is enough
+where CargoShip can't look you up, as for an LDAP, SSSD or AD user (SSSD's
+`auto_private_groups` numbers the group so). Any other group, macOS's `staff`
+included, must not be able to write to it (`chmod g-w .cargoship.yaml`); the
+warning says why the group isn't yours. A file on a FAT, exFAT or
 SMB mount shows as writable by everyone (`0777`), so one there is never read.
 Run as root through `sudo`, a file or a symbolic link owned by the user who ran
 `sudo` (`SUDO_UID`) counts as yours too, and their own group (`SUDO_GID`) as

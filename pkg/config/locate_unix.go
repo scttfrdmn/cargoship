@@ -41,7 +41,7 @@ func untrustedFor(info os.FileInfo, id identity) string {
 	if !ok {
 		return "CargoShip can't tell who owns it"
 	}
-	if reason := modeReason(info.Mode().Perm(), int(st.Uid), int(st.Gid), id); reason != "" {
+	if reason := modeReason(info.Name(), info.Mode().Perm(), int(st.Uid), int(st.Gid), id); reason != "" {
 		return reason
 	}
 	return linksReason(uint64(st.Nlink))
@@ -54,9 +54,9 @@ func untrustedFor(info os.FileInfo, id identity) string {
 type identity struct {
 	uid, gid         int
 	sudoUID, sudoGID int
-	// ownGroup reports whether gid is a group of uid's alone
-	// (userPrivateGroup).
-	ownGroup func(uid, gid int) bool
+	// privateGroup says why gid, uid's primary group, isn't a group of
+	// uid's alone, or "" when it is (userPrivateGroup).
+	privateGroup func(uid, gid int) string
 }
 
 // currentIdentity is the identity of the process: its effective uid and
@@ -75,7 +75,7 @@ func currentIdentity() identity {
 // which is -1 as a uid_t, is none; so is any for a process that isn't
 // root's, since anyone can set SUDO_UID.
 func identityOf(euid, egid int, getenv func(string) string) identity {
-	id := identity{uid: euid, gid: egid, ownGroup: userPrivateGroup}
+	id := identity{uid: euid, gid: egid, privateGroup: userPrivateGroup}
 	if euid != 0 {
 		return id
 	}
@@ -105,32 +105,65 @@ func (id identity) owns(owner int) bool {
 	return owner == id.uid || (id.sudoUID > 0 && owner == id.sudoUID)
 }
 
-// ownGroupOf reports whether group, the group of a file owned by owner, a
-// user id owns, is that user's own: their primary group, and a group of
-// theirs alone (ownGroup).
-func (id identity) ownGroupOf(owner, group int) bool {
-	if owner != id.uid && (id.sudoGID == 0 || group != id.sudoGID) {
-		return false
+// groupReason says why group, the group of a file owned by owner, a user
+// id owns, isn't that user's own, or "" when it is: their primary group, and
+// a group of theirs alone (privateGroup).
+func (id identity) groupReason(owner, group int) string {
+	primary := id.gid
+	if owner != id.uid {
+		if id.sudoGID == 0 {
+			return fmt.Sprintf("sudo set no SUDO_GID, so CargoShip can't tell the primary group of uid %d, "+
+				"who ran it", owner)
+		}
+		primary = id.sudoGID
 	}
-	if owner == id.uid && group != id.gid {
-		return false
+	if group != primary {
+		return fmt.Sprintf("that isn't your primary group, gid %d, so others in it can write to the file", primary)
 	}
-	return id.ownGroup(owner, group)
+	return id.privateGroup(owner, group)
 }
 
-// userPrivateGroup reports whether gid is a group of uid's alone, as the
-// user database tells it: uid's primary group, named as uid's user is. That
-// is the user private group Debian, Ubuntu, Fedora and RHEL give each user,
-// with a umask of 002, so a file the user creates is 0664. A group that
-// isn't named so, such as macOS's staff, every user's primary group there,
-// or a user the database doesn't know, isn't one.
-func userPrivateGroup(uid, gid int) bool {
-	u, err := user.LookupId(strconv.Itoa(uid))
-	if err != nil || u.Gid != strconv.Itoa(gid) {
-		return false
+// userPrivateGroup says why gid, uid's primary group, isn't a group of
+// uid's alone, or "" when it is (privateGroupReason, from the user
+// database).
+func userPrivateGroup(uid, gid int) string {
+	return privateGroupReason(uid, gid, user.LookupId, user.LookupGroupId)
+}
+
+// privateGroupReason says why gid, uid's primary group, isn't a group of
+// uid's alone, or "" when it is: the user private group Debian, Ubuntu,
+// Fedora and RHEL give each user, with a umask of 002, so a file the user
+// creates is 0664.
+//
+// #2709 review round 7, 3: a group numbered as its user is one, as
+// useradd and SSSD's auto_private_groups make it, with no lookup: a build
+// without cgo, as CargoShip's releases are, can't look up an LDAP, SSSD or
+// AD user, and such a user's own 0664 file was skipped. Root's group 0,
+// which is BSD's and macOS's wheel, isn't. Otherwise lookupUser and
+// lookupGroup, the user database, must give uid the primary group gid, named
+// as uid's user is; macOS's staff, every user's primary group there, isn't.
+func privateGroupReason(uid, gid int, lookupUser func(string) (*user.User, error),
+	lookupGroup func(string) (*user.Group, error)) string {
+	if gid == uid && uid != 0 {
+		return ""
 	}
-	g, err := user.LookupGroupId(u.Gid)
-	return err == nil && g.Name == u.Username
+	why := fmt.Sprintf("it isn't numbered as your uid, %d, is, as a group of yours alone is", uid)
+	u, err := lookupUser(strconv.Itoa(uid))
+	if err != nil {
+		return fmt.Sprintf("%s, and CargoShip can't look you up to tell otherwise (%v), as happens to an LDAP, "+
+			"SSSD or AD user with a build without cgo", why, err)
+	}
+	if u.Gid != strconv.Itoa(gid) {
+		return fmt.Sprintf("%s, and the user database gives you primary group %s, not it", why, u.Gid)
+	}
+	g, err := lookupGroup(u.Gid)
+	if err != nil {
+		return fmt.Sprintf("%s, and CargoShip can't look the group up to tell otherwise (%v)", why, err)
+	}
+	if g.Name != u.Username {
+		return fmt.Sprintf("%s, nor named as you (%s) are: it is %s, which others may be in", why, u.Username, g.Name)
+	}
+	return ""
 }
 
 // untrustedPath is untrustedConfig of the config file p in the working
@@ -177,8 +210,9 @@ func ownedBy(owner int, id identity) string {
 	return fmt.Sprintf("owned by uid %d, not by you (uid %d)", owner, id.uid)
 }
 
-// modeReason is untrustedConfig of a file with permission bits perm, owned
-// by uid owner and group gid group, read for id.
+// modeReason is untrustedConfig of the file name in the working directory,
+// with permission bits perm, owned by uid owner and group gid group, read
+// for id.
 //
 // #2709 review round 6, 1: a file its group can write to was skipped
 // whatever the group. Debian, Ubuntu, Fedora and RHEL give each user a
@@ -186,21 +220,25 @@ func ownedBy(owner int, id identity) string {
 // ./.cargoship.yaml there is 0664, and was skipped, its
 // security.require_encryption with it: an upload ran unencrypted. It is
 // read now when the group is the user's own primary group, and a group of
-// theirs alone (identity.ownGroup). One others can write to is skipped
+// theirs alone (identity.groupReason). One others can write to is skipped
 // always, as is every file on a FAT, exFAT or SMB mount, which shows each
-// file as 0777.
-func modeReason(perm os.FileMode, owner, group int, id identity) string {
+// file as 0777. Review round 7, 3: the warning says why the group isn't
+// the user's own, and what to run.
+func modeReason(name string, perm os.FileMode, owner, group int, id identity) string {
 	if !id.owns(owner) {
 		return "it is " + ownedBy(owner, id) + ": move its settings to ~/.cargoship.yaml if you trust them"
 	}
-	switch {
-	case perm&0o002 != 0:
-		return fmt.Sprintf("others can write to it (mode %04o), as every file on a FAT, exFAT or SMB mount shows, "+
-			"so none of its settings apply: run chmod o-w on it to have it read, or move its settings to "+
-			"~/.cargoship.yaml", perm)
-	case perm&0o020 != 0 && !id.ownGroupOf(owner, group):
-		return fmt.Sprintf("its group, gid %d, which isn't a group of yours alone, can write to it (mode %04o), so "+
-			"none of its settings apply: run chmod g-w on it to have it read", group, perm)
+	if perm&0o002 != 0 {
+		return fmt.Sprintf("others can write to it (mode %04o), as every file on a FAT, exFAT or SMB mount shows: "+
+			"none of its settings apply; run chmod o-w ./%s to have it read, or move its settings to "+
+			"~/.cargoship.yaml", perm, name)
+	}
+	if perm&0o020 == 0 {
+		return ""
+	}
+	if why := id.groupReason(owner, group); why != "" {
+		return fmt.Sprintf("its group, gid %d, can write to it (mode %04o), and %s: none of its settings apply; "+
+			"run chmod g-w ./%s to have it read", group, perm, why, name)
 	}
 	return ""
 }
