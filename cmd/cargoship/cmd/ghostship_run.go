@@ -773,6 +773,9 @@ Examples:
 			// refused unless the config sets follow_root_symlink on it; then the
 			// first cycle pins the directory it points to (saved in the baseline in
 			// pull mode), and a later cycle refuses it once it points anywhere else.
+			// #2758 review round 2: the relative followed watch paths this
+			// process has warned aren't pinned to themselves, once each.
+			relativeWarned := map[string]bool{}
 			followRoot := func(p syncRunParams) (syncRunParams, error) {
 				links := memLinks
 				if running != nil {
@@ -798,7 +801,7 @@ Examples:
 						// #1419: a pin that isn't saved is lost on restart, which
 						// then pins the link afresh wherever it points, so the
 						// path isn't backed up until the pin can be saved.
-						if reload, sErr := puller.savePin(running, p.sourcePath, dir); sErr != nil {
+						if reload, sErr := puller.savePin(running, p.sourcePath, dir, false); sErr != nil {
 							delete(links, p.sourcePath)
 							undo()
 							if reload { // #1614, #2408
@@ -829,27 +832,89 @@ Examples:
 					// #2731 review round 2: resolved and unpinned, a link made
 					// there later, to /etc say, was pinned as a first pin and
 					// backed up under a config without allow_scope_expansion.
-					// The directory is pinned to itself, as it resolves, so
-					// that link is a move, refused until a config with it.
+					// The directory is pinned to itself, so that link is a
+					// move, refused until a config with it.
 					// Round 3: in dirPins, not the links' pins, which an
 					// agent rolled back to v0.54.0 reads, and refuses a path
 					// pinned there that no link reaches on every cycle.
-					if _, dropped := running.repinFrom[p.sourcePath]; dropped && isDirectory(p.sourcePath) {
-						self := resolvedPin(p.sourcePath)
-						if self == "" {
-							return p, fmt.Errorf("watch path %s is now a directory, not a symbolic link, but it can't be "+
-								"resolved to pin it (#1359), so it isn't backed up until it can", p.sourcePath)
+					// #2740: and a followed path that always was a directory,
+					// on the first cycle that backs it up. Unpinned, a link
+					// made there later was pinned as a first pin, wherever it
+					// pointed, and backed up under a config without
+					// allow_scope_expansion.
+					// #2758 review: pinned as it is, made absolute (selfPin),
+					// not resolved again: a link swapped in since watchRoot's
+					// check was followed, and pinned.
+					// Round 2, finding 1: but not a relative path written so in
+					// a config signed before #1614's check. Made absolute, its
+					// pin named the working directory's, and after a restart
+					// from another one no cycle matched it, where v0.54.0
+					// backed the path up. It is backed up unpinned, as then,
+					// with a warning, once.
+					_, dropped := running.repinFrom[p.sourcePath]
+					first := !dropped && p.followRootSymlink && pinned == ""
+					self := ""
+					switch {
+					case first && !filepath.IsAbs(p.sourcePath):
+						if !relativeWarned[p.sourcePath] {
+							relativeWarned[p.sourcePath] = true
+							logger.Warn("a relative directory watch path is not pinned to itself", "source", p.sourcePath,
+								"note", "the directory it names depends on the agent's working directory, so a link made there "+
+									"later is pinned as a first pin, wherever it points (#2740): give the path as an absolute "+
+									"one in the config, as sign-config requires since #1614")
 						}
+					case dropped || first:
+						var sErr error
+						if self, sErr = selfPin(p.sourcePath); sErr != nil {
+							return p, sErr
+						}
+					}
+					if self != "" {
 						from, moved, _, undo := running.takeRepin(p.sourcePath, self, true, time.Now())
 						if running.dirPins == nil {
 							running.dirPins = rootLinks{}
 						}
 						running.dirPins[p.sourcePath] = self
-						if puller != nil {
+						switch {
+						case puller == nil:
+						case first:
+							// #2758 review round 2, finding 3: a first pin of a
+							// directory that can't be saved is warned of, and the
+							// directory backed up unpinned, as v0.54.0 did. Refused
+							// as a link's is (#1419), a writer whose baseline can't
+							// be saved went from backed up to refused on every
+							// cycle. Unsaved, the pin is lost on restart, so it isn't
+							// kept for this process either: the next cycle tries
+							// again. Round 3, finding 1: but a save refused because
+							// another process for this writer saved a baseline this
+							// one hasn't checked against (#1614, #2408) refuses the
+							// cycle, as a link's does: backed up, the directory was
+							// under a config that may be stale.
+							if sErr := puller.savePins(running); sErr != nil {
+								delete(running.dirPins, p.sourcePath)
+								undo()
+								if baselineTaken(sErr) {
+									reloadBaseline = true
+									return p, puller.unsavedPin(p.sourcePath, self, true, sErr)
+								}
+								logger.Warn("could not save a directory watch path's pin to itself, so it is not pinned",
+									"source", p.sourcePath, "directory", self, "baseline", puller.store.Path(puller.control(), puller.writerID),
+									"err", sErr, "note", "the directory is backed up unpinned, as before v0.55.0, so a link made "+
+										"there later is pinned as a first pin, wherever it points (#1419, #2740): make the "+
+										"baseline writable by the agent's user")
+								// Round 3, finding 2: and in the heartbeat, as a
+								// move is (#2712), which a fleet monitor reads.
+								p.pinWarning = fmt.Sprintf("the directory %s isn't pinned to itself, since its pin couldn't "+
+									"be saved in this writer's baseline, %s (#1419, #2740): a link made there later would be "+
+									"pinned as a first pin, wherever it points. Make the baseline writable by the agent's user",
+									self, puller.store.Path(puller.control(), puller.writerID))
+								self = ""
+							}
+						default:
 							// #1419: as for a link's pin, one that isn't saved
 							// is lost on restart, so the path isn't backed up
 							// until it can be saved.
-							if reload, sErr := puller.savePin(running, p.sourcePath, self); sErr != nil {
+							if reload, sErr := puller.savePin(running, p.sourcePath, self, true); sErr != nil {
 								delete(running.dirPins, p.sourcePath)
 								undo()
 								if reload { // #1614, #2408
@@ -858,10 +923,14 @@ Examples:
 								return p, sErr
 							}
 						}
-						if moved {
+						switch {
+						case self == "": // not saved: warned of
+						case first:
+							logger.Info("pinned a directory watch path to itself", "source", p.sourcePath, "directory", self)
+						case moved:
 							logger.Warn("a symbolic-link watch path is now a directory, not a link",
 								"source", p.sourcePath, "directory", self, "previous_directory", from)
-						} else {
+						default:
 							logger.Info("re-pinned a symbolic-link watch path to the directory it was pinned to before",
 								"source", p.sourcePath, "directory", self)
 						}
@@ -956,7 +1025,8 @@ Examples:
 					if rerr != nil {
 						srcLog.Error("sync cycle failed", "err", rerr)
 						recordCycleFailure(ss, res, rerr)
-						recordRepin(ss, running.repinOf(p.sourcePath)) // #2712
+						recordRepin(ss, running.repinOf(p.sourcePath))        // #2712
+						ss.Warning = joinWarnings(ss.Warning, run.pinWarning) // #2758 review round 3
 						if res != nil && res.ModeWarning != "" {
 							// #1854: the cycle's manifest may be stored (#1622),
 							// and with it a version that mixes the dataset.
@@ -981,7 +1051,8 @@ Examples:
 						continue
 					}
 					recordCycleResult(ss, res, time.Now())
-					recordRepin(ss, running.repinOf(p.sourcePath)) // #2712
+					recordRepin(ss, running.repinOf(p.sourcePath))        // #2712
+					ss.Warning = joinWarnings(ss.Warning, run.pinWarning) // #2758 review round 3
 					if left := res.Result.SkippedError(); left != nil {
 						// #1766: the cycle stored the rest; the heartbeat carries
 						// it as a warning (amber), and --once exits 1.

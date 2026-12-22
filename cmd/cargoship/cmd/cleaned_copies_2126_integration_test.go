@@ -36,11 +36,12 @@ var files2126 = map[string]string{
 }
 
 // versioned2126 turns versioning on in e's bucket. The #2126 pins hold the
-// keys x//j/k and x/j/k at once. In an unversioned bucket Substrate deletes
-// both when one is deleted (#2142). In a versioned one it keeps each key's
-// existence, tags and delete marker apart, but still holds one body for the
-// two, so each copy is stored with its file's body, as a stopped run stored
-// it, and only HEADs tell the keys apart.
+// keys x//j/k and x/j/k at once. Before v0.136.0, Substrate deleted both
+// when one was deleted in an unversioned bucket, and in a versioned one kept
+// each key's existence, tags and delete marker apart but held one body for
+// the two (#2142). So the pins run versioned, and each copy is stored with
+// its file's body, as a stopped run stored it. Substrate keeps the two apart
+// in either now, as S3 does.
 func (e *uploadEmulator) versioned2126(t *testing.T) {
 	t.Helper()
 	_, err := e.s3.PutBucketVersioning(context.Background(), &s3.PutBucketVersioningInput{Bucket: aws.String(e.bucket),

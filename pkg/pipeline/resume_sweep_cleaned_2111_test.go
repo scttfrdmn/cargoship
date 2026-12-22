@@ -184,7 +184,8 @@ func TestSweepWith_ThePrefixCleaned(t *testing.T) {
 	// The stopped run's copy of a.txt, which the resume stored again under
 	// the prefix as typed. S3 holds two objects, and lists both. A store can
 	// list both and hold one body, at the key collapsed, as the Substrate
-	// emulator does, so deleting the copy would delete the resume's file:
+	// emulator did before v0.136.0 (#2142), so deleting the copy would delete
+	// the resume's file:
 	// nothing tells the two apart, and it is kept. A store that maps keys onto
 	// a filesystem holds one object, and lists it at the key collapsed alone.
 	resent := object("x/y/uploads/u/files/a.txt", 11, started.Add(-time.Hour))

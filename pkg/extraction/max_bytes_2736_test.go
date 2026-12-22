@@ -376,6 +376,9 @@ func TestExtract_AnEntryThatReplacesAFileIsCreditedBack(t *testing.T) {
 	const mib = 1 << 20
 
 	t.Run("a file appended twice", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("a file's link count isn't read on Windows, so a file an entry replaces isn't credited (#2750 review)")
+		}
 		archive := tar2736(t, true, entry2736{name: "data.bin", size: 4 * mib}, entry2736{name: "data.bin", size: 3 * mib})
 		dir, stats, err := extract2736(t, archive, "appended.tar.zst", 5*mib, true, nil, nil)
 		if err != nil {
@@ -392,6 +395,9 @@ func TestExtract_AnEntryThatReplacesAFileIsCreditedBack(t *testing.T) {
 	// copies of data.bin each about MaxBytes passed both limits, and decoded
 	// and rewrote for hours.
 	t.Run("a name rewritten over and over", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("a file's link count isn't read on Windows, so a file an entry replaces isn't credited (#2750 review)")
+		}
 		const limit = mib + mib/9 // data.bin is 90% of it
 		var copies []entry2736
 		for range 40 {
@@ -410,6 +416,9 @@ func TestExtract_AnEntryThatReplacesAFileIsCreditedBack(t *testing.T) {
 	})
 
 	t.Run("a file appended three times", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("a file's link count isn't read on Windows, so a file an entry replaces isn't credited (#2750 review)")
+		}
 		archive := tar2736(t, true, entry2736{name: "data.bin", size: 4 * mib}, entry2736{name: "data.bin", size: 4 * mib},
 			entry2736{name: "data.bin", size: 4 * mib})
 		_, _, err := extract2736(t, archive, "appended3.tar.zst", 5*mib, true, nil, nil)

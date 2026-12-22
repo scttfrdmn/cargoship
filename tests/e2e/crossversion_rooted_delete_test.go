@@ -20,7 +20,8 @@ import (
 // TestCrossVersionRootedChain_Delete pins #2141's delete on the chain v0.43.1
 // stored for s3://b//archives, every version of it under
 // /archives/uploads/<id>/, manifest and all (M1 of the #2139 review). The
-// bucket is versioned, so the emulator keeps "/k" and "k" apart (#2142).
+// bucket is versioned, which the emulator needed before v0.136.0 to keep "/k"
+// and "k" apart (#2142); it keeps them apart in any bucket now, as S3 does.
 //
 //   - The delete of a version the next one builds on is refused: the guard
 //     lists /archives/uploads/ too, and finds the dependent there. It listed

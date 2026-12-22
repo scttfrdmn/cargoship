@@ -561,8 +561,13 @@ func (se *SelectiveExtractor) checksumMismatch(entry *FileEntry, content []byte)
 // digestMismatch is checksumMismatch for content already hashed: sum is its
 // SHA-256. The streaming paths hash bytes on their way to disk and decide with
 // this before committing the file (#1034).
+//
+// #2689 review round 5: a file of an upload a prune before v0.52.0 merged
+// into the version, read where a direct upload before v0.52.0 stored it
+// (FileEntry.ancestorKey), is checked with verification off too. Its SHA-256
+// is what binds it to the dataset (markCompactedAncestors).
 func (se *SelectiveExtractor) digestMismatch(entry *FileEntry, sum []byte) bool {
-	if !se.verify || entry.Checksum == "" {
+	if (!se.verify && !entry.ancestorKey) || entry.Checksum == "" {
 		return false
 	}
 	if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
@@ -1943,6 +1948,14 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 		return stats, nil // #2128: the restore isn't refused
 	}
 	se.warnStaleTemps(root, destDir, active)
+	// #2689 review round 12, 2: a merged file whose read couldn't tell it is
+	// the dataset's fails, unread, with why (CompactedRootRefused), and the
+	// others are restored. restore jobs download refused the whole job for
+	// it, and the job's retrieval, paid for, could expire unused.
+	merged := make(map[string]error)
+	for _, r := range se.CompactedRootRefused(targets) {
+		merged[r.Target] = r.Err
+	}
 
 	for i, target := range targets {
 		entry := entries[i]
@@ -1977,6 +1990,10 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 			continue
 		}
 		if err := aliased[i]; err != nil {
+			se.noteFailure(stats, 1, err)
+			continue
+		}
+		if err := merged[target]; err != nil {
 			se.noteFailure(stats, 1, err)
 			continue
 		}
@@ -3646,8 +3663,7 @@ func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, r
 	// the recorded checksum, discard it and let the caller count it as failed
 	// rather than restoring a bad file.
 	if se.digestMismatch(entry, h.Sum(nil)) {
-		return 0, nil, withLeft(&integrityError{fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path)},
-			a.abort())
+		return 0, nil, withLeft(&integrityError{se.directMismatch(entry)}, a.abort())
 	}
 	// #905: a direct object is the file's raw bytes, so its length must match
 	// the recorded size. Without this, a file with no recorded checksum and an

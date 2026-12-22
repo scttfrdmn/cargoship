@@ -29,8 +29,9 @@ import (
 const strayPrefixGuide = "https://cargoship.app/guides/resuming#removing-what-a-stopped-run-stored-under-a-stray-prefix"
 
 // newVersionedUploadEmulator is newUploadEmulator with S3 Versioning on. The
-// emulator stores "/k" and "k" as one body in an unversioned bucket (#2142),
-// so a test that needs "k" absent while "/k" is stored runs in a versioned one.
+// emulator before v0.136.0 stored "/k" and "k" as one body in an unversioned
+// bucket (#2142), so a test that needs "k" absent while "/k" is stored runs
+// in a versioned one. It keeps the two apart in any bucket now, as S3 does.
 func newVersionedUploadEmulator(t *testing.T) *uploadEmulator {
 	t.Helper()
 	e := newUploadEmulator(t)

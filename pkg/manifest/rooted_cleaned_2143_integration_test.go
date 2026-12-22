@@ -28,15 +28,16 @@ import (
 // held rooted (HeldRooted), and its files resolve where they are, so a
 // read of them finds them.
 //
-// The emulator stores a body at the key with its leading "/" dropped and its
-// "//" collapsed (#2142), and in an unversioned bucket a delete of one
-// spelling deletes the others, so a pin that held two spellings of a key
-// could pass or fail for that reason. This one runs in a versioned bucket,
-// which keeps existence and deletes per exact key, stores one spelling of
+// The emulator before v0.136.0 stored a body at the key with its leading "/"
+// dropped and its "//" collapsed (#2142), and in an unversioned bucket a
+// delete of one spelling deleted the others, so a pin that held two
+// spellings of a key could pass or fail for that reason. It keeps every
+// spelling apart now, as S3 does. This one runs in a versioned bucket, which
+// kept existence and deletes per exact key then, stores one spelling of
 // each key, and checks that a HEAD of the other spelling of the file and of
 // the manifest, and a listing of the root the manifest isn't in, find
 // nothing. The file and the manifest have different names, so their bodies
-// don't collapse to one.
+// didn't collapse to one there either.
 func TestDownloads_ReadARootedUploadsFilesWherePathJoinStoredThem(t *testing.T) {
 	ctx := context.Background()
 	const id = "20261210-2143"

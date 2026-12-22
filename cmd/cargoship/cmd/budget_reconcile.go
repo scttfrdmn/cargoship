@@ -760,6 +760,15 @@ func setOf(ss []string) map[string]bool {
 // unmeasured, since B's root holds C's object, and so counted C's in no
 // entry it measured; the cut's reason named B.
 //
+// #2753: the nested upload's objects are its own, as they are once its
+// location is listed, so they are counted in no upload's, and an upload is
+// left unmeasured only where its root holds data of its own too. One whose
+// root held only theirs was left unmeasured all the same, which holds it
+// there (cost.ListedUpload.Held): it was named as stored there, where its
+// entries elsewhere might have moved, counted among the uploads listed, and
+// recorded there in the listing record, which bounds a later move. Their
+// objects are kept apart in Nested, as a located upload's are.
+//
 // #2110, item 4: not under a prefix that cleans to the bucket root, as x/..
 // and . do, which manifest.CleanedPrefix names no root for. A direct upload
 // before #2052 there stored its files at the bucket root's uploads/<id>/,
@@ -782,8 +791,9 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 	uploads, counts := map[string]cost.ListedUpload{}, cleanedCounts{}
 	cleaned := manifest.CleanedPrefix(prefix)
 	manifests := map[string]listedPlaintextManifest{}
-	nested := map[string][]cost.ListedNested{} // by the upload whose root they are under
-	denied := map[string]string{}              // by the upload whose root they are under: the location
+	nested := map[string][]cost.ListedNested{}       // by the upload whose root they are under
+	denied := map[string]string{}                    // by the upload whose root they are under: the location
+	deniedNested := map[string][]cost.ListedNested{} // by the upload whose root they are under (#2753)
 	for li, lp := range manifest.UploadsPrefixes(prefix) {
 		missing, err := listEveryObject(ctx, c, bucket, lp, func(o s3types.Object) {
 			id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
@@ -792,9 +802,16 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 			}
 			// Round 4: a denied location below id's is looked for before the
 			// deepest located upload, so an upload nested in one the run
-			// listed leaves id unmeasured too.
-			if loc, ok := unlistedWithin(aws.ToString(o.Key), lp, id, unlisted); ok && denied[id] == "" {
-				denied[id] = loc
+			// listed leaves id unmeasured too. #2753: the object is that
+			// upload's, as it is once its location is listed, so it is
+			// counted in no upload's here.
+			if in, ok := unlistedWithin(aws.ToString(o.Key), lp, id, unlisted); ok {
+				if denied[id] == "" {
+					denied[id] = unlisted[in]
+				}
+				deniedNested[id] = append(deniedNested[id], cost.ListedNested{Upload: in.id, Location: unlisted[in],
+					Class: listedClassOf(o), Bytes: aws.ToInt64(o.Size)})
+				return
 			}
 			if in, ok := nestedElsewhere(aws.ToString(o.Key), lp, id, located); ok {
 				nested[id] = append(nested[id], cost.ListedNested{Upload: in.id, Location: cost.UploadLocation(bucket, in.prefix),
@@ -843,7 +860,14 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 		}
 	}
 	for id, loc := range denied { // the #2718 review, round 3
-		u := uploads[id]
+		u, ok := uploads[id]
+		if !ok || len(u.Data) == 0 {
+			// #2753: nothing of id's own data is here, so it isn't left
+			// unmeasured, which holds it here (cost.ListedUpload.Held):
+			// the denied upload's objects are kept apart, as its.
+			nested[id] = append(nested[id], deniedNested[id]...)
+			continue
+		}
 		u.Data, u.Rebalance, u.Small, u.Nested, u.Within = nil, nil, nil, nil, nil // #2275: Small counts Data's classes
 		u.Unmeasured = fmt.Sprintf("S3 denied listing %q, where an upload stored inside its root is recorded, so which of the "+
 			"objects under its root are its own can't be told: reconcile counts none of its data on this run, and neither raises "+
@@ -876,23 +900,24 @@ func dropUnmeasuredCounts(uploads map[string]cost.ListedUpload, counts cleanedCo
 // unlistedWithin reports whether key, listed under lp as an object of
 // upload id there, is under the root of an upload nested in id's root that
 // unlisted holds: one whose open entry records a location S3 denied the run
-// the listing of (the #2718 review, round 3). It returns that location.
-func unlistedWithin(key, lp, id string, unlisted map[uploadAt]string) (string, bool) {
+// the listing of (the #2718 review, round 3). It returns that upload, whose
+// location unlisted holds.
+func unlistedWithin(key, lp, id string, unlisted map[uploadAt]string) (uploadAt, bool) {
 	if len(unlisted) == 0 {
-		return "", false
+		return uploadAt{}, false
 	}
 	at := uploadAt{prefix: manifest.NormalizePrefix(strings.TrimSuffix(lp, "uploads/")), id: id}
 	uploads := uploadsOfKey(key)
 	outer := slices.Index(uploads, at)
 	if outer < 0 {
-		return "", false
+		return uploadAt{}, false
 	}
 	for _, u := range uploads[outer+1:] {
-		if loc, ok := unlisted[u]; ok {
-			return loc, true
+		if _, ok := unlisted[u]; ok {
+			return u, true
 		}
 	}
-	return "", false
+	return uploadAt{}, false
 }
 
 // attachNested gives each upload of uploads the objects of uploads nested

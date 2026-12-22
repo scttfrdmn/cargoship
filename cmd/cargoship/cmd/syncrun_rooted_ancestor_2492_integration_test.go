@@ -385,9 +385,10 @@ func TestRunOneSync_AnAncestorPartlyLostIsntCalledHeldRooted(t *testing.T) {
 // /prefix/uploads/<id>/, as path.Join built their keys until v0.52.0. No
 // cycle since v0.45.0 is known to load a dataset that reads data there
 // (rootedRootsOf, the #2553 review, rounds 2 and 3), so this moves every
-// data object there by hand. The emulator keeps /prefix//uploads/<id>/ apart from
-// prefix/uploads/<id>/ in an unversioned bucket, as it doesn't "/k" and "k"
-// (#2142), and it must find nothing at the key moved. An unversioned bucket
+// data object there by hand. The emulator keeps /prefix//uploads/<id>/ apart
+// from prefix/uploads/<id>/, as S3 does (it has kept every spelling of a key
+// apart since v0.136.0, #2142), and it must find nothing at the key moved.
+// An unversioned bucket
 // it is: in a versioned one, the emulator's delimited listing of
 // prefix/uploads/ still names <id>/ after every object there is deleted.
 func (e *uploadEmulator) rootSlashData2545(t *testing.T, prefix, id string) {

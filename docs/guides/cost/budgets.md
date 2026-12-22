@@ -1426,7 +1426,14 @@ run lists the location. That run books a deletion of A's own data
 meanwhile from its snapshot, late, which errs high, and growth of it from
 its snapshot on too, as any reconcile books growth, which errs low for as
 long as the location stays denied. One whose entry records no location
-(before v0.52.0) is still counted in A's.
+(before v0.52.0) is still counted in A's. Where A's root there holds no
+data of A's own, only the nested upload's objects, A isn't left
+unmeasured: the run finds nothing of A there, as a run that lists the
+nested upload's location does, so it doesn't name A as stored there, where
+its entries elsewhere may have been moved, nor record it there in the
+listing record ([#2753](https://github.com/scttfrdmn/cargoship/issues/2753)).
+A run that S3 denies a location closes no entry as gone, so A's entries
+are closed once a run lists every location.
 
 A run while the nested upload is still storing its objects, before its
 entry is recorded, counts them in A's entry, since nothing else stands for

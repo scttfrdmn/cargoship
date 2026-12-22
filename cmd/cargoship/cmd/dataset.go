@@ -217,9 +217,12 @@ when one it would delete is outside the uploads/<id>/ of every version it
 removes and no other manifest here names it, and S3 stores it (a HEAD of
 it), at the key a manifest names or at another key prune deletes such an
 object at, its pre-#1012 twin or its copy under the prefix with its //
-collapsed: in no upload's root, another upload's manifest object, or in the
-root of an upload whose manifest is stored there, at any depth under the
-prefix, as another dataset's at PREFIX/<sub>/uploads/<id>/ is. A direct upload before v0.31.0
+collapsed, or, for a chunk in those roots, the key a release before #1637
+read it at when that is outside them and the chunk isn't at its key
+(https://github.com/scttfrdmn/cargoship/issues/2734): in no upload's root,
+another upload's manifest object, or in the root of an upload whose
+manifest is stored there, at any depth under the prefix, as another
+dataset's at PREFIX/<sub>/uploads/<id>/ is. A direct upload before v0.31.0
 stored each file at <prefix>/<path>: once you have checked that the
 manifests are genuine, --allow-outside-objects deletes those in no upload's
 root with the versions, and names each, in a dry run too. It never deletes
@@ -468,6 +471,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			deletionKeys := outside.leave(prefix, pruneDeletionKeys(prefix, plan))
 			priors := plan.PrunablePriorKeys()
 			ownObjects := plan.PrunableOwnObjectKeys() // #2088 review, R2
+			mergedFile := prunedMergedFile(plan)       // #2689 review round 4
 			// #2126: and the copies of the pruned files a resume kept under
 			// the prefix cleaned, of those it may list, in a dry run too.
 			// The budget store's record counts every copy of the pruned
@@ -608,7 +612,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			if err != nil {
 				return fmt.Errorf("unable to check the objects of the pruned versions, so nothing was changed: %w", err)
 			}
-			printCleanedCopies(out, bucket, copies, nil, unsaid(keptPriors), "them", "its version's")
+			printCleanedCopies(out, bucket, copies, nil, printKeptMergedFiles(out, bucket, prefix, unsaid(keptPriors), mergedFile),
+				"them", "its version's")
 			if !force {
 				_, _ = fmt.Fprintf(out, "\n⚠️  This permanently deletes %d objects. Type 'yes' to confirm: ", len(deletionKeys))
 				reader := bufio.NewReader(os.Stdin)
@@ -698,7 +703,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			if err != nil {
 				return fmt.Errorf("unable to re-check the objects of the pruned versions, so nothing was deleted: %w", err)
 			}
-			printCleanedCopies(out, bucket, copies, nil, unsaid(keptNow), "them", "its version's")
+			printCleanedCopies(out, bucket, copies, nil, printKeptMergedFiles(out, bucket, prefix, unsaid(keptNow), mergedFile),
+				"them", "its version's")
 			// #1473: what S3 confirms deleted closes the pruned versions'
 			// accrual entries, from listings of their roots made just before
 			// and after the deletion. A version some of whose data a kept
@@ -762,7 +768,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			"(restore then refuses it, and readers warn, without the same flag)")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #2614
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
-		"Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, which prune "+
+		"Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys "+
+			"or at the keys a release before #1637 read their chunks at, which prune "+
 			"otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifests are "+
 			"genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose "+
 			"manifest is stored in its root, at any depth under the prefix: those are left in place")
@@ -814,6 +821,20 @@ func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
 		add(prior)
 	}
 	return append(keys, prunedManifestKeys(prefix, plan)...)
+}
+
+// prunedMergedFile reports whether a key of plan's pruned versions is a file
+// of an upload a prune before v0.52.0 merged into one of them, which the
+// prune keeps (manifest.ObjectKeys.CompactedRootFile, #2689), so as to say
+// it apart (printKeptMergedFiles, #2689 review round 4).
+func prunedMergedFile(plan *manifest.PrunePlan) func(string) bool {
+	keys := make([]*manifest.ObjectKeys, 0, len(plan.Prune))
+	for _, m := range plan.Prune {
+		keys = append(keys, manifest.NewObjectKeys(m, m.Prefix))
+	}
+	return func(k string) bool {
+		return slices.ContainsFunc(keys, func(at *manifest.ObjectKeys) bool { return at.CompactedRootFile(k) })
+	}
 }
 
 // pruneCleanedCopies says which of copies, the copies of the pruned versions'
@@ -1031,7 +1052,8 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 			manifest.ManifestObjectKeys(prefix, m.UploadID)...) {
 			// A legacy key is skipped too when its normalized form is kept. S3
 			// keeps "p//uploads/x" and "p/uploads/x" apart, but stores that map
-			// keys onto a filesystem (the test emulator, MinIO in FS mode) don't,
+			// keys onto a filesystem (MinIO in FS mode; the Substrate emulator
+			// before v0.136.0, #2142) don't,
 			// and there deleting the legacy twin deletes the kept file.
 			if plan.KeepObjectKeys[key] || plan.KeepObjectKeys[normalizedObjectKey(key)] {
 				continue

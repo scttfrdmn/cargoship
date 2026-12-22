@@ -276,6 +276,31 @@ So:
   A followed link that was replaced by a directory (so the path is no longer
   reached through any link) is refused the same way, as is a link that doesn't
   resolve or points at a file.
+- **A followed path that is a directory, not a link,** is backed up as it is. Since
+  v0.55.0 ([#2740](https://github.com/scttfrdmn/cargoship/issues/2740)), in pull mode,
+  the first cycle that backs it up pins it to itself, saved in the baseline as
+  `dir_pins` (see below) and logged at INFO as
+  `msg="pinned a directory watch path to itself"`. The pin is the path itself, made
+  absolute, not resolved again, so a link swapped in while the cycle checks the path
+  isn't pinned; a link there by then is refused for that cycle. A followed path that is
+  a file, not a directory, isn't pinned, and is refused as before.
+  A link made there later is a move:
+  it is refused like a link that moved, until a config version with
+  `allow_scope_expansion: true`, and then logged at WARN and reported. Before, that
+  link was pinned as a first pin, at INFO, wherever it pointed, `/etc` included, and
+  backed up under a config without `allow_scope_expansion`. With a config file
+  (`--config`) such a directory isn't pinned. Nor is a relative watch path, which a
+  config signed before `sign-config` required absolute paths (#1614) may hold: the
+  directory it names depends on the agent's working directory, so it is backed up as
+  before, with `msg="a relative directory watch path is not pinned to itself"` logged
+  once at WARN. Make the path absolute to have it pinned. If the baseline can't take
+  the pin, the agent logs
+  `msg="could not save a directory watch path's pin to itself, so it is not pinned"` at
+  WARN, naming the baseline and the error, and backs the directory up unpinned, as
+  before; the source's heartbeat `warning` says the directory isn't pinned, and the
+  next cycle tries again. If the save failed because another agent process for the
+  writer saved a newer baseline, the cycle is refused instead, and the next one
+  reloads that baseline first.
 
 ```yaml
 watch_paths:
@@ -1203,7 +1228,8 @@ exits non-zero; with none saved it exits non-zero and backs nothing up. The erro
 the directory to make writable. Before, the agent adopted the config with a warning, and
 with nothing saved every restart was a first start, so a rollback or a scope widening was
 adopted unchecked. The same holds for a [pin](#a-watch-path-that-is-a-symbolic-link): a
-followed watch path whose pin can't be saved isn't backed up.
+followed link whose pin can't be saved isn't backed up. A followed directory whose first
+pin to itself can't be saved is backed up unpinned, with a warning, as before v0.55.0.
 
 **One agent per writer** (since v0.52.0,
 [#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). Two agents for one writer,

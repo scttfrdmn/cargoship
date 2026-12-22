@@ -1,0 +1,35 @@
+{
+  "version": "v0.51.1",
+  "layout": "direct",
+  "set": "cleaned-direct-compacted-head",
+  "upload_id": "20261222-15c4d1a7be336067",
+  "prefix": "archives//dataset",
+  "manifest_key": "archives//dataset/uploads/20261222-15c4d1a7be336067/manifest.json.gz",
+  "key_prefix": "archives//dataset/",
+  "cleaned_key_prefix": "archives/dataset/",
+  "upload_ids": [
+    "20261222-7beb26e1ee7488e3",
+    "20261222-db904838a7c03604",
+    "20261222-15c4d1a7be336067"
+  ],
+  "files": [
+    {
+      "manifest_path": "/Volumes/External HD/tmp/TestGenerateArchiveFixturesv0.51.1cleaned-direct-compacted-hea248341702/003/data.bin",
+      "base": "data.bin",
+      "sha256": "5ab775379b00e0ca28b6ee8c0b71b2e54307875de77c156356740d946a181be6",
+      "size": 4096
+    },
+    {
+      "manifest_path": "/Volumes/External HD/tmp/TestGenerateArchiveFixturesv0.51.1cleaned-direct-compacted-hea248341702/003/more.txt",
+      "base": "more.txt",
+      "sha256": "0b19d400e2cdc66975710cd91a9e1100f8d14de374a7afcb6addd33a45b480d9",
+      "size": 47
+    },
+    {
+      "manifest_path": "/Volumes/External HD/tmp/TestGenerateArchiveFixturesv0.51.1cleaned-direct-compacted-hea248341702/003/notes.txt",
+      "base": "notes.txt",
+      "sha256": "7afc1172020f64eb99ef1cbcdef03a1640313759aeea7f50fe7396624878ac3c",
+      "size": 64
+    }
+  ]
+}

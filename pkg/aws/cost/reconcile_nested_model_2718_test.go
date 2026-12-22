@@ -44,9 +44,10 @@ import (
 // (listReconcileLocationCounting), for each object under the root of an
 // upload nested in the listed one's, at any depth: where S3 denied the run
 // the location of any upload whose root holds it, below the listed one's,
-// the listed upload is left unmeasured, with no data counted; else it is
-// the deepest such upload's whose entry is open and whose location the run
-// listed, in Nested; else the listed upload's own. The cmd's tests pin each:
+// it is the shallowest such upload's, in Nested, and the listed upload is
+// left unmeasured, with no data counted, where its root holds data of its
+// own (#2753); else it is the deepest such upload's whose entry is open and
+// whose location the run listed, in Nested; else the listed upload's own. The cmd's tests pin each:
 // TestBudgetReconcile_ADeniedNestedLocationLeavesTheOuterUploadUnmeasured,
 // and, three levels deep,
 // TestBudgetReconcile_ADeniedUploadNestedTwoDeepLeavesTheOuterUploadUnmeasured.
@@ -473,7 +474,7 @@ func (m *nestModel) listings(l AccrualLedger, run modelRun, mode modelMode) (ls 
 	// list is the listing of outer's location: its own objects, and those
 	// of the uploads nested in its root.
 	list := func(outer string, own ListedUpload, has bool) ReconcileListing {
-		var nested []ListedNested
+		var nested, deniedNested []ListedNested
 		why := ""
 		for _, u := range m.nested {
 			ch := m.chain(outer, u)
@@ -494,7 +495,13 @@ func (m *nestModel) listings(l AccrualLedger, run modelRun, mode modelMode) (ls 
 				if why == "" {
 					why = fmt.Sprintf("S3 denied listing %q, where an upload stored inside its root is recorded", deniedIn.location)
 				}
-				has = true
+				// #2753: its objects are its own, counted in no upload's.
+				for _, o := range u.objects {
+					deniedNested = append(deniedNested, ListedNested{Upload: deniedIn.id, Location: deniedIn.location, Class: o.class,
+						Bytes: o.bytes})
+				}
+				deniedNested = append(deniedNested, ListedNested{Upload: deniedIn.id, Location: deniedIn.location, Class: std,
+					Bytes: u.manifest})
 				continue
 			case locatedIn != nil:
 				for i, o := range u.objects {
@@ -524,16 +531,16 @@ func (m *nestModel) listings(l AccrualLedger, run modelRun, mode modelMode) (ls 
 		up := map[string]ListedUpload{}
 		x := listingAt(m.locationOf(outer), up)
 		switch {
-		case why != "":
+		case why != "" && len(own.Data) > 0: // #2753: only where its root holds data of its own
 			own.Data, own.Small, own.Nested, own.Within = nil, nil, nil, nil
 			own.Unmeasured = why
 			delete(counted, outer)
 			up[outer] = own
 		case has:
-			own.Nested = nested
+			own.Nested = append(nested, deniedNested...)
 			up[outer] = own
-		case len(nested) > 0:
-			x.Nested = map[string][]ListedNested{outer: nested}
+		case len(nested)+len(deniedNested) > 0:
+			x.Nested = map[string][]ListedNested{outer: append(nested, deniedNested...)}
 		}
 		return x
 	}

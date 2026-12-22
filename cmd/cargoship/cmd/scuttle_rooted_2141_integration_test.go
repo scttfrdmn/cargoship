@@ -18,15 +18,15 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
 
-// TestScuttle_RefusesWhileARootedRootHoldsAnUploadsData pins #2141 (c)
-// against the emulator, in a versioned bucket, which keeps "/k" and "k"
-// apart (#2142). Upload V's manifest at p/uploads/<id>/ records "/p", and
-// its data is under /p/uploads/<id>/, as a v0.44.0–v0.51.1 resume of a
-// state a release before v0.44.0 saved for s3://b//p leaves it
-// (rootUpload). A scuttle of p deleted the manifest, left the data billed
-// with nothing naming it, closed the entry whole, and exited 0. It refuses
-// now, in a dry run too, naming the root and the objects there, and deletes
-// nothing.
+// TestScuttle_RefusesWhileARootedRootHoldsAnUploadsData pins #2141 (c) against
+// the emulator, in a versioned bucket, which the emulator needed before
+// v0.136.0 to keep "/k" and "k" apart (#2142); it keeps them apart in any
+// bucket now, as S3 does. Upload V's manifest at p/uploads/<id>/ records "/p",
+// and its data is under /p/uploads/<id>/, as a v0.44.0–v0.51.1 resume of a
+// state a release before v0.44.0 saved for s3://b//p leaves it (rootUpload). A
+// scuttle of p deleted the manifest, left the data billed with nothing naming
+// it, closed the entry whole, and exited 0. It refuses now, in a dry run too,
+// naming the root and the objects there, and deletes nothing.
 //
 // #2141 (c) review, N4: the way forward it named, the scuttle of that root,
 // deleted the data and recorded nothing, so the entry stayed open on what
