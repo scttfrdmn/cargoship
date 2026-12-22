@@ -714,10 +714,9 @@ func TestChunkKeys1637_RestorePreflightTriesEveryLocation(t *testing.T) {
 // writer before #1637 stored where that resolution named it.
 //
 // #2770: such a key is outside the upload's root, where a planted manifest
-// places any object, so tag-existing keeps it untagged, and exits 1, unless
-// --allow-outside-objects is given. The #2777 review, round 2, finding 4: an
-// object that carries the tag is judged as any other, so a later run without
-// the flag names it, still tagged, and exits 1.
+// places any object, so tag-existing keeps it untagged, and exits 1. The
+// #2777 review, round 3: under the prefix "uploads" it is in an upload's
+// root of the bucket root's tree, which no flag tags.
 func TestChunkKeys1637_TagExistingFindsPriorLocations(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -738,23 +737,20 @@ func TestChunkKeys1637_TagExistingFindsPriorLocations(t *testing.T) {
 			m, _ := e.upload1637(t, tt.files, tt.args...)
 			at := tt.prior(t, e, m)
 
-			out, err := e.tagExisting(t, prior1637)
-			require.Error(t, err, out)
-			assert.ErrorContains(t, err, "kept untagged")
-			assert.ErrorContains(t, err, fmt.Sprintf("the first %q", "s3://"+e.bucket+"/"+at))
-			assert.ErrorContains(t, err, "--allow-outside-objects")
-			assert.Empty(t, e.tags(t, at)[lifecycle.ChunkTagKey], "%s must not be tagged without the flag", at)
-
-			out, err = e.tagExisting(t, prior1637, "--allow-outside-objects")
-			require.NoError(t, err, out)
-			assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, at)[lifecycle.ChunkTagKey], "%s must be tagged:\n%s", at, out)
-
-			out, err = e.tagExisting(t, prior1637)
-			require.Error(t, err, "tagged, it is judged as any other:\n%s", out)
-			assert.ErrorContains(t, err, "it already carries the tag")
-			assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, at)[lifecycle.ChunkTagKey], "tag-existing never removes it")
-			out, err = e.tagExisting(t, prior1637, "--allow-outside-objects")
-			require.NoError(t, err, out)
+			// #2777 review, round 3: in the upload-shaped root of the
+			// prefix's parent, the bucket root's uploads/<id>/, it can't be
+			// told from another upload's, so no flag tags it: it is left
+			// untransitioned, for the operator to tag by hand once checked.
+			for _, args := range [][]string{nil, {"--allow-outside-objects"}} {
+				out, err := e.tagExisting(t, prior1637, args...)
+				require.Error(t, err, "%v:\n%s", args, out)
+				assert.ErrorContains(t, err, "kept untagged", "%v", args)
+				assert.ErrorContains(t, err, fmt.Sprintf("the first %q", "s3://"+e.bucket+"/"+at), "%v", args)
+				assert.ErrorContains(t, err, "a genuine chunk a balance --execute before #1637 stored, or file a direct "+
+					"upload before v0.31.0 stored", "%v", args)
+				assert.ErrorContains(t, err, "tagged by hand once checked", "%v", args)
+				assert.Empty(t, e.tags(t, at)[lifecycle.ChunkTagKey], "%v: %s must not be tagged", args, at)
+			}
 		})
 	}
 }
@@ -776,12 +772,13 @@ func TestChunkKeys1637_TagExistingKeepsOffAnotherUploadsObject(t *testing.T) {
 	out, err := e.tagExisting(t, prior1637)
 	require.Error(t, err, out)
 	assert.ErrorContains(t, err, "kept untagged")
-	assert.ErrorContains(t, err, "may be another upload's (one is stored at ")
+	assert.ErrorContains(t, err, "the root of an upload in another dataset's uploads/ tree")
+	assert.ErrorContains(t, err, "it may be that upload's")
 	for _, args := range [][]string{nil, {"--allow-outside-objects"}} {
 		out, _ = e.tagExisting(t, prior1637, args...)
 		for _, k := range chunkKeysOf(copies) {
 			assert.Empty(t, e.tags(t, k)[lifecycle.ChunkTagKey], "%v: %s is the copy's, and must not be tagged:\n%s", args, k, out)
 		}
 	}
-	assert.Contains(t, out, "may be another upload's", "tag-existing says why it didn't tag it")
+	assert.Contains(t, out, "it may be that upload's", "tag-existing says why it didn't tag it")
 }

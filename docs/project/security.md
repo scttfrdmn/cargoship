@@ -733,46 +733,57 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   ([#2770](https://github.com/scttfrdmn/cargoship/issues/2770)). Since
   v0.55.0, before it tags anything, in a dry run too, it judges each object
   it would tag outside the roots of the uploads whose manifests name it
-  (their `uploads/<id>/`, and their root under the prefix with its `//`, `.`
-  or `..` collapsed, where a direct upload before v0.52.0 stored its files;
-  an object in another upload's root that its manifest doesn't name is
-  outside them), where S3 stores it, at the key a manifest names or at
-  another key restore reads it at. Tagging is idempotent, unlike a prune's
+  (their `uploads/<id>/`, in either form or rooted, and their root under the
+  prefix with its `//`, `.` or `..` collapsed, where a direct upload before
+  v0.52.0 stored its files; an object in another upload's root that its
+  manifest doesn't name is outside them), by every key S3 stores it at: the
+  key a manifest names, each other key restore reads it at, and a direct
+  file's copy a resume kept. The worst of them decides, and no `uploads/`
+  tree is listed to decide it. Tagging is idempotent, unlike a prune's
   deletes, so each object is judged on its own: one that isn't provably the
   naming upload's is kept untagged and named, with why, in the report and in
   `--json`'s `kept_objects`, the rest are tagged, and the run exits `1`. The
-  error names the first kept object, quoted. An object in the
-  `uploads/<id>/` of another upload under the prefix whose root holds no
-  manifest is tagged only when a manifest that names it records that a prune
-  compacted it (its compaction record, or the backup a prune before v0.55.0
-  keeps beside it), as such a version names its pruned ancestors' objects in
-  their roots; otherwise it may be an upload's still storing, which has saved
-  no manifest yet, and it is kept. So is one in the root of an upload under
-  the prefix whose manifest can't be read. A chunk's pre-#1637 key outside
-  those roots is judged as any other, with no exemption for the layout of a
-  balance before #1637
-  ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)): a planted
-  manifest places that key by the prefix and bucket it records. A direct
-  upload before v0.31.0 stored each file at `<prefix>/<path>`, and a
-  `balance --execute` of a release from v0.42.0 to v0.51.1 stored the chunks
-  it made at that key, under the prefix `uploads` or in a bucket named
-  `uploads`: once you have checked that the manifests are genuine,
-  `--allow-outside-objects` tags those in no upload's root and names each.
-  An object that already carries the tag is judged as any other, every
-  run: one skipped unjudged was tagged once its tag was removed, or it was
-  overwritten, before the tagging pass. So the objects in no upload's root
-  need the flag each run, and a kept one is named with the tag it carries,
-  which tag-existing never removes. The flag changes nothing else: an object in another upload's root,
-  or in the root of an upload that holds no manifest yet, as a run still
-  storing it may not, in a tree another root of which holds one, is kept with
-  it too, by every spelling of its key (rooted, and under the prefix with its
-  `//`, `.` or `..` collapsed or not), whichever dataset's tree it is, the
-  prefix's, one inside it, or another a prior key places. An upload-shaped
-  root is in no upload's root only in a tree none of whose roots holds a
-  manifest, as the layouts above are. A
-  compaction record is in the manifest, so a planted manifest can claim one
-  as it can claim any key: the check keeps a plain plant off an upload still
-  storing, not one written to pass it.
+  error names the first kept object, quoted.
+  - **Tagged.** An object in the naming upload's roots, in any spelling, or
+    in an earlier version's that names it; and one in the `uploads/<id>/` of
+    another upload under the prefix whose root holds no manifest when a
+    manifest that names it records that a prune compacted it (its compaction
+    record, or the backup a prune before v0.55.0 keeps beside it), as such a
+    version names its pruned ancestors' objects in their roots. A compaction
+    record is in the manifest, so a planted manifest can claim one as it can
+    claim any key: the check keeps a plain plant off an upload still storing,
+    not one written to pass it.
+  - **Tagged only with `--allow-outside-objects`.** An object none of whose
+    keys is in any upload's root, in any spelling, as a direct upload before
+    v0.31.0 stored each file at `<prefix>/<path>`, and a `balance --execute`
+    of a release from v0.42.0 to v0.51.1 in a bucket named `uploads` stored
+    the chunks it made; and one in such a root under the prefix that holds no
+    manifest, named by no manifest that records a compaction: an upload still
+    storing has saved none yet, and a version a prune before v0.55.0
+    compacted, whose backup is gone, names its pruned ancestors' objects
+    there. Check first that the manifests are genuine: with the flag you also
+    vouch that nothing is storing to the prefix.
+  - **Never tagged.** An object in the root of an upload under the prefix
+    whose manifest can't be read, or that holds another upload's manifest,
+    final or partial; and one in the root of an upload in another dataset's
+    `uploads/` tree, nested in the prefix, beside it or its parent's, in any
+    spelling of its key (rooted, and under the prefix with its `//`, `.` or
+    `..` collapsed or not), whatever that tree's other roots hold. That
+    includes the genuine layouts
+    ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)) of a chunk
+    a balance before #1637 stored under the prefix `uploads`, at
+    `uploads/<id>/…`, and of a file a direct upload before v0.31.0 stored at
+    an upload-shaped path: a planted manifest places such a key by the prefix
+    and bucket it records, and what is there can't be told apart from
+    another upload's. This errs to keeping data untransitioned: such an
+    object is billed at its storage class until it is removed, or tagged by
+    hand once checked.
+
+  An object that already carries the tag is judged as any other, every run:
+  one skipped unjudged was tagged once its tag was removed, or it was
+  overwritten, before the tagging pass. So the objects only the flag tags
+  need it each run, and a kept one is named with the tag it carries, which
+  tag-existing never removes.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against

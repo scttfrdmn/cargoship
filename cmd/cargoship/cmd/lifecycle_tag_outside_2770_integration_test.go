@@ -35,7 +35,8 @@ func noneTagged2770(t *testing.T, e *uploadEmulator, what string) {
 // a dry run too, names it and why, quoted first in the error, tags the rest
 // (the #2777 review, round 2) and exits 1. --allow-outside-objects tags one
 // in no upload's root, as a direct upload before v0.31.0 stored its files
-// there; it never tags another upload's.
+// there; it never tags another upload's, nor one in an upload's root of
+// another dataset's tree (round 3).
 func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) {
 	const line = "cargoship-test 2770 tag-existing ................................\n"
 	kept := func(t *testing.T, e *uploadEmulator, prefix string, args []string, first string, outside bool, want ...string) {
@@ -47,7 +48,9 @@ func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) 
 		assert.ErrorContains(t, err, "the manifests under s3://"+e.bucket+"/"+prefix+" name were kept untagged", "%v", args)
 		assert.ErrorContains(t, err, fmt.Sprintf("the first %q", "s3://"+e.bucket+"/"+first), "%v", args)
 		if outside {
-			assert.ErrorContains(t, err, "--allow-outside-objects tags those", "%v", args)
+			assert.ErrorContains(t, err, "--allow-outside-objects tags 1 of them", "%v", args)
+		} else {
+			assert.ErrorContains(t, err, "No flag tags 1 of them", "%v", args)
 		}
 		for _, w := range want {
 			assert.Contains(t, out, w, "%v", args)
@@ -108,26 +111,23 @@ func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) 
 		e.plantKey2653(t, m, strings.TrimPrefix(victim, prefix+"/"))
 		root := nested + "/uploads/" + subs[0].UploadID + "/"
 
+		want := "s3://" + e.bucket + "/" + victim + ", named by upload " + m.UploadID + ": it is in s3://" + e.bucket + "/" +
+			root + ", the root of an upload in another dataset's uploads/ tree"
 		for _, args := range [][]string{{"--dry-run"}, nil, {"--allow-outside-objects"}} {
-			kept(t, e, prefix, args, victim, false,
-				"s3://"+e.bucket+"/"+victim+", named by upload "+m.UploadID+": the object there may be another "+
-					"upload's (one is stored at "+root+")")
+			kept(t, e, prefix, args, victim, false, want)
 		}
 		restTagged(t, e, prefix, m, victim)
 
 		// #2777 review, 4: nor while that upload's root holds no manifest,
-		// as a run still storing it has saved none yet (#1691), and another
-		// root of its dataset's tree holds one (round 2, finding 3).
-		touchFile(t, subSrc, "c.bin", bigFile("sub v2 "+line, 6), time.Now().Add(time.Minute))
-		require.NoError(t, e.sync(t, subSrc, nested))
-		require.Len(t, e.manifestsUnder(t, nested), 2, "the nested dataset has a second version")
+		// as a run still storing it has saved none yet (#1691). Round 3:
+		// whatever the rest of its dataset's tree holds.
 		for _, k := range e.keys(t, nested+"/uploads/"+subs[0].UploadID) {
 			if strings.Contains(k[strings.LastIndex(k, "/")+1:], "manifest") {
 				e.deleteKeys(t, k)
 			}
 		}
-		kept(t, e, prefix, []string{"--allow-outside-objects"}, victim, false,
-			"s3://"+e.bucket+"/"+root+", the root of an upload that holds no manifest yet")
+		require.Empty(t, e.manifestsUnder(t, nested), "the nested dataset holds no manifest")
+		kept(t, e, prefix, []string{"--allow-outside-objects"}, victim, false, want)
 	})
 
 	t.Run("through a chunk's prior key", func(t *testing.T) {
@@ -151,9 +151,6 @@ func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) 
 			kept(t, e, "", args, victim, true,
 				"s3://"+e.bucket+"/"+victim+", the key a release before #1637 read s3://"+e.bucket+"/uploads/"+
 					planted.UploadID+"/"+victim+" at, which upload "+planted.UploadID+" names: it is in no upload's root")
-			_, err := e.tagExisting(t, "", args...)
-			assert.ErrorContains(t, err, "a balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it "+
-				"made at the key such a release read them at")
 		}
 		restTagged(t, e, "", v1, "")
 		out, err := e.tagExisting(t, "", "--allow-outside-objects")

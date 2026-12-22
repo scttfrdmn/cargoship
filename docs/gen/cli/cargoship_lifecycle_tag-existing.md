@@ -19,37 +19,43 @@ the tag are left alone, so running it again is safe.
 
 Before it tags anything, in a dry run too, it judges each object it would tag
 outside the roots of the uploads whose manifests name it (each one's
-uploads/&lt;id&gt;/, and its root under the prefix with its // or . or .. collapsed,
-where a direct upload before v0.52.0 stored its files, and a resume kept copies
-of them; one in another upload's root that upload's manifest doesn't name is
-outside them), where S3 stores it: at the key a manifest names, at another key
-restore reads it at, such as the key a release before #1637 read a chunk at, or
-at such a copy (https://github.com/scttfrdmn/cargoship/issues/2770). A manifest
-planted under the prefix by anyone who may write there can name any object of
-the bucket, and every lifecycle rule that selects the tag transitions or expires
-what carries it. Each such object that isn't provably the naming upload's is
-kept untagged and named, with why, in the report and in --json's kept_objects,
-and the rest are tagged; the run then exits 1. One in the uploads/&lt;id&gt;/ of
-another upload here whose root holds no manifest
-is tagged only when a manifest that names it records that a prune compacted it,
-which names its pruned ancestors' objects in their roots: otherwise it may be an
-upload's still storing, which has saved no manifest yet. One in the root of an
-upload here whose manifest can't be read is kept.
+uploads/&lt;id&gt;/, in either form or rooted, and its root under the prefix with its
+// or . or .. collapsed, where a direct upload before v0.52.0 stored its files,
+and a resume kept copies of them; one in another upload's root that upload's
+manifest doesn't name is outside them), by every key S3 stores it at: the key a
+manifest names, each other key restore reads it at, such as the key a release
+before #1637 read a chunk at, and the copy of a direct file
+(https://github.com/scttfrdmn/cargoship/issues/2770). A manifest planted under
+the prefix by anyone who may write there can name any object of the bucket, and
+every lifecycle rule that selects the tag transitions or expires what carries
+it. Each such object that isn't provably the naming upload's is kept untagged
+and named, with why, in the report and in --json's kept_objects, and the rest
+are tagged; the run then exits 1. It lists no uploads/ tree to judge one.
 
-A direct upload before v0.31.0 stored each file at &lt;prefix&gt;/&lt;path&gt;, and a
-balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it made
-at the key such a release read them at, under the prefix "uploads" or in a
-bucket named "uploads": once you have checked that the manifests are genuine,
---allow-outside-objects tags those in no upload's root, and names each. It
-changes nothing else: one in the root of another upload, whose manifest is
-stored there at any depth, or of an upload that holds no manifest yet, as a run
-still storing it may not, in a tree another root of which holds one, is kept
-with it too, by every spelling of its key (rooted, and under the prefix with its
-// or . or .. collapsed or not). An upload-shaped root is in no upload's root
-only in a tree none of whose roots holds a manifest. One that already carries
-the tag is judged as any other, every run, so those in no upload's root need the
-flag each time: a kept one is named with the tag it carries, which tag-existing
-never removes.
+One in the uploads/&lt;id&gt;/ of another upload here whose root holds no manifest is
+tagged when a manifest that names it records that a prune compacted it, which
+names its pruned ancestors' objects in their roots. One in the root of an
+upload here whose manifest can't be read, or that holds another upload's
+manifest, is kept. One in the root of an upload in another dataset's uploads/
+tree, nested in the prefix, beside it or its parent's, in any spelling of its
+key (rooted, and under the prefix with its // or . or .. collapsed or not), is
+kept whatever the flags: it may be that upload's. That includes a genuine chunk
+a balance --execute from v0.42.0 to v0.51.1 stored under the prefix "uploads",
+and a file a direct upload before v0.31.0 stored at an upload-shaped path. It
+isn't transitioned, so it is billed at its storage class until it is removed,
+or tagged by hand once checked.
+
+--allow-outside-objects tags, and names, each object in no upload's root, as a
+direct upload before v0.31.0 stored each file at &lt;prefix&gt;/&lt;path&gt;, and a balance
+--execute of a release from v0.42.0 to v0.51.1 in a bucket named "uploads"
+stored the chunks it made; and each in a root of another upload here that
+holds no manifest, named by no manifest that records a compaction, as an upload
+still storing has saved none yet, and a version a prune before v0.55.0
+compacted, whose backup is gone, names its pruned ancestors' objects. Check
+first that the manifests are genuine: with the flag you also vouch that nothing
+is storing to the prefix. It changes nothing else. One that already carries the
+tag is judged as any other, every run, so those need the flag each time: a kept
+one is named with the tag it carries, which tag-existing never removes.
 
 Under a prefix with an interior // or a . or .. segment, it also tags the copy
 of each direct-mode file that a resume kept where a direct upload before
@@ -77,7 +83,7 @@ cargoship lifecycle tag-existing S3_URL [flags]
 ### Options
 
 ```
-      --allow-outside-objects   Also tag the objects the manifests name in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, which tag-existing otherwise keeps untagged: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made under the prefix "uploads" or in a bucket named "uploads". Check the manifests are genuine first: a planted one can name any object of the bucket. It changes nothing else: an object in an upload's root, in any spelling of its key, of a tree any root of which holds a manifest, that isn't provably the naming upload's is kept untagged with it too
+      --allow-outside-objects   Also tag the objects the manifests name in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, and those in a root of the prefix's uploads/ that holds no manifest, which tag-existing otherwise keeps untagged: the files of a direct upload before v0.31.0, at PREFIX/<path>; the chunks a balance --execute from v0.42.0 to v0.51.1 made in a bucket named "uploads"; and the pruned ancestors' chunks of a version a prune before v0.55.0 compacted whose backup is gone. Check the manifests are genuine first, as a planted one can name any object of the bucket: with the flag you also vouch that nothing is storing to the prefix, as an upload still storing has saved no manifest in its root yet. No flag tags an object in the root of an upload in another dataset's uploads/ tree, nested in the prefix, beside it or its parent's, nor one in the root of another upload here that holds a manifest
       --dry-run                 Report what would be tagged without changing any tags
   -h, --help                    help for tag-existing
       --json                    Print the report as JSON
