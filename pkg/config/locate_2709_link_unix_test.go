@@ -209,3 +209,60 @@ func TestUserPrivateGroup(t *testing.T) {
 	assert.NotEmpty(t, userPrivateGroup(uid, other), "a group other than the user's primary one")
 	assert.NotEmpty(t, userPrivateGroup(2147480000, gid), "a user the database doesn't know")
 }
+
+// TestWriteFileAtomic_KeepsTheOwnerOfTheFileItReplaces pins #2709 review
+// round 7, 2: the file renamed into place was the writer's, so sudo
+// cargoship setup gave the user's ./.cargoship.yaml to root, and every
+// later run without sudo skipped it. Run as root, the file gets the owner
+// and group of the one it replaces, before the rename, and its mode; run as
+// anyone else, or for a new file, nothing is chowned; a chown that fails
+// fails the write, leaving the file as it was.
+func TestWriteFileAtomic_KeepsTheOwnerOfTheFileItReplaces(t *testing.T) {
+	type chowned struct {
+		name     string
+		uid, gid int
+	}
+	p := filepath.Join(t.TempDir(), ".cargoship.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	prior, err := os.Stat(p)
+	require.NoError(t, err)
+	st := prior.Sys().(*syscall.Stat_t)
+	record := func(got *[]chowned) func(string, int, int) error {
+		return func(name string, uid, gid int) error {
+			_, err := os.Stat(name)
+			require.NoError(t, err, "chowned %s, which isn't there", name)
+			*got = append(*got, chowned{name, uid, gid})
+			return nil
+		}
+	}
+
+	var got []chowned
+	require.NoError(t, writeFileAtomicAs(p, []byte("aws:\n  region: ap-south-1\n"), 0o640, prior, 0, record(&got)))
+	require.Len(t, got, 1, "run as root, the file renamed into place isn't given the old one's owner")
+	assert.Equal(t, filepath.Dir(p), filepath.Dir(got[0].name))
+	assert.NotEqual(t, p, got[0].name, "chowned the file at the path, not the temporary file before the rename")
+	assert.Equal(t, int(st.Uid), got[0].uid)
+	assert.Equal(t, int(st.Gid), got[0].gid)
+	info, err := os.Stat(p)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+
+	got = nil
+	require.NoError(t, writeFileAtomicAs(p, []byte("a: 1\n"), 0o600, prior, 1000, record(&got)))
+	require.NoError(t, writeFileAtomicAs(p+".new", []byte("a: 1\n"), 0o600, nil, 0, record(&got)))
+	assert.Empty(t, got, "chowned as a user that isn't root, or for a file that replaces none")
+
+	before, err := os.ReadFile(p)
+	require.NoError(t, err)
+	err = writeFileAtomicAs(p, []byte("b: 2\n"), 0o600, prior, 0, func(string, int, int) error {
+		return os.ErrPermission
+	})
+	require.ErrorIs(t, err, os.ErrPermission)
+	assert.Contains(t, err.Error(), "give it the owner, uid ")
+	after, err := os.ReadFile(p)
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after), "a write whose chown failed replaced the file")
+	left, err := filepath.Glob(filepath.Join(filepath.Dir(p), ".*.tmp-*"))
+	require.NoError(t, err)
+	assert.Empty(t, left, "the temporary file was left behind")
+}

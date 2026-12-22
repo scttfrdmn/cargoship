@@ -166,6 +166,27 @@ func privateGroupReason(uid, gid int, lookupUser func(string) (*user.User, error
 	return ""
 }
 
+// keepOwner gives tmp, the file writeFileAtomic renames over the one of
+// which prior is what Stat said, that file's owner and group, when it runs
+// as root, euid 0, through chown (#2709 review round 7, 2). A process that
+// isn't root's can't give a file away, and the file it replaces is its own
+// to replace. A chown that fails fails the write: the file renamed into
+// place would be root's, and skipped by every run without sudo.
+func keepOwner(tmp string, prior os.FileInfo, euid int, chown func(name string, uid, gid int) error) error {
+	if prior == nil || euid != 0 {
+		return nil
+	}
+	st, ok := prior.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	if err := chown(tmp, int(st.Uid), int(st.Gid)); err != nil {
+		return fmt.Errorf("give it the owner, uid %d, and group, gid %d, of the file it replaces: %w",
+			st.Uid, st.Gid, err)
+	}
+	return nil
+}
+
 // untrustedPath is untrustedConfig of the config file p in the working
 // directory, which the search couldn't open, of which info is what
 // os.Stat says (#2709 review): untrustedConfig judges info alone here.

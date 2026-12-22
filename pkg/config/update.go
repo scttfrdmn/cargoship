@@ -141,11 +141,12 @@ func writeMerged(path string, full *yaml.Node, want map[string]bool, header stri
 	}
 
 	mode := fs.FileMode(0o600)
+	var prior os.FileInfo
 	old, err := os.ReadFile(path)
 	switch {
 	case err == nil:
 		if fi, serr := os.Stat(path); serr == nil {
-			mode = fi.Mode().Perm()
+			mode, prior = fi.Mode().Perm(), fi
 		}
 	case errors.Is(err, fs.ErrNotExist):
 		old = nil
@@ -205,11 +206,11 @@ func writeMerged(path string, full *yaml.Node, want map[string]bool, header stri
 	}
 	if old != nil {
 		backup = path + ".bak"
-		if err := writeFileAtomic(backup, old, mode); err != nil {
+		if err := writeFileAtomic(backup, old, mode, prior); err != nil {
 			return "", fmt.Errorf("back up %s (left unchanged): %w", path, err)
 		}
 	}
-	if err := writeFileAtomic(path, append(keepText, buf.Bytes()...), mode); err != nil {
+	if err := writeFileAtomic(path, append(keepText, buf.Bytes()...), mode, prior); err != nil {
 		return backup, err
 	}
 	UnpinConfigFile() // a reader after this reads what was written (#2709 review round 4)
@@ -277,8 +278,22 @@ func followSymlinks(path string) (string, error) {
 }
 
 // writeFileAtomic writes data to a temporary file beside path and renames it into
-// place, so a failure never leaves a half-written file.
-func writeFileAtomic(path string, data []byte, mode fs.FileMode) (err error) {
+// place, so a failure never leaves a half-written file. The file gets mode,
+// and the owner and group of the config file of which prior is what Stat
+// said, the one it replaces, when there is one (keepOwner).
+//
+// #2709 review round 7, 2: the file renamed into place was the writer's, so
+// sudo cargoship setup in the user's project gave its ./.cargoship.yaml to
+// root, and every later run without sudo skipped it, as a file another user
+// owns, its security.require_encryption with it.
+func writeFileAtomic(path string, data []byte, mode fs.FileMode, prior os.FileInfo) error {
+	return writeFileAtomicAs(path, data, mode, prior, os.Geteuid(), os.Lchown)
+}
+
+// writeFileAtomicAs is writeFileAtomic run as euid, where chown changes a
+// file's owner and group.
+func writeFileAtomicAs(path string, data []byte, mode fs.FileMode, prior os.FileInfo, euid int,
+	chown func(name string, uid, gid int) error) (err error) {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
@@ -301,6 +316,9 @@ func writeFileAtomic(path string, data []byte, mode fs.FileMode) (err error) {
 		return err
 	}
 	if err = os.Chmod(tmp, mode); err != nil {
+		return err
+	}
+	if err = keepOwner(tmp, prior, euid, chown); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)

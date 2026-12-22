@@ -143,7 +143,8 @@ warning says why the group isn't yours. A file on a FAT, exFAT or
 SMB mount shows as writable by everyone (`0777`), so one there is never read.
 Run as root through `sudo`, a file or a symbolic link owned by the user who ran
 `sudo` (`SUDO_UID`) counts as yours too, and their own group (`SUDO_GID`) as
-your own, as git's `safe.directory` takes them. ACLs, POSIX or macOS's, aren't checked, so a file of yours that an ACL lets
+your own, as git's `safe.directory` takes them. A config file `setup` rewrites
+as root keeps its owner and group, so it stays yours. ACLs, POSIX or macOS's, aren't checked, so a file of yours that an ACL lets
 others write to is read. On
 Windows it must be owned by that user, or by the Administrators group when
 CargoShip runs elevated; its ACL isn't checked. A file that fails is skipped with one warning that names it

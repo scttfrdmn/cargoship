@@ -157,7 +157,7 @@ func TestWriteFileAtomic_RenameOntoDirectoryFails(t *testing.T) {
 	target := filepath.Join(dir, "target")
 	require.NoError(t, os.Mkdir(target, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(target, "keep"), nil, 0o600))
-	require.Error(t, writeFileAtomic(target, []byte("x"), 0o600))
+	require.Error(t, writeFileAtomic(target, []byte("x"), 0o600, nil))
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	assert.Len(t, entries, 1, "the temporary file is removed on failure")
