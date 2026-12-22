@@ -427,7 +427,7 @@ it out of there.
 `uploads/<id>/`. Only a compacted version, which lists the entries of the
 versions it merged, and an incremental version, which can list a file in its
 ancestor's chunk, list another upload's entries. So every entry of an upload,
-or of a full version of a dataset, is its own, whatever its key. Since
+or of a full version a sync stored, is its own, whatever its key. Since
 v0.55.0 `balance` refuses, before reading or writing anything, as `--execute`
 and as a dry run, a compacted or an incremental version, or any manifest that
 lists another upload's entries, that names an object whose key names no
@@ -436,7 +436,13 @@ names an object whose key names no upload under its prefix (uploads/<id>/):
 …` (`UnattributedEntries` and `UnattributedKeys` in `--format json`). It
 can't tell whether such an entry is the version's own or another version's,
 and it deletes the chunks it vacates. A direct upload is not refused: a
-balance moves none of its files.
+balance moves none of its files. Nothing in a compacted manifest says it was
+compacted but the keys of the merged versions' entries, so for a manifest with
+such a key `balance` HEADs the `.pre-compact.bak` that `dataset prune` keeps
+beside a version it compacts, and says when it finds one: `🔗 dataset prune
+compacted <id> (its backup is s3://…), so its manifest may list other
+uploads' entries`. A HEAD that fails other than as a missing object's fails
+the command, exit `1`: a backup that may be there isn't taken as gone.
 
 To plan a redistribution without touching data, use `--dry-run`; to actually
 rewrite chunk placement, use `--execute`:

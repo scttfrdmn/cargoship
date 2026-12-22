@@ -23,8 +23,12 @@ counted one in a shard past the version's shard count. It refuses, before
 reading or writing anything, a compacted or an incremental version whose
 manifest names an object whose key names no upload under its prefix
 (uploads/&lt;id&gt;/): it can't tell whether that entry is the version's own or
-another version's, and it deletes the chunks it vacates. Every entry of an
-upload, or of a full version of a dataset, is its own, whatever its key.
+another version's, and it deletes the chunks it vacates. It tells a compacted
+version by the entries of the versions it merged and by the backup dataset
+prune keeps beside it (manifest.json.gz.pre-compact.bak), which it HEADs for a
+manifest with such a key: a HEAD that fails other than as a missing object's
+is refused, exit 1. Every entry of an upload, or of a full version a sync
+stored, is its own, whatever its key.
 
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are

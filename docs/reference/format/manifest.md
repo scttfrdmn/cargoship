@@ -598,7 +598,7 @@ entry whose key names no upload under the manifest's prefix counts in none
 either: `balance` refuses such a version, and `balance --repair` keeps the
 statistics it records rather than recount them. So it does in an incremental
 version, which can list a file in its ancestor's chunk. Only those list
-another upload's entries, so in an upload, or a full version of a dataset,
+another upload's entries, so in an upload, or a full version a sync stored,
 every entry with a key is its own. An entry that has no key (never
 stored) counts in none: the upload counted a file a failed run listed with no
 key ([#902](https://github.com/scttfrdmn/cargoship/issues/902)) in no shard.

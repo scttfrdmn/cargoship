@@ -415,6 +415,31 @@ func (o *EntryOwners) named(key string) (string, bool) {
 	return "", false
 }
 
+// takesUnnamedAsOwn reports whether o takes an entry whose key names no
+// upload for the manifest's own (whollyOwn): whether a record that the
+// manifest may list another upload's entries would change what Owner says
+// (NoteCompactionBackup).
+func (o *EntryOwners) takesUnnamedAsOwn() bool {
+	if !o.wholly {
+		return false
+	}
+	unnamed := func(key string) bool {
+		_, ok := o.named(key)
+		return key != "" && !ok
+	}
+	for i := range o.m.Files {
+		if unnamed(o.m.Files[i].S3Key) {
+			return true
+		}
+	}
+	for i := range o.m.Chunks {
+		if unnamed(o.m.Chunks[i].S3Key) {
+			return true
+		}
+	}
+	return false
+}
+
 // whollyOwn reports whether every entry of the manifest is its own upload's:
 // whether it can list no other upload's entry. A merge of a chain
 // (MergeChain) lists other uploads' entries, as the view of a chain a reader
@@ -428,15 +453,24 @@ func (o *EntryOwners) named(key string) (string, bool) {
 // other upload's entry.
 //
 // A manifest that may list another upload's entries is one that is a merged
-// view, that records what a compaction records (compactedIdentity), that
-// builds on a previous version (PreviousManifestID), that lists an entry
-// whose key names another upload, or that holds, beside its chunks, a file
-// stored as its own object, as only a merge of a direct and a chunked version
-// does. The rest are wholly their own: an upload, a full version of a
-// dataset, a manifest a balance or a repair rewrote of one.
+// view, one dataset prune compacted as its backup shows
+// (NoteCompactionBackup), one that builds on a previous version
+// (PreviousManifestID), one that lists an entry whose key names another
+// upload, or one that holds, beside its chunks, a file stored as its own
+// object, as only a merge of a direct and a chunked version does. The rest
+// are wholly their own: an upload, a full version a sync stored, a manifest a
+// balance or a repair rewrote of one.
+//
+// The review of #2665, round 4, finding 2: a compaction was told by what it
+// records of its version, a full version of a dataset past its first, which
+// a full version a sync stores in place of an incremental one records too,
+// as does a version that records a dataset and no ordinal. Such a version
+// was refused. Nothing a compacted manifest records says it was compacted
+// but the entries of the versions it merged, whose keys name those
+// versions' uploads, and the backup prune keeps beside it.
 func (o *EntryOwners) whollyOwn() bool {
 	m := o.m
-	if m.merged || m.PreviousManifestID != "" || compactedIdentity(m) {
+	if m.merged || m.compacted || m.PreviousManifestID != "" {
 		return false
 	}
 	other := func(key string) bool {
@@ -460,15 +494,6 @@ func (o *EntryOwners) whollyOwn() bool {
 		}
 	}
 	return true
-}
-
-// compactedIdentity reports whether m records what the compaction dataset
-// prune stores records (asCompaction): a full version of a dataset, building
-// on nothing, that isn't the dataset's first version, whose ordinal it
-// records (#521). A full version a sync stores in place of an incremental
-// one records that too, and is taken for one a merge may have written.
-func compactedIdentity(m *Manifest) bool {
-	return m.PreviousManifestID == "" && m.DatasetID != "" && m.VersionOrdinal != 1
 }
 
 // Own reports whether the manifest's own upload wrote the object key names:

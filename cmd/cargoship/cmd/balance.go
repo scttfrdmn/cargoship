@@ -64,8 +64,12 @@ counted one in a shard past the version's shard count. It refuses, before
 reading or writing anything, a compacted or an incremental version whose
 manifest names an object whose key names no upload under its prefix
 (uploads/<id>/): it can't tell whether that entry is the version's own or
-another version's, and it deletes the chunks it vacates. Every entry of an
-upload, or of a full version of a dataset, is its own, whatever its key.
+another version's, and it deletes the chunks it vacates. It tells a compacted
+version by the entries of the versions it merged and by the backup dataset
+prune keeps beside it (manifest.json.gz.pre-compact.bak), which it HEADs for a
+manifest with such a key: a HEAD that fails other than as a missing object's
+is refused, exit 1. Every entry of an upload, or of a full version a sync
+stored, is its own, whatever its key.
 
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
@@ -309,6 +313,18 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	}
 
 	_, _ = fmt.Fprintf(progress, "✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
+
+	// The review of #2665, round 4: whether dataset prune compacted the
+	// version, which only the backup it keeps beside it says
+	// (manifest.NoteCompactionBackup).
+	bak, err := manifest.NoteCompactionBackup(ctx, s3Client, m, bucket, prefix)
+	if err != nil {
+		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
+	}
+	if bak != "" {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "🔗 dataset prune compacted %s (its backup is s3://%s/%s), so its manifest may "+
+			"list other uploads' entries\n\n", uploadID, bucket, bak)
+	}
 
 	// #2463: a manifest read from its encrypted object whose content records
 	// no manifest encryption, which CargoShip never seals, is refused before
