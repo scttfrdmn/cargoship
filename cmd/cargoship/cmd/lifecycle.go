@@ -781,8 +781,9 @@ balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it
 made at the key such a release read them at, under the prefix "uploads" or in
 a bucket named "uploads": once you have checked that the manifests are
 genuine, --allow-outside-objects tags those in no upload's root, and names
-each. It never tags another upload's: it reports each as failed, and tags the
-rest. One in the uploads/<id>/ of another upload here whose root holds no
+each. It never tags another upload's, nor one in the root of an upload of a
+dataset inside the prefix that holds no manifest yet, as a run still storing
+it may not: it reports each as failed, and tags the rest. One in the uploads/<id>/ of another upload here whose root holds no
 manifest is an upload's a prune deleted, which a version that prune compacted
 names, and is tagged. One that already carries the tag refuses nothing.
 

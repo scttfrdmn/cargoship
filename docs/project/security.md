@@ -750,8 +750,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   `uploads`: once you have checked that the manifests are genuine,
   `--allow-outside-objects` tags those in no upload's root and names each.
   An object that already carries the tag refuses nothing, so a later run
-  needs no flag. No flag tags another upload's object: it is reported as
-  failed, and the rest are tagged. One in the `uploads/<id>/` of another
+  needs no flag. No flag tags another upload's object, nor one in the root
+  of an upload of a dataset inside the prefix that holds no manifest yet, as
+  a run still storing it may not: it is reported as failed, and the rest are
+  tagged. One in the `uploads/<id>/` of another
   upload under the prefix whose root holds no manifest is taken for a
   version a prune removed, whose objects the version it compacted names,
   and is tagged, as prune deletes it.

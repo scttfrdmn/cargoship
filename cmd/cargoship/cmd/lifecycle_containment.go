@@ -24,7 +24,8 @@ const allowOutsideTagFlagHelp = "Also tag the objects the manifests name outside
 	"files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to " +
 	"v0.51.1 made under the prefix \"uploads\" or in a bucket named \"uploads\". Check the manifests are genuine " +
 	"first: a planted one can name any object of the bucket. Never tags another upload's, whose manifest is stored " +
-	"in its root, at any depth: those are left untagged"
+	"in its root, at any depth, or one in the root of an upload of a dataset inside the prefix that holds no " +
+	"manifest yet: those are left untagged"
 
 // locatedObject is where a data object's tags were read (manifest.ReadAtAlternates):
 // the key that holds it and its tags there, or why none could be read.
@@ -63,6 +64,12 @@ type taggedOutside struct {
 	// root.
 	held           string
 	manifestObject bool
+	// pending is, for one in no such root, the root of an upload of a
+	// dataset inside the prefix that at is in (nestedUploadRoot), which
+	// holds no manifest: a run still storing it has saved none yet
+	// (#1691), so it may be another upload's, which no flag tags (#2777
+	// review, 4); "" for none.
+	pending string
 }
 
 // taggedRoots returns the roots the uploads of manifests, read under prefix,
@@ -170,7 +177,7 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 				if l.err != nil || inNamingRoots(roots, *o, l.at) || hasChunkTag(l.tags.TagSet) {
 					continue
 				}
-				found[n], kept[n] = judgeTaggedAt(ctx, stored, trees, *o, l.at)
+				found[n], kept[n] = judgeTaggedAt(ctx, stored, prefix, trees, *o, l.at)
 			}
 		}()
 	}
@@ -204,6 +211,10 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 		case t.held != "":
 			judged[i].kept = fmt.Sprintf("outside the roots of the uploads here, and not tagged at %s: the object there "+
 				"may be another upload's (one is stored at %s), which no flag tags (#2770)", t.at, t.held)
+		case t.pending != "":
+			judged[i].kept = fmt.Sprintf("outside the roots of the uploads here, and not tagged at %s: it is in %s, the "+
+				"root of an upload of a dataset inside the prefix, which holds no manifest yet, as a run still storing it "+
+				"may not (#1691), so the object there may be another upload's, which no flag tags (#2770)", t.at, t.pending)
 		default:
 			outside = append(outside, t.at)
 		}
@@ -213,12 +224,12 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 }
 
 // judgeTaggedAt judges o, found at at, outside the roots of the uploads here,
-// whose uploads/ trees are trees: nil when it is in the uploads/<id>/ of an
-// upload of the prefix whose root holds no manifest, which tag-existing tags;
-// else what refuses the run (taggedOutside). kept is why it isn't tagged when
-// stored can't tell whether an upload's manifest is stored in a root at is
-// in.
-func judgeTaggedAt(ctx context.Context, stored *manifest.StoredUploads, trees []string, o dataObject,
+// under prefix, whose uploads/ trees are trees: nil when it is in the
+// uploads/<id>/ of an upload of the prefix whose root holds no manifest,
+// which tag-existing tags; else what refuses the run (taggedOutside). kept
+// is why it isn't tagged when stored can't tell whether an upload's manifest
+// is stored in a root at is in.
+func judgeTaggedAt(ctx context.Context, stored *manifest.StoredUploads, prefix string, trees []string, o dataObject,
 	at string) (t *taggedOutside, kept string) {
 	t = &taggedOutside{at: at, by: o.by, prior: o.prior != "" && at == o.prior, copied: o.copyRoot != ""}
 	if at != o.key {
@@ -238,7 +249,29 @@ func judgeTaggedAt(ctx context.Context, stored *manifest.StoredUploads, trees []
 		return nil, ""
 	}
 	t.held = held
+	if held == "" {
+		t.pending = nestedUploadRoot(prefix, at)
+	}
 	return t, ""
+}
+
+// nestedUploadRoot returns the first root of an upload that key is in
+// (manifest.UploadRootsOf) in the uploads/ tree of a dataset inside prefix,
+// PREFIX/<sub>/uploads/<id>/, or "" for none (#2777 review, 4). A root in
+// the tree of the prefix's parent isn't one: a balance before #1637 stored
+// the chunks it made under the prefix "uploads" in uploads/<id>/, at their
+// prior keys, and a direct upload before v0.31.0 its files at
+// <prefix>/<path>, which --allow-outside-objects tags (#2769).
+func nestedUploadRoot(prefix, key string) string {
+	p := manifest.NormalizePrefix(prefix)
+	for _, r := range manifest.UploadRootsOf(key) {
+		up := r[:strings.LastIndex(strings.TrimSuffix(r, "/"), "/")+1] // "<base>uploads/"
+		base := strings.TrimRight(strings.TrimSuffix(up, "uploads/"), "/")
+		if base != p && (p == "" || strings.HasPrefix(base, p+"/")) {
+			return r
+		}
+	}
+	return ""
 }
 
 // hasChunkTag reports whether tags hold the chunk tag (lifecycle.ChunkTagging).
@@ -270,7 +303,8 @@ func taggedOutsideRefusal(bucket, prefix string, refused []taggedOutside) error 
 	}
 	b.WriteString(": once you have checked that the manifests are genuine, --allow-outside-objects tags those in no " +
 		"upload's root. No flag tags another upload's, in the root of an upload whose manifest is stored there, at " +
-		"any depth, or its manifest: the flag leaves those untagged:")
+		"any depth, or its manifest, or one in the root of an upload of a dataset inside the prefix that holds no " +
+		"manifest yet, as a run still storing it may not: the flag leaves those untagged:")
 	for i, t := range refused {
 		if i == 10 {
 			fmt.Fprintf(&b, "\n  ... and %d more", len(refused)-10)
@@ -282,6 +316,9 @@ func taggedOutsideRefusal(bucket, prefix string, refused []taggedOutside) error 
 			where = "another upload's manifest object"
 		case t.held != "":
 			where = fmt.Sprintf("in s3://%s/%s, the root of an upload whose manifest is stored there", bucket, t.held)
+		case t.pending != "":
+			where = fmt.Sprintf("in s3://%s/%s, the root of an upload of a dataset inside the prefix, which holds no "+
+				"manifest yet, as a run still storing it may not (#1691)", bucket, t.pending)
 		}
 		by := strings.Join(t.by, ", ")
 		switch {

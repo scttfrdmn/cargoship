@@ -272,3 +272,52 @@ func TestJudgeTaggedOutside_JudgesByTheNamingUploadsRoots(t *testing.T) {
 		})
 	}
 }
+
+// TestJudgeTaggedOutside_KeepsANestedDatasetsUploadWithNoManifest pins #2777
+// review, 4: with --allow-outside-objects, an object in the uploads/<id>/ of
+// a dataset inside the prefix whose root holds no manifest, as a run still
+// storing it has none yet (#1691), was taken for one in no upload's root and
+// tagged, though the flag promises never to tag another upload's. It is
+// kept now, and refuses the run without the flag. One in an upload-shaped
+// root of the prefix's own parent, as a balance before #1637 stored a chunk
+// under the prefix "uploads" at uploads/<id>/… (#2769), is tagged with the
+// flag as before.
+func TestJudgeTaggedOutside_KeepsANestedDatasetsUploadWithNoManifest(t *testing.T) {
+	m := func(prefix, id string, keys ...string) *manifest.Manifest {
+		mf := &manifest.Manifest{UploadID: id, Bucket: "b", Prefix: prefix}
+		for _, k := range keys {
+			mf.Chunks = append(mf.Chunks, manifest.ChunkEntry{S3Key: k})
+		}
+		return mf
+	}
+	const nested = "p/sub/uploads/n1/shard-0/chunk-0.tar.zst"
+	t.Run("a nested dataset's upload", func(t *testing.T) {
+		ms := []*manifest.Manifest{m("p", "u1", "sub/uploads/n1/shard-0/chunk-0.tar.zst")}
+		for _, allow := range []bool{false, true} {
+			f := &fakeTagging{tags: map[string]map[string]string{nested: {}}}
+			judged, outside, err := judgeTaggedOutside(context.Background(), f, "b", "p", ms, dataObjectKeys(ms, "p"), allow)
+			if !allow {
+				require.Error(t, err)
+				assert.ErrorContains(t, err, "in s3://b/p/sub/uploads/n1/, the root of an upload of a dataset inside the "+
+					"prefix, which holds no manifest")
+				continue
+			}
+			require.NoError(t, err)
+			assert.Empty(t, outside, "never tagged as in no upload's root")
+			require.Len(t, judged, 1)
+			assert.Contains(t, judged[0].kept, "may be another upload's")
+		}
+	})
+	t.Run("a balance's chunk before #1637 under the prefix uploads", func(t *testing.T) {
+		// At its prior key, in the upload-shaped uploads/u3/ of the bucket
+		// root, the prefix's parent (#2769).
+		const key = "uploads/u3/shard-0/chunk-rebalance-0.tar.zst"
+		ms := []*manifest.Manifest{m("uploads", "u3", "uploads/u3/shard-0/chunk-rebalance-0.tar.zst")}
+		f := &fakeTagging{tags: map[string]map[string]string{key: {}}}
+		judged, outside, err := judgeTaggedOutside(context.Background(), f, "b", "uploads", ms, dataObjectKeys(ms, "uploads"), true)
+		require.NoError(t, err)
+		assert.Equal(t, []string{key}, outside)
+		require.Len(t, judged, 1)
+		assert.Empty(t, judged[0].kept)
+	})
+}

@@ -101,6 +101,18 @@ func TestTagExisting_RefusesAPlantedManifestsObjectsOutsideItsRoots(t *testing.T
 		require.Error(t, err, "the flag never tags another upload's object:\n%s", out)
 		assert.Empty(t, e.tags(t, victim)[lifecycle.ChunkTagKey], "the nested dataset's chunk must not be tagged:\n%s", out)
 		assert.Contains(t, out, "may be another upload's", "it says why")
+
+		// #2777 review, 4: nor while that upload's root holds no manifest,
+		// as a run still storing it has saved none yet (#1691).
+		for _, k := range e.keys(t, nested+"/uploads/"+subs[0].UploadID) {
+			if strings.Contains(k[strings.LastIndex(k, "/")+1:], "manifest") {
+				e.deleteKeys(t, k)
+			}
+		}
+		out, err = e.tagExisting(t, prefix, "--allow-outside-objects")
+		require.Error(t, err, "the flag never tags an upload's object with no manifest yet:\n%s", out)
+		assert.Empty(t, e.tags(t, victim)[lifecycle.ChunkTagKey], "the nested dataset's chunk must not be tagged:\n%s", out)
+		assert.Contains(t, out, "the root of an upload of a dataset inside the prefix, which holds no manifest yet")
 	})
 
 	t.Run("through a chunk's prior key", func(t *testing.T) {
