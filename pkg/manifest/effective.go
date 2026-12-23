@@ -475,7 +475,11 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	// versions build on, and a view records one answer for entries of
 	// versions that recorded others: taking it, the merge over the view hid
 	// what the merge of the chain kept. A view is only ever the older one, so
-	// the merge over it is the merge of the chain.
+	// the merge over it is the merge of the chain, but for one case (#2741,
+	// item 3, recaseLedger): a view drops the entries a type hide hid, which
+	// the rule counts in the chain, so over it a rename can be proved that
+	// the chain doesn't prove. The chain keeps both names, but a prune that
+	// compacts such a view drops the older one, naming no drop (#2789).
 	key, folds := mergeKeys(chain)
 	renames := newRecaseLedger(chain, key, view) // #2728 review round 4
 	fileByPath := make(map[string][]FileEntry)
@@ -703,6 +707,18 @@ type partOf struct {
 // source ignores case says so of each spelling of the place, so its places
 // are kept folded (foldASCII), apart from the others'. The zero value holds
 // none.
+//
+// #2741, item 1, as intended: a place is folded whole, the root's part
+// included, unlike the re-case rule's, which compares only below one root
+// (recaseRoot, #2728 review round 3). Under --allow-mixed-roots a version at
+// /data whose source ignores case, storing the file /data/dir, hides the
+// file /Data/dir/x of a version at /Data. That is what a volume that ignores
+// case does: on APFS /Data and /data are one directory, so /data/dir
+// replaced /Data/dir; on Windows C:\data\sub replaces C:\Data\Sub. A hide
+// takes a file out of the view, unlike a rename, which keeps one of two, so
+// the whole-key fold hides at least what such a volume would. Folding only
+// below the newer root brought such replaced files back; narrowing it needs
+// both versions' case flags and the platform, which a place doesn't carry.
 type typedPaths struct {
 	exact, folded placeTypes
 }
@@ -771,7 +787,17 @@ type entryAt struct{ depth, i int }
 //
 // Anything else, two files at the place before it, two in it, or a place it
 // can't compare, proves nothing, and the place is merged as before #2703:
-// each spelling is a path, and both are kept. An entry is renamed only when
+// each spelling is a path, and both are kept.
+//
+// #2741, item 3: the entries counted are each one the versions recorded,
+// not those #2195's type hides left (typedPaths). Given v1, on a source that
+// keeps case, storing a.txt and A.txt, v2 storing A.txt/f, and v3, on one
+// that ignores case, storing A.TXT, the chain counts two files at the place
+// before v3, and keeps a.txt beside A.TXT. A view of v1 and v2, as a fleet
+// writer's cache saves it or as a prune compacts v2, holds no A.txt, and a
+// merge over it takes A.TXT for a.txt renamed. So a prune of v1 that compacts
+// v2 leaves HEAD without a.txt, and names no drop of it: a silent shrink, not
+// intended, #2789. An entry is renamed only when
 // no tombstone of its name came first (round 5, renamed).
 type recaseLedger struct {
 	chain []*Manifest

@@ -346,7 +346,31 @@ func writeFileAtomicAs(path string, data []byte, mode fs.FileMode, prior os.File
 // /tmp, a write-back that wasn't atomic. So it was dropped. What is left:
 // in a directory others can create entries in, /tmp included, sticky or
 // not, a link made there while the editor runs can send its save into
-// another file of yours. Edit config files only in directories you control.
+// another file of yours. #2765: so StartConfigEdit refuses a file in such
+// a directory (sharedDirReason), and a path that resolves through a link
+// in one: the path is resolved as the kernel resolves it, and each
+// directory that holds a link it resolves through, the file's or a
+// directory's, and the one the file ends in, is judged (sharedEditDir, the
+// #2791 review, rounds 1 and 2). Each directory above those is judged too
+// (round 3, finding 2), but only by others' write: one others can write to
+// that isn't sticky is refused, as they can move the directory below it
+// aside while the editor runs and put one of theirs in its place; a sticky
+// one, as /tmp is, is accepted. Only the directory the file ends in and
+// those holding a link are refused when sticky, or when a group that isn't
+// the user's own can write to them. The directories are judged by their
+// mode and owner, not their ACLs (round 1, finding 2): macOS doesn't show
+// an ACL entry in the mode at all, and Linux shows a named user's only
+// through the group mask, which the group check judges by the directory's
+// group, not that user. A path that can't be resolved, through a loop of
+// links or a directory the user can't search, is refused with what failed
+// (round 4, finding 1), not as one in a shared directory.
+//
+// Limits, beside the ACLs (round 4): an ancestor another user than the
+// user or root owns isn't judged by its owner, though that user can rename
+// the entries in it; nor is one writable by its group, on any platform: on
+// macOS staff, every local user's primary group, can write to a volume
+// mounted noowners. On Windows none is judged. Editing a private copy and
+// writing it back, as sudoedit does, would close the class (#2803).
 type ConfigEdit struct {
 	// Path is the config file edited (LoadWriteTarget).
 	Path string
@@ -363,6 +387,11 @@ type ConfigEdit struct {
 	// data is the bytes the edit started from.
 	data []byte
 }
+
+// ErrSharedConfigDir is the error config --edit returns for a config file
+// in a directory others can create entries in (#2765).
+var ErrSharedConfigDir = errors.New("config --edit doesn't open a config file in a directory others can create " +
+	"entries in")
 
 // quickReturn is how soon an editor that returns with the file unchanged
 // may have returned before you saved: some editors run on after they
@@ -384,6 +413,18 @@ func startConfigEdit(explicit, initial string, create func(path string, data []b
 	path, cf, err := LoadWriteTarget(explicit)
 	if err != nil {
 		return nil, err
+	}
+	// #2765: before anything is created, or the editor runs.
+	// Round 4 of the #2791 review: a path it can't resolve isn't refused as
+	// one in a shared directory (finding 1), and each reason says its own
+	// risk (finding 2).
+	switch where, why, err := sharedEditDir(path); {
+	case err != nil:
+		return nil, fmt.Errorf("config --edit can't resolve %s: %w", path, err)
+	case why != "":
+		return nil, fmt.Errorf("%w: %s, and %s (https://github.com/scttfrdmn/cargoship/issues/2765). Move the "+
+			"file to a directory only you can write to and edit it there, or open it in your editor yourself",
+			ErrSharedConfigDir, where, why)
 	}
 	e := &ConfigEdit{Path: path, Created: cf == nil}
 	if cf != nil {

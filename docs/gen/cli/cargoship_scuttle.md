@@ -69,7 +69,10 @@ ledger's entries of the uploads under the prefix, booking the rest of a
 storage class's minimum storage duration for data deleted before it ends. A
 prefix inside an upload's root (&lt;prefix&gt;/uploads/&lt;id&gt;/files/sub/) deletes
 part of the upload: scuttle lists the rest of its root after the deletion,
-and the entry stays open on what is left there. An
+and the entry stays open on what is left there. So it does on what an
+upload's rooted root (/p/uploads/&lt;id&gt;/) holds when another upload's manifest
+there names each object at the size the listing shows: whose they are can't
+be told, so scuttle deletes none of them and lists them as not deleted. An
 entry recorded with no location, as before v0.52.0, is closed by its upload
 ID, unless the upload is also recorded under another location. If that early
 deletion takes or keeps a cost budget over its limit, scuttle warns; it
