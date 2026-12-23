@@ -8,6 +8,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -29,23 +30,35 @@ func (h head2654) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...fun
 
 // TestRepairStoredUnder pins how balance --repair --execute stores the
 // repair of a chain the guard let through with no flag (#2654): as its
-// content records only when that is the key its manifest object, which
-// the guard judged against its data, is stored under, and otherwise as that
-// object is stored. A guard that judged no chain finds no data, so the
-// manifest object is the evidence here; the emulator test drives the data's.
+// content records only when that is how its manifest object, which the
+// guard judged against its data, is stored, and otherwise as that object
+// is stored. A guard that judged no chain finds no data, so the manifest
+// object is the evidence here; the emulator test drives the data's. The
+// #2840 review: a HEAD that failed is the run's error, one that shows no
+// object a refusal (1); an object S3 reports no encryption for is refused
+// (2); one under SSE-KMS naming no key is stored as before (3); and one
+// stored as aws:kms:dsse, or with a Bucket Key, is stored so (4).
 func TestRepairStoredUnder(t *testing.T) {
 	const (
 		recorded = "arn:aws:kms:us-east-1:111122223333:key/recorded"
 		other    = "arn:aws:kms:us-east-1:111122223333:key/other"
 		at       = "p/uploads/u1/manifest.json.gz"
 	)
-	kms := func(key string) *s3.HeadObjectOutput {
-		return &s3.HeadObjectOutput{ETag: aws.String(`"e1"`), ServerSideEncryption: types.ServerSideEncryptionAwsKms,
-			SSEKMSKeyId: aws.String(key), BucketKeyEnabled: aws.Bool(true)}
+	stored := func(alg types.ServerSideEncryption, key string, bucketKey bool) *s3.HeadObjectOutput {
+		out := &s3.HeadObjectOutput{ETag: aws.String(`"e1"`), ServerSideEncryption: alg}
+		if key != "" {
+			out.SSEKMSKeyId = aws.String(key)
+		}
+		if bucketKey {
+			out.BucketKeyEnabled = aws.Bool(true)
+		}
+		return out
 	}
+	kms := func(key string) *s3.HeadObjectOutput { return stored(types.ServerSideEncryptionAwsKms, key, false) }
 	keyed := func(enc *manifest.EncryptionMetadata) *manifest.Manifest {
 		return &manifest.Manifest{UploadID: "u1", Encryption: enc}
 	}
+	records := keyed(&manifest.EncryptionMetadata{DataKMSKeyID: recorded})
 	for _, tc := range []struct {
 		name    string
 		m       *manifest.Manifest
@@ -53,26 +66,37 @@ func TestRepairStoredUnder(t *testing.T) {
 		want    *manifest.StoredSSE
 		asks    bool
 		wantErr string
+		unread  bool // the error is the run's (*balanceChainUnread), not a refusal
 	}{
 		{name: "the content records no key", m: keyed(nil)},
 		{name: "the content records no data key", m: keyed(&manifest.EncryptionMetadata{Enabled: true})},
 		{name: "a sealed manifest", m: keyed(&manifest.EncryptionMetadata{DataKMSKeyID: recorded, ManifestEncrypted: true})},
-		{name: "stored under the key it records", m: keyed(&manifest.EncryptionMetadata{DataKMSKeyID: recorded}),
-			head: head2654{out: kms(recorded)}, asks: true},
-		{name: "stored under another key", m: keyed(&manifest.EncryptionMetadata{DataKMSKeyID: recorded}),
-			head: head2654{out: kms(other)}, asks: true,
+		{name: "stored under the key it records", m: records, head: head2654{out: kms(recorded)}, asks: true},
+		{name: "stored under another key", m: records,
+			head: head2654{out: stored(types.ServerSideEncryptionAwsKms, other, true)}, asks: true,
 			want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKms, KMSKeyID: other, BucketKey: true}},
-		{name: "stored with SSE-S3", m: keyed(&manifest.EncryptionMetadata{DataKMSKeyID: recorded}),
-			head: head2654{out: &s3.HeadObjectOutput{ETag: aws.String(`"e1"`),
-				ServerSideEncryption: types.ServerSideEncryptionAes256}}, asks: true,
+		{name: "stored under the key it records, with a Bucket Key", m: records,
+			head: head2654{out: stored(types.ServerSideEncryptionAwsKms, recorded, true)}, asks: true,
+			want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKms, KMSKeyID: recorded, BucketKey: true}},
+		{name: "stored dual-layer under the key it records", m: records,
+			head: head2654{out: stored(types.ServerSideEncryptionAwsKmsDsse, recorded, false)}, asks: true,
+			want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKmsDsse, KMSKeyID: recorded}},
+		{name: "stored under SSE-KMS naming no key", m: records, head: head2654{out: kms("")}, asks: true},
+		{name: "stored with SSE-S3", m: records,
+			head: head2654{out: stored(types.ServerSideEncryptionAes256, "", false)}, asks: true,
 			want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAes256}},
-		{name: "stored with no encryption reported", m: keyed(&manifest.EncryptionMetadata{DataKMSKeyID: recorded}),
-			head: head2654{out: &s3.HeadObjectOutput{ETag: aws.String(`"e1"`)}}, asks: true, want: &manifest.StoredSSE{}},
-		{name: "stored again since the read", m: keyed(&manifest.EncryptionMetadata{DataKMSKeyID: recorded}),
+		{name: "stored with no encryption reported", m: records, head: head2654{out: stored("", "", false)}, asks: true,
+			wantErr: "S3 reports no encryption for s3://b/" + at},
+		{name: "stored again since the read", m: records,
 			head: head2654{out: &s3.HeadObjectOutput{ETag: aws.String(`"e2"`), ServerSideEncryption: types.ServerSideEncryptionAwsKms,
 				SSEKMSKeyId: aws.String(other)}}, asks: true, wantErr: "stored its manifest s3://b/" + at + " again"},
-		{name: "a HEAD that fails", m: keyed(&manifest.EncryptionMetadata{DataKMSKeyID: recorded}),
-			head: head2654{err: errors.New("throttled")}, asks: true, wantErr: "to tell how that is stored, failed: throttled"},
+		{name: "a HEAD that fails", m: records, head: head2654{err: errors.New("throttled")}, asks: true,
+			wantErr: "to tell how that is stored, failed: throttled", unread: true},
+		{name: "a HEAD S3 refuses", m: records,
+			head: head2654{err: &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}}, asks: true,
+			wantErr: "to tell how that is stored, failed", unread: true},
+		{name: "a HEAD that finds nothing", m: records, head: head2654{err: &types.NotFound{}}, asks: true,
+			wantErr: "reading how s3://b/" + at + " is stored failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var asked string
@@ -80,19 +104,22 @@ func TestRepairStoredUnder(t *testing.T) {
 			g := manifest.NewManifestStorageGuard(nil, "b", "p", "u1")
 			src := manifest.ManifestSource{Bucket: "b", Key: at, ETag: `"e1"`}
 			got, err := repairStoredUnder(context.Background(), g, tc.head, "b", tc.m, src)
-			if tc.wantErr != "" {
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), tc.wantErr)
-				assert.Contains(t, err.Error(), "so nothing was changed")
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
 			if tc.asks {
 				assert.Equal(t, at, asked, "with no data found under a key, the manifest object is the evidence")
 			} else {
 				assert.Empty(t, asked, "nothing to judge, so no HEAD")
 			}
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Nil(t, got)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				assert.Contains(t, err.Error(), "so nothing was changed")
+				var unread *balanceChainUnread
+				assert.Equal(t, tc.unread, errors.As(err, &unread), "%v", err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }

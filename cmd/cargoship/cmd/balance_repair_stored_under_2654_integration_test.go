@@ -5,6 +5,12 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -28,62 +34,181 @@ import (
 // is stored under the key its data is found under (DataKey), or, with none
 // of its data under a KMS key, as its manifest object is stored. A manifest
 // that records the key its data is under is stored under it, as before.
+//
+// The #2840 review, 4: and as the data is stored, aws:kms:dsse and an S3
+// Bucket Key included. The repair of a dataset stored so, recording its
+// key, was stored as single-layer SSE-KMS with no Bucket Key.
 func TestBalanceRepair_StoresTheRepairAsItsDataIsStored(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		data     bool // the upload's data is under a KMS key, which its manifest object is stored under
 		recorded bool // the manifest records another key than the one its object is stored under
+		// sse, when not nil, is how the upload's objects are stored again:
+		// as a bucket that encrypts so stores them.
+		sse func(key string) manifest.StoredSSE
 	}{
 		{name: "data under a key, the manifest recording another", data: true, recorded: true},
 		{name: "data under a key, the manifest recording it", data: true, recorded: false},
 		{name: "data outside KMS, the manifest stored under a key and recording another", data: false, recorded: true},
+		{name: "data dual-layer under a key, the manifest recording it", data: true, sse: func(key string) manifest.StoredSSE {
+			return manifest.StoredSSE{Algorithm: s3types.ServerSideEncryptionAwsKmsDsse, KMSKeyID: key}
+		}},
+		{name: "data under a key with a Bucket Key, the manifest recording it", data: true,
+			sse: func(key string) manifest.StoredSSE {
+				return manifest.StoredSSE{Algorithm: s3types.ServerSideEncryptionAwsKms, KMSKeyID: key, BucketKey: true}
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t) // KMS: skips without the emulator
-			ctx := context.Background()
 			storedKey, other := e.newKey(t), e.newKey(t)
 			const prefix = "repair2654"
+			want := manifest.StoredSSE{Algorithm: s3types.ServerSideEncryptionAwsKms, KMSKeyID: storedKey}
+			if tc.sse != nil {
+				want = tc.sse(storedKey)
+			}
 			var m *manifest.Manifest
 			if tc.data {
 				m = e.keyedChunked2614(t, prefix, storedKey, 12, 2048)
+				if tc.sse != nil {
+					e.storeAgainAs2614(t, want, e.keys(t, prefix)...)
+				}
 			} else {
 				m = e.chunked2641(t, prefix, 12, 2048)
 			}
-			// One file named in a chunk named as a balance names one, for the
-			// repair to point back at its own chunk, stored as its data is.
-			planted := *m
-			planted.Files = append([]manifest.FileEntry(nil), m.Files...)
-			rebalanced := "uploads/" + m.UploadID + "/shard-1/chunk-rebalance-9.tar.zst"
-			cp := &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
-				CopySource: aws.String(e.bucket + "/" + manifest.ResolveObjectKey(m.Prefix, m.Bucket, planted.Files[0].S3Key)),
-				Key:        aws.String(prefix + "/" + rebalanced)}
+			var stored *manifest.StoredSSE
 			if tc.data {
-				cp.ServerSideEncryption, cp.SSEKMSKeyId = s3types.ServerSideEncryptionAwsKms, aws.String(storedKey)
+				stored = &want
 			}
-			_, err := e.s3.CopyObject(ctx, cp)
-			require.NoError(t, err)
-			planted.Files[0].S3Key = rebalanced
+			var recorded string
 			if tc.recorded {
-				planted.Encryption = &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: other}
+				recorded = other
 			}
-			body, err := planted.ToJSONCompressed()
-			require.NoError(t, err)
-			_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
-				Key:                  aws.String(manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)),
-				Body:                 bytes.NewReader(body),
-				ServerSideEncryption: s3types.ServerSideEncryptionAwsKms, SSEKMSKeyId: aws.String(storedKey)})
-			require.NoError(t, err)
+			e.plantRepair2654(t, prefix, m, stored, want, recorded)
 
 			out, err := e.balance(t, prefix, m.UploadID, nil, "--repair", "--execute")
 			t.Log(out)
 			require.NoError(t, err, out)
 			require.Contains(t, out, "Storing the repaired manifest", "the test needs a repair that is stored")
-			alg, under := e.manifestSSE2614(t, prefix, m.UploadID)
-			assert.Equal(t, "aws:kms", alg)
-			assert.Equal(t, storedKey, under, "the repair is stored under the key its data, or its manifest object, is under")
-			got, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, m.UploadID)
+			assert.Equal(t, want, e.storedAs2614(t, manifest.UploadKey(prefix, m.UploadID, manifest.ManifestFileNameGZ)),
+				"the repair is stored as its data, or its manifest object, is")
+			got, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, m.UploadID)
 			require.NoError(t, err)
 			require.NotNil(t, got.RebalanceCheck, "the repair is stored")
+		})
+	}
+}
+
+// plantRepair2654 stores a manifest of m that names one file in a chunk
+// named as a balance names one, for a repair to point back at its own
+// chunk: the chunk stored as data says, or, nil, as the bucket stores
+// objects by default; the manifest object as sse says; and, when recorded
+// isn't "", its content recording recorded as its data's key.
+func (e *uploadEmulator) plantRepair2654(t *testing.T, prefix string, m *manifest.Manifest, data *manifest.StoredSSE,
+	sse manifest.StoredSSE, recorded string) {
+	t.Helper()
+	ctx := context.Background()
+	planted := *m
+	planted.Files = append([]manifest.FileEntry(nil), m.Files...)
+	rebalanced := "uploads/" + m.UploadID + "/shard-1/chunk-rebalance-9.tar.zst"
+	cp := &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
+		CopySource: aws.String(e.bucket + "/" + manifest.ResolveObjectKey(m.Prefix, m.Bucket, planted.Files[0].S3Key)),
+		Key:        aws.String(prefix + "/" + rebalanced)}
+	if data != nil {
+		cp.ServerSideEncryption, cp.SSEKMSKeyId = data.Algorithm, aws.String(data.KMSKeyID)
+		if data.BucketKey {
+			cp.BucketKeyEnabled = aws.Bool(true)
+		}
+	}
+	_, err := e.s3.CopyObject(ctx, cp)
+	require.NoError(t, err)
+	planted.Files[0].S3Key = rebalanced
+	if recorded != "" {
+		planted.Encryption = &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: recorded}
+	}
+	body, err := planted.ToJSONCompressed()
+	require.NoError(t, err)
+	in := &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key:  aws.String(manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)),
+		Body: bytes.NewReader(body), ServerSideEncryption: sse.Algorithm, SSEKMSKeyId: aws.String(sse.KMSKeyID)}
+	if sse.BucketKey {
+		in.BucketKeyEnabled = aws.Bool(true)
+	}
+	_, err = e.s3.PutObject(ctx, in)
+	require.NoError(t, err)
+}
+
+// dataHeadDeniedEndpoint2654 points the CLI at a proxy in front of the
+// emulator that answers each HEAD of an upload's data, the chunks of its
+// shards, with 403, as S3 answers one a role may not make. It returns how
+// many it answered.
+func dataHeadDeniedEndpoint2654(t *testing.T) func() int {
+	t.Helper()
+	target, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var denied atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead && strings.Contains(r.URL.Path, "/shard-") {
+			denied.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+	return func() int { return int(denied.Load()) }
+}
+
+// TestBalanceRepair_AKeyItCantShowStopsOnlyARepairItStores pins the #2840
+// review, 1 and 5. How the data of a manifest recording a KMS key is stored
+// was asked of the guard (DataKey), and a HEAD of it S3 refused, or that
+// failed, was passed over, and the repair stored as the manifest object is,
+// which says nothing of the data's key. Now that is the run's error, exit
+// 1, with nothing changed. And it is asked only of a repair that is stored:
+// asked before the repair, it stopped a run of a manifest with nothing to
+// repair, which exits 0 as before.
+func TestBalanceRepair_AKeyItCantShowStopsOnlyARepairItStores(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plant bool // the manifest names a file in a chunk named as a balance names one
+		want  string
+	}{
+		{name: "nothing to repair", want: "nothing to repair"},
+		{name: "a repair to store", plant: true,
+			want: "and a read of how its data is stored failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			key := e.newKey(t)
+			const prefix = "repair2654-denied"
+			m := e.keyedChunked2614(t, prefix, key, 12, 2048)
+			under := manifest.StoredSSE{Algorithm: s3types.ServerSideEncryptionAwsKms, KMSKeyID: key}
+			if tc.plant {
+				e.plantRepair2654(t, prefix, m, &under, under, "")
+			}
+			at := manifest.UploadKey(prefix, m.UploadID, manifest.ManifestFileNameGZ)
+			before, was := e.keys(t, prefix), e.objectBody(t, at)
+			denied := dataHeadDeniedEndpoint2654(t)
+
+			out, err := e.balance(t, prefix, m.UploadID, nil, "--repair", "--execute")
+			t.Log(out)
+			said := out
+			if err != nil {
+				said += err.Error()
+			}
+			require.Positive(t, denied(), "the test needs a HEAD of the data S3 refuses")
+			if tc.plant {
+				require.Error(t, err, out)
+				assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+				assert.Contains(t, said, "unable to repair "+m.UploadID+", so nothing was changed")
+				assert.NotContains(t, said, "Storing the repaired manifest")
+			} else {
+				require.NoError(t, err, out)
+			}
+			assert.Contains(t, said, tc.want)
+			assert.Equal(t, before, e.keys(t, prefix), "nothing is written or deleted")
+			assert.Equal(t, was, e.objectBody(t, at), "the manifest is as it was")
 		})
 	}
 }

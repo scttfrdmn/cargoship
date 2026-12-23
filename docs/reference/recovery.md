@@ -707,10 +707,12 @@ under the key its content records, after which readers trusted it. For a
 genuine manifest, pass `balance --trust-plaintext-manifest`. What that run
 stores of it is stored as the manifest was, so readers still refuse it
 without the flag: store it again under its data's key, as above, to have
-them trust it. A repair of a manifest readers trust is stored under the key
-its data is stored under, or, when none of its data is under a KMS key, as
-the manifest object is stored: never under a key only the manifest's content
-records, which whoever wrote the manifest chose
+them trust it. A repair of a manifest readers trust is stored as its data
+is stored, with its algorithm and S3 Bucket Key setting, or, when none of
+its data is under a KMS key, as the manifest object is stored: never under a
+key only the manifest's content records, which whoever wrote the manifest
+chose. When a repair is to be stored and how its data is stored can't be
+read, it stops with nothing changed
 ([#2654](https://github.com/scttfrdmn/cargoship/issues/2654)).
 
 `sync`, `upload --incremental` and a `ghostship` cycle make the same check of

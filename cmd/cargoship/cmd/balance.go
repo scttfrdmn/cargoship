@@ -523,21 +523,24 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	}
 	// #2654: and a repair of a chain let through with no flag is stored as
 	// its data, or its manifest object, is found stored, not under a key only
-	// the manifest's content records (repairStoredUnder).
+	// the manifest's content records (repairStoredUnder). The #2840 review,
+	// 5: worked out only once there is a repair to store, so a run with
+	// nothing to repair reads nothing more than before.
+	var storeAs func(context.Context) ([]manifest.WriteOption, error)
 	if balanceRepair && balanceExecute && !trusted && guard != nil {
-		sse, err := repairStoredUnder(ctx, guard, s3Client, bucket, m, src)
-		if err != nil {
-			return err
-		}
-		if sse != nil {
-			store = []manifest.WriteOption{manifest.StoredUnder(*sse)}
+		storeAs = func(ctx context.Context) ([]manifest.WriteOption, error) {
+			sse, err := repairStoredUnder(ctx, guard, s3Client, bucket, m, src)
+			if err != nil || sse == nil {
+				return nil, err
+			}
+			return []manifest.WriteOption{manifest.StoredUnder(*sse)}, nil
 		}
 	}
 
 	if balanceRepair {
 		err := runBalanceRepair(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix,
 			balanceRepairOptions{execute: balanceExecute, accept: balanceAccept, json: balanceFormat == "json",
-				store: store, refused: errOrNil(unknown)})
+				store: store, storeAs: storeAs, refused: errOrNil(unknown)})
 		if !sayRefused(untrusted, unstorable) {
 			return err
 		}
@@ -698,44 +701,84 @@ func judgeBalanceChain(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 
 // repairStoredUnder returns how balance --repair --execute stores the
 // repair of m, read as src from bucket, of a chain g judged and let through
-// with no trust flag, when that isn't as the manifest's content records:
-// nil when the content records no KMS key for the data, which leaves the
-// repair stored as the bucket stores objects by default, as before, and when
-// it records the one the evidence shows (#2654). The evidence is how the
-// data the chain's newest version decides is found stored (DataKey), and,
-// with none of it found under a KMS key, how the manifest object is: the key
-// the content records shows only that whoever wrote that manifest chose it,
-// and the guard judges the chain by where its data is found. The repair of
-// a manifest stored under the data's key, recording another, was stored under
-// that one with the operator's credentials, so every read after took it as
-// written by someone who may use the key. A sealed manifest's key is its
-// envelope's, and its repair is stored as before.
+// with no trust flag, when that isn't as the manifest's content records
+// (#2654): nil when the content records no KMS key for the data, which
+// leaves the repair stored as the bucket stores objects by default, as
+// before, and when the evidence is stored as the content's write stores it.
+// The evidence is how the data the chain's newest version decides is found
+// stored (DataKey), and, with none of it found under a KMS key, how the
+// manifest object is: the key the content records shows only that whoever
+// wrote that manifest chose it, and the guard judges the chain by where its
+// data is found. The repair of a manifest stored under the data's key,
+// recording another, was stored under that one with the operator's
+// credentials, so every read after took it as written by someone who may
+// use the key. A sealed manifest's key is its envelope's, and its repair is
+// stored as before.
+//
+// The #2840 review: a read of how the data or the manifest object is stored
+// that S3 failed is the run's error (*balanceChainUnread), as balanceStoredAs
+// reads it, and anything else that shows no key a refusal, both with nothing
+// changed (1). So is an object S3 reports no encryption for, which stored
+// as the bucket stores objects by default could be under any key (2), and
+// a data object stored again since the guard found it. One under SSE-KMS
+// that names no key, as a store may report it, names no other key to
+// prefer, and the repair is stored as before (3). One stored otherwise than
+// the content's write stores it, aws:kms under that key, as with
+// aws:kms:dsse or an S3 Bucket Key, is stored so (4).
 func repairStoredUnder(ctx context.Context, g *manifest.ManifestStorageGuard, s3Client s3.HeadObjectAPIClient,
 	bucket string, m *manifest.Manifest, src manifest.ManifestSource) (*manifest.StoredSSE, error) {
 	if m.Encryption == nil || m.Encryption.DataKMSKeyID == "" || m.Encryption.ManifestEncrypted {
 		return nil, nil
 	}
+	recorded := m.Encryption.DataKMSKeyID
+	lead := fmt.Sprintf("its manifest records the KMS key %s for its data, which balance --repair stores the repair "+
+		"under only when its data, or its manifest object, is found stored under it", recorded)
+	object, enc, err := g.DataKey(ctx)
+	if guardReadFailed(err) {
+		return nil, &balanceChainUnread{err: fmt.Errorf("unable to repair %s, so nothing was changed: %s, and a read "+
+			"of how its data is stored failed: %w", m.UploadID, lead, err)}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("refusing to repair %s, so nothing was changed: %s, and how its data is stored can't "+
+			"be shown: %w", m.UploadID, lead, err)
+	}
 	key := src.Key
-	if object, enc, err := g.DataKey(ctx); err == nil && object != "" && enc.KMS() {
+	if object != "" {
 		key = object
 	}
 	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-	if err != nil {
-		return nil, fmt.Errorf("unable to repair %s, so nothing was changed: its manifest records the KMS key %s for its "+
-			"data, which balance --repair stores the repair under only when its data, or its manifest object, is "+
-			"found stored under it, and a HEAD of s3://%s/%s, to tell how that is stored, failed: %w", m.UploadID,
-			m.Encryption.DataKMSKeyID, bucket, key, err)
+	if err != nil && chainReadFailed(err) {
+		return nil, &balanceChainUnread{err: fmt.Errorf("unable to repair %s, so nothing was changed: %s, and a HEAD "+
+			"of s3://%s/%s, to tell how that is stored, failed: %w", m.UploadID, lead, bucket, key, err)}
 	}
-	if key == src.Key && src.ETag != "" && aws.ToString(head.ETag) != src.ETag {
-		return nil, fmt.Errorf("refusing to repair %s, so nothing was changed: another command stored its manifest "+
-			"s3://%s/%s again since balance read it; run balance --repair again", m.UploadID, bucket, src.Key)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to repair %s, so nothing was changed: %s, and reading how s3://%s/%s is "+
+			"stored failed: %w", m.UploadID, lead, bucket, key, err)
 	}
 	sse := manifest.StoredSSEOf(head)
-	if sse.KMS() && manifest.SameStoredKey(sse.KMSKeyID, m.Encryption.DataKMSKeyID) {
-		return nil, nil
+	switch {
+	case object == "" && src.ETag != "" && aws.ToString(head.ETag) != src.ETag:
+		return nil, fmt.Errorf("refusing to repair %s, so nothing was changed: another command stored its manifest "+
+			"s3://%s/%s again since balance read it; run balance --repair again", m.UploadID, bucket, src.Key)
+	case storedAgain(object, sse, enc):
+		return nil, fmt.Errorf("refusing to repair %s, so nothing was changed: s3://%s/%s, whose key showed its "+
+			"data's, %s, isn't stored under it now: it was stored again since; run balance --repair again", m.UploadID,
+			bucket, key, enc.KMSKeyID)
 	}
 	if head.ServerSideEncryption == types.ServerSideEncryptionAes256 {
 		sse.Algorithm = types.ServerSideEncryptionAes256
+	}
+	switch {
+	case sse.Algorithm == "":
+		return nil, fmt.Errorf("refusing to repair %s, so nothing was changed: %s, and S3 reports no encryption for "+
+			"s3://%s/%s. Stored as the bucket stores objects by default, the repair could be under its data's KMS "+
+			"key, which every read after would trust. Store the manifest again with the encryption it is to have "+
+			"(SSE-S3), then balance --repair again", m.UploadID, lead, bucket, key)
+	case sse.KMS() && sse.KMSKeyID == "":
+		return nil, nil
+	case sse.Algorithm == types.ServerSideEncryptionAwsKms && !sse.BucketKey &&
+		manifest.SameStoredKey(sse.KMSKeyID, recorded):
+		return nil, nil // as the content's write stores it (applyManifestSSE)
 	}
 	return &sse, nil
 }
