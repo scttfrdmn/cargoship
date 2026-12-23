@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -164,4 +166,51 @@ func TestPrune_ACompactionUnderTheBasesKeyNeedsNoFlag(t *testing.T) {
 	assert.Equal(t, key, e.manifestSSEKey(t, prefix, head.UploadID))
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix, map[string]string{"a.txt": "cargoship-test 2752 a\n",
 		"b.txt": "cargoship-test 2752 b\n", "c.txt": "cargoship-test 2752 c\n"}, "--dataset-id", head.DatasetID)
+}
+
+// TestPrune_ABaseWithNoDataOfItsOwnShowsWhatItNames pins the #2752 review,
+// round 1: the base of a chain can name no data of its own, as a version an
+// earlier prune compacted from a deletion-only sync names only its pruned
+// ancestors' data. Taken as a base that shows no key, a dataset under K
+// throughout would be refused: sync under K, a deletion-only sync, prune
+// --keep-last 1, a sync under K again, and prune --keep-last 1. Such a base
+// shows the keys of the data it names in its pruned ancestors' roots, as the
+// read chain samples them for it (#2495) and DataKeys reports them, with no
+// HEAD of prune's own; without that fallback this prune is refused.
+func TestPrune_ABaseWithNoDataOfItsOwnShowsWhatItNames(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	key := e.newKey(t)
+	const prefix = "base-names-2752"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2752 a\n", "b.txt": "cargoship-test 2752 b\n"})
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", key, "--track-deletes"))
+	require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", key, "--track-deletes"))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 2)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	v1, v2 := ms[0], ms[1]
+	require.Empty(t, v2.Files, "v2 is deletion-only")
+	out, err := e.prune2614(t, prefix, v2.DatasetID)
+	t.Log(out)
+	require.NoError(t, err, out)
+	ms = e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 1)
+	for _, k := range manifest.OwnObjectKeys(ms[0], prefix) {
+		require.Contains(t, k, "/uploads/"+v1.UploadID+"/", "compacted v2 names v1's data alone")
+	}
+	touchFile(t, src, "c.txt", "cargoship-test 2752 c\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", key, "--track-deletes"))
+	ms = e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 2)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	v3 := ms[1]
+	require.Equal(t, v2.UploadID, v3.PreviousManifestID, "v3 builds on compacted v2")
+
+	out, err = e.prune2614(t, prefix, v3.DatasetID)
+	t.Log(out)
+	require.NoError(t, err, "a dataset under K throughout:\n%s", out)
+	assert.Equal(t, []string{v3.UploadID}, versionsUnder(t, e, prefix))
+	assert.Equal(t, key, e.manifestSSEKey(t, prefix, v3.UploadID), "the compaction is stored under K")
+	restoresAll(t, "s3://"+e.bucket+"/"+prefix, map[string]string{"a.txt": "cargoship-test 2752 a\n",
+		"c.txt": "cargoship-test 2752 c\n"}, "--dataset-id", v3.DatasetID)
 }
