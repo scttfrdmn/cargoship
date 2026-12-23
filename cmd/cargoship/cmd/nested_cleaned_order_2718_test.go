@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -24,9 +25,15 @@ import (
 // prefixes (manifest.UploadsPrefixes, z/../c/uploads/ and
 // z/../c//uploads/), and an upload's location under one of those has the
 // listed location for a prefix, so it sorts after it, and is listed first.
-// Under the prefix cleaned, the listing counts only the files A's manifest
-// names, and strays in its files/ in no root that holds a manifest
-// (addCleanedFiles), never B's objects.
+// B is counted once, on its own entry.
+//
+// #2806: B's root inside A's under the prefix cleaned holds an object named
+// like a manifest, B's own, and no name tells whether the objects there are
+// B's or files of A's, so A is held as booked (manifest_only), its entry
+// left as recorded, rather than measured. It counted none of what that
+// root holds for A, by the name alone, where a planted "{}" there hides A's
+// files from the count, which errs low. Held, A errs high, and B still bills
+// on its own entry alone, so nothing is counted twice.
 func TestBudgetReconcile_AnUploadNestedUnderAPrefixCleanedIsCountedOnce(t *testing.T) {
 	for _, in := range []string{"nested", "files/sub"} {
 		t.Run(in, func(t *testing.T) {
@@ -47,14 +54,19 @@ func TestBudgetReconcile_AnUploadNestedUnderAPrefixCleanedIsCountedOnce(t *testi
 			require.Less(t, "s3://b/"+at, "s3://b/z/../c", "B's location sorts before A's, so A's is listed first")
 
 			for range 2 {
-				out, err := reconcileRun(t, f, reconcileOptions{project: "p", apply: true})
+				var warned bytes.Buffer
+				out, err := reconcileRun(t, f, reconcileOptions{project: "p", apply: true, stderr: &warned})
 				require.NoError(t, err, out)
 				for _, id := range []string{outer2687, inner2687} {
 					for _, e := range accrualEntryOf(t, id) {
 						assert.Empty(t, e.Closes, "upload %s's entry counts its own objects alone: %s", id, out)
 					}
 				}
-				assert.Contains(t, out, "Unchanged: 2 entries agree with the listing", out)
+				assert.Contains(t, out, "Unchanged: 1 entries agree with the listing", "B's: %s", out)
+				assert.Contains(t, out, `manifest_only "`+outer2687+`"`, "A is held as booked: %s", out)
+				root := at + "/uploads/" + inner2687 + "/"
+				assert.Contains(t, warned.String(), "warning: "+namedHeld2806(root+manifest.ManifestFileNameGZ, root, 1),
+					"the hold names B's root and its manifest")
 			}
 		})
 	}
