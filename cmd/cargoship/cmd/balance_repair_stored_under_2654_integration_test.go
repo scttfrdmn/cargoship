@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -167,15 +168,20 @@ func dataHeadDeniedEndpoint2654(t *testing.T) func() int {
 // which says nothing of the data's key. Now that is the run's error, exit
 // 1, with nothing changed. And it is asked only of a repair that is stored:
 // asked before the repair, it stopped a run of a manifest with nothing to
-// repair, which exits 0 as before.
+// repair, which exits 0 as before. Round 2, 3: a dry run of a repair to
+// store asks it too, and a read S3 refused is its error, as --execute's.
 func TestBalanceRepair_AKeyItCantShowStopsOnlyARepairItStores(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		plant bool // the manifest names a file in a chunk named as a balance names one
+		args  []string
 		want  string
 	}{
-		{name: "nothing to repair", want: "nothing to repair"},
-		{name: "a repair to store", plant: true,
+		{name: "nothing to repair", args: []string{"--repair", "--execute"}, want: "nothing to repair"},
+		{name: "nothing to repair, a dry run", args: []string{"--repair"}, want: "nothing to repair"},
+		{name: "a repair to store", plant: true, args: []string{"--repair", "--execute"},
+			want: "and a read of how its data is stored failed"},
+		{name: "a repair to store, a dry run", plant: true, args: []string{"--repair"},
 			want: "and a read of how its data is stored failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -191,7 +197,7 @@ func TestBalanceRepair_AKeyItCantShowStopsOnlyARepairItStores(t *testing.T) {
 			before, was := e.keys(t, prefix), e.objectBody(t, at)
 			denied := dataHeadDeniedEndpoint2654(t)
 
-			out, err := e.balance(t, prefix, m.UploadID, nil, "--repair", "--execute")
+			out, err := e.balance(t, prefix, m.UploadID, nil, tc.args...)
 			t.Log(out)
 			said := out
 			if err != nil {
@@ -207,6 +213,103 @@ func TestBalanceRepair_AKeyItCantShowStopsOnlyARepairItStores(t *testing.T) {
 				require.NoError(t, err, out)
 			}
 			assert.Contains(t, said, tc.want)
+			assert.Equal(t, before, e.keys(t, prefix), "nothing is written or deleted")
+			assert.Equal(t, was, e.objectBody(t, at), "the manifest is as it was")
+		})
+	}
+}
+
+// manifestSSEHiddenEndpoint2654 points the CLI at a proxy in front of the
+// emulator that answers the second HEAD of a manifest object, and each
+// after, since the last call of reset, with no encryption reported: as a
+// store that reports none does of the manifest stored again with the same
+// bytes, which keep their ETag, between the guard's HEAD of it and the
+// repair's. It returns how many it answered so.
+func manifestSSEHiddenEndpoint2654(t *testing.T) (hidden func() int, reset func()) {
+	t.Helper()
+	target, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var mu sync.Mutex
+	var n int
+	heads := map[string]int{}
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		r := resp.Request
+		if r.Method != http.MethodHead || !strings.HasSuffix(r.URL.Path, "/"+manifest.ManifestFileNameGZ) {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		heads[r.URL.Path]++
+		if heads[r.URL.Path] > 1 {
+			n++
+			for _, h := range []string{"X-Amz-Server-Side-Encryption", "X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id",
+				"X-Amz-Server-Side-Encryption-Bucket-Key-Enabled"} {
+				resp.Header.Del(h)
+			}
+		}
+		return nil
+	}
+	srv := httptest.NewServer(proxy)
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+	return func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return n
+		}, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			clear(heads)
+		}
+}
+
+// TestBalanceRepair_ADryRunSaysHowTheRepairWouldBeRefused pins the #2840
+// review, round 2, 3. balance --repair without --execute didn't work out
+// how the repair would be stored (repairStoredUnder), so it exited 0 where
+// --execute of the same manifest refused, exit 1. A dry run says why
+// --execute would be refused, and exits 1 (#2665). Of an upload outside
+// KMS whose manifest object is under a key and records another, that
+// object is the evidence, and S3 reports no encryption for it by the time
+// the repair asks: both refuse, naming it, and nothing is changed. (The
+// guard refuses such a manifest itself when its first HEAD of it finds
+// it so.)
+func TestBalanceRepair_ADryRunSaysHowTheRepairWouldBeRefused(t *testing.T) {
+	e := newUploadEmulator(t)
+	key, other := e.newKey(t), e.newKey(t)
+	const prefix = "repair2654-dry"
+	m := e.chunked2641(t, prefix, 12, 2048)
+	e.plantRepair2654(t, prefix, m, nil, manifest.StoredSSE{Algorithm: s3types.ServerSideEncryptionAwsKms, KMSKeyID: key},
+		other)
+	at := manifest.UploadKey(prefix, m.UploadID, manifest.ManifestFileNameGZ)
+	before, was := e.keys(t, prefix), e.objectBody(t, at)
+	hidden, reset := manifestSSEHiddenEndpoint2654(t)
+	reason := "S3 reports no encryption for s3://" + e.bucket + "/" + at
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "a dry run", args: []string{"--repair"},
+			want: "⛔ This balance --repair --execute would be REFUSED: refusing to repair " + m.UploadID},
+		{name: "--execute", args: []string{"--repair", "--execute"}, want: "refusing to repair " + m.UploadID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reset()
+			was0 := hidden()
+			out, err := e.balance(t, prefix, m.UploadID, nil, tc.args...)
+			t.Log(out)
+			said := out
+			if err != nil {
+				said += err.Error()
+			}
+			require.Error(t, err, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			require.Greater(t, hidden(), was0, "the test needs a HEAD of the manifest that reports no encryption")
+			assert.Contains(t, said, tc.want)
+			assert.Contains(t, said, reason)
+			assert.NotContains(t, said, "Storing the repaired manifest")
 			assert.Equal(t, before, e.keys(t, prefix), "nothing is written or deleted")
 			assert.Equal(t, was, e.objectBody(t, at), "the manifest is as it was")
 		})

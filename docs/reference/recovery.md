@@ -712,7 +712,7 @@ is stored, with its algorithm and S3 Bucket Key setting, or, when none of
 its data is under a KMS key, as the manifest object is stored: never under a
 key only the manifest's content records, which whoever wrote the manifest
 chose. When a repair is to be stored and how its data is stored can't be
-read, it stops with nothing changed
+read, it stops with nothing changed, and a dry run of it exits 1 too
 ([#2654](https://github.com/scttfrdmn/cargoship/issues/2654)).
 
 `sync`, `upload --incremental` and a `ghostship` cycle make the same check of

@@ -36,8 +36,9 @@ func (h head2654) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...fun
 // object is the evidence here; the emulator test drives the data's. The
 // #2840 review: a HEAD that failed is the run's error, one that shows no
 // object a refusal (1); an object S3 reports no encryption for is refused
-// (2); one under SSE-KMS naming no key is stored as before (3); and one
-// stored as aws:kms:dsse, or with a Bucket Key, is stored so (4).
+// (2); and one stored as aws:kms:dsse, or with a Bucket Key, is stored so
+// (4), as is one under SSE-KMS naming no key, with its algorithm and S3's
+// default key (round 2, 2), not the key the content records.
 func TestRepairStoredUnder(t *testing.T) {
 	const (
 		recorded = "arn:aws:kms:us-east-1:111122223333:key/recorded"
@@ -81,7 +82,11 @@ func TestRepairStoredUnder(t *testing.T) {
 		{name: "stored dual-layer under the key it records", m: records,
 			head: head2654{out: stored(types.ServerSideEncryptionAwsKmsDsse, recorded, false)}, asks: true,
 			want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKmsDsse, KMSKeyID: recorded}},
-		{name: "stored under SSE-KMS naming no key", m: records, head: head2654{out: kms("")}, asks: true},
+		{name: "stored under SSE-KMS naming no key", m: records, head: head2654{out: kms("")}, asks: true,
+			want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKms}},
+		{name: "stored dual-layer naming no key", m: records,
+			head: head2654{out: stored(types.ServerSideEncryptionAwsKmsDsse, "", false)}, asks: true,
+			want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKmsDsse}},
 		{name: "stored with SSE-S3", m: records,
 			head: head2654{out: stored(types.ServerSideEncryptionAes256, "", false)}, asks: true,
 			want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAes256}},

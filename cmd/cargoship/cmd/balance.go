@@ -525,9 +525,10 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	// its data, or its manifest object, is found stored, not under a key only
 	// the manifest's content records (repairStoredUnder). The #2840 review,
 	// 5: worked out only once there is a repair to store, so a run with
-	// nothing to repair reads nothing more than before.
+	// nothing to repair reads nothing more than before. Round 2, 3: and in a
+	// dry run with a repair to store, which says --execute would be refused.
 	var storeAs func(context.Context) ([]manifest.WriteOption, error)
-	if balanceRepair && balanceExecute && !trusted && guard != nil {
+	if balanceRepair && !trusted && guard != nil {
 		storeAs = func(ctx context.Context) ([]manifest.WriteOption, error) {
 			sse, err := repairStoredUnder(ctx, guard, s3Client, bucket, m, src)
 			if err != nil || sse == nil {
@@ -700,7 +701,8 @@ func judgeBalanceChain(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 }
 
 // repairStoredUnder returns how balance --repair --execute stores the
-// repair of m, read as src from bucket, of a chain g judged and let through
+// repair of m, and a dry run says it would (the #2840 review, round 2, 3),
+// read as src from bucket, of a chain g judged and let through
 // with no trust flag, when that isn't as the manifest's content records
 // (#2654): nil when the content records no KMS key for the data, which
 // leaves the repair stored as the bucket stores objects by default, as
@@ -720,11 +722,13 @@ func judgeBalanceChain(ctx context.Context, warn io.Writer, s3Client *s3.Client,
 // reads it, and anything else that shows no key a refusal, both with nothing
 // changed (1). So is an object S3 reports no encryption for, which stored
 // as the bucket stores objects by default could be under any key (2), and
-// a data object stored again since the guard found it. One under SSE-KMS
-// that names no key, as a store may report it, names no other key to
-// prefer, and the repair is stored as before (3). One stored otherwise than
-// the content's write stores it, aws:kms under that key, as with
-// aws:kms:dsse or an S3 Bucket Key, is stored so (4).
+// a data object stored again since the guard found it. One stored
+// otherwise than the content's write stores it, aws:kms under that key with
+// no Bucket Key, is stored so: aws:kms:dsse and an S3 Bucket Key too (4),
+// and SSE-KMS that names no key, as a store may report it, with its
+// algorithm and S3's default key for it (round 2, 2), never the key the
+// content records, nor single-layer for dual-layer. Round 1 stored that
+// under the content's key, which is #2654's hole on such a store.
 func repairStoredUnder(ctx context.Context, g *manifest.ManifestStorageGuard, s3Client s3.HeadObjectAPIClient,
 	bucket string, m *manifest.Manifest, src manifest.ManifestSource) (*manifest.StoredSSE, error) {
 	if m.Encryption == nil || m.Encryption.DataKMSKeyID == "" || m.Encryption.ManifestEncrypted {
@@ -774,8 +778,6 @@ func repairStoredUnder(ctx context.Context, g *manifest.ManifestStorageGuard, s3
 			"s3://%s/%s. Stored as the bucket stores objects by default, the repair could be under its data's KMS "+
 			"key, which every read after would trust. Store the manifest again with the encryption it is to have "+
 			"(SSE-S3), then balance --repair again", m.UploadID, lead, bucket, key)
-	case sse.KMS() && sse.KMSKeyID == "":
-		return nil, nil
 	case sse.Algorithm == types.ServerSideEncryptionAwsKms && !sse.BucketKey &&
 		manifest.SameStoredKey(sse.KMSKeyID, recorded):
 		return nil, nil // as the content's write stores it (applyManifestSSE)
