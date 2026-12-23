@@ -844,7 +844,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   any other. So is one in a root S3 denies listing, as such a role is
   denied each `/p/uploads/<id>/`, where whether another upload's manifest
   is stored can't be told: it is kept, and the flag tags it, reading the
-  root as holding none. Any other failure to read or list keeps it, flag or
+  root as holding none. Every spelling of the root is listed first
+  (rooted, and under the prefix with its `//`, `.` or `..` collapsed or
+  not), and one that holds a manifest keeps the object whatever S3 denied
+  of the others, flag or not: a denial of the rooted spelling's LIST read
+  as a denial before the spelling that held another dataset's manifest was
+  listed, and the flag tagged that dataset's chunk. Any other failure to read or list keeps it, flag or
   not. Tagging is idempotent, unlike a prune's
   deletes, so each object is judged on its own: one that isn't provably the
   naming upload's is kept untagged and named, with why, in the report and in

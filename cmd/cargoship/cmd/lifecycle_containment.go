@@ -31,7 +31,8 @@ const allowOutsideTagFlagHelp = "Also tag the objects the manifests name that ta
 	"stored rooted, and the files a direct upload before v0.52.0 stored, and the copies a resume kept of them, under " +
 	"the prefix collapsed; and those S3 denies CargoShip what it needs to " +
 	"judge them, the tags at another key of them or a listing of a root they are in, as S3 does where your " +
-	"s3:ListBucket doesn't reach, which with the flag read as not stored and as holding no manifest. Check the manifests are genuine first, as a planted one can name any object of the " +
+	"s3:ListBucket doesn't reach, which with the flag read as not stored and as holding no manifest, unless " +
+	"another spelling of that root holds one. Check the manifests are genuine first, as a planted one can name any object of the " +
 	"bucket, and claim a compaction: with the flag you also vouch that nothing is storing to the prefix, or to it " +
 	"collapsed, as an upload still storing has saved no manifest in its root yet, so don't pass it while a fleet " +
 	"writer stores there. No flag tags an object in the root of an upload in another dataset's uploads/ tree, nested in the " +
@@ -613,7 +614,16 @@ func keySpellings(prefix, key string) []string {
 // holding returns the root of an upload whose manifest is stored there, at
 // any depth, that a spelling of a key is in (manifest.UploadRootsOf), but
 // skip, "" for none.
+//
+// The #2777 review, round 7, finding 2: it returned at the first root whose
+// LIST failed, as manifest.StoredUploads.Holding does, so S3 denying the
+// LIST of a rooted spelling's root read as a denial, which the flag tags,
+// before the root of another spelling, which may hold another dataset's
+// manifest, was listed. Every root is listed now: one that holds a
+// manifest is returned, whatever else failed; then a failure other than a
+// denial; then a denial.
 func (j *tagJudge) holding(ctx context.Context, spellings []string, skip ...string) (string, error) {
+	var failed, denied error
 	seen := map[string]bool{}
 	for _, k := range spellings {
 		for _, root := range manifest.UploadRootsOf(k) {
@@ -621,15 +631,25 @@ func (j *tagJudge) holding(ctx context.Context, spellings []string, skip ...stri
 				continue
 			}
 			seen[root] = true
-			if held, err := j.stored.Holds(ctx, root); err != nil || held {
-				if err != nil {
-					return "", err
+			held, err := j.stored.Holds(ctx, root)
+			switch {
+			case manifest.IsAccessDenied(err):
+				if denied == nil {
+					denied = err
 				}
+			case err != nil:
+				if failed == nil {
+					failed = err
+				}
+			case held:
 				return root, nil
 			}
 		}
 	}
-	return "", nil
+	if failed != nil {
+		return "", failed
+	}
+	return "", denied
 }
 
 // isDeleteMarker reports whether err is S3's answer to a read of the tags of

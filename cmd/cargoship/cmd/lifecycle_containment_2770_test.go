@@ -858,6 +858,53 @@ func (s scopedTagging) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2In
 	return s.fakeTagging.ListObjectsV2(ctx, in, opts...)
 }
 
+// TestJudgeTaggedOutside_ListsEverySpellingOfARoot pins the #2777 review,
+// round 7, finding 2: holding returned at the first root whose LIST failed,
+// as manifest.StoredUploads.Holding does. Under a role whose s3:ListBucket
+// reaches x/* alone, S3 denied the LIST of the rooted spelling's root,
+// /x//y/uploads/u1/, before the root under the prefix cleaned,
+// x/y/uploads/u1/, was listed. So a chunk in u1's root under x//y, which a
+// version planted at u9 names, read as in a root S3 denied listing, and
+// --allow-outside-objects tagged it, though x/y/uploads/u1/ holds the
+// manifest of the x/y dataset's u1. Every spelling is listed now: one that
+// holds a manifest keeps it, flag or not, and a denial is reported only
+// when none does.
+func TestJudgeTaggedOutside_ListsEverySpellingOfARoot(t *testing.T) {
+	const chunk = "x//y/uploads/u1/shard-0/chunk-0.tar.zst"
+	ms := []*manifest.Manifest{chunkedManifest2770("x//y", "u9", "uploads/u1/shard-0/chunk-0.tar.zst")}
+	objects := dataObjectKeys(ms, "x//y")
+	require.Len(t, objects, 1)
+	require.Equal(t, chunk, objects[0].key)
+	for _, held := range []bool{true, false} {
+		for _, allow := range []bool{false, true} {
+			stored := []string{chunk, "x//y/uploads/u9/manifest.json.gz"}
+			if held {
+				stored = append(stored, "x/y/uploads/u1/manifest.json.gz")
+			}
+			f := scopedTagging{fakeTagging: &fakeTagging{tags: storedTags2770(stored...)}, list: "x/"}
+			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "x//y", ms, nil, objects, allow)
+			assert.Empty(t, f.puts)
+			require.Len(t, judged, 1)
+			if !held {
+				if allow {
+					assert.Equal(t, []string{chunk}, outside, "no spelling holds a manifest: the flag tags it")
+					assert.Nil(t, judged[0].kept)
+					continue
+				}
+				require.NotNil(t, judged[0].kept)
+				assert.True(t, judged[0].kept.AllowOutsideTags, "%s", judged[0].kept.Reason)
+				assert.Contains(t, judged[0].kept.Reason, "S3 denied listing a root it is in")
+				continue
+			}
+			assert.Empty(t, outside, "allow %v", allow)
+			require.NotNil(t, judged[0].kept, "allow %v: x/y/uploads/u1/ holds a manifest", allow)
+			assert.False(t, judged[0].kept.AllowOutsideTags, "allow %v: %s", allow, judged[0].kept.Reason)
+			assert.Equal(t, "the object there may be another upload's (one is stored at x/y/uploads/u1/)",
+				judged[0].kept.Reason, "allow %v", allow)
+		}
+	}
+}
+
 // TestJudgeTaggedOutside_TagsUnderAScopedRoleWithTheFlag pins the #2777
 // review, round 5, finding 1: under a role whose s3:ListBucket covers
 // s3:prefix p/* alone, S3 answers a read of a missing key outside it 403,

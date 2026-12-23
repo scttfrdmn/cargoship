@@ -788,7 +788,10 @@ roots of the uploads that name it, to tell whether S3 stores it there too. A
 key S3 answers NotFound for, or whose current version is a delete marker, is
 taken as not stored. One with a key whose tags S3 denies reading is kept: it
 may be stored there. So is one in a root S3 denies listing, where whether
-another upload's manifest is stored can't be told.
+another upload's manifest is stored can't be told, unless another spelling
+of that root (rooted, or under the prefix with its // or . or .. collapsed or
+not) holds a manifest: every spelling is listed, and one that holds a
+manifest keeps it whatever the flags.
 
 One in a rooted spelling of the naming upload's roots, /p/uploads/<id>/, where
 a release before v0.44.0 stored the uploads of s3://b//p, their manifests
@@ -829,8 +832,8 @@ exist where your s3:ListBucket doesn't reach (a role scoped to s3:prefix p/*
 is denied each /p/uploads/<id>/ twin of an upload that records the rooted
 prefix /p): with the flag a denied key reads as not stored; and each in a
 root S3 denies listing, as it does a role whose s3:ListBucket is scoped to
-p/* each /p/uploads/<id>/: with the flag that root reads as holding no
-manifest. Check first that the manifests are genuine: with the flag you also
+p/* each /p/uploads/<id>/, and no other spelling of it holds a manifest:
+with the flag that root reads as holding none. Check first that the manifests are genuine: with the flag you also
 vouch that nothing is
 storing to the prefix, or to it with its // or . or .. collapsed, so don't
 pass it while a fleet writer stores there. It changes nothing else. One that already carries the
