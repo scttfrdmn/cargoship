@@ -726,6 +726,34 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   reports no
   encryption for it, or a HEAD fails otherwise, prune refuses. Pass the
   flag only once you know the manifest is genuine.
+- **A full version planted at the head.** A version planted with
+  `s3:PutObject` alone that builds on no version, names no files or files
+  stored outside KMS, and records no key is the gap above: a read can't tell
+  it from a genuine one, so the judgment passes it. It took a `--keep-last`
+  slot, and `prune --keep-last 1 --force` deleted the data of every version
+  below it and exited `0`. Since v0.55.0, before it changes anything, in a
+  dry run too, prune refuses (exit `1`) to delete the data of a version it
+  removes that no version it keeps builds on, where that data is under a KMS
+  key and a version it keeps shows another key or none
+  ([#2657](https://github.com/scttfrdmn/cargoship/issues/2657)). Each key is
+  the one S3 reports the data stored under, never the one a manifest records.
+  After a genuine key rotation (`sync --force --kms-key-id` naming a new key),
+  `--trust-manifest-key` with the new key's ARN or ID lets the prune go on,
+  and `--trust-manifest-key none` does after a move of the data out of KMS. The
+  flag is that run's word alone: it stores nothing differently, and the next
+  run judges the kept versions again. A version a kept version builds on is
+  judged in that chain, as above, so a key change by `sync --kms-key-id`
+  without `--force` prunes as before. Where S3 refuses a HEAD of a removed
+  version's data (no `s3:GetObject` on it), or the data was stored over since
+  its manifest, the key its manifest records is taken. Where that is so of a
+  kept version's data, the key its manifest records is only its writer's
+  word, so prune refuses unless `--trust-manifest-key` names it, or `none` for
+  one that records none. **A dataset whose data isn't under a KMS key stays
+  the [#1505](https://github.com/scttfrdmn/cargoship/issues/1505) gap:** a
+  planted full version there shows no key any more than a genuine one does, so
+  prune keeps it and deletes the data below it, as before. Only versioning
+  with Object Lock on the bucket keeps that data
+  ([immutability](/enterprise/ghost-ship#immutability-backstop-versioning-object-lock)).
 - **What `dataset prune` deletes.** A version's manifest names the objects
   prune deletes with it, and a manifest planted under the prefix with
   `s3:PutObject` alone can name any object of the bucket. Before v0.55.0, a

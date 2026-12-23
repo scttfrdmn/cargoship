@@ -54,6 +54,7 @@ func newDatasetPruneCmd() *cobra.Command {
 	var kmsKeyIDs []string
 	var keepLast int
 	var dryRun, force, allowMixed, allowDropping, acceptUnresolved, trustPlaintext, allowOutside bool
+	var trustKeys pruneDataKeys // #2657
 	cmd := &cobra.Command{
 		Use:   "prune S3_URL --dataset-id ID --keep-last N",
 		Short: "Delete old versions of a dataset, keeping the newest N (garbage collection)",
@@ -219,6 +220,32 @@ data is under, or the key of the data can't be shown, prune refuses as above
 unless the operator vouches for that key. Each object a compaction is judged
 by is judged by S3's date of it, as a version's own data is: one stored over
 since its version's manifest shows no key.
+
+Nor does prune, in a dry run too, delete the data of a version it removes
+that no version it keeps builds on, where that data is under a KMS key and a
+version it keeps shows another key, or none: none of the data its chain
+decides is found under a KMS key
+(https://github.com/scttfrdmn/cargoship/issues/2657). A full version planted
+at the head, naming no files or files outside KMS, is a plaintext manifest a
+read can't tell from a genuine one, and took a --keep-last slot, so prune
+deleted the data of every version below it. It refuses instead, exit 1,
+before it changes anything, naming both versions and both keys. After a
+genuine key rotation (sync --force --kms-key-id naming a new key), pass
+--trust-manifest-key with the new key's ARN or ID; after a move of the
+dataset's data out of KMS, --trust-manifest-key none. The flag is this run's
+word alone and stores nothing differently. --kms-key-id, the keys a
+compaction may be stored under (#2697), vouches for none of this. A version
+a kept version builds on, as after sync --kms-key-id naming a new key
+without --force, is judged in that version's chain, as above, and isn't
+asked. Each key is the one S3 reports the data stored under, a HEAD or two
+of each removed version's data; where S3 refuses that HEAD (no s3:GetObject
+on the data), or the data was stored over since its manifest, the key the
+removed version's manifest records is taken. Where that is so of a kept
+version's data, which key it is under can't be seen, and the key its
+manifest records is its writer's word: prune refuses unless
+--trust-manifest-key names that key, or none for one that records none. A
+dataset whose data isn't under a KMS key is pruned as before: only Object
+Lock or bucket versioning tells a planted version there from a genuine one.
 
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one
@@ -490,6 +517,13 @@ held to the same promise; one built on any other records neither, as before.`,
 				newPruneKeys(s3Client, kmsClient, bucket, operatorKeys(kmsKeyIDs, userSettings().KMSKeyID)...))
 			if err := trust.judgeKept(ctx, cmd.ErrOrStderr(), datasetID, plan.Keep, plan.CompactIDs, fetch,
 				sources); err != nil {
+				return err
+			}
+			// #2657: and it deletes no data under a KMS key that the chains
+			// it keeps don't show, unless --trust-manifest-key names theirs.
+			// A full version planted at the head, naming no data under a
+			// KMS key, had prune delete the data of every version below it.
+			if err := trust.keyContinuity(ctx, datasetID, plan, sources, trustKeys); err != nil {
 				return err
 			}
 			// #2662: and every object it deletes is in a root a version it
@@ -811,6 +845,13 @@ held to the same promise; one built on any other records neither, as before.`,
 			"manifest is stored under only when that is one of these keys or the bucket's default encryption's, and "+
 			"refuses otherwise, as it refuses the backup of a manifest under a key none of the data is under (#2697). "+
 			"After a change of key, name the new key here, or set storage.kms_key_id to it")
+	cmd.Flags().Var(&trustKeys, "trust-manifest-key",
+		"Prune though the versions it keeps show their data under this KMS key (a key ARN or key ID, not an alias; "+
+			"repeatable, or a comma list), or with none under no KMS key, while data it deletes is under another, as "+
+			"after a key rotation or a move out of KMS, or record it so where S3 refuses a HEAD of their data; without "+
+			"it such a prune is refused, as a version planted at "+
+			"the head may have taken the dataset's place (#2657). It vouches for this run alone, and stores nothing "+
+			"differently")
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
 		"Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys "+
 			"or at the keys a release before #1637 read their chunks at, which prune "+
@@ -1773,10 +1814,12 @@ func changedSinceListed(id string, chain []*manifest.Manifest, reads, listed map
 // a read of the dataset judges them: with chainJudge, which balance shares,
 // and --trust-plaintext-manifest.
 //
-// It takes no --trust-manifest-key. A key it trusts decides only a version
-// read sealed (ManifestKeyError marks an encrypted manifest), and prune
-// refuses every one before it judges anything (refuseForgedPruneVersion,
-// encryptedPruneRefusal), so the flag would be taken and do nothing. Nor
+// Its judge takes no --trust-manifest-key. A key it trusts decides only a
+// version read sealed (ManifestKeyError marks an encrypted manifest), and
+// prune refuses every one before it judges anything
+// (refuseForgedPruneVersion, encryptedPruneRefusal), so the flag would be
+// taken and do nothing. Prune's flag of that name is keyContinuity's
+// (#2657): the key a kept chain's data is under, taken as the dataset's. Nor
 // does it read a version under the rooted prefix, as sync and balance do:
 // prune refuses a chain with a version held rooted before it plans
 // (refuseRootedPrune), and judges the chains it plans, from its listing.
