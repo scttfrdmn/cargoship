@@ -1958,7 +1958,7 @@ func (c containment) derivedRefusal(bucket, uploadID string, keys []string, allo
 }
 
 // keepRooted returns keys, the objects delete is to remove, less those of
-// c.derived in an upload root (derivedRootIn), and those: kept, whatever the
+// c.derived in an upload root (uploadRootIn), and those: kept, whatever the
 // flags, and refusing nothing (#2781). A planted manifest that records the
 // bucket "uploads" places a chunk's prior key at any key shaped like one a
 // balance before #1637 made, as in the root of a version of the dataset one
@@ -1986,26 +1986,9 @@ func (c containment) keepRooted(keys []string) (rest, kept []string) {
 // c.rooted; "" for none.
 func (c containment) rootOf(key string) string {
 	if c.derived[key] {
-		return derivedRootIn(key)
+		return uploadRootIn(key)
 	}
 	return c.rooted[key]
-}
-
-// derivedRootIn returns the deepest upload root key is in, in any spelling
-// (manifest.UploadRootsOf), "<base>/uploads/<id>/" with <id> an upload ID's
-// shape; "" for none. It is prune's uploadRootIn (#2769), which delete
-// keeps its own copy of until both are on one branch.
-func derivedRootIn(key string) string {
-	for _, r := range manifest.UploadRootsOf(key) {
-		if !strings.HasPrefix(key, r) {
-			continue
-		}
-		dir := strings.TrimSuffix(r, "/")
-		if manifest.IsUploadIDSegment(dir[strings.LastIndex(dir, "/")+1:]) {
-			return r
-		}
-	}
-	return ""
 }
 
 // printKeptRooted says on w which objects delete keeps in an upload root
@@ -2193,14 +2176,14 @@ func judgeOutside(ctx context.Context, c outsideAPI, bucket, prefix, uploadID st
 }
 
 // keepRooted records in j.rooted each key of g, the keys of an object, in
-// an upload root (derivedRootIn), with that root, and every key of g when
+// an upload root (uploadRootIn), with that root, and every key of g when
 // its first is in one, with the first's root: the object may be another
 // dataset's, and its other keys are where an earlier release stored it. It
 // returns the rest.
 func (j *outsideJudgment) keepRooted(g []string) (rest []string) {
-	first := derivedRootIn(g[0])
+	first := uploadRootIn(g[0])
 	for _, k := range g {
-		root := derivedRootIn(k)
+		root := uploadRootIn(k)
 		if root == "" {
 			root = first
 		}
