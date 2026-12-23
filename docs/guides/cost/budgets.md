@@ -1537,10 +1537,8 @@ the object, so it holds nothing, as long as that listing counts the object
 itself in the upload, and what it measures the entry by holds it. When S3
 denies it (where only another project's entries are recorded, so the run
 goes on), or it leaves the upload unmeasured for another reason, or holds a
-balance's chunks of it and either didn't list each of the upload's files
-there that the other listing counted, or what is left of it, those files
-taken out, can't hold the chunks (before v0.55.0, any balance's chunks), or
-counts the object in an upload nested in the
+balance's chunks of it that what is left of it, the upload's files there
+taken out, can't hold (before v0.55.0, any), or counts the object in an upload nested in the
 upload's root, or in none, the object holds the upload as before. The
 upload's files under the prefix cleaned are still taken out of that
 listing, as counted twice, while the held entry books at least as much as
@@ -1582,13 +1580,10 @@ upload resumed by v0.52.0 can have files under both roots.
 When the run lists the prefix cleaned too (`s3://b/x/y`), because
 `--location` names it or an entry is recorded there, its listing leaves out
 what the listing of `s3://b/x//y` counted there. Since v0.55.0 it does so
-where the upload's root there holds a balance's chunks too, as long as it
-listed each file the listing of `s3://b/x//y` counted there, at the size and
-in the storage class that listing counted it, and what is left holds the
-chunks, in bytes and in objects by class. A file stored, deleted or changed
-between the two listings leaves such a listing whole. Before, such a listing
-was always left whole, so the files were counted at both locations, which
-erred high, for as long as the chunks were stored
+where the upload's root there holds a balance's chunks too, as long as what
+is left holds them, in bytes and in objects by class. Before, such a listing
+was left whole, so the files were counted at both locations, which erred
+high, for as long as the chunks were stored
 ([#2772](https://github.com/scttfrdmn/cargoship/issues/2772)). Before v0.54.0 it reported
 those files again, as untracked data of an upload with no final manifest
 there (`no_final_manifest`), in the report and in `--json`'s `untracked`,

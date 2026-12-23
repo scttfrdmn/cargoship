@@ -236,7 +236,7 @@ func TestLeaveCleanedCounted_WhereTheEntryIs(t *testing.T) {
 				}
 				return ""
 			}
-			leaveCleanedCounted(listings, []cleanedCounts{counts, nil}[:len(listings)], tc.open, filesAt, nil)
+			leaveCleanedCounted(listings, []cleanedCounts{counts, nil}[:len(listings)], tc.open, filesAt)
 			for _, want := range []struct {
 				l    int
 				want *cost.ListedUpload
