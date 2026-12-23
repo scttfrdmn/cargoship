@@ -37,7 +37,9 @@ or .. collapsed that S3 denies listing, as it does a role whose
 s3:ListBucket reaches the prefix as typed alone. A direct file there fails
 the run, as before v0.55.0, and the flag tags it. When none of those kept
 fails the run, they are summed up on stderr as a warning, as a failing
-run's error sums them up. A version
+run's error sums them up, and --json's kept_other_uploads counts those no flag
+tags, 0 included, for a scheduled run that checks only its exit code
+(https://github.com/scttfrdmn/cargoship/issues/2795). A version
 that names another upload's objects may have been planted by anyone who may
 write under the prefix: find out who wrote the manifests that name a kept
 object before you tag it, or anything else, by hand. It lists no uploads/
