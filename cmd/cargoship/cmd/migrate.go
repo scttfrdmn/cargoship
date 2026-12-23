@@ -178,8 +178,10 @@ Examples:
 				return err
 			}
 			var costMgr *cost.Manager
+			gate := newGateContext(ctx) // #2754 review, round 3
+			defer gate.stop()
 			if !ignoreBudget {
-				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "migrate"); err != nil {
+				if costMgr, err = loadBudgetGate(gate.ctx, cmd.ErrOrStderr(), "migrate"); err != nil {
 					return err
 				}
 				if costMgr != nil {
@@ -215,12 +217,27 @@ Examples:
 			// killed it mid-run and left the extraction directory behind.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := migrator.Migrate(runCtx, req)
-			stopSignals()
-			if sig := caughtSignal(); stoppedBySignal(sig, err) {
+			// #2710: the handler is held until what the migration stored is
+			// recorded, below (holdSignals), as upload's is. A migration
+			// that saw the signal's cancellation finds it caught now.
+			sig := caughtSignal()
+			if stoppedBySignal(sig, err) {
+				stopSignals()
 				return newMigrateInterruptedError(sig, err)
-			} else if sig != nil {
-				warnMigrateSignal(cmd.ErrOrStderr(), sig, result, err)
 			}
+			// As it failed on its own (#2038 review). A migration whose upload
+			// completed stops once its cost is recorded, below, as upload
+			// does (#2754 review).
+			var said os.Signal
+			if sig != nil && !migrationStored(result, err) {
+				warnMigrateSignal(cmd.ErrOrStderr(), sig, result, err)
+				said = sig
+			}
+			migrateErr := err
+			held := holdSignals(caughtSignal, stopSignals, said, func(late os.Signal) {
+				warnMigrateSignal(cmd.ErrOrStderr(), late, result, migrateErr)
+			})
+			defer held.end()
 			if u := unconfirmedMigration(err, destBucket, destPrefix); u != nil {
 				return u // #2314 review
 			}
@@ -234,18 +251,30 @@ Examples:
 			// #2275: each chunk billed at its class's minimum, where the run
 			// knows each one's size (MigrateResult.SmallObjects); it was billed
 			// on their average size, which bills a mix of sizes low.
+			recorded := costUntracked
 			if result.UploadID != "" {
-				recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+				// #2754 review, round 2: under runCtx, as upload's record is.
+				recorded = recordCompletedCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
 					projectID: projectID, storageClass: storageClass, region: cfg.Region,
 					uploadID: result.UploadID, bytes: result.BytesUploaded, stored: result.StoredBytes, objects: result.ObjectsStored,
 					usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.BytesUploaded,
 						StoredBytes: result.StoredBytes, Objects: result.ObjectsStored, Small: result.SmallObjects}},
-					location: cost.UploadLocation(destBucket, destPrefix),
+					location: cost.UploadLocation(destBucket, destPrefix), gate: gate,
 				})
+			}
+			// #2710: recorded. #2754 review: a signal caught since the
+			// migration stops it here, as upload's does, said once, without
+			// the summary. Its errors, as a kept original, and its exit code
+			// are its own.
+			late := held.release()
+			if late != nil && result.UploadID != "" {
+				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, recorded, nil)
+			} else if late != nil {
+				warnMigrateSignal(cmd.ErrOrStderr(), late, result, nil) // no upload, so nothing recorded
 			}
 
 			// Display result
-			if !quiet {
+			if !quiet && late == nil {
 				displayResult(result, sourceArchive, destination)
 			}
 
@@ -380,12 +409,18 @@ func unconfirmedMigration(err error, bucket, prefix string) error {
 // 143 for SIGTERM.
 func (e *migrateInterruptedError) Unwrap() error { return e.InterruptedError }
 
+// migrationStored reports whether a migration that ended with result and err
+// stored its upload, which stands.
+func migrationStored(result *migration.MigrateResult, err error) bool {
+	return err == nil && result != nil && result.UploadID != ""
+}
+
 // warnMigrateSignal warns on w of sig, which reached a migration that ended
 // with result and err without stopping it (#2038 review): after its upload
 // completed, which stands, or as it failed on its own, whose error is
 // reported.
 func warnMigrateSignal(w io.Writer, sig os.Signal, result *migration.MigrateResult, err error) {
-	if err == nil && result != nil && result.UploadID != "" {
+	if migrationStored(result, err) {
 		warnLateSignal(w, sig, result.UploadID)
 		return
 	}
