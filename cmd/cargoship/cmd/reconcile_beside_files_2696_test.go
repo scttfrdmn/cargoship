@@ -272,17 +272,10 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 			},
 			want: map[string]int64{"s3://b//x/y STANDARD": 5, "s3://b/x//y STANDARD": 35}},
 		// The #2764 review, round 2, finding 2: the listing of x/y measures
-		// V, but the counts the run applies there don't hold c.txt.
-		// The x/y listing, which leaveCounted leaves whole for a balance's
-		// chunks, counts c.txt with V's files and the chunk there.
-		{name: "the listing of x/y holds a balance's chunk of V",
-			setup: func(t *testing.T, f *fakeBuckets) {
-				record(t, "s3://b/x/y", "p", 5)
-				f.put("b", "x/y/uploads/V/shard-0/chunk-rebalance-1.tar.zst", 7, s3types.ObjectStorageClassStandard,
-					time.Now().Add(-48*time.Hour))
-			},
-			before: map[string]int64{"s3://b/x/y STANDARD": 5, "s3://b/x//y STANDARD": 35},
-			want:   map[string]int64{"s3://b/x/y STANDARD": 42, "s3://b/x//y STANDARD": 35}},
+		// V, but the counts the run applies there don't hold c.txt. A
+		// balance's chunk of V there left that listing whole, so it held V
+		// too; while what is left of it holds the chunk, it doesn't now
+		// (#2772, TestBudgetReconcile_ABalanceInAnUploadCleanedBooksItsFilesOnce).
 		{name: "the listing of x/y holds less of V than what is beside its files/",
 			setup: func(t *testing.T, f *fakeBuckets) {
 				// c.txt is under the root of W, whose entry is at a location

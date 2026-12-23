@@ -216,6 +216,12 @@ func TestLeaveCleanedCounted(t *testing.T) {
 			at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 2*kib127 + 5, Objects: 3}},
 				Small: map[string]cost.ListedSmall{std: {Objects: 3, Bytes: 2*kib127 + 5, Small: pricingfallback.SmallObjectsOf(kib127, kib127, 5)}}},
 			want: &cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 2*kib127 + 3, Objects: 1}}}},
+		// #2772: a balance's chunk among it (#1473), which what is left
+		// holds. It was left whole, so V's files were counted at both.
+		{name: "a balance's chunk among it", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 35, Objects: 3}},
+			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}}},
+			want: &cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 5, Objects: 1}},
+				Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listings := []cost.ReconcileListing{
@@ -256,10 +262,18 @@ func TestLeaveCleanedCounted(t *testing.T) {
 			location: "s3://c/x/y"},
 		{name: "another prefix", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}},
 			location: "s3://b/x/y/z"},
-		// A balance's chunk among it (#1473): a class's counts don't tell
-		// which of its objects were counted, so what is left could hold none
-		// of the chunks Rebalance names (#2442 review, Nit 2).
-		{name: "a balance's chunk among it", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 35, Objects: 3}},
+		// A balance's chunk among it (#1473) that what is left can't hold:
+		// a class's counts don't tell which of its objects were counted, so
+		// what is left could hold none of the chunks Rebalance names (#2442
+		// review, Nit 2).
+		{name: "a balance's chunk among it, more than what is left", at: cost.ListedUpload{
+			Data:      map[string]cost.ListedClass{std: {Bytes: 35, Objects: 3}},
+			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 9}}}, location: "s3://b/x/y"},
+		{name: "two of a balance's chunks among it, one object left", at: cost.ListedUpload{
+			Data:      map[string]cost.ListedClass{std: {Bytes: 40, Objects: 3}},
+			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}, {ID: 1, Class: std, Bytes: 5}}}, location: "s3://b/x/y"},
+		{name: "a balance's chunk among it, none of it left", at: cost.ListedUpload{
+			Data:      map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}},
 			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}}}, location: "s3://b/x/y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
