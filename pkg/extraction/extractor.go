@@ -108,7 +108,9 @@ type ExtractorConfig struct {
 	// MaxBytes counts what an entry takes on disk in those blocks (#2743): a
 	// regular file's size, a symlink's target and a hard link's copy each
 	// rounded up to whole blocks, so a 1-byte file counts a block and an
-	// empty one none, and a block for each directory the extraction
+	// empty one none, and a symlink with a target a block, a short target
+	// too, which many filesystems keep in the inode instead (#2757 review,
+	// round 4), and a block for each directory the extraction
 	// creates. With MaxEntries 0, or EntryBlocks, every entry it creates
 	// counts at least a block, an empty file and a hard link it makes too,
 	// since nothing else bounds them (#2757 review). Bytes alone undercount an archive of very
@@ -865,8 +867,9 @@ func (e *Extractor) createSymlink(root *os.Root, relPath, outputPath string, hea
 		e.credit(relPath, existing.Mode()&os.ModeSymlink != 0 || soleLink(existing))
 	}
 
-	// #2743: a symlink takes its target, which a short one keeps in its
-	// inode, and a long one in a block.
+	// #2743: a symlink counts its target, rounded up to a block, a short
+	// one too. ext4, XFS and others keep a short target in the inode, so
+	// that overcounts, and errs safe (#2757 review, round 4).
 	if err := e.spend(int64(len(header.Linkname)), header.Name); err != nil {
 		return err
 	}
