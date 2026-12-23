@@ -303,3 +303,34 @@ func TestKeptElsewhere(t *testing.T) {
 		assert.ErrorContains(t, err, "403")
 	})
 }
+
+// TestStoredLinesNameEachKeysRoot pins the #2769 review, round 7, finding 2:
+// each line of an object kept in an upload root that holds no manifest
+// said the object's one root (prunedObject.inRoot) for every key S3 stores
+// it at, so a key in no root, or in another, was told it was the data of a
+// dataset at the first one's base. Each key's line now names the root that
+// key is in, and a key in none is said kept with the object.
+func TestStoredLinesNameEachKeysRoot(t *testing.T) {
+	const (
+		none  = "q/notes/a.txt"
+		inB   = "q/web/uploads/logo/a.txt"
+		inC   = "q/img/uploads/icon/a.txt"
+		rootB = "q/web/uploads/logo/"
+		rootC = "q/img/uploads/icon/"
+	)
+	o := prunedObject{key: none, by: []string{"P"}, keys: []string{none, inB, inC}, stored: []string{none, inB, inC},
+		inRoot: rootB}
+	lines := storedLines("b", []prunedObject{o})
+	require.Len(t, lines, 3)
+	assert.NotContains(t, lines[0], ": in s3://b/", "a key in no root names none")
+	assert.Contains(t, lines[0], ": in no upload's root, kept with the object")
+	assert.Contains(t, lines[0], "remove it by hand: aws s3 rm s3://b/"+none, "kept with the object, so named how to remove")
+	assert.Contains(t, lines[1], "in s3://b/"+rootB+", an upload root that holds no manifest: the data of a dataset at s3://b/q/web/")
+	assert.Contains(t, lines[2], "in s3://b/"+rootC+", an upload root that holds no manifest: the data of a dataset at s3://b/q/img/")
+	assert.NotContains(t, lines[2], rootB, "not the first key's root")
+
+	err := prunedOutsideRefusal("b", "q", "D", "nothing was changed", []prunedObject{o})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "s3://b/"+none+", named by version P: in no upload's root, kept with")
+	assert.Contains(t, err.Error(), "s3://b/"+inC+", another key of s3://b/"+none+", which version P names: in s3://b/"+rootC)
+}

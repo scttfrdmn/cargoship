@@ -594,10 +594,11 @@ func storedLines(bucket string, objs []prunedObject) []string {
 	for _, o := range objs {
 		for _, k := range o.stored {
 			// The #2769 review: where one in an upload root that holds no
-			// manifest is, and how to remove it.
+			// manifest is, and how to remove it, at this key (round 7,
+			// finding 2).
 			where := ""
 			if o.inRoot != "" {
-				where = ": " + inRootWhere(bucket, k, o)
+				where = ": " + keptWhere(bucket, k)
 			}
 			if o.priorOf != "" {
 				out = append(out, fmt.Sprintf("s3://%s/%s (the key a release before #1637 read s3://%s/%s at, which "+
@@ -669,12 +670,12 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 		case o.held != "":
 			where = fmt.Sprintf("in s3://%s/%s, the root of an upload whose manifest is stored there", bucket, o.held)
 		case o.inRoot != "":
-			where = "" // inRootWhere's, by key
+			where = "" // keptWhere's, by key
 		}
 		for _, k := range o.stored {
 			where := where
 			if where == "" {
-				where = inRootWhere(bucket, k, o)
+				where = keptWhere(bucket, k)
 			}
 			if n++; n == 11 {
 				fmt.Fprintf(&b, "\n  ... and %d more", storedCount(refused)-10)
@@ -698,15 +699,23 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 	return errors.New(b.String())
 }
 
-// inRootWhere says where o, in an upload root that holds no manifest outside
-// the prefix's own trees (prunedObject.inRoot), is, in bucket, at key, one of
-// o.stored, and how to remove it by hand once checked, which no flag does
-// (the #2769 review, round 4).
-func inRootWhere(bucket, key string, o prunedObject) string {
+// keptWhere says where an object kept in an upload root that holds no
+// manifest outside the prefix's own trees (prunedObject.inRoot) is, in
+// bucket, at key, one of its stored keys, and how to remove it by hand once
+// checked, which no flag does (the #2769 review, round 4). It names the root
+// key is in (uploadRootIn), not the object's: keys of one object may be in
+// different roots, or none, which is said kept with it (round 7, finding 2).
+func keptWhere(bucket, key string) string {
+	rm := "remove it by hand: aws s3 rm " + shellArg("s3://"+bucket+"/"+key)
+	root := uploadRootIn(key)
+	if root == "" {
+		return "in no upload's root, kept with the object at its key in an upload root that holds no manifest, which " +
+			"no flag deletes: once you have checked whose it is, " + rm
+	}
 	return fmt.Sprintf("in s3://%s/%s, an upload root that holds no manifest: the data of a dataset at s3://%s/%s, whose "+
 		"version a prune compacted, a chunk a balance --execute of a release from v0.42.0 to v0.51.1 stored there, or "+
-		"another's, which nothing here tells apart, and which no flag deletes: once you have checked whose it is, "+
-		"remove it by hand: aws s3 rm %s", bucket, o.inRoot, bucket, uploadRootBase(o.inRoot), shellArg("s3://"+bucket+"/"+key))
+		"another's, which nothing here tells apart, and which no flag deletes: once you have checked whose it is, %s",
+		bucket, root, bucket, uploadRootBase(root), rm)
 }
 
 // uploadRootBase returns the prefix of the dataset whose upload root root,
