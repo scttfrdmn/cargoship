@@ -1220,25 +1220,28 @@ func TestTagExistingError_FailsOnlyWhereTheFlagWouldTag(t *testing.T) {
 	}
 }
 
-// TestTagExisting_ARoleScopedToThePrefixAsTypedFailsNothing pins the #2777
-// review, round 9, finding 1: under a role whose s3:ListBucket reaches
-// x//y/* alone, judgeCleanedRoot's LIST of x/y/uploads/<id>/ is denied, so
-// a direct upload's file a release before v0.52.0 stored there, and a
-// resume's copy there, were tagDeniedWithFlag, and every run exited 1.
-// Before v0.55.0 storedCopies said the denied listing, left the copy
-// untagged and exited 0, for exactly that role. Such an object is kept,
-// named, and fails nothing now, flag or not; with the flag it is tagged,
-// as the operator vouches for what S3 denied.
-func TestTagExisting_ARoleScopedToThePrefixAsTypedFailsNothing(t *testing.T) {
+// TestTagExisting_ARoleScopedToThePrefixAsTypedFailsOnlyForADirectFile
+// pins the #2777 review, round 9, finding 1, and round 10, finding 2: under
+// a role whose s3:ListBucket reaches x//y/* alone, judgeCleanedRoot's LIST
+// of x/y/uploads/<id>/ is denied. Before v0.55.0 storedCopies said the
+// denied listing of a resume's copy there, left it untagged and exited 0,
+// for exactly that role, while tagDataObject failed the run for a direct
+// file a release before v0.52.0 stored there, as its Holding was denied.
+// Round 9 made both fail nothing. The copy is kept, named, and fails
+// nothing, flag or not; the direct file is kept, named, and fails the run
+// without the flag, as on main. With the flag each is tagged, as the
+// operator vouches for what S3 denied.
+func TestTagExisting_ARoleScopedToThePrefixAsTypedFailsOnlyForADirectFile(t *testing.T) {
 	const prefix = "x//y"
 	for _, tc := range []struct {
 		name   string
 		m      *manifest.Manifest
 		object string // the object in the root under the prefix cleaned
 		stored []string
+		fails  bool // whether it fails the run without the flag
 	}{
 		{name: "a direct file stored before v0.52.0", m: directManifest2770(prefix, "u1", "x/y/uploads/u1/files/a.txt"),
-			object: "x/y/uploads/u1/files/a.txt", stored: []string{"x/y/uploads/u1/files/a.txt"}},
+			object: "x/y/uploads/u1/files/a.txt", stored: []string{"x/y/uploads/u1/files/a.txt"}, fails: true},
 		{name: "a resume's copy", m: directManifest2770(prefix, "u1", "uploads/u1/files/a.txt"),
 			object: "x/y/uploads/u1/files/a.txt",
 			stored: []string{"x//y/uploads/u1/files/a.txt", "x/y/uploads/u1/files/a.txt"}},
@@ -1268,8 +1271,55 @@ func TestTagExisting_ARoleScopedToThePrefixAsTypedFailsNothing(t *testing.T) {
 				assert.Equal(t, tc.object, k.Key)
 				assert.True(t, k.AllowOutsideTags, "%s", k.Reason)
 				assert.Contains(t, k.Reason, "S3 denied listing")
-				assert.NoError(t, err, "and fails nothing")
+				if !tc.fails {
+					assert.NoError(t, err, "and fails nothing")
+					assert.Contains(t, k.Reason, "fails nothing")
+					continue
+				}
+				require.Error(t, err, "and fails the run, as on main")
+				assert.Contains(t, err.Error(), tc.object)
+				assert.NotContains(t, k.Reason, "fails nothing")
 			}
 		})
+	}
+}
+
+// TestTagExisting_VouchesForADenialAnotherKeyOutranks pins the #2777
+// review, round 10, finding 1: the flag vouched for what S3 denied
+// (dataObject.vouched) only when a denial decided the object's verdict. A
+// direct file a release before v0.52.0 stored in x/y/uploads/u1/ under the
+// rooted prefix /x//y, whose LIST a role scoped to / is denied, is stored
+// too at its rooted twin, /x/y/uploads/u1/, which holds no manifest. That
+// key's verdict outranks the denial's, so with the flag tagDataObject's
+// Holding of the file was denied, it failed, and the run exited 1. A
+// denial at any key is vouched for now: with the flag it is tagged, and the
+// run exits 0.
+func TestTagExisting_VouchesForADenialAnotherKeyOutranks(t *testing.T) {
+	const prefix, key, twin = "/x//y", "x/y/uploads/u1/files/a.txt", "/x/y/uploads/u1/files/a.txt"
+	ms := []*manifest.Manifest{directManifest2770(prefix, "u1", key)}
+	objects := dataObjectKeys(ms, prefix)
+	require.Len(t, objects, 1)
+	require.Equal(t, key, objects[0].key)
+	require.True(t, objects[0].cleaned)
+	require.Equal(t, []string{twin}, objects[0].alts, "its rooted twin")
+	for _, allow := range []bool{false, true} {
+		f := &fakeTagging{tags: storedTags2770("/x//y/uploads/u1/manifest.json.gz", key, twin)}
+		api := scopedTagging{fakeTagging: f, list: "/"}
+		judged, outside := judgeTaggedOutside(context.Background(), api, "b", prefix, ms, nil, dataObjectKeys(ms, prefix),
+			allow)
+		report := &tagExistingReport{Bucket: "b", Prefix: prefix, OutsideObjects: outside}
+		tagExistingObjects(context.Background(), api, "b", judged, false, report)
+		err := tagExistingError(report, nil)
+		if !allow {
+			require.Len(t, report.KeptObjects, 1)
+			k := report.KeptObjects[0]
+			assert.True(t, k.AllowOutsideTags, "%s", k.Reason)
+			assert.NotContains(t, k.Reason, "S3 denied listing", "another key's verdict decides it")
+			require.Error(t, err)
+			continue
+		}
+		assert.Equal(t, []string{key}, f.puts, "the flag tags it where it was judged")
+		assert.Zero(t, report.Failed, "%v", report.Failures)
+		assert.NoError(t, err)
 	}
 }

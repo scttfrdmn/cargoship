@@ -859,12 +859,14 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   it deletes; the error names the first such object, quoted. One no flag
   tags fails nothing, as no flag changes what is done with it, and neither
   does one already tagged, by hand once checked or with the flag: either
-  exited `1` every run, with nothing to clear it. Nor does one in the
-  naming upload's root under the prefix collapsed that S3 denies listing,
-  as it does a role whose `s3:ListBucket` reaches the prefix as typed
-  alone, which before v0.55.0 had such a copy said and left untagged, and
-  exited `0`; the flag tags it, reading the root as holding no manifest.
-  When none of the kept objects fails the run, they are summed up on stderr
+  exited `1` every run, with nothing to clear it. Nor does a resume's copy
+  in the naming upload's root under the prefix collapsed that S3 denies
+  listing, as it does a role whose `s3:ListBucket` reaches the prefix as
+  typed alone, which before v0.55.0 had such a copy said and left
+  untagged, and exited `0`. A direct file there still fails the run, as it
+  did before v0.55.0. The flag tags either, reading the root as holding no
+  manifest, and vouches for a denial at any key of an object, whether or
+  not it decided the object's verdict. When none of the kept objects fails the run, they are summed up on stderr
   as a warning, as a failing run's error sums them up. A resume's copy under the
   prefix with its `//`, `.` or `..` collapsed that no flag tags, as in a
   root that holds a manifest, is named in `kept_cleaned_copies`, as before

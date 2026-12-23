@@ -83,10 +83,14 @@ type keptObject struct {
 	// file the uploads name (#2126). manifestless is whether it is kept as
 	// in a root of the prefix's own that holds no manifest
 	// (tagManifestlessWithFlag), and denied whether as at another key whose
-	// tags S3 denied reading (tagDeniedWithFlag). quiet is whether it fails
-	// nothing, flag or not: S3 denied listing its root under the prefix
-	// cleaned (tagCleanedDeniedWithFlag, round 9, finding 1).
-	prior, copied, manifestless, denied, quiet bool
+	// tags S3 denied reading (tagDeniedWithFlag). vouch is whether S3 denied
+	// what judging it by any of its keys needs, whether or not that decided
+	// it, which the flag vouches for (dataObject.vouched, round 10, finding
+	// 1). quiet is whether it fails nothing, flag or not: it is a resume's
+	// copy, and S3 denied listing its root under the prefix cleaned
+	// (tagCleanedDeniedWithFlag, round 9, finding 1, and round 10, finding
+	// 2).
+	prior, copied, manifestless, denied, vouch, quiet bool
 }
 
 // at returns where S3 stores k's object.
@@ -105,14 +109,15 @@ type tagVerdict int
 const (
 	// tagIt tags it: in the roots of an upload whose manifest names it.
 	tagIt tagVerdict = iota
-	// tagCleanedDeniedWithFlag tags it only with --allow-outside-objects,
-	// and fails nothing without it: in the naming upload's root under the
-	// prefix cleaned, which S3 denied listing (judgeCleanedRoot, the #2777
-	// review, round 9, finding 1), as it does a role whose s3:ListBucket
-	// reaches the prefix as typed alone. Before v0.55.0 a resume's copy
-	// there was said and left untagged, and the run exited 0 (storedCopies),
-	// for exactly that role. Any other verdict a flag decides outranks it,
-	// and fails the run.
+	// tagCleanedDeniedWithFlag tags it only with --allow-outside-objects:
+	// in the naming upload's root under the prefix cleaned, which S3 denied
+	// listing (judgeCleanedRoot, the #2777 review, round 9, finding 1), as
+	// it does a role whose s3:ListBucket reaches the prefix as typed alone.
+	// Without the flag a resume's copy there fails nothing, as before
+	// v0.55.0 it was said and left untagged, and the run exited 0
+	// (storedCopies), for exactly that role; a direct file there fails the
+	// run, as tagDataObject's denied Holding failed it (round 10, finding
+	// 2). Any other verdict a flag decides outranks it, and fails the run.
 	tagCleanedDeniedWithFlag
 	// tagOutsideWithFlag tags it only with --allow-outside-objects: in no
 	// upload's root.
@@ -301,8 +306,9 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 		case k == nil:
 		case k.AllowOutsideTags && allowOutside:
 			outside = append(outside, k.at())
-			// Round 9, finding 1: the operator vouches for what S3 denied.
-			judged[i].vouched = k.denied
+			// Round 9, finding 1: the operator vouches for what S3 denied,
+			// at any key (round 10, finding 1).
+			judged[i].vouched = k.vouch
 		default:
 			judged[i].kept = k
 		}
@@ -327,6 +333,10 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 // own root was kept for its copy, and the copy named twice.
 func (j *tagJudge) judge(ctx context.Context, o dataObject, at string) *keptObject {
 	verdict, reason := j.judgeKey(ctx, o, at)
+	// Round 10, finding 1: a denial at any key, decisive or not, is what the
+	// flag vouches for (dataObject.vouched).
+	denial := func(v tagVerdict) bool { return v == tagDeniedWithFlag || v == tagCleanedDeniedWithFlag }
+	vouch := denial(verdict)
 	others := slices.Clone(o.alts)
 	if at != o.key {
 		others = append(others, o.key)
@@ -338,17 +348,20 @@ func (j *tagJudge) judge(ctx context.Context, o dataObject, at string) *keptObje
 		if key == at || inNamingRoots(j.roots, o, key) {
 			continue
 		}
-		if v, why := j.storedAt(ctx, o, key); v > verdict {
+		v, why := j.storedAt(ctx, o, key)
+		vouch = vouch || denial(v)
+		if v > verdict {
 			verdict, reason = v, why
 		}
 	}
 	if verdict == tagIt {
 		return nil
 	}
+	// Round 10, finding 2: only a resume's copy fails nothing for a denied
+	// listing of its root, as before v0.55.0.
 	k := &keptObject{Key: o.key, NamedBy: o.by, Reason: reason, AllowOutsideTags: verdict != neverTag,
 		prior: o.prior != "" && at == o.prior, copied: o.copyRoot != "", manifestless: verdict == tagManifestlessWithFlag,
-		denied: verdict == tagDeniedWithFlag || verdict == tagCleanedDeniedWithFlag,
-		quiet:  verdict == tagCleanedDeniedWithFlag}
+		denied: denial(verdict), vouch: vouch, quiet: verdict == tagCleanedDeniedWithFlag && o.copyRoot != ""}
 	if at != o.key {
 		k.StoredAt = at
 	}
@@ -571,11 +584,16 @@ func (j *tagJudge) judgeCleanedRoot(ctx context.Context, o dataObject, key, id, 
 	held, err := j.holding(ctx, keySpellings(j.prefix, key), naming...)
 	switch {
 	case manifest.IsAccessDenied(err):
-		// Round 9, finding 1: it fails nothing (tagCleanedDeniedWithFlag).
+		// Round 9, finding 1: a copy fails nothing (tagCleanedDeniedWithFlag),
+		// and a direct file fails the run, as before v0.55.0 (round 10,
+		// finding 2).
+		left := "It is left untagged, and fails nothing, as such a copy was before v0.55.0"
+		if o.copyRoot == "" {
+			left = "It is left untagged, and fails the run, as such a file did before v0.55.0"
+		}
 		return tagCleanedDeniedWithFlag, fmt.Sprintf("%s, and S3 denied listing a root it is in (%v), as it does a "+
 			"role whose s3:ListBucket reaches the prefix as typed alone, so whether another upload stores it can't "+
-			"be told. It is left untagged, and fails nothing, as such a copy was before v0.55.0. %s", where, err,
-			deniedListFlag)
+			"be told. %s. %s", where, err, left, deniedListFlag)
 	case err != nil:
 		return neverTag, fmt.Sprintf("can't check whether another upload stores it: %v", err)
 	case held != "":
@@ -779,9 +797,11 @@ const plantedVersions = "a version that names another upload's objects may have 
 // reason says, or with the flag, fails nothing, as it would on every run.
 // Both are still named.
 //
-// Round 9, finding 1: nor does one in the naming upload's root under the
-// prefix cleaned that S3 denied listing (keptObject.quiet), as a role
-// scoped to the prefix as typed is denied every such LIST.
+// Round 9, finding 1: nor does a resume's copy in the naming upload's root
+// under the prefix cleaned that S3 denied listing (keptObject.quiet), as a
+// role scoped to the prefix as typed is denied every such LIST, and such a
+// copy failed nothing before v0.55.0. A direct file there still fails the
+// run, as it did then (round 10, finding 2).
 func keptFails(k keptObject) bool {
 	return k.AllowOutsideTags && !k.AlreadyTagged && !k.quiet
 }

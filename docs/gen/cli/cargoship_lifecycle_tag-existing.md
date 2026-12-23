@@ -31,11 +31,13 @@ and named, with why, in the report and in --json's kept_objects, and the rest
 are tagged. The run then exits 1 if --allow-outside-objects would tag one of
 those kept that doesn't already carry the tag. One no flag tags fails
 nothing, as no flag changes what is done with it, and neither does one that
-already carries the tag, as one tagged by hand once checked does, nor one in
-the naming upload's root under the prefix with its // or . or .. collapsed
-that S3 denies listing, as it does a role whose s3:ListBucket reaches the
-prefix as typed alone. When none of those kept fails the run, they are
-summed up on stderr as a warning, as a failing run's error sums them up. A version
+already carries the tag, as one tagged by hand once checked does, nor a
+resume's copy in the naming upload's root under the prefix with its // or .
+or .. collapsed that S3 denies listing, as it does a role whose
+s3:ListBucket reaches the prefix as typed alone. A direct file there fails
+the run, as before v0.55.0, and the flag tags it. When none of those kept
+fails the run, they are summed up on stderr as a warning, as a failing
+run's error sums them up. A version
 that names another upload's objects may have been planted by anyone who may
 write under the prefix: find out who wrote the manifests that name a kept
 object before you tag it, or anything else, by hand. It lists no uploads/
