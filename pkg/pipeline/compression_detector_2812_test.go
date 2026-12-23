@@ -126,25 +126,42 @@ func TestArchiverStage_Process_OneGzipHeaderDoesNotDecideTheChunk(t *testing.T) 
 	}
 }
 
-// TestShouldCompress_AProbeThatPassesDecidesOnlyItsFile pins #2812 for the
-// #511 probe: a large unknown-extension file the probe found compressible
-// was cached by its extension, so a large incompressible one after it was
-// compressed unprobed.
-func TestShouldCompress_AProbeThatPassesDecidesOnlyItsFile(t *testing.T) {
+// TestShouldCompress_TheProbeIsCachedAsInV054 pins what #2812 keeps of
+// v0.54.0's cache for the #511 probe: once a file of an extension whose
+// magic bytes identify no format is judged compressible, no later file of
+// it is probed, so a large incompressible one after a compressible one is
+// compressed, a residual outside #2812; its magic bytes are still read. An
+// incompressible verdict isn't cached: each such file is probed until one
+// of the extension is judged compressible.
+func TestShouldCompress_TheProbeIsCachedAsInV054(t *testing.T) {
 	dir := t.TempDir()
+	write := func(name string, body []byte) string {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, body, 0o600))
+		return p
+	}
+	random := func() []byte {
+		buf := make([]byte, probeMinSize+1<<20)
+		_, err := rand.Read(buf)
+		require.NoError(t, err)
+		copy(buf, noMagicPrefix)
+		return buf
+	}
 	d := NewCompressionDetector()
-	zeros := filepath.Join(dir, "zeros.xyz")
-	require.NoError(t, os.WriteFile(zeros, make([]byte, probeMinSize+1<<20), 0o600))
-	should, reason := d.ShouldCompress(zeros, openForTest(zeros))
-	require.True(t, should, reason)
-
-	random := filepath.Join(dir, "random.xyz")
-	buf := make([]byte, probeMinSize+1<<20)
-	_, err := rand.Read(buf)
-	require.NoError(t, err)
-	copy(buf, noMagicPrefix)
-	require.NoError(t, os.WriteFile(random, buf, 0o600))
-	should, reason = d.ShouldCompress(random, openForTest(random))
-	assert.False(t, should, reason)
-	assert.Equal(t, "incompressible_probe", reason)
+	steps := []struct {
+		path   string
+		should bool
+		reason string
+	}{
+		{write("r1.xyz", random()), false, "incompressible_probe"},
+		{write("r2.xyz", random()), false, "incompressible_probe"},
+		{write("zeros.xyz", make([]byte, probeMinSize+1<<20)), true, "compressible"},
+		{write("r3.xyz", random()), true, "compressible"}, // the residual: unprobed, as in v0.54.0
+		{write("g.xyz", gzipped2812(t, string(plain2812(0)))), false, "already_compressed_magic:GZIP"},
+	}
+	for i, s := range steps {
+		should, reason := d.ShouldCompress(s.path, openForTest(s.path))
+		assert.Equal(t, s.should, should, "step %d (%s): %s", i, filepath.Base(s.path), reason)
+		assert.Equal(t, s.reason, reason, "step %d (%s)", i, filepath.Base(s.path))
+	}
 }
