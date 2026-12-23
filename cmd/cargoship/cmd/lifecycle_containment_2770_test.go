@@ -704,3 +704,35 @@ func TestJudgeTaggedOutside_KeepsARootedUploadsChunkAPlantNames(t *testing.T) {
 		})
 	}
 }
+
+// TestJudgeTaggedOutside_JudgesACopyByEveryUploadThatNamesItsFile pins the
+// #2777 review, round 4, finding 1: the copy a resume kept of a direct file
+// under the prefix cleaned took only the first naming upload as its own
+// (dataObject.by), as dataObjectKeys skipped it once seen. So under x//y,
+// with u2 incremental over u1 and read first, u1's file's copy, in u1's
+// root under x/y, was judged by u2's roots alone, kept as in another
+// dataset's, and a clean bucket exited 1. Every upload whose file it copies
+// names it now.
+func TestJudgeTaggedOutside_JudgesACopyByEveryUploadThatNamesItsFile(t *testing.T) {
+	const prefix = "x//y"
+	const file, copied = "x//y/uploads/u1/files/f.txt", "x/y/uploads/u1/files/f.txt"
+	u1 := directManifest2770(prefix, "u1", "uploads/u1/files/f.txt")
+	u2 := directManifest2770(prefix, "u2", "uploads/u1/files/f.txt", "uploads/u2/files/g.txt")
+	for _, ms := range [][]*manifest.Manifest{{u2, u1}, {u1, u2}} {
+		order := ms[0].UploadID + " first"
+		objects := dataObjectKeys(ms, prefix)
+		var copyObject *dataObject
+		for i := range objects {
+			if objects[i].key == copied {
+				copyObject = &objects[i]
+			}
+		}
+		require.NotNil(t, copyObject, "%s: the copy is among the objects", order)
+		assert.ElementsMatch(t, []string{"u1", "u2"}, copyObject.by, order)
+		f := &fakeTagging{tags: storedTags2770(file, copied, "x//y/uploads/u2/files/g.txt",
+			"x//y/uploads/u1/manifest.json.gz", "x//y/uploads/u2/manifest.json.gz")}
+		judged, outside := judgeTaggedOutside(context.Background(), f, "b", prefix, ms, nil, objects, false)
+		assert.Empty(t, outside, order)
+		assert.Empty(t, taggingKept(judged), "%s: nothing is kept", order)
+	}
+}

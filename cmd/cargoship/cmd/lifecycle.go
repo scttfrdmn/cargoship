@@ -984,10 +984,19 @@ func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObj
 			if i, found := named[k]; found && c != k {
 				objects[i].copy = c
 			}
+			// The #2777 review, round 4, finding 1: every upload whose file
+			// it copies names it, not only the first read.
+			if i, found := named[c]; found {
+				if !slices.Contains(objects[i].by, m.UploadID) {
+					objects[i].by = append(objects[i].by, m.UploadID)
+				}
+				continue
+			}
 			if seen[c] {
 				continue
 			}
 			seen[c] = true
+			named[c] = len(objects)
 			root, _ := cleanedFilesRootOf(readPrefix, c)
 			objects = append(objects, dataObject{key: c, cleaned: true, copyRoot: root, nested: nested,
 				by: []string{m.UploadID}})
