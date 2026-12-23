@@ -95,10 +95,12 @@ func TestTagExisting_TagsTheRestWhenAManifestCantBeRead(t *testing.T) {
 // prefix whose root holds no manifest was tagged as a pruned ancestor's,
 // with no flag, so a manifest planted while an upload is storing, before it
 // saves its first manifest (#1691), had that upload's chunk tagged. It is
-// kept now, unless a manifest that names it records a compaction; the rest
-// are tagged, and the run exits 1. Round 3: --allow-outside-objects tags it,
-// as the operator vouches with it that nothing is storing to the prefix,
-// which the reason says.
+// kept now; the rest are tagged, and the run exits 1. Round 3:
+// --allow-outside-objects tags it, as the operator vouches with it that
+// nothing is storing to the prefix, which the reason says. Round 4, finding
+// 2: a manifest that names it recording a compaction tagged it with no flag,
+// and a planter writes that record as it writes the keys, so a plant at
+// uploads/<id>/ claiming one had the chunk tagged. It is kept as any other.
 func TestTagExisting_KeepsTheChunkOfAnUploadStillStoring(t *testing.T) {
 	const line = "cargoship-test 2777 tag-existing storing .........................\n"
 	e := newUploadEmulator(t)
@@ -112,20 +114,28 @@ func TestTagExisting_KeepsTheChunkOfAnUploadStillStoring(t *testing.T) {
 	victim := prefix + "/uploads/" + storing + "/shard-0/chunk-0.tar.zst"
 	e.putObject(t, victim, "cargoship-test 2777: a chunk of an upload still storing, which has saved no manifest yet\n")
 	nameAnotherChunk2777(m, "uploads/"+storing+"/shard-0/chunk-0.tar.zst")
-	e.storeManifest2777(t, m)
 
-	for _, args := range [][]string{{"--dry-run"}, nil} {
-		out, err := e.tagExisting(t, prefix, args...)
-		t.Log(out)
-		require.Error(t, err, "%v:\n%s", args, out)
-		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
-		assert.Empty(t, e.tags(t, victim)[lifecycle.ChunkTagKey], "%v: the storing upload's chunk must not be tagged:\n%s",
-			args, out)
-		assert.Contains(t, out, "holds no manifest", "%v", args)
-		assert.Contains(t, out, "an upload still storing", "%v", args)
-		assert.ErrorContains(t, err, "the first \"s3://"+e.bucket+"/"+victim+"\"", "%v", args)
-		assert.ErrorContains(t, err, "--allow-outside-objects tags it: with it you vouch that nothing is storing to the "+
-			"prefix", "%v", args)
+	for _, compaction := range []bool{false, true} {
+		m.Compaction = nil
+		if compaction {
+			m.Compaction = &manifest.CompactionRecord{CargoshipVersion: "0.55.0"}
+		}
+		e.storeManifest2777(t, m)
+		for _, args := range [][]string{{"--dry-run"}, nil} {
+			out, err := e.tagExisting(t, prefix, args...)
+			t.Log(out)
+			require.Error(t, err, "compaction %v, %v:\n%s", compaction, args, out)
+			assert.Equal(t, ExitError, ExitCode(err), "compaction %v, %v: %v", compaction, args, err)
+			assert.Empty(t, e.tags(t, victim)[lifecycle.ChunkTagKey],
+				"compaction %v, %v: the storing upload's chunk must not be tagged:\n%s", compaction, args, out)
+			assert.Contains(t, out, "holds no manifest", "compaction %v, %v", compaction, args)
+			assert.Contains(t, out, "an upload still storing", "compaction %v, %v", compaction, args)
+			assert.ErrorContains(t, err, "the first \"s3://"+e.bucket+"/"+victim+"\"", "compaction %v, %v", compaction, args)
+			assert.ErrorContains(t, err, "--allow-outside-objects tags it: with it you vouch that nothing is storing to the "+
+				"prefix", "compaction %v, %v", compaction, args)
+			assert.ErrorContains(t, err, "a fleet writer", "compaction %v, %v: the reason says who mustn't pass it",
+				compaction, args)
+		}
 	}
 	for _, o := range dataObjectKeys([]*manifest.Manifest{m}, prefix) {
 		if o.key != victim {
@@ -137,15 +147,17 @@ func TestTagExisting_KeepsTheChunkOfAnUploadStillStoring(t *testing.T) {
 	assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, victim)[lifecycle.ChunkTagKey], "the flag tags it:\n%s", out)
 }
 
-// TestTagExisting_TagsAnOldCompactionsObjectsOnlyWithTheFlag pins the #2777
+// TestTagExisting_TagsACompactionsAncestorsOnlyWithTheFlag pins the #2777
 // review, round 3: a version a prune before v0.55.0 compacted records no
 // compaction in its manifest, only in the backup that prune keeps beside it,
 // so with that backup gone its pruned ancestors' chunks, in their roots,
 // which hold no manifest, were kept whatever the flags, and every run exited
 // 1. They are kept without --allow-outside-objects, which the reason names
 // with what it vouches for, that nothing is storing to the prefix, and
-// tagged with it.
-func TestTagExisting_TagsAnOldCompactionsObjectsOnlyWithTheFlag(t *testing.T) {
+// tagged with it. Round 4, finding 2: so are those of a version that records
+// its compaction, which v0.54.0 tagged with no flag, as a planted manifest
+// can claim one.
+func TestTagExisting_TagsACompactionsAncestorsOnlyWithTheFlag(t *testing.T) {
 	const line = "cargoship-test 2777 tag-existing old compaction ..................\n"
 	e := newUploadEmulator(t)
 	const prefix = "oldprune2777"
@@ -162,18 +174,6 @@ func TestTagExisting_TagsAnOldCompactionsObjectsOnlyWithTheFlag(t *testing.T) {
 	require.Len(t, ms, 1, "prune compacted the chain into one version")
 	m := ms[0]
 	require.NotNil(t, m.Compaction, "prune records the compaction")
-
-	// As a prune before v0.55.0 left it, with its backup deleted since.
-	m.Compaction = nil
-	e.storeManifest2777(t, m)
-	backups := 0
-	for _, k := range e.keys(t, prefix+"/uploads/"+m.UploadID) {
-		if strings.HasSuffix(k, manifest.CompactionBackupSuffix) {
-			e.deleteKeys(t, k)
-			backups++
-		}
-	}
-	require.Positive(t, backups, "prune keeps a backup beside the version it compacts")
 	var ancestors []string
 	objects := dataObjectKeys([]*manifest.Manifest{m}, prefix)
 	for _, o := range objects {
@@ -183,18 +183,37 @@ func TestTagExisting_TagsAnOldCompactionsObjectsOnlyWithTheFlag(t *testing.T) {
 	}
 	require.NotEmpty(t, ancestors, "the compacted version names its pruned ancestor's chunks in their roots")
 
-	for _, args := range [][]string{{"--dry-run"}, nil} {
-		out, err := e.tagExisting(t, prefix, args...)
-		t.Log(out)
-		require.Error(t, err, "%v:\n%s", args, out)
-		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
-		assert.ErrorContains(t, err, "kept untagged", "%v", args)
-		assert.ErrorContains(t, err, "--allow-outside-objects", "%v", args)
-		assert.ErrorContains(t, err, "nothing is storing to the prefix", "%v: the reason says what the flag vouches for", args)
-		for _, k := range ancestors {
-			assert.Empty(t, e.tags(t, k)[lifecycle.ChunkTagKey], "%v: %s must not be tagged without the flag", args, k)
+	untagged := func(what string) {
+		t.Helper()
+		for _, args := range [][]string{{"--dry-run"}, nil} {
+			out, err := e.tagExisting(t, prefix, args...)
+			t.Log(out)
+			require.Error(t, err, "%s, %v:\n%s", what, args, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%s, %v: %v", what, args, err)
+			assert.ErrorContains(t, err, "kept untagged", "%s, %v", what, args)
+			assert.ErrorContains(t, err, "--allow-outside-objects", "%s, %v", what, args)
+			assert.ErrorContains(t, err, "nothing is storing to the prefix", "%s, %v: the reason says what the flag vouches for",
+				what, args)
+			for _, k := range ancestors {
+				assert.Empty(t, e.tags(t, k)[lifecycle.ChunkTagKey], "%s, %v: %s must not be tagged without the flag", what, args, k)
+			}
 		}
 	}
+	untagged("a compaction it records")
+
+	// As a prune before v0.55.0 left it, with its backup deleted since.
+	m.Compaction = nil
+	e.storeManifest2777(t, m)
+	untagged("a compaction its backup records")
+	backups := 0
+	for _, k := range e.keys(t, prefix+"/uploads/"+m.UploadID) {
+		if strings.HasSuffix(k, manifest.CompactionBackupSuffix) {
+			e.deleteKeys(t, k)
+			backups++
+		}
+	}
+	require.Positive(t, backups, "prune keeps a backup beside the version it compacts")
+	untagged("a compaction whose backup is gone")
 	out, err = e.tagExisting(t, prefix, "--allow-outside-objects")
 	require.NoError(t, err, out)
 	for _, o := range objects {

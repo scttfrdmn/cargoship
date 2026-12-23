@@ -55,15 +55,22 @@ func chunkedManifest2770(prefix, id string, keys ...string) *manifest.Manifest {
 	return m
 }
 
+// manifestlessReason2777 is how the reason tag-existing keeps an object in
+// a root of the prefix's own that holds no manifest starts (judgeOwnRoot),
+// a compaction recorded or not (the #2777 review, round 4, finding 2).
+const manifestlessReason2777 = "its root, s3://b/p/uploads/u1/, holds no manifest: it may be the chunk of an upload " +
+	"still storing"
+
 // TestJudgeTaggedOutside pins #2770: tag-existing judges, before it tags
 // anything, each object the manifests name that it would tag outside the
 // roots of the uploads whose manifests it read, where S3 stores it. The
 // #2777 review, round 2: each on its own. One in no upload's root, or
 // another upload's, is kept, and the rest are tagged; with
 // --allow-outside-objects the first is tagged and named, and the other kept.
-// One in the root of an upload of the prefix that holds no manifest is a
-// pruned version's, and tagged, only when a manifest that names it records
-// a compaction (finding 2); otherwise only the flag tags it (round 3). One
+// One in the root of an upload of the prefix that holds no manifest is
+// tagged only with the flag (round 3), a compaction recorded or not (round
+// 4, finding 2): a planted manifest can claim one, so it may be the chunk of
+// an upload still storing, not a pruned ancestor's. One
 // in the root of an upload whose manifest can't be read is kept (finding 1),
 // and so is one in an upload's root of another dataset's tree, whatever S3
 // lets it list (round 3). One that already carries the tag is judged as any
@@ -93,17 +100,24 @@ func TestJudgeTaggedOutside(t *testing.T) {
 	}{
 		{name: "inside the roots", ms: []*manifest.Manifest{m("u1", "uploads/u1/shard-0/chunk-0.tar.zst")},
 			stored: storedTags2770(pruned)},
-		{name: "a root that holds no manifest, named by a version that records no compaction",
+		{name: "a root that holds no manifest",
 			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")}, stored: storedTags2770(pruned),
-			kept:        map[string]string{pruned: "its root, s3://b/p/uploads/u1/, holds no manifest, and no manifest that names it records a compaction"},
+			kept:        map[string]string{pruned: manifestlessReason2777},
 			outsideKept: []string{pruned}},
-		{name: "a pruned version's root, named by a compaction",
-			ms: []*manifest.Manifest{compaction(m("u2", "uploads/u1/shard-0/chunk-0.tar.zst"))}, stored: storedTags2770(pruned)},
-		{name: "a pruned version's root, named by a compaction a prune before v0.55.0 stored",
-			ms:     []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
-			stored: storedTags2770(pruned, "p/uploads/u2/manifest.json.gz"+manifest.CompactionBackupSuffix)},
+		{name: "a root that holds no manifest, named by a version that records a compaction",
+			ms: []*manifest.Manifest{compaction(m("u2", "uploads/u1/shard-0/chunk-0.tar.zst"))}, stored: storedTags2770(pruned),
+			kept:        map[string]string{pruned: manifestlessReason2777},
+			outsideKept: []string{pruned}},
+		{name: "a root that holds no manifest, named by a version with a compaction's backup",
+			ms:          []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
+			stored:      storedTags2770(pruned, "p/uploads/u2/manifest.json.gz"+manifest.CompactionBackupSuffix),
+			kept:        map[string]string{pruned: manifestlessReason2777},
+			outsideKept: []string{pruned}},
 		{name: "a root that holds no manifest, with the flag", allow: true,
 			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")}, stored: storedTags2770(pruned),
+			outside: []string{pruned}},
+		{name: "a root that holds no manifest, named by a version that records a compaction, with the flag", allow: true,
+			ms: []*manifest.Manifest{compaction(m("u2", "uploads/u1/shard-0/chunk-0.tar.zst"))}, stored: storedTags2770(pruned),
 			outside: []string{pruned}},
 		{name: "the root of an upload whose manifest can't be read",
 			ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")}, unreadable: []string{"u1"},
@@ -305,7 +319,9 @@ func TestJudgeTaggedOutside_JudgesCleanedObjectsAndCopies(t *testing.T) {
 // only in the root of an upload whose manifest names it. An incremental
 // chain's chunk in an earlier version's root, which that version names, and
 // a pruned version's chunk in its root, which holds no manifest, named by a
-// compaction, are tagged as before.
+// compaction, are tagged as before. The #2777 review, round 4, finding 2: the
+// last is tagged only with --allow-outside-objects, as a planted manifest can
+// claim a compaction.
 func TestJudgeTaggedOutside_JudgesByTheNamingUploadsRoots(t *testing.T) {
 	m := func(id string, keys ...string) *manifest.Manifest { return chunkedManifest2770("p", id, keys...) }
 	compacted := m("v3", "uploads/v0/shard-0/chunk-0.tar.zst", "uploads/v3/shard-0/chunk-0.tar.zst")
@@ -314,21 +330,25 @@ func TestJudgeTaggedOutside_JudgesByTheNamingUploadsRoots(t *testing.T) {
 		name   string
 		ms     []*manifest.Manifest
 		stored map[string]map[string]string
-		kept   string
+		// kept is the key of the one object kept, by named by, why.
+		kept, by, why string
 	}{
 		{name: "an orphan in another upload's root",
 			ms: []*manifest.Manifest{m("u1", "uploads/u1/shard-0/chunk-0.tar.zst"),
 				m("u2", "uploads/u2/shard-0/chunk-0.tar.zst", "uploads/u1/shard-0/chunk-orphan.tar.zst")},
 			stored: storedTags2770("p/uploads/u1/manifest.json.gz", "p/uploads/u1/shard-0/chunk-0.tar.zst",
 				"p/uploads/u1/shard-0/chunk-orphan.tar.zst", "p/uploads/u2/manifest.json.gz", "p/uploads/u2/shard-0/chunk-0.tar.zst"),
-			kept: "p/uploads/u1/shard-0/chunk-orphan.tar.zst"},
+			kept: "p/uploads/u1/shard-0/chunk-orphan.tar.zst", by: "u2",
+			why: "the object there may be another upload's (one is stored at p/uploads/u1/)"},
 		{name: "an incremental chain's chunk in an earlier version's root",
 			ms: []*manifest.Manifest{m("v1", "uploads/v1/shard-0/chunk-0.tar.zst"),
 				m("v2", "uploads/v1/shard-0/chunk-0.tar.zst", "uploads/v2/shard-0/chunk-0.tar.zst")},
 			stored: storedTags2770("p/uploads/v1/manifest.json.gz", "p/uploads/v1/shard-0/chunk-0.tar.zst",
 				"p/uploads/v2/manifest.json.gz", "p/uploads/v2/shard-0/chunk-0.tar.zst")},
 		{name: "a pruned version's chunk", ms: []*manifest.Manifest{compacted},
-			stored: storedTags2770("p/uploads/v0/shard-0/chunk-0.tar.zst", "p/uploads/v3/manifest.json.gz", "p/uploads/v3/shard-0/chunk-0.tar.zst")},
+			stored: storedTags2770("p/uploads/v0/shard-0/chunk-0.tar.zst", "p/uploads/v3/manifest.json.gz", "p/uploads/v3/shard-0/chunk-0.tar.zst"),
+			kept:   "p/uploads/v0/shard-0/chunk-0.tar.zst", by: "v3",
+			why: "its root, s3://b/p/uploads/v0/, holds no manifest: it may be the chunk of an upload still storing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeTagging{tags: tc.stored}
@@ -340,8 +360,8 @@ func TestJudgeTaggedOutside_JudgesByTheNamingUploadsRoots(t *testing.T) {
 			}
 			require.Len(t, kept, 1, "%v", kept)
 			require.Contains(t, kept, tc.kept)
-			assert.Equal(t, []string{"u2"}, kept[tc.kept].NamedBy)
-			assert.Equal(t, "the object there may be another upload's (one is stored at p/uploads/u1/)", kept[tc.kept].Reason)
+			assert.Equal(t, []string{tc.by}, kept[tc.kept].NamedBy)
+			assert.True(t, strings.HasPrefix(kept[tc.kept].Reason, tc.why), "%s", kept[tc.kept].Reason)
 		})
 	}
 }

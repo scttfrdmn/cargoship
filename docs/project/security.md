@@ -837,24 +837,20 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     where a release before v0.44.0 stored the uploads of `s3://b//p`, their
     manifests included, only while no manifest is stored there: a version
     planted at a genuine rooted upload's ID that records `/p` is read from
-    the prefix, not from there. And one in the `uploads/<id>/` of
-    another upload under the prefix whose root holds no manifest when a
-    manifest that names it records that a prune compacted it (its compaction
-    record, or the backup a prune before v0.55.0 keeps beside it), as such a
-    version names its pruned ancestors' objects in their roots. A compaction
-    record is in the manifest, so a planted manifest can claim one as it can
-    claim any key: the check keeps a plain plant off an upload still storing,
-    not one written to pass it.
+    the prefix, not from there.
   - **Tagged only with `--allow-outside-objects`.** An object none of whose
     keys is in any upload's root, in any spelling, as a direct upload before
     v0.31.0 stored each file at `<prefix>/<path>`, and a `balance --execute`
     of a release from v0.42.0 to v0.51.1 in a bucket named `uploads` stored
     the chunks it made; and one in such a root under the prefix that holds no
-    manifest, named by no manifest that records a compaction: an upload still
-    storing has saved none yet, and a version a prune before v0.55.0
-    compacted, whose backup is gone, names its pruned ancestors' objects
-    there. Check first that the manifests are genuine: with the flag you also
-    vouch that nothing is storing to the prefix.
+    manifest: an upload still storing has saved none yet, and a version
+    `dataset prune` compacted names its pruned ancestors' objects there. A
+    compaction is recorded in the manifest, or in the backup beside it, which
+    a planter writes as it writes the keys, so a recorded one tags nothing
+    without the flag: a plant claiming one had an upload's chunks tagged
+    while it was still storing. Check first that the manifests are genuine:
+    with the flag you also vouch that nothing is storing to the prefix, so
+    don't pass it while a fleet writer stores to the prefix.
   - **Never tagged.** An object in the root of an upload under the prefix
     whose manifest can't be read, or that holds another upload's manifest,
     final or partial; and one in the root of an upload in another dataset's

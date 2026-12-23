@@ -163,9 +163,10 @@ func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) 
 }
 
 // TestTagExisting_TagsAChainsAndACompactedVersionsObjects pins what #2777
-// review, 2 keeps: a sync chain's versions, and a version prune compacted,
-// which names its pruned ancestors' chunks in their roots, which hold no
-// manifest, are tagged with no flag.
+// review, 2 keeps: a sync chain's versions are tagged with no flag. A
+// version prune compacted names its pruned ancestors' chunks in their roots,
+// which hold no manifest: round 4, finding 2, those are tagged only with
+// --allow-outside-objects, as a planted manifest can claim a compaction.
 func TestTagExisting_TagsAChainsAndACompactedVersionsObjects(t *testing.T) {
 	const line = "cargoship-test 2777 tag-existing chain ..........................\n"
 	e := newUploadEmulator(t)
@@ -177,9 +178,9 @@ func TestTagExisting_TagsAChainsAndACompactedVersionsObjects(t *testing.T) {
 	ms := e.manifestsUnder(t, prefix)
 	require.Len(t, ms, 2)
 
-	tagged := func(what string, across bool) {
+	tagged := func(what string, across bool, args ...string) {
 		t.Helper()
-		out, err := e.tagExisting(t, prefix)
+		out, err := e.tagExisting(t, prefix, args...)
 		require.NoError(t, err, "%s:\n%s", what, out)
 		another := false
 		for _, m := range e.manifestsUnder(t, prefix) {
@@ -199,5 +200,8 @@ func TestTagExisting_TagsAChainsAndACompactedVersionsObjects(t *testing.T) {
 		"--keep-last", "1", "--region", testRegion, "--force")
 	require.NoError(t, err, out)
 	require.Len(t, e.manifestsUnder(t, prefix), 1, "prune compacted the chain into one version")
-	tagged("the compacted version", true)
+	out, err = e.tagExisting(t, prefix)
+	require.Error(t, err, out)
+	assert.ErrorContains(t, err, "holds no manifest: it may be the chunk of an upload still storing")
+	tagged("the compacted version", true, "--allow-outside-objects")
 }
