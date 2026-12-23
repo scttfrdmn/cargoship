@@ -27,6 +27,7 @@ package termsafe
 
 import (
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"unicode"
@@ -65,11 +66,17 @@ func Line(s string) string {
 // however the bytes are split across Writes, the Writer writes what String
 // returns for all of them, once Flush has written what it still holds: a
 // UTF-8 character, or a JSON document, cut by a buffer's boundary is written
-// whole. A Writer passed to it is returned as it is. It may be written from
-// several goroutines at once.
+// whole. A Writer passed to it is returned as it is, and so is the one
+// Writer of a file Filter was given. It may be written from several
+// goroutines at once.
 func Writer(w io.Writer) io.Writer {
 	if _, ok := w.(*writer); ok {
 		return w
+	}
+	if f, ok := w.(*os.File); ok {
+		if s, ok := filtered.Load(f); ok {
+			return s.(*writer)
+		}
 	}
 	return &writer{w: w}
 }

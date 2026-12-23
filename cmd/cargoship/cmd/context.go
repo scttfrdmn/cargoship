@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/context"
 )
 
@@ -77,7 +78,7 @@ func newContextManager(cmd *cobra.Command) (*context.Manager, error) {
 // printOverride says that --context set the context, when it did.
 func printOverride(manager *context.Manager) {
 	if manager.Overridden() {
-		fmt.Printf("   (set by --context for this command only; the stored context is %s)\n", manager.Stored())
+		termsafe.Printf("   (set by --context for this command only; the stored context is %s)\n", manager.Stored())
 	}
 }
 
@@ -89,7 +90,7 @@ func showCurrentContext(cmd *cobra.Command, args []string) error {
 	}
 
 	currentCtx := manager.Current()
-	fmt.Printf("Current context: %s\n", currentCtx)
+	termsafe.Printf("Current context: %s\n", currentCtx)
 	printOverride(manager)
 
 	return nil
@@ -175,7 +176,7 @@ func switchContext(cmd *cobra.Command, args []string) error {
 	currentCtx := manager.Current()
 
 	if currentCtx == targetContext {
-		fmt.Printf("Already in %s context\n", targetContext)
+		termsafe.Printf("Already in %s context\n", targetContext)
 		return nil
 	}
 
@@ -184,8 +185,8 @@ func switchContext(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to switch context: %w", err)
 	}
 
-	fmt.Printf("Switched from %s to %s context\n", currentCtx, targetContext)
-	fmt.Printf("Description: %s\n", context.FormatContext(targetContext))
+	termsafe.Printf("Switched from %s to %s context\n", currentCtx, targetContext)
+	termsafe.Printf("Description: %s\n", context.FormatContext(targetContext))
 
 	// Show helpful tips for the new context
 	showContextTips(targetContext)
@@ -203,7 +204,7 @@ func listContexts(cmd *cobra.Command, args []string) error {
 	currentCtx := manager.Current()
 	contexts := context.GetAvailableContexts()
 
-	fmt.Println("Available execution contexts:")
+	termsafe.Println("Available execution contexts:")
 
 	for _, ctx := range contexts {
 		prefix := "  "
@@ -211,10 +212,10 @@ func listContexts(cmd *cobra.Command, args []string) error {
 			prefix = "* " // Mark current context
 		}
 
-		fmt.Printf("%s%s - %s\n", prefix, ctx, context.FormatContext(ctx))
+		termsafe.Printf("%s%s - %s\n", prefix, ctx, context.FormatContext(ctx))
 	}
 
-	fmt.Printf("\nCurrent context: %s\n", currentCtx)
+	termsafe.Printf("\nCurrent context: %s\n", currentCtx)
 	printOverride(manager)
 	return nil
 }
@@ -233,30 +234,30 @@ func showContextDetails(cmd *cobra.Command, args []string) error {
 	}
 
 	currentCtx := manager.Current()
-	fmt.Printf("Context Details:\n")
-	fmt.Printf("  Current:     %s\n", currentCtx)
+	termsafe.Printf("Context Details:\n")
+	termsafe.Printf("  Current:     %s\n", currentCtx)
 	if manager.Overridden() {
-		fmt.Printf("  Stored:      %s (--context sets the current one for this command only)\n", info.Current)
+		termsafe.Printf("  Stored:      %s (--context sets the current one for this command only)\n", info.Current)
 	}
-	fmt.Printf("  Description: %s\n", context.FormatContext(currentCtx))
-	fmt.Printf("  Last Used:   %s\n", info.LastUsed.Format("2006-01-02 15:04:05"))
-	fmt.Printf("  Version:     %s\n", info.Version)
+	termsafe.Printf("  Description: %s\n", context.FormatContext(currentCtx))
+	termsafe.Printf("  Last Used:   %s\n", info.LastUsed.Format("2006-01-02 15:04:05"))
+	termsafe.Printf("  Version:     %s\n", info.Version)
 
 	if info.WorkingDir != "" {
-		fmt.Printf("  Working Dir: %s\n", info.WorkingDir)
+		termsafe.Printf("  Working Dir: %s\n", info.WorkingDir)
 	}
 
 	endpoint := manager.GetEndpoint()
 	if endpoint != "" {
-		fmt.Printf("  Endpoint:    %s\n", endpoint)
+		termsafe.Printf("  Endpoint:    %s\n", endpoint)
 	}
 
-	fmt.Printf("  Config File: %s\n", manager.GetContextFile())
+	termsafe.Printf("  Config File: %s\n", manager.GetContextFile())
 
 	if manager.IsFirstRun() {
-		fmt.Printf("  Status:      First run (context will be created)\n")
+		termsafe.Printf("  Status:      First run (context will be created)\n")
 	} else {
-		fmt.Printf("  Status:      Context file exists\n")
+		termsafe.Printf("  Status:      Context file exists\n")
 	}
 
 	return nil
@@ -273,8 +274,8 @@ func resetContext(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to reset context: %w", err)
 	}
 
-	fmt.Printf("Reset context from %s to local (default)\n", currentCtx)
-	fmt.Printf("Context cache file removed: %s\n", manager.GetContextFile())
+	termsafe.Printf("Reset context from %s to local (default)\n", currentCtx)
+	termsafe.Printf("Context cache file removed: %s\n", manager.GetContextFile())
 
 	return nil
 }
@@ -290,18 +291,18 @@ func formatContextList(contexts []context.ExecutionContext) string {
 
 // showContextTips provides helpful tips for the newly switched context
 func showContextTips(ctx context.ExecutionContext) {
-	fmt.Println()
+	termsafe.Println()
 
 	switch ctx {
 	case context.ContextLocal:
-		fmt.Println("💡 Local context tips:")
-		fmt.Println("   cargoship create upload /path/to/data")
-		fmt.Println("   cargoship analyze /path/to/data")
+		termsafe.Println("💡 Local context tips:")
+		termsafe.Println("   cargoship create upload /path/to/data")
+		termsafe.Println("   cargoship analyze /path/to/data")
 
 	case context.ContextREPL:
-		fmt.Println("💡 REPL context tips:")
-		fmt.Println("   cargoship shell  # Start interactive session")
-		fmt.Println("   Use tab completion and help commands")
-		fmt.Println("   Type 'exit' to leave interactive mode")
+		termsafe.Println("💡 REPL context tips:")
+		termsafe.Println("   cargoship shell  # Start interactive session")
+		termsafe.Println("   Use tab completion and help commands")
+		termsafe.Println("   Type 'exit' to leave interactive mode")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/olekukonko/tablewriter"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/compression"
 )
 
@@ -194,10 +195,10 @@ func generateTestData(size int64, dataType string) ([]byte, error) {
 }
 
 func outputBenchmarkTable(results []compression.CompressionResult, originalSize int64) error {
-	fmt.Printf("📈 Compression Benchmark Results\n")
-	fmt.Printf("   Original size: %s\n\n", formatBytes(originalSize))
+	termsafe.Printf("📈 Compression Benchmark Results\n")
+	termsafe.Printf("   Original size: %s\n\n", formatBytes(originalSize))
 
-	table := tablewriter.NewWriter(os.Stdout)
+	table := tablewriter.NewWriter(termsafe.Stdout())
 	table.Header(
 		"Algorithm",
 		"Level",
@@ -234,16 +235,16 @@ func outputBenchmarkTable(results []compression.CompressionResult, originalSize 
 	_ = table.Render()
 
 	// Show recommendations
-	fmt.Printf("\n🎯 Recommendations:\n")
-	fmt.Printf("   Best Overall: %s (level %d) - %.2fx compression in %.3fms\n",
+	termsafe.Printf("\n🎯 Recommendations:\n")
+	termsafe.Printf("   Best Overall: %s (level %d) - %.2fx compression in %.3fms\n",
 		best.Algorithm, best.Level, best.CompressionRatio, compressionMillis(best))
 
 	fastest := findFastestAlgorithm(results)
-	fmt.Printf("   Fastest: %s (level %d) - %.1f MB/s\n",
+	termsafe.Printf("   Fastest: %s (level %d) - %.1f MB/s\n",
 		fastest.Algorithm, fastest.Level, fastest.Throughput)
 
 	bestRatio := findBestRatioAlgorithm(results)
-	fmt.Printf("   Best Compression: %s (level %d) - %.2fx ratio\n",
+	termsafe.Printf("   Best Compression: %s (level %d) - %.2fx ratio\n",
 		bestRatio.Algorithm, bestRatio.Level, bestRatio.CompressionRatio)
 
 	return nil
@@ -260,7 +261,7 @@ func outputBenchmarkJSON(results []compression.CompressionResult) error {
 		},
 	}
 
-	encoder := json.NewEncoder(os.Stdout)
+	encoder := json.NewEncoder(termsafe.Stdout())
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(output)
 }

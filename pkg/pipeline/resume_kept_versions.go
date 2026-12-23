@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"os"
 	"path"
 	"slices"
 	"sort"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -292,7 +292,7 @@ func refuseNamedResume(ctx context.Context, config *PipelineConfig, names otherN
 					"is stored it reads those manifests again, and keeps each object it would remove that one names, " +
 					"or, if they still can't all be read, each one, which the budget counts"
 			}
-			fmt.Fprintf(os.Stderr, "⚠️  Could not read the manifests stored under s3://%s/%s to check that none names an "+
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not read the manifests stored under s3://%s/%s to check that none names an "+
 				"object stored under upload %s (%v). A version `cargoship dataset prune` compacted names the objects of the "+
 				"versions it removed; if one names this upload's, %s\n", b, manifest.UploadsPrefix(prefix), id, err, then)
 			return nil
@@ -414,7 +414,7 @@ func refuseOtherSpelling(ctx context.Context, config *PipelineConfig) error {
 		if len(denied) == 0 {
 			return
 		}
-		fmt.Fprintf(os.Stderr, "⚠️  Could not check whether upload %s is stored under %s, %s of this prefix (%v). If "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not check whether upload %s is stored under %s, %s of this prefix (%v). If "+
 			"it is, resuming it here can store this run's files over its files\n", id, strings.Join(denied, " or "),
 			plural(len(denied), "another spelling", "other spellings"), deniedErr)
 	}()
@@ -519,7 +519,7 @@ func (p *Pipeline) keptNamed(ctx context.Context, objs []sweptObject, names othe
 		if len(objs) == 1 {
 			stays, them = "It stays", "it"
 		}
-		fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) a stopped %s may have left under s3://%s/%s: the manifests of the "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept %d %s (%s) a stopped %s may have left under s3://%s/%s: the manifests of the "+
 			"uploads under s3://%s/%s couldn't all be read to check that none names %s (%v), and a version `cargoship "+
 			"dataset prune` compacted names the objects of the versions it removed. %s billed; the budget counts %s, "+
 			"as it counts an object the resume couldn't delete: %s\n", len(objs), plural(len(objs), "object", "objects"),
@@ -564,7 +564,7 @@ func (p *Pipeline) keptNamed(ctx context.Context, objs []sweptObject, names othe
 	if len(by) > 1 {
 		whose = "their"
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) under s3://%s/%s that this upload's manifest doesn't name: %s %s %s %s, "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept %d %s (%s) under s3://%s/%s that this upload's manifest doesn't name: %s %s %s %s, "+
 		"so %s %s %s data, not what a stopped %s left (#2381). An upload whose manifest `cargoship dataset prune` "+
 		"removed keeps the objects a later version reads, and a resume under its ID finds them in its root. Leave %s: "+
 		"%s\n", len(kept), plural(len(kept), "object", "objects"), sweptBytes(bytes), b, roots[0],
@@ -639,7 +639,7 @@ func (p *Pipeline) keptReplaced(ctx context.Context, keys []string, left map[str
 		stays, them, they, are = "It stays", "it", "it", "is"
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "⚠️  Kept %d stored %s (%s) this resume left out of the manifest: the manifests of the "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept %d stored %s (%s) this resume left out of the manifest: the manifests of the "+
 			"uploads under s3://%s/%s couldn't all be read to check that none names %s (%v), and a version `cargoship "+
 			"dataset prune` compacted names the objects of the versions it removed. %s billed; the budget counts %s, "+
 			"as it counts an object the resume couldn't delete: %s\n", len(kept), plural(len(kept), "object", "objects"),
@@ -652,7 +652,7 @@ func (p *Pipeline) keptReplaced(ctx context.Context, keys []string, left map[str
 	if len(by) > 1 {
 		whose = "their"
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  Kept %d stored %s (%s) this resume left out of the manifest: %s %s %s %s, so %s %s %s "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept %d stored %s (%s) this resume left out of the manifest: %s %s %s %s, so %s %s %s "+
 		"data (#2381). An upload whose manifest `cargoship dataset prune` removed keeps the objects a later version "+
 		"reads, and a resume under its ID finds them in its root. Leave %s: %s\n", len(kept),
 		plural(len(kept), "object", "objects"), sweptBytes(bytes), plural(len(by), "upload", "uploads"),

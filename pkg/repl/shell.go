@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/context"
 )
 
@@ -76,7 +77,7 @@ func (s *Shell) readLoop(in io.Reader) error {
 
 	for s.running {
 		// Show prompt
-		fmt.Print(s.getPrompt())
+		termsafe.Print(s.getPrompt())
 
 		// Read input
 		if !scanner.Scan() {
@@ -131,7 +132,7 @@ func (s *Shell) getPrompt() string {
 
 // showWelcome displays the welcome message
 func (s *Shell) showWelcome() {
-	fmt.Print(`
+	termsafe.Print(`
 🚢 CargoShip Interactive Shell
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -152,13 +153,13 @@ Press Ctrl+C or type 'exit' to quit.
 
 	// Show current context
 	currentCtx := s.contextManager.Current()
-	fmt.Printf("Current context: %s\n", currentCtx)
-	fmt.Printf("Description: %s\n\n", context.FormatContext(currentCtx))
+	termsafe.Printf("Current context: %s\n", currentCtx)
+	termsafe.Printf("Description: %s\n\n", context.FormatContext(currentCtx))
 }
 
 // showGoodbye displays the goodbye message
 func (s *Shell) showGoodbye() {
-	fmt.Println("\n🚢 Thanks for using CargoShip! Safe travels!")
+	termsafe.Println("\n🚢 Thanks for using CargoShip! Safe travels!")
 }
 
 // handleSpecialCommands processes special REPL commands
@@ -213,7 +214,7 @@ func (s *Shell) executeCommand(input string) {
 	// splits them (#2366), so an argument can hold a space.
 	args, err := SplitLine(input)
 	if err != nil {
-		fmt.Printf("Error: %v\n", err)
+		termsafe.Printf("Error: %v\n", err)
 		return
 	}
 	if len(args) == 0 {
@@ -253,26 +254,27 @@ func (s *Shell) addToHistory(command string) {
 // showHistory displays command history
 func (s *Shell) showHistory() {
 	if len(s.history) == 0 {
-		fmt.Println("No command history available.")
+		termsafe.Println("No command history available.")
 		return
 	}
 
-	fmt.Println("Command History:")
+	termsafe.Println("Command History:")
 	for i, cmd := range s.history {
-		fmt.Printf("%3d: %s\n", i+1, cmd)
+		termsafe.Printf("%3d: %s\n", i+1, cmd)
 	}
 }
 
-// clearScreen clears the terminal screen
+// clearScreen clears the terminal screen, with the shell's own escape
+// sequence, written as it is (termsafe.Raw, #2815).
 func (s *Shell) clearScreen() {
-	fmt.Print("\033[H\033[2J")
+	_, _ = fmt.Fprint(termsafe.Raw(termsafe.Stdout()), "\033[H\033[2J")
 }
 
 // showHelp displays available commands based on current context
 func (s *Shell) showHelp() {
 	currentCtx := s.contextManager.Current()
 
-	fmt.Printf("Available commands in [%s] context:\n\n", currentCtx)
+	termsafe.Printf("Available commands in [%s] context:\n\n", currentCtx)
 
 	// List every command not marked Hidden, sorted, in every context (#1298):
 	// a context never hides commands.
@@ -287,26 +289,26 @@ func (s *Shell) showHelp() {
 	// Display commands with descriptions
 	for _, cmdName := range commands {
 		if cmd := s.findCommand(cmdName); cmd != nil {
-			fmt.Printf("  %-12s - %s\n", cmdName, cmd.Short)
+			termsafe.Printf("  %-12s - %s\n", cmdName, cmd.Short)
 		}
 	}
 
-	fmt.Println("\nSpecial REPL commands:")
-	fmt.Println("  help         - Show this help message")
-	fmt.Println("  context      - View/switch execution context")
-	fmt.Println("  history      - Show command history")
-	fmt.Println("  clear        - Clear the screen")
-	fmt.Println("  exit         - Exit the shell")
+	termsafe.Println("\nSpecial REPL commands:")
+	termsafe.Println("  help         - Show this help message")
+	termsafe.Println("  context      - View/switch execution context")
+	termsafe.Println("  history      - Show command history")
+	termsafe.Println("  clear        - Clear the screen")
+	termsafe.Println("  exit         - Exit the shell")
 
-	fmt.Printf("\nType 'help <command>' for detailed help on a specific command.\n")
-	fmt.Printf("Current context: %s\n", currentCtx)
+	termsafe.Printf("\nType 'help <command>' for detailed help on a specific command.\n")
+	termsafe.Printf("Current context: %s\n", currentCtx)
 }
 
 // showCommandHelp shows help for a specific command
 func (s *Shell) showCommandHelp(cmdName string) {
 	cmd := s.findCommand(cmdName)
 	if cmd == nil {
-		fmt.Printf("Command '%s' not found. Type 'help' for available commands.\n", cmdName)
+		termsafe.Printf("Command '%s' not found. Type 'help' for available commands.\n", cmdName)
 		return
 	}
 
@@ -337,19 +339,19 @@ func (s *Shell) handleContextCommand(args []string) {
 	switch subcommand {
 	case "switch", "sw":
 		if len(args) < 2 {
-			fmt.Println("Usage: context switch <context>")
-			fmt.Println("Available contexts: local, repl")
+			termsafe.Println("Usage: context switch <context>")
+			termsafe.Println("Available contexts: local, repl")
 			return
 		}
 
 		targetContext := context.ExecutionContext(args[1])
 		if err := s.contextManager.SwitchTo(targetContext); err != nil {
-			fmt.Printf("Error switching context: %v\n", err)
+			termsafe.Printf("Error switching context: %v\n", err)
 			return
 		}
 
-		fmt.Printf("Switched to %s context\n", targetContext)
-		fmt.Printf("Description: %s\n", context.FormatContext(targetContext))
+		termsafe.Printf("Switched to %s context\n", targetContext)
+		termsafe.Printf("Description: %s\n", context.FormatContext(targetContext))
 
 	case "list", "ls":
 		s.showAvailableContexts()
@@ -362,11 +364,11 @@ func (s *Shell) handleContextCommand(args []string) {
 // showCurrentContext displays the current context
 func (s *Shell) showCurrentContext() {
 	currentCtx := s.contextManager.Current()
-	fmt.Printf("Current context: %s\n", currentCtx)
-	fmt.Printf("Description: %s\n", context.FormatContext(currentCtx))
+	termsafe.Printf("Current context: %s\n", currentCtx)
+	termsafe.Printf("Description: %s\n", context.FormatContext(currentCtx))
 
 	if endpoint := s.contextManager.GetEndpoint(); endpoint != "" {
-		fmt.Printf("Endpoint: %s\n", endpoint)
+		termsafe.Printf("Endpoint: %s\n", endpoint)
 	}
 }
 
@@ -375,13 +377,13 @@ func (s *Shell) showAvailableContexts() {
 	currentCtx := s.contextManager.Current()
 	contexts := context.GetAvailableContexts()
 
-	fmt.Println("Available contexts:")
+	termsafe.Println("Available contexts:")
 	for _, ctx := range contexts {
 		prefix := "  "
 		if ctx == currentCtx {
 			prefix = "* "
 		}
-		fmt.Printf("%s%s - %s\n", prefix, ctx, context.FormatContext(ctx))
+		termsafe.Printf("%s%s - %s\n", prefix, ctx, context.FormatContext(ctx))
 	}
 }
 
@@ -389,6 +391,6 @@ func (s *Shell) showAvailableContexts() {
 func (s *Shell) handleSignals(sigChan <-chan os.Signal) {
 	sig := <-sigChan
 	s.logger.Info("Received signal, shutting down", "signal", sig)
-	fmt.Println("\n\nReceived interrupt signal. Exiting...")
+	termsafe.Println("\n\nReceived interrupt signal. Exiting...")
 	s.Stop()
 }

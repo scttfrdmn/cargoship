@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -108,7 +108,7 @@ func (p *Pipeline) resumedObject(ctx context.Context, key string) (listedObject,
 		for _, root := range roots {
 			byKey, err := listStoredClasses(ctx, client, p.config.S3Bucket, root)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: could not list the storage classes of the objects upload %s already stored (%v); "+
+				_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: could not list the storage classes of the objects upload %s already stored (%v); "+
 					"the budget records them in the class --auto-tier picks for them now\n", p.config.UploadID, err)
 			}
 			maps.Copy(p.resumed.byKey, byKey)
@@ -233,7 +233,7 @@ func (p *Pipeline) replacedClasses(ctx context.Context, client headObjectAPI, ke
 	}
 	wg.Wait()
 	if unread.n > 0 {
-		fmt.Fprintf(os.Stderr, "⚠️  Could not read the storage class of %d %s this resume deletes (%s), so the "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not read the storage class of %d %s this resume deletes (%s), so the "+
 			"budget books the early deletion of %s in %s, the class configured. If a lifecycle rule moved %s to "+
 			"another class since it was stored, S3 may bill more than is booked\n", unread.n,
 			plural(unread.n, "stored object", "stored objects"), unread.why(), plural(unread.n, "it", "them"),

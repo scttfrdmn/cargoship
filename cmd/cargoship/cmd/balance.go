@@ -26,6 +26,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
@@ -378,9 +379,9 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	kmsClient := newKMSClient(awsCfg, s3Client, bucket)
 
 	// #894: with --format json, stdout is the JSON report alone.
-	var progress io.Writer = os.Stdout
+	progress := termsafe.Stdout()
 	if balanceFormat == "json" {
-		progress = os.Stderr
+		progress = termsafe.Stderr()
 	}
 
 	// Download manifest (decryption-aware: handles --encrypt-manifest uploads, #479)
@@ -2482,7 +2483,7 @@ func extractUploadID(fullPath string) (uploadID, prefix string, err error) {
 
 // outputBalanceJSON outputs balance analysis in JSON format
 func outputBalanceJSON(balance *pipeline.ShardBalance) error {
-	encoder := json.NewEncoder(os.Stdout)
+	encoder := json.NewEncoder(termsafe.Stdout())
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(balance)
 }

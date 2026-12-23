@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/internal/changetime"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -537,7 +538,7 @@ func (p *Pipeline) deleteSkippedObjects(ctx context.Context) {
 	}
 	left := func(key, why string) {
 		o := objects[key]
-		fmt.Fprintf(os.Stderr, "⚠️  Left s3://%s/%s, the object of a file the run left out because it changed while "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Left s3://%s/%s, the object of a file the run left out because it changed while "+
 			"it was uploaded, %s. No manifest lists it, and it is stored and billed until you delete it; the "+
 			"budget counts it\n", p.config.S3Bucket, key, why)
 		p.noteUndeletedIn(o.class, ClassTotal{Bytes: o.size, Stored: o.size, Objects: 1})

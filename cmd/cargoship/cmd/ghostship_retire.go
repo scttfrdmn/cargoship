@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -191,7 +192,7 @@ func (u *unfinishedUploads) save() error {
 		if u.warn != nil {
 			u.warn(msg)
 		} else {
-			_, _ = fmt.Fprintf(os.Stderr, "⚠️  Warning: %s\n", msg)
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: %s\n", msg)
 		}
 	}
 	return nil

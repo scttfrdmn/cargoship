@@ -3,10 +3,10 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -131,12 +131,12 @@ Examples:
 			if datasetID != "" {
 				// #1428: as restore, refused when a manifest here can't be
 				// read, unless --version names one that can.
-				sel, serr := resolveDatasetVersion(ctx, os.Stdout, s3Client, kmsClient, bucket, prefix, datasetID, version, asOf)
+				sel, serr := resolveDatasetVersion(ctx, termsafe.Stdout(), s3Client, kmsClient, bucket, prefix, datasetID, version, asOf)
 				if serr != nil {
 					return serr
 				}
 				uploadID = sel.UploadID
-				fmt.Printf("🎯 Dataset %s: browsing v%d (upload %s)\n", datasetID, sel.VersionOrdinal, uploadID)
+				termsafe.Printf("🎯 Dataset %s: browsing v%d (upload %s)\n", datasetID, sel.VersionOrdinal, uploadID)
 			}
 
 			// Load the manifest and, for an incremental sync, resolve the chain to
@@ -157,7 +157,7 @@ Examples:
 			}
 
 			if result.Cancelled || len(result.SelectedPaths) == 0 {
-				fmt.Println("No files selected.")
+				termsafe.Println("No files selected.")
 				return nil
 			}
 
@@ -221,7 +221,7 @@ Examples:
 			// (#2104). #973: the cost cap is applied before any retrieval is
 			// requested.
 			gr := chunkRestorer(s3Client, restoreDays, se, storage)
-			plan, err := glacierPreflight(ctx, os.Stdout, gr, bucket, restoreRun{se: se, targets: result.SelectedPaths,
+			plan, err := glacierPreflight(ctx, termsafe.Stdout(), gr, bucket, restoreRun{se: se, targets: result.SelectedPaths,
 				destDir: destDir, wait: wait}, restoreTier, maxRestoreCost)
 			if err != nil {
 				return err
@@ -232,29 +232,29 @@ Examples:
 			}
 
 			if summary := s3pkg.FormatAccessibilityReport(report, restoreTier); summary != "" {
-				fmt.Print(summary)
+				termsafe.Print(summary)
 			}
 
 			if !report.AllAccessible() {
 				if wait {
 					pending := append(report.InProgress, report.JustRequested...)
-					fmt.Printf("⏳ Waiting for %d chunk(s) to be restored from Glacier…\n", len(pending))
+					termsafe.Printf("⏳ Waiting for %d chunk(s) to be restored from Glacier…\n", len(pending))
 					if err := gr.WaitForRestore(ctx, bucket, pending, s3pkg.DefaultGlacierPollInterval, func(n int) {
-						fmt.Printf("   Still waiting for %d chunk(s)…\n", n)
+						termsafe.Printf("   Still waiting for %d chunk(s)…\n", n)
 					}); err != nil {
 						return fmt.Errorf("waiting for Glacier restore: %w", err)
 					}
-					fmt.Println("✅ All chunks are accessible.")
+					termsafe.Println("✅ All chunks are accessible.")
 				} else {
-					fmt.Printf("\n⏳ %d chunk(s) are not yet accessible; nothing was restored.\n", len(report.Frozen)+len(report.InProgress))
-					fmt.Println("   Re-run with --wait to block until restoration completes.")
+					termsafe.Printf("\n⏳ %d chunk(s) are not yet accessible; nothing was restored.\n", len(report.Frozen)+len(report.InProgress))
+					termsafe.Println("   Re-run with --wait to block until restoration completes.")
 					// #979: exit 75, not 0: the retrieval is requested, nothing
 					// is restored yet.
 					return fmt.Errorf("%w%w", ErrSilent, ErrPending)
 				}
 			}
 
-			fmt.Printf("🚀 Restoring %d file(s) to %s…\n", len(result.SelectedPaths), destDir)
+			termsafe.Printf("🚀 Restoring %d file(s) to %s…\n", len(result.SelectedPaths), destDir)
 			// #2512: as restore, it reads none of the files the pre-flight
 			// kept, whose chunks it may not have checked.
 			stats, err := se.SetKeptTargets(plan.kept).BatchRestore(ctx, result.SelectedPaths, destDir)
@@ -263,29 +263,29 @@ Examples:
 				return fmt.Errorf("restore failed: %w", err)
 			}
 			printCopies(cmd.ErrOrStderr(), stats)
-			if err := readRefusal(os.Stdout, storage, "restore", stats.Restored, destDir); err != nil {
+			if err := readRefusal(termsafe.Stdout(), storage, "restore", stats.Restored, destDir); err != nil {
 				return err
 			}
 
 			// Same exit-code contract as `restore` (#336): BatchRestore counts
 			// per-file failures and continues, so err == nil on total failure.
-			fmt.Println(restoreBanner(stats))
-			fmt.Printf("   Files restored:    %d\n", stats.Restored)
+			termsafe.Println(restoreBanner(stats))
+			termsafe.Printf("   Files restored:    %d\n", stats.Restored)
 			if stats.Skipped > 0 {
-				fmt.Printf("   Kept (existing):   %d\n", stats.Skipped)
+				termsafe.Printf("   Kept (existing):   %d\n", stats.Skipped)
 			}
 			printSuperseded(stats)
 			if stats.Failed > 0 {
-				fmt.Printf("   Files failed:      %d\n", stats.Failed)
+				termsafe.Printf("   Files failed:      %d\n", stats.Failed)
 			}
-			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
-			fmt.Print(retrievalCostLines(report, ""))
+			termsafe.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
+			termsafe.Print(retrievalCostLines(report, ""))
 			// #1391: the egress of what was downloaded, if it left AWS.
 			if stats.ChunksDownloaded > 0 {
 				region := cargoconfig.ClientBucketRegion(s3Client, bucket)
-				fmt.Print(egressLines(estimateRestoreEgress(ctx, cfg, region, se.StoredBytes(chunkKeys)), region))
+				termsafe.Print(egressLines(estimateRestoreEgress(ctx, cfg, region, se.StoredBytes(chunkKeys)), region))
 			}
-			fmt.Printf("   Output directory:  %s\n", destDir)
+			termsafe.Printf("   Output directory:  %s\n", destDir)
 			return keptGoneRetry(restoreOutcomeError(stats), stats, "run browse again, and select them,")
 		},
 	}

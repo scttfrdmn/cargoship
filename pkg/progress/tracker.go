@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 // Tracker provides real-time upload progress tracking with ETA calculations
@@ -246,44 +248,45 @@ func (c *ConsoleProgressListener) OnProgress(update ProgressUpdate) {
 		}
 	}
 
-	// Format output
-	fmt.Printf("\r🚢 Upload Progress: [%s] %.1f%% ", bar, update.PercentComplete)
+	// Format output. The \r redraws the line, so it is written as it is
+	// (termsafe.Raw, #2815); the bar and the percentage are the tracker's own.
+	_, _ = fmt.Fprintf(termsafe.Raw(termsafe.Stdout()), "\r🚢 Upload Progress: [%s] %.1f%% ", bar, update.PercentComplete)
 
 	if c.showDetails {
-		fmt.Printf("| %s | %.1f MB/s | ETA: %s",
+		termsafe.Printf("| %s | %.1f MB/s | ETA: %s",
 			formatBytes(update.UploadedBytes),
 			update.AverageSpeed,
 			formatDuration(update.ETA))
 
 		if update.CurrentFile != "" {
-			fmt.Printf(" | %s", update.CurrentFile)
+			termsafe.Printf(" | %s", update.CurrentFile)
 		}
 
 		if update.ErrorCount > 0 {
-			fmt.Printf(" | ⚠️ %d errors", update.ErrorCount)
+			termsafe.Printf(" | ⚠️ %d errors", update.ErrorCount)
 		}
 	}
 
 	// Add newline if complete
 	if update.PercentComplete >= 100 {
-		fmt.Println()
+		termsafe.Println()
 	}
 }
 
 // OnComplete implements ProgressListener for console output
 func (c *ConsoleProgressListener) OnComplete(update ProgressUpdate) {
-	fmt.Printf("\n✅ Upload completed in %s\n", formatDuration(update.ElapsedTime))
-	fmt.Printf("   📊 Total: %s (%d files)\n", formatBytes(update.TotalBytes), update.TotalFiles)
-	fmt.Printf("   ⚡ Average speed: %.1f MB/s\n", update.AverageSpeed)
+	termsafe.Printf("\n✅ Upload completed in %s\n", formatDuration(update.ElapsedTime))
+	termsafe.Printf("   📊 Total: %s (%d files)\n", formatBytes(update.TotalBytes), update.TotalFiles)
+	termsafe.Printf("   ⚡ Average speed: %.1f MB/s\n", update.AverageSpeed)
 
 	if update.ErrorCount > 0 {
-		fmt.Printf("   ⚠️ Errors encountered: %d\n", update.ErrorCount)
+		termsafe.Printf("   ⚠️ Errors encountered: %d\n", update.ErrorCount)
 	}
 }
 
 // OnError implements ProgressListener for console output
 func (c *ConsoleProgressListener) OnError(err error, update ProgressUpdate) {
-	fmt.Printf("\n⚠️ Error: %v\n", err)
+	termsafe.Printf("\n⚠️ Error: %v\n", err)
 
 	// Continue progress display
 	c.OnProgress(update)

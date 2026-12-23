@@ -13,8 +13,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
-	cargoshipConfig "github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/spf13/cobra"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
+	cargoshipConfig "github.com/scttfrdmn/cargoship/pkg/config"
 )
 
 var (
@@ -104,12 +106,12 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 		return fmt.Errorf("%w: --output: %w", ErrUsage, err)
 	}
 
-	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
-	fmt.Println("║         Welcome to CargoShip Configuration Setup!           ║")
-	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
-	fmt.Println()
-	fmt.Println("This wizard will help you configure CargoShip for S3 uploads.")
-	fmt.Println()
+	termsafe.Println("╔══════════════════════════════════════════════════════════════╗")
+	termsafe.Println("║         Welcome to CargoShip Configuration Setup!           ║")
+	termsafe.Println("╚══════════════════════════════════════════════════════════════╝")
+	termsafe.Println()
+	termsafe.Println("This wizard will help you configure CargoShip for S3 uploads.")
+	termsafe.Println()
 
 	reader := bufio.NewReader(in)
 	if nonInteractive {
@@ -130,12 +132,12 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 				return fmt.Errorf("%s already exists; re-run with --force to update it "+
 					"(setup changes only the settings it asks about and keeps a .bak copy)", configPath)
 			}
-			fmt.Printf("%s already exists. Its current values are the defaults below; setup updates only\n", configPath)
-			fmt.Println("the settings it asks about, keeps everything else, and saves the old file as .bak.")
+			termsafe.Printf("%s already exists. Its current values are the defaults below; setup updates only\n", configPath)
+			termsafe.Println("the settings it asks about, keeps everything else, and saves the old file as .bak.")
 			if !confirmTyped(reader, "Type 'yes' to continue:") {
 				return fmt.Errorf("setup cancelled; %s is unchanged", configPath)
 			}
-			fmt.Println()
+			termsafe.Println()
 		}
 	}
 
@@ -147,13 +149,13 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 
 	// Step 3: Test Configuration
 	if err := testConfiguration(&answers); err != nil {
-		fmt.Printf("\n⚠️  Warning: Configuration test failed: %v\n", err)
-		fmt.Println("You can still save the configuration and fix issues later.")
+		termsafe.Printf("\n⚠️  Warning: Configuration test failed: %v\n", err)
+		termsafe.Println("You can still save the configuration and fix issues later.")
 		if !nonInteractive && !confirmDefault(reader, "Continue anyway?", true) {
 			return fmt.Errorf("setup cancelled by user")
 		}
 	} else {
-		fmt.Println("\n✅ Configuration test passed!")
+		termsafe.Println("\n✅ Configuration test passed!")
 	}
 
 	// Step 4: Save Configuration
@@ -162,21 +164,21 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 		return fmt.Errorf("failed to save configuration: %w", err)
 	}
 
-	fmt.Println("\n╔══════════════════════════════════════════════════════════════╗")
-	fmt.Println("║              Setup Complete! 🎉                              ║")
-	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
-	fmt.Printf("\nConfiguration saved to: %s\n", configPath)
+	termsafe.Println("\n╔══════════════════════════════════════════════════════════════╗")
+	termsafe.Println("║              Setup Complete! 🎉                              ║")
+	termsafe.Println("╚══════════════════════════════════════════════════════════════╝")
+	termsafe.Printf("\nConfiguration saved to: %s\n", configPath)
 	if backup != "" {
-		fmt.Printf("Previous configuration kept at: %s\n", backup)
+		termsafe.Printf("Previous configuration kept at: %s\n", backup)
 	}
-	fmt.Println("\nNext steps:")
-	fmt.Println("  1. Test your setup:")
-	fmt.Println("     cargoship upload <file> s3://your-bucket/path")
-	fmt.Println("  2. View your configuration:")
-	fmt.Println("     cargoship config --show")
-	fmt.Println("  3. Edit configuration:")
-	fmt.Println("     cargoship config --edit")
-	fmt.Println()
+	termsafe.Println("\nNext steps:")
+	termsafe.Println("  1. Test your setup:")
+	termsafe.Println("     cargoship upload <file> s3://your-bucket/path")
+	termsafe.Println("  2. View your configuration:")
+	termsafe.Println("     cargoship config --show")
+	termsafe.Println("  3. Edit configuration:")
+	termsafe.Println("     cargoship config --edit")
+	termsafe.Println()
 
 	return nil
 }
@@ -221,9 +223,9 @@ func setupStorageClass(choice string) (string, bool) {
 // there is none, and returns the answer: the typed value, else the current one.
 func setupPrompt(reader *bufio.Reader, label, current, hint string) string {
 	if current != "" {
-		fmt.Printf("%s [%s]: ", label, current)
+		termsafe.Printf("%s [%s]: ", label, current)
 	} else {
-		fmt.Printf("%s (%s): ", label, hint)
+		termsafe.Printf("%s (%s): ", label, hint)
 	}
 	if v := readLine(reader); v != "" {
 		return v
@@ -234,29 +236,29 @@ func setupPrompt(reader *bufio.Reader, label, current, hint string) string {
 func setupAWS(reader *bufio.Reader, a *setupAnswers) {
 	slog.Debug("Starting AWS configuration step")
 
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println("Step 1: AWS Configuration")
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println()
+	termsafe.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	termsafe.Println("Step 1: AWS Configuration")
+	termsafe.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	termsafe.Println()
 
 	a.Region = setupPrompt(reader, "AWS Region", a.Region, "empty: AWS_REGION or your AWS profile's region")
 	a.Profile = setupPrompt(reader, "AWS Profile", a.Profile, "empty: AWS_PROFILE, else the default credentials")
 
 	// Verify AWS credentials
-	fmt.Println("\nVerifying AWS credentials...")
+	termsafe.Println("\nVerifying AWS credentials...")
 	slog.Debug("Attempting to verify AWS credentials", "region", a.Region, "profile", a.Profile)
 
 	if err := setupVerifyCredentials(a.Region, a.Profile); err != nil {
 		slog.Warn("AWS credential verification failed", "error", err)
-		fmt.Printf("⚠️  Warning: Could not verify AWS credentials: %v\n", err)
-		fmt.Println("You may need to configure AWS credentials before using CargoShip.")
-		fmt.Println("See: https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html")
+		termsafe.Printf("⚠️  Warning: Could not verify AWS credentials: %v\n", err)
+		termsafe.Println("You may need to configure AWS credentials before using CargoShip.")
+		termsafe.Println("See: https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html")
 	} else {
 		slog.Info("AWS credentials verified successfully", "region", a.Region, "profile", a.Profile)
-		fmt.Println("✅ AWS credentials verified")
+		termsafe.Println("✅ AWS credentials verified")
 	}
 
-	fmt.Println()
+	termsafe.Println()
 }
 
 // setupStorage asks for the storage settings. An empty answer keeps the current
@@ -264,40 +266,40 @@ func setupAWS(reader *bufio.Reader, a *setupAnswers) {
 func setupStorage(reader *bufio.Reader, a *setupAnswers) {
 	slog.Debug("Starting S3 storage configuration step")
 
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println("Step 2: S3 Storage Configuration")
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println()
+	termsafe.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	termsafe.Println("Step 2: S3 Storage Configuration")
+	termsafe.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	termsafe.Println()
 
 	// A bucket to check, not to save.
-	fmt.Print("S3 bucket to check access to (optional; not saved): ")
+	termsafe.Print("S3 bucket to check access to (optional; not saved): ")
 	if bucket := readLine(reader); bucket != "" {
 		a.bucket = bucket
-		fmt.Println("\nVerifying bucket access...")
+		termsafe.Println("\nVerifying bucket access...")
 		if err := setupVerifyBucket(a.Region, a.Profile, bucket); err != nil {
 			slog.Warn("S3 bucket verification failed", "error", err, "bucket", bucket)
-			fmt.Printf("⚠️  Warning: Could not access bucket: %v\n", err)
-			fmt.Println("Make sure the bucket exists and you have proper permissions.")
+			termsafe.Printf("⚠️  Warning: Could not access bucket: %v\n", err)
+			termsafe.Println("Make sure the bucket exists and you have proper permissions.")
 		} else {
-			fmt.Println("✅ Bucket access verified")
+			termsafe.Println("✅ Bucket access verified")
 		}
 	}
 
 	// Default storage class
-	fmt.Println("\nDefault storage class for upload and sync:")
+	termsafe.Println("\nDefault storage class for upload and sync:")
 	for i, sc := range setupStorageClasses {
-		fmt.Printf("  %d. %s (%s)\n", i+1, sc.class, sc.note)
+		termsafe.Printf("  %d. %s (%s)\n", i+1, sc.class, sc.note)
 	}
 	if a.StorageClass != "" {
-		fmt.Printf("Choose a default storage class [keep %s]: ", a.StorageClass)
+		termsafe.Printf("Choose a default storage class [keep %s]: ", a.StorageClass)
 	} else {
-		fmt.Print("Choose a default storage class (empty: none; the commands use STANDARD): ")
+		termsafe.Print("Choose a default storage class (empty: none; the commands use STANDARD): ")
 	}
 	if choice := readLine(reader); choice != "" {
 		if class, ok := setupStorageClass(choice); ok {
 			a.StorageClass = class
 		} else {
-			fmt.Printf("⚠️  %q is not one of the choices; the storage class is unchanged\n", choice)
+			termsafe.Printf("⚠️  %q is not one of the choices; the storage class is unchanged\n", choice)
 		}
 	}
 
@@ -305,33 +307,33 @@ func setupStorage(reader *bufio.Reader, a *setupAnswers) {
 	a.KMSKeyID = setupPrompt(reader, "\nKMS key for SSE-KMS encryption (ID, ARN or alias)", a.KMSKeyID,
 		"optional; empty: S3's default encryption")
 
-	fmt.Println()
+	termsafe.Println()
 }
 
 func testConfiguration(a *setupAnswers) error {
 	slog.Debug("Starting configuration validation step")
 
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println("Step 3: Testing Configuration")
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println()
+	termsafe.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	termsafe.Println("Step 3: Testing Configuration")
+	termsafe.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	termsafe.Println()
 
-	fmt.Print("Testing AWS credentials... ")
+	termsafe.Print("Testing AWS credentials... ")
 	if err := setupVerifyCredentials(a.Region, a.Profile); err != nil {
-		fmt.Println("❌")
+		termsafe.Println("❌")
 		slog.Error("AWS credentials test failed", "error", err)
 		return err
 	}
-	fmt.Println("✅")
+	termsafe.Println("✅")
 
 	if a.bucket != "" {
-		fmt.Printf("Testing bucket access... ")
+		termsafe.Printf("Testing bucket access... ")
 		if err := setupVerifyBucket(a.Region, a.Profile, a.bucket); err != nil {
-			fmt.Println("❌")
+			termsafe.Println("❌")
 			slog.Error("S3 bucket access test failed", "error", err, "bucket", a.bucket)
 			return err
 		}
-		fmt.Println("✅")
+		termsafe.Println("✅")
 	}
 	return nil
 }
@@ -387,7 +389,7 @@ func confirmDefault(reader *bufio.Reader, prompt string, def bool) bool {
 	if def {
 		hint = "[Y/n]"
 	}
-	fmt.Print(prompt + " " + hint + " ")
+	termsafe.Print(prompt + " " + hint + " ")
 	switch strings.ToLower(readLine(reader)) {
 	case "":
 		return def
@@ -401,7 +403,7 @@ func confirmDefault(reader *bufio.Reader, prompt string, def bool) bool {
 // confirmTyped asks for an explicit "yes". Anything else, including an empty
 // answer or end of input, is no (#909: EOF used to count as yes).
 func confirmTyped(reader *bufio.Reader, prompt string) bool {
-	fmt.Print(prompt + " ")
+	termsafe.Print(prompt + " ")
 	return strings.ToLower(readLine(reader)) == "yes"
 }
 

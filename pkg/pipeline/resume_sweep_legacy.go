@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -168,7 +169,7 @@ func (p *Pipeline) keptLegacy(ctx context.Context, client s3.ListObjectsV2APICli
 	if more := n - unnamedShown; more > 0 {
 		keys = append(keys, fmt.Sprintf("and %d more", more))
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) under %s at keys a direct upload before v0.44.0 stored its "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept %d %s (%s) under %s at keys a direct upload before v0.44.0 stored its "+
 		"files at, which no manifest names (#2312). %s %s most likely %s a stopped run of that release stored: such a "+
 		"run recorded nothing of what it stored, so this resume stored every file again. %s billed until you remove "+
 		"%s, and the budget doesn't count %s. %s. Copy out any you want, then remove the rest by hand once no run of "+
@@ -196,7 +197,7 @@ func (p *Pipeline) keptLegacy(ctx context.Context, client s3.ListObjectsV2APICli
 		last = fmt.Sprintf("; the keys file lists %s last, after its %q line", plural(len(apart), "it", "them"),
 			legacyCheckFirst)
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  %d of them %s in an upload root below this upload's that %s. Another upload may be "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %d of them %s in an upload root below this upload's that %s. Another upload may be "+
 		"stored there, at a prefix inside this upload's, so check that none is before you remove %s%s: %s\n",
 		len(apart), plural(len(apart), "is", "are"), why, plural(len(apart), "it", "those"), last,
 		strings.Join(named, ", "))
@@ -416,7 +417,7 @@ func (p *Pipeline) keepLegacyData(ctx context.Context, client headObjectAPI, roo
 		if len(h.failed) == 1 {
 			they, stays, them = "it is", "It stays", "it"
 		}
-		fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) a stopped run may have left under upload %s, which no manifest "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept %d %s (%s) a stopped run may have left under upload %s, which no manifest "+
 			"names: the HEAD that tells whether %s a copy a direct upload before v0.44.0 stored, which may be the only "+
 			"copy of a file, failed (%v) (#2312). %s billed; the budget counts %s, as it counts an object the resume "+
 			"couldn't delete: %s%s\n", len(h.failed), plural(len(h.failed), "object", "objects"), sweptBytes(bytes),
@@ -533,7 +534,7 @@ func (p *Pipeline) refuseOverLegacyWith(ctx context.Context, client storedObject
 	case err != nil && endedBy(ctx, err):
 		return err
 	case err != nil:
-		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to check that this resume stores nothing over a copy "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not list s3://%s/%s to check that this resume stores nothing over a copy "+
 			"a direct upload before v0.44.0 stored there of a file whose path starts with files/ or shard- (%v) "+
 			"(#2312). Such a copy, at a key this resume stores a file or chunk at, is replaced\n", b, root, err)
 		return nil

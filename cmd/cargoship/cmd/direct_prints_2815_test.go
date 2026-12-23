@@ -1,0 +1,204 @@
+package cmd
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
+)
+
+// printMode is how runAsMain wires a command's output.
+type printMode int
+
+const (
+	// printsRaw is the CLI before #2815's second change: what a command
+	// prints itself goes to os.Stdout and os.Stderr as it is. Only the
+	// root's writers filter.
+	printsRaw printMode = iota
+	// printsPiped is main with stdout piped: stderr is filtered.
+	printsPiped
+	// printsTerminal is main with stdout a terminal: both are filtered.
+	printsTerminal
+)
+
+func (m printMode) String() string {
+	return [...]string{"raw", "piped", "terminal"}[m]
+}
+
+// runAsMain runs args as main does, in mode, with os.Stdout and os.Stderr
+// pipes, and returns all that reached each pipe: what the root's writers
+// wrote and what the command printed itself.
+func runAsMain(t *testing.T, mode printMode, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	outR, outW, perr := os.Pipe()
+	require.NoError(t, perr)
+	errR, errW, perr := os.Pipe()
+	require.NoError(t, perr)
+	outC, errC := drainPipe(outR), drainPipe(errR)
+	origOut, origErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = outW, errW
+	func() {
+		defer func() { os.Stdout, os.Stderr = origOut, origErr }()
+		if mode != printsRaw {
+			defer termsafe.Filter(errW)()
+		}
+		if mode == printsTerminal {
+			defer termsafe.Filter(outW)()
+		}
+		root := NewTerminalRootCmd(outW, errW, mode == printsTerminal, "test")
+		root.SetArgs(args)
+		err = root.Execute()
+		require.NoError(t, FlushTerminal(root))
+	}()
+	require.NoError(t, outW.Close())
+	require.NoError(t, errW.Close())
+	return <-outC, <-errC, err
+}
+
+// TestDirectPrints_AreTheSameBytesForOrdinaryText pins #2815's second
+// change, which moved what each command prints itself, about 1,650 calls of
+// fmt.Print*, fmt.Fprint*(os.Stderr) and writers set to os.Stdout or
+// os.Stderr, onto termsafe.Stdout and termsafe.Stderr. For text that holds
+// nothing a terminal acts on, each command here writes the same bytes, on
+// stdout and on stderr, as it did when those calls went to os.Stdout and
+// os.Stderr themselves, piped and on a terminal. The set prints through each
+// kind of call: termsafe.Printf (config, cost, budget, profile, estimate),
+// stderr warnings (the pricing fallback, the unread-config warning), JSON
+// encoders on stdout (cost history --json, cost estimate --json), and lines
+// written raw (cost's headers, cost benchmark-compare's charts, estimate's
+// and lifecycle's styled headers).
+func TestDirectPrints_AreTheSameBytesForOrdinaryText(t *testing.T) {
+	profiles := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(profiles, "cpu-1.prof"), []byte("x"), 0o600))
+	stamp := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(filepath.Join(profiles, "cpu-1.prof"), stamp, stamp))
+	source := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(source, "data.csv"), bytes.Repeat([]byte("a,b,c\n"), 500), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "notes.txt"), []byte("hello\n"), 0o600))
+
+	commands := [][]string{
+		{"config", "--show"},
+		{"config", "--validate"},
+		{"config", "--validate-detailed"},
+		{"config", "--generate"},
+		{"cost", "history"},
+		{"cost", "history", "--json"},
+		{"cost", "estimate", "--size", "100GB", "--region", "us-east-1"},
+		{"cost", "estimate", "--size", "100GB", "--region", "us-east-1", "--json"},
+		{"cost", "pricing", "--region", "us-east-1"},
+		{"cost", "benchmark-compare", "--tool", "s5cmd", "--size-gb", "100", "--files", "1000", "--chart"},
+		{"lifecycle", "--list-templates"},
+		{"budget", "list"},
+		{"budget", "status", "--global"},
+		{"context", "list"},
+		{"context", "show"},
+		{"alerts", "config"},
+		{"profile", "list", "--dir", profiles},
+		{"estimate", source},
+		{"info", "-v=false", "not-a-url"},
+		{"--version"},
+	}
+	printed := 0
+	for _, args := range commands {
+		name := slices.Clone(args)
+		for i, a := range name {
+			if filepath.IsAbs(a) {
+				name[i] = "DIR"
+			}
+		}
+		t.Run(strings.Join(name, " "), func(t *testing.T) {
+			configHome(t, "aws:\n  region: us-east-1\nunread_key_2815: 1\n")
+			out, errOut, err := runAsMain(t, printsRaw, args...)
+			printed += len(out) + len(errOut)
+			for _, mode := range []printMode{printsPiped, printsTerminal} {
+				gotOut, gotErr, gotErrValue := runAsMain(t, mode, args...)
+				assert.Equal(t, sameEachRun(out), sameEachRun(gotOut), "%v: stdout, %v", args, mode)
+				assert.Equal(t, sameEachRun(errOut), sameEachRun(gotErr), "%v: stderr, %v", args, mode)
+				assert.Equal(t, err == nil, gotErrValue == nil, "%v: the error, %v", args, mode)
+			}
+		})
+	}
+	assert.Greater(t, printed, 10000, "the commands printed next to nothing, so the test shows little")
+}
+
+// sameEachRun is out without what differs from one run of a command to the
+// next whatever it prints through: cost estimate --json's estimated_at, the
+// time of the run, and the order of cost pricing's rows, a map's.
+func sameEachRun(out string) string {
+	out = estimatedAt.ReplaceAllString(out, `"estimated_at": "<time>"`)
+	lines := strings.Split(out, "\n")
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
+var estimatedAt = regexp.MustCompile(`"estimated_at": "[^"]*"`)
+
+// TestDirectPrints_AreTerminalSafe is the other side of
+// TestDirectPrints_AreTheSameBytesForOrdinaryText: a name that could act on
+// the terminal, here a profile file's, which `profile list` prints with
+// termsafe.Printf, is escaped on a terminal, and written as it is piped. So
+// is the source directory estimate names in its styled header, which is
+// written raw so the style's own escapes reach the terminal: the name is
+// escaped before it is styled.
+func TestDirectPrints_AreTerminalSafe(t *testing.T) {
+	profiles := t.TempDir()
+	const name = "cpu-\u202egnp.prof"
+	require.NoError(t, os.WriteFile(filepath.Join(profiles, name), []byte("x"), 0o600))
+	configHome(t, "aws:\n  region: us-east-1\n")
+
+	out, _, err := runAsMain(t, printsTerminal, "profile", "list", "--dir", profiles)
+	require.NoError(t, err)
+	assert.Contains(t, out, `cpu-\u202egnp.prof`, "the name is escaped on a terminal")
+	assert.NotContains(t, out, "\u202e", "no bidi override reaches the terminal")
+
+	out, _, err = runAsMain(t, printsPiped, "profile", "list", "--dir", profiles)
+	require.NoError(t, err)
+	assert.Contains(t, out, name, "piped, stdout is written as it is")
+
+	source := filepath.Join(t.TempDir(), "src-\u202egnp")
+	require.NoError(t, os.Mkdir(source, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "data.csv"), []byte("a,b,c\n"), 0o600))
+	out, _, err = runAsMain(t, printsTerminal, "estimate", source)
+	require.NoError(t, err)
+	assert.Contains(t, out, `Cost Estimate for `+filepath.Dir(source)+string(filepath.Separator)+`src-\u202egnp`,
+		"estimate's header names the source, escaped")
+	assert.NotContains(t, out, "\u202e", "no bidi override reaches the terminal")
+}
+
+// TestTermsafeStd_FollowsOsStdout pins what the rewrite rests on:
+// termsafe.Stdout and termsafe.Stderr are os.Stdout and os.Stderr as they
+// are when called, so a test's capture and --json's run, which point
+// os.Stdout elsewhere, still see what is printed; and a filtered file's
+// writer is the root's, so their bytes stay in order.
+func TestTermsafeStd_FollowsOsStdout(t *testing.T) {
+	out := captureStdout(t, func() {
+		termsafe.Printf("%s\n", "plain\x1b[2J")
+	})
+	assert.Equal(t, "plain\x1b[2J\n", out, "an unfiltered stdout is written as it is")
+
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	drained := drainPipe(r)
+	orig := os.Stdout
+	os.Stdout = w
+	func() {
+		defer func() { os.Stdout = orig }()
+		defer termsafe.Filter(w)()
+		root := NewTerminalRootCmd(w, io.Discard, true, "test")
+		assert.Same(t, root.OutOrStdout(), termsafe.Stdout(), "the root and the prints share one writer")
+		_, _ = root.OutOrStdout().Write([]byte("a\xe6"))
+		termsafe.Printf("\x97\xa5b\x1b\n")
+	}()
+	require.NoError(t, w.Close())
+	assert.Equal(t, "a\u65e5b\\x1b\n", <-drained, "a character split across the two is written whole, and ESC escaped")
+}

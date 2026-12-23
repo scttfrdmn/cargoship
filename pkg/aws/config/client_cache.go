@@ -7,12 +7,13 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
-	"os"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 // ClientCacheKey represents a unique key for caching S3 clients
@@ -101,7 +102,7 @@ func (c *S3ClientCache) GetOrCreate(ctx context.Context, key ClientCacheKey, htt
 
 	// #986: follow S3's wrong-region answers rather than failing on them.
 	// #1631: and don't log each GET the SDK can't checksum.
-	client := s3.NewFromConfig(cfg, WithBucketRegionRedirect(os.Stderr), WithoutChecksumSkipLogs)
+	client := s3.NewFromConfig(cfg, WithBucketRegionRedirect(termsafe.Stderr()), WithoutChecksumSkipLogs)
 
 	// Cache both config and client
 	c.configs[keyHash] = cfg

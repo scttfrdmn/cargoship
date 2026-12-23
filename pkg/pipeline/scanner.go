@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/detection"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -168,8 +169,8 @@ func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeli
 		detector, err := detection.NewMagikaDetector(*config.MagikaConfig)
 		if err != nil {
 			// Log warning but don't fail - graceful degradation
-			fmt.Fprintf(os.Stderr, "⚠️  Magika initialization failed: %v\n", err)
-			fmt.Fprintf(os.Stderr, "Falling back to extension-based detection\n")
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Magika initialization failed: %v\n", err)
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "Falling back to extension-based detection\n")
 		} else {
 			magikaDetector = detector
 		}
@@ -527,7 +528,7 @@ func scanRelPath(rootPath, path string) string {
 // with reason while few have been (#1239).
 func (s *ScannerStage) skipSymlink(path, reason string) {
 	if n := s.skippedSymlinks.Add(1); n <= maxNamedNonRegular {
-		fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: %s\n", path, reason)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Skipping %q: %s\n", path, reason)
 	}
 }
 
@@ -535,7 +536,7 @@ func (s *ScannerStage) skipSymlink(path, reason string) {
 // not being a regular file, naming it while few have been (#1010).
 func (s *ScannerStage) skipNonRegular(path string, mode os.FileMode) {
 	if n := s.skippedNonRegular.Add(1); n <= maxNamedNonRegular {
-		fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: not a regular file (%s)\n", path, mode.Type())
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Skipping %q: not a regular file (%s)\n", path, mode.Type())
 	}
 }
 
@@ -545,7 +546,7 @@ func (s *ScannerStage) skipNonRegular(path string, mode os.FileMode) {
 // was writing.
 func (s *ScannerStage) skipRestoreTemp(path string) {
 	s.skippedRestoreTemps.Add(1)
-	fmt.Fprint(os.Stderr, manifest.RestoreTempNote(path))
+	_, _ = fmt.Fprint(termsafe.Stderr(), manifest.RestoreTempNote(path))
 }
 
 // maxNamedNonUTF8 caps how many names that aren't valid UTF-8 the scan prints one
@@ -700,9 +701,9 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			if rel, relErr := filepath.Rel(rootPath, path); relErr == nil && !manifest.StorablePathName(rel) {
 				nonUTF8 = append(nonUTF8, rel)
 				if len(nonUTF8) <= maxNamedNonUTF8 {
-					fmt.Fprintf(os.Stderr, "⚠️  Not archiving %q: its name is not valid UTF-8 (see #1003)\n", rel)
+					_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Not archiving %q: its name is not valid UTF-8 (see #1003)\n", rel)
 				} else if len(nonUTF8) == maxNamedNonUTF8+1 {
-					fmt.Fprintf(os.Stderr, "⚠️  More names that are not valid UTF-8; the final error counts them all\n")
+					_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  More names that are not valid UTF-8; the final error counts them all\n")
 				}
 				return nil
 			}
@@ -793,10 +794,10 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		}
 		symlinks, nonRegular := s.skippedSymlinks.Load(), s.skippedNonRegular.Load()
 		if symlinks > maxNamedNonRegular {
-			fmt.Fprintf(os.Stderr, "⚠️  Skipped %d symbolic links in all (not followed)\n", symlinks)
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Skipped %d symbolic links in all (not followed)\n", symlinks)
 		}
 		if nonRegular > maxNamedNonRegular {
-			fmt.Fprintf(os.Stderr, "⚠️  Skipped %d files in all that are not regular files (FIFOs, sockets, devices)\n", nonRegular)
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Skipped %d files in all that are not regular files (FIFOs, sockets, devices)\n", nonRegular)
 		}
 		// #1239: entries were found and every one was skipped, so the upload would
 		// store nothing. A failed scan writes no final manifest (#999). An empty
@@ -875,7 +876,7 @@ func (s *ScannerStage) processBatch(ctx context.Context, files []chunking.File, 
 		s.assignGlobalChunkIDs(chunks) // unique IDs/keys across concurrent batches
 
 		// Log chunking decision
-		fmt.Printf("Phase 3.3: Created %d chunks with %dMB target (total: %.2f GB compressed)\n",
+		termsafe.Printf("Phase 3.3: Created %d chunks with %dMB target (total: %.2f GB compressed)\n",
 			len(chunks), result.OptimalChunkSizeMB,
 			float64(result.TotalEstimatedCompressedSize)/(1024*1024*1024))
 
@@ -1068,7 +1069,7 @@ func (s *ScannerStage) enrichWithMagika(ctx context.Context, files []chunking.Fi
 	results, err := s.magikaDetector.DetectBatch(ctx, paths)
 	if err != nil {
 		// Log error but continue - non-fatal
-		fmt.Fprintf(os.Stderr, "⚠️  Magika detection failed: %v\n", err)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Magika detection failed: %v\n", err)
 		return files
 	}
 
@@ -1194,7 +1195,7 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 
 		if err != nil {
 			// Error computing hash - treat as unique and upload anyway
-			fmt.Fprintf(os.Stderr, "⚠️  Deduplication hash error for %s: %v (uploading anyway)\n", file.Path, err)
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Deduplication hash error for %s: %v (uploading anyway)\n", file.Path, err)
 			uniqueFiles = append(uniqueFiles, file)
 			notACopy(file)
 			continue
@@ -1256,7 +1257,7 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 	duplicateCount := len(files) - len(uniqueFiles)
 	if duplicateCount > 0 {
 		dedupRatio := dedupIndex.DeduplicationRatio()
-		fmt.Printf("🔍 Deduplication: %d/%d files are duplicates (%.1f%% space saved)\n",
+		termsafe.Printf("🔍 Deduplication: %d/%d files are duplicates (%.1f%% space saved)\n",
 			duplicateCount, len(files), dedupRatio*100)
 	}
 

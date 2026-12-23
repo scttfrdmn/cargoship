@@ -16,6 +16,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/archivefs"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/repl"
@@ -199,7 +200,7 @@ func openArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, 
 		s3URL:    s3URL,
 		cwd:      "",
 		in:       bufio.NewScanner(os.Stdin),
-		out:      os.Stdout,
+		out:      termsafe.Stdout(),
 	}, nil
 }
 

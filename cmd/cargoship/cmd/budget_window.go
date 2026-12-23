@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
@@ -158,7 +159,7 @@ func printWindowApplied(s *cost.BudgetStatus, hint string) {
 	if s == nil || s.Window == nil {
 		return
 	}
-	fmt.Printf("   Window:           %s\n", windowApplied(s.Window, s.MaxBudget, hint))
+	termsafe.Printf("   Window:           %s\n", windowApplied(s.Window, s.MaxBudget, hint))
 }
 
 // projectMonthHint is the command that caps project's budget to a month:

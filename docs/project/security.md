@@ -1646,11 +1646,12 @@ them as escapes you read as text, such as `\x1b`, `\r` and `\u202e`:
   heartbeat, and the errors a listing returns, before they style it. They
   escape its newlines and tabs too (`\n`, `\t`), so a name can't draw a line of
   its own that passes for another file in the restore list, or another row.
+- **Every command.** This holds for all of a command's output, its tables,
+  reports, progress lines and warnings among them. That includes what the
+  archive `shell`'s `cat` and `head` print of a file on a terminal.
 - **What isn't covered.** A pipe to another program that writes to your terminal,
   such as `| cat`: CargoShip sees a pipe, not a terminal. Use `| cat -v` or
-  `| less`, which show control characters as text. Nor, yet, output that a
-  command writes to the process's stdout or stderr directly rather than through
-  its command's writers; that follows #2815.
+  `| less`, which show control characters as text.
 
 ## What each credential can do
 
