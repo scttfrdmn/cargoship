@@ -3,9 +3,12 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,5 +83,60 @@ func TestBudgetReconcile_ABalanceInAnUploadCleanedBooksItsFilesOnce(t *testing.T
 				assert.NotContains(t, out, d, "nothing of V is booked deleted")
 			}
 		})
+	}
+}
+
+// storedBetween is fakeBuckets that stores key, size bytes of STANDARD, when
+// the listing of root is first asked for after the listing of after: an
+// object stored between two listings of one run. stored is whether it was.
+type storedBetween struct {
+	*fakeBuckets
+	after, root, key string
+	size             int64
+	stored           bool
+}
+
+func (s *storedBetween) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	if !s.stored && in.ContinuationToken == nil && aws.ToString(in.Prefix) == s.root && slices.Contains(s.listed, "b/"+s.after) {
+		s.put("b", s.key, s.size, s3types.ObjectStorageClassStandard, time.Now().Add(-48*time.Hour))
+		s.stored = true
+	}
+	return s.fakeBuckets.ListObjectsV2(ctx, in, opts...)
+}
+
+// TestBudgetReconcile_AFileStoredBetweenTheListingsLeavesABalanceWhole pins
+// the #2787 review. V's root under x/y holds a.txt, a balance's chunk and
+// c.txt, 40 bytes, beside its files/, when x/y is listed; b.txt is stored
+// in its files/ before the listing of x//y counts V's files there, a.txt
+// and b.txt. Taking those 30 bytes in 2 objects out of the listing of x/y,
+// which never held b.txt, left 27 bytes in 1 object, which holds the chunk's
+// 7, so the cut passed, and the run booked V's entry at x/y below the 47
+// bytes in 2 objects stored there beside its files. A listing that holds a
+// balance's chunks is cut only where it listed each object the other
+// listing counted, at the size and in the class it counted: it is left
+// whole here, as before #2772, which errs high.
+func TestBudgetReconcile_AFileStoredBetweenTheListingsLeavesABalanceWhole(t *testing.T) {
+	reconcileStore(t)
+	at := time.Now().Add(-48 * time.Hour)
+	f := &storedBetween{fakeBuckets: &fakeBuckets{pageSize: 1}, after: "x/y/uploads/", root: "x/y/uploads/V/", key: fileB2136, size: 20}
+	f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "x/y/uploads/V/shard-0/chunk-rebalance-1.tar.zst", 7, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "x/y/uploads/V/c.txt", 40, s3types.ObjectStorageClassStandard, at)
+	storeManifest2095(t, f.fakeBuckets, ownV2136, manifestV2136())
+	record2772(t, "s3://b/x/y", 47, 2)
+	record2772(t, "s3://b/x//y", 30, 2)
+
+	var out, warned bytes.Buffer
+	err := runBudgetReconcile(context.Background(), &out, "", reconcileOptions{apply: true, project: "p", stderr: &warned},
+		func(context.Context, string) (reconcileClient, func() string, error) {
+			return f, func() string { return "us-east-1" }, nil
+		})
+	require.NoError(t, err, out.String())
+	require.True(t, f.stored, "b.txt is stored between the listings of x/y and of x//y, or the test tests nothing: %v", f.listed)
+	got := openSizes2480(t)
+	assert.GreaterOrEqual(t, got["s3://b/x/y STANDARD"], int64(47),
+		"V's entry at x/y isn't booked below the chunk and c.txt stored there: %v\n%s%s", got, out.String(), warned.String())
+	for _, d := range []string{"object deleted", "objects deleted", "deleted besides"} {
+		assert.NotContains(t, out.String(), d, "nothing of V is booked deleted")
 	}
 }

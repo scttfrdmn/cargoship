@@ -189,6 +189,9 @@ func TestLeaveCleanedCounted(t *testing.T) {
 		cleanedAt string
 		// counts is what the listing of x//y counted of V, counted when nil.
 		counts cleanedCounts
+		// listed is the listing of x/y listing each object that of x//y
+		// counted of V (the #2787 review).
+		listed bool
 		want   *cost.ListedUpload // nil is left out
 	}{
 		{name: "all of it counted", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}}},
@@ -217,9 +220,10 @@ func TestLeaveCleanedCounted(t *testing.T) {
 				Small: map[string]cost.ListedSmall{std: {Objects: 3, Bytes: 2*kib127 + 5, Small: pricingfallback.SmallObjectsOf(kib127, kib127, 5)}}},
 			want: &cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 2*kib127 + 3, Objects: 1}}}},
 		// #2772: a balance's chunk among it (#1473), which what is left
-		// holds. It was left whole, so V's files were counted at both.
+		// holds, where it lists each object counted. It was left whole, so
+		// V's files were counted at both.
 		{name: "a balance's chunk among it", at: cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 35, Objects: 3}},
-			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}}},
+			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}}}, listed: true,
 			want: &cost.ListedUpload{Data: map[string]cost.ListedClass{std: {Bytes: 5, Objects: 1}},
 				Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}}}},
 	} {
@@ -232,7 +236,9 @@ func TestLeaveCleanedCounted(t *testing.T) {
 			if tc.counts != nil {
 				counts = tc.counts
 			}
-			leaveCleanedCounted(listings, []cleanedCounts{counts, nil}, nil, nil)
+			leaveCleanedCounted(listings, []cleanedCounts{counts, nil}, nil, nil, func(location, id string) bool {
+				return tc.listed && location == "s3://b/x//y" && id == "V"
+			})
 			got, held := listings[1].Uploads["V"]
 			if tc.want == nil {
 				assert.False(t, held, "V is left out of x/y's listing: %+v", got)
@@ -247,6 +253,9 @@ func TestLeaveCleanedCounted(t *testing.T) {
 		at   cost.ListedUpload
 		// location is the second listing's.
 		location string
+		// listed is the listing there listing each object that of x//y
+		// counted of V (the #2787 review).
+		listed bool
 	}{
 		{name: "a final manifest of it there", at: cost.ListedUpload{Manifest: true,
 			Data: map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}}}, location: "s3://b/x/y"},
@@ -268,12 +277,20 @@ func TestLeaveCleanedCounted(t *testing.T) {
 		// review, Nit 2).
 		{name: "a balance's chunk among it, more than what is left", at: cost.ListedUpload{
 			Data:      map[string]cost.ListedClass{std: {Bytes: 35, Objects: 3}},
-			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 9}}}, location: "s3://b/x/y"},
+			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 9}}}, location: "s3://b/x/y", listed: true},
 		{name: "two of a balance's chunks among it, one object left", at: cost.ListedUpload{
 			Data:      map[string]cost.ListedClass{std: {Bytes: 40, Objects: 3}},
-			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}, {ID: 1, Class: std, Bytes: 5}}}, location: "s3://b/x/y"},
+			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}, {ID: 1, Class: std, Bytes: 5}}}, location: "s3://b/x/y",
+			listed: true},
 		{name: "a balance's chunk among it, none of it left", at: cost.ListedUpload{
 			Data:      map[string]cost.ListedClass{std: {Bytes: 30, Objects: 2}},
+			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}}}, location: "s3://b/x/y", listed: true},
+		// The #2787 review: what is left holds the chunk by class totals,
+		// but the listing there didn't list each object counted, as where a
+		// file was stored between the two listings, so what is left may be
+		// less than what else of V is stored there.
+		{name: "a balance's chunk among it, an object counted that it didn't list", at: cost.ListedUpload{
+			Data:      map[string]cost.ListedClass{std: {Bytes: 35, Objects: 3}},
 			Rebalance: []cost.ListedChunk{{ID: 1, Class: std, Bytes: 5}}}, location: "s3://b/x/y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,7 +298,7 @@ func TestLeaveCleanedCounted(t *testing.T) {
 				{Location: "s3://b/x//y", Uploads: map[string]cost.ListedUpload{"V": {Manifest: true}}},
 				{Location: tc.location, Uploads: map[string]cost.ListedUpload{"V": tc.at}},
 			}
-			leaveCleanedCounted(listings, []cleanedCounts{counted, nil}, nil, nil)
+			leaveCleanedCounted(listings, []cleanedCounts{counted, nil}, nil, nil, func(string, string) bool { return tc.listed })
 			assert.Equal(t, tc.at, listings[1].Uploads["V"])
 		})
 	}
@@ -351,7 +368,7 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 			}
 			holdOwed(listings[0].Uploads, counted[0], atXY, &listings[1], keys, nil, nil)
 			require.NotEmpty(t, counted[0], "the listing of x//y counts V's files under x/y, or the test tests nothing")
-			leaveCleanedCounted(listings, counted, nil, nil)
+			leaveCleanedCounted(listings, counted, nil, nil, nil)
 			left, held := withoutSmall(t, listings[1].Uploads)["V"]
 			require.True(t, held, "V's other objects there are left")
 			got := map[string]cost.ListedClass{}

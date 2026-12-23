@@ -680,7 +680,10 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			counted = append(counted, r.counted)
 		}
 	}
-	leaveCleanedCounted(listings, counted, open, start.FilesAt) // #2110, item 2
+	leaveCleanedCounted(listings, counted, open, start.FilesAt, func(location, id string) bool { // #2110, item 2
+		b := besides[location]
+		return b != nil && keys[b.at].lists(id, b.counted[id]) // the #2787 review
+	})
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
 		Project: o.project, At: at, MinAge: o.minAge, Listings: listings, Given: given,
 		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted, MovedAt: movedAt,
@@ -858,7 +861,7 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 			default:
 				class := addListedData(&u, o)
 				if li == 0 {
-					keys.note(id, name, aws.ToString(o.Key))
+					keys.note(id, name, aws.ToString(o.Key), listedObjectOf(o))
 				}
 				// #1473: a balance's chunk is counted in its cohort.
 				_, m, balance := parseBalanceChunkName(name)
@@ -1093,7 +1096,11 @@ type cleanedCounts map[string]cost.ListedUpload
 // the upload's manifest at x//y can't be read, keeps the decision while
 // such an entry is open, and moves no data (carryFilesAt, #2558 review).
 // open holds every location the run was to list, one S3 denied it too.
-func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts, open openSizes, filesAt func(location, upload string) string) {
+// listed is whether the listing of the prefix cleaned listed each object
+// the listing of location counted of upload there (cleanedRest), nil for
+// none it did.
+func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts, open openSizes, filesAt func(location, upload string) string,
+	listed func(location, upload string) bool) {
 	at := make(map[string]int, len(listings))
 	for i, l := range listings {
 		at[l.Location] = i
@@ -1110,7 +1117,7 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 		there := cost.UploadLocation(bucket, cleaned)
 		if j, ok := at[there]; ok && !listings[j].BucketMissing {
 			for id, counted := range counts[i] {
-				leaveCounted(l, listings[j], id, counted, open, filesAt)
+				leaveCounted(l, listings[j], id, counted, open, filesAt, listed != nil && listed(l.Location, id))
 			}
 		}
 		// #2558 review, M1: the record's decision holds while an entry of
@@ -1131,15 +1138,15 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 // l, taken out of there's listing. It leaves both listings as they are
 // where there's can't count the upload (cleanedRest: it holds a final
 // manifest of it, can't count its data, or holds a balance's chunks of it
-// that what is left can't hold), or where either holds less than was
-// counted.
+// and didn't list each object counted, listed false, or what is left can't
+// hold them), or where either holds less than was counted.
 func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.ListedUpload, open openSizes,
-	filesAt func(location, upload string) string) {
+	filesAt func(location, upload string) string, listed bool) {
 	u, ok := there.Uploads[id]
 	if !ok {
 		return
 	}
-	rest, ok := cleanedRest(u, counted.Data)
+	rest, ok := cleanedRest(u, counted.Data, listed)
 	if !ok {
 		return
 	}
@@ -1300,11 +1307,19 @@ func withoutCounted(data, counted map[string]cost.ListedClass) (rest map[string]
 // counts don't tell which of its objects were counted (#2442 review, Nit
 // 2). #2772: a listing that holds a balance's chunks was left whole, so
 // what the other listing counted of the upload's files was counted at both:
-// 77 bytes booked for 42 stored. The files are under files/, and a
-// balance's chunks never are, so what is left holds the chunks unless the
-// listings changed between them.
-func cleanedRest(u cost.ListedUpload, counted map[string]cost.ListedClass) (map[string]cost.ListedClass, bool) {
-	if u.Manifest || u.Unmeasured != "" {
+// 77 bytes booked for 42 stored. The #2787 review: cut so by class
+// totals, it was cut below what is stored where the listings changed
+// between them. A file stored under files/ after this listing, which the
+// other listing counted, took from it bytes it never held, and another
+// object of the upload there, such as one beside its files/, covered the
+// chunks'. So a listing that holds a balance's chunks is cut only where it
+// listed each object the other counted, at the size and in the class that
+// one counted it (listed, listedKeys.lists): what is left is then what it
+// listed less those, files, and holds the chunks, which are never under
+// files/. Otherwise it is left whole, as before #2772, which errs high. A
+// listing that holds none is still cut by class totals (#2793).
+func cleanedRest(u cost.ListedUpload, counted map[string]cost.ListedClass, listed bool) (map[string]cost.ListedClass, bool) {
+	if u.Manifest || u.Unmeasured != "" || len(u.Rebalance) > 0 && !listed {
 		return nil, false
 	}
 	rest, ok := withoutCounted(u.Data, counted)
@@ -1554,6 +1569,7 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 				addListedData(&u, o)
 				noteListed(&u, o)
 				addListedData(&there, o)
+				beside.count(id, aws.ToString(o.Key), listedObjectOf(o))
 			}
 		}
 		for _, o := range first {
@@ -1613,11 +1629,32 @@ func holdCleaned(uploads map[string]cost.ListedUpload, id, cleaned, why string, 
 // (open): the objects of each one's root there beside its files/, which that
 // listing counts in its entry, as one of the upload's (#2696). owed is the
 // hold each upload whose root there holds such an object is owed if that
-// listing doesn't count them after all (holdOwed).
+// listing doesn't count them after all (holdOwed). counted is, by upload
+// of open, each object the listing here counted of it under the prefix
+// cleaned (addCleanedFiles), by key, which leaveCounted takes out of that
+// listing only where it listed them all, if it holds a balance's chunks of
+// the upload (the #2787 review, listedKeys.lists).
 type besideCleaned struct {
 	at, cleaned string
 	open        map[string]bool
 	owed        map[string]cleanedHold
+	counted     map[string]map[string]listedObject
+}
+
+// count notes o, at key, which the listing here counted of upload id under
+// the prefix cleaned, when id is one of b's open. b may be nil, which notes
+// nothing.
+func (b *besideCleaned) count(id, key string, o listedObject) {
+	if b == nil || !b.open[id] {
+		return
+	}
+	if b.counted == nil {
+		b.counted = map[string]map[string]listedObject{}
+	}
+	if b.counted[id] == nil {
+		b.counted[id] = map[string]listedObject{}
+	}
+	b.counted[id][key] = o
 }
 
 // besideCleanedOf is, by each of locations, which the run lists (listed),
@@ -1659,17 +1696,30 @@ func besideCleanedOf(locations []string, listed map[string]bool, openAt func(loc
 // review, round 3, finding 1: it took one to be when what the listing
 // counted held as much by class, which the upload's other data there could,
 // while the listing counted that object in an upload nested in the root
-// (#2694), or in none.
+// (#2694), or in none. objects is, by upload, each data object the listing
+// counts in it in its root there, its files/ too, by key: those lists
+// tells another listing counted (the #2787 review).
 type listedKeys struct {
-	ids  map[string]bool
-	keys map[string]map[string]bool
+	ids     map[string]bool
+	keys    map[string]map[string]bool
+	objects map[string]map[string]listedObject
 }
 
-// note notes key, an object a listing counts in upload id's data, at name
-// in its root, when id is one of k's and name isn't in its files/. k may be
-// nil, which notes nothing.
-func (k *listedKeys) note(id, name, key string) {
-	if k == nil || !k.ids[id] || strings.HasPrefix(name, "files/") {
+// note notes key, o, an object a listing counts in upload id's data, at name
+// in its root, when id is one of k's: in objects, and in keys, where name
+// isn't in its files/. k may be nil, which notes nothing.
+func (k *listedKeys) note(id, name, key string, o listedObject) {
+	if k == nil || !k.ids[id] {
+		return
+	}
+	if k.objects == nil {
+		k.objects = map[string]map[string]listedObject{}
+	}
+	if k.objects[id] == nil {
+		k.objects[id] = map[string]listedObject{}
+	}
+	k.objects[id][key] = o
+	if strings.HasPrefix(name, "files/") {
 		return
 	}
 	if k.keys[id] == nil {
@@ -1686,6 +1736,22 @@ func (k *listedKeys) counts(id string, keys []string) bool {
 	}
 	for _, key := range keys {
 		if !k.keys[id][key] {
+			return false
+		}
+	}
+	return true
+}
+
+// lists reports whether k noted, in upload id's data, each of objects,
+// another listing's count of the upload under the prefix k's listing is
+// of, at the size and in the class it counted it, and there is one; a nil k
+// noted none (the #2787 review).
+func (k *listedKeys) lists(id string, objects map[string]listedObject) bool {
+	if k == nil || len(objects) == 0 {
+		return false
+	}
+	for key, o := range objects {
+		if got, ok := k.objects[id][key]; !ok || got != o {
 			return false
 		}
 	}
@@ -1718,7 +1784,7 @@ type cleanedHold struct {
 // one that found none of it counted them nowhere, and --apply booked them
 // deleted while they stay billed. One the listing here held already keeps
 // its reason. keys are what that listing noted of each upload's root there
-// (listedKeys).
+// (listedKeys), and b.counted, what the listing here counted of it.
 func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *besideCleaned, cleaned *cost.ReconcileListing,
 	keys *listedKeys, entries map[string]map[string]cost.ListedClass, warn io.Writer) {
 	for _, id := range slices.Sorted(maps.Keys(b.owed)) {
@@ -1727,7 +1793,7 @@ func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *be
 			continue
 		}
 		h := b.owed[id]
-		if countsBeside(cleaned, keys, id, counted[id].Data, h) {
+		if countsBeside(cleaned, keys, id, counted[id].Data, h, keys.lists(id, b.counted[id])) {
 			continue
 		}
 		holdCleaned(uploads, id, b.cleaned, h.why, warn)
@@ -1745,7 +1811,9 @@ func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *be
 // measures its entry there by (the #2764 review, round 2, finding 2):
 // cleaned measures the upload, and leaveCounted takes counted out of it
 // (cleanedRest), which it doesn't for a final manifest of it there, nor a
-// balance's chunks of it there that what is left can't hold (#2772); it
+// balance's chunks of it there that what is left can't hold (#2772), or
+// where it didn't list each object counted, listed false (the #2787
+// review); it
 // counted each of them in the upload, as keys noted (the #2764 review,
 // round 3, finding 1), so not one it counts in an upload nested in
 // that root (#2694), nor one stored after it was listed; and it holds at
@@ -1754,7 +1822,8 @@ func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *be
 // out of it. It is checked before leaveCleanedCounted, by the rule
 // leaveCounted applies: a hold after it would have to give back what it
 // took out.
-func countsBeside(cleaned *cost.ReconcileListing, keys *listedKeys, id string, counted map[string]cost.ListedClass, h cleanedHold) bool {
+func countsBeside(cleaned *cost.ReconcileListing, keys *listedKeys, id string, counted map[string]cost.ListedClass, h cleanedHold,
+	listed bool) bool {
 	if cleaned == nil || cleaned.BucketMissing {
 		return false
 	}
@@ -1762,7 +1831,7 @@ func countsBeside(cleaned *cost.ReconcileListing, keys *listedKeys, id string, c
 	if !ok || !keys.counts(id, h.keys) {
 		return false
 	}
-	rest, ok := cleanedRest(u, counted)
+	rest, ok := cleanedRest(u, counted, listed)
 	if !ok {
 		return false
 	}
