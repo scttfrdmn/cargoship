@@ -1288,20 +1288,18 @@ v0.55.0 a compacted version reads there the files a prune before v0.52.0 merged
 into it, by the SHA-256 each records. Neither binds a file to the version against
 someone who may write under `x//y`:
 
-- **What is checked.** A version's own files aren't read there when their root
-  holds an upload's manifest: an upload stored at `x/y` with that ID owns them, and
-  the readers refuse them, naming that manifest, unless it names each of them at
-  the same key, size and SHA-256, as a copy of the tree to `x/y` does
-  ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)). A merged file isn't
-  read there when any upload's manifest is stored at `x/y`
-  ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). A listing that S3
-  refuses reads a version's own files as v0.54.0 did, and refuses the merged ones.
-  Any other failure of it refuses both, as any failure but S3's refusal of the read
-  of a manifest in a version's own root does.
+- **What is checked.** A merged file isn't read there when any upload's manifest
+  is stored at `x/y`, nor when the listing that decides it fails
+  ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). Nothing checks a
+  version's own files there
+  ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)).
 - **What no reader can tell.** Someone who may write under `x//y/uploads/{upload-id}/`
-  can store a manifest there that claims `{upload-id}`, a direct upload before
-  v0.52.0 whose own manifest a `dataset prune` before v0.52.0 removed, and read its
-  files under `x/y/uploads/{upload-id}/` as that upload's. Someone who can read a
+  can store a manifest there that claims `{upload-id}`, the ID of a direct upload
+  stored at `x/y`, and read that upload's files under `x/y/uploads/{upload-id}/` as
+  its own. `delete`, `dataset prune` and `lifecycle tag-existing` keep them while that
+  upload's manifest is in its root
+  ([#2088](https://github.com/scttfrdmn/cargoship/issues/2088) H1), so the
+  planted manifest reads them but can't remove them. Someone who can read a
   file, or a manifest that records its SHA-256, can record that SHA-256 in a
   manifest of their own, so the checksum binds a merged file only against someone
   who can read neither. A file's location binds it then, as it binds every file

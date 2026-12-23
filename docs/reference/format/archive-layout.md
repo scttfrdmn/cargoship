@@ -213,47 +213,25 @@ lost. `verify` without `--deep` reads none of
 them, so it checks the manifest as usual and prints that reason as a warning.
 
 A version's own files, which a direct upload before v0.52.0 stored in its own
-root under the cleaned prefix (`x/y/uploads/{its upload-id}/files/…`), are read
+root under the cleaned prefix (`x/y/uploads/{its upload-id}/files/…`, or
+`x/y/uploads/{its upload-id}/…` for one from v0.31.0 to v0.43.x), are read
 there by its upload ID alone, whether or not their entries record a SHA-256,
-since v0.52.0 (#2052). Since v0.55.0 they aren't read there when that root holds
-an upload's manifest object (as named above) directly in it:
-`x/y/uploads/{upload-id}/`, or the same root under `x/y//uploads/`,
-`/x/y/uploads/` or `/x/y//uploads/`. Such a root is that of an upload stored at
-the cleaned prefix with that ID, whose files they are; a manifest under `x//y`
-that claims its ID doesn't own them. A manifest there that records the same
-upload ID and names each of those files at the same key, size and SHA-256, as a
-copy of the dataset's tree from `x//y` to `x/y` with an S3 client stores one,
-describes exactly what the version reads, and refuses nothing. An encrypted or
-partial one can't be compared, and refuses, as does one that doesn't decode. One
-deleted since the listing is none, and one S3 refuses the read of is passed over,
-as a listing S3 refuses is. Any other failure of that read, such as a `503`,
-refuses them, naming it, until S3 answers, and `delete` deletes nothing. Restore, browse, `verify --deep`, download,
-`restore jobs download` and shell's `get` and `cat` refuse them before they read
-anything, naming that manifest, and no flag makes cargoship read them from that
-version. `delete` leaves them where they are stored and says so; it said they
-were already gone. `lifecycle tag-existing` doesn't tag them, and fails with
-the refusal. A real direct upload before v0.52.0 kept its manifests under
-`x//y`, so its root under `x/y` holds none, unless it is one from v0.31.0 to
-v0.43.x whose source held a file with a manifest object's name at its root,
-such as `manifest.json`, which it stored in that root beside its other files:
-that upload's files are refused too, as nothing in the root tells that file from
-another upload's manifest. Copy them with an S3 client from the root the refusal
-names. When S3 denies the listing of that root, as it does a role whose
-`s3:ListBucket` covers only `x//y`, the files are read there as v0.54.0 read
-them: the listing can't tell, and refusing them would refuse such a role every
-real upload's files ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)).
-Any other failure of it, such as a `503` or a timeout, refuses them, naming
-the listing, and `delete` deletes nothing.
+since v0.52.0 (#2052). Nothing checks that the root is that version's: a
+manifest planted under `x//y` that claims the ID of a direct upload stored at
+`x/y` reads that upload's files under `x/y/uploads/{upload-id}/` as its own:
+restore, download, shell and `verify --deep` read them as the planted version's
+files ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)).
+`delete`, `dataset prune` and `lifecycle tag-existing` don't remove or tag
+them while that upload's manifest is in its root
+([#2088](https://github.com/scttfrdmn/cargoship/issues/2088) H1).
 
-What no reader can tell apart: someone who may write under
-`x//y/uploads/{upload-id}/` can store a manifest there that claims upload
-`{upload-id}`, a direct upload before v0.52.0 whose files are under
-`x/y/uploads/{upload-id}/` and whose own manifest a `dataset prune` before v0.52.0
-removed, and read those files as that upload's; and someone who can read a
-compacted version's manifest can record the SHA-256 of the files it merged. To
-close both, deny `s3:PutObject` on the prefix's other spellings (`x//y/*`,
-`x/./y/*`, and any other that cleans to `x/y`) to anyone not allowed to read
-`x/y`. See [Security model](/project/security#prefixes-that-path-join-cleans).
+What no reader can tell apart: a manifest planted under `x//y` that claims an
+upload's ID, as above; and a manifest written by someone who can read a
+compacted version's manifest, which can record the SHA-256 of the files it
+merged. To close both, deny `s3:PutObject` on the prefix's other spellings
+(`x//y/*`, `x/./y/*`, and any other that cleans to `x/y`) to anyone not
+allowed to read `x/y`: then whoever can write such a manifest can already read
+those files. See [Security model](/project/security#prefixes-that-path-join-cleans).
 
 Delete, prune and lifecycle never remove or tag a merged file read under the
 cleaned prefix,

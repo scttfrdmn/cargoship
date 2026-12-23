@@ -108,12 +108,6 @@ func (e *ChainDatasetMismatchError) Unwrap() error { return ErrChainDatasetMisma
 // data and linked to an unrelated upload resolved to that upload's files. A
 // version that records no DatasetID (written before #521) is followed, as
 // before; the chain's dataset is then the first one an older version records.
-//
-// #2778 review round 2: each ancestor fetch reads with ctx scoped to the
-// chain read (WithOwnRootScope), so the check of each version's own files a
-// direct upload before v0.52.0 stored under its prefix as path.Join cleaned
-// it lists their roots for the read once, a bounded number of LISTs for the
-// chain, and keeps nothing past it.
 func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Manifest, error) {
 	if m == nil {
 		return nil, errors.New("resolve chain: nil manifest")
@@ -121,7 +115,6 @@ func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Mani
 	if fetch == nil {
 		return nil, errors.New("resolve chain: nil fetcher")
 	}
-	ctx = WithOwnRootScope(ctx)
 	chain := []*Manifest{m}
 	seen := map[string]bool{m.UploadID: true}
 	dataset := m.DatasetID

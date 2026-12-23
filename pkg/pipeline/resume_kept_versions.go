@@ -76,7 +76,6 @@ func underUpload(key, id string) bool {
 // read as plaintext, one GET, not after four GETs of the encrypted names.
 func readDatasetNames(ctx context.Context, client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix,
 	skip string) (map[string][]string, error) {
-	ctx = manifest.WithOwnRootScope(ctx) // #2778 review round 2: one read of every version lists their roots once
 	finals, partials, err := manifestIDs(ctx, client, bucket, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("list the uploads under s3://%s/%s: %w", bucket, manifest.UploadsPrefix(prefix), err)

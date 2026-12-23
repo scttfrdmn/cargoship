@@ -458,12 +458,6 @@ Examples:
 			var cont containment
 			var judged *outsideJudgment // refused, or not, once the manifests here are read (keepNamed)
 			if interrupted == nil && orphan == nil {
-				// #2778 review, 3: a version's own file whose root under the
-				// prefix as path.Join cleaned it couldn't be checked is
-				// neither its nor another upload's yet.
-				if err := uncheckedOwnRoot(m, prefix); err != nil {
-					return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", uploadID, err)
-				}
 				cont = containedKeys(m, prefix, uploadID, rooted)
 				j, err := judgeOutside(ctx, s3Client, bucket, prefix, uploadID, rooted, cont, allowOutside)
 				if err != nil {
@@ -802,10 +796,6 @@ Examples:
 			fmt.Printf("   S3 Objects:       %d objects (%s)\n", len(objectKeys), humanize.Bytes(uint64(storedSize)))
 			if gone > 0 {
 				fmt.Printf("   Already gone:     %d data object(s) the manifest names are not in S3\n", gone)
-			}
-			if n, why := refusedDataObjects(m, prefix); n > 0 { // #2738
-				fmt.Printf("   Not read:         %d file(s) the manifest names that a read refuses, left where they "+
-					"are stored: %v\n", n, why)
 			}
 			if outside > 0 { // #2567 review round 2, D1: named by the roots, which hold uploads/<id>/ in their keys
 				at := make([]string, len(listedRoots))
@@ -1608,16 +1598,9 @@ func resolveAt(at *manifest.ObjectKeys, key string) string {
 // under one of them, and returns how many have none, outside, which aren't
 // looked for: a copy's partial manifest names the original's, and each was
 // counted gone (#2567 review, I1).
-//
-// #2738: a file a read refuses (manifest.ObjectKeys.CompactedRootErr) is
-// read under the prefix as typed, where nothing was stored, so it is at none
-// of its keys, and was counted gone while it stays stored where its upload
-// stored it. It is refusedDataObjects', and not counted here.
 func missingDataObjects(m *manifest.Manifest, readPrefix string, present existingSet, roots []string) (gone, outside int) {
-	at := manifest.NewObjectKeys(m, readPrefix)
 	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
 		switch {
-		case at.CompactedRootErr(g[0]) != nil:
 		case roots != nil && len(underRoots(g, roots)) == 0:
 			outside++
 		case len(present.only(g)) == 0:
@@ -1625,38 +1608,6 @@ func missingDataObjects(m *manifest.Manifest, readPrefix string, present existin
 		}
 	}
 	return gone, outside
-}
-
-// uncheckedOwnRoot returns why a read of m, from readPrefix, couldn't check
-// the root of one of its own files under the prefix as path.Join cleaned it
-// (manifest.IsCleanedRootUnchecked, #2778 review, 3), or nil.
-func uncheckedOwnRoot(m *manifest.Manifest, readPrefix string) error {
-	at := manifest.NewObjectKeys(m, readPrefix)
-	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
-		if err := at.CompactedRootErr(g[0]); manifest.IsCleanedRootUnchecked(err) {
-			return err
-		}
-	}
-	return nil
-}
-
-// refusedDataObjects counts the files of m, read from readPrefix, that a read
-// refuses (manifest.ObjectKeys.CompactedRootErr), and returns why the first
-// is: a direct upload before #2052 stored them under the prefix as path.Join
-// cleaned it, where they may be another upload's (#2689, #2738). Delete
-// leaves them where they are stored, and says so (#2738): it said they were
-// already gone.
-func refusedDataObjects(m *manifest.Manifest, readPrefix string) (n int, why error) {
-	at := manifest.NewObjectKeys(m, readPrefix)
-	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
-		if err := at.CompactedRootErr(g[0]); err != nil {
-			n++
-			if why == nil {
-				why = err
-			}
-		}
-	}
-	return n, why
 }
 
 // existingSet maps the key of each object that exists to its size.
@@ -1882,9 +1833,6 @@ type containment struct {
 // upload's manifest is in a root it's in, as none is there. So another key
 // of an object in the upload's own roots that isn't in them, or of a merged
 // object that is in no upload root of the prefix, is derived.
-//
-// #2738: an object a read refuses as another upload's
-// (manifest.IsCleanedRootHeld) is in none of them: delete doesn't take it.
 func containedKeys(m *manifest.Manifest, prefix, uploadID string, rooted *rootedDelete) containment {
 	ownRoots := slices.Concat(rooted.sweepRoots(prefix, uploadID), rooted.listed(), cleanedUploadRoots(prefix, uploadID, rooted))
 	trees := uploadTrees(prefix, uploadID, rooted)
@@ -1898,18 +1846,9 @@ func containedKeys(m *manifest.Manifest, prefix, uploadID string, rooted *rooted
 	}
 	isOwn := func(k string) bool { return len(underRoots([]string{k}, ownRoots)) > 0 }
 	keep := uploadOwnObjectKeys(m, prefix)
-	at := manifest.NewObjectKeys(m, prefix)
 	c := containment{derived: map[string]bool{}}
 	var ownCopies []string
 	for _, g := range uploadObjectKeyGroups(m, prefix) {
-		// #2738: a file of the version's own whose root under the prefix as
-		// path.Join cleaned it holds another upload's manifest is that
-		// upload's. It resolves under the prefix as typed, outside every
-		// root, where nothing was stored; delete leaves it where it is
-		// stored and says so (refusedDataObjects), as v0.54.0 kept it.
-		if manifest.IsCleanedRootHeld(at.CompactedRootErr(g[0])) {
-			continue
-		}
 		cp, _, ok := manifest.CleanedCopyKey(prefix, g[0])
 		_, copied := copies[cp]
 		copied = ok && copied
@@ -4482,7 +4421,6 @@ func readFinalManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms
 // ID, the object each manifest was read from, with its ETag.
 func readFinalManifestSources(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
 	ids []string) ([]*manifest.Manifest, []unreadableManifest, map[string]manifest.ManifestSource) {
-	ctx = manifest.WithOwnRootScope(ctx) // #2778 review round 2: one read of them all lists their roots once
 	var manifests []*manifest.Manifest
 	var unreadable []unreadableManifest
 	sources := make(map[string]manifest.ManifestSource, len(ids))
@@ -4509,7 +4447,6 @@ func readFinalManifestSources(ctx context.Context, s3Client *s3.Client, kmsClien
 // upload's place among the dependents.
 func readPartialManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
 	ids []string) ([]*manifest.Manifest, []unreadableManifest) {
-	ctx = manifest.WithOwnRootScope(ctx) // #2778 review round 2
 	var manifests []*manifest.Manifest
 	var unreadable []unreadableManifest
 	for _, id := range ids {

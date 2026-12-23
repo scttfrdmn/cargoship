@@ -315,17 +315,10 @@ func HeldRootedAt(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, read
 // built on it, reads them there. Read from readPrefix, another prefix than
 // m records, they are read under readPrefix, and nothing is listed for them
 // (#2689 review round 9).
-//
-// #2738: and it refuses the files a direct upload before #2052 stored for m's
-// own upload under the prefix as path.Join cleaned it, when an upload's
-// manifest is stored in that upload's root there (markOwnCleanedRoots).
 func markMoved(ctx context.Context, c *s3.Client, bucket, readPrefix string, m *Manifest) {
 	if c != nil {
 		_, _ = HeldRooted(ctx, c, bucket, readPrefix, m)
-		markCompactedAncestors(ctx, c, bucket, readPrefix, m)             // #2689
-		markOwnCleanedRoots(ctx, c, func(key string) (*Manifest, error) { // #2738
-			return readManifestObject(ctx, c, bucket, key)
-		}, bucket, readPrefix, m)
+		markCompactedAncestors(ctx, c, bucket, readPrefix, m) // #2689
 	}
 }
 

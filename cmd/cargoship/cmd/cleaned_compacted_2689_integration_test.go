@@ -367,13 +367,6 @@ func TestRestoreAndVerify_NameTheListingS3Denies(t *testing.T) {
 // release before v0.44.0 stored a dataset at s3://b//archives/dataset
 // (review round 3), a page at a time, once for each read of the compacted
 // version, not each root in it. They listed each root, on each read.
-//
-// #2738: and a listing, in each of the four trees, of the own root of each
-// version whose own files a release before #2052 stored under
-// archives/dataset (markOwnCleanedRoots), four LISTs a version, for a read
-// of eight or fewer such versions; past them, each tree once (#2778 review
-// round 2, 2). Round 1 walked each tree to its end, all 63 roots, for any
-// read.
 func TestCommands_ListTheCleanedUploadsTreeNotEachRoot(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix, ids := e.replayCleanedCompacted2689(t)
@@ -398,18 +391,15 @@ func TestCommands_ListTheCleanedUploadsTreeNotEachRoot(t *testing.T) {
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ids[2]
 	got := restoredTree(t, e, prefix, ids[2])
 	assert.Len(t, got["data.bin"], 4096)
-	const own = 2 * 4 // #2738: the own roots of ids[1] and ids[2], in each tree
-	assert.Equal(t, 4+own, lists("restore"), "a LIST of each of 63 roots")
+	assert.Equal(t, 4, lists("restore"), "a LIST of each of 63 roots")
 	for _, args := range [][]string{{url}, {url, "--deep"}} {
 		out, err := runOut(t, NewVerifyCmd(), append(args, "--region", testRegion)...)
 		require.NoError(t, err, out)
-		assert.LessOrEqual(t, lists(fmt.Sprintf("verify %v", args[1:])), 4+own, "a LIST of each of 63 roots")
+		assert.LessOrEqual(t, lists(fmt.Sprintf("verify %v", args[1:])), 4, "a LIST of each of 63 roots")
 	}
 	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
 	require.NoError(t, err, out)
-	// Two reads: the version's chain, and every version under the prefix, for
-	// its dependents; each lists the own roots for itself.
-	assert.LessOrEqual(t, lists("delete --dry-run"), 7+2*own, "a LIST of each of 63 roots")
+	assert.LessOrEqual(t, lists("delete --dry-run"), 7, "a LIST of each of 63 roots")
 }
 
 // reads2689 is a proxy in front of the emulator that denies each listing
