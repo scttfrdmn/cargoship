@@ -224,6 +224,8 @@ func refuseUnlistedCleaned(bucket, prefix string, kept []keptCleaned) error {
 	if len(held) == 0 {
 		return nil
 	}
+	// #2779: the upload IDs and roots are a listing's, so the refusal is
+	// written so it can't act on the terminal.
 	msg := fmt.Sprintf("refusing to scuttle s3://%s/%s: the listing of %s failed, so whether a direct upload before v0.52.0 "+
 		"stored files there can't be told, and no manifest shows what that listing would (#2656). Scuttle deletes only what is "+
 		"under the prefix, so it would delete the manifest that names them, leave them billed, and close the upload's budget "+
@@ -231,7 +233,7 @@ func refuseUnlistedCleaned(bucket, prefix string, kept []keptCleaned) error {
 	if len(grants) > 0 {
 		msg += fmt.Sprintf(". Allow s3:ListBucket on bucket %q for %s, then scuttle again", bucket, joinAnd(grants))
 	}
-	return errors.New(msg)
+	return errors.New(terminalSafe(msg))
 }
 
 // refuseRootedPurge is refuseRootedSweep for `ghostship scuttle
@@ -1665,31 +1667,39 @@ func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget boo
 	p("   interior // or a . or .. segment stored its files under the prefix with those collapsed. Each is billed still:\n")
 	commands := false
 	for _, k := range kept {
+		// #2779: the root and the error name a listed key, and the prefix may
+		// be a manifest's, so each is written so it can't act on the terminal,
+		// and no command is printed for one that holds what would
+		// (rootedCommand).
 		location := cost.UploadLocation(bucket, k.upload.prefix)
 		if k.err != nil {
-			p("   - upload %q (%s): its root s3://%s/%s can't be listed: %v\n", k.upload.id, location, bucket, k.root, k.err)
+			p("   - upload %q (%s): its root %s can't be listed: %s\n", k.upload.id, terminalSafe(location),
+				terminalSafe("s3://"+bucket+"/"+k.root), terminalSafe(k.err.Error()))
 			continue
 		}
-		p("   - upload %q (%s): %s (%s) under s3://%s/%s\n", k.upload.id, location,
-			counted(len(k.objects), "object", "objects"), humanize.Bytes(uint64(k.bytes())), bucket, k.root)
+		p("   - upload %q (%s): %s (%s) under %s\n", k.upload.id, terminalSafe(location),
+			counted(len(k.objects), "object", "objects"), humanize.Bytes(uint64(k.bytes())), terminalSafe("s3://"+bucket+"/"+k.root))
 		if k.named {
 			cleanedAt := cost.UploadLocation(bucket, manifest.CleanedPrefix(k.upload.prefix))
 			p("     It holds an object named like a manifest of upload %q stored at %s, so they may be that upload's: nothing "+
-				"here says to delete them.\n", k.upload.id, cleanedAt)
+				"here says to delete them.\n", k.upload.id, terminalSafe(cleanedAt))
 			if budget {
+				closeBy := rootedCommand("cargoship budget entry close PROJECT", "--upload", k.upload.id, "--location", location)
+				if terminalSafe(k.upload.id) == k.upload.id && terminalSafe(location) == location {
+					closeBy += ` --class CLASS --at TIME --note "WHY" --apply`
+				}
 				p("     This scuttle doesn't delete them, so upload %q's budget entry stays open on them until they are gone. If "+
-					"they are a copy of the upload, cargoship budget reconcile --location %s --apply finds it there. Where an open "+
-					"entry of the upload there counts it already, as one budget reconcile --adopt opened does, both entries bill it "+
-					"until that run, which closes this one; otherwise it names the run with --adopt that closes this one and opens "+
-					"one for the copy, as S3 bills a move. Or close this one by hand: cargoship budget entry close PROJECT --upload "+
-					"%s --location %s --class CLASS --at TIME --note \"WHY\" --apply.\n", k.upload.id, shellArg(cleanedAt),
-					shellArg(k.upload.id), shellArg(location))
+					"they are a copy of the upload, %s finds it there. Where an open entry of the upload there counts it already, "+
+					"as one budget reconcile --adopt opened does, both entries bill it until that run, which closes this one; "+
+					"otherwise it names the run with --adopt that closes this one and opens one for the copy, as S3 bills a move. "+
+					"Or close this one by hand: %s.\n", k.upload.id,
+					rootedCommand("cargoship budget reconcile", "--location", cleanedAt, "--apply"), closeBy)
 			}
 			continue
 		}
-		p("     To delete them, before this scuttle: cargoship scuttle --bucket %s --prefix %s\n", shellArg(bucket), shellArg(k.root))
+		p("     To delete them, before this scuttle: %s\n", rootedCommand("cargoship scuttle", "--bucket", bucket, "--prefix", k.root))
 		if budget {
-			p("     After it: that scuttle, then cargoship budget reconcile --location %s --apply\n", shellArg(location))
+			p("     After it: that scuttle, then %s\n", rootedCommand("cargoship budget reconcile", "--location", location, "--apply"))
 		}
 		commands = true
 	}

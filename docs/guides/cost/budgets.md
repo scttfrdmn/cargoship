@@ -1515,7 +1515,14 @@ v0.52.0 of such an upload stores each file again under the location's own
 prefix cleaned, which the resume booked (#2125). Reconcile counts those
 copies too, as the resume books them: the copy of a file the manifest
 records under the location, at the same path, in the upload's root under
-the prefix cleaned, unless that root holds a manifest. A copy in an upload
+the prefix cleaned. Since v0.55.0 a root there that holds an object named
+like a manifest leaves the upload unmeasured (`manifest_only`), its entry as
+booked, whatever its manifest records there
+([#2801](https://github.com/scttfrdmn/cargoship/issues/2801)). Before, the
+root was taken for another upload's by that name alone, and the upload was
+counted without what is there, so a planted `manifest.json.gz` over a
+chunked manifest at the location had `--apply` book a direct upload's files
+there deleted while they stayed billed. A copy in an upload
 root below the upload's own, as a file from under a source directory named
 `uploads/` is, counts when that root holds no manifest either
 ([#2149](https://github.com/scttfrdmn/cargoship/issues/2149)). `delete`
@@ -1577,8 +1584,11 @@ It counts all of an upload's files or none, under
 either root, since a file it passed over would be booked as deleted. It
 counts none when the manifest records a key shaped like a chunk or a
 manifest, or a key in neither of the upload's roots, or when the upload's
-root there holds a manifest and the manifest records a file there, since
-that root belongs to another upload stored at the cleaned prefix. It counts
+root there holds an object named like a manifest, whatever the manifest
+records there, since no name tells whether what is there is this upload's
+or another upload's stored at the cleaned prefix (since v0.55.0,
+[#2801](https://github.com/scttfrdmn/cargoship/issues/2801); before, only
+when the manifest recorded a file there). It counts
 none either when it can't read the manifest, the manifest records another
 upload ID, or S3 denies listing the upload's root there and the manifest
 records a file there, or a file under the location's own

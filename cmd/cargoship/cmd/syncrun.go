@@ -1286,9 +1286,10 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		if rooted.listErr != nil {
 			might = "might not"
 		}
-		cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, so a version "+
-			"built on it %s restore the files they hold (#2141)", cached.UploadID,
-			heldRootedClauseAt(p.bucket, cached.Bucket, cached.Prefix, cached.UploadID, rooted.root, rooted.listErr), might)
+		// #2779: written so it can't act on the terminal.
+		cause := terminalSafe(fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, so a "+
+			"version built on it %s restore the files they hold (#2141)", cached.UploadID,
+			heldRootedClause(p.bucket, cached.Bucket, cached.Prefix, cached.UploadID, rooted.root, rooted.listErr), might))
 		return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
 			"again as a full version of the dataset instead of chaining to it" + fullVersionOnce + rootedVersionsKept}, nil
 	}

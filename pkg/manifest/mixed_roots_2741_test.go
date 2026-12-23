@@ -85,15 +85,20 @@ func TestDroppedPaths_AnOlderRootsFileAKeptViewHoldsIsKept(t *testing.T) {
 // a.txt beside A.TXT, as every merge did before #2703.
 //
 // A merge over a view of v1 and v2, a fleet writer's cache or the compaction
-// a prune makes of v2, counts one, and takes v3's file for a.txt renamed. So
-// a prune of v1 that compacts v2 leaves HEAD without a.txt, and names no drop
-// of it: a silent shrink, #2789. Nothing here asserts that as intended.
+// a prune makes of v2, counted one, and took v3's file for a.txt renamed, so
+// a prune of v1 that compacted v2 left HEAD without a.txt, and named no drop
+// of it (#2789). The view records the type-hidden A.txt now, with no S3Key,
+// and the merge over it keeps both, as the chain does.
 func TestMergeChain_ARenameOverAViewThatTypeHidOneOfTwoFiles(t *testing.T) {
 	v1 := recaseVersion(1, "", "/s", false, []FileEntry{fileEntry("/s/a.txt", "d1a", 1), fileEntry("/s/A.txt", "d1A", 1)})
 	v2 := recaseVersion(2, "u1", "/s", false, []FileEntry{fileEntry("/s/A.txt/f", "d2f", 2)})
 	v3 := recaseVersion(3, "u2", "/s", true, []FileEntry{fileEntry("/s/A.TXT", "d3A", 3)})
 	chain := filePaths2741(MergeChain([]*Manifest{v3, v2, v1}))
 	assert.ElementsMatch(t, []string{"/s/A.TXT", "/s/a.txt"}, chain, "the chain keeps both")
+	view := MergeView([]*Manifest{v2, v1})
+	view.PreviousManifestID = ""
+	assert.ElementsMatch(t, []string{"/s/A.TXT", "/s/a.txt"}, filePaths2741(MergeChain([]*Manifest{v3, view})),
+		"and so does the merge over the view (#2789)")
 }
 
 // TestDroppedPaths_EachPrunedCopyOfAFileAKeptViewHoldsIsKept pins #2741

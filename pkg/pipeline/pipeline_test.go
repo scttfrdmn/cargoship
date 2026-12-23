@@ -190,16 +190,11 @@ func TestScannerStage_DiscoverFiles(t *testing.T) {
 	err = scanner.Start(ctx)
 	require.NoError(t, err)
 
-	// Wait for scanner to complete
-	time.Sleep(500 * time.Millisecond)
-	_ = scanner.Stop()
-	// Note: Scanner closes output channel when done, don't close it here
-
-	// Collect chunks
-	var chunks []*Job
-	for job := range output {
-		chunks = append(chunks, job)
-	}
+	// The scanner closes output once it is done (#2805): stopped after a
+	// sleep, it may not be.
+	chunks := drainUntilClosed(t, output)
+	require.NoError(t, scanner.Stop())
+	require.NoError(t, scanner.Error())
 
 	// Verify files were discovered and chunked
 	assert.Greater(t, len(chunks), 0)
@@ -249,14 +244,16 @@ func TestScannerStage_ExcludePatterns(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx := context.Background()
-	_ = scanner.Start(ctx)
-	time.Sleep(500 * time.Millisecond)
-	_ = scanner.Stop()
-	// Note: Scanner closes output channel when done, don't close it here
+	require.NoError(t, scanner.Start(ctx))
+	// The scanner closes output once it is done (#2805): stopped after a
+	// sleep, as it was, it may not be, and emitted nothing.
+	jobs := drainUntilClosed(t, output)
+	require.NoError(t, scanner.Stop())
+	require.NoError(t, scanner.Error())
 
 	// Count included files
 	includedFiles := 0
-	for job := range output {
+	for _, job := range jobs {
 		for _, file := range job.Chunk.Files {
 			basename := filepath.Base(file.Path)
 			assert.True(t, testFiles[basename], "unexpected file: %s", basename)
