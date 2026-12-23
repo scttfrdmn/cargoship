@@ -763,12 +763,14 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   it takes a manifest's record, as above. That permission is optional: without it, the alias matches
   only itself, and `--trust-manifest-key` naming the alias exactly as recorded
   vouches for the alias as the manifest records it, not for the key it points
-  at today. A HEAD of a removed version's data that fails
-  otherwise is the run's error. **A dataset whose data isn't under a KMS key
-  stays the [#1505](https://github.com/scttfrdmn/cargoship/issues/1505) gap,
-  and so does one none of whose manifests records a key**, as one stored
-  under a bucket's default KMS key without `--kms-key-id`: where the kept
-  chains show no key either, prune makes no HEAD of the data it removes, a
+  at today. Prune HEADs the data it deletes of each removed version that no
+  kept version builds on, whatever its manifest records, which a planter can
+  write: a HEAD or two each, up to 16 at once, which takes `s3:GetObject` on
+  that data. One that fails, for any reason, takes the key that version's
+  manifest records, and neither refuses the prune nor ends it on its own. A
+  HEAD of a kept version's data that fails otherwise is the run's error.
+  **A dataset whose data isn't under a KMS key stays the
+  [#1505](https://github.com/scttfrdmn/cargoship/issues/1505) gap:** a
   planted full version there shows no key any more than a genuine one does,
   and prune keeps it and deletes the data below it, as before. Only versioning
   with Object Lock on the bucket keeps that data

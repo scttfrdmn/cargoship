@@ -337,6 +337,8 @@ func TestPrune_ARefusedHEADOfRemovedDataTakesItsRecordedKey(t *testing.T) {
 			prefix := fmt.Sprintf("refused-head-plain-2657-%d", status)
 			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"})
 			require.NoError(t, e.sync(t, src, prefix))
+			touchFile(t, src, "a.txt", "cargoship-test 2657 a, changed\n", time.Now().Add(-time.Hour))
+			touchFile(t, src, "b.txt", "cargoship-test 2657 b, changed\n", time.Now().Add(-time.Hour))
 			require.NoError(t, e.sync(t, src, prefix, "--force"))
 			ms := e.manifestsUnder(t, prefix)
 			require.Len(t, ms, 2)
@@ -347,13 +349,17 @@ func TestPrune_ARefusedHEADOfRemovedDataTakesItsRecordedKey(t *testing.T) {
 			t.Log(out)
 			require.NoError(t, err, out)
 			assert.Contains(t, out, "Pruned 1 version(s)")
-			assert.Zero(t, heads.Load(), "no HEAD of the removed version's data, which no version records under a key")
+			// Round 3, finding 1: the removed version's data is HEADed
+			// whatever its manifest records, and a failed HEAD takes the
+			// record, which is of no key.
+			assert.Positive(t, heads.Load(), "a HEAD of the data the prune deletes")
 			assert.Equal(t, []string{ms[1].UploadID}, versionsUnder(t, e, prefix))
 		})
 	}
 	t.Run("under a key, 503", func(t *testing.T) {
-		// A HEAD that failed for no cause that shows a key is the run's
-		// error, said as such, not a refusal over data under a KMS key.
+		// Round 3, finding 1: a HEAD of removed data that failed, for any
+		// reason, takes the key the manifest records, as a refused one
+		// does. It is never the run's error on its own.
 		e := newUploadEmulator(t) // KMS: skips without the emulator
 		key := e.newKey(t)
 		const prefix = "failed-head-kms-2657"
@@ -365,10 +371,9 @@ func TestPrune_ARefusedHEADOfRemovedDataTakesItsRecordedKey(t *testing.T) {
 		out, err := e.prune2614(t, prefix, v2.DatasetID, "--dry-run")
 		t.Log(out)
 		require.Error(t, err, out)
-		assert.ErrorContains(t, err, "unable to prune dataset "+planted.DatasetID+", so nothing was changed")
-		assert.ErrorContains(t, err, "a HEAD of s3://"+e.bucket+"/"+prefix+"/uploads/")
-		assert.ErrorContains(t, err, "failed")
-		assert.NotContains(t, err.Error(), "refusing to prune", "a failure, not a refusal")
+		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, "Kept version "+planted.UploadID+" shows no KMS key")
+		assert.ErrorContains(t, err, "under KMS key "+key+", as its manifest records (a HEAD of its data failed: ")
 		assert.Positive(t, heads.Load())
 		assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
 	})
@@ -616,5 +621,45 @@ func TestPrune_AKeptVersionsRecordedAliasCanBeVouchedFor(t *testing.T) {
 			assert.Contains(t, out, "Pruned 1 version(s)")
 			assert.Equal(t, []string{v2.UploadID}, versionsUnder(t, e, prefix))
 		})
+	}
+}
+
+// TestPrune_ARemovedVersionsDataIsHEADedWhateverItsManifestRecords pins the
+// #2657 review, round 3, finding 1: whether a removed version's data was
+// HEADed was decided by what its manifest records, which a planter can
+// write. v1 and v2 under K; a full version planted at the head, naming no
+// files; and v1's and v2's manifests stored again as plaintext copies that
+// record no key. No manifest recorded a key, and no kept chain showed one,
+// so prune made no HEAD and deleted all the data under K, exit 0. The data
+// prune deletes is HEADed now whatever its manifest records.
+func TestPrune_ARemovedVersionsDataIsHEADedWhateverItsManifestRecords(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	key := e.newKey(t)
+	const prefix = "rewritten-records-2657"
+	v1, v2 := e.keyedDataset2614(t, prefix, key)
+	planted := e.plantFull2657(t, prefix, v2, false)
+	for _, m := range []*manifest.Manifest{v1, v2} {
+		c := *m
+		c.Encryption = nil
+		body, err := c.ToJSONCompressed()
+		require.NoError(t, err)
+		e.storeAgain2697(t, prefix, m.UploadID, body, "")
+	}
+	for _, m := range e.manifestsUnder(t, prefix) {
+		require.Empty(t, recordedKey(m).KMSKeyID, "no manifest records a key")
+	}
+	before := e.keys(t, prefix)
+	for _, dry := range []bool{true, false} {
+		var args []string
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
+		t.Log(out)
+		require.Error(t, err, "dry run %v:\n%s", dry, out)
+		assert.Equal(t, ExitError, ExitCode(err), "dry run %v: %v", dry, err)
+		assert.ErrorContains(t, err, "Kept version "+planted.UploadID+" shows no KMS key", "dry run %v", dry)
+		assert.ErrorContains(t, err, "which prune removes, is under KMS key "+key+" (s3://", "dry run %v", dry)
+		assert.Equal(t, before, e.keys(t, prefix), "dry run %v: nothing is stored, and nothing deleted", dry)
 	}
 }

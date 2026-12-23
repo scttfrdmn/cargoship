@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -47,21 +48,21 @@ import (
 // Each key is the one the data is found under (ManifestStorageGuard.DataKey),
 // never the one a manifest's content records, which whoever wrote it chose:
 // of a kept chain, by the guard that judged it (judgeKept), and of a removed
-// version, by its own data alone, a HEAD or two. Where that can't be seen,
-// as S3 refuses a HEAD to a role without s3:GetObject on the data, or the
-// data was stored over since its manifest (keyUnshown), the key its
-// manifest records is taken (recordedKey): of a removed version, as what
-// the kept chains must show, which only adds refusals; of a kept chain, as
-// the key the flag must name for the prune to go on, which it does on the
-// operator's word alone, since the record is the writer's. A key S3 reports
-// no ID of, as a store may that reports SSE-KMS with none, can't be
-// compared, and is taken as v0.54.0 took it. Another failed HEAD of the
-// data is the run's error. A dataset none of whose manifests records a KMS
-// key, and whose kept chains show none, is pruned as before, with no HEAD of
-// the data it removes (the #2657 review, round 1, finding 2): one whose data
-// is outside KMS, or under a bucket's default KMS key, stored without
-// --kms-key-id. Only Object Lock or bucket versioning tells a planted version
-// there from a genuine one.
+// version, by the data of it the prune deletes alone, a HEAD or two, made
+// whatever its manifest records (the #2657 review, round 3, finding 1),
+// removedHeads at once. Where that can't be seen, as S3 refuses a HEAD to a
+// role without s3:GetObject on the data, or the data was stored over since
+// its manifest (keyUnshown), the key its manifest records is taken
+// (recordedKey): of a removed version, as what the kept chains must show,
+// which only adds refusals, and so for a HEAD of its data that failed for
+// any reason, which never fails the run on its own; of a kept chain, as the
+// key the flag must name for the prune to go on, which it does on the
+// operator's word alone, since the record is the writer's, and another
+// failed HEAD of its data is the run's error. A key S3 reports no ID of, as
+// a store may that reports SSE-KMS with none, can't be compared, and is
+// taken as v0.54.0 took it. A dataset whose data isn't under a KMS key is
+// pruned as before: only Object Lock or bucket versioning tells a planted
+// version there from a genuine one.
 func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *manifest.PrunePlan,
 	sources map[string]manifest.ManifestSource, trusted pruneDataKeys, deleting []string) error {
 	type keyed struct {
@@ -101,13 +102,12 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 		}
 	}
 	// The #2657 review, round 1, finding 2: the kept chains are looked at
-	// first, from what judgeKept's guards found, and a removed version's data
-	// is HEADed only where its key can change the outcome: a kept chain is
-	// open, neither vouched for nor taken as v0.54.0 took it, and a KMS key
-	// is in play, which a version's manifest records or a kept chain shows.
-	// A dataset whose manifests record no key and whose kept chains show none
-	// makes no HEAD of removed data, as v0.54.0 made none: such a HEAD that
-	// failed refused the prune of a dataset with no data under a key.
+	// first, from what judgeKept's guards found, and a removed version's
+	// data is HEADed only when a kept chain is open, neither vouched for nor
+	// taken as v0.54.0 took it. Round 3, finding 1: whatever the manifests
+	// record, which a planter can write. A planted head naming no files, over
+	// v1's and v2's manifests stored again recording no key, had prune make
+	// no HEAD and delete all of their data under the dataset's key.
 	var asked []*manifest.Manifest
 	for _, m := range plan.Prune {
 		// A version a kept chain builds on is judged in that chain, as the
@@ -124,17 +124,14 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 		return nil
 	}
 	byID := map[string]*manifest.Manifest{}
-	recorded := false
 	for _, m := range slices.Concat(plan.Keep, plan.Prune) {
 		byID[m.UploadID] = m
-		recorded = recorded || recordedKey(m).KMSKeyID != ""
 	}
 	type keptHead struct {
 		m *manifest.Manifest
 		c keptChain
 	}
 	var open []keptHead
-	shown := false
 	for _, m := range heads {
 		c := keptChainOf(t.judged[m.UploadID].g.DataKeys(ctx), byID)
 		if u := c.unshown; u != nil && u.key != "" {
@@ -146,39 +143,28 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 			continue
 		}
 		open = append(open, keptHead{m: m, c: c})
-		shown = shown || len(c.shown) > 0
 	}
-	if len(open) == 0 || !recorded && !shown {
+	if len(open) == 0 {
 		return nil
 	}
-	gone := make(map[string]bool, len(deleting))
-	for _, k := range deleting {
-		gone[k] = true
-	}
 	var removed []keyed
-	for _, m := range asked {
-		g := manifest.NewManifestStorageGuard(t.judge.s3, t.judge.bucket, t.judge.prefix, m.UploadID).
-			Chain(manifest.NewReadChain(t.judge.prefix, []*manifest.Manifest{deletedPart(m, t.judge.prefix, gone)},
-				sources))
-		keys := g.DataKeys(ctx)
-		if len(keys) == 0 {
+	for i, d := range t.removedDataKeys(ctx, asked, sources, deleting) {
+		m := asked[i]
+		if d == nil {
 			continue // sealed: its key is its envelope's
 		}
-		d, unshown := keys[0], ""
+		unshown := ""
 		object, enc := d.Object, d.Enc
 		switch {
-		case d.Err != nil && keyUnshown(d.Err):
+		case d.Err != nil:
 			// S3 refused a HEAD of its data, as it refuses one to a role
 			// without s3:GetObject there, which a prune of v0.54.0 didn't
-			// ask, or the data was stored over since: the version is taken
-			// at the key its manifest records, as CheckChain takes it. A
-			// removed version's word decides only what this check asks of
-			// the versions kept.
-			object, enc, unshown = "", recordedKey(m), unshownWhy(d.Err)
-		case d.Err != nil:
-			// Round 1, finding 2: the run's error, said as what it is.
-			return fmt.Errorf("unable to prune dataset %s, so nothing was changed: a HEAD of s3://%s/%s, data of "+
-				"version %s, which prune removes, failed: %w", datasetID, t.judge.bucket, d.Object, m.UploadID, d.Err)
+			// ask, or the data was stored over since, or the HEAD failed
+			// otherwise (round 3, finding 1): the version is taken at the
+			// key its manifest records, as CheckChain takes it. A removed
+			// version's word decides only what this check asks of the
+			// versions kept, and a planter can't make S3 fail a HEAD.
+			object, enc, unshown = "", recordedKey(m), removedUnshownWhy(d.Err)
 		case !d.Found:
 			continue
 		}
@@ -257,6 +243,54 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 		"that the versions it keeps don't show (#2657). Someone who may store an object under the prefix, but not "+
 		"use the key, can plant a version, naming no files, or files outside KMS, that prune keeps and whose word "+
 		"deletes the data of every version below it. %s", datasetID, strings.Join(refusals, " "))
+}
+
+// removedHeads is how many removed versions' data keyContinuity HEADs at
+// once (the #2657 review, round 3, finding 1).
+const removedHeads = 16
+
+// removedDataKeys returns, for each of asked, the versions a prune removes
+// that no chain it keeps builds on, read with sources, the key S3 reports
+// the first of the data of it the prune deletes (deleting) is stored under
+// (manifest.ManifestStorageGuard.DataKeys), nil for a sealed version, whose
+// key is its envelope's. removedHeads versions are asked at once, each by
+// its own guard.
+func (t pruneTrust) removedDataKeys(ctx context.Context, asked []*manifest.Manifest,
+	sources map[string]manifest.ManifestSource, deleting []string) []*manifest.VersionDataKey {
+	gone := make(map[string]bool, len(deleting))
+	for _, k := range deleting {
+		gone[k] = true
+	}
+	out := make([]*manifest.VersionDataKey, len(asked))
+	sem := make(chan struct{}, removedHeads)
+	var wg sync.WaitGroup
+	for i, m := range asked {
+		part := deletedPart(m, t.judge.prefix, gone)
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			g := manifest.NewManifestStorageGuard(t.judge.s3, t.judge.bucket, t.judge.prefix, m.UploadID).
+				Chain(manifest.NewReadChain(t.judge.prefix, []*manifest.Manifest{part}, sources))
+			if keys := g.DataKeys(ctx); len(keys) > 0 {
+				out[i] = &keys[0]
+			}
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// removedUnshownWhy says why err, a failed HEAD of a removed version's data,
+// leaves the key of that data unseen.
+func removedUnshownWhy(err error) string {
+	if keyUnshown(err) {
+		return unshownWhy(err)
+	}
+	return fmt.Sprintf("a HEAD of its data failed: %v", err)
 }
 
 // deletedPart returns m as naming only the data objects of it that prune

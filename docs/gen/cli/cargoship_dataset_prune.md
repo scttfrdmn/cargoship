@@ -188,10 +188,14 @@ prune keeps too, is judged as if deleted: prune asks that manifest again only
 once it has compacted, by when one stored over meanwhile may name nothing. So
 when a dataset shares data with another, as after an earlier prune split one
 in two (#1022), and the kept versions show another key, the prune needs
---trust-manifest-key. Each key is the one S3 reports the data stored under, a
-HEAD or two of each removed version's data; where S3 refuses that HEAD (no s3:GetObject
-on the data), or the data was stored over since its manifest, the key the
-removed version's manifest records is taken. Where that is so of a kept
+--trust-manifest-key. Each key is the one S3 reports the data stored under:
+a HEAD or two of the data prune deletes of each removed version that no
+kept version builds on, whatever its manifest records, up to 16 at once,
+which takes s3:GetObject on that data. Where that HEAD fails, for any
+reason, as S3 refuses it without s3:GetObject, or the data was stored over
+since its manifest, the key the removed version's manifest records is
+taken: the failure alone neither refuses the prune nor ends it. Where that
+is so of a kept
 version's data, which key it is under can't be seen, and the key its
 manifest records is its writer's word: prune refuses unless
 --trust-manifest-key names that key, or none for one that records none. A
@@ -201,12 +205,9 @@ kms:DescribeKey, once a run, only where it takes a manifest's record, as
 above. That permission is optional: without it, the alias matches only itself, and
 --trust-manifest-key naming the alias exactly as recorded vouches for the
 alias as the manifest records it, not for the key it points at today. A
-HEAD of a removed version's data that fails otherwise is the run's error. A
-dataset none of whose manifests records a KMS key, and whose kept chains
-show none, is pruned as before, with no HEAD of the data it removes: so is
-one whose data is outside KMS, and one stored under a bucket's default KMS
-key without --kms-key-id. Only Object Lock or bucket versioning tells a
-planted version there from a genuine one.
+HEAD of a kept version's data that fails otherwise is the run's error. A
+dataset whose data isn't under a KMS key is pruned as before: only Object
+Lock or bucket versioning tells a planted version there from a genuine one.
 
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one
