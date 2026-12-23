@@ -65,6 +65,9 @@ jobs:
           - package: ./pkg/chunking/
             name: chunking
             targets: FuzzCreateChunks
+          - package: ./internal/termsafe/
+            name: termsafe
+            targets: FuzzString FuzzWriter_KeepsJSON
 
     steps:
       - name: Checkout code
@@ -129,5 +132,6 @@ jobs:
           name: fuzz-crashers-${{ matrix.name }}
           path: |
             pkg/**/testdata/fuzz/**
+            internal/**/testdata/fuzz/**
           if-no-files-found: warn
           retention-days: 30

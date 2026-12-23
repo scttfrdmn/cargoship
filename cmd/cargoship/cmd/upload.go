@@ -27,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -1682,7 +1683,8 @@ Examples:
 					// Register TUI progress callback with shard info
 					pipe.SetProgressCallback(func(p pipeline.Progress) {
 						// Clear line and move cursor to start
-						_, _ = fmt.Fprintf(progressOut, "\r\033[K")
+						// #2815: the CLI's own control sequence, written as it is.
+						_, _ = fmt.Fprint(termsafe.Raw(progressOut), "\r\033[K")
 
 						// Calculate throughput
 						mbps := float64(p.BytesPerSecond) / (1024 * 1024)

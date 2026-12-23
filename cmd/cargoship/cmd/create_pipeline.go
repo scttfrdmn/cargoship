@@ -27,6 +27,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
@@ -1289,7 +1290,8 @@ type createUploadJSON struct {
 func createUploadProgress(cmd *cobra.Command) func(pipeline.Progress) {
 	return func(p pipeline.Progress) {
 		// Clear line and move cursor to start
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\r\033[K")
+		// #2815: the CLI's own control sequence, written as it is.
+		_, _ = fmt.Fprint(termsafe.Raw(cmd.OutOrStdout()), "\r\033[K")
 
 		// Calculate throughput
 		mbps := float64(p.BytesPerSecond) / (1024 * 1024)

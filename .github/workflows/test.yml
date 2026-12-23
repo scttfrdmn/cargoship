@@ -545,7 +545,7 @@ jobs:
       # contended runner and fail with a spurious "context deadline exceeded"
       # (not a real crasher). A count has no time-based context, so that flake
       # cannot occur while still exercising ~500k inputs per target.
-      - name: Fuzz manifest + chunking targets
+      - name: Fuzz manifest, chunking and termsafe targets
         run: |
           set -euo pipefail
           fuzz_pkg() {
@@ -560,6 +560,7 @@ jobs:
             FuzzFromJSON FuzzFromJSONAuto FuzzManifestRoundTrip FuzzParseS3URL \
             FuzzRestorePath FuzzResolveObjectKey FuzzValidateAgainstSchema
           fuzz_pkg ./pkg/chunking/ FuzzCreateChunks
+          fuzz_pkg ./internal/termsafe/ FuzzString FuzzWriter_KeepsJSON
 
   lint:
     name: Lint

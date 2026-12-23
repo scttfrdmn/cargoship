@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -113,7 +114,7 @@ func TestBuildOn_ARootedChainsFullVersionIsGuardedAsAFullVersionIs(t *testing.T)
 			assert.Contains(t, err.Error(), "--max-delete-percent")
 			assert.ElementsMatch(t, known, uploadIDs(e.keys(t, prefix), prefix), "nothing is stored")
 			if !sync {
-				assert.Contains(t, err.Error(), "This upload stores a full version in place of one built on upload "+v1)
+				assert.Contains(t, err.Error(), fmt.Sprintf("This upload stores a full version in place of one built on upload %q", v1))
 				assert.NotContains(t, out, "So this upload stores a full version", "it says why once the guard passes")
 			}
 

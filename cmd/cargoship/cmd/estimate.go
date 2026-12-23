@@ -639,7 +639,8 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		Foreground(lipgloss.Color("12")). // Blue
 		MarginBottom(1)
 
-	fmt.Println(headerStyle.Render(fmt.Sprintf("📊 Cost Estimate for %s (%.1f GB uncompressed)",
+	// #2815: the path is made terminal-safe before it is styled.
+	fmt.Println(styled(headerStyle, fmt.Sprintf("📊 Cost Estimate for %s (%.1f GB uncompressed)",
 		sourcePath, estimate.TotalSizeGB)))
 
 	// #1391: the costs are net of the contract pricing. With a contract, or

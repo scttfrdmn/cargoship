@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 
+	"golang.org/x/term"
+
 	"github.com/scttfrdmn/cargoship/cmd/cargoship/cmd"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 )
@@ -56,8 +58,12 @@ func main() {
 	// stdout carries help, shell completion (shells read completions from
 	// stdout) and each command's results. Logs, warnings and the error line
 	// reportAndCode prints go to stderr (#894): the logger writes to the
-	// root's err writer, which is os.Stderr.
-	err := cmd.NewRootCmdWithVersion(os.Stdout, buildVersionInfo()).ExecuteContext(context.Background())
+	// root's err writer, which is os.Stderr. #2815: stderr is made
+	// terminal-safe, and stdout too when it is a terminal, decided once,
+	// here, from its fd.
+	stdoutTerminal := term.IsTerminal(int(os.Stdout.Fd()))
+	err := cmd.NewTerminalRootCmd(os.Stdout, os.Stderr, stdoutTerminal, buildVersionInfo()).
+		ExecuteContext(context.Background())
 	if code := reportAndCode(err); code != cmd.ExitOK {
 		os.Exit(code)
 	}

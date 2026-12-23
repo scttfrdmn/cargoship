@@ -102,7 +102,9 @@ func guardRootedFull(absPath string, plan *incrementalPlan, r *rootedFull, maxPe
 	}
 	guard := manifest.DeletionGuard{MaxDeletePercent: maxPercent}
 	if err := guard.CheckFull(absPath, local, own); err != nil {
-		return "", fmt.Errorf("%w. This upload stores a full version in place of one built on upload %s, as %s",
+		// #2815: the ID comes from a manifest, so it is quoted (%q), which
+		// escapes what it holds and shows where it ends.
+		return "", fmt.Errorf("%w. This upload stores a full version in place of one built on upload %q, as %s",
 			err, plan.prev.UploadID, r.why.why())
 	}
 	return warning, nil
