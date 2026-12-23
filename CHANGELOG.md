@@ -105,8 +105,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **Other exit codes.** Exit 0 where it was 1: a balance that would move nothing, of a version with
   a misplaced file (#2658) or that records no files, shards or chunks (#2698); `restore --file`
   naming one file twice (#2702); and `lifecycle tag-existing` of an object it keeps untagged in a
-  root that holds a manifest, such as a direct file under the prefix cleaned (#2770). Exit 0 where
-  it was 2: an explicit `=false` of a flag that applies only with another (#2708), except
+  root that holds a manifest, such as a direct file under the prefix cleaned (#2770), unless a read
+  it needed to judge the object failed with a throttle or a 5xx, which still exits 1 (#2864). Exit 0
+  where it was 2: an explicit `=false` of a flag that applies only with another (#2708), except
   `balance`'s new trust flags, which still exit 2. New exit 2s: `config --validate` and `config
   --show` for exactly the files a command refuses (#2616), and a quoted boolean in the config file,
   whatever it spells (#2664).
@@ -169,9 +170,11 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   backup would be under a key none of the data is under, prune refuses, exit 1, before it changes
   anything, unless prune's new `--kms-key-id`, `storage.kms_key_id` or the bucket's default key
   vouches for that key (for the data's key, `--trust-manifest-key` does too). It refuses too, exit
-  1, to compact a version with no data of its own under KMS over data under more than one key, until
-  a full version (`sync --force`), and one where S3 refuses a HEAD of the data the compaction names,
-  under a KMS key or not, or dates the data that shows its key after its manifest (#2614).
+  1, to compact a version with no data of its own under KMS over data under more than one key, and
+  one where S3 refuses a HEAD of the data the compaction names, under a KMS key or not, or dates the
+  data that shows its key after its manifest (#2614). The way out of the first, as its refusal says,
+  is a full version (`sync --force`), then a prune with `--trust-manifest-key` naming the full
+  version's key (`none` for one stored outside KMS), which removes the versions before it (#2865).
 - **`balance --repair` stores a repair as its data or manifest object is stored** (#2654, #2841),
   not under the key the manifest's content records, which whoever wrote it chose. It HEADs that
   evidence first, and exits 1 with nothing changed where the HEAD fails or the object was stored
@@ -189,13 +192,15 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   (`written_by`), as each chunk an upload or a balance writes now does unless it holds archive
   padding. A chunk an earlier release wrote is decoded as before, and so is every chunk under
   `restore --no-verify`.
-- **`lifecycle tag-existing` tags only what is provably the naming upload's** (#2770, #2795).
-  Before it tags anything, in a dry run too, it judges every key of each object a manifest names
-  outside the naming upload's roots, and keeps the rest untagged, listed with its reason (`kept:`,
+- **`lifecycle tag-existing` tags only what is provably the naming upload's** (#2770, #2795). Before
+  it tags anything, in a dry run too, it judges every key of each object a manifest names outside
+  the naming upload's roots, and keeps the rest untagged, listed with its reason (`kept:`,
   `kept_objects`). An object in no upload's root, or in an upload root that holds no manifest (a
   compacted version's pruned ancestors' chunks, or a rooted or cleaned root's files), needs the new
   `--allow-outside-objects`, where v0.54.0 tagged it with no flag; no flag tags another upload's
-  object.
+  object. An object a read failed to judge, for a throttle or a 5xx, is kept untagged and fails the
+  run, exit 1, whatever the flags, as v0.54.0 failed it (#2864; `"unjudged": true` in
+  `kept_objects`): run it again once S3 answers.
 - **`scuttle` judges a rooted root by what another upload's manifest there names** (#2713, #2755,
   #2696, #2774). For an upload whose manifest records `p` and names nothing under
   `/p/uploads/<id>/`, it refuses while that root holds any object no other upload's manifest there
@@ -502,8 +507,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **`--trust-plaintext-manifest` and `--trust-manifest-key`** on `dataset prune` (#2614, #2657),
   `balance` (#2641), `delete` (#2653) and `cargoship resume` (#2620), and **`--kms-key-id`** on
   `dataset prune` (#2697).
-- **`lifecycle tag-existing --json`'s `kept_objects` and `outside_objects`** (#2770), and
-  **`kept_other_uploads`**, always present (#2795).
+- **`lifecycle tag-existing --json`'s `kept_objects` and `outside_objects`** (#2770), with
+  `unjudged` for a kept object a read failed to judge (#2864), and **`kept_other_uploads`**, always
+  present (#2795).
 - **`skipped.restore_temp_files`** in `upload --json` and `sync --json` (#2660), and
   **`skipped_steps`** in `upload --json` (#2710).
 - **`restore --dry-run --json`'s `read_refused`** (#2617).
