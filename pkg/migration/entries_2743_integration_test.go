@@ -90,6 +90,7 @@ func TestMigrate_AnArchiveOfManyTinyFilesPastTheFreeBlocksOrInodesFails(t *testi
 			tempDir := t.TempDir()
 			prefix := fmt.Sprintf("migrated-2743-%d-%d", i, time.Now().UnixNano())
 			m := NewMigrator(&MigratorConfig{S3Client: client})
+			m.blockSize = func(string) (int64, error) { return 4 << 10, nil } // #2761: whatever the host's filesystem
 			m.freeSpace = func(string) (int64, error) { return tc.free, nil }
 			var asked []string
 			m.inodeStat = func(path string) (uint64, uint64, inodeKind, error) {
@@ -168,6 +169,7 @@ func TestMigrate_EmptyFilesWithNoFixedInodesStopAtTheByteLimit(t *testing.T) {
 			tempDir := t.TempDir()
 			prefix := fmt.Sprintf("migrated-2757-%d-%d", i, time.Now().UnixNano())
 			m := NewMigrator(&MigratorConfig{S3Client: client})
+			m.blockSize = func(string) (int64, error) { return 4 << 10, nil } // #2761: whatever the host's filesystem
 			m.freeSpace = func(string) (int64, error) { return free, nil }
 			m.inodeStat = func(string) (uint64, uint64, inodeKind, error) { return tc.total, tc.inode, tc.kind, nil }
 			res, err := m.Migrate(ctx, &MigrateRequest{

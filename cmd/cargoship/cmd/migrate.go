@@ -48,8 +48,8 @@ with a manifest.
 
 The migrate command:
 1. Downloads the traditional archive from S3
-2. Extracts files to a temporary location, and stops once the 4 KiB blocks
-   its files take pass 90% of the free space there (an archive's size says
+2. Extracts files to a temporary location, and stops once the blocks its
+   files take pass 90% of the free space there (an archive's size says
    nothing of what it decodes to). On ext2, ext3 and ext4, which have a
    fixed number of inodes, and on a type migrate doesn't know that reports
    some free, it also stops once the files, directories and symlinks it
@@ -57,11 +57,14 @@ The migrate command:
    none free, it refuses. Elsewhere (XFS, btrfs, ZFS, APFS, HFS+, NTFS),
    and on a type it doesn't know, each file, directory, symlink and hard
    link counts at least a block. It may refuse on a filesystem that stores
-   tiny files inline (btrfs, ZFS); point --temp-dir elsewhere. It counts
-   4 KiB blocks; a filesystem with larger clusters (exFAT, FAT, NTFS with
-   64 KiB clusters, ext4 with bigalloc) takes more per small file than it
-   counts, so leave room for that there, or point --temp-dir at one with
-   4 KiB blocks
+   tiny files inline (btrfs, ZFS); point --temp-dir elsewhere. A block is
+   the filesystem's allocation unit, and 4 KiB at least: the cluster on
+   Windows; on Linux, statfs's f_frsize for ext4, XFS, btrfs, FAT, exFAT,
+   NTFS (ntfs3), f2fs and tmpfs; on macOS and the BSDs, statfs's f_bsize.
+   Any other Linux type (NFS, CIFS/SMB, FUSE) counts 4 KiB blocks, so a
+   FUSE-mounted exFAT or NTFS with larger clusters, and ext4 with bigalloc,
+   which reports its block, not its cluster, take more per small file than
+   it counts: leave room for that there
 3. Re-uploads them as compressed, sharded chunks
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
@@ -303,7 +306,7 @@ Examples:
 
 	// Flags
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().StringVar(&tempDir, "temp-dir", "", "Temporary directory for extraction, which stops once the extracted files' 4 KiB blocks pass 90% of its free space, or, on ext2, ext3, ext4 and a type migrate doesn't know, its entries pass 90% of the free inodes (default: OS temp)")
+	cmd.Flags().StringVar(&tempDir, "temp-dir", "", "Temporary directory for extraction, which stops once the extracted files' blocks (the filesystem's allocation unit, 4 KiB at least) pass 90% of its free space, or, on ext2, ext3, ext4 and a type migrate doesn't know, its entries pass 90% of the free inodes (default: OS temp)")
 	cmd.Flags().BoolVar(&keepTemp, "keep-temp", false, "Keep temporary files after migration")
 	cmd.Flags().BoolVar(&deleteOriginal, "delete-original", false, "Delete original archive after successful migration")
 	cmd.Flags().IntVar(&shardCount, "shard-count", 8, "Number of shards (S3 prefixes) to spread chunks over (1-100)")

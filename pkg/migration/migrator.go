@@ -35,6 +35,12 @@ type Migrator struct {
 	// them: getInodeStat, which a test replaces (#2743). entryLimits judges
 	// them.
 	inodeStat func(path string) (files, ffree uint64, kind inodeKind, err error)
+
+	// blockSize is the allocation unit of the filesystem a path is on, where
+	// migrate trusts the filesystem's report of it, and 0 where it doesn't:
+	// getBlockSize, which a test replaces (#2761). extractBlockOf counts an
+	// extraction's files in it.
+	blockSize func(path string) (int64, error)
 }
 
 // MigratorConfig contains configuration for the migrator
@@ -106,6 +112,7 @@ func NewMigrator(config *MigratorConfig) *Migrator {
 		config:    config,
 		freeSpace: getAvailableDiskSpace,
 		inodeStat: getInodeStat,
+		blockSize: getBlockSize,
 	}
 }
 
@@ -346,12 +353,13 @@ func extractLimit(free int64) int64 {
 	return max(free-free/10, 1)
 }
 
-// extractBlock is the block migrate counts an extraction's files in: the
-// one ext4, XFS, APFS and NTFS store a file in by default (#2743). A
-// filesystem's own report of its block is no surer: over NFS, it is the
-// transfer size. #2757 review, round 2: a filesystem with larger clusters
-// (exFAT and FAT up to 128 KiB, NTFS with 64 KiB, ext4 with bigalloc) takes
-// more for each small file than this counts, which --help says.
+// extractBlock is the least block migrate counts an extraction's files in:
+// the one ext4, XFS, APFS and NTFS store a file in by default (#2743), and
+// the one it counts in where it doesn't trust a filesystem's report of its
+// unit: over NFS, that is the transfer size. #2761: a filesystem with
+// larger clusters (exFAT and FAT up to 128 KiB, NTFS with 64 KiB) takes
+// more for each small file, so where migrate trusts the report, it counts
+// that (extractBlockOf, getBlockSize).
 const extractBlock = 4 << 10
 
 // extractArchive downloads and extracts the archive to a temporary directory
@@ -405,14 +413,22 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 	// hard link too, so the byte limit bounds the entries instead. Round 3:
 	// judged by the filesystem's type, and one of a type migrate doesn't
 	// know is bounded both ways (entryLimits). A filesystem whose metadata
-	// for an entry takes more than a block isn't bounded by that.
+	// for an entry takes more than a block isn't bounded by that. #2761: it
+	// counts the blocks in the filesystem's allocation unit, where it trusts
+	// the filesystem's report of it, and in 4 KiB at least.
 	free, freeErr := m.freeSpace(tempDir)
 	if freeErr != nil {
 		slog.Warn("could not read the free space for the extraction, so what it writes is not limited",
 			"temp_dir", tempDir, "error", freeErr)
 	} else {
 		extractorConfig.MaxBytes = extractLimit(free)
-		extractorConfig.BlockSize = extractBlock
+		unit, unitErr := m.blockSize(tempDir)
+		if unitErr != nil {
+			slog.Warn("could not read the allocation unit for the extraction, so its files count in 4 KiB blocks",
+				"temp_dir", tempDir, "error", unitErr)
+			unit = 0
+		}
+		extractorConfig.BlockSize = extractBlockOf(unit)
 	}
 	files, ffree, kind, inodeErr := m.inodeStat(tempDir)
 	var inodes int64

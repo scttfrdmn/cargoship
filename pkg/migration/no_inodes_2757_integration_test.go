@@ -54,6 +54,7 @@ func TestMigrate_NoFreeInodesIsRefusedBeforeExtracting(t *testing.T) {
 
 	t.Run("of a type migrate doesn't know", func(t *testing.T) {
 		m := NewMigrator(&MigratorConfig{S3Client: client})
+		m.blockSize = func(string) (int64, error) { return 4 << 10, nil } // #2761: whatever the host's filesystem
 		m.freeSpace = func(string) (int64, error) { return 1 << 30, nil }
 		m.inodeStat = func(string) (uint64, uint64, inodeKind, error) { return 1000000, 0, inodesUnknown, nil }
 		res, err := m.Migrate(ctx, &MigrateRequest{
@@ -70,6 +71,7 @@ func TestMigrate_NoFreeInodesIsRefusedBeforeExtracting(t *testing.T) {
 	tempDir := t.TempDir()
 	prefix := fmt.Sprintf("migrated-2757-noinodes-%d", time.Now().UnixNano())
 	m := NewMigrator(&MigratorConfig{S3Client: client})
+	m.blockSize = func(string) (int64, error) { return 4 << 10, nil } // #2761: whatever the host's filesystem
 	m.freeSpace = func(string) (int64, error) { return 1 << 30, nil }
 	m.inodeStat = func(string) (uint64, uint64, inodeKind, error) { return 1 << 20, 0, inodesFixed, nil }
 	_, err = m.Migrate(ctx, &MigrateRequest{

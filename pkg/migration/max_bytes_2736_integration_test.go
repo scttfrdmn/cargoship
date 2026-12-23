@@ -123,6 +123,7 @@ func TestMigrate_AnArchiveDecodingPastTheFreeSpaceFails(t *testing.T) {
 			prefix := fmt.Sprintf("migrated-2736-%d-%d", i, time.Now().UnixNano())
 			m := NewMigrator(&MigratorConfig{S3Client: client})
 			var asked []string
+			m.blockSize = func(string) (int64, error) { return 4 << 10, nil } // #2761: whatever the host's filesystem
 			m.freeSpace = func(path string) (int64, error) {
 				asked = append(asked, path)
 				return tc.free, tc.freeErr
