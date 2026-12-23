@@ -786,7 +786,11 @@ and named, with why, in the report and in --json's kept_objects, and the rest
 are tagged. The run then exits 1 if --allow-outside-objects would tag one of
 those kept that doesn't already carry the tag. One no flag tags fails
 nothing, as no flag changes what is done with it, and neither does one that
-already carries the tag, as one tagged by hand once checked does. A version
+already carries the tag, as one tagged by hand once checked does, nor one in
+the naming upload's root under the prefix with its // or . or .. collapsed
+that S3 denies listing, as it does a role whose s3:ListBucket reaches the
+prefix as typed alone. When none of those kept fails the run, they are
+summed up on stderr as a warning, as a failing run's error sums them up. A version
 that names another upload's objects may have been planted by anyone who may
 write under the prefix: find out who wrote the manifests that name a kept
 object before you tag it, or anything else, by hand. It lists no uploads/
@@ -905,6 +909,12 @@ Examples:
 			if err := printTagExistingReport(cmd.OutOrStdout(), report, asJSON); err != nil {
 				return err
 			}
+			// The #2777 review, round 9: kept objects that fail nothing are
+			// said on stderr too, as a failing run's error says them.
+			if len(report.KeptObjects) > 0 && !slices.ContainsFunc(report.KeptObjects, keptFails) {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: tag-existing: %s\n",
+					keptSummary(report.Bucket, report.Prefix, report.KeptObjects))
+			}
 			return tagExistingError(report, unreadable)
 		},
 	}
@@ -947,6 +957,11 @@ type dataObject struct {
 	prior        string
 	located      *locatedObject
 	kept         *keptObject
+	// vouched is whether --allow-outside-objects tags it for what S3
+	// denied judgeTaggedOutside (the #2777 review, round 9, finding 1): a
+	// denied LIST of a root it is in reads as holding no manifest, as the
+	// operator vouches, where tagDataObject and storedCopies list again.
+	vouched bool
 }
 
 // dataObjectKeys returns the distinct data objects the manifests reference:
@@ -1139,6 +1154,7 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.StoredUploads, bucket string,
 	objects []dataObject, report *tagExistingReport) []dataObject {
 	listed := map[string]map[string]bool{}
+	denied := map[string]bool{} // the roots S3 denied listing
 	out := make([]dataObject, 0, len(objects))
 	for _, o := range objects {
 		if o.copyRoot == "" {
@@ -1156,6 +1172,8 @@ func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.St
 					report.CleanedCopyErrors = append(report.CleanedCopyErrors, e)
 					if !isAccessDenied(err) {
 						report.copyListFailures = append(report.copyListFailures, e)
+					} else {
+						denied[o.copyRoot] = true
 					}
 					keys = nil
 					break
@@ -1166,7 +1184,11 @@ func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.St
 			}
 			listed[o.copyRoot] = keys
 		}
-		if !keys[o.key] {
+		// The #2777 review, round 9, finding 1: one judgeTaggedOutside found
+		// stored, which the flag tags for what S3 denied, is stored, though
+		// its root can't be listed.
+		found := o.vouched && denied[o.copyRoot] && o.located != nil && o.located.err == nil
+		if !keys[o.key] && !found {
 			continue
 		}
 		if o.nested {
@@ -1242,7 +1264,10 @@ func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.S
 			where = "stored by a release before v0.52.0 under the prefix with its // or . or .. collapsed, and "
 		}
 		root, err := stored.Holding(ctx, at)
-		if err != nil {
+		// The #2777 review, round 9, finding 1: a denial the flag vouched for
+		// reads as holding no manifest.
+		vouched := o.vouched && isAccessDenied(err)
+		if err != nil && !vouched {
 			return false, fmt.Errorf("%scan't check whether another upload stores %s: %w", where, at, err)
 		}
 		if root != "" {

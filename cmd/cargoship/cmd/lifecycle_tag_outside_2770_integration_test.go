@@ -3,7 +3,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -122,6 +124,21 @@ func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) 
 			kept(t, e, prefix, args, victim, false, want)
 		}
 		restTagged(t, e, prefix, m, victim)
+
+		// The #2777 review, round 9: an object no flag tags fails nothing,
+		// so the run's summary of it goes to stderr as a warning, as a
+		// failing run's error does, and --json's stdout stays JSON.
+		var stdout, stderr bytes.Buffer
+		c := NewLifecycleCmd()
+		c.SetArgs([]string{"tag-existing", "s3://" + e.bucket + "/" + prefix, "--region", testRegion, "--json"})
+		c.SetOut(&stdout)
+		c.SetErr(&stderr)
+		c.SilenceUsage = true
+		require.NoError(t, c.Execute(), "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+		assert.True(t, json.Valid(stdout.Bytes()), "stdout is the report alone:\n%s", stdout.String())
+		assert.Contains(t, stderr.String(), "were kept untagged", "stderr says them")
+		assert.Contains(t, stderr.String(), fmt.Sprintf("the first %q", "s3://"+e.bucket+"/"+victim))
+		assert.Contains(t, stderr.String(), "No flag tags 1 of them")
 
 		// #2777 review, 4: nor while that upload's root holds no manifest,
 		// as a run still storing it has saved none yet (#1691). Round 3:

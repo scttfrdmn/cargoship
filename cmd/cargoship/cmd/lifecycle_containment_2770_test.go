@@ -1219,3 +1219,57 @@ func TestTagExistingError_FailsOnlyWhereTheFlagWouldTag(t *testing.T) {
 		})
 	}
 }
+
+// TestTagExisting_ARoleScopedToThePrefixAsTypedFailsNothing pins the #2777
+// review, round 9, finding 1: under a role whose s3:ListBucket reaches
+// x//y/* alone, judgeCleanedRoot's LIST of x/y/uploads/<id>/ is denied, so
+// a direct upload's file a release before v0.52.0 stored there, and a
+// resume's copy there, were tagDeniedWithFlag, and every run exited 1.
+// Before v0.55.0 storedCopies said the denied listing, left the copy
+// untagged and exited 0, for exactly that role. Such an object is kept,
+// named, and fails nothing now, flag or not; with the flag it is tagged,
+// as the operator vouches for what S3 denied.
+func TestTagExisting_ARoleScopedToThePrefixAsTypedFailsNothing(t *testing.T) {
+	const prefix = "x//y"
+	for _, tc := range []struct {
+		name   string
+		m      *manifest.Manifest
+		object string // the object in the root under the prefix cleaned
+		stored []string
+	}{
+		{name: "a direct file stored before v0.52.0", m: directManifest2770(prefix, "u1", "x/y/uploads/u1/files/a.txt"),
+			object: "x/y/uploads/u1/files/a.txt", stored: []string{"x/y/uploads/u1/files/a.txt"}},
+		{name: "a resume's copy", m: directManifest2770(prefix, "u1", "uploads/u1/files/a.txt"),
+			object: "x/y/uploads/u1/files/a.txt",
+			stored: []string{"x//y/uploads/u1/files/a.txt", "x/y/uploads/u1/files/a.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := []*manifest.Manifest{tc.m}
+			require.True(t, slices.ContainsFunc(dataObjectKeys(ms, prefix), func(o dataObject) bool {
+				return o.key == tc.object
+			}), "the manifest names, or copies, %s", tc.object)
+			for _, allow := range []bool{false, true} {
+				f := &fakeTagging{tags: storedTags2770(append([]string{"x//y/uploads/u1/manifest.json.gz"}, tc.stored...)...)}
+				api := scopedTagging{fakeTagging: f, list: prefix + "/"}
+				objects, outside := judgeTaggedOutside(context.Background(), api, "b", prefix, ms, nil,
+					dataObjectKeys(ms, prefix), allow)
+				report := &tagExistingReport{Bucket: "b", Prefix: prefix, OutsideObjects: outside}
+				tagExistingObjects(context.Background(), api, "b", objects, false, report)
+				err := tagExistingError(report, nil)
+				if allow {
+					assert.Contains(t, f.puts, tc.object, "the flag tags it")
+					assert.Empty(t, report.KeptObjects)
+					assert.NoError(t, err)
+					continue
+				}
+				assert.NotContains(t, f.puts, tc.object)
+				require.Len(t, report.KeptObjects, 1, "it is named")
+				k := report.KeptObjects[0]
+				assert.Equal(t, tc.object, k.Key)
+				assert.True(t, k.AllowOutsideTags, "%s", k.Reason)
+				assert.Contains(t, k.Reason, "S3 denied listing")
+				assert.NoError(t, err, "and fails nothing")
+			}
+		})
+	}
+}
