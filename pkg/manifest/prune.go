@@ -37,6 +37,8 @@ type PrunePlan struct {
 	// #2741), so a prune keeps them (keeps): under --allow-mixed-roots a
 	// view places an older version's file outside its own root at its whole
 	// path, where a restore of the older version writes it under that root.
+	// A view whose versions all place their files as it does records none
+	// (keptCopies): keptAt holds them.
 	keptEntries map[recasedAt]bool
 }
 

@@ -1,6 +1,9 @@
 package manifest
 
 import (
+	"context"
+	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -110,4 +113,79 @@ func TestDroppedPaths_EachPrunedCopyOfAFileAKeptViewHoldsIsKept(t *testing.T) {
 	require.ElementsMatch(t, []string{"u1", "u2"}, ids(plan.Prune))
 	assert.Empty(t, dropped, "the kept view holds /a/x.txt")
 	assert.Empty(t, plan.UnrecordedDrops(dropped))
+}
+
+// chain2741 is n versions of a dataset at root, v1 storing files files and
+// each later one a changed copy of one of them, the last at last, storing a
+// file of its own: a chain of one root when last is root.
+func chain2741(n, files int, root, last string) []*Manifest {
+	v1 := make([]FileEntry, files)
+	for i := range v1 {
+		v1[i] = fileEntry(fmt.Sprintf("%s/f%d", root, i), fmt.Sprintf("d1f%d", i), 1)
+	}
+	vs := []*Manifest{recaseVersion(1, "", root, false, v1)}
+	for k := 2; k < n; k++ {
+		vs = append(vs, recaseVersion(k, "u"+strconv.Itoa(k-1), root, false,
+			[]FileEntry{fileEntry(fmt.Sprintf("%s/f%d", root, k%files), fmt.Sprintf("d%df", k), int64(k))}))
+	}
+	return append(vs, recaseVersion(n, "u"+strconv.Itoa(n-1), last, false,
+		[]FileEntry{fileEntry(last+"/y.txt", fmt.Sprintf("d%dy", n), int64(n))}))
+}
+
+// TestDroppedPaths_KeptEntriesGrowWithTheStoredCopies pins #2741 review
+// round 2. keptView recorded each file a kept view holds at the place of
+// every version of the chain whose root holds it, whether or not that
+// version stores it: in a chain of one root every version's root holds every
+// path, so a prune took evaluations and map keys in the versions times the
+// files, on every dataset, as #1891 did (14 s and 21 GiB at 400 versions).
+// A chain whose versions all read their paths as the view does now records
+// none, since kept holds each copy at the place its version gives it, and a
+// chain of two roots records one entry per stored copy of a file the view
+// holds.
+func TestDroppedPaths_KeptEntriesGrowWithTheStoredCopies(t *testing.T) {
+	const n, files = 20, 30
+	plan, dropped := planOf(t, chain2741(n, files, "/a", "/a"), 2)
+	require.Len(t, plan.Prune, n-2)
+	assert.Empty(t, dropped)
+	assert.Empty(t, plan.keptEntries, "one root: kept holds each copy")
+
+	vs := chain2741(n, files, "/a", "/b")
+	plan, dropped = planOf(t, vs, 1)
+	require.Len(t, plan.Prune, n-1)
+	assert.Empty(t, dropped, "the kept view holds each copy")
+	assert.Empty(t, plan.UnrecordedDrops(dropped))
+	stored := 0
+	for _, v := range vs {
+		stored += len(v.Files)
+	}
+	assert.Len(t, plan.keptEntries, stored, "one entry per stored copy, not per version")
+}
+
+// BenchmarkDroppedPaths_OneRoot is a prune's DroppedPaths, keep-last 10, of
+// 100 versions of a 5,000-file root, each after the first a changed copy of
+// one file (#2741 review round 2).
+func BenchmarkDroppedPaths_OneRoot(b *testing.B) { benchDropped2741(b, "/a") }
+
+// BenchmarkDroppedPaths_TwoRoots is BenchmarkDroppedPaths_OneRoot with the
+// newest version at another root (--allow-mixed-roots).
+func BenchmarkDroppedPaths_TwoRoots(b *testing.B) { benchDropped2741(b, "/b") }
+
+func benchDropped2741(b *testing.B, last string) {
+	b.Helper()
+	vs := chain2741(100, 5000, "/a", last)
+	byID := map[string]*Manifest{}
+	for _, v := range vs {
+		byID[v.UploadID] = v
+	}
+	fetch := chainFetch(byID)
+	ctx := context.Background()
+	plan, err := PlanKeepLast(ctx, vs, 10, fetch)
+	require.NoError(b, err)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if _, err := plan.DroppedPaths(ctx, fetch); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

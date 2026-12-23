@@ -82,39 +82,14 @@ func (p *PrunePlan) keptView(chain []*Manifest, kept map[string]bool, at restore
 	eff := mergeChain(chain, func(depth, i int, succ entryAt) {
 		hidden = append(hidden, renamedTo{entryAt{depth, i}, succ})
 	}, false)
-	// held is the entries the view holds, by version and path.
-	type heldEntry struct {
-		depth int
-		path  string
-	}
 	held := map[heldEntry]bool{}
 	for i := range eff.Files {
 		if f := &eff.Files[i]; f.S3Key != "" && (gone == nil || !gone(eff, f)) {
 			kept[at.of(eff, f.Path)] = true
 			held[heldEntry{f.chainDepth, f.Path}] = true
-			// #2741: and where a restore of its own version writes it, as
-			// a pruned version's file is placed (droppedFrom). Under
-			// --allow-mixed-roots the view places an older version's file
-			// outside its root at its whole path, and the prune named the
-			// file it keeps as dropped, and refused a prune that drops
-			// nothing.
-			// #2741 review, 4: and where each version of the chain whose
-			// root holds the path places it, as an older pruned version's
-			// copy of the file is placed: the view takes the file from its
-			// newest version alone, so with v1 and v2 at /a storing x.txt
-			// and v3 at /b kept alone, v1's copy was named dropped.
-			if len(chain) > 1 {
-				if p.keptEntries == nil {
-					p.keptEntries = map[recasedAt]bool{}
-				}
-				for d, m := range chain {
-					if d == f.chainDepth || at.holds(m, f.Path) {
-						p.keptEntries[recasedAt{version: m.UploadID, place: at.of(m, f.Path)}] = true
-					}
-				}
-			}
 		}
 	}
+	p.keptCopies(chain, eff, held, at)
 	// #2728 review round 3: the view must hold the file as renamed. A
 	// newer version may have deleted it, and stored another whose name
 	// differs from it only in case on a source that keeps case: the
@@ -127,6 +102,62 @@ func (p *PrunePlan) keptView(chain []*Manifest, kept map[string]bool, at restore
 				p.keptFolded = map[recasedAt]bool{}
 			}
 			p.keptFolded[recasedAt{version: m.UploadID, place: at.of(m, m.Files[h.entry.i].Path)}] = true
+		}
+	}
+}
+
+// heldEntry is an entry a merged view holds, by the depth of its version in
+// the chain and its path (keptView).
+type heldEntry struct {
+	depth int
+	path  string
+}
+
+// keptCopies records in p.keptEntries each stored copy of a file that eff,
+// the view of chain, holds (held), where a restore of its own version
+// writes it, as a pruned version's file is placed (droppedFrom), when that
+// isn't where the view places it (#2741). Under --allow-mixed-roots the view
+// places an older version's file outside its own root at its whole path,
+// and the prune named the file it keeps as dropped, and refused a prune that
+// drops nothing. #2741 review, 4: each version's copy under its root, not
+// only the one the view takes, the newest: with v1 and v2 at /a storing
+// x.txt and v3 at /b kept alone, v1's copy was named dropped.
+//
+// #2741 review round 2: each file the view holds was placed for every
+// version of the chain whose root holds it, whether or not the version
+// stores it, so in a chain of one root a prune took placings and map keys
+// in the versions times the files: 100 versions of a 5,000-file root, kept
+// 10, took 30 times as long as before #2741, and twice the memory. When
+// every version reads its paths as the view does, the view places each copy
+// where its own version does, so kept holds it, and nothing is recorded.
+// Otherwise each version's own stored entries are read once.
+func (p *PrunePlan) keptCopies(chain []*Manifest, eff *Manifest, held map[heldEntry]bool, at restoredAt) {
+	if len(chain) < 2 || !slices.ContainsFunc(chain, func(m *Manifest) bool { return at.reading(m) != at.reading(eff) }) {
+		return
+	}
+	// The paths the view holds, in slash form, each as its version reads it.
+	paths := make(map[string]bool, len(held))
+	for h := range held {
+		paths[slashed(at.reading(chain[h.depth]).windowsFile(h.path), h.path)] = true
+	}
+	if p.keptEntries == nil {
+		p.keptEntries = map[recasedAt]bool{}
+	}
+	for d, m := range chain {
+		rd := at.reading(m)
+		for i := range m.Files {
+			e := &m.Files[i]
+			if e.S3Key == "" {
+				continue
+			}
+			whole := slashed(rd.windowsFile(e.Path), e.Path)
+			if !paths[whole] {
+				continue
+			}
+			// The copy the view takes, or one its version's root holds.
+			if place := rd.relative(e.Path); held[heldEntry{d, e.Path}] || place != whole {
+				p.keptEntries[recasedAt{version: m.UploadID, place: place}] = true
+			}
 		}
 	}
 }
@@ -245,13 +276,6 @@ type restoredAt map[*Manifest]pathReading
 // of is where a restore of m writes path, a path m records.
 func (r restoredAt) of(m *Manifest, path string) string {
 	return r.reading(m).relative(path)
-}
-
-// holds reports whether m's source root holds path, so that a restore of m
-// writes it below that root (of), not at its whole path (#2741 review, 4).
-func (r restoredAt) holds(m *Manifest, path string) bool {
-	rd := r.reading(m)
-	return rd.relative(path) != slashed(rd.windowsFile(path), path)
 }
 
 // reading is how m's paths are read (readingOf), kept in r.
