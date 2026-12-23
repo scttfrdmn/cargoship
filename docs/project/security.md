@@ -1647,8 +1647,11 @@ them as escapes you read as text, such as `\x1b`, `\r` and `\u202e`:
   escape its newlines and tabs too (`\n`, `\t`), so a name can't draw a line of
   its own that passes for another file in the restore list, or another row.
 - **Every command.** This holds for all of a command's output, its tables,
-  reports, progress lines and warnings among them. That includes what the
-  archive `shell`'s `cat` and `head` print of a file on a terminal.
+  reports, progress lines and warnings among them.
+- **A file's own bytes.** What the archive `shell`'s `cat` and `head` copy
+  from a file is data, not text CargoShip prints, so it is written as it is,
+  on a terminal too, as `cat` writes it. To view a file you don't trust, use
+  `| cat -v` or `| less`.
 - **What isn't covered.** A pipe to another program that writes to your terminal,
   such as `| cat`: CargoShip sees a pipe, not a terminal. Use `| cat -v` or
   `| less`, which show control characters as text.

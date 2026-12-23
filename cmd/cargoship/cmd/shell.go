@@ -299,6 +299,18 @@ func (sh *archiveShell) writeln(s string) {
 	_, _ = fmt.Fprintln(sh.out, s)
 }
 
+// data is where cat and head write a file's bytes: the shell's output
+// itself, under its terminal-safe writer (#2815). A file's bytes are data,
+// so they are written as they are, on a terminal as when piped, as cat(1)
+// writes them; escaping them would change them. What the shell prints of
+// its own, names among it, still goes to sh.out. The bytes sh.out holds, of
+// a character a write ended partway through, are written first, to keep
+// the order.
+func (sh *archiveShell) data() io.Writer {
+	_ = termsafe.Flush(sh.out)
+	return termsafe.Raw(sh.out)
+}
+
 func (sh *archiveShell) prompt() string {
 	if sh.cwd == "" {
 		return "archive:/> "
@@ -499,7 +511,7 @@ func (sh *archiveShell) cmdCat(ctx context.Context, args []string) {
 		return
 	}
 	sh.streamFile(ctx, "cat", p, func(r io.Reader) error {
-		_, err := io.Copy(sh.out, r)
+		_, err := io.Copy(sh.data(), r)
 		return err
 	})
 }
@@ -525,9 +537,10 @@ func (sh *archiveShell) cmdHead(ctx context.Context, args []string) {
 		return
 	}
 	sh.streamFile(ctx, "head", p, func(r io.Reader) error {
+		w := sh.data()
 		sc := bufio.NewScanner(r)
 		for i := 0; i < n && sc.Scan(); i++ {
-			sh.writeln(sc.Text())
+			_, _ = fmt.Fprintln(w, sc.Text())
 		}
 		return sc.Err()
 	})
