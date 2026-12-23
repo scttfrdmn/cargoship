@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +37,13 @@ func TestBackupUnusable(t *testing.T) {
 		{"a timeout", read(context.DeadlineExceeded), false},
 		{"a cancelled context", read(context.Canceled), false},
 		{"any other", errors.New("connection reset by peer"), false},
+		// The #2839 review, round 2, finding 3: a body the connection cut
+		// off, or a network error, wherever it is in the error.
+		{"a body cut off", read(io.ErrUnexpectedEOF), false},
+		{"a body cut off, in a decode", unreadableBackupError("b", "k", "m", io.ErrUnexpectedEOF), false},
+		{"a network error", read(&net.OpError{Op: "read", Err: errors.New("connection reset by peer")}), false},
+		{"a cancelled context S3 denied", read(errors.Join(context.Canceled, &smithy.GenericAPIError{Code: "AccessDenied"})),
+			false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			assert.Equal(t, c.want, backupUnusable(c.err))
@@ -44,6 +53,26 @@ func TestBackupUnusable(t *testing.T) {
 		fmt.Errorf("s3://b/k, which a prune leaves beside a version it compacts, isn't a manifest prune can read (%w), "+
 			"so which versions it builds on can't be told. %s. Then run prune again", errors.New("x"),
 			backupRule("b", "m", "k", seenCompaction, "")).Error(), "the error says what it said")
+}
+
+// TestSamePin pins how the check just before the deletes tells a backup it
+// finds from the first check's (the #2839 review, round 2, finding 4): by
+// its key, the version it is the backup of, and when it was stored.
+func TestSamePin(t *testing.T) {
+	at := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	pin := backupPin{of: "v2", key: "p/uploads/v2/manifest.json.gz.bak", stored: at}
+	other := func(f func(*backupPin)) *backupPin {
+		p := pin
+		f(&p)
+		return &p
+	}
+	assert.True(t, samePin(&pin, other(func(*backupPin) {})))
+	assert.True(t, samePin(&pin, other(func(p *backupPin) { p.stored = at.In(time.FixedZone("x", 3600)) })), "the same time")
+	assert.False(t, samePin(&pin, other(func(p *backupPin) { p.key = "p/uploads/v3/manifest.json.gz.bak" })))
+	assert.False(t, samePin(&pin, other(func(p *backupPin) { p.of = "v3" })))
+	assert.False(t, samePin(&pin, other(func(p *backupPin) { p.stored = at.Add(time.Second) })), "stored again")
+	assert.False(t, samePin(nil, &pin), "none before")
+	assert.False(t, samePin(&pin, nil))
 }
 
 // TestBackupPinnedIsTerminalSafe pins the #2839 review's nit: the backup's

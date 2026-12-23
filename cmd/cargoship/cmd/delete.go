@@ -532,7 +532,7 @@ Examples:
 				return err
 			}
 			guard.report(uploadID, overrides)
-			warnBackupsUnread(cmd.ErrOrStderr(), uploadID, guard.pinUnread) // #2826, in a dry run too
+			warnBackupsUnread(cmd.ErrOrStderr(), uploadID, guard.pinUnread, nil) // #2826, in a dry run too
 			// #1561: a fleet writer building on this upload doesn't refuse
 			// the delete, but its operator should stop it first.
 			if w := liveWriterWarning(ctx, s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
@@ -1082,9 +1082,7 @@ Examples:
 					outsideNow.printKept(os.Stdout, bucket)
 				}
 			}
-			if guard.pinUnread == nil {
-				warnBackupsUnread(cmd.ErrOrStderr(), uploadID, again.pinUnread) // #2826
-			}
+			warnBackupsUnread(cmd.ErrOrStderr(), uploadID, again.pinUnread, guard.pinUnread) // #2826
 			if err := again.refusal(uploadID, overrides); err != nil {
 				again.report(uploadID, overrides)
 				return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
@@ -1092,7 +1090,8 @@ Examples:
 			// #2839 review, finding 3: and a backup only the re-check
 			// finds, which --allow-dependents lets the delete go past, is
 			// said before anything is deleted, as the first check's is.
-			if again.pin != nil && guard.pin == nil {
+			// Round 2, finding 4: so is one other than the first check's.
+			if again.pin != nil && !samePin(guard.pin, again.pin) {
 				again.reportPin(uploadID, overrides)
 			}
 			// #1432: an upload written while it waited may name one of the
@@ -3007,7 +3006,7 @@ type deleteGuard struct {
 	// couldn't be read, which doesn't stop the delete (warnBackupsUnread).
 	// bucket is where the backup is.
 	pin       *backupPin
-	pinUnread error
+	pinUnread []backupUnread
 	bucket    string
 }
 

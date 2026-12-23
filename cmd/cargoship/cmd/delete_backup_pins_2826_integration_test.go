@@ -4,9 +4,13 @@ package cmd
 
 import (
 	"crypto/rand"
+	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -170,7 +174,7 @@ func TestDelete_GoesOnWhenTheBackupsCantBeRead(t *testing.T) {
 	}{
 		{"S3 denying the HEAD", func(*uploadEmulator, string) *raceStep {
 			return &raceStep{every: true, status: http.StatusForbidden, match: isBackup(http.MethodHead)}
-		}, "403"},
+		}, "S3 answered 403 to the backup's HEAD"}, // the #2839 review, round 2, finding 5
 		{"a backup in an archive storage class", func(*uploadEmulator, string) *raceStep {
 			return &raceStep{every: true, match: isBackup(http.MethodGet), serve: func(w http.ResponseWriter, _ *http.Request,
 				_ http.Handler) {
@@ -191,11 +195,12 @@ func TestDelete_GoesOnWhenTheBackupsCantBeRead(t *testing.T) {
 			v1, v2, bak := interruptedBackup2826(t, e, prefix, false)
 			raceProxy(t, c.step(e, bak))
 			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v1
-			const warned = "Warning: delete: the backups a prune leaves beside the versions of upload "
+			const warned = "Warning: delete: the backups a prune leaves beside version "
 
 			out, err := runOut(t, NewDeleteCmd(), url, "--dry-run", "--region", testRegion)
 			require.NoError(t, err, out)
-			assert.Contains(t, out, warned+v1+"'s dataset", "a dry run says so")
+			assert.Contains(t, out, warned+v2+", which say whether its compaction may still be undone onto upload "+v1,
+				"a dry run says so")
 			assert.Contains(t, out, "couldn't be read")
 			assert.Contains(t, out, c.cause)
 			assert.Contains(t, out, "so the delete goes on as v0.54.0, which read none, did")
@@ -203,7 +208,7 @@ func TestDelete_GoesOnWhenTheBackupsCantBeRead(t *testing.T) {
 			out, err = runOut(t, NewDeleteCmd(), url, "--yes", "--region", testRegion)
 			require.NoError(t, err, out)
 			t.Log(out)
-			assert.Contains(t, out, warned+v1+"'s dataset")
+			assert.Contains(t, out, warned+v2)
 			assert.Equal(t, 1, strings.Count(out, warned), "said once")
 			assert.Equal(t, []string{v2}, versionsUnder(t, e, prefix), "and it goes on")
 		})
@@ -296,6 +301,138 @@ func TestDelete_SaysABackupTheReCheckFinds(t *testing.T) {
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+prefix+"/uploads/"+v2+"/"+bak, "the re-check names the backup")
 	assert.Contains(t, out, "an undo of that compaction WILL chain version "+v2)
 	assert.Equal(t, []string{v2}, versionsUnder(t, e, prefix))
+}
+
+// compactedDataset2826 makes another dataset under prefix, of two versions,
+// that a prune compacts and checks, so its backup records the check, and
+// rewrites the compaction's manifest with no dataset ID, as of a chain a
+// release before #521 stored, which a delete of any version under prefix
+// reads the backups beside. except are the versions already under prefix.
+// It returns the compaction's upload ID and its backup's key.
+func compactedDataset2826(t *testing.T, e *uploadEmulator, prefix string, except ...string) (id, bak string) {
+	t.Helper()
+	src := writeSourceTree(t, map[string]string{"g000.dat": "cargoship-test 2826 other v1\n"})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "g000.dat", "cargoship-test 2826 other v2\n", time.Now().Add(10*time.Minute))
+	require.NoError(t, e.sync(t, src, prefix))
+	var other []*manifest.Manifest
+	for _, v := range deletionTestVersions(t, e, prefix) {
+		if !slices.Contains(except, v.UploadID) {
+			other = append(other, v)
+		}
+	}
+	require.Len(t, other, 2, "the other dataset's versions")
+	dataset, err := manifest.DatasetIDOf(t.Context(), other[0], nil)
+	require.NoError(t, err)
+	out, err := e.pruneKeeping(t, prefix, dataset, 1)
+	require.NoError(t, err, out)
+	for _, v := range deletionTestVersions(t, e, prefix) {
+		if v.PreviousManifestID == "" && v.Compaction != nil && v.DatasetID == dataset {
+			id = v.UploadID
+		}
+	}
+	require.NotEmpty(t, id, "the other dataset's compaction")
+	m := e.manifestOf(t, prefix, id)
+	m.DatasetID = ""
+	require.NoError(t, m.UploadToS3(t.Context(), e.s3, true))
+	bak = manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ) + preCompactBackupSuffix
+	require.Contains(t, e.backups(t, prefix), bak, "the checked backup stays beside it")
+	return id, bak
+}
+
+// TestDelete_ReadsEachCompactionsBackupOnItsOwn pins the #2839 review,
+// round 2, finding 2: a backup that can't be used hid every other. The
+// backups were read as one, and one that isn't a manifest left none read,
+// so the delete warned and went on past the backup of another compaction
+// that builds on the version. Each compaction's backups are read on their
+// own: the delete is refused by the one that builds on it, and warns of the
+// other.
+func TestDelete_ReadsEachCompactionsBackupOnItsOwn(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "backup-pins-2826-each"
+	v1, v2, bak := interruptedBackup2826(t, e, prefix, false)
+	b, garbage := compactedDataset2826(t, e, prefix, v1, v2)
+	e.putObject(t, garbage, "cargoship-test 2826 not a manifest")
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v1
+
+	out, err := runOut(t, NewDeleteCmd(), url, "--yes", "--region", testRegion)
+	require.Error(t, err, out)
+	t.Log(out)
+	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+bak, "refused by the backup that builds on it")
+	assert.Contains(t, out, "Warning: delete: the backups a prune leaves beside version "+b, "and warns of the other")
+	assert.Contains(t, out, "isn't a manifest prune can read")
+	assert.Equal(t, 1, strings.Count(out, "Warning: delete: the backups"), "once")
+	assert.Contains(t, versionsUnder(t, e, prefix), v1, "nothing is deleted")
+	assert.Contains(t, versionsUnder(t, e, prefix), v2)
+}
+
+// TestDelete_ReadsNoBackupBesideAVersionNoCompactionStored pins the #2839
+// review, round 2, finding 1: a version that records no dataset ID was read
+// as any dataset's, so a delete under a prefix of many datasets a release
+// before #521 stored, each of one version, HEADed two backup keys per
+// dataset. Only a version that records a compaction (manifest.Compaction)
+// has its backups read.
+func TestDelete_ReadsNoBackupBesideAVersionNoCompactionStored(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "backup-pins-2826-cost"
+	for i := range 3 {
+		src := writeSourceTree(t, map[string]string{fmt.Sprintf("h%03d.dat", i): "cargoship-test 2826 single\n"})
+		require.NoError(t, e.sync(t, src, prefix))
+	}
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 3)
+	for _, v := range vs {
+		m := e.manifestOf(t, prefix, v.UploadID)
+		m.DatasetID = ""
+		require.NoError(t, m.UploadToS3(t.Context(), e.s3, true))
+	}
+	var heads atomic.Int32
+	raceProxy(t, &raceStep{every: true, match: func(r *http.Request) bool {
+		if r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, preCompactBackupSuffix) {
+			heads.Add(1)
+		}
+		return false
+	}})
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+vs[0].UploadID, "--yes",
+		"--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Zero(t, heads.Load(), "no backup is read beside a version no compaction stored")
+}
+
+// TestDelete_FailsWhenTheBackupsBodyIsCutOff pins the #2839 review, round
+// 2, finding 3: only a backup whose body was read whole and doesn't decode
+// is one no undo can use. A GET whose body the connection cut off is the
+// delete's error: it exits 1, deletes nothing, and names the backup.
+func TestDelete_FailsWhenTheBackupsBodyIsCutOff(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "backup-pins-2826-cut"
+	v1, v2, bak := interruptedBackup2826(t, e, prefix, false)
+	raceProxy(t, &raceStep{every: true, match: func(r *http.Request) bool {
+		return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, preCompactBackupSuffix)
+	}, serve: func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		body := rec.Body.Bytes()
+		maps.Copy(w.Header(), rec.Header())
+		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(body[:len(body)/2])
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close() // the connection is reset mid-body
+		}
+	}})
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v1
+
+	out, err := runOut(t, NewDeleteCmd(), url, "--yes", "--region", testRegion)
+	require.Error(t, err, out)
+	t.Log(err)
+	assert.Contains(t, err.Error(), "unable to read the backups")
+	assert.Contains(t, err.Error(), "so nothing was deleted")
+	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+bak)
+	assert.NotContains(t, out, "Warning: delete: the backups")
+	assert.ElementsMatch(t, []string{v1, v2}, versionsUnder(t, e, prefix), "nothing is deleted")
 }
 
 // errText is err's text, or "" for nil.
