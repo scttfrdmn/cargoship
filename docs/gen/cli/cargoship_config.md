@@ -31,9 +31,12 @@ Configuration file locations (searched in order):
   the search skips (name that with --file)
 
 --edit runs your editor on the file itself, and checks it once the editor
-exits. In a directory others can create entries in, /tmp included, sticky or
-not, a link made there while the editor runs can send its save into another
-of your files: edit config files only in directories you control.
+exits. It refuses, and exits 1, when the file is in a directory others can
+create entries in, /tmp included, sticky or not: a link made there while the
+editor runs can send its save into another of your files. Move the file to a
+directory only you can write to and edit it there, or open it in your editor
+yourself. Only the file's own directory is checked, not those above it, and
+on Windows none is.
 
 Examples:
   # Generate example configuration file

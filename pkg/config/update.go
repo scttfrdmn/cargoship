@@ -346,7 +346,9 @@ func writeFileAtomicAs(path string, data []byte, mode fs.FileMode, prior os.File
 // /tmp, a write-back that wasn't atomic. So it was dropped. What is left:
 // in a directory others can create entries in, /tmp included, sticky or
 // not, a link made there while the editor runs can send its save into
-// another file of yours. Edit config files only in directories you control.
+// another file of yours. #2765: so StartConfigEdit refuses a file in such
+// a directory (sharedDirReason). Only the file's own directory is judged,
+// not those above it, and on Windows none is.
 type ConfigEdit struct {
 	// Path is the config file edited (LoadWriteTarget).
 	Path string
@@ -363,6 +365,11 @@ type ConfigEdit struct {
 	// data is the bytes the edit started from.
 	data []byte
 }
+
+// ErrSharedConfigDir is the error config --edit returns for a config file
+// in a directory others can create entries in (#2765).
+var ErrSharedConfigDir = errors.New("config --edit doesn't open a config file in a directory others can create " +
+	"entries in")
 
 // quickReturn is how soon an editor that returns with the file unchanged
 // may have returned before you saved: some editors run on after they
@@ -384,6 +391,14 @@ func startConfigEdit(explicit, initial string, create func(path string, data []b
 	path, cf, err := LoadWriteTarget(explicit)
 	if err != nil {
 		return nil, err
+	}
+	// #2765: before anything is created, or the editor runs.
+	dir := filepath.Dir(path)
+	if why := sharedDirReason(dir); why != "" {
+		return nil, fmt.Errorf("%w: %s is in %s, and %s. A link made there while your editor runs can send its "+
+			"save into another file of yours (https://github.com/scttfrdmn/cargoship/issues/2765). Move the file to "+
+			"a directory only you can write to and edit it there, or open it in your editor yourself",
+			ErrSharedConfigDir, path, dir, why)
 	}
 	e := &ConfigEdit{Path: path, Created: cf == nil}
 	if cf != nil {

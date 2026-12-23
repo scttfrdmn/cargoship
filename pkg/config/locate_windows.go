@@ -205,3 +205,8 @@ func accountName(sid *windows.SID) string {
 func keepOwner(_, _ string, _ os.FileInfo, _ int, _ func(name string, uid, gid int) error) (string, error) {
 	return "", nil
 }
+
+// sharedDirReason says why others can create entries in dir, the directory
+// of the config file config --edit opens (#2765): never on Windows, whose
+// ACLs aren't checked, as untrustedConfig doesn't check a file's.
+func sharedDirReason(_ string) string { return "" }

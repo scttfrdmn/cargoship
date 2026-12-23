@@ -399,3 +399,55 @@ func modeReason(name string, perm os.FileMode, owner, group int, id identity) st
 	}
 	return ""
 }
+
+// sharedDirReason says why someone other than the user CargoShip runs as, or
+// root, can create entries in dir, the directory of the config file config
+// --edit opens, or "" when no one can (#2765): a link made there while the
+// editor runs can send its save into another file of the user's. "" too
+// for a directory that isn't there, where the edit can't create the file.
+func sharedDirReason(dir string) string {
+	info, err := os.Stat(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return ""
+	case err != nil:
+		return fmt.Sprintf("CargoShip can't tell who can create entries in it (%v)", err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "CargoShip can't tell who owns it"
+	}
+	return dirModeReason(info.Mode(), int(st.Uid), int(st.Gid), currentIdentity())
+}
+
+// dirModeReason is sharedDirReason of a directory of mode mode, owned by uid
+// owner and group gid group, for id: it is owned by another user than id's,
+// or root; others can create entries in it, sticky or not, since a sticky
+// bit stops them removing an entry, not making one; or its group can, and
+// that group isn't id's own private group (identity.groupReason), whose
+// owner, for a directory root owns, is id's user.
+func dirModeReason(mode os.FileMode, owner, group int, id identity) string {
+	perm := mode.Perm()
+	sticky := ""
+	if mode&os.ModeSticky != 0 {
+		sticky = ", sticky, which stops others removing an entry, not making one"
+	}
+	switch {
+	case owner != 0 && !id.owns(owner):
+		return "it is " + ownedBy(owner, id)
+	case perm&0o002 != 0:
+		return fmt.Sprintf("others can create entries in it (mode %04o%s)", perm, sticky)
+	case perm&0o020 == 0:
+		return ""
+	}
+	who := owner
+	if !id.owns(owner) {
+		who = id.uid
+	}
+	why := id.groupReason(who, group)
+	if why == "" {
+		return ""
+	}
+	return fmt.Sprintf("its group, gid %d, can create entries in it (mode %04o%s), and %s", group, perm, sticky,
+		strings.ReplaceAll(why, "write to the file", "create entries in it"))
+}

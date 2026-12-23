@@ -49,3 +49,8 @@ func untrustedConfig(_ *os.File, _ os.FileInfo) string {
 func keepOwner(_, _ string, _ os.FileInfo, _ int, _ func(name string, uid, gid int) error) (string, error) {
 	return "", nil
 }
+
+// sharedDirReason says why others can create entries in dir, the directory
+// of the config file config --edit opens (#2765): never here, where
+// CargoShip can't tell who can.
+func sharedDirReason(_ string) string { return "" }
