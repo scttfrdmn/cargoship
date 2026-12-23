@@ -588,6 +588,10 @@ func judgeAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, re
 		return
 	}
 	held, err := holds(ctx, c, bucket, cleaned)
+	var ownVersion, ownPath string
+	if own := fileStoredAt(files, held); own != nil {
+		ownVersion, ownPath = own.ancestorOf.version, own.Path
+	}
 	for _, f := range files {
 		f.ancestorKey, f.ancestorErr = false, nil
 		switch {
@@ -596,7 +600,7 @@ func judgeAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, re
 				root: f.ancestorOf.root, err: err}
 		case held != "":
 			f.ancestorErr = &compactedRootHeldError{bucket: bucket, cleaned: cleaned, version: f.ancestorOf.version,
-				root: f.ancestorOf.root, manifest: held}
+				root: f.ancestorOf.root, manifest: held, ownVersion: ownVersion, ownPath: ownPath}
 		default:
 			f.ancestorKey = true
 		}
@@ -751,22 +755,52 @@ func (e *compactedRootError) Unwrap() error { return e.err }
 // compactedRootHeldError is why a read doesn't read the files of an upload
 // a prune merged into a compacted version, root, where a direct upload
 // before #2052 stored them, under the prefix as path.Join cleaned it: an
-// upload's manifest is stored at manifest, in one of the uploads/ trees
-// compactedRootTrees lists, so a dataset is stored there that may own them
-// (markCompactedAncestors, #2689 review round 10, 2).
+// object named like an upload's manifest is stored at manifest, in one of
+// the uploads/ trees compactedRootTrees lists, so a dataset may be stored
+// there that owns them (markCompactedAncestors, #2689 review round 10, 2).
+//
+// #2696, 3: the object may instead be a file a direct upload from v0.31.0 to
+// v0.43.x stored at the top of its source, as such an upload stored each
+// file at uploads/<id>/<path>, with no files/ directory: a source file named
+// manifest.json is stored where a manifest is, and its name can't tell the
+// two apart. The refusal said an upload's manifest is stored there. It says
+// what it can tell now, and names ownPath, the file of ownVersion, one of
+// the versions judged, stored at manifest, when one is.
 type compactedRootHeldError struct {
 	bucket, cleaned         string
 	version, root, manifest string
+	ownVersion, ownPath     string
 }
 
 func (e *compactedRootHeldError) Error() string {
 	files := UploadsPrefix(e.cleaned) + e.root + "/"
+	own := ""
+	if e.ownPath != "" {
+		own = fmt.Sprintf(", and version %s names it as its file %q", e.ownVersion, e.ownPath)
+	}
 	return fmt.Sprintf("can't read the files of upload %s that version %s names, under s3://%s/%s, where a direct "+
-		"upload before v0.52.0 stored them and a prune before v0.52.0 merged them into that version: an upload's "+
-		"manifest is stored at s3://%s/%s, so a dataset stored at the prefix %s may own them, and they are read "+
-		"there only when none is. Restore the version's other files by path; these are under s3://%s/%s, and the "+
-		"version records the SHA-256 of each (#2689)",
-		e.root, e.version, e.bucket, files, e.bucket, e.manifest, e.cleaned, e.bucket, files)
+		"upload before v0.52.0 stored them and a prune before v0.52.0 merged them into that version: an object "+
+		"named like an upload's manifest is stored at s3://%s/%s, so a dataset stored at the prefix %s may own "+
+		"them, and they are read there only when no such object is; it may instead be a file a direct upload from "+
+		"v0.31.0 to v0.43.x stored at the top of its source, as such an upload stored each file at "+
+		"uploads/<id>/<path>, with no files/ directory%s, but its name can't tell the two apart. Restore the "+
+		"version's other files by path; these are under s3://%s/%s, and the version records the SHA-256 of each "+
+		"(#2689, #2696)",
+		e.root, e.version, e.bucket, files, e.bucket, e.manifest, e.cleaned, own, e.bucket, files)
+}
+
+// fileStoredAt returns the entry of files that a read reads at key, the
+// first, and nil for none or an empty key (compactedRootHeldError, #2696).
+func fileStoredAt(files []*FileEntry, key string) *FileEntry {
+	if key == "" {
+		return nil
+	}
+	for _, f := range files {
+		if strings.TrimLeft(f.S3Key, "/") == key {
+			return f
+		}
+	}
+	return nil
 }
 
 // CompactedRootErr returns the error a restore of targets is refused with,

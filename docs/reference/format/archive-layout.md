@@ -192,14 +192,21 @@ binds the file, as it binds every file whose entry records no SHA-256
 ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738), and the limits
 below). A merged file whose entry records no SHA-256 is read under the prefix as
 typed, where nothing was stored.
-As a first filter, such a file is not read there when an upload's manifest is
-stored under the cleaned prefix, or under it with a leading slash
+As a first filter, such a file is not read there when an object named like an
+upload's manifest is stored in an upload root under the cleaned prefix, or
+under it with a leading slash
 (`/x/y/uploads/` and `/x/y//uploads/`, where a release before v0.44.0 stored a
 dataset at `s3://b//x/y`, whose new chunks a balance since then writes under
 `x/y/uploads/`): a dataset stored there may own it. Restore, browse,
 `verify --deep`, download, `restore jobs download` and shell's `get` and `cat`
-refuse it before they read anything, naming that manifest; restore the
-version's other files by path. A copy of the dataset to the cleaned prefix
+refuse it before they read anything, naming that object; restore the
+version's other files by path. The object may instead be a file that a direct
+upload from v0.31.0 to v0.43.x stored at the top of its source, such as
+`x/y/uploads/{upload-id}/manifest.json`, since such an upload kept its files
+beside its manifests, with no `files/` directory. Its name can't tell the two
+apart, so the merged file is refused all the same; the refusal says the object
+may be such a file, and names the version's file stored there when the version
+names one ([#2696](https://github.com/scttfrdmn/cargoship/issues/2696)). A copy of the dataset to the cleaned prefix
 (`x//y` copied to `x/y`), read there, reads such a file where the copy stores
 it, checked against its SHA-256, and lists nothing for it. When the listing that decides this fails, as it does for a role whose `s3:ListBucket`
 covers only `x//y`, such a file is read under the prefix as typed, and
