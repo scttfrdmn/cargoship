@@ -110,3 +110,83 @@ func TestStartConfigEdit_RefusesASharedDirectory(t *testing.T) {
 		assert.Equal(t, path, e.Path)
 	})
 }
+
+// TestStartConfigEdit_RefusesALinkIntoASharedDirectory pins the #2791
+// review, round 1, finding 1: only the directory of the path named was
+// judged, the link's own, while the editor saves where the link leads. A
+// link in a directory only you can write to, to a file in /tmp, passed; a
+// link made at that file while the editor ran sent its save into another
+// file of yours. The directory of each link in the chain, and of the file
+// it ends at, is judged now, and the first others can create entries in is
+// named.
+func TestStartConfigEdit_RefusesALinkIntoASharedDirectory(t *testing.T) {
+	const body = "aws:\n  region: us-west-2\n"
+	private := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, 0o700))
+		return dir
+	}
+	shared := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, os.ModeSticky|0o777))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		return dir
+	}
+	for _, tc := range []struct {
+		name string
+		// chain makes the links and the file, and returns the path named,
+		// and the directory to be refused, or "" for none.
+		chain func(t *testing.T) (path, refused string)
+	}{
+		{name: "a link into a shared directory", chain: func(t *testing.T) (string, string) {
+			from, to := private(t), shared(t)
+			target := filepath.Join(to, "cargoship.yaml")
+			require.NoError(t, os.WriteFile(target, []byte(body), 0o600))
+			path := filepath.Join(from, "cargoship.yaml")
+			require.NoError(t, os.Symlink(target, path))
+			return path, to
+		}},
+		{name: "a relative link through another into a shared directory", chain: func(t *testing.T) (string, string) {
+			from, between, to := private(t), private(t), shared(t)
+			target := filepath.Join(to, "cargoship.yaml")
+			require.NoError(t, os.WriteFile(target, []byte(body), 0o600))
+			require.NoError(t, os.Symlink(target, filepath.Join(between, "next.yaml")))
+			rel, err := filepath.Rel(from, filepath.Join(between, "next.yaml"))
+			require.NoError(t, err)
+			path := filepath.Join(from, "cargoship.yaml")
+			require.NoError(t, os.Symlink(rel, path))
+			return path, to
+		}},
+		{name: "a link to a file not there yet, in a shared directory", chain: func(t *testing.T) (string, string) {
+			from, to := private(t), shared(t)
+			path := filepath.Join(from, "cargoship.yaml")
+			require.NoError(t, os.Symlink(filepath.Join(to, "cargoship.yaml"), path))
+			return path, to
+		}},
+		{name: "a link into a directory only you can write to", chain: func(t *testing.T) (string, string) {
+			from, to := private(t), private(t)
+			target := filepath.Join(to, "cargoship.yaml")
+			require.NoError(t, os.WriteFile(target, []byte(body), 0o600))
+			path := filepath.Join(from, "cargoship.yaml")
+			require.NoError(t, os.Symlink(target, path))
+			return path, ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, refused := tc.chain(t)
+			e, err := StartConfigEdit(path, "# example\n")
+			if refused == "" {
+				require.NoError(t, err)
+				assert.Equal(t, path, e.Path)
+				return
+			}
+			require.Error(t, err)
+			assert.Nil(t, e)
+			assert.True(t, errors.Is(err, ErrSharedConfigDir), "%v", err)
+			assert.ErrorContains(t, err, "is in "+refused+", and others can create entries in it")
+			assert.ErrorContains(t, err, path+" is a link")
+		})
+	}
+}

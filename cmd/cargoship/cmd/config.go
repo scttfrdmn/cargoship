@@ -69,10 +69,11 @@ Configuration file locations (searched in order):
 
 --edit runs your editor on the file itself, and checks it once the editor
 exits. It refuses, and exits 1, when the file is in a directory others can
-create entries in, /tmp included, sticky or not: a link made there while the
-editor runs can send its save into another of your files. Move the file to a
-directory only you can write to and edit it there, or open it in your editor
-yourself. Only the file's own directory is checked, not those above it, and
+create entries in, /tmp included, sticky or not, or is a link that leads into
+or through one: a link made there while the editor runs can send its save into
+another of your files. Move the file to a directory only you can write to and
+edit it there, or open it in your editor yourself. Only the directories of the
+file and of each link it leads through are checked, not those above them, and
 on Windows none is.
 
 Examples:
