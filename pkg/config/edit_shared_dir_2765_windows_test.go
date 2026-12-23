@@ -34,11 +34,10 @@ func TestSharedEditDir_RefusesNothingOnWindows(t *testing.T) {
 		paths = append(paths, filepath.Join(dir, "l42"))
 	}
 	for _, p := range paths {
-		file, d, link, why := sharedEditDir(p)
+		where, why, err := sharedEditDir(p)
+		assert.NoError(t, err, "%q", p)
 		assert.Empty(t, why, "%q", p)
-		assert.Empty(t, file, "%q", p)
-		assert.Empty(t, d, "%q", p)
-		assert.False(t, link, "%q", p)
+		assert.Empty(t, where, "%q", p)
 	}
 
 	path := filepath.Join(dir, "cargoship.yaml")

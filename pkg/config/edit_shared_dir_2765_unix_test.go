@@ -374,3 +374,102 @@ func TestStartConfigEdit_ResolvesThePathAsTheKernelDoes(t *testing.T) {
 		assert.Equal(t, path, e.Path)
 	})
 }
+
+// TestStartConfigEdit_SaysWhatItCantResolve pins the #2791 review, round
+// 4, finding 1: a path config --edit couldn't resolve, for a reason that
+// has nothing to do with who can write where, was refused as
+// ErrSharedConfigDir, with its advice to move the file to a directory only
+// you can write to. It names what it can't resolve, and why, now.
+func TestStartConfigEdit_SaysWhatItCantResolve(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(base, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(base, "file.txt"), []byte("not a directory\n"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(base, "loop"), filepath.Join(base, "loop")))
+	locked := filepath.Join(base, "locked")
+	require.NoError(t, os.Mkdir(locked, 0o700))
+	require.NoError(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	for _, tc := range []struct {
+		name, path, want string
+	}{
+		{name: "a file taken for a directory", path: filepath.Join(base, "file.txt", "cargoship.yaml"),
+			want: "not a directory"},
+		{name: "a loop of links", path: filepath.Join(base, "loop", "cargoship.yaml"), want: "more than 40 links"},
+		{name: "a directory it can't search", path: filepath.Join(locked, "cargoship.yaml"), want: "permission denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.want == "permission denied" && os.Geteuid() == 0 {
+				t.Skip("root searches any directory")
+			}
+			e, err := StartConfigEdit(tc.path, "# example\n")
+			require.Error(t, err)
+			assert.Nil(t, e)
+			assert.False(t, errors.Is(err, ErrSharedConfigDir), "%v", err)
+			assert.ErrorContains(t, err, "config --edit can't resolve "+tc.path)
+			assert.ErrorContains(t, err, tc.want)
+			assert.NotContains(t, err.Error(), "a directory only you can write to")
+		})
+	}
+}
+
+// TestStartConfigEdit_SaysTheRiskOfEachReason pins the #2791 review, round
+// 4, finding 2: every refusal went on "A link made there while your editor
+// runs…", which, of a directory above the file's that others can write
+// to, was said of the file's own, private one. Each reason says its own
+// risk now.
+func TestStartConfigEdit_SaysTheRiskOfEachReason(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	shared := filepath.Join(base, "shared")
+	mine := filepath.Join(shared, "mine")
+	require.NoError(t, os.MkdirAll(mine, 0o700))
+	require.NoError(t, os.Chmod(shared, 0o777))
+	t.Cleanup(func() { _ = os.Chmod(shared, 0o700) })
+
+	_, err = StartConfigEdit(filepath.Join(mine, "cargoship.yaml"), "")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrSharedConfigDir), "%v", err)
+	assert.ErrorContains(t, err, "others can rename the entries of "+shared)
+	assert.ErrorContains(t, err, "they can move the directory below it aside while your editor runs")
+	assert.NotContains(t, err.Error(), "A link made there", "of a directory above the file's")
+
+	_, err = StartConfigEdit(filepath.Join(shared, "cargoship.yaml"), "")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrSharedConfigDir), "%v", err)
+	assert.ErrorContains(t, err, "others can create entries in it")
+	assert.ErrorContains(t, err, "a link made there while your editor runs can send its save into another file of "+
+		"yours")
+}
+
+// TestStartConfigEdit_ResolvesNoFurtherThanAMissingEntry pins the #2791
+// review, round 4, finding 3: the rest of a path after an entry that isn't
+// there was cleaned lexically, so in missing/../shared/cargoship.yaml the
+// ".." cancelled a name the kernel never gets past, and shared, which the
+// editor can't reach, was judged in its stead. Past a missing entry the
+// path is resolved no further when a ".." follows, and the deepest
+// directory there is judged.
+func TestStartConfigEdit_ResolvesNoFurtherThanAMissingEntry(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(base, 0o700))
+	shared := filepath.Join(base, "shared")
+	require.NoError(t, os.Mkdir(shared, 0o700))
+	require.NoError(t, os.Chmod(shared, 0o777))
+	t.Cleanup(func() { _ = os.Chmod(shared, 0o700) })
+
+	path := base + "/missing/../shared/cargoship.yaml"
+	e, err := StartConfigEdit(path, "# example\n")
+	assert.Nil(t, e)
+	require.Error(t, err, "nothing can be created past a missing entry")
+	assert.False(t, errors.Is(err, ErrSharedConfigDir), "shared, which the editor can't reach, isn't judged: %v", err)
+	assert.NotContains(t, err.Error(), shared+",")
+
+	require.NoError(t, os.Chmod(base, 0o777))
+	t.Cleanup(func() { _ = os.Chmod(base, 0o700) })
+	_, err = StartConfigEdit(path, "# example\n")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrSharedConfigDir), "%v", err)
+	assert.ErrorContains(t, err, path+" goes through "+filepath.Join(base, "missing")+", which isn't there, so it "+
+		"is resolved no further than "+base+", and others can create entries in it")
+}

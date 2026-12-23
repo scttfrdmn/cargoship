@@ -361,9 +361,16 @@ func writeFileAtomicAs(path string, data []byte, mode fs.FileMode, prior os.File
 // mode and owner, not their ACLs (round 1, finding 2): macOS doesn't show
 // an ACL entry in the mode at all, and Linux shows a named user's only
 // through the group mask, which the group check judges by the directory's
-// group, not that user. An ancestor writable by its group isn't checked:
-// on macOS staff, every local user's primary group, can write to a volume
-// mounted noowners. On Windows none is judged.
+// group, not that user. A path that can't be resolved, through a loop of
+// links or a directory the user can't search, is refused with what failed
+// (round 4, finding 1), not as one in a shared directory.
+//
+// Limits, beside the ACLs (round 4): an ancestor another user than the
+// user or root owns isn't judged by its owner, though that user can rename
+// the entries in it; nor is one writable by its group, on any platform: on
+// macOS staff, every local user's primary group, can write to a volume
+// mounted noowners. On Windows none is judged. Editing a private copy and
+// writing it back, as sudoedit does, would close the class (#2803).
 type ConfigEdit struct {
 	// Path is the config file edited (LoadWriteTarget).
 	Path string
@@ -408,17 +415,15 @@ func startConfigEdit(explicit, initial string, create func(path string, data []b
 		return nil, err
 	}
 	// #2765: before anything is created, or the editor runs.
-	if file, dir, link, why := sharedEditDir(path); why != "" {
-		where := path + " is in " + dir
-		switch {
-		case link:
-			where = fmt.Sprintf("%s resolves through the link %s, which is in %s", path, file, dir)
-		case file != path:
-			where = fmt.Sprintf("%s resolves to %s, which is in %s", path, file, dir)
-		}
-		return nil, fmt.Errorf("%w: %s, and %s. A link made there while your editor runs can send its "+
-			"save into another file of yours (https://github.com/scttfrdmn/cargoship/issues/2765). Move the file to "+
-			"a directory only you can write to and edit it there, or open it in your editor yourself",
+	// Round 4 of the #2791 review: a path it can't resolve isn't refused as
+	// one in a shared directory (finding 1), and each reason says its own
+	// risk (finding 2).
+	switch where, why, err := sharedEditDir(path); {
+	case err != nil:
+		return nil, fmt.Errorf("config --edit can't resolve %s: %w", path, err)
+	case why != "":
+		return nil, fmt.Errorf("%w: %s, and %s (https://github.com/scttfrdmn/cargoship/issues/2765). Move the "+
+			"file to a directory only you can write to and edit it there, or open it in your editor yourself",
 			ErrSharedConfigDir, where, why)
 	}
 	e := &ConfigEdit{Path: path, Created: cf == nil}

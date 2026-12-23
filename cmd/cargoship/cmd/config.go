@@ -79,10 +79,18 @@ can write to that isn't sticky is refused, as they can move the directory
 below it aside while the editor runs and put one of theirs in its place; a
 sticky one, such as /tmp, is accepted. Only the directory the file ends in
 and those that hold a link are refused when sticky, or when a group that
-isn't yours can write to them. Directories are checked by their mode and
-owner, not their ACLs: macOS doesn't show an ACL entry in the mode at all,
-and Linux shows a named user's only through the group bits. An ancestor
-writable by its group isn't checked. On Windows none is checked.
+isn't yours can write to them. A path it can't resolve, as one through a
+loop of links or a directory you can't search is, is refused with what
+failed.
+
+Limits: directories are checked by their mode and owner, not their ACLs:
+macOS doesn't show an ACL entry in the mode at all, and Linux shows a named
+user's only through the group bits. A directory above those that another
+user than you or root owns isn't checked, though that user can rename the
+entries in it, nor is one its group can write to, on any platform. On
+Windows none is checked. Editing a private copy and writing it back, as
+sudoedit does, would close these
+(https://github.com/scttfrdmn/cargoship/issues/2803).
 
 Examples:
   # Generate example configuration file
