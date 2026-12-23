@@ -20,7 +20,8 @@ import (
 // synced under one KMS key and then another, then pruned to its last version,
 // has a HEAD that names the pruned version's objects, stored under the old
 // key in a root whose manifest prune deleted. Reads accept it (#1618), and
-// sync builds on it: the version it writes restores every file.
+// sync builds on it: the version it writes restores every file. The prune
+// vouches for the new key, which the chain's base doesn't show (#2752).
 func TestSync_BuildsOnAChainPrunedAfterAKeyChange(t *testing.T) {
 	e := newUploadEmulator(t) // KMS: skips without the emulator
 	k1, k2 := e.newKey(t), e.newKey(t)
@@ -37,7 +38,7 @@ func TestSync_BuildsOnAChainPrunedAfterAKeyChange(t *testing.T) {
 	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2))
 	vs := deletionTestVersions(t, e, prefix)
 	require.Len(t, vs, 2)
-	e.pruneKeepLast(t, prefix, vs[1].DatasetID, "1")
+	e.pruneKeepLast(t, prefix, vs[1].DatasetID, "1", "--kms-key-id", k2)
 	require.Len(t, versionsUnder(t, e, prefix), 1, "prune keeps the last version")
 
 	touchFile(t, src, "d.txt", want["d.txt"], time.Now().Add(-time.Hour))

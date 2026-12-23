@@ -140,7 +140,18 @@ access denied, a key state or key store that refuses it, or a request KMS
 rejects as invalid), as a throttle, a 5xx, an expired login or a TLS error
 does, where no other key vouches. That data is
 the compaction's own, under its upload's root, which vouches for the older
-versions' data under another key. A compaction with no data of its own under a KMS key, as one of
+versions' data under another key. That key, the key of the data a read
+judges the compaction by, is taken only where the base of the chain, the
+version it is built from, shows its data under it too, or the operator
+vouches for it, as above, or --trust-manifest-key names it: a version
+planted over the dataset by anyone who may store an object under the
+prefix, with its own data and its manifest under a key of theirs the
+operator may use, had the compaction and its backup stored under that key
+(#2752). Prune refuses otherwise, exit 1, before it changes anything, in a
+dry run too, naming the key, the version and its chain's base. After sync
+--kms-key-id names a new key without --force, or moves a dataset into KMS,
+the next prune that compacts needs that key named once, by --kms-key-id or
+--trust-manifest-key: the compaction is then its chain's base. A compaction with no data of its own under a KMS key, as one of
 a version a deletion-only sync wrote, vouches for none, and a read judges
 each object by the key it is stored under, so prune refuses one over data
 under more than one key, as after a change of key: write a full version
@@ -387,9 +398,9 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
       --force                                   Skip the confirmation prompt
   -h, --help                                    help for prune
       --keep-last int                           Keep the newest N versions; delete older ones (required, >= 1)
-      --kms-key-id strings                      A KMS key (ID, ARN or alias) the dataset's writers store it under, as sync's --kms-key-id names it; repeatable, or comma-separated, and added to the config file's storage.kms_key_id. Prune stores a compaction as before. Where none of the data it names is under a KMS key, it stores it under the key its manifest is stored under only when that is one of these keys or the bucket's default encryption's, and refuses otherwise, as it refuses the backup of a manifest under a key none of the data is under (#2697). After a change of key, name the new key here, or set storage.kms_key_id to it
+      --kms-key-id strings                      A KMS key (ID, ARN or alias) the dataset's writers store it under, as sync's --kms-key-id names it; repeatable, or comma-separated, and added to the config file's storage.kms_key_id. Prune stores a compaction as before. Where none of the data it names is under a KMS key, it stores it under the key its manifest is stored under only when that is one of these keys or the bucket's default encryption's, and refuses otherwise, as it refuses the backup of a manifest under a key none of the data is under (#2697). Where its chain's base doesn't show the key of the data it is judged by, it stores it under that key only when that is one of these keys, the bucket's default encryption's or one --trust-manifest-key names, and refuses otherwise (#2752). After a change of key, name the new key here once, or set storage.kms_key_id to it
   -r, --region string                           AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --trust-manifest-key key-arn|alias|none   Prune though the versions it keeps show their data under this KMS key (a key ARN or key ID, or an alias, alias/<name> or its alias ARN, exactly as a manifest records it, which vouches for the alias as recorded, not for the key it points at today; repeatable, or a comma list), or with none under no KMS key, while data it deletes is under another, as after a key rotation or a move out of KMS, or record it so where S3 refuses a HEAD of their data; without it such a prune is refused, as a version planted at the head may have taken the dataset's place (#2657). It vouches for this run alone, and stores nothing differently
+      --trust-manifest-key key-arn|alias|none   Prune though the versions it keeps show their data under this KMS key (a key ARN or key ID, or an alias, alias/<name> or its alias ARN, exactly as a manifest records it, which vouches for the alias as recorded, not for the key it points at today; repeatable, or a comma list), or with none under no KMS key, while data it deletes is under another, as after a key rotation or a move out of KMS, or record it so where S3 refuses a HEAD of their data; without it such a prune is refused, as a version planted at the head may have taken the dataset's place (#2657). A key it names also lets a compaction be stored under it where its chain's base doesn't show it, as after sync --kms-key-id named a new key without --force (#2752). It vouches for this run alone, and stores nothing differently
       --trust-plaintext-manifest                Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
 ```
 
