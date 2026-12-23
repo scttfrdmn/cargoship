@@ -59,9 +59,10 @@ type fileItem struct {
 }
 
 // Title returns the file path — used by the default list delegate. A
-// manifest names it, so it is made terminal-safe (#2815).
+// manifest names it, so it is made terminal-safe, on one line
+// (termsafe.Line, #2815): a newline in it would show a second entry.
 func (fi fileItem) Title() string {
-	path := termsafe.String(fi.entry.Path)
+	path := termsafe.Line(fi.entry.Path)
 	if fi.selected {
 		return selectedItemStyle.Render("✓ " + path)
 	}
@@ -79,7 +80,7 @@ func (fi fileItem) Description() string {
 	if fi.entry.DVCMetadata != nil && fi.entry.DVCMetadata.Stage != "" {
 		parts = append(parts, "stage:"+fi.entry.DVCMetadata.Stage)
 	}
-	return dimStyle.Render(termsafe.String(strings.Join(parts, "  ·  ")))
+	return dimStyle.Render(termsafe.Line(strings.Join(parts, "  ·  ")))
 }
 
 // FilterValue is the string used by the list's built-in filtering.
@@ -320,16 +321,17 @@ func (bm *BrowserModel) viewList() string {
 	var sb strings.Builder
 
 	// Title bar. #2815: the manifest names the upload ID and the filters'
-	// values, so each is made terminal-safe before it is styled.
+	// values, so each is made terminal-safe, on one line, before it is
+	// styled.
 	title := browserTitleStyle.Render(
-		fmt.Sprintf("📦 CargoShip Browser — %s  (%d files)", termsafe.String(bm.manifest.UploadID), bm.manifest.TotalFiles),
+		fmt.Sprintf("📦 CargoShip Browser — %s  (%d files)", termsafe.Line(bm.manifest.UploadID), bm.manifest.TotalFiles),
 	)
 	sb.WriteString(title + "\n")
 
 	// Active filter chips
 	filters := bm.filterChips()
 	if filters != "" {
-		sb.WriteString(dimStyle.Render("  Filters: "+termsafe.String(filters)) + "\n")
+		sb.WriteString(dimStyle.Render("  Filters: "+termsafe.Line(filters)) + "\n")
 	}
 
 	sb.WriteString(bm.list.View() + "\n")
@@ -418,7 +420,7 @@ func (bm *BrowserModel) viewConfirm() string {
 			sb.WriteString(dimStyle.Render(fmt.Sprintf("  … and %d more", len(paths)-8)) + "\n")
 			break
 		}
-		sb.WriteString(dimStyle.Render("  · "+termsafe.String(p)) + "\n") // #2815
+		sb.WriteString(dimStyle.Render("  · "+termsafe.Line(p)) + "\n") // #2815
 	}
 	sb.WriteString("\n")
 	sb.WriteString(metaLabelStyle.Render("  Output directory: "))

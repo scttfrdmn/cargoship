@@ -27,6 +27,7 @@ package termsafe
 
 import (
 	"io"
+	"strings"
 	"sync"
 	"unicode"
 	"unicode/utf16"
@@ -43,6 +44,19 @@ func String(s string) string {
 		return s
 	}
 	return string(appendSafe([]byte(s[:i]), []byte(s[i:])))
+}
+
+// Line returns s as String does, with the newline and the tab written as
+// escapes too (\n, \t): s made safe to show as one line, as a list item, a
+// table cell or a heading is. A newline String keeps would start a line of
+// the name's own, which can pass for another entry: a second file in a list
+// the user approves, or a row of its own in a table.
+func Line(s string) string {
+	s = String(s)
+	if !strings.ContainsAny(s, "\n\t") {
+		return s
+	}
+	return strings.NewReplacer("\n", `\n`, "\t", `\t`).Replace(s)
 }
 
 // Writer returns w with every Write made terminal-safe (String's rule). A

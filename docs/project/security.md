@@ -1635,7 +1635,9 @@ them as escapes you read as text, such as `\x1b`, `\r` and `\u202e`:
   colors of its headers. A name inside a colored header is escaped first.
 - **`browse` and `dashboard`.** The full-screen views escape each name they
   show, such as a manifest's paths, upload ID and DVC stage, a writer's
-  heartbeat, and the errors a listing returns, before they style it.
+  heartbeat, and the errors a listing returns, before they style it. They
+  escape its newlines and tabs too (`\n`, `\t`), so a name can't draw a line of
+  its own that passes for another file in the restore list, or another row.
 - **What isn't covered.** A pipe to another program that writes to your terminal,
   such as `| cat`: CargoShip sees a pipe, not a terminal. Use `| cat -v` or
   `| less`, which show control characters as text. Nor, yet, output that a

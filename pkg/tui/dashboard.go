@@ -533,7 +533,7 @@ func (d *Dashboard) renderUploads() string {
 }
 
 func (d *Dashboard) renderInventory() string {
-	body := fmt.Sprintf("Inventory — completed uploads in %s\n\n%s", termsafe.String(d.target), d.inventoryTable.View())
+	body := fmt.Sprintf("Inventory — completed uploads in %s\n\n%s", termsafe.Line(d.target), d.inventoryTable.View())
 	if d.invErr != nil {
 		body += "\n\n  " + d.errLine("could not list manifests: "+d.invErr.Error())
 	}
@@ -541,7 +541,7 @@ func (d *Dashboard) renderInventory() string {
 }
 
 func (d *Dashboard) renderFleet() string {
-	body := fmt.Sprintf("Fleet — writers reporting under %s\n\n%s", termsafe.String(d.target), d.fleetTable.View())
+	body := fmt.Sprintf("Fleet — writers reporting under %s\n\n%s", termsafe.Line(d.target), d.fleetTable.View())
 	if d.fleetErr != nil {
 		body += "\n\n  " + d.errLine("could not list writers: "+d.fleetErr.Error())
 	}
@@ -549,7 +549,7 @@ func (d *Dashboard) renderFleet() string {
 }
 
 func (d *Dashboard) renderAnalyze() string {
-	head := fmt.Sprintf("Analyze — on-demand bucket scan of %s", termsafe.String(d.target))
+	head := fmt.Sprintf("Analyze — on-demand bucket scan of %s", termsafe.Line(d.target))
 	switch {
 	case d.analyzing:
 		return head + "\n\n  scanning… (press a to re-run)"
@@ -603,15 +603,15 @@ func (d *Dashboard) renderAnalyze() string {
 		out += " " + note
 	}
 	// #2815: the discounts and notes name a config's and a price list's
-	// values, so each is made terminal-safe.
+	// values, so each is made terminal-safe, on one line.
 	if len(a.DiscountsApplied) > 0 {
-		out += "\n  Discounts applied:     " + termsafe.String(strings.Join(a.DiscountsApplied, ", "))
+		out += "\n  Discounts applied:     " + termsafe.Line(strings.Join(a.DiscountsApplied, ", "))
 	}
 	if a.Prices != "" {
-		out += "\n  Prices:                " + termsafe.String(a.Prices)
+		out += "\n  Prices:                " + termsafe.Line(a.Prices)
 	}
 	for _, n := range a.PriceNotes {
-		out += "\n                         " + termsafe.String(n)
+		out += "\n                         " + termsafe.Line(n)
 	}
 	return out
 }
@@ -674,23 +674,26 @@ func fleetRows(writers []WriterSummary, now time.Time) []table.Row {
 	return rows
 }
 
-// safeRows is rows with each cell made terminal-safe (#2815): a manifest,
-// a resume state or a heartbeat names an upload ID, a path, a writer or an
-// error, which anyone who may write under the prefix can choose. It escapes
-// the cells in place, before a table cuts each to its column's width.
+// safeRows is rows with each cell made terminal-safe, on one line
+// (termsafe.Line, #2815): a manifest, a resume state or a heartbeat names an
+// upload ID, a path, a writer or an error, which anyone who may write under
+// the prefix can choose, and a newline in one would draw a row of its own.
+// It escapes the cells in place, before a table cuts each to its column's
+// width.
 func safeRows(rows []table.Row) []table.Row {
 	for _, row := range rows {
 		for i, cell := range row {
-			row[i] = termsafe.String(cell)
+			row[i] = termsafe.Line(cell)
 		}
 	}
 	return rows
 }
 
-// errLine is s in the error style, made terminal-safe first (#2815): an
-// error names the bucket, keys and paths it failed on.
+// errLine is s in the error style, made terminal-safe, on one line, first
+// (termsafe.Line, #2815): an error names the bucket, keys and paths it
+// failed on.
 func (d *Dashboard) errLine(s string) string {
-	return d.errStyle.Render(termsafe.String(s))
+	return d.errStyle.Render(termsafe.Line(s))
 }
 
 func orDashTUI(s string) string {
