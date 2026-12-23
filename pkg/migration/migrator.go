@@ -422,6 +422,18 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 	} else {
 		var limited bool
 		inodes, limited, extractorConfig.EntryBlocks = entryLimits(kind, files, ffree)
+		if limited && inodes == 0 {
+			// #2757 review, round 4: the limit is at least 1, since 0 is
+			// none, so the extraction would create an entry the filesystem
+			// has no inode for, and fail with a raw ENOSPC.
+			if cleanupErr := os.RemoveAll(tempDir); cleanupErr != nil {
+				slog.Warn("failed to cleanup temp directory", "path", tempDir, "error", cleanupErr)
+			}
+			return "", nil, fmt.Errorf("extraction failed: no inodes are free at %s, so %q can't be extracted "+
+				"there (%w is 90%% of the free inodes, one for each file, directory and symlink): free some "+
+				"there, or migrate with a temp dir (--temp-dir) on a filesystem with more", tempDirBase,
+				"s3://"+source.Bucket+"/"+source.Key, extraction.ErrMaxEntries)
+		}
 		if limited {
 			extractorConfig.MaxEntries = extractLimit(inodes)
 		}
