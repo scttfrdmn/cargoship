@@ -49,7 +49,10 @@ type viewState struct {
 // fleet writer kept merging its cycles over it. UnmarshalViewState refuses
 // a state of another version (round 4), so the cache's entry isn't trusted
 // and the view is read from S3 again: one of a later version as one that
-// needs a newer cargoship (ErrNeedsNewerCargoship).
+// needs a newer cargoship (ErrNeedsNewerCargoship). Round 5: a binding
+// carries the upload and format of the version that recorded it (dup_of),
+// and one without is refused, so a state of a build before that, which no
+// release wrote, is read from S3 again too.
 const viewStateVersion = 2
 
 // fileState is what viewState keeps of the FileEntry at Index of Files.
@@ -61,8 +64,32 @@ type fileState struct {
 	FullKey    bool           `json:"full_key,omitempty"`
 	CleanedKey bool           `json:"cleaned_key,omitempty"`
 	DupKey     bool           `json:"dup_key,omitempty"` // #2775 review, round 3
+	DupOf      *dupState      `json:"dup_of,omitempty"`  // round 5
 	RecordedIn *recordedState `json:"recorded_in,omitempty"`
 	AncestorOf *ancestorState `json:"ancestor_of,omitempty"`
+}
+
+// dupState is the dupRecord of an entry whose DupKey is set: the upload and
+// format of the version that recorded it.
+type dupState struct {
+	UploadID string `json:"upload_id"`
+	Format   string `json:"format"`
+}
+
+// dupStateOf is f's dupState, nil when f isn't read as a duplicate in its
+// upload's root.
+func dupStateOf(f *FileEntry) *dupState {
+	if !f.dupKey {
+		return nil
+	}
+	return &dupState{UploadID: f.dupOf.uploadID, Format: f.dupOf.format}
+}
+
+func (d *dupState) record() dupRecord {
+	if d == nil {
+		return dupRecord{}
+	}
+	return dupRecord{uploadID: d.UploadID, format: d.Format}
 }
 
 // ancestorState is an ancestorRoot that is set.
@@ -125,7 +152,7 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 	for i := range m.Files {
 		f := &m.Files[i]
 		fs := fileState{Index: i, Path: f.Path, S3Key: f.S3Key, ChainDepth: f.chainDepth, FullKey: f.fullKey,
-			CleanedKey: f.cleanedKey, DupKey: f.dupKey, RecordedIn: recordedOf(f.recordedIn)}
+			CleanedKey: f.cleanedKey, DupKey: f.dupKey, DupOf: dupStateOf(f), RecordedIn: recordedOf(f.recordedIn)}
 		if f.ancestorOf.root != "" {
 			fs.AncestorOf = &ancestorState{Version: f.ancestorOf.version, Root: f.ancestorOf.root}
 		}
@@ -188,10 +215,15 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 				m.Files[fs.Index].Path, m.Files[fs.Index].S3Key, fs.Path, fs.S3Key)
 		case fs.ChainDepth < 0:
 			return fmt.Errorf("manifest: view state: file %d: chain depth %d", fs.Index, fs.ChainDepth)
-		case fs.DupKey && !stateDupKey(m, &m.Files[fs.Index], fs.RecordedIn.entryPrefix()):
+		case fs.DupKey && !stateDupKey(m, &m.Files[fs.Index], fs.RecordedIn.entryPrefix(), fs.DupOf.record(), fs.CleanedKey):
 			// #2775 review, round 4: held to what binds the entry itself.
+			// Round 5: in the root, and the layout, of the version that
+			// recorded it.
 			return fmt.Errorf("manifest: view state: file %d: read in its upload's root as a duplicate, which it "+
-				"can't be: no duplicate recording a SHA-256 at a plain key of a file there", fs.Index)
+				"can't be: no duplicate recording a SHA-256 at a plain key of a file the upload of the version that "+
+				"recorded it stored there, in that version's format", fs.Index)
+		case fs.DupOf != nil && !fs.DupKey:
+			return fmt.Errorf("manifest: view state: file %d: the version that recorded a duplicate it isn't read as", fs.Index)
 		case fs.AncestorOf != nil && (fs.AncestorOf.Version == "" || !IsUploadIDSegment(fs.AncestorOf.Root)):
 			return fmt.Errorf("manifest: view state: file %d: a merged file of version %q, of root %q", fs.Index,
 				fs.AncestorOf.Version, fs.AncestorOf.Root)
@@ -213,6 +245,7 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 	for _, fs := range s.Files {
 		f := &m.Files[fs.Index]
 		f.chainDepth, f.fullKey, f.cleanedKey, f.dupKey = fs.ChainDepth, fs.FullKey, fs.CleanedKey, fs.DupKey
+		f.dupOf = fs.DupOf.record()
 		f.recordedIn = fs.RecordedIn.entryPrefix()
 		f.ancestorKey, f.ancestorErr, f.ancestorOf = false, nil, ancestorRoot{} // judged again (MarkCachedView)
 		if a := fs.AncestorOf; a != nil {

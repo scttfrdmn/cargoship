@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"testing"
@@ -56,11 +57,11 @@ func TestViewState_ADuplicateReadInItsRootIsReadThereBack(t *testing.T) {
 func TestViewState_ADuplicatesBindingIsHeldToWhatBindsIt(t *testing.T) {
 	const root = "x/y/uploads/u/"
 	for _, tc := range []struct {
-		name, key, sum string
-		ok             bool
+		name, key, sum, format string
+		ok                     bool
 	}{
 		{name: "a duplicate that binds", key: root + "files/a.txt", sum: sum2745, ok: true},
-		{name: "one that binds in the v0.31.0 to v0.43.x root", key: root + "a.txt", sum: sum2745, ok: true},
+		{name: "one that binds in the v0.31.0 to v0.43.x root", key: root + "a.txt", sum: sum2745, format: "2.2", ok: true},
 		{name: "one with no SHA-256", key: root + "files/a.txt"},
 		{name: "one with too few hex digits", key: root + "files/a.txt", sum: sum2745[:40]},
 		{name: "one at the upload's manifest", key: root + "manifest.json.gz", sum: sum2745},
@@ -77,7 +78,8 @@ func TestViewState_ADuplicatesBindingIsHeldToWhatBindsIt(t *testing.T) {
 						{Path: "/src/b.txt", S3Key: tc.key, Size: 4, IsDuplicate: true, Checksum: tc.sum, DuplicateOfHash: tc.sum}}}
 			}
 			saved := view()
-			saved.merged, saved.Files[0].dupKey = true, true // as a state saved with the mark on it
+			saved.merged, saved.Files[0].dupKey = true, true                                  // as a state saved with the mark on it
+			saved.Files[0].dupOf = dupRecord{uploadID: "u", format: cmp.Or(tc.format, "2.3")} // round 5
 			state, err := MarshalViewState(saved)
 			require.NoError(t, err)
 			m := view()

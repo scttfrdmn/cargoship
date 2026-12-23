@@ -559,7 +559,11 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 			f.chainDepth = depth // #1043
 			f.fullKey = f.fullKey || full
 			f.cleanedKey = f.cleanedKey || cleanedFileKey(mm, &mm.Files[i]) // #2052
-			f.dupKey = f.dupKey || ownDuplicateKey(mm, &mm.Files[i])        // #2745
+			// #2745, and the #2775 review, round 5: with the upload and format
+			// of the version that recorded it, which a view's state keeps.
+			if !f.dupKey && ownDuplicateKey(mm, &mm.Files[i]) {
+				f.dupKey, f.dupOf = true, dupRecord{uploadID: mm.UploadID, format: mm.Version}
+			}
 			// #2151: its key is resolved against its own version's prefix
 			// and bucket, which the merged view, taking the newest's, would
 			// drop.

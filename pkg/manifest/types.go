@@ -490,6 +490,10 @@ type FileEntry struct {
 	// review, round 3): a view read back judged by its newest version's ID
 	// and format, which aren't the ones that wrote the duplicate.
 	dupKey bool
+	// dupOf is the upload and format of the version that recorded the entry
+	// when dupKey is set, kept in a view's state with it, which holds the
+	// binding to them (stateDupKey, the #2775 review, round 5).
+	dupOf dupRecord
 
 	// recordedIn is the prefix and bucket the version that recorded this
 	// entry records, when they aren't those of the manifest the entry is read
