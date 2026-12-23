@@ -143,3 +143,34 @@ func TestKeptChainVouchedByNone(t *testing.T) {
 		})
 	}
 }
+
+// TestKeptChainUnkeyedOnly pins the #2657 review, round 4, finding 2: data
+// found under SSE-KMS with no key ID can't be compared, and a kept chain is
+// taken as v0.54.0 took it only when it shows nothing else.
+func TestKeptChainUnkeyedOnly(t *testing.T) {
+	const k2 = "0f3c2a4e-2657-4c1a-9a7e-000000000002"
+	kms := func(id, key string) manifest.VersionDataKey {
+		return manifest.VersionDataKey{ID: id, Object: "p/uploads/" + id + "/a", Found: true,
+			Enc: manifest.ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: key}}
+	}
+	byID := map[string]*manifest.Manifest{"v2": {UploadID: "v2"}}
+	for _, tc := range []struct {
+		name string
+		keys []manifest.VersionDataKey
+		want bool
+	}{
+		{name: "nothing else", keys: []manifest.VersionDataKey{kms("v3", "")}, want: true},
+		{name: "over data under a key", keys: []manifest.VersionDataKey{kms("v3", ""), kms("v2", k2)}},
+		{name: "under data under a key", keys: []manifest.VersionDataKey{kms("v3", k2), kms("v2", "")}},
+		{name: "over a key unseen", keys: []manifest.VersionDataKey{kms("v3", ""),
+			{ID: "v2", Object: "p/uploads/v2/a", Err: fmt.Errorf("HEAD: %w", manifest.ErrDataStoredOver)}}},
+		{name: "over a failed HEAD", keys: []manifest.VersionDataKey{kms("v3", ""),
+			{ID: "v2", Object: "p/uploads/v2/a", Err: errors.New("HEAD: 503 Service Unavailable")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := keptChainOf(tc.keys, byID)
+			assert.True(t, c.unkeyed)
+			assert.Equal(t, tc.want, c.unkeyedOnly())
+		})
+	}
+}

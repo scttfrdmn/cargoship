@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -753,6 +754,68 @@ func TestPrune_NoneVouchesForNoChainThatShowsAKey(t *testing.T) {
 		assert.Equal(t, before, e.keys(t, prefix), "%v: nothing is stored, and nothing deleted", args)
 	}
 	assert.Positive(t, denied.Load(), "the HEAD was refused")
+
+	out, err := e.prune2614(t, prefix, v3.DatasetID, "--trust-manifest-key", k2)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Pruned 2 version(s)", "v2 compacted into v3, and v1")
+	assert.Equal(t, []string{v3.UploadID}, versionsUnder(t, e, prefix))
+}
+
+// TestPrune_AnUnkeyedObjectSkipsNoKeptChain pins the #2657 review, round 4,
+// finding 2: data found under SSE-KMS with no key ID, as a store that omits
+// the ID reports it, can't be compared, and one such object had prune skip
+// the whole kept chain's check, whatever else it showed: a plant's dummy file
+// reported so took the check's place. v1 full under K1; v2 full over it under
+// K2 (sync --force), each file changed; v3 on v2, a HEAD of whose data, and
+// manifest, reports SSE-KMS with no key ID. --keep-last 1 keeps v3 and v2 and removes
+// v1, whose data under K1 it deleted, though the chain shows K2, which no one
+// named. Such an object is left out of the comparison now, and a chain is
+// taken as v0.54.0 took it only when it shows nothing else.
+func TestPrune_AnUnkeyedObjectSkipsNoKeptChain(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	k1, k2 := e.newKey(t), e.newKey(t)
+	const prefix = "unkeyed-kept-2657"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"})
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1))
+	touchFile(t, src, "a.txt", "cargoship-test 2657 a, changed\n", time.Now().Add(-time.Hour))
+	touchFile(t, src, "b.txt", "cargoship-test 2657 b, changed\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2, "--force"))
+	touchFile(t, src, "c.txt", "cargoship-test 2657 c\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 3)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	v1, v2, v3 := ms[0], ms[1], ms[2]
+	require.Empty(t, v2.PreviousManifestID, "sync --force writes a full version")
+	require.Equal(t, v2.UploadID, v3.PreviousManifestID, "v3 builds on v2")
+	const header = "X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id"
+	root := manifest.UploadKey(prefix, v3.UploadID, "")
+	var unkeyed atomic.Int32
+	e.headProxy2638(t, nil, func(k string, _ int, h http.Header) {
+		// Its manifest's too, as such a store reports every object.
+		if strings.HasPrefix(k, root) && h.Get(header) != "" {
+			h.Del(header)
+			if !strings.HasPrefix(path.Base(k), "manifest") {
+				unkeyed.Add(1)
+			}
+		}
+	})
+	before := e.keys(t, prefix)
+
+	for _, args := range [][]string{{"--dry-run"}, nil} {
+		out, err := e.prune2614(t, prefix, v3.DatasetID, args...)
+		t.Log(out)
+		require.Error(t, err, "%v: the chain shows K2, which no one named:\n%s", args, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+		assert.ErrorContains(t, err, "#2657", "%v", args)
+		assert.ErrorContains(t, err, "Kept version "+v3.UploadID+"'s data is under KMS key "+k2, "%v", args)
+		assert.ErrorContains(t, err, "the data of version "+v1.UploadID+", which prune removes, is under KMS key "+k1,
+			"%v", args)
+		assert.ErrorContains(t, err, "pass --trust-manifest-key "+k2, "%v", args)
+		assert.Equal(t, before, e.keys(t, prefix), "%v: nothing is stored, and nothing deleted", args)
+	}
+	assert.Positive(t, unkeyed.Load(), "a HEAD of v3's data reported SSE-KMS with no key ID")
 
 	out, err := e.prune2614(t, prefix, v3.DatasetID, "--trust-manifest-key", k2)
 	t.Log(out)

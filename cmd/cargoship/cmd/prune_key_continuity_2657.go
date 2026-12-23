@@ -59,10 +59,11 @@ import (
 // key the flag must name for the prune to go on, which it does on the
 // operator's word alone, since the record is the writer's, and another
 // failed HEAD of its data is the run's error. A key S3 reports no ID of, as
-// a store may that reports SSE-KMS with none, can't be compared, and is
-// taken as v0.54.0 took it. A dataset whose data isn't under a KMS key is
-// pruned as before: only Object Lock or bucket versioning tells a planted
-// version there from a genuine one.
+// a store may that reports SSE-KMS with none, can't be compared: it is left
+// out of the comparison, and a kept chain that shows nothing else is taken
+// as v0.54.0 took it (unkeyedOnly). A dataset whose data isn't under a KMS
+// key is pruned as before: only Object Lock or bucket versioning tells a
+// planted version there from a genuine one.
 func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *manifest.PrunePlan,
 	sources map[string]manifest.ManifestSource, trusted pruneDataKeys, deleting []string) error {
 	type keyed struct {
@@ -139,7 +140,7 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 			// by the key it points at now.
 			u.arn, u.unresolved = t.keys.recordedKeyOf(ctx, u.key)
 		}
-		if c.unkeyed || c.vouched(trusted) {
+		if c.unkeyedOnly() || c.vouched(trusted) {
 			continue
 		}
 		open = append(open, keptHead{m: m, c: c})
@@ -343,7 +344,7 @@ type keyedObject struct {
 // guard's DataKeys of it (the #2657 review, round 1, finding 1): shown, each
 // KMS key its versions' data is found under, by the first object under it,
 // newest first; unkeyed, set when data was found under SSE-KMS with no key
-// ID, which can't be compared and is taken as v0.54.0 took it; unshown, the
+// ID, which can't be compared and is left out (unkeyedOnly); unshown, the
 // newest version whose data's key can't be seen (keyUnshown), with the key
 // its manifest records; and failed, the first other HEAD that failed.
 type keptChain struct {
@@ -394,6 +395,16 @@ func keptChainOf(keys []manifest.VersionDataKey, byID map[string]*manifest.Manif
 		}
 	}
 	return c
+}
+
+// unkeyedOnly reports whether c is taken as v0.54.0 took it: its data is
+// found under SSE-KMS with no key ID, which can't be compared, and it shows
+// nothing else. One such object, as a plant's dummy file on a store that
+// omits the ID, skipped the check of a chain that showed another key (the
+// #2657 review, round 4, finding 2): such data is left out of the
+// comparison, and the rest of the chain compared.
+func (c keptChain) unkeyedOnly() bool {
+	return c.unkeyed && len(c.shown) == 0 && c.unshown == nil && c.failed == nil
 }
 
 // shows reports whether key is one c's data is found under.
