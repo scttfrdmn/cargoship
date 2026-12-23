@@ -40,7 +40,12 @@ directories (an upload --incremental --prev-manifest of a parent uploaded from
 another directory) is refused: files are matched by their whole path, so a
 file a newer version replaced would come back, and an older directory's files
 would be written under their whole path. --allow-mixed-roots restores it
-anyway. Restore, list and verify name each directory and its versions. So is
+anyway. Then a newer version whose source ignores case hides an older
+version's file at the same path without case, even one whose own root keeps
+case, as /data/dir, uploaded from macOS, hides /Data/dir/x, uploaded from
+Linux (#2796): the restore leaves it out without a word, and restore
+--version of the older version still finds it. Restore, list and verify name
+each directory and its versions. So is
 a version a prune compacted from such a chain, whose files aren't all under
 the source root its manifest records; restore, list and verify name that root
 and a file outside it.
