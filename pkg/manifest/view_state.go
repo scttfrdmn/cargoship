@@ -48,6 +48,7 @@ type fileState struct {
 	ChainDepth int            `json:"chain_depth,omitempty"`
 	FullKey    bool           `json:"full_key,omitempty"`
 	CleanedKey bool           `json:"cleaned_key,omitempty"`
+	DupKey     bool           `json:"dup_key,omitempty"` // #2775 review, round 3
 	RecordedIn *recordedState `json:"recorded_in,omitempty"`
 	AncestorOf *ancestorState `json:"ancestor_of,omitempty"`
 }
@@ -90,7 +91,9 @@ func (r *recordedState) entryPrefix() entryPrefix {
 // MergeView), knows of itself and its entries beyond what its JSON keeps:
 // the prefix and bucket of the version that recorded each entry, whether
 // its key is a full key or one a direct upload before #2052 stored under
-// the prefix as path.Join cleaned it, its depth in the chain, the format
+// the prefix as path.Join cleaned it, or, of a --enable-dedup duplicate,
+// another file of its upload stored there (FileEntry.dupKey, the #2775
+// review, round 3), its depth in the chain, the format
 // version that wrote each chunk, and which files are a compacted version's
 // of the uploads a prune merged into it, which MarkCachedView judges again
 // (#2704). A view read back from its JSON alone, as a
@@ -110,11 +113,11 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 	for i := range m.Files {
 		f := &m.Files[i]
 		fs := fileState{Index: i, Path: f.Path, S3Key: f.S3Key, ChainDepth: f.chainDepth, FullKey: f.fullKey,
-			CleanedKey: f.cleanedKey, RecordedIn: recordedOf(f.recordedIn)}
+			CleanedKey: f.cleanedKey, DupKey: f.dupKey, RecordedIn: recordedOf(f.recordedIn)}
 		if f.ancestorOf.root != "" {
 			fs.AncestorOf = &ancestorState{Version: f.ancestorOf.version, Root: f.ancestorOf.root}
 		}
-		if fs.ChainDepth != 0 || fs.FullKey || fs.CleanedKey || fs.RecordedIn != nil || fs.AncestorOf != nil {
+		if fs.ChainDepth != 0 || fs.FullKey || fs.CleanedKey || fs.DupKey || fs.RecordedIn != nil || fs.AncestorOf != nil {
 			s.Files = append(s.Files, fs)
 		}
 	}
@@ -139,8 +142,9 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 // data, as MarshalViewState encoded it of that view, records (#2704). Empty
 // data records nothing. It refuses data that doesn't describe m, and then
 // sets nothing: an entry it names that m doesn't hold at that index, with
-// that path and key, entries out of order, a negative depth, or a merged
-// file of no version, or of a root that isn't an upload ID. A merged file
+// that path and key, entries out of order, a negative depth, a key read as
+// a duplicate's in its upload's root for an entry that isn't a duplicate,
+// or a merged file of no version, or of a root that isn't an upload ID. A merged file
 // is read under the prefix as typed until MarkCachedView judges it.
 func UnmarshalViewState(m *Manifest, data []byte) error {
 	if m == nil {
@@ -163,6 +167,9 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 				m.Files[fs.Index].Path, m.Files[fs.Index].S3Key, fs.Path, fs.S3Key)
 		case fs.ChainDepth < 0:
 			return fmt.Errorf("manifest: view state: file %d: chain depth %d", fs.Index, fs.ChainDepth)
+		case fs.DupKey && !m.Files[fs.Index].IsDuplicate:
+			return fmt.Errorf("manifest: view state: file %d: read in its upload's root as a duplicate, which it isn't",
+				fs.Index)
 		case fs.AncestorOf != nil && (fs.AncestorOf.Version == "" || !IsUploadIDSegment(fs.AncestorOf.Root)):
 			return fmt.Errorf("manifest: view state: file %d: a merged file of version %q, of root %q", fs.Index,
 				fs.AncestorOf.Version, fs.AncestorOf.Root)
@@ -183,7 +190,7 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 	m.merged, m.compacted = s.Merged, s.Compacted
 	for _, fs := range s.Files {
 		f := &m.Files[fs.Index]
-		f.chainDepth, f.fullKey, f.cleanedKey = fs.ChainDepth, fs.FullKey, fs.CleanedKey
+		f.chainDepth, f.fullKey, f.cleanedKey, f.dupKey = fs.ChainDepth, fs.FullKey, fs.CleanedKey, fs.DupKey
 		f.recordedIn = fs.RecordedIn.entryPrefix()
 		f.ancestorKey, f.ancestorErr, f.ancestorOf = false, nil, ancestorRoot{} // judged again (MarkCachedView)
 		if a := fs.AncestorOf; a != nil {

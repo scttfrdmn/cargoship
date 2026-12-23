@@ -486,7 +486,9 @@ type FileEntry struct {
 	// its SHA-256, as the version that recorded it says (ownDuplicateKey,
 	// #2745). Every reader checks such a file against its SHA-256, with
 	// verification off too. MergeChain sets it, as it sets cleanedKey. Not
-	// serialized.
+	// serialized, but kept in a view's state (MarshalViewState, the #2775
+	// review, round 3): a view read back judged by its newest version's ID
+	// and format, which aren't the ones that wrote the duplicate.
 	dupKey bool
 
 	// recordedIn is the prefix and bucket the version that recorded this
