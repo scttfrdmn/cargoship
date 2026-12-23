@@ -283,6 +283,11 @@ version is compared as before, the whole path without case:
 - any version, against a newer version's file outside its root, or one of a
   newer version that records no root.
 
+Each older entry is judged by its own path. An entry under a drive letter or
+UNC root is compared whole, even in a merged view that also holds macOS or
+Linux entries. An entry that a newer file hides also decides its path, so an
+older entry at the same path stays hidden too, as before v0.55.0.
+
 Letters beyond ASCII are compared as recorded, since filesystems that ignore
 case don't all fold them alike.
 
@@ -292,10 +297,21 @@ A version that records nothing, as each written before v0.54.0, defers to the
 newest. So when a version excludes a directory in which an older version found
 a pair, the older version's files are still compared exactly. And `verify` of
 an upgraded dataset still fails a `Dir/x.dat` that a sync before v0.54.0 kept
-beside `dir`. The view's value is only what `verify` compares by; the merge
-itself hides older entries by each newer version's own value. A compaction a
+beside `dir`. Since v0.55.0 a view whose newest version records nothing
+records `false` in the same case. Before, it recorded nothing
+([#2796](https://github.com/scttfrdmn/cargoship/issues/2796)). A compaction a
 `dataset prune` writes is the view, so it records `false` while it holds a file
 of a version that does.
+
+The view's value is what `verify` compares by. It is also how a merge over
+the view reads the view's entries. The merge hides older entries by each newer
+version's own value, and reads the view, as one older version, by the view's
+value. So when the view records `false`, its entries from versions that
+recorded `true` or nothing are compared in two parts too. As a result, a merge
+over a compaction or a fleet writer's cache can keep a file that the merge of
+the chain hides ([#2831](https://github.com/scttfrdmn/cargoship/issues/2831)),
+but never hides one the chain keeps. A restore to a destination that ignores
+case refuses such a pair and names both files.
 
 When the view `verify` checks records `true`, it fails one that holds `dir`
 beside `Dir/x.dat`. It compares names as a restore to a destination that

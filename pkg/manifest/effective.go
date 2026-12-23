@@ -496,21 +496,21 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	var typeHidden []entryAt          // #2789: the stored entries a type hide took out, for a view
 	// #2796: whether each version reads a newer version's places, of a
 	// source that ignores case, exactly up to that version's root
-	// (typedPaths.hides), and whether a version older than each reads them
-	// so, or whole.
+	// (typedPaths.hides), but for its entries under a Windows drive or UNC
+	// root (windowsPlace), and whether a version older than each reads
+	// them so, or whole.
+	wins := make([]bool, len(chain)) // #2195: windowsVersion, once a version
 	twoPart := make([]bool, len(chain))
-	var roots []rootOf // chainRootsOf, once a type hide needs it
-	if len(chain) > 1 && slices.ContainsFunc(chain[1:], recordsKeepingCase) && slices.ContainsFunc(chain[:len(chain)-1], foldsCase) {
-		roots = chainRootsOf(chain)
-		for depth, mm := range chain {
-			twoPart[depth] = recordsKeepingCase(mm) && !roots[depth].win
-		}
+	for depth, mm := range chain {
+		wins[depth] = windowsVersion(mm)
+		twoPart[depth] = recordsKeepingCase(mm)
 	}
 	olderWhole, olderTwoPart := make([]bool, len(chain)), make([]bool, len(chain))
 	for depth := len(chain) - 2; depth >= 0; depth-- {
-		olderWhole[depth] = olderWhole[depth+1] || !twoPart[depth+1]
+		olderWhole[depth] = olderWhole[depth+1] || !twoPart[depth+1] || wins[depth+1]
 		olderTwoPart[depth] = olderTwoPart[depth+1] || twoPart[depth+1]
 	}
+	var roots []rootOf // chainRootsOf, once a type hide needs it
 	for depth, mm := range chain {
 		// #1982 review round 2: each path's key, once.
 		keys := make([]string, len(mm.Files))
@@ -542,7 +542,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 		if folds != nil && folds[depth] {
 			spelled = spellingsKept(mm, keys)
 		}
-		win := windowsVersion(mm) // #2195: a `\` of its paths is a separator too
+		win := wins[depth] // #2195: a `\` of its paths is a separator too
 		ignoresCase := foldsCase(mm)
 		for i, f := range mm.Files {
 			// #902: an entry with no S3Key was never stored (a failed run's manifest
@@ -574,12 +574,18 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 			if taken[part] {
 				continue
 			}
-			if newer.hides(placeKey(win, k), twoPart[depth]) {
+			if pk := placeKey(win, k); newer.hides(pk, twoPart[depth] && !windowsPlace(pk)) {
 				// #2809 review round 2: only an entry the ledger holds at
 				// the end of the chain, not one it took as renamed.
 				if _, renamed := renames.renamed(depth, i); view && !renamed {
 					typeHidden = append(typeHidden, entryAt{depth, i})
 				}
+				// #2823 review round 2: and it decides its path, as the
+				// newest mention of it. Each older version is read by its
+				// own record (twoPart), so an older entry at the path can
+				// be read in two parts where this one was read whole, and
+				// HEAD held its older bytes in place of this one's.
+				decided[k] = true
 				continue
 			}
 			// #2728 review round 6: a rename decides the place, as the newest
@@ -612,6 +618,9 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 		// older version that records that its source keeps case.
 		var root recaseRoot
 		if ignoresCase && olderTwoPart[depth] {
+			if roots == nil {
+				roots = chainRootsOf(chain)
+			}
 			root = recaseRootOf(mm, win, func(p string) string { return key(depth, p) }, roots[depth])
 		}
 		for i := range mm.Files {
@@ -670,7 +679,17 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	// defers to the newest. Such a version's merge left Dir/x beside dir,
 	// which a restore to a destination that ignores case refuses, and verify
 	// passed it once it compared an upgraded dataset exactly.
-	if foldsCase(newest) {
+	//
+	// #2823 review round 2: a newest version that records nothing, too. Its
+	// view recorded nothing while it held such a version's entry, so the
+	// merge over it of a version whose source ignores case read that entry
+	// whole (typedPaths), hiding a file the merge of the chain keeps, and a
+	// view over it, counting no version that keeps case, compared names
+	// without case where the view of the chain compares them exactly. A
+	// view that records false reads compared exactly, as one that records
+	// nothing does, and in two parts below a newer root, which keeps more:
+	// the entries of its versions that recorded nothing are read so too.
+	if !recordsKeepingCase(newest) {
 		for depth, mm := range chain {
 			if holds[depth] && recordsKeepingCase(mm) {
 				eff.SourceFoldsCase = new(bool)
@@ -824,6 +843,15 @@ type partOf struct {
 // C:\Data\Sub, recording nothing or keeping case, and v2 storing the file
 // C:\data\sub, a restore to NTFS collided. A newer version that records no
 // root, or a file outside it, is compared whole (unrooted).
+//
+// #2823 review round 2: an older entry is read by its own path, so one
+// under a drive or UNC root is folded whole (windowsPlace) whatever version
+// holds it, and a merged view's record, which is one for all its entries,
+// decides the rest (MergeChain). A view that records false reads its
+// entries in two parts, those of its versions that recorded true or nothing
+// too, which the merge of the chain folds whole: the merge over a view can
+// keep a file the merge of the chain hides, never the reverse
+// (https://github.com/scttfrdmn/cargoship/issues/2831).
 type typedPaths struct {
 	exact, folded placeTypes
 	// below is, by the root of each newer version whose source ignores
@@ -895,6 +923,27 @@ func (t *typedPaths) hides(k string, twoPart bool) bool {
 		}
 	}
 	return false
+}
+
+// windowsPlace reports whether place k (placeKey) is under a Windows drive
+// or UNC root, which is one root however it is cased (chainRootsOf), so an
+// older entry there is read folded whole (typedPaths, #2823 review round 1).
+// #2823 review round 2: of each entry, not of its version. A view records
+// its newest version's root, and a view that held a Linux version's
+// entries beside a Windows version's was a Windows writer's
+// (windowsVersion), so it folded the Linux ones whole and hid a file the
+// merge of the chain, comparing it in two parts, keeps.
+func windowsPlace(k string) bool {
+	if strings.HasPrefix(k, "//") || strings.HasPrefix(k, `\\`) {
+		return true
+	}
+	if len(k) < 2 || k[1] != ':' {
+		return false
+	}
+	if c := k[0] | 0x20; c < 'a' || c > 'z' {
+		return false
+	}
+	return len(k) == 2 || k[2] == '/' || k[2] == '\\'
 }
 
 // entryAt is chain[depth].Files[i] of a chain MergeChain merges.
