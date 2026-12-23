@@ -858,7 +858,7 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 			default:
 				class := addListedData(&u, o)
 				if li == 0 {
-					keys.note(id, name, o)
+					keys.note(id, name, aws.ToString(o.Key))
 				}
 				// #1473: a balance's chunk is counted in its cohort.
 				_, m, balance := parseBalanceChunkName(name)
@@ -1119,7 +1119,6 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 		for id, u := range l.Uploads {
 			if u.FilesAt == "" && carryFilesAt(l.Location, there, id, open, filesAt) {
 				u.FilesAt = there
-				u.CountedAt, u.Counted, u.CountedBeside = "", nil, false // #2768, as leaveCounted's
 				l.Uploads[id] = u
 			}
 		}
@@ -1153,9 +1152,6 @@ func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.Listed
 			// #2729: no measure of its entries is recorded from data cut so.
 			own.Data, own.Small, own.Within = left, withoutCountedSmall(own.Small, counted.Small, left), nil
 			own.FilesAt = there.Location
-			// #2768: its entries here stand for its own data here alone,
-			// not for what is beside its files/ there either.
-			own.CountedAt, own.Counted, own.CountedBeside = "", nil, false
 			l.Uploads[id] = own
 		}
 	case placed: // #2480: counted twice
@@ -1333,20 +1329,6 @@ func holdsChunks(data map[string]cost.ListedClass, chunks []cost.ListedChunk) bo
 		}
 	}
 	return true
-}
-
-// addClasses is a and b, by class, added.
-func addClasses(a, b map[string]cost.ListedClass) map[string]cost.ListedClass {
-	out := maps.Clone(a)
-	if out == nil {
-		out = map[string]cost.ListedClass{}
-	}
-	for class, c := range b {
-		d := out[class]
-		d.Bytes, d.Objects = d.Bytes+c.Bytes, d.Objects+c.Objects
-		out[class] = d
-	}
-	return out
 }
 
 // addListedData counts o, one of u's data objects, in the class S3 lists it
@@ -1671,41 +1653,39 @@ func besideCleanedOf(locations []string, listed map[string]bool, openAt func(loc
 
 // listedKeys is, for the listing of a prefix that another location the run
 // lists cleans to, the uploads with an entry open at both (ids), and by
-// upload, each data object the listing counts in it, in its root there but
-// not in its files/, as listed (note): those holdOwed takes an object beside
+// upload, the key of each data object the listing counts in it, in its root
+// there but not in its files/ (note): those holdOwed takes an object beside
 // the upload's files/ under the prefix cleaned to be counted by. The #2764
 // review, round 3, finding 1: it took one to be when what the listing
 // counted held as much by class, which the upload's other data there could,
 // while the listing counted that object in an upload nested in the root
-// (#2694), or in none. #2768: an object is noted by its key, size, ETag and
-// time (cost.ObjectIdentity), so one the two listings found at the same key
-// in other bytes, stored again between them, isn't the one counted.
+// (#2694), or in none.
 type listedKeys struct {
 	ids  map[string]bool
 	keys map[string]map[string]bool
 }
 
-// note notes o, an object a listing counts in upload id's data, at name in
-// its root, when id is one of k's and name isn't in its files/. k may be
+// note notes key, an object a listing counts in upload id's data, at name
+// in its root, when id is one of k's and name isn't in its files/. k may be
 // nil, which notes nothing.
-func (k *listedKeys) note(id, name string, o s3types.Object) {
+func (k *listedKeys) note(id, name, key string) {
 	if k == nil || !k.ids[id] || strings.HasPrefix(name, "files/") {
 		return
 	}
 	if k.keys[id] == nil {
 		k.keys[id] = map[string]bool{}
 	}
-	k.keys[id][objectIdentityOf(o)] = true
+	k.keys[id][key] = true
 }
 
-// counts reports whether k noted each of objects, each as cost.ObjectIdentity
-// names it, for upload id, and there is one; a nil k noted none.
-func (k *listedKeys) counts(id string, objects []string) bool {
-	if k == nil || len(objects) == 0 {
+// counts reports whether k noted each of keys for upload id, and there is
+// one; a nil k noted none.
+func (k *listedKeys) counts(id string, keys []string) bool {
+	if k == nil || len(keys) == 0 {
 		return false
 	}
-	for _, o := range objects {
-		if !k.keys[id][o] {
+	for _, key := range keys {
+		if !k.keys[id][key] {
 			return false
 		}
 	}
@@ -1714,15 +1694,11 @@ func (k *listedKeys) counts(id string, objects []string) bool {
 
 // cleanedHold is why an upload is held (holdCleaned), and what its warning
 // advises; keys are the objects of it beside its files/ the hold stands for,
-// each as cost.ObjectIdentity names it, and data what they hold, by class
-// (countsBeside). booked is what of data an entry of the upload's own data
-// may count: all but a balance's chunks, which a balance's entry counts
-// (#2768).
+// and data what they hold, by class (countsBeside).
 type cleanedHold struct {
 	why, remedy string
 	keys        []string
 	data        map[string]cost.ListedClass
-	booked      map[string]cost.ListedClass
 }
 
 // holdOwed holds each upload of uploads, a listing of a prefix path.Join
@@ -1743,16 +1719,6 @@ type cleanedHold struct {
 // deleted while they stay billed. One the listing here held already keeps
 // its reason. keys are what that listing noted of each upload's root there
 // (listedKeys).
-//
-// #2768: an upload that cleaned measures, whose objects beside its files/
-// there that listing counts, is measured here without them. An entry of it
-// here that booked them was cut by them, booked as deleted, with its early
-// deletion, while they stay stored and counted there. So where the entries
-// here stand for them as well as for what the listing here measured
-// (standsFor), the listing says where they are counted (CountedAt,
-// Counted), and that share of a cut is closed as counted twice (#2480),
-// which books no deletion. Entries that count less don't stand for them,
-// and a cut is booked as deleted, as before, which errs high.
 func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *besideCleaned, cleaned *cost.ReconcileListing,
 	keys *listedKeys, entries map[string]map[string]cost.ListedClass, warn io.Writer) {
 	for _, id := range slices.Sorted(maps.Keys(b.owed)) {
@@ -1762,10 +1728,6 @@ func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *be
 		}
 		h := b.owed[id]
 		if countsBeside(cleaned, keys, id, counted[id].Data, h) {
-			if len(h.booked) > 0 && standsFor(entries[id], addClasses(u.Data, h.booked), h.booked) {
-				u.CountedAt, u.Counted, u.CountedBeside = cleaned.Location, h.booked, true
-				uploads[id] = u
-			}
 			continue
 		}
 		holdCleaned(uploads, id, b.cleaned, h.why, warn)
@@ -1864,11 +1826,9 @@ type sweptKept struct {
 	// besideData is what is beside files/ from the first object that holds
 	// the upload, beside or besideFailed, on, which the listing of the prefix
 	// cleaned must count when besideCounted (countsBeside), and besideKeys
-	// those objects, as cost.ObjectIdentity names them (#2768). besideBooked
-	// is what of besideData isn't a balance's chunk (cleanedHold.booked).
-	besideData   cost.ListedUpload
-	besideBooked cost.ListedUpload
-	besideKeys   []string
+	// their keys.
+	besideData cost.ListedUpload
+	besideKeys []string
 }
 
 // counts reports whether o, an object listed in the upload's root under the
@@ -1980,10 +1940,7 @@ func (k *sweptKept) besideFiles(ctx context.Context, o s3types.Object) {
 // upload on (besideData).
 func (k *sweptKept) addBeside(o s3types.Object) {
 	addListedData(&k.besideData, o)
-	if _, _, balance := parseBalanceChunkName(strings.TrimPrefix(aws.ToString(o.Key), strings.TrimSuffix(k.root, "files/"))); !balance {
-		addListedData(&k.besideBooked, o)
-	}
-	k.besideKeys = append(k.besideKeys, objectIdentityOf(o))
+	k.besideKeys = append(k.besideKeys, aws.ToString(o.Key))
 }
 
 // why says why the upload whose objects in bucket k counted can't be
@@ -2152,7 +2109,7 @@ func (k sweptKept) owed(bucket string) (h cleanedHold, ok bool) {
 	if err != nil || why == "" {
 		return cleanedHold{}, false
 	}
-	return cleanedHold{why: why, remedy: k.remedy(), keys: k.besideKeys, data: k.besideData.Data, booked: k.besideBooked.Data}, true
+	return cleanedHold{why: why, remedy: k.remedy(), keys: k.besideKeys, data: k.besideData.Data}, true
 }
 
 // cleanedCopyKeys maps the keys in root, upload m's root under prefix as

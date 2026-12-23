@@ -173,11 +173,6 @@ type ListedUpload struct {
 	// ReconcileCountedTwice, not as data gone or deleted.
 	CountedAt string                 `json:"counted_at,omitempty"`
 	Counted   map[string]ListedClass `json:"counted,omitempty"`
-	// CountedBeside says Counted is the upload's objects beside its files/
-	// under the prefix cleaned, CountedAt, which the listing there counts in
-	// its entry, and the listing here leaves out: an entry here that booked
-	// them is cut by them as counted twice, not as deleted (#2768).
-	CountedBeside bool `json:"counted_beside,omitempty"`
 	// FilesAt, when it isn't "", is the location whose listing counts the
 	// files a direct upload before v0.52.0 to this location, a prefix
 	// path.Join changes, stored under the prefix cleaned, there, with the
@@ -1506,7 +1501,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 					if only {
 						counted = sumListed(u.Counted)
 					}
-					p.countedTwice(i, ListedClass{}, true, counted, func(more bool) string { return countedTwiceDetail(key, u, more) })
+					p.countedTwice(i, ListedClass{}, true, counted, func(more bool) string { return countedTwiceDetail(key, u.CountedAt, more) })
 					continue
 				}
 				rest = append(rest, i)
@@ -1604,7 +1599,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			}
 			bytes, objects, _ := e.openSize()
 			if !ok || m.Bytes < bytes || m.Objects < objects {
-				p.countedTwice(i, m, !ok, counted, func(more bool) string { return countedTwiceDetail(key, u, more) })
+				p.countedTwice(i, m, !ok, counted, func(more bool) string { return countedTwiceDetail(key, u.CountedAt, more) })
 				continue
 			}
 		}
@@ -2149,20 +2144,14 @@ func (p *reconcilePlan) resize(i int, m ListedClass, note string) {
 
 // countedTwiceDetail is why an entry under key is closed, or cut, as
 // ReconcileCountedTwice: its upload's files there are counted by its entry
-// at u.CountedAt, the listing that counts them (ListedUpload.CountedAt,
-// #2480), or, with u.CountedBeside, its objects beside its files/ there
-// (#2768).
+// at at, the listing that counts them (ListedUpload.CountedAt, #2480).
 // Without more, that is all it counted beyond what is stored here, and
 // nothing is booked deleted. With more, it counted more besides, which may
 // have been deleted (#2496 review, round 2). Either is at the snapshot, so
 // what the two counted before it stays counted twice (round 3).
-func countedTwiceDetail(key string, u ListedUpload, more bool) string {
+func countedTwiceDetail(key, at string, more bool) string {
 	d := fmt.Sprintf("its upload's files under %q are counted by its entry at %q, where its final manifest is, which stands for "+
-		"them too, so the two counted them twice", key, u.CountedAt)
-	if u.CountedBeside { // #2768
-		d = fmt.Sprintf("its upload's objects beside its files/ under %q are counted by its entry there, and the entry here "+
-			"stands for them too, so the two counted them twice", u.CountedAt)
-	}
+		"them too, so the two counted them twice", key, at)
 	if more {
 		return d + ", but it counted more than is counted there, and that may have been deleted: the count made twice books " +
 			"no early deletion, and the rest's close is booked as any reconcile close is"
