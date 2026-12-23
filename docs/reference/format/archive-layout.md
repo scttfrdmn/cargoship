@@ -220,7 +220,13 @@ since v0.52.0 (#2052). Nothing checks that the root is that version's: a
 manifest planted under `x//y` that claims the ID of a direct upload stored at
 `x/y` reads that upload's files under `x/y/uploads/{upload-id}/` as its own:
 restore, download, shell and `verify --deep` read them as the planted version's
-files ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)).
+files ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)). A planted
+manifest that records format 2.2, as a direct upload from v0.31.0 to v0.43.x
+did, can also name that upload's manifest and chunks in that root, keyed as that
+release keyed a file stored directly in the root, and they are read as its files
+too. What is read is checked against the checksum the planted entry records,
+where it records one and verification is on; one that records none is read
+unchecked ([#2798](https://github.com/scttfrdmn/cargoship/issues/2798)).
 `delete`, `dataset prune` and `lifecycle tag-existing` don't remove or tag
 them while that upload's manifest is in its root
 ([#2088](https://github.com/scttfrdmn/cargoship/issues/2088) H1).
