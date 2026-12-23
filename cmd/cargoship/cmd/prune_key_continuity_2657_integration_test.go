@@ -369,6 +369,9 @@ func TestPrune_ARefusedHEADOfRemovedDataTakesItsRecordedKey(t *testing.T) {
 			// record, which is of no key.
 			assert.Positive(t, heads.Load(), "a HEAD of the data the prune deletes")
 			assert.Equal(t, []string{ms[1].UploadID}, versionsUnder(t, e, prefix))
+			// Round 5, 1: the record was taken, which a planter can
+			// rewrite, so the run says so.
+			assert.Contains(t, out, recordsOnlyWarning2657(1))
 		})
 	}
 	t.Run("under a key, 503", func(t *testing.T) {
@@ -411,6 +414,7 @@ func TestPrune_ARefusedHEADOfRemovedDataTakesItsRecordedKey(t *testing.T) {
 		assert.ErrorContains(t, err, "under KMS key "+key+", as its manifest records (S3 refused a HEAD of its data)")
 		assert.Positive(t, denied.Load(), "the HEAD was refused")
 		assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+		assert.Contains(t, out, recordsOnlyWarning2657(2), "v1's and v2's")
 	})
 }
 
@@ -848,4 +852,49 @@ func TestPrune_AnUnkeyedObjectSkipsNoKeptChain(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Pruned 2 version(s)", "v2 compacted into v3, and v1")
 	assert.Equal(t, []string{v3.UploadID}, versionsUnder(t, e, prefix))
+}
+
+// recordsOnlyWarning2657 is the start of the warning prune prints on stderr
+// when the HEADs of n removed versions' data failed and it took the key each
+// one's manifest records (the #2657 review, round 5, 1).
+func recordsOnlyWarning2657(n int) string {
+	return fmt.Sprintf("Warning: prune couldn't see the KMS key the data of %d version(s) it removes is stored under", n)
+}
+
+// TestPrune_WithoutGetObjectWarnsItReadsOnlyRecords pins the #2657 review,
+// round 5, 1: a role S3 refuses every HEAD of the data, as one without
+// s3:GetObject on it, has the check read only the manifests' records, which
+// anyone who may store an object under the prefix can rewrite. The prune
+// goes on, as it did, and says on stderr, never stdout, how many removed
+// versions were taken at their record, and the grant that lets prune see
+// their data's keys.
+func TestPrune_WithoutGetObjectWarnsItReadsOnlyRecords(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "records-only-2657"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "a.txt", "cargoship-test 2657 a, changed\n", time.Now().Add(-time.Hour))
+	touchFile(t, src, "b.txt", "cargoship-test 2657 b, changed\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix, "--force"))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 2)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	denied := deniesDataHead2657(t, prefix, ms[0].UploadID, ms[1].UploadID)
+
+	var stdout, stderr bytes.Buffer
+	c := NewDatasetCmd()
+	c.SetArgs([]string{"prune", "s3://" + e.bucket + "/" + prefix, "--dataset-id", ms[1].DatasetID, "--keep-last", "1",
+		"--force", "--region", testRegion})
+	c.SetOut(&stdout)
+	c.SetErr(&stderr)
+	c.SilenceUsage = true
+	var err error
+	printed := captureStdout(t, func() { err = c.Execute() })
+	require.NoError(t, err, "%s%s%s", printed, stdout.String(), stderr.String())
+	assert.Positive(t, denied.Load(), "S3 refused the HEADs")
+	assert.Equal(t, []string{ms[1].UploadID}, versionsUnder(t, e, prefix))
+	assert.Contains(t, stderr.String(), recordsOnlyWarning2657(1))
+	assert.Contains(t, stderr.String(), "which anyone who may store an object under the prefix can rewrite")
+	assert.Contains(t, stderr.String(), "Grant s3:GetObject on the dataset's data")
+	assert.NotContains(t, stdout.String()+printed, "Warning: prune couldn't see")
 }

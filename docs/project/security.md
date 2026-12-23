@@ -758,8 +758,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   kept version's data, the key its manifest records is only its writer's
   word, so prune refuses unless `--trust-manifest-key` names it, or `none` for
   one that records none, in a chain that shows no key and had no other HEAD
-  fail: `none` vouches for no chain whose data is found under a key, which
-  must be named. A key a manifest records by an alias, as
+  fail: `none` vouches for no chain whose data is found under a key. So a
+  role without `s3:GetObject` on a KMS dataset's data needs
+  `--trust-manifest-key` with the dataset's key on each prune that removes a
+  version below a full version. A key a manifest records by an alias, as
   `sync --kms-key-id` records one as typed, is compared by the key the alias
   points at now, which prune asks of `kms:DescribeKey`, once a run, only where
   it takes a manifest's record, as above. That permission is optional: without it, the alias matches
@@ -769,8 +771,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   kept version builds on, whatever its manifest records, which a planter can
   write: a HEAD or two each, up to 16 at once, which takes `s3:GetObject` on
   that data. One that fails, for any reason, takes the key that version's
-  manifest records, and neither refuses the prune nor ends it on its own. A
-  HEAD of a kept version's data that fails otherwise is the run's error. The
+  manifest records, and neither refuses the prune nor ends it on its own;
+  prune warns on stderr with how many versions it took so. **Without
+  `s3:GetObject` on the data, the check reads only the manifests' records,
+  which anyone who may store an object under the prefix can rewrite:** a
+  removed version's record rewritten to name no key gives it nothing to
+  refuse over. Grant `s3:GetObject` on the data for it to see the data's
+  keys. A HEAD of a kept version's data that fails otherwise is the run's error. The
   check assumes the data objects it HEADs aren't stored over: someone who may
   store over a version's data destroys that data without prune
   ([#1505](https://github.com/scttfrdmn/cargoship/issues/1505)). So storing

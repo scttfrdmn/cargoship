@@ -174,3 +174,42 @@ func TestKeptChainUnkeyedOnly(t *testing.T) {
 		})
 	}
 }
+
+// TestKeyContinuityRefusalNamesAValueThatVouches pins the #2657 review, round
+// 5, 2: the --trust-manifest-key value a refusal of a kept chain names
+// vouches for that chain, whatever it shows: a recorded key over a chain that
+// shows another, as that version's data found under it would need no flag,
+// and the key a chain shows over a version that records none, which none
+// doesn't vouch for (round 4, finding 1).
+func TestKeyContinuityRefusalNamesAValueThatVouches(t *testing.T) {
+	const k1 = "arn:aws:kms:us-east-1:123456789012:key/0f3c2a4e-2657-4c1a-9a7e-000000000001"
+	const k2 = "arn:aws:kms:us-east-1:123456789012:key/0f3c2a4e-2657-4c1a-9a7e-000000000002"
+	const alias = "alias/cargoship-test-2657"
+	shown := []keyedObject{{key: k2, object: "p/uploads/v3/a"}}
+	for _, tc := range []struct {
+		name string
+		c    keptChain
+		want string
+	}{
+		{name: "a key shown", c: keptChain{shown: shown}, want: k2},
+		{name: "a key recorded over a key shown", want: k1,
+			c: keptChain{shown: shown, unshown: &unshownVersion{id: "v2", key: k1, arn: k1, why: "x"}}},
+		{name: "none recorded over a key shown", want: k2,
+			c: keptChain{shown: shown, unshown: &unshownVersion{id: "v2", why: "x"}}},
+		{name: "none recorded", c: keptChain{unshown: &unshownVersion{id: "v2", why: "x"}}, want: "none"},
+		{name: "nothing shown", want: "none"},
+		{name: "an alias resolved", want: k1, c: keptChain{unshown: &unshownVersion{id: "v2", key: alias, arn: k1, why: "x"}}},
+		{name: "an alias unresolved", want: alias, c: keptChain{unshown: &unshownVersion{id: "v2", key: alias, why: "x",
+			unresolved: errors.New("AccessDeniedException")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kept := keptDataOf("v3", tc.c)
+			require.Equal(t, tc.want, kept.vouch())
+			var flag pruneDataKeys
+			require.NoError(t, flag.Set(kept.vouch()))
+			assert.True(t, tc.c.vouched(flag), "the value the refusal names vouches")
+			removed := keptData{id: "v1", key: "arn:aws:kms:us-east-1:123456789012:key/other", object: "p/uploads/v1/a"}
+			assert.Contains(t, keyContinuityRefusal("b", kept, removed, 0), "pass --trust-manifest-key "+shellArg(tc.want))
+		})
+	}
+}

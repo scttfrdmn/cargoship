@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -71,7 +72,16 @@ import (
 // that a HEAD reads it stored over and the key a manifest stored again
 // records is taken, is outside what it guards (the #2657 review, round 4):
 // prune deleting genuine data on a planted head's behalf.
-func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *manifest.PrunePlan,
+//
+// Without s3:GetObject on the data, S3 refuses every HEAD, and the check
+// reads only the manifests' records, which anyone who may store an object
+// under the prefix can rewrite: a removed version's rewritten to name no key
+// gives it nothing to refuse over (the #2657 review, round 5). Refusing
+// every prune that reads records alone would refuse the prunes such a role
+// makes of a dataset outside KMS, which v0.54.0 made, so the run warns on w
+// instead, with how many removed versions it took at their record and the
+// grant that lets it see their data's keys.
+func (t pruneTrust) keyContinuity(ctx context.Context, w io.Writer, datasetID string, plan *manifest.PrunePlan,
 	sources map[string]manifest.ManifestSource, trusted pruneDataKeys, deleting []string) error {
 	type keyed struct {
 		id, object string
@@ -156,6 +166,9 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 		return nil
 	}
 	var removed []keyed
+	// The #2657 review, round 5, 1: how many removed versions were taken
+	// at their record, and why the first was.
+	recorded, why := 0, ""
 	for i, d := range t.removedDataKeys(ctx, asked, sources, deleting) {
 		m := asked[i]
 		if d == nil {
@@ -173,6 +186,9 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 			// version's word decides only what this check asks of the
 			// versions kept, and a planter can't make S3 fail a HEAD.
 			object, enc, unshown = "", recordedKey(m), removedUnshownWhy(d.Err)
+			if recorded++; recorded == 1 {
+				why = unshown
+			}
 		case !d.Found:
 			continue
 		}
@@ -191,6 +207,12 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 			}
 		}
 		removed = append(removed, r)
+	}
+	if recorded > 0 {
+		_, _ = fmt.Fprintf(w, "Warning: prune couldn't see the KMS key the data of %d version(s) it removes is stored "+
+			"under (the first: %s), so it took the key each one's manifest records, which anyone who may store an "+
+			"object under the prefix can rewrite (#2657). Grant s3:GetObject on the dataset's data for prune to see "+
+			"the keys its data is stored under.\n", recorded, why)
 	}
 	if len(removed) == 0 {
 		return nil
@@ -225,22 +247,7 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 				"version %s, which kept version %s's chain holds, failed: %w", datasetID, t.judge.bucket,
 				c.failed.Object, c.failed.ID, m.UploadID, c.failed.Err)
 		}
-		kept := keptData{id: m.UploadID}
-		switch {
-		// Round 4, finding 1: a version that records none, under one whose
-		// data shows a key, is refused by that key, which alone vouches.
-		case c.unshown != nil && (c.unshown.key != "" || len(c.shown) == 0):
-			u := c.unshown
-			kept.id, kept.key, kept.unshown, kept.unresolved = u.id, u.key, u.why, u.unresolved
-			if u.key != "" && !encryption.NamesOneKey(u.key) {
-				kept.alias = u.key
-				if u.arn != "" {
-					kept.key = u.arn
-				}
-			}
-		case len(c.shown) > 0:
-			kept.key, kept.object, kept.also = c.shown[0].key, c.shown[0].object, c.shown[1:]
-		}
+		kept := keptDataOf(m.UploadID, c)
 		for i, r := range others {
 			refusals = append(refusals, keyContinuityRefusal(t.judge.bucket, kept, keptData{id: r.id, object: r.object,
 				key: r.enc.KMSKeyID, unshown: r.unshown, alias: r.alias, unresolved: r.unresolved}, count[i]-1))
@@ -327,6 +334,40 @@ func deletedPart(m *manifest.Manifest, prefix string, gone map[string]bool) *man
 		return e.S3Key != "" && !deleted(e.S3Key)
 	})
 	return &c
+}
+
+// keptDataOf returns the keptData that keyContinuity's refusal of c, the
+// chain of kept version id, names: the newest version of it whose data's
+// key can't be seen, with the key its manifest records, or the first key c
+// shows. Round 4, finding 1: a version that records none, in a chain that
+// shows a key, is refused by that key, as none doesn't vouch for that chain.
+// Its vouch vouches for c (round 5, 2).
+func keptDataOf(id string, c keptChain) keptData {
+	kept := keptData{id: id}
+	switch {
+	case c.unshown != nil && (c.unshown.key != "" || len(c.shown) == 0):
+		u := c.unshown
+		kept.id, kept.key, kept.unshown, kept.unresolved = u.id, u.key, u.why, u.unresolved
+		if u.key != "" && !encryption.NamesOneKey(u.key) {
+			kept.alias = u.key
+			if u.arn != "" {
+				kept.key = u.arn
+			}
+		}
+	case len(c.shown) > 0:
+		kept.key, kept.object, kept.also = c.shown[0].key, c.shown[0].object, c.shown[1:]
+	}
+	return kept
+}
+
+// vouch is the value of --trust-manifest-key that keyContinuityRefusal
+// names for k, a kept version's data, unquoted: its key, the alias as
+// recorded where that can't be resolved, or none for no key.
+func (k keptData) vouch() string {
+	if k.key == "" {
+		return "none"
+	}
+	return k.key
 }
 
 // keptData is the data of a version keyContinuity judges, as found: id,
@@ -425,15 +466,18 @@ func (c keptChain) shows(key string) bool {
 }
 
 // vouched reports whether trusted, --trust-manifest-key, vouches for c: it
-// names a key c's data is found under, or, where c's data's key can't be
-// seen, the key its manifest records, or none for a chain that shows no key
-// and had no HEAD fail, a version that records none whose data's key can't
-// be seen included. A key c shows must be named: none vouched for a chain
-// with such a version whatever else it showed (the #2657 review, round 4,
-// finding 1), so a version planted under another key over one that records
-// none had prune delete data under the dataset's key on a word for no key.
-// A recorded alias is vouched for by the key it points at now
-// (unshownVersion.arn), or by the alias itself, as recorded (round 2).
+// names a key c's data is found under; or, where a version's data's key
+// can't be seen, the key its manifest records, as that version's data found
+// under that key would need no flag (the #2657 review, round 5, 2); or it
+// is none, and c shows no key and had no HEAD fail, a version that records
+// none whose data's key can't be seen included. none vouched for a chain
+// with such a version whatever else it showed (round 4, finding 1), so a
+// version planted under another key over one that records none had prune
+// delete data under the dataset's key on a word for no key: for a chain
+// that shows a key, none vouches for nothing. A recorded alias is vouched
+// for by the key it points at now (unshownVersion.arn), or by the alias
+// itself, as recorded (round 2). keyContinuityRefusal names a value that
+// vouches: the recorded key, or with none recorded, the key c shows.
 func (c keptChain) vouched(trusted pruneDataKeys) bool {
 	named := func(key string) bool {
 		return slices.ContainsFunc(trusted.keys, func(k string) bool { return encryption.SameKey(k, key) })
@@ -487,16 +531,16 @@ func keyContinuityRefusal(bucket string, kept, removed keptData, more int) strin
 		"a compaction it writes is stored as the kept chain was, and a later run judges the versions it keeps again"
 	switch {
 	case kept.unshown != "":
-		recorded, flag, resolve := "no KMS key", "none", ""
+		recorded, flag, resolve := "no KMS key", shellArg(kept.vouch()), ""
 		switch {
 		case kept.alias != "" && kept.unresolved == nil:
-			recorded, flag = fmt.Sprintf("KMS key %s (now %s)", kept.alias, kept.key), shellArg(kept.key)
+			recorded = fmt.Sprintf("KMS key %s (now %s)", kept.alias, kept.key)
 		case kept.alias != "":
-			recorded, flag = "KMS key "+kept.alias, shellArg(kept.alias)
+			recorded = "KMS key " + kept.alias
 			resolve = aliasUnresolved(kept.alias, kept.unresolved, "name the key it points at") +
 				fmt.Sprintf(" --trust-manifest-key %s vouches for the alias %s.", flag, asRecorded)
 		case kept.key != "":
-			recorded, flag = "KMS key "+kept.key, shellArg(kept.key)
+			recorded = "KMS key " + kept.key
 		}
 		return fmt.Sprintf("Kept version %s's data can't be seen (%s), and its manifest records it under %s, which "+
 			"whoever stored that manifest chose, as a planted version's is; %s. If version %s is genuine, pass "+
@@ -506,9 +550,9 @@ func keyContinuityRefusal(bucket string, kept, removed keptData, more int) strin
 	case kept.key == "":
 		return fmt.Sprintf("Kept version %s shows no KMS key, as none of the data its chain decides is found under "+
 			"one, and %s. If version %s is genuine, as after moving the dataset's data out of KMS (a full version "+
-			"with no files included), pass --trust-manifest-key none, which vouches that the versions this prune "+
+			"with no files included), pass --trust-manifest-key %s, which vouches that the versions this prune "+
 			"keeps store their data under no KMS key. %s. If it isn't, find out who stored it before you prune.",
-			kept.id, removedAt, kept.id, vouch)
+			kept.id, removedAt, kept.id, shellArg(kept.vouch()), vouch)
 	}
 	also := ""
 	for _, k := range kept.also {
@@ -523,7 +567,7 @@ func keyContinuityRefusal(bucket string, kept, removed keptData, more int) strin
 	return fmt.Sprintf("Kept version %s's data is under KMS key %s (s3://%s/%s)%s, and %s. If %s is the dataset's key, "+
 		"as after a key rotation (sync --force --kms-key-id naming a new key), pass --trust-manifest-key %s, which vouches "+
 		"that it is. %s. If it isn't, find out who stored version %s before you prune.%s", kept.id, kept.key, bucket,
-		kept.object, also, removedAt, kept.key, shellArg(kept.key), vouch, kept.id, resolve)
+		kept.object, also, removedAt, kept.key, shellArg(kept.vouch()), vouch, kept.id, resolve)
 }
 
 // aliasUnresolved says that alias, which a manifest records its data under,
