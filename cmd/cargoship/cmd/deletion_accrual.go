@@ -812,6 +812,32 @@ func listBeforeSweep(ctx context.Context, errW io.Writer, client s3.ListObjectsV
 		cleaned: swept.cleaned}
 }
 
+// uncountedCleaned is cleaned, but the binding of each upload bound whole
+// (cleanedFiles.whole) whose root there the budget store counts already:
+// located, the uploads it has an open entry of at their location
+// (locatedOpenEntries), holds the upload at the cleaned prefix (at). The
+// #2804 review, round 4: a copy of V at x/y, made from x//y and adopted
+// there by `budget reconcile --adopt`, has its own open entry at x/y, which
+// accrues what x/y/uploads/V/ holds. Bound to V's x//y entry too, a scuttle
+// of x//y kept that entry open on the copy, and both billed it until it is
+// gone. The budget store is the operator's, which no object a planter
+// stores can forge, so what the root holds is left to that entry, and the
+// swept upload's entry closes without it, as it did before #2799. Where the
+// store has no such entry, the root is bound as it is.
+func uncountedCleaned(cleaned map[uploadAt]cleanedFiles, located map[uploadAt]bool) map[uploadAt]cleanedFiles {
+	out, cloned := cleaned, false
+	for u, c := range cleaned {
+		if !c.whole || !located[c.at] {
+			continue
+		}
+		if !cloned {
+			out, cloned = maps.Clone(cleaned), true
+		}
+		delete(out, u)
+	}
+	return out
+}
+
 // wholeCleanedFiles is cleaned, with the files of each upload bound whole
 // (cleanedFiles.whole) every key of keys, those of the record's listing
 // after the deletion, under its root, so that each reader of the files
@@ -881,9 +907,10 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 		done[k] = true
 	}
 	tracked := uploadsWithOpenEntries(mgr.AccrualLedger())
-	r.listOutside(ctx, errW, after, tracked)                   // #2216
-	r.cleaned = wholeCleanedFiles(r.cleaned, maps.Keys(after)) // the #2804 review, round 3
-	owners := newUploadOwners(tracked, r.before, after).withLocated(locatedOpenEntries(mgr.AccrualLedger(), r.bucket))
+	r.listOutside(ctx, errW, after, tracked) // #2216
+	located := locatedOpenEntries(mgr.AccrualLedger(), r.bucket)
+	r.cleaned = wholeCleanedFiles(uncountedCleaned(r.cleaned, located), maps.Keys(after)) // the #2804 review, rounds 3 and 4
+	owners := newUploadOwners(tracked, r.before, after).withLocated(located)
 	kept := r.sweptKept(ctx, after, owners, tracked) // #2163
 	owners = owners.withCleaned(kept.cleaned).withRooted(r.rooted)
 	before, left := byUpload(r.before, owners), byUpload(after, owners)

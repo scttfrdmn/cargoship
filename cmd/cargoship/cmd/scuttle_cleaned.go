@@ -1475,7 +1475,9 @@ type sweptCleaned struct {
 // the record closed the entry whole while they stay billed, which errs low.
 // So no name decides here: what is left in the root counts on the entry,
 // which errs high where it is another upload's, never low, as a delete
-// counts what is left in such a root (#2782).
+// counts what is left in such a root (#2782). The #2804 review, round 4:
+// but the record leaves a root to the open entry the budget store has of
+// the upload at the prefix cleaned, which bills it (uncountedCleaned).
 func bindKeptCleaned(kept []keptCleaned) sweptCleaned {
 	var s sweptCleaned
 	for _, k := range kept {
@@ -1533,6 +1535,9 @@ func hasKey(listing map[string]listedObject, key string) bool {
 // open, and names the run with --adopt (and --moved-at, for a replica) that
 // closes it and opens one for the copy, so the notice names that reconcile.
 // Round 1 said such a reconcile closes the entry itself, which it doesn't.
+// Round 4: where the budget store has an open entry of the upload at the
+// prefix cleaned already, the record leaves the root to it
+// (uncountedCleaned), so the notice says so.
 func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget bool) {
 	if len(kept) == 0 {
 		return
@@ -1554,9 +1559,11 @@ func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget boo
 			p("     It holds an object named like a manifest of upload %q stored at %s, so they may be that upload's: nothing "+
 				"here says to delete them.\n", k.upload.id, cleanedAt)
 			if budget {
-				p("     This scuttle doesn't delete them, so upload %q's budget entry stays open on them until they are gone. If "+
-					"they are a copy of the upload, cargoship budget reconcile --location %s --apply finds it there and names the "+
-					"run with --adopt that closes the entry and opens one for the copy, as S3 bills a move.\n", k.upload.id,
+				p("     This scuttle doesn't delete them, so upload %q's budget entry stays open on them until they are gone. "+
+					"Where an open entry of the upload at %s counts them already, as one budget reconcile --adopt opened there "+
+					"does, that entry bills them, and this scuttle closes this one without them. If they are a copy of the upload "+
+					"no entry there counts, cargoship budget reconcile --location %s --apply finds it there and names the run with "+
+					"--adopt that closes the entry and opens one for the copy, as S3 bills a move.\n", k.upload.id, cleanedAt,
 					shellArg(cleanedAt))
 			}
 			continue

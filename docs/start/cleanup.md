@@ -129,7 +129,10 @@ layout stored directly in the root, outside `files/`, counted as nothing left, s
 scuttle closed the entry whole while they stayed billed. Such a root is named now
 with no command that deletes it, as its objects may be the other upload's, and the
 entry stays open on them until they are gone, which errs high where they are another
-upload's. If they are a copy of the upload, `cargoship budget reconcile --location
+upload's. Where the budget store has an open entry of the upload at `s3://b/x/y`, as
+`budget reconcile --adopt` opens for a copy there, that entry bills them, and the
+scuttle closes the swept upload's entry without them. If they are a copy of the upload
+no entry there counts, `cargoship budget reconcile --location
 s3://b/x/y --apply` finds it there, keeps the entry open, and names the run with
 `--adopt` that closes it and opens one for the copy, as S3 bills a move.
 

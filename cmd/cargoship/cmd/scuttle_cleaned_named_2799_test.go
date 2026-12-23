@@ -132,9 +132,14 @@ func TestPrintKeptCleaned_NamesNoScuttleOfARootThatMayBeAnotherUploads(t *testin
 		// The #2804 review, round 3, finding 6: where a copy of V is stored
 		// there, the reconcile that finds it, and names the run that closes
 		// V's entry.
+		// Round 4: and that an open entry of V at x/y, which bills them,
+		// has the scuttle close V's entry without them
+		// (TestScuttleRecord_LeavesAKeptCopyToItsOwnEntryAtTheCleanedPrefix).
 		const open = `This scuttle doesn't delete them, so upload "V"'s budget entry stays open on them until they are ` +
-			`gone. If they are a copy of the upload, cargoship budget reconcile --location s3://b/x/y --apply finds it ` +
-			`there and names the run with --adopt that closes the entry and opens one for the copy, as S3 bills a move.`
+			`gone. Where an open entry of the upload at s3://b/x/y counts them already, as one budget reconcile --adopt ` +
+			`opened there does, that entry bills them, and this scuttle closes this one without them. If they are a copy ` +
+			`of the upload no entry there counts, cargoship budget reconcile --location s3://b/x/y --apply finds it there ` +
+			`and names the run with --adopt that closes the entry and opens one for the copy, as S3 bills a move.`
 		if budget {
 			assert.Contains(t, got, open)
 		} else {
@@ -208,6 +213,60 @@ func TestBudgetReconcile_NamesTheRunThatClosesTheEntryOfAKeptCopy(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+// TestScuttleRecord_LeavesAKeptCopyToItsOwnEntryAtTheCleanedPrefix pins
+// the #2804 review, round 4. V was copied from x//y to x/y, and a `budget
+// reconcile --location s3://b/x/y --adopt` opened an entry of V there for
+// the copy, while V's entry at x//y stayed open on the original. A scuttle
+// of x//y then deletes the original, and keeps V's root under the prefix
+// cleaned, x/y/uploads/V/, which is the copy. Counted on V's x//y entry, the
+// copy kept that entry open on it while the x/y entry accrues it too, so
+// both billed it until it is gone, where main closed the x//y entry whole.
+// The budget store, which is the operator's and no planter's, has an open
+// entry of V at x/y, so the copy is left to it: the scuttle closes V's x//y
+// entry whole, and the x/y entry is as it was.
+func TestScuttleRecord_LeavesAKeptCopyToItsOwnEntryAtTheCleanedPrefix(t *testing.T) {
+	const (
+		own   = "x//y/uploads/V/manifest.json.gz"
+		chunk = "x//y/uploads/V/shard-0/chunk-0.tar.zst"
+		copyM = "x/y/uploads/V/manifest.json.gz"
+		a     = "x/y/uploads/V/files/a.txt"
+		b     = "x/y/uploads/V/files/b.txt"
+	)
+	at := time.Now().Add(-time.Hour)
+	reconcileStore(t)
+	f := &fakeBuckets{pageSize: 1}
+	f.put("b", chunk, 40, s3types.ObjectStorageClassStandard, at)
+	storeManifest2095(t, f, own, &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y",
+		SourcePath: "/src", Chunks: []manifest.ChunkEntry{{S3Key: "uploads/V/shard-0/chunk-0.tar.zst", CompressedSize: 40}}})
+	f.put("b", a, 10, s3types.ObjectStorageClassStandard, at)
+	f.put("b", b, 20, s3types.ObjectStorageClassStandard, at)
+	storeManifest2095(t, f, copyM, &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x/y",
+		SourcePath: "/src", Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: a, Size: 10}, {Path: "/src/b.txt", S3Key: b, Size: 20}}})
+	record2135(t, "V", 40, 1)
+	recordEntry2804(t, "V", "s3://b/x/y", 30, 2) // as the adoption of the copy opened it
+
+	out, errOut := scuttle2135(t, f, "x//y/")
+	t.Log(out, errOut)
+	assert.NotContains(t, errOut, "doesn't record", "the deletion is recorded")
+	for _, k := range []string{copyM, a, b} {
+		assert.Contains(t, keysIn(f), k, "nothing under x/y is deleted")
+	}
+	es := accrualEntryOf(t, "V")
+	require.Len(t, es, 2)
+	for _, e := range es {
+		switch e.Location {
+		case "s3://b/x//y":
+			require.Len(t, e.Closes, 1, "V's chunk at x//y is deleted")
+			assert.True(t, e.Closes[0].Whole, "V's x//y entry is closed whole: its entry at x/y counts the copy")
+		case "s3://b/x/y":
+			assert.Empty(t, e.Closes, "V's x/y entry is as it was")
+			assert.Equal(t, int64(30), e.StoredBytes)
+		default:
+			t.Fatalf("an entry at %s", e.Location)
+		}
 	}
 }
 
