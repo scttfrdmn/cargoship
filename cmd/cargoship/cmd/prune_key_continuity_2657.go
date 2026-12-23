@@ -64,6 +64,13 @@ import (
 // as v0.54.0 took it (unkeyedOnly). A dataset whose data isn't under a KMS
 // key is pruned as before: only Object Lock or bucket versioning tells a
 // planted version there from a genuine one.
+//
+// The check assumes the data objects it HEADs aren't stored over: someone
+// who may store over a version's data destroys that data without prune, as
+// #1505 says. So storing over a removed version's data, outside KMS, or so
+// that a HEAD reads it stored over and the key a manifest stored again
+// records is taken, is outside what it guards (the #2657 review, round 4):
+// prune deleting genuine data on a planted head's behalf.
 func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *manifest.PrunePlan,
 	sources map[string]manifest.ManifestSource, trusted pruneDataKeys, deleting []string) error {
 	type keyed struct {

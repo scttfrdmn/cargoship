@@ -770,7 +770,14 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   write: a HEAD or two each, up to 16 at once, which takes `s3:GetObject` on
   that data. One that fails, for any reason, takes the key that version's
   manifest records, and neither refuses the prune nor ends it on its own. A
-  HEAD of a kept version's data that fails otherwise is the run's error.
+  HEAD of a kept version's data that fails otherwise is the run's error. The
+  check assumes the data objects it HEADs aren't stored over: someone who may
+  store over a version's data destroys that data without prune
+  ([#1505](https://github.com/scttfrdmn/cargoship/issues/1505)). So storing
+  over a removed version's data, outside KMS, or so that a HEAD reads it
+  stored over and the key a manifest stored again records is taken, is
+  outside what it guards, which is prune deleting genuine data on a planted
+  head's behalf.
   **A dataset whose data isn't under a KMS key stays the
   [#1505](https://github.com/scttfrdmn/cargoship/issues/1505) gap:** a
   planted full version there shows no key any more than a genuine one does,
