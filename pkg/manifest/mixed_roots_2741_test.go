@@ -16,27 +16,35 @@ func filePaths2741(m *Manifest) []string {
 	return out
 }
 
-// TestMergeChain_ATypeHideComparesOnlyBelowOneRoot pins #2741, item 1.
-// #2297's type hide folded a whole merge key, root included, so under
-// --allow-mixed-roots v2, at /data on a source that ignores case, storing
-// the file /data/dir, hid v1's /Data/dir/x, a file of another directory,
-// /Data, on a source that keeps case. The view lost it. Only the part of a
-// place below the newer version's root is folded now, as #2728 review round
-// 3 folds it for a rename. Under one root the hide holds.
-func TestMergeChain_ATypeHideComparesOnlyBelowOneRoot(t *testing.T) {
-	v1 := recaseVersion(1, "", "/Data", false, []FileEntry{fileEntry("/Data/dir/x", "d1x", 1)})
-	v2 := recaseVersion(2, "u1", "/data", true, []FileEntry{fileEntry("/data/dir", "d2d", 2)})
-	assert.ElementsMatch(t, []string{"/Data/dir/x", "/data/dir"}, filePaths2741(MergeChain([]*Manifest{v2, v1})),
-		"/Data/dir/x isn't under /data")
-
-	for _, tc := range []struct{ root, older, newer string }{
-		{"/data", "/data/Dir/x", "/data/dir"}, // Dir/ became the file dir
-		{"/data", "/data/DIR", "/data/dir/y"}, // the file DIR became dir/
-		{"/", "/data", "/data/y"},             // the root, a directory as spelled
+// TestMergeChain_ATypeHideFoldsTheWholeKey pins #2741, item 1, as intended.
+// #2297's type hide folds a version's whole merge key, root included, when
+// its source ignores case. Under --allow-mixed-roots that hides an older
+// version's file under another root that differs from the newer one only in
+// case, as a volume that ignores case does: on APFS, /Data and /data are one
+// directory, so v2's file /data/dir replaced v1's directory /Data/dir; on
+// Windows, C:\data\sub replaced C:\Data\Sub. Folding only below the newer
+// version's root brought such a file back into the view. Narrowing the fold
+// would need both versions' case flags and the platform, so the whole-key
+// fold stays: it hides at least what a volume that ignores case would.
+func TestMergeChain_ATypeHideFoldsTheWholeKey(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		oldRoot, older string
+		newRoot, newer string
+		oldFolds       bool
+	}{
+		{"APFS roots /Data and /data", "/Data", "/Data/dir/x", "/data", "/data/dir", true},
+		{"a root that keeps case beside one that ignores it", "/Data", "/Data/dir/x", "/data", "/data/dir", false},
+		{"Windows nested roots", `C:\Data\Sub`, `C:\Data\Sub\x`, `C:\data`, `C:\data\sub`, true},
+		{"one root: Dir/ became the file dir", "/data", "/data/Dir/x", "/data", "/data/dir", false},
+		{"one root: the file DIR became dir/", "/data", "/data/DIR", "/data", "/data/dir/y", false},
+		{"the root /, a directory as spelled", "/", "/data", "/data", "/data/y", false},
 	} {
-		v1 := recaseVersion(1, "", tc.root, false, []FileEntry{fileEntry(tc.older, "d1x", 1)})
-		v2 := recaseVersion(2, "u1", "/data", true, []FileEntry{fileEntry(tc.newer, "d2d", 2)})
-		assert.Equal(t, []string{tc.newer}, filePaths2741(MergeChain([]*Manifest{v2, v1})), "hidden: %s", tc.older)
+		t.Run(tc.name, func(t *testing.T) {
+			v1 := recaseVersion(1, "", tc.oldRoot, tc.oldFolds, []FileEntry{fileEntry(tc.older, "d1x", 1)})
+			v2 := recaseVersion(2, "u1", tc.newRoot, true, []FileEntry{fileEntry(tc.newer, "d2d", 2)})
+			assert.Equal(t, []string{tc.newer}, filePaths2741(MergeChain([]*Manifest{v2, v1})), "hidden: %s", tc.older)
+		})
 	}
 }
 

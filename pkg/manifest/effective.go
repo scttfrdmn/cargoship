@@ -573,13 +573,9 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 		// can't find a file both at a path and under it. #2297: as its
 		// source compares names.
 		ignoresCase := foldsCase(mm)
-		var root recaseRoot // #2741
-		if renames.roots != nil {
-			root = renames.roots[depth]
-		}
 		for i := range mm.Files {
 			if mm.Files[i].S3Key != "" {
-				newer.add(placeKey(win, keys[i]), ignoresCase, root)
+				newer.add(placeKey(win, keys[i]), ignoresCase)
 			}
 		}
 	}
@@ -711,18 +707,19 @@ type partOf struct {
 // are kept folded (foldASCII), apart from the others'. The zero value holds
 // none.
 //
-// #2741: only the part of a place below that version's root is folded, as
-// the re-case rule folds it (recaseRoot, #2728 review round 3). Folded whole,
-// root included, under --allow-mixed-roots a version at /data whose source
-// ignores case, storing the file /data/dir, hid the file /Data/dir/x of a
-// version at /Data, another directory on the source that recorded it, and
-// the view lost it. Such a version's places below its root are kept folded
-// by root (rooted), and the root and the directories above it as spelled
-// (exact). One that records no root, or a place outside it, is folded whole,
-// as before.
+// #2741, item 1, as intended: a place is folded whole, the root's part
+// included, unlike the re-case rule's, which compares only below one root
+// (recaseRoot, #2728 review round 3). Under --allow-mixed-roots a version at
+// /data whose source ignores case, storing the file /data/dir, hides the
+// file /Data/dir/x of a version at /Data. That is what a volume that ignores
+// case does: on APFS /Data and /data are one directory, so /data/dir
+// replaced /Data/dir; on Windows C:\data\sub replaces C:\Data\Sub. A hide
+// takes a file out of the view, unlike a rename, which keeps one of two, so
+// the whole-key fold hides at least what such a volume would. Folding only
+// below the newer root brought such replaced files back; narrowing it needs
+// both versions' case flags and the platform, which a place doesn't carry.
 type typedPaths struct {
 	exact, folded placeTypes
-	rooted        map[string]*placeTypes
 }
 
 // placeTypes is the places of typedPaths of one kind of source: those at
@@ -732,43 +729,22 @@ type placeTypes struct {
 }
 
 // add records a stored file at place k of a version whose source ignores
-// case when folds, and whose root is r (#2741).
-func (t *typedPaths) add(k string, folds bool, r recaseRoot) {
-	if !folds {
-		t.exact.add(k)
+// case when folds.
+func (t *typedPaths) add(k string, folds bool) {
+	if folds {
+		t.folded.add(foldASCII(k))
 		return
 	}
-	if r.set && strings.HasPrefix(k, r.at+"/") {
-		if t.rooted == nil {
-			t.rooted = map[string]*placeTypes{}
-		}
-		p := t.rooted[r.at]
-		if p == nil {
-			p = &placeTypes{}
-			t.rooted[r.at] = p
-		}
-		p.add(foldASCII(k[len(r.at)+1:]))
-		t.exact.addDirs(r.at)
-		return
-	}
-	t.folded.add(foldASCII(k))
+	t.exact.add(k)
 }
 
 // hides reports whether an older version's file at place k is no longer in
 // the dataset: a newer version stores a file under k, so k was a directory
 // since, or at a place above k, so k's directory was a file. A newer
 // version whose source ignores case says so of k however its ASCII letters
-// are cased below its root (#2741).
+// are cased.
 func (t *typedPaths) hides(k string) bool {
-	if t.exact.hides(k) || t.folded.files != nil && t.folded.hides(foldASCII(k)) {
-		return true
-	}
-	for at, p := range t.rooted {
-		if strings.HasPrefix(k, at+"/") && p.hides(foldASCII(k[len(at)+1:])) {
-			return true
-		}
-	}
-	return false
+	return t.exact.hides(k) || t.folded.files != nil && t.folded.hides(foldASCII(k))
 }
 
 // entryAt is chain[depth].Files[i] of a chain MergeChain merges.
@@ -1189,23 +1165,6 @@ func (p *placeTypes) add(k string) {
 	}
 	p.files[k] = true
 	for d := parentPlace(k); d != ""; d = parentPlace(d) {
-		if p.dirs[d] {
-			break // and every directory above it
-		}
-		p.dirs[d] = true
-	}
-}
-
-// addDirs records place d, and each above it, as a directory (#2741): the
-// root of a version whose source ignores case below it.
-func (p *placeTypes) addDirs(d string) {
-	if d == "" {
-		return
-	}
-	if p.files == nil {
-		p.files, p.dirs = map[string]bool{}, map[string]bool{}
-	}
-	for ; d != ""; d = parentPlace(d) {
 		if p.dirs[d] {
 			break // and every directory above it
 		}
