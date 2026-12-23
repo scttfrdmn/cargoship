@@ -148,6 +148,12 @@ type DryRunEstimate struct {
 	// AvailableDiskSpace is the available disk space in temp directory
 	AvailableDiskSpace int64
 
+	// DiskSpaceUnknown is why AvailableDiskSpace isn't known, or "" when it
+	// is (the #2800 review): the filesystem reports no size, where migrate
+	// extracts with no byte limit, so that doesn't stop the migration, or the
+	// free space can't be read, which does.
+	DiskSpaceUnknown string
+
 	// EstimatedShards is the number of shards that will be created
 	EstimatedShards int
 

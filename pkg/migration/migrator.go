@@ -361,6 +361,13 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 	if tempDirBase == "" {
 		tempDirBase = os.TempDir()
 	}
+	// #2800 review: read where the temp dir is made, before it is made, so a
+	// full disk is refused, not failed by the mkdir with a raw ENOSPC, as it
+	// was for a user whom root's reserve doesn't cover. What can't be read, or a
+	// filesystem with no size (errNoSize), refuses nothing here, as below.
+	if free, err := m.freeSpace(tempDirBase); err == nil && free <= 0 {
+		return "", nil, noFreeBytes(tempDirBase, source)
+	}
 
 	tempDir, err := os.MkdirTemp(tempDirBase, "cargoship-migrate-*")
 	if err != nil {
@@ -441,6 +448,23 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 			extractorConfig.MaxEntries = extractLimit(inodes)
 		}
 	}
+	if freeErr == nil && free <= 0 {
+		// #2800: the limit is at least 1, since 0 is none, so the extraction
+		// began, and its empty files, which counted no bytes before #2757's
+		// blocks, extracted until the filesystem refused one with a raw
+		// ENOSPC part-way. Free space
+		// read as none refuses, or as less, as FreeBSD's f_bavail is once
+		// root has used its reserve; free space that can't be read refuses
+		// nothing, as the #2757 review's inodes don't. Nor does a
+		// filesystem that reports no size (errNoSize, the #2800 review),
+		// whose free space isn't known: it is bounded by nothing, as v0.54.0
+		// extracted there. The free space is read before the temp dir is
+		// made too (the #2800 review); this is for a disk the mkdir filled.
+		if cleanupErr := os.RemoveAll(tempDir); cleanupErr != nil {
+			slog.Warn("failed to cleanup temp directory", "path", tempDir, "error", cleanupErr)
+		}
+		return "", nil, noFreeBytes(tempDirBase, source)
+	}
 
 	extractor, err := extraction.NewExtractor(extractorConfig)
 	if err != nil {
@@ -486,6 +510,14 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 		"temp_dir", tempDir)
 
 	return tempDir, extractStats, nil
+}
+
+// noFreeBytes is the refusal of an extraction of source to a temp dir under
+// base, where no bytes are free (#2800).
+func noFreeBytes(base string, source *S3Location) error {
+	return fmt.Errorf("extraction failed: no bytes are free at %s, so %q can't be extracted there (%w is 90%% "+
+		"of the bytes free): free space there, or migrate with a temp dir (--temp-dir) on a disk with more", base,
+		"s3://"+source.Bucket+"/"+source.Key, extraction.ErrMaxBytes)
 }
 
 // pipelineConfig is the PipelineConfig a migration uploads sourcePath with. It
@@ -725,7 +757,16 @@ func (m *Migrator) EstimateMigration(ctx context.Context, req *MigrateRequest, s
 	if tempDirBase == "" {
 		tempDirBase = os.TempDir()
 	}
-	availableDisk, _ := getAvailableDiskSpace(tempDirBase)
+	// The #2800 review: as extractArchive reads it. A filesystem with no size
+	// (errNoSize) has no known free space, and migrate extracts there with no
+	// byte limit, so it doesn't stop the migration. One whose free space
+	// can't be read does, as migrate can't make its temp dir there either.
+	availableDisk, diskErr := m.freeSpace(tempDirBase)
+	var diskUnknown string
+	if diskErr != nil {
+		availableDisk, diskUnknown = 0, diskErr.Error()
+	}
+	noSize := errors.Is(diskErr, errNoSize)
 
 	// #1443: priced in the request's class by m's Pricer, from the one table
 	// (#237) or live, net of the contract pricing. Storage was STANDARD at
@@ -756,6 +797,7 @@ func (m *Migrator) EstimateMigration(ctx context.Context, req *MigrateRequest, s
 		EstimatedUncompressedSize: estimatedUncompressed,
 		TempDiskSpaceRequired:     tempDiskRequired,
 		AvailableDiskSpace:        availableDisk,
+		DiskSpaceUnknown:          diskUnknown,
 		EstimatedShards:           req.ShardCount,
 		EstimatedChunks:           chunks, // 100MB per chunk estimate
 		StorageClass:              string(class),
@@ -763,12 +805,21 @@ func (m *Migrator) EstimateMigration(ctx context.Context, req *MigrateRequest, s
 		EstimatedUploadCost:       uploadCost,
 		EstimatedStorageCost:      storageCost,
 		EstimatedDuration:         estimatedDuration,
-		CanProceed:                availableDisk >= tempDiskRequired,
+		CanProceed:                noSize || diskErr == nil && availableDisk >= tempDiskRequired,
 		Warnings:                  make([]string, 0),
 	}
 
 	// Add warnings
-	if estimate.AvailableDiskSpace < estimate.TempDiskSpaceRequired {
+	switch {
+	case noSize:
+		estimate.Warnings = append(estimate.Warnings,
+			fmt.Sprintf("The free disk space at %s isn't known (%v): migrate extracts there with no byte limit, so "+
+				"make sure it has room for about %.1f GB", tempDirBase, diskErr,
+				float64(estimate.TempDiskSpaceRequired)/(1024*1024*1024)))
+	case diskErr != nil:
+		estimate.Warnings = append(estimate.Warnings,
+			fmt.Sprintf("The free disk space at %s can't be read: %v", tempDirBase, diskErr))
+	case estimate.AvailableDiskSpace < estimate.TempDiskSpaceRequired:
 		estimate.Warnings = append(estimate.Warnings,
 			fmt.Sprintf("Insufficient disk space: need %d GB, have %d GB",
 				estimate.TempDiskSpaceRequired/(1024*1024*1024),

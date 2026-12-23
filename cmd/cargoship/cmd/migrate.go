@@ -66,6 +66,12 @@ The migrate command:
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
 
+Where the temp dir's filesystem reports no bytes free, migrate refuses before
+it extracts anything (#2800). One that reports no size at all, as a FUSE mount
+whose filesystem doesn't answer statfs does, has no known free space: migrate
+warns and extracts with no byte limit there, as where the free space can't be
+read.
+
 It always packs into chunks, whatever the archive's size. upload and sync
 store a small tree's files as one object each (direct mode); migrate re-packs
 an archive, so it never does.
@@ -472,10 +478,20 @@ func handleDryRun(ctx context.Context, stderr io.Writer, s3Client *s3.Client, re
 
 	fmt.Printf("💾 Disk Space\n")
 	fmt.Printf("  Required: %s\n", humanize.Bytes(uint64(estimate.TempDiskSpaceRequired)))
-	fmt.Printf("  Available: %s\n", humanize.Bytes(uint64(estimate.AvailableDiskSpace)))
-	if estimate.AvailableDiskSpace >= estimate.TempDiskSpaceRequired {
+	// The #2800 review: a filesystem with no size, or whose free space can't
+	// be read, has no free space to show (the reason is among the warnings).
+	switch {
+	case estimate.DiskSpaceUnknown != "" && estimate.CanProceed:
+		fmt.Printf("  Available: unknown\n")
+		fmt.Printf("  Status: ⚠️  Unknown, extracted with no byte limit\n")
+	case estimate.DiskSpaceUnknown != "":
+		fmt.Printf("  Available: can't be read\n")
+		fmt.Printf("  Status: ❌ Unknown\n")
+	case estimate.AvailableDiskSpace >= estimate.TempDiskSpaceRequired:
+		fmt.Printf("  Available: %s\n", humanize.Bytes(uint64(estimate.AvailableDiskSpace)))
 		fmt.Printf("  Status: ✅ Sufficient\n")
-	} else {
+	default:
+		fmt.Printf("  Available: %s\n", humanize.Bytes(uint64(estimate.AvailableDiskSpace)))
 		fmt.Printf("  Status: ❌ Insufficient\n")
 	}
 	fmt.Println()
