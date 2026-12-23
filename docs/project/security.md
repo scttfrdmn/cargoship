@@ -1255,14 +1255,20 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   under the prefix `uploads` or in a bucket named `uploads`, follows from the
   prefix and bucket the manifest records. A planted one places it at any
   object shaped like such a chunk. Outside every upload root, `delete`
-  refuses to delete an object there without `--allow-outside-objects`. In an
-  upload root, `uploads/<id>/`, other than the upload's own, such as the root
-  of a version of another dataset that `dataset prune` compacted, whose data
-  the compaction still reads there, no delete takes it, whatever the flags:
-  it refuses nothing, and is listed as **Not deleted**, with its root
-  ([#2781](https://github.com/scttfrdmn/cargoship/issues/2781)). A genuine
-  balance under the prefix `uploads` stored its chunks there too, so check
-  who wrote the manifest before you remove one by hand. No delete takes an object in the `uploads/<id>/`
+  refuses to delete an object there without `--allow-outside-objects`. An
+  object the manifest names, at its key or at such a key, in an upload root,
+  `uploads/<id>/`, other than the upload's own and outside the prefix's own
+  `uploads/` trees, that holds no manifest, no delete takes, whatever the
+  flags. Such a root may be that of a version of another dataset that
+  `dataset prune` compacted, whose data the compaction still reads there, as
+  a manifest planted under a prefix that ends in `/uploads` names the data of
+  the dataset one level up. The object refuses nothing, and is listed as
+  **Not deleted**, with its root
+  ([#2781](https://github.com/scttfrdmn/cargoship/issues/2781)). Any key
+  with `uploads/<segment>/` in it, whatever the segment, is in such a root,
+  and a genuine balance under the prefix `uploads` stored its chunks there
+  too, so those are kept as well: check who wrote the manifest, and that no
+  dataset at the root reads them, before you remove them by hand. No delete takes an object in the `uploads/<id>/`
   of another upload that holds its manifest, under any spelling of the prefix
   (a file under `x/y/uploads/<id>/` of an upload to `x//y` whose manifest is
   under `x//y/uploads/<id>/`). When another manifest under the prefix names

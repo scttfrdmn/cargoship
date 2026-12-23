@@ -417,26 +417,30 @@ func TestChunkKeys1637_DeleteRemovesPriorLocations(t *testing.T) {
 		})
 	}
 
-	t.Run("a direct file before v0.31.0", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		files := map[string]string{"a.txt": "cargoship-test 1637 a\n", chunkShapedFile: "cargoship-test 1637 chunk-shaped\n"}
-		m, url := e.upload1637(t, files, "--force-direct-upload")
-		at := e.directBefore031(t, m, chunkShapedFile)
-		restoresAll(t, url, files)
+	// #2653: a full key, <prefix>/<path>, is outside every upload's root,
+	// where a planted manifest names any object it likes. The #2781 review,
+	// round 1: under the prefix "uploads", uploads/d/shard-0/… is in an
+	// upload root of the bucket root's tree, uploads/d/, whatever the
+	// segment, which may be another dataset's: delete keeps it, flag or
+	// not, refuses nothing over it, and lists it as Not deleted. A full key
+	// in no upload root refuses the delete, and goes with consent, as
+	// TestDelete_RefusesAManifestNamingObjectsOutsideItsRoots pins.
+	for _, args := range [][]string{nil, {"--allow-outside-objects"}} {
+		t.Run(fmt.Sprintf("a direct file before v0.31.0 %v", args), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			files := map[string]string{"a.txt": "cargoship-test 1637 a\n", chunkShapedFile: "cargoship-test 1637 chunk-shaped\n"}
+			m, url := e.upload1637(t, files, "--force-direct-upload")
+			at := e.directBefore031(t, m, chunkShapedFile)
+			restoresAll(t, url, files)
 
-		// #2653: a full key, <prefix>/<path>, is outside every upload's
-		// root, where a planted manifest names any object it likes, so
-		// delete refuses, naming it, and deletes it with consent.
-		before := e.keys(t, prior1637)
-		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
-		require.Error(t, err, out)
-		assert.Equal(t, ExitError, ExitCode(err))
-		assert.ErrorContains(t, err, "- s3://"+e.bucket+"/"+at)
-		assert.Equal(t, before, e.keys(t, prior1637), "nothing deleted")
-		out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
-		require.NoError(t, err, out)
-		assert.Empty(t, e.keys(t, prior1637), "delete left %s behind:\n%s", at, out)
-	})
+			out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion, "--yes"}, args...)...)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Not deleted:")
+			assert.Contains(t, out, "- s3://"+e.bucket+"/"+at+": in s3://"+e.bucket+"/uploads/d/, which may be")
+			assert.NotContains(t, out, "aws s3 rm")
+			assert.Equal(t, []string{at}, e.keys(t, prior1637), "delete keeps only the file in an upload root:\n%s", out)
+		})
+	}
 
 	t.Run("the same upload at the bucket root is kept", func(t *testing.T) {
 		e := newUploadEmulator(t)
@@ -507,16 +511,24 @@ func TestChunkKeys1637_DirectBefore031FullKeys(t *testing.T) {
 	require.NoError(t, err, out)
 
 	// #2653: the file at a full key outside every upload's root refuses
-	// the delete, which names it, and goes with consent.
+	// the delete, and goes with consent. The #2781 review, round 1: under
+	// the prefix "uploads", the chunk-shaped one, uploads/d/shard-0/…, is
+	// in an upload root of the bucket root's tree, uploads/d/, which may be
+	// another dataset's: delete keeps it, flag or not, and lists it. The
+	// other, in the root of the prefix's own tree that holds no manifest,
+	// refuses the delete while that root may be a run still storing.
 	before := e.keys(t, prior1637)
 	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 	require.Error(t, err, out)
-	assert.ErrorContains(t, err, "- s3://"+e.bucket+"/"+prior1637+"/"+chunkShapedFile)
+	assert.ErrorContains(t, err, "a run may still be storing that upload")
 	assert.Equal(t, before, e.keys(t, prior1637), "nothing deleted")
 	staleListing(t, nil) // the other's root, which holds no manifest, is quiet
 	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
 	require.NoError(t, err, out)
-	assert.Empty(t, e.keys(t, prior1637), "delete left part of %v behind:\n%s", full, out)
+	kept := prior1637 + "/" + chunkShapedFile
+	assert.Contains(t, out, "- s3://"+e.bucket+"/"+kept+": in s3://"+e.bucket+"/uploads/d/, which may be")
+	assert.Equal(t, []string{kept}, e.keys(t, prior1637), "delete leaves only the file in an upload root of %v:\n%s",
+		full, out)
 }
 
 // copyToRoot copies every object of upload id under the prefix prior1637 to
