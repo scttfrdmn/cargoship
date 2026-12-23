@@ -218,3 +218,33 @@ func TestExtensionSample_DecidesOnceUnderConcurrency(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, sampledPerExtension, e.judged)
 }
+
+// TestShouldCompress_AnIncompressibleProbeIsNotSampled pins the #2812
+// review, round 2: an incompressible probe verdict counted toward an
+// extension's first 8, so eight large random .xyz files made
+// sampled_majority:already_compressed the extension's verdict, and every
+// .xyz after them, plain logs included, was stored raw unopened. v0.54.0
+// never cached that verdict (#511): it is the file's own, and the next file
+// of the extension is judged as v0.54.0 would judge it.
+func TestShouldCompress_AnIncompressibleProbeIsNotSampled(t *testing.T) {
+	dir := t.TempDir()
+	buf := make([]byte, probeMinSize)
+	_, err := rand.Read(buf)
+	require.NoError(t, err)
+	copy(buf, noMagicPrefix)
+	d := NewCompressionDetector()
+	for i := range 8 {
+		p := filepath.Join(dir, fmt.Sprintf("r%d.xyz", i))
+		require.NoError(t, os.WriteFile(p, buf, 0o600))
+		should, reason := d.ShouldCompress(p, openForTest(p))
+		require.False(t, should, "file %d: %s", i, reason)
+		require.Equal(t, "incompressible_probe", reason, "file %d", i)
+	}
+	p := filepath.Join(dir, "log.xyz")
+	require.NoError(t, os.WriteFile(p, plain2812(0), 0o600))
+	should, reason := d.ShouldCompress(p, openForTest(p))
+	assert.True(t, should, reason)
+	assert.Equal(t, "compressible", reason)
+	_, decided := d.decisionCache.Load(".xyz")
+	assert.False(t, decided, "the extension's sample hasn't closed")
+}

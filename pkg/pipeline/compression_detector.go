@@ -31,7 +31,8 @@ type CompressionDetector struct {
 	decisionCache sync.Map // map[string]*compressionDecision
 
 	// samples holds, by extension, the verdicts of the files of it judged on
-	// their content so far, until sampledPerExtension are (#2812).
+	// their content so far, until sampledPerExtension are (#2812); an
+	// incompressible probe verdict isn't one.
 	samples sync.Map // map[string]*extensionSample
 
 	// unprobed holds each extension a file of which was judged compressible
@@ -118,12 +119,14 @@ func NewCompressionDetector() *CompressionDetector {
 // each time, as before. A decision made from the extension alone is cached
 // by it at once.
 //
-// The #511 probe is cached as v0.54.0 cached it, within those 8: once a file
-// of an extension, its magic bytes identifying no format, is judged
-// compressible, no later file of it is probed (unprobed). A large
-// incompressible file after such a one is judged compressible, as in
-// v0.54.0, a residual outside #2812. An incompressible verdict isn't cached
-// (#511).
+// Of the 8, a verdict from magic bytes counts, and a compressible one, the
+// #511 probe run or not; an incompressible probe verdict is the file's alone,
+// counts toward none, and isn't cached (#511), so the next file of the
+// extension is judged as v0.54.0 judged it. The probe is cached as v0.54.0
+// cached it: once a file of an extension, its magic bytes identifying no
+// format, is judged compressible, no later file of it is probed (unprobed).
+// A large incompressible file after such a one is judged compressible, as
+// in v0.54.0, a residual outside #2812.
 //
 // #1711 review: open opens the file when its content is to be read, once: the
 // archiver's opens it through openContainedSourceFile, as the archive does.
@@ -144,7 +147,8 @@ func (d *CompressionDetector) ShouldCompress(path string, open func() (*os.File,
 	// Cache miss - compute decision
 	var shouldCompress bool
 	var reason string
-	read := false // the file's magic bytes were read: the decision is that file's, not its extension's
+	read := false      // the file's magic bytes were read: the decision is that file's, not its extension's
+	probedOut := false // the #511 probe found it incompressible: that verdict is the file's alone
 
 	// Check file extension against known compressed formats
 	if ext != "" && d.skipExtensions[ext] {
@@ -169,6 +173,7 @@ func (d *CompressionDetector) ShouldCompress(path string, open func() (*os.File,
 			// stored frameless, so a random reader never decodes a pointless frame.
 			shouldCompress = false
 			reason = "incompressible_probe"
+			probedOut = true
 		} else {
 			shouldCompress = true
 			reason = "compressible"
@@ -185,8 +190,11 @@ func (d *CompressionDetector) ShouldCompress(path string, open func() (*os.File,
 	// (magic bytes, probe) is content-specific, so it is NOT cached by
 	// extension (#511, #2812); unprobed keeps what v0.54.0 kept of it, and
 	// the majority of the extension's first files judged on their content
-	// is cached once there are sampledPerExtension.
-	if ext != "" && read {
+	// is cached once there are sampledPerExtension. An incompressible probe
+	// verdict isn't one of them (the #2812 review, round 2): eight large
+	// random files made already_compressed the verdict of every file of
+	// their extension after them, plain logs included, stored raw unopened.
+	if ext != "" && read && !probedOut {
 		s, _ := d.samples.LoadOrStore(ext, &extensionSample{})
 		if verdict := s.(*extensionSample).add(shouldCompress); verdict != nil {
 			d.decisionCache.Store(ext, verdict)
