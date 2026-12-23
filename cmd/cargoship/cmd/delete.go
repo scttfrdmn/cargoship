@@ -156,10 +156,17 @@ manifest planted under the prefix can name any object of the bucket
 v0.31.0 stored each file at PREFIX/<path>: once you have checked that the
 manifest is genuine, --allow-outside-objects deletes them with the upload.
 The flag also deletes an object at the key a balance --execute from v0.42.0
-until #1637 stored a chunk at, under the prefix "uploads" or in a bucket
-named "uploads", outside every upload root of the prefix, which delete
-refuses when it would delete the object there: a manifest planted under the
-prefix places that key by the prefix and bucket it records. One object
+until #1637 stored a chunk at, in a bucket named "uploads", outside every
+upload root of the prefix, which delete refuses when it would delete the
+object there: a manifest planted under the prefix places that key by the
+prefix and bucket it records. One at such a key in an upload root,
+uploads/<id>/, other than this upload's, as such a balance under the prefix
+"uploads" stored them, delete never deletes, whatever the flags, refuses
+nothing over, and lists as Not deleted, with its root
+(https://github.com/scttfrdmn/cargoship/issues/2781): it may be another
+dataset's data, as a version prune compacted still reads its ancestors'
+chunks in their roots once their manifests are gone. Check who wrote the
+manifest before you remove one by hand. One object
 outside them is taken without it: a chunk or file a version
 prune compacted names in the uploads/<id>/ of a version prune deleted, which
 holds no manifest under any spelling of the prefix, and where nothing was
@@ -654,13 +661,17 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", named, err)
 			}
+			// #2781: nor, whatever the flags, one at such a key in an upload
+			// root other than this upload's, which may be another dataset's
+			// data, as a compacted version's ancestors' roots hold theirs.
+			dataKeys, keptRooted := cont.keepRooted(dataKeys)
 			// #2653 review round 4, finding 5: nor, without consent, one at
 			// another key of an object it names that is in no upload root
 			// of the prefix, as a planted manifest places a chunk's prior key.
 			if err := cont.derivedRefusal(bucket, uploadID, dataKeys, allowOutside); err != nil {
 				return err
 			}
-			for _, k := range keptPriors {
+			for _, k := range slices.Concat(keptPriors, keptRooted) {
 				delete(present, k) // not this upload's to count or delete
 			}
 			// #2572 review, I1: and a multipart upload in the root it takes
@@ -820,6 +831,7 @@ Examples:
 			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
 			printKept(uploadID, kept, keptBy)
 			printKeptAt(os.Stdout, bucket, leftRoot, keptLeft, keptLeftBy)
+			printKeptRooted(os.Stdout, bucket, keptRooted) // #2781
 			printCleanedCopies(os.Stdout, bucket, copies, dataKeys, printKeptMergedFiles(os.Stdout, bucket, prefix,
 				printKeptUnderCleanedRoots(os.Stdout, bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
 				"it", "this upload's")
@@ -1025,6 +1037,8 @@ Examples:
 					named, err)
 			}
 			keptPriors = append(keptPriors, keptPriorsNow...)
+			dataKeys, keptRootedNow := cont.keepRooted(dataKeys) // #2781
+			keptRooted = append(keptRooted, keptRootedNow...)
 			if err := cont.derivedRefusal(bucket, uploadID, dataKeys, allowOutside); err != nil { // #2653 review round 4, finding 5
 				return fmt.Errorf("%w (found re-checking just before the delete)", err)
 			}
@@ -1194,6 +1208,7 @@ Examples:
 			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
 			printKept(uploadID, kept, keptBy)
 			printKeptAt(os.Stdout, bucket, leftRoot, keptLeft, keptLeftBy)
+			printKeptRooted(os.Stdout, bucket, keptRooted) // #2781
 			printCleanedCopies(os.Stdout, bucket, copies, nil, printKeptMergedFiles(os.Stdout, bucket, prefix,
 				printKeptUnderCleanedRoots(os.Stdout, bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
 				"it", "this upload's")
@@ -1226,9 +1241,9 @@ Examples:
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
 		"Also delete the objects the manifest names outside the upload's own uploads/<id>/, which delete otherwise refuses: "+
 			"the files of a direct upload before v0.31.0, at PREFIX/<path>, and a chunk at the key a balance before #1637 "+
-			"stored it at. Check the manifest is genuine first: a planted "+
-			"one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root: "+
-			"those are left in place")
+			"stored it at outside every upload root. Check the manifest is genuine first: a planted "+
+			"one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, "+
+			"nor one at such a key in another upload root, uploads/<id>/ (#2781): those are left in place")
 	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
 		"Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed")
 	cmd.Flags().BoolVar(&allowDropping, "allow-dropping-files", false,
@@ -1911,11 +1926,13 @@ func (c containment) derivedRefusal(bucket, uploadID string, keys []string, allo
 	var b strings.Builder
 	fmt.Fprintf(&b, "refusing to delete upload %s, so nothing was deleted, its manifest neither: %d object(s) it would "+
 		"delete are at the key an earlier release stored a chunk the manifest names at, outside every root this upload, "+
-		"or a version prune deleted, stores its objects in. A balance --execute from v0.42.0 until #1637 stored the "+
-		"chunks it made so under the prefix \"uploads\", or in a bucket named \"uploads\", and a manifest planted under "+
-		"the prefix places that key by the prefix and bucket it records, at any object of the bucket shaped like such a "+
-		"chunk (https://github.com/scttfrdmn/cargoship/issues/2653). If you have checked that the manifest is genuine, "+
-		"--allow-outside-objects deletes them with the upload:", uploadID, len(found))
+		"or a version prune deleted, stores its objects in, and in no upload root. A balance --execute from v0.42.0 "+
+		"until #1637 stored the chunks it made so in a bucket named \"uploads\", and a manifest planted under the prefix "+
+		"places that key by the prefix and bucket it records, at any object of the bucket shaped like such a chunk "+
+		"(https://github.com/scttfrdmn/cargoship/issues/2653). If you have checked that the manifest is genuine, "+
+		"--allow-outside-objects deletes them with the upload. Under the prefix \"uploads\", where such a balance "+
+		"stored them too, that key is in an upload root, uploads/<id>/, which delete leaves, flag or not, and lists as "+
+		"Not deleted (#2781):", uploadID, len(found))
 	for i, k := range found {
 		if i == 10 {
 			fmt.Fprintf(&b, "\n  ... and %d more", len(found)-10)
@@ -1924,6 +1941,70 @@ func (c containment) derivedRefusal(bucket, uploadID string, keys []string, allo
 		fmt.Fprintf(&b, "\n  - s3://%s/%s", bucket, k)
 	}
 	return errors.New(b.String())
+}
+
+// keepRooted returns keys, the objects delete is to remove, less those of
+// c.derived in an upload root (derivedRootIn), and those: kept, whatever the
+// flags, and refusing nothing (#2781). A planted manifest that records the
+// bucket "uploads" places a chunk's prior key at any key shaped like one a
+// balance before #1637 made, as in the root of a version of the dataset one
+// level up that a prune compacted, whose manifest is gone and whose data
+// the compaction still reads there. Nothing here tells that apart from such
+// a balance's chunk, so neither is deleted, as prune deletes neither (#2769).
+func (c containment) keepRooted(keys []string) (rest, kept []string) {
+	rest = make([]string, 0, len(keys))
+	for _, k := range keys {
+		if c.derived[k] && derivedRootIn(k) != "" {
+			kept = append(kept, k)
+			continue
+		}
+		rest = append(rest, k)
+	}
+	return rest, kept
+}
+
+// derivedRootIn returns the deepest upload root key is in, in any spelling
+// (manifest.UploadRootsOf), "<base>/uploads/<id>/" with <id> an upload ID's
+// shape; "" for none. It is prune's uploadRootIn (#2769), which delete
+// keeps its own copy of until both are on one branch.
+func derivedRootIn(key string) string {
+	for _, r := range manifest.UploadRootsOf(key) {
+		if !strings.HasPrefix(key, r) {
+			continue
+		}
+		dir := strings.TrimSuffix(r, "/")
+		if manifest.IsUploadIDSegment(dir[strings.LastIndex(dir, "/")+1:]) {
+			return r
+		}
+	}
+	return ""
+}
+
+// printKeptRooted says on w which objects at a chunk's prior key delete
+// keeps in an upload root other than the upload's own (keepRooted), in
+// bucket, with the root each is in, and gives no command that removes one:
+// each may be another dataset's (#2781).
+func printKeptRooted(w io.Writer, bucket string, kept []string) {
+	if len(kept) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "   Not deleted:      %d object(s) at the key a release before #1637 read a chunk the manifest "+
+		"names at, in an upload root other than this upload's, which no flag deletes (#2781): each may be another "+
+		"dataset's, as a version a prune compacted still reads its ancestors' chunks in their roots once their "+
+		"manifests are gone, and a balance --execute of a release from v0.42.0 to v0.51.1 under the prefix "+
+		"\"uploads\" stored its chunks there too. A manifest that names one may have been planted by anyone who may "+
+		"write under the prefix: check who wrote it before you remove any by hand\n", len(kept))
+	for i, k := range kept {
+		if i == 10 {
+			_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(kept)-10)
+			break
+		}
+		root := derivedRootIn(k)
+		dir := strings.TrimSuffix(root, "/")
+		base := strings.TrimSuffix(dir[:strings.LastIndex(dir, "/")+1], "uploads/")
+		_, _ = fmt.Fprintf(w, "     - s3://%s/%s: in s3://%s/%s, an upload root of the dataset at s3://%s/%s\n", bucket, k,
+			bucket, root, bucket, base)
+	}
 }
 
 // cleanedTreeRootOf returns the ID of the upload whose root under prefix as
