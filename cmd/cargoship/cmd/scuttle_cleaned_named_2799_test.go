@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -175,4 +176,70 @@ func TestScuttleRecord_CountsWhatLandsInACleanedRootAfterItIsListed(t *testing.T
 	got := vs[0].Closes[0]
 	assert.False(t, got.Whole, "a.txt and c.txt are stored")
 	assert.Equal(t, []int64{17, 2}, []int64{got.RemainingBytes, got.RemainingObjects}, "V's entry stays open on both")
+}
+
+// TestDeletionRecord_ANestedCleanedRootIsItsOwnUploads pins the #2804
+// review, round 1, finding 2. A scuttle binds each kept root under the
+// prefix cleaned whole (bindKeptCleaned), and W's, x/y/uploads/V/x/uploads/W/,
+// is inside V's, x/y/uploads/V/. withCleaned gave each key to an upload as
+// it walked a map, so a key under W's root went to V or W by chance: W's
+// entry closed whole on some runs while its object stays billed, which errs
+// low. A key goes to the upload whose root is innermost now, and of two as
+// deep to the first upload in order, on every run.
+func TestDeletionRecord_ANestedCleanedRootIsItsOwnUploads(t *testing.T) {
+	const (
+		a = "x/y/uploads/V/files/a.txt"
+		b = "x/y/uploads/V/x/uploads/W/files/b.txt"
+	)
+	v, w := uploadAt{prefix: "x//y", id: "V"}, uploadAt{prefix: "x//y/uploads/V/x", id: "W"}
+	cleaned := bindKeptCleaned([]keptCleaned{{upload: v, root: "x/y/uploads/V/"}, {upload: w, root: "x/y/uploads/V/x/uploads/W/"}}).cleaned
+	listing := map[string]listedObject{a: {size: 10}, b: {size: 6}}
+	for range 200 {
+		o := newUploadOwners(nil).withCleaned(cleaned, listing)
+		got, ok := o.of(b)
+		require.True(t, ok)
+		require.Equal(t, w, got, "W's key is W's")
+		got, ok = o.of(a)
+		require.True(t, ok)
+		require.Equal(t, v, got, "V's key is V's")
+		require.Equal(t, map[uploadAt]map[string]bool{v: {a: true}, w: {b: true}}, o.files, "and each upload's files are its own")
+	}
+
+	at := time.Now().Add(-time.Hour)
+	for range 16 {
+		reconcileStore(t)
+		f := &fakeBuckets{pageSize: 1}
+		f.put("b", a, 10, s3types.ObjectStorageClassStandard, at)
+		f.put("b", b, 6, s3types.ObjectStorageClassStandard, at)
+		f.put("b", "x//y/uploads/V/shard-0/chunk-0.tar.zst", 40, s3types.ObjectStorageClassStandard, at)
+		f.put("b", "x//y/uploads/V/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+		f.put("b", "x//y/uploads/V/x/uploads/W/shard-0/chunk-0.tar.zst", 50, s3types.ObjectStorageClassStandard, at)
+		f.put("b", "x//y/uploads/V/x/uploads/W/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+		mgr, err := loadCostManager(context.Background())
+		require.NoError(t, err)
+		for _, e := range []struct {
+			id, location string
+			bytes        int64
+		}{{"V", "s3://b/x//y", 50}, {"W", "s3://b/x//y/uploads/V/x", 56}} {
+			require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), e.id, []cost.ClassUsage{{
+				StorageClass: cargoconfig.StorageClassStandard, SizeBytes: e.bytes, StoredBytes: e.bytes, Objects: 2,
+				Location: e.location}}, "us-east-1", e.id, "p", nil))
+		}
+		ctx := context.Background()
+		before, err := listObjectsUnder(ctx, f, "b", []string{"x//y/"})
+		require.NoError(t, err)
+		var out, errOut bytes.Buffer
+		rec := listBeforeSweep(ctx, &errOut, f, "b", "x//y/", cost.CloseScuttle, before, sweptCleaned{cleaned: cleaned})
+		deleted := slices.Sorted(maps.Keys(before))
+		removeObjects(f, "b", deleted)
+		rec.record(ctx, &out, &errOut, deleted)
+		for id, left := range map[string]int64{"V": 10, "W": 6} {
+			es := accrualEntryOf(t, id)
+			require.Len(t, es, 1)
+			require.Len(t, es[0].Closes, 1, "%s's chunk is deleted: %s%s", id, out.String(), errOut.String())
+			c := es[0].Closes[0]
+			require.False(t, c.Whole, "%s's file under the prefix cleaned is stored", id)
+			require.Equal(t, []int64{left, 1}, []int64{c.RemainingBytes, c.RemainingObjects}, "%s's entry stays open on its own file", id)
+		}
+	}
 }

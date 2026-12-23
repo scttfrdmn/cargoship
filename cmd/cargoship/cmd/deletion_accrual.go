@@ -208,8 +208,17 @@ func newUploadOwners(tracked map[string]bool, listings ...map[string]listedObjec
 // but those bound whatever is named there (cleanedFiles.unheld). The files
 // of one bound whole (cleanedFiles.whole) are every key of listings, the
 // record's, under its root.
+//
+// The #2804 review, round 1, finding 2: a key that is a file of two of
+// cleaned, under a root nested in the other's, is the upload's whose root is
+// innermost, and of two as deep the first upload's in order, as
+// locatedWithin takes the upload nested deepest. Each took it as the map
+// was walked, so a key under W's root, inside V's, went to V or W by chance,
+// and W's entry closed whole on some runs while its object stays billed.
 func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles, listings ...map[string]listedObject) uploadOwners {
-	for u, c := range cleaned {
+	root := map[string]string{} // the root of the upload each key of o.cleaned is a file of
+	for _, u := range slices.SortedFunc(maps.Keys(cleaned), compareUploadAt) {
+		c := cleaned[u]
 		if o.manifests[c.at] && !c.unheld {
 			continue
 		}
@@ -227,10 +236,17 @@ func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles, listings ..
 				}
 			}
 		}
+		o.files[u] = map[string]bool{}
 		for k := range files {
-			o.cleaned[k] = u
+			if r, ok := root[k]; ok && len(r) >= len(c.root) {
+				continue
+			}
+			if prev, ok := o.cleaned[k]; ok {
+				delete(o.files[prev], k)
+			}
+			o.cleaned[k], root[k] = u, c.root
+			o.files[u][k] = true
 		}
-		o.files[u] = files
 	}
 	return o
 }
