@@ -2053,6 +2053,18 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 	return m, ManifestSource{Bucket: bucket, Key: key, ETag: etag, Stored: stored}, nil
 }
 
+// DecryptManifestObject decrypts data, an encrypted final manifest object
+// as stored (EncryptedManifestFileName, or EncryptedManifestFileNameGZ when
+// gzipped), with kmsClient, bound to uploadID (CSH-SEC-004): one sealed for
+// another upload fails to decrypt. It reads one found by its key, as a
+// scuttle finds one in a rooted root that no read by prefix and upload ID
+// looks in (#2780).
+func DecryptManifestObject(ctx context.Context, kmsClient encryption.KMSClient, data []byte, gzipped bool,
+	uploadID string) (*Manifest, error) {
+	m, _, err := openEncryptedManifest(ctx, kmsClient, data, gzipped, encryption.ManifestIdentity{UploadID: uploadID})
+	return m, err
+}
+
 // openEncryptedManifest decodes and decrypts an encrypted manifest object,
 // and returns the KMS key that unwrapped its data key, as KMS reported it
 // (encryption.DecryptManifestWithKey, #2300): the key its envelope
