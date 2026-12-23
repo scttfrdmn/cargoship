@@ -7,6 +7,484 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The fixes from audit 7 (#2606) and docs review 7 (#2607). `dataset prune`, `balance` and `delete`
+judge the version chains they act on as a read does (#2614, #2641, #2653), and remove only what is
+the upload's own: another upload's objects are kept and listed as Not deleted, and an object in no
+upload's root needs the new `--allow-outside-objects` (#2662, #2769, #2781). `lifecycle
+tag-existing` tags only what is provably the naming upload's (#2770). A prune stores a compaction
+only under a KMS key its chain shows or the operator vouches for, and refuses to delete KMS data
+its kept chains don't show (#2655, #2657, #2697, #2752). `budget reconcile`, `delete`, `dataset
+prune` and `scuttle` count what a cleaned or rooted root holds, and a nested upload's objects, on
+the right entry (#2656, #2687, #2694, #2799, #2832). A `./.cargoship.yaml` is read only when it is
+yours alone (#2709). `migrate` bounds an archive's extraction by the space and inodes at its temp
+dir (#2736, #2743). `restore`, `download`, `browse`, `restore jobs download` and the shell stop
+cleanly on a signal (#2619, #2661). Every S3 listing asks for URL-encoded keys (#2610), and output
+to a terminal escapes what a terminal acts on (#2815). The manifest format stays 2.3, with new
+optional fields that older releases ignore (#2659, #2700, #2701, #2747); the accrual ledger and
+listing record formats are unchanged.
+
+### Upgrade notes
+What to do for each change is on the upgrading page (`docs/start/upgrading.md`), in its "Next
+release (unreleased)" section.
+- **`dataset prune` after a change of KMS key needs a trust flag** (#2657, #2697, #2752). After
+  `sync --force --kms-key-id NEW`, pass `--trust-manifest-key NEW` (prune's `--kms-key-id` doesn't
+  help there), or `--trust-manifest-key none` after a move out of KMS. After `sync --kms-key-id NEW`
+  without `--force`, or a move into KMS, the next prune that compacts needs `--kms-key-id NEW` or
+  `--trust-manifest-key NEW`, once. A deletion-only version after a rotation needs `--kms-key-id
+  NEW`.
+- **New permissions** (#2641, #2653, #2656, #2657, #2659, #2689, #2697, #2711). `dataset prune`
+  HEADs the data it deletes, which takes `s3:GetObject`; without it, pass `--trust-manifest-key`
+  on each prune of a KMS dataset that removes a version below a full version. `s3:ListBucket` on
+  `/PREFIX/uploads/` and `/PREFIX//uploads/` is needed to `delete` a version `dataset prune`
+  compacted, and for `budget reconcile` to measure the uploads under `PREFIX`, which it otherwise
+  holds as booked; on `x/y/uploads/` and its other spellings to read a compacted direct version
+  under `x//y`; and on the bucket to `balance` a compacted version. `balance --execute` of chunks
+  under a KMS key, and a prune that relies on the bucket's default key, need
+  `s3:GetEncryptionConfiguration`, and `kms:DescribeKey` where that default is the AWS managed key
+  or an alias. `ghostship scuttle` and `ghostship init --mint` need `iam:GetUser`.
+- **Objects outside an upload's own root** (#2653, #2662, #2769, #2770, #2781). `delete` and
+  `dataset prune` refuse, exit 1, to delete an object a manifest names in no upload's root, such as
+  a direct upload's file from before v0.31.0, unless `--allow-outside-objects` is passed, and
+  `lifecycle tag-existing` keeps it untagged without that flag. No flag deletes or tags another
+  upload's object. `lifecycle tag-existing` also needs the flag, once, for an object in an upload
+  root that holds no manifest, such as a compacted version's pruned ancestors' chunks, which
+  v0.54.0 tagged with no flag. Check that the manifests are genuine first.
+- **A `./.cargoship.yaml` is skipped unless it is yours alone** (#2709): owned by you, with no other
+  hard link, and writable by no one else but your own private group. The warning says why and what
+  to run. `$XDG_CONFIG_HOME/cargoship/` is searched before `~/.config/cargoship/`, and `config
+  --edit` refuses a file in a directory others can create entries in (#2765).
+- **Budget stores** (#2608, #2687, #2763). Upgrade every machine that shares a budget store before
+  any of them runs `budget entry reattribute` on an entry that records its small objects, or
+  `balance --execute` on an upload in STANDARD_IA, ONEZONE_IA or GLACIER_IR: either writes the
+  store in format 2, which v0.52.0 through v0.53.0 refuse. If you store an upload inside another
+  upload's root, run `budget reconcile` without `--apply` first: the first `--apply` after
+  upgrading can book an early deletion that didn't happen, once.
+- **New exit 1s:** `dataset prune`, `balance` and `delete` of a version a read wouldn't trust, and
+  `balance` and `delete` of one whose chain can't be read (#2614, #2641, #2653); a prune or delete
+  that would take an object in no upload's root, and a prune that would delete KMS data its kept
+  chains don't show or store a compaction under a key nothing vouches for (#2653, #2657, #2662,
+  #2697, #2752); `balance --dry-run` of an encrypted upload (#2843); a `balance --repair` whose
+  read of how its data or manifest is stored fails (#2654); `restore --dry-run` and `download
+  --dry-run` of a version the real command refuses (#2617); a restore of a file whose name was
+  taken after it checked the destination (#2615); `delete` of a version an unchecked
+  `.pre-compact.bak` builds on (#2826), or of a compacted version within 15 minutes of a write in
+  its pruned ancestors' roots (#2653); `scuttle` and `ghostship scuttle --purge-data` while a
+  rooted or cleaned root can't be listed, or a rooted root holds an object no other upload's
+  manifest there names (#2656, #2713, #2774); `ghostship scuttle` without `iam:GetUser`, and
+  `ghostship scuttle` or `ghostship init --mint` of a writer ID that differs from another's only in
+  case (#2711); `migrate` past its extraction limits, or with no bytes free at
+  its temp dir (#2736, #2743, #2800); `config --edit` in a directory others can create entries in,
+  or of a file that became a link while you edited it, and `setup` or `config --edit` through a
+  linked `./.cargoship.yaml` (#2709, #2765); an `upload` or `sync` of a source holding only a
+  stopped restore's temporary files (#2660); a run whose `--dvc-auto` or `--generate-dvc-files`
+  step a signal skipped (#2710); and `lifecycle tag-existing` of an object that now needs
+  `--allow-outside-objects` and isn't tagged yet (#2770).
+- **New exit 130s and 143s** on SIGINT and SIGTERM: `restore`, `download`, `browse`, `restore jobs
+  download` and the shell's `get`, `cat` and `head` (#2619, #2661), `fleet monitor --once`, which
+  exited 1 (#2613), and `balance --dry-run` (#2641).
+- **Other exit codes.** Exit 0 where it was 1: a balance that would move nothing, of a version with
+  a misplaced file (#2658) or with no chunks (#2698), and `restore --file` naming one file twice
+  (#2702). Exit 0 where it was 2: an explicit `=false` of a flag that applies only with another
+  (#2708). New exit 2s: `config --validate` and `config --show` for exactly the files a command
+  refuses (#2616), and a quoted boolean in the config file, whatever it spells (#2664).
+- **Output:** on a terminal, control characters, C1 controls and bidi overrides in names S3 holds
+  are written as escapes, `--json` included; stderr always escapes them, and piped stdout is
+  unchanged (#2815). `cargoship shell` prints a command's error on stderr (#2815), and a command's
+  own `-v` turns on debug logging (#2708).
+
+### Security
+- **`dataset prune` judges each chain it keeps as a read does** (#2614). Before it plans anything,
+  in a dry run too, it refuses (exit 1) a plaintext manifest that isn't stored under its data's KMS
+  key, unless `--trust-plaintext-manifest`, new on prune. v0.54.0 pruned and compacted such a
+  version.
+- **`balance` judges the upload's version chain as a read does** (#2641). `--execute`,
+  `--dry-run` and `--repair` refuse (exit 1) an untrusted plaintext manifest, and a version whose
+  chain can't be read, before they plan or write anything; `--trust-plaintext-manifest` and
+  `--trust-manifest-key` are new on `balance`. `--execute` refuses to move files out of a chunk
+  under a KMS key that its new chunks, written under the bucket's default encryption, wouldn't be
+  under, where v0.54.0 rewrote them outside the key and deleted the chunk.
+- **`delete` judges the manifest it deletes by as `restore` does** (#2653), in a dry run too, with
+  the new `--trust-plaintext-manifest` and `--trust-manifest-key`. It refuses a version whose chain
+  can't be read, unless its parent isn't stored, it links into another dataset, or
+  `--allow-unreadable` is passed.
+- **`delete` deletes only the upload's own objects** (#2653, #2781, #2807). A manifest that names
+  an object in no upload's root, such as a direct upload's file from before v0.31.0, or one at a
+  balance's pre-#1637 chunk key in a bucket named `uploads`, is refused (exit 1, nothing deleted)
+  unless `--allow-outside-objects`, new on `delete`. An object in the root of another upload that
+  holds its manifest, or in an upload root outside the prefix's own `uploads/` trees, is never
+  deleted, whatever the flags: it is kept and listed as Not deleted, or it refuses the delete.
+  v0.54.0 deleted such objects, so a manifest planted with `s3:PutObject` alone could have a
+  delete take another dataset's data.
+- **`dataset prune` deletes only what the versions it removes hold** (#2662, #2762, #2769, #2795).
+  An object a pruned version's manifest names in the root of an upload whose manifest is stored
+  there, that manifest, or any key with `uploads/<segment>/` in it outside the prefix's own
+  `uploads/` trees, such as a chunk a balance from v0.42.0 to v0.51.1 stored under the prefix
+  `uploads`, is kept, listed as Not deleted and warned of on stderr; the prune goes on, exit 0, and
+  no flag deletes it.
+  v0.54.0 deleted them, so a version planted under a prefix that ends in `/uploads` could delete a
+  chunk of the dataset one level up. An object in no upload's root refuses the prune, exit 1,
+  before it changes anything, unless `--allow-outside-objects`, new on prune, which is how a direct
+  upload from before v0.31.0 is pruned now.
+- **`dataset prune` refuses to delete KMS data its kept chains don't show** (#2657). Where a
+  removed version's data, below a full version, is under a KMS key none of a kept chain's data is
+  under, as after a plaintext version planted at the head, prune refuses (exit 1) until
+  `--trust-manifest-key`, new on prune, names the key the kept versions show their data under, or
+  `none` where they show none. It HEADs the data it deletes to tell; without `s3:GetObject` there,
+  it reads only the manifests' records. v0.54.0 deleted such data without asking.
+- **A prune stores a compaction only under a key its chain shows or the operator vouches for**
+  (#2655, #2697, #2752). A compaction is stored under the KMS key of the data a read judges it by,
+  with that object's algorithm and Bucket Key setting, or as the version's manifest is stored where
+  none of the data is under KMS; its `.pre-compact.bak` and an undo are stored as the version's
+  manifest was. v0.54.0 used the KMS key the head's manifest recorded for all of them. Where the
+  chain's base doesn't show the data's key, or a compaction or backup would be under a key none of
+  the data is under, prune refuses, exit 1, before it changes anything, unless prune's new
+  `--kms-key-id`, `storage.kms_key_id` or the bucket's default key vouches for that key (for the
+  data's key, `--trust-manifest-key` does too). A version with no data of its own under KMS, over
+  data under more than one key, isn't compacted until a full version (`sync --force`).
+- **`balance --repair` stores a repair as its data or manifest object is stored** (#2654, #2841),
+  not under the key the manifest's content records, which whoever wrote it chose. It HEADs that
+  evidence first, and exits 1 with nothing changed where the HEAD fails or the object was stored
+  again since the read; a repair of a manifest that records no key is stored as the evidence shows,
+  with a warning where nothing does.
+- **A refusal names a KMS key only where the data is shown under it** (#2844). The refusal of a
+  `sync`, `upload --incremental`, fleet cycle or resume that would store the next version without a
+  key no longer always names the key the version's manifest records, which is only its writer's
+  word; otherwise it says to pass the key the data is stored under.
+- **A chunk's decode is bounded by what its manifest entry records** (#2701, #2725). A restore,
+  `verify --deep`, `balance --execute` and the check of files an old balance moved fail a chunk
+  that decodes to more, where the chunk records the release that wrote it (`written_by`), as each
+  chunk an upload or a balance writes now does. A chunk an earlier release wrote is decoded as
+  before.
+- **`lifecycle tag-existing` tags only what is provably the naming upload's** (#2770, #2795).
+  Before it tags anything, in a dry run too, it judges every key of each object a manifest names
+  outside the naming upload's roots, and keeps the rest untagged, listed with its reason (`kept:`,
+  `kept_objects`). An object in no upload's root, or in an upload root that holds no manifest (a
+  compacted version's pruned ancestors' chunks, or a rooted or cleaned root's files), needs the new
+  `--allow-outside-objects`, where v0.54.0 tagged it with no flag; no flag tags another upload's
+  object.
+- **`scuttle` judges a rooted root by what another upload's manifest there names** (#2713, #2755,
+  #2696, #2774). For an upload whose manifest names nothing under `/p/uploads/<id>/`, it refuses
+  while that root holds any object no other upload's manifest there names at the size S3 lists,
+  and counts what another manifest credits there on the upload's entries, listed as Not deleted.
+  v0.54.0 took any readable manifest of another upload there to clear the whole root, so a planted
+  one could close the upload's entry and leave its objects billed.
+- **`scuttle` refuses while S3 denies listing a root it must judge** (#2656, #2780): a rooted root
+  of an upload under the prefix, or its root under the cleaned prefix, whatever the manifest
+  records. For a rooted root S3 didn't list, it no longer gives `cargoship scuttle --prefix <root>`
+  as the way forward, which deleted the root unjudged, and it decrypts an encrypted manifest there
+  as the root's upload.
+- **A `./.cargoship.yaml` is read only when it is yours alone** (#2709). One others can write to,
+  with another hard link, or owned by another user is skipped with a warning, so a shared directory
+  can no longer set the bucket, endpoint or KMS key of a command run there. `setup` and `config
+  --edit` don't write through a linked one, a config `config --edit` creates is `0600`, and `sudo
+  cargoship setup` keeps the file's owner.
+- **`config --edit` refuses a file in a directory others can create entries in** (#2765), before
+  the editor starts: a link made there while it runs could send its save into another of your
+  files. It fails, exit 1, when the file became a link while you edited it (#2709).
+- **`migrate` bounds an archive's extraction** (#2736, #2743, #2761, #2785). It stops once what it
+  writes, in the filesystem's allocation unit, 4 KiB at least, would pass 90% of the free space at
+  its temp dir, or once it would create more entries than 90% of the free inodes there, and stores
+  nothing. Each hard link it makes counts at least 4 KiB. v0.54.0 had no extraction limit, and an
+  archive's size says nothing of what it decodes to.
+- **An extraction replaces an existing path, rather than writing into it** (#2749), as GNU tar
+  does, so an appended tar's later entry no longer rewrites the file an earlier hard link points
+  to.
+- **Output to a terminal escapes the characters a terminal acts on** (#2815, #2827, #2829, #2779):
+  a control character, C1 control or bidi override in a bucket, key, upload ID or tag is written as
+  `\x1b`, `\r` or `\u202e`, in text and `--json` alike, and `browse` and `dashboard` show a newline
+  or tab in a name as `\n` or `\t`. stderr always escapes them; piped stdout is unchanged. Scuttle's
+  warning prints no `cargoship scuttle` or `budget reconcile` command for an ID that holds such a
+  character, and says why.
+- **Every S3 listing asks for its keys URL-encoded** (#2610), and decodes them. In v0.54.0 a key
+  with a control character failed the listing, and a carriage return, as in macOS's `Icon\r`, read
+  as a line feed: the object was taken for missing, or the misread key was deleted and booked while
+  the object stayed.
+- **A ghostship `follow_root_symlink` watch path that is a directory is pinned to itself** (#2740,
+  #2712) in pull mode, on its first cycle, so a link made there later is refused as a move until a
+  config with `allow_scope_expansion: true`. A re-pin to another directory is logged at WARN and
+  recorded in the heartbeat, which `fleet status` shows and `fleet monitor` alerts on. v0.54.0
+  pinned such a link wherever it pointed, and logged a re-pin at INFO.
+- **`ghostship scuttle` refuses a writer ID whose IAM user is another writer's under another case**
+  (#2711), deleting nothing, and `ghostship init --mint` refuses such an ID.
+- **The `compose.yaml` `ghostship init` writes hardens the agent** (#2699): a read-only root
+  filesystem with a `tmpfs` at `/tmp`, `cap_drop: [ALL]` and `no-new-privileges:true`.
+  `ghostship run --config-url` refuses an unenforced security policy before it pulls a config, so
+  the writer's baseline stays as it was.
+
+### Fixed: uploads
+- **Each file's content decides its compression** (#2812). `upload` and `sync` judge each of an
+  extension's first 8 `.dat`, `.bin` or `.tmp` files, and of an extension CargoShip doesn't know, on
+  its own first bytes, and their majority decides the rest; in v0.54.0 the first such file decided
+  for every file with its extension. A chunk of the same data can now be stored compressed where
+  v0.54.0 stored it as `.tar`, or the reverse.
+- **A stopped restore's temporary files aren't backed up** (#2660). `upload`, `sync`, fleet
+  cycles, `create upload` and `estimate` leave out a file named `.cargoship-restore-`, 24 hex
+  digits, `.tmp`, and name it on stderr. An `upload`, `sync` or fleet cycle of a source that holds
+  nothing else fails, exit 1, and writes nothing. v0.54.0 stored them as source files.
+- **A signal after a run completes, before its cost is recorded, waits for the record** (#2710).
+  `upload`, `sync`, `cargoship resume` and `migrate` record the cost, say the upload is complete,
+  name the steps they skipped and exit with their own code; a skipped `--dvc-auto` or
+  `--generate-dvc-files` step exits 1. v0.54.0 ended at once and left the cost unrecorded.
+- **`migrate` refuses before it extracts anything when its temp dir reports no bytes free** (#2800),
+  naming the archive and the temp dir. Without `--temp-dir`, v0.54.0 started the extraction, which
+  failed part-way. A filesystem that reports no size at all, as some FUSE mounts do, is warned of
+  and extracted to with no byte limit, and is no longer refused under `--temp-dir`.
+- **A pipeline chunk's throughput, tracing span and log figures are the bytes it stored** (#2611),
+  where they were 0 or the chunk's uncompressed size.
+
+### Fixed: resumes
+- **A resume stores again a direct file whose object S3 lists at another ETag** (#2700). A direct
+  upload records each file's PUT ETag, and a resume no longer keeps an object at the recorded size
+  whatever bytes it holds. A partial manifest from v0.54.0 or earlier records no ETags, and is
+  still judged by size.
+- **`cargoship resume` takes `--trust-manifest-key` and `--trust-plaintext-manifest`** (#2620), so
+  a sync interrupted after a change of KMS key can be resumed, and an interrupted sync names them in
+  its `cargoship resume` command. v0.54.0 refused both as unknown flags. `create upload --resume`'s
+  refusal of a version it doesn't trust names that `cargoship resume` command (#2664).
+- **A resume under a prefix such as `x//y` books what its sweep keeps in a nested root** (#2821).
+  A resume of a direct upload a release before v0.52.0 stopped books on the upload's entry each
+  object it keeps in an upload root under `x/y/uploads/<id>/files/` that holds an object named like
+  a manifest, and the parts of a multipart upload left open there, and names them on stderr;
+  `delete` and `dataset prune` then keep the entry open on them. v0.54.0 took them for another
+  upload's and booked none.
+
+### Fixed: sync and ghostship
+- **A full version in place of a chain sync can't build on is numbered after every version of the
+  dataset** (#2705), so it is the dataset's HEAD. v0.54.0 numbered it among the chain's versions
+  only, and a version recorded for another source directory could stay HEAD.
+- **A `sync` interrupted before it stored anything says so** (#2627), and that `cargoship resume`
+  starts the upload over; v0.54.0 said it kept what it stored and a partial manifest.
+- **A file renamed only in case on a source that ignores case leaves one name** (#2703, #2747,
+  #2789) in the dataset's latest version, when the renaming version records that its source ignores
+  case, so a restore no longer needs `--newest-name-wins` for it. A compaction and a fleet writer's
+  manifest cache keep, in the new `unstored_files`, a file entry that records no stored data where
+  that rule still counts it, so a compacted dataset merges as the versions it replaces.
+- **Under `--allow-mixed-roots`, Windows roots that differ only in case are one root** (#2828),
+  whatever the newest version's root, so a file one of them deleted no longer comes back in a
+  restore of HEAD. A compaction or fleet cache at a macOS or Linux root that holds a Windows
+  writer's file keeps its root's case, so a merge no longer drops `/data/x` for a newer `/Data/x`.
+  `dataset prune` no longer names as dropped a file a kept version holds outside the newest
+  version's root (#2741).
+- **A fleet writer's manifest cache keeps what its merged view knows of each version's keys**
+  (#2704), so a write-only writer no longer takes a direct version stored before v0.52.0 under a
+  prefix with `//`, `./` or `../`, or a copied version, for lost and uploads a full version.
+- **`ghostship validate-config --baseline` warns of a key move the config doesn't trust** (#2612):
+  an `s3_config.kms_key_id` moved with `encrypt_manifest` whose baseline key `trust_manifest_keys`
+  doesn't list, so `--strict` exits 1. v0.54.0 said `OK`, and every cycle of the config was then
+  refused.
+- **A pulled fleet config that turns on `delete_after_archive` is adopted** (#2699), not refused
+  as a scope widening: nothing reads the key.
+- **`ghostship run --no-manifest-cache` warns that a `--manifest-cache-dir` is ignored** (#2698).
+
+### Fixed: delete, prune, balance and scuttle
+- **`balance` counts and moves only a version's own files** (#2659). A version `dataset prune`
+  compacted leaves the merged versions' files where they are, so balance no longer writes their
+  bytes again under its root or deletes another upload's chunk. It refuses a compacted or
+  incremental version, or one listing another upload's entries, whose manifest names an object
+  outside every `uploads/<id>/`. A compaction records itself in its manifest (`compaction`), and
+  `verify` no longer warns falsely of a compacted version's shard with no chunks.
+- **A balance that wouldn't lower the imbalance moves nothing** (#2629), and says `No rebalancing
+  possible`. One of a version holding a file an old balance misplaced no longer refuses when it
+  would move nothing, and exits 0 (#2658), and a version with no chunks, such as a deletion-only
+  one, has nothing to balance, exit 0 (#2698).
+- **`balance --dry-run` of an encrypted upload says its `--execute` would be refused, and exits 1**
+  (#2843), as `--execute` already refused it.
+- **`delete` refuses a version an unchecked `.pre-compact.bak` builds on** (#2826), in a dry run
+  too, as `dataset prune` keeps it. v0.54.0 deleted it, and an undo of that compaction then chained
+  to a manifest that was gone. `--allow-dependents` deletes it anyway.
+- **`delete` of a version `dataset prune` compacted lists its pruned ancestors' rooted roots**
+  (#2653), `/PREFIX/uploads/<id>/` and `/PREFIX//uploads/<id>/`, before it takes their objects, and
+  takes them only once nothing has been written in their roots for 15 minutes.
+- **`delete`'s refusal of the last version that holds some files names no prune that would keep
+  it** (#2802). It reads the dataset's `.pre-compact.bak` backups first, and names no `dataset prune
+  --keep-last` where an unchecked one builds on the version, since that prune would prune nothing.
+- **`dataset prune` no longer compacts a kept version whose parent only a backup's pin keeps**
+  (#2707).
+- **`dataset prune`'s advice for a `.pre-compact.bak` follows the version's manifest** (#2659):
+  mark a backup beside a compaction checked and keep it, and delete one beside a manifest that
+  builds on the version before it. v0.52.0 to v0.54.0 said to copy it elsewhere and delete it,
+  which left a compaction with nothing that says it is one.
+- **A compacted version's compressed size counts its merged chunks** in `list`, `info`, `delete`'s
+  plan and `cost upload` (#2679, #2686), so `info`'s "Space Saved" no longer claims a saving that
+  isn't there.
+
+### Fixed: restore and the other readers
+- **`restore` and `download` stop cleanly on Ctrl-C and SIGTERM** (#2619), and so do `browse`,
+  `restore jobs download` and the shell's `get`, `cat` and `head` (#2661). Each keeps the files it
+  finished, removes the temporary files of those it was writing, and exits 130 or 143; a stopped
+  `restore jobs download` leaves its job `ready`. In v0.54.0 the signal killed them, leaving a
+  full-size `.cargoship-restore-<hex>.tmp`. A restore names any such file already where it writes.
+- **A restore no longer replaces a file that took a name after it checked the destination**
+  (#2615), under the default policy and `--skip-existing`, such as the second of `A.txt` and
+  `a.txt` on a disk that ignores case: that file fails, exit 1.
+- **`restore --dry-run` and `download --dry-run` exit 1 for a version the real command refuses**
+  (#2617), where they exited 0. The plan is still printed, and `restore --dry-run --json` carries
+  the refusal as `read_refused`.
+- **`restore --file` naming one file twice restores it once** (#2702), exit 0.
+- **A compacted direct version under a prefix such as `x//y` restores** (#2689, #2857). The files a
+  prune merged into it, which a direct upload before v0.52.0 stored under the cleaned prefix, are
+  read there and checked against their SHA-256, with `--no-verify` too; v0.52.0 to v0.54.0 failed
+  on them. When an object named like an upload's manifest is stored in an upload root under `x/y`,
+  or under `/x/y`, those files aren't read, and the refusal names that object. It may instead be a
+  file a direct upload from v0.31.0 to v0.43.x stored at the top of its source, which is refused
+  too, and the refusal says so.
+- **A version whose `--enable-dedup` duplicate outlived its original restores** (#2745, #2830), for
+  a direct upload from v0.31.0 to v0.51.1 under a prefix with `//`, `.` or `..`, checked against
+  its SHA-256. v0.54.0's readers got a 404, and `verify --deep` called it MISSING.
+- **A plaintext version over an encrypted one is judged by the key the encrypted one records, as a
+  key** (#2727), not as a string, where none of the data below it is seen under a KMS key: one
+  whose record is a bare key ID, or the writer's own alias, is no longer refused or noted as stored
+  under another key. v0.54.0 compared the record with the key ARN S3 reports.
+- **`--as-of` counts a compaction from the newest version it merged** (#2706), in `restore`,
+  `browse` and `dataset diff`. After a writer's clock stepped back, a date before a change the
+  compaction holds could select it. A compaction stored before v0.55.0 is counted as before.
+
+### Fixed: budgets and cost
+- **`upload --incremental`'s budget check prices the files the version stores** (#2609), not the
+  whole source, so a small change to a large source is no longer refused by a budget it is under.
+- **A reattributed entry's continuation, and a balance's new chunks, record their small objects**
+  (#2608), so STANDARD_IA, ONEZONE_IA and GLACIER_IR bill each at 128 KB or more; either makes the
+  budget store's file or shard format 2.
+- **An upload nested in another upload's root is booked on its own entry** (#2687, #2694, #2753,
+  #2763). A deletion or balance of its objects is booked to it, where v0.54.0 closed the outer
+  upload's entries, and `budget reconcile` counts its objects in its own entry alone, where v0.54.0
+  counted them in the outer one's too. An outer upload with data of its own under a nested location
+  S3 denies listing is held `manifest_only` for that run. A share counted twice closes as the new
+  `nested_counted`, with no early deletion.
+- **`budget reconcile` holds an upload it can't count whole** (#2656, #2696, #2764, #2801, #2806):
+  under a role whose `s3:ListBucket` doesn't cover `/p/uploads/` and `/p//uploads/`, whatever its
+  manifest records, and under a prefix such as `x//y` where its cleaned root can't be listed, or
+  holds an object beside `files/`, or an object named like a manifest, at its top or in an upload
+  root nested in it. Each is left `manifest_only`, its entry as booked, with a warning, where
+  v0.54.0 could book billed data deleted. It lists each upload's cleaned root, a chunked upload's
+  too: one more LIST per upload per run.
+- **`delete`, `dataset prune` and `scuttle` count a cleaned root whole** (#2782, #2783, #2832,
+  #2799). Under a prefix such as `x//y`, an upload's root `x/y/uploads/<id>/`, where the upload may
+  have stored there, is counted on its budget entry whatever manifest is there, and the entry stays
+  open on what is left. `delete` and `dataset prune` name what they leave there as `Not deleted:`,
+  and `scuttle` lists such a root before it asks. v0.54.0 counted only what the manifest recorded
+  there, and could close the entry whole while files stayed billed. Where S3 denies `delete`'s
+  listing of that root and the manifest records nothing there, the entry still closes whole, as in
+  v0.54.0. A scuttle keeps a chunked upload's entry open on what is left under the cleaned root's
+  `files/` too (#2656).
+
+### Fixed: estimates and analyze
+- **`estimate --max-prefixes` caps the recommended prefix count** (#2621), and
+  `--show-recommendations=false` empties `--format json`'s `cost_estimate.recommendations`. v0.54.0
+  ignored both.
+
+### Fixed: fleet
+- **`fleet monitor --once` stopped by a signal exits 130 or 143** (#2613), where it exited 1 as for
+  an unhealthy fleet.
+
+### Fixed: the CLI
+- **`config --validate` and `config --show` read the config file as the commands do** (#2616,
+  #2618, #2628), and exit 2 for exactly the files a command refuses; an invalid value of a key no
+  command reads is a warning. `config --edit --file` opens the editor on any file.
+- **Boolean spellings are read alike** (#2618, #2664). `CARGOSHIP_UPLOAD_HISTORY` and
+  `cost_control.upload_history_location` take `True`, `yes`, `on`, `false`, `no` and `off` as
+  booleans, where v0.54.0 took them for a relative path, and `false` in the variable turned the
+  history on, at `./false`. A quoted boolean in the config file is refused, exit 2, whatever it
+  spells.
+- **Flag and region lows** (#2708): an explicit `=false` of a flag that applies only with another
+  is accepted; `--profile`'s CPU profile is written when the command fails; a command's own `-v`
+  turns on debug logging; an unquoted number or boolean as `aws.region` is refused, and a region
+  that isn't an AWS Region's name is warned of, unless an S3 endpoint is set.
+
+### Changed
+- **The manifest gains optional fields**, which releases before v0.55.0 ignore, in format 2.3: a
+  compaction's `compaction` record, with `newest_created_at` (#2659, #2706), `unstored_files`
+  (#2747), a direct file's `object_etag` (#2700) and a chunk's `written_by` (#2701, #2725). An
+  older release drops `compaction` and `unstored_files` if it rewrites the manifest.
+- **The listing record gains the optional `measured`** (#2763), and `budget reconcile` the code
+  `nested_counted`. A release before v0.55.0 drops `measured` when it writes the record, which errs
+  high.
+- **A fleet writer's manifest cache entry gains `view` and `view_sha256`** (#2704), the baseline
+  `dir_pins`, `repin_from` and `repins`, and a heartbeat entry `repinned_from`, `repinned_to` and
+  `repinned_at` (#2712, #2740). A release before v0.55.0 ignores them, and drops them when it
+  rewrites the cache entry or saves the baseline; a cache's view a later build saved is ignored, not
+  refused (#2848).
+- **Messages:** `balance --execute`'s refusal of an encrypted upload begins `refusing to rebalance:`
+  (#2843); a scuttle's refusal quotes each upload ID it names (#2774); `delete`'s `Not deleted:`
+  replaces the record's warning that the entry stays open on what a resume kept (#2782).
+- **Go API:**
+  - `extraction.ExtractorConfig` gains `MaxBytes`, `BlockSize`, `EntryBlock`, `MaxEntries` and
+    `EntryBlocks`, with `ErrMaxBytes`, `ErrDecodeLimit` and `ErrMaxEntries`; `NewExtractor`
+    refuses a negative `MaxBytes`, and an extraction replaces an existing entry (#2736, #2743,
+    #2749, #2761, #2785).
+  - `manifest.Manifest` gains `Compaction` (a `CompactionRecord`) and `UnstoredFiles`, `FileEntry`
+    gains `ObjectETag`, and `ChunkEntry` gains `WrittenBy` (#2659, #2700, #2701, #2706, #2747).
+    `KeepLastOf` takes the versions a backup pins (#2802).
+  - `cost.ListingRecord` gains `Measured` (`ListingMeasure`), with `ObjectIdentity` and
+    `ReconcileNestedCounted` (#2763).
+  - `pkg/config` gains `ParseBool` (#2664) and `LoadConfigFile` (#2709), and `pkg/aws/config`
+    gains `IsRegionName` (#2708).
+
+### Added
+- **`--allow-outside-objects`** on `delete` (#2653), `dataset prune` (#2662) and `lifecycle
+  tag-existing` (#2770).
+- **`--trust-plaintext-manifest` and `--trust-manifest-key`** on `dataset prune` (#2614, #2657),
+  `balance` (#2641), `delete` (#2653) and `cargoship resume` (#2620), and **`--kms-key-id`** on
+  `dataset prune` (#2697).
+- **`lifecycle tag-existing --json`'s `kept_objects` and `outside_objects`** (#2770), and
+  **`kept_other_uploads`**, always present (#2795).
+- **`skipped.restore_temp_files`** in `upload --json` and `sync --json` (#2660), and
+  **`skipped_steps`** in `upload --json` (#2710).
+- **`restore --dry-run --json`'s `read_refused`** (#2617).
+- **`budget reconcile`'s `nested_counted` code** (#2763).
+- **`balance --format json`'s `NoGain`, `OtherUploadsFiles`, `OtherUploads`, `UnattributedEntries`
+  and `UnattributedKeys`** (#2658, #2659).
+- **`XDG_CONFIG_HOME`**: `$XDG_CONFIG_HOME/cargoship/` is searched before `~/.config/cargoship/`
+  (#2709).
+
+### Documentation
+- **Docs review 7** (#2607): v0.54.0's exit codes, refusals and guarantees on the exit-codes,
+  troubleshooting, verification and keep-it-current pages (#2625); the upgrading page's "Next
+  release (unreleased)" section, with corrections to five of v0.54.0's rows (#2623, #2626);
+  aws-setup's rooted-prefix grants and `kms:DescribeKey`, and the resuming guide's bucket-root
+  steps for v0.31.0 to v0.43.x (#2624); Check once rows for nine v0.54.0 fixes, and a Check once
+  section in the PR template (#2622); and the remaining P2 items, among them new glossary entries
+  and the security page's sealed-key summary (#2626).
+- **Documented residuals:** a manifest planted under a prefix that `path.Join` cleans, claiming the
+  ID of a direct upload stored at the cleaned prefix, reads that upload's files as its own (#2738,
+  #2778), and one that records format 2.2 can read its manifest and chunks too (#2856); a type hide
+  under `--allow-mixed-roots` hides an older root's file that keeps case (#2833); and `budget
+  reconcile` books an upload high where a listing holds both its files and a balance's chunks
+  (#2772).
+- **`delete_after_archive` removes no file** (#2723), as the example configs now say, with why
+  archival-rule widening stays a scope widening.
+- **v0.54.0's real-AWS report row** in the verification report (#2605).
+
+### Testing
+- **Flaky tests fixed** (#2604, #2691, #2721, #2766, #2784, #2788, #2805): a wait for a later
+  second by S3's clock; a test proxy that never forwards a write held past the signal; a hold timed
+  from the hold, not the test's start; both clocks pinned in a trailing-store overrun subtest; a
+  balance test that puts its chunks in order itself; test data that never looks compressed; and
+  stage tests that wait for the stage to finish, not a fixed sleep.
+- **The Substrate emulator is v0.137.0** (#2715), which keeps twin keys such as `x//y/k` and
+  `x/y/k` apart, with a guard test that fails on an older pin; the tests that relied on its
+  aliasing play such a store themselves, and comments no longer say it folds them (#2724).
+- **A view's type-hide records are pinned bounded** (#2842).
+- **CI:** the compat lane runs for any change to the code it builds (#2678), and the fuzz burst
+  bounds its minimizing and trims its costliest targets so it finishes (#2853).
+
+### Dependencies
+- Go: aws-sdk-go-v2 1.49.1, s3 1.118.1, kms 1.64.1, sts 1.56.1, iam 1.71.0, cloudwatch 1.78.1 and
+  pricing 1.52.0; smithy-go 1.29.0; otel's stdouttrace 1.48.0; x/term 0.49.0 and x/text 0.45.0,
+  with the nested modules tidied (#2685); substrate 0.137.0 (#2715).
+
+### Corrections
+- **Correction to v0.54.0's entry "A left-out direct file's earlier object is deleted or counted"**
+  (#2311, #2602). Over HTTPS, aws-sdk-go-v2 sends a PUT's checksum as a trailer computed from the
+  bytes as they are sent, so S3 stores a file that changed while it was read, and answers `200`;
+  only CargoShip's own checks of the file find the change. The object is deleted when any of the
+  file's uploads stored one, or may have, whichever upload that was.
+- **Correction to v0.54.0's entry "A resume sweeps the stopped run's object of a direct file it
+  leaves out"** (#2311, #2602). Over HTTPS the resume's uploads store over that object, and it is
+  deleted once the manifest is stored, as an upload's is; a run that doesn't or can't delete it
+  names it on stderr and counts it in the budget. Only where S3 refused each of the resume's
+  uploads, as it can over plain HTTP, does the sweep remove it.
+
 ## [0.54.0] - 2026-12-20
 
 The fixes from audit 6 (#2295). Reads now judge the KMS key an encrypted manifest is sealed under,
