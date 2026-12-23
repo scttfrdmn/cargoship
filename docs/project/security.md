@@ -744,7 +744,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   flag is that run's word alone: it stores nothing differently, and the next
   run judges the kept versions again. A version a kept version builds on is
   judged in that chain, as above, so a key change by `sync --kms-key-id`
-  without `--force` prunes as before. Where S3 refuses a HEAD of a removed
+  without `--force` prunes as before, and data a version it keeps names, which
+  it keeps, refuses nothing. Where S3 refuses a HEAD of a removed
   version's data (no `s3:GetObject` on it), or the data was stored over since
   its manifest, the key its manifest records is taken. Where that is so of a
   kept version's data, the key its manifest records is only its writer's

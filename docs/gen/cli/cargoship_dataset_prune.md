@@ -182,7 +182,8 @@ word alone and stores nothing differently. --kms-key-id, the keys a
 compaction may be stored under (#2697), vouches for none of this. A version
 a kept version builds on, as after sync --kms-key-id naming a new key
 without --force, is judged in that version's chain, as above, and isn't
-asked. Each key is the one S3 reports the data stored under, a HEAD or two
+asked, and data a version it keeps names, which it keeps, refuses nothing.
+Each key is the one S3 reports the data stored under, a HEAD or two
 of each removed version's data; where S3 refuses that HEAD (no s3:GetObject
 on the data), or the data was stored over since its manifest, the key the
 removed version's manifest records is taken. Where that is so of a kept

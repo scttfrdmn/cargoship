@@ -236,7 +236,8 @@ word alone and stores nothing differently. --kms-key-id, the keys a
 compaction may be stored under (#2697), vouches for none of this. A version
 a kept version builds on, as after sync --kms-key-id naming a new key
 without --force, is judged in that version's chain, as above, and isn't
-asked. Each key is the one S3 reports the data stored under, a HEAD or two
+asked, and data a version it keeps names, which it keeps, refuses nothing.
+Each key is the one S3 reports the data stored under, a HEAD or two
 of each removed version's data; where S3 refuses that HEAD (no s3:GetObject
 on the data), or the data was stored over since its manifest, the key the
 removed version's manifest records is taken. Where that is so of a kept
@@ -522,13 +523,6 @@ held to the same promise; one built on any other records neither, as before.`,
 				sources); err != nil {
 				return err
 			}
-			// #2657: and it deletes no data under a KMS key that the chains
-			// it keeps don't show, unless --trust-manifest-key names theirs.
-			// A full version planted at the head, naming no data under a
-			// KMS key, had prune delete the data of every version below it.
-			if err := trust.keyContinuity(ctx, datasetID, plan, sources, trustKeys); err != nil {
-				return err
-			}
 			// #2662: and every object it deletes is in a root a version it
 			// removes stores its objects in, or is named by another manifest
 			// here, which keeps it, in a dry run too, or --allow-outside-objects
@@ -541,6 +535,15 @@ held to the same promise; one built on any other records neither, as before.`,
 			}
 
 			deletionKeys := outside.leave(prefix, pruneDeletionKeys(prefix, plan))
+			// #2657: and it deletes no data under a KMS key that the chains
+			// it keeps don't show, unless --trust-manifest-key names theirs.
+			// A full version planted at the head, naming no data under a
+			// KMS key, had prune delete the data of every version below it.
+			// The #2657 review, round 1, finding 3: judged by the data it
+			// deletes, deletionKeys, which only shrinks from here on.
+			if err := trust.keyContinuity(ctx, datasetID, plan, sources, trustKeys, deletionKeys); err != nil {
+				return err
+			}
 			priors := plan.PrunablePriorKeys()
 			ownObjects := plan.PrunableOwnObjectKeys() // #2088 review, R2
 			mergedFile := prunedMergedFile(plan)       // #2689 review round 4

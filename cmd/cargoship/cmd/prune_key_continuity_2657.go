@@ -12,10 +12,13 @@ import (
 
 // keyContinuity refuses the prune of dataset datasetID, before anything is
 // stored or deleted, in a dry run too, when a version it removes that no
-// chain it keeps builds on has data stored under a KMS key, and a chain it
-// keeps doesn't show that key: none of the data of any of its versions is
-// found under it (#2657), each key its versions' data is under compared,
-// not the newest's alone (the #2657 review, round 1, finding 1). Every chain it
+// chain it keeps builds on has data stored under a KMS key that it deletes,
+// and a chain it keeps doesn't show that key: none of the data of any of its
+// versions is found under it (#2657), each key its versions' data is under
+// compared, not the newest's alone (the #2657 review, round 1, finding 1).
+// deleting is what the prune deletes as planned, which only shrinks after:
+// data a version it keeps names, as one an earlier prune compacted names its
+// pruned ancestors', is kept, and refuses nothing (finding 3). Every chain it
 // keeps must show it, not one of them: a version planted at the head takes
 // a --keep-last slot too. A version a kept chain builds on is judged in that
 // chain (judgeKept), as after a change of key by sync --kms-key-id, whose
@@ -55,7 +58,7 @@ import (
 // --kms-key-id. Only Object Lock or bucket versioning tells a planted version
 // there from a genuine one.
 func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *manifest.PrunePlan,
-	sources map[string]manifest.ManifestSource, trusted pruneDataKeys) error {
+	sources map[string]manifest.ManifestSource, trusted pruneDataKeys, deleting []string) error {
 	type keyed struct {
 		id, object string
 		enc        manifest.ObjectEncryption
@@ -132,10 +135,15 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 	if len(open) == 0 || !recorded && !shown {
 		return nil
 	}
+	gone := make(map[string]bool, len(deleting))
+	for _, k := range deleting {
+		gone[k] = true
+	}
 	var removed []keyed
 	for _, m := range asked {
 		g := manifest.NewManifestStorageGuard(t.judge.s3, t.judge.bucket, t.judge.prefix, m.UploadID).
-			Chain(manifest.NewReadChain(t.judge.prefix, []*manifest.Manifest{m}, sources))
+			Chain(manifest.NewReadChain(t.judge.prefix, []*manifest.Manifest{deletedPart(m, t.judge.prefix, gone)},
+				sources))
 		keys := g.DataKeys(ctx)
 		if len(keys) == 0 {
 			continue // sealed: its key is its envelope's
@@ -212,6 +220,27 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 		"that the versions it keeps don't show (#2657). Someone who may store an object under the prefix, but not "+
 		"use the key, can plant a version, naming no files, or files outside KMS, that prune keeps and whose word "+
 		"deletes the data of every version below it. %s", datasetID, strings.Join(refusals, " "))
+}
+
+// deletedPart returns m as naming only the data objects of it that prune
+// deletes, those at a key in gone at their key or one a read finds them at
+// (the #2657 review, round 1, finding 3): data a version prune keeps names,
+// as one an earlier prune compacted and stopped before its deletes names
+// its pruned ancestors', is kept, and refuses nothing. m is unchanged.
+func deletedPart(m *manifest.Manifest, prefix string, gone map[string]bool) *manifest.Manifest {
+	at := manifest.NewObjectKeys(m, prefix)
+	deleted := func(k string) bool {
+		key := at.Key(k)
+		return gone[key] || slices.ContainsFunc(at.Alternates(key), func(a string) bool { return gone[a] })
+	}
+	c := *m
+	c.Chunks = slices.DeleteFunc(slices.Clone(m.Chunks), func(e manifest.ChunkEntry) bool {
+		return e.S3Key != "" && !deleted(e.S3Key)
+	})
+	c.Files = slices.DeleteFunc(slices.Clone(m.Files), func(e manifest.FileEntry) bool {
+		return e.S3Key != "" && !deleted(e.S3Key)
+	})
+	return &c
 }
 
 // keptData is the data of a version keyContinuity judges, as found: id,
