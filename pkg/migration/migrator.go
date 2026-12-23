@@ -450,8 +450,9 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 	}
 	if freeErr == nil && free <= 0 {
 		// #2800: the limit is at least 1, since 0 is none, so the extraction
-		// began, and its empty files, which count no bytes, extracted until
-		// the filesystem refused one with a raw ENOSPC part-way. Free space
+		// began, and its empty files, which counted no bytes before #2757's
+		// blocks, extracted until the filesystem refused one with a raw
+		// ENOSPC part-way. Free space
 		// read as none refuses, or as less, as FreeBSD's f_bavail is once
 		// root has used its reserve; free space that can't be read refuses
 		// nothing, as the #2757 review's inodes don't. Nor does a

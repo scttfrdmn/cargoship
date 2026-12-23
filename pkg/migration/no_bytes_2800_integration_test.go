@@ -92,16 +92,18 @@ func TestMigrate_NoFreeBytesIsRefusedBeforeExtracting(t *testing.T) {
 		})
 	}
 
-	// One byte free still extracts what fits: the archive's empty files.
+	// A little free space still extracts what fits: the archive's directory
+	// and empty files, which the byte limit counts in 4 KiB blocks (#2757),
+	// so 1 MiB of it, not a byte.
 	m := NewMigrator(&MigratorConfig{S3Client: client})
-	m.freeSpace = func(string) (int64, error) { return 1, nil }
+	m.freeSpace = func(string) (int64, error) { return 1 << 20, nil }
 	res, err := m.Migrate(ctx, &MigrateRequest{
 		SourceArchive: fmt.Sprintf("s3://%s/%s", migrateBucket, key),
 		Destination:   fmt.Sprintf("s3://%s/migrated-2800-one-%d", migrateBucket, time.Now().UnixNano()),
 		Region:        "us-east-1", TempDir: t.TempDir(), ShardCount: 2,
 		SkipValidation: true, Quiet: true,
 	})
-	require.NoError(t, err, "%s wasn't migrated with a byte free", key)
+	require.NoError(t, err, "%s wasn't migrated with 1 MiB free", key)
 	require.True(t, res.Success, "errors: %v", res.Errors)
 	assert.EqualValues(t, 2, res.FilesExtracted)
 }
