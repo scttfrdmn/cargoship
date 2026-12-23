@@ -72,11 +72,62 @@ func TestClusterSize_IsSectorsPerClusterTimesBytesPerSector(t *testing.T) {
 	assert.Equal(t, int64(math.MaxInt64), clusterSize(1<<32-1, 1<<32-1), "no overflow")
 }
 
+// TestBlockOfTypeName_TrustsTheUnitOfALocalMacFilesystemOnly pins the
+// #2838 review, 1. macOS took f_bsize from any mount, so an smbfs, NFS,
+// webdav or macFUSE mount reporting a 1 MiB unit counted each small file a
+// MiB, and refused an archive v0.54.0 migrated. migrate takes it of apfs,
+// hfs, msdos and exfat alone now, by f_fstypename, and counts 4 KiB blocks
+// on any other.
+func TestBlockOfTypeName_TrustsTheUnitOfALocalMacFilesystemOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		unit int64
+		want int64
+	}{
+		{"apfs", 4 << 10, 4 << 10},
+		{"hfs", 4 << 10, 4 << 10},
+		{"msdos", 32 << 10, 32 << 10},
+		{"exfat", 128 << 10, 128 << 10},
+		{"smbfs", 1 << 20, 0},
+		{"nfs", 1 << 20, 0},
+		{"webdav", 1 << 20, 0},
+		{"macfuse", 1 << 20, 0},
+		{"osxfuse", 1 << 20, 0},
+		{"APFS", 4 << 10, 0},
+		{"", 4 << 10, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, blockOfTypeName(tc.name, tc.unit))
+			assert.Equal(t, max(tc.want, 4<<10), extractBlockOf(blockOfTypeName(tc.name, tc.unit)))
+		})
+	}
+}
+
+// TestTrustedDrive_TrustsNoRemoteDrive pins the #2838 review, 1, on
+// Windows: a mapped SMB share's cluster is what its server says, so a
+// remote drive's (DRIVE_REMOTE) counts 4 KiB blocks, and a fixed or
+// removable one's, an exFAT USB drive's among them, its cluster.
+func TestTrustedDrive_TrustsNoRemoteDrive(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		driveType uint32
+		want      bool
+	}{
+		{"DRIVE_REMOVABLE", 2, true},
+		{"DRIVE_FIXED", 3, true},
+		{"DRIVE_REMOTE", 4, false},
+		{"DRIVE_CDROM", 5, true},
+		{"DRIVE_RAMDISK", 6, true},
+	} {
+		assert.Equal(t, tc.want, trustedDrive(tc.driveType), tc.name)
+	}
+}
+
 // TestGetBlockSize_ReadsTheTempDirsUnit reads the allocation unit of a temp
 // dir on this machine, read-only, as migrate takes it (#2761), and logs it:
-// statfs on Linux, macOS and the BSDs, GetVolumePathName and
-// GetDiskFreeSpace on Windows. A unit migrate doesn't trust is 0, and counts
-// as 4 KiB.
+// statfs on Linux and macOS, GetVolumePathName, GetDriveType and
+// GetDiskFreeSpace on Windows, and none on the BSDs. A unit migrate doesn't
+// trust is 0, and counts as 4 KiB.
 func TestGetBlockSize_ReadsTheTempDirsUnit(t *testing.T) {
 	dir := t.TempDir()
 	unit, err := getBlockSize(dir)

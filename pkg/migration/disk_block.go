@@ -32,6 +32,32 @@ func blockOfMagic(magic uint32, frsize int64) int64 {
 	return 0
 }
 
+// blockOfTypeName is the allocation unit migrate takes from a macOS statfs
+// of a filesystem of type name (f_fstypename) that reports bsize as
+// f_bsize: bsize, for a local filesystem of a type migrate knows reports
+// its unit there, apfs, hfs, msdos and exfat, and 0, none, for any other
+// (#2838 review, 1). An smbfs, nfs, webdav or macFUSE mount reports what
+// its server or daemon says, as on Linux (blockOfMagic): a 1 MiB unit
+// counted each small file a MiB, and refused an archive v0.54.0 migrated.
+func blockOfTypeName(name string, bsize int64) int64 {
+	switch name {
+	case "apfs", "hfs", "msdos", "exfat":
+		return bsize
+	}
+	return 0
+}
+
+// driveRemote is GetDriveType's DRIVE_REMOTE, a network drive.
+const driveRemote = 4
+
+// trustedDrive reports whether migrate takes a Windows volume's cluster, of
+// a drive GetDriveType reports driveType of, for its allocation unit: not
+// for a remote one, a mapped SMB share's, whose cluster is what its server
+// says (#2838 review, 1).
+func trustedDrive(driveType uint32) bool {
+	return driveType != driveRemote
+}
+
 // clusterSize is the cluster of a Windows volume whose GetDiskFreeSpace
 // reports sectorsPerCluster sectors of bytesPerSector bytes in each (#2761),
 // at most math.MaxInt64.

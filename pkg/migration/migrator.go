@@ -359,7 +359,10 @@ func extractLimit(free int64) int64 {
 // unit: over NFS, that is the transfer size. #2761: a filesystem with
 // larger clusters (exFAT and FAT up to 128 KiB, NTFS with 64 KiB) takes
 // more for each small file, so where migrate trusts the report, it counts
-// that (extractBlockOf, getBlockSize).
+// that (extractBlockOf, getBlockSize). The #2838 review, 2: in a regular
+// file's content alone. What else an entry takes, an empty file's, a
+// link's or a directory's block, counts in extractBlock
+// (extraction.ExtractorConfig.EntryBlock), as v0.54.0 counted it.
 const extractBlock = 4 << 10
 
 // extractArchive downloads and extracts the archive to a temporary directory
@@ -428,7 +431,7 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 				"temp_dir", tempDir, "error", unitErr)
 			unit = 0
 		}
-		extractorConfig.BlockSize = extractBlockOf(unit)
+		extractorConfig.BlockSize, extractorConfig.EntryBlock = extractBlockOf(unit), extractBlock
 	}
 	files, ffree, kind, inodeErr := m.inodeStat(tempDir)
 	var inodes int64

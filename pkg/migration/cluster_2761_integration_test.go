@@ -90,3 +90,56 @@ func TestMigrate_ATinyFileCountsTheFilesystemsCluster(t *testing.T) {
 		})
 	}
 }
+
+// TestMigrate_AnEmptyEntryCountsAt4KiBWhateverTheUnit pins the #2838
+// review, 2. Where no fixed table bounds the inodes (entryLimits), every
+// entry an extraction creates counts at least a block, and that block
+// followed the filesystem's allocation unit, so on XFS, btrfs or tmpfs
+// with 64 KiB blocks each empty file, link and directory counted 64 KiB:
+// an archive of many empty files v0.54.0 migrated was refused. The unit is
+// a regular file's content's alone now, and an entry counts 4 KiB at
+// least, as v0.54.0 counted it. A 1-byte file still counts the unit.
+func TestMigrate_AnEmptyEntryCountsAt4KiBWhateverTheUnit(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion("us-east-1"))
+	require.NoError(t, err)
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = true })
+	const files = 300
+	empty := putTiny2743(t, client, files, 0) // 1.2 MiB in 4 KiB entries, 18.8 MiB in 64 KiB ones
+	tiny := putTiny2743(t, client, files, 1)  // 18.8 MiB in 64 KiB blocks
+	const free = 4 << 20                      // a limit of 3.6 MiB
+
+	for i, tc := range []struct {
+		name, key string
+		kind      inodeKind
+		fails     bool
+	}{
+		{name: "empty files where the inodes aren't a fixed table", key: empty, kind: inodesDynamic},
+		{name: "empty files where they are", key: empty, kind: inodesFixed},
+		{name: "files of a byte where the inodes aren't a fixed table", key: tiny, kind: inodesDynamic, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			prefix := fmt.Sprintf("migrated-2838-%d-%d", i, time.Now().UnixNano())
+			m := NewMigrator(&MigratorConfig{S3Client: client})
+			m.freeSpace = func(string) (int64, error) { return free, nil }
+			m.inodeStat = func(string) (uint64, uint64, inodeKind, error) { return 1 << 30, 1 << 30, tc.kind, nil }
+			m.blockSize = func(string) (int64, error) { return 64 << 10, nil }
+			res, err := m.Migrate(ctx, &MigrateRequest{
+				SourceArchive: fmt.Sprintf("s3://%s/%s", migrateBucket, tc.key),
+				Destination:   fmt.Sprintf("s3://%s/%s", migrateBucket, prefix),
+				Region:        "us-east-1", TempDir: tempDir, ShardCount: 2,
+				SkipValidation: true, Quiet: true,
+			})
+			if tc.fails {
+				require.Error(t, err, "%s migrated with %d bytes free in 64 KiB units", tc.key, free)
+				assert.ErrorIs(t, err, extraction.ErrMaxBytes)
+				assert.Contains(t, err.Error(), fmt.Sprintf("%d-byte blocks", 64<<10))
+				return
+			}
+			require.NoError(t, err, "an archive of %d empty files was refused with %d bytes free", files, free)
+			require.True(t, res.Success, "errors: %v", res.Errors)
+			assert.EqualValues(t, files, res.FilesExtracted)
+		})
+	}
+}

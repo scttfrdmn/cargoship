@@ -56,15 +56,17 @@ The migrate command:
    creates pass 90% of the free inodes there; on ext2, ext3 and ext4 with
    none free, it refuses. Elsewhere (XFS, btrfs, ZFS, APFS, HFS+, NTFS),
    and on a type it doesn't know, each file, directory, symlink and hard
-   link counts at least a block. It may refuse on a filesystem that stores
-   tiny files inline (btrfs, ZFS); point --temp-dir elsewhere. A block is
-   the filesystem's allocation unit, and 4 KiB at least: the cluster on
-   Windows; on Linux, statfs's f_frsize for ext4, XFS, btrfs, FAT, exFAT,
-   NTFS (ntfs3), f2fs and tmpfs; on macOS and the BSDs, statfs's f_bsize.
-   Any other Linux type (NFS, CIFS/SMB, FUSE) counts 4 KiB blocks, so a
-   FUSE-mounted exFAT or NTFS with larger clusters, and ext4 with bigalloc,
-   which reports its block, not its cluster, take more per small file than
-   it counts: leave room for that there
+   link counts at least 4 KiB. It may refuse on a filesystem that stores
+   tiny files inline (btrfs, ZFS); point --temp-dir elsewhere. A file's
+   content counts in blocks of the filesystem's allocation unit, and 4 KiB
+   at least: the cluster on Windows, but for a remote drive; on Linux,
+   statfs's f_frsize for ext4, XFS, btrfs, FAT, exFAT, NTFS (ntfs3), f2fs
+   and tmpfs; on macOS, statfs's f_bsize for APFS, HFS+, FAT and exFAT.
+   Any other type (NFS, CIFS/SMB, WebDAV, FUSE), and any on the BSDs,
+   counts 4 KiB blocks, so a FUSE-mounted exFAT or NTFS with larger
+   clusters, and ext4 with bigalloc, which reports its block, not its
+   cluster, take more per small file than it counts: leave room for that
+   there
 3. Re-uploads them as compressed, sharded chunks
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive

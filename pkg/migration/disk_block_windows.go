@@ -11,12 +11,15 @@ import (
 var (
 	getVolumePathName = kernel32.NewProc("GetVolumePathNameW")
 	getDiskFreeSpace  = kernel32.NewProc("GetDiskFreeSpaceW")
+	getDriveType      = kernel32.NewProc("GetDriveTypeW")
 )
 
 // getBlockSize returns the cluster of the volume a path is on: its sectors
 // per cluster times its bytes per sector, as GetDiskFreeSpace reports them
 // for the volume's root, which GetVolumePathName finds, a mounted folder's
-// too (#2761).
+// too (#2761). It is 0, none, for a remote drive, as GetDriveType reports
+// it, whose cluster is what its server says (trustedDrive, the #2838
+// review, 1).
 func getBlockSize(path string) (int64, error) {
 	p, err := syscall.UTF16FromString(path)
 	if err != nil {
@@ -28,6 +31,9 @@ func getBlockSize(path string) (int64, error) {
 	if ret, _, err := getVolumePathName.Call(uintptr(unsafe.Pointer(&p[0])), uintptr(unsafe.Pointer(&root[0])),
 		uintptr(len(root))); ret == 0 {
 		return 0, fmt.Errorf("GetVolumePathName failed: %w", err)
+	}
+	if driveType, _, _ := getDriveType.Call(uintptr(unsafe.Pointer(&root[0]))); !trustedDrive(uint32(driveType)) {
+		return 0, nil
 	}
 	var sectorsPerCluster, bytesPerSector, freeClusters, totalClusters uint32
 	if ret, _, err := getDiskFreeSpace.Call(uintptr(unsafe.Pointer(&root[0])),
