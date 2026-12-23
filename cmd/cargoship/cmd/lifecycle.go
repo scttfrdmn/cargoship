@@ -783,7 +783,9 @@ the prefix by anyone who may write there can name any object of the bucket, and
 every lifecycle rule that selects the tag transitions or expires what carries
 it. Each such object that isn't provably the naming upload's is kept untagged
 and named, with why, in the report and in --json's kept_objects, and the rest
-are tagged; the run then exits 1. It lists no uploads/ tree to judge one.
+are tagged; the run then exits 1. It lists no uploads/ tree to judge one. One
+with a key whose tags S3 denies reading is kept, flag or not: it may be stored
+there.
 
 One in a rooted spelling of the naming upload's roots, /p/uploads/<id>/, where
 a release before v0.44.0 stored the uploads of s3://b//p, their manifests

@@ -827,7 +827,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   doesn't name is outside them), by every key S3 stores it at: the
   key a manifest names, each other key restore reads it at, and a direct
   file's copy a resume kept. The worst of them decides, and no `uploads/`
-  tree is listed to decide it. Tagging is idempotent, unlike a prune's
+  tree is listed to decide it. A key is taken as not stored only when S3
+  answers NotFound: one whose tags S3 denies reading, as a policy that
+  denies `s3:GetObjectTagging` on another dataset's `uploads/` does, keeps
+  the object, flag or not, as it may be stored there. Tagging is idempotent, unlike a prune's
   deletes, so each object is judged on its own: one that isn't provably the
   naming upload's is kept untagged and named, with why, in the report and in
   `--json`'s `kept_objects`, the rest are tagged, and the run exits `1`. The

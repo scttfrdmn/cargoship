@@ -273,18 +273,21 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 }
 
 // judge judges o, found at at, by every key S3 stores it at (the #2777
-// review, round 3): at, and each of its other keys, its pre-#1012 twin, its
-// prior key and its rooted twin, and, for a direct file, the copy a resume
-// kept (dataObject.copy), outside the roots of the uploads that name it,
-// that a read of its tags finds (storedAt). The worst decides (judgeKey):
-// nil when it is tagged, else why it is kept. Only at was judged, so a
-// manifest that names an object stored in its own root had it tagged though
-// S3 stores it too in another dataset's upload root, at another key a
-// manifest names. No tree is listed: what a tree's other roots hold
-// decides nothing.
+// review, round 3): at, and each of its other keys, its key when it was
+// found at another, its pre-#1012 twin, its prior key and its rooted twin,
+// and, for a direct file, the copy a resume kept (dataObject.copy), outside
+// the roots of the uploads that name it, that a read of its tags finds
+// (storedAt). The worst decides (judgeKey): nil when it is tagged, else why
+// it is kept. Only at was judged, so a manifest that names an object stored
+// in its own root had it tagged though S3 stores it too in another
+// dataset's upload root, at another key a manifest names. No tree is
+// listed: what a tree's other roots hold decides nothing.
 func (j *tagJudge) judge(ctx context.Context, o dataObject, at string) *keptObject {
 	verdict, reason := j.judgeKey(ctx, o, at)
 	others := slices.Clone(o.alts)
+	if at != o.key {
+		others = append(others, o.key)
+	}
 	if o.copy != "" {
 		others = append(others, o.copy)
 	}
@@ -295,9 +298,8 @@ func (j *tagJudge) judge(ctx context.Context, o dataObject, at string) *keptObje
 		if key == at || inNamingRoots(j.roots, o, key) {
 			continue
 		}
-		v, why := j.storedAt(ctx, o, key)
-		if v > verdict {
-			verdict, reason = v, fmt.Sprintf("S3 stores it at another key of it too, s3://%s/%s: %s", j.bucket, key, why)
+		if v, why := j.storedAt(ctx, o, key); v > verdict {
+			verdict, reason = v, why
 		}
 	}
 	if verdict == tagIt {
@@ -311,19 +313,30 @@ func (j *tagJudge) judge(ctx context.Context, o dataObject, at string) *keptObje
 	return k
 }
 
-// storedAt judges key, another key of o, when S3 stores it there: a read of
-// its tags, which S3 answers NotFound, or AccessDenied to a caller without
-// s3:ListBucket, when it doesn't, as manifest.ReadAtAlternates takes them.
-// One that fails otherwise keeps it.
+// storedAt judges key, another key of o, when S3 stores it there, which a
+// read of its tags tells: NotFound alone means it doesn't. Any other failure
+// keeps it, with why.
+//
+// The #2777 review, round 4, finding 3: an AccessDenied was taken as not
+// stored, as manifest.ReadAtAlternates takes it from a caller without
+// s3:ListBucket, so a policy that grants that but denies
+// s3:GetObjectTagging on another dataset's uploads/ hid a key of the object
+// stored there, and it was tagged. Such a probe is rare, as an object is
+// probed only by its keys outside the naming upload's roots, so erring to
+// keeping it costs little.
 func (j *tagJudge) storedAt(ctx context.Context, o dataObject, key string) (tagVerdict, string) {
 	_, err := j.api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(j.bucket), Key: aws.String(key)})
+	url := "s3://" + j.bucket + "/" + key
 	switch {
 	case err == nil:
-		return j.judgeKey(ctx, o, key)
-	case manifest.IsNotFound(err), manifest.IsAccessDenied(err):
+		v, why := j.judgeKey(ctx, o, key)
+		return v, fmt.Sprintf("S3 stores it at another key of it too, %s: %s", url, why)
+	case manifest.IsNotFound(err):
 		return tagIt, ""
+	case manifest.IsAccessDenied(err):
+		return neverTag, fmt.Sprintf("can't tell whether it is also stored at %q: S3 denied reading its tags there: %v", url, err)
 	}
-	return neverTag, fmt.Sprintf("whether it is stored there can't be told: %v", err)
+	return neverTag, fmt.Sprintf("can't tell whether it is also stored at %q: %v", url, err)
 }
 
 // judgeKey judges key, a key S3 stores o at (the #2777 review, round 3),

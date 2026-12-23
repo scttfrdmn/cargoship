@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -635,6 +637,58 @@ func TestJudgeTaggedOutside_JudgesEveryStoredKey(t *testing.T) {
 		assert.Contains(t, kept[file].Reason, "s3://b/"+copied)
 		assert.Empty(t, f.puts)
 	})
+}
+
+// TestJudgeTaggedOutside_KeepsAnObjectAnotherOfWhoseKeysS3Denies pins the
+// #2777 review, round 4, finding 3: a read of the tags at another key of an
+// object that S3 denied was taken as not stored there, as
+// manifest.ReadAtAlternates takes it, and the object tagged. A policy that
+// grants s3:ListBucket but denies s3:GetObjectTagging on another dataset's
+// uploads/ hid a key of it stored there. A denial keeps it now, flag or not,
+// naming the key, and only NotFound means not stored. That holds, too, for
+// its own key when it was found at another (the request that found it took
+// the denial there as a miss).
+func TestJudgeTaggedOutside_KeepsAnObjectAnotherOfWhoseKeysS3Denies(t *testing.T) {
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	const own = "p/uploads/u1/shard-0/chunk-0.tar.zst"
+	const nested = "p/sub/uploads/n1/shard-0/chunk-0.tar.zst"
+	ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "uploads/u1/shard-0/chunk-0.tar.zst")}
+	for _, tc := range []struct {
+		name    string
+		o       dataObject
+		stored  []string
+		getErrs map[string]error
+		// kept is the key whose read S3 denied, or "" when it is tagged.
+		kept string
+	}{
+		{name: "another key denied", o: dataObject{key: own, alts: []string{nested}, prior: nested, by: []string{"u1"}},
+			stored: []string{own}, getErrs: map[string]error{nested: denied}, kept: nested},
+		{name: "another key not found", o: dataObject{key: own, alts: []string{nested}, prior: nested, by: []string{"u1"}},
+			stored: []string{own}},
+		{name: "its key denied, found at another", o: dataObject{key: nested, alts: []string{own}, by: []string{"u1"}},
+			stored: []string{own}, getErrs: map[string]error{nested: denied}, kept: nested},
+		{name: "its key not found, found at another", o: dataObject{key: nested, alts: []string{own}, by: []string{"u1"}},
+			stored: []string{own}},
+	} {
+		for _, allow := range []bool{false, true} {
+			name := fmt.Sprintf("%s, allow %v", tc.name, allow)
+			f := &fakeTagging{tags: storedTags2770(append(tc.stored, "p/uploads/u1/manifest.json.gz")...), getErrs: tc.getErrs}
+			judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, []dataObject{tc.o}, allow)
+			assert.Empty(t, outside, name)
+			require.Len(t, judged, 1, name)
+			assert.Empty(t, f.puts, name)
+			if tc.kept == "" {
+				assert.Nil(t, judged[0].kept, "%s: tagged", name)
+				continue
+			}
+			if !assert.NotNil(t, judged[0].kept, "%s: kept", name) {
+				continue
+			}
+			assert.False(t, judged[0].kept.AllowOutsideTags, "%s: no flag tags it", name)
+			assert.True(t, strings.HasPrefix(judged[0].kept.Reason, "can't tell whether it is also stored at "+
+				strconv.Quote("s3://b/"+tc.kept)+": S3 denied"), "%s: %s", name, judged[0].kept.Reason)
+		}
+	}
 }
 
 // TestJudgeTaggedOutside_KeepsAnObjectInThePrefixsRootedTrees pins the #2777
