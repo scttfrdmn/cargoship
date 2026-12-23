@@ -47,9 +47,13 @@ import (
 // the key the flag must name for the prune to go on, which it does on the
 // operator's word alone, since the record is the writer's. A key S3 reports
 // no ID of, as a store may that reports SSE-KMS with none, can't be
-// compared, and is taken as v0.54.0 took it. A dataset whose data isn't
-// under a KMS key is pruned as before: only Object Lock or bucket versioning
-// tells a planted version there from a genuine one.
+// compared, and is taken as v0.54.0 took it. Another failed HEAD of the
+// data is the run's error. A dataset none of whose manifests records a KMS
+// key, and whose kept chains show none, is pruned as before, with no HEAD of
+// the data it removes (the #2657 review, round 1, finding 2): one whose data
+// is outside KMS, or under a bucket's default KMS key, stored without
+// --kms-key-id. Only Object Lock or bucket versioning tells a planted version
+// there from a genuine one.
 func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *manifest.PrunePlan,
 	sources map[string]manifest.ManifestSource, trusted pruneDataKeys) error {
 	type keyed struct {
@@ -82,7 +86,15 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 			inKept[id] = true
 		}
 	}
-	var removed []keyed
+	// The #2657 review, round 1, finding 2: the kept chains are looked at
+	// first, from what judgeKept's guards found, and a removed version's data
+	// is HEADed only where its key can change the outcome: a kept chain is
+	// open, neither vouched for nor taken as v0.54.0 took it, and a KMS key
+	// is in play, which a version's manifest records or a kept chain shows.
+	// A dataset whose manifests record no key and whose kept chains show none
+	// makes no HEAD of removed data, as v0.54.0 made none: such a HEAD that
+	// failed refused the prune of a dataset with no data under a key.
+	var asked []*manifest.Manifest
 	for _, m := range plan.Prune {
 		// A version a kept chain builds on is judged in that chain, as the
 		// version it builds on (judgeKept), and the compaction names what
@@ -90,26 +102,61 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 		// sync --kms-key-id naming a new key over a dataset under the old
 		// one (#1618). Only a version no kept chain builds on has all of
 		// its data deleted on the word of a chain that shows nothing of it.
-		if inKept[m.UploadID] {
+		if !inKept[m.UploadID] {
+			asked = append(asked, m)
+		}
+	}
+	if len(asked) == 0 {
+		return nil
+	}
+	byID := map[string]*manifest.Manifest{}
+	recorded := false
+	for _, m := range slices.Concat(plan.Keep, plan.Prune) {
+		byID[m.UploadID] = m
+		recorded = recorded || recordedKey(m).KMSKeyID != ""
+	}
+	type keptHead struct {
+		m *manifest.Manifest
+		c keptChain
+	}
+	var open []keptHead
+	shown := false
+	for _, m := range heads {
+		c := keptChainOf(t.judged[m.UploadID].g.DataKeys(ctx), byID)
+		if c.unkeyed || c.vouched(trusted) {
 			continue
 		}
+		open = append(open, keptHead{m: m, c: c})
+		shown = shown || len(c.shown) > 0
+	}
+	if len(open) == 0 || !recorded && !shown {
+		return nil
+	}
+	var removed []keyed
+	for _, m := range asked {
 		g := manifest.NewManifestStorageGuard(t.judge.s3, t.judge.bucket, t.judge.prefix, m.UploadID).
 			Chain(manifest.NewReadChain(t.judge.prefix, []*manifest.Manifest{m}, sources))
-		object, enc, err := g.DataKey(ctx)
-		unshown := ""
+		keys := g.DataKeys(ctx)
+		if len(keys) == 0 {
+			continue // sealed: its key is its envelope's
+		}
+		d, unshown := keys[0], ""
+		object, enc := d.Object, d.Enc
 		switch {
-		case err != nil && keyUnshown(err):
+		case d.Err != nil && keyUnshown(d.Err):
 			// S3 refused a HEAD of its data, as it refuses one to a role
 			// without s3:GetObject there, which a prune of v0.54.0 didn't
 			// ask, or the data was stored over since: the version is taken
 			// at the key its manifest records, as CheckChain takes it. A
 			// removed version's word decides only what this check asks of
 			// the versions kept.
-			object, enc, unshown = "", recordedKey(m), unshownWhy(err)
-		case err != nil:
-			return fmt.Errorf("refusing to prune dataset %s, so nothing was changed: which KMS key the data of version "+
-				"%s, which prune removes, is under can't be told, and prune deletes no data under a KMS key that the "+
-				"versions it keeps don't show (#2657): %w", datasetID, m.UploadID, err)
+			object, enc, unshown = "", recordedKey(m), unshownWhy(d.Err)
+		case d.Err != nil:
+			// Round 1, finding 2: the run's error, said as what it is.
+			return fmt.Errorf("unable to prune dataset %s, so nothing was changed: a HEAD of s3://%s/%s, data of "+
+				"version %s, which prune removes, failed: %w", datasetID, t.judge.bucket, d.Object, m.UploadID, d.Err)
+		case !d.Found:
+			continue
 		}
 		if enc.KMS() && enc.KMSKeyID != "" {
 			removed = append(removed, keyed{id: m.UploadID, object: object, enc: enc, unshown: unshown})
@@ -118,16 +165,9 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 	if len(removed) == 0 {
 		return nil
 	}
-	byID := map[string]*manifest.Manifest{}
-	for _, m := range slices.Concat(plan.Keep, plan.Prune) {
-		byID[m.UploadID] = m
-	}
 	var refusals []string
-	for _, m := range heads {
-		c := keptChainOf(t.judged[m.UploadID].g.DataKeys(ctx), byID)
-		if c.unkeyed || c.vouched(trusted) {
-			continue
-		}
+	for _, h := range open {
+		m, c := h.m, h.c
 		// Each key the removed versions' data is under that the chain
 		// doesn't show, by the first of them under it, and how many are.
 		var others []keyed
@@ -149,9 +189,9 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 			continue
 		}
 		if c.failed != nil {
-			return fmt.Errorf("unable to prune dataset %s, so nothing was changed: which KMS keys the data of kept "+
-				"version %s's chain is under can't be told, as a HEAD of s3://%s/%s, data of version %s, failed: %w",
-				datasetID, m.UploadID, t.judge.bucket, c.failed.Object, c.failed.ID, c.failed.Err)
+			return fmt.Errorf("unable to prune dataset %s, so nothing was changed: a HEAD of s3://%s/%s, data of "+
+				"version %s, which kept version %s's chain holds, failed: %w", datasetID, t.judge.bucket,
+				c.failed.Object, c.failed.ID, m.UploadID, c.failed.Err)
 		}
 		kept := keptData{id: m.UploadID}
 		switch {

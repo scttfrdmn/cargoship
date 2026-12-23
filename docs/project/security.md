@@ -749,10 +749,14 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   its manifest, the key its manifest records is taken. Where that is so of a
   kept version's data, the key its manifest records is only its writer's
   word, so prune refuses unless `--trust-manifest-key` names it, or `none` for
-  one that records none. **A dataset whose data isn't under a KMS key stays
-  the [#1505](https://github.com/scttfrdmn/cargoship/issues/1505) gap:** a
-  planted full version there shows no key any more than a genuine one does, so
-  prune keeps it and deletes the data below it, as before. Only versioning
+  one that records none. A HEAD of a removed version's data that fails
+  otherwise is the run's error. **A dataset whose data isn't under a KMS key
+  stays the [#1505](https://github.com/scttfrdmn/cargoship/issues/1505) gap,
+  and so does one none of whose manifests records a key**, as one stored
+  under a bucket's default KMS key without `--kms-key-id`: where the kept
+  chains show no key either, prune makes no HEAD of the data it removes, a
+  planted full version there shows no key any more than a genuine one does,
+  and prune keeps it and deletes the data below it, as before. Only versioning
   with Object Lock on the bucket keeps that data
   ([immutability](/enterprise/ghost-ship#immutability-backstop-versioning-object-lock)).
 - **What `dataset prune` deletes.** A version's manifest names the objects

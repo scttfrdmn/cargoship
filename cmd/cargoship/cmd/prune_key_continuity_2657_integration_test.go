@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -235,8 +236,15 @@ func TestPrune_APlantedFullVersionOutsideKMSIsPrunedAsBefore(t *testing.T) {
 // there, and counts them.
 func deniesDataHead2657(t *testing.T, prefix string, ids ...string) *atomic.Int32 {
 	t.Helper()
+	return failsDataHead2657(t, prefix, http.StatusForbidden, ids...)
+}
+
+// failsDataHead2657 answers status to every HEAD of a data object in the
+// roots of ids under prefix, and counts them.
+func failsDataHead2657(t *testing.T, prefix string, status int, ids ...string) *atomic.Int32 {
+	t.Helper()
 	var n atomic.Int32
-	raceProxy(t, &raceStep{every: true, status: http.StatusForbidden, match: func(r *http.Request) bool {
+	raceProxy(t, &raceStep{every: true, status: status, match: func(r *http.Request) bool {
 		if r.Method != http.MethodHead || strings.Contains(r.URL.Path, "/"+manifest.ManifestFileNameGZ) {
 			return false
 		}
@@ -255,26 +263,52 @@ func deniesDataHead2657(t *testing.T, prefix string, ids ...string) *atomic.Int3
 // asks of a version prune removes when S3 refuses a HEAD of its data, as it
 // refuses one to a role without s3:GetObject there, which a prune of
 // v0.54.0 didn't ask: the version is taken at the key its manifest
-// records. Outside KMS, the prune goes on as before; under a key, the plant
-// is refused as when the HEAD is answered, naming the key as recorded.
+// records. Under a key, the plant is refused as when the HEAD is answered,
+// naming the key as recorded. Outside KMS, where no version records a key,
+// no such HEAD is made (the #2657 review, round 1, finding 2): a HEAD that
+// failed, a 5xx after the SDK's retries, refused the prune of a dataset
+// with no data under a KMS key, which v0.54.0 asked nothing of.
 func TestPrune_ARefusedHEADOfRemovedDataTakesItsRecordedKey(t *testing.T) {
-	t.Run("outside KMS", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		const prefix = "refused-head-plain-2657"
-		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"})
-		require.NoError(t, e.sync(t, src, prefix))
-		require.NoError(t, e.sync(t, src, prefix, "--force"))
-		ms := e.manifestsUnder(t, prefix)
-		require.Len(t, ms, 2)
-		slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
-		denied := deniesDataHead2657(t, prefix, ms[0].UploadID)
+	for _, status := range []int{http.StatusForbidden, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprintf("outside KMS, %d", status), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix := fmt.Sprintf("refused-head-plain-2657-%d", status)
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"})
+			require.NoError(t, e.sync(t, src, prefix))
+			require.NoError(t, e.sync(t, src, prefix, "--force"))
+			ms := e.manifestsUnder(t, prefix)
+			require.Len(t, ms, 2)
+			slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+			heads := failsDataHead2657(t, prefix, status, ms[0].UploadID)
 
-		out, err := e.prune2614(t, prefix, ms[1].DatasetID)
+			out, err := e.prune2614(t, prefix, ms[1].DatasetID)
+			t.Log(out)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Pruned 1 version(s)")
+			assert.Zero(t, heads.Load(), "no HEAD of the removed version's data, which no version records under a key")
+			assert.Equal(t, []string{ms[1].UploadID}, versionsUnder(t, e, prefix))
+		})
+	}
+	t.Run("under a key, 503", func(t *testing.T) {
+		// A HEAD that failed for no cause that shows a key is the run's
+		// error, said as such, not a refusal over data under a KMS key.
+		e := newUploadEmulator(t) // KMS: skips without the emulator
+		key := e.newKey(t)
+		const prefix = "failed-head-kms-2657"
+		v1, v2 := e.keyedDataset2614(t, prefix, key)
+		planted := e.plantFull2657(t, prefix, v2, false)
+		before := e.keys(t, prefix)
+		heads := failsDataHead2657(t, prefix, http.StatusServiceUnavailable, v1.UploadID, v2.UploadID)
+
+		out, err := e.prune2614(t, prefix, v2.DatasetID, "--dry-run")
 		t.Log(out)
-		require.NoError(t, err, out)
-		assert.Contains(t, out, "Pruned 1 version(s)")
-		assert.Positive(t, denied.Load(), "the HEAD was refused")
-		assert.Equal(t, []string{ms[1].UploadID}, versionsUnder(t, e, prefix))
+		require.Error(t, err, out)
+		assert.ErrorContains(t, err, "unable to prune dataset "+planted.DatasetID+", so nothing was changed")
+		assert.ErrorContains(t, err, "a HEAD of s3://"+e.bucket+"/"+prefix+"/uploads/")
+		assert.ErrorContains(t, err, "failed")
+		assert.NotContains(t, err.Error(), "refusing to prune", "a failure, not a refusal")
+		assert.Positive(t, heads.Load())
+		assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
 	})
 	t.Run("under a key", func(t *testing.T) {
 		e := newUploadEmulator(t) // KMS: skips without the emulator

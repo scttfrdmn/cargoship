@@ -189,8 +189,12 @@ removed version's manifest records is taken. Where that is so of a kept
 version's data, which key it is under can't be seen, and the key its
 manifest records is its writer's word: prune refuses unless
 --trust-manifest-key names that key, or none for one that records none. A
-dataset whose data isn't under a KMS key is pruned as before: only Object
-Lock or bucket versioning tells a planted version there from a genuine one.
+HEAD of a removed version's data that fails otherwise is the run's error. A
+dataset none of whose manifests records a KMS key, and whose kept chains
+show none, is pruned as before, with no HEAD of the data it removes: so is
+one whose data is outside KMS, and one stored under a bucket's default KMS
+key without --kms-key-id. Only Object Lock or bucket versioning tells a
+planted version there from a genuine one.
 
 Before it changes anything, in a dry run too, prune checks that every object
 the kept versions name, as each will be once compacted, is stored. When one
