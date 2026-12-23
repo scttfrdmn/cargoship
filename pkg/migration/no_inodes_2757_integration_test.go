@@ -27,7 +27,10 @@ import (
 // extraction created its first entry, which the filesystem refused with a
 // raw ENOSPC. migrate now refuses before it extracts, with the entry
 // limit's error and what to do. The inodes are faked, so here the
-// filesystem has room for the archive's one file, which migrated.
+// filesystem has room for the archive's one file, which migrated. Round 6:
+// a filesystem of a type migrate doesn't know that reports a count and none
+// free, as many FUSE, network and overlay mounts do, still creates files,
+// and the archive extracts there, each entry counting a block.
 func TestMigrate_NoFreeInodesIsRefusedBeforeExtracting(t *testing.T) {
 	ctx := context.Background()
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion("us-east-1"))
@@ -48,6 +51,21 @@ func TestMigrate_NoFreeInodesIsRefusedBeforeExtracting(t *testing.T) {
 		Bucket: aws.String(migrateBucket), Key: aws.String(key), Body: bytes.NewReader(buf.Bytes()),
 	})
 	require.NoError(t, err)
+
+	t.Run("of a type migrate doesn't know", func(t *testing.T) {
+		m := NewMigrator(&MigratorConfig{S3Client: client})
+		m.freeSpace = func(string) (int64, error) { return 1 << 30, nil }
+		m.inodeStat = func(string) (uint64, uint64, inodeKind, error) { return 1000000, 0, inodesUnknown, nil }
+		res, err := m.Migrate(ctx, &MigrateRequest{
+			SourceArchive: fmt.Sprintf("s3://%s/%s", migrateBucket, key),
+			Destination:   fmt.Sprintf("s3://%s/migrated-2757-unknown-%d", migrateBucket, time.Now().UnixNano()),
+			Region:        "us-east-1", TempDir: t.TempDir(), ShardCount: 2,
+			SkipValidation: true, Quiet: true,
+		})
+		require.NoError(t, err, "%s wasn't migrated where a type migrate doesn't know reports no inode free", key)
+		require.True(t, res.Success, "errors: %v", res.Errors)
+		assert.EqualValues(t, 1, res.FilesExtracted)
+	})
 
 	tempDir := t.TempDir()
 	prefix := fmt.Sprintf("migrated-2757-noinodes-%d", time.Now().UnixNano())

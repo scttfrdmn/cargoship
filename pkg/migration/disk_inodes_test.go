@@ -48,6 +48,9 @@ func TestEntryLimits(t *testing.T) {
 		{name: "an unknown type", files: 6553600, ffree: 6000000, limited: true, entryBlocks: true},
 		// One with no count is bounded by its bytes, each entry a block.
 		{name: "an unknown type with no count", entryBlocks: true},
+		// #2757 review, round 6: many FUSE, network and overlay mounts
+		// report a count and none free, and still create files: no count.
+		{name: "an unknown type with no inode free", files: 1000000, entryBlocks: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

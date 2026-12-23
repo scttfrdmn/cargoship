@@ -425,7 +425,10 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 		if limited && inodes == 0 {
 			// #2757 review, round 4: the limit is at least 1, since 0 is
 			// none, so the extraction would create an entry the filesystem
-			// has no inode for, and fail with a raw ENOSPC.
+			// has no inode for, and fail with a raw ENOSPC. Round 6: only a
+			// fixed table (ext2, ext3, ext4) with none free is limited so
+			// (entryLimits); a type migrate doesn't know that reports none
+			// free extracts, each entry counting a block.
 			if cleanupErr := os.RemoveAll(tempDir); cleanupErr != nil {
 				slog.Warn("failed to cleanup temp directory", "path", tempDir, "error", cleanupErr)
 			}

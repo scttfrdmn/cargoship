@@ -69,8 +69,12 @@ func inodeKindOfName(name string) inodeKind {
 //     the byte limit bounds the entries.
 //   - One of a type migrate doesn't know is bounded both ways: by its free
 //     inodes, where it reports any, and with every entry counting a block.
+//     #2757 review, round 6: one that reports a count and none free is taken
+//     to report none, as a fixed table with none free is refused before the
+//     extraction (extractArchive): many FUSE, network and overlay mounts
+//     report that and still create files.
 func entryLimits(kind inodeKind, files, ffree uint64) (inodes int64, limited, entryBlocks bool) {
-	if kind == inodesDynamic || files == 0 {
+	if kind == inodesDynamic || files == 0 || kind != inodesFixed && ffree == 0 {
 		return 0, false, true
 	}
 	return int64(min(ffree, math.MaxInt64)), true, kind != inodesFixed

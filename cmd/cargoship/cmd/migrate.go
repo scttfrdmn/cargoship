@@ -51,16 +51,17 @@ The migrate command:
 2. Extracts files to a temporary location, and stops once the 4 KiB blocks
    its files take pass 90% of the free space there (an archive's size says
    nothing of what it decodes to). On ext2, ext3 and ext4, which have a
-   fixed number of inodes, and on a type migrate doesn't know, it also stops
-   once the files, directories and symlinks it creates pass 90% of the free
-   inodes there, and refuses if none are free. Elsewhere (XFS, btrfs,
-   ZFS, APFS, HFS+, NTFS), and on a type it doesn't know, each file,
-   directory, symlink and hard link counts at least a block. It may refuse
-   on a filesystem that stores tiny files inline (btrfs, ZFS); point
-   --temp-dir elsewhere. It counts 4 KiB blocks; a filesystem with larger
-   clusters (exFAT, FAT, NTFS with 64 KiB clusters, ext4 with bigalloc)
-   takes more per small file than it counts, so leave room for that there,
-   or point --temp-dir at one with 4 KiB blocks
+   fixed number of inodes, and on a type migrate doesn't know that reports
+   some free, it also stops once the files, directories and symlinks it
+   creates pass 90% of the free inodes there; on ext2, ext3 and ext4 with
+   none free, it refuses. Elsewhere (XFS, btrfs, ZFS, APFS, HFS+, NTFS),
+   and on a type it doesn't know, each file, directory, symlink and hard
+   link counts at least a block. It may refuse on a filesystem that stores
+   tiny files inline (btrfs, ZFS); point --temp-dir elsewhere. It counts
+   4 KiB blocks; a filesystem with larger clusters (exFAT, FAT, NTFS with
+   64 KiB clusters, ext4 with bigalloc) takes more per small file than it
+   counts, so leave room for that there, or point --temp-dir at one with
+   4 KiB blocks
 3. Re-uploads them as compressed, sharded chunks
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
