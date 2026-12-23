@@ -1663,7 +1663,11 @@ func CheckListedManifestKeys(ctx context.Context, s3c S3ObjectReader, manifests 
 }
 
 // namedObjectKeys returns the keys of the data objects m names, as it records
-// them: its chunks, then its files' objects.
+// them: its chunks, then its files' objects. They are all a guard samples of
+// a version's data. dataset prune relies on that: it judges a removed version
+// by a copy that names only the chunks and files of it that it deletes (the
+// #2657 review, round 4, finding 3), so a source sampled here must be left
+// out of that copy too (TestNewReadChain_SamplesOnlyChunkAndFileKeys).
 func namedObjectKeys(m *Manifest) []string {
 	keys := make([]string, 0, len(m.Chunks)+len(m.Files))
 	for i := range m.Chunks {

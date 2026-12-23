@@ -507,48 +507,74 @@ func TestPrune_AKeptChainShowsEveryKeyItsDataIsUnder(t *testing.T) {
 // the compaction aborts does, left v2 compacted, naming v1's data under K1,
 // and v1's manifest. After a key rotation, v3 full under K2,
 // --keep-last 2 keeps v3 and v2 and removes v1, whose manifest alone it
-// deletes: nothing under K1. It was refused, as v3 shows no K1.
+// deletes: nothing under K1. It was refused, as v3 shows no K1. Round 4,
+// finding 3: so with v1's manifest listing that data under its
+// Shards[].ChunkKeys too, as a chunked upload's does, which the copy of v1
+// that is judged (deletedPart) kept.
 func TestPrune_DataItKeepsDoesNotRefuseIt(t *testing.T) {
-	e := newUploadEmulator(t) // KMS: skips without the emulator
-	k1, k2 := e.newKey(t), e.newKey(t)
-	const prefix = "kept-data-2657"
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"})
-	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1))
-	touchFile(t, src, "c.txt", "cargoship-test 2657 c\n", time.Now().Add(-time.Hour))
-	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1))
-	ms := e.manifestsUnder(t, prefix)
-	require.Len(t, ms, 2)
-	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
-	v1, v2 := ms[0], ms[1]
-	require.Equal(t, v1.UploadID, v2.PreviousManifestID)
-	body := e.objectBody(t, manifest.UploadKey(prefix, v1.UploadID, manifest.ManifestFileNameGZ))
-	out, err := e.prune2614(t, prefix, v2.DatasetID)
-	t.Log(out)
-	require.NoError(t, err, out)
-	require.Equal(t, []string{v2.UploadID}, versionsUnder(t, e, prefix), "v2 compacted, v1 pruned")
-	// v1's manifest as the stopped prune left it, under its data's key.
-	e.storeAgain2697(t, prefix, v1.UploadID, body, k1)
-	require.NoError(t, e.sync(t, src, prefix, "--force", "--kms-key-id", k2))
-	ms = e.manifestsUnder(t, prefix)
-	require.Len(t, ms, 3)
-	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
-	v3 := ms[2]
-	require.Equal(t, v1.UploadID, ms[0].UploadID)
-	require.Equal(t, v2.DatasetID, v3.DatasetID)
-	require.Empty(t, v3.PreviousManifestID, "sync --force writes a full version")
-	data := manifest.OwnObjectKeys(ms[0], prefix)
-	require.NotEmpty(t, data)
+	for _, shards := range []bool{false, true} {
+		t.Run(fmt.Sprintf("listed under Shards[].ChunkKeys %v", shards), func(t *testing.T) {
+			e := newUploadEmulator(t) // KMS: skips without the emulator
+			k1, k2 := e.newKey(t), e.newKey(t)
+			prefix := fmt.Sprintf("kept-data-2657-%v", shards)
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"})
+			require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1))
+			touchFile(t, src, "c.txt", "cargoship-test 2657 c\n", time.Now().Add(-time.Hour))
+			require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1))
+			ms := e.manifestsUnder(t, prefix)
+			require.Len(t, ms, 2)
+			slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+			v1, v2 := ms[0], ms[1]
+			require.Equal(t, v1.UploadID, v2.PreviousManifestID)
+			body := e.objectBody(t, manifest.UploadKey(prefix, v1.UploadID, manifest.ManifestFileNameGZ))
+			if shards {
+				c := *v1
+				var keys []string
+				for _, f := range v1.Files {
+					if f.S3Key != "" {
+						keys = append(keys, f.S3Key)
+					}
+				}
+				require.NotEmpty(t, keys)
+				c.Shards = []manifest.ShardEntry{{ID: 0, Prefix: manifest.UploadKey("", v1.UploadID, "shard-0"),
+					ChunkCount: len(keys), ChunkKeys: keys}}
+				var err error
+				body, err = c.ToJSONCompressed()
+				require.NoError(t, err)
+			}
+			out, err := e.prune2614(t, prefix, v2.DatasetID)
+			t.Log(out)
+			require.NoError(t, err, out)
+			require.Equal(t, []string{v2.UploadID}, versionsUnder(t, e, prefix), "v2 compacted, v1 pruned")
+			// v1's manifest as the stopped prune left it, under its data's key.
+			e.storeAgain2697(t, prefix, v1.UploadID, body, k1)
+			require.NoError(t, e.sync(t, src, prefix, "--force", "--kms-key-id", k2))
+			ms = e.manifestsUnder(t, prefix)
+			require.Len(t, ms, 3)
+			slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+			v3 := ms[2]
+			require.Equal(t, v1.UploadID, ms[0].UploadID)
+			require.Equal(t, v2.DatasetID, v3.DatasetID)
+			require.Empty(t, v3.PreviousManifestID, "sync --force writes a full version")
+			if shards {
+				require.Len(t, ms[0].Shards, 1, "v1 lists its data under Shards[].ChunkKeys")
+				require.NotEmpty(t, ms[0].Shards[0].ChunkKeys)
+			}
+			data := manifest.OwnObjectKeys(ms[0], prefix)
+			require.NotEmpty(t, data)
 
-	out, err = e.prune2614(t, prefix, v3.DatasetID, "--keep-last", "2")
-	t.Log(out)
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "Pruned 1 version(s)")
-	want := []string{v2.UploadID, v3.UploadID}
-	slices.Sort(want)
-	assert.Equal(t, want, versionsUnder(t, e, prefix))
-	stored := e.keys(t, prefix)
-	for _, k := range data {
-		assert.Contains(t, stored, k, "v1's data, which compacted v2 names, is kept")
+			out, err = e.prune2614(t, prefix, v3.DatasetID, "--keep-last", "2")
+			t.Log(out)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Pruned 1 version(s)")
+			want := []string{v2.UploadID, v3.UploadID}
+			slices.Sort(want)
+			assert.Equal(t, want, versionsUnder(t, e, prefix))
+			stored := e.keys(t, prefix)
+			for _, k := range data {
+				assert.Contains(t, stored, k, "v1's data, which compacted v2 names, is kept")
+			}
+		})
 	}
 }
 

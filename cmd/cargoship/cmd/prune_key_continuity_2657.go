@@ -300,7 +300,12 @@ func removedUnshownWhy(err error) string {
 // deletes, those at a key in gone at their key or one a read finds them at
 // (the #2657 review, round 1, finding 3): data a version prune keeps names,
 // as one an earlier prune compacted and stopped before its deletes names
-// its pruned ancestors', is kept, and refuses nothing. m is unchanged.
+// its pruned ancestors', is kept, and refuses nothing. m is unchanged. Its
+// chunks' and files' keys are all the guard samples of a version's data
+// (namedObjectKeys, pinned by TestNewReadChain_SamplesOnlyChunkAndFileKeys):
+// what its Shards[].ChunkKeys, or a file's OriginalS3Key or RebalancedFrom,
+// records is HEADed by none, so the copy keeps them as they are (round 4,
+// finding 3).
 func deletedPart(m *manifest.Manifest, prefix string, gone map[string]bool) *manifest.Manifest {
 	at := manifest.NewObjectKeys(m, prefix)
 	deleted := func(k string) bool {
