@@ -777,9 +777,9 @@ uploads/<id>/, in either form, and its root under the prefix with its // or .
 or .. collapsed, where a direct upload before v0.52.0 stored its files, and a
 resume kept copies of them; one in another upload's root that upload's
 manifest doesn't name is outside them), by every key S3 stores it at: the key a
-manifest names, each other key restore reads it at, such as the key a release
-before #1637 read a chunk at, and the copy of a direct file
-(https://github.com/scttfrdmn/cargoship/issues/2770). A manifest planted under
+manifest names, and each other key restore reads it at, such as the key a
+release before #1637 read a chunk at. The copy of a direct file that a resume
+kept is judged on its own (https://github.com/scttfrdmn/cargoship/issues/2770). A manifest planted under
 the prefix by anyone who may write there can name any object of the bucket, and
 every lifecycle rule that selects the tag transitions or expires what carries
 it. Each such object that isn't provably the naming upload's is kept untagged
@@ -902,9 +902,7 @@ Examples:
 // #2770: by are the uploads whose manifests name key, and prior is its
 // PriorObjectKey (#1637), "" for none. located is where judgeTaggedOutside
 // found it, for one it judged, which tagDataObject tags it at, and kept why
-// it is not tagged at all, as it may not be the naming upload's. The #2777
-// review, round 3: copy is the key of a direct file's copy that a resume may
-// have kept (copyRoot), which judgeTaggedOutside judges with the file.
+// it is not tagged at all, as it may not be the naming upload's.
 type dataObject struct {
 	key          string
 	alts         []string
@@ -915,7 +913,6 @@ type dataObject struct {
 	nested       bool
 	by           []string
 	prior        string
-	copy         string
 	located      *locatedObject
 	kept         *keptObject
 }
@@ -987,9 +984,6 @@ func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObj
 			c, nested, ok := manifest.CleanedCopyKey(readPrefix, k)
 			if !ok || isManifestObjectKey(c) {
 				continue
-			}
-			if i, found := named[k]; found && c != k {
-				objects[i].copy = c
 			}
 			// The #2777 review, round 4, finding 1: every upload whose file
 			// it copies names it, not only the first read.

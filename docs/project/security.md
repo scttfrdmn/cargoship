@@ -825,8 +825,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   with its `//`, `.` or `..` collapsed, where a direct upload before v0.52.0
   stored its files; an object in another upload's root that its manifest
   doesn't name is outside them), by every key S3 stores it at: the
-  key a manifest names, each other key restore reads it at, and a direct
-  file's copy a resume kept. The worst of them decides, and no `uploads/`
+  key a manifest names, and each other key restore reads it at; a direct
+  file's copy a resume kept is judged as an object of its own, not with the
+  file. The worst of them decides, and no `uploads/`
   tree is listed to decide it, but each judged object costs a tag read (a
   `GET`) per other key of it outside the naming upload's roots. A key is
   taken as not stored only when S3 answers NotFound: one whose tags S3

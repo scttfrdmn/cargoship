@@ -195,8 +195,8 @@ type tagJudge struct {
 // prefix and bucket it records place: tag-existing tagged it, and a
 // lifecycle rule that selects the tag transitioned or expired it.
 //
-// Each object with a key, or the copy of a direct file (dataObject.copy),
-// outside those roots is located first, where tagDataObject then tags it
+// Each object with a key outside those roots is located first, where
+// tagDataObject then tags it
 // (dataObject.located), and judged by every key S3 stores it at (judge), the
 // worst deciding. One stored only inside them is tagged as before. One that
 // already carries the tag is judged as any other (the #2777 review, round 2,
@@ -227,7 +227,7 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 			continue
 		}
 		in := func(k string) bool { return inNamingRoots(roots, o, k) }
-		if !in(o.key) || slices.ContainsFunc(o.alts, func(k string) bool { return !in(k) }) || o.copy != "" && !in(o.copy) {
+		if !in(o.key) || slices.ContainsFunc(o.alts, func(k string) bool { return !in(k) }) {
 			idx = append(idx, i)
 		}
 	}
@@ -284,21 +284,22 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 // judge judges o, found at at, by every key S3 stores it at (the #2777
 // review, round 3): at, and each of its other keys, its key when it was
 // found at another, its pre-#1012 twin, its prior key and its rooted twin,
-// and, for a direct file, the copy a resume kept (dataObject.copy), outside
-// the roots of the uploads that name it, that a read of its tags finds
-// (storedAt). The worst decides (judgeKey): nil when it is tagged, else why
-// it is kept. Only at was judged, so a manifest that names an object stored
-// in its own root had it tagged though S3 stores it too in another
-// dataset's upload root, at another key a manifest names. No tree is
-// listed: what a tree's other roots hold decides nothing.
+// outside the roots of the uploads that name it, that a read of its tags
+// finds (storedAt). The worst decides (judgeKey): nil when it is tagged,
+// else why it is kept. Only at was judged, so a manifest that names an
+// object stored in its own root had it tagged though S3 stores it too in
+// another dataset's upload root, at another key a manifest names. No tree
+// is listed: what a tree's other roots hold decides nothing.
+//
+// Round 5, finding 2: a direct file's copy that a resume kept is no key of
+// the file's. The file is tagged only at its own key, and the copy is
+// judged as an object of its own (dataObject.copyRoot), so a file in its
+// own root was kept for its copy, and the copy named twice.
 func (j *tagJudge) judge(ctx context.Context, o dataObject, at string) *keptObject {
 	verdict, reason := j.judgeKey(ctx, o, at)
 	others := slices.Clone(o.alts)
 	if at != o.key {
 		others = append(others, o.key)
-	}
-	if o.copy != "" {
-		others = append(others, o.copy)
 	}
 	for _, key := range others {
 		if verdict == neverTag {
