@@ -31,15 +31,17 @@ Configuration file locations (searched in order):
   the search skips (name that with --file)
 
 --edit runs your editor on the file itself, and checks it once the editor
-exits. It refuses, and exits 1, when the file is in a directory others can
-create entries in, /tmp included, sticky or not, or is a link that leads into
-or through one: a link made there while the editor runs can send its save into
-another of your files. Move the file to a directory only you can write to and
-edit it there, or open it in your editor yourself. Only the directories of the
-file and of each link it leads through are checked, not those above them, and
-by their mode and owner, not their ACLs: macOS doesn't show an ACL entry in the
-mode at all, and Linux shows a named user's only through the group bits. On
-Windows none is checked.
+exits. It resolves the path as the system does, link by link, and refuses,
+and exits 1, when others can create entries, /tmp included, sticky or not, in
+the directory the file ends in, or in a directory that holds a link the path
+resolves through, the file's or a directory's: a link made or changed there
+while the editor runs can send its save into another of your files. Move the
+file to a directory only you can write to and edit it there, or open it in
+your editor yourself. Only those directories are checked: the directories that
+hold a link, and the one the file ends in, not those above them. They are
+checked by their mode and owner, not their ACLs: macOS doesn't show an ACL
+entry in the mode at all, and Linux shows a named user's only through the
+group bits. On Windows none is checked.
 
 Examples:
   # Generate example configuration file

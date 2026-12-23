@@ -347,10 +347,12 @@ func writeFileAtomicAs(path string, data []byte, mode fs.FileMode, prior os.File
 // in a directory others can create entries in, /tmp included, sticky or
 // not, a link made there while the editor runs can send its save into
 // another file of yours. #2765: so StartConfigEdit refuses a file in such
-// a directory (sharedDirReason), and a link to one, or through one: the
-// directory of each link in the chain, and of the file it ends at, is
-// judged (sharedEditDir, the #2791 review, round 1, finding 1). Only those
-// directories are judged, not those above them, and by their mode and
+// a directory (sharedDirReason), and a path that resolves through a link
+// in one: the path is resolved as the kernel resolves it, and each
+// directory that holds a link it resolves through, the file's or a
+// directory's, and the one the file ends in, is judged (sharedEditDir, the
+// #2791 review, rounds 1 and 2). Only those directories are judged, not
+// those above them, and by their mode and
 // owner, not their ACLs (finding 2): macOS doesn't show an ACL entry in the
 // mode at all, and Linux shows a named user's only through the group mask,
 // which the group check judges by the directory's group, not that user. On
@@ -399,10 +401,13 @@ func startConfigEdit(explicit, initial string, create func(path string, data []b
 		return nil, err
 	}
 	// #2765: before anything is created, or the editor runs.
-	if file, dir, why := sharedEditDir(path); why != "" {
+	if file, dir, link, why := sharedEditDir(path); why != "" {
 		where := path + " is in " + dir
-		if file != path {
-			where = fmt.Sprintf("%s is a link, and %s, where it leads, is in %s", path, file, dir)
+		switch {
+		case link:
+			where = fmt.Sprintf("%s resolves through the link %s, which is in %s", path, file, dir)
+		case file != path:
+			where = fmt.Sprintf("%s resolves to %s, which is in %s", path, file, dir)
 		}
 		return nil, fmt.Errorf("%w: %s, and %s. A link made there while your editor runs can send its "+
 			"save into another file of yours (https://github.com/scttfrdmn/cargoship/issues/2765). Move the file to "+
@@ -429,46 +434,100 @@ func startConfigEdit(explicit, initial string, create func(path string, data []b
 // as many as Linux's path resolution follows.
 const maxEditLinks = 40
 
-// sharedEditDir returns the first directory, of the path named and of each
-// link it leads through to the file the editor saves, that others can
-// create entries in (sharedDirReason), with the path in it and why; why is
-// "" for none (#2765).
+// sharedEditDir resolves path as the kernel does, component by component,
+// and returns the first directory that others can create entries in
+// (sharedDirReason) of those it judges: each that holds a link the path
+// resolves through, and the directory of the file it ends at, which the
+// editor saves into. file is the link or the file in that directory, link
+// whether it is a link, and why "" for none (#2765).
 //
 // The #2791 review, round 1, finding 1: only path's own directory was
-// judged, the link's, while the editor saves where the link leads. A link
-// in a directory only you can write to, ~/.cargoship.yaml, to a file in
-// /tmp passed; a link made at that file while the editor ran sent its save
-// into another file of yours. A relative link is followed from the
-// directory it is in, links in that directory's path resolved, as the
-// kernel follows it. A chain longer than maxEditLinks, or a link that can't
-// be read, is refused: where the editor saves can't be told.
-func sharedEditDir(path string) (file, dir, why string) {
-	p := path
-	for hops := 0; ; hops++ {
-		dir := filepath.Dir(p)
-		if why := sharedDirReason(dir); why != "" {
-			return p, dir, why
+// judged, the link's, while the editor saves where the link leads. Round 2:
+// a link the path resolves through as a directory, ~/cfg in
+// ~/cfg/cargoship.yaml, was followed by os.Stat unjudged, so another
+// user's link in /tmp it led through could be repointed while the editor
+// ran; and a relative target was cleaned lexically, so in
+// sub/../cargoship.yaml, sub a link to /tmp/d, the .. was taken in the
+// directory sub is in, not in /tmp/d's, where the kernel takes it. So the
+// path is resolved as the kernel resolves it: a ".." is taken in the
+// directory resolved so far, a link's target is resolved in its stead, its
+// directory judged first, and an entry that isn't there ends the
+// resolution, as nothing below it can be a link. A chain of more than
+// maxEditLinks links, or an entry or a link that can't be read, is refused:
+// where the editor saves can't be told. The directories above those it
+// judges are not judged.
+func sharedEditDir(path string) (file, dir string, link bool, why string) {
+	// Not filepath.Abs, which cleans the path lexically: a relative path is
+	// resolved from the working directory, whose path EvalSymlinks gives
+	// without links, so a ".." in it is the kernel's.
+	vol := filepath.VolumeName(path)
+	resolved := vol + string(filepath.Separator)
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err == nil {
+			wd, err = filepath.EvalSymlinks(wd)
 		}
-		li, err := os.Lstat(p)
-		if err != nil || li.Mode()&fs.ModeSymlink == 0 {
-			return "", "", ""
-		}
-		if hops == maxEditLinks {
-			return p, dir, fmt.Sprintf("CargoShip doesn't follow a chain of more than %d links to tell where your "+
-				"editor saves", maxEditLinks)
-		}
-		target, err := os.Readlink(p)
 		if err != nil {
-			return p, dir, fmt.Sprintf("CargoShip can't read the link to tell where your editor saves (%v)", err)
+			return path, ".", false, fmt.Sprintf("CargoShip can't tell where your editor saves it (%v)", err)
 		}
-		if !filepath.IsAbs(target) {
-			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-				dir = resolved
-			}
-			target = filepath.Join(dir, target)
-		}
-		p = target
+		vol, resolved = filepath.VolumeName(wd), wd
 	}
+	queue := pathComponents(path[len(filepath.VolumeName(path)):])
+	for hops := 0; len(queue) > 0; {
+		c := queue[0]
+		queue = queue[1:]
+		switch c {
+		case ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
+		}
+		next := filepath.Join(resolved, c)
+		li, err := os.Lstat(next)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			resolved = filepath.Join(append([]string{next}, queue...)...)
+			queue = nil
+		case err != nil:
+			return next, resolved, false, fmt.Sprintf("CargoShip can't tell where your editor saves it (%v)", err)
+		case li.Mode()&fs.ModeSymlink != 0:
+			if why := sharedDirReason(resolved); why != "" {
+				return next, resolved, true, why
+			}
+			if hops++; hops > maxEditLinks {
+				return next, resolved, true, fmt.Sprintf("CargoShip doesn't follow a chain of more than %d links to "+
+					"tell where your editor saves", maxEditLinks)
+			}
+			target, err := os.Readlink(next)
+			if err != nil {
+				return next, resolved, true, fmt.Sprintf("CargoShip can't read the link to tell where your editor "+
+					"saves (%v)", err)
+			}
+			if filepath.IsAbs(target) || filepath.VolumeName(target) != "" {
+				v := filepath.VolumeName(target)
+				if v == "" {
+					v = vol
+				}
+				resolved, target = v+string(filepath.Separator), target[len(filepath.VolumeName(target)):]
+			}
+			queue = append(pathComponents(target), queue...)
+		default:
+			resolved = next
+		}
+	}
+	if dir := filepath.Dir(resolved); dir != resolved {
+		if why := sharedDirReason(dir); why != "" {
+			return resolved, dir, false, why
+		}
+	}
+	return "", "", false, ""
+}
+
+// pathComponents returns the names in p, a path, in order, without the
+// empty ones its separators leave.
+func pathComponents(p string) []string {
+	return strings.FieldsFunc(p, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) })
 }
 
 // createConfigFile creates path, a config file that wasn't there when the

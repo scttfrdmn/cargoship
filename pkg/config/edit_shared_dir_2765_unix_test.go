@@ -129,7 +129,10 @@ func TestStartConfigEdit_RefusesALinkIntoASharedDirectory(t *testing.T) {
 	}
 	shared := func(t *testing.T) string {
 		t.Helper()
-		dir := t.TempDir()
+		// Without links, as the refusal names it: a TMPDIR under /var is
+		// under /private/var on macOS.
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
 		require.NoError(t, os.Chmod(dir, os.ModeSticky|0o777))
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 		return dir
@@ -185,8 +188,79 @@ func TestStartConfigEdit_RefusesALinkIntoASharedDirectory(t *testing.T) {
 			require.Error(t, err)
 			assert.Nil(t, e)
 			assert.True(t, errors.Is(err, ErrSharedConfigDir), "%v", err)
-			assert.ErrorContains(t, err, "is in "+refused+", and others can create entries in it")
-			assert.ErrorContains(t, err, path+" is a link")
+			assert.ErrorContains(t, err, "which is in "+refused+", and others can create entries in it")
+			assert.ErrorContains(t, err, path+" resolves to ")
 		})
 	}
+}
+
+// TestStartConfigEdit_ResolvesThePathAsTheKernelDoes pins the #2791 review,
+// round 2: a link the path resolves through as a directory was followed
+// unjudged (os.Stat), and a relative target's ".." taken lexically, so a
+// link in a shared directory went unseen. The path is resolved component by
+// component now, as the kernel resolves it: the directory holding each link
+// it resolves through is judged, and the one the file ends in.
+func TestStartConfigEdit_ResolvesThePathAsTheKernelDoes(t *testing.T) {
+	const body = "aws:\n  region: us-west-2\n"
+	private := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, 0o700))
+		return dir
+	}
+	shared := func(t *testing.T) string {
+		t.Helper()
+		// Without links, as the refusal names it: a TMPDIR under /var is
+		// under /private/var on macOS.
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		require.NoError(t, os.Chmod(dir, os.ModeSticky|0o777))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		return dir
+	}
+
+	t.Run("a link in a shared directory that a directory of the path leads through", func(t *testing.T) {
+		home, tmp, back := private(t), shared(t), private(t)
+		require.NoError(t, os.WriteFile(filepath.Join(back, "cargoship.yaml"), []byte(body), 0o600))
+		require.NoError(t, os.Symlink(back, filepath.Join(tmp, "x")))
+		require.NoError(t, os.Symlink(filepath.Join(tmp, "x"), filepath.Join(home, "cfg")))
+		path := filepath.Join(home, "cfg", "cargoship.yaml")
+		e, err := StartConfigEdit(path, "")
+		require.Error(t, err, "%+v", e)
+		assert.True(t, errors.Is(err, ErrSharedConfigDir), "%v", err)
+		assert.ErrorContains(t, err, path+" resolves through the link "+filepath.Join(tmp, "x")+", which is in "+tmp+
+			", and others can create entries in it")
+	})
+
+	t.Run("a .. after a link, taken in the link's target", func(t *testing.T) {
+		home, tmp := private(t), shared(t)
+		d := filepath.Join(tmp, "d")
+		require.NoError(t, os.Mkdir(d, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(tmp, "cargoship.yaml"), []byte(body), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(home, "cargoship.yaml"), []byte(body), 0o600))
+		require.NoError(t, os.Symlink(d, filepath.Join(home, "sub")))
+		rel := "sub" + string(filepath.Separator) + ".." + string(filepath.Separator) + "cargoship.yaml"
+		for _, path := range []string{filepath.Join(home, "sub") + string(filepath.Separator) + ".." +
+			string(filepath.Separator) + "cargoship.yaml", rel} {
+			if path == rel {
+				t.Chdir(home)
+			}
+			e, err := StartConfigEdit(path, "")
+			require.Error(t, err, "%s: the kernel opens %s: %+v", path, filepath.Join(tmp, "cargoship.yaml"), e)
+			assert.True(t, errors.Is(err, ErrSharedConfigDir), "%v", err)
+			assert.ErrorContains(t, err, "which is in "+tmp+", and others can create entries in it")
+		}
+	})
+
+	t.Run("a dotfiles link, both directories private", func(t *testing.T) {
+		home := private(t)
+		dotfiles := filepath.Join(home, "dotfiles")
+		require.NoError(t, os.Mkdir(dotfiles, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dotfiles, "cargoship.yaml"), []byte(body), 0o600))
+		path := filepath.Join(home, ".cargoship.yaml")
+		require.NoError(t, os.Symlink(filepath.Join("dotfiles", "cargoship.yaml"), path))
+		e, err := StartConfigEdit(path, "")
+		require.NoError(t, err)
+		assert.Equal(t, path, e.Path)
+	})
 }
