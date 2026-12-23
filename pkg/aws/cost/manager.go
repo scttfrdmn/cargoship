@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
@@ -132,7 +132,7 @@ func newStoreForSpec(ctx context.Context, spec string, awsCfg aws.Config) (Budge
 	if !isS3 {
 		return localStore{path: spec}, nil
 	}
-	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(os.Stderr), config.WithoutChecksumSkipLogs)
+	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(termsafe.Stderr()), config.WithoutChecksumSkipLogs)
 	// Mirror to a local file of the location's own, so `budget status` still
 	// works offline (#1776). With no data directory there is none, as there
 	// was none before, when the default file couldn't be found either.

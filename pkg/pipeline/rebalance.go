@@ -23,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -904,41 +905,41 @@ func analyzeFinalBalance(ctx context.Context, m *manifest.Manifest, result *Reba
 
 // PrintShardBalance prints a human-readable summary of shard balance
 func PrintShardBalance(balance *ShardBalance) {
-	fmt.Printf("\n📊 Shard Balance Analysis\n")
-	fmt.Printf("═════════════════════════════════════════════\n\n")
+	termsafe.Printf("\n📊 Shard Balance Analysis\n")
+	termsafe.Printf("═════════════════════════════════════════════\n\n")
 
-	fmt.Printf("Total Size:     %.2f GB\n", float64(balance.TotalSize)/(1024*1024*1024))
-	fmt.Printf("Average Size:   %.2f GB per shard\n", balance.AverageSize/(1024*1024*1024))
-	fmt.Printf("Max Size:       %.2f GB\n", float64(balance.MaxSize)/(1024*1024*1024))
-	fmt.Printf("Min Size:       %.2f GB\n", float64(balance.MinSize)/(1024*1024*1024))
-	fmt.Printf("Imbalance:      %.2fx (max/avg ratio)\n", balance.ImbalanceRatio)
-	fmt.Printf("Status:         ")
+	termsafe.Printf("Total Size:     %.2f GB\n", float64(balance.TotalSize)/(1024*1024*1024))
+	termsafe.Printf("Average Size:   %.2f GB per shard\n", balance.AverageSize/(1024*1024*1024))
+	termsafe.Printf("Max Size:       %.2f GB\n", float64(balance.MaxSize)/(1024*1024*1024))
+	termsafe.Printf("Min Size:       %.2f GB\n", float64(balance.MinSize)/(1024*1024*1024))
+	termsafe.Printf("Imbalance:      %.2fx (max/avg ratio)\n", balance.ImbalanceRatio)
+	termsafe.Printf("Status:         ")
 
 	// The review of #2665, round 6, nit: the counts leave out the entries
 	// whose upload can't be told, so they can't say whether the shards are
 	// balanced.
 	switch {
 	case balance.UnattributedEntries > 0:
-		fmt.Printf("❔ UNKNOWN: the counts leave out %d entries whose upload can't be told (below)\n",
+		termsafe.Printf("❔ UNKNOWN: the counts leave out %d entries whose upload can't be told (below)\n",
 			balance.UnattributedEntries)
 	case balance.IsBalanced:
-		fmt.Printf("✅ BALANCED\n")
+		termsafe.Printf("✅ BALANCED\n")
 	default:
-		fmt.Printf("⚠️  IMBALANCED\n")
+		termsafe.Printf("⚠️  IMBALANCED\n")
 	}
 
-	fmt.Printf("\n💡 %s\n\n", balance.Recommendation)
+	termsafe.Printf("\n💡 %s\n\n", balance.Recommendation)
 	if note := balance.OtherUploadsNote(); note != "" {
-		fmt.Printf("🔗 %s\n\n", note)
+		termsafe.Printf("🔗 %s\n\n", note)
 	}
 	if note := balance.UnattributedNote(); note != "" {
-		fmt.Printf("⛔ %s\n\n", note)
+		termsafe.Printf("⛔ %s\n\n", note)
 	}
 
-	fmt.Printf("Per-Shard Breakdown:\n")
-	fmt.Printf("─────────────────────────────────────────────\n")
-	fmt.Printf("%-8s %-12s %-10s %-8s %s\n", "Shard", "Size (GB)", "Files", "Ratio", "Status")
-	fmt.Printf("─────────────────────────────────────────────\n")
+	termsafe.Printf("Per-Shard Breakdown:\n")
+	termsafe.Printf("─────────────────────────────────────────────\n")
+	termsafe.Printf("%-8s %-12s %-10s %-8s %s\n", "Shard", "Size (GB)", "Files", "Ratio", "Status")
+	termsafe.Printf("─────────────────────────────────────────────\n")
 
 	for _, stat := range balance.ShardStats {
 		var statusIcon string
@@ -951,7 +952,7 @@ func PrintShardBalance(balance *ShardBalance) {
 			statusIcon = "✓ "
 		}
 
-		fmt.Printf("%-8d %-12.2f %-10d %-8.2fx %s%s\n",
+		termsafe.Printf("%-8d %-12.2f %-10d %-8.2fx %s%s\n",
 			stat.ShardID,
 			float64(stat.UncompressedSize)/(1024*1024*1024),
 			stat.FileCount,
@@ -961,7 +962,7 @@ func PrintShardBalance(balance *ShardBalance) {
 		)
 	}
 
-	fmt.Printf("─────────────────────────────────────────────\n\n")
+	termsafe.Printf("─────────────────────────────────────────────\n\n")
 }
 
 // chunkKeys returns where m's chunks are (manifest.ObjectKeys), as restore

@@ -13,6 +13,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -217,17 +218,17 @@ Examples:
 
 			// Display migration start
 			if !quiet {
-				fmt.Println("🚢 CargoShip Migration")
-				fmt.Println("====================")
-				fmt.Printf("Source:      %s\n", sourceArchive)
-				fmt.Printf("Destination: %s\n", destination)
-				fmt.Printf("Shards:      %d\n", shardCount)
+				termsafe.Println("🚢 CargoShip Migration")
+				termsafe.Println("====================")
+				termsafe.Printf("Source:      %s\n", sourceArchive)
+				termsafe.Printf("Destination: %s\n", destination)
+				termsafe.Printf("Shards:      %d\n", shardCount)
 				if req.CompressionLevel != 0 {
-					fmt.Printf("Compression: zstd level %d\n", req.CompressionLevel)
+					termsafe.Printf("Compression: zstd level %d\n", req.CompressionLevel)
 				} else {
-					fmt.Println("Compression: zstd, content-aware level per chunk")
+					termsafe.Println("Compression: zstd, content-aware level per chunk")
 				}
-				fmt.Println()
+				termsafe.Println()
 			}
 
 			// Perform migration. #2314: SIGINT or SIGTERM stops it as it stops
@@ -452,9 +453,9 @@ func warnMigrateSignal(w io.Writer, sig os.Signal, result *migration.MigrateResu
 // commandCalculator (#1443), so a price taken from the built-in table says so
 // on stderr.
 func handleDryRun(ctx context.Context, stderr io.Writer, s3Client *s3.Client, req *migration.MigrateRequest) error {
-	fmt.Println("🔍 Dry Run Mode - Estimating Migration")
-	fmt.Println("======================================")
-	fmt.Println()
+	termsafe.Println("🔍 Dry Run Mode - Estimating Migration")
+	termsafe.Println("======================================")
+	termsafe.Println()
 
 	// Parse source to get location
 	source, err := migration.ParseS3URL(req.SourceArchive)
@@ -476,153 +477,155 @@ func handleDryRun(ctx context.Context, stderr io.Writer, s3Client *s3.Client, re
 	}
 
 	// Display estimate
-	fmt.Printf("📦 Source Archive\n")
-	fmt.Printf("  Size: %s (compressed)\n", humanize.Bytes(uint64(estimate.SourceArchiveSize)))
-	fmt.Printf("  Estimated Uncompressed: %s\n", humanize.Bytes(uint64(estimate.EstimatedUncompressedSize)))
-	fmt.Println()
+	termsafe.Printf("📦 Source Archive\n")
+	termsafe.Printf("  Size: %s (compressed)\n", humanize.Bytes(uint64(estimate.SourceArchiveSize)))
+	termsafe.Printf("  Estimated Uncompressed: %s\n", humanize.Bytes(uint64(estimate.EstimatedUncompressedSize)))
+	termsafe.Println()
 
-	fmt.Printf("💾 Disk Space\n")
-	fmt.Printf("  Required: %s\n", humanize.Bytes(uint64(estimate.TempDiskSpaceRequired)))
+	termsafe.Printf("💾 Disk Space\n")
+	termsafe.Printf("  Required: %s\n", humanize.Bytes(uint64(estimate.TempDiskSpaceRequired)))
 	// The #2800 review: a filesystem with no size, or whose free space can't
 	// be read, has no free space to show (the reason is among the warnings).
 	switch {
 	case estimate.DiskSpaceUnknown != "" && estimate.CanProceed:
-		fmt.Printf("  Available: unknown\n")
-		fmt.Printf("  Status: ⚠️  Unknown, extracted with no byte limit\n")
+		termsafe.Printf("  Available: unknown\n")
+		termsafe.Printf("  Status: ⚠️  Unknown, extracted with no byte limit\n")
 	case estimate.DiskSpaceUnknown != "":
-		fmt.Printf("  Available: can't be read\n")
-		fmt.Printf("  Status: ❌ Unknown\n")
+		termsafe.Printf("  Available: can't be read\n")
+		termsafe.Printf("  Status: ❌ Unknown\n")
 	case estimate.AvailableDiskSpace >= estimate.TempDiskSpaceRequired:
-		fmt.Printf("  Available: %s\n", humanize.Bytes(uint64(estimate.AvailableDiskSpace)))
-		fmt.Printf("  Status: ✅ Sufficient\n")
+		termsafe.Printf("  Available: %s\n", humanize.Bytes(uint64(estimate.AvailableDiskSpace)))
+		termsafe.Printf("  Status: ✅ Sufficient\n")
 	default:
-		fmt.Printf("  Available: %s\n", humanize.Bytes(uint64(estimate.AvailableDiskSpace)))
-		fmt.Printf("  Status: ❌ Insufficient\n")
+		termsafe.Printf("  Available: %s\n", humanize.Bytes(uint64(estimate.AvailableDiskSpace)))
+		termsafe.Printf("  Status: ❌ Insufficient\n")
 	}
-	fmt.Println()
+	termsafe.Println()
 
-	fmt.Printf("🔧 Sharding\n")
-	fmt.Printf("  Shards: %d\n", estimate.EstimatedShards)
-	fmt.Printf("  Estimated Chunks: ~%d\n", estimate.EstimatedChunks)
-	fmt.Println()
+	termsafe.Printf("🔧 Sharding\n")
+	termsafe.Printf("  Shards: %d\n", estimate.EstimatedShards)
+	termsafe.Printf("  Estimated Chunks: ~%d\n", estimate.EstimatedChunks)
+	termsafe.Println()
 
-	fmt.Printf("💰 Estimated Costs\n")
-	fmt.Printf("  Storage class: %s\n", estimate.StorageClass)
-	fmt.Printf("  Prices: %s\n", priceSourceSummary(calc.PriceSources()))
+	termsafe.Printf("💰 Estimated Costs\n")
+	termsafe.Printf("  Storage class: %s\n", estimate.StorageClass)
+	termsafe.Printf("  Prices: %s\n", priceSourceSummary(calc.PriceSources()))
 	if contractConfigured() {
-		fmt.Printf("  Net of your contract pricing (cost_control.pricing)\n")
+		termsafe.Printf("  Net of your contract pricing (cost_control.pricing)\n")
 	}
-	fmt.Printf("  Download: $%.4f\n", estimate.EstimatedDownloadCost)
-	fmt.Printf("  Upload: $%.4f\n", estimate.EstimatedUploadCost)
-	fmt.Printf("  Storage (monthly): $%.4f\n", estimate.EstimatedStorageCost)
-	fmt.Printf("  Total (one-time): $%.4f\n", estimate.EstimatedDownloadCost+estimate.EstimatedUploadCost)
-	fmt.Println()
+	termsafe.Printf("  Download: $%.4f\n", estimate.EstimatedDownloadCost)
+	termsafe.Printf("  Upload: $%.4f\n", estimate.EstimatedUploadCost)
+	termsafe.Printf("  Storage (monthly): $%.4f\n", estimate.EstimatedStorageCost)
+	termsafe.Printf("  Total (one-time): $%.4f\n", estimate.EstimatedDownloadCost+estimate.EstimatedUploadCost)
+	termsafe.Println()
 
-	fmt.Printf("⏱️  Estimated Duration\n")
-	fmt.Printf("  Time: %v\n", estimate.EstimatedDuration.Round(time.Second))
-	fmt.Println()
+	termsafe.Printf("⏱️  Estimated Duration\n")
+	termsafe.Printf("  Time: %v\n", estimate.EstimatedDuration.Round(time.Second))
+	termsafe.Println()
 
 	// Display warnings
 	if len(estimate.Warnings) > 0 {
-		fmt.Println("⚠️  Warnings:")
+		termsafe.Println("⚠️  Warnings:")
 		for _, warning := range estimate.Warnings {
-			fmt.Printf("  • %s\n", warning)
+			termsafe.Printf("  • %s\n", warning)
 		}
-		fmt.Println()
+		termsafe.Println()
 	}
 
 	// Display conclusion
 	if estimate.CanProceed {
-		fmt.Println("✅ Migration can proceed")
-		fmt.Println("\nRun without --dry-run to perform the migration")
+		termsafe.Println("✅ Migration can proceed")
+		termsafe.Println("\nRun without --dry-run to perform the migration")
 	} else {
-		fmt.Println("❌ Migration cannot proceed")
-		fmt.Println("\nResolve the issues above before attempting migration")
+		termsafe.Println("❌ Migration cannot proceed")
+		termsafe.Println("\nResolve the issues above before attempting migration")
 		return fmt.Errorf("migration cannot proceed")
 	}
 
 	return nil
 }
 
-// displayProgress displays migration progress
+// displayProgress displays migration progress. Each line starts with \r,
+// which redraws it, so it is written to rawStdout, with the migrator's
+// message made terminal-safe (#2815).
 func displayProgress(update migration.ProgressUpdate) {
 	switch update.Phase {
 	case migration.PhaseValidation:
-		fmt.Printf("\r🔍 %s...                           ", update.Message)
+		_, _ = fmt.Fprintf(rawStdout(), "\r🔍 %s...                           ", termsafe.String(update.Message))
 
 	case migration.PhaseExtraction:
 		if update.BytesProcessed > 0 {
 			throughput := update.ThroughputBytesPerSec / (1024 * 1024) // MB/s
-			fmt.Printf("\r📥 Extracting: %s | %s | %.1f MB/s     ",
+			_, _ = fmt.Fprintf(rawStdout(), "\r📥 Extracting: %s | %s | %.1f MB/s     ",
 				humanize.Comma(update.FilesProcessed),
 				humanize.Bytes(uint64(update.BytesProcessed)),
 				throughput)
 		} else {
-			fmt.Printf("\r📥 %s...                           ", update.Message)
+			_, _ = fmt.Fprintf(rawStdout(), "\r📥 %s...                           ", termsafe.String(update.Message))
 		}
 
 	case migration.PhaseUpload:
 		if update.TotalBytes > 0 {
 			percent := float64(update.BytesProcessed) / float64(update.TotalBytes) * 100
 			throughput := update.ThroughputBytesPerSec / (1024 * 1024) // MB/s
-			fmt.Printf("\r📤 Uploading: %.1f%% | %s / %s | %.1f MB/s     ",
+			_, _ = fmt.Fprintf(rawStdout(), "\r📤 Uploading: %.1f%% | %s / %s | %.1f MB/s     ",
 				percent,
 				humanize.Bytes(uint64(update.BytesProcessed)),
 				humanize.Bytes(uint64(update.TotalBytes)),
 				throughput)
 		} else {
-			fmt.Printf("\r📤 %s...                           ", update.Message)
+			_, _ = fmt.Fprintf(rawStdout(), "\r📤 %s...                           ", termsafe.String(update.Message))
 		}
 
 	case migration.PhaseCleanup:
-		fmt.Printf("\r🧹 %s...                           ", update.Message)
+		_, _ = fmt.Fprintf(rawStdout(), "\r🧹 %s...                           ", termsafe.String(update.Message))
 
 	case migration.PhaseComplete:
 		// #1045: no checkmark here. The migrator reports this phase whether or
 		// not the migration succeeded; displayResult gives the verdict.
-		fmt.Printf("\r%s                              \n", update.Message)
+		_, _ = fmt.Fprintf(rawStdout(), "\r%s                              \n", termsafe.String(update.Message))
 	}
 }
 
 // displayResult displays the migration result
 func displayResult(result *migration.MigrateResult, sourceArchive, destination string) {
-	fmt.Println()
+	termsafe.Println()
 	// #1045: this printed "Migration Complete!" before Success was checked.
 	if result.Success {
-		fmt.Println("✅ Migration Complete!")
-		fmt.Println("=====================")
+		termsafe.Println("✅ Migration Complete!")
+		termsafe.Println("=====================")
 	} else {
-		fmt.Println("⚠️  Migration incomplete")
-		fmt.Println("========================")
+		termsafe.Println("⚠️  Migration incomplete")
+		termsafe.Println("========================")
 	}
-	fmt.Println()
+	termsafe.Println()
 
-	fmt.Printf("📊 Summary\n")
-	fmt.Printf("  Files Migrated:    %s\n", humanize.Comma(result.FilesUploaded))
-	fmt.Printf("  Data Size:         %s (uncompressed)\n", humanize.Bytes(uint64(result.BytesUploaded)))
-	fmt.Printf("  Shards Created:    %d\n", result.ShardsCreated)
-	fmt.Printf("  Chunks Created:    %s\n", humanize.Comma(int64(result.ChunksCreated)))
+	termsafe.Printf("📊 Summary\n")
+	termsafe.Printf("  Files Migrated:    %s\n", humanize.Comma(result.FilesUploaded))
+	termsafe.Printf("  Data Size:         %s (uncompressed)\n", humanize.Bytes(uint64(result.BytesUploaded)))
+	termsafe.Printf("  Shards Created:    %d\n", result.ShardsCreated)
+	termsafe.Printf("  Chunks Created:    %s\n", humanize.Comma(int64(result.ChunksCreated)))
 	if result.CompressionRatio > 0 {
-		fmt.Printf("  Compression Ratio: %.2fx\n", result.CompressionRatio)
+		termsafe.Printf("  Compression Ratio: %.2fx\n", result.CompressionRatio)
 	}
-	fmt.Printf("  Duration:          %v\n", result.Duration.Round(time.Second))
-	fmt.Printf("    • Extraction:    %v\n", result.ExtractionTime.Round(time.Second))
-	fmt.Printf("    • Upload:        %v\n", result.UploadTime.Round(time.Second))
-	fmt.Println()
+	termsafe.Printf("  Duration:          %v\n", result.Duration.Round(time.Second))
+	termsafe.Printf("    • Extraction:    %v\n", result.ExtractionTime.Round(time.Second))
+	termsafe.Printf("    • Upload:        %v\n", result.UploadTime.Round(time.Second))
+	termsafe.Println()
 
-	fmt.Printf("📍 Original Archive\n")
-	fmt.Printf("  Location: %s\n", sourceArchive)
+	termsafe.Printf("📍 Original Archive\n")
+	termsafe.Printf("  Location: %s\n", sourceArchive)
 	if result.OriginalArchiveDeleted {
-		fmt.Printf("  Status:   🗑️  Deleted\n")
+		termsafe.Printf("  Status:   🗑️  Deleted\n")
 	} else if result.OriginalDeleteRefused != "" {
 		// #911: --delete-original was asked for, but deleting would lose data.
-		fmt.Printf("  Status:   ⛔ Kept, NOT deleted: %s\n", result.OriginalDeleteRefused)
+		termsafe.Printf("  Status:   ⛔ Kept, NOT deleted: %s\n", result.OriginalDeleteRefused)
 	} else {
-		fmt.Printf("  Status:   ⚠️  Preserved (use --delete-original to remove)\n")
+		termsafe.Printf("  Status:   ⚠️  Preserved (use --delete-original to remove)\n")
 	}
-	fmt.Println()
+	termsafe.Println()
 
-	fmt.Printf("📍 New Upload\n")
+	termsafe.Printf("📍 New Upload\n")
 	// The upload's URL, the form verify, list and download take. The next
 	// steps used to pass the manifest object's URL, which they parse as upload
 	// ID "<id>/manifest.json.gz".
@@ -630,18 +633,18 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	if parsedDest, err := migration.ParseS3URL(destination); err == nil {
 		upload = "s3://" + parsedDest.Bucket + "/" + manifest.UploadsPrefix(parsedDest.Key) + result.UploadID
 	}
-	fmt.Printf("  Location: %s\n", upload)
-	fmt.Printf("  Manifest: %s\n", result.ManifestLocation)
-	fmt.Printf("  Shards:   %s\n", shardsLine(result.ShardIDs))
-	fmt.Println()
+	termsafe.Printf("  Location: %s\n", upload)
+	termsafe.Printf("  Manifest: %s\n", result.ManifestLocation)
+	termsafe.Printf("  Shards:   %s\n", shardsLine(result.ShardIDs))
+	termsafe.Println()
 
 	// Note: Temp directory cleanup is handled by the migrator based on --keep-temp flag
 
-	fmt.Printf("💡 Next Steps\n")
-	fmt.Printf("  • Verify migration: cargoship verify %s --deep\n", shellArg(upload)) // #1449: reads the data
-	fmt.Printf("  • List files:       cargoship list %s\n", shellArg(upload))
-	fmt.Printf("  • Download files:   cargoship download %s ./restored\n", shellArg(upload))
-	fmt.Println()
+	termsafe.Printf("💡 Next Steps\n")
+	termsafe.Printf("  • Verify migration: cargoship verify %s --deep\n", shellArg(upload)) // #1449: reads the data
+	termsafe.Printf("  • List files:       cargoship list %s\n", shellArg(upload))
+	termsafe.Printf("  • Download files:   cargoship download %s ./restored\n", shellArg(upload))
+	termsafe.Println()
 }
 
 // shardsLine is migrate's report of ids, the shards the new upload's chunks

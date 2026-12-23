@@ -84,6 +84,12 @@ jobs:
       - name: Check no simulated/roadmap packages reach the CLI
         run: bash scripts/ci/check-no-dead-imports.sh
 
+      # Output-boundary guard (#2815): what the CLI prints goes through a
+      # command's writers or termsafe.Stdout/Stderr, which escape what a
+      # terminal acts on, never to os.Stdout or os.Stderr itself.
+      - name: Check no raw prints to os.Stdout or os.Stderr
+        run: bash scripts/ci/check-raw-output.sh
+
       # Capability-verification guard: every evidence token in the capability
       # matrix (docs/project/verification.md) must resolve to a real test/guard/
       # command/report, and invocations of removed commands must not reappear in

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/aws/smithy-go/middleware"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -142,7 +142,7 @@ func (p *Pipeline) sweepResumed(ctx context.Context, m *manifest.Manifest) {
 	switch {
 	case !ok:
 	case ctx.Err() != nil:
-		fmt.Fprintf(os.Stderr, "⚠️  Interrupted before it looked under upload %s for objects a stopped run left there that "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Interrupted before it looked under upload %s for objects a stopped run left there that "+
 			"no manifest names. The upload is complete; any such object stays billed until `cargoship delete` removes "+
 			"the upload\n", p.config.UploadID)
 	default:
@@ -566,7 +566,7 @@ func (p *Pipeline) keptRecent(recent []sweptObject, cutoff time.Time, where stri
 	if len(recent) == 1 {
 		them, stays, they = "it", "It stays", "it"
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) %s: S3 dates %s from %s on, the second this resume started by S3's "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept %d %s (%s) %s: S3 dates %s from %s on, the second this resume started by S3's "+
 		"clock, or gives %s no date, so %s may be a run's that started meanwhile. %s billed until `cargoship delete` "+
 		"removes the upload; the budget counts %s, as it counts an object the resume couldn't delete: %s\n",
 		len(recent), plural(len(recent), "object", "objects"), sweptBytes(bytes), where, them,
@@ -796,7 +796,7 @@ func (p *Pipeline) cleanedLeft(ctx context.Context, client s3.ListObjectsV2APICl
 	switch {
 	case err == nil:
 	case len(unchecked) == 0:
-		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s, where a direct upload before v0.52.0 stored this upload's "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not list s3://%s/%s, where a direct upload before v0.52.0 stored this upload's "+
 			"files, to %s what a stopped %s left there: %v. Any file such a %s stored there that no manifest names stays "+
 			"billed, and the budget doesn't count it\n", b, root, to, who, err, who)
 	default:
@@ -808,7 +808,7 @@ func (p *Pipeline) cleanedLeft(ctx context.Context, client s3.ListObjectsV2APICl
 		if len(sharedLeft) == 1 {
 			has, them, files, is = "it has", "it", "file", "it is a second copy"
 		}
-		fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) %s: %s the key, its slashes collapsed, of a file this upload "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept %d %s (%s) %s: %s the key, its slashes collapsed, of a file this upload "+
 			"stores in s3://%s/%s, and a store can hold the two keys as one object, so deleting %s could delete this "+
 			"upload's %s. S3 holds two objects: there %s, billed, which you can delete. The budget counts %s, as it "+
 			"counts an object the resume couldn't delete: %s\n", len(sharedLeft), plural(len(sharedLeft), "file", "files"),
@@ -831,7 +831,7 @@ func (p *Pipeline) keptUnchecked(unchecked []sweptObject, err error, where, one,
 	if len(unchecked) == 1 {
 		they, are, stays, them = "it", "is", "It stays", "it"
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) %s: the resume couldn't check whether an upload's manifest is stored in "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept %d %s (%s) %s: the resume couldn't check whether an upload's manifest is stored in "+
 		"a root %s %s in (%v), so %s may be that upload's. %s billed; the budget counts %s, as it counts an object the "+
 		"resume couldn't delete: %s\n", len(unchecked), plural(len(unchecked), one, many), sweptBytes(bytes), where, they,
 		are, err, they, stays, them, keys)
@@ -871,7 +871,7 @@ func (p *Pipeline) keptNested(nested []sweptObject, where, one, many string) {
 	if len(nested) == 1 {
 		each, they, file, stays, them = "it is", "it", "file", "It stays", "it"
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) %s: %s in an upload root below this upload's that holds no manifest. "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept %d %s (%s) %s: %s in an upload root below this upload's that holds no manifest. "+
 		"An upload stored at a prefix inside this upload's files/ stores its objects in such a root when its manifest "+
 		"is under another spelling of that prefix, which S3 keys apart, as x//y is of x/y, so %s may be that upload's. "+
 		"Or %s may be this upload's own: a stopped run's %s from under a source directory named uploads/, as in "+
@@ -897,7 +897,7 @@ func (p *Pipeline) keptHeld(held []sweptObject, root, where string) {
 	if len(held) == 1 {
 		each, they, stays, them = "it is", "it is", "It stays", "it"
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) %s: %s in an upload root that holds an object named like a manifest, "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept %d %s (%s) %s: %s in an upload root that holds an object named like a manifest, "+
 		"s3://%s/%s, which may be another upload's, and no name tells whether %s this upload's files or that upload's. "+
 		"Find out whose they are before you remove anything there. %s billed; the budget counts %s, as it counts an "+
 		"object the resume couldn't delete, which errs high if they are that upload's: %s\n", len(held),
@@ -944,7 +944,7 @@ func (p *Pipeline) ownWhere(roots []string, who string) string {
 func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []string, cutoff time.Time,
 	listed sweepListing, keep, stored map[string]bool) (legacy []sweptObject) {
 	if listed.err != nil {
-		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to remove what a stopped run left there: %v. Any "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not list s3://%s/%s to remove what a stopped run left there: %v. Any "+
 			"object such a run stored there that no manifest names stays billed, and the budget doesn't count it\n",
 			p.config.S3Bucket, listed.failed, listed.err)
 	}
@@ -991,7 +991,7 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []st
 			if err != nil {
 				reason = manifest.DeleteCause(err).Error()
 			}
-			fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, which a stopped run stored and no manifest names: "+
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not delete s3://%s/%s, which a stopped run stored and no manifest names: "+
 				"%s. It may still be stored and billed until you delete it; the budget counts it\n",
 				p.config.S3Bucket, o.key, reason)
 			p.noteUndeletedIn(o.class, ClassTotal{Bytes: o.bytes, Stored: o.bytes, Objects: 1})
@@ -1024,7 +1024,7 @@ func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2API
 	base := roots[0]
 	partials := listed.partials
 	if listed.err != nil {
-		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to find what a stopped cycle left there: %v. Any "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not list s3://%s/%s to find what a stopped cycle left there: %v. Any "+
 			"object such a cycle stored there that no manifest names stays billed, and the budget doesn't count it; "+
 			"so does the upload's partial manifest, which this writer's role can't delete\n", p.config.S3Bucket,
 			listed.failed, listed.err)
@@ -1090,7 +1090,7 @@ func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2API
 	if len(partials)+shown == 1 {
 		stays, them = "It stays", "it"
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  This writer's role can't delete, by design, what upload %s leaves under s3://%s/%s: %s. "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  This writer's role can't delete, by design, what upload %s leaves under s3://%s/%s: %s. "+
 		"%s billed; a role with s3:DeleteObject can delete %s: %s%s\n", p.config.UploadID, p.config.S3Bucket, base,
 		strings.Join(what, ", and "), stays, them, strings.Join(keys, ", "), more)
 }
@@ -1134,7 +1134,7 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 			page, err := pages.NextPage(ctx)
 			if err != nil {
 				if !warned {
-					fmt.Fprintf(os.Stderr, "⚠️  Could not list the multipart uploads under s3://%s/%s to abort those a "+
+					_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not list the multipart uploads under s3://%s/%s to abort those a "+
 						"stopped run left open: %v. S3 bills the parts of any such upload until it is aborted, and the "+
 						"budget doesn't count them\n", p.config.S3Bucket, base, err)
 					warned = true
@@ -1205,26 +1205,26 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 		case gone:
 			continue // completed or aborted since it was listed
 		case err != nil:
-			fmt.Fprintf(os.Stderr, "⚠️  Left the multipart upload of s3://%s/%s, which a stopped run may have left "+
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Left the multipart upload of s3://%s/%s, which a stopped run may have left "+
 				"open: its parts can't be listed (%v). S3 bills them until it is aborted, and the budget doesn't count "+
 				"them\n", p.config.S3Bucket, key, err)
 			continue
 		case why[aws.ToString(u.UploadId)] != nil:
-			fmt.Fprintf(os.Stderr, "⚠️  Left the multipart upload of s3://%s/%s, which a stopped run may have left "+
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Left the multipart upload of s3://%s/%s, which a stopped run may have left "+
 				"open: the resume couldn't check whether an upload's manifest is stored in a root it is in (%v), so it "+
 				"may be that upload's. S3 bills its parts until it is aborted; the budget counts them\n",
 				p.config.S3Bucket, key, why[aws.ToString(u.UploadId)])
 			p.noteUndeletedIn(types.StorageClass(u.StorageClass), openParts(bytes))
 			continue
 		case heldIn[aws.ToString(u.UploadId)] != "":
-			fmt.Fprintf(os.Stderr, "⚠️  Left the multipart upload of s3://%s/%s, which a stopped run may have left "+
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Left the multipart upload of s3://%s/%s, which a stopped run may have left "+
 				"open: it is in an upload root that holds an object named like a manifest, s3://%s/%s, which may be "+
 				"another upload's, and no name tells whose it is. S3 bills its parts until it is aborted; the budget "+
 				"counts them\n", p.config.S3Bucket, key, p.config.S3Bucket, heldIn[aws.ToString(u.UploadId)])
 			p.noteUndeletedIn(types.StorageClass(u.StorageClass), openParts(bytes))
 			continue
 		case recent[aws.ToString(u.UploadId)]:
-			fmt.Fprintf(os.Stderr, "⚠️  Left the multipart upload of s3://%s/%s: S3 dates its start from %s on, the "+
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Left the multipart upload of s3://%s/%s: S3 dates its start from %s on, the "+
 				"second this resume started by S3's clock, or gives it no date, so a run that started meanwhile may be "+
 				"storing it. If none is, S3 bills its parts until it is aborted (`cargoship delete` aborts one quiet "+
 				"for %s); the budget counts them\n", p.config.S3Bucket, key, cutoff.UTC().Format(time.RFC3339),
@@ -1236,7 +1236,7 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 			if ago < 0 {
 				ago = 0
 			}
-			fmt.Fprintf(os.Stderr, "⚠️  Left the multipart upload of s3://%s/%s: it received a part %s ago, so a run "+
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Left the multipart upload of s3://%s/%s: it received a part %s ago, so a run "+
 				"may still be storing it. If none is, S3 bills its parts until it is aborted (`cargoship delete` "+
 				"aborts one quiet for %s); the budget counts them\n", p.config.S3Bucket, key,
 				ago.Round(time.Second), sweepQuietPeriod)
@@ -1252,7 +1252,7 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 			p.swept.UploadBytes += bytes
 		case errors.As(err, &noUpload):
 		default:
-			fmt.Fprintf(os.Stderr, "⚠️  Could not abort the multipart upload of s3://%s/%s, which a stopped run left "+
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not abort the multipart upload of s3://%s/%s, which a stopped run left "+
 				"open: %v. S3 bills its parts until it is aborted; the budget counts them\n", p.config.S3Bucket, key, err)
 			p.noteUndeletedIn(types.StorageClass(u.StorageClass), openParts(bytes))
 		}

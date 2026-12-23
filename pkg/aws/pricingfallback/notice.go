@@ -3,10 +3,10 @@ package pricingfallback
 import (
 	"fmt"
 	"io"
-	"os"
 	"sync"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
@@ -216,7 +216,9 @@ type Notifier struct {
 	detailed map[Reason]bool
 }
 
-// NewNotifier returns a Notifier writing to w.
+// NewNotifier returns a Notifier writing to w, or, when w is nil, to
+// termsafe.Stderr as it is at each warning: the default, made before main
+// filters stderr (#2815).
 func NewNotifier(w io.Writer, now func() time.Time) *Notifier {
 	return &Notifier{w: w, now: now, seen: map[string]bool{}, detailed: map[Reason]bool{}}
 }
@@ -232,7 +234,11 @@ func (n *Notifier) Warn(f Fallback) {
 	n.seen[f.key()] = true
 	detail := !n.detailed[f.Reason]
 	n.detailed[f.Reason] = true
-	_, _ = fmt.Fprintln(n.w, f.Message(n.now(), detail))
+	w := n.w
+	if w == nil {
+		w = termsafe.Stderr()
+	}
+	_, _ = fmt.Fprintln(w, f.Message(n.now(), detail))
 }
 
 // Where a price came from, as `cost pricing` and the JSON price_sources say.
@@ -286,7 +292,7 @@ func (s Sources) Merge(o Sources) {
 
 var (
 	defaultMu       sync.Mutex
-	defaultNotifier = NewNotifier(os.Stderr, time.Now)
+	defaultNotifier = NewNotifier(nil, time.Now)
 )
 
 // Warn prints f's warning on stderr, once per run per class, component and

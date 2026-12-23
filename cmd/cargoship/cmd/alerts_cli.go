@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
 
@@ -295,7 +296,7 @@ func runAlertsConfig(ctx context.Context, jsonOutput bool) error {
 
 	config := manager.GetAlertConfig()
 	if config == nil && !jsonOutput {
-		fmt.Println("No alert configuration found")
+		termsafe.Println("No alert configuration found")
 		return nil
 	}
 
@@ -305,85 +306,85 @@ func runAlertsConfig(ctx context.Context, jsonOutput bool) error {
 		if err != nil {
 			return fmt.Errorf("failed to marshal JSON: %w", err)
 		}
-		fmt.Println(string(data))
+		termsafe.Println(string(data))
 		return nil
 	}
 
 	// Format output
-	fmt.Println("Budget Alert Configuration")
-	fmt.Println("==========================")
-	fmt.Println()
+	termsafe.Println("Budget Alert Configuration")
+	termsafe.Println("==========================")
+	termsafe.Println()
 
 	// Overall status
 	if config.Enabled {
-		fmt.Println("Status:           ✅ Enabled")
+		termsafe.Println("Status:           ✅ Enabled")
 	} else {
-		fmt.Println("Status:           ⏸️  Disabled")
+		termsafe.Println("Status:           ⏸️  Disabled")
 	}
-	fmt.Printf("Cooldown Period:  %v\n", config.CooldownPeriod)
-	fmt.Println()
+	termsafe.Printf("Cooldown Period:  %v\n", config.CooldownPeriod)
+	termsafe.Println()
 
 	// Email configuration
-	fmt.Println("=== Email Notifications ===")
+	termsafe.Println("=== Email Notifications ===")
 	if config.EmailEnabled {
-		fmt.Println("  Status:         ✅ Enabled")
-		fmt.Printf("  SMTP Host:      %s:%d\n", config.SMTPHost, config.SMTPPort)
-		fmt.Printf("  From Address:   %s\n", config.SMTPFrom)
-		fmt.Printf("  Recipients:     %s\n", strings.Join(config.EmailRecipients, ", "))
+		termsafe.Println("  Status:         ✅ Enabled")
+		termsafe.Printf("  SMTP Host:      %s:%d\n", config.SMTPHost, config.SMTPPort)
+		termsafe.Printf("  From Address:   %s\n", config.SMTPFrom)
+		termsafe.Printf("  Recipients:     %s\n", strings.Join(config.EmailRecipients, ", "))
 		if config.SMTPUseTLS {
-			fmt.Println("  TLS:            ✅ Enabled")
+			termsafe.Println("  TLS:            ✅ Enabled")
 		} else {
-			fmt.Println("  TLS:            ⚠️  Disabled")
+			termsafe.Println("  TLS:            ⚠️  Disabled")
 		}
 	} else {
-		fmt.Println("  Status:         ⏸️  Disabled")
+		termsafe.Println("  Status:         ⏸️  Disabled")
 	}
-	fmt.Println()
+	termsafe.Println()
 
 	// Slack configuration
-	fmt.Println("=== Slack Notifications ===")
+	termsafe.Println("=== Slack Notifications ===")
 	if config.SlackEnabled {
-		fmt.Println("  Status:         ✅ Enabled")
+		termsafe.Println("  Status:         ✅ Enabled")
 		if config.SlackChannel != "" {
-			fmt.Printf("  Channel:        %s\n", config.SlackChannel)
+			termsafe.Printf("  Channel:        %s\n", config.SlackChannel)
 		}
 		if config.SlackUsername != "" {
-			fmt.Printf("  Username:       %s\n", config.SlackUsername)
+			termsafe.Printf("  Username:       %s\n", config.SlackUsername)
 		}
 		// #1651: the URL is never stored, so this said "(configured)" with
 		// nothing to send to. GetAlertConfig fills it from the environment.
 		if config.SlackWebhookURL != "" {
-			fmt.Println("  Webhook:        set by CARGOSHIP_SLACK_WEBHOOK_URL here (not stored: each process that sends alerts needs it)")
+			termsafe.Println("  Webhook:        set by CARGOSHIP_SLACK_WEBHOOK_URL here (not stored: each process that sends alerts needs it)")
 		} else {
-			fmt.Println("  Webhook:        ⚠️  not set: set CARGOSHIP_SLACK_WEBHOOK_URL where alerts are sent; the URL isn't stored, and without it Slack alerts are skipped")
+			termsafe.Println("  Webhook:        ⚠️  not set: set CARGOSHIP_SLACK_WEBHOOK_URL where alerts are sent; the URL isn't stored, and without it Slack alerts are skipped")
 		}
 	} else {
-		fmt.Println("  Status:         ⏸️  Disabled")
+		termsafe.Println("  Status:         ⏸️  Disabled")
 	}
-	fmt.Println()
+	termsafe.Println()
 
 	// Webhook configuration
-	fmt.Println("=== Webhook Notifications ===")
+	termsafe.Println("=== Webhook Notifications ===")
 	if config.WebhookEnabled {
-		fmt.Println("  Status:         ✅ Enabled")
-		fmt.Printf("  Timeout:        %v\n", config.WebhookTimeout)
+		termsafe.Println("  Status:         ✅ Enabled")
+		termsafe.Printf("  Timeout:        %v\n", config.WebhookTimeout)
 		if config.WebhookURL != "" {
-			fmt.Printf("  URL:            %s/... (path hidden: it can carry the credential)\n", cost.RedactURL(config.WebhookURL))
+			termsafe.Printf("  URL:            %s/... (path hidden: it can carry the credential)\n", cost.RedactURL(config.WebhookURL))
 		} else { // #1651
-			fmt.Println("  URL:            ⚠️  not set: set CARGOSHIP_WEBHOOK_URL where alerts are sent; the URL isn't stored, and without it webhook alerts are skipped")
+			termsafe.Println("  URL:            ⚠️  not set: set CARGOSHIP_WEBHOOK_URL where alerts are sent; the URL isn't stored, and without it webhook alerts are skipped")
 		}
 	} else {
-		fmt.Println("  Status:         ⏸️  Disabled")
+		termsafe.Println("  Status:         ⏸️  Disabled")
 	}
-	fmt.Println()
+	termsafe.Println()
 
 	// CloudWatch configuration
-	fmt.Println("=== CloudWatch Integration ===")
+	termsafe.Println("=== CloudWatch Integration ===")
 	if config.CloudWatchEnabled {
-		fmt.Println("  Status:         ✅ Enabled")
-		fmt.Printf("  Namespace:      %s\n", config.CloudWatchNamespace)
+		termsafe.Println("  Status:         ✅ Enabled")
+		termsafe.Printf("  Namespace:      %s\n", config.CloudWatchNamespace)
 	} else {
-		fmt.Println("  Status:         ⏸️  Disabled")
+		termsafe.Println("  Status:         ⏸️  Disabled")
 	}
 
 	return nil
@@ -493,7 +494,7 @@ func runAlertsConfigure(ctx context.Context, channel string, cmd *cobra.Command)
 	if err := manager.UpdateAlertConfig(config); err != nil {
 		return fmt.Errorf("failed to save alert configuration: %w", err)
 	}
-	fmt.Print(done.String())
+	termsafe.Print(done.String())
 
 	// #630: secrets are deliberately not persisted (they're json:"-"). Tell the user
 	// to provide them to the daemon via the environment so delivery actually works.
@@ -534,14 +535,14 @@ func runAlertsTest(ctx context.Context, channel, severity string) error {
 		Recommendation:    "Consider reducing spending or increasing budget allocation",
 	}
 
-	fmt.Println("Sending test alert...")
-	fmt.Printf("  Severity:       %s\n", severity)
+	termsafe.Println("Sending test alert...")
+	termsafe.Printf("  Severity:       %s\n", severity)
 	if channel != "" {
-		fmt.Printf("  Channel:        %s\n", channel)
+		termsafe.Printf("  Channel:        %s\n", channel)
 	} else {
-		fmt.Println("  Channels:       all enabled")
+		termsafe.Println("  Channels:       all enabled")
 	}
-	fmt.Println()
+	termsafe.Println()
 
 	// Send alert (filter by channel if specified). #1461: a test that
 	// delivered nothing, or skipped an enabled channel, is a failure.
@@ -550,9 +551,9 @@ func runAlertsTest(ctx context.Context, channel, severity string) error {
 		return fmt.Errorf("failed to send test alert: %w", err)
 	}
 
-	fmt.Printf("✅ Test alert delivered on: %s\n", strings.Join(delivered, ", "))
-	fmt.Println()
-	fmt.Println("Check that it arrived on each.")
+	termsafe.Printf("✅ Test alert delivered on: %s\n", strings.Join(delivered, ", "))
+	termsafe.Println()
+	termsafe.Println("Check that it arrived on each.")
 
 	return nil
 }
@@ -602,7 +603,7 @@ func runAlertsEnable(ctx context.Context, channel string) error {
 	if err := manager.UpdateAlertConfig(config); err != nil {
 		return fmt.Errorf("failed to save alert configuration: %w", err)
 	}
-	fmt.Print(done.String())
+	termsafe.Print(done.String())
 
 	return nil
 }
@@ -643,7 +644,7 @@ func runAlertsDisable(ctx context.Context, channel string) error {
 	if err := manager.UpdateAlertConfig(config); err != nil {
 		return fmt.Errorf("failed to save alert configuration: %w", err)
 	}
-	fmt.Print(done.String())
+	termsafe.Print(done.String())
 
 	return nil
 }

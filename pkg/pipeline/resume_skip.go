@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -457,7 +457,7 @@ func (s *storedListings) warn(err error) {
 		return
 	}
 	s.warned = true
-	fmt.Fprintf(os.Stderr, "⚠️  Could not list what the upload stored, to check the objects this resume skips "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not list what the upload stored, to check the objects this resume skips "+
 		"(%v, %d times). It checks each with a HEAD instead, which needs s3:GetObject on the object\n", err, storedListAttempts)
 }
 
@@ -528,7 +528,7 @@ func (ix *resumeIndex) sameObject(e manifest.FileEntry, etag string) bool {
 		if etag != "" {
 			listed = fmt.Sprintf("the ETag %q", strings.Trim(etag, `"`))
 		}
-		fmt.Fprintf(os.Stderr, "⚠️  %q: the object the interrupted run stored for it has %s, not the ETag %q that run "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %q: the object the interrupted run stored for it has %s, not the ETag %q that run "+
 			"recorded, so something stored over it since; this run stores the file again, and any other it finds "+
 			"stored over (#2700)\n", e.Path, listed, strings.Trim(e.ObjectETag, `"`))
 	}

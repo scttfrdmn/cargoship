@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 // Suite orchestrates benchmark execution and result collection
@@ -228,7 +230,7 @@ func (s *Suite) runScenario(ctx context.Context, scenario Scenario) (*Result, er
 		defer func() {
 			if err := scenario.Teardown(ctx); err != nil {
 				// Log teardown error but don't fail the benchmark
-				fmt.Printf("Warning: teardown failed for %s: %v\n", scenario.Name, err)
+				termsafe.Printf("Warning: teardown failed for %s: %v\n", scenario.Name, err)
 			}
 		}()
 	}

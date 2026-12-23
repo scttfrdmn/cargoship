@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 const (
@@ -98,7 +99,7 @@ type fileModes struct {
 }
 
 // osModes are the fileModes of SaveState and SaveParentSnapshot.
-func osModes() fileModes { return fileModes{chmod: os.Chmod, warn: os.Stderr} }
+func osModes() fileModes { return fileModes{chmod: os.Chmod, warn: termsafe.Stderr()} }
 
 // warnNotPrivate warns of err, the chmod of a save that couldn't make the
 // state private, once the save is done. #1440: a mode the save can't set, as
@@ -508,7 +509,7 @@ func DeleteState(uploadID string) error {
 	// is gone, so one left behind is a warning, and `resume clean` removes it
 	// later (CleanupOrphanedParentSnapshots).
 	if err := DeleteParentSnapshot(uploadID); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n", uploadID, err)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n", uploadID, err)
 	}
 	return nil
 }

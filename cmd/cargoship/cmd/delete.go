@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -328,7 +329,7 @@ Examples:
 
 			// Download manifest (decryption-aware: handles --encrypt-manifest uploads,
 			// #479 — a delete that can't read the manifest would orphan objects).
-			fmt.Printf("📥 Loading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
+			termsafe.Printf("📥 Loading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
 			// #1426: a copy to another upload ID records the original's ID,
 			// and its keys name the original's objects: deleting it removed
 			// them. It is refused here unless --allow-relocated, which re-roots
@@ -349,7 +350,7 @@ Examples:
 					allowUnreadable, err); err == nil {
 					interrupted = &st
 					if st.unreadable != nil { // #1714
-						fmt.Printf("   No final manifest: upload %s was interrupted, and its partial manifest can't be read (%v); "+
+						termsafe.Printf("   No final manifest: upload %s was interrupted, and its partial manifest can't be read (%v); "+
 							"--allow-unreadable is set, so every object under its uploads/%s/ is deleted\n", uploadID, st.unreadable, uploadID)
 						// #2511 review, N4: nor does it say whether it
 						// records "/p", so the rooted root isn't looked at.
@@ -360,10 +361,10 @@ Examples:
 								"there, objects and multipart uploads, isn't deleted or aborted\n", bucket, roots[0],
 								rootedStoredAt(bucket, prefix, roots[0]), bucket, roots[1],
 								rootedStoredAt(bucket, prefix, roots[1]))
-							fmt.Print(unreadRooted)
+							termsafe.Print(unreadRooted)
 						}
 					} else {
-						fmt.Printf("   No final manifest: upload %s was interrupted, so its partial manifest is read instead\n", uploadID)
+						termsafe.Printf("   No final manifest: upload %s was interrupted, so its partial manifest is read instead\n", uploadID)
 					}
 				}
 			}
@@ -389,7 +390,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
-			fmt.Print(rootedNote(uploadID, src)) // #2132
+			termsafe.Print(rootedNote(uploadID, src)) // #2132
 			// #2141 (#2139 review M1, L1): a manifest that records the prefix
 			// "/p" can have objects under /p/uploads/<id>/, which this delete
 			// lists and deletes too. Review of 7f3f385a, M1: one moved to the
@@ -411,7 +412,7 @@ Examples:
 			if orphan != nil {
 				// #2549 (#2529 review 3, N3): said once the probe of its
 				// rooted roots found no manifest there, which it refuses.
-				fmt.Printf("   No manifest: upload %s saved none, so its objects are found by listing uploads/%s/\n", uploadID, uploadID)
+				termsafe.Printf("   No manifest: upload %s saved none, so its objects are found by listing uploads/%s/\n", uploadID, uploadID)
 			}
 			// #1616: a run that stopped while storing a chunk left its
 			// multipart upload open under uploads/<id>/, and S3 bills its
@@ -526,7 +527,7 @@ Examples:
 				if err := judged.refusal(bucket, uploadID); err != nil {
 					return err
 				}
-				judged.printKept(os.Stdout, bucket)
+				judged.printKept(termsafe.Stdout(), bucket)
 			}
 			if err := orphanProbe.judge(cmd.ErrOrStderr(), bucket, prefix, uploadID, guard.all); err != nil {
 				return err
@@ -536,7 +537,7 @@ Examples:
 			// #1561: a fleet writer building on this upload doesn't refuse
 			// the delete, but its operator should stop it first.
 			if w := liveWriterWarning(ctx, s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
-				fmt.Print(w)
+				termsafe.Print(w)
 			}
 			// #1940 design, PR 5: nor does the version hold a file a balance
 			// before v0.52.0 moved that verify --deep fails: the delete
@@ -562,7 +563,7 @@ Examples:
 					acceptUnresolved, true); err != nil {
 					return err
 				}
-				misbalanced.report(os.Stdout, cmd.ErrOrStderr(), "delete")
+				misbalanced.report(termsafe.Stdout(), cmd.ErrOrStderr(), "delete")
 			}
 			const misbalancedWhy = "Deleting the version deletes the chunks a repair or a check of such a file reads " +
 				"(#1940)"
@@ -763,7 +764,7 @@ Examples:
 			// was refused for a file that stays.
 			var drops *deleteDrops
 			if interrupted == nil && orphan == nil {
-				if drops, err = dropsBeforeThePrompt(ctx, os.Stdout, m, uploadID, guard, prefix, objectKeys, allowDropping,
+				if drops, err = dropsBeforeThePrompt(ctx, termsafe.Stdout(), m, uploadID, guard, prefix, objectKeys, allowDropping,
 					deletePins(s3Client, bucket, prefix, allowDropping)); err != nil {
 					return err
 				}
@@ -776,142 +777,142 @@ Examples:
 				if m.UploadID != uploadID {
 					records = fmt.Sprintf("partial manifest records prefix %q and upload %s", m.Prefix, m.UploadID)
 				}
-				fmt.Printf("\n⚠️  Upload %s's %s, but it was read from %q: it was copied or moved here.\n"+
+				termsafe.Printf("\n⚠️  Upload %s's %s, but it was read from %q: it was copied or moved here.\n"+
 					"   Only its objects under %q are deleted; anything still under %q is not touched.\n",
 					uploadID, records, prefix, prefix, m.Prefix)
 			}
 			if note := relocatedNote(uploadID, src.RelocatedFrom); note != "" {
-				fmt.Print("\n" + note)
+				termsafe.Print("\n" + note)
 			}
 
 			// Show what will be deleted
 			switch {
 			case orphan != nil:
-				fmt.Printf("\n⚠️  Will delete upload with no manifest: %s\n", m.UploadID)
+				termsafe.Printf("\n⚠️  Will delete upload with no manifest: %s\n", m.UploadID)
 				if orphan.objects == 0 { // #2484: it has only multipart uploads, which it was found by
-					fmt.Printf("   Manifest:         none, final or partial, and no object: only multipart uploads are open under it\n")
+					termsafe.Printf("   Manifest:         none, final or partial, and no object: only multipart uploads are open under it\n")
 				} else {
-					fmt.Printf("   Manifest:         none, final or partial; its newest object was written %s (%s)\n",
+					termsafe.Printf("   Manifest:         none, final or partial; its newest object was written %s (%s)\n",
 						orphan.written.Format(time.RFC3339), humanize.Time(orphan.written))
 				}
 			case interrupted != nil:
 				// #2521: the upload deleted is the one read, uploadID. A copy's
 				// partial manifest isn't re-keyed (#2514), so m records the
 				// upload it was copied from, which was named here as deleted.
-				fmt.Printf("\n⚠️  Will delete interrupted upload: %s%s\n", uploadID, partialCopiedFrom(m.UploadID, uploadID))
-				fmt.Printf("   Final manifest:   none; its partial manifest was saved %s (%s)\n",
+				termsafe.Printf("\n⚠️  Will delete interrupted upload: %s%s\n", uploadID, partialCopiedFrom(m.UploadID, uploadID))
+				termsafe.Printf("   Final manifest:   none; its partial manifest was saved %s (%s)\n",
 					interrupted.saved.Format(time.RFC3339), humanize.Time(interrupted.saved))
 			default:
-				fmt.Printf("\n⚠️  Will delete upload: %s\n", m.UploadID)
+				termsafe.Printf("\n⚠️  Will delete upload: %s\n", m.UploadID)
 			}
 			unreadablePartial := interrupted != nil && interrupted.unreadable != nil // #1714
 			switch {
 			case orphan != nil:
 				// No manifest says what the objects hold.
 			case unreadablePartial:
-				fmt.Printf("   Partial manifest: can't be read, so what the upload holds isn't known: every object under "+
+				termsafe.Printf("   Partial manifest: can't be read, so what the upload holds isn't known: every object under "+
 					"uploads/%s/ is deleted\n", uploadID)
 			case m.IsDirectUpload():
-				fmt.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
+				termsafe.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
 				// #1310: no compressed size, shards or chunks to report.
-				fmt.Printf("   Size:             %s\n", humanize.Bytes(uint64(m.TotalBytes)))
-				fmt.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
+				termsafe.Printf("   Size:             %s\n", humanize.Bytes(uint64(m.TotalBytes)))
+				termsafe.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
 			default:
 				// #2686: of the chunks m names, as list reports it (#2679).
 				totalCompressedSize := compressedSizeOf(m, false)
-				fmt.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
-				fmt.Printf("   Size:             %s (uncompressed)\n", humanize.Bytes(uint64(m.TotalBytes)))
-				fmt.Printf("   Compressed:       %s\n", humanize.Bytes(uint64(totalCompressedSize)))
-				fmt.Printf("   Shards:           %d shards\n", m.ShardCount)
-				fmt.Printf("   Chunks:           %d chunks\n", m.TotalChunks)
+				termsafe.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
+				termsafe.Printf("   Size:             %s (uncompressed)\n", humanize.Bytes(uint64(m.TotalBytes)))
+				termsafe.Printf("   Compressed:       %s\n", humanize.Bytes(uint64(totalCompressedSize)))
+				termsafe.Printf("   Shards:           %d shards\n", m.ShardCount)
+				termsafe.Printf("   Chunks:           %d chunks\n", m.TotalChunks)
 			}
-			fmt.Printf("   S3 Objects:       %d objects (%s)\n", len(objectKeys), humanize.Bytes(uint64(storedSize)))
+			termsafe.Printf("   S3 Objects:       %d objects (%s)\n", len(objectKeys), humanize.Bytes(uint64(storedSize)))
 			if gone > 0 {
-				fmt.Printf("   Already gone:     %d data object(s) the manifest names are not in S3\n", gone)
+				termsafe.Printf("   Already gone:     %d data object(s) the manifest names are not in S3\n", gone)
 			}
 			if outside > 0 { // #2567 review round 2, D1: named by the roots, which hold uploads/<id>/ in their keys
 				at := make([]string, len(listedRoots))
 				for i, r := range listedRoots {
 					at[i] = "s3://" + bucket + "/" + r
 				}
-				fmt.Printf("   Not looked at:    %d data object(s) the partial manifest names outside the roots delete lists, "+
+				termsafe.Printf("   Not looked at:    %d data object(s) the partial manifest names outside the roots delete lists, "+
 					"%s; they aren't checked for, and aren't deleted\n", outside, strings.Join(at, ", "))
 			}
 			if len(unlisted) > 0 && orphan == nil && !unreadablePartial {
-				fmt.Printf("   Not in manifest:  %d object(s) under %s the manifest doesn't name "+
+				termsafe.Printf("   Not in manifest:  %d object(s) under %s the manifest doesn't name "+
 					"(a partial manifest, chunks of an interrupted run); deleted with it\n", len(unlisted),
 					rooted.unlistedWhere(bucket, prefix, uploadID, unlisted)) // #2472 review, N5
 			}
-			printCleanedFiles(os.Stdout, bucket, manifest.NewObjectKeys(m, prefix), dataKeys, leftovers, leftRoot) // #2568
-			fmt.Print(cleanedNotLooked)                                                                            // #2572 review, N3
-			printKeptUnderCleanedRoot(os.Stdout, bucket, keptCleaned, uploadID)
+			printCleanedFiles(termsafe.Stdout(), bucket, manifest.NewObjectKeys(m, prefix), dataKeys, leftovers, leftRoot) // #2568
+			termsafe.Print(cleanedNotLooked)                                                                               // #2572 review, N3
+			printKeptUnderCleanedRoot(termsafe.Stdout(), bucket, keptCleaned, uploadID)
 			// #2688; the #2782 review, round 5, 2: what no other line names.
 			// Round 6, 2: keptCleaned among them, which the line above names.
-			strays.saidElsewhere(kept, keptLeft, keptPriors, keptRooted, keptCleaned).print(os.Stdout, bucket, prefix)
+			strays.saidElsewhere(kept, keptLeft, keptPriors, keptRooted, keptCleaned).print(termsafe.Stdout(), bucket, prefix)
 			if n := len(open.stale); n > 0 {
-				fmt.Printf("   Incomplete:       %d multipart upload(s) under %s that received no part for over %s; "+
+				termsafe.Printf("   Incomplete:       %d multipart upload(s) under %s that received no part for over %s; "+
 					"aborted with it (S3 bills their parts until they are)\n", n, mpus.where(mpuKeys(open.stale)), orphanQuietPeriod)
 			}
-			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
+			printKeptOpen(termsafe.Stdout(), bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
 			printKept(uploadID, kept, keptBy)
-			printKeptAt(os.Stdout, bucket, leftRoot, keptLeft, keptLeftBy)
-			printDeleteKeptRooted(os.Stdout, bucket, keptRooted, cont.rootOf) // #2781
-			printCleanedCopies(os.Stdout, bucket, copies, dataKeys, printKeptMergedFiles(os.Stdout, bucket, prefix,
-				printKeptUnderCleanedRoots(os.Stdout, bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
+			printKeptAt(termsafe.Stdout(), bucket, leftRoot, keptLeft, keptLeftBy)
+			printDeleteKeptRooted(termsafe.Stdout(), bucket, keptRooted, cont.rootOf) // #2781
+			printCleanedCopies(termsafe.Stdout(), bucket, copies, dataKeys, printKeptMergedFiles(termsafe.Stdout(), bucket, prefix,
+				printKeptUnderCleanedRoots(termsafe.Stdout(), bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
 				"it", "this upload's")
 			if !m.CreatedAt.IsZero() { // an unreadable partial manifest records none (#1714)
-				fmt.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
+				termsafe.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
 					m.CreatedAt.Format(time.RFC3339),
 					humanize.Time(m.CreatedAt))
 			}
-			fmt.Println()
+			termsafe.Println()
 
 			// Dry run - just show what would be deleted
 			if dryRun {
-				fmt.Println("🔍 Dry run - would delete:")
+				termsafe.Println("🔍 Dry run - would delete:")
 				for i, key := range objectKeys {
 					if i < 10 {
-						fmt.Printf("   - s3://%s/%s\n", bucket, key)
+						termsafe.Printf("   - s3://%s/%s\n", bucket, key)
 					} else if i == 10 {
-						fmt.Printf("   ... and %d more objects\n", len(objectKeys)-10)
+						termsafe.Printf("   ... and %d more objects\n", len(objectKeys)-10)
 						break
 					}
 				}
-				fmt.Printf("\nTotal: %d S3 objects\n", len(objectKeys))
+				termsafe.Printf("\nTotal: %d S3 objects\n", len(objectKeys))
 				if len(open.stale) > 0 {
-					fmt.Printf("\n🔍 Dry run - would abort %d multipart upload(s):\n", len(open.stale))
+					termsafe.Printf("\n🔍 Dry run - would abort %d multipart upload(s):\n", len(open.stale))
 					printOpenUploads(bucket, open.stale)
 				}
-				mpus.notListed(os.Stdout) // #2511 review 2, N-d
+				mpus.notListed(termsafe.Stdout()) // #2511 review 2, N-d
 				// #1464: a dry run of a delete that would be refused exits 1, as
 				// the delete would, so a script's dry run catches it. It exited 0.
 				refused := false
 				if err := guard.refusal(uploadID, overrides); err != nil {
-					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
 				if relocated && !allowRelocated {
-					fmt.Println("\n⛔ This delete would be REFUSED without --allow-relocated (a copied or moved upload).")
+					termsafe.Println("\n⛔ This delete would be REFUSED without --allow-relocated (a copied or moved upload).")
 					refused = true
 				}
 				if err := interrupted.refusal(uploadID); err != nil {
-					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
 				if err := orphan.refusal(uploadID); err != nil { // #1563
-					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
 				if err := open.refusal(bucket, uploadID); err != nil { // #1616
-					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
 				if err := drops.refusal(prefixURL(bucket, prefix), allowDropping); err != nil { // #1891
-					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
 				if err := misbalanced.refusal("delete", misbalancedWhy); err != nil { // #1940
-					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
 				if refused {
@@ -948,10 +949,10 @@ Examples:
 
 			// Confirmation prompt (unless --yes)
 			if !yes {
-				fmt.Printf("⚠️  WARNING: This will permanently delete %d S3 objects (%s)\n",
+				termsafe.Printf("⚠️  WARNING: This will permanently delete %d S3 objects (%s)\n",
 					len(objectKeys),
 					humanize.Bytes(uint64(storedSize)))
-				fmt.Printf("   Type 'yes' to confirm deletion: ")
+				termsafe.Printf("   Type 'yes' to confirm deletion: ")
 
 				reader := bufio.NewReader(os.Stdin)
 				response, err := reader.ReadString('\n')
@@ -961,7 +962,7 @@ Examples:
 
 				response = strings.TrimSpace(strings.ToLower(response))
 				if response != "yes" {
-					fmt.Println("❌ Deletion cancelled")
+					termsafe.Println("❌ Deletion cancelled")
 					return ErrSilent // #1464: nothing deleted, so not exit 0
 				}
 			}
@@ -1093,7 +1094,7 @@ Examples:
 				now := outsideNow.keptKeys()
 				n := len(dataKeys)
 				if dataKeys = slices.DeleteFunc(dataKeys, func(k string) bool { return now[k] }); len(dataKeys) < n {
-					outsideNow.printKept(os.Stdout, bucket)
+					outsideNow.printKept(termsafe.Stdout(), bucket)
 				}
 			}
 			warnBackupsUnread(cmd.ErrOrStderr(), uploadID, again.pinUnread, guard.pinUnread) // #2826
@@ -1133,7 +1134,7 @@ Examples:
 			// holds, as a sync --force does. #1742: planned from the objects
 			// the delete removes, as re-checked.
 			if !ownLast {
-				if err := dropsAfterThePrompt(ctx, os.Stdout, m, uploadID, again, prefix, objectKeys, drops,
+				if err := dropsAfterThePrompt(ctx, termsafe.Stdout(), m, uploadID, again, prefix, objectKeys, drops,
 					prefixURL(bucket, prefix), allowDropping, deletePins(s3Client, bucket, prefix, allowDropping)); err != nil {
 					return err
 				}
@@ -1153,7 +1154,7 @@ Examples:
 			aborted, abortFailed := abortOpenUploads(ctx, s3Client, bucket, open.stale)
 			if len(abortFailed) > 0 {
 				printAbortFailures(abortFailed)
-				fmt.Printf("   Nothing was deleted: the upload is as it was. Make sure this role may "+
+				termsafe.Printf("   Nothing was deleted: the upload is as it was. Make sure this role may "+
 					"s3:AbortMultipartUpload on %s, then run delete again.\n", mpus.grants(failedKeys(abortFailed)))
 				return abortRefusedError(mpus.where(failedKeys(abortFailed)), len(abortFailed))
 			}
@@ -1163,7 +1164,7 @@ Examples:
 			// "Deletion complete!" and exit 0. The manifest goes only once
 			// every other object is gone, so a re-run can still find what is
 			// left.
-			fmt.Printf("\n🗑️  Deleting %d objects...\n", len(objectKeys))
+			termsafe.Printf("\n🗑️  Deleting %d objects...\n", len(objectKeys))
 
 			// #1473: what S3 confirms deleted closes the upload's accrual
 			// entries, from listings of its roots made just before and after
@@ -1189,9 +1190,9 @@ Examples:
 			rec := listBeforeDeletionRooted(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete,
 				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys, strays.bound(inCleaned, prefix, uploadID), rootedRoots)
 			var confirmed []string
-			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
+			defer func() { rec.record(ctx, termsafe.Stdout(), cmd.ErrOrStderr(), confirmed) }()
 
-			progress := func(done int) { fmt.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
+			progress := func(done int) { termsafe.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
 			first := append(append([]string(nil), dataKeys...), unlisted...)
 			var failed []types.Error
 			confirmed, failed, err = deleteKeyBatches(ctx, s3Client, bucket, first, 0, progress)
@@ -1215,43 +1216,43 @@ Examples:
 			duration := time.Since(startTime)
 
 			if left > 0 {
-				fmt.Printf("\n⚠️  Deletion incomplete: %d object(s) could not be deleted:\n", left)
+				termsafe.Printf("\n⚠️  Deletion incomplete: %d object(s) could not be deleted:\n", left)
 				for i, e := range failed {
 					if i == 10 {
-						fmt.Printf("   ... and %d more\n", len(failed)-10)
+						termsafe.Printf("   ... and %d more\n", len(failed)-10)
 						break
 					}
-					fmt.Printf("   - %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
+					termsafe.Printf("   - %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
 				}
 			}
 			if left == 0 {
-				fmt.Printf("\n✅ Deletion complete!\n")
+				termsafe.Printf("\n✅ Deletion complete!\n")
 			}
-			fmt.Printf("   Objects deleted:  %d objects\n", len(confirmed))
+			termsafe.Printf("   Objects deleted:  %d objects\n", len(confirmed))
 			if aborted > 0 {
-				fmt.Printf("   Aborted:          %d multipart upload(s), and their parts\n", aborted)
+				termsafe.Printf("   Aborted:          %d multipart upload(s), and their parts\n", aborted)
 			}
-			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(present.total(confirmed))))
-			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
-			fmt.Printf("   Upload ID:        %s\n", uploadID)
-			orphanProbe.notLookedAt(os.Stdout, bucket) // #2511 review, N5
+			termsafe.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(present.total(confirmed))))
+			termsafe.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
+			termsafe.Printf("   Upload ID:        %s\n", uploadID)
+			orphanProbe.notLookedAt(termsafe.Stdout(), bucket) // #2511 review, N5
 			// #2511 review 2, N-d: and what the load and the plan said they
 			// didn't look at.
-			fmt.Print(unreadRooted)
-			fmt.Print(cleanedNotLooked) // #2572 review, N3
+			termsafe.Print(unreadRooted)
+			termsafe.Print(cleanedNotLooked) // #2572 review, N3
 			// #2688; the #2782 review, round 5, 2: what no other line names.
-			strays.saidElsewhere(kept, keptLeft, keptPriors, keptRooted).print(os.Stdout, bucket, prefix)
-			mpus.notListed(os.Stdout)
-			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
+			strays.saidElsewhere(kept, keptLeft, keptPriors, keptRooted).print(termsafe.Stdout(), bucket, prefix)
+			mpus.notListed(termsafe.Stdout())
+			printKeptOpen(termsafe.Stdout(), bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
 			printKept(uploadID, kept, keptBy)
-			printKeptAt(os.Stdout, bucket, leftRoot, keptLeft, keptLeftBy)
-			printDeleteKeptRooted(os.Stdout, bucket, keptRooted, cont.rootOf) // #2781
-			printCleanedCopies(os.Stdout, bucket, copies, nil, printKeptMergedFiles(os.Stdout, bucket, prefix,
-				printKeptUnderCleanedRoots(os.Stdout, bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
+			printKeptAt(termsafe.Stdout(), bucket, leftRoot, keptLeft, keptLeftBy)
+			printDeleteKeptRooted(termsafe.Stdout(), bucket, keptRooted, cont.rootOf) // #2781
+			printCleanedCopies(termsafe.Stdout(), bucket, copies, nil, printKeptMergedFiles(termsafe.Stdout(), bucket, prefix,
+				printKeptUnderCleanedRoots(termsafe.Stdout(), bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
 				"it", "this upload's")
 
 			if left > 0 {
-				fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
+				termsafe.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
 				return incompleteDeleteError(uploadID, left, len(objectKeys))
 			}
 			return nil
@@ -1789,14 +1790,14 @@ func printKept(uploadID string, kept, by []string) {
 	if len(kept) == 0 {
 		return
 	}
-	fmt.Printf("   Kept:             %d object(s) under uploads/%s/ that other uploads name (%s); not deleted, "+
+	termsafe.Printf("   Kept:             %d object(s) under uploads/%s/ that other uploads name (%s); not deleted, "+
 		"they are those uploads' data\n", len(kept), uploadID, strings.Join(by, ", "))
 	for i, k := range kept {
 		if i == 10 {
-			fmt.Printf("     ... and %d more\n", len(kept)-10)
+			termsafe.Printf("     ... and %d more\n", len(kept)-10)
 			break
 		}
-		fmt.Printf("     - %s\n", k)
+		termsafe.Printf("     - %s\n", k)
 	}
 }
 
@@ -3123,34 +3124,34 @@ func (g *deleteGuard) report(uploadID string, o guardOverrides) {
 	if len(g.unreadable) > 0 {
 		// #919: an unreadable manifest could belong to a version that chains
 		// through this upload; deleting would strand it.
-		fmt.Printf("\n⛔ %d upload manifest(s) here exist but could not be read, so whether they depend on %s is unknown:\n   %s\n",
+		termsafe.Printf("\n⛔ %d upload manifest(s) here exist but could not be read, so whether they depend on %s is unknown:\n   %s\n",
 			len(g.unreadable), uploadID, unreadableSummary(g.unreadable))
 		if o.unreadable {
-			fmt.Println("   --allow-unreadable set: proceeding anyway — any of them that depends on this upload WILL be corrupted.")
+			termsafe.Println("   --allow-unreadable set: proceeding anyway — any of them that depends on this upload WILL be corrupted.")
 		}
 	}
 	if len(g.deps) > 0 {
-		fmt.Printf("\n⛔ %d newer upload(s) chain through %s and reference its objects:\n   %s\n",
+		termsafe.Printf("\n⛔ %d newer upload(s) chain through %s and reference its objects:\n   %s\n",
 			len(g.deps), uploadID, strings.Join(g.deps, ", "))
 	}
 	if len(g.refs) > 0 {
-		fmt.Printf("\n⛔ %d other upload(s) name objects %s stored (a compacted version, or one that reuses its data):\n   %s\n",
+		termsafe.Printf("\n⛔ %d other upload(s) name objects %s stored (a compacted version, or one that reuses its data):\n   %s\n",
 			len(g.refs), uploadID, strings.Join(g.refs, ", "))
 	}
 	if len(g.interrupted) > 0 {
-		fmt.Printf("   Interrupted:      %s (a partial manifest only; resume would finish it on objects this delete "+
+		termsafe.Printf("   Interrupted:      %s (a partial manifest only; resume would finish it on objects this delete "+
 			"removes, so resume it, or delete it, first)\n", strings.Join(g.interrupted, ", "))
 	}
 	g.reportPin(uploadID, o) // #2826
 	if len(g.dependents()) > 0 {
-		fmt.Println("   Deleting it would make those uploads unrestorable.")
+		termsafe.Println("   Deleting it would make those uploads unrestorable.")
 		if o.dependents {
-			fmt.Println("   --allow-dependents set: proceeding anyway — the dependent uploads above WILL be corrupted.")
+			termsafe.Println("   --allow-dependents set: proceeding anyway — the dependent uploads above WILL be corrupted.")
 			// #2016 review (#2012): such a writer checks the chain its
 			// entry records, and one written before v0.52.0 records none.
 			// Round 3: its cycles don't build on a `cargoship sync --force`,
 			// which the line named, so removing the entry is the way.
-			fmt.Println("   A ghostship writer that can't read its manifests, and builds on a manifest cache entry written " +
+			termsafe.Println("   A ghostship writer that can't read its manifests, and builds on a manifest cache entry written " +
 				"before v0.52.0, which records no chain, doesn't see this delete unless its dataset reads files from " +
 				"this upload, and its next versions chain through it and don't restore. On each write-only writer " +
 				"whose manifest cache entry predates v0.52.0, remove that entry; its heartbeat note names the command. " +
@@ -4021,10 +4022,10 @@ func uploadOpenUploads(ctx context.Context, client s3MultipartAPI, bucket, prefi
 func printOpenUploads(bucket string, us []types.MultipartUpload) {
 	for i, u := range us {
 		if i == 10 {
-			fmt.Printf("   ... and %d more\n", len(us)-10)
+			termsafe.Printf("   ... and %d more\n", len(us)-10)
 			break
 		}
-		fmt.Printf("   - s3://%s/%s (started %s)\n", bucket, aws.ToString(u.Key), aws.ToTime(u.Initiated).Format(time.RFC3339))
+		termsafe.Printf("   - s3://%s/%s (started %s)\n", bucket, aws.ToString(u.Key), aws.ToTime(u.Initiated).Format(time.RFC3339))
 	}
 }
 
@@ -4046,13 +4047,13 @@ func abortRefusedError(where string, abortFailed int) error {
 // printAbortFailures lists up to ten of the multipart uploads delete could
 // not abort, with why.
 func printAbortFailures(failed []abortFailure) {
-	fmt.Printf("\n⚠️  Deletion stopped: %d multipart upload(s) could not be aborted, so S3 still bills their parts:\n", len(failed))
+	termsafe.Printf("\n⚠️  Deletion stopped: %d multipart upload(s) could not be aborted, so S3 still bills their parts:\n", len(failed))
 	for i, f := range failed {
 		if i == 10 {
-			fmt.Printf("   ... and %d more\n", len(failed)-10)
+			termsafe.Printf("   ... and %d more\n", len(failed)-10)
 			break
 		}
-		fmt.Printf("   - %s: %v\n", f.key, f.err)
+		termsafe.Printf("   - %s: %v\n", f.key, f.err)
 	}
 }
 

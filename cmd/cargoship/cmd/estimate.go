@@ -17,6 +17,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
@@ -159,9 +160,9 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	// --format json fail on NaN.
 	if fileCount == 0 {
 		// #894: a notice, not a result, so it never lands in --format json's stdout.
-		w := io.Writer(os.Stdout)
+		w := io.Writer(termsafe.Stdout())
 		if estimateFormat == "json" {
-			w = os.Stderr
+			w = termsafe.Stderr()
 		}
 		if plan.nothing != nil {
 			_, _ = fmt.Fprintf(w, "No files found to archive: %v\n", plan.nothing)
@@ -627,7 +628,7 @@ func outputJSON(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimization
 		}
 	}
 
-	encoder := json.NewEncoder(os.Stdout)
+	encoder := json.NewEncoder(termsafe.Stdout())
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(output)
 }
@@ -640,7 +641,7 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		MarginBottom(1)
 
 	// #2815: the path is made terminal-safe before it is styled.
-	fmt.Println(styled(headerStyle, fmt.Sprintf("📊 Cost Estimate for %s (%.1f GB uncompressed)",
+	_, _ = fmt.Fprintln(rawStdout(), styled(headerStyle, fmt.Sprintf("📊 Cost Estimate for %s (%.1f GB uncompressed)",
 		sourcePath, estimate.TotalSizeGB)))
 
 	// #1391: the costs are net of the contract pricing. With a contract, or
@@ -648,13 +649,13 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 	v := newListNetView(contractConfigured(), 2, estimate.TotalMonthlyCostListNet, estimate.TotalUploadCostListNet)
 
 	// Storage costs table
-	fmt.Println("\n💾 Monthly Storage Costs by Class (uncompressed size):")
+	termsafe.Println("\n💾 Monthly Storage Costs by Class (uncompressed size):")
 	if v.always {
-		fmt.Printf("%-20s %12s %12s %12s %12s %12s\n", "Storage Class", "Monthly Net", "Annual Net", "Net per GB", "Monthly List", "Savings")
-		fmt.Println(strings.Repeat("-", 86))
+		termsafe.Printf("%-20s %12s %12s %12s %12s %12s\n", "Storage Class", "Monthly Net", "Annual Net", "Net per GB", "Monthly List", "Savings")
+		termsafe.Println(strings.Repeat("-", 86))
 	} else {
-		fmt.Printf("%-20s %12s %12s %12s\n", "Storage Class", "Monthly Cost", "Annual Cost", "Cost per GB")
-		fmt.Println(strings.Repeat("-", 60))
+		termsafe.Printf("%-20s %12s %12s %12s\n", "Storage Class", "Monthly Cost", "Annual Cost", "Cost per GB")
+		termsafe.Println(strings.Repeat("-", 60))
 	}
 
 	storageOptions := []struct {
@@ -683,7 +684,7 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 
 		if v.always {
 			ln := estimate.StorageCostsListNet[strings.ToLower(string(option.class))]
-			fmt.Printf("%-20s %12s %12s %12s %12s %12s%s\n",
+			termsafe.Printf("%-20s %12s %12s %12s %12s %12s%s\n",
 				option.name,
 				fmt.Sprintf("$%.2f", monthly),
 				fmt.Sprintf("$%.2f", monthly*12),
@@ -694,7 +695,7 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 			)
 			continue
 		}
-		fmt.Printf("%-20s %12s %12s %12s%s\n",
+		termsafe.Printf("%-20s %12s %12s %12s%s\n",
 			option.name,
 			fmt.Sprintf("$%.2f", monthly),
 			fmt.Sprintf("$%.2f", monthly*12),
@@ -704,46 +705,46 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 	}
 
 	// #2444: what the INTELLIGENT_TIERING row is, an upper bound.
-	fmt.Printf("%s is priced at its Frequent Access tier, STANDARD's price, the most it costs: objects S3 moves\n"+
+	termsafe.Printf("%s is priced at its Frequent Access tier, STANDARD's price, the most it costs: objects S3 moves\n"+
 		"to its colder tiers cost less. Its monitoring fee isn't in this table; --show-comparison counts it.\n",
 		config.StorageClassIntelligentTiering)
 
 	// Transfer + request costs. #451: S3 data transfer IN is free, so upload
 	// incurs no transfer charge — the one-time upload cost is the PUT requests.
-	fmt.Printf("\n🌐 Upload Data Transfer: $%.2f (S3 ingress is free)\n", estimate.TransferCosts.For(estimate.StorageClass))
-	fmt.Printf("📋 Request Costs: %s (one-time, %d requests)\n", v.text(listNetOr(estimate.TotalUploadCostListNet, estimate.TotalUploadCost)),
+	termsafe.Printf("\n🌐 Upload Data Transfer: $%.2f (S3 ingress is free)\n", estimate.TransferCosts.For(estimate.StorageClass))
+	termsafe.Printf("📋 Request Costs: %s (one-time, %d requests)\n", v.text(listNetOr(estimate.TotalUploadCostListNet, estimate.TotalUploadCost)),
 		estimate.UploadRequests)
 
 	// Summary. #995: priced in --storage-class; it was the cheapest of four
 	// classes whatever the flag said.
-	fmt.Printf("\n📈 Cost Summary (%s, uncompressed size):\n", estimate.StorageClass)
+	termsafe.Printf("\n📈 Cost Summary (%s, uncompressed size):\n", estimate.StorageClass)
 	summaryRow := func(name string, a pricingpkg.Amount) {
 		if v.always {
-			fmt.Printf("%-30s %12s %12s %12s\n", name, fmt.Sprintf("$%.2f", a.NetCost), fmt.Sprintf("$%.2f", a.ListCost), fmt.Sprintf("$%.2f", a.Savings))
+			termsafe.Printf("%-30s %12s %12s %12s\n", name, fmt.Sprintf("$%.2f", a.NetCost), fmt.Sprintf("$%.2f", a.ListCost), fmt.Sprintf("$%.2f", a.Savings))
 			return
 		}
-		fmt.Printf("%-30s %12s\n", name, fmt.Sprintf("$%.2f", a.NetCost))
+		termsafe.Printf("%-30s %12s\n", name, fmt.Sprintf("$%.2f", a.NetCost))
 	}
 	if v.always {
-		fmt.Printf("%-30s %12s %12s %12s\n", "Cost Type", "Net", "List", "Savings")
-		fmt.Println(strings.Repeat("-", 71))
+		termsafe.Printf("%-30s %12s %12s %12s\n", "Cost Type", "Net", "List", "Savings")
+		termsafe.Println(strings.Repeat("-", 71))
 	} else {
-		fmt.Printf("%-30s %12s\n", "Cost Type", "Amount")
-		fmt.Println(strings.Repeat("-", 45))
+		termsafe.Printf("%-30s %12s\n", "Cost Type", "Amount")
+		termsafe.Println(strings.Repeat("-", 45))
 	}
 	summaryRow("Upload Cost (one-time)", listNetOr(estimate.TotalUploadCostListNet, estimate.TotalUploadCost))
 	summaryRow(fmt.Sprintf("Monthly Storage (%s)", estimate.StorageClass), listNetOr(estimate.TotalMonthlyCostListNet, estimate.TotalMonthlyCost))
 	summaryRow("Annual Storage (projected)", listNetOr(estimate.TotalAnnualCostListNet, estimate.TotalAnnualCost))
 	if v.always {
-		fmt.Print(discountsLine("   ", estimate.DiscountsApplied))
-		fmt.Println("   Net is after your cost_control.pricing; budgets are enforced on net.")
+		termsafe.Print(discountsLine("   ", estimate.DiscountsApplied))
+		termsafe.Println("   Net is after your cost_control.pricing; budgets are enforced on net.")
 	}
-	fmt.Println("   Compression is not modelled: these are for the uncompressed size, so the")
-	fmt.Println("   stored size, and the bill, is usually lower.")
+	termsafe.Println("   Compression is not modelled: these are for the uncompressed size, so the")
+	termsafe.Println("   stored size, and the bill, is usually lower.")
 
 	// Recommendations
 	if showRecommendations && len(estimate.Recommendations) > 0 {
-		fmt.Println("\n💡 Optimization Recommendations:")
+		termsafe.Println("\n💡 Optimization Recommendations:")
 		for i, rec := range estimate.Recommendations {
 			impactIcon := "🔸"
 			switch rec.Impact {
@@ -755,8 +756,8 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 				impactIcon = "🟢"
 			}
 
-			fmt.Printf("%s %d. %s\n", impactIcon, i+1, rec.Description)
-			fmt.Printf("   💰 Estimated savings: $%.2f/month (%.0f%% confidence)\n",
+			termsafe.Printf("%s %d. %s\n", impactIcon, i+1, rec.Description)
+			termsafe.Printf("   💰 Estimated savings: $%.2f/month (%.0f%% confidence)\n",
 				rec.EstimatedSavings, rec.Confidence*100)
 		}
 
@@ -766,107 +767,107 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		}
 
 		if totalSavings > 0 {
-			fmt.Printf("\n🎯 Total potential savings: $%.2f/month ($%.2f/year)\n",
+			termsafe.Printf("\n🎯 Total potential savings: $%.2f/month ($%.2f/year)\n",
 				totalSavings, totalSavings*12)
 		}
 	}
 
 	// Parallel Upload Optimization
 	if parallelOpt != nil {
-		fmt.Println("\n🚀 Parallel Upload Optimization:")
-		fmt.Printf("   Recommended Prefixes: %d\n", parallelOpt.RecommendedPrefixes)
-		fmt.Printf("   Recommended Concurrency: %d\n", parallelOpt.RecommendedConcurrency)
-		fmt.Printf("   Optimal Pattern: %s\n", parallelOpt.OptimalPattern)
-		fmt.Printf("   Size Variation: %.2f%%\n", parallelOpt.SizeVariation*100)
+		termsafe.Println("\n🚀 Parallel Upload Optimization:")
+		termsafe.Printf("   Recommended Prefixes: %d\n", parallelOpt.RecommendedPrefixes)
+		termsafe.Printf("   Recommended Concurrency: %d\n", parallelOpt.RecommendedConcurrency)
+		termsafe.Printf("   Optimal Pattern: %s\n", parallelOpt.OptimalPattern)
+		termsafe.Printf("   Size Variation: %.2f%%\n", parallelOpt.SizeVariation*100)
 
 		if parallelOpt.RecommendedPrefixes > 1 {
 			estimatedSpeedup := float64(parallelOpt.RecommendedPrefixes) * 0.8 // Conservative estimate
-			fmt.Printf("   Estimated Speedup: %.1fx\n", estimatedSpeedup)
+			termsafe.Printf("   Estimated Speedup: %.1fx\n", estimatedSpeedup)
 		}
 	}
 
 	// Upload Optimization
 	if uploadOpt != nil {
-		fmt.Println("\n⚡ Intelligent Upload Optimization:")
-		fmt.Printf("   Optimal Chunk Size: %.1f MB\n", float64(uploadOpt.OptimalChunkSize)/(1024*1024))
-		fmt.Printf("   Optimal Concurrency: %d\n", uploadOpt.OptimalConcurrency)
+		termsafe.Println("\n⚡ Intelligent Upload Optimization:")
+		termsafe.Printf("   Optimal Chunk Size: %.1f MB\n", float64(uploadOpt.OptimalChunkSize)/(1024*1024))
+		termsafe.Printf("   Optimal Concurrency: %d\n", uploadOpt.OptimalConcurrency)
 		// #1449: the condition and the confidence are shown only for a
 		// --bandwidth given. Without one nothing is measured, and they read
 		// "poor" and 0%.
 		if estimateBandwidth > 0 {
-			fmt.Printf("   Network Condition: %s (from --bandwidth)\n", uploadOpt.NetworkCondition)
-			fmt.Printf("   Estimated Duration: %v\n", uploadOpt.EstimatedDuration.Round(time.Second))
-			fmt.Printf("   Confidence Level: %.0f%%\n", uploadOpt.ConfidenceLevel*100)
+			termsafe.Printf("   Network Condition: %s (from --bandwidth)\n", uploadOpt.NetworkCondition)
+			termsafe.Printf("   Estimated Duration: %v\n", uploadOpt.EstimatedDuration.Round(time.Second))
+			termsafe.Printf("   Confidence Level: %.0f%%\n", uploadOpt.ConfidenceLevel*100)
 		} else {
-			fmt.Printf("   Estimated Duration: %v (assumes 5 MB/s; --bandwidth sets your link's)\n",
+			termsafe.Printf("   Estimated Duration: %v (assumes 5 MB/s; --bandwidth sets your link's)\n",
 				uploadOpt.EstimatedDuration.Round(time.Second))
 		}
-		fmt.Printf("   📝 %s\n", uploadOpt.Reasoning)
+		termsafe.Printf("   📝 %s\n", uploadOpt.Reasoning)
 	}
 
 	// Metadata
-	fmt.Printf("\n📋 Analysis Details:\n")
-	fmt.Printf("   Region: %s\n", estimate.Region)
-	fmt.Printf("   Total Size: %s (uncompressed)\n", humanize.Bytes(uint64(estimate.TotalSizeGB*1024*1024*1024)))
-	fmt.Printf("   Storage Class: %s\n", estimate.StorageClass)
+	termsafe.Printf("\n📋 Analysis Details:\n")
+	termsafe.Printf("   Region: %s\n", estimate.Region)
+	termsafe.Printf("   Total Size: %s (uncompressed)\n", humanize.Bytes(uint64(estimate.TotalSizeGB*1024*1024*1024)))
+	termsafe.Printf("   Storage Class: %s\n", estimate.StorageClass)
 	// #1529: the objects upload would store, each priced.
 	switch estimate.UploadMode {
 	case costs.UploadModeDirect:
-		fmt.Printf("   Objects: %d (upload stores this tree direct, one object per file)\n", estimate.ArchiveCount)
+		termsafe.Printf("   Objects: %d (upload stores this tree direct, one object per file)\n", estimate.ArchiveCount)
 	case costs.UploadModeChunked:
-		fmt.Printf("   Objects: %d (the chunks upload packs the files into)\n", estimate.ArchiveCount)
+		termsafe.Printf("   Objects: %d (the chunks upload packs the files into)\n", estimate.ArchiveCount)
 	default:
-		fmt.Printf("   Archives: %d\n", estimate.ArchiveCount)
+		termsafe.Printf("   Archives: %d\n", estimate.ArchiveCount)
 	}
-	fmt.Printf("   Calculated: %s\n", estimate.CalculatedAt.Format("2006-01-02 15:04:05 MST"))
-	fmt.Printf("   Prices: %s\n", priceSourceSummary(estimate.PriceSources))
+	termsafe.Printf("   Calculated: %s\n", estimate.CalculatedAt.Format("2006-01-02 15:04:05 MST"))
+	termsafe.Printf("   Prices: %s\n", priceSourceSummary(estimate.PriceSources))
 
 	// Issue #169: Show cost comparison if available
 	if comparison != nil {
-		fmt.Println("\n═══════════════════════════════════════════════════════════")
+		termsafe.Println("\n═══════════════════════════════════════════════════════════")
 		if comparison.direct {
-			fmt.Println("💰 COST COMPARISON: Naive Upload vs CargoShip")
+			termsafe.Println("💰 COST COMPARISON: Naive Upload vs CargoShip")
 		} else {
-			fmt.Println("💰 COST COMPARISON: Naive Upload vs CargoShip Chunking")
+			termsafe.Println("💰 COST COMPARISON: Naive Upload vs CargoShip Chunking")
 		}
-		fmt.Println("═══════════════════════════════════════════════════════════")
+		termsafe.Println("═══════════════════════════════════════════════════════════")
 
 		// File statistics
-		fmt.Printf("\n📊 File Statistics:\n")
-		fmt.Printf("   Total Files:        %s\n", humanize.Comma(int64(comparison.FileStats.TotalFiles)))
-		fmt.Printf("   Total Size:         %.2f GB\n", comparison.FileStats.TotalSizeGB)
-		fmt.Printf("   Average File Size:  %.2f KB\n", comparison.FileStats.AverageFileSizeKB)
+		termsafe.Printf("\n📊 File Statistics:\n")
+		termsafe.Printf("   Total Files:        %s\n", humanize.Comma(int64(comparison.FileStats.TotalFiles)))
+		termsafe.Printf("   Total Size:         %.2f GB\n", comparison.FileStats.TotalSizeGB)
+		termsafe.Printf("   Average File Size:  %.2f KB\n", comparison.FileStats.AverageFileSizeKB)
 		if comparison.direct {
-			fmt.Printf("   Upload Mode:        %s\n", manifest.DirectStorageLabel)
+			termsafe.Printf("   Upload Mode:        %s\n", manifest.DirectStorageLabel)
 		} else {
-			fmt.Printf("   Upload Mode:        chunked (files packed into chunks)\n")
-			fmt.Printf("   Estimated Chunks:   %d\n", comparison.FileStats.EstimatedChunks)
+			termsafe.Printf("   Upload Mode:        chunked (files packed into chunks)\n")
+			termsafe.Printf("   Estimated Chunks:   %d\n", comparison.FileStats.EstimatedChunks)
 		}
 
 		// Naive upload costs
-		fmt.Println("\n📤 Naive Upload (Individual Files):")
-		fmt.Printf("   Storage Cost:       $%.2f/month\n", comparison.NaiveUploadCost.TotalMonthlyCost)
-		fmt.Printf("   Request Cost:       $%.2f (one-time)\n", comparison.NaiveUploadCost.TotalUploadCost)
+		termsafe.Println("\n📤 Naive Upload (Individual Files):")
+		termsafe.Printf("   Storage Cost:       $%.2f/month\n", comparison.NaiveUploadCost.TotalMonthlyCost)
+		termsafe.Printf("   Request Cost:       $%.2f (one-time)\n", comparison.NaiveUploadCost.TotalUploadCost)
 		// #2522: this was the month's cost and the one-time requests', as a
 		// cost a month.
-		fmt.Printf("   First-Year Cost:    $%.2f (12 months and the one-time requests)\n", firstYear(comparison.NaiveUploadCost))
+		termsafe.Printf("   First-Year Cost:    $%.2f (12 months and the one-time requests)\n", firstYear(comparison.NaiveUploadCost))
 
 		// CargoShip costs, as upload would store the tree
 		if comparison.direct {
-			fmt.Println("\n📦 CargoShip (direct upload, one object per file):")
+			termsafe.Println("\n📦 CargoShip (direct upload, one object per file):")
 		} else {
-			fmt.Println("\n📦 CargoShip (Chunked Archives):")
+			termsafe.Println("\n📦 CargoShip (Chunked Archives):")
 		}
-		fmt.Printf("   Storage Cost:       $%.2f/month\n", comparison.ChunkedUploadCost.TotalMonthlyCost)
-		fmt.Printf("   Request Cost:       $%.2f (one-time)\n", comparison.ChunkedUploadCost.TotalUploadCost)
-		fmt.Printf("   First-Year Cost:    $%.2f (12 months and the one-time requests)\n", firstYear(comparison.ChunkedUploadCost))
+		termsafe.Printf("   Storage Cost:       $%.2f/month\n", comparison.ChunkedUploadCost.TotalMonthlyCost)
+		termsafe.Printf("   Request Cost:       $%.2f (one-time)\n", comparison.ChunkedUploadCost.TotalUploadCost)
+		termsafe.Printf("   First-Year Cost:    $%.2f (12 months and the one-time requests)\n", firstYear(comparison.ChunkedUploadCost))
 	}
 	if comparison != nil && comparison.direct {
 		// #1310: this promised the chunking savings for a tree upload stores
 		// one object per file, as a naive upload does.
-		fmt.Println("\n💵 No savings: upload stores this tree direct, one object per file, as a naive upload does;")
-		fmt.Println("   it does that by default for a small tree.")
-		fmt.Printf("   💡 upload --direct-upload=false packs the files into chunks instead: $%.2f/month storage, $%.2f one-time requests.\n",
+		termsafe.Println("\n💵 No savings: upload stores this tree direct, one object per file, as a naive upload does;")
+		termsafe.Println("   it does that by default for a small tree.")
+		termsafe.Printf("   💡 upload --direct-upload=false packs the files into chunks instead: $%.2f/month storage, $%.2f one-time requests.\n",
 			comparison.packed.TotalMonthlyCost, comparison.packed.TotalUploadCost)
 	} else if comparison != nil {
 		// Savings breakdown. #2537: a saving under half a cent read "$0.00",
@@ -875,37 +876,37 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		// billionth of a cent isn't.
 		sb := comparison.SavingsBreakdown
 		bounded := comparison.PerObjectBounded
-		fmt.Println("\n💵 Savings Breakdown:")
+		termsafe.Println("\n💵 Savings Breakdown:")
 		if costs.Saves(sb.MinimumSizePenaltySaved) {
-			fmt.Printf("   Minimum Size Penalty Eliminated: %s/month\n", costs.Saving(sb.MinimumSizePenaltySaved, bounded))
+			termsafe.Printf("   Minimum Size Penalty Eliminated: %s/month\n", costs.Saving(sb.MinimumSizePenaltySaved, bounded))
 		}
 		if costs.Saves(sb.RequestCostSaved) {
-			fmt.Printf("   PUT Request Cost Savings:         %s (one-time, %s)\n",
+			termsafe.Printf("   PUT Request Cost Savings:         %s (one-time, %s)\n",
 				costs.Saving(sb.RequestCostSaved, false), requestsSaved(sb.PutRequestsSaved, true))
 		} else if costs.Saves(-sb.RequestCostSaved) {
 			// #2522: the monthly savings have no upload in them, so an
 			// upload that costs more is shown here. A chunk sent in parts
 			// needs more requests than a file sent in one.
-			fmt.Printf("   PUT Request Cost Increase:        %s (one-time, %s)\n",
+			termsafe.Printf("   PUT Request Cost Increase:        %s (one-time, %s)\n",
 				costs.Saving(-sb.RequestCostSaved, false), requestsSaved(sb.PutRequestsSaved, false))
 		}
 		// Issue #169 Phase 2: Show GET and LIST request savings
 		if costs.Saves(sb.GetRequestCostSaved) {
-			fmt.Printf("   GET Request Cost Savings:         %s/month (%s requests reduced)\n",
+			termsafe.Printf("   GET Request Cost Savings:         %s/month (%s requests reduced)\n",
 				costs.Saving(sb.GetRequestCostSaved, false), humanize.Comma(int64(sb.GetRequestsSaved)))
 		}
 		if costs.Saves(sb.ListRequestCostSaved) {
-			fmt.Printf("   LIST Request Cost Savings:        %s/month (%s requests reduced)\n",
+			termsafe.Printf("   LIST Request Cost Savings:        %s/month (%s requests reduced)\n",
 				costs.Saving(sb.ListRequestCostSaved, false), humanize.Comma(int64(sb.ListRequestsSaved)))
 		}
 		if costs.Saves(sb.MonitoringCostSaved) {
-			fmt.Printf("   Monitoring Cost Savings:          %s/month\n", costs.Saving(sb.MonitoringCostSaved, bounded))
+			termsafe.Printf("   Monitoring Cost Savings:          %s/month\n", costs.Saving(sb.MonitoringCostSaved, bounded))
 		}
 		// #2544's review, P2: the GET and LIST savings are of an access
 		// pattern the comparison assumes, so the totals leave them out, and
 		// read as if they had them in.
 		if costs.Saves(sb.GetRequestCostSaved) || costs.Saves(sb.ListRequestCostSaved) {
-			fmt.Println("   GET and LIST assume a tenth of the objects read, and each listed, a month; they aren't in the totals.")
+			termsafe.Println("   GET and LIST assume a tenth of the objects read, and each listed, a month; they aren't in the totals.")
 		}
 
 		// #2503: the rule analyze's is (#2488). A chunked layout that costs
@@ -926,15 +927,15 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		// "$0.00 (1.2% reduction)".
 		monthly, annual := sb.TotalMonthlySavings, sb.AnnualSavings
 		naiveMonthly, naiveYear := comparison.NaiveUploadCost.TotalMonthlyCost, firstYear(comparison.NaiveUploadCost)
-		fmt.Printf("\n🎯 Total Monthly Savings:  %s%s\n", costs.Saving(monthly, bounded), changeNoteOf(naiveMonthly, monthly, bounded))
-		fmt.Printf("📅 Annual Savings:         %s the first year%s, then %s a year\n", costs.Saving(annual, bounded),
+		termsafe.Printf("\n🎯 Total Monthly Savings:  %s%s\n", costs.Saving(monthly, bounded), changeNoteOf(naiveMonthly, monthly, bounded))
+		termsafe.Printf("📅 Annual Savings:         %s the first year%s, then %s a year\n", costs.Saving(annual, bounded),
 			changeNoteOf(naiveYear, annual, bounded), afterFirstYear(12*monthly, bounded))
 
 		// Recommendations
 		if len(comparison.Recommendations) > 0 {
-			fmt.Println("\n💡 Key Benefits:")
+			termsafe.Println("\n💡 Key Benefits:")
 			for _, rec := range comparison.Recommendations {
-				fmt.Printf("   %s\n", rec)
+				termsafe.Printf("   %s\n", rec)
 			}
 		}
 	}
@@ -942,49 +943,49 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 	if comparison != nil {
 		// Issue #169 Phase 3: Show TCO scenarios for archive tiers
 		if len(comparison.TCOScenarios) > 0 {
-			fmt.Println("\n═══════════════════════════════════════════════════════════")
-			fmt.Println("📊 TOTAL COST OF OWNERSHIP (TCO) SCENARIOS")
-			fmt.Println("═══════════════════════════════════════════════════════════")
-			fmt.Println("\nArchive tiers (Glacier, Deep Archive) have restore costs and access patterns")
-			fmt.Println("that affect Total Cost of Ownership. Here are common usage scenarios:")
-			fmt.Println()
+			termsafe.Println("\n═══════════════════════════════════════════════════════════")
+			termsafe.Println("📊 TOTAL COST OF OWNERSHIP (TCO) SCENARIOS")
+			termsafe.Println("═══════════════════════════════════════════════════════════")
+			termsafe.Println("\nArchive tiers (Glacier, Deep Archive) have restore costs and access patterns")
+			termsafe.Println("that affect Total Cost of Ownership. Here are common usage scenarios:")
+			termsafe.Println()
 
 			for i, scenario := range comparison.TCOScenarios {
-				fmt.Printf("%d. %s\n", i+1, scenario.Name)
-				fmt.Printf("   Description:   %s\n", scenario.Description)
-				fmt.Printf("   Retrievals:    %dx/year (%.0f%% of data each time)\n",
+				termsafe.Printf("%d. %s\n", i+1, scenario.Name)
+				termsafe.Printf("   Description:   %s\n", scenario.Description)
+				termsafe.Printf("   Retrievals:    %dx/year (%.0f%% of data each time)\n",
 					scenario.RetrievalsPerYear, scenario.RetrievalPercentage*100)
 				if scenario.RestoreTier != "N/A" {
-					fmt.Printf("   Restore Tier:  %s\n", scenario.RestoreTier)
+					termsafe.Printf("   Restore Tier:  %s\n", scenario.RestoreTier)
 				}
-				fmt.Println("\n   Cost Breakdown:")
-				fmt.Printf("      Storage:    $%.2f/year\n", scenario.StorageCost)
-				fmt.Printf("      Upload:     $%.2f (one-time)\n", scenario.UploadCost)
+				termsafe.Println("\n   Cost Breakdown:")
+				termsafe.Printf("      Storage:    $%.2f/year\n", scenario.StorageCost)
+				termsafe.Printf("      Upload:     $%.2f (one-time)\n", scenario.UploadCost)
 				if scenario.RetrievalCost > 0 {
-					fmt.Printf("      Retrieval:  $%.2f/year\n", scenario.RetrievalCost)
+					termsafe.Printf("      Retrieval:  $%.2f/year\n", scenario.RetrievalCost)
 				}
 				if scenario.MonitoringCost > 0 {
-					fmt.Printf("      Monitoring: $%.2f/year\n", scenario.MonitoringCost)
+					termsafe.Printf("      Monitoring: $%.2f/year\n", scenario.MonitoringCost)
 				}
-				fmt.Printf("      ────────────────────────\n")
-				fmt.Printf("      Total TCO:  $%.2f/year\n", scenario.AnnualCost)
+				termsafe.Printf("      ────────────────────────\n")
+				termsafe.Printf("      Total TCO:  $%.2f/year\n", scenario.AnnualCost)
 
 				// Add visual indicator for recommended vs not recommended scenarios
 				if strings.Contains(scenario.Name, "⚠️") {
-					fmt.Printf("\n      ⚠️  This retrieval pattern is NOT RECOMMENDED for archive tiers.\n")
-					fmt.Printf("          Consider STANDARD or INTELLIGENT_TIERING for frequent access.\n")
+					termsafe.Printf("\n      ⚠️  This retrieval pattern is NOT RECOMMENDED for archive tiers.\n")
+					termsafe.Printf("          Consider STANDARD or INTELLIGENT_TIERING for frequent access.\n")
 				}
-				fmt.Println()
+				termsafe.Println()
 			}
 
-			fmt.Println("💡 TCO Analysis:")
-			fmt.Println("   • Archive tiers (Glacier, Deep Archive) are cost-effective for infrequent access")
-			fmt.Println("   • Retrieval costs can exceed storage savings if accessed frequently")
-			fmt.Println("   • Use INTELLIGENT_TIERING if access pattern is unpredictable")
-			fmt.Println("   • Early deletion penalties apply (30-180 days minimum storage)")
+			termsafe.Println("💡 TCO Analysis:")
+			termsafe.Println("   • Archive tiers (Glacier, Deep Archive) are cost-effective for infrequent access")
+			termsafe.Println("   • Retrieval costs can exceed storage savings if accessed frequently")
+			termsafe.Println("   • Use INTELLIGENT_TIERING if access pattern is unpredictable")
+			termsafe.Println("   • Early deletion penalties apply (30-180 days minimum storage)")
 		}
 
-		fmt.Println("═══════════════════════════════════════════════════════════")
+		termsafe.Println("═══════════════════════════════════════════════════════════")
 	}
 
 	return nil

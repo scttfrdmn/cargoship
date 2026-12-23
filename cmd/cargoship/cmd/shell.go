@@ -16,6 +16,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/archivefs"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/repl"
@@ -199,7 +200,7 @@ func openArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, 
 		s3URL:    s3URL,
 		cwd:      "",
 		in:       bufio.NewScanner(os.Stdin),
-		out:      os.Stdout,
+		out:      termsafe.Stdout(),
 	}, nil
 }
 
@@ -497,6 +498,10 @@ func (sh *archiveShell) cmdCat(ctx context.Context, args []string) {
 	if sh.refuseOutsideRoot("cat", "read", p, allowMixed) {
 		return
 	}
+	// #2815: sh.out is terminal-safe on a terminal, so a file anyone who may
+	// store objects under the prefix planted can't clear the screen, set the
+	// clipboard or draw a prompt; its control characters show as escapes.
+	// Piped, sh.out is stdout itself, and cat writes the file's bytes.
 	sh.streamFile(ctx, "cat", p, func(r io.Reader) error {
 		_, err := io.Copy(sh.out, r)
 		return err
@@ -523,6 +528,7 @@ func (sh *archiveShell) cmdHead(ctx context.Context, args []string) {
 	if sh.refuseOutsideRoot("head", "read", p, allowMixed) {
 		return
 	}
+	// #2815: as cat's, escaped on a terminal and the file's lines piped.
 	sh.streamFile(ctx, "head", p, func(r io.Reader) error {
 		sc := bufio.NewScanner(r)
 		for i := 0; i < n && sc.Scan(); i++ {

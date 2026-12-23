@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
@@ -282,11 +283,11 @@ version instead.
 			jsonRes.Bucket, jsonRes.Prefix, jsonRes.StorageClass = bucket, prefix, storageClass
 
 			if !quiet {
-				fmt.Printf("🔄 CargoShip Sync: %s → s3://%s/%s\n", absPath, bucket, prefix)
+				termsafe.Printf("🔄 CargoShip Sync: %s → s3://%s/%s\n", absPath, bucket, prefix)
 				if root.IsLink() {
-					fmt.Printf("   (followed from the symbolic link %s)\n", root.Given)
+					termsafe.Printf("   (followed from the symbolic link %s)\n", root.Given)
 				}
-				fmt.Println()
+				termsafe.Println()
 			}
 
 			// Load AWS config
@@ -303,7 +304,7 @@ version instead.
 			// #2363: --trust-manifest-key, and the key this sync stores its
 			// version under, judge the encrypted versions it builds on.
 			store := syncManifestStore{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix,
-				parent: parentCheck{trust: trustPlaintext, notes: os.Stderr, trustKeys: trustKeys,
+				parent: parentCheck{trust: trustPlaintext, notes: termsafe.Stderr(), trustKeys: trustKeys,
 					writerKeys: writerKeysOf(kmsKeyID), seals: encryptManifest}}
 
 			// Step 1: Try to download previous manifest (if exists and not forced)
@@ -360,14 +361,14 @@ version instead.
 						prev = previousManifest
 					}
 					id, next := manifest.NextVersion(ctx, prev, store.fetcherFor(prev))
-					_, _ = fmt.Fprintf(os.Stderr, "⚠️  %s\n", retargetWarning(root, versions.ViaGiven, prev, id, next-1))
+					_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %s\n", retargetWarning(root, versions.ViaGiven, prev, id, next-1))
 				}
 				switch {
 				case errors.Is(err, errNoPreviousManifest):
 					// S3 was read and holds nothing usable for this source: the first sync.
 					var legacy *legacyChunksError
 					if errors.As(err, &legacy) {
-						_, _ = fmt.Fprintf(os.Stderr, "⚠️  %v\n", legacy)
+						_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %v\n", legacy)
 						fullReason = legacy.Error()
 						// #1642: the full version continues the chain's dataset, as
 						// a --force version does (#1454), and is guarded as one is
@@ -383,10 +384,10 @@ version instead.
 					} else {
 						// #1973: the dataset of this directory under another spelling.
 						if w := listedCaseVariant(listed, bucket, prefix, absPath, "sync"); w != "" {
-							_, _ = fmt.Fprintf(os.Stderr, "⚠️  %s\n", w)
+							_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %s\n", w)
 						}
 						if !quiet {
-							fmt.Println("📝 No previous manifest found - performing full sync")
+							termsafe.Println("📝 No previous manifest found - performing full sync")
 						}
 					}
 					previousManifest = nil
@@ -437,7 +438,7 @@ version instead.
 						})
 					}
 					if !quiet {
-						fmt.Printf("✅ Found previous manifest: %s (%d files, %s)\n",
+						termsafe.Printf("✅ Found previous manifest: %s (%d files, %s)\n",
 							previousManifest.UploadID,
 							previousManifest.TotalFiles,
 							humanize.Bytes(uint64(previousManifest.TotalBytes)))
@@ -446,7 +447,7 @@ version instead.
 				}
 			} else {
 				if !quiet {
-					fmt.Println("⚠️  Force mode: uploading every file as a full version")
+					termsafe.Println("⚠️  Force mode: uploading every file as a full version")
 				}
 				syncType, fullReason = manifest.SyncTypeFull, "--force"
 				replaced, stored = forcedPredecessor(ctx, store, root)
@@ -459,7 +460,7 @@ version instead.
 
 			// Step 2: Scan local filesystem
 			if !quiet {
-				fmt.Println("\n🔍 Scanning local filesystem...")
+				termsafe.Println("\n🔍 Scanning local filesystem...")
 			}
 
 			tree, err := manifest.ScanLocalTree(absPath, excludes) // #1784
@@ -512,7 +513,7 @@ version instead.
 			}
 			// #1239: name what the scan skipped, and refuse a tree with nothing
 			// else in it; it printed "No changes detected" and exited 0.
-			warnSkipped(os.Stderr, tree, delta.NotRegular)
+			warnSkipped(termsafe.Stderr(), tree, delta.NotRegular)
 			if err := tree.NothingToUpload(absPath); err != nil {
 				return err
 			}
@@ -520,15 +521,15 @@ version instead.
 				RestoreTemps: int64(len(tree.RestoreTemps))} // #2660
 
 			if !quiet {
-				fmt.Printf("✅ Scanned %d files\n", len(localFiles))
-				fmt.Println("\n📊 Computing delta...")
+				termsafe.Printf("✅ Scanned %d files\n", len(localFiles))
+				termsafe.Println("\n📊 Computing delta...")
 			}
 
 			if !quiet {
 				if mixedFull { // #1884 review round 3: apart from the full version's, below
-					fmt.Printf("✅ Delta against upload %s: %s\n", previousManifest.UploadID, builtOn.SummaryString())
+					termsafe.Printf("✅ Delta against upload %s: %s\n", previousManifest.UploadID, builtOn.SummaryString())
 				} else {
-					fmt.Printf("✅ Delta: %s\n", builtOn.SummaryString())
+					termsafe.Printf("✅ Delta: %s\n", builtOn.SummaryString())
 				}
 			}
 
@@ -580,7 +581,7 @@ version instead.
 				replaced, stored = previousManifest, listed // the full version continues the dataset (#1454)
 				previousManifest, parent, syncType = nil, nil, manifest.SyncTypeFull
 				if !quiet {
-					fmt.Printf("✅ Delta of the full version: %s\n", delta.SummaryString())
+					termsafe.Printf("✅ Delta of the full version: %s\n", delta.SummaryString())
 				}
 			}
 
@@ -591,7 +592,7 @@ version instead.
 			// Check if there are any changes
 			if !delta.HasChanges() {
 				if !quiet {
-					fmt.Println("\n✨ No changes detected - everything is up to date!")
+					termsafe.Println("\n✨ No changes detected - everything is up to date!")
 				}
 				if mixed.any() { // #1870 review round 2
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", mixedChainNote(previousManifest, mixed))
@@ -621,24 +622,24 @@ version instead.
 			}
 
 			if !quiet {
-				fmt.Printf("\n📦 Ready to sync %d files (%s)\n",
+				termsafe.Printf("\n📦 Ready to sync %d files (%s)\n",
 					len(changedFiles), humanize.Bytes(uint64(totalSize)))
 
 				if len(delta.New) > 0 {
-					fmt.Printf("   ├─ New: %d files\n", len(delta.New))
+					termsafe.Printf("   ├─ New: %d files\n", len(delta.New))
 				}
 				if len(delta.Modified) > 0 {
-					fmt.Printf("   ├─ Modified: %d files\n", len(delta.Modified))
+					termsafe.Printf("   ├─ Modified: %d files\n", len(delta.Modified))
 				}
 				if len(delta.Deleted) > 0 {
-					fmt.Printf("   └─ Deleted: %d files (tracked only)\n", len(delta.Deleted))
+					termsafe.Printf("   └─ Deleted: %d files (tracked only)\n", len(delta.Deleted))
 				}
-				fmt.Println()
+				termsafe.Println()
 			}
 
 			// Dry run - stop here
 			if dryRun {
-				fmt.Println("🔍 Dry run - no files uploaded")
+				termsafe.Println("🔍 Dry run - no files uploaded")
 				// #1279: files and bytes are what the sync would upload.
 				jsonRes.DryRun = true
 				jsonRes.Files, jsonRes.Bytes, jsonRes.Deleted = int64(len(changedFiles)), totalSize, len(delta.Deleted)
@@ -688,7 +689,7 @@ version instead.
 						"the newest version; if not, it records the deletions again", err, jsonRes.UploadID)
 				}
 				if !quiet {
-					fmt.Printf("✅ Sync complete: recorded %d deletion(s) as upload %s (nothing to upload)\n",
+					termsafe.Printf("✅ Sync complete: recorded %d deletion(s) as upload %s (nothing to upload)\n",
 						len(delta.Deleted), m.UploadID)
 				}
 				jsonRes.ManifestKey = finalManifestKey(prefix, m.UploadID, encryptManifest)
@@ -821,10 +822,10 @@ version instead.
 			// Inform user about filtered upload
 			if !quiet {
 				if len(includeFiles) > 0 {
-					fmt.Printf("📤 Uploading %d changed files (skipping %d unchanged)\n\n",
+					termsafe.Printf("📤 Uploading %d changed files (skipping %d unchanged)\n\n",
 						len(includeFiles), len(delta.Same))
 				} else {
-					fmt.Println("📤 Performing full upload (first sync)")
+					termsafe.Println("📤 Performing full upload (first sync)")
 				}
 			}
 
@@ -900,14 +901,14 @@ version instead.
 
 			// Success summary
 			if !quiet && late == nil {
-				fmt.Printf("\n✅ Sync complete!\n")
-				fmt.Printf("   Upload ID: %s\n", result.UploadID)
-				fmt.Printf("   Sync type: %s (detected)\n", syncType)
+				termsafe.Printf("\n✅ Sync complete!\n")
+				termsafe.Printf("   Upload ID: %s\n", result.UploadID)
+				termsafe.Printf("   Sync type: %s (detected)\n", syncType)
 				if previousManifest != nil {
-					fmt.Printf("   Previous: %s (detected)\n", previousManifest.UploadID)
+					termsafe.Printf("   Previous: %s (detected)\n", previousManifest.UploadID)
 				}
-				fmt.Printf("   Delta: %s\n", delta.SummaryString())
-				fmt.Printf("   Location: s3://%s/%s\n", bucket, prefix)
+				termsafe.Printf("   Delta: %s\n", delta.SummaryString())
+				termsafe.Printf("   Location: s3://%s/%s\n", bucket, prefix)
 			}
 
 			// #1279: the tree scan's skip counts stand; the pipeline scanned only
@@ -3242,7 +3243,7 @@ func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.So
 func forcedPredecessor(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (latest *manifest.Manifest, all []*manifest.Manifest) {
 	all, err := manifest.ListAllManifestsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "⚠️  --force: the previous versions can't be read (%v), so this full version starts a new dataset\n", err)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  --force: the previous versions can't be read (%v), so this full version starts a new dataset\n", err)
 		return nil, nil
 	}
 	return manifest.LatestForRoot(all, root).Latest, all
@@ -3272,7 +3273,7 @@ func forcedDataset(ctx context.Context, latest *manifest.Manifest, all []*manife
 		return nil, nil
 	}
 	if eff, n := datasetOfReadable(ctx, latest, all); eff != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "⚠️  --force: the dataset as of upload %s can't be resolved through its version chain "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  --force: the dataset as of upload %s can't be resolved through its version chain "+
 			"(%v), so the files this full version leaves out are counted against the %d stored version(s) of it, "+
 			"back to the newest full one\n", latest.UploadID, err, n)
 		return eff, nil

@@ -9,6 +9,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -149,60 +150,60 @@ JSON output (--json):
 			}
 
 			// Display results
-			fmt.Printf("\n📦 Upload: %s\n", m.UploadID)
-			fmt.Printf("📅 Created: %s\n", m.CreatedAt.Format(time.RFC3339))
+			termsafe.Printf("\n📦 Upload: %s\n", m.UploadID)
+			termsafe.Printf("📅 Created: %s\n", m.CreatedAt.Format(time.RFC3339))
 			if !m.CompletedAt.IsZero() {
-				fmt.Printf("✅ Completed: %s\n", m.CompletedAt.Format(time.RFC3339))
+				termsafe.Printf("✅ Completed: %s\n", m.CompletedAt.Format(time.RFC3339))
 			}
 			direct := m.IsDirectUpload()
 			if direct {
 				// #1310: one object per file, as it is; there is no
 				// compressed size, and no chunks or shards.
 				objects, stored := m.DirectObjects()
-				fmt.Printf("📊 Stats: %d files, %s\n", m.TotalFiles, manifest.DirectStorageLabel)
-				fmt.Printf("💾 Size: %s, stored in %s objects (%s)\n",
+				termsafe.Printf("📊 Stats: %d files, %s\n", m.TotalFiles, manifest.DirectStorageLabel)
+				termsafe.Printf("💾 Size: %s, stored in %s objects (%s)\n",
 					humanize.Bytes(uint64(m.TotalBytes)), humanize.Comma(int64(objects)), humanize.Bytes(uint64(stored)))
 			} else if es.chained {
 				// The chunks of every version the files are read from; the
 				// shard count and ratio are the newest version's own.
-				fmt.Printf("📊 Stats: %d files, %d chunks\n", m.TotalFiles, m.TotalChunks)
-				fmt.Printf("💾 Size: %s uncompressed, %s compressed\n",
+				termsafe.Printf("📊 Stats: %d files, %d chunks\n", m.TotalFiles, m.TotalChunks)
+				termsafe.Printf("💾 Size: %s uncompressed, %s compressed\n",
 					humanize.Bytes(uint64(m.TotalBytes)), humanize.Bytes(uint64(totalCompressedSize)))
 			} else {
-				fmt.Printf("📊 Stats: %d files, %d chunks, %d shards\n",
+				termsafe.Printf("📊 Stats: %d files, %d chunks, %d shards\n",
 					m.TotalFiles, m.TotalChunks, m.ShardCount)
-				fmt.Printf("💾 Size: %s uncompressed, %s compressed (%s)\n",
+				termsafe.Printf("💾 Size: %s uncompressed, %s compressed (%s)\n",
 					humanize.Bytes(uint64(m.TotalBytes)),
 					humanize.Bytes(uint64(totalCompressedSize)),
 					compressionShareText(m)) // #1447
 			}
 			if es.chained {
-				fmt.Printf("🔗 %s: these are the whole dataset as of this version; "+
+				termsafe.Printf("🔗 %s: these are the whole dataset as of this version; "+
 					"this version itself stores %d of them, and the rest are read from earlier versions\n",
 					incrementalLabel(es.own), es.own.TotalFiles)
 			}
 
 			if pattern != "" {
-				fmt.Printf("\n🔍 Filtered to %d files matching '%s':\n\n", len(files), pattern)
+				termsafe.Printf("\n🔍 Filtered to %d files matching '%s':\n\n", len(files), pattern)
 			} else {
-				fmt.Printf("\n📄 Files (%d total):\n\n", len(files))
+				termsafe.Printf("\n📄 Files (%d total):\n\n", len(files))
 			}
 
 			// Display files
 			for i, file := range files {
 				if verbose {
 					// Verbose output with full details
-					fmt.Printf("[%d] %s\n", i+1, file.Path)
-					fmt.Printf("    Size: %s\n", humanize.Bytes(uint64(file.Size)))
-					fmt.Printf("    Modified: %s\n", file.ModTime.Format(time.RFC3339))
+					termsafe.Printf("[%d] %s\n", i+1, file.Path)
+					termsafe.Printf("    Size: %s\n", humanize.Bytes(uint64(file.Size)))
+					termsafe.Printf("    Modified: %s\n", file.ModTime.Format(time.RFC3339))
 					if !direct {
-						fmt.Printf("    Chunk: %d, Shard: %d\n", file.ChunkID, file.ShardID)
+						termsafe.Printf("    Chunk: %d, Shard: %d\n", file.ChunkID, file.ShardID)
 					}
-					fmt.Printf("    S3 Key: %s\n", file.S3Key)
-					fmt.Println()
+					termsafe.Printf("    S3 Key: %s\n", file.S3Key)
+					termsafe.Println()
 				} else {
 					// Compact output
-					fmt.Printf("%-80s %10s  %s\n",
+					termsafe.Printf("%-80s %10s  %s\n",
 						truncate(file.Path, 80),
 						humanize.Bytes(uint64(file.Size)),
 						file.ModTime.Format("2006-01-02 15:04"),
