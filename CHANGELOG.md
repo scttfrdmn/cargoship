@@ -413,6 +413,8 @@ release (unreleased)" section.
 - **Messages:** `balance --execute`'s refusal of an encrypted upload begins `refusing to rebalance:`
   (#2843); a scuttle's refusal quotes each upload ID it names (#2774); `delete`'s `Not deleted:`
   replaces the record's warning that the entry stays open on what a resume kept (#2782).
+- **`dataset prune` and `delete` place each key a manifest names by one containment rule** (#2735),
+  where each had its own; what either removes, keeps or refuses is unchanged.
 - **Go API:**
   - `extraction.ExtractorConfig` gains `MaxBytes`, `BlockSize`, `EntryBlock`, `MaxEntries` and
     `EntryBlocks`, with `ErrMaxBytes`, `ErrDecodeLimit` and `ErrMaxEntries`; `NewExtractor`
