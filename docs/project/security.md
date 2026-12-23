@@ -1614,6 +1614,31 @@ someone who may write under `x//y`:
   list isn't covered. So a deny gives the guarantee above only for the shapes
   its patterns cover, and only for the principals it binds.
 
+## Names on your terminal
+
+The bucket names, keys, upload IDs and tags CargoShip prints come from S3, and
+anyone who may store objects under a prefix chooses the keys there and the
+manifests that name them. A key can hold characters a terminal acts on rather
+than shows: an escape sequence that clears the screen or sets the window title, a
+carriage return that writes over the line, or a bidi override that reverses the
+text after it. Since v0.55.0
+([#2815](https://github.com/scttfrdmn/cargoship/issues/2815)) CargoShip writes
+them as escapes you read as text, such as `\x1b`, `\r` and `\u202e`:
+
+- **stderr**, where the log, warnings and errors go, is always escaped.
+- **stdout** is escaped only when it is a terminal. Piped or redirected, it is
+  data, such as a YAML or JSON document, which escaping would alter, so it is
+  written as it is. On a terminal, `--json` output is still JSON, and it decodes
+  to the same values.
+- **What passes.** Printable characters, spaces, newlines and tabs. So do
+  CargoShip's own control sequences, such as the progress line's redraw and the
+  colors of its headers. A name inside a colored header is escaped first.
+- **What isn't covered.** A pipe to another program that writes to your terminal,
+  such as `| cat`: CargoShip sees a pipe, not a terminal. Use `| cat -v` or
+  `| less`, which show control characters as text. Nor, yet, output that a
+  command writes to the process's stdout or stderr directly rather than through
+  its command's writers, or the interactive TUI; both follow #2815.
+
 ## What each credential can do
 
 | Identity | Can | Can't |

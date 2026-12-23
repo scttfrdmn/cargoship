@@ -16,6 +16,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
@@ -334,8 +335,12 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 		return sep + savingsStyle.Render(note), false
 	}
 
-	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
-	ln := func(a ...any) { _, _ = fmt.Fprintln(w, a...) }
+	// #2815: the styles' colors are the CLI's own, so the table is written
+	// to w's termsafe.Raw, and each value a listing or the operator names is
+	// made terminal-safe (styled, termsafe.String).
+	raw := termsafe.Raw(w)
+	p := func(format string, a ...any) { _, _ = fmt.Fprintf(raw, format, a...) }
+	ln := func(a ...any) { _, _ = fmt.Fprintln(raw, a...) }
 
 	// Header
 	ln()
@@ -345,11 +350,11 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 	ln()
 
 	// Bucket information
-	p("%s: %s\n", headerStyle.Render("Bucket"), valueStyle.Render(fmt.Sprintf("s3://%s", result.BucketName)))
+	p("%s: %s\n", headerStyle.Render("Bucket"), styled(valueStyle, "s3://"+result.BucketName))
 	if result.Prefix != "" {
-		p("%s: %s\n", headerStyle.Render("Prefix"), valueStyle.Render(result.Prefix))
+		p("%s: %s\n", headerStyle.Render("Prefix"), styled(valueStyle, result.Prefix))
 	}
-	p("%s: %s\n", headerStyle.Render("Region"), valueStyle.Render(result.Region))
+	p("%s: %s\n", headerStyle.Render("Region"), styled(valueStyle, result.Region))
 	if result.IsSampled {
 		p("%s: %s (based on %s sample)\n",
 			warningStyle.Render("Note"),
@@ -385,7 +390,7 @@ func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSaving
 			count := result.BucketStats.StorageClassCounts[s3types.ObjectStorageClass(class)]
 			sizeBytes := result.BucketStats.StorageClassSizes[s3types.ObjectStorageClass(class)]
 			p("   %-25s %12s  (%s)\n",
-				class,
+				termsafe.String(class),
 				humanize.Comma(count),
 				humanize.Bytes(uint64(sizeBytes)))
 		}

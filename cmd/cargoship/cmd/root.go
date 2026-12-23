@@ -24,6 +24,7 @@ import (
 
 	"github.com/spf13/viper"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	contextpkg "github.com/scttfrdmn/cargoship/pkg/context"
 	"github.com/scttfrdmn/cargoship/pkg/observability/bindguard"
@@ -51,6 +52,45 @@ var (
 // NewRootCmd represents the base command when called without any subcommands
 func NewRootCmd(lo io.Writer) *cobra.Command {
 	return NewRootCmdWithVersion(lo, version)
+}
+
+// NewTerminalRootCmd is the root command main runs, writing to stdout and
+// stderr made terminal-safe (termsafe, https://github.com/scttfrdmn/cargoship/issues/2815):
+// a bucket name, key or upload ID a manifest or a listing names, which
+// anyone who may store objects under a prefix writes, can't act on the
+// terminal. stderr, where the logger, warnings and errors go, is always
+// filtered. stdout is filtered only when stdoutTerminal says it is a
+// terminal: piped or redirected, its bytes are data (a YAML or JSON
+// document, an export), which a filter would alter. So `| cat` to a
+// terminal isn't covered. What the command prints with fmt.Print*, to
+// os.Stdout itself, isn't either, yet. A terminal-safe writer holds the
+// start of a character a write ends partway through, so main calls
+// FlushTerminal at the end.
+func NewTerminalRootCmd(stdout, stderr io.Writer, stdoutTerminal bool, versionInfo string) *cobra.Command {
+	if stdoutTerminal {
+		stdout = termsafe.Writer(stdout)
+	}
+	cmd := NewRootCmdWithVersion(stdout, versionInfo)
+	cmd.SetErr(termsafe.Writer(stderr))
+	// The root's Long help holds the gradient makeGradientText styles, and
+	// help is the CLI's own text, so the root's help is written as it is.
+	help := cmd.HelpFunc()
+	cmd.SetHelpFunc(func(c *cobra.Command, args []string) {
+		if c == cmd {
+			out := c.OutOrStdout()
+			c.SetOut(termsafe.Raw(out))
+			defer c.SetOut(out)
+		}
+		help(c, args)
+	})
+	return cmd
+}
+
+// FlushTerminal writes what root's terminal-safe writers hold of a
+// character the output ended partway through, as \xNN (termsafe.Flush).
+// main calls it once the command, and the error line it logs, are written.
+func FlushTerminal(root *cobra.Command) error {
+	return errors.Join(termsafe.Flush(root.OutOrStdout()), termsafe.Flush(root.ErrOrStderr()))
 }
 
 // NewRootCmdWithVersion creates the root command with custom version info

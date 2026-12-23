@@ -425,7 +425,7 @@ func listLifecycleTemplates() error {
 		Foreground(lipgloss.Color("12")).
 		MarginBottom(1)
 
-	fmt.Println(headerStyle.Render("📋 Available Lifecycle Policy Templates"))
+	fmt.Println(styled(headerStyle, "📋 Available Lifecycle Policy Templates")) // #2815
 
 	for _, template := range templates {
 		fmt.Printf("\n🔧 %s (%s)\n", template.Name, template.ID)

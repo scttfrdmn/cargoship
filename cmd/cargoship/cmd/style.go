@@ -5,6 +5,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/lucasb-eyer/go-colorful"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 /*
@@ -38,14 +40,24 @@ func makeGradientRamp(length int) []lipgloss.Color {
 	return c
 }
 
+// styled is text in style, made terminal-safe first (termsafe.String,
+// #2815), so a value a manifest or a listing names can't act on the
+// terminal through it. A terminal-safe writer escapes a style's colors too,
+// so a line that holds one is written to its termsafe.Raw.
+func styled(style lipgloss.Style, text string) string {
+	return style.Render(termsafe.String(text))
+}
+
+// makeGradientText is str with each character in a color of the gradient,
+// made terminal-safe first (styled).
 func makeGradientText(baseStyle lipgloss.Style, str string) string {
 	const minSize = 3
-	if len(str) < minSize {
-		return str
+	runes := []rune(termsafe.String(str))
+	if len(runes) < minSize {
+		return string(runes)
 	}
 	b := strings.Builder{}
-	runes := []rune(str)
-	for i, c := range makeGradientRamp(len(str)) {
+	for i, c := range makeGradientRamp(len(runes)) {
 		b.WriteString(baseStyle.Foreground(c).Render(string(runes[i])))
 	}
 	return b.String()
