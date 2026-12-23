@@ -226,10 +226,22 @@ func (o uploadOwners) of(key string) (uploadAt, bool) {
 	if u, ok := o.cleaned[key]; ok {
 		return u, true
 	}
+	// The #2797 review, round 3: the innermost rooted root that holds key,
+	// as locatedWithin takes the upload nested deepest, and of two as deep
+	// the first upload in order. The first of the map whose root held it
+	// was V's or W's by chance, for W's root inside V's.
+	var in uploadAt
+	depth := -1
 	for u, h := range o.rooted {
-		if _, ok := underRootedRoot(key, h.roots); ok {
-			return u, true
+		for _, r := range h.roots {
+			if name, ok := strings.CutPrefix(key, r); ok && name != "" &&
+				(len(r) > depth || len(r) == depth && compareUploadAt(u, in) < 0) {
+				in, depth = u, len(r)
+			}
 		}
+	}
+	if depth >= 0 {
+		return in, true
 	}
 	uploads := uploadsOfKey(key)
 	if u, ok := locatedWithin(uploads, 0, o.located); ok { // #2687: an upload nested in another's root
@@ -667,12 +679,14 @@ func (r *deletionRecord) listCleaned(ctx context.Context, errW io.Writer, object
 
 // leftOut reports whether u is left out of r's record: its root under the
 // prefix cleaned couldn't be listed, or one of its own roots is one that
-// couldn't (an upload stored at the cleaned prefix).
+// couldn't (an upload stored at the cleaned prefix), or one of its rooted
+// roots of r.rooted (#2755).
 func (r *deletionRecord) leftOut(u uploadAt) bool {
 	if c, ok := r.cleaned[u]; ok && r.unlisted[c.root] {
 		return true
 	}
-	return slices.ContainsFunc(uploadRoots(u.prefix, u.id), func(root string) bool { return r.unlisted[root] })
+	unlisted := func(root string) bool { return r.unlisted[root] }
+	return slices.ContainsFunc(uploadRoots(u.prefix, u.id), unlisted) || slices.ContainsFunc(r.rooted[u].roots, unlisted)
 }
 
 // compareUploadAt orders uploads by prefix, then ID.
@@ -764,8 +778,12 @@ func listBeforeSweep(ctx context.Context, errW io.Writer, client s3.ListObjectsV
 	if len(uploads) == 0 {
 		return nil
 	}
+	// #2755: and the rooted roots it leaves that another upload's manifest
+	// there names the objects of, what is there the upload's, so its entries
+	// stay open on it. The sweep deletes nothing there, so a listing before
+	// it would add nothing; after it, each is listed on its own (listOutside).
 	return &deletionRecord{client: client, bucket: bucket, reason: reason, uploads: uploads, roots: []string{prefix}, before: before,
-		cleaned: swept.cleaned, excluded: swept.excluded}
+		cleaned: swept.cleaned, excluded: swept.excluded, rooted: normalizedRooted(swept.rooted)}
 }
 
 // warnUnrecordedDeletion says on errW that a deletion isn't recorded in the
@@ -847,6 +865,13 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 // One whose listing fails is unlisted, and each upload whose root it is is
 // left out of the record, its entries open as they are (leftOut), said on
 // errW: what is left of it can't be told.
+//
+// #2755: and so each rooted root of r.rooted none of those covers, as a
+// sweep's record has of the rooted roots it leaves (listBeforeSweep); a
+// delete's record lists its rooted roots with the others. The #2797 review,
+// round 2: listed with the prefix, in one listing, one S3 refused after the
+// deletion lost the record of every upload the sweep deleted, whose entries
+// then accrued on deleted data, where v0.54.0 recorded them.
 func (r *deletionRecord) listOutside(ctx context.Context, errW io.Writer, after map[string]listedObject, tracked map[string]bool) {
 	listed := slices.Concat(r.roots, cleanedRoots(r.cleaned))
 	covered := func(root string) bool {
@@ -856,7 +881,7 @@ func (r *deletionRecord) listOutside(ctx context.Context, errW io.Writer, after 
 		if !tracked[u.id] {
 			continue
 		}
-		for _, root := range uploadRoots(u.prefix, u.id) {
+		for _, root := range slices.Concat(uploadRoots(u.prefix, u.id), r.rooted[u].roots) {
 			if covered(root) || r.unlisted[root] {
 				continue
 			}

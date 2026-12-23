@@ -167,10 +167,11 @@ func TestDataObjectKeys(t *testing.T) {
 	assert.Equal(t, []dataObject{
 		{key: "uploads/uploads/u3/shard-0/chunk-1.tar.zst",
 			alts: []string{"uploads//uploads/u3/shard-0/chunk-1.tar.zst"},
-			twin: "uploads//uploads/u3/shard-0/chunk-1.tar.zst"},
+			twin: "uploads//uploads/u3/shard-0/chunk-1.tar.zst", by: []string{"u3"}},
 		{key: "uploads/uploads/u3/shard-0/chunk-rebalance-0.tar.zst",
 			alts: []string{"uploads//uploads/u3/shard-0/chunk-rebalance-0.tar.zst", "uploads/u3/shard-0/chunk-rebalance-0.tar.zst"},
-			twin: "uploads//uploads/u3/shard-0/chunk-rebalance-0.tar.zst"},
+			twin: "uploads//uploads/u3/shard-0/chunk-rebalance-0.tar.zst", by: []string{"u3"},
+			prior: "uploads/u3/shard-0/chunk-rebalance-0.tar.zst"},
 	}, dataObjectKeys(under, "uploads"))
 }
 

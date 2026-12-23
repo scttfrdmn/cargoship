@@ -839,7 +839,7 @@ Examples:
 			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
 			printKept(uploadID, kept, keptBy)
 			printKeptAt(os.Stdout, bucket, leftRoot, keptLeft, keptLeftBy)
-			printKeptRooted(os.Stdout, bucket, keptRooted, cont.rootOf) // #2781
+			printDeleteKeptRooted(os.Stdout, bucket, keptRooted, cont.rootOf) // #2781
 			printCleanedCopies(os.Stdout, bucket, copies, dataKeys, printKeptMergedFiles(os.Stdout, bucket, prefix,
 				printKeptUnderCleanedRoots(os.Stdout, bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
 				"it", "this upload's")
@@ -1216,7 +1216,7 @@ Examples:
 			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
 			printKept(uploadID, kept, keptBy)
 			printKeptAt(os.Stdout, bucket, leftRoot, keptLeft, keptLeftBy)
-			printKeptRooted(os.Stdout, bucket, keptRooted, cont.rootOf) // #2781
+			printDeleteKeptRooted(os.Stdout, bucket, keptRooted, cont.rootOf) // #2781
 			printCleanedCopies(os.Stdout, bucket, copies, nil, printKeptMergedFiles(os.Stdout, bucket, prefix,
 				printKeptUnderCleanedRoots(os.Stdout, bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
 				"it", "this upload's")
@@ -1991,13 +1991,13 @@ func (c containment) rootOf(key string) string {
 	return c.rooted[key]
 }
 
-// printKeptRooted says on w which objects delete keeps in an upload root
+// printDeleteKeptRooted says on w which objects delete keeps in an upload root
 // other than the upload's own (keepRooted), in bucket, with the root each is
 // in, and gives no command that removes one: each may be another dataset's
 // (#2781). Any key with uploads/<segment>/ in it, whatever the segment, is
 // in such a root, so the dataset named is the one each may be of (the #2781
 // review, round 1).
-func printKeptRooted(w io.Writer, bucket string, kept []string, rootOf func(string) string) {
+func printDeleteKeptRooted(w io.Writer, bucket string, kept []string, rootOf func(string) string) {
 	if len(kept) == 0 {
 		return
 	}

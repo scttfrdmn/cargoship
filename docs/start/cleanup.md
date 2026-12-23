@@ -190,9 +190,16 @@ costs no transfer, and an object in GLACIER or one you may not read is judged as
 other. Someone who may only store objects under `p` can't give that evidence. Anyone
 who may also list the objects, HEAD or GET them (either answers an object's size), or
 who knows their sizes some other way, can give it, leaving the ETag out, and so clear
-the root: that leaves the upload's objects billed with nothing naming them, but deletes
-none of them. For such a
-root, the refusal names each object it holds and why: the manifest doesn't name it,
+the root. So since v0.55.0 a root such a manifest clears is no trust decision
+([#2755](https://github.com/scttfrdmn/cargoship/issues/2755)). The scuttle doesn't
+refuse and doesn't delete the objects there. It deletes the upload's manifest under `p`,
+as it means to, and lists the objects it left in the root as `Not deleted`, with no
+command that deletes them. With a budget store, its record counts them on the upload's
+entries, which stay open on them until they are gone. That books high if they are the
+other upload's, never low. Before, the record closed the entries, which left the
+upload's objects billed with nothing naming them. Check whose they are before you
+remove any: the other upload's manifest may be genuine. For a
+root such a manifest doesn't clear, the refusal names each object it holds and why: the manifest doesn't name it,
 records another size or ETag, or records no size of a chunk. It gives no command
 that deletes anything there. A scuttle of the root would delete the other upload's
 manifest and copy too, and an object can be that copy's even when its ETag differs from

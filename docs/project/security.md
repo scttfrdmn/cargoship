@@ -850,6 +850,127 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   days). Then pass it to `--trust-manifest-key`. If it
   is no key the alias named, someone else stored the encrypted version again
   ([recovery](/reference/recovery#an-encrypted-manifest-sealed-under-another-key)).
+- **What `lifecycle tag-existing` tags.** Every lifecycle rule that selects
+  the chunk tag transitions or expires what carries it, and tag-existing tags
+  what the manifests under the prefix name. Before v0.55.0 it tagged every
+  key a manifest names, and a chunk's pre-#1637 key when the chunk isn't at
+  its own, so a manifest planted under the prefix with `s3:PutObject` alone
+  had the operator's tag-existing tag any object under the prefix, or, from a
+  bucket root, any object of the bucket, and exit `0`
+  ([#2770](https://github.com/scttfrdmn/cargoship/issues/2770)). Since
+  v0.55.0, before it tags anything, in a dry run too, it judges each object
+  it would tag outside the roots of the uploads whose manifests name it
+  (their `uploads/<id>/`, in either form; an object in another upload's
+  root that its manifest doesn't name is outside them), by every key S3
+  stores it at: the
+  key a manifest names, and each other key restore reads it at; a direct
+  file's copy a resume kept is judged as an object of its own, not with the
+  file. The worst of them decides, and no `uploads/`
+  tree is listed to decide it, but each judged object costs a tag read (a
+  `GET`) per other key of it outside the naming upload's roots. A key is
+  taken as not stored only when S3 answers NotFound, or that its current
+  version is a delete marker (`405 MethodNotAllowed` with
+  `x-amz-delete-marker: true`, as a balance that deleted a prior key in a
+  versioned bucket leaves it): one whose tags S3
+  denies reading, as a policy that denies `s3:GetObjectTagging` on another
+  dataset's `uploads/` does, keeps the object, as it may be stored there.
+  S3 denies a read of a key that doesn't exist too, where the caller's
+  `s3:ListBucket` doesn't reach: a role scoped to `s3:prefix` `p/*` is
+  denied the `/p/uploads/<id>/` twin of each object of an upload that
+  records the rooted prefix `/p`. So `--allow-outside-objects` tags such an
+  object, reading the denied key as not stored: with it you vouch that the
+  object isn't stored there. A key S3 is found to store it at is judged as
+  any other. So is one in a root S3 denies listing, as such a role is
+  denied each `/p/uploads/<id>/`, where whether another upload's manifest
+  is stored can't be told: it is kept, and the flag tags it, reading the
+  root as holding none. Every spelling of the root is listed first
+  (rooted, and under the prefix with its `//`, `.` or `..` collapsed or
+  not), and one that holds a manifest keeps the object whatever S3 denied
+  of the others, flag or not: a denial of the rooted spelling's LIST read
+  as a denial before the spelling that held another dataset's manifest was
+  listed, and the flag tagged that dataset's chunk. Any other failure to read or list keeps it, flag or
+  not. Tagging is idempotent, unlike a prune's
+  deletes, so each object is judged on its own: one that isn't provably the
+  naming upload's is kept untagged and named, with why, in the report and in
+  `--json`'s `kept_objects`, and the rest are tagged. The run exits `1` only
+  when `--allow-outside-objects` would tag a kept object that doesn't
+  already carry the tag, as prune refuses only where its flag changes what
+  it deletes; the error names the first such object, quoted. One no flag
+  tags fails nothing, as no flag changes what is done with it, and neither
+  does one already tagged, by hand once checked or with the flag: either
+  exited `1` every run, with nothing to clear it. Nor does a resume's copy
+  in the naming upload's root under the prefix collapsed that S3 denies
+  listing, as it does a role whose `s3:ListBucket` reaches the prefix as
+  typed alone, which before v0.55.0 had such a copy said and left
+  untagged, and exited `0`. A direct file there still fails the run, as it
+  did before v0.55.0. The flag tags either, reading the root as holding no
+  manifest, and vouches for a denial at any key of an object, whether or
+  not it decided the object's verdict. When none of the kept objects fails the run, they are summed up on stderr
+  as a warning, as a failing run's error sums them up. A resume's copy under the
+  prefix with its `//`, `.` or `..` collapsed that no flag tags, as in a
+  root that holds a manifest, is named in `kept_cleaned_copies`, as before
+  v0.55.0. A version that names another upload's objects may have been
+  planted by anyone who may write under the prefix, which the report says:
+  find out who wrote the manifests that name a kept object before you tag
+  it by hand.
+  - **Tagged.** An object in the naming upload's roots, or in an earlier
+    version's that names it, but not in their rooted spelling,
+    `/p/uploads/<id>/`, where a release before v0.44.0 stored the uploads of
+    `s3://b//p`, their manifests included. There it is kept while a
+    manifest is stored there, as a version planted at a genuine rooted
+    upload's ID that records `/p` is read from the prefix, not from there;
+    and tagged only with the flag while none is (below). Nor in their root
+    under the prefix with its `//`, `.` or `..` collapsed, `x/y/uploads/<id>/`
+    under `x//y`, where a direct upload before v0.52.0 stored its files, and
+    a resume kept copies of them: a direct upload to `x/y` stores its files
+    there too. It is judged as a root of the prefix's own: kept while
+    another upload's manifest is stored in any spelling of it, and tagged
+    only with the flag while none is.
+  - **Tagged only with `--allow-outside-objects`.** An object none of whose
+    keys is in any upload's root, in any spelling, as a direct upload before
+    v0.31.0 stored each file at `<prefix>/<path>`, and a `balance --execute`
+    of a release from v0.42.0 to v0.51.1 in a bucket named `uploads` stored
+    the chunks it made; and one in such a root under the prefix that holds no
+    manifest: an upload still storing has saved none yet, and a version
+    `dataset prune` compacted names its pruned ancestors' objects there. A
+    compaction is recorded in the manifest, or in the backup beside it, which
+    a planter writes as it writes the keys, so a recorded one tags nothing
+    without the flag: a plant claiming one had an upload's chunks tagged
+    while it was still storing. And one in a rooted spelling of the naming
+    upload's roots that holds no manifest: an upload a release before
+    v0.44.0 stored there, interrupted before it saved one, may yet be
+    resumed, and a version planted under the prefix that records `/p` can
+    claim its ID; a resume from v0.44.0 to v0.51.1 stored a direct upload's
+    files there too, which now need the flag. And one in the naming
+    upload's root under the prefix collapsed that holds no manifest: a
+    direct upload to `x/y` still storing has saved none yet, and a version
+    planted under `x//y` at its ID names its files; the files a direct
+    upload before v0.52.0 stored there, and the copies a resume kept of
+    them, now need the flag. And one with another key whose tags S3
+    denies reading, or in a root S3 denies listing (above). Check first that the manifests are genuine: with the flag you also
+    vouch that nothing is storing to the prefix, or to it collapsed, so
+    don't pass it while a fleet writer stores there.
+  - **Never tagged.** An object in the root of an upload under the prefix
+    whose manifest can't be read, or that holds another upload's manifest,
+    final or partial; and one in the root of an upload in another dataset's
+    `uploads/` tree, nested in the prefix, beside it, its parent's, or
+    rooted (`/p/uploads/`, `/p//uploads/`), in any spelling of its key (rooted, and under the prefix with its `//`, `.` or
+    `..` collapsed or not), whatever that tree's other roots hold. That
+    includes the genuine layouts
+    ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)) of a chunk
+    a balance before #1637 stored under the prefix `uploads`, at
+    `uploads/<id>/…`, and of a file a direct upload before v0.31.0 stored at
+    an upload-shaped path: a planted manifest places such a key by the prefix
+    and bucket it records, and what is there can't be told apart from
+    another upload's. This errs to keeping data untransitioned: such an
+    object is billed at its storage class until it is removed, or tagged by
+    hand once checked.
+
+  An object that already carries the tag is judged as any other, every run:
+  one skipped unjudged was tagged once its tag was removed, or it was
+  overwritten, before the tagging pass. So the objects only the flag tags
+  are named each run, with the tag they carry, which tag-existing never
+  removes, and fail nothing once they carry it.
 - **What `balance` does with one.** Since v0.55.0 `balance --execute`, its dry
   run and `--repair` judge the upload's version chain as `sync` judges the chain
   it builds on, before they plan or write anything

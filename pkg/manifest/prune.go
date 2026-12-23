@@ -87,7 +87,14 @@ func mixedChainError(a, b *Manifest) error {
 // plan a prune (keepLastThatPlans): keep, the one that keeps full, and fewer,
 // the largest below the one asked for, each 0 when it doesn't plan one. A
 // kept range that starts at a full version compacts nothing of its branch.
-func mixedCompactionError(k, full *Manifest, keep, fewer int, mixed error) error {
+//
+// #2792 review round 3: each value is judged with the pinned versions, those
+// a compaction's backup builds on, that the prune found for its own
+// --keep-last, n. A prune at another value reads the backups again, and a
+// backup it prunes, or one only its kept versions lead to, can pin other
+// versions, so the refusal says that such a prune may keep others, or
+// refuse.
+func mixedCompactionError(k, full *Manifest, keep, fewer, pinned, n int, mixed error) error {
 	var ways []string
 	if keep > 0 {
 		ways = append(ways, fmt.Sprintf("--keep-last %d keeps version %d, so the range kept starts at a full version", keep,
@@ -97,10 +104,16 @@ func mixedCompactionError(k, full *Manifest, keep, fewer int, mixed error) error
 		ways = append(ways, fmt.Sprintf("--keep-last %d keeps fewer versions, and compacts none whose chain mixes modes", fewer))
 	}
 	ways = append(ways, "upload a full version (sync --force) and prune to it")
+	pins := ""
+	if pinned > 0 && (keep > 0 || fewer > 0) {
+		pins = fmt.Sprintf(". Each --keep-last named keeps the %d version(s) that a compaction's backup builds on, "+
+			"as this prune found them for --keep-last %d: a prune at that value reads the backups again, so it may "+
+			"keep other versions, or refuse", pinned, n)
+	}
 	return fmt.Errorf("prune would compact version %d (upload %s), the oldest version it keeps of its branch, "+
 		"with the versions it builds on back to its full version %d (upload %s): %w. Deleting whole versions "+
-		"needs no compaction, whatever their mode: %s",
-		k.VersionOrdinal, k.UploadID, full.VersionOrdinal, full.UploadID, mixed, strings.Join(ways, "; or "))
+		"needs no compaction, whatever their mode: %s%s",
+		k.VersionOrdinal, k.UploadID, full.VersionOrdinal, full.UploadID, mixed, strings.Join(ways, "; or "), pins)
 }
 
 // mixedModes returns the first two versions of chain (newest first, as
@@ -144,7 +157,12 @@ func mixedModes(chain []*Manifest) (a, b *Manifest) {
 //
 // The versions alsoKeep names, by upload ID, are kept too, wherever they
 // rank (#1858 review round 3): prune keeps those that the backup of a
-// compaction that may still be undone builds on.
+// compaction that may still be undone builds on. They are kept as they are,
+// never compacted, and a version of the newest n that builds on one needs
+// no compaction when its chain is kept (#2707): prune pins a backup's whole
+// chain (backupChains). One that builds on a version the plan prunes is
+// counted with the pruned versions (keepLastSplit), as every version past
+// the newest n was before, so a version that builds on it is compacted.
 func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFetcher, alsoKeep ...string) (*PrunePlan, error) {
 	if n < 1 {
 		return nil, fmt.Errorf("keep-last must be >= 1")
@@ -160,34 +178,32 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		plan.Keep = sorted
 		return plan, nil // nothing to prune
 	}
-	for i, m := range sorted {
-		if i < n || slices.Contains(alsoKeep, m.UploadID) {
-			plan.Keep = append(plan.Keep, m)
-		} else {
-			plan.Prune = append(plan.Prune, m)
-		}
-	}
+	var cut []*Manifest
+	plan.Keep, plan.Prune, cut = keepLastSplit(sorted, n, alsoKeep)
 
 	// A kept version whose parent is pruned chains through pruned ancestors →
 	// compact it so it no longer depends on a pruned manifest. A kept version
 	// whose parent is kept needs nothing: its chain reaches a compacted or root
-	// version before it reaches a pruned one.
-	compact, mixed, err := compactions(ctx, sorted, n, fetch)
+	// version before it reaches a pruned one. #2707: a version alsoKeep pins is
+	// kept, so the one that builds on it needs nothing either, unless the
+	// pinned one builds on a pruned version (cut).
+	compact, mixed, err := compactions(ctx, sorted[:n], cut, fetch)
 	if err != nil {
 		return nil, err
 	}
 	if mixed != nil {
 		fewer := 0
 		for m := n - 1; m >= 1 && fewer == 0; m-- {
-			if keepLastThatPlans(ctx, sorted, m, fetch) {
+			if keepLastThatPlans(ctx, sorted, m, fetch, alsoKeep) {
 				fewer = m
 			}
 		}
 		keep := keepThrough(sorted, mixed.full)
-		if !keepLastThatPlans(ctx, sorted, keep, fetch) {
+		if !keepLastThatPlans(ctx, sorted, keep, fetch, alsoKeep) {
 			keep = 0
 		}
-		return nil, mixedCompactionError(mixed.k, mixed.full, keep, fewer, mixedChainError(mixed.a, mixed.b))
+		return nil, mixedCompactionError(mixed.k, mixed.full, keep, fewer, len(plan.Keep)-n, n,
+			mixedChainError(mixed.a, mixed.b))
 	}
 	plan.CompactIDs = compact
 
@@ -229,7 +245,7 @@ func KeepLastOf(ctx context.Context, members []*Manifest, target *Manifest, fetc
 	if sorted[n] != target {
 		return 0
 	}
-	if _, mixed, err := compactions(ctx, sorted, n, fetch); err != nil || mixed != nil {
+	if _, mixed, err := compactions(ctx, sorted[:n], sorted[n:], fetch); err != nil || mixed != nil {
 		return 0
 	}
 	for _, k := range sorted[:n] {
@@ -253,17 +269,69 @@ func newestFirst(members []*Manifest) []*Manifest {
 	return sorted
 }
 
+// keepLastSplit returns the versions of sorted (newest first) that a
+// --keep-last n which also keeps alsoKeep keeps and prunes (PlanKeepLast),
+// and cut, those that a version of the newest n can't build on without
+// being compacted (compactions): the pruned versions, and each pinned
+// version that builds on one of cut. n is below len(sorted).
+//
+// #2707: a pinned version is kept as it is, so a version of the newest n
+// that builds on it needs no compaction when the pinned version's chain is
+// kept. Prune pins a backup's whole chain (backupChains), so each pinned
+// version builds on a version it keeps, or on none, and cut is the pruned
+// versions. #2792 review round 2: one that builds on a pruned version was
+// refused, which stopped a prune that went ahead before. It is cut now, as
+// every version past the newest n was before #2707: a version of the newest
+// n that builds on it is compacted, not left chained through it to a
+// manifest the prune deletes, and the pinned version is kept as it is, as
+// before.
+func keepLastSplit(sorted []*Manifest, n int, alsoKeep []string) (keep, prune, cut []*Manifest) {
+	for i, m := range sorted {
+		if i < n || slices.Contains(alsoKeep, m.UploadID) {
+			keep = append(keep, m)
+		} else {
+			prune = append(prune, m)
+		}
+	}
+	cut = slices.Clip(prune)
+	gone := make(map[string]bool, len(prune))
+	for _, m := range prune {
+		gone[m.UploadID] = true
+	}
+	// Until no pinned version is added: one may build on another.
+	for added := true; added; {
+		added = false
+		for _, k := range keep[n:] {
+			if !gone[k.UploadID] && gone[k.PreviousManifestID] {
+				gone[k.UploadID], added = true, true
+				cut = append(cut, k)
+			}
+		}
+	}
+	return keep, prune, cut
+}
+
 // keepLastThatPlans reports whether a --keep-last m of sorted (newest first)
 // is one prune's refusal may name: it prunes something (#1831), and every
 // chain it compacts resolves and has one mode (#1890 review round 2). The
 // --keep-last that keeps a mixed chain's full version can compact another
 // branch's mixed chain, so it was named and refused in turn, and a smaller
 // value whose chains couldn't be resolved made the refusal that error.
-func keepLastThatPlans(ctx context.Context, sorted []*Manifest, m int, fetch ChainFetcher) bool {
+//
+// #2792 review round 1: m keeps alsoKeep too, and prunes what PlanKeepLast
+// prunes (keepLastSplit). It took every version past m for pruned, the
+// pinned ones too, so a value whose HEAD builds on a pinned version was
+// judged to compact the HEAD's chain, and when that chain mixed modes the
+// refusal named no smaller --keep-last, though one would plan.
+func keepLastThatPlans(ctx context.Context, sorted []*Manifest, m int, fetch ChainFetcher, alsoKeep []string) bool {
 	if m < 1 || m >= len(sorted) {
 		return false
 	}
-	_, mixed, err := compactions(ctx, sorted, m, fetch)
+	_, prune, cut := keepLastSplit(sorted, m, alsoKeep)
+	if len(prune) == 0 {
+		return false
+	}
+	_, mixed, err := compactions(ctx, sorted[:m], cut, fetch)
 	return err == nil && mixed == nil
 }
 
@@ -285,20 +353,22 @@ type mixedCompaction struct {
 	k, full, a, b *Manifest
 }
 
-// compactions returns the versions a prune that keeps the newest n of sorted
-// (newest first, n < len(sorted)) compacts: each kept version whose parent
-// it prunes, which chains through pruned ancestors. The first of them whose
+// compactions returns the versions of kept, the newest a prune keeps (newest
+// first), that a prune that prunes prune compacts: each whose parent it
+// prunes, which chains through pruned ancestors. The first of them whose
 // chain back to its full version mixes modes (#1817), which compaction can't
 // merge, is returned as mixed. A kept version whose parent is kept needs
 // nothing: its chain reaches a compacted or root version before it reaches a
-// pruned one.
-func compactions(ctx context.Context, sorted []*Manifest, n int, fetch ChainFetcher) ([]string, *mixedCompaction, error) {
-	pruned := make(map[string]bool, len(sorted)-n)
-	for _, m := range sorted[n:] {
+// pruned one. #2707: the pruned versions are prune, not every version past
+// kept, which PlanKeepLast may keep too (alsoKeep): a version that builds on
+// one was compacted for nothing.
+func compactions(ctx context.Context, kept, prune []*Manifest, fetch ChainFetcher) ([]string, *mixedCompaction, error) {
+	pruned := make(map[string]bool, len(prune))
+	for _, m := range prune {
 		pruned[m.UploadID] = true
 	}
 	var ids []string
-	for _, k := range sorted[:n] {
+	for _, k := range kept {
 		if k.PreviousManifestID == "" || !pruned[k.PreviousManifestID] {
 			continue
 		}

@@ -132,7 +132,7 @@ Examples:
 				}
 				// #2141 (c): and one whose upload's data a rooted root
 				// holds, outside the data prefix.
-				if err := refuseRootedPurge(cmd.Context(), s3Client, sweepRead, purgeBucket,
+				if _, err := refuseRootedPurge(cmd.Context(), s3Client, sweepRead, purgeBucket,
 					strings.TrimSuffix(dataPrefix, "/")+"/", keys, "the writer's IAM identity is still in place"); err != nil {
 					return err
 				}
@@ -172,10 +172,15 @@ Examples:
 				if len(nested) > 0 {
 					return nestedFleetRefusal(purgeBucket, dataPrefix, nested, revoked)
 				}
-				if err := refuseRootedPurge(cmd.Context(), s3Client, sweepRead, purgeBucket,
-					strings.TrimSuffix(dataPrefix, "/")+"/", keys, revoked); err != nil {
+				// #2755: and a rooted root another upload's manifest there
+				// names the objects of is left, its objects named, and counted
+				// on the upload's entries, which stay open on them.
+				rootedKept, err := refuseRootedPurge(cmd.Context(), s3Client, sweepRead, purgeBucket,
+					strings.TrimSuffix(dataPrefix, "/")+"/", keys, revoked)
+				if err != nil {
 					return err
 				}
+				printKeptRooted(cmd.ErrOrStderr(), purgeBucket, rootedKept, budgetStoreExists())
 				// #1699: a step that fails after objects were deleted says how
 				// many were, before its error.
 				total := 0
@@ -197,7 +202,7 @@ Examples:
 					// prefix escapes it, which is contrived (#2150 review, N4).
 					errW := cmd.ErrOrStderr()
 					rec := listBeforeSweep(cmd.Context(), errW, s3Client, purgeBucket, strings.TrimSuffix(dataPrefix, "/")+"/", cost.CloseScuttle, nil,
-						sweptCleaned{})
+						sweptCleaned{rooted: heldRootedOf(rootedKept)})
 					n, confirmed, derr := deleteS3ObjectsConfirmed(cmd.Context(), s3Client, purgeBucket, keys)
 					rec.record(cmd.Context(), errW, errW, confirmed)
 					total += n
