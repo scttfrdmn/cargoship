@@ -405,6 +405,9 @@ func modeReason(name string, perm os.FileMode, owner, group int, id identity) st
 // --edit opens, or "" when no one can (#2765): a link made there while the
 // editor runs can send its save into another file of the user's. "" too
 // for a directory that isn't there, where the edit can't create the file.
+// It reads the mode and owner, not ACLs (the #2791 review, round 1,
+// finding 2), so an ACL entry that lets another user create entries passes
+// on macOS, and on Linux is seen only as the group mask's g+w.
 func sharedDirReason(dir string) string {
 	info, err := os.Stat(dir)
 	switch {

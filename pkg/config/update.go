@@ -350,7 +350,11 @@ func writeFileAtomicAs(path string, data []byte, mode fs.FileMode, prior os.File
 // a directory (sharedDirReason), and a link to one, or through one: the
 // directory of each link in the chain, and of the file it ends at, is
 // judged (sharedEditDir, the #2791 review, round 1, finding 1). Only those
-// directories are judged, not those above them, and on Windows none is.
+// directories are judged, not those above them, and by their mode and
+// owner, not their ACLs (finding 2): macOS doesn't show an ACL entry in the
+// mode at all, and Linux shows a named user's only through the group mask,
+// which the group check judges by the directory's group, not that user. On
+// Windows none is judged.
 type ConfigEdit struct {
 	// Path is the config file edited (LoadWriteTarget).
 	Path string

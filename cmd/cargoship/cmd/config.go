@@ -74,7 +74,9 @@ or through one: a link made there while the editor runs can send its save into
 another of your files. Move the file to a directory only you can write to and
 edit it there, or open it in your editor yourself. Only the directories of the
 file and of each link it leads through are checked, not those above them, and
-on Windows none is.
+by their mode and owner, not their ACLs: macOS doesn't show an ACL entry in the
+mode at all, and Linux shows a named user's only through the group bits. On
+Windows none is checked.
 
 Examples:
   # Generate example configuration file
