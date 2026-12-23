@@ -844,7 +844,8 @@ Examples:
 			fmt.Print(cleanedNotLooked)                                                                            // #2572 review, N3
 			printKeptUnderCleanedRoot(os.Stdout, bucket, keptCleaned, uploadID)
 			// #2688; the #2782 review, round 5, 2: what no other line names.
-			strays.saidElsewhere(kept, keptLeft, keptPriors, keptRooted).print(os.Stdout, bucket, prefix)
+			// Round 6, 2: keptCleaned among them, which the line above names.
+			strays.saidElsewhere(kept, keptLeft, keptPriors, keptRooted, keptCleaned).print(os.Stdout, bucket, prefix)
 			if n := len(open.stale); n > 0 {
 				fmt.Printf("   Incomplete:       %d multipart upload(s) under %s that received no part for over %s; "+
 					"aborted with it (S3 bills their parts until they are)\n", n, mpus.where(mpuKeys(open.stale)), orphanQuietPeriod)
