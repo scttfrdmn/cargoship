@@ -842,7 +842,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   records the rooted prefix `/p`. So `--allow-outside-objects` tags such an
   object, reading the denied key as not stored: with it you vouch that the
   object isn't stored there. A key S3 is found to store it at is judged as
-  any other. Tagging is idempotent, unlike a prune's
+  any other. So is one in a root S3 denies listing, as such a role is
+  denied each `/p/uploads/<id>/`, where whether another upload's manifest
+  is stored can't be told: it is kept, and the flag tags it, reading the
+  root as holding none. Any other failure to read or list keeps it, flag or
+  not. Tagging is idempotent, unlike a prune's
   deletes, so each object is judged on its own: one that isn't provably the
   naming upload's is kept untagged and named, with why, in the report and in
   `--json`'s `kept_objects`, the rest are tagged, and the run exits `1`. The
@@ -864,7 +868,7 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     a planter writes as it writes the keys, so a recorded one tags nothing
     without the flag: a plant claiming one had an upload's chunks tagged
     while it was still storing. And one with another key whose tags S3
-    denies reading (above). Check first that the manifests are genuine:
+    denies reading, or in a root S3 denies listing (above). Check first that the manifests are genuine:
     with the flag you also vouch that nothing is storing to the prefix, so
     don't pass it while a fleet writer stores to the prefix.
   - **Never tagged.** An object in the root of an upload under the prefix

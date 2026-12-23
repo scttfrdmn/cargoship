@@ -789,7 +789,8 @@ reads the tags (a GET) at each other key of each judged object outside the
 roots of the uploads that name it, to tell whether S3 stores it there too. A
 key S3 answers NotFound for, or whose current version is a delete marker, is
 taken as not stored. One with a key whose tags S3 denies reading is kept: it
-may be stored there.
+may be stored there. So is one in a root S3 denies listing, where whether
+another upload's manifest is stored can't be told.
 
 One in a rooted spelling of the naming upload's roots, /p/uploads/<id>/, where
 a release before v0.44.0 stored the uploads of s3://b//p, their manifests
@@ -815,8 +816,11 @@ theirs, which a planted manifest can claim as it claims any key; and each with
 another key whose tags S3 denies reading, as S3 does for a key that doesn't
 exist where your s3:ListBucket doesn't reach (a role scoped to s3:prefix p/*
 is denied each /p/uploads/<id>/ twin of an upload that records the rooted
-prefix /p): with the flag a denied key reads as not stored. Check first that
-the manifests are genuine: with the flag you also vouch that nothing is
+prefix /p): with the flag a denied key reads as not stored; and each in a
+root S3 denies listing, as it does a role whose s3:ListBucket is scoped to
+p/* each /p/uploads/<id>/: with the flag that root reads as holding no
+manifest. Check first that the manifests are genuine: with the flag you also
+vouch that nothing is
 storing to the prefix, so don't pass it while a fleet writer stores to the
 prefix. It changes nothing else. One that already carries the
 tag is judged as any other, every run, so those need the flag each time: a kept

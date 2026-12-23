@@ -26,9 +26,9 @@ const allowOutsideTagFlagHelp = "Also tag the objects the manifests name that ta
 	"those in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, as the " +
 	"files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to " +
 	"v0.51.1 made in a bucket named \"uploads\"; those in a root of the prefix's uploads/ that holds no manifest, as " +
-	"the pruned ancestors' chunks of a version a prune compacted; and those with another key whose tags S3 denies " +
-	"reading, as S3 does for a key that doesn't exist where your s3:ListBucket doesn't reach, which with the flag " +
-	"reads as not stored. Check the manifests are genuine first, as a planted one can name any object of the " +
+	"the pruned ancestors' chunks of a version a prune compacted; and those S3 denies CargoShip what it needs to " +
+	"judge them, the tags at another key of them or a listing of a root they are in, as S3 does where your " +
+	"s3:ListBucket doesn't reach, which with the flag read as not stored and as holding no manifest. Check the manifests are genuine first, as a planted one can name any object of the " +
 	"bucket, and claim a compaction: with the flag you also vouch that nothing is storing to the prefix, as an " +
 	"upload still storing has saved no manifest in its root yet, so don't pass it while a fleet writer stores to " +
 	"the prefix. No flag tags an object in the root of an upload in another dataset's uploads/ tree, nested in the " +
@@ -109,7 +109,8 @@ const (
 	// tagDeniedWithFlag tags it only with --allow-outside-objects: with
 	// another key whose tags S3 denied reading, which may store it there
 	// (round 4, finding 3), or not, as S3 denies a read of a missing key
-	// where the caller's s3:ListBucket doesn't reach (round 5, finding 1).
+	// where the caller's s3:ListBucket doesn't reach (round 5, finding 1);
+	// or in a root S3 denied listing (round 6, finding 2).
 	tagDeniedWithFlag
 	// neverTag tags it with no flag.
 	neverTag
@@ -423,9 +424,18 @@ func (j *tagJudge) judgeKey(ctx context.Context, o dataObject, key string) (tagV
 // in root is another upload's, such as the genuine upload a version planted
 // at its ID recording "/p" names the objects of (the #2777 review, round 3),
 // and the key is kept.
+//
+// Round 6, finding 2: a role whose s3:ListBucket is scoped to p/* is denied
+// every such LIST, so the key was kept whatever the flags. A denial is
+// tagDeniedWithFlag now, as one of a read of tags is (storedAt); any other
+// failure keeps it.
 func (j *tagJudge) judgeRootedRoot(ctx context.Context, id, root string) (tagVerdict, string) {
 	held, err := j.stored.Holds(ctx, root)
 	switch {
+	case manifest.IsAccessDenied(err):
+		return tagDeniedWithFlag, fmt.Sprintf("it is in s3://%s/%s, a rooted root of upload %s, and S3 denied listing it "+
+			"(%v), as it does where your s3:ListBucket doesn't reach, so whether a manifest is stored there can't be told. "+
+			"%s", j.bucket, root, id, err, deniedListFlag)
 	case err != nil:
 		return neverTag, fmt.Sprintf("it is in s3://%s/%s, a rooted root of upload %s, and whether a manifest is stored "+
 			"there can't be told: %v", j.bucket, root, id, err)
@@ -462,6 +472,12 @@ func (j *tagJudge) judgeOwnRoot(ctx context.Context, key, id, root, name string)
 	}
 	held, err := j.holding(ctx, keySpellings(j.prefix, key))
 	switch {
+	case manifest.IsAccessDenied(err):
+		// The #2777 review, round 6, finding 2, as judgeRootedRoot's.
+		return tagDeniedWithFlag, fmt.Sprintf("it is in s3://%s/%s, the root of upload %s here, and S3 denied listing a "+
+			"root it is in (%v), as it does where your s3:ListBucket doesn't reach, so whether another upload stores it "+
+			"can't be told. %s, so don't pass it while a fleet writer stores to the prefix", j.bucket, root, id, err,
+			deniedListFlag)
 	case err != nil:
 		return neverTag, fmt.Sprintf("can't check whether another upload stores it: %v", err)
 	case held != "":
@@ -473,6 +489,11 @@ func (j *tagJudge) judgeOwnRoot(ctx context.Context, key, id, root, name string)
 		"--allow-outside-objects tags it: with it you vouch that nothing is storing to the prefix, so don't pass it "+
 		"while a fleet writer stores to the prefix", j.bucket, root)
 }
+
+// deniedListFlag is what a kept object's reason says of the flag when S3
+// denied listing a root it is in (the #2777 review, round 6, finding 2).
+const deniedListFlag = "--allow-outside-objects tags it: with it you vouch that no other upload's manifest is stored " +
+	"there, and that nothing is storing to it"
 
 // taggedUploadRootIn returns the deepest upload root key is in,
 // "<base>/uploads/<id>/" (manifest.UploadRootsOf), as prune's uploadRootIn
@@ -597,9 +618,11 @@ func keptSummary(bucket, prefix string, kept []keptObject) string {
 			sep = "; "
 		}
 		if denied > 0 {
-			fmt.Fprintf(&b, "%s%d at another key of it whose tags S3 denied reading, as S3 does for a key that doesn't "+
-				"exist where your s3:ListBucket doesn't reach. With the flag you vouch that it isn't stored there, and "+
-				"a denied key reads as not stored", sep, denied)
+			fmt.Fprintf(&b, "%s%d that S3 denied CargoShip what it needs to judge them, the tags at another key of "+
+				"each, or a listing of a root it is in, as S3 does where your s3:ListBucket doesn't reach, a key that "+
+				"doesn't exist included. With the flag you vouch for what it couldn't read: that the object isn't "+
+				"stored at that key, or that no other upload's manifest is stored in that root and nothing is storing "+
+				"to it", sep, denied)
 		}
 	}
 	if n := len(kept) - outside - manifestless - denied; n > 0 {

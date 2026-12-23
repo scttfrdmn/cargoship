@@ -775,19 +775,27 @@ func TestJudgeTaggedOutside_TagsAnObjectWhoseOtherKeyIsADeleteMarker(t *testing.
 	}
 }
 
-// scopedTagging is a fakeTagging behind a role whose s3:ListBucket and
-// s3:GetObjectTagging reach keys under scope alone: S3 denies a read of the
-// tags of any other key, stored or not.
+// scopedTagging is a fakeTagging behind a role whose s3:GetObjectTagging
+// reaches keys under scope alone, when it is set, so S3 denies a read of the
+// tags of any other key, stored or not; and whose s3:ListBucket reaches
+// prefixes under list alone, when it is set.
 type scopedTagging struct {
 	*fakeTagging
-	scope string
+	scope, list string
 }
 
 func (s scopedTagging) GetObjectTagging(ctx context.Context, in *s3.GetObjectTaggingInput, opts ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
-	if !strings.HasPrefix(aws.ToString(in.Key), s.scope) {
+	if s.scope != "" && !strings.HasPrefix(aws.ToString(in.Key), s.scope) {
 		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 	}
 	return s.fakeTagging.GetObjectTagging(ctx, in, opts...)
+}
+
+func (s scopedTagging) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	if s.list != "" && !strings.HasPrefix(aws.ToString(in.Prefix), s.list) {
+		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	}
+	return s.fakeTagging.ListObjectsV2(ctx, in, opts...)
 }
 
 // TestJudgeTaggedOutside_TagsUnderAScopedRoleWithTheFlag pins the #2777
@@ -818,7 +826,7 @@ func TestJudgeTaggedOutside_TagsUnderAScopedRoleWithTheFlag(t *testing.T) {
 	require.NotEmpty(t, denied, "a rooted twin: %+v", o)
 	for _, allow := range []bool{false, true} {
 		f := &fakeTagging{tags: storedTags2770(stored, "p/uploads/u1/manifest.json.gz")}
-		judged, outside := judgeTaggedOutside(context.Background(), scopedTagging{f, "p/"}, "b", "p", ms, nil, objects, allow)
+		judged, outside := judgeTaggedOutside(context.Background(), scopedTagging{fakeTagging: f, scope: "p/"}, "b", "p", ms, nil, objects, allow)
 		require.Len(t, judged, 1)
 		if allow {
 			assert.Nil(t, judged[0].kept, "the flag tags it")
@@ -830,19 +838,60 @@ func TestJudgeTaggedOutside_TagsUnderAScopedRoleWithTheFlag(t *testing.T) {
 		assert.True(t, strings.HasPrefix(judged[0].kept.Reason, "can't tell whether it is also stored at "+
 			strconv.Quote("s3://b/"+denied)+": S3 denied"), judged[0].kept.Reason)
 		assert.Contains(t, judged[0].kept.Reason, "--allow-outside-objects")
-		assert.Contains(t, keptSummary("b", "p", []keptObject{*judged[0].kept}), "--allow-outside-objects tags 1 of them: 1 at")
+		assert.Contains(t, keptSummary("b", "p", []keptObject{*judged[0].kept}), "--allow-outside-objects tags 1 of them: 1 that S3 denied")
 	}
 
 	// A key of it S3 stores in another dataset's root keeps it, flag or not.
 	const nested = "p/sub/uploads/n1/shard-0/chunk-0.tar.zst"
 	o.alts = append(o.alts, nested)
 	f := &fakeTagging{tags: storedTags2770(stored, nested, "p/uploads/u1/manifest.json.gz")}
-	judged, outside := judgeTaggedOutside(context.Background(), scopedTagging{f, "p/"}, "b", "p", ms, nil, []dataObject{o}, true)
+	judged, outside := judgeTaggedOutside(context.Background(), scopedTagging{fakeTagging: f, scope: "p/"}, "b", "p", ms, nil, []dataObject{o}, true)
 	assert.Empty(t, outside)
 	require.Len(t, judged, 1)
 	require.NotNil(t, judged[0].kept, "stored at %s too", nested)
 	assert.False(t, judged[0].kept.AllowOutsideTags)
 	assert.Contains(t, judged[0].kept.Reason, "s3://b/"+nested)
+}
+
+// TestJudgeTaggedOutside_TagsWhereS3DeniesARootsListingOnlyWithTheFlag pins
+// the #2777 review, round 6, finding 2: a role whose s3:ListBucket is
+// scoped to p/* is denied each LIST of a rooted root, /p/uploads/<id>/, and
+// a role scoped elsewhere that of a root under the prefix, so whether a
+// manifest is stored there couldn't be told, and the object was kept
+// whatever the flags, though the help says the flag tags what S3 denies
+// CargoShip. It is kept without the flag, naming it, and tagged with it.
+func TestJudgeTaggedOutside_TagsWhereS3DeniesARootsListingOnlyWithTheFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name, list, stored string
+		ms                 []*manifest.Manifest
+	}{
+		{name: "a rooted root", list: "p/", stored: "/p/uploads/u1/shard-0/chunk-0.tar.zst",
+			ms: []*manifest.Manifest{{UploadID: "u1", Bucket: "b", Prefix: "/p",
+				Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}}}}},
+		{name: "a root of the prefix's own", list: "q/", stored: "p/uploads/u1/shard-0/chunk-0.tar.zst",
+			ms: []*manifest.Manifest{chunkedManifest2770("p", "u2", "uploads/u1/shard-0/chunk-0.tar.zst")}},
+	} {
+		for _, allow := range []bool{false, true} {
+			name := fmt.Sprintf("%s, allow %v", tc.name, allow)
+			objects := dataObjectKeys(tc.ms, "p")
+			require.Len(t, objects, 1, name)
+			f := &fakeTagging{tags: storedTags2770(tc.stored)}
+			judged, outside := judgeTaggedOutside(context.Background(), scopedTagging{fakeTagging: f, list: tc.list}, "b", "p",
+				tc.ms, nil, objects, allow)
+			require.Len(t, judged, 1, name)
+			if allow {
+				assert.Nil(t, judged[0].kept, "%s: the flag tags it", name)
+				assert.Equal(t, []string{tc.stored}, outside, "%s: and names it", name)
+				continue
+			}
+			if !assert.NotNil(t, judged[0].kept, "%s: kept without the flag", name) {
+				continue
+			}
+			assert.True(t, judged[0].kept.AllowOutsideTags, "%s: %s", name, judged[0].kept.Reason)
+			assert.Contains(t, judged[0].kept.Reason, "S3 denied listing", name)
+			assert.Contains(t, judged[0].kept.Reason, "--allow-outside-objects tags it", name)
+		}
+	}
 }
 
 // TestJudgeTaggedOutside_KeepsAnObjectInThePrefixsRootedTrees pins the #2777
