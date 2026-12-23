@@ -1903,7 +1903,7 @@ func containedKeys(m *manifest.Manifest, prefix, uploadID string, rooted *rooted
 		}
 		return in && !manifest.IsManifestObjectName(name)
 	}
-	isOwn := func(k string) bool { return len(underRoots([]string{k}, ownRoots)) > 0 }
+	isOwn := func(k string) bool { return placeKey(ownRoots, trees, k).own } // #2735: as prune places it
 	keep := uploadOwnObjectKeys(m, prefix)
 	c := containment{derived: map[string]bool{}}
 	var ownCopies []string
@@ -2089,14 +2089,11 @@ func uploadTrees(prefix, uploadID string, rooted *rootedDelete) []string {
 }
 
 // treeRootOf returns the ID of the upload whose root key is in under one of
-// trees (uploadTrees), that root, "<tree><id>/", and key's name in it.
+// trees (uploadTrees), that root, "<tree><id>/", and key's name in it, as
+// placeKey places it (#2735).
 func treeRootOf(trees []string, key string) (id, root, name string, ok bool) {
-	for _, t := range trees {
-		if id, name, ok := manifest.UploadIDFromKey(t, key); ok && manifest.IsUploadIDSegment(id) {
-			return id, t + id + "/", name, true
-		}
-	}
-	return "", "", "", false
+	p := placeKey(nil, trees, key)
+	return p.id, p.root, p.name, p.id != ""
 }
 
 // outsideJudgment is what judgeOutside found of the objects of a
