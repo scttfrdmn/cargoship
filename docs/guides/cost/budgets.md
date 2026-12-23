@@ -1503,9 +1503,9 @@ run left in such a nested root that holds no manifest: it may be the file of
 an upload stored inside `files/` whose manifest is under another spelling of
 its prefix. Reconcile counts those too, by the sweep's own rule
 ([#2160](https://github.com/scttfrdmn/cargoship/issues/2160)). It counts no
-other object there: not one in a root that holds a manifest, which is that
-upload's, nor one with a `.`, `..` or empty segment, nor one outside
-`files/`. Any other object in `files/` there, neither a file the manifest
+other object there: not one in a root that holds a manifest, which may be
+that upload's (since v0.55.0 it holds the upload, below), nor one with a
+`.`, `..` or empty segment, nor one outside `files/`. Any other object in `files/` there, neither a file the manifest
 records nor a copy of one, in no upload root that holds a manifest, may be
 one a resume kept and booked: because S3 denied it the check of its roots,
 or the delete, or because a `ghostship` cycle keeps such objects until a
@@ -1541,7 +1541,24 @@ balance's chunks of it, or counts the object in an upload nested in the
 upload's root, or in none, the object holds the upload as before. The
 upload's files under the prefix cleaned are still taken out of that
 listing, as counted twice, while the held entry books at least as much as
-them. Since v0.55.0 an object in `files/` there with a `.`, `..`
+them. Since v0.55.0 an object in an upload root below the upload's own
+there that holds an object named like a manifest, in `files/` or beside it,
+which the manifest doesn't record, holds the upload the same way
+([#2806](https://github.com/scttfrdmn/cargoship/issues/2806)), and so does
+the object named like a manifest itself. Before, the root was taken for
+another upload's by that name alone and what it holds wasn't counted, so a
+`{}` stored there under the name hid the upload's own files there, and
+`--apply` booked them deleted while S3 billed them. So an upload with
+another upload stored inside its root under the prefix cleaned is now held
+as booked rather than measured, which errs high; the other upload is still
+measured at its own location, on its own entry, so nothing is counted
+twice. The warning names the first such object, the root that holds it,
+and how many more objects there are in such roots. Find out whose they are
+before you remove anything there: while a genuine upload's are stored
+there, the entry stays as booked. If the object named like a manifest is no
+upload's, removing it lets the next run measure the upload. One beside
+`files/` is taken as one in no such root is when the run lists the prefix
+cleaned too. Since v0.55.0 an object in `files/` there with a `.`, `..`
 or empty segment, such as `files/d//e.txt`, in no upload root that holds a
 manifest, holds the upload the same way. No release stores a file at such a
 key, and a resume's sweep leaves one unbooked, but reconcile can't tell
