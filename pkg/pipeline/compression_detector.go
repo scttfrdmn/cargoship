@@ -20,12 +20,64 @@ const probeMinSize = 8 << 20 // 8 MiB
 type CompressionDetector struct {
 	// Configuration
 	skipExtensions   map[string]bool
+	knownExtensions  map[string]bool // extensions whose magic bytes aren't read (shouldCheckMagicBytes)
 	skipMagicBytes   []magicBytePattern
 	entropyThreshold float64
 
 	// Issue #34 Phase 3.3: Cache for compression decisions to avoid re-analyzing same extensions
-	// Maps extension (e.g., ".txt") to compression decision (shouldCompress, reason)
+	// Maps extension (e.g., ".txt") to compression decision (shouldCompress, reason):
+	// one made from the extension alone, or the majority of its first
+	// sampledPerExtension files' (#2812).
 	decisionCache sync.Map // map[string]*compressionDecision
+
+	// samples holds, by extension, the verdicts of the files of it judged on
+	// their content so far, until sampledPerExtension are (#2812); an
+	// incompressible probe verdict isn't one.
+	samples sync.Map // map[string]*extensionSample
+
+	// unprobed holds each extension a file of which was judged compressible
+	// with its magic bytes read, which identified no format: a later file of
+	// it isn't probed (#511), as v0.54.0 cached that whole decision by the
+	// extension. Its magic bytes are read still (#2812).
+	unprobed sync.Map // map[string]struct{}
+}
+
+// sampledPerExtension is how many files of an extension whose magic bytes
+// are read ShouldCompress judges on their content before their majority
+// decides the rest of that extension (#2812 review, round 1): each read
+// opened every such file, and made the archive of 5000 small files 80-96%
+// slower than v0.54.0's, which judged the first alone.
+const sampledPerExtension = 8
+
+// extensionSample counts the verdicts of the files of an extension judged
+// on their content, safe for concurrent use.
+type extensionSample struct {
+	mu                   sync.Mutex
+	judged, compressible int
+}
+
+// add counts one more file judged, compressible or not, and returns the
+// extension's verdict once sampledPerExtension are: their majority, a tie
+// compressible (zstd over compressed data costs CPU; compressible data
+// stored raw costs money). It is nil before then, and after, for the files
+// judged concurrently with the last of them.
+func (e *extensionSample) add(compressible bool) *compressionDecision {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.judged == sampledPerExtension {
+		return nil
+	}
+	e.judged++
+	if compressible {
+		e.compressible++
+	}
+	if e.judged < sampledPerExtension {
+		return nil
+	}
+	if 2*e.compressible >= e.judged {
+		return &compressionDecision{shouldCompress: true, reason: "sampled_majority:compressible"}
+	}
+	return &compressionDecision{shouldCompress: false, reason: "sampled_majority:already_compressed"}
 }
 
 // magicBytePattern represents a magic byte signature
@@ -46,6 +98,7 @@ type compressionDecision struct {
 func NewCompressionDetector() *CompressionDetector {
 	return &CompressionDetector{
 		skipExtensions:   buildSkipExtensionsMap(),
+		knownExtensions:  buildKnownExtensionsMap(),
 		skipMagicBytes:   buildSkipMagicBytes(),
 		entropyThreshold: 0.85, // High entropy suggests compressed/encrypted data
 	}
@@ -53,6 +106,27 @@ func NewCompressionDetector() *CompressionDetector {
 
 // ShouldCompress returns true if the file should be compressed
 // Issue #34 Phase 3.3: Now uses cache to avoid re-analyzing files with same extension
+//
+// #2812: each of an extension's first sampledPerExtension (8) files whose
+// magic bytes are read (.dat, .bin, .tmp, or an extension it doesn't know)
+// is judged on its content, then their majority decides the rest of that
+// extension, which aren't opened; a tie is compressible. The first file
+// alone decided before: the first .dat whose header was a GZIP signature
+// turned compression off for every .dat after it, and a plain one turned it
+// on for gzipped ones. An extension whose files differ after its first 8
+// takes their majority: that residual bounds the cost to 8 opens an
+// extension a detector. A file with no extension is judged on its content
+// each time, as before. A decision made from the extension alone is cached
+// by it at once.
+//
+// Of the 8, a verdict from magic bytes counts, and a compressible one, the
+// #511 probe run or not; an incompressible probe verdict is the file's alone,
+// counts toward none, and isn't cached (#511), so the next file of the
+// extension is judged as v0.54.0 judged it. The probe is cached as v0.54.0
+// cached it: once a file of an extension, its magic bytes identifying no
+// format, is judged compressible, no later file of it is probed (unprobed).
+// A large incompressible file after such a one is judged compressible, as
+// in v0.54.0, a residual outside #2812.
 //
 // #1711 review: open opens the file when its content is to be read, once: the
 // archiver's opens it through openContainedSourceFile, as the archive does.
@@ -73,42 +147,60 @@ func (d *CompressionDetector) ShouldCompress(path string, open func() (*os.File,
 	// Cache miss - compute decision
 	var shouldCompress bool
 	var reason string
-	probed := false // a content probe ran; its result is content-, not extension-, specific
+	read := false      // the file's magic bytes were read: the decision is that file's, not its extension's
+	probedOut := false // the #511 probe found it incompressible: that verdict is the file's alone
 
 	// Check file extension against known compressed formats
 	if ext != "" && d.skipExtensions[ext] {
 		shouldCompress = false
 		reason = "already_compressed_extension:" + ext
-	} else if shouldCheckMagicBytes(path) {
+	} else if d.shouldCheckMagicBytes(ext) {
+		read = true
 		f, err := open()
 		if err != nil {
 			f = nil
 		} else {
 			defer func() { _ = f.Close() }()
 		}
+		_, unprobed := d.unprobed.Load(ext)
 		// For ambiguous files, check magic bytes
 		if compressed, desc := d.checkMagicBytes(f); compressed {
 			shouldCompress = false
 			reason = "already_compressed_magic:" + desc
-		} else if isLargeFile(f) && !d.probeCompressible(f) {
+		} else if !unprobed && isLargeFile(f) && !d.probeCompressible(f) {
 			// #511: a large unknown-extension file whose magic didn't match but that
 			// barely compresses (e.g. an oddly-named already-compressed file) is
 			// stored frameless, so a random reader never decodes a pointless frame.
 			shouldCompress = false
 			reason = "incompressible_probe"
-			probed = true
+			probedOut = true
 		} else {
 			shouldCompress = true
 			reason = "compressible"
+			if ext != "" && !unprobed {
+				d.unprobed.Store(ext, struct{}{})
+			}
 		}
 	} else {
 		shouldCompress = true
 		reason = "compressible"
 	}
 
-	// Store in cache for future lookups (only cache by extension for consistency).
-	// A probe-based decision is content-specific, so it is NOT cached by extension.
-	if ext != "" && !probed {
+	// Store in cache for future lookups. A decision from the file's content
+	// (magic bytes, probe) is content-specific, so it is NOT cached by
+	// extension (#511, #2812); unprobed keeps what v0.54.0 kept of it, and
+	// the majority of the extension's first files judged on their content
+	// is cached once there are sampledPerExtension. An incompressible probe
+	// verdict isn't one of them (the #2812 review, round 2): eight large
+	// random files made already_compressed the verdict of every file of
+	// their extension after them, plain logs included, stored raw unopened.
+	if ext != "" && read && !probedOut {
+		s, _ := d.samples.LoadOrStore(ext, &extensionSample{})
+		if verdict := s.(*extensionSample).add(shouldCompress); verdict != nil {
+			d.decisionCache.Store(ext, verdict)
+		}
+	}
+	if ext != "" && !read {
 		d.decisionCache.Store(ext, &compressionDecision{
 			shouldCompress: shouldCompress,
 			reason:         reason,
@@ -181,17 +273,23 @@ func (d *CompressionDetector) checkMagicBytes(f *os.File) (bool, string) {
 	return false, ""
 }
 
-// shouldCheckMagicBytes determines if magic byte checking is worth the I/O cost
+// shouldCheckMagicBytes determines if magic byte checking is worth the I/O
+// cost for a file of ext, lower-cased.
 // Issue #34 Phase 3.4: Expanded skip list to reduce unnecessary file opens (15-20% fewer checks)
-func shouldCheckMagicBytes(path string) bool {
+func (d *CompressionDetector) shouldCheckMagicBytes(ext string) bool {
 	// Check magic bytes for files without extension or unknown extensions
-	ext := strings.ToLower(filepath.Ext(path))
 	if ext == "" || ext == ".dat" || ext == ".bin" || ext == ".tmp" {
 		return true
 	}
+	return !d.knownExtensions[ext]
+}
 
-	// Extensions with known compression status - skip magic byte checks (15-20% reduction)
-	knownExtensions := map[string]bool{
+// buildKnownExtensionsMap creates the map of extensions with known
+// compression status, whose magic bytes aren't read (15-20% reduction). It
+// is built once a detector (#2812 review, round 1): built on each call, it
+// cost about 5 µs a file once each file of an unknown extension was judged.
+func buildKnownExtensionsMap() map[string]bool {
+	return map[string]bool{
 		// Text/code (definitely compressible)
 		".txt": true, ".log": true, ".md": true, ".csv": true, ".tsv": true,
 		".json": true, ".xml": true, ".yaml": true, ".yml": true, ".toml": true,
@@ -236,8 +334,6 @@ func shouldCheckMagicBytes(path string) bool {
 		".deb": true, ".rpm": true, ".dmg": true, ".pkg": true,
 		".exe": true, ".dll": true, ".so": true, ".dylib": true,
 	}
-
-	return !knownExtensions[ext]
 }
 
 // buildSkipExtensionsMap creates a map of file extensions that are already compressed

@@ -30,8 +30,10 @@ import (
 // agree.
 //
 // A root that also holds a manifest, manifest.json.gz, is still another
-// upload's: the resume leaves the copy, books none of it, and reconcile
-// agrees.
+// upload's to the resume, which leaves the copy and books none of it. #2806:
+// no name tells whose the objects there are, so reconcile no longer counts
+// the upload without them, by that name, but holds it (manifest_only), its
+// entry as the resume booked it, and names the root.
 func TestBudgetReconcile_CountsTheCopyOfAFileNamedLikeAManifest(t *testing.T) {
 	const aBody, namedBody = "cargoship-test 2169 a\n", "cargoship-test 2169 vendored manifest\n"
 	const named = "src/vendor/uploads/v1/manifest.txt"
@@ -93,8 +95,15 @@ func TestBudgetReconcile_CountsTheCopyOfAFileNamedLikeAManifest(t *testing.T) {
 			require.NoError(t, err, out)
 			t.Log(out)
 			assert.NotContains(t, out, "objects deleted", "nothing the resume kept is booked as deleted")
-			assert.NotContains(t, out, "warning:")
-			assert.Contains(t, out, "Unchanged: 1 entries agree with the listing")
+			if tc.manifest {
+				assert.Contains(t, out, `warning: the upload's root under the prefix cleaned holds "s3://`+e.bucket+"/"+held+
+					`", which the manifest doesn't record, in the upload root "s3://`+e.bucket+"/"+root+
+					`src/vendor/uploads/v1/", which holds an object named like a manifest`, "the hold names the root")
+				assert.Regexp(t, `manifest_only\s+"`+id+`"`, out, "the upload is held as booked")
+			} else {
+				assert.NotContains(t, out, "warning:")
+				assert.Contains(t, out, "Unchanged: 1 entries agree with the listing")
+			}
 			assert.Equal(t, booked, std(), "the entry is left as the resume booked it")
 		})
 	}

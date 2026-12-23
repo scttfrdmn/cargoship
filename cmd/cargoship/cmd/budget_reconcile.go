@@ -1779,6 +1779,17 @@ type sweptKept struct {
 	odds                  int // of strays, those with an empty, "." or ".." segment
 	err                   error
 
+	// named is the first object in an upload root other than the upload's
+	// own that holds an object named like a manifest (StoredUploads.Holding),
+	// namedRoot that root, and nameds how many such objects there are: each
+	// holds the upload (#2806). namedInFiles is how many of them are under
+	// files/. One beside files/, when besideCounted, is left to the listing
+	// of the prefix cleaned as any object beside files/ is (besideFiles,
+	// owed), and holds the upload unless that listing counts it in the
+	// upload's entry there.
+	named, namedRoot     string
+	nameds, namedInFiles int
+
 	// besideErr is the check of besideFailed's roots failing, the first
 	// object beside files/ checked that wasn't found in a root that holds a
 	// manifest, and oddErr that of oddFailed's, the first of an odd key under
@@ -1830,7 +1841,10 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 		switch {
 		case err != nil:
 			k.oddFailed, k.oddErr = key, err
-		case held == "":
+		case held != "":
+			k.addNamed(key, held) // #2806
+			k.namedInFiles++
+		default:
 			k.addStray(key)
 			k.odds++
 		}
@@ -1845,6 +1859,16 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 		return true
 	case fate == manifest.LeftoverFree:
 		k.addStray(key)
+	case fate == manifest.LeftoverHeld:
+		// #2806: CleanedLeftoverOf listed the roots already, so this lists
+		// none again.
+		held, err := k.stored.Holding(ctx, key)
+		if err != nil {
+			k.failed, k.err = key, err
+			break
+		}
+		k.addNamed(key, held)
+		k.namedInFiles++
 	}
 	return false
 }
@@ -1863,6 +1887,23 @@ func folderMarker(base string, o s3types.Object) bool {
 		return false
 	}
 	return key == base || manifest.IsCleanedLeftover(base, strings.TrimSuffix(key, "/"))
+}
+
+// addNamed notes key, an object in root, an upload root other than the
+// upload's own that holds an object named like a manifest (sweptKept).
+func (k *sweptKept) addNamed(key, root string) {
+	if k.nameds == 0 {
+		k.named, k.namedRoot = key, root
+	}
+	k.nameds++
+}
+
+// namedHolds reports whether an object k found in an upload root other than
+// the upload's own that holds an object named like a manifest holds the
+// upload now: one under files/ does, and one beside it when the run doesn't
+// list the prefix cleaned too; otherwise owed decides (sweptKept.named).
+func (k *sweptKept) namedHolds() bool {
+	return k.nameds > 0 && (!k.besideCounted || k.namedInFiles > 0)
 }
 
 // addStray notes key, a stray under files/ (sweptKept).
@@ -1892,7 +1933,12 @@ func (k *sweptKept) besideFiles(ctx context.Context, o s3types.Object) {
 	case err != nil:
 		k.besideFailed, k.besideErr = key, err
 		k.addBeside(o)
-	case held == "":
+	case held != "":
+		k.addNamed(key, held) // #2806
+		if k.besideCounted {
+			k.addBeside(o) // owed's, as one in no such root
+		}
+	default:
 		k.addBeside(o)
 		if k.besides == 0 {
 			k.beside = key
@@ -1924,6 +1970,15 @@ func (k *sweptKept) why(bucket string) (string, error) {
 	case k.err != nil:
 		return "", fmt.Errorf("list the roots of %q, to tell whether another upload's manifest is stored there: %w",
 			"s3://"+bucket+"/"+k.failed, k.err)
+	case k.namedHolds():
+		more := ""
+		if n := k.nameds - 1; n > 0 {
+			more = fmt.Sprintf(", and %d more %s in such roots", n, plural(n, "object", "objects"))
+		}
+		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q, which the manifest doesn't record, in the upload "+
+			"root %q, which holds an object named like a manifest, which may be another upload's, and no name tells whether the "+
+			"objects there are this upload's files or that upload's%s", "s3://"+bucket+"/"+k.named, "s3://"+bucket+"/"+k.namedRoot,
+			more), nil
 	case k.besides > 0 && !k.besideCounted:
 		more, what := "", "it"
 		if n := k.besides - 1; n > 0 {
@@ -1980,6 +2035,10 @@ func (k *sweptKept) remedy() string {
 	switch {
 	case k.err != nil:
 		return ""
+	case k.namedHolds():
+		return "Find out whose the objects in that root are before you remove anything there: while a genuine upload's are " +
+			"stored there, the entry stays as booked. If the object named like a manifest is no upload's, removing it lets " +
+			"the next run measure the upload."
 	case besides > 0 && k.strays > 0:
 		// The #2764 review, finding 5: the advice for those beside files/
 		// was given alone, and the way to remove those under it was lost.
@@ -2066,7 +2125,7 @@ func oddStrays(many bool) string {
 // it (holdOwed): why's warning, and remedy's, as without besideCounted. ok
 // is false when k found none, or why holds the upload already.
 func (k sweptKept) owed(bucket string) (h cleanedHold, ok bool) {
-	if !k.besideCounted || k.besides == 0 && k.besideErr == nil || k.err != nil {
+	if !k.besideCounted || k.besides == 0 && k.besideErr == nil && k.nameds == 0 || k.err != nil {
 		return cleanedHold{}, false
 	}
 	k.besideCounted = false

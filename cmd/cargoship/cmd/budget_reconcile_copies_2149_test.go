@@ -94,9 +94,12 @@ func TestListReconcileLocation_CountsTheCopiesAResumeKept(t *testing.T) {
 			stored: map[string]int64{"files/a.txt": 10, "manifest.partial.json.gz": 1}, warns: "warning: " + namedRootV + refusedV},
 		{name: "a copy nested in an upload root below the upload's own that holds no manifest", files: nested,
 			stored: map[string]int64{"files/a.txt": 10, "files/d/uploads/B/x.txt": 5}, want: standard(30, 4)},
+		// #2806: an object named like a manifest in that root may be
+		// another upload's, or planted, so it holds the upload, where it took
+		// the copy for that other upload's by the name alone.
 		{name: "a copy nested in an upload root below the upload's own that holds a manifest", files: nested,
 			stored: map[string]int64{"files/a.txt": 10, "files/d/uploads/B/x.txt": 5, "files/d/uploads/B/manifest.json.gz": 1},
-			want:   standard(25, 3)},
+			warns:  namedV("x/y/uploads/V/files/d/uploads/B/manifest.json.gz", "x/y/uploads/V/files/d/uploads/B/", 1)},
 		{name: "a copy nested in an upload root S3 denies checking for a manifest", files: nested,
 			stored: map[string]int64{"files/a.txt": 10, "files/d/uploads/B/x.txt": 5}, denied: "files/d/uploads/B/manifest.",
 			warns: `warning: S3 denied a listing reconcile needs to tell whether the copy ` +

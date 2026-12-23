@@ -1249,16 +1249,35 @@ stops accruing there:
   whose files there are gone, while the root still holds such an object,
   keeps its entry open as it is, with no close, as `budget reconcile`
   holds it while the root holds anything, which errs high until the root
-  is empty. When the entry stays open on an object other than a copy, the
-  record names those objects, then what else the root holds that it
-  doesn't count, such as an object the manifest doesn't record in an
-  upload root that holds a manifest, a copy included: that upload's. When
-  it stays open on copies alone, the record names nothing, and scuttle's
-  own notice names the root and what it holds. When
-  its manifest can't be read, records a key it can't count, that root
-  can't be listed, or the listing that tells whether an upload root there
-  holds a manifest fails, the upload goes unrecorded, and scuttle names
-  it. Either way
+  is empty. Since v0.55.0 that is every object left in the root, in
+  `files/` or not, whatever manifest is there or the upload's manifest
+  records ([#2799](https://github.com/scttfrdmn/cargoship/issues/2799)).
+  An object in two such roots, one nested in the other or one two uploads
+  share (`x//y` and `x/./y` both clean to `x/y`), counts on each upload's
+  entry, since no listing tells whose it is: that errs high, never low.
+  Before, a root that held an object named like a manifest of the upload
+  stored at the prefix cleaned was taken for that upload's, by the name
+  alone, and left out, and only `files/` was counted, so a planted
+  `manifest.json.gz` there, or the files the v0.31.0 – v0.43.x layout stored
+  in the root itself, let the scuttle close the entry whole while they
+  stayed billed. Such a root is named now with no command that deletes it,
+  since its objects may be that other upload's, and the entry stays open on
+  them until they are gone, which errs high where they are another
+  upload's. If they are a copy of the upload, scuttle names
+  `budget reconcile --location s3://b/x/y --apply`, which finds it there,
+  moved or a replica, keeps the entry open, and names the run with
+  `--adopt` (and `--moved-at`, for a copy S3 Replication made) that closes
+  it and opens one for the copy, as S3 bills a move. Where an open entry of
+  the upload at the prefix cleaned counts the copy already, as one
+  `--adopt` opened there does, the scuttle's record counts it on the swept
+  upload's entry too, so both entries bill it, which errs high, until that
+  reconcile closes the swept upload's entry as `gone`. Or close it by hand
+  with `cargoship budget entry close PROJECT --upload ID --location
+  s3://b/x//y --class CLASS --at TIME --note "WHY" --apply`. Scuttle no
+  longer reads the upload's manifest for this, and no longer leaves an
+  upload unrecorded because its manifest can't be read or records a key it
+  can't count. When that root can't be listed after the deletion, the
+  upload goes unrecorded, with a warning. Either way
   the entry stays open, and `budget reconcile --apply` keeps it open while
   that root holds objects (`manifest_only`, under
   [Reconciling](#reconciling-the-ledger-with-s3)). Scuttle deletes the
@@ -1286,13 +1305,16 @@ Since v0.52.0, `scuttle` of a prefix that holds a direct upload from before
 v0.52.0 to a prefix with an interior `//`, or a `.` or `..` segment, also
 lists that upload's root under the prefix cleaned, which is outside the
 prefix it scuttles. It does in a dry run too, and with no budget store, so
-it needs `s3:ListBucket` on that prefix. With a budget store it also reads
-the upload's manifest, which needs `s3:GetObject` on
-`<prefix>/uploads/*/manifest.json*`. Neither stops the scuttle. A root S3
-refuses listing is named as one that can't be listed, with no command to
-delete it, and an upload whose manifest it can't read goes unrecorded, with
-a warning. A policy that limits `s3:ListBucket` with an `s3:prefix`
-condition on the prefix as typed gets that line for each such upload.
+it needs `s3:ListBucket` on that prefix. Since v0.55.0 a root S3 refuses
+listing refuses the scuttle, in a dry run too, and names the grant
+([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)), so a policy
+that limits `s3:ListBucket` with an `s3:prefix` condition on the prefix as
+typed needs it on the prefix cleaned too. Before v0.55.0, with a budget
+store, scuttle also read the upload's manifest (`s3:GetObject` on
+`<prefix>/uploads/*/manifest.json*`) to tell which objects there are its
+files, and left an upload whose manifest it couldn't read unrecorded. It no
+longer reads it for this: every object in the root counts on the upload's
+entry ([#2799](https://github.com/scttfrdmn/cargoship/issues/2799)).
 
 Since v0.54.0, a `scuttle` of a prefix that holds uploads, and a
 `ghostship scuttle --purge-data`, also list, for each upload prefix `p`
@@ -1510,9 +1532,9 @@ run left in such a nested root that holds no manifest: it may be the file of
 an upload stored inside `files/` whose manifest is under another spelling of
 its prefix. Reconcile counts those too, by the sweep's own rule
 ([#2160](https://github.com/scttfrdmn/cargoship/issues/2160)). It counts no
-other object there: not one in a root that holds a manifest, which is that
-upload's, nor one with a `.`, `..` or empty segment, nor one outside
-`files/`. Any other object in `files/` there, neither a file the manifest
+other object there: not one in a root that holds a manifest, which may be
+that upload's (since v0.55.0 it holds the upload, below), nor one with a
+`.`, `..` or empty segment, nor one outside `files/`. Any other object in `files/` there, neither a file the manifest
 records nor a copy of one, in no upload root that holds a manifest, may be
 one a resume kept and booked: because S3 denied it the check of its roots,
 or the delete, or because a `ghostship` cycle keeps such objects until a
@@ -1548,7 +1570,24 @@ balance's chunks of it, or counts the object in an upload nested in the
 upload's root, or in none, the object holds the upload as before. The
 upload's files under the prefix cleaned are still taken out of that
 listing, as counted twice, while the held entry books at least as much as
-them. Since v0.55.0 an object in `files/` there with a `.`, `..`
+them. Since v0.55.0 an object in an upload root below the upload's own
+there that holds an object named like a manifest, in `files/` or beside it,
+which the manifest doesn't record, holds the upload the same way
+([#2806](https://github.com/scttfrdmn/cargoship/issues/2806)), and so does
+the object named like a manifest itself. Before, the root was taken for
+another upload's by that name alone and what it holds wasn't counted, so a
+`{}` stored there under the name hid the upload's own files there, and
+`--apply` booked them deleted while S3 billed them. So an upload with
+another upload stored inside its root under the prefix cleaned is now held
+as booked rather than measured, which errs high; the other upload is still
+measured at its own location, on its own entry, so nothing is counted
+twice. The warning names the first such object, the root that holds it,
+and how many more objects there are in such roots. Find out whose they are
+before you remove anything there: while a genuine upload's are stored
+there, the entry stays as booked. If the object named like a manifest is no
+upload's, removing it lets the next run measure the upload. One beside
+`files/` is taken as one in no such root is when the run lists the prefix
+cleaned too. Since v0.55.0 an object in `files/` there with a `.`, `..`
 or empty segment, such as `files/d//e.txt`, in no upload root that holds a
 manifest, holds the upload the same way. No release stores a file at such a
 key, and a resume's sweep leaves one unbooked, but reconcile can't tell

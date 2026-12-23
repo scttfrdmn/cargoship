@@ -62,7 +62,10 @@ var attackers2088 = []struct{ name, under string }{
 // of the uploads at top/y, had delete remove every one of them. Only a direct
 // file of the manifest's own upload is read there now, so each key names an
 // object under the prefix as typed, which doesn't exist, and nothing of
-// top/y's is deleted.
+// top/y's is deleted. The #2781 review, round 1: each such key is in an
+// upload root, uploads/<id>/, which holds no manifest, so delete keeps it,
+// flag or not, and refuses nothing over it: the plant goes, and nothing of
+// top/y's.
 func TestDelete_AManifestUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects(t *testing.T) {
 	for _, tc := range attackers2088 {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,14 +75,22 @@ func TestDelete_AManifestUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects(t *
 			id := fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
 			e.crafted2088(t, top+tc.under, id, id, 1, stored)
 
-			// #2653: they are outside every root of the upload's, so the
-			// delete refuses, and deletes nothing.
-			planted := e.keys(t, top+tc.under)
-			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+top+tc.under+"/uploads/"+id, "--region", testRegion, "--yes")
-			require.Error(t, err, out)
-			assert.ErrorContains(t, err, "outside every root this upload")
-			assert.ElementsMatch(t, stored, e.keys(t, top+"/y"), "delete removed another dataset's objects:\n%s", out)
-			assert.ElementsMatch(t, planted, e.keys(t, top+tc.under), "nothing deleted")
+			// #2653: they are outside every root of the upload's. The
+			// #2781 review, round 1: each is in an upload root as well,
+			// which delete never takes from, flag or not.
+			for _, args := range [][]string{nil, {"--allow-outside-objects"}} {
+				out, err := runOut(t, NewDeleteCmd(), append([]string{"s3://" + e.bucket + "/" + top + tc.under + "/uploads/" +
+					id, "--region", testRegion, "--yes"}, args...)...)
+				require.NoError(t, err, "%v:\n%s", args, out)
+				assert.ElementsMatch(t, stored, e.keys(t, top+"/y"), "%v: delete removed another dataset's objects:\n%s",
+					args, out)
+				if args == nil {
+					// The plant is gone; the next run deletes nothing more.
+					_, err = manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, top+tc.under, id)
+					assert.True(t, manifest.IsNotFound(err), "the plant is deleted: %v", err)
+					e.crafted2088(t, top+tc.under, id, id, 1, stored)
+				}
+			}
 		})
 	}
 }

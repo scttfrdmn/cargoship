@@ -114,8 +114,11 @@ func TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles(t *testing.T) {
 		{name: "the folder marker of the upload's root", stored: map[string]int64{"": 0}, want: standard(30, 2)},
 		{name: "a folder marker beside files/ that holds bytes", stored: map[string]int64{"d/": 3},
 			warns: strayBesideV("x/y/uploads/V/d/", "", "")},
+		// #2806: as in files/, an object named like a manifest there holds
+		// the upload.
 		{name: "an object beside files/ in an upload root below the upload's own that holds a manifest",
-			stored: map[string]int64{"d/uploads/B/x.txt": 5, "d/uploads/B/manifest.json.gz": 1}, want: standard(30, 2)},
+			stored: map[string]int64{"d/uploads/B/x.txt": 5, "d/uploads/B/manifest.json.gz": 1},
+			warns:  namedV("x/y/uploads/V/d/uploads/B/manifest.json.gz", "x/y/uploads/V/d/uploads/B/", 1)},
 		{name: "an object beside files/ in a root below the upload's own S3 denies checking",
 			stored: map[string]int64{"d/uploads/B/x.txt": 5}, denied: "d/uploads/B/manifest.",
 			warns: `warning: S3 denied a listing reconcile needs to tell whether the object ` +
@@ -253,6 +256,7 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 		name      string
 		setup     func(t *testing.T, f *fakeBuckets)
 		besideKey string           // the object beside V's files/ the warning names, beside if ""
+		heldBy    string           // why the warning holds V, where it isn't for an object beside files/
 		booked    int64            // what V's entry at x//y books, 35 if 0
 		before    map[string]int64 // V's entries before the run, want if nil
 		want      map[string]int64
@@ -343,9 +347,12 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 				f.put("b", "x/y/uploads/V/a/uploads/B/x.txt", 5, s3types.ObjectStorageClassStandard, at)
 				f.put("b", "x/y/uploads/V/a/uploads/B/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
 			},
-			besideKey: "x/y/uploads/V/d/uploads/W/c.txt",
-			before:    map[string]int64{"s3://b/x/y STANDARD": 36, "s3://b/x//y STANDARD": 35},
-			want:      map[string]int64{"s3://b/x/y STANDARD": 6, "s3://b/x//y STANDARD": 35}},
+			// #2806: B's root holds an object named like a manifest, so it
+			// holds V too, and the hold, owed as one beside files/ is,
+			// names it first.
+			heldBy: namedHeld2806("x/y/uploads/V/a/uploads/B/manifest.json.gz", "x/y/uploads/V/a/uploads/B/", 1),
+			before: map[string]int64{"s3://b/x/y STANDARD": 36, "s3://b/x//y STANDARD": 35},
+			want:   map[string]int64{"s3://b/x/y STANDARD": 6, "s3://b/x//y STANDARD": 35}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
@@ -369,6 +376,10 @@ func TestBudgetReconcile_AnObjectBesideTheCleanedFilesIsHeldUnlessTheCleanedList
 			assert.Equal(t, tc.want, openSizes2480(t), "nothing of V is booked deleted: %s%s", out, warned.String())
 			for _, s := range []string{"object deleted", "objects deleted", "\n  gone"} {
 				assert.NotContains(t, out, s)
+			}
+			if tc.heldBy != "" {
+				assert.Contains(t, warned.String(), "warning: "+tc.heldBy)
+				return
 			}
 			named := beside
 			if tc.besideKey != "" {

@@ -560,14 +560,16 @@ version renamed a file only in case (see `source_folds_case`). A compaction
 such entry that the rule still counts in `unstored_files`, apart from `files`.
 So a later merge over the compaction decides as the merge of the versions it
 replaced does
-([#2747](https://github.com/scttfrdmn/cargoship/issues/2747)), with one
-exception. A compaction doesn't record an entry that a newer version's file
-hid because the path changed between a file and a directory, which the merge
-of those versions still counts. So a merge over the compaction can take a
-newer version's file for a rename in case that the merge of the versions
-doesn't prove. The merge of the versions keeps both names, but a prune that
-compacts them drops the older name from the dataset and doesn't name it as
-dropped ([#2789](https://github.com/scttfrdmn/cargoship/issues/2789)). Each entry is a
+([#2747](https://github.com/scttfrdmn/cargoship/issues/2747)). The merge also
+counts a stored file that a newer version's file hid because the path changed
+between a file and a directory (`A.txt` once `A.txt/f` is stored), unless a
+newer version renamed it only in case. The view keeps a record of each such
+path here too, with no `s3_key`: one for each path, so a directory that became
+a file adds one for each file it held.
+Without them, a merge over a compaction took a newer version's `A.TXT`, from
+a source that ignores case, for `a.txt` renamed, and a prune that compacted
+the versions dropped `a.txt` from the dataset without naming it as dropped
+([#2789](https://github.com/scttfrdmn/cargoship/issues/2789)). Each entry is a
 `FileEntry` with an empty `s3_key`, and readers treat it as they treat such an
 entry of a merged chain: they ignore it. A reader refuses a manifest whose
 `unstored_files` holds an entry with an `s3_key`, or with a path that is empty,

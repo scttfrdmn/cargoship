@@ -58,13 +58,13 @@ func (e *uploadEmulator) resumedKeepingCopy2165(t *testing.T, src, parent string
 // under it, and nothing there. It named that root and what it holds, but its
 // record bound none of the upload there: the manifest records no file
 // there. So it closed the entry whole while the copy and old.jpg stay
-// billed, which errs low. The entry stays open on both now, and the record
-// names old.jpg, with what a reconcile needs to close the entry. A scuttle
-// of that root, as scuttle advises, then a reconcile, closes it.
+// billed, which errs low. The entry stays open on both now. A scuttle of
+// that root, as scuttle advises, then a reconcile, closes it.
 //
-// When S3 denies the check of old.jpg's root for a manifest, whether it is
-// the upload's can't be told: the record leaves the upload out, naming the
-// root, and the entry stays open as it is.
+// #2799: the record counts every object the root holds, whatever is named
+// there, and checks no root for a manifest, so one S3 denies the check of
+// old.jpg's root no longer leaves the upload out of the record: the entry
+// stays open on the copy and old.jpg the same way.
 func TestScuttle_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testing.T) {
 	for i, tc := range []struct {
 		name   string
@@ -99,25 +99,15 @@ func TestScuttle_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *test
 			assert.Contains(t, out, fmt.Sprintf("2 objects (%d B) under s3://%s/%s", left, e.bucket, root), "scuttle names the root")
 			entries := accrualEntryOf(t, id)
 			require.Len(t, entries, 1)
-			if tc.denied {
-				assert.Empty(t, entries[0].Closes, "whether old.jpg is the upload's can't be told: the entry is left as it is")
-				assert.Contains(t, out, fmt.Sprintf("The budget store doesn't record this deletion of upload %q: S3 denied a "+
-					"listing it needs to tell whether %q, which the deletion left in its root under the prefix cleaned, is "+
-					"another upload's (list s3://%s/%s: ", id, "s3://"+e.bucket+"/"+nested, e.bucket, check),
-					"and the record says so, naming the root")
-				assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
-				return
-			}
 			require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)
 			c := entries[0].Closes[0]
 			assert.False(t, c.Whole, "the copy and old.jpg are still stored")
 			assert.Equal(t, []int64{left, 2}, []int64{c.RemainingBytes, c.RemainingObjects}, "what is left is the copy and old.jpg")
 			assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
-			assert.Contains(t, out, fmt.Sprintf("Budget store: upload %q's entry stays open on 1 object", id),
-				"the record says what it keeps the entry open on, but the copy")
-			assert.Contains(t, out, "     - s3://"+e.bucket+"/"+nested+"\n", "and names old.jpg")
-			assert.Contains(t, out, "   `cargoship budget reconcile --apply` keeps the entry open while s3://"+e.bucket+"/"+root+
-				" holds any object, and closes it once nothing is left there.\n", "and what a reconcile needs")
+			assert.NotContains(t, out, "doesn't record", "the deletion is recorded")
+			if tc.denied {
+				return
+			}
 
 			out, err = reconcileCLI(t, "p", "--apply")
 			require.NoError(t, err, out)
