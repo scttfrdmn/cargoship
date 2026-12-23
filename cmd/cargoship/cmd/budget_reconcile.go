@@ -897,7 +897,7 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 			nested[id] = append(nested[id], deniedNested[id]...)
 			continue
 		}
-		u.Data, u.Rebalance, u.Small, u.Nested, u.Within = nil, nil, nil, nil, nil // #2275: Small counts Data's classes
+		u.Data, u.Rebalance, u.Small, u.Nested, u.Within, u.Beside = nil, nil, nil, nil, nil, nil // #2275: Small counts Data's classes
 		u.Unmeasured = fmt.Sprintf("S3 denied listing %q, where an upload stored inside its root is recorded, so which of the "+
 			"objects under its root are its own can't be told: reconcile counts none of its data on this run, and neither raises "+
 			"nor cuts its entries", loc)
@@ -1119,7 +1119,7 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 		for id, u := range l.Uploads {
 			if u.FilesAt == "" && carryFilesAt(l.Location, there, id, open, filesAt) {
 				u.FilesAt = there
-				u.CountedAt, u.Counted, u.CountedBeside = "", nil, false // #2768, as leaveCounted's
+				u.CountedAt, u.Counted, u.CountedBeside = "", nil, nil // #2768, as leaveCounted's
 				l.Uploads[id] = u
 			}
 		}
@@ -1151,21 +1151,21 @@ func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.Listed
 		own := l.Uploads[id]
 		if left, ok := withoutCounted(own.Data, counted.Data); ok {
 			// #2729: no measure of its entries is recorded from data cut so.
-			own.Data, own.Small, own.Within = left, withoutCountedSmall(own.Small, counted.Small, left), nil
+			own.Data, own.Small, own.Within, own.Beside = left, withoutCountedSmall(own.Small, counted.Small, left), nil, nil
 			own.FilesAt = there.Location
 			// #2768: its entries here stand for its own data here alone,
 			// not for what is beside its files/ there either.
-			own.CountedAt, own.Counted, own.CountedBeside = "", nil, false
+			own.CountedAt, own.Counted, own.CountedBeside = "", nil, nil
 			l.Uploads[id] = own
 		}
 	case placed: // #2480: counted twice
-		u.Data, u.Small, u.Within = rest, withoutCountedSmall(u.Small, counted.Small, rest), nil
+		u.Data, u.Small, u.Within, u.Beside = rest, withoutCountedSmall(u.Small, counted.Small, rest), nil, nil
 		u.CountedAt, u.Counted = l.Location, counted.Data
 		there.Uploads[id] = u
 	case len(rest) == 0 && u.Other == 0:
 		delete(there.Uploads, id)
 	default:
-		u.Data, u.Small, u.Within = rest, withoutCountedSmall(u.Small, counted.Small, rest), nil
+		u.Data, u.Small, u.Within, u.Beside = rest, withoutCountedSmall(u.Small, counted.Small, rest), nil, nil
 		there.Uploads[id] = u
 	}
 }
@@ -1333,20 +1333,6 @@ func holdsChunks(data map[string]cost.ListedClass, chunks []cost.ListedChunk) bo
 		}
 	}
 	return true
-}
-
-// addClasses is a and b, by class, added.
-func addClasses(a, b map[string]cost.ListedClass) map[string]cost.ListedClass {
-	out := maps.Clone(a)
-	if out == nil {
-		out = map[string]cost.ListedClass{}
-	}
-	for class, c := range b {
-		d := out[class]
-		d.Bytes, d.Objects = d.Bytes+c.Bytes, d.Objects+c.Objects
-		out[class] = d
-	}
-	return out
 }
 
 // addListedData counts o, one of u's data objects, in the class S3 lists it
@@ -1565,13 +1551,19 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			continue // #2149: the copies are that upload's, and a delete keeps them
 		}
 		u, there := uploads[id], cost.ListedUpload{}
-		kept := sweptKept{stored: stored, root: manifest.CleanedFilesRoot(prefix, id), copies: copies,
+		kept := sweptKept{stored: stored, root: manifest.CleanedFilesRoot(prefix, id), copies: copies, id: id,
+			location:      cost.UploadLocation(bucket, cleaned),
 			besideCounted: beside != nil && beside.open[id]}
 		count := func(o s3types.Object) {
 			if files[aws.ToString(o.Key)] || kept.counts(ctx, o) {
-				addListedData(&u, o)
+				class := addListedData(&u, o)
 				noteListed(&u, o)
 				addListedData(&there, o)
+				// #2768 review: a file its manifest records beside its
+				// files/ there, which a measure of its entry here records.
+				if !strings.HasPrefix(aws.ToString(o.Key), kept.root) {
+					u.Beside = append(u.Beside, besideObject(id, kept.location, class, o))
+				}
 			}
 		}
 		for _, o := range first {
@@ -1614,7 +1606,7 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 // (addCleanedFiles): none of its data is counted.
 func holdCleaned(uploads map[string]cost.ListedUpload, id, cleaned, why string, warn io.Writer) {
 	u := uploads[id]
-	u.Data, u.Rebalance, u.Small, u.Within = nil, nil, nil, nil
+	u.Data, u.Rebalance, u.Small, u.Within, u.Beside = nil, nil, nil, nil, nil
 	u.Unmeasured = fmt.Sprintf("a direct upload before v0.52.0 may have stored files of it under %q, which reconcile can't count "+
 		"(a warning says why), so it counts none of its data: a count without them would book them as deleted", cleaned)
 	uploads[id] = u
@@ -1715,14 +1707,14 @@ func (k *listedKeys) counts(id string, objects []string) bool {
 // cleanedHold is why an upload is held (holdCleaned), and what its warning
 // advises; keys are the objects of it beside its files/ the hold stands for,
 // each as cost.ObjectIdentity names it, and data what they hold, by class
-// (countsBeside). booked is what of data an entry of the upload's own data
+// (countsBeside). beside is those of them an entry of the upload's own data
 // may count: all but a balance's chunks, which a balance's entry counts
 // (#2768).
 type cleanedHold struct {
 	why, remedy string
 	keys        []string
 	data        map[string]cost.ListedClass
-	booked      map[string]cost.ListedClass
+	beside      []cost.ListedNested
 }
 
 // holdOwed holds each upload of uploads, a listing of a prefix path.Join
@@ -1747,12 +1739,15 @@ type cleanedHold struct {
 // #2768: an upload that cleaned measures, whose objects beside its files/
 // there that listing counts, is measured here without them. An entry of it
 // here that booked them was cut by them, booked as deleted, with its early
-// deletion, while they stay stored and counted there. So where the entries
-// here stand for them as well as for what the listing here measured
-// (standsFor), the listing says where they are counted (CountedAt,
-// Counted), and that share of a cut is closed as counted twice (#2480),
-// which books no deletion. Entries that count less don't stand for them,
-// and a cut is booked as deleted, as before, which errs high.
+// deletion, while they stay stored and counted there. So the listing says
+// where they are counted, and which they are (CountedAt, CountedBeside),
+// and the planner closes the share of a cut by those a recorded measure of
+// the entry counted as a count made twice (#2480), which books no
+// deletion. The #2787 review: it took entries that count as much as what
+// is listed here and them to count them, which one that never booked them
+// does once some of the upload's data here is deleted, and that deletion
+// was closed as a count made twice. A cut by them no measure shows an
+// entry counted is booked as deleted, as before, which errs high.
 func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *besideCleaned, cleaned *cost.ReconcileListing,
 	keys *listedKeys, entries map[string]map[string]cost.ListedClass, warn io.Writer) {
 	for _, id := range slices.Sorted(maps.Keys(b.owed)) {
@@ -1762,8 +1757,8 @@ func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *be
 		}
 		h := b.owed[id]
 		if countsBeside(cleaned, keys, id, counted[id].Data, h) {
-			if len(h.booked) > 0 && standsFor(entries[id], addClasses(u.Data, h.booked), h.booked) {
-				u.CountedAt, u.Counted, u.CountedBeside = cleaned.Location, h.booked, true
+			if len(h.beside) > 0 {
+				u.CountedAt, u.Counted, u.CountedBeside = cleaned.Location, nil, h.beside
 				uploads[id] = u
 			}
 			continue
@@ -1864,11 +1859,13 @@ type sweptKept struct {
 	// besideData is what is beside files/ from the first object that holds
 	// the upload, beside or besideFailed, on, which the listing of the prefix
 	// cleaned must count when besideCounted (countsBeside), and besideKeys
-	// those objects, as cost.ObjectIdentity names them (#2768). besideBooked
-	// is what of besideData isn't a balance's chunk (cleanedHold.booked).
-	besideData   cost.ListedUpload
-	besideBooked cost.ListedUpload
-	besideKeys   []string
+	// those objects, as cost.ObjectIdentity names them (#2768).
+	// besideObjects is those of them that aren't a balance's chunk
+	// (cleanedHold.beside), of upload id, at location.
+	besideData    cost.ListedUpload
+	besideKeys    []string
+	besideObjects []cost.ListedNested
+	id, location  string
 }
 
 // counts reports whether o, an object listed in the upload's root under the
@@ -1979,11 +1976,18 @@ func (k *sweptKept) besideFiles(ctx context.Context, o s3types.Object) {
 // addBeside notes o, an object beside files/ from the first that holds the
 // upload on (besideData).
 func (k *sweptKept) addBeside(o s3types.Object) {
-	addListedData(&k.besideData, o)
+	class := addListedData(&k.besideData, o)
 	if _, _, balance := parseBalanceChunkName(strings.TrimPrefix(aws.ToString(o.Key), strings.TrimSuffix(k.root, "files/"))); !balance {
-		addListedData(&k.besideBooked, o)
+		k.besideObjects = append(k.besideObjects, besideObject(k.id, k.location, class, o))
 	}
 	k.besideKeys = append(k.besideKeys, objectIdentityOf(o))
+}
+
+// besideObject is o, an object of upload id's beside its files/ under the
+// prefix cleaned, at location, listed in class, as cost.ListedUpload.Beside
+// and CountedBeside record it (#2768).
+func besideObject(id, location, class string, o s3types.Object) cost.ListedNested {
+	return cost.ListedNested{Upload: id, Location: location, Class: class, Bytes: aws.ToInt64(o.Size), Object: objectIdentityOf(o)}
 }
 
 // why says why the upload whose objects in bucket k counted can't be
@@ -2152,7 +2156,7 @@ func (k sweptKept) owed(bucket string) (h cleanedHold, ok bool) {
 	if err != nil || why == "" {
 		return cleanedHold{}, false
 	}
-	return cleanedHold{why: why, remedy: k.remedy(), keys: k.besideKeys, data: k.besideData.Data, booked: k.besideBooked.Data}, true
+	return cleanedHold{why: why, remedy: k.remedy(), keys: k.besideKeys, data: k.besideData.Data, beside: k.besideObjects}, true
 }
 
 // cleanedCopyKeys maps the keys in root, upload m's root under prefix as

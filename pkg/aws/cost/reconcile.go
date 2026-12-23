@@ -173,11 +173,19 @@ type ListedUpload struct {
 	// ReconcileCountedTwice, not as data gone or deleted.
 	CountedAt string                 `json:"counted_at,omitempty"`
 	Counted   map[string]ListedClass `json:"counted,omitempty"`
-	// CountedBeside says Counted is the upload's objects beside its files/
-	// under the prefix cleaned, CountedAt, which the listing there counts in
-	// its entry, and the listing here leaves out: an entry here that booked
-	// them is cut by them as counted twice, not as deleted (#2768).
-	CountedBeside bool `json:"counted_beside,omitempty"`
+	// CountedBeside is each of the upload's objects beside its files/ under
+	// the prefix cleaned, CountedAt, which the listing there counts in its
+	// entry, and the listing here leaves out (#2768). Counted is then what
+	// of them an entry here is known to count (besideCounted): the listing
+	// record's measure of it counted them (ListingMeasure.Beside), and it
+	// still holds. A cut of that entry by them is a count made twice, not
+	// data deleted. The #2787 review: an entry here that counted at least
+	// what is stored here and them was taken to count them, but one that
+	// never booked them does once some of its upload's data here is
+	// deleted, and that deletion was closed as a count made twice, with no
+	// early deletion, which erred low. A cut by those no measure shows it
+	// counted is booked as deleted, with its early deletion, which errs high.
+	CountedBeside []ListedNested `json:"counted_beside,omitempty"`
 	// FilesAt, when it isn't "", is the location whose listing counts the
 	// files a direct upload before v0.52.0 to this location, a prefix
 	// path.Join changes, stored under the prefix cleaned, there, with the
@@ -210,6 +218,16 @@ type ListedUpload struct {
 	// knows the entry counted them. Each names the upload whose root it is
 	// under, nested deepest, at that upload's location.
 	Within []ListedNested `json:"within,omitempty"`
+	// Beside is each object counted in Data in the upload's root under the
+	// prefix path.Join cleans this location's to, beside its files/: a
+	// direct upload's file from v0.31.0 to v0.43.x that its manifest records
+	// there (#2768 review). A run with --apply records, of each entry whose
+	// open size is then what the listing measured of its class, those it
+	// counted in that class (ListingMeasure.Beside), so that a later run
+	// whose listing leaves them to the prefix cleaned's (CountedBeside)
+	// knows the entry counted them. Each names the upload and the prefix
+	// cleaned's location.
+	Beside []ListedNested `json:"beside,omitempty"`
 }
 
 // ListedNested is one object of ListedUpload.Nested, or of Within: the
@@ -1383,6 +1401,11 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	ls := p.req.Listings[g.listing]
 	key := p.keys[g.listing]
 	u, listed := ls.Uploads[g.upload]
+	if len(u.CountedBeside) > 0 { // #2768: only what its entries are known to count
+		if u.Counted = p.besideCounted(key, g.entries, u.CountedBeside); len(u.Counted) == 0 {
+			u.CountedAt = ""
+		}
+	}
 	nested := u.Nested
 	if !listed {
 		nested = ls.Nested[g.upload] // #2718 review, round 2
@@ -1768,6 +1791,45 @@ func (p *reconcilePlan) nestedCounted(e *AccrualEntry, key string, nested []List
 	return counted, rest
 }
 
+// besideCounted is, by class, what of beside, an upload's objects beside its
+// files/ under the prefix cleaned that the listing there counts
+// (ListedUpload.CountedBeside, #2768), its entries at key, entries, are
+// known to count: where the listing record's measure of one
+// (ListingMeasure.Beside) counted it, as listed then (ListedNested.Object),
+// and the entry is still open at the size measured, with no close since
+// (holds), each once, in that entry's class, what it counted it in. A
+// balance's entry counts none (its chunks are its upload's own), nor does
+// one priced on its raw size, which no listing measured. The #2787 review:
+// what an entry counts now shows nothing of whether it ever counted them.
+func (p *reconcilePlan) besideCounted(key string, entries []int, beside []ListedNested) map[string]ListedClass {
+	var out map[string]ListedClass
+	used := map[string]bool{}
+	for _, i := range entries {
+		e := &p.out.Entries[i]
+		m, ok := p.req.listed[key].measure(e.ID)
+		if !ok || e.cohort() != "" || !e.measured() || !m.holds(e) {
+			continue
+		}
+		of := make(map[string]bool, len(m.Beside))
+		for _, o := range m.Beside {
+			of[o] = true
+		}
+		for _, b := range beside {
+			if b.Object == "" || !of[b.Object] || used[b.Object] {
+				continue
+			}
+			used[b.Object] = true
+			if out == nil {
+				out = map[string]ListedClass{}
+			}
+			c := out[e.listedClass()]
+			c.Bytes, c.Objects = c.Bytes+b.Bytes, c.Objects+1
+			out[e.listedClass()] = c
+		}
+	}
+	return out
+}
+
 // closeNestedCounted closes, at the snapshot, entry i's share of counted,
 // the objects of uploads stored inside its upload's root that it is known
 // to count (nestedCounted), as ReconcileNestedCounted: they are still
@@ -1830,7 +1892,8 @@ func (m ListingMeasure) holds(e *AccrualEntry) bool {
 // entry of an upload's own data there, alone in its class, whose open size
 // is now what the listing measured of that class, where that counted
 // objects under the root of an upload stored inside its upload's root
-// (ListedUpload.Within): with those of them in its class. And it is each
+// (ListedUpload.Within), or beside its files/ under the prefix cleaned
+// (ListedUpload.Beside, #2768): with those of them in its class. And it is each
 // measure the record holds there of an entry it doesn't measure so, while
 // that it still measures (holds), carried on: so a run that leaves the
 // entry unmeasured, or as it is, keeps it.
@@ -1855,7 +1918,7 @@ func (p *reconcilePlan) measures() map[string][]ListingMeasure {
 		key := p.keys[li]
 		ms := map[string]ListingMeasure{}
 		for id, u := range ls.Uploads {
-			if u.Unmeasured != "" || len(u.Within) == 0 {
+			if u.Unmeasured != "" || len(u.Within) == 0 && len(u.Beside) == 0 {
 				continue
 			}
 			entries := at[[2]string{key, id}]
@@ -1872,16 +1935,10 @@ func (p *reconcilePlan) measures() map[string][]ListingMeasure {
 				if len(es) != 1 || !listed || !es[0].measured() || bytes != m.Bytes || objects != m.Objects {
 					continue
 				}
-				var nested []string
-				for _, w := range u.Within {
-					if w.Object != "" && normClass(w.Class) == class {
-						nested = append(nested, w.Object)
-					}
-				}
-				slices.Sort(nested)
-				if nested = slices.Compact(nested); len(nested) > 0 && int64(len(nested)) <= objects && len(nested) <= maxMeasuredNested {
+				nested, beside := measuredIn(u.Within, class), measuredIn(u.Beside, class)
+				if n := len(nested) + len(beside); n > 0 && int64(n) <= objects && n <= maxMeasuredNested {
 					ms[es[0].ID] = ListingMeasure{Entry: es[0].ID, At: p.at, Bytes: bytes, Objects: objects, Closes: len(es[0].Closes),
-						Nested: nested}
+						Nested: nested, Beside: beside}
 				}
 			}
 		}
@@ -1905,6 +1962,19 @@ func (p *reconcilePlan) measures() map[string][]ListingMeasure {
 		}
 	}
 	return out
+}
+
+// measuredIn is, of objects, each one's identity (ListedNested.Object) in
+// class, sorted, each once; nil for none.
+func measuredIn(objects []ListedNested, class string) []string {
+	var out []string
+	for _, o := range objects {
+		if o.Object != "" && normClass(o.Class) == class {
+			out = append(out, o.Object)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // countedTwice closes entry i whole, or cuts it to m, what is listed of its
@@ -2150,8 +2220,8 @@ func (p *reconcilePlan) resize(i int, m ListedClass, note string) {
 // countedTwiceDetail is why an entry under key is closed, or cut, as
 // ReconcileCountedTwice: its upload's files there are counted by its entry
 // at u.CountedAt, the listing that counts them (ListedUpload.CountedAt,
-// #2480), or, with u.CountedBeside, its objects beside its files/ there
-// (#2768).
+// #2480), or, with u.CountedBeside, its objects beside its files/ there,
+// which a recorded measure of the entry counted (#2768).
 // Without more, that is all it counted beyond what is stored here, and
 // nothing is booked deleted. With more, it counted more besides, which may
 // have been deleted (#2496 review, round 2). Either is at the snapshot, so
@@ -2159,9 +2229,10 @@ func (p *reconcilePlan) resize(i int, m ListedClass, note string) {
 func countedTwiceDetail(key string, u ListedUpload, more bool) string {
 	d := fmt.Sprintf("its upload's files under %q are counted by its entry at %q, where its final manifest is, which stands for "+
 		"them too, so the two counted them twice", key, u.CountedAt)
-	if u.CountedBeside { // #2768
-		d = fmt.Sprintf("its upload's objects beside its files/ under %q are counted by its entry there, and the entry here "+
-			"stands for them too, so the two counted them twice", u.CountedAt)
+	if len(u.CountedBeside) > 0 { // #2768
+		d = fmt.Sprintf("its upload's objects beside its files/ under %q are counted by its entry there, and a listing of %q by a "+
+			"run with --apply counted them in this entry, which has been neither cut nor raised since, so the two counted them twice",
+			u.CountedAt, key)
 	}
 	if more {
 		return d + ", but it counted more than is counted there, and that may have been deleted: the count made twice books " +
