@@ -5,8 +5,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -453,4 +455,111 @@ func dirModeReason(mode os.FileMode, owner, group int, id identity) string {
 	}
 	return fmt.Sprintf("its group, gid %d, can create entries in it (mode %04o%s), and %s", group, perm, sticky,
 		strings.ReplaceAll(why, "write to the file", "create entries in it"))
+}
+
+// maxEditLinks is how many links sharedEditDir follows from the path named,
+// as many as Linux's path resolution follows.
+const maxEditLinks = 40
+
+// sharedEditDir resolves path as the kernel does, component by component,
+// and returns the first directory that others can create entries in
+// (sharedDirReason) of those it judges: each that holds a link the path
+// resolves through, and the directory of the file it ends at, which the
+// editor saves into. file is the link or the file in that directory, link
+// whether it is a link, and why "" for none (#2765).
+//
+// The #2791 review, round 1, finding 1: only path's own directory was
+// judged, the link's, while the editor saves where the link leads. Round 2:
+// a link the path resolves through as a directory, ~/cfg in
+// ~/cfg/cargoship.yaml, was followed by os.Stat unjudged, so another
+// user's link in /tmp it led through could be repointed while the editor
+// ran; and a relative target was cleaned lexically, so in
+// sub/../cargoship.yaml, sub a link to /tmp/d, the .. was taken in the
+// directory sub is in, not in /tmp/d's, where the kernel takes it. So the
+// path is resolved as the kernel resolves it: a ".." is taken in the
+// directory resolved so far, a link's target is resolved in its stead, its
+// directory judged first, and an entry that isn't there ends the
+// resolution, as nothing below it can be a link. A chain of more than
+// maxEditLinks links, or an entry or a link that can't be read, is refused:
+// where the editor saves can't be told. The directories above those it
+// judges are not judged.
+//
+// Round 3, finding 1: only sharedDirReason was a no-op on Windows, so this
+// refused there, where the help says nothing is checked, when it couldn't
+// resolve the path: a Getwd or EvalSymlinks that fails on a subst or mapped
+// drive, an Lstat or Readlink error, a chain of links too long. It is unix
+// alone now; on Windows, and where CargoShip can't tell who can create
+// entries, it refuses nothing (locate_windows.go, locate_other.go).
+func sharedEditDir(path string) (file, dir string, link bool, why string) {
+	// Not filepath.Abs, which cleans the path lexically: a relative path is
+	// resolved from the working directory, whose path EvalSymlinks gives
+	// without links, so a ".." in it is the kernel's.
+	vol := filepath.VolumeName(path)
+	resolved := vol + string(filepath.Separator)
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err == nil {
+			wd, err = filepath.EvalSymlinks(wd)
+		}
+		if err != nil {
+			return path, ".", false, fmt.Sprintf("CargoShip can't tell where your editor saves it (%v)", err)
+		}
+		vol, resolved = filepath.VolumeName(wd), wd
+	}
+	queue := pathComponents(path[len(filepath.VolumeName(path)):])
+	for hops := 0; len(queue) > 0; {
+		c := queue[0]
+		queue = queue[1:]
+		switch c {
+		case ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
+		}
+		next := filepath.Join(resolved, c)
+		li, err := os.Lstat(next)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			resolved = filepath.Join(append([]string{next}, queue...)...)
+			queue = nil
+		case err != nil:
+			return next, resolved, false, fmt.Sprintf("CargoShip can't tell where your editor saves it (%v)", err)
+		case li.Mode()&fs.ModeSymlink != 0:
+			if why := sharedDirReason(resolved); why != "" {
+				return next, resolved, true, why
+			}
+			if hops++; hops > maxEditLinks {
+				return next, resolved, true, fmt.Sprintf("CargoShip doesn't follow a chain of more than %d links to "+
+					"tell where your editor saves", maxEditLinks)
+			}
+			target, err := os.Readlink(next)
+			if err != nil {
+				return next, resolved, true, fmt.Sprintf("CargoShip can't read the link to tell where your editor "+
+					"saves (%v)", err)
+			}
+			if filepath.IsAbs(target) || filepath.VolumeName(target) != "" {
+				v := filepath.VolumeName(target)
+				if v == "" {
+					v = vol
+				}
+				resolved, target = v+string(filepath.Separator), target[len(filepath.VolumeName(target)):]
+			}
+			queue = append(pathComponents(target), queue...)
+		default:
+			resolved = next
+		}
+	}
+	if dir := filepath.Dir(resolved); dir != resolved {
+		if why := sharedDirReason(dir); why != "" {
+			return resolved, dir, false, why
+		}
+	}
+	return "", "", false, ""
+}
+
+// pathComponents returns the names in p, a path, in order, without the
+// empty ones its separators leave.
+func pathComponents(p string) []string {
+	return strings.FieldsFunc(p, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) })
 }

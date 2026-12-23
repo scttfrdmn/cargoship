@@ -210,3 +210,8 @@ func keepOwner(_, _ string, _ os.FileInfo, _ int, _ func(name string, uid, gid i
 // of the config file config --edit opens (#2765): never on Windows, whose
 // ACLs aren't checked, as untrustedConfig doesn't check a file's.
 func sharedDirReason(_ string) string { return "" }
+
+// sharedEditDir is the directory others can create entries in that config
+// --edit's path resolves through (#2765): none on Windows, where none is
+// checked (the #2791 review, round 3, finding 1).
+func sharedEditDir(_ string) (file, dir string, link bool, why string) { return "", "", false, "" }
