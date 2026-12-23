@@ -362,7 +362,8 @@ func MergeChain(chain []*Manifest) *Manifest {
 // and its UnstoredFiles each entry with no S3Key that MergeChain's rule for
 // a file renamed only in case still counts at its place (recaseLedger),
 // where the view holds no stored file under that name, as a version records
-// it.
+// it, and a record of each stored entry a type hide took out that the rule
+// counts beside a file the view holds (typeHiddenRecords, #2789).
 //
 // #2728 review round 6: the rule counts each entry, stored or not (round
 // 5), while a merged view held only stored ones, so a merge over the view
@@ -475,11 +476,13 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	// versions build on, and a view records one answer for entries of
 	// versions that recorded others: taking it, the merge over the view hid
 	// what the merge of the chain kept. A view is only ever the older one, so
-	// the merge over it is the merge of the chain, but for one case (#2741,
-	// item 3, recaseLedger): a view drops the entries a type hide hid, which
-	// the rule counts in the chain, so over it a rename can be proved that
-	// the chain doesn't prove. The chain keeps both names, but a prune that
-	// compacts such a view drops the older one, naming no drop (#2789).
+	// the merge over it is the merge of the chain. #2789: a view drops the
+	// entries a type hide hid, which the rule counts in the chain (#2741,
+	// item 3, recaseLedger), so over it a rename was proved that the chain
+	// doesn't prove, and a prune that compacted such a view dropped the
+	// older name, naming no drop. A view now records each such entry that
+	// shares a place, under another case, with a file it holds
+	// (typeHiddenRecords).
 	key, folds := mergeKeys(chain)
 	renames := newRecaseLedger(chain, key, view) // #2728 review round 4
 	fileByPath := make(map[string][]FileEntry)
@@ -489,6 +492,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	renamedTo := make(map[string]entryAt)
 	var newer typedPaths              // the stored files of the versions newer than mm
 	holds := make([]bool, len(chain)) // #2297 review round 3: whether the view holds an entry of each
+	var typeHidden []entryAt          // #2789: the stored entries a type hide took out, for a view
 	for depth, mm := range chain {
 		// #1982 review round 2: each path's key, once.
 		keys := make([]string, len(mm.Files))
@@ -543,7 +547,13 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 				}
 				continue
 			}
-			if taken[part] || newer.hides(placeKey(win, k)) {
+			if taken[part] {
+				continue
+			}
+			if newer.hides(placeKey(win, k)) {
+				if view {
+					typeHidden = append(typeHidden, entryAt{depth, i})
+				}
 				continue
 			}
 			// #2728 review round 6: a rename decides the place, as the newest
@@ -658,6 +668,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 				eff.UnstoredFiles = append(eff.UnstoredFiles, f)
 			}
 		}
+		eff.UnstoredFiles = append(eff.UnstoredFiles, typeHiddenRecords(chain, key, typeHidden, fileByPath)...)
 	}
 	eff.Chunks = make([]ChunkEntry, 0, len(needed))
 	for key := range needed {
@@ -689,6 +700,59 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	// resolution (restore/verify join by S3Key), not shard-level statistics.
 
 	return &eff
+}
+
+// typeHiddenRecords is, for MergeView, a record with no S3Key of each
+// stored entry of chain at hidden that a newer version's file took out of
+// the view because the path changed between a file and a directory (#2195,
+// typedPaths), when the view holds a file at its place under another case
+// of its ASCII letters: once for each version and path, so a split file's
+// parts are one record.
+//
+// #2789: the rule for a rename only in case counts each entry of the
+// versions before the renaming one, a type hide's too (recaseLedger), and
+// a view held only the entries the merge kept. Given v1, on a source that
+// keeps case, storing a.txt and A.txt, v2 storing A.txt/f, and v3, on one
+// that ignores case, storing A.TXT, the chain counts two files at the place
+// before v3 and keeps a.txt, while over the compaction a prune of v1 makes
+// of v2, which held a.txt alone, v3 renamed it: HEAD lost a.txt, and the
+// prune, which judged the chain, named nothing. A merge over the view now
+// counts the record, as a version's unstored entry (withUnstored), and
+// decides as the merge of the chain does. Only such a place changes what a
+// later merge keeps: where the view holds no file, the chain's rename takes
+// out an entry the view holds no more, so a record of every type hide
+// would only grow the view.
+func typeHiddenRecords(chain []*Manifest, key func(depth int, p string) string, hidden []entryAt,
+	fileByPath map[string][]FileEntry) []FileEntry {
+	if len(hidden) == 0 {
+		return nil
+	}
+	held := make(map[string]bool, len(fileByPath))
+	for k, parts := range fileByPath {
+		if len(parts) > 0 {
+			held[foldASCII(placeKey(windowsVersion(chain[parts[0].chainDepth]), k))] = true
+		}
+	}
+	type versionPath struct {
+		depth int
+		path  string
+	}
+	seen := map[versionPath]bool{}
+	var out []FileEntry
+	for _, at := range hidden {
+		f := &chain[at.depth].Files[at.i]
+		k := key(at.depth, f.Path)
+		vp := versionPath{at.depth, f.Path}
+		if seen[vp] || len(fileByPath[k]) > 0 || !held[foldASCII(placeKey(windowsVersion(chain[at.depth]), k))] {
+			continue
+		}
+		seen[vp] = true
+		rec := FileEntry{Path: f.Path, Size: f.Size, ModTime: f.ModTime}
+		if unstoredRecord(&rec) == nil {
+			out = append(out, rec)
+		}
+	}
+	return out
 }
 
 // partOf is a part of a file MergeChain takes from a version: of a place
@@ -795,9 +859,10 @@ type entryAt struct{ depth, i int }
 // that ignores case, storing A.TXT, the chain counts two files at the place
 // before v3, and keeps a.txt beside A.TXT. A view of v1 and v2, as a fleet
 // writer's cache saves it or as a prune compacts v2, holds no A.txt, and a
-// merge over it takes A.TXT for a.txt renamed. So a prune of v1 that compacts
-// v2 leaves HEAD without a.txt, and names no drop of it: a silent shrink, not
-// intended, #2789. An entry is renamed only when
+// merge over it took A.TXT for a.txt renamed, so a prune of v1 that compacted
+// v2 left HEAD without a.txt, and named no drop of it (#2789). Such a view
+// records A.txt in its UnstoredFiles now (typeHiddenRecords), so the merge
+// over it counts both, as the chain does. An entry is renamed only when
 // no tombstone of its name came first (round 5, renamed).
 type recaseLedger struct {
 	chain []*Manifest
