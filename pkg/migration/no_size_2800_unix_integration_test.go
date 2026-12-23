@@ -88,4 +88,47 @@ func TestMigrate_AFilesystemThatReportsNoSizeIsUnknownNotFull(t *testing.T) {
 		assert.ErrorIs(t, err, extraction.ErrMaxBytes)
 		assert.ErrorContains(t, err, "no bytes are free at "+tempDir)
 	})
+
+	// The #2800 review, finding 1: the estimate dropped errNoSize, so it said
+	// migrate couldn't proceed, with 0 bytes free, where migrate warns and
+	// extracts. It says the free space isn't known now, and that doesn't stop
+	// the migration; free space that can't be read still does, as migrate
+	// can't make its temp dir there either.
+	t.Run("the estimate", func(t *testing.T) {
+		source := &S3Location{Bucket: migrateBucket, Key: key}
+		estimate := func(t *testing.T, free func(string) (int64, error)) *DryRunEstimate {
+			t.Helper()
+			tempDir := t.TempDir()
+			m := NewMigrator(&MigratorConfig{S3Client: client})
+			m.freeSpace = func(path string) (int64, error) {
+				assert.Equal(t, tempDir, path, "the free space is read where the temp dir is made")
+				return free(path)
+			}
+			est, err := m.EstimateMigration(ctx, &MigrateRequest{SourceArchive: "s3://" + migrateBucket + "/" + key,
+				TempDir: tempDir, ShardCount: 2}, source)
+			require.NoError(t, err)
+			return est
+		}
+
+		est := estimate(t, func(path string) (int64, error) { return freeBytes(path, 0, 0, 512) })
+		assert.True(t, est.CanProceed, "a filesystem with no size stopped the estimate: %v", est.Warnings)
+		assert.Contains(t, est.DiskSpaceUnknown, "reports no size")
+		assert.Zero(t, est.AvailableDiskSpace)
+		assert.Contains(t, strings.Join(est.Warnings, "\n"), "isn't known")
+		assert.NotContains(t, strings.Join(est.Warnings, "\n"), "Insufficient")
+
+		est = estimate(t, func(string) (int64, error) { return 0, fmt.Errorf("cargoship-test 2800: statfs failed") })
+		assert.False(t, est.CanProceed)
+		assert.Contains(t, est.DiskSpaceUnknown, "statfs failed")
+		assert.Contains(t, strings.Join(est.Warnings, "\n"), "can't be read: cargoship-test 2800: statfs failed")
+
+		est = estimate(t, func(path string) (int64, error) { return freeBytes(path, 1<<20, 0, 4096) })
+		assert.False(t, est.CanProceed, "a full disk")
+		assert.Empty(t, est.DiskSpaceUnknown)
+		assert.Contains(t, strings.Join(est.Warnings, "\n"), "Insufficient disk space")
+
+		est = estimate(t, func(path string) (int64, error) { return freeBytes(path, 1<<20, 1<<18, 4096) })
+		assert.True(t, est.CanProceed, "1 GiB free: %v", est.Warnings)
+		assert.Empty(t, est.DiskSpaceUnknown)
+	})
 }

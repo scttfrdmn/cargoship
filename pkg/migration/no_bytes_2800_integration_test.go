@@ -58,7 +58,18 @@ func TestMigrate_NoFreeBytesIsRefusedBeforeExtracting(t *testing.T) {
 			tempDir := t.TempDir()
 			prefix := fmt.Sprintf("migrated-2800-%d", time.Now().UnixNano())
 			m := NewMigrator(&MigratorConfig{S3Client: client})
-			m.freeSpace = func(string) (int64, error) { return free, nil }
+			// The #2800 review, finding 2: the temp dir was made before the
+			// free space was read, so on a full disk the mkdir failed with a
+			// raw ENOSPC first. It is read at the dir the temp dir is made
+			// in, before anything is made there, and refused then.
+			var reads []string
+			m.freeSpace = func(path string) (int64, error) {
+				made, rerr := os.ReadDir(tempDir)
+				require.NoError(t, rerr)
+				assert.Empty(t, made, "the free space was read once a temp dir was made in %s", tempDir)
+				reads = append(reads, path)
+				return free, nil
+			}
 			_, err := m.Migrate(ctx, &MigrateRequest{
 				SourceArchive: fmt.Sprintf("s3://%s/%s", migrateBucket, key),
 				Destination:   fmt.Sprintf("s3://%s/%s", migrateBucket, prefix),
@@ -66,6 +77,7 @@ func TestMigrate_NoFreeBytesIsRefusedBeforeExtracting(t *testing.T) {
 				SkipValidation: true, Quiet: true,
 			})
 			require.Error(t, err, "%s migrated with %d bytes free", key, free)
+			assert.Equal(t, []string{tempDir}, reads, "refused at the read before the temp dir is made")
 			assert.ErrorIs(t, err, extraction.ErrMaxBytes)
 			for _, want := range []string{key, tempDir, "no bytes are free", "--temp-dir"} {
 				assert.Contains(t, err.Error(), want)

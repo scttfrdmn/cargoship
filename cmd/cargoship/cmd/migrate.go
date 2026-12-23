@@ -468,10 +468,20 @@ func handleDryRun(ctx context.Context, stderr io.Writer, s3Client *s3.Client, re
 
 	fmt.Printf("💾 Disk Space\n")
 	fmt.Printf("  Required: %s\n", humanize.Bytes(uint64(estimate.TempDiskSpaceRequired)))
-	fmt.Printf("  Available: %s\n", humanize.Bytes(uint64(estimate.AvailableDiskSpace)))
-	if estimate.AvailableDiskSpace >= estimate.TempDiskSpaceRequired {
+	// The #2800 review: a filesystem with no size, or whose free space can't
+	// be read, has no free space to show (the reason is among the warnings).
+	switch {
+	case estimate.DiskSpaceUnknown != "" && estimate.CanProceed:
+		fmt.Printf("  Available: unknown\n")
+		fmt.Printf("  Status: ⚠️  Unknown, extracted with no byte limit\n")
+	case estimate.DiskSpaceUnknown != "":
+		fmt.Printf("  Available: can't be read\n")
+		fmt.Printf("  Status: ❌ Unknown\n")
+	case estimate.AvailableDiskSpace >= estimate.TempDiskSpaceRequired:
+		fmt.Printf("  Available: %s\n", humanize.Bytes(uint64(estimate.AvailableDiskSpace)))
 		fmt.Printf("  Status: ✅ Sufficient\n")
-	} else {
+	default:
+		fmt.Printf("  Available: %s\n", humanize.Bytes(uint64(estimate.AvailableDiskSpace)))
 		fmt.Printf("  Status: ❌ Insufficient\n")
 	}
 	fmt.Println()
