@@ -42,7 +42,8 @@ func TestObjectKeys_ADirectFileStoredBeforeTheFix(t *testing.T) {
 		{name: "a ../ segment", prefix: "x/../y", path: "/src/a.txt", key: "y/uploads/u/files/a.txt", want: "y/uploads/u/files/a.txt"},
 		{name: "v0.31.0 to v0.43.x, under uploads/<id>/", prefix: "x//y", path: "/src/a.txt", key: "x/y/uploads/u/a.txt",
 			want: "x/y/uploads/u/a.txt", m: func(m *Manifest) { m.Version = "2.2" }},
-		// #2798: a release of format 2.3 stored no file there.
+		// #2798: of format 2.2, which those releases wrote; no release of
+		// 2.3 stored a file there.
 		{name: "that layout at format 2.3", prefix: "x//y", path: "/src/a.txt", key: "x/y/uploads/u/a.txt",
 			want: "x//y/x/y/uploads/u/a.txt"},
 		// #2545: "/x//y/" is rooted, as "/x//y" is (#2143), so the key is
@@ -106,37 +107,17 @@ func TestObjectKeys_ADirectFileStoredBeforeTheFix(t *testing.T) {
 // TestObjectKeys_AManifestNameAsAFileOfTheUploadBeforeV044: an entry can
 // claim the key of a manifest under the cleaned prefix, as a v0.31.0 to
 // v0.43.x upload stored a root-level file named like one at uploads/<id>/.
-// A key read there is outside the prefix the manifest is read from
-// (InCleanedPrefix), so delete, prune and lifecycle check whether a
+// Its key is read there, and it is outside the prefix the manifest is read
+// from (InCleanedPrefix), so delete, prune and lifecycle check whether a
 // manifest is stored in its root before acting on it (#2088 review, H1).
-//
-// #2798: one at the name of an object an upload stores of its own
-// (storedObjectShaped), manifest.json.gz, isn't read there, as a
-// duplicate's isn't (#2830): a planted version read another upload's
-// manifest as its file. One named like a manifest but not one,
-// manifest.yaml, is.
+// #2798: of format 2.2, which those releases wrote.
 func TestObjectKeys_AManifestNameAsAFileOfTheUploadBeforeV044(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		read bool
-	}{
-		{name: "manifest.json.gz"},
-		{name: "manifest.yaml", read: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			key := "x/y/uploads/u/" + tc.name
-			m := cleanedEntry("x//y", "/src/"+tc.name, key)
-			m.Version = "2.2"
-			k := NewObjectKeys(m, "x//y")
-			if !tc.read {
-				assert.Equal(t, "x//y/"+key, k.Key(key))
-				assert.False(t, k.InCleanedPrefix(k.Key(key)))
-				return
-			}
-			assert.Equal(t, key, k.Key(key))
-			assert.True(t, k.InCleanedPrefix(key))
-		})
-	}
+	const key = "x/y/uploads/u/manifest.json.gz"
+	m := cleanedEntry("x//y", "/src/manifest.json.gz", key)
+	m.Version = "2.2"
+	k := NewObjectKeys(m, "x//y")
+	assert.Equal(t, key, k.Key(key))
+	assert.True(t, k.InCleanedPrefix(key))
 }
 
 // TestObjectKeys_AnUploadsOwnObjectUnderTheCleanedPrefix pins #2088 review
@@ -146,44 +127,33 @@ func TestObjectKeys_AManifestNameAsAFileOfTheUploadBeforeV044(t *testing.T) {
 // object's (OwnObjectInCleanedPrefix), which delete, prune and lifecycle
 // never act on. A file's is not, nor is any key of the files/ form, whatever
 // its path, nor a key read from another prefix, which is in that prefix.
-// #2798: each of format 2.2, as v0.31.0 to v0.43.x wrote it; and a key at
-// the name of an object an upload stores of its own, a chunk's or a
-// manifest's (storedObjectShaped), isn't read there at all (typed), so
-// those that are, and are an upload's own object's, are named like one
-// without being one.
+// #2798: each of format 2.2, which v0.31.0 to v0.43.x wrote.
 func TestObjectKeys_AnUploadsOwnObjectUnderTheCleanedPrefix(t *testing.T) {
+	entry := func(path, key string) *Manifest {
+		m := cleanedEntry("x//y", path, key)
+		m.Version = "2.2"
+		return m
+	}
 	for _, tc := range []struct {
-		path, key  string
-		own, typed bool
+		path, key string
+		own       bool
 	}{
-		{"/src/shard-0/chunk-0.tar.zst", "x/y/uploads/u/shard-0/chunk-0.tar.zst", false, true},
-		{"/src/shard-12/chunk-rebalance-3.tar", "x/y/uploads/u/shard-12/chunk-rebalance-3.tar", false, true},
-		{"/src/manifest.json.gz", "x/y/uploads/u/manifest.json.gz", false, true},
-		{"/src/manifest.partial.json.gz", "x/y/uploads/u/manifest.partial.json.gz", false, true},
-		{"/src/shard-0/notes.txt", "x/y/uploads/u/shard-0/notes.txt", true, false},
-		{"/src/manifest.yaml", "x/y/uploads/u/manifest.yaml", true, false},
-		{"/src/a.txt", "x/y/uploads/u/a.txt", false, false},
-		{"/src/sub/manifest.json.gz", "x/y/uploads/u/sub/manifest.json.gz", false, false},
-		{"/src/manifests.txt", "x/y/uploads/u/manifests.txt", false, false},
-		{"/src/shard-0/chunk-0.tar.zst", "x/y/uploads/u/files/shard-0/chunk-0.tar.zst", false, false},
-		{"/src/manifest.json.gz", "x/y/uploads/u/files/manifest.json.gz", false, false},
+		{"/src/shard-0/chunk-0.tar.zst", "x/y/uploads/u/shard-0/chunk-0.tar.zst", true},
+		{"/src/shard-12/chunk-rebalance-3.tar", "x/y/uploads/u/shard-12/chunk-rebalance-3.tar", true},
+		{"/src/manifest.json.gz", "x/y/uploads/u/manifest.json.gz", true},
+		{"/src/manifest.partial.json.gz", "x/y/uploads/u/manifest.partial.json.gz", true},
+		{"/src/a.txt", "x/y/uploads/u/a.txt", false},
+		{"/src/sub/manifest.json.gz", "x/y/uploads/u/sub/manifest.json.gz", false},
+		{"/src/manifests.txt", "x/y/uploads/u/manifests.txt", false},
+		{"/src/shard-0/chunk-0.tar.zst", "x/y/uploads/u/files/shard-0/chunk-0.tar.zst", false},
+		{"/src/manifest.json.gz", "x/y/uploads/u/files/manifest.json.gz", false},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
-			entry := func() *Manifest {
-				m := cleanedEntry("x//y", tc.path, tc.key)
-				m.Version = "2.2"
-				return m
-			}
-			k := NewObjectKeys(entry(), "x//y")
-			if tc.typed {
-				require.Equal(t, "x//y/"+tc.key, k.Key(tc.key))
-				assert.False(t, k.InCleanedPrefix(k.Key(tc.key)))
-				return
-			}
+			k := NewObjectKeys(entry(tc.path, tc.key), "x//y")
 			require.Equal(t, tc.key, k.Key(tc.key))
 			require.True(t, k.InCleanedPrefix(tc.key))
 			assert.Equal(t, tc.own, k.OwnObjectInCleanedPrefix(tc.key))
-			elsewhere := NewObjectKeys(entry(), "z")
+			elsewhere := NewObjectKeys(entry(tc.path, tc.key), "z")
 			assert.False(t, elsewhere.OwnObjectInCleanedPrefix(elsewhere.Key(tc.key)), "read from z, it is in z")
 		})
 	}

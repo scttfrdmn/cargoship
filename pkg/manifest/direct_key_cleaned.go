@@ -146,26 +146,26 @@ func plainPath(rel string) bool {
 // another upload's ID and path, so delete, prune and lifecycle act on such a
 // key only when no manifest is stored in its root (ObjectKeys.InCleanedPrefix).
 //
-// #2798: and only where a direct upload of a release that wrote m's format
-// stored a file (keyInLayoutOf), as a duplicate's key is read there (the
-// #2775 review, round 2): directly in the root at format 2.2 alone, in
-// files/ at 2.2 or 2.3; and, directly in the root, never at the name of an
-// object an upload stores of its own (storedObjectName), a manifest's, a
-// partial manifest's or a chunk's. It bound the entry's own path there
-// whatever the format and the name, so a version planted under x//y that
-// claims the ID of an upload stored at x/y read that upload's manifest or
-// chunk as a file of a path it chose, and restore wrote those bytes there.
-// A name in files/, an upload root below it included, is the upload's own
-// file's: such a tree of the source, files/d/uploads/B/manifest.json, is
-// read there, as reconcile counts it (#2106 review), where a duplicate's
-// key isn't (storedObjectShaped, #2830), as the SHA-256 that binds a
-// duplicate's bytes binds no file's.
+// #2798: and only in the layout a direct upload of a release that wrote m's
+// format stored its files in (keyInLayoutOf): directly in the root at
+// format 2.2 alone, as v0.31.0 to v0.43.x did, and in files/ at 2.2 or 2.3.
+// It bound the entry's own path there whatever the format, so a version
+// planted under x//y at format 2.3 that claims the ID of an upload stored at
+// x/y read that upload's manifest, partial manifest or chunk, in the root,
+// as a file of a path it chose, and restore wrote those bytes there. No
+// release of 2.3 stored a file in the root: such an upload saved no partial
+// manifest, so its resume stored every file again (pipeline.LegacyKept).
+// At 2.2 a key in the root is refused by no name: the upload's own file at
+// the top of its source may have any, manifest.json or shard-0/chunk-1.tar
+// among them. A 2.2 version planted to claim another upload's ID reads that
+// upload's objects there, as one of any format reads its files in files/
+// (#2738).
 func cleanedFileKey(m *Manifest, f *FileEntry) bool {
 	if !cleanedFileKeyOf(m, f, m.UploadID) {
 		return false
 	}
-	root, key, ok := keyInLayoutOf(m.Prefix, dupRecord{uploadID: m.UploadID, format: m.Version}, f)
-	return ok && !storedObjectName(strings.TrimPrefix(key, root))
+	_, _, ok := keyInLayoutOf(m.Prefix, dupRecord{uploadID: m.UploadID, format: m.Version}, f)
+	return ok
 }
 
 // cleanedFileKeyOf reports whether f, an entry of m, records the key the

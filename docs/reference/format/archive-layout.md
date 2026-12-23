@@ -216,22 +216,19 @@ A version's own files, which a direct upload before v0.52.0 stored in its own
 root under the cleaned prefix (`x/y/uploads/{its upload-id}/files/…`, or
 `x/y/uploads/{its upload-id}/…` for one from v0.31.0 to v0.43.x), are read
 there by its upload ID alone, whether or not their entries record a SHA-256,
-since v0.52.0 (#2052). Since v0.55.0 such a file is read there only where a
-release of the manifest's format stored one. That is directly in the root only
-for format 2.2, since only v0.31.0 to v0.43.x stored files there, and in
-`files/` for 2.2 and 2.3.
-It is never read at the name of an object an upload stores of its own: a
-manifest object directly in the root, such as `manifest.json.gz`, a partial
-manifest, or a chunk, `shard-<n>/chunk-<m>.tar…`. So a manifest planted under
-`x//y` can't read another upload's manifest or chunk as its file. A file from
-v0.31.0 to v0.43.x stored directly in the root at such a name, from the top of
-the source, is read under the prefix as typed instead, where nothing was
-stored, and restore fails it. A file named like a manifest object but not one,
-such as `manifest.yaml`, is still read there, as is any file in `files/`,
-whatever its name
+since v0.52.0 (#2052). Since v0.55.0 such a file is read there only in the
+layout a release of the manifest's format stored its files in: directly in the
+root only for format 2.2, since only v0.31.0 to v0.43.x stored files there, and
+in `files/` for 2.2 and 2.3. A key that a manifest of format 2.3 records
+directly in the root, or that one of a later format records there at all, is
+read under the prefix as typed, where nothing was stored, so a manifest planted
+under `x//y` at such a format can't read another upload's manifest or chunk
+there as its file. No file of any name is refused at format 2.2: a file at the
+top of the source may be named `manifest.json` or `shard-0/chunk-1.tar`
 ([#2798](https://github.com/scttfrdmn/cargoship/issues/2798)). Nothing checks that the root is that version's: a
 manifest planted under `x//y` that claims the ID of a direct upload stored at
-`x/y` reads that upload's files under `x/y/uploads/{upload-id}/` as its own:
+`x/y` reads that upload's files under `x/y/uploads/{upload-id}/` as its own,
+and, at format 2.2, the manifest and chunks in that root too:
 restore, download, shell and `verify --deep` read them as the planted version's
 files ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)).
 `delete`, `dataset prune` and `lifecycle tag-existing` don't remove or tag

@@ -154,11 +154,9 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 		// v0.43.x stored there, which the manifest doesn't record.
 		{name: "an object beside files/ that no entry records, which refuses V", besides: map[string]int64{"x/y/uploads/V/c.txt": 40},
 			warns: strayBesideV("x/y/uploads/V/c.txt", "", "")},
-		// #2798: a chunk's name in the root is no file's there
-		// (cleanedFileKey), so the entry is read as typed.
 		{name: "an entry naming a chunk of the root", claims: "shard-0/chunk-0.tar.zst",
-			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x//y/x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
-				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/"` + refusedV},
+			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
+				`which is shaped like an upload's own object, a chunk's or a manifest's` + refusedV},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, files := claimsUploadV()
@@ -172,6 +170,9 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 			if tc.claims != "" {
 				k := "x/y/uploads/V/" + tc.claims
 				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + tc.claims, S3Key: k, Size: 50})
+				// #2798: of format 2.2, the one whose releases stored a file
+				// in the root; at 2.3 the key is read as typed.
+				m.Version = "2.2"
 				f.put("b", k, 50, s3types.ObjectStorageClassGlacierIr, cleanedAt.Add(2*time.Hour))
 			}
 			if tc.recorded != "" {
@@ -397,12 +398,10 @@ func TestBudgetReconcile_LeavesAnUploadItCantCountWholeUnmeasured(t *testing.T) 
 		denied   string           // a prefix of b that S3 denies listing
 		warns    string           // the warning's start, before tail
 	}{
-		// #2798: a chunk's name in the root is no file's there
-		// (cleanedFileKey), so the entry is read as typed.
 		{name: "both roots, and a key shaped like a chunk there",
 			cleaned: map[string]int64{"files/a.txt": 1000, "files/b.txt": 1, "shard-0/chunk-0.tar.zst": 50},
-			warns: manifestAt + ` records a file at "x//y/x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
-				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/"`},
+			warns: manifestAt + ` records a file at "x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
+				`which is shaped like an upload's own object, a chunk's or a manifest's`},
 		{name: "both roots, and a key in neither", cleaned: both, recorded: "x//y/elsewhere/c.txt",
 			warns: manifestAt + ` records a file at "x//y/elsewhere/c.txt", ` +
 				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/"`},
@@ -412,8 +411,8 @@ func TestBudgetReconcile_LeavesAnUploadItCantCountWholeUnmeasured(t *testing.T) 
 		{name: "both roots, and a manifest S3 doesn't serve", cleaned: both, unread: true,
 			warns: `read the manifest "s3://b/x//y/uploads/V/manifest.json.gz": NoSuchKey: The specified key does not exist.`},
 		{name: "only a key it can't count there", cleaned: map[string]int64{"shard-0/chunk-0.tar.zst": 50},
-			warns: manifestAt + ` records a file at "x//y/x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
-				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/"`},
+			warns: manifestAt + ` records a file at "x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
+				`which is shaped like an upload's own object, a chunk's or a manifest's`},
 		{name: "both roots, and S3 denies listing its root there", cleaned: both, denied: "x/y/uploads/V/", warns: deniedRoot},
 		{name: "both roots, and S3 denies listing its root there for a manifest", cleaned: both,
 			denied: "x/y/uploads/V/manifest.", warns: deniedRoot},
@@ -431,6 +430,11 @@ func TestBudgetReconcile_LeavesAnUploadItCantCountWholeUnmeasured(t *testing.T) 
 			for _, name := range slices.Sorted(maps.Keys(tc.cleaned)) {
 				key := "x/y/uploads/V/" + name
 				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + strings.TrimPrefix(name, "files/"), S3Key: key, Size: tc.cleaned[name]})
+				if !strings.HasPrefix(name, "files/") {
+					// #2798: of format 2.2, the one whose releases stored a
+					// file in the root; at 2.3 the key is read as typed.
+					m.Version = "2.2"
+				}
 				f.put("b", key, tc.cleaned[name], s3types.ObjectStorageClassStandard, at)
 				total, objects = total+tc.cleaned[name], objects+1
 			}
