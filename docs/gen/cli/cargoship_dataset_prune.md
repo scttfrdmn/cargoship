@@ -198,7 +198,9 @@ taken: the failure alone neither refuses the prune nor ends it. Where that
 is so of a kept
 version's data, which key it is under can't be seen, and the key its
 manifest records is its writer's word: prune refuses unless
---trust-manifest-key names that key, or none for one that records none. A
+--trust-manifest-key names that key, or none for one that records none,
+in a chain that shows no key and had no other HEAD fail: none vouches for
+no chain whose data is found under a key, which must be named. A
 key a manifest records by an alias, as sync --kms-key-id records one as
 typed, is compared by the key the alias points at now, which prune asks of
 kms:DescribeKey, once a run, only where it takes a manifest's record, as

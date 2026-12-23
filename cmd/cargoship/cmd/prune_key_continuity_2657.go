@@ -219,7 +219,9 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 		}
 		kept := keptData{id: m.UploadID}
 		switch {
-		case c.unshown != nil:
+		// Round 4, finding 1: a version that records none, under one whose
+		// data shows a key, is refused by that key, which alone vouches.
+		case c.unshown != nil && (c.unshown.key != "" || len(c.shown) == 0):
 			u := c.unshown
 			kept.id, kept.key, kept.unshown, kept.unresolved = u.id, u.key, u.why, u.unresolved
 			if u.key != "" && !encryption.NamesOneKey(u.key) {
@@ -401,10 +403,14 @@ func (c keptChain) shows(key string) bool {
 
 // vouched reports whether trusted, --trust-manifest-key, vouches for c: it
 // names a key c's data is found under, or, where c's data's key can't be
-// seen, the key its manifest records, or none for one that records none or
-// a chain that shows no key. A recorded alias is vouched for by the key it
-// points at now (unshownVersion.arn), or by the alias itself, as recorded
-// (the #2657 review, round 2).
+// seen, the key its manifest records, or none for a chain that shows no key
+// and had no HEAD fail, a version that records none whose data's key can't
+// be seen included. A key c shows must be named: none vouched for a chain
+// with such a version whatever else it showed (the #2657 review, round 4,
+// finding 1), so a version planted under another key over one that records
+// none had prune delete data under the dataset's key on a word for no key.
+// A recorded alias is vouched for by the key it points at now
+// (unshownVersion.arn), or by the alias itself, as recorded (round 2).
 func (c keptChain) vouched(trusted pruneDataKeys) bool {
 	named := func(key string) bool {
 		return slices.ContainsFunc(trusted.keys, func(k string) bool { return encryption.SameKey(k, key) })
@@ -412,9 +418,7 @@ func (c keptChain) vouched(trusted pruneDataKeys) bool {
 	switch {
 	case slices.ContainsFunc(c.shown, func(k keyedObject) bool { return named(k.key) }):
 		return true
-	case c.unshown != nil && c.unshown.key == "":
-		return trusted.none
-	case c.unshown != nil:
+	case c.unshown != nil && c.unshown.key != "":
 		return trusted.namesAlias(c.unshown.key) || c.unshown.arn != "" && named(c.unshown.arn)
 	}
 	return len(c.shown) == 0 && c.failed == nil && trusted.none

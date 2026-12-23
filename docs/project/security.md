@@ -757,7 +757,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   its manifest, the key its manifest records is taken. Where that is so of a
   kept version's data, the key its manifest records is only its writer's
   word, so prune refuses unless `--trust-manifest-key` names it, or `none` for
-  one that records none. A key a manifest records by an alias, as
+  one that records none, in a chain that shows no key and had no other HEAD
+  fail: `none` vouches for no chain whose data is found under a key, which
+  must be named. A key a manifest records by an alias, as
   `sync --kms-key-id` records one as typed, is compared by the key the alias
   points at now, which prune asks of `kms:DescribeKey`, once a run, only where
   it takes a manifest's record, as above. That permission is optional: without it, the alias matches

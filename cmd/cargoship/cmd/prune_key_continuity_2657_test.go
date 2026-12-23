@@ -112,3 +112,34 @@ func TestKeptChainOf(t *testing.T) {
 	c = keptChainOf([]manifest.VersionDataKey{kms("v3", "p/uploads/v3/a", "")}, byID)
 	assert.True(t, c.unkeyed, "SSE-KMS with no key ID can't be compared")
 }
+
+// TestKeptChainVouchedByNone pins the #2657 review, round 4, finding 1:
+// --trust-manifest-key none vouches only for a chain that shows no key and
+// had no HEAD fail, a version whose data's key can't be seen and whose
+// manifest records none included.
+func TestKeptChainVouchedByNone(t *testing.T) {
+	const k2 = "0f3c2a4e-2657-4c1a-9a7e-000000000002"
+	over := fmt.Errorf("HEAD: %w", manifest.ErrDataStoredOver)
+	byID := map[string]*manifest.Manifest{"v2": {UploadID: "v2"}}
+	unshown := manifest.VersionDataKey{ID: "v2", Object: "p/uploads/v2/a", Err: over}
+	none := pruneDataKeys{none: true}
+	for _, tc := range []struct {
+		name string
+		keys []manifest.VersionDataKey
+		want bool
+	}{
+		{name: "records none, and the chain shows nothing else", keys: []manifest.VersionDataKey{unshown}, want: true},
+		{name: "records none, below data under a key", keys: []manifest.VersionDataKey{{ID: "v3",
+			Object: "p/uploads/v3/a", Found: true, Enc: manifest.ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: k2}},
+			unshown}},
+		{name: "records none, below a failed HEAD", keys: []manifest.VersionDataKey{{ID: "v3",
+			Object: "p/uploads/v3/a", Err: errors.New("HEAD: 503 Service Unavailable")}, unshown}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := keptChainOf(tc.keys, byID)
+			require.NotNil(t, c.unshown)
+			assert.Empty(t, c.unshown.key)
+			assert.Equal(t, tc.want, c.vouched(none))
+		})
+	}
+}

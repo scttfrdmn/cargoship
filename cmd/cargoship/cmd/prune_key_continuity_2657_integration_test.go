@@ -709,3 +709,54 @@ func TestPrune_ARecordedAliasARNCanBeVouchedFor(t *testing.T) {
 	assert.Contains(t, out, "Pruned 1 version(s)")
 	assert.Equal(t, []string{v2.UploadID}, versionsUnder(t, e, prefix))
 }
+
+// TestPrune_NoneVouchesForNoChainThatShowsAKey pins the #2657 review, round
+// 4, finding 1: --trust-manifest-key none vouched for a kept chain with a
+// version whose data's key can't be seen and whose manifest records none,
+// whatever else the chain showed. v1 full under K1; v2 full over it (sync
+// --force), outside KMS, each file changed, a HEAD of whose data S3 refuses;
+// v3 on v2 under K2. --keep-last 1 keeps v3 and v2 and removes v1, whose data
+// under K1 none let go, though the chain shows K2, which no one named. none
+// vouches only for a chain that shows no key and had no HEAD fail: a key a
+// chain shows must be named.
+func TestPrune_NoneVouchesForNoChainThatShowsAKey(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	k1, k2 := e.newKey(t), e.newKey(t)
+	const prefix = "none-shown-key-2657"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"})
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1))
+	touchFile(t, src, "a.txt", "cargoship-test 2657 a, changed\n", time.Now().Add(-time.Hour))
+	touchFile(t, src, "b.txt", "cargoship-test 2657 b, changed\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix, "--force"))
+	touchFile(t, src, "c.txt", "cargoship-test 2657 c\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 3)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	v1, v2, v3 := ms[0], ms[1], ms[2]
+	require.Empty(t, v2.PreviousManifestID, "sync --force writes a full version")
+	require.Equal(t, v2.UploadID, v3.PreviousManifestID, "v3 builds on v2")
+	require.Empty(t, recordedKey(v2).KMSKeyID, "v2 records no key")
+	denied := deniesDataHead2657(t, prefix, v2.UploadID)
+	before := e.keys(t, prefix)
+
+	for _, args := range [][]string{{"--dry-run"}, nil, {"--trust-manifest-key", "none"}} {
+		out, err := e.prune2614(t, prefix, v3.DatasetID, args...)
+		t.Log(out)
+		require.Error(t, err, "%v: the chain shows K2, which no one named:\n%s", args, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+		assert.ErrorContains(t, err, "#2657", "%v", args)
+		assert.ErrorContains(t, err, "Kept version "+v3.UploadID+"'s data is under KMS key "+k2, "%v", args)
+		assert.ErrorContains(t, err, "the data of version "+v1.UploadID+", which prune removes, is under KMS key "+k1,
+			"%v", args)
+		assert.ErrorContains(t, err, "pass --trust-manifest-key "+k2, "%v", args)
+		assert.Equal(t, before, e.keys(t, prefix), "%v: nothing is stored, and nothing deleted", args)
+	}
+	assert.Positive(t, denied.Load(), "the HEAD was refused")
+
+	out, err := e.prune2614(t, prefix, v3.DatasetID, "--trust-manifest-key", k2)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Pruned 2 version(s)", "v2 compacted into v3, and v1")
+	assert.Equal(t, []string{v3.UploadID}, versionsUnder(t, e, prefix))
+}
