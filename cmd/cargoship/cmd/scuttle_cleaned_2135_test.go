@@ -44,8 +44,9 @@ func keptOf(kept []keptCleaned) []string {
 // say so of. Each upload whose manifest or control object a sweep's listing
 // holds, under a prefix path.Join changes, has its root under the cleaned
 // prefix listed, unless the sweep holds that root too; one that holds
-// objects and no manifest or control object of the upload stored there
-// (#2088 review, H1) is kept, and so is one whose listing fails.
+// objects is kept, and so is one whose listing fails. #2799: one that holds
+// a manifest or control object of the upload stored there is kept too, as
+// an object's name is no proof of whose the others are.
 func TestCleanedRootsKept_FindsTheFilesAScuttleLeavesUnderTheCleanedPrefix(t *testing.T) {
 	const (
 		own = "x//y/uploads/V/manifest.json.gz"
@@ -72,9 +73,9 @@ func TestCleanedRootsKept_FindsTheFilesAScuttleLeavesUnderTheCleanedPrefix(t *te
 		{name: "one stored since #2052", sweep: "x//y/", lists: true,
 			stored: map[string]int64{own: 100, "x//y/uploads/V/files/a.txt": 10}},
 		{name: "another upload's manifest in that root", sweep: "x//y/", lists: true,
-			stored: with(map[string]int64{"x/y/uploads/V/manifest.json.gz": 1})},
+			stored: with(map[string]int64{"x/y/uploads/V/manifest.json.gz": 1}), want: []string{"x//y V x/y/uploads/V/ 3"}},
 		{name: "a partial upload's manifest in that root", sweep: "x//y/", lists: true,
-			stored: with(map[string]int64{"x/y/uploads/V/manifest.partial.json.gz": 1})},
+			stored: with(map[string]int64{"x/y/uploads/V/manifest.partial.json.gz": 1}), want: []string{"x//y V x/y/uploads/V/ 3"}},
 		{name: "a sweep of the upload's own root", sweep: "x//y/uploads/V/", stored: pre2052,
 			want: []string{"x//y V x/y/uploads/V/ 2"}, lists: true},
 		{name: "an upload with a partial manifest alone", sweep: "x//y/", lists: true,
@@ -183,7 +184,7 @@ func scuttle2135(t *testing.T, f *fakeBuckets, sweep string) (out, errOut string
 	deleted := slices.Sorted(maps.Keys(before)) // every object under sweep, and nothing else
 	kept := cleanedRootsKept(ctx, f, "b", sweep, maps.Keys(before))
 	var o, e bytes.Buffer
-	rec := listBeforeSweep(ctx, &e, f, "b", sweep, cost.CloseScuttle, before, bindKeptCleaned(ctx, f, "b", before, kept))
+	rec := listBeforeSweep(ctx, &e, f, "b", sweep, cost.CloseScuttle, before, bindKeptCleaned(kept))
 	assert.Equal(t, deleted, slices.Sorted(maps.Keys(before)), "the sweep's listing isn't changed")
 	removeObjects(f, "b", deleted)
 	rec.record(ctx, &o, &e, deleted)
@@ -215,11 +216,12 @@ func openEntries2135(t *testing.T, id string) []cost.AccrualEntry {
 // all V stored under x//y, and found nothing of V left there, so it closed
 // V's entry whole, though its files under the prefix cleaned, x/y, are
 // stored and billed still: that errs low. It counts them now as a delete
-// does (#2110): the files V's manifest records there, all or none, left, so
-// its entry stays open on them. An upload whose manifest it can't read, or
-// that records a key it can't count, while its root there holds objects, is
-// left out of the record, warned of. A root that holds the manifest of the
-// upload stored there holds that upload's files (#2088 review, H1).
+// does (#2110), left, so its entry stays open on them. #2799: every object
+// its root there holds, whatever V's manifest records there or the root
+// holds: one V's manifest can't be read of, or records a key it can't count
+// of, was left out of the record, warned of, and a root that holds an
+// object named like the manifest of the upload stored there was taken for
+// that upload's, so V's entry was closed whole while the files stay billed.
 func TestScuttleRecord_KeepsADirectUploadsEntryOpenOnItsFilesUnderTheCleanedPrefix(t *testing.T) {
 	const (
 		own = "x//y/uploads/V/manifest.json.gz"
@@ -246,19 +248,16 @@ func TestScuttleRecord_KeepsADirectUploadsEntryOpenOnItsFilesUnderTheCleanedPref
 		{name: "its files under both roots, as a resume stores them (#2103)",
 			files: map[string]int64{a: 10, "x//y/uploads/V/files/c.txt": 20},
 			want:  &cost.AccrualClose{StoredBytes: 20, Objects: 1, RemainingBytes: 10, RemainingObjects: 1}},
-		{name: "a manifest it can't read", files: map[string]int64{a: 10, b: 20}, unread: true,
-			warns: `read the manifest "s3://b/x//y/uploads/V/manifest.json.gz": NoSuchKey`},
+		{name: "a manifest it can't read", files: map[string]int64{a: 10, b: 20}, unread: true},
 		{name: "a manifest that records a key shaped like a chunk there", files: map[string]int64{a: 10, b: 20},
-			records: "x/y/uploads/V/shard-0/chunk-0.tar.zst",
-			warns:   `which is shaped like an upload's own object, a chunk's or a manifest's`},
-		{name: "a partial manifest alone", files: map[string]int64{a: 10, b: 20}, partial: true,
-			warns: `and no manifest of it that can be read tells which are its own`},
+			records: "x/y/uploads/V/shard-0/chunk-0.tar.zst"},
+		{name: "a partial manifest alone", files: map[string]int64{a: 10, b: 20}, partial: true},
 		{name: "S3 denies listing that root", files: map[string]int64{a: 10, b: 20}, denied: true,
 			warns: `where a direct upload before v0.52.0 stored its files, failed: list "s3://b/x/y/uploads/V/": api error AccessDenied`},
 		{name: "stored since #2052", files: map[string]int64{"x//y/uploads/V/files/a.txt": 10, "x//y/uploads/V/files/b.txt": 20},
 			want: &cost.AccrualClose{Whole: true}},
 		{name: "another upload's manifest in that root", files: map[string]int64{a: 10, b: 20},
-			besides: map[string]int64{"x/y/uploads/V/manifest.json.gz": 1}, want: &cost.AccrualClose{Whole: true}},
+			besides: map[string]int64{"x/y/uploads/V/manifest.json.gz": 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
@@ -313,17 +312,11 @@ func TestScuttleRecord_KeepsADirectUploadsEntryOpenOnItsFilesUnderTheCleanedPref
 			assert.Contains(t, errOut, tc.warns)
 			// #2136: with V's manifest deleted, a reconcile holds V's entry
 			// while its root under x/y holds objects, or S3 denies listing it.
-			if tc.denied { // listCleaned's warning (#2147's)
-				assert.Contains(t, errOut, "Its entries stay open. What is left of it there, which no manifest names once the "+
-					"upload's is deleted, stays billed: remove it. `cargoship budget reconcile --apply` keeps the entries open while "+
-					"that root holds objects, or S3 denies listing it, and closes them once nothing of the upload is stored there or "+
-					"under its location.")
-			} else {
-				assert.Contains(t, errOut, "Its entry stays open as it is. What its root under the prefix cleaned holds, which no "+
-					"manifest names once the upload's is deleted, stays billed: scuttle that root. `cargoship budget reconcile "+
-					"--apply` keeps the entry open while that root holds objects, or S3 denies listing it, and closes it once nothing "+
-					"of the upload is stored there or under its location.")
-			}
+			// listCleaned's warning (#2147's): the only one, a denied listing.
+			assert.Contains(t, errOut, "Its entries stay open. What is left of it there, which no manifest names once the "+
+				"upload's is deleted, stays billed: remove it. `cargoship budget reconcile --apply` keeps the entries open while "+
+				"that root holds objects, or S3 denies listing it, and closes them once nothing of the upload is stored there or "+
+				"under its location.")
 			assert.NotContains(t, errOut, "closes it once nothing of the upload is stored under its location, while",
 				"a reconcile no longer closes the entry while what is left there is stored")
 			assert.NotContains(t, errOut, "closes them once nothing of the upload is stored under its location, while")

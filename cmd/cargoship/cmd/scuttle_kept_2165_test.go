@@ -29,7 +29,7 @@ func scuttle2165(t *testing.T, f *fakeBuckets, c reconcileClient, sweep string) 
 	deleted := slices.Sorted(maps.Keys(before))
 	kept := cleanedRootsKept(ctx, c, "b", sweep, maps.Keys(before))
 	var o, e bytes.Buffer
-	rec := listBeforeSweep(ctx, &e, c, "b", sweep, cost.CloseScuttle, before, bindKeptCleaned(ctx, c, "b", before, kept))
+	rec := listBeforeSweep(ctx, &e, c, "b", sweep, cost.CloseScuttle, before, bindKeptCleaned(kept))
 	removeObjects(f, "b", deleted)
 	rec.record(ctx, &o, &e, deleted)
 	return o.String(), e.String()
@@ -46,15 +46,17 @@ func scuttle2165(t *testing.T, f *fakeBuckets, c reconcileClient, sweep string) 
 // under x/y. Its record bound under the prefix cleaned only the files the
 // manifest records there (bindKeptCleaned), none, so it skipped V, found
 // nothing of it left, and closed its entry whole while they stay billed,
-// which errs low. It counts them now as a delete's record does (#2163): the
-// copies, and what the sweep's rule keeps, which it names. One that is
-// neither a file the manifest records nor a copy of one is counted too, as
-// for a delete. When the check of a root fails, denied or not, V is left out
-// of the record, its entry open as it is, with a warning naming the root.
+// which errs low. It counted them then as a delete's record does (#2163), by
+// the sweep's rule: the copies, and what the rule keeps.
 //
-// Also noted in #2165: a copy in an upload root below V's that holds a
-// manifest is that upload's, which the resume didn't book, so it isn't
-// counted, nor is anything else in such a root.
+// #2799: every object V's root there holds counts now, whatever the sweep's
+// rule says of it, and no root is checked for a manifest. The rule took a
+// copy in an upload root below V's that holds an object named like a
+// manifest for that upload's, by the name alone, and counted files/ alone,
+// so a planted manifest there let the scuttle close V's entry whole while
+// V's files stay billed. What another upload's manifest names there is
+// counted on V's entry too, which errs high, never low, and a check that
+// fails no longer leaves V out of the record.
 func TestScuttleRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testing.T) {
 	const (
 		own    = "x//y/uploads/V/manifest.json.gz"
@@ -71,7 +73,15 @@ func TestScuttleRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t
 	left := func(bytes, objects int64) *cost.AccrualClose {
 		return &cost.AccrualClose{StoredBytes: 35, Objects: 3, RemainingBytes: bytes, RemainingObjects: objects}
 	}
-	whole := &cost.AccrualClose{Whole: true}
+	// short is a close that counts left what V's entry doesn't book, another
+	// upload's objects: the deletion is recorded short by them, what is open
+	// less what is left (AccrualEntry.deletedOf), which errs high.
+	short := &cost.AccrualClose{StoredBytes: 29, Objects: 1}
+	shortLeft := func(bytes, objects int64) *cost.AccrualClose {
+		c := *short
+		c.RemainingBytes, c.RemainingObjects = bytes, objects
+		return &c
+	}
 	for _, tc := range []struct {
 		name string
 		// stored is what x/y holds, by key. The resume booked each but
@@ -81,31 +91,21 @@ func TestScuttleRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t
 		denied   string // a prefix S3 denies listing
 		slow     string // one it fails a listing of with SlowDown
 		want     *cost.AccrualClose
-		named    []string // what the record says V's entry stays open on, but the copies
-		warns    string   // what it says when it leaves V out (want nil)
 	}{
-		{name: "a copy and a nested object", stored: map[string]int64{ca: 10, nested: 7}, want: left(17, 2), named: []string{nested}},
+		{name: "a copy and a nested object", stored: map[string]int64{ca: 10, nested: 7}, want: left(17, 2)},
 		{name: "a copy", stored: map[string]int64{ca: 10}, want: left(10, 1)},
 		{name: "a nested copy", stored: map[string]int64{cc: 5}, want: left(5, 1)},
-		{name: "a nested object", stored: map[string]int64{nested: 7}, want: left(7, 1), named: []string{nested}},
+		{name: "a nested object", stored: map[string]int64{nested: 7}, want: left(7, 1)},
 		{name: "an object that is neither a file the manifest records nor a copy of one", stored: map[string]int64{stray: 9},
-			want: left(9, 1), named: []string{stray}},
+			want: left(9, 1)},
 		{name: "a nested copy in a root that holds a manifest", stored: map[string]int64{cc: 5, root + "wp/uploads/2024/manifest.json.gz": 1},
-			unbooked: []string{cc}, want: whole},
-		// #2165 review, N2: with copies alone left open on, the record names
-		// nothing, not what else the root holds either.
+			unbooked: []string{cc}, want: shortLeft(6, 2)},
 		{name: "a copy, and another upload's objects", stored: map[string]int64{ca: 10, root + "d/uploads/B/x.txt": 5,
-			root + "d/uploads/B/manifest.json.gz": 1}, unbooked: []string{root + "d/uploads/B/x.txt"}, want: left(10, 1)},
+			root + "d/uploads/B/manifest.json.gz": 1}, unbooked: []string{root + "d/uploads/B/x.txt"}, want: shortLeft(16, 3)},
 		{name: "another upload's objects alone", stored: map[string]int64{root + "d/uploads/B/x.txt": 5,
-			root + "d/uploads/B/manifest.json.gz": 1}, unbooked: []string{root + "d/uploads/B/x.txt"}, want: whole},
-		{name: "a check of its root S3 denies", stored: map[string]int64{ca: 10, nested: 7}, denied: check,
-			warns: `⚠️  The budget store doesn't record this deletion of upload "V": S3 denied a listing it needs to tell ` +
-				`whether "s3://b/` + nested + `", which the deletion left in its root under the prefix cleaned, is another ` +
-				`upload's (list s3://b/` + check + `: api error AccessDenied: Access Denied). Its entries stay open as they are.`},
-		{name: "a check that fails otherwise", stored: map[string]int64{ca: 10, nested: 7}, slow: check,
-			warns: `⚠️  The budget store doesn't record this deletion of upload "V": checking whether "s3://b/` + nested +
-				`", which the deletion left in its root under the prefix cleaned, is another upload's failed: ` +
-				`list s3://b/` + check + `: api error SlowDown: Please reduce your request rate. Its entries stay open as they are.`},
+			root + "d/uploads/B/manifest.json.gz": 1}, unbooked: []string{root + "d/uploads/B/x.txt"}, want: shortLeft(6, 2)},
+		{name: "a check of its root S3 denies", stored: map[string]int64{ca: 10, nested: 7}, denied: check, want: left(17, 2)},
+		{name: "a check that fails otherwise", stored: map[string]int64{ca: 10, nested: 7}, slow: check, want: left(17, 2)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
@@ -148,32 +148,12 @@ func TestScuttleRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t
 
 			vs := accrualEntryOf(t, "V")
 			require.Len(t, vs, 1)
-			if tc.want == nil {
-				assert.Empty(t, vs[0].Closes, "V is left out of the record: whether what is left is its own can't be told")
-				assert.Contains(t, errOut, tc.warns, "and it says so, naming the root")
-				return
-			}
 			require.Len(t, vs[0].Closes, 1, "%+v", vs[0].Closes)
 			got := vs[0].Closes[0]
-			assert.Equal(t, tc.want.Whole, got.Whole, "whole")
-			if !tc.want.Whole {
-				assert.Equal(t, []int64{tc.want.StoredBytes, tc.want.Objects, tc.want.RemainingBytes, tc.want.RemainingObjects},
-					[]int64{got.StoredBytes, got.Objects, got.RemainingBytes, got.RemainingObjects}, "deleted, and left")
-			}
+			assert.False(t, got.Whole, "whole")
+			assert.Equal(t, []int64{tc.want.StoredBytes, tc.want.Objects, tc.want.RemainingBytes, tc.want.RemainingObjects},
+				[]int64{got.StoredBytes, got.Objects, got.RemainingBytes, got.RemainingObjects}, "deleted, and left")
 			assert.NotContains(t, errOut, "doesn't record")
-			if len(tc.named) == 0 {
-				assert.NotContains(t, errOut, "entry stays open on", "nothing but the copies is named")
-				assert.NotContains(t, errOut, "That root also holds", "nor what else the root holds")
-				return
-			}
-			assert.Contains(t, errOut, `⚠️  Budget store: upload "V"'s entry stays open on `+
-				counted(len(tc.named), "object", "objects")+" ", "the record says what it keeps the entry open on")
-			for _, k := range tc.named {
-				assert.Contains(t, errOut, "     - s3://b/"+k+"\n", "and names %s", k)
-			}
-			assert.Contains(t, errOut, "   `cargoship budget reconcile --apply` keeps the entry open while s3://b/x/y/uploads/V/ "+
-				"holds any object, and closes it once nothing is left there.\n", "and what a reconcile needs to close it")
-			assert.NotContains(t, errOut, "That root also holds", "the copy is counted")
 		})
 	}
 }
@@ -191,8 +171,9 @@ func TestScuttleRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t
 // left now, as a delete's record and `budget reconcile` count it
 // (holdCleanedRoots holds the entry while the root holds anything), and the
 // scuttle deleted none of V's data, so it records nothing: the entry stays
-// open as it is, which errs high until the root is empty. When the check of
-// the object's root fails, V is left out of the record, with a warning.
+// open as it is, which errs high until the root is empty. #2799: whatever
+// the root holds, so no check of the object's root is made, and one S3
+// denies no longer leaves V out of the record.
 func TestScuttleRecord_KeepsAnUnresumedUploadsEntryOpenOnWhatIsLeftInItsFilesRoot(t *testing.T) {
 	const (
 		own    = "x//y/uploads/V/manifest.json.gz"
@@ -207,15 +188,11 @@ func TestScuttleRecord_KeepsAnUnresumedUploadsEntryOpenOnWhatIsLeftInItsFilesRoo
 		stored map[string]int64 // what x/y holds, by key
 		denied string           // a prefix S3 denies listing
 		whole  bool             // V's entry is closed whole, else left open with no close
-		warns  string
 	}{
 		{name: "nothing left there", whole: true},
 		{name: "an object in an upload root below the upload's own that holds no manifest", stored: map[string]int64{nested: 7}},
 		{name: "an object that is neither a file the manifest records nor a copy of one", stored: map[string]int64{stray: 9}},
-		{name: "a check of its root S3 denies", stored: map[string]int64{nested: 7}, denied: check,
-			warns: `⚠️  The budget store doesn't record this deletion of upload "V": S3 denied a listing it needs to tell ` +
-				`whether "s3://b/` + nested + `", which the deletion left in its root under the prefix cleaned, is another ` +
-				`upload's (list s3://b/` + check + `: api error AccessDenied: Access Denied). Its entries stay open as they are.`},
+		{name: "a check of its root S3 denies", stored: map[string]int64{nested: 7}, denied: check},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
@@ -244,11 +221,7 @@ func TestScuttleRecord_KeepsAnUnresumedUploadsEntryOpenOnWhatIsLeftInItsFilesRoo
 			}
 			assert.Empty(t, vs[0].Closes, "V's entry stays open as it is: what is left in its root there is counted as V's")
 			assert.Len(t, openEntries2135(t, "V"), 1, "and accrues")
-			if tc.warns == "" {
-				assert.NotContains(t, errOut, "doesn't record")
-				return
-			}
-			assert.Contains(t, errOut, tc.warns, "V is left out of the record, and it says so, naming the root")
+			assert.NotContains(t, errOut, "doesn't record")
 		})
 	}
 }
