@@ -93,3 +93,47 @@ func TestExtract_AReplacedEntryGivesBackWhatTheExtractionChargedIt(t *testing.T)
 		}
 	})
 }
+
+// TestExtract_ChargesStopAtTheirKeysBound pins the #2757 review, round 5.
+// The charges credit gives back were bounded only by count, 1,048,576, and
+// keyed by the full path, which may be 4 KiB, so an archive that
+// overwrites could grow them to about 4 GiB, where the comment promised
+// about 100 MiB. Past maxChargeKeyBytes of paths, here lowered to 12, an
+// entry's charge isn't recorded, and a later entry that replaces it gives
+// back nothing, which errs toward refusing the archive. One recorded
+// within the bound still gives back what it was charged.
+func TestExtract_ChargesStopAtTheirKeysBound(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file's link count isn't read on Windows, so a file an entry replaces isn't credited (#2750 review)")
+	}
+	const block = 4 << 10
+	for _, tc := range []struct {
+		name    string
+		again   string // the path a last entry of 1 byte replaces
+		wantErr error
+	}{
+		// f1.bin two blocks, f2.bin one, f3.bin two: five, the limit; the
+		// keys of f1.bin and f2.bin are the 12 bytes the bound allows.
+		{name: "an entry past the bound", again: "f3.bin", wantErr: ErrMaxBytes},
+		{name: "an entry within the bound", again: "f1.bin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archive := tar2736(t, false, entry2736{name: "f1.bin", size: 2 * block}, entry2736{name: "f2.bin", size: 1},
+				entry2736{name: "f3.bin", size: 2 * block}, entry2736{name: tc.again, size: 1})
+			var ex *Extractor
+			_, _, err := extract2736(t, archive, "bound.tar", 5*block, true, nil, func(e *Extractor) {
+				blocks2743(block)(e)
+				e.chargeKeyCap, ex = 12, e
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("replacing %s: got %v, want %v", tc.again, err, tc.wantErr)
+			}
+			if _, ok := ex.charges["f3.bin"]; ok {
+				t.Errorf("f3.bin's charge was recorded past the bound: %v", ex.charges)
+			}
+			if ex.chargeKeys > 12 {
+				t.Errorf("the charges hold %d bytes of paths, past the 12 the bound allows", ex.chargeKeys)
+			}
+		})
+	}
+}

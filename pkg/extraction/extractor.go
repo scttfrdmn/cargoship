@@ -90,7 +90,8 @@ type ExtractorConfig struct {
 	// tar holds counts). One already in OutputDir, with OverwriteExisting,
 	// gives back nothing, as the extraction counted nothing for it, and so
 	// does one past the first 1,048,576 entries it extracts (#2757 review,
-	// round 4). With BlockSize set, it counts them
+	// round 4), or past the first 64 MiB of their paths (round 5). With
+	// BlockSize set, it counts them
 	// in blocks (#2743). An extraction that would write more fails with
 	// ErrMaxBytes before it does. MaxBytes also sets a decode limit on the
 	// whole tar stream (headers, members, and the entries it skips or can't
@@ -163,6 +164,10 @@ type Extractor struct {
 	created   int64             // the inodes it has created, or is about to (#2743)
 	charges   map[string]charge // what it counted for each entry it extracted, by its path (credit)
 
+	// chargeKeys is the bytes of the paths charges records, and
+	// chargeKeyCap the most it may: maxChargeKeyBytes, which a test lowers.
+	chargeKeys, chargeKeyCap int64
+
 	// link makes a hard link inside root; nil is (*os.Root).Link. A test
 	// sets one that fails, as a filesystem without hard links does.
 	link func(root *os.Root, oldname, newname string) error
@@ -225,14 +230,15 @@ func NewExtractor(config *ExtractorConfig) (*Extractor, error) {
 	}
 
 	return &Extractor{
-		config: config,
+		config:       config,
+		chargeKeyCap: maxChargeKeyBytes,
 	}, nil
 }
 
 // Extract performs streaming extraction from S3 to local filesystem
 func (e *Extractor) Extract(ctx context.Context) (*ExtractionStats, error) {
 	e.startTime = time.Now()
-	e.written, e.decode, e.extracted, e.replaced, e.created, e.charges = 0, nil, 0, 0, 0, nil
+	e.written, e.decode, e.extracted, e.replaced, e.created, e.charges, e.chargeKeys = 0, nil, 0, 0, 0, nil, 0
 
 	// Download from S3
 	result, err := e.config.S3Client.GetObject(ctx, &s3.GetObjectInput{
@@ -471,11 +477,19 @@ func newInode(fi os.FileInfo, err error) bool {
 // replaces it.
 type charge struct{ cost, bytes int64 }
 
-// maxCharges is how many entries' charges an extraction remembers: one past
-// them gives back nothing when a later entry replaces it, which errs toward
-// refusing an archive, never toward writing past MaxBytes, and keeps the
-// record bounded at about 100 MiB.
-const maxCharges = 1 << 20
+// maxCharges and maxChargeKeyBytes bound what an extraction remembers of
+// its entries' charges: 1,048,576 of them, keyed by paths of 64 MiB in all.
+// One past either gives back nothing when a later entry replaces it, which
+// errs toward refusing an archive, never toward writing past MaxBytes. Each
+// key is a copy of its path, so it holds no more than the path, and the
+// record takes about 150 MiB at most: the paths, and up to 80 MiB of the
+// map's slots. #2757 review,
+// round 5: bounded by count alone, by paths of up to 4 KiB, it could grow
+// to about 4 GiB.
+const (
+	maxCharges        = 1 << 20
+	maxChargeKeyBytes = 64 << 20
+)
 
 // charged records what spend counted for the entry at path, of n bytes of
 // content, bytes of them decoded from the stream, so that credit gives
@@ -488,9 +502,16 @@ func (e *Extractor) charged(path string, n, bytes int64) {
 	if e.charges == nil {
 		e.charges = map[string]charge{}
 	}
-	if _, ok := e.charges[path]; ok || len(e.charges) < maxCharges {
-		e.charges[path] = charge{cost: e.cost(n), bytes: bytes}
+	c := charge{cost: e.cost(n), bytes: bytes}
+	if _, ok := e.charges[path]; ok {
+		e.charges[path] = c
+		return
 	}
+	if len(e.charges) >= maxCharges || int64(len(path)) > e.chargeKeyCap-e.chargeKeys {
+		return
+	}
+	e.charges[strings.Clone(path)] = c
+	e.chargeKeys += int64(len(path))
 }
 
 // credit gives back, when an entry replaces the one at path, what the
@@ -511,6 +532,7 @@ func (e *Extractor) credit(path string, freed bool) {
 		return
 	}
 	delete(e.charges, path)
+	e.chargeKeys -= int64(len(path))
 	if !freed || e.config.MaxBytes <= 0 {
 		return
 	}
