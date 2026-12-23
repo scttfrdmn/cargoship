@@ -696,7 +696,22 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   stored as, and for the latter where the key of the data can't be shown
   (data stored over, or a HEAD S3 refused) too, and for either where nothing
   shows that key, as for a chain whose newest version is sealed. That data is the compaction's own, under its upload's root,
-  which vouches for the older versions' data under another key. A compaction
+  which vouches for the older versions' data under another key. That key is
+  taken only where the base of the chain, the version it is built from, shows
+  its data under it too, or the operator vouches for it, as above, or
+  `--trust-manifest-key` names it. A version planted over the dataset by
+  anyone who may store an object under the prefix, with its own data and its
+  manifest under a key of theirs the operator may use, had the compaction and
+  its backup stored under that key with the operator's credentials, readable
+  only while its owner let you
+  ([#2752](https://github.com/scttfrdmn/cargoship/issues/2752)). Only the base
+  predates what may be planted over it: a key an intermediate version alone
+  shows may be a planter's too, who can plant two. Prune refuses otherwise,
+  exit `1`, before it changes anything, in a dry run too, naming the key, the
+  version and its chain's base. After `sync --kms-key-id NEW` without
+  `--force`, or a move of the dataset into KMS, the next prune that compacts
+  needs `--kms-key-id NEW` or `--trust-manifest-key NEW` once: the compaction
+  is then its chain's base. A compaction
   with no data of its own under a KMS key, as one of a deletion-only version,
   vouches for none, and a read judges each object by the key it is stored under. So
   prune refuses one over data under more than one key, as after a change of

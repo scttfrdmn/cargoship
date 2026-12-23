@@ -477,8 +477,9 @@ func TestPrune_ARefusedHEADOfKeptDataTakesTheOperatorsWord(t *testing.T) {
 // --force): --keep-last 1 keeps v3 and v2, which it compacts, and removes
 // v1, whose data under K1 was judged against K2 alone and refused, though v2
 // shows K1. The kept chain shows each key its versions' data is under: the
-// prune goes on, as a change of key without --force pruned before, and the
-// dataset restores.
+// prune goes on, and the dataset restores. #2752: given K2 once, as the
+// compaction of v3 is stored under it, which the chain's base, v2, doesn't
+// show.
 func TestPrune_AKeptChainShowsEveryKeyItsDataIsUnder(t *testing.T) {
 	e := newUploadEmulator(t) // KMS: skips without the emulator
 	k1, k2 := e.newKey(t), e.newKey(t)
@@ -495,7 +496,7 @@ func TestPrune_AKeptChainShowsEveryKeyItsDataIsUnder(t *testing.T) {
 	require.Empty(t, ms[1].PreviousManifestID, "sync --force writes a full version")
 	require.Equal(t, ms[1].UploadID, ms[2].PreviousManifestID, "v3 builds on v2")
 
-	for _, args := range [][]string{{"--dry-run"}, nil} {
+	for _, args := range [][]string{{"--dry-run", "--kms-key-id", k2}, {"--kms-key-id", k2}} {
 		out, err := e.prune2614(t, prefix, ms[2].DatasetID, args...)
 		t.Log(out)
 		require.NoError(t, err, "%v: v2, which the kept chain holds, shows K1:\n%s", args, out)
@@ -751,7 +752,9 @@ func TestPrune_ARecordedAliasARNCanBeVouchedFor(t *testing.T) {
 // v3 on v2 under K2. --keep-last 1 keeps v3 and v2 and removes v1, whose data
 // under K1 none let go, though the chain shows K2, which no one named. none
 // vouches only for a chain that shows no key and had no HEAD fail: a key a
-// chain shows must be named.
+// chain shows must be named. --kms-key-id K2 vouches for the compaction of
+// v3 under K2, which its chain's base, v2, doesn't show (#2752), and for
+// none of this (#2657).
 func TestPrune_NoneVouchesForNoChainThatShowsAKey(t *testing.T) {
 	e := newUploadEmulator(t) // KMS: skips without the emulator
 	k1, k2 := e.newKey(t), e.newKey(t)
@@ -773,7 +776,8 @@ func TestPrune_NoneVouchesForNoChainThatShowsAKey(t *testing.T) {
 	denied := deniesDataHead2657(t, prefix, v2.UploadID)
 	before := e.keys(t, prefix)
 
-	for _, args := range [][]string{{"--dry-run"}, nil, {"--trust-manifest-key", "none"}} {
+	for _, args := range [][]string{{"--dry-run", "--kms-key-id", k2}, {"--kms-key-id", k2},
+		{"--trust-manifest-key", "none", "--kms-key-id", k2}} {
 		out, err := e.prune2614(t, prefix, v3.DatasetID, args...)
 		t.Log(out)
 		require.Error(t, err, "%v: the chain shows K2, which no one named:\n%s", args, out)
@@ -980,7 +984,9 @@ func TestPrune_ARemovedVersionsDataInEachRootIsHEADed(t *testing.T) {
 	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
 	v1, v2 := ms[0], ms[1]
 	require.Equal(t, v1.UploadID, v2.PreviousManifestID)
-	out, err := e.prune2614(t, prefix, v2.DatasetID)
+	// #2752: the compaction of v2 under K2, which its chain's base doesn't
+	// show, given once.
+	out, err := e.prune2614(t, prefix, v2.DatasetID, "--kms-key-id", k2)
 	t.Log(out)
 	require.NoError(t, err, out)
 	require.Equal(t, []string{v2.UploadID}, versionsUnder(t, e, prefix), "v2 compacted over v1, v1 pruned")

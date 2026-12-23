@@ -552,9 +552,7 @@ func (c keptChain) shows(key string) bool {
 // itself, as recorded (round 2). keyContinuityRefusal names a value that
 // vouches: the recorded key, or with none recorded, the key c shows.
 func (c keptChain) vouched(trusted pruneDataKeys) bool {
-	named := func(key string) bool {
-		return slices.ContainsFunc(trusted.keys, func(k string) bool { return encryption.SameKey(k, key) })
-	}
+	named := trusted.namesKey
 	switch {
 	case slices.ContainsFunc(c.shown, func(k keyedObject) bool { return named(k.key) }):
 		return true
@@ -678,6 +676,12 @@ func (k *pruneDataKeys) String() string {
 		vals = append(vals, "none")
 	}
 	return strings.Join(vals, ",")
+}
+
+// namesKey reports whether k names key, a KMS key ID or ARN S3 reports, as
+// encryption.SameKey compares keys.
+func (k pruneDataKeys) namesKey(key string) bool {
+	return slices.ContainsFunc(k.keys, func(n string) bool { return encryption.SameKey(n, key) })
 }
 
 // namesAlias reports whether k names alias, an alias a manifest records,
