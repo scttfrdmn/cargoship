@@ -137,10 +137,11 @@ func mixedModes(chain []*Manifest) (a, b *Manifest) {
 // The versions alsoKeep names, by upload ID, are kept too, wherever they
 // rank (#1858 review round 3): prune keeps those that the backup of a
 // compaction that may still be undone builds on. They are kept as they are,
-// never compacted, so each must build on a version the plan keeps, or on
-// none: prune pins a backup's whole chain (backupChains), and a plan that
-// would keep one chained to a version it prunes, and so to a manifest the
-// prune deletes, is refused (#2707).
+// never compacted, and a version of the newest n that builds on one needs
+// no compaction when its chain is kept (#2707): prune pins a backup's whole
+// chain (backupChains). One that builds on a version the plan prunes is
+// counted with the pruned versions (keepLastSplit), as every version past
+// the newest n was before, so a version that builds on it is compacted.
 func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFetcher, alsoKeep ...string) (*PrunePlan, error) {
 	if n < 1 {
 		return nil, fmt.Errorf("keep-last must be >= 1")
@@ -156,17 +157,16 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		plan.Keep = sorted
 		return plan, nil // nothing to prune
 	}
-	var err error
-	if plan.Keep, plan.Prune, err = keepLastSplit(sorted, n, alsoKeep); err != nil {
-		return nil, err
-	}
+	var cut []*Manifest
+	plan.Keep, plan.Prune, cut = keepLastSplit(sorted, n, alsoKeep)
 
 	// A kept version whose parent is pruned chains through pruned ancestors →
 	// compact it so it no longer depends on a pruned manifest. A kept version
 	// whose parent is kept needs nothing: its chain reaches a compacted or root
 	// version before it reaches a pruned one. #2707: a version alsoKeep pins is
-	// kept, so the one that builds on it needs nothing either.
-	compact, mixed, err := compactions(ctx, sorted[:n], plan.Prune, fetch)
+	// kept, so the one that builds on it needs nothing either, unless the
+	// pinned one builds on a pruned version (cut).
+	compact, mixed, err := compactions(ctx, sorted[:n], cut, fetch)
 	if err != nil {
 		return nil, err
 	}
@@ -248,11 +248,22 @@ func newestFirst(members []*Manifest) []*Manifest {
 }
 
 // keepLastSplit returns the versions of sorted (newest first) that a
-// --keep-last n which also keeps alsoKeep keeps and prunes (PlanKeepLast).
-// It errors when a version alsoKeep pins past the newest n builds on one it
-// prunes (#2707): a pinned version is kept as it is, so its parent must be
-// kept. n is below len(sorted).
-func keepLastSplit(sorted []*Manifest, n int, alsoKeep []string) (keep, prune []*Manifest, err error) {
+// --keep-last n which also keeps alsoKeep keeps and prunes (PlanKeepLast),
+// and cut, those that a version of the newest n can't build on without
+// being compacted (compactions): the pruned versions, and each pinned
+// version that builds on one of cut. n is below len(sorted).
+//
+// #2707: a pinned version is kept as it is, so a version of the newest n
+// that builds on it needs no compaction when the pinned version's chain is
+// kept. Prune pins a backup's whole chain (backupChains), so each pinned
+// version builds on a version it keeps, or on none, and cut is the pruned
+// versions. #2792 review round 2: one that builds on a pruned version was
+// refused, which stopped a prune that went ahead before. It is cut now, as
+// every version past the newest n was before #2707: a version of the newest
+// n that builds on it is compacted, not left chained through it to a
+// manifest the prune deletes, and the pinned version is kept as it is, as
+// before.
+func keepLastSplit(sorted []*Manifest, n int, alsoKeep []string) (keep, prune, cut []*Manifest) {
 	for i, m := range sorted {
 		if i < n || slices.Contains(alsoKeep, m.UploadID) {
 			keep = append(keep, m)
@@ -260,18 +271,22 @@ func keepLastSplit(sorted []*Manifest, n int, alsoKeep []string) (keep, prune []
 			prune = append(prune, m)
 		}
 	}
-	pruned := make(map[string]bool, len(prune))
+	cut = slices.Clip(prune)
+	gone := make(map[string]bool, len(prune))
 	for _, m := range prune {
-		pruned[m.UploadID] = true
+		gone[m.UploadID] = true
 	}
-	for _, k := range keep[n:] {
-		if pruned[k.PreviousManifestID] {
-			return nil, nil, fmt.Errorf("version %d (upload %s), kept for a backup, builds on upload %s, which keep-last %d "+
-				"prunes: it would be left chained to a deleted manifest; keep the versions it builds on too",
-				k.VersionOrdinal, k.UploadID, k.PreviousManifestID, n)
+	// Until no pinned version is added: one may build on another.
+	for added := true; added; {
+		added = false
+		for _, k := range keep[n:] {
+			if !gone[k.UploadID] && gone[k.PreviousManifestID] {
+				gone[k.UploadID], added = true, true
+				cut = append(cut, k)
+			}
 		}
 	}
-	return keep, prune, nil
+	return keep, prune, cut
 }
 
 // keepLastThatPlans reports whether a --keep-last m of sorted (newest first)
@@ -290,11 +305,11 @@ func keepLastThatPlans(ctx context.Context, sorted []*Manifest, m int, fetch Cha
 	if m < 1 || m >= len(sorted) {
 		return false
 	}
-	_, prune, err := keepLastSplit(sorted, m, alsoKeep)
-	if err != nil || len(prune) == 0 {
+	_, prune, cut := keepLastSplit(sorted, m, alsoKeep)
+	if len(prune) == 0 {
 		return false
 	}
-	_, mixed, err := compactions(ctx, sorted[:m], prune, fetch)
+	_, mixed, err := compactions(ctx, sorted[:m], cut, fetch)
 	return err == nil && mixed == nil
 }
 

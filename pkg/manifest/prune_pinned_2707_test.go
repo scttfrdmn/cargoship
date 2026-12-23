@@ -28,24 +28,29 @@ func TestPlanKeepLast_APinnedParentIsKept(t *testing.T) {
 	assert.Equal(t, []string{"u3"}, plan.CompactIDs)
 }
 
-// TestPlanKeepLast_APinnedVersionWhoseParentItPrunes pins #2707's side note.
-// PlanKeepLast compacts only the newest n's versions whose parent it prunes,
-// so a version alsoKeep pins whose parent it prunes was kept chained to a
-// manifest the prune deletes, and could no longer be read. Prune pins a
-// backup's whole chain (backupChains), so it never asks that; a plan that
-// would is refused, naming both.
-func TestPlanKeepLast_APinnedVersionWhoseParentItPrunes(t *testing.T) {
+// TestPlanKeepLast_APinnedVersionWhoseParentItPrunesPlans pins #2792 review
+// round 2. A version alsoKeep pins whose parent the plan prunes was refused
+// (#2707's side note), but the pins prune passes can leave such a gap, and
+// such a prune went ahead before. It plans again, as before #2707: of
+// v1 <- v2 <- v3 <- v4 <- v5, a keep-last 1 that pins v4 and v3 keeps them
+// as they are, and compacts v5, which builds on v4, so v5 isn't left chained
+// through v4 and v3 to v2, a manifest the prune deletes.
+func TestPlanKeepLast_APinnedVersionWhoseParentItPrunesPlans(t *testing.T) {
 	v1, v2, v3, _ := buildChain3()
 	v4 := &Manifest{UploadID: "u4", DatasetID: "u1", VersionOrdinal: 4, PreviousManifestID: "u3",
 		Files: []FileEntry{fileEntry("c", "k4", 4)}, Chunks: []ChunkEntry{{S3Key: "k4"}}}
-	fetch := chainFetch(map[string]*Manifest{"u1": v1, "u2": v2, "u3": v3, "u4": v4})
-	_, err := PlanKeepLast(context.Background(), []*Manifest{v1, v2, v3, v4}, 1, fetch, "u3")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "u3")
-	assert.Contains(t, err.Error(), "u2")
+	v5 := &Manifest{UploadID: "u5", DatasetID: "u1", VersionOrdinal: 5, PreviousManifestID: "u4",
+		Files: []FileEntry{fileEntry("d", "k5", 5)}, Chunks: []ChunkEntry{{S3Key: "k5"}}}
+	all := []*Manifest{v1, v2, v3, v4, v5}
+	fetch := chainFetch(map[string]*Manifest{"u1": v1, "u2": v2, "u3": v3, "u4": v4, "u5": v5})
+	plan, err := PlanKeepLast(context.Background(), all, 1, fetch, "u4", "u3")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"u5", "u4", "u3"}, ids(plan.Keep))
+	assert.Equal(t, []string{"u2", "u1"}, ids(plan.Prune))
+	assert.Equal(t, []string{"u5"}, plan.CompactIDs, "v5 builds on v4, whose chain reaches a pruned version")
 
-	// Its whole chain pinned, nothing is pruned below it.
-	plan, err := PlanKeepLast(context.Background(), []*Manifest{v1, v2, v3, v4}, 1, fetch, "u3", "u2", "u1")
+	// Its whole chain pinned, nothing is pruned below it, or compacted.
+	plan, err = PlanKeepLast(context.Background(), all, 1, fetch, "u4", "u3", "u2", "u1")
 	require.NoError(t, err)
 	assert.Empty(t, plan.Prune)
 	assert.Empty(t, plan.CompactIDs)
