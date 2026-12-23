@@ -348,7 +348,11 @@ func withUploadsOf(uploads []uploadAt, keys []string) []uploadAt {
 // byUpload is objects divided by the upload each is an object of (owners),
 // each in one, but one under a root bound whole, which is in each upload's
 // whose root it is under (uploadOwners.whole); an object that is none's is
-// left out.
+// left out. The #2804 review, round 5: one under a root bound whole is the
+// upload's of owners.of too, when the budget store tracks it and it isn't
+// bound whole there, such as W, stored at x/y/uploads/V/x inside V's root
+// bound whole, x/y/uploads/V/. It went to V alone, and W's entry closed
+// while its object stays billed, which errs low.
 func byUpload(objects map[string]listedObject, owners uploadOwners) map[uploadAt]map[string]listedObject {
 	out := map[uploadAt]map[string]listedObject{}
 	add := func(u uploadAt, k string, o listedObject) {
@@ -358,13 +362,14 @@ func byUpload(objects map[string]listedObject, owners uploadOwners) map[uploadAt
 		out[u][k] = o
 	}
 	for k, o := range objects {
-		if us, ok := owners.whole[k]; ok {
-			for _, u := range us {
-				add(u, k, o)
-			}
-			continue
+		us := owners.whole[k]
+		for _, u := range us {
+			add(u, k, o)
 		}
-		if u, ok := owners.of(k); ok {
+		u, ok := owners.of(k)
+		switch {
+		case !ok:
+		case len(us) == 0, owners.tracked[u.id] && !slices.Contains(us, u):
 			add(u, k, o)
 		}
 	}

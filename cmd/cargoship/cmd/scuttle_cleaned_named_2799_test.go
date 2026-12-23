@@ -378,8 +378,11 @@ func TestDeletionRecord_AKeyUnderNestedCleanedRootsCountsOnEachUpload(t *testing
 	listing := map[string]listedObject{a: {size: 10}, b: {size: 6}}
 	o := newUploadOwners(map[string]bool{"V": true, "W": true}).withCleaned(wholeCleanedFiles(cleaned, maps.Keys(listing)))
 	assert.Equal(t, map[uploadAt]map[string]bool{v: {a: true, b: true}, w: {b: true}}, o.files, "b is a file of V's and of W's")
-	assert.Equal(t, map[uploadAt]map[string]listedObject{v: {a: {size: 10}, b: {size: 6}}, w: {b: {size: 6}}}, byUpload(listing, o),
-		"and is counted for each")
+	// Round 5: and on the upload owners.of takes each key for, V's at x/y by
+	// its root there, as its ID is tracked. A scuttle of x//y deletes
+	// nothing of it, so no close is recorded for it.
+	assert.Equal(t, map[uploadAt]map[string]listedObject{v: {a: {size: 10}, b: {size: 6}}, w: {b: {size: 6}},
+		{prefix: "x/y", id: "V"}: {a: {size: 10}, b: {size: 6}}}, byUpload(listing, o), "and is counted for each")
 
 	at := time.Now().Add(-time.Hour)
 	reconcileStore(t)
@@ -477,6 +480,34 @@ func TestUploadOwners_ACleanedRootTwoUploadsShareCountsOnBoth(t *testing.T) {
 		got := d.Classes["STANDARD"]
 		assert.Equal(t, []int64{30, 2}, []int64{got.RemainingBytes, got.RemainingObjects}, "%v's entry stays open on both", u)
 	}
+}
+
+// TestByUpload_AKeyInAWholeBoundRootCountsOnATrackedUploadNestedThere pins
+// the #2804 review, round 5. byUpload gave a key under a root bound whole
+// only to the uploads bound whole there, never to a tracked upload nested
+// inside it that isn't bound whole: W, stored at x/y/uploads/V/x, whose
+// entry records that location, inside V's root bound whole, x/y/uploads/V/.
+// W's entry then closed whole while its file stays billed, which errs low.
+// The key counts on W too now, as owners.of takes it for W.
+func TestByUpload_AKeyInAWholeBoundRootCountsOnATrackedUploadNestedThere(t *testing.T) {
+	const (
+		chunk = "x/y/uploads/V/x/uploads/W/shard-0/chunk-0.tar.zst"
+		f     = "x/y/uploads/V/x/uploads/W/files/f.txt"
+	)
+	v, w := uploadAt{prefix: "x//y", id: "V"}, uploadAt{prefix: "x/y/uploads/V/x", id: "W"}
+	before := map[string]listedObject{chunk: {size: 40, class: "STANDARD"}, f: {size: 7, class: "STANDARD"}}
+	after := map[string]listedObject{f: before[f]}
+	cleaned := wholeCleanedFiles(bindKeptCleaned([]keptCleaned{{upload: v, root: "x/y/uploads/V/"}}).cleaned, maps.Keys(after))
+	o := newUploadOwners(map[string]bool{"V": true, "W": true}, before, after).withLocated(map[uploadAt]bool{w: true}).
+		withCleaned(cleaned)
+	left := byUpload(after, o)
+	assert.Contains(t, left[v], f, "f.txt counts on V's entry, whose root bound whole holds it")
+	assert.Contains(t, left[w], f, "and on W's, which is tracked, and whose root it is in")
+	d, ok := accrualDeletionOf("b", w, cost.CloseScuttle, byUpload(before, o)[w], left[w], map[string]bool{chunk: true}, o.files[w])
+	require.True(t, ok, "W's chunk is deleted")
+	assert.False(t, d.Whole, "W's entry isn't closed whole: f.txt is stored")
+	got := d.Classes["STANDARD"]
+	assert.Equal(t, []int64{7, 1}, []int64{got.RemainingBytes, got.RemainingObjects}, "W's entry stays open on f.txt")
 }
 
 // TestUploadOwners_ADeletionsCleanedFilesAreAllItsOwn pins the #2804
