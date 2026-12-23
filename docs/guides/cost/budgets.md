@@ -1164,15 +1164,21 @@ stops accruing there:
   the files it stored again, which the resume booked
   ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). So a delete
   that keeps one, in an upload root below the upload's own, leaves the
-  entry open on it, unless that root holds a manifest: the copy is then
-  that upload's, which the resume didn't book, and isn't counted
+  entry open on it. Since v0.55.0 it does so where that root holds an
+  object named like a manifest too: the resume books the copy there, as no
+  name tells whether it is this upload's or another's
+  ([#2821](https://github.com/scttfrdmn/cargoship/issues/2821)). Before, such
+  a copy was taken for that upload's and not counted
   ([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). They also count what the deletion leaves in the upload's
   `files/` root there that the resume's sweep keeps and books, by the
   sweep's own rule ([#2163](https://github.com/scttfrdmn/cargoship/issues/2163)).
   That is any object in an upload root below the upload's own that holds no
   manifest, which may be another upload's, so the deletion keeps it, and any
   object that is neither a file the manifest records nor a copy of one, which
-  a resume may have kept and booked, or not. The entry stays open on them,
+  a resume may have kept and booked, or not. Since v0.55.0 it is also any
+  object in an upload root below the upload's own that holds an object
+  named like a manifest, the object so named included, which the resume
+  keeps and books ([#2821](https://github.com/scttfrdmn/cargoship/issues/2821)). The entry stays open on them,
   and the command names them: once it removes the manifest, nothing else
   does. Once you know they are no other upload's, remove them. `budget
   reconcile --apply` keeps the entry open while the upload's root there,
@@ -1184,10 +1190,11 @@ stops accruing there:
   size, the deletion being what is open less what is left, and records none
   of it when the object is at least as large as the entry. The reconcile
   that closes the entry once the object is gone books the rest: the
-  deletion is booked late, and errs high until then. Of the objects the
-  manifest doesn't record there, nothing in a root that holds a manifest is
-  counted: it is that upload's. Nor is an object with a
-  `.` or `..` segment in its key, which no sweep keeps. When the listing that tells whether such a
+  deletion is booked late, and errs high until then. Before v0.55.0, of the
+  objects the manifest doesn't record there, nothing in a root that holds a
+  manifest was counted: it was taken for that upload's, by the name alone,
+  and the resume didn't book it either. An object
+  with a `.` or `..` segment in its key, which no sweep keeps, isn't counted. When the listing that tells whether such a
   root holds one fails, the upload goes unrecorded, named, and its entries
   stay open, as `budget reconcile` holds it. They count none of an upload
   whose files they count none of. In a root S3 denies them listing, they leave the copies, and the

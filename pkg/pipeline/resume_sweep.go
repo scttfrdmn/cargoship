@@ -635,26 +635,33 @@ func unheld[T any](ctx context.Context, stored *manifest.StoredUploads, objs []T
 // cleanedUnheld is unheld for objs in root, the files/ root under the prefix
 // cleaned (manifest.CleanedFilesRoot), which holds no manifest of this
 // upload's: each is sorted by manifest.CleanedLeftoverOf, which asks of every
-// root of its key, the rule `budget reconcile` counts what the sweep keeps by
+// root of its key, the rule `budget reconcile` judges what the sweep keeps by
 // (#2160). free is those the sweep may take, and nested those in an upload
 // root below the upload's own there that holds no manifest, which it keeps,
-// names and counts (keptNested). Those in a root that holds one are left
-// out, as that upload's. A check that fails returns every one of objs as
+// names and counts (keptNested). held is those in a root that holds an
+// object named like a manifest, which it keeps too, as before, and names and
+// counts (keptHeld, #2821): that name may be another upload's manifest, or a
+// planted one, or a stopped run's copy of a source file so named, and no name
+// tells whether what is there is this upload's. Left out, unbooked, as that
+// upload's, a planted one had the run's own copies there billed and never
+// booked, which errs low. A check that fails returns every one of objs as
 // unchecked, with its error, and no more are asked.
 func cleanedUnheld[T any](ctx context.Context, stored *manifest.StoredUploads, root string, objs []T, key func(T) string) (
-	free, nested, unchecked []T, err error) {
+	free, nested, held, unchecked []T, err error) {
 	for _, o := range objs {
 		fate, err := manifest.CleanedLeftoverOf(ctx, stored, root, key(o))
 		switch fate {
 		case manifest.LeftoverUnchecked:
-			return nil, nil, slices.Clone(objs), err
+			return nil, nil, nil, slices.Clone(objs), err
 		case manifest.LeftoverNested:
 			nested = append(nested, o)
+		case manifest.LeftoverHeld:
+			held = append(held, o)
 		case manifest.LeftoverFree:
 			free = append(free, o)
 		}
 	}
-	return free, nested, nil, nil
+	return free, nested, held, nil, nil
 }
 
 // sweptKey is a sweptObject's key, for unheld and cleanedUnheld.
@@ -675,25 +682,29 @@ func sweptKey(o sweptObject) string { return o.key }
 // deleteReplaced (replacedCleaned) take one: a key with no ".", ".." or
 // empty segment below the root (manifest.IsCleanedLeftover), in no upload
 // root that holds an upload's manifest, each key's roots asked about
-// (cleanedUnheld). A file in a root that holds one is left, as that upload's.
+// (cleanedUnheld). A file in a root that holds an object named like a
+// manifest is returned as held, whether shared holds it or not, for
+// cleanedLeft to keep and book (#2821), and heldRoot is the first such root.
 // One in a root below the root's upload root that holds none is returned as
 // nested, of those shared doesn't hold, for cleanedLeft to keep (#2125
 // review B1′). A check that fails returns them all as unchecked, with its
 // error; a listing that fails returns its error alone. `budget reconcile`
-// counts what this keeps by the same rule, manifest.CleanedLeftoverOf
-// (#2160). A prefix that cleans to the bucket root has no such root: the
-// copies there are left, as #2095 documents (cleanedFilesRoot).
+// judges what this keeps by the same rule, manifest.CleanedLeftoverOf
+// (#2160), and holds the upload, as booked, where such a root holds an
+// object named like a manifest (#2806). A prefix that cleans to the bucket
+// root has no such root: the copies there are left, as #2095 documents
+// (cleanedFilesRoot).
 func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2APIClient, root string,
-	kept, shared map[string]bool) (left, sharedLeft, nested, unchecked []sweptObject, err error) {
+	kept, shared map[string]bool) (left, sharedLeft, nested, held, unchecked []sweptObject, heldRoot string, err error) {
 	if root == "" {
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, "", nil
 	}
 	pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
 		Prefix: aws.String(root)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, "", err
 		}
 		for _, o := range page.Contents {
 			key := aws.ToString(o.Key)
@@ -710,11 +721,18 @@ func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2
 	}
 	all := append(slices.Clip(left), sharedLeft...)
 	if len(all) == 0 {
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, "", nil
 	}
-	free, inside, unchecked, err := cleanedUnheld(ctx, manifest.NewStoredUploads(client, p.config.S3Bucket), root, all, sweptKey)
+	stored := manifest.NewStoredUploads(client, p.config.S3Bucket)
+	free, inside, held, unchecked, err := cleanedUnheld(ctx, stored, root, all, sweptKey)
 	if err != nil {
-		return nil, nil, nil, unchecked, err
+		return nil, nil, nil, nil, unchecked, "", err
+	}
+	if len(held) > 0 {
+		// CleanedLeftoverOf listed its roots already, so this lists none.
+		if heldRoot, err = stored.Holding(ctx, held[0].key); err != nil {
+			return nil, nil, nil, nil, all, "", err
+		}
 	}
 	left, sharedLeft = nil, nil
 	for _, o := range free {
@@ -732,7 +750,7 @@ func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2
 		}
 		nested = append(nested, o)
 	}
-	return left, sharedLeft, nested, nil, nil
+	return left, sharedLeft, nested, held, nil, heldRoot, nil
 }
 
 // cleanedLeft is what cleanedLeftovers takes for a stopped run's, for
@@ -753,7 +771,7 @@ func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2
 func (p *Pipeline) cleanedLeft(ctx context.Context, client s3.ListObjectsV2APIClient, cutoff time.Time,
 	kept, shared map[string]bool, who, to string, names otherNames, finds *legacyFinds) []sweptObject {
 	root := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID)
-	left, sharedLeft, nested, unchecked, err := p.cleanedLeftovers(ctx, client, root, kept, shared)
+	left, sharedLeft, nested, held, unchecked, heldRoot, err := p.cleanedLeftovers(ctx, client, root, kept, shared)
 	// #2422: one line for the two, as keptNamed says them.
 	unnamed := p.keptNamed(ctx, append(slices.Clip(nested), sharedLeft...), names, []string{root}, who)
 	nested, sharedLeft = nil, nil
@@ -772,6 +790,7 @@ func (p *Pipeline) cleanedLeft(ctx context.Context, client s3.ListObjectsV2APICl
 	where := fmt.Sprintf("a stopped %s left in s3://%s/%s, where a direct upload before v0.52.0 stored this upload's "+
 		"files, which no manifest names", who, b, root)
 	p.keptNested(nested, where, "file", "files")
+	p.keptHeld(held, heldRoot, where)
 	left, recent := beforeCutoff(left, cutoff)
 	p.keptRecent(recent, cutoff, where)
 	switch {
@@ -859,6 +878,31 @@ func (p *Pipeline) keptNested(nested []sweptObject, where, one, many string) {
 		"wp-content/uploads/2024/05/. If no upload is stored at that prefix, you can delete %s. "+
 		"%s billed; the budget counts %s, as it counts an object the resume couldn't delete: %s\n", len(nested),
 		plural(len(nested), one, many), sweptBytes(bytes), where, each, they, they, file, them, stays, them, keys)
+}
+
+// keptHeld says on stderr that the sweep keeps held, files that a stopped
+// run left where, each in an upload root that holds an object named like a
+// manifest, root the first (cleanedUnheld, #2821), and counts them
+// (keptCounted). The name is no proof of whose they are: another upload's
+// manifest, a planted one, or a stopped run's copy of a source file so
+// named. Counted, they err high where they are that upload's; left out, as
+// before, a planted one had this upload's own copies billed and never
+// booked.
+func (p *Pipeline) keptHeld(held []sweptObject, root, where string) {
+	if len(held) == 0 {
+		return
+	}
+	bytes, keys := p.keptCounted(held)
+	each, they, stays, them := "each is", "they are", "They stay", "them"
+	if len(held) == 1 {
+		each, they, stays, them = "it is", "it is", "It stays", "it"
+	}
+	fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) %s: %s in an upload root that holds an object named like a manifest, "+
+		"s3://%s/%s, which may be another upload's, and no name tells whether %s this upload's files or that upload's. "+
+		"Find out whose they are before you remove anything there. %s billed; the budget counts %s, as it counts an "+
+		"object the resume couldn't delete, which errs high if they are that upload's: %s\n", len(held),
+		plural(len(held), "file", "files"), sweptBytes(bytes), where, each, p.config.S3Bucket, root, they, stays, them,
+		keys)
 }
 
 // ownUnheld is those of left, the data objects unnamedObjects found under
@@ -1064,7 +1108,9 @@ func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2API
 // its parts stayed, billed, named nowhere. One there is aborted under the
 // binding cleanedLeftovers deletes a file there by: a key with no ".", ".."
 // or empty segment below the root, in no root that holds an upload's
-// manifest. One whose roots can't be checked is left, said, and counted.
+// manifest. One whose roots can't be checked is left, said, and counted, and
+// so is one in a root there that holds an object named like a manifest,
+// which no name tells whose it is (#2821).
 //
 // #2203: one S3 dates from cutoff on, the second this run started by S3's
 // clock (sweepCutoff), or not at all, is left, said and counted, as one that
@@ -1129,7 +1175,8 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 	// #2125 review B1′ keeps an object in a root below that holds no
 	// manifest; an upload there is aborted as before.
 	open, ownNested, ownUnchecked, ownErr := unheld(ctx, holders, open, uploadKey, roots)
-	cleanedOpen, cleanedNested, cleanedUnchecked, cleanedErr := cleanedUnheld(ctx, holders, cleaned, cleanedOpen, uploadKey)
+	cleanedOpen, cleanedNested, cleanedHeld, cleanedUnchecked, cleanedErr := cleanedUnheld(ctx, holders, cleaned,
+		cleanedOpen, uploadKey)
 	open, cleanedOpen = append(open, ownNested...), append(cleanedOpen, cleanedNested...)
 	for _, u := range ownUnchecked {
 		why[aws.ToString(u.UploadId)] = ownErr
@@ -1137,7 +1184,21 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 	for _, u := range cleanedUnchecked {
 		why[aws.ToString(u.UploadId)] = cleanedErr
 	}
-	for _, u := range slices.Concat(open, ownUnchecked, cleanedOpen, cleanedUnchecked) {
+	// #2821: one in a root that holds an object named like a manifest is
+	// left, as before, and its parts counted: no name tells whose it is.
+	heldIn := map[string]string{} // by upload ID: the root
+	for _, u := range cleanedHeld {
+		root, err := holders.Holding(ctx, aws.ToString(u.Key)) // listed already
+		if err == nil && root == "" {
+			err = errors.New("its root no longer lists as holding one")
+		}
+		if err != nil {
+			why[aws.ToString(u.UploadId)] = err
+			continue
+		}
+		heldIn[aws.ToString(u.UploadId)] = root
+	}
+	for _, u := range slices.Concat(open, ownUnchecked, cleanedOpen, cleanedUnchecked, cleanedHeld) {
 		key := aws.ToString(u.Key)
 		last, bytes, gone, err := uploadParts(ctx, client, p.config.S3Bucket, u)
 		switch {
@@ -1153,6 +1214,13 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 				"open: the resume couldn't check whether an upload's manifest is stored in a root it is in (%v), so it "+
 				"may be that upload's. S3 bills its parts until it is aborted; the budget counts them\n",
 				p.config.S3Bucket, key, why[aws.ToString(u.UploadId)])
+			p.noteUndeletedIn(types.StorageClass(u.StorageClass), openParts(bytes))
+			continue
+		case heldIn[aws.ToString(u.UploadId)] != "":
+			fmt.Fprintf(os.Stderr, "⚠️  Left the multipart upload of s3://%s/%s, which a stopped run may have left "+
+				"open: it is in an upload root that holds an object named like a manifest, s3://%s/%s, which may be "+
+				"another upload's, and no name tells whose it is. S3 bills its parts until it is aborted; the budget "+
+				"counts them\n", p.config.S3Bucket, key, p.config.S3Bucket, heldIn[aws.ToString(u.UploadId)])
 			p.noteUndeletedIn(types.StorageClass(u.StorageClass), openParts(bytes))
 			continue
 		case recent[aws.ToString(u.UploadId)]:

@@ -2866,11 +2866,13 @@ func listableCopies(ctx context.Context, client s3ListObjectsAPI, bucket, prefix
 // as cleanedFilesOf counts the files: none of an upload with a key it can't
 // count (cleanedFileKeys), and none in a root a listing finds a manifest in
 // (uploadOwners.withCleaned), where the deletion keeps them (#2088 review
-// H1) and the resume booked none. #2165, also noted: nor is a nested one in
-// an upload root below the upload's own that holds a manifest, which the
-// deletion keeps too, and the resume didn't book either: they are marked
-// cleanedFiles.copies, and the record drops one there (sweptKept). Counted,
-// it kept the entry open on that upload's object, which errs high. A copy
+// H1) and a resume before #2821 booked none; one since books them, and a
+// prune's record still takes them for that upload's (#2832). #2165, also
+// noted: the record dropped a nested one in an upload root below the
+// upload's own that holds a manifest, which the deletion keeps too, as that
+// upload's, which the resume didn't book either. #2821: the resume books it
+// now, as no name tells whose it is (keptHeld), so it is counted, and the
+// entry stays open on it, which errs high where it is that upload's. A copy
 // in a root that holds nothing isn't
 // among found's, so the deletion doesn't list a root it didn't before for
 // an upload with no copy.
@@ -2914,20 +2916,17 @@ func withCleanedCopies(cleaned map[uploadAt]cleanedFiles, prefix string, found c
 			c = cleanedFiles{root: root, at: uploadAt{prefix: manifest.NormalizePrefix(at), id: m.UploadID},
 				swept: manifest.CleanedFilesRoot(prefix, m.UploadID)} // #2163
 		}
-		files, ofCopies := maps.Clone(c.files), maps.Clone(c.copies)
+		files := maps.Clone(c.files)
 		if files == nil {
 			files = map[string]bool{}
 		}
-		if ofCopies == nil {
-			ofCopies = map[string]bool{}
-		}
 		for k := range uploadCleanedCopies(m, prefix) {
 			if _, counted := copies[k]; counted {
-				files[k], ofCopies[k] = true, true // #2165: sweptKept drops one in a root that holds a manifest
+				files[k] = true
 			}
 		}
 		if len(files) > 0 {
-			c.files, c.copies = files, ofCopies
+			c.files = files
 			out[u] = c
 		}
 	}

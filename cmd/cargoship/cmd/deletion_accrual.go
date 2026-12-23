@@ -757,12 +757,12 @@ func compareUploadAt(a, b uploadAt) int {
 // deletion leaves there that a resume's sweep keeps and books
 // (deletionRecord.sweptKept).
 //
-// copies is those of files that are copies a resume kept of the upload's
-// files, not files its manifest records (withCleanedCopies). #2165, also
-// noted: the record counts one left only in no upload root that holds a
-// manifest, as the resume books it (manifest.CleanedLeftoverOf), and
-// `budget reconcile` counts it (cleanedCopyKeys): one in such a root is that
-// upload's (sweptKept).
+// files holds too the copies a resume kept of the upload's files, which
+// its manifest doesn't record (withCleanedCopies). #2165, also noted: the
+// record counted one left only in no upload root that holds a manifest, and
+// took one in such a root for that upload's. #2821: the resume books it
+// wherever it is, as no name tells whose it is, so the record counts it
+// wherever it is too (sweptKept).
 //
 // unheld is whether files count as the upload's whatever manifest root
 // holds, which the record then takes for none of at's
@@ -782,13 +782,12 @@ func compareUploadAt(a, b uploadAt) int {
 // read records there is no bound on what is there (round 3). Its record's
 // listing before the deletion holds that root too (listCleaned), so files
 // are each key under root either listing found, one the delete takes there
-// among them, with swept "" and no copies.
+// among them, with swept "".
 type cleanedFiles struct {
 	root   string
 	at     uploadAt
 	files  map[string]bool
 	swept  string
-	copies map[string]bool
 	unheld bool
 	whole  bool
 }
@@ -1062,9 +1061,13 @@ type leftKept struct {
 // deletion short by its size, deleted being what is open less what is left
 // (AccrualEntry.deletedOf), and none of it when it is at least as large as
 // the entry; the reconcile that closes the entry once it is gone books the
-// rest, which errs high meanwhile. One in a root that holds a
-// manifest is that upload's, and one with a ".", ".." or empty segment, or
-// outside files/, is none the sweep looks at: neither is counted. When the
+// rest, which errs high meanwhile. #2821: so is each in an upload root that
+// holds an object named like a manifest, the object so named too, which the
+// sweep keeps and, as no name tells whose it is, books (keptHeld); left out
+// as that upload's, by the name, the record closed the entry on what the
+// resume booked while it stays billed, which errs low. One with a ".", ".."
+// or empty segment, or outside files/, is none the sweep looks at, and isn't
+// counted. When the
 // check of a root fails, denied or not, whether what is there is the
 // upload's can't be told, so the upload is left out of the record, its
 // entries open as they are, as reconcile holds it. An upload the budget
@@ -1073,11 +1076,11 @@ type leftKept struct {
 //
 // #2165: a scuttle's record binds the upload's files/ root there too
 // (bindKeptCleaned). Also noted there: each copy of the upload's files it
-// counts (cleanedFiles.copies) is checked by the same rule, and dropped in a
-// root that holds a manifest, that upload's, which the resume didn't book
-// (cleanedLeftovers), and `budget reconcile` doesn't count (sweptKept in
-// budget_reconcile.go). Counted, it kept the entry open on another upload's
-// object, which errs high.
+// counts (withCleanedCopies) was checked by the same rule, and dropped in
+// a root that holds a manifest, as that upload's, which the resume didn't
+// book. #2821: the resume books it now (keptHeld), and `budget reconcile`
+// holds the upload as booked while such a root holds one (#2806), so a copy
+// is counted wherever it is, which errs high where it is another upload's.
 func (r *deletionRecord) sweptKept(ctx context.Context, after map[string]listedObject, owners uploadOwners,
 	tracked map[string]bool) leftKept {
 	s := leftKept{cleaned: r.cleaned}
@@ -1092,21 +1095,19 @@ func (r *deletionRecord) sweptKept(ctx context.Context, after map[string]listedO
 		if keys == nil {
 			keys = slices.Sorted(maps.Keys(after))
 		}
-		var kept, held []string
+		var kept []string
 		why := ""
 		for _, k := range keys {
-			if c.files[k] && !c.copies[k] || !manifest.IsCleanedLeftover(c.swept, k) {
+			// A copy is counted wherever it is (#2821), so only what the
+			// record doesn't count yet is checked.
+			if c.files[k] || !manifest.IsCleanedLeftover(c.swept, k) {
 				continue
 			}
 			fate, err := manifest.CleanedLeftoverOf(ctx, stored, c.swept, k)
 			switch {
 			case err != nil:
 				why = uncheckedLeftover(r.bucket, k, err)
-			case c.copies[k]:
-				if fate == manifest.LeftoverHeld {
-					held = append(held, k) // #2165, also noted: that upload's, which the resume didn't book
-				}
-			case fate == manifest.LeftoverNested || fate == manifest.LeftoverFree:
+			case fate == manifest.LeftoverNested || fate == manifest.LeftoverFree || fate == manifest.LeftoverHeld:
 				kept = append(kept, k)
 			}
 			if why != "" {
@@ -1119,22 +1120,16 @@ func (r *deletionRecord) sweptKept(ctx context.Context, after map[string]listedO
 				s.unchecked = map[uploadAt]string{}
 			}
 			s.unchecked[u] = why
-		case len(kept) > 0 || len(held) > 0:
+		case len(kept) > 0:
 			if !cloned {
 				s.cleaned, cloned = maps.Clone(r.cleaned), true
 			}
 			files := maps.Clone(c.files)
-			for _, k := range held {
-				delete(files, k)
-			}
 			for _, k := range kept {
 				files[k] = true
 			}
 			c.files = files
 			s.cleaned[u] = c
-			if len(kept) == 0 {
-				continue
-			}
 			if s.kept == nil {
 				s.kept, s.others = map[uploadAt][]string{}, map[uploadAt][]string{}
 			}

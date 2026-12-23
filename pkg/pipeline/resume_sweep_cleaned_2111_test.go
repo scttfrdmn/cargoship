@@ -177,8 +177,13 @@ func TestSweepWith_ThePrefixCleaned(t *testing.T) {
 				object("x/y/uploads/u/files/a.txt", 11, started.Add(-time.Hour)))
 			stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
 			assert.Empty(t, f.deleted, "it may be that upload's")
-			assert.Empty(t, stderr)
-			assert.Empty(t, p.undeleted)
+			// #2821: or a planted one's, or the stopped run's, as no name
+			// tells, so what is kept there is said and booked.
+			assert.Equal(t, heldWarning2821("2 files (24 B)", "a stopped run left in s3://b/x/y/uploads/u/files/, "+
+				"where a direct upload before v0.52.0 stored this upload's files, which no manifest names",
+				"x/y/uploads/u/", leftover+", s3://b/x/y/uploads/u/files/a.txt", true), stderr)
+			assert.Equal(t, ClassTotal{Bytes: 24, Stored: 24, Objects: 2}, p.undeleted[types.StorageClassStandard],
+				"the budget counts them")
 		})
 	}
 	// The stopped run's copy of a.txt, which the resume stored again under
@@ -338,6 +343,22 @@ func nestedWarning2125(what, where, each, they, stays, them, keys string) string
 		"resume couldn't delete: s3://b/" + keys + "\n"
 }
 
+// heldWarning2821 is the line the sweep says on stderr of what it keeps,
+// what, as a stopped run's that where says, in an upload root that holds an
+// object named like a manifest, root the first (#2821); keys names them,
+// many whether they are more than one.
+func heldWarning2821(what, where, root, keys string, many bool) string {
+	each, they, stays, them := "it is", "it is", "It stays", "it"
+	if many {
+		each, they, stays, them = "each is", "they are", "They stay", "them"
+	}
+	return "⚠️  Kept " + what + " " + where + ": " + each + " in an upload root that holds an object named like a " +
+		"manifest, s3://b/" + root + ", which may be another upload's, and no name tells whether " + they + " this " +
+		"upload's files or that upload's. Find out whose they are before you remove anything there. " + stays +
+		" billed; the budget counts " + them + ", as it counts an object the resume couldn't delete, which errs high " +
+		"if they are that upload's: s3://b/" + keys + "\n"
+}
+
 // TestSweepWith_AnUploadWhoseManifestIsUnderAnotherSpelling pins #2125
 // review B1′. Upload B, stored by a direct run before #2052 at a prefix
 // inside this upload's files/, stored its file under the prefix as path.Join
@@ -450,19 +471,27 @@ func TestSweepWith_AnUploadStoredInsideFiles(t *testing.T) {
 	}
 	cleanedWhere := "a stopped run left in s3://b/x/y/uploads/u/files/, where a direct upload before v0.52.0 " +
 		"stored this upload's files, which no manifest names"
+	// #2821: under the prefix cleaned, B's are kept, as before, and said and
+	// booked: no name tells whose they are.
+	heldB := heldWarning2821("2 files (63 B)", cleanedWhere, "x/y/uploads/u/files/sub/uploads/B/",
+		"x/y/uploads/u/files/sub/uploads/B/"+manifest.ManifestFileNameGZ+
+			", s3://b/x/y/uploads/u/files/sub/uploads/B/shard-0/chunk-0000.tar.zst", true)
 	for _, tc := range []struct {
 		name  string
 		sweep func() (*prefixSweep, *manifest.Manifest, *Pipeline)
 		root  string // where B is stored
 		page  int
-		kept  string // C's chunk is kept, said so
+		kept  string // C's chunk is kept, said so, and under the prefix cleaned, B's
+		// booked is what the budget counts: C's chunk, and under the prefix
+		// cleaned, B's objects.
+		booked ClassTotal
 	}{
 		{name: "under the prefix cleaned", root: "x/y/uploads/u/", sweep: cleaned,
 			kept: nestedWarning2125("1 file (33 B)", cleanedWhere, "it is", "it", "It stays", "it",
-				"x/y/uploads/u/"+chunkC)},
+				"x/y/uploads/u/"+chunkC) + heldB, booked: ClassTotal{Bytes: 96, Stored: 96, Objects: 3}},
 		{name: "under the prefix cleaned, paged", root: "x/y/uploads/u/", page: 2, sweep: cleaned,
 			kept: nestedWarning2125("1 file (33 B)", cleanedWhere, "it is", "it", "It stays", "it",
-				"x/y/uploads/u/"+chunkC)},
+				"x/y/uploads/u/"+chunkC) + heldB, booked: ClassTotal{Bytes: 96, Stored: 96, Objects: 3}},
 		{name: "under the upload's own root", root: "p/uploads/u/",
 			sweep: func() (*prefixSweep, *manifest.Manifest, *Pipeline) { return ownRoot("p") },
 			kept: nestedWarning2125("1 object (33 B)", ownWhere("run", "p/uploads/u/"), "it is", "it", "It stays", "it",
@@ -480,12 +509,16 @@ func TestSweepWith_AnUploadStoredInsideFiles(t *testing.T) {
 			f, m, p := tc.sweep()
 			f.page = tc.page
 			stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
-			assert.Equal(t, tc.kept, stderr, "C's chunk is kept and said, and none of B's is named")
+			assert.Equal(t, tc.kept, stderr, "C's chunk is kept and said, and B's under the prefix cleaned alone")
 			assert.Equal(t, []string{tc.root + "files/sub/c.txt"}, f.deleted,
 				"B's manifest and chunk are kept: B's root holds its manifest; C's chunk is kept: its root holds none")
 			assert.Contains(t, f.calls, "ListObjectsV2 "+tc.root+"files/sub/uploads/B/manifest.")
-			assert.Equal(t, ClassTotal{Bytes: 33, Stored: 33, Objects: 1}, p.undeleted[types.StorageClassStandard],
-				"the budget counts C's chunk, as one the resume couldn't delete")
+			booked := tc.booked
+			if booked == (ClassTotal{}) {
+				booked = ClassTotal{Bytes: 33, Stored: 33, Objects: 1}
+			}
+			assert.Equal(t, booked, p.undeleted[types.StorageClassStandard],
+				"the budget counts what is kept, as one the resume couldn't delete")
 		})
 	}
 	t.Run("a cycle's resume names none of B's", func(t *testing.T) {
@@ -582,7 +615,7 @@ func TestSweepUploads_ThePrefixCleaned(t *testing.T) {
 				mpu("x/y/uploads/u/files/sub/uploads/C/shard-0/chunk-0000.tar.zst", "cleaned-unheld", old),
 			},
 			parts: map[string][]types.Part{"cleaned": {part(5, old)}, "own": {part(7, old)},
-				"own-unheld": {part(3, old)}, "cleaned-unheld": {part(2, old)}},
+				"own-unheld": {part(3, old)}, "cleaned-unheld": {part(2, old)}, "nested": {part(4, old)}},
 		}}
 		p := sweepPipeline(started)
 		p.config.S3Prefix = "x//y"
@@ -594,16 +627,25 @@ func TestSweepUploads_ThePrefixCleaned(t *testing.T) {
 		assert.Equal(t, []string{"own", "own-unheld", "cleaned", "cleaned-unheld"}, f.aborted)
 		assert.Equal(t, SweepTotal{Uploads: 4, UploadBytes: 17}, p.swept)
 		// #2203: the one started after the resume is left, as before, and now
-		// said and counted.
-		assert.Equal(t, 1, strings.Count(stderr, "⚠️"), stderr)
+		// said and counted. #2821: so is the one in B's root under the prefix
+		// cleaned, which holds an object named like a manifest.
+		assert.Equal(t, 2, strings.Count(stderr, "⚠️"), stderr)
 		assert.Contains(t, stderr, "⚠️  Left the multipart upload of s3://b/x/y/uploads/u/files/late.bin: S3 dates its "+
 			"start from "+started.UTC().Format(time.RFC3339)+" on, the second this resume started by S3's clock")
-		assert.Equal(t, ClassTotal{Estimated: true}, p.undeleted[types.StorageClassStandard], "it has no part")
+		assert.Contains(t, stderr, "⚠️  Left the multipart upload of s3://b/x/y/uploads/u/files/sub/uploads/B/shard-0/"+
+			"chunk-0000.tar.zst, which a stopped run may have left open: it is in an upload root that holds an object "+
+			"named like a manifest, s3://b/x/y/uploads/u/files/sub/uploads/B/, which may be another upload's, and no "+
+			"name tells whose it is. S3 bills its parts until it is aborted; the budget counts them\n")
+		assert.Equal(t, ClassTotal{Bytes: 4, Stored: 4, Estimated: true}, p.undeleted[types.StorageClassStandard],
+			"the late one has no part, and B's has 4 B")
 	})
 	t.Run("a root there that holds a manifest keeps it", func(t *testing.T) {
 		f, p := sweep(object("x/y/uploads/u/"+manifest.ManifestFileNameGZ, 22, old))
 		p.sweepUploads(context.Background(), f, p.sweepRoots(), started)
 		assert.Equal(t, []string{"own", "own-unheld"}, f.aborted)
+		// #2821: and counts each upload it leaves there.
+		assert.Equal(t, ClassTotal{Bytes: 11, Stored: 11, Estimated: true}, p.undeleted[types.StorageClassStandard],
+			"big.bin's 5 B, B's 4 B, C's 2 B, and late.bin's none")
 	})
 	t.Run("a root there whose manifests can't be listed", func(t *testing.T) {
 		f, p := sweep()
@@ -613,7 +655,7 @@ func TestSweepUploads_ThePrefixCleaned(t *testing.T) {
 		assert.Contains(t, stderr, "⚠️  Left the multipart upload of s3://b/x/y/uploads/u/files/big.bin, which a stopped "+
 			"run may have left open: the resume couldn't check whether an upload's manifest is stored in a root it is in (")
 		assert.Contains(t, stderr, "cargoship-test 2125 denied")
-		assert.Equal(t, ClassTotal{Bytes: 7, Stored: 7, Estimated: true}, p.undeleted[types.StorageClassStandard],
+		assert.Equal(t, ClassTotal{Bytes: 11, Stored: 11, Estimated: true}, p.undeleted[types.StorageClassStandard],
 			"the budget counts their parts")
 	})
 }
