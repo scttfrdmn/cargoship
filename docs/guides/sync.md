@@ -345,7 +345,13 @@ version records whether its source ignores case (`source_folds_case` in the
 beside `dir`: a restore of the latest version refused with an output path
 collision, `verify --deep` passed, and the next sync found no changes. On a
 source that keeps case, as Linux's filesystems do, `Dir/x.dat` and `dir` are two
-paths, and the dataset keeps both. Only ASCII letters are compared without case.
+paths, and the dataset keeps both. Only the newer version's value decides, and
+the whole path is compared, root included. So in a dataset of more than one
+root (`--allow-mixed-roots`), a newer version uploaded from macOS at `/data`
+that holds the file `/data/dir` hides `/Data/dir/x` of an older version uploaded
+from Linux at `/Data`. The latest version omits that file without a word, and
+`restore --version` of the older version still finds it
+([#2796](https://github.com/scttfrdmn/cargoship/issues/2796)). Only ASCII letters are compared without case.
 A name that differs only in the case of another letter, such as `Ä/` and `ä`, is
 compared as recorded, so a restore to a destination that ignores case refuses
 the pair as before, and names both.

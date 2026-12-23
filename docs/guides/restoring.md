@@ -440,7 +440,14 @@ The manifest is checked too, before anything is written. Since v0.51.0:
   writer's root is compared without case, as NTFS and SMB compare names:
   `C:\Data` and `c:\data` are one root, so a chain of both restores, each file
   at its place under it, while the names under it keep their case
-  ([#1826](https://github.com/scttfrdmn/cargoship/issues/1826)). The same holds
+  ([#1826](https://github.com/scttfrdmn/cargoship/issues/1826)). A newer version
+  whose source ignores case hides an older version's file at the same path
+  without case, root included, even one whose own root keeps case. For example,
+  a version uploaded from macOS at `/data` that holds the file `/data/dir` hides
+  `/Data/dir/x`, uploaded from Linux at `/Data`. So `--allow-mixed-roots`
+  restores the latest version without that file, and says nothing.
+  `restore --version` of the older version still restores it
+  ([#2796](https://github.com/scttfrdmn/cargoship/issues/2796)). The same holds
   for:
   - **A compacted chain.** `dataset prune` refuses to compact such a chain, in a
     dry run too, unless `--allow-mixed-roots`. A compacted chain is one manifest

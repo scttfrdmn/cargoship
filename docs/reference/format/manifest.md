@@ -270,6 +270,19 @@ On a source that keeps case those are two paths, and both stay. Letters beyond
 ASCII are compared as recorded, since filesystems that ignore case don't all
 fold them alike.
 
+The whole path is compared, root included, and only the newer version's value
+decides. So under `--allow-mixed-roots`, a newer version whose source ignores
+case hides an older version's file at the same path without case, even one
+whose own root keeps case
+([#2796](https://github.com/scttfrdmn/cargoship/issues/2796)). For example, a
+version uploaded from macOS at `/data` that holds the file `/data/dir` hides
+`/Data/dir/x` of a version uploaded from Linux at `/Data`, a file in a real
+directory of another root. The latest version then omits that file without a
+word, and `restore --version` of the older version still finds it. A merged view
+records one root and one value for all its entries, so it can't say which root
+and value each entry came from, and the merge can't tell such a file from one
+the newer version replaced.
+
 The merged view of a chain records what its newest version records, except
 that it records `false` when a version the view holds a file of records `false`.
 A version that records nothing, as each written before v0.54.0, defers to the
