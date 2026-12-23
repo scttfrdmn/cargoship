@@ -680,15 +680,20 @@ func hasChunkTag(tags []s3types.Tag) bool {
 // a genuine one there and what the flag vouches for, and those no flag tags
 // (the #2777 review, round 3).
 func keptSummary(bucket, prefix string, kept []keptObject) string {
+	first := kept[0]
+	if i := slices.IndexFunc(kept, keptFails); i >= 0 {
+		first = kept[i]
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d data object(s) the manifests under s3://%s/%s name were kept untagged, as each may not be "+
 		"the naming upload's, the first %q: %s (https://github.com/scttfrdmn/cargoship/issues/2770). Tagged, an "+
-		"object is transitioned or expired by every lifecycle rule that selects the tag %s, and a manifest planted "+
-		"under the prefix by anyone who may write there can name any object of the bucket. Find out who wrote those "+
-		"manifests before you change anything", len(kept), bucket, prefix, "s3://"+bucket+"/"+kept[0].at(),
-		kept[0].Reason, lifecycle.ChunkTagging)
-	outside, manifestless, denied, prior := 0, 0, 0, false
+		"object is transitioned or expired by every lifecycle rule that selects the tag %s, and %s",
+		len(kept), bucket, prefix, "s3://"+bucket+"/"+first.at(), first.Reason, lifecycle.ChunkTagging, plantedVersions)
+	outside, manifestless, denied, already, prior := 0, 0, 0, 0, false
 	for _, k := range kept {
+		if k.AlreadyTagged {
+			already++
+		}
 		switch {
 		case k.manifestless:
 			manifestless++
@@ -734,9 +739,31 @@ func keptSummary(bucket, prefix string, kept []keptObject) string {
 	}
 	if n := len(kept) - outside - manifestless - denied; n > 0 {
 		fmt.Fprintf(&b, ". No flag tags %d of them, which may be another upload's: each stays untransitioned, billed at "+
-			"its storage class until it is removed, or tagged by hand once checked", n)
+			"its storage class until it is removed, or tagged by hand once checked, and fails nothing, as no flag "+
+			"changes what is done with it", n)
+	}
+	if already > 0 {
+		fmt.Fprintf(&b, ". %d of them already carry the tag, which tag-existing never removes, and fail nothing", already)
 	}
 	return b.String()
+}
+
+// plantedVersions is what the report and keptSummary say of the manifests
+// that name a kept object, as prune says it of the versions that name an
+// object it doesn't delete (the #2777 review, round 8).
+const plantedVersions = "a version that names another upload's objects may have been planted by anyone who may " +
+	"write under the prefix: find out who wrote the manifests that name one before you tag it, or anything else, " +
+	"by hand"
+
+// keptFails reports whether k, a kept object, fails the run: whether
+// --allow-outside-objects tags it, and it doesn't already carry the tag (the
+// #2777 review, round 8). One no flag tags fails nothing, as no flag changes
+// what is done with it, as prune refuses only where its flag changes what
+// it deletes (#2773); and one already tagged, by hand once checked as the
+// reason says, or with the flag, fails nothing, as it would on every run.
+// Both are still named.
+func keptFails(k keptObject) bool {
+	return k.AllowOutsideTags && !k.AlreadyTagged
 }
 
 // keptLine is how the report names k, kept untagged in bucket.

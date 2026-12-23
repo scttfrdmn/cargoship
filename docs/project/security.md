@@ -853,8 +853,19 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   not. Tagging is idempotent, unlike a prune's
   deletes, so each object is judged on its own: one that isn't provably the
   naming upload's is kept untagged and named, with why, in the report and in
-  `--json`'s `kept_objects`, the rest are tagged, and the run exits `1`. The
-  error names the first kept object, quoted.
+  `--json`'s `kept_objects`, and the rest are tagged. The run exits `1` only
+  when `--allow-outside-objects` would tag a kept object that doesn't
+  already carry the tag, as prune refuses only where its flag changes what
+  it deletes; the error names the first such object, quoted. One no flag
+  tags fails nothing, as no flag changes what is done with it, and neither
+  does one already tagged, by hand once checked or with the flag: either
+  exited `1` every run, with nothing to clear it. A resume's copy under the
+  prefix with its `//`, `.` or `..` collapsed that no flag tags, as in a
+  root that holds a manifest, is named in `kept_cleaned_copies`, as before
+  v0.55.0. A version that names another upload's objects may have been
+  planted by anyone who may write under the prefix, which the report says:
+  find out who wrote the manifests that name a kept object before you tag
+  it by hand.
   - **Tagged.** An object in the naming upload's roots, or in an earlier
     version's that names it, but not in their rooted spelling,
     `/p/uploads/<id>/`, where a release before v0.44.0 stored the uploads of
@@ -911,8 +922,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   An object that already carries the tag is judged as any other, every run:
   one skipped unjudged was tagged once its tag was removed, or it was
   overwritten, before the tagging pass. So the objects only the flag tags
-  need it each run, and a kept one is named with the tag it carries, which
-  tag-existing never removes.
+  are named each run, with the tag they carry, which tag-existing never
+  removes, and fail nothing once they carry it.
 - **What `balance` does with one.** Since v0.55.0 `balance --execute`, its dry
   run and `--repair` judge the upload's version chain as `sync` judges the chain
   it builds on, before they plan or write anything

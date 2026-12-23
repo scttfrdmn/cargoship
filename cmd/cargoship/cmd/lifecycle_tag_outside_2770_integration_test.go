@@ -36,21 +36,26 @@ func noneTagged2770(t *testing.T, e *uploadEmulator, what string) {
 // (the #2777 review, round 2) and exits 1. --allow-outside-objects tags one
 // in no upload's root, as a direct upload before v0.31.0 stored its files
 // there; it never tags another upload's, nor one in an upload's root of
-// another dataset's tree (round 3).
+// another dataset's tree (round 3). Round 8: such an object, which no flag
+// tags, is kept and named, and fails nothing, as no flag changes what is
+// done with it.
 func TestTagExisting_KeepsAPlantedManifestsObjectsOutsideItsRoots(t *testing.T) {
 	const line = "cargoship-test 2770 tag-existing ................................\n"
 	kept := func(t *testing.T, e *uploadEmulator, prefix string, args []string, first string, outside bool, want ...string) {
 		t.Helper()
 		out, err := e.tagExisting(t, prefix, args...)
 		t.Log(out)
-		require.Error(t, err, "%v:\n%s", args, out)
-		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
-		assert.ErrorContains(t, err, "the manifests under s3://"+e.bucket+"/"+prefix+" name were kept untagged", "%v", args)
-		assert.ErrorContains(t, err, fmt.Sprintf("the first %q", "s3://"+e.bucket+"/"+first), "%v", args)
+		assert.Contains(t, out, "may have been planted by anyone who may write under the prefix", "%v", args)
 		if outside {
+			require.Error(t, err, "%v:\n%s", args, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+			assert.ErrorContains(t, err, "the manifests under s3://"+e.bucket+"/"+prefix+" name were kept untagged",
+				"%v", args)
+			assert.ErrorContains(t, err, fmt.Sprintf("the first %q", "s3://"+e.bucket+"/"+first), "%v", args)
 			assert.ErrorContains(t, err, "--allow-outside-objects tags 1 of them", "%v", args)
-		} else {
-			assert.ErrorContains(t, err, "No flag tags 1 of them", "%v", args)
+		} else if err != nil {
+			// Round 8: one no flag tags fails nothing.
+			assert.NotContains(t, err.Error(), "kept untagged", "%v:\n%s", args, out)
 		}
 		for _, w := range want {
 			assert.Contains(t, out, w, "%v", args)
@@ -200,8 +205,11 @@ func TestTagExisting_TagsAChainsAndACompactedVersionsObjects(t *testing.T) {
 		"--keep-last", "1", "--region", testRegion, "--force")
 	require.NoError(t, err, out)
 	require.Len(t, e.manifestsUnder(t, prefix), 1, "prune compacted the chain into one version")
+	// The chain's run tagged the ancestor's chunks, so they are named, and
+	// fail nothing (the #2777 review, round 8, finding 1).
 	out, err = e.tagExisting(t, prefix)
-	require.Error(t, err, out)
-	assert.ErrorContains(t, err, "holds no manifest: it may be the chunk of an upload still storing")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "holds no manifest: it may be the chunk of an upload still storing")
+	assert.Contains(t, out, "it already carries the tag")
 	tagged("the compacted version", true, "--allow-outside-objects")
 }

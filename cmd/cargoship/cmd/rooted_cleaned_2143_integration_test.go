@@ -261,10 +261,13 @@ func TestTagExisting_TagsARootedDirectUploadsFilesWherePathJoinStoredThem(t *tes
 			}
 
 			out, err := e.tagExisting(t, "x//y")
-			require.Error(t, err, out)
 			if tc.manifest {
+				// The #2777 review, round 8: no flag tags them, so they fail
+				// nothing.
+				require.NoError(t, err, out)
 				assert.Contains(t, out, "one is stored at /x/y/uploads/"+id+"/", "it names the root")
 			} else {
+				require.Error(t, err, out)
 				// The #2777 review, round 6, finding 3: a rooted root that
 				// holds no manifest is tagged only with the flag, as an
 				// interrupted upload's may yet be resumed.

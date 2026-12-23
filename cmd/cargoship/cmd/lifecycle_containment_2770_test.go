@@ -1170,3 +1170,52 @@ func TestJudgeTaggedOutside_JudgesACopyByEveryUploadThatNamesItsFile(t *testing.
 		}
 	}
 }
+
+// TestTagExistingError_FailsOnlyWhereTheFlagWouldTag pins the #2777 review,
+// round 8: any kept object failed the run, so a genuine layout no flag tags,
+// a copy in a root under the prefix cleaned that holds a manifest or a
+// balance's prior key in a root that holds one, exited 1 every run, with
+// nothing to clear it; and so did one the operator checked and tagged by
+// hand, as the reason says to. Only a kept object --allow-outside-objects
+// tags, not already tagged, fails the run now, as prune refuses only where
+// the flag changes what it does. The rest are named, in the report and in
+// the error when it fails, which quotes the first that fails it, and says
+// a planted version may name them.
+func TestTagExistingError_FailsOnlyWhereTheFlagWouldTag(t *testing.T) {
+	never := keptObject{Key: "p/sub/uploads/n1/shard-0/chunk-0.tar.zst", NamedBy: []string{"u1"},
+		Reason: "it is in s3://b/p/sub/uploads/n1/, the root of an upload in another dataset's uploads/ tree"}
+	flagged := keptObject{Key: "p/notes/keep.txt", NamedBy: []string{"u1"}, Reason: "it is in no upload's root",
+		AllowOutsideTags: true}
+	tagged := flagged
+	tagged.AlreadyTagged = true
+	for _, tc := range []struct {
+		name  string
+		kept  []keptObject
+		fails bool
+	}{
+		{name: "one no flag tags", kept: []keptObject{never}},
+		{name: "one already tagged", kept: []keptObject{tagged}},
+		{name: "both", kept: []keptObject{never, tagged}},
+		{name: "one the flag tags", kept: []keptObject{never, tagged, flagged}, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &tagExistingReport{Bucket: "b", Prefix: "p", Objects: len(tc.kept), KeptObjects: tc.kept}
+			var out strings.Builder
+			require.NoError(t, printTagExistingReport(&out, r, false))
+			for _, k := range tc.kept {
+				assert.Contains(t, out.String(), "s3://b/"+k.Key, "the report names each")
+			}
+			assert.Contains(t, out.String(), "may have been planted by anyone who may write under the prefix")
+			err := tagExistingError(r, nil)
+			if !tc.fails {
+				assert.NoError(t, err, "no flag changes what is done with them")
+				return
+			}
+			require.Error(t, err)
+			assert.ErrorContains(t, err, fmt.Sprintf("the first %q", "s3://b/p/notes/keep.txt"), "the one that fails it")
+			assert.ErrorContains(t, err, "may have been planted by anyone who may write under the prefix")
+			assert.ErrorContains(t, err, "No flag tags 1 of them")
+			assert.ErrorContains(t, err, "1 of them already carry the tag")
+		})
+	}
+}

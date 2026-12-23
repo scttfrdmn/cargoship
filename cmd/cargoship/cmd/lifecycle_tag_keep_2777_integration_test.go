@@ -86,7 +86,9 @@ func TestTagExisting_TagsTheRestWhenAManifestCantBeRead(t *testing.T) {
 			o.key, out)
 	}
 	assert.Positive(t, n, "v2 names objects of its own")
-	assert.ErrorContains(t, err, "kept untagged")
+	// The #2777 review, round 8: the chunk no flag tags fails nothing; the
+	// manifest that can't be read fails the run.
+	assert.NotContains(t, err.Error(), "kept untagged")
 	assert.ErrorContains(t, err, "could not be read")
 }
 
@@ -145,6 +147,14 @@ func TestTagExisting_KeepsTheChunkOfAnUploadStillStoring(t *testing.T) {
 	out, err := e.tagExisting(t, prefix, "--allow-outside-objects")
 	require.NoError(t, err, out)
 	assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, victim)[lifecycle.ChunkTagKey], "the flag tags it:\n%s", out)
+
+	// The #2777 review, round 8, finding 1: once tagged, as with the flag or
+	// by hand once checked, it is still judged and named, kept, every run,
+	// but fails nothing.
+	out, err = e.tagExisting(t, prefix)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+victim, "it is named")
+	assert.Contains(t, out, "it already carries the tag", "as already tagged")
 }
 
 // TestTagExisting_KeepsTheFilesOfADirectUploadStillStoringUnderThePrefixCleaned

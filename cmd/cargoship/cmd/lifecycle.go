@@ -746,9 +746,10 @@ type tagExistingReport struct {
 	OutsideObjects []string `json:"outside_objects,omitempty"`
 	// KeptObjects are the objects the manifests name that it left untagged,
 	// in a dry run too, as each may not be the naming upload's, and why
-	// (#2770; the #2777 review, round 2): the rest are tagged, and the run
-	// fails. Those that are named are counted among Objects, and not among
-	// Failed.
+	// (#2770; the #2777 review, round 2): the rest are tagged. Only one
+	// --allow-outside-objects tags, not already tagged, fails the run
+	// (keptFails, round 8). Those that are named are counted among Objects,
+	// and not among Failed.
 	KeptObjects []keptObject `json:"kept_objects,omitempty"`
 }
 
@@ -782,7 +783,14 @@ the prefix by anyone who may write there can name any object of the bucket, and
 every lifecycle rule that selects the tag transitions or expires what carries
 it. Each such object that isn't provably the naming upload's is kept untagged
 and named, with why, in the report and in --json's kept_objects, and the rest
-are tagged; the run then exits 1. It lists no uploads/ tree to judge one, but
+are tagged. The run then exits 1 if --allow-outside-objects would tag one of
+those kept that doesn't already carry the tag. One no flag tags fails
+nothing, as no flag changes what is done with it, and neither does one that
+already carries the tag, as one tagged by hand once checked does. A version
+that names another upload's objects may have been planted by anyone who may
+write under the prefix: find out who wrote the manifests that name a kept
+object before you tag it, or anything else, by hand. It lists no uploads/
+tree to judge one, but
 reads the tags (a GET) at each other key of each judged object outside the
 roots of the uploads that name it, to tell whether S3 stores it there too. A
 key S3 answers NotFound for, or whose current version is a delete marker, is
@@ -837,19 +845,21 @@ with the flag that root reads as holding none. Check first that the manifests ar
 vouch that nothing is
 storing to the prefix, or to it with its // or . or .. collapsed, so don't
 pass it while a fleet writer stores there. It changes nothing else. One that already carries the
-tag is judged as any other, every run, so those need the flag each time: a kept
-one is named with the tag it carries, which tag-existing never removes.
+tag is judged as any other, every run: a kept one is named with the tag it
+carries, which tag-existing never removes, and fails nothing.
 
 Under a prefix with an interior // or a . or .. segment, it also tags the copy
 of each direct-mode file that a resume kept where a direct upload before
 v0.52.0 stored it, under the prefix with those collapsed, judged as any
 other object in that root: only --allow-outside-objects tags it while the
-root holds no manifest. A lifecycle rule on S3_URL doesn't reach those
-copies. A root of them S3 denies listing is reported, and its copies left
-untagged.
+root holds no manifest. One no flag tags, as in a root that holds a
+manifest, is named in --json's kept_cleaned_copies, and fails nothing. A
+lifecycle rule on S3_URL doesn't reach those copies. A root of them S3
+denies listing is reported, and its copies left untagged.
 
 It exits non-zero if any manifest can't be read, any object can't be tagged or
-is kept untagged, or a root of those copies can't be listed for another reason,
+is kept untagged where --allow-outside-objects would tag it, or a root of
+those copies can't be listed for another reason,
 after tagging everything it could. The identity needs s3:ListBucket,
 s3:GetObject, s3:GetObjectTagging and s3:PutObjectTagging (and kms:Decrypt for
 encrypted manifests). --dry-run needs no write access.
@@ -1047,10 +1057,16 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 		tagged, already bool
 		err             error
 	}
-	// #2770: one judgeTaggedOutside kept is named, and not tagged.
+	// #2770: one judgeTaggedOutside kept is named, and not tagged. The #2777
+	// review, round 8, finding 2: a copy no flag tags is named among the
+	// copies kept, as storedCopies names one, and fails nothing, as before.
 	objects = slices.DeleteFunc(slices.Clone(objects), func(o dataObject) bool {
 		if o.kept == nil {
 			return false
+		}
+		if o.copyRoot != "" && !o.kept.AllowOutsideTags {
+			report.KeptCleanedCopies = append(report.KeptCleanedCopies, o.key)
+			return true
 		}
 		if o.copyRoot == "" {
 			report.Objects++
@@ -1299,7 +1315,8 @@ func printTagExistingReport(w io.Writer, r *tagExistingReport, asJSON bool) erro
 	}
 	if n := len(r.KeptObjects); n > 0 {
 		// #2770; the #2777 review, round 2.
-		_, _ = fmt.Fprintf(w, "  %-16s %d, of the objects above, not tagged: each may not be the naming upload's\n", "kept:", n)
+		_, _ = fmt.Fprintf(w, "  %-16s %d, of the objects above, not tagged: each may not be the naming upload's, and "+
+			"%s\n", "kept:", n, plantedVersions)
 		for _, k := range r.KeptObjects {
 			_, _ = fmt.Fprintf(w, "    %s\n", keptLine(r.Bucket, k))
 		}
@@ -1360,7 +1377,9 @@ func tagExistingError(r *tagExistingReport, unreadable []unreadableManifest) err
 		parts = append(parts, fmt.Sprintf("%d of %d copies of the uploads' files under the prefix with its // or . or .. "+
 			"collapsed could not be tagged", r.CleanedCopiesFailed, r.CleanedCopies))
 	}
-	if len(r.KeptObjects) > 0 { // #2770; the #2777 review, round 2
+	// #2770; the #2777 review, round 2. Round 8: only where the flag
+	// changes what is done.
+	if slices.ContainsFunc(r.KeptObjects, keptFails) {
 		parts = append(parts, keptSummary(r.Bucket, r.Prefix, r.KeptObjects))
 	}
 	if len(unreadable) > 0 {
