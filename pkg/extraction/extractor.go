@@ -114,8 +114,10 @@ type ExtractorConfig struct {
 	// round 4), and a block for each directory the extraction
 	// creates. With MaxEntries 0, or EntryBlocks, every entry it creates
 	// counts at least a block, an empty file and a hard link it makes too,
-	// since nothing else bounds them (#2757 review). Bytes alone undercount an archive of very
-	// many tiny files by up to the block size over each. A filesystem that
+	// since nothing else bounds them (#2757 review), and a hard link it
+	// makes always does, which creates no inode for MaxEntries to count
+	// (#2785). Bytes alone undercount an archive of very many tiny files by
+	// up to the block size over each. A filesystem that
 	// stores a tiny file in less, inline, takes less than MaxBytes counts.
 	// 0 counts bytes, and directories as none.
 	BlockSize int64
@@ -138,8 +140,10 @@ type ExtractorConfig struct {
 	// can't make, which it copies. A hard link it makes, and an entry that
 	// replaces another, create none, unless what it replaces is a regular
 	// file another hard link still names (on Windows, whose link counts
-	// aren't read, never). A filesystem has a fixed number of inodes, which
-	// an archive of very many empty entries uses up inside any byte limit.
+	// aren't read, never). With BlockSize set, a hard link it makes counts a
+	// block against MaxBytes instead (#2785). A filesystem has a fixed
+	// number of inodes, which an archive of very many empty entries uses up
+	// inside any byte limit.
 	// An extraction that would create more fails with ErrMaxEntries before
 	// it does. 0 is no limit.
 	MaxEntries int64
@@ -433,6 +437,22 @@ func (e *Extractor) cost(n int64) int64 {
 	return e.floored(blocksOf(n, e.config.BlockSize))
 }
 
+// hardLinkCost is what MaxBytes counts for a hard link the extraction
+// makes, with BlockSize set: an entryBlock, its directory entry's share of
+// a block (#2785). Nothing else bounds the links: one creates no inode, so
+// MaxEntries doesn't count it, and it writes no content. A link counted a
+// block only where no MaxEntries bounds the entries, or with EntryBlocks
+// (cost), so on a filesystem with a fixed inode table (ext2, ext3, ext4),
+// where migrate sets MaxEntries, an archive of a file and millions of links
+// to it, a few KiB of zstd, made directory entries until they filled the
+// disk. 0 without BlockSize, which counts bytes.
+func (e *Extractor) hardLinkCost() int64 {
+	if e.config.BlockSize <= 0 {
+		return 0
+	}
+	return e.entryBlock()
+}
+
 // linkCost is what MaxBytes counts for a symlink whose target is n bytes:
 // its blocks of entryBlock, and the floor cost has (#2838 review, 2).
 func (e *Extractor) linkCost(n int64) int64 {
@@ -472,11 +492,11 @@ func blocksOf(n, b int64) int64 {
 	return ((n-1)/b + 1) * b
 }
 
-// unspend takes back what spend counted for an entry of n bytes it didn't
-// create after all (#2757 review).
-func (e *Extractor) unspend(n int64) {
+// unspend takes back c, what spendCost counted for an entry the extraction
+// didn't create after all (#2757 review).
+func (e *Extractor) unspend(c int64) {
 	if e.config.MaxBytes > 0 {
-		e.written -= e.cost(n)
+		e.written -= c
 	}
 }
 
@@ -575,7 +595,8 @@ func (e *Extractor) chargedCost(path string, n, bytes int64) {
 // its blocks, and a hard link, counted cost(0), its file's: an archive that
 // replaced them wrote past MaxBytes. Gone with the last name of its file,
 // what is left of a file another link names is that link's: one whose own
-// charge is cost(0) gives back no more than that, which errs low.
+// charge is a link's (hardLinkCost) gives back no more than that, which errs
+// low.
 func (e *Extractor) credit(path string, freed bool) {
 	c, ok := e.charges[path]
 	if !ok {
@@ -1047,17 +1068,17 @@ func (e *Extractor) createHardLink(root *os.Root, relPath string, header *tar.He
 	if link == nil {
 		link = (*os.Root).Link
 	}
-	// #2757 review: a hard link takes no block, but where no MaxEntries
-	// bounds the entries, or with EntryBlocks, it counts one (cost), before
-	// it is made.
-	if err := e.spend(0, header.Name); err != nil {
+	// #2757 review: a hard link takes no block, but counts one (hardLinkCost)
+	// before it is made.
+	lc := e.hardLinkCost()
+	if err := e.spendCost(lc, header.Name); err != nil {
 		return err
 	}
-	e.charged(relPath, 0, 0)
+	e.chargedCost(relPath, lc, 0)
 	if err := link(root, targetRel, relPath); err != nil {
 		// #2736: a copy writes the target's bytes again, which count in
 		// place of the link's.
-		e.unspend(0)
+		e.unspend(lc)
 		if err := e.spend(fi.Size(), header.Name); err != nil {
 			return err
 		}
