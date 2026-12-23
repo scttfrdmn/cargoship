@@ -244,8 +244,8 @@ when a dataset shares data with another, as after an earlier prune split one
 in two (#1022), and the kept versions show another key, the prune needs
 --trust-manifest-key. Each key is the one S3 reports the data stored under:
 a HEAD or two of the data prune deletes of each removed version that no
-kept version builds on, whatever its manifest records, up to 16 at once,
-which takes s3:GetObject on that data. Where that HEAD fails, for any
+kept version builds on, in each upload root that data is in, whatever its
+manifest records, up to 16 at once, which takes s3:GetObject on that data. Where that HEAD fails, for any
 reason, as S3 refuses it without s3:GetObject, or the data was stored over
 since its manifest, the key the removed version's manifest records is
 taken: the failure alone neither refuses the prune nor ends it, and prune

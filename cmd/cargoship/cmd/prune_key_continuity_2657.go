@@ -169,44 +169,58 @@ func (t pruneTrust) keyContinuity(ctx context.Context, w io.Writer, datasetID st
 	// The #2657 review, round 5, 1: how many removed versions were taken
 	// at their record, and why the first was.
 	recorded, why := 0, ""
-	for i, d := range t.removedDataKeys(ctx, asked, sources, deleting) {
+	for i, ds := range t.removedDataKeys(ctx, asked, sources, deleting) {
 		m := asked[i]
-		if d == nil {
-			continue // sealed: its key is its envelope's
-		}
-		unshown := ""
-		object, enc := d.Object, d.Enc
-		switch {
-		case d.Err != nil:
-			// S3 refused a HEAD of its data, as it refuses one to a role
-			// without s3:GetObject there, which a prune of v0.54.0 didn't
-			// ask, or the data was stored over since, or the HEAD failed
-			// otherwise (round 3, finding 1): the version is taken at the
-			// key its manifest records, as CheckChain takes it. A removed
-			// version's word decides only what this check asks of the
-			// versions kept, and a planter can't make S3 fail a HEAD.
-			object, enc, unshown = "", recordedKey(m), removedUnshownWhy(d.Err)
-			if recorded++; recorded == 1 {
-				why = unshown
+		took := false // its record, taken once
+		for _, d := range ds {
+			if d == nil {
+				continue // sealed: its key is its envelope's
 			}
-		case !d.Found:
-			continue
-		}
-		if !enc.KMS() || enc.KMSKeyID == "" {
-			continue
-		}
-		r := keyed{id: m.UploadID, object: object, enc: enc, unshown: unshown}
-		if unshown != "" && !encryption.NamesOneKey(enc.KMSKeyID) {
-			// Round 2, finding 2: an alias, as sync --kms-key-id records
-			// one as typed, compared by the key it points at now. SameKey
-			// never matches an alias with the key ARN S3 reports.
-			var arn string
-			r.alias = enc.KMSKeyID
-			if arn, r.unresolved = t.keys.recordedKeyOf(ctx, r.alias); arn != "" {
-				r.enc.KMSKeyID = arn
+			unshown := ""
+			object, enc := d.Object, d.Enc
+			switch {
+			case d.Err != nil && took:
+				continue
+			case d.Err != nil:
+				// S3 refused a HEAD of its data, as it refuses one to a
+				// role without s3:GetObject there, which a prune of
+				// v0.54.0 didn't ask, or the data was stored over since,
+				// or the HEAD failed otherwise (round 3, finding 1): the
+				// version is taken at the key its manifest records, as
+				// CheckChain takes it. A removed version's word decides
+				// only what this check asks of the versions kept, and a
+				// planter can't make S3 fail a HEAD.
+				object, enc, unshown, took = "", recordedKey(m), removedUnshownWhy(d.Err), true
+				if recorded++; recorded == 1 {
+					why = unshown
+				}
+			case !d.Found:
+				continue
 			}
+			if !enc.KMS() || enc.KMSKeyID == "" {
+				continue
+			}
+			r := keyed{id: m.UploadID, object: object, enc: enc, unshown: unshown}
+			if unshown != "" && !encryption.NamesOneKey(enc.KMSKeyID) {
+				// Round 2, finding 2: an alias, as sync --kms-key-id
+				// records one as typed, compared by the key it points at
+				// now. SameKey never matches an alias with the key ARN S3
+				// reports.
+				var arn string
+				r.alias = enc.KMSKeyID
+				if arn, r.unresolved = t.keys.recordedKeyOf(ctx, r.alias); arn != "" {
+					r.enc.KMSKeyID = arn
+				}
+			}
+			// Round 6: a version whose data in two roots is under one key
+			// is counted once under it.
+			if slices.ContainsFunc(removed, func(o keyed) bool {
+				return o.id == r.id && encryption.SameKey(o.enc.KMSKeyID, r.enc.KMSKeyID)
+			}) {
+				continue
+			}
+			removed = append(removed, r)
 		}
-		removed = append(removed, r)
 	}
 	if recorded > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: prune couldn't see the KMS key the data of %d version(s) it removes is stored "+
@@ -268,34 +282,37 @@ const removedHeads = 16
 
 // removedDataKeys returns, for each of asked, the versions a prune removes
 // that no chain it keeps builds on, read with sources, the key S3 reports
-// the first of the data of it the prune deletes (deleting) is stored under
-// (manifest.ManifestStorageGuard.DataKeys), nil for a sealed version, whose
-// key is its envelope's. removedHeads versions are asked at once, each by
-// its own guard.
+// the first of the data of it the prune deletes (deleting) in each upload
+// root is stored under (deletedParts; manifest.ManifestStorageGuard.DataKeys),
+// nil for a sealed version, whose key is its envelope's. removedHeads parts
+// are asked at once, each by its own guard.
 func (t pruneTrust) removedDataKeys(ctx context.Context, asked []*manifest.Manifest,
-	sources map[string]manifest.ManifestSource, deleting []string) []*manifest.VersionDataKey {
+	sources map[string]manifest.ManifestSource, deleting []string) [][]*manifest.VersionDataKey {
 	gone := make(map[string]bool, len(deleting))
 	for _, k := range deleting {
 		gone[k] = true
 	}
-	out := make([]*manifest.VersionDataKey, len(asked))
+	out := make([][]*manifest.VersionDataKey, len(asked))
 	sem := make(chan struct{}, removedHeads)
 	var wg sync.WaitGroup
 	for i, m := range asked {
-		part := deletedPart(m, t.judge.prefix, gone)
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer func() {
-				<-sem
-				wg.Done()
+		parts := deletedParts(m, t.judge.prefix, gone)
+		out[i] = make([]*manifest.VersionDataKey, len(parts))
+		for j, part := range parts {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer func() {
+					<-sem
+					wg.Done()
+				}()
+				g := manifest.NewManifestStorageGuard(t.judge.s3, t.judge.bucket, t.judge.prefix, m.UploadID).
+					Chain(manifest.NewReadChain(t.judge.prefix, []*manifest.Manifest{part}, sources))
+				if keys := g.DataKeys(ctx); len(keys) > 0 {
+					out[i][j] = &keys[0]
+				}
 			}()
-			g := manifest.NewManifestStorageGuard(t.judge.s3, t.judge.bucket, t.judge.prefix, m.UploadID).
-				Chain(manifest.NewReadChain(t.judge.prefix, []*manifest.Manifest{part}, sources))
-			if keys := g.DataKeys(ctx); len(keys) > 0 {
-				out[i] = &keys[0]
-			}
-		}()
+		}
 	}
 	wg.Wait()
 	return out
@@ -334,6 +351,62 @@ func deletedPart(m *manifest.Manifest, prefix string, gone map[string]bool) *man
 		return e.S3Key != "" && !deleted(e.S3Key)
 	})
 	return &c
+}
+
+// deletedParts returns deletedPart(m, prefix, gone) split by the upload root
+// each data object of it is in (uploadRootIn; "" for none), in the order
+// the roots first come, each a copy of m naming its objects in one root
+// and the entries that name none: a one-version chain's guard HEADs a
+// version's own data alone, where it names any, so the data it names in
+// another version's root, as one prune compacted names its pruned
+// ancestors', which the prune deletes with it, was HEADed by none (the
+// #2657 review, round 6). A version under one key with v2 over it under
+// another, compacted, named v1's data under K1 and its own under K2, and a
+// prune keeping a full version under K2 deleted the data under K1 on its
+// word. The data of one root is one upload's, stored under one key.
+func deletedParts(m *manifest.Manifest, prefix string, gone map[string]bool) []*manifest.Manifest {
+	part := deletedPart(m, prefix, gone)
+	at := manifest.NewObjectKeys(m, prefix)
+	var roots []string
+	chunks, files := map[string][]manifest.ChunkEntry{}, map[string][]manifest.FileEntry{}
+	var unnamedChunks []manifest.ChunkEntry
+	var unnamedFiles []manifest.FileEntry
+	rootOf := func(k string) string {
+		r := uploadRootIn(at.Key(k))
+		if _, ok := chunks[r]; !ok {
+			if _, ok := files[r]; !ok {
+				roots = append(roots, r)
+			}
+		}
+		return r
+	}
+	for _, e := range part.Chunks {
+		if e.S3Key == "" {
+			unnamedChunks = append(unnamedChunks, e)
+			continue
+		}
+		r := rootOf(e.S3Key)
+		chunks[r] = append(chunks[r], e)
+	}
+	for _, e := range part.Files {
+		if e.S3Key == "" {
+			unnamedFiles = append(unnamedFiles, e)
+			continue
+		}
+		r := rootOf(e.S3Key)
+		files[r] = append(files[r], e)
+	}
+	if len(roots) < 2 {
+		return []*manifest.Manifest{part}
+	}
+	parts := make([]*manifest.Manifest, len(roots))
+	for i, r := range roots {
+		c := *part
+		c.Chunks = slices.Concat(unnamedChunks, chunks[r])
+		c.Files = slices.Concat(unnamedFiles, files[r])
+		parts[i] = &c
+	}
+	return parts
 }
 
 // keptDataOf returns the keptData that keyContinuity's refusal of c, the

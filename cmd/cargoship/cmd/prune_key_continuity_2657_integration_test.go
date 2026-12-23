@@ -7,7 +7,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -897,4 +899,125 @@ func TestPrune_WithoutGetObjectWarnsItReadsOnlyRecords(t *testing.T) {
 	assert.Contains(t, stderr.String(), "which anyone who may store an object under the prefix can rewrite")
 	assert.Contains(t, stderr.String(), "Grant s3:GetObject on the dataset's data")
 	assert.NotContains(t, stdout.String()+printed, "Warning: prune couldn't see")
+}
+
+// TestPrune_ARemovedVersionsDataInAnotherRootIsHEADed pins the layout of
+// the #2657 review, round 6: a removed version is judged by a one-version
+// chain (removedDataKeys), whose guard HEADs its own data. v1 full under K;
+// v2 a deletion-only sync over it, which a prune compacted, so v2 names
+// v1's files in uploads/<v1>/ and none of its own, and v1's manifest is
+// gone; then a full version planted at the head, naming no files. The
+// prune removes v2 and deletes all of v1's data under K. That data is
+// HEADed, by the guard's #2495 fallback here, and the prune refused.
+func TestPrune_ARemovedVersionsDataInAnotherRootIsHEADed(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	key := e.newKey(t)
+	const prefix = "foreign-data-2657"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"})
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", key, "--track-deletes"))
+	require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", key, "--track-deletes"))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 2)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	v1, v2 := ms[0], ms[1]
+	require.Empty(t, v2.Files, "v2 is deletion-only")
+	out, err := e.prune2614(t, prefix, v2.DatasetID)
+	t.Log(out)
+	require.NoError(t, err, out)
+	require.Equal(t, []string{v2.UploadID}, versionsUnder(t, e, prefix), "v2 compacted over v1, v1 pruned")
+	ms = e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 1)
+	compacted := ms[0]
+	data := manifest.OwnObjectKeys(compacted, prefix)
+	require.NotEmpty(t, data)
+	for _, k := range data {
+		require.Contains(t, k, "/uploads/"+v1.UploadID+"/", "v2 names v1's data, in v1's root")
+	}
+	planted := e.plantFull2657(t, prefix, compacted, false)
+	before := e.keys(t, prefix)
+
+	for _, dry := range []bool{true, false} {
+		var args []string
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
+		t.Log(out)
+		require.Error(t, err, "dry run %v:\n%s", dry, out)
+		assert.Equal(t, ExitError, ExitCode(err), "dry run %v: %v", dry, err)
+		assert.ErrorContains(t, err, "Kept version "+planted.UploadID+" shows no KMS key", "dry run %v", dry)
+		assert.ErrorContains(t, err, "the data of version "+v2.UploadID+", which prune removes, is under KMS key "+key+
+			" (s3://"+e.bucket+"/"+manifest.UploadKey(prefix, v1.UploadID, ""), "dry run %v", dry)
+		assert.Equal(t, before, e.keys(t, prefix), "dry run %v: nothing is stored, and nothing deleted", dry)
+	}
+}
+
+// TestPrune_ARemovedVersionsDataInEachRootIsHEADed pins the #2657 review,
+// round 6: a removed version's guard HEADed only its own data, where it
+// had any, so what it names in another version's root, which the prune
+// deletes with it, was HEADed by none. v1 under K1; v2 over it under K2,
+// adding a file (sync --kms-key-id, a change of key); a prune compacted v2
+// over v1, so v2 names v1's files in uploads/<v1>/, under K1, and its own
+// under K2; then v3 full under K2 (sync --force). prune --keep-last 1
+// removed v2, judged it by its own data, under K2, which v3 shows, and
+// deleted all of v1's data under K1, exit 0, where the same prune of v1
+// and v2 uncompacted is refused (TestPrune_AfterAKeyRotationTrustTheKeptVersionsKey).
+// The data the prune deletes of each removed version is HEADed in each
+// upload root it is in now.
+func TestPrune_ARemovedVersionsDataInEachRootIsHEADed(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	k1, k2 := e.newKey(t), e.newKey(t)
+	const prefix = "each-root-2657"
+	files := map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"}
+	src := writeSourceTree(t, files)
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1))
+	touchFile(t, src, "c.txt", "cargoship-test 2657 c\n", time.Now().Add(-time.Hour))
+	files["c.txt"] = "cargoship-test 2657 c\n"
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 2)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	v1, v2 := ms[0], ms[1]
+	require.Equal(t, v1.UploadID, v2.PreviousManifestID)
+	out, err := e.prune2614(t, prefix, v2.DatasetID)
+	t.Log(out)
+	require.NoError(t, err, out)
+	require.Equal(t, []string{v2.UploadID}, versionsUnder(t, e, prefix), "v2 compacted over v1, v1 pruned")
+	ms = e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 1)
+	data := manifest.OwnObjectKeys(ms[0], prefix)
+	require.True(t, slices.ContainsFunc(data, func(k string) bool { return strings.Contains(k, "/uploads/"+v1.UploadID+"/") }),
+		"v2 names v1's data, in v1's root: %v", data)
+	require.True(t, slices.ContainsFunc(data, func(k string) bool { return strings.Contains(k, "/uploads/"+v2.UploadID+"/") }),
+		"v2 names data of its own: %v", data)
+	require.NoError(t, e.sync(t, src, prefix, "--force", "--kms-key-id", k2))
+	ms = e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 2)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	v3 := ms[1]
+	require.Empty(t, v3.PreviousManifestID, "sync --force writes a full version")
+
+	before := e.keys(t, prefix)
+	for _, dry := range []bool{true, false} {
+		var args []string
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := e.prune2614(t, prefix, v3.DatasetID, args...)
+		t.Log(out)
+		require.Error(t, err, "dry run %v:\n%s", dry, out)
+		assert.Equal(t, ExitError, ExitCode(err), "dry run %v: %v", dry, err)
+		assert.ErrorContains(t, err, "Kept version "+v3.UploadID+"'s data is under KMS key "+k2, "dry run %v", dry)
+		assert.ErrorContains(t, err, "the data of version "+v2.UploadID+", which prune removes, is under KMS key "+k1+
+			" (s3://"+e.bucket+"/"+manifest.UploadKey(prefix, v1.UploadID, ""), "dry run %v", dry)
+		assert.ErrorContains(t, err, "pass --trust-manifest-key "+k2, "dry run %v", dry)
+		assert.Equal(t, before, e.keys(t, prefix), "dry run %v: nothing is stored, and nothing deleted", dry)
+	}
+
+	out, err = e.prune2614(t, prefix, v3.DatasetID, "--trust-manifest-key", k2)
+	t.Log(out)
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{v3.UploadID}, versionsUnder(t, e, prefix))
+	restoresAll(t, "s3://"+e.bucket+"/"+prefix, files, "--dataset-id", v3.DatasetID)
 }

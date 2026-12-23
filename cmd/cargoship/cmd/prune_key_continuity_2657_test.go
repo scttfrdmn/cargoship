@@ -213,3 +213,66 @@ func TestKeyContinuityRefusalNamesAValueThatVouches(t *testing.T) {
 		})
 	}
 }
+
+// TestDeletedParts pins the #2657 review, round 6: the data a prune
+// deletes of a removed version is judged in each upload root it is in, by
+// a copy of the version naming that root's objects, and the entries that
+// name none.
+func TestDeletedParts(t *testing.T) {
+	const (
+		prefix = "ds"
+		v1     = "20261201-0123456789abcdef"
+		v2     = "20261202-0123456789abcdef"
+	)
+	in := func(id, name string) string { return manifest.UploadKey("", id, "files/"+name) }
+	m := &manifest.Manifest{UploadID: v2,
+		Chunks: []manifest.ChunkEntry{{S3Key: in(v1, "c0")}, {S3Key: in(v2, "c1")}},
+		Files: []manifest.FileEntry{{Path: "a", S3Key: in(v1, "a")}, {Path: "b", S3Key: in(v2, "b")},
+			{Path: "d", S3Key: "d"}, {Path: "in-chunk"}, {Path: "kept", S3Key: in(v1, "kept")}}}
+	at := manifest.NewObjectKeys(m, prefix)
+	goneOf := func(keys ...string) map[string]bool {
+		gone := map[string]bool{}
+		for _, k := range keys {
+			gone[at.Key(k)] = true
+		}
+		return gone
+	}
+	all := goneOf(in(v1, "c0"), in(v2, "c1"), in(v1, "a"), in(v2, "b"), "d")
+	require.Equal(t, prefix+"/"+in(v1, "a"), at.Key(in(v1, "a")))
+	keysOf := func(p *manifest.Manifest) (chunks, files []string) {
+		for _, e := range p.Chunks {
+			chunks = append(chunks, e.S3Key)
+		}
+		for _, e := range p.Files {
+			files = append(files, e.Path)
+		}
+		return chunks, files
+	}
+	tests := []struct {
+		name   string
+		gone   map[string]bool
+		chunks [][]string
+		files  [][]string
+	}{
+		{name: "each root, in the order they come, and none", gone: all,
+			chunks: [][]string{{in(v1, "c0")}, {in(v2, "c1")}, nil},
+			files:  [][]string{{"a", "in-chunk"}, {"b", "in-chunk"}, {"d", "in-chunk"}}},
+		{name: "one root", gone: goneOf(in(v1, "a"), in(v1, "c0")),
+			chunks: [][]string{{in(v1, "c0")}}, files: [][]string{{"a", "in-chunk"}}},
+		{name: "nothing deleted", gone: map[string]bool{},
+			chunks: [][]string{nil}, files: [][]string{{"in-chunk"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			parts := deletedParts(m, prefix, tt.gone)
+			require.Len(t, parts, len(tt.chunks))
+			for i, p := range parts {
+				chunks, files := keysOf(p)
+				assert.Equal(t, tt.chunks[i], chunks, "part %d's chunks", i)
+				assert.ElementsMatch(t, tt.files[i], files, "part %d's files", i)
+				assert.Equal(t, v2, p.UploadID)
+			}
+			assert.Len(t, m.Files, 5, "m is unchanged")
+		})
+	}
+}

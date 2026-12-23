@@ -769,8 +769,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   (`alias/<name>` or its alias ARN) vouches for the alias as the manifest records it, not for the key it points
   at today. Prune HEADs the data it deletes of each removed version that no
   kept version builds on, whatever its manifest records, which a planter can
-  write: a HEAD or two each, up to 16 at once, which takes `s3:GetObject` on
-  that data. One that fails, for any reason, takes the key that version's
+  write: a HEAD or two in each upload root that data is in, as a compacted
+  version names its pruned ancestors' data in theirs, up to 16 at once, which
+  takes `s3:GetObject` on that data. One that fails, for any reason, takes the key that version's
   manifest records, and neither refuses the prune nor ends it on its own;
   prune warns on stderr with how many versions it took so. **Without
   `s3:GetObject` on the data, the check reads only the manifests' records,
