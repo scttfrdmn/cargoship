@@ -40,6 +40,7 @@ type LegacyRemoveOption func(*legacyRemoval)
 
 type legacyRemoval struct {
 	kept *[]KeptLegacyManifest
+	head **s3.HeadObjectOutput
 }
 
 // KeepLegacyCopiesStoredAfter makes RemoveLegacyManifests leave in place
@@ -52,6 +53,16 @@ type legacyRemoval struct {
 // its chunks.
 func KeepLegacyCopiesStoredAfter(kept *[]KeptLegacyManifest) LegacyRemoveOption {
 	return func(o *legacyRemoval) { o.kept = kept }
+}
+
+// RecordCurrentHead makes RemoveLegacyManifests record in head its HEAD of
+// current, made before it removes anything (#2841). The restore runs once
+// the removal took current's body, when what is there shows nothing of how
+// it was stored, so a restore that stores current again as S3 reported it
+// stored then, rather than as this run would store what it writes, reads
+// it from head: set by then, as each time the HEAD succeeds.
+func RecordCurrentHead(head **s3.HeadObjectOutput) LegacyRemoveOption {
+	return func(o *legacyRemoval) { o.head = head }
 }
 
 // RemoveLegacyManifests deletes the copies of an upload's manifest that a
@@ -71,7 +82,8 @@ func KeepLegacyCopiesStoredAfter(kept *[]KeptLegacyManifest) LegacyRemoveOption 
 // (#2142): after deleting, current is read back, and if it no longer holds
 // what was written, restore stores it again.
 //
-// With KeepLegacyCopiesStoredAfter, a copy S3 stored after current is kept.
+// With KeepLegacyCopiesStoredAfter, a copy S3 stored after current is kept,
+// and with RecordCurrentHead, its HEAD of current is recorded, for restore.
 // It returns the keys it deleted.
 func RemoveLegacyManifests(ctx context.Context, c LegacyManifestAPI, bucket, prefix, uploadID, current string,
 	restore func(context.Context) error, opts ...LegacyRemoveOption) ([]string, error) {
@@ -82,6 +94,9 @@ func RemoveLegacyManifests(ctx context.Context, c LegacyManifestAPI, bucket, pre
 	head, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(current)})
 	if err != nil {
 		return nil, fmt.Errorf("check the stored manifest %s before removing its legacy copies: %w", current, err)
+	}
+	if o.head != nil {
+		*o.head = head
 	}
 	etag, size := aws.ToString(head.ETag), aws.ToInt64(head.ContentLength)
 

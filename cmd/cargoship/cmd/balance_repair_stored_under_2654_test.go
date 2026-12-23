@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -38,7 +39,9 @@ func (h head2654) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...fun
 // object a refusal (1); an object S3 reports no encryption for is refused
 // (2); and one stored as aws:kms:dsse, or with a Bucket Key, is stored so
 // (4), as is one under SSE-KMS naming no key, with its algorithm and S3's
-// default key (round 2, 2), not the key the content records.
+// default key (round 2, 2), not the key the content records. #2841, (2):
+// and of a manifest whose content records no key, which was stored as the
+// bucket stores objects by default, whatever its evidence showed.
 func TestRepairStoredUnder(t *testing.T) {
 	const (
 		recorded = "arn:aws:kms:us-east-1:111122223333:key/recorded"
@@ -67,10 +70,34 @@ func TestRepairStoredUnder(t *testing.T) {
 		want    *manifest.StoredSSE
 		asks    bool
 		wantErr string
-		unread  bool // the error is the run's (*balanceChainUnread), not a refusal
+		unread  bool   // the error is the run's (*balanceChainUnread), not a refusal
+		warns   string // what the warning says, when there is one
 	}{
-		{name: "the content records no key", m: keyed(nil)},
-		{name: "the content records no data key", m: keyed(&manifest.EncryptionMetadata{Enabled: true})},
+		// #2841, (2): as a manifest that records a key, and as before when
+		// nothing shows how it is stored. The #2847 review: never refused,
+		// as v0.54.0 never refused it, and said when stored as before.
+		{name: "the content records no key, stored under a key", m: keyed(nil), head: head2654{out: kms(other)},
+			asks: true, want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKms, KMSKeyID: other}},
+		{name: "the content records no data key, stored under a key", m: keyed(&manifest.EncryptionMetadata{Enabled: true}),
+			head: head2654{out: kms(other)}, asks: true,
+			want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKms, KMSKeyID: other}},
+		{name: "the content records no key, stored under SSE-KMS naming no key", m: keyed(nil),
+			head: head2654{out: kms("")}, asks: true, want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAwsKms}},
+		{name: "the content records no key, stored with SSE-S3", m: keyed(nil),
+			head: head2654{out: stored(types.ServerSideEncryptionAes256, "", false)}, asks: true,
+			want: &manifest.StoredSSE{Algorithm: types.ServerSideEncryptionAes256}},
+		{name: "the content records no key, stored with no encryption reported", m: keyed(nil),
+			head: head2654{out: stored("", "", false)}, asks: true,
+			warns: "S3 reports no encryption for its manifest s3://b/" + at},
+		{name: "the content records no key, stored again since the read", m: keyed(nil),
+			head: head2654{out: &s3.HeadObjectOutput{ETag: aws.String(`"e2"`), ServerSideEncryption: types.ServerSideEncryptionAwsKms,
+				SSEKMSKeyId: aws.String(other)}}, asks: true,
+			warns: "its manifest s3://b/" + at + " was stored again since balance read it"},
+		{name: "the content records no key, a HEAD that fails", m: keyed(nil), head: head2654{err: errors.New("throttled")},
+			asks: true, warns: "a HEAD of its manifest s3://b/" + at + " failed: throttled"},
+		{name: "the content records no key, a HEAD S3 refuses", m: keyed(nil),
+			head: head2654{err: &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}}, asks: true,
+			warns: "a HEAD of its manifest s3://b/" + at + " failed"},
 		{name: "a sealed manifest", m: keyed(&manifest.EncryptionMetadata{DataKMSKeyID: recorded, ManifestEncrypted: true})},
 		{name: "stored under the key it records", m: records, head: head2654{out: kms(recorded)}, asks: true},
 		{name: "stored under another key", m: records,
@@ -108,7 +135,16 @@ func TestRepairStoredUnder(t *testing.T) {
 			tc.head.asked = &asked
 			g := manifest.NewManifestStorageGuard(nil, "b", "p", "u1")
 			src := manifest.ManifestSource{Bucket: "b", Key: at, ETag: `"e1"`}
-			got, err := repairStoredUnder(context.Background(), g, tc.head, "b", tc.m, src)
+			var warned strings.Builder
+			got, err := repairStoredUnder(context.Background(), &warned, g, tc.head, "b", tc.m, src)
+			if tc.warns != "" {
+				assert.Equal(t, 1, strings.Count(warned.String(), "Warning: "), "one warning:\n%s", warned.String())
+				assert.Contains(t, warned.String(), "Warning: balance --repair stores the repair of u1 as the bucket "+
+					"stores objects by default, as before v0.55.0: its manifest records no KMS key for its data")
+				assert.Contains(t, warned.String(), tc.warns)
+			} else {
+				assert.Empty(t, warned.String(), "no warning")
+			}
 			if tc.asks {
 				assert.Equal(t, at, asked, "with no data found under a key, the manifest object is the evidence")
 			} else {

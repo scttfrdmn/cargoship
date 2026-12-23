@@ -134,7 +134,9 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 		// #2063 review round 1, L4: a stored repair marks the version, so a
 		// rerun has nothing to repair, but a pre-#1012 copy whose removal
 		// failed after the store is removed now.
-		if err := removeLegacyRepairCopies(ctx, text, s3Client, m, src, bucket, "", opt.store); err != nil {
+		// #2841, (3): this run stores nothing of m, so a restore stores it
+		// as it was stored, not as a repair this run stored would be.
+		if err := removeLegacyRepairCopies(ctx, text, s3Client, m, src, bucket, "", nil, false); err != nil {
 			return err
 		}
 	}
@@ -412,7 +414,7 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 	ctx, cancelGrace := pipeline.GraceContext(ctx)
 	defer cancelGrace()
 
-	if err := removeLegacyRepairCopies(ctx, w, s3Client, m, ours, bucket, "repaired, but ", store); err != nil {
+	if err := removeLegacyRepairCopies(ctx, w, s3Client, m, ours, bucket, "repaired, but ", store, true); err != nil {
 		return true, err
 	}
 	return true, checkRepairedManifest(ctx, s3Client, kmsClient, m, bucket, prefix, before)
@@ -425,21 +427,35 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 // calls it too, so a removal that failed after the store is done then (#2063
 // review round 1, L4). A copy S3 stored after m is kept, and it says why: a
 // release before v0.44.0 may have stored it since, as the only manifest that
-// names its chunks (#2063 review round 2, R4). lead begins each error, and
-// store says how m is stored again (balanceRepairOptions.store).
+// names its chunks (#2063 review round 2, R4). lead begins each error.
+// stored is whether this run stored m, as store says, which m is stored
+// again as then (balanceRepairOptions.store). A rerun stores nothing of it,
+// and m is stored again as S3 reported it stored before the removal
+// (#2841, (3)), SSE-S3 asked for as such: stored as store says, as a
+// repair this run stored would be, one a read trusts with no flag was stored
+// as its content records, which whoever wrote it chose, and one under its
+// data's key recording none outside KMS, which every read after refused.
 func removeLegacyRepairCopies(ctx context.Context, w io.Writer, s3Client *s3.Client, m *manifest.Manifest,
-	ours manifest.ManifestSource, bucket, lead string, store []manifest.WriteOption) error {
+	ours manifest.ManifestSource, bucket, lead string, store []manifest.WriteOption, stored bool) error {
 	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
 	// #2096 review, L2: restoring is whether m is being stored again, so a
 	// failure of that write isn't said to be one to remove the copy.
 	var restoring bool
+	var was *s3.HeadObjectOutput // how current was stored before the removal
 	restore := func(ctx context.Context) error {
 		restoring = true
-		return m.UploadToS3(ctx, s3Client, true, append([]manifest.WriteOption{manifest.IfUnchanged(ours)}, store...)...)
+		again := store
+		if !stored {
+			if was == nil {
+				return fmt.Errorf("how s3://%s/%s was stored before the removal isn't known", bucket, current)
+			}
+			again = []manifest.WriteOption{manifest.StoredUnder(reportedSSE(was))}
+		}
+		return m.UploadToS3(ctx, s3Client, true, append([]manifest.WriteOption{manifest.IfUnchanged(ours)}, again...)...)
 	}
 	var kept []pipeline.KeptLegacyManifest
 	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current, restore,
-		pipeline.KeepLegacyCopiesStoredAfter(&kept))
+		pipeline.KeepLegacyCopiesStoredAfter(&kept), pipeline.RecordCurrentHead(&was))
 	for _, key := range legacy {
 		_, _ = fmt.Fprintf(w, "🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
 	}

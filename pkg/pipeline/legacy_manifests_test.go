@@ -240,3 +240,38 @@ func TestRemoveLegacyManifests_KeepsACopyStoredAfterTheManifest(t *testing.T) {
 		})
 	}
 }
+
+// TestRemoveLegacyManifests_RecordsHowTheManifestWasStored pins #2841, (3):
+// with RecordCurrentHead, the HEAD of the current manifest made before
+// anything is removed is recorded, so the restore, which runs once the
+// removal took that manifest's body, can store it again as S3 reported it
+// stored then; asked of the object at restore time, nothing is there to
+// show it.
+func TestRemoveLegacyManifests_RecordsHowTheManifestWasStored(t *testing.T) {
+	const (
+		current = "backups/uploads/u1/manifest.json.gz"
+		legacy  = "backups//uploads/u1/manifest.json.gz"
+	)
+	f := &foldingStore{etags: map[string]string{}, bodies: map[string][]byte{}, foldBodies: true}
+	f.put(legacy, "old", []byte("the old manifest"))
+	f.put(current, "new", []byte("the repaired manifest"))
+	var head *s3.HeadObjectOutput
+	var atRestore string
+	removed, err := RemoveLegacyManifests(context.Background(), f, "b", "backups/", "u1", current,
+		func(context.Context) error {
+			if head != nil {
+				atRestore = aws.ToString(head.ETag)
+			}
+			f.put(current, "new", []byte("the repaired manifest"))
+			return nil
+		}, RecordCurrentHead(&head))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 {
+		t.Fatalf("removed = %v, want [%s]: the test needs the restore", removed, legacy)
+	}
+	if atRestore != "new" {
+		t.Errorf("the restore found the HEAD before the removal recorded as %q, want the manifest's ETag", atRestore)
+	}
+}
