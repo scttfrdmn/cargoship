@@ -2,28 +2,13 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"testing"
 	"time"
 
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
-	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
-
-// record2772 records upload V's entry at location, size bytes in objects
-// objects of STANDARD, in project p.
-func record2772(t *testing.T, location string, size, objects int64) {
-	t.Helper()
-	mgr, err := loadCostManager(context.Background())
-	require.NoError(t, err)
-	require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), "V", []cost.ClassUsage{{
-		StorageClass: cargoconfig.StorageClassStandard, SizeBytes: size, StoredBytes: size, Objects: objects, Location: location}},
-		"us-east-1", "V", "p", nil))
-}
 
 // TestBudgetReconcile_ABalanceInAnUploadCleanedBooksItsFilesOnce pins
 // #2772. V, a direct upload to x//y before v0.52.0, has its files a.txt and
@@ -47,9 +32,8 @@ func TestBudgetReconcile_ABalanceInAnUploadCleanedBooksItsFilesOnce(t *testing.T
 	}{
 		{name: "a balance's chunk beside the files", atXY: [2]int64{7, 1}, atXXY: [2]int64{30, 2},
 			want: map[string]int64{"s3://b/x/y STANDARD": 7, "s3://b/x//y STANDARD": 30}},
-		// As the issue has it. c.txt, which the entry at x//y booked too, is
-		// counted at x/y; how the cut of the entry at x//y by it is booked
-		// is #2768's, which this test leaves open.
+		// As the issue has it: c.txt, which the entry at x//y booked too, is
+		// counted at x/y, and that share of its cut is counted twice (#2768).
 		{name: "a balance's chunk and c.txt beside the files", besideTxt: true, atXY: [2]int64{5, 1}, atXXY: [2]int64{35, 3},
 			want: map[string]int64{"s3://b/x/y STANDARD": 12, "s3://b/x//y STANDARD": 30}},
 	} {
@@ -64,20 +48,19 @@ func TestBudgetReconcile_ABalanceInAnUploadCleanedBooksItsFilesOnce(t *testing.T
 				f.put("b", "x/y/uploads/V/c.txt", 5, s3types.ObjectStorageClassStandard, at)
 			}
 			storeManifest2095(t, f, ownV2136, manifestV2136())
-			record2772(t, "s3://b/x/y", tc.atXY[0], tc.atXY[1])
-			record2772(t, "s3://b/x//y", tc.atXXY[0], tc.atXXY[1])
+			record2768(t, "s3://b/x/y", tc.atXY[0], tc.atXY[1])
+			record2768(t, "s3://b/x//y", tc.atXXY[0], tc.atXXY[1])
 
 			var warned bytes.Buffer
 			out, err := reconcileRun(t, f, reconcileOptions{apply: true, project: "p", stderr: &warned})
 			require.NoError(t, err, out)
 			assert.Equal(t, tc.want, openSizes2480(t), "V's files are booked once: %s%s", out, warned.String())
 			assert.NotContains(t, warned.String(), "(#2696)", "V isn't held")
-			assert.NotContains(t, out, "\n  gone")
-			if tc.besideTxt {
-				return // #2768
-			}
-			for _, d := range []string{"object deleted", "objects deleted", "deleted besides"} {
+			for _, d := range []string{"object deleted", "objects deleted", "deleted besides", "\n  gone"} {
 				assert.NotContains(t, out, d, "nothing of V is booked deleted")
+			}
+			if tc.besideTxt {
+				assert.Contains(t, out, `counted_twice "V"`)
 			}
 		})
 	}
