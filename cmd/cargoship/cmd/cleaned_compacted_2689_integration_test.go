@@ -399,7 +399,9 @@ func TestCommands_ListTheCleanedUploadsTreeNotEachRoot(t *testing.T) {
 	}
 	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
 	require.NoError(t, err, out)
-	assert.LessOrEqual(t, lists("delete --dry-run"), 7, "a LIST of each of 63 roots")
+	// #2782 review, round 3: and one of the upload's root under the prefix
+	// cleaned, which delete lists on every path.
+	assert.LessOrEqual(t, lists("delete --dry-run"), 8, "a LIST of each of 63 roots")
 }
 
 // reads2689 is a proxy in front of the emulator that denies each listing

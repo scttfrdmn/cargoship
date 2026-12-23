@@ -743,7 +743,12 @@ v0.52.0, leaves the writer's cycles on the entry, refused again
 ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)), so remove the entry with the `docker compose exec ghostship rm …` command the error names to start a new dataset
 on purpose. Before v0.51.0 the sync uploaded a full version as a new dataset
 beside the existing one. A corrupt entry, or an expired one that can't be
-re-validated, still costs one full upload.
+re-validated, still costs one full upload. So does an entry whose view state,
+what the cache keeps of the merged view that its manifest's JSON doesn't, was
+saved by another version of CargoShip, an earlier one or a later one. That
+full upload continues the dataset the entry names. The state is the cache's
+own, not a manifest format, so a later version's state doesn't fail the sync
+([#2848](https://github.com/scttfrdmn/cargoship/issues/2848)).
 
 ::: warning An unreadable previous manifest fails the sync
 Only a prefix that holds no manifest for the source is a first sync. If a

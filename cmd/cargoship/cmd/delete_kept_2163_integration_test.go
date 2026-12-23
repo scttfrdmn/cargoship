@@ -28,6 +28,10 @@ import (
 // object beside files/, which keeps the entry held after old.jpg is removed.
 // So the record says what a reconcile needs, an empty root, not that one
 // closes the entry once old.jpg is gone, and names what else is there.
+//
+// #2782 review, round 3: the record counts that root whole, side.txt too,
+// so the entry stays open on both, and delete names both as Not deleted,
+// whose entry stays open until they are gone.
 func TestDelete_ThenReconcileClosesTheEntryOnceTheRootIsEmpty(t *testing.T) {
 	for i, tc := range []struct {
 		name string
@@ -56,16 +60,20 @@ func TestDelete_ThenReconcileClosesTheEntryOnceTheRootIsEmpty(t *testing.T) {
 			require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)
 			c := entries[0].Closes[0]
 			require.False(t, c.Whole, "old.jpg is still stored")
-			require.Equal(t, []int64{int64(len(nestedBody2163)), 1}, []int64{c.RemainingBytes, c.RemainingObjects}, "what is left is old.jpg")
-			assert.Contains(t, out, "   `cargoship budget reconcile --apply` keeps the entry open while s3://"+e.bucket+"/"+root+
-				" holds any object, and closes it once nothing is left there.\n", "the record says what a reconcile needs")
+			left := []string{nested}
+			size := int64(len(nestedBody2163))
 			if tc.side {
-				assert.Contains(t, out, "   That root also holds 1 object that the record doesn't count as this upload's",
-					"and what else holds the entry")
-				assert.Contains(t, out, "     - s3://"+e.bucket+"/"+side+"\n", "naming it")
-			} else {
-				assert.NotContains(t, out, "That root also holds")
+				left, size = append(left, side), size+int64(len("cargoship-test 2163 side\n"))
 			}
+			require.Equal(t, []int64{size, int64(len(left))}, []int64{c.RemainingBytes, c.RemainingObjects},
+				"what is left is old.jpg, and side.txt")
+			assert.Contains(t, out, fmt.Sprintf("   Not deleted:      %d object(s) under s3://%s/%s,", len(left), e.bucket, root),
+				"delete says what holds the entry")
+			assert.Contains(t, out, "this upload's budget entry stays open on them until they are gone")
+			for _, k := range left {
+				assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n", "naming it")
+			}
+			assert.NotContains(t, out, "That root also holds", "the record counts it")
 
 			held := func(why string) {
 				t.Helper()
@@ -167,6 +175,13 @@ func (e *uploadEmulator) resumedKeeping2163(t *testing.T, src, parent string, he
 // the upload out, naming the root, and the entry stays open as it is. A root
 // that holds a manifest is another upload's: the delete leaves it as it is,
 // and the record counts nothing of it.
+//
+// #2782 review, round 3: the record counts the upload's root there whole,
+// whatever manifest it, or an upload root below it, holds. So a check S3
+// denies leaves nothing out, and a root that holds a manifest counts on the
+// entry too, which errs high: what is left, old.jpg and that manifest, is
+// more than the entry measures, so no close is recorded. delete names what
+// it leaves there as Not deleted.
 func TestDelete_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testing.T) {
 	for i, tc := range []struct {
 		name   string
@@ -197,35 +212,29 @@ func TestDelete_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testi
 			assert.True(t, e.stored2126(t, nested), "old.jpg is kept: it may be another upload's")
 			entries := accrualEntryOf(t, id)
 			require.Len(t, entries, 1)
-			switch {
-			case tc.denied:
-				assert.Empty(t, entries[0].Closes, "whether old.jpg is the upload's can't be told: the entry is left as it is")
-				assert.Contains(t, out, fmt.Sprintf("The budget store doesn't record this deletion of upload %q: S3 denied a "+
-					"listing it needs to tell whether %q, which the deletion left in its root under the prefix cleaned, is "+
-					"another upload's (list s3://%s/%s: ", id, "s3://"+e.bucket+"/"+nested, e.bucket, check),
-					"and the record says so, naming the root")
-				assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
-			case tc.held:
-				assert.True(t, e.stored2126(t, parent+"/j/uploads/"+id+"/files/wp/uploads/2024/"+manifest.ManifestFileNameGZ),
-					"the manifest in old.jpg's root is left as it is")
-				require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)
-				// #2821: the resume booked old.jpg and the manifest, but the
-				// record still takes them for that upload's, by the name
-				// (sweptKept's #2165 rule), as it did when the resume didn't
-				// book them, and closes the entry whole: the follow-up the
-				// #2821 PR names.
-				assert.True(t, entries[0].Closes[0].Whole, "old.jpg is taken for that upload's")
-				assert.NotContains(t, out, "entry stays open on", "and is named as nothing of this upload's")
-			default:
+			root := parent + "/j/uploads/" + id + "/"
+			left := []string{nested}
+			if tc.held {
+				held := root + "files/wp/uploads/2024/" + manifest.ManifestFileNameGZ
+				assert.True(t, e.stored2126(t, held), "the manifest in old.jpg's root is left as it is")
+				left = append(left, held)
+				// What is left counted, old.jpg and the manifest, is more
+				// than the entry measures, the files alone, so no close is
+				// recorded, which errs high.
+				assert.Empty(t, entries[0].Closes, "%+v", entries[0].Closes)
+			} else {
 				require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)
 				c := entries[0].Closes[0]
 				assert.False(t, c.Whole, "old.jpg is still stored")
 				assert.Equal(t, []int64{int64(len(nestedBody2163)), 1}, []int64{c.RemainingBytes, c.RemainingObjects},
 					"what is left is old.jpg")
-				assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
-				assert.Contains(t, out, fmt.Sprintf("Budget store: upload %q's entry stays open on 1 object", id),
-					"the record says what it keeps the entry open on")
-				assert.Contains(t, out, "     - s3://"+e.bucket+"/"+nested+"\n", "and names it")
+			}
+			assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
+			assert.NotContains(t, out, "The budget store doesn't record this deletion", "the record lists the root itself")
+			assert.Contains(t, out, fmt.Sprintf("   Not deleted:      %d object(s) under s3://%s/%s,", len(left), e.bucket, root),
+				"delete says what it keeps the entry open on")
+			for _, k := range left {
+				assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n", "and names it")
 			}
 		})
 	}

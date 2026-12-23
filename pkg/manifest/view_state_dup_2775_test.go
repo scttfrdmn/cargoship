@@ -104,7 +104,10 @@ func TestViewState_ADuplicatesBindingIsHeldToWhatBindsIt(t *testing.T) {
 // an earlier version now, and is refused, as one this build doesn't trust,
 // so the view is read from S3 again, merged from its versions, and read
 // back from what that view saves, it reads the duplicate in its root. One
-// a later build wrote is refused as one that needs a newer cargoship.
+// a later build wrote is refused too, and #2848: not as one that needs a
+// newer cargoship, which the cache took for an entry this build can't read,
+// so a write-only writer's every cycle failed after a downgrade. A view
+// state is the cache's, read again from S3, and no format of the manifest's.
 func TestViewState_AStateOfAnEarlierBuildIsRebuilt(t *testing.T) {
 	const stored = "x/y/uploads/u/files/a.txt"
 	v2 := laterVersions2745()["a later version deleted the original"]
@@ -130,9 +133,7 @@ func TestViewState_AStateOfAnEarlierBuildIsRebuilt(t *testing.T) {
 			require.NoError(t, err)
 			err = UnmarshalViewState(back, data)
 			require.Error(t, err, "%s state was trusted", name)
-			if version != nil {
-				assert.ErrorIs(t, err, ErrNeedsNewerCargoship)
-			}
+			assert.NotErrorIs(t, err, ErrNeedsNewerCargoship, "#2848: a view state is no format of the manifest's")
 			assert.False(t, back.merged, "nothing is set")
 		})
 	}

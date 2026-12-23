@@ -128,7 +128,21 @@ func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *tes
 				out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion}, args...)...)
 				require.NoError(t, err, "%v:\n%s", args, out)
 				assert.NotContains(t, out, "Not looked at", "%v: its files are under a root the delete lists", args)
-				assert.NotContains(t, out, "Not deleted", "%v", args)
+				// #2782 review, round 3: what it keeps in the root is named
+				// as left there, on this path too. Round 5, 2: but for what
+				// a Kept line names, each file of an upload root that holds a
+				// manifest, or of one below the upload's own: the manifest
+				// the root holds, which nothing else names.
+				keptThere := 0
+				if tc.held {
+					keptThere = 1
+				}
+				if keptThere == 0 {
+					assert.NotContains(t, out, "Not deleted", "%v", args)
+				} else {
+					assert.Contains(t, out, "\n   Not deleted:      "+strconv.Itoa(keptThere)+" object(s) under s3://"+e.bucket+"/"+root+",",
+						"%v", args)
+				}
 				if tc.gone {
 					assert.Contains(t, out, "\n   Already gone:     1 data object(s) the manifest names are not in S3\n", "%v", args)
 				} else {
