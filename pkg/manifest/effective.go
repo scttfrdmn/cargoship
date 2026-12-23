@@ -646,7 +646,16 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	// defers to the newest. Such a version's merge left Dir/x beside dir,
 	// which a restore to a destination that ignores case refuses, and verify
 	// passed it once it compared an upgraded dataset exactly.
-	if foldsCase(newest) {
+	//
+	// #2834: a newest version that records nothing, too. Its view recorded
+	// nothing while it held such a version's entry, so a view over it,
+	// counting no version that keeps case, compared names without case where
+	// the view of the chain compares them exactly. A prune that compacted
+	// v1, which recorded false with cs/dir beside cs/Dir/x, and v2, written
+	// before v0.54.0, made verify fail v1's pair once v3, whose source
+	// ignores case, synced over the compaction. A view that records false is
+	// compared exactly, as one that records nothing is.
+	if !recordsKeepingCase(newest) {
 		for depth, mm := range chain {
 			if holds[depth] && recordsKeepingCase(mm) {
 				eff.SourceFoldsCase = new(bool)
