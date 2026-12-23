@@ -1311,6 +1311,52 @@ denies `s3:PutObject` unless `s3:x-amz-server-side-encryption` is `aws:kms`.
 - Enable **CloudTrail** for a KMS audit trail.
 :::
 
+## Prefixes that path.Join cleans
+
+A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or `..`
+segment, such as `s3://b/x//y`, stored its manifests under `x//y` and its files
+under the prefix as `path.Join` cleaned it, `x/y/uploads/{upload-id}/…`, where the
+uploads stored at `x/y` keep theirs ([archive layout](/reference/format/archive-layout)).
+Since v0.52.0 a version reads its own files there by its upload ID, and since
+v0.55.0 a compacted version reads there the files a prune before v0.52.0 merged
+into it, by the SHA-256 each records. Neither binds a file to the version against
+someone who may write under `x//y`:
+
+- **What is checked.** A merged file isn't read there when any upload's manifest
+  is stored at `x/y`, nor when the listing that decides it fails
+  ([#2689](https://github.com/scttfrdmn/cargoship/issues/2689)). Nothing checks a
+  version's own files there
+  ([#2738](https://github.com/scttfrdmn/cargoship/issues/2738)).
+- **What no reader can tell.** Someone who may write under `x//y/uploads/{upload-id}/`
+  can store a manifest there that claims `{upload-id}`, the ID of a direct upload
+  stored at `x/y`, and read that upload's files under `x/y/uploads/{upload-id}/` as
+  its own. `delete`, `dataset prune` and `lifecycle tag-existing` keep them while that
+  upload's manifest is in its root
+  ([#2088](https://github.com/scttfrdmn/cargoship/issues/2088) H1), so the
+  planted manifest reads them but can't remove them. Someone who can read a
+  file, or a manifest that records its SHA-256, can record that SHA-256 in a
+  manifest of their own, so the checksum binds a merged file only against someone
+  who can read neither. A file's location binds it then, as it binds every file
+  whose entry records no SHA-256.
+- **What to grant: an allow-list.** Grant `s3:PutObject` under the dataset's prefix
+  only on its canonical spelling, `x/y/*`, and only to those who may read `x/y`, with
+  no broader `s3:PutObject` grant in the bucket. The spellings that `path.Join`
+  cleans to `x/y` have no end (`x//y`, `x///y`, `x/./y`, `x/../x/y`, `./x/y`, and
+  each with a leading slash, as a release before v0.44.0 recorded `s3://b//x//y`), so
+  no list of them to deny is complete. With the allow-list, whoever can write a
+  manifest under any spelling of `x/y` may already read `x/y`.
+- **Where a deny is used instead,** as on top of a broader grant, deny `s3:PutObject`
+  in the bucket policy on patterns that cover the shapes, not the spellings: `x//*`
+  and `x/*//*` (an empty segment), `*/./*` and `*/../*` (a `.` or `..` segment),
+  `./*`, `../*` and `/*` (one at the start). In IAM a `*` matches across `/`. A deny
+  doesn't remove a manifest already stored under such a spelling: list the bucket for
+  keys with `//`, `/./` or `/../` in them, or that start with `/`, `./` or `../`. In an
+  identity policy it binds only the principals that carry it. It refuses every
+  write of those shapes, your own tools' included. The patterns starting with `x`
+  cover only that dataset, so each dataset needs its own, and a shape they don't
+  list isn't covered. So a deny gives the guarantee above only for the shapes
+  its patterns cover, and only for the principals it binds.
+
 ## What each credential can do
 
 | Identity | Can | Can't |
