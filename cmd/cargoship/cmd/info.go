@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -87,7 +88,7 @@ Examples:
 
 			// Download manifest from S3 (supports both encrypted and regular manifests)
 			if !json {
-				fmt.Printf("📥 Loading manifest: s3://%s/%s/uploads/%s/\n\n", bucket, prefix, uploadID)
+				termsafe.Printf("📥 Loading manifest: s3://%s/%s/uploads/%s/\n\n", bucket, prefix, uploadID)
 			}
 
 			// #1433: an incremental version's own manifest is its delta, so
@@ -119,18 +120,18 @@ Examples:
 			warnManifestKeys(cmd.ErrOrStderr(), notes, kerr)
 			// #1426: on stderr with --json, whose stdout is the manifest alone.
 			if note := relocatedNote(uploadID, src.RelocatedFrom) + rootedNote(uploadID, src); json {
-				_, _ = fmt.Fprint(os.Stderr, note)
+				_, _ = fmt.Fprint(termsafe.Stderr(), note)
 				// #1827: as info and list --json say it (#1713). A chain that
 				// can't be resolved doesn't fail --json, which prints the
 				// version's own manifest, as before.
-				_, _ = fmt.Fprint(os.Stderr, es.mixedRoots.warning(uploadID))
+				_, _ = fmt.Fprint(termsafe.Stderr(), es.mixedRoots.warning(uploadID))
 				if chainErr != nil {
-					_, _ = fmt.Fprintf(os.Stderr, "⚠️  %v, so whether its versions share one source root isn't checked\n", chainErr)
+					_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %v, so whether its versions share one source root isn't checked\n", chainErr)
 				}
 			} else {
-				fmt.Print(note)
+				termsafe.Print(note)
 				// #1713: a chain of two source roots, as list and restore say.
-				fmt.Print(es.mixedRoots.warning(uploadID))
+				termsafe.Print(es.mixedRoots.warning(uploadID))
 			}
 
 			// JSON output for scripting
@@ -155,40 +156,40 @@ Examples:
 						return fmt.Errorf("failed to serialize manifest as JSON: %w", err)
 					}
 				}
-				fmt.Println(string(jsonData))
+				termsafe.Println(string(jsonData))
 				return nil
 			}
 
 			// Display upload metadata
-			fmt.Printf("📦 %s\n", makeHeader("Upload Information"))
-			fmt.Printf("   Upload ID:        %s\n", m.UploadID)
-			fmt.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
+			_, _ = fmt.Fprintf(rawStdout(), "📦 %s\n", makeHeader("Upload Information"))
+			termsafe.Printf("   Upload ID:        %s\n", m.UploadID)
+			termsafe.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
 				m.CreatedAt.Format(time.RFC3339),
 				humanize.Time(m.CreatedAt))
 
 			if !m.CompletedAt.IsZero() {
 				duration := m.CompletedAt.Sub(m.CreatedAt)
-				fmt.Printf("   Completed:        %s (took %s)\n",
+				termsafe.Printf("   Completed:        %s (took %s)\n",
 					m.CompletedAt.Format(time.RFC3339),
 					duration.Round(time.Second))
 			}
 
-			fmt.Printf("   Source:           %s\n", m.SourcePath)
-			fmt.Printf("   Hostname:         %s\n", m.Hostname)
-			fmt.Printf("   Manifest Version: %s\n", m.Version)
-			fmt.Printf("   Manifest Form:    %s\n", src) // #1039
+			termsafe.Printf("   Source:           %s\n", m.SourcePath)
+			termsafe.Printf("   Hostname:         %s\n", m.Hostname)
+			termsafe.Printf("   Manifest Version: %s\n", m.Version)
+			termsafe.Printf("   Manifest Form:    %s\n", src) // #1039
 			if len(m.FormatFeatures) > 0 {
-				fmt.Printf("   Format Features:  %s\n", strings.Join(m.FormatFeatures, ", "))
+				termsafe.Printf("   Format Features:  %s\n", strings.Join(m.FormatFeatures, ", "))
 			}
-			fmt.Println()
+			termsafe.Println()
 
 			// Storage location
-			fmt.Printf("📍 %s\n", makeHeader("Storage Location"))
-			fmt.Printf("   Bucket:           %s\n", m.Bucket)
-			fmt.Printf("   Prefix:           %s\n", m.Prefix)
-			fmt.Printf("   Region:           %s\n", m.Region)
-			fmt.Printf("   S3 URL:           s3://%s/%s\n", m.Bucket, m.Prefix)
-			fmt.Println()
+			_, _ = fmt.Fprintf(rawStdout(), "📍 %s\n", makeHeader("Storage Location"))
+			termsafe.Printf("   Bucket:           %s\n", m.Bucket)
+			termsafe.Printf("   Prefix:           %s\n", m.Prefix)
+			termsafe.Printf("   Region:           %s\n", m.Region)
+			termsafe.Printf("   S3 URL:           s3://%s/%s\n", m.Bucket, m.Prefix)
+			termsafe.Println()
 
 			// File statistics
 			stats := "Dataset Statistics"
@@ -196,81 +197,81 @@ Examples:
 				printDatasetVersion(m, eff, chainErr)
 				stats = "This Version's Statistics"
 			}
-			fmt.Printf("📊 %s\n", makeHeader(stats))
-			fmt.Printf("   Total Files:      %s files\n", humanize.Comma(m.TotalFiles))
+			_, _ = fmt.Fprintf(rawStdout(), "📊 %s\n", makeHeader(stats))
+			termsafe.Printf("   Total Files:      %s files\n", humanize.Comma(m.TotalFiles))
 			if m.IsDirectUpload() {
 				printDirectInfo(m)
 				return chainErr
 			}
-			fmt.Printf("   Total Size:       %s (uncompressed)\n", humanize.Bytes(uint64(m.TotalBytes)))
+			termsafe.Printf("   Total Size:       %s (uncompressed)\n", humanize.Bytes(uint64(m.TotalBytes)))
 
 			// The compressed size of the chunks m names, as list reports it
 			// (#2679): a compacted version's shards count its own chunks only.
 			totalCompressedSize := compressedSizeOf(m, false)
-			fmt.Printf("   Compressed Size:  %s (%s)\n",
+			termsafe.Printf("   Compressed Size:  %s (%s)\n",
 				humanize.Bytes(uint64(totalCompressedSize)), compressionShareText(m))
 
 			// Space savings
 			savedBytes := m.TotalBytes - totalCompressedSize
 			if savedBytes > 0 {
 				savedPercent := (float64(savedBytes) / float64(m.TotalBytes)) * 100
-				fmt.Printf("   Space Saved:      %s (%.1f%% reduction)\n",
+				termsafe.Printf("   Space Saved:      %s (%.1f%% reduction)\n",
 					humanize.Bytes(uint64(savedBytes)),
 					savedPercent)
 			}
-			fmt.Println()
+			termsafe.Println()
 
 			// Compression settings
-			fmt.Printf("🗜️  %s\n", makeHeader("Compression"))
-			fmt.Printf("   Algorithm:        %s\n", m.CompressionType)
-			fmt.Printf("   Level:            %s\n", compressionLevelText(m))
-			fmt.Printf("   Ratio:            %s\n", compressionRatioText(m))
-			fmt.Println()
+			_, _ = fmt.Fprintf(rawStdout(), "🗜️  %s\n", makeHeader("Compression"))
+			termsafe.Printf("   Algorithm:        %s\n", m.CompressionType)
+			termsafe.Printf("   Level:            %s\n", compressionLevelText(m))
+			termsafe.Printf("   Ratio:            %s\n", compressionRatioText(m))
+			termsafe.Println()
 
 			// Shard distribution
-			fmt.Printf("🎯 %s\n", makeHeader("Shard Distribution"))
-			fmt.Printf("   Total Shards:     %d\n", m.ShardCount)
-			fmt.Printf("   Total Chunks:     %d (%.1f chunks/shard avg)\n",
+			_, _ = fmt.Fprintf(rawStdout(), "🎯 %s\n", makeHeader("Shard Distribution"))
+			termsafe.Printf("   Total Shards:     %d\n", m.ShardCount)
+			termsafe.Printf("   Total Chunks:     %d (%.1f chunks/shard avg)\n",
 				m.TotalChunks,
 				float64(m.TotalChunks)/float64(m.ShardCount))
-			fmt.Println()
+			termsafe.Println()
 
 			// Verbose: Per-shard statistics
 			if verbose {
-				fmt.Printf("📈 %s\n", makeHeader("Per-Shard Statistics"))
-				fmt.Println()
+				_, _ = fmt.Fprintf(rawStdout(), "📈 %s\n", makeHeader("Per-Shard Statistics"))
+				termsafe.Println()
 
 				for _, shard := range m.Shards {
-					fmt.Printf("   Shard %d:\n", shard.ID)
-					fmt.Printf("      Prefix:           %s\n", shard.Prefix)
-					fmt.Printf("      Chunks:           %d chunks\n", shard.ChunkCount)
-					fmt.Printf("      Files:            %s files\n", humanize.Comma(shard.FileCount))
-					fmt.Printf("      Uncompressed:     %s\n", humanize.Bytes(uint64(shard.UncompressedSize)))
-					fmt.Printf("      Compressed:       %s\n", humanize.Bytes(uint64(shard.CompressedSize)))
+					termsafe.Printf("   Shard %d:\n", shard.ID)
+					termsafe.Printf("      Prefix:           %s\n", shard.Prefix)
+					termsafe.Printf("      Chunks:           %d chunks\n", shard.ChunkCount)
+					termsafe.Printf("      Files:            %s files\n", humanize.Comma(shard.FileCount))
+					termsafe.Printf("      Uncompressed:     %s\n", humanize.Bytes(uint64(shard.UncompressedSize)))
+					termsafe.Printf("      Compressed:       %s\n", humanize.Bytes(uint64(shard.CompressedSize)))
 
 					if shard.UncompressedSize > 0 {
 						ratio := float64(shard.CompressedSize) / float64(shard.UncompressedSize)
-						fmt.Printf("      Compression:      %.1f%% of original\n", ratio*100)
+						termsafe.Printf("      Compression:      %.1f%% of original\n", ratio*100)
 					}
-					fmt.Println()
+					termsafe.Println()
 				}
 			} else {
-				fmt.Printf("   💡 Use --verbose to see per-shard statistics\n\n")
+				termsafe.Printf("   💡 Use --verbose to see per-shard statistics\n\n")
 			}
 
 			// Storage efficiency metrics
 			if m.TotalFiles > 0 {
 				avgFileSize := m.TotalBytes / m.TotalFiles
-				fmt.Printf("💾 %s\n", makeHeader("Storage Efficiency"))
-				fmt.Printf("   Avg File Size:    %s\n", humanize.Bytes(uint64(avgFileSize)))
+				_, _ = fmt.Fprintf(rawStdout(), "💾 %s\n", makeHeader("Storage Efficiency"))
+				termsafe.Printf("   Avg File Size:    %s\n", humanize.Bytes(uint64(avgFileSize)))
 
 				if m.TotalChunks > 0 {
 					avgChunkSize := totalCompressedSize / int64(m.TotalChunks)
 					filesPerChunk := m.TotalFiles / int64(m.TotalChunks)
-					fmt.Printf("   Avg Chunk Size:   %s (compressed)\n", humanize.Bytes(uint64(avgChunkSize)))
-					fmt.Printf("   Files per Chunk:  %d files\n", filesPerChunk)
+					termsafe.Printf("   Avg Chunk Size:   %s (compressed)\n", humanize.Bytes(uint64(avgChunkSize)))
+					termsafe.Printf("   Files per Chunk:  %d files\n", filesPerChunk)
 				}
-				fmt.Println()
+				termsafe.Println()
 			}
 
 			return chainErr
@@ -307,16 +308,16 @@ func manifestReadError(err error) error {
 // those said "0 B compressed" and "100.0% reduction".
 func printDirectInfo(m *manifest.Manifest) {
 	objects, stored := m.DirectObjects()
-	fmt.Printf("   Total Size:       %s\n", humanize.Bytes(uint64(m.TotalBytes)))
-	fmt.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
-	fmt.Printf("   Stored Size:      %s in %s objects (each file as it is, not compressed)\n",
+	termsafe.Printf("   Total Size:       %s\n", humanize.Bytes(uint64(m.TotalBytes)))
+	termsafe.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
+	termsafe.Printf("   Stored Size:      %s in %s objects (each file as it is, not compressed)\n",
 		humanize.Bytes(uint64(stored)), humanize.Comma(int64(objects)))
-	fmt.Println()
+	termsafe.Println()
 
 	if m.TotalFiles > 0 {
-		fmt.Printf("💾 %s\n", makeHeader("Storage Efficiency"))
-		fmt.Printf("   Avg File Size:    %s\n", humanize.Bytes(uint64(m.TotalBytes/m.TotalFiles)))
-		fmt.Println()
+		_, _ = fmt.Fprintf(rawStdout(), "💾 %s\n", makeHeader("Storage Efficiency"))
+		termsafe.Printf("   Avg File Size:    %s\n", humanize.Bytes(uint64(m.TotalBytes/m.TotalFiles)))
+		termsafe.Println()
 	}
 }
 
@@ -325,27 +326,29 @@ func printDirectInfo(m *manifest.Manifest) {
 // of it (eff, or chainErr when the chain couldn't be resolved), and what m
 // itself stores. The statistics after it are m's own.
 func printDatasetVersion(m, eff *manifest.Manifest, chainErr error) {
-	fmt.Printf("🔗 %s\n", makeHeader("Dataset Version"))
+	_, _ = fmt.Fprintf(rawStdout(), "🔗 %s\n", makeHeader("Dataset Version"))
 	if m.DatasetID != "" {
-		fmt.Printf("   Dataset:          %s\n", m.DatasetID)
+		termsafe.Printf("   Dataset:          %s\n", m.DatasetID)
 	}
-	fmt.Printf("   Version:          %s, builds on %s\n", incrementalLabel(m), m.PreviousManifestID)
+	termsafe.Printf("   Version:          %s, builds on %s\n", incrementalLabel(m), m.PreviousManifestID)
 	if chainErr != nil {
-		fmt.Printf("   Whole Dataset:    unknown: %v\n", chainErr)
+		termsafe.Printf("   Whole Dataset:    unknown: %v\n", chainErr)
 	} else {
-		fmt.Printf("   Whole Dataset:    %s files, %s (as of this version)\n",
+		termsafe.Printf("   Whole Dataset:    %s files, %s (as of this version)\n",
 			humanize.Comma(eff.TotalFiles), humanize.Bytes(uint64(eff.TotalBytes)))
 	}
-	fmt.Printf("   This Version:     %s files, %s, stored by this upload; the rest are read from earlier versions\n",
+	termsafe.Printf("   This Version:     %s files, %s, stored by this upload; the rest are read from earlier versions\n",
 		humanize.Comma(m.TotalFiles), humanize.Bytes(uint64(m.TotalBytes)))
-	fmt.Println()
+	termsafe.Println()
 }
 
 // makeHeader is title as a section header of info's and cost's output: bold
 // on a terminal, and plain text otherwise (#2217), so a file or a pipe gets no
-// ANSI escapes.
+// ANSI escapes. title is made terminal-safe first (#2815), as the bold is
+// the CLI's own escape, so a line that holds a header is written to
+// rawStdout.
 func makeHeader(title string) string {
-	return boldHeader(title, boldHeaders())
+	return boldHeader(termsafe.String(title), boldHeaders())
 }
 
 // boldHeaders reports whether makeHeader bolds: stdout is a terminal and

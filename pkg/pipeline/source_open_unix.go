@@ -19,6 +19,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/noatime"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 // openBelowRoot opens rel, a cleaned path relative to sourceDir, for reading,
@@ -334,7 +335,7 @@ type smbMounts struct {
 
 // newSMBMounts returns a run's smbMounts.
 func newSMBMounts() *smbMounts {
-	return &smbMounts{serverino: map[uint64]bool{}, mountinfo: openMountInfo, warn: os.Stderr}
+	return &smbMounts{serverino: map[uint64]bool{}, mountinfo: openMountInfo, warn: termsafe.Stderr()}
 }
 
 // openMountInfo opens the mount table of the process's mount namespace. Tests

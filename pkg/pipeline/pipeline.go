@@ -23,14 +23,16 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithy "github.com/aws/smithy-go"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	s3transport "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/observability/tracing"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
-	"go.opentelemetry.io/otel/trace"
 )
 
 func init() {
@@ -292,7 +294,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				keepListedTransferMode(ctx, config.S3Client.(*s3.Client), config, config.ResumeUploadID)
 				// #1318: count the stored files; a direct upload's partial manifest
 				// also lists the files it scanned but hadn't stored.
-				fmt.Printf("📦 Resuming upload %s (%d files, %d chunks already uploaded)\n",
+				termsafe.Printf("📦 Resuming upload %s (%d files, %d chunks already uploaded)\n",
 					config.ResumeUploadID, builder.StoredFileCount(), len(partialManifest.Chunks))
 			case isNoSuchKeyErr(downloadErr):
 				// #119: no saved progress in S3 — the run was interrupted before
@@ -301,7 +303,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				if err := refuseNamedResume(ctx, config, p.names, false); err != nil { // #2381
 					return nil, err
 				}
-				fmt.Printf("📦 No saved progress for %s in S3 — starting a fresh upload.\n", config.ResumeUploadID)
+				termsafe.Printf("📦 No saved progress for %s in S3 — starting a fresh upload.\n", config.ResumeUploadID)
 				config.UploadID = config.ResumeUploadID
 				config.ResumeMode = false
 				// #1359: an object the interrupted run's first PUT stored, which no
@@ -424,10 +426,10 @@ func localUploadState(config *PipelineConfig) *resume.UploadState {
 		keepRunProject(st, config)
 		return st
 	case err == nil:
-		fmt.Fprintf(os.Stderr, "⚠️  The local resume state of upload %s records another source or destination, so "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  The local resume state of upload %s records another source or destination, so "+
 			"this run saves a new one\n", config.ResumeUploadID)
 	case resume.StateExists(config.ResumeUploadID):
-		fmt.Fprintf(os.Stderr, "⚠️  Can't read the local resume state of upload %s (%v), so this run saves a new one\n",
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Can't read the local resume state of upload %s (%v), so this run saves a new one\n",
 			config.ResumeUploadID, err)
 	}
 	return NewUploadState(config)
@@ -959,7 +961,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 	}
 	if choice.walkErr != nil {
 		// Log warning but continue with standard path
-		fmt.Fprintf(os.Stderr, "Warning: Failed to estimate workload, using standard upload path: %v\n", choice.walkErr)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: Failed to estimate workload, using standard upload path: %v\n", choice.walkErr)
 	} else if choice.fileCount > 0 {
 		// #1438: the resume state's totals until the scan has its exact count.
 		p.setScanTotals(choice.fileCount, choice.totalSize)
@@ -1535,7 +1537,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 	if p.resumeIdx != nil {
 		manifestData, dropped = manifestData.WithoutEntries(builder.Unscanned())
 		manifestData = manifestData.WithTombstones(dropped)
-		noteDropped(os.Stderr, manifestData, dropped)
+		noteDropped(termsafe.Stderr(), manifestData, dropped)
 	}
 	// #1766: nor does it list a file the run left out: no object it names
 	// holds the file's bytes, or holds bytes read while the file changed. No
@@ -1736,7 +1738,7 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		if ok {
 			what = o.what
 		}
-		fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, %s: %s. No manifest lists it, and it may still be "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not delete s3://%s/%s, %s: %s. No manifest lists it, and it may still be "+
 			"stored and billed until you delete it; the budget counts it\n", p.config.S3Bucket, key, what, why)
 		if ok {
 			p.noteUndeletedIn(classes[key], o.total())
@@ -1900,7 +1902,7 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	p.mu.Unlock()
 	// On stderr, as an error is: it used to go to stdout. Not every caller
 	// prints result.Errors, so the line stays.
-	fmt.Fprintf(os.Stderr, "Error: the final manifest wasn't written, so the uploaded chunks can't be restored: %v\n", err)
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "Error: the final manifest wasn't written, so the uploaded chunks can't be restored: %v\n", err)
 	// #1899: every file was stored, and nothing is at the manifest's key, so
 	// the run keeps what a resume needs to write it, as a failed chunk's run
 	// does. Not under another upload's ID (storedOther): its partial manifest
@@ -1989,13 +1991,13 @@ func (p *Pipeline) keepResumeState(ctx context.Context, allStored bool) {
 	keep := p.config.EnablePartialManifest && (!p.config.CleanupOnFailure || p.resumeKeepsRecorded())
 	switch {
 	case !allStored && keep:
-		fmt.Println("Upload incomplete: the final manifest was not written, so the next run uploads the failed files again")
+		termsafe.Println("Upload incomplete: the final manifest was not written, so the next run uploads the failed files again")
 	case !allStored:
-		fmt.Println("Upload incomplete: the final manifest was not written, so the next run uploads this run's files again")
+		termsafe.Println("Upload incomplete: the final manifest was not written, so the next run uploads this run's files again")
 	case keep:
-		fmt.Println("Upload incomplete: every file was stored, but the final manifest was not written; resuming the upload writes it")
+		termsafe.Println("Upload incomplete: every file was stored, but the final manifest was not written; resuming the upload writes it")
 	default:
-		fmt.Println("Upload incomplete: every file was stored, but the final manifest was not written, so the next run uploads them again")
+		termsafe.Println("Upload incomplete: every file was stored, but the final manifest was not written, so the next run uploads them again")
 	}
 	if !keep {
 		return
@@ -2003,11 +2005,11 @@ func (p *Pipeline) keepResumeState(ctx context.Context, allStored bool) {
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
 	defer cancel()
 	if err := p.savePartialManifest(saveCtx); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to save the partial manifest for resume: %v\n", err)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: failed to save the partial manifest for resume: %v\n", err)
 	}
 	if p.config.EnableLocalState && p.uploadState != nil {
 		if err := p.saveLocalState(); err != nil {
-			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err) // #1440: not on stdout
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: failed to save the local resume state: %v\n", err) // #1440: not on stdout
 		}
 	}
 }
@@ -2105,20 +2107,20 @@ func (p *Pipeline) saveInterruptedState(ctx context.Context) {
 	partial, local := false, false
 	if p.config.EnablePartialManifest && p.manifestBuilder != nil && p.config.UseRealS3 {
 		if err := p.savePartialManifest(saveCtx); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to save the partial manifest for resume: %v\n", err)
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: failed to save the partial manifest for resume: %v\n", err)
 		} else {
 			partial = true
 		}
 	}
 	if p.config.EnableLocalState && p.uploadState != nil {
 		if err := p.saveLocalState(); err != nil {
-			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err) // #1440: not on stdout
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: failed to save the local resume state: %v\n", err) // #1440: not on stdout
 		} else {
 			local = true
 		}
 	}
 	if msg := interruptedMessage(p.config.UploadID, partial, local); msg != "" {
-		fmt.Print(msg)
+		termsafe.Print(msg)
 	}
 }
 
@@ -2218,12 +2220,12 @@ func (p *Pipeline) periodicSave(ctx context.Context) {
 	switch {
 	case err == nil:
 	case errors.Is(context.Cause(saveCtx), errSaveAbandoned):
-		fmt.Fprintf(os.Stderr, "Warning: the partial-manifest save in flight at the interrupt was abandoned after %s: S3 may still "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: the partial-manifest save in flight at the interrupt was abandoned after %s: S3 may still "+
 			"store it after the interrupt's own save, so the partial manifest may record fewer files than were stored, "+
 			"and a resume may upload those again\n", bound)
 	default:
 		// Log warning but don't fail the upload
-		fmt.Fprintf(os.Stderr, "Warning: Failed to save partial manifest: %v\n", err)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: Failed to save partial manifest: %v\n", err)
 	}
 }
 
@@ -2361,7 +2363,7 @@ func (p *Pipeline) saveLocalStatePeriodically(ctx context.Context) {
 		}
 		if err := p.saveLocalState(); err != nil {
 			// Log warning but don't fail the upload. #1440: on stderr, not stdout.
-			fmt.Fprintf(os.Stderr, "⚠️  Warning: failed to save the local resume state: %v\n", err)
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: failed to save the local resume state: %v\n", err)
 		}
 	}
 }
@@ -2554,9 +2556,9 @@ func (p *Pipeline) deleteLocalState() {
 		// Log but don't fail - state cleanup is not critical. #1438: mark it
 		// completed, so nothing offers to resume it and `resume clean
 		// --completed` removes it.
-		fmt.Fprintf(os.Stderr, "Warning: Failed to delete local state for %s: %v\n", uploadID, err)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: Failed to delete local state for %s: %v\n", uploadID, err)
 		if merr := resume.MarkCompleted(uploadID); merr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: Failed to mark local state for %s completed: %v\n", uploadID, merr)
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: Failed to mark local state for %s completed: %v\n", uploadID, merr)
 		}
 	}
 }
@@ -2588,7 +2590,7 @@ func (p *Pipeline) deletePartialManifest(ctx context.Context) {
 		})
 		if err != nil {
 			// Log warning but don't fail - partial manifest cleanup is non-critical
-			fmt.Fprintf(os.Stderr, "Warning: Failed to delete partial manifest: %v\n", err)
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: Failed to delete partial manifest: %v\n", err)
 		}
 	}
 }
@@ -2933,10 +2935,10 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	}
 
 	if kept > 0 {
-		fmt.Printf("\nKeeping the %d chunks this resumed run stored: the partial manifest records them for the next --resume\n", kept)
+		termsafe.Printf("\nKeeping the %d chunks this resumed run stored: the partial manifest records them for the next --resume\n", kept)
 	}
 	if keptFiles > 0 {
-		fmt.Printf("\nKeeping the %d files this resumed run stored: the partial manifest records them for the next --resume\n", keptFiles)
+		termsafe.Printf("\nKeeping the %d files this resumed run stored: the partial manifest records them for the next --resume\n", keptFiles)
 	}
 
 	if len(keys) == 0 {
@@ -2944,9 +2946,9 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	}
 
 	if files > 0 {
-		fmt.Printf("\n🧹 Cleaning up %d stored files...\n", files)
+		termsafe.Printf("\n🧹 Cleaning up %d stored files...\n", files)
 	} else {
-		fmt.Printf("\n🧹 Cleaning up %d partial chunks...\n", len(keys))
+		termsafe.Printf("\n🧹 Cleaning up %d partial chunks...\n", len(keys))
 	}
 
 	// Add partial manifest to cleanup list
@@ -2982,7 +2984,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		if err != nil {
 			// Best effort: the other batches are still tried.
 			err = manifest.DeleteCause(err)
-			fmt.Fprintf(os.Stderr, "⚠️  Could not delete %d objects: %v. They may still be stored and billed, with no "+
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not delete %d objects: %v. They may still be stored and billed, with no "+
 				"manifest to find them by\n", len(batch), err)
 			code := "RequestFailed"
 			var apiErr smithy.APIError
@@ -3007,7 +3009,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		// gone.
 		for _, e := range manifest.Unconfirmed(batch, done, failed) {
 			f := CleanupFailure{Key: aws.ToString(e.Key), Code: aws.ToString(e.Code), Message: aws.ToString(e.Message)}
-			fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s: %s: %s. It may still be stored and billed, with no manifest "+
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not delete s3://%s/%s: %s: %s. It may still be stored and billed, with no manifest "+
 				"to find it by\n", p.config.S3Bucket, f.Key, f.Code, f.Message)
 			incomplete.Failed = append(incomplete.Failed, f)
 			if !held(f.Key) {
@@ -3018,10 +3020,10 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	}
 
 	if len(incomplete.Failed) == 0 {
-		fmt.Printf("✅ Cleanup complete: %d objects deleted\n", incomplete.Deleted)
+		termsafe.Printf("✅ Cleanup complete: %d objects deleted\n", incomplete.Deleted)
 		return nil
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  Cleanup incomplete: %s\n", incomplete.summary())
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Cleanup incomplete: %s\n", incomplete.summary())
 	return incomplete
 }
 

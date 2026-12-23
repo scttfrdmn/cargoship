@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
 
@@ -363,7 +364,7 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 		if err != nil {
 			return fmt.Errorf("failed to marshal JSON: %w", err)
 		}
-		fmt.Println(string(data))
+		termsafe.Println(string(data))
 		return nil
 	}
 
@@ -372,67 +373,67 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 	if isDVCProject(projectID) {
 		dvcNote = " [DVC Operations]"
 	}
-	fmt.Printf("Budget Status for Project: %s%s\n\n", projectID, dvcNote)
+	termsafe.Printf("Budget Status for Project: %s%s\n\n", projectID, dvcNote)
 
 	// #1247: the recorded totals are cumulative, as the volume quota is
 	// enforced on them; the cost budget is enforced on its window (#1475).
 	if status.PeriodStart != "" {
-		fmt.Println(historyLine(status.PeriodStart, status.DaysElapsed))
+		termsafe.Println(historyLine(status.PeriodStart, status.DaysElapsed))
 	} else {
-		fmt.Println("History: nothing recorded yet. The volume quota and the figures below are cumulative; the cost budget is enforced on its window.")
+		termsafe.Println("History: nothing recorded yet. The volume quota and the figures below are cumulative; the cost budget is enforced on its window.")
 	}
 	// #1474: the window, and what accrued in it.
 	if status.Window != nil {
-		fmt.Println(windowStatusLine(status, projectMonthHint(projectID)))
+		termsafe.Println(windowStatusLine(status, projectMonthHint(projectID)))
 	}
-	fmt.Println()
+	termsafe.Println()
 
 	// Cost budget section
-	fmt.Println("=== Cost Budget ===")
+	termsafe.Println("=== Cost Budget ===")
 	if status.MaxBudget > 0 {
-		fmt.Printf("  Maximum Budget:    $%.2f\n", status.MaxBudget)
-		fmt.Printf("  Current Spending:  $%.2f%s\n", status.CurrentSpend, newListNetView(contractConfigured(), 2, status.CurrentSpendListNet).note(status.CurrentSpendListNet))
-		fmt.Printf("  Remaining:         $%.2f\n", status.BudgetRemaining)
-		fmt.Printf("  Usage:             %.1f%%\n", status.BudgetUsed*100)
-		fmt.Printf("  Daily Burn Rate:   $%.2f/day\n", status.DailyBurnRate)
-		fmt.Printf("  Projected in %dd:  $%.2f\n", status.ProjectionDays, status.ProjectedEOPSpend)
+		termsafe.Printf("  Maximum Budget:    $%.2f\n", status.MaxBudget)
+		termsafe.Printf("  Current Spending:  $%.2f%s\n", status.CurrentSpend, newListNetView(contractConfigured(), 2, status.CurrentSpendListNet).note(status.CurrentSpendListNet))
+		termsafe.Printf("  Remaining:         $%.2f\n", status.BudgetRemaining)
+		termsafe.Printf("  Usage:             %.1f%%\n", status.BudgetUsed*100)
+		termsafe.Printf("  Daily Burn Rate:   $%.2f/day\n", status.DailyBurnRate)
+		termsafe.Printf("  Projected in %dd:  $%.2f\n", status.ProjectionDays, status.ProjectedEOPSpend)
 
 		if status.OverBudget {
-			fmt.Println("  Status:            ⚠️  OVER BUDGET")
+			termsafe.Println("  Status:            ⚠️  OVER BUDGET")
 		} else if status.AlertTriggered {
-			fmt.Println("  Status:            ⚠️  ALERT TRIGGERED")
+			termsafe.Println("  Status:            ⚠️  ALERT TRIGGERED")
 		} else if status.WillExceedBudget {
-			fmt.Println("  Status:            ⚠️  WILL EXCEED")
+			termsafe.Println("  Status:            ⚠️  WILL EXCEED")
 		} else {
-			fmt.Println("  Status:            ✅ OK")
+			termsafe.Println("  Status:            ✅ OK")
 		}
 	} else {
-		fmt.Println("  No cost budget set (unlimited)")
+		termsafe.Println("  No cost budget set (unlimited)")
 	}
 
-	fmt.Println()
+	termsafe.Println()
 
 	// Volume quota section
-	fmt.Println("=== Volume Quota ===")
+	termsafe.Println("=== Volume Quota ===")
 	if status.MaxVolumeGB > 0 {
-		fmt.Printf("  Maximum Volume:    %.2f GB\n", status.MaxVolumeGB)
-		fmt.Printf("  Current Volume:    %.2f GB\n", status.CurrentVolumeGB)
-		fmt.Printf("  Remaining:         %.2f GB\n", status.VolumeRemaining)
-		fmt.Printf("  Usage:             %.1f%%\n", status.VolumeUsed*100)
-		fmt.Printf("  Daily Rate:        %.2f GB/day\n", status.DailyVolumeBurnRate)
-		fmt.Printf("  Projected in %dd:  %.2f GB\n", status.ProjectionDays, status.ProjectedEOPVolume)
+		termsafe.Printf("  Maximum Volume:    %.2f GB\n", status.MaxVolumeGB)
+		termsafe.Printf("  Current Volume:    %.2f GB\n", status.CurrentVolumeGB)
+		termsafe.Printf("  Remaining:         %.2f GB\n", status.VolumeRemaining)
+		termsafe.Printf("  Usage:             %.1f%%\n", status.VolumeUsed*100)
+		termsafe.Printf("  Daily Rate:        %.2f GB/day\n", status.DailyVolumeBurnRate)
+		termsafe.Printf("  Projected in %dd:  %.2f GB\n", status.ProjectionDays, status.ProjectedEOPVolume)
 
 		if status.OverVolume {
-			fmt.Println("  Status:            ⚠️  OVER QUOTA")
+			termsafe.Println("  Status:            ⚠️  OVER QUOTA")
 		} else if status.VolumeAlertTriggered {
-			fmt.Println("  Status:            ⚠️  ALERT TRIGGERED")
+			termsafe.Println("  Status:            ⚠️  ALERT TRIGGERED")
 		} else if status.WillExceedVolume {
-			fmt.Println("  Status:            ⚠️  WILL EXCEED")
+			termsafe.Println("  Status:            ⚠️  WILL EXCEED")
 		} else {
-			fmt.Println("  Status:            ✅ OK")
+			termsafe.Println("  Status:            ✅ OK")
 		}
 	} else {
-		fmt.Println("  No volume quota set (unlimited)")
+		termsafe.Println("  No volume quota set (unlimited)")
 	}
 
 	return nil
@@ -508,14 +509,14 @@ func runBudgetSet(ctx context.Context, store, projectID string, u cost.BudgetLim
 		return fmt.Errorf("failed to set project budget: %w", err)
 	}
 
-	fmt.Printf("✅ Budget set for project: %s\n", projectID)
+	termsafe.Printf("✅ Budget set for project: %s\n", projectID)
 	printBudgetLimits(b.MaxBudget, b.MaxVolumeGB, b.AlertThreshold, b.VolumeAlertThreshold)
 	// #1474: the window it applied (P2).
 	if status, err := manager.GetProjectBudgetStatus(projectID); err == nil {
 		printWindowApplied(status, projectMonthHint(projectID))
 	}
 	if len(dropped) > 0 {
-		fmt.Printf("   Dropped:          the stored period's %s (a lifetime window is stored as no period)\n",
+		termsafe.Printf("   Dropped:          the stored period's %s (a lifetime window is stored as no period)\n",
 			strings.Join(dropped, " and "))
 	}
 	return nil
@@ -534,7 +535,7 @@ func runGlobalBudgetSet(cmd *cobra.Command, store string, u cost.BudgetLimitsUpd
 		return globalSetError(cmd, manager, err)
 	}
 
-	fmt.Println("✅ Global (org/team-wide) budget set")
+	termsafe.Println("✅ Global (org/team-wide) budget set")
 	printBudgetLimits(g.MaxBudget, g.MaxVolumeGB, g.AlertThreshold, g.VolumeAlertThreshold)
 	printWindowApplied(manager.GetGlobalTeamBudgetStatus(), globalMonthHint)
 	return nil
@@ -543,14 +544,14 @@ func runGlobalBudgetSet(cmd *cobra.Command, store string, u cost.BudgetLimitsUpd
 // printBudgetLimits prints the limits a `budget set` left in place.
 func printBudgetLimits(costBudget, volumeQuota, costAlert, volumeAlert float64) {
 	if costBudget > 0 {
-		fmt.Printf("   Cost Budget:      $%.2f (alert at %.0f%%)\n", costBudget, costAlert*100)
+		termsafe.Printf("   Cost Budget:      $%.2f (alert at %.0f%%)\n", costBudget, costAlert*100)
 	} else {
-		fmt.Println("   Cost Budget:      unlimited")
+		termsafe.Println("   Cost Budget:      unlimited")
 	}
 	if volumeQuota > 0 {
-		fmt.Printf("   Volume Quota:     %.2f GB (alert at %.0f%%)\n", volumeQuota, volumeAlert*100)
+		termsafe.Printf("   Volume Quota:     %.2f GB (alert at %.0f%%)\n", volumeQuota, volumeAlert*100)
 	} else {
-		fmt.Println("   Volume Quota:     unlimited")
+		termsafe.Println("   Volume Quota:     unlimited")
 	}
 }
 
@@ -570,39 +571,39 @@ func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, js
 		if err != nil {
 			return fmt.Errorf("failed to marshal status: %w", err)
 		}
-		fmt.Println(string(data))
+		termsafe.Println(string(data))
 		return nil
 	}
 
-	fmt.Printf("📊 Global (org/team-wide) Budget Status\n\n")
+	termsafe.Printf("📊 Global (org/team-wide) Budget Status\n\n")
 	// #1474: the window, and what accrued in it.
 	if status.Window != nil {
-		fmt.Println(windowStatusLine(status, globalMonthHint))
-		fmt.Println()
+		termsafe.Println(windowStatusLine(status, globalMonthHint))
+		termsafe.Println()
 	}
-	fmt.Println("=== Cost Budget ===")
+	termsafe.Println("=== Cost Budget ===")
 	if status.MaxBudget > 0 {
-		fmt.Printf("  Maximum Budget:    $%.2f\n", status.MaxBudget)
-		fmt.Printf("  Current Spending:  $%.2f%s\n", status.CurrentSpend, newListNetView(contractConfigured(), 2, status.CurrentSpendListNet).note(status.CurrentSpendListNet))
-		fmt.Printf("  Remaining:         $%.2f\n", status.BudgetRemaining)
-		fmt.Printf("  Usage:             %.1f%%\n", status.BudgetUsed*100)
-		fmt.Println("  Status:            " + ceilingStatus(status.OverBudget, status.AlertTriggered, "OVER BUDGET"))
+		termsafe.Printf("  Maximum Budget:    $%.2f\n", status.MaxBudget)
+		termsafe.Printf("  Current Spending:  $%.2f%s\n", status.CurrentSpend, newListNetView(contractConfigured(), 2, status.CurrentSpendListNet).note(status.CurrentSpendListNet))
+		termsafe.Printf("  Remaining:         $%.2f\n", status.BudgetRemaining)
+		termsafe.Printf("  Usage:             %.1f%%\n", status.BudgetUsed*100)
+		termsafe.Println("  Status:            " + ceilingStatus(status.OverBudget, status.AlertTriggered, "OVER BUDGET"))
 	} else {
-		fmt.Println("  No global cost budget set (unlimited)")
+		termsafe.Println("  No global cost budget set (unlimited)")
 	}
 
 	// #1211: the volume ceiling, which the gate enforces and the JSON reports
 	// (#1079), was missing from the text.
-	fmt.Println()
-	fmt.Println("=== Volume Ceiling ===")
+	termsafe.Println()
+	termsafe.Println("=== Volume Ceiling ===")
 	if status.MaxVolumeGB > 0 {
-		fmt.Printf("  Maximum Volume:    %.2f GB\n", status.MaxVolumeGB)
-		fmt.Printf("  Current Volume:    %.2f GB\n", status.CurrentVolumeGB)
-		fmt.Printf("  Remaining:         %.2f GB\n", status.VolumeRemaining)
-		fmt.Printf("  Usage:             %.1f%%\n", status.VolumeUsed*100)
-		fmt.Println("  Status:            " + ceilingStatus(status.OverVolume, status.VolumeAlertTriggered, "OVER CEILING"))
+		termsafe.Printf("  Maximum Volume:    %.2f GB\n", status.MaxVolumeGB)
+		termsafe.Printf("  Current Volume:    %.2f GB\n", status.CurrentVolumeGB)
+		termsafe.Printf("  Remaining:         %.2f GB\n", status.VolumeRemaining)
+		termsafe.Printf("  Usage:             %.1f%%\n", status.VolumeUsed*100)
+		termsafe.Println("  Status:            " + ceilingStatus(status.OverVolume, status.VolumeAlertTriggered, "OVER CEILING"))
 	} else {
-		fmt.Println("  No global volume ceiling set (unlimited)")
+		termsafe.Println("  No global volume ceiling set (unlimited)")
 	}
 	return nil
 }
@@ -635,17 +636,17 @@ func runBudgetList(ctx context.Context, warn io.Writer, store string, jsonOutput
 		if err != nil {
 			return fmt.Errorf("failed to marshal JSON: %w", err)
 		}
-		fmt.Println(string(data))
+		termsafe.Println(string(data))
 		return nil
 	}
 
 	// Format output
 	if len(budgets) == 0 {
-		fmt.Println("No project budgets configured")
+		termsafe.Println("No project budgets configured")
 		return nil
 	}
 
-	fmt.Printf("Project Budgets (%d total)\n\n", len(budgets))
+	termsafe.Printf("Project Budgets (%d total)\n\n", len(budgets))
 
 	hasDVC := false
 	hasNonDVC := false
@@ -657,38 +658,38 @@ func runBudgetList(ctx context.Context, warn io.Writer, store string, jsonOutput
 		}
 	}
 	if hasDVC && hasNonDVC {
-		fmt.Println("=== DVC Projects ===")
+		termsafe.Println("=== DVC Projects ===")
 	}
 	inDVCSection := hasDVC && hasNonDVC
 
 	for i, budget := range budgets {
 		if inDVCSection && i > 0 && !isDVCProject(budgets[i-1].ProjectID) && isDVCProject(budget.ProjectID) {
-			fmt.Println("=== DVC Projects ===")
+			termsafe.Println("=== DVC Projects ===")
 		}
 		if inDVCSection && i > 0 && isDVCProject(budgets[i-1].ProjectID) && !isDVCProject(budget.ProjectID) {
-			fmt.Println("=== Direct Upload Projects ===")
+			termsafe.Println("=== Direct Upload Projects ===")
 		}
 
 		dvcLabel := ""
 		if isDVCProject(budget.ProjectID) {
 			dvcLabel = " [DVC]"
 		}
-		fmt.Printf("Project: %s%s\n", budget.ProjectID, dvcLabel)
+		termsafe.Printf("Project: %s%s\n", budget.ProjectID, dvcLabel)
 		if budget.MaxBudget > 0 {
-			fmt.Printf("  Cost Budget:    $%.2f\n", budget.MaxBudget)
+			termsafe.Printf("  Cost Budget:    $%.2f\n", budget.MaxBudget)
 		} else {
-			fmt.Println("  Cost Budget:    unlimited")
+			termsafe.Println("  Cost Budget:    unlimited")
 		}
 		if budget.MaxVolumeGB > 0 {
-			fmt.Printf("  Volume Quota:   %.2f GB\n", budget.MaxVolumeGB)
+			termsafe.Printf("  Volume Quota:   %.2f GB\n", budget.MaxVolumeGB)
 		} else {
-			fmt.Println("  Volume Quota:   unlimited")
+			termsafe.Println("  Volume Quota:   unlimited")
 		}
 		// #1474: the window, on every budget's lines (delta 3).
 		if status, err := manager.GetProjectBudgetStatus(budget.ProjectID); err == nil && status.Window != nil {
-			fmt.Printf("  Window:         %s\n", windowDescription(status.Window, projectMonthHint(budget.ProjectID)))
+			termsafe.Printf("  Window:         %s\n", windowDescription(status.Window, projectMonthHint(budget.ProjectID)))
 		}
-		fmt.Println()
+		termsafe.Println()
 	}
 
 	return nil
@@ -707,8 +708,8 @@ func runBudgetRemove(ctx context.Context, store, projectID string) error {
 		return fmt.Errorf("failed to remove project budget: %w", err)
 	}
 
-	fmt.Printf("✅ Budget removed for project: %s\n", projectID)
-	fmt.Println("   Project will now use global budget and quota settings")
+	termsafe.Printf("✅ Budget removed for project: %s\n", projectID)
+	termsafe.Println("   Project will now use global budget and quota settings")
 
 	return nil
 }

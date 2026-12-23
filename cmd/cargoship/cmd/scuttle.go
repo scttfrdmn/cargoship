@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -161,7 +162,7 @@ Examples:
 			prefix = scuttlePrefix(prefix) // #920: whole path segments only
 
 			// List all objects to delete
-			fmt.Printf("🔍 Scanning S3 bucket: s3://%s/%s\n", bucket, prefix)
+			termsafe.Printf("🔍 Scanning S3 bucket: s3://%s/%s\n", bucket, prefix)
 
 			var allObjects []types.Object
 			var totalSize int64
@@ -189,7 +190,7 @@ Examples:
 			}
 
 			if len(allObjects) == 0 {
-				fmt.Println("✅ No objects found to delete")
+				termsafe.Println("✅ No objects found to delete")
 				return nil
 			}
 			// #2135: what a direct upload before #2052 stored under the
@@ -220,41 +221,41 @@ Examples:
 			}
 
 			// Show what will be deleted
-			fmt.Printf("\n🚨 NUCLEAR DELETION WARNING 🚨\n\n")
-			fmt.Printf("   Bucket:           %s\n", bucket)
+			termsafe.Printf("\n🚨 NUCLEAR DELETION WARNING 🚨\n\n")
+			termsafe.Printf("   Bucket:           %s\n", bucket)
 			if prefix != "" {
-				fmt.Printf("   Prefix:           %s\n", prefix)
+				termsafe.Printf("   Prefix:           %s\n", prefix)
 			} else {
-				fmt.Printf("   Prefix:           (ALL OBJECTS IN BUCKET)\n")
+				termsafe.Printf("   Prefix:           (ALL OBJECTS IN BUCKET)\n")
 			}
-			fmt.Printf("   Region:           %s\n", cargoconfig.ClientBucketRegion(s3Client, bucket))
-			fmt.Printf("   Objects:          %s objects\n", humanize.Comma(int64(len(allObjects))))
-			fmt.Printf("   Total Size:       %s\n", humanize.Bytes(uint64(totalSize)))
-			fmt.Println()
+			termsafe.Printf("   Region:           %s\n", cargoconfig.ClientBucketRegion(s3Client, bucket))
+			termsafe.Printf("   Objects:          %s objects\n", humanize.Comma(int64(len(allObjects))))
+			termsafe.Printf("   Total Size:       %s\n", humanize.Bytes(uint64(totalSize)))
+			termsafe.Println()
 
 			// Show sample of what will be deleted
-			fmt.Println("📋 Sample of objects to be deleted:")
+			termsafe.Println("📋 Sample of objects to be deleted:")
 			sampleSize := 10
 			if len(allObjects) < sampleSize {
 				sampleSize = len(allObjects)
 			}
 			for i := 0; i < sampleSize; i++ {
 				obj := allObjects[i]
-				fmt.Printf("   - %s (%s)\n",
+				termsafe.Printf("   - %s (%s)\n",
 					aws.ToString(obj.Key),
 					humanize.Bytes(uint64(aws.ToInt64(obj.Size))))
 			}
 			if len(allObjects) > sampleSize {
-				fmt.Printf("   ... and %s more objects\n", humanize.Comma(int64(len(allObjects)-sampleSize)))
+				termsafe.Printf("   ... and %s more objects\n", humanize.Comma(int64(len(allObjects)-sampleSize)))
 			}
-			fmt.Println()
-			printKeptCleaned(os.Stdout, bucket, kept, budgetStoreExists())
-			printKeptRooted(os.Stdout, bucket, rootedKept, budgetStoreExists())
+			termsafe.Println()
+			printKeptCleaned(termsafe.Stdout(), bucket, kept, budgetStoreExists())
+			printKeptRooted(termsafe.Stdout(), bucket, rootedKept, budgetStoreExists())
 			left := leftStoredLine(kept, rootedKept...)
 
 			// Dry run - just show what would be deleted
 			if dryRun {
-				fmt.Printf("🔍 Dry run - would delete %s objects (%s)\n",
+				termsafe.Printf("🔍 Dry run - would delete %s objects (%s)\n",
 					humanize.Comma(int64(len(allObjects))),
 					humanize.Bytes(uint64(totalSize)))
 				return nil
@@ -265,55 +266,55 @@ Examples:
 				reader := bufio.NewReader(os.Stdin)
 
 				// Confirmation 1: Bucket name
-				fmt.Printf("⚠️  CONFIRMATION 1/3: Type the bucket name to confirm: ")
+				termsafe.Printf("⚠️  CONFIRMATION 1/3: Type the bucket name to confirm: ")
 				response1, err := reader.ReadString('\n')
 				if err != nil {
 					return fmt.Errorf("failed to read confirmation: %w", err)
 				}
 				if strings.TrimSpace(response1) != bucket {
-					fmt.Println("❌ Bucket name mismatch. Scuttle cancelled.")
+					termsafe.Println("❌ Bucket name mismatch. Scuttle cancelled.")
 					return ErrSilent // #1464: nothing deleted, so not exit 0
 				}
 
 				// Confirmation 2: SCUTTLE
-				fmt.Printf("⚠️  CONFIRMATION 2/3: Type 'SCUTTLE' (all caps) to confirm: ")
+				termsafe.Printf("⚠️  CONFIRMATION 2/3: Type 'SCUTTLE' (all caps) to confirm: ")
 				response2, err := reader.ReadString('\n')
 				if err != nil {
 					return fmt.Errorf("failed to read confirmation: %w", err)
 				}
 				if strings.TrimSpace(response2) != "SCUTTLE" {
-					fmt.Println("❌ Confirmation failed. Scuttle cancelled.")
+					termsafe.Println("❌ Confirmation failed. Scuttle cancelled.")
 					return ErrSilent
 				}
 
 				// Confirmation 3: Final warning
-				fmt.Printf("\n⚠️  FINAL WARNING: You are about to PERMANENTLY DELETE:\n")
-				fmt.Printf("   - %s objects\n", humanize.Comma(int64(len(allObjects))))
-				fmt.Printf("   - %s of data\n", humanize.Bytes(uint64(totalSize)))
-				fmt.Printf("   - From bucket: %s\n", bucket)
+				termsafe.Printf("\n⚠️  FINAL WARNING: You are about to PERMANENTLY DELETE:\n")
+				termsafe.Printf("   - %s objects\n", humanize.Comma(int64(len(allObjects))))
+				termsafe.Printf("   - %s of data\n", humanize.Bytes(uint64(totalSize)))
+				termsafe.Printf("   - From bucket: %s\n", bucket)
 				if prefix != "" {
-					fmt.Printf("   - Under prefix: %s\n", prefix)
+					termsafe.Printf("   - Under prefix: %s\n", prefix)
 				}
 				if left != "" {
-					fmt.Printf("   - Not deleted, outside the prefix: %s\n", left)
+					termsafe.Printf("   - Not deleted, outside the prefix: %s\n", left)
 				}
-				fmt.Printf("\n   This operation is IRREVERSIBLE.\n")
-				fmt.Printf("   All data will be PERMANENTLY DESTROYED.\n\n")
-				fmt.Printf("⚠️  CONFIRMATION 3/3: Type 'yes' to proceed: ")
+				termsafe.Printf("\n   This operation is IRREVERSIBLE.\n")
+				termsafe.Printf("   All data will be PERMANENTLY DESTROYED.\n\n")
+				termsafe.Printf("⚠️  CONFIRMATION 3/3: Type 'yes' to proceed: ")
 
 				response3, err := reader.ReadString('\n')
 				if err != nil {
 					return fmt.Errorf("failed to read confirmation: %w", err)
 				}
 				if strings.TrimSpace(strings.ToLower(response3)) != "yes" {
-					fmt.Println("❌ Final confirmation failed. Scuttle cancelled.")
+					termsafe.Println("❌ Final confirmation failed. Scuttle cancelled.")
 					return ErrSilent
 				}
 			}
 
 			// Delete all objects
-			fmt.Printf("\n🗑️  Scuttling %s objects...\n", humanize.Comma(int64(len(allObjects))))
-			fmt.Println("   This may take a while...")
+			termsafe.Printf("\n🗑️  Scuttling %s objects...\n", humanize.Comma(int64(len(allObjects))))
+			termsafe.Println("   This may take a while...")
 			startTime := time.Now()
 
 			// #1473: what S3 confirms deleted closes the accrual entries of
@@ -333,7 +334,7 @@ Examples:
 				rec = listBeforeSweep(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, cost.CloseScuttle, before, swept)
 			}
 			var confirmed []string
-			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
+			defer func() { rec.record(ctx, termsafe.Stdout(), cmd.ErrOrStderr(), confirmed) }()
 
 			// #2037: each key's result is asked for, as delete's are (#2035,
 			// deleteKeyBatches): a key counts as deleted only when the answer
@@ -359,7 +360,7 @@ Examples:
 				}
 				done, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
 				if err != nil {
-					fmt.Printf("⚠️  Error deleting batch %d-%d: %v\n", i, end, manifest.DeleteCause(err))
+					termsafe.Printf("⚠️  Error deleting batch %d-%d: %v\n", i, end, manifest.DeleteCause(err))
 					errorCount += len(keys)
 					continue
 				}
@@ -375,7 +376,7 @@ Examples:
 				errorCount += len(left)
 				for _, e := range left {
 					if shown < 10 { // Only show the first few errors to avoid spam
-						fmt.Printf("   ⚠️  Error: %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
+						termsafe.Printf("   ⚠️  Error: %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
 					}
 					shown++
 				}
@@ -383,7 +384,7 @@ Examples:
 				// Progress update every 5000 objects
 				if deletedCount%5000 == 0 || end == len(allObjects) {
 					percent := float64(deletedCount) / float64(len(allObjects)) * 100
-					fmt.Printf("   Deleted %s/%s objects (%.1f%%)...\n",
+					termsafe.Printf("   Deleted %s/%s objects (%.1f%%)...\n",
 						humanize.Comma(int64(deletedCount)),
 						humanize.Comma(int64(len(allObjects))),
 						percent)
@@ -394,26 +395,26 @@ Examples:
 
 			// #1029: keys S3 refused used to end in "Scuttle complete!" and exit 0.
 			if errorCount > 0 {
-				fmt.Printf("\n⚠️  Scuttle incomplete!\n")
+				termsafe.Printf("\n⚠️  Scuttle incomplete!\n")
 			} else {
-				fmt.Printf("\n✅ Scuttle complete!\n")
+				termsafe.Printf("\n✅ Scuttle complete!\n")
 			}
-			fmt.Printf("   Objects deleted:  %s objects\n", humanize.Comma(int64(deletedCount)))
+			termsafe.Printf("   Objects deleted:  %s objects\n", humanize.Comma(int64(deletedCount)))
 			if errorCount > 0 {
-				fmt.Printf("   Errors:           %d errors\n", errorCount)
+				termsafe.Printf("   Errors:           %d errors\n", errorCount)
 			}
-			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(freed)))
-			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
-			fmt.Printf("   Bucket:           %s\n", bucket)
+			termsafe.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(freed)))
+			termsafe.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
+			termsafe.Printf("   Bucket:           %s\n", bucket)
 			if prefix != "" {
-				fmt.Printf("   Prefix:           %s\n", prefix)
+				termsafe.Printf("   Prefix:           %s\n", prefix)
 			}
 			if left != "" {
-				fmt.Printf("   Left stored:      %s\n", left)
+				termsafe.Printf("   Left stored:      %s\n", left)
 			}
 
 			if errorCount > 0 {
-				fmt.Printf("\n⚠️  Warning: %d objects failed to delete, or their delete wasn't confirmed: each may still be "+
+				termsafe.Printf("\n⚠️  Warning: %d objects failed to delete, or their delete wasn't confirmed: each may still be "+
 					"stored and billed. You may need to re-run scuttle.\n", errorCount)
 				return fmt.Errorf("scuttle incomplete: %d of %d object(s) could not be deleted", errorCount, len(allObjects))
 			}

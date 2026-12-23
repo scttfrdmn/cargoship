@@ -2,10 +2,10 @@ package pipeline
 
 import (
 	"fmt"
-	"os"
 	"sync"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -145,7 +145,7 @@ func warnChangedSizeOnce(warned *sync.Map, file chunking.File, size int64) {
 	if _, said := warned.LoadOrStore(file.Path, true); said {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  %q changed size during the upload (%d bytes when scanned, %d when read): "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %q changed size during the upload (%d bytes when scanned, %d when read): "+
 		"this version stores it as it was read, so if it was still being written, upload it again when it is complete\n",
 		file.Path, file.Size, size)
 }

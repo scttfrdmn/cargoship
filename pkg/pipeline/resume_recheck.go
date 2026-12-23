@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/scttfrdmn/cargoship/internal/changetime"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -191,7 +192,7 @@ func warnRecheckFailures(ix *resumeIndex, n int, keys []string, first error, fir
 	if n > len(names) {
 		more = fmt.Sprintf(" and %d more", n-len(names))
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  Could not re-read %d %s the interrupted run stored, to check %s against %s (%s%s: %s), "+
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not re-read %d %s the interrupted run stored, to check %s against %s (%s%s: %s), "+
 		"so this run stores %s again instead of trusting %s\n", n, plural(n, "file", "files"),
 		plural(n, "it", "them"), plural(n, "its checksum", "their checksums"), strings.Join(names, ", "), more,
 		recheckReason(first, filepath.FromSlash(ix.entries[firstKey].Path)), plural(n, "it", "them"), plural(n, "it", "them"))

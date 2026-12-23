@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -181,7 +181,7 @@ Exit Codes:
 				// handles both plaintext (manifest.json.gz) and KMS-encrypted
 				// (manifest.encrypted.json.gz) manifests, so `verify` works on
 				// encrypted uploads instead of 404ing on the plaintext name (#474).
-				fmt.Printf("📥 Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
+				termsafe.Printf("📥 Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
 				// #1426: a manifest that records another upload ID is refused
 				// unless --allow-relocated; it named the original's objects, so
 				// --deep checked those.
@@ -193,11 +193,11 @@ Exit Codes:
 					return manifestReadError(err) // #2392: once
 				}
 
-				fmt.Printf("✅ Manifest downloaded successfully\n")
+				termsafe.Printf("✅ Manifest downloaded successfully\n")
 				// #1039: say which form was verified; a plaintext manifest is not authenticated.
-				fmt.Printf("   Manifest form: %s\n", src)
-				fmt.Print(relocatedNote(uploadID, src.RelocatedFrom))
-				fmt.Print(rootedNote(uploadID, src))
+				termsafe.Printf("   Manifest form: %s\n", src)
+				termsafe.Print(relocatedNote(uploadID, src.RelocatedFrom))
+				termsafe.Print(rootedNote(uploadID, src))
 
 				// #554: an incremental upload is a chain of delta manifests linked
 				// by PreviousManifestID, resolved here. #1615: the storage guard
@@ -233,7 +233,7 @@ Exit Codes:
 				if deep && rootErr != nil {
 					return fmt.Errorf("verification failed: %w", rootErr)
 				}
-				fmt.Print(mixedRootsOf(chain, eff).warning(uploadID))
+				termsafe.Print(mixedRootsOf(chain, eff).warning(uploadID))
 				// #2017 review round 2: as list says it, on stderr.
 				_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(uploadID, manifest.CopiesUnderRootSpellings(eff)))
 				readChain := manifest.NewReadChain(prefix, chain, srcs)
@@ -242,9 +242,9 @@ Exit Codes:
 					// #1581: --deep checks this against every object it reads.
 					storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).
 						Trust(trustPlaintext).TrustKeys(trustKeys).AliasResolver(kmsClient)
-					missing = warnManifestStorage(ctx, os.Stdout, bucket, storage)
+					missing = warnManifestStorage(ctx, termsafe.Stdout(), bucket, storage)
 				}
-				fmt.Println()
+				termsafe.Println()
 
 				// Validate manifest using the validation framework (Issue #91).
 				//
@@ -254,8 +254,8 @@ Exit Codes:
 				// dataset (summary + --deep) against the merged effective manifest.
 				var validationResult *manifest.ValidationResult
 				if len(chain) > 1 {
-					fmt.Printf("🔗 Incremental version chain: %d versions\n", len(chain))
-					fmt.Printf("🔍 Validating each version...\n\n")
+					termsafe.Printf("🔗 Incremental version chain: %d versions\n", len(chain))
+					termsafe.Printf("🔍 Validating each version...\n\n")
 					for _, orig := range chain {
 						v := manifest.NewValidator(orig)
 						var res *manifest.ValidationResult
@@ -265,25 +265,25 @@ Exit Codes:
 							res = v.Validate()
 						}
 						if !res.Valid {
-							fmt.Printf("❌ Validation FAILED for version %s\n\n", orig.UploadID)
+							termsafe.Printf("❌ Validation FAILED for version %s\n\n", orig.UploadID)
 							printValidationFailure(res, verbose)
 							return ErrSilent
 						}
 					}
-					fmt.Printf("✅ All %d versions structurally valid\n\n", len(chain))
+					termsafe.Printf("✅ All %d versions structurally valid\n\n", len(chain))
 					// Resolve the full current dataset for the summary + deep verify.
 					m = manifest.MergeChain(chain)
 					// #1046: dataset-completeness used to be hard-coded true. It is now
 					// checked against the merged dataset.
 					validationResult = validateChainDataset(chain, m)
 				} else {
-					fmt.Printf("🔍 Validating manifest integrity...\n")
+					termsafe.Printf("🔍 Validating manifest integrity...\n")
 					validator := manifest.NewValidator(m)
 					if quick {
-						fmt.Printf("   Mode: Quick validation (metadata only)\n\n")
+						termsafe.Printf("   Mode: Quick validation (metadata only)\n\n")
 						validationResult = validator.ValidateQuick()
 					} else {
-						fmt.Printf("   Mode: Full validation (all checks)\n\n")
+						termsafe.Printf("   Mode: Full validation (all checks)\n\n")
 						validationResult = validator.Validate()
 					}
 				}
@@ -294,57 +294,57 @@ Exit Codes:
 				// #2133: a data object a HEAD above found missing can't be
 				// read, however consistent the manifest is.
 				if validationResult.Valid && len(missing) > 0 {
-					fmt.Printf("❌ Validation: FAIL\n\n")
-					fmt.Printf("   The manifest is consistent, but S3 has no object at %d of the keys it names (above), so a restore of what is stored there fails.\n", len(missing))
-					fmt.Printf("   💡 Run with --deep to check every object the manifest names\n\n")
+					termsafe.Printf("❌ Validation: FAIL\n\n")
+					termsafe.Printf("   The manifest is consistent, but S3 has no object at %d of the keys it names (above), so a restore of what is stored there fails.\n", len(missing))
+					termsafe.Printf("   💡 Run with --deep to check every object the manifest names\n\n")
 					return ErrSilent
 				}
 
 				// Display validation results
 				if validationResult.Valid {
-					fmt.Printf("✅ Validation: PASS\n\n")
+					termsafe.Printf("✅ Validation: PASS\n\n")
 
 					// Display summary
-					fmt.Printf("📊 Dataset Summary:\n")
-					fmt.Printf("   Upload ID:        %s\n", m.UploadID)
-					fmt.Printf("   Total Files:      %s files\n", humanize.Comma(m.TotalFiles))
-					fmt.Printf("   Total Size:       %s\n", humanize.Bytes(uint64(m.TotalBytes)))
+					termsafe.Printf("📊 Dataset Summary:\n")
+					termsafe.Printf("   Upload ID:        %s\n", m.UploadID)
+					termsafe.Printf("   Total Files:      %s files\n", humanize.Comma(m.TotalFiles))
+					termsafe.Printf("   Total Size:       %s\n", humanize.Bytes(uint64(m.TotalBytes)))
 					direct := m.IsDirectUpload()
 					if direct {
 						// #1310: a direct upload has no shards or chunks to count;
 						// its integrity rests on each file's own checksum.
-						fmt.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
-						fmt.Printf("   Checksums:        %s\n", directChecksumCoverage(m))
+						termsafe.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
+						termsafe.Printf("   Checksums:        %s\n", directChecksumCoverage(m))
 					} else {
-						fmt.Printf("   Total Shards:     %d\n", m.ShardCount)
-						fmt.Printf("   Total Chunks:     %d\n", m.TotalChunks)
-						fmt.Printf("   Checksums:        %s\n", chunkedChecksumCoverage(m)) // #1329
+						termsafe.Printf("   Total Shards:     %d\n", m.ShardCount)
+						termsafe.Printf("   Total Chunks:     %d\n", m.TotalChunks)
+						termsafe.Printf("   Checksums:        %s\n", chunkedChecksumCoverage(m)) // #1329
 					}
-					fmt.Println()
+					termsafe.Println()
 
 					// Show warnings if any
 					if validationResult.HasWarnings() {
-						fmt.Printf("⚠️  Warnings: %d\n", len(validationResult.Warnings))
+						termsafe.Printf("⚠️  Warnings: %d\n", len(validationResult.Warnings))
 						if verbose {
-							fmt.Println()
+							termsafe.Println()
 							for _, warning := range validationResult.Warnings {
-								fmt.Printf("   • %s\n", warning.Message)
+								termsafe.Printf("   • %s\n", warning.Message)
 							}
-							fmt.Println()
+							termsafe.Println()
 						} else {
-							fmt.Printf("   💡 Use --verbose to see detailed warnings\n\n")
+							termsafe.Printf("   💡 Use --verbose to see detailed warnings\n\n")
 						}
 					}
 
 					// Show validation checks passed
 					if verbose {
-						fmt.Printf("✅ Checks Passed:\n")
+						termsafe.Printf("✅ Checks Passed:\n")
 						for check, passed := range validationResult.Checks {
 							if passed {
-								fmt.Printf("   ✓ %s\n", check)
+								termsafe.Printf("   ✓ %s\n", check)
 							}
 						}
-						fmt.Println()
+						termsafe.Println()
 					}
 
 					// Deep verification (#271): re-download stored objects and
@@ -379,9 +379,9 @@ Exit Codes:
 					// it by their SHA-256 alone, which every reader checks, and
 					// --deep checks now. Without it verify reads no data, as for
 					// any upload: it says so, of the chain's merged view.
-					fmt.Print(mergedFilesNote(manifest.MergedFileCount(eff)))
+					termsafe.Print(mergedFilesNote(manifest.MergedFileCount(eff)))
 					if rootErr != nil {
-						fmt.Printf("⚠️  Merged files: %v\n   verify --deep, restore, browse, download and shell refuse "+
+						termsafe.Printf("⚠️  Merged files: %v\n   verify --deep, restore, browse, download and shell refuse "+
 							"these files until that listing runs; verify without --deep reads none of them\n\n", rootErr)
 					}
 
@@ -390,22 +390,22 @@ Exit Codes:
 					// and describes the files it claims; it does not touch the stored
 					// bytes. Saying "verified" here and then recommending --deep (which
 					// until #713 failed on healthy data) was actively misleading.
-					fmt.Printf("✅ Manifest is consistent and describes %s files\n", humanize.Comma(m.TotalFiles))
+					termsafe.Printf("✅ Manifest is consistent and describes %s files\n", humanize.Comma(m.TotalFiles))
 					if len(m.Files) == 0 {
 						// #1046: say so, rather than leave "0 files" to be noticed.
-						fmt.Printf("⚠️  Note: %s. There is nothing in it to restore.\n", emptyUploadReason)
+						termsafe.Printf("⚠️  Note: %s. There is nothing in it to restore.\n", emptyUploadReason)
 						return nil
 					}
 					if direct {
-						fmt.Printf("   💡 Run with --deep to download each file's object and check it against its %s checksum\n", checksumName(m))
+						termsafe.Printf("   💡 Run with --deep to download each file's object and check it against its %s checksum\n", checksumName(m))
 						return nil
 					}
-					fmt.Printf("   💡 Run with --deep to download the stored data and check it against the manifest's checksums\n")
+					termsafe.Printf("   💡 Run with --deep to download the stored data and check it against the manifest's checksums\n")
 					return nil
 				}
 
 				// Validation failed
-				fmt.Printf("❌ Validation: FAIL\n\n")
+				termsafe.Printf("❌ Validation: FAIL\n\n")
 				printValidationFailure(validationResult, verbose)
 				// The failed checks are already printed; report failure through the
 				// exit code without a duplicate error line.
@@ -416,9 +416,9 @@ Exit Codes:
 				t := targets[i]
 				if len(targets) > 1 {
 					if i > 0 {
-						fmt.Println()
+						termsafe.Println()
 					}
-					fmt.Printf("━━━ Upload %d of %d: %s\n\n", i+1, len(targets), t.url)
+					termsafe.Printf("━━━ Upload %d of %d: %s\n\n", i+1, len(targets), t.url)
 				}
 				return verifyOne(t.bucket, t.prefix, t.uploadID)
 			})
@@ -446,37 +446,37 @@ Exit Codes:
 // checks (with per-field detail under --verbose). Shared by the single-manifest
 // and per-version (incremental chain, #554) validation paths.
 func printValidationFailure(result *manifest.ValidationResult, verbose bool) {
-	fmt.Printf("❌ Errors: %d\n\n", len(result.Errors))
+	termsafe.Printf("❌ Errors: %d\n\n", len(result.Errors))
 	for _, err := range result.Errors {
-		fmt.Printf("   • %s\n", err.Message)
+		termsafe.Printf("   • %s\n", err.Message)
 		if verbose {
-			fmt.Printf("     Field:    %s\n", err.Field)
-			fmt.Printf("     Expected: %s\n", err.Expected)
-			fmt.Printf("     Actual:   %s\n", err.Actual)
-			fmt.Println()
+			termsafe.Printf("     Field:    %s\n", err.Field)
+			termsafe.Printf("     Expected: %s\n", err.Expected)
+			termsafe.Printf("     Actual:   %s\n", err.Actual)
+			termsafe.Println()
 		}
 	}
 
 	if result.HasWarnings() {
-		fmt.Printf("\n⚠️  Warnings: %d\n\n", len(result.Warnings))
+		termsafe.Printf("\n⚠️  Warnings: %d\n\n", len(result.Warnings))
 		for _, warning := range result.Warnings {
-			fmt.Printf("   • %s\n", warning.Message)
+			termsafe.Printf("   • %s\n", warning.Message)
 			if verbose {
-				fmt.Printf("     Field:    %s\n", warning.Field)
-				fmt.Printf("     Expected: %s\n", warning.Expected)
-				fmt.Printf("     Actual:   %s\n", warning.Actual)
-				fmt.Println()
+				termsafe.Printf("     Field:    %s\n", warning.Field)
+				termsafe.Printf("     Expected: %s\n", warning.Expected)
+				termsafe.Printf("     Actual:   %s\n", warning.Actual)
+				termsafe.Println()
 			}
 		}
 	}
 
-	fmt.Printf("\n❌ Failed Checks:\n")
+	termsafe.Printf("\n❌ Failed Checks:\n")
 	for check, passed := range result.Checks {
 		if !passed {
-			fmt.Printf("   ✗ %s\n", check)
+			termsafe.Printf("   ✗ %s\n", check)
 		}
 	}
-	fmt.Println()
+	termsafe.Println()
 }
 
 // deepVerifyPassed is the overall verdict: both phases must be clean, except
@@ -510,25 +510,25 @@ func deepVerifyPassed(chunks *manifest.DeepVerifyResult, files *manifest.FilesVe
 // manifest.ErrManifestDowngrade, after the data has been checked.
 func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, storage manifestStorageVerdict, m *manifest.Manifest,
 	bucket, prefix string, verbose bool) error {
-	fmt.Printf("🔬 Deep verification: re-downloading and checksumming stored data...\n")
+	termsafe.Printf("🔬 Deep verification: re-downloading and checksumming stored data...\n")
 	// #1046: an empty upload failed here with no reason given. It still fails:
 	// a data check that read nothing can't pass, or a manifest stripped of its
 	// files would pass too. But it says why.
 	if len(m.Files) == 0 {
-		fmt.Printf("❌ Deep verification FAIL — %s, so there is no stored data to check\n", emptyUploadReason)
+		termsafe.Printf("❌ Deep verification FAIL — %s, so there is no stored data to check\n", emptyUploadReason)
 		return fmt.Errorf("deep verification failed: %s", emptyUploadReason)
 	}
 	if m.ChecksumAlgorithm == "" {
-		fmt.Printf("⚠️  This manifest predates checksum capture (no algorithm recorded).\n")
-		fmt.Printf("    Deep verify cannot confirm data integrity for it.\n\n")
+		termsafe.Printf("⚠️  This manifest predates checksum capture (no algorithm recorded).\n")
+		termsafe.Printf("    Deep verify cannot confirm data integrity for it.\n\n")
 	} else {
-		fmt.Printf("   Algorithm: %s | Chunks: %d\n\n", m.ChecksumAlgorithm, len(m.Chunks))
+		termsafe.Printf("   Algorithm: %s | Chunks: %d\n\n", m.ChecksumAlgorithm, len(m.Chunks))
 	}
 
 	verifier := manifest.NewDeepVerifier(m, s3Client).SetBucket(bucket).SetPrefix(prefix)
 	result, err := verifier.VerifyChunks(ctx)
 	if err != nil {
-		fmt.Printf("❌ Deep verification aborted: %v\n", err)
+		termsafe.Printf("❌ Deep verification aborted: %v\n", err)
 		return err
 	}
 
@@ -537,26 +537,26 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, storage 
 			switch c.Status {
 			case manifest.ChunkVerifyOK:
 				if verbose {
-					fmt.Printf("   ✓ chunk %d (%s)\n", c.ChunkID, c.S3Key)
+					termsafe.Printf("   ✓ chunk %d (%s)\n", c.ChunkID, c.S3Key)
 				}
 			case manifest.ChunkVerifyStructureOnly:
 				// #1334: this used to print "✓": only the frame structure was
 				// checked, against no checksum.
-				fmt.Printf("   ⚠ chunk %d STRUCTURE ONLY: %s (%s)\n", c.ChunkID, c.Detail, c.S3Key)
+				termsafe.Printf("   ⚠ chunk %d STRUCTURE ONLY: %s (%s)\n", c.ChunkID, c.Detail, c.S3Key)
 			case manifest.ChunkVerifyMismatch:
-				fmt.Printf("   ✗ chunk %d CORRUPTED: expected %s, got %s\n", c.ChunkID, c.Expected, c.Actual)
+				termsafe.Printf("   ✗ chunk %d CORRUPTED: expected %s, got %s\n", c.ChunkID, c.Expected, c.Actual)
 			case manifest.ChunkVerifyMissing:
-				fmt.Printf("   ✗ chunk %d MISSING: %s (%s)\n", c.ChunkID, c.S3Key, c.Err)
+				termsafe.Printf("   ✗ chunk %d MISSING: %s (%s)\n", c.ChunkID, c.S3Key, c.Err)
 			case manifest.ChunkVerifyUnverifiable:
-				fmt.Printf("   ⚠ chunk %d UNVERIFIABLE: no checksum recorded\n", c.ChunkID)
+				termsafe.Printf("   ⚠ chunk %d UNVERIFIABLE: no checksum recorded\n", c.ChunkID)
 			case manifest.ChunkVerifyArchived:
-				fmt.Printf("   ⏸ chunk %d ARCHIVED: %s\n", c.ChunkID, c.Err)
+				termsafe.Printf("   ⏸ chunk %d ARCHIVED: %s\n", c.ChunkID, c.Err)
 			}
 		}
-		fmt.Println()
+		termsafe.Println()
 	}
 
-	fmt.Printf("📊 Deep Verify: %d OK, %d corrupted, %d missing, %d unverifiable%s%s (of %d chunks)\n",
+	termsafe.Printf("📊 Deep Verify: %d OK, %d corrupted, %d missing, %d unverifiable%s%s (of %d chunks)\n",
 		result.OK, result.Mismatched, result.Missing, result.Unverifiable, archivedCount(result.Archived),
 		structureOnlyCount(result.StructureOnly), result.TotalChunks)
 
@@ -565,23 +565,23 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, storage 
 	// here condemned datasets whose files all verified.
 	switch {
 	case result.NotApplicable():
-		fmt.Printf("⊘ Chunk objects: not applicable — this dataset stores one object per file (direct upload), so integrity is established per file below\n")
+		termsafe.Printf("⊘ Chunk objects: not applicable — this dataset stores one object per file (direct upload), so integrity is established per file below\n")
 	case result.Passed() && result.StructureOnly > 0:
 		// #1334: not a failure, as before, but not a match either.
-		fmt.Printf("⚠️  Chunk objects: %d of %d match the manifest; %d had only their frame structure checked, with no checksum to compare, so their files are proven only by their own checksums (below)\n",
+		termsafe.Printf("⚠️  Chunk objects: %d of %d match the manifest; %d had only their frame structure checked, with no checksum to compare, so their files are proven only by their own checksums (below)\n",
 			result.OK, result.TotalChunks, result.StructureOnly)
 	case result.Passed():
-		fmt.Printf("✅ Chunk objects PASS — all %d chunk objects match the manifest\n", result.TotalChunks)
+		termsafe.Printf("✅ Chunk objects PASS — all %d chunk objects match the manifest\n", result.TotalChunks)
 	default:
-		fmt.Printf("❌ Chunk verification FAIL\n")
+		termsafe.Printf("❌ Chunk verification FAIL\n")
 	}
 
 	// File-level verification: extract each file and confirm its content hash.
 	// Proves end-to-end source->restore identity, not just object integrity.
-	fmt.Printf("\n🔬 Verifying per-file content checksums...\n")
+	termsafe.Printf("\n🔬 Verifying per-file content checksums...\n")
 	fileRes, ferr := verifier.VerifyFiles(ctx)
 	if ferr != nil {
-		fmt.Printf("❌ File verification aborted: %v\n", ferr)
+		termsafe.Printf("❌ File verification aborted: %v\n", ferr)
 		return ferr
 	}
 
@@ -590,41 +590,41 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, storage 
 			switch f.Status {
 			case manifest.ChunkVerifyMismatch:
 				if f.Detail != "" {
-					fmt.Printf("   ✗ %s CORRUPTED: %s\n", f.Path, f.Detail)
+					termsafe.Printf("   ✗ %s CORRUPTED: %s\n", f.Path, f.Detail)
 				} else {
-					fmt.Printf("   ✗ %s CORRUPTED: expected %s, got %s\n", f.Path, f.Expected, f.Actual)
+					termsafe.Printf("   ✗ %s CORRUPTED: expected %s, got %s\n", f.Path, f.Expected, f.Actual)
 				}
 			case manifest.ChunkVerifyMissing:
 				// #724: say WHICH kind of absence. "MISSING from its chunk" was printed
 				// for direct-mode files that were present all along, because verify
 				// resolved them only through chunks.
 				if f.Detail != "" {
-					fmt.Printf("   ✗ %s MISSING: %s\n", f.Path, f.Detail)
+					termsafe.Printf("   ✗ %s MISSING: %s\n", f.Path, f.Detail)
 				} else {
-					fmt.Printf("   ✗ %s MISSING from its chunk\n", f.Path)
+					termsafe.Printf("   ✗ %s MISSING from its chunk\n", f.Path)
 				}
 			case manifest.ChunkVerifyUnverifiable:
 				if f.Detail != "" {
-					fmt.Printf("   ⚠ %s UNVERIFIABLE: %s\n", f.Path, f.Detail)
+					termsafe.Printf("   ⚠ %s UNVERIFIABLE: %s\n", f.Path, f.Detail)
 				} else {
-					fmt.Printf("   ⚠ %s UNVERIFIABLE: no per-file checksum, and its chunk's bytes could not be proven either\n", f.Path)
+					termsafe.Printf("   ⚠ %s UNVERIFIABLE: no per-file checksum, and its chunk's bytes could not be proven either\n", f.Path)
 				}
 			case manifest.ChunkVerifyArchived:
-				fmt.Printf("   ⏸ %s ARCHIVED: %s\n", f.Path, f.Detail)
+				termsafe.Printf("   ⏸ %s ARCHIVED: %s\n", f.Path, f.Detail)
 			case manifest.ChunkVerifyCoveredByChunk:
 				if verbose {
-					fmt.Printf("   ✓ %s (via chunk %d digest)\n", f.Path, f.ChunkID)
+					termsafe.Printf("   ✓ %s (via chunk %d digest)\n", f.Path, f.ChunkID)
 				}
 			case manifest.ChunkVerifyOK:
 				if verbose {
-					fmt.Printf("   ✓ %s\n", f.Path)
+					termsafe.Printf("   ✓ %s\n", f.Path)
 				}
 			}
 		}
-		fmt.Println()
+		termsafe.Println()
 	}
 
-	fmt.Printf("📊 File Verify: %d OK, %d covered by chunk digest, %d corrupted, %d missing, %d unverifiable%s (of %d files)\n",
+	termsafe.Printf("📊 File Verify: %d OK, %d covered by chunk digest, %d corrupted, %d missing, %d unverifiable%s (of %d files)\n",
 		fileRes.OK, fileRes.CoveredByChunk, fileRes.Mismatched, fileRes.Missing,
 		fileRes.Unverifiable, archivedCount(fileRes.Archived), fileRes.TotalFiles)
 
@@ -640,26 +640,26 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, storage 
 		// the manifest" without that distinction would overstate it (#713).
 		if result.NotApplicable() {
 			// No chunks exist, so saying "N chunks ... match" would be nonsense.
-			fmt.Printf("✅ Deep verification PASS — %d files match the manifest, each verified by its own checksum against its own stored object\n",
+			termsafe.Printf("✅ Deep verification PASS — %d files match the manifest, each verified by its own checksum against its own stored object\n",
 				fileRes.TotalFiles)
 		} else if fileRes.FullyVerifiedPerFile() {
 			// result.OK is every chunk unless some had only their structure
 			// checked (#1334).
-			fmt.Printf("✅ Deep verification PASS — %d chunks and %d files match the manifest, every file by its own checksum%s\n",
+			termsafe.Printf("✅ Deep verification PASS — %d chunks and %d files match the manifest, every file by its own checksum%s\n",
 				result.OK, fileRes.TotalFiles, structureOnlyNote(result.StructureOnly))
 		} else {
-			fmt.Printf("✅ Deep verification PASS — %d chunks and %d files match the manifest (%d proven by their chunk's digest: the bytes are confirmed, but corruption localises to a chunk rather than a single file)%s\n",
+			termsafe.Printf("✅ Deep verification PASS — %d chunks and %d files match the manifest (%d proven by their chunk's digest: the bytes are confirmed, but corruption localises to a chunk rather than a single file)%s\n",
 				result.OK, fileRes.TotalFiles, fileRes.CoveredByChunk, structureOnlyNote(result.StructureOnly))
 		}
 		return nil
 	}
 
-	fmt.Printf("❌ Deep verification FAIL\n")
+	termsafe.Printf("❌ Deep verification FAIL\n")
 	if result.Archived > 0 || fileRes.Archived > 0 {
 		// #1046: these objects are present, so this is not data loss, but nothing
 		// in them was read.
-		fmt.Printf("   ⏸ Archived objects (GLACIER, DEEP_ARCHIVE, or an INTELLIGENT_TIERING archive tier) can't be read until they are restored.\n")
-		fmt.Printf("     cargoship restore requests the retrieval; run verify --deep again once it completes.\n")
+		termsafe.Printf("   ⏸ Archived objects (GLACIER, DEEP_ARCHIVE, or an INTELLIGENT_TIERING archive tier) can't be read until they are restored.\n")
+		termsafe.Printf("     cargoship restore requests the retrieval; run verify --deep again once it completes.\n")
 	}
 	return fmt.Errorf("deep verification failed: chunks(%d corrupted, %d missing, %d unverifiable, %d archived) files(%d corrupted, %d missing, %d unverifiable, %d archived)",
 		result.Mismatched, result.Missing, result.Unverifiable, result.Archived,
@@ -1012,7 +1012,7 @@ func reportManifestStorage(storage manifestStorageVerdict) error {
 		return nil
 	}
 	for _, n := range storage.Notes() {
-		fmt.Printf("\n⚠️  %s\n", n)
+		termsafe.Printf("\n⚠️  %s\n", n)
 	}
 	err := storage.Err()
 	if err == nil {
@@ -1022,7 +1022,7 @@ func reportManifestStorage(storage manifestStorageVerdict) error {
 	if !errors.Is(err, manifest.ErrManifestDowngrade) {
 		what = "couldn't be checked" // manifest.ManifestUncheckedError alone
 	}
-	fmt.Printf("\n❌ Deep verification FAIL — the manifest %s:\n   %v\n   💡 %s\n", what, err, manifestTrustHint(err))
+	termsafe.Printf("\n❌ Deep verification FAIL — the manifest %s:\n   %v\n   💡 %s\n", what, err, manifestTrustHint(err))
 	return fmt.Errorf("deep verification failed: %w; %s", err, manifestTrustHint(err))
 }
 
@@ -1320,7 +1320,7 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 	for _, v := range chain {
 		r, err := manifest.CheckRebalancedFiles(ctx, c, v, bucket, prefix)
 		if err != nil {
-			fmt.Printf("\n❌ The check of the files a balance before v0.52.0 moved in %s couldn't run: %v\n", v.UploadID, err)
+			termsafe.Printf("\n❌ The check of the files a balance before v0.52.0 moved in %s couldn't run: %v\n", v.UploadID, err)
 			failed = true
 			continue
 		}
@@ -1333,14 +1333,14 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 	if moved == 0 {
 		return failed
 	}
-	fmt.Printf("\n🔎 Files a balance before v0.52.0 moved (#1940): %d\n", moved)
+	termsafe.Printf("\n🔎 Files a balance before v0.52.0 moved (#1940): %d\n", moved)
 	var unknown, repair, accept []string
 	for _, r := range results {
 		// #2432: the files a version's mark accepted as unresolved, by
 		// balance --repair --accept-unresolved or a prune's compaction, as
 		// verify --deep found them before the mark.
 		if len(r.Accepted) > 0 {
-			fmt.Printf("   %s: marked checked by %s; accepted as unresolved, as they are: %s\n", r.UploadID,
+			termsafe.Printf("   %s: marked checked by %s; accepted as unresolved, as they are: %s\n", r.UploadID,
 				r.CheckedBy, strings.Join(r.Accepted, ", "))
 		}
 		if r.Unrecorded == 0 {
@@ -1352,29 +1352,29 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 		case len(r.OrderUnknown) > 0:
 			accept = append(accept, url)
 		}
-		fmt.Printf("   %s: %d cleared by when they were balanced, %d by their chunk's mark, %d by their content\n",
+		termsafe.Printf("   %s: %d cleared by when they were balanced, %d by their chunk's mark, %d by their content\n",
 			r.UploadID, r.ByOrder, r.ByMark, r.ByContent)
 		for _, f := range r.Misbalanced {
-			fmt.Printf("   ✗ %s MISBALANCED: %s (%s%s)\n", f.Path, f.Why, f.Key, originOf(f))
+			termsafe.Printf("   ✗ %s MISBALANCED: %s (%s%s)\n", f.Path, f.Why, f.Key, originOf(f))
 		}
 		for _, f := range r.Unresolved {
-			fmt.Printf("   ✗ %s UNRESOLVED: %s (%s)\n", f.Path, f.Why, f.Key)
+			termsafe.Printf("   ✗ %s UNRESOLVED: %s (%s)\n", f.Path, f.Why, f.Key)
 		}
 		for _, f := range r.OrderUnknown {
 			unknown = append(unknown, f.Path)
 			if verbose {
-				fmt.Printf("   ⚠ %s ORDER UNKNOWN: %s (%s)\n", f.Path, f.Why, f.Key)
+				termsafe.Printf("   ⚠ %s ORDER UNKNOWN: %s (%s)\n", f.Path, f.Why, f.Key)
 			}
 		}
 		for _, a := range r.ArchivedBackups {
-			fmt.Printf("   ⚠ %s\n", a)
+			termsafe.Printf("   ⚠ %s\n", a)
 		}
 		if r.Failed() {
 			failed = true
 		}
 	}
 	if failed {
-		fmt.Printf("❌ Balanced files FAIL: a balance of a release from v0.31.0 to v0.51.1 of a compacted version could " +
+		termsafe.Printf("❌ Balanced files FAIL: a balance of a release from v0.31.0 to v0.51.1 of a compacted version could " +
 			"store another version's bytes under a file's name (#1930), and these files hold them, or can't be " +
 			"vouched for. Restoring a MISBALANCED file restores those bytes. `cargoship balance --repair`, a dry run " +
 			"until --execute, points each MISBALANCED file whose original chunk still holds its own bytes back at " +
@@ -1384,23 +1384,23 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 			"stores a full version with its own bytes. If the bucket has S3 Versioning, the manifest's noncurrent " +
 			"version from before the balance names the original chunks.\n")
 		for _, url := range repair {
-			fmt.Printf("   cargoship balance %s --repair\n", shellArg(url))
+			termsafe.Printf("   cargoship balance %s --repair\n", shellArg(url))
 		}
 	} else {
-		fmt.Printf("✅ Balanced files PASS\n")
+		termsafe.Printf("✅ Balanced files PASS\n")
 	}
 	var accepted []string
 	for _, r := range results {
 		accepted = append(accepted, r.Accepted...)
 	}
 	if len(accepted) > 0 {
-		fmt.Printf("⚠️  accepted as unresolved: %d moved files: %s. No check could vouch for or repair them, and "+
+		termsafe.Printf("⚠️  accepted as unresolved: %d moved files: %s. No check could vouch for or repair them, and "+
 			"they were accepted as they are, so their bytes may be another version's (#1930). If the source still "+
 			"holds them, `cargoship sync --force` stores a full version with their own bytes (#2432).\n",
 			len(accepted), strings.Join(accepted, ", "))
 	}
 	if len(unknown) > 0 {
-		fmt.Printf("⚠️  order unknown: %d moved files: %s. When the balance ran against the version's compaction can't "+
+		termsafe.Printf("⚠️  order unknown: %d moved files: %s. When the balance ran against the version's compaction can't "+
 			"be told (the compaction's backup is gone, archived, or can't be read), and no per-file checksum "+
 			"or original chunk vouches for them. If the source still holds them, `cargoship sync --force` stores a "+
 			"full version with their own bytes; if the bucket has S3 Versioning, the manifest's noncurrent version "+
@@ -1409,7 +1409,7 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 			"so they aren't checked again.\n",
 			len(unknown), strings.Join(unknown, ", "))
 		for _, url := range accept {
-			fmt.Printf("   cargoship balance %s --repair --execute --accept-unresolved\n", shellArg(url))
+			termsafe.Printf("   cargoship balance %s --repair --execute --accept-unresolved\n", shellArg(url))
 		}
 	}
 	return failed

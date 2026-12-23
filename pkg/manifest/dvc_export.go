@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 // DVCFile is the top-level structure of a DVC sidecar .dvc file.
@@ -94,7 +96,7 @@ type DVCGenerateOptions struct {
 // couldn't undo (warn, #2490).
 func (opts *DVCGenerateOptions) warnings() io.Writer {
 	if opts.warn == nil {
-		return os.Stderr
+		return termsafe.Stderr()
 	}
 	return opts.warn
 }

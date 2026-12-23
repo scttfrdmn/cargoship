@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 // profileCollectOptions are the flags of `profile collect`. Each profile
@@ -229,20 +231,20 @@ func runProfileCollect(o *profileCollectOptions) error {
 
 	// Check if any profiles were collected
 	if len(collected) == 0 {
-		fmt.Println("No profile types selected. Use --cpu, --memory, --goroutine, etc.")
-		fmt.Println("Run 'cargoship profile collect --help' for more information.")
+		termsafe.Println("No profile types selected. Use --cpu, --memory, --goroutine, etc.")
+		termsafe.Println("Run 'cargoship profile collect --help' for more information.")
 		return nil
 	}
 
-	fmt.Println("\n╔══════════════════════════════════════════════════════════════╗")
-	fmt.Println("║           Profile Collection Complete                       ║")
-	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
-	fmt.Printf("\nCollected profiles: %v\n", collected)
-	fmt.Printf("Output directory: %s\n", outDir)
-	fmt.Println("\nAnalyze with:")
-	fmt.Printf("  go tool pprof %s/<profile-file>\n", outDir)
-	fmt.Printf("  go tool trace %s/<trace-file>\n", outDir)
-	fmt.Println()
+	termsafe.Println("\n╔══════════════════════════════════════════════════════════════╗")
+	termsafe.Println("║           Profile Collection Complete                       ║")
+	termsafe.Println("╚══════════════════════════════════════════════════════════════╝")
+	termsafe.Printf("\nCollected profiles: %v\n", collected)
+	termsafe.Printf("Output directory: %s\n", outDir)
+	termsafe.Println("\nAnalyze with:")
+	termsafe.Printf("  go tool pprof %s/<profile-file>\n", outDir)
+	termsafe.Printf("  go tool trace %s/<trace-file>\n", outDir)
+	termsafe.Println()
 
 	return nil
 }
@@ -251,7 +253,7 @@ func collectCPUProfile(outDir string, duration int) error {
 	filename := filepath.Join(outDir, fmt.Sprintf("cpu-%s.prof", time.Now().Format("20060102-150405")))
 
 	slog.Info("Collecting CPU profile", "duration", duration, "file", filename)
-	fmt.Printf("Collecting CPU profile for %d seconds...\n", duration)
+	termsafe.Printf("Collecting CPU profile for %d seconds...\n", duration)
 
 	f, err := os.Create(filename)
 	if err != nil {
@@ -268,7 +270,7 @@ func collectCPUProfile(outDir string, duration int) error {
 	pprof.StopCPUProfile()
 
 	slog.Info("CPU profile collected", "file", filename)
-	fmt.Printf("✅ CPU profile saved: %s\n", filename)
+	termsafe.Printf("✅ CPU profile saved: %s\n", filename)
 	return nil
 }
 
@@ -276,7 +278,7 @@ func collectMemoryProfile(outDir string) error {
 	filename := filepath.Join(outDir, fmt.Sprintf("memory-%s.prof", time.Now().Format("20060102-150405")))
 
 	slog.Info("Collecting memory profile", "file", filename)
-	fmt.Println("Collecting memory profile...")
+	termsafe.Println("Collecting memory profile...")
 
 	// Force GC to get accurate stats
 	runtime.GC()
@@ -292,7 +294,7 @@ func collectMemoryProfile(outDir string) error {
 	}
 
 	slog.Info("Memory profile collected", "file", filename)
-	fmt.Printf("✅ Memory profile saved: %s\n", filename)
+	termsafe.Printf("✅ Memory profile saved: %s\n", filename)
 	return nil
 }
 
@@ -300,7 +302,7 @@ func collectGoroutineProfile(outDir string) error {
 	filename := filepath.Join(outDir, fmt.Sprintf("goroutine-%s.prof", time.Now().Format("20060102-150405")))
 
 	slog.Info("Collecting goroutine profile", "file", filename)
-	fmt.Println("Collecting goroutine profile...")
+	termsafe.Println("Collecting goroutine profile...")
 
 	f, err := os.Create(filename)
 	if err != nil {
@@ -313,7 +315,7 @@ func collectGoroutineProfile(outDir string) error {
 	}
 
 	slog.Info("Goroutine profile collected", "file", filename)
-	fmt.Printf("✅ Goroutine profile saved: %s\n", filename)
+	termsafe.Printf("✅ Goroutine profile saved: %s\n", filename)
 	return nil
 }
 
@@ -321,7 +323,7 @@ func collectBlockProfile(outDir string) error {
 	filename := filepath.Join(outDir, fmt.Sprintf("block-%s.prof", time.Now().Format("20060102-150405")))
 
 	slog.Info("Collecting block profile", "file", filename)
-	fmt.Println("Collecting block profile...")
+	termsafe.Println("Collecting block profile...")
 
 	// Enable block profiling
 	runtime.SetBlockProfileRate(1)
@@ -338,7 +340,7 @@ func collectBlockProfile(outDir string) error {
 	}
 
 	slog.Info("Block profile collected", "file", filename)
-	fmt.Printf("✅ Block profile saved: %s\n", filename)
+	termsafe.Printf("✅ Block profile saved: %s\n", filename)
 	return nil
 }
 
@@ -346,7 +348,7 @@ func collectMutexProfile(outDir string) error {
 	filename := filepath.Join(outDir, fmt.Sprintf("mutex-%s.prof", time.Now().Format("20060102-150405")))
 
 	slog.Info("Collecting mutex profile", "file", filename)
-	fmt.Println("Collecting mutex profile...")
+	termsafe.Println("Collecting mutex profile...")
 
 	// Enable mutex profiling
 	runtime.SetMutexProfileFraction(1)
@@ -363,7 +365,7 @@ func collectMutexProfile(outDir string) error {
 	}
 
 	slog.Info("Mutex profile collected", "file", filename)
-	fmt.Printf("✅ Mutex profile saved: %s\n", filename)
+	termsafe.Printf("✅ Mutex profile saved: %s\n", filename)
 	return nil
 }
 
@@ -371,7 +373,7 @@ func collectExecutionTrace(outDir string, duration int) error {
 	filename := filepath.Join(outDir, fmt.Sprintf("trace-%s.out", time.Now().Format("20060102-150405")))
 
 	slog.Info("Collecting execution trace", "duration", duration, "file", filename)
-	fmt.Printf("Collecting execution trace for %d seconds...\n", duration)
+	termsafe.Printf("Collecting execution trace for %d seconds...\n", duration)
 
 	f, err := os.Create(filename)
 	if err != nil {
@@ -388,7 +390,7 @@ func collectExecutionTrace(outDir string, duration int) error {
 	runtimetrace.Stop()
 
 	slog.Info("Execution trace collected", "file", filename)
-	fmt.Printf("✅ Execution trace saved: %s\n", filename)
+	termsafe.Printf("✅ Execution trace saved: %s\n", filename)
 	return nil
 }
 
@@ -396,7 +398,7 @@ func collectAllocProfile(outDir string) error {
 	filename := filepath.Join(outDir, fmt.Sprintf("allocs-%s.prof", time.Now().Format("20060102-150405")))
 
 	slog.Info("Collecting allocation profile", "file", filename)
-	fmt.Println("Collecting allocation profile...")
+	termsafe.Println("Collecting allocation profile...")
 
 	// Force GC to get accurate stats
 	runtime.GC()
@@ -412,7 +414,7 @@ func collectAllocProfile(outDir string) error {
 	}
 
 	slog.Info("Allocation profile collected", "file", filename)
-	fmt.Printf("✅ Allocation profile saved: %s\n", filename)
+	termsafe.Printf("✅ Allocation profile saved: %s\n", filename)
 	return nil
 }
 
@@ -442,14 +444,14 @@ func runProfileList(dir string) error {
 	}
 
 	if len(profileFiles) == 0 {
-		fmt.Printf("No profile files found in: %s\n", dir)
+		termsafe.Printf("No profile files found in: %s\n", dir)
 		return nil
 	}
 
-	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
-	fmt.Println("║                 Available Profile Files                     ║")
-	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
-	fmt.Printf("\nDirectory: %s\n\n", dir)
+	termsafe.Println("╔══════════════════════════════════════════════════════════════╗")
+	termsafe.Println("║                 Available Profile Files                     ║")
+	termsafe.Println("╚══════════════════════════════════════════════════════════════╝")
+	termsafe.Printf("\nDirectory: %s\n\n", dir)
 
 	for _, entry := range profileFiles {
 		info, err := entry.Info()
@@ -457,13 +459,13 @@ func runProfileList(dir string) error {
 			continue
 		}
 
-		fmt.Printf("  • %s (%s, modified: %s)\n",
+		termsafe.Printf("  • %s (%s, modified: %s)\n",
 			entry.Name(),
 			formatSize(info.Size()),
 			info.ModTime().Format("2006-01-02 15:04:05"))
 	}
 
-	fmt.Println()
+	termsafe.Println()
 	return nil
 }
 
@@ -473,45 +475,45 @@ func runProfileStats(cmd *cobra.Command, args []string) error {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 
-	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
-	fmt.Println("║              Runtime Statistics                              ║")
-	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
-	fmt.Println()
+	termsafe.Println("╔══════════════════════════════════════════════════════════════╗")
+	termsafe.Println("║              Runtime Statistics                              ║")
+	termsafe.Println("╚══════════════════════════════════════════════════════════════╝")
+	termsafe.Println()
 
 	// Memory statistics
-	fmt.Println("Memory Statistics:")
-	fmt.Printf("  • Allocated:     %s\n", formatSize(int64(m.Alloc)))
-	fmt.Printf("  • Total Alloc:   %s\n", formatSize(int64(m.TotalAlloc)))
-	fmt.Printf("  • Sys:           %s\n", formatSize(int64(m.Sys)))
-	fmt.Printf("  • Heap Alloc:    %s\n", formatSize(int64(m.HeapAlloc)))
-	fmt.Printf("  • Heap Sys:      %s\n", formatSize(int64(m.HeapSys)))
-	fmt.Printf("  • Heap Idle:     %s\n", formatSize(int64(m.HeapIdle)))
-	fmt.Printf("  • Heap In Use:   %s\n", formatSize(int64(m.HeapInuse)))
-	fmt.Printf("  • Heap Released: %s\n", formatSize(int64(m.HeapReleased)))
-	fmt.Printf("  • Heap Objects:  %d\n", m.HeapObjects)
-	fmt.Println()
+	termsafe.Println("Memory Statistics:")
+	termsafe.Printf("  • Allocated:     %s\n", formatSize(int64(m.Alloc)))
+	termsafe.Printf("  • Total Alloc:   %s\n", formatSize(int64(m.TotalAlloc)))
+	termsafe.Printf("  • Sys:           %s\n", formatSize(int64(m.Sys)))
+	termsafe.Printf("  • Heap Alloc:    %s\n", formatSize(int64(m.HeapAlloc)))
+	termsafe.Printf("  • Heap Sys:      %s\n", formatSize(int64(m.HeapSys)))
+	termsafe.Printf("  • Heap Idle:     %s\n", formatSize(int64(m.HeapIdle)))
+	termsafe.Printf("  • Heap In Use:   %s\n", formatSize(int64(m.HeapInuse)))
+	termsafe.Printf("  • Heap Released: %s\n", formatSize(int64(m.HeapReleased)))
+	termsafe.Printf("  • Heap Objects:  %d\n", m.HeapObjects)
+	termsafe.Println()
 
 	// GC statistics
-	fmt.Println("Garbage Collection:")
-	fmt.Printf("  • Num GC:        %d\n", m.NumGC)
-	fmt.Printf("  • Pause Total:   %v\n", time.Duration(m.PauseTotalNs))
-	fmt.Printf("  • Last Pause:    %v\n", time.Duration(m.PauseNs[(m.NumGC+255)%256]))
-	fmt.Printf("  • GC CPU %%:      %.2f%%\n", m.GCCPUFraction*100)
-	fmt.Println()
+	termsafe.Println("Garbage Collection:")
+	termsafe.Printf("  • Num GC:        %d\n", m.NumGC)
+	termsafe.Printf("  • Pause Total:   %v\n", time.Duration(m.PauseTotalNs))
+	termsafe.Printf("  • Last Pause:    %v\n", time.Duration(m.PauseNs[(m.NumGC+255)%256]))
+	termsafe.Printf("  • GC CPU %%:      %.2f%%\n", m.GCCPUFraction*100)
+	termsafe.Println()
 
 	// Goroutine statistics
-	fmt.Println("Goroutines:")
-	fmt.Printf("  • Active:        %d\n", runtime.NumGoroutine())
-	fmt.Printf("  • Threads:       %d\n", runtime.GOMAXPROCS(0))
-	fmt.Println()
+	termsafe.Println("Goroutines:")
+	termsafe.Printf("  • Active:        %d\n", runtime.NumGoroutine())
+	termsafe.Printf("  • Threads:       %d\n", runtime.GOMAXPROCS(0))
+	termsafe.Println()
 
 	// System statistics
-	fmt.Println("System:")
-	fmt.Printf("  • NumCPU:        %d\n", runtime.NumCPU())
-	fmt.Printf("  • GOMAXPROCS:    %d\n", runtime.GOMAXPROCS(0))
-	fmt.Printf("  • Go Version:    %s\n", runtime.Version())
-	fmt.Printf("  • OS/Arch:       %s/%s\n", runtime.GOOS, runtime.GOARCH)
-	fmt.Println()
+	termsafe.Println("System:")
+	termsafe.Printf("  • NumCPU:        %d\n", runtime.NumCPU())
+	termsafe.Printf("  • GOMAXPROCS:    %d\n", runtime.GOMAXPROCS(0))
+	termsafe.Printf("  • Go Version:    %s\n", runtime.Version())
+	termsafe.Printf("  • OS/Arch:       %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	termsafe.Println()
 
 	return nil
 }

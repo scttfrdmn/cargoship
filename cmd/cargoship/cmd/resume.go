@@ -17,6 +17,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/config"
@@ -85,7 +86,7 @@ Each state file contains upload progress, configuration, and file hashes.
 					return err
 				}
 			}
-			fmt.Printf("🔄 Resuming upload: %s\n\n", uploadID)
+			termsafe.Printf("🔄 Resuming upload: %s\n\n", uploadID)
 
 			// Load state
 			state, err := resume.LoadState(uploadID)
@@ -100,7 +101,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			displayUploadInfo(state)
 
 			if state.IsComplete() {
-				fmt.Println("\n✅ This upload already completed — nothing to resume.")
+				termsafe.Println("\n✅ This upload already completed — nothing to resume.")
 				return nil
 			}
 			// #2132: a state whose prefix is a pipeline.StrayPrefix, before
@@ -222,7 +223,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				way, judged, trusted); err != nil {
 				return err
 			}
-			fmt.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
+			termsafe.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
 			pipe, err := newResumePipeline(cfg)
 			if err != nil {
 				if completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err) != nil {
@@ -303,7 +304,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			if late := held.release(); late != nil {
 				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, state.UploadID, recorded, nil)
 			} else {
-				fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
+				termsafe.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			}
 			// #2312: the copies a direct upload before v0.44.0 left, which it kept.
 			printLegacyKept(cmd.OutOrStdout(), result.LegacyKept)
@@ -347,17 +348,17 @@ State files are read from ~/.cargoship/state/
 			warnSkippedStates(cmd.ErrOrStderr(), skipped) // #1906
 
 			if len(states) == 0 {
-				fmt.Println("No resumable uploads found")
-				fmt.Println("\nState files are stored in ~/.cargoship/state/")
+				termsafe.Println("No resumable uploads found")
+				termsafe.Println("\nState files are stored in ~/.cargoship/state/")
 				return nil
 			}
 
-			fmt.Printf("Found %d resumable upload(s):\n\n", len(states))
+			termsafe.Printf("Found %d resumable upload(s):\n\n", len(states))
 
 			for i, state := range states {
-				fmt.Printf("[%d] %s\n", i+1, state.UploadID)
+				termsafe.Printf("[%d] %s\n", i+1, state.UploadID)
 				displayUploadInfo(state)
-				fmt.Println()
+				termsafe.Println()
 			}
 
 			return nil
@@ -424,13 +425,13 @@ Each file is typically 10-50 KB.
 				maxAge = 24 * time.Hour // Default: 24 hours
 			}
 
-			fmt.Printf("🧹 Cleaning up upload states...\n")
+			termsafe.Printf("🧹 Cleaning up upload states...\n")
 			if cleanCompleted {
-				fmt.Printf("   Removing: Completed uploads\n")
+				termsafe.Printf("   Removing: Completed uploads\n")
 			} else {
-				fmt.Printf("   Removing: States older than %s\n", maxAge)
+				termsafe.Printf("   Removing: States older than %s\n", maxAge)
 			}
-			fmt.Println()
+			termsafe.Println()
 
 			// #2319: one it couldn't remove (ErrNotRemoved) is warned of, and
 			// fails the clean, exit 1, after the count of those it removed.
@@ -445,12 +446,12 @@ Each file is typically 10-50 KB.
 			}
 			switch {
 			case errors.Is(err, resume.ErrNotRemoved):
-				fmt.Printf("⚠️  Removed %d %s upload state(s), but not all\n", count, kind)
+				termsafe.Printf("⚠️  Removed %d %s upload state(s), but not all\n", count, kind)
 				return fmt.Errorf("resume clean: %w", err)
 			case err != nil:
 				return fmt.Errorf("failed to clean %s states: %w", kind, err)
 			}
-			fmt.Printf("✅ Removed %d %s upload state(s)\n", count, kind)
+			termsafe.Printf("✅ Removed %d %s upload state(s)\n", count, kind)
 			return nil
 		},
 	}
@@ -1697,50 +1698,50 @@ func displayUploadInfo(state *resume.UploadState) {
 	progress := state.Progress()
 	progressBar := makeProgressBar(progress, 40)
 
-	fmt.Printf("   📂 Source:       %s\n", state.SourceDir)
-	fmt.Printf("   🪣 Destination:  s3://%s/%s\n", state.Bucket, state.Prefix)
+	termsafe.Printf("   📂 Source:       %s\n", state.SourceDir)
+	termsafe.Printf("   🪣 Destination:  s3://%s/%s\n", state.Bucket, state.Prefix)
 	if state.Region != "" {
-		fmt.Printf("   🌍 Region:       %s\n", state.Region)
+		termsafe.Printf("   🌍 Region:       %s\n", state.Region)
 	}
-	fmt.Printf("   📊 Progress:     %s (%.1f%%)\n", progressBar, progress)
+	termsafe.Printf("   📊 Progress:     %s (%.1f%%)\n", progressBar, progress)
 
 	if state.TotalFiles > 0 {
-		fmt.Printf("   📄 Files:        %d / %d completed\n",
+		termsafe.Printf("   📄 Files:        %d / %d completed\n",
 			state.CompletedFiles, state.TotalFiles)
 	}
 	if state.TotalBytes > 0 {
-		fmt.Printf("   💾 Data:         %s / %s\n",
+		termsafe.Printf("   💾 Data:         %s / %s\n",
 			humanize.Bytes(uint64(state.CompletedBytes)),
 			humanize.Bytes(uint64(state.TotalBytes)))
 	}
 
-	fmt.Printf("   ⏰ Started:      %s (%s)\n", // #1254: humanize.Time says "ago"
+	termsafe.Printf("   ⏰ Started:      %s (%s)\n", // #1254: humanize.Time says "ago"
 		state.StartTime.Format("2006-01-02 15:04:05"),
 		humanize.Time(state.StartTime))
 
-	fmt.Printf("   💾 Last saved:   %s\n",
+	termsafe.Printf("   💾 Last saved:   %s\n",
 		humanize.Time(state.LastSave))
 
 	// Configuration details
 	if state.StorageClass != "" {
-		fmt.Printf("   📦 Storage:      %s\n", state.StorageClass)
+		termsafe.Printf("   📦 Storage:      %s\n", state.StorageClass)
 	}
 	if state.KMSKeyID != "" {
-		fmt.Printf("   🔐 Encryption:   KMS (key: %s)\n", truncateKey(state.KMSKeyID)) // [:20] panicked on a short alias
+		termsafe.Printf("   🔐 Encryption:   KMS (key: %s)\n", truncateKey(state.KMSKeyID)) // [:20] panicked on a short alias
 	}
 	if state.ShardCount > 0 {
-		fmt.Printf("   🎯 Shards:       %d\n", state.ShardCount)
+		termsafe.Printf("   🎯 Shards:       %d\n", state.ShardCount)
 	}
 
 	// Status
 	switch {
 	case state.IsComplete():
-		fmt.Printf("   ✅ Status:       Complete\n")
+		termsafe.Printf("   ✅ Status:       Complete\n")
 	case state.AllFilesStored():
 		// #1438: interrupted before its final manifest.
-		fmt.Printf("   🔄 Status:       Every file stored; resume writes the final manifest\n")
+		termsafe.Printf("   🔄 Status:       Every file stored; resume writes the final manifest\n")
 	default:
-		fmt.Printf("   🔄 Status:       In Progress\n")
+		termsafe.Printf("   🔄 Status:       In Progress\n")
 	}
 }
 

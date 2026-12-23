@@ -1,6 +1,6 @@
 package pipeline
 
-import "fmt"
+import "github.com/scttfrdmn/cargoship/internal/termsafe"
 
 // infof prints an informational line on stdout unless the run is quiet
 // (PipelineConfig.Quiet, #1254). Warnings and errors use fmt directly, so
@@ -9,5 +9,5 @@ func (p *Pipeline) infof(format string, args ...any) {
 	if p != nil && p.config != nil && p.config.Quiet {
 		return
 	}
-	fmt.Printf(format, args...)
+	termsafe.Printf(format, args...)
 }

@@ -32,8 +32,8 @@ Commands available at the prompt:
 |---------|--------------|
 | `ls [path]` | List files and directories |
 | `cd DIR` / `pwd` | Change / print the current directory |
-| `cat FILE` | Stream a file's contents to stdout |
-| `head FILE [n]` | Print the first `n` lines (default 10) |
+| `cat FILE` | Stream a file's contents to stdout (on a terminal, its control characters show as escapes) |
+| `head FILE [n]` | Print the first `n` lines (default 10), as `cat` does |
 | `stat FILE` | Show size, hash, chunk, DVC stage, Git commit |
 | `find PATTERN` | Glob search (e.g. `*.csv`, `data/*.parquet`) |
 | `stage list` | List all DVC pipeline stages and their file counts |
@@ -41,6 +41,13 @@ Commands available at the prompt:
 | `get [-f] FILE [dst]` | Extract a single file into `dst` (default: current directory), at its relative path; `-f` replaces an existing file |
 | `help` | Show the command list |
 | `exit` / `quit` | Leave the shell |
+
+Since v0.55.0 ([#2815](https://github.com/scttfrdmn/cargoship/issues/2815)),
+`cat` and `head` on a terminal show a file's control characters as escapes,
+such as `\x1b` and `\r`, so `cat` shows a CRLF file's lines ending in `\r`.
+A file anyone who may store objects under the prefix planted could otherwise
+clear your screen or draw a prompt. Piped or redirected, they write the
+file's bytes as they are. `get` downloads the file as it is.
 
 A short session looks like this:
 

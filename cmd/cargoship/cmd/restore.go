@@ -16,6 +16,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
@@ -172,9 +173,9 @@ Examples:
 			}
 			// #894: with --json, stdout is the JSON result alone; progress
 			// lines go to stderr.
-			var progress io.Writer = os.Stdout
+			progress := termsafe.Stdout()
 			if jsonOutput {
-				progress = os.Stderr
+				progress = termsafe.Stderr()
 			}
 
 			cfg, err := loadAWSConfig(ctx, region, bucket)
@@ -360,23 +361,23 @@ Examples:
 					if readRefused != nil {
 						out["read_refused"] = readRefused.Error() // #2617
 					}
-					if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+					if err := json.NewEncoder(termsafe.Stdout()).Encode(out); err != nil {
 						return err
 					}
 					return dryRunExit(readRefused)
 				}
-				fmt.Printf("\n📊 Dry-run summary:\n")
+				termsafe.Printf("\n📊 Dry-run summary:\n")
 				if m.IsDirectUpload() {
 					// #1310: the keys are the files' own objects, stored as they are.
-					fmt.Printf("   Objects:           %d\n", len(chunkKeys))
-					fmt.Printf("   Data (stored):     %s\n", humanize.Bytes(uint64(totalBytes)))
+					termsafe.Printf("   Objects:           %d\n", len(chunkKeys))
+					termsafe.Printf("   Data (stored):     %s\n", humanize.Bytes(uint64(totalBytes)))
 				} else {
-					fmt.Printf("   Chunks:            %d\n", len(chunkKeys))
-					fmt.Printf("   Data (compressed): %s\n", humanize.Bytes(uint64(totalBytes)))
+					termsafe.Printf("   Chunks:            %d\n", len(chunkKeys))
+					termsafe.Printf("   Data (compressed): %s\n", humanize.Bytes(uint64(totalBytes)))
 				}
-				fmt.Print(retrievalCostLines(report, fmt.Sprintf(" (%s tier)", restoreTier)))
-				fmt.Print(egressLines(egress, cargoconfig.ClientBucketRegion(s3Client, bucket)))
-				fmt.Print(dryRunUnchecked)
+				termsafe.Print(retrievalCostLines(report, fmt.Sprintf(" (%s tier)", restoreTier)))
+				termsafe.Print(egressLines(egress, cargoconfig.ClientBucketRegion(s3Client, bucket)))
+				termsafe.Print(dryRunUnchecked)
 				return dryRunExit(readRefused)
 			}
 
@@ -428,9 +429,9 @@ Examples:
 						if jobErr == nil {
 							jobID = job.ID
 							if !jsonOutput {
-								fmt.Printf("\n💾 Restore job saved: %s\n", job.ID)
-								fmt.Printf("   Check status:  cargoship restore jobs check %s\n", shellArg(job.ID))
-								fmt.Printf("   Download when ready: cargoship restore jobs download %s\n", shellArg(job.ID))
+								termsafe.Printf("\n💾 Restore job saved: %s\n", job.ID)
+								termsafe.Printf("   Check status:  cargoship restore jobs check %s\n", shellArg(job.ID))
+								termsafe.Printf("   Download when ready: cargoship restore jobs download %s\n", shellArg(job.ID))
 							}
 						} else {
 							storeErr = jobErr
@@ -508,25 +509,25 @@ Examples:
 					errs = []string{}
 				}
 				errJSON, _ := json.Marshal(errs)
-				fmt.Printf(`{"restored":%d,"failed":%d,"skipped":%d,"superseded":%d,"copies_left_out":%d,"bytes":%d,"chunks_downloaded":%d,"retrieval_cost_usd":%.4f,"egress_cost_usd":%.4f,"errors":%s}`+"\n",
+				termsafe.Printf(`{"restored":%d,"failed":%d,"skipped":%d,"superseded":%d,"copies_left_out":%d,"bytes":%d,"chunks_downloaded":%d,"retrieval_cost_usd":%.4f,"egress_cost_usd":%.4f,"errors":%s}`+"\n",
 					stats.Restored, stats.Failed, stats.Skipped, stats.Superseded, stats.CopiesLeftOut, stats.Bytes, stats.ChunksDownloaded, report.EstimatedCostUSD, egressCostUSD(egress), errJSON)
 				return keptGoneRetry(restoreOutcomeError(stats), stats, "run the restore again")
 			}
 
-			fmt.Println(restoreBanner(stats))
-			fmt.Printf("   Files restored:    %d\n", stats.Restored)
+			termsafe.Println(restoreBanner(stats))
+			termsafe.Printf("   Files restored:    %d\n", stats.Restored)
 			if stats.Skipped > 0 {
-				fmt.Printf("   Kept (existing):   %d\n", stats.Skipped)
+				termsafe.Printf("   Kept (existing):   %d\n", stats.Skipped)
 			}
 			printSuperseded(stats)
 			if stats.Failed > 0 {
-				fmt.Printf("   Files failed:      %d\n", stats.Failed)
+				termsafe.Printf("   Files failed:      %d\n", stats.Failed)
 			}
-			fmt.Printf("   Data written:      %s\n", humanize.Bytes(uint64(stats.Bytes)))
-			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
-			fmt.Print(retrievalCostLines(report, ""))
-			fmt.Print(egressLines(egress, cargoconfig.ClientBucketRegion(s3Client, bucket)))
-			fmt.Printf("   Output directory:  %s\n", outputDir)
+			termsafe.Printf("   Data written:      %s\n", humanize.Bytes(uint64(stats.Bytes)))
+			termsafe.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
+			termsafe.Print(retrievalCostLines(report, ""))
+			termsafe.Print(egressLines(egress, cargoconfig.ClientBucketRegion(s3Client, bucket)))
+			termsafe.Printf("   Output directory:  %s\n", outputDir)
 
 			return keptGoneRetry(restoreOutcomeError(stats), stats, "run the restore again")
 		},
@@ -635,10 +636,10 @@ func printSuperseded(stats *manifest.RestoreStats) {
 	if stats.Superseded == 0 {
 		return
 	}
-	fmt.Printf("   Older names kept out: %d (--newest-name-wins: each differs from a newer version's name only in %s, "+
+	termsafe.Printf("   Older names kept out: %d (--newest-name-wins: each differs from a newer version's name only in %s, "+
 		"which this destination can't tell apart; a rename, or two files)\n", stats.Superseded, manifest.SupersededDifference)
 	for _, p := range stats.SupersededPaths {
-		fmt.Printf("     %s\n", p)
+		termsafe.Printf("     %s\n", p)
 	}
 }
 
@@ -926,7 +927,7 @@ func addAllowMixedRootsFlag(cmd *cobra.Command, v *bool, verb string) {
 // stdout.
 func loadEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string,
 	allowRelocated bool) (*manifest.Manifest, effectiveSource, error) {
-	return loadEffectiveManifestTo(ctx, os.Stdout, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
+	return loadEffectiveManifestTo(ctx, termsafe.Stdout(), s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
 }
 
 // loadEffectiveManifestTo is loadEffectiveManifest with its progress lines
@@ -1586,12 +1587,12 @@ func restorePendingOutcome(jsonOutput bool, p pendingStatus, saveErr error) erro
 		if err != nil {
 			return fmt.Errorf("encode pending status: %w", err)
 		}
-		fmt.Println(string(b))
+		termsafe.Println(string(b))
 	} else {
-		fmt.Printf("\n⏳ %d chunk(s) are not yet accessible; nothing was restored.\n", p.ChunksPending)
+		termsafe.Printf("\n⏳ %d chunk(s) are not yet accessible; nothing was restored.\n", p.ChunksPending)
 	}
 	if saveErr != nil {
-		fmt.Fprintf(os.Stderr, "⚠️  Could not save a restore job (%v); re-run this restore once the chunks are accessible.\n", saveErr)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Could not save a restore job (%v); re-run this restore once the chunks are accessible.\n", saveErr)
 		return fmt.Errorf("%w%s", ErrSilent, p.Error)
 	}
 	return fmt.Errorf("%w%w", ErrSilent, ErrPending)

@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/access"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
@@ -139,7 +139,7 @@ Exit Codes:
 			}
 			err = eachTarget(slog.Default(), names, "access checks failed", func(i int) error {
 				if i > 0 && format == "table" {
-					fmt.Println()
+					termsafe.Println()
 				}
 				return checkOne(targets[i].bucket, targets[i].prefix)
 			})
@@ -173,7 +173,7 @@ Exit Codes:
 // writeJSONReport writes v, an access report or an array of them, to stdout
 // as indented JSON.
 func writeJSONReport(v any) error {
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(termsafe.Stdout())
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
 }
@@ -236,30 +236,30 @@ func accessFailOnThreshold(failOn string) (threshold access.Severity, set bool, 
 
 // printAccessReport renders a posture report as a human-readable table.
 func printAccessReport(r *access.Report) {
-	fmt.Printf("🔐 Access-control posture — s3://%s", r.Bucket)
+	termsafe.Printf("🔐 Access-control posture — s3://%s", r.Bucket)
 	if r.Prefix != "" {
-		fmt.Printf("/%s", r.Prefix)
+		termsafe.Printf("/%s", r.Prefix)
 	}
-	fmt.Println()
+	termsafe.Println()
 	if r.Region != "" {
-		fmt.Printf("   region: %s\n", r.Region)
+		termsafe.Printf("   region: %s\n", r.Region)
 	}
 	if r.CallerARN != "" {
-		fmt.Printf("   caller: %s (account %s)\n", r.CallerARN, r.Account)
+		termsafe.Printf("   caller: %s (account %s)\n", r.CallerARN, r.Account)
 	}
-	fmt.Println()
+	termsafe.Println()
 
 	for _, f := range r.Findings {
-		fmt.Printf("%s  %-22s %s\n", severityIcon(f.Severity), f.Check, f.Summary)
+		termsafe.Printf("%s  %-22s %s\n", severityIcon(f.Severity), f.Check, f.Summary)
 		if f.Detail != "" {
-			fmt.Printf("       %s\n", f.Detail)
+			termsafe.Printf("       %s\n", f.Detail)
 		}
 		if f.Remediation != "" {
-			fmt.Printf("       ↳ %s\n", f.Remediation)
+			termsafe.Printf("       ↳ %s\n", f.Remediation)
 		}
 	}
 
-	fmt.Printf("\nOverall: %s %s\n", severityIcon(r.Worst()), strings.ToUpper(string(r.Worst())))
+	termsafe.Printf("\nOverall: %s %s\n", severityIcon(r.Worst()), strings.ToUpper(string(r.Worst())))
 }
 
 func severityIcon(s access.Severity) string {

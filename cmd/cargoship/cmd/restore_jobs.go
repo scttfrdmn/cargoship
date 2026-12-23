@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/restore"
@@ -57,28 +57,28 @@ func newRestoreJobsListCmd() *cobra.Command {
 				return err
 			}
 			if len(jobs) == 0 {
-				fmt.Println("No restore jobs found.")
+				termsafe.Println("No restore jobs found.")
 				return nil
 			}
-			fmt.Printf("%-18s  %-16s  %-10s  %s\n", "JOB ID", "STATUS", "AGE", "SOURCE")
-			fmt.Println(strings.Repeat("─", 80))
+			termsafe.Printf("%-18s  %-16s  %-10s  %s\n", "JOB ID", "STATUS", "AGE", "SOURCE")
+			termsafe.Println(strings.Repeat("─", 80))
 			for _, j := range jobs {
 				age := humanize.RelTime(j.CreatedAt, time.Now(), "ago", "from now")
-				fmt.Printf("%-18s  %-16s  %-10s  %s\n", j.ID, j.Status, age, j.S3URL)
+				termsafe.Printf("%-18s  %-16s  %-10s  %s\n", j.ID, j.Status, age, j.S3URL)
 				if j.Selection.DVCStage != "" {
-					fmt.Printf("    stage: %s\n", j.Selection.DVCStage)
+					termsafe.Printf("    stage: %s\n", j.Selection.DVCStage)
 				}
 				if j.Selection.GitCommit != "" {
-					fmt.Printf("    commit: %s\n", j.Selection.GitCommit)
+					termsafe.Printf("    commit: %s\n", j.Selection.GitCommit)
 				}
 				if len(j.Selection.FilePaths) > 0 {
-					fmt.Printf("    files: %s\n", strings.Join(j.Selection.FilePaths, ", "))
+					termsafe.Printf("    files: %s\n", strings.Join(j.Selection.FilePaths, ", "))
 				}
 				if j.EstimatedCostUSD > 0 {
-					fmt.Printf("    est. cost: $%.4f USD\n", j.EstimatedCostUSD)
+					termsafe.Printf("    est. cost: $%.4f USD\n", j.EstimatedCostUSD)
 				}
 				if j.Status == restore.JobStatusComplete {
-					fmt.Printf("    restored: %d files, %s\n",
+					termsafe.Printf("    restored: %d files, %s\n",
 						j.FilesRestored, humanize.Bytes(uint64(j.BytesWritten)))
 				}
 			}
@@ -160,7 +160,7 @@ or its download would be refused.`,
 					return err
 				}
 				if len(given) > 0 {
-					if err := recordCheckFlags(os.Stdout, store, j, existing, given); err != nil {
+					if err := recordCheckFlags(termsafe.Stdout(), store, j, existing, given); err != nil {
 						return err
 					}
 				}
@@ -180,17 +180,17 @@ or its download would be refused.`,
 			}
 
 			if len(pending) == 0 {
-				fmt.Println("No pending Glacier restore jobs.")
+				termsafe.Println("No pending Glacier restore jobs.")
 				return nil
 			}
 
-			fmt.Printf("Checking %d pending job(s)…\n", len(pending))
+			termsafe.Printf("Checking %d pending job(s)…\n", len(pending))
 
 			var failed, stillPending int
 			for _, j := range pending {
 				cfg, err := loadAWSConfig(context.Background(), j.Region, j.Bucket)
 				if err != nil {
-					fmt.Printf("  [%s] ⚠️  could not load AWS config: %v\n", j.ID, err)
+					termsafe.Printf("  [%s] ⚠️  could not load AWS config: %v\n", j.ID, err)
 					failed++
 					continue
 				}
@@ -206,7 +206,7 @@ or its download would be refused.`,
 					m, _, err := loadEffectiveManifestTo(ctx, io.Discard, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 					return m, err
 				}
-				report, err := requestAgain(context.Background(), os.Stdout, gr, j, jobTier, func() (error, error) {
+				report, err := requestAgain(context.Background(), termsafe.Stdout(), gr, j, jobTier, func() (error, error) {
 					return jobRefusal(context.Background(), j, load)
 				})
 				var refused *downloadRefusedError
@@ -214,12 +214,12 @@ or its download would be refused.`,
 					// The job stays pending, for a check once the destination
 					// allows it, or one with the flag the refusal names. One
 					// whose refusal no flag lifts fails (failUnliftable).
-					fmt.Printf("  [%s] ⚠️  %v%s\n", j.ID, err, failUnliftable(store, j, refused))
+					termsafe.Printf("  [%s] ⚠️  %v%s\n", j.ID, err, failUnliftable(store, j, refused))
 					failed++
 					continue
 				}
 				if err != nil {
-					fmt.Printf("  [%s] ⚠️  check failed: %v\n", j.ID, err)
+					termsafe.Printf("  [%s] ⚠️  check failed: %v\n", j.ID, err)
 					failed++
 					continue
 				}
@@ -229,14 +229,14 @@ or its download would be refused.`,
 					j.Status = restore.JobStatusReady
 					j.ReadyAt = &now
 					if saveErr := store.Save(j); saveErr != nil {
-						fmt.Printf("  [%s] ⚠️  could not save status: %v\n", j.ID, saveErr)
+						termsafe.Printf("  [%s] ⚠️  could not save status: %v\n", j.ID, saveErr)
 						failed++
 					} else {
-						fmt.Printf("  [%s] ✅ ready — run: cargoship restore jobs download %s\n", j.ID, shellArg(j.ID))
+						termsafe.Printf("  [%s] ✅ ready — run: cargoship restore jobs download %s\n", j.ID, shellArg(j.ID))
 					}
 				} else {
 					inProg := len(report.InProgress) + len(report.Frozen)
-					fmt.Printf("  [%s] ⏳ %d chunk(s) still pending (%s tier)\n", j.ID, inProg, j.Tier)
+					termsafe.Printf("  [%s] ⏳ %d chunk(s) still pending (%s tier)\n", j.ID, inProg, j.Tier)
 					stillPending++
 				}
 			}
@@ -1044,7 +1044,7 @@ again once the destination can be written, or to another destination with
 				// #979: the same "not yet" exit code as the restore that saved it.
 				return fmt.Errorf("%w: job %s is still pending Glacier restoration — run 'restore jobs check' first", ErrPending, jobID)
 			case restore.JobStatusComplete:
-				fmt.Printf("Job %s already completed (%d files, %s).\n",
+				termsafe.Printf("Job %s already completed (%d files, %s).\n",
 					jobID, job.FilesRestored, humanize.Bytes(uint64(job.BytesWritten)))
 				return nil
 			case restore.JobStatusFailed:
@@ -1143,9 +1143,9 @@ again once the destination can be written, or to another destination with
 				SetKeepCopies(jobKeepCopies(job, existing.keepCopies))            // #1972
 
 			if saved {
-				fmt.Print(savedPolicyLine(job, policy, job.OutputDir))
+				termsafe.Print(savedPolicyLine(job, policy, job.OutputDir))
 			}
-			fmt.Printf("🚀 Restoring files to %s…\n", job.OutputDir)
+			termsafe.Printf("🚀 Restoring files to %s…\n", job.OutputDir)
 
 			var stats *manifest.RestoreStats
 			var judged downloadJudgement
@@ -1162,7 +1162,7 @@ again once the destination can be written, or to another destination with
 			var merged []manifest.RefusedTarget
 			if err == nil {
 				merged = se.CompactedRootRefused(targets)
-				printRefused(os.Stdout, merged, false)
+				printRefused(termsafe.Stdout(), merged, false)
 			}
 			if err == nil {
 				// #2148, #2465 review N1 and N3: each object the download
@@ -1173,7 +1173,7 @@ again once the destination can be written, or to another destination with
 				// and reads none of them: one gone while the HEADs ran
 				// fails, unread, as its object may not have been judged.
 				skipped := se.SkippedTargets(targets, job.OutputDir)
-				judged = judgeDownload(ctx, os.Stdout, chunkRestorer(s3Client, job.RestoreDays, se, storage), storage, bucket,
+				judged = judgeDownload(ctx, termsafe.Stdout(), chunkRestorer(s3Client, job.RestoreDays, se, storage), storage, bucket,
 					job, keysPast(se, targets, merged, skipped))
 				retryable = filesReading(se, targets, skipped, judged.unchecked)
 				stats, err = se.SetKeptTargets(skipped).BatchRestore(ctx, targets, job.OutputDir)
@@ -1189,7 +1189,7 @@ again once the destination can be written, or to another destination with
 				return downloadFailed(store, job, err)
 			}
 			for _, n := range storage.Notes() {
-				fmt.Printf("⚠️  %s\n", n)
+				termsafe.Printf("⚠️  %s\n", n)
 			}
 			printSlashed(cmd.ErrOrStderr(), "Restored", stats.Slashed)
 			printCopies(cmd.ErrOrStderr(), stats)
@@ -1240,25 +1240,25 @@ again once the destination can be written, or to another destination with
 					stats.KeptGone, len(merged)), downloadRetry(job, stats))
 			}
 			if err := store.Save(job); err != nil {
-				fmt.Printf("⚠️  could not save final job status: %v\n", err)
+				termsafe.Printf("⚠️  could not save final job status: %v\n", err)
 			}
 
 			// #905: the banner and exit code must agree with the counts.
 			switch {
 			case stats.Failed == 0:
-				fmt.Printf("✅ Restore complete!\n")
+				termsafe.Printf("✅ Restore complete!\n")
 			case stats.Restored == 0:
-				fmt.Printf("❌ Restore failed: no files were restored\n")
+				termsafe.Printf("❌ Restore failed: no files were restored\n")
 			default:
-				fmt.Printf("⚠️  Restore incomplete\n")
+				termsafe.Printf("⚠️  Restore incomplete\n")
 			}
-			fmt.Printf("   Files restored:    %d\n", stats.Restored)
+			termsafe.Printf("   Files restored:    %d\n", stats.Restored)
 			if stats.Failed > 0 {
-				fmt.Printf("   Files failed:      %d\n", stats.Failed)
+				termsafe.Printf("   Files failed:      %d\n", stats.Failed)
 			}
-			fmt.Printf("   Data written:      %s\n", humanize.Bytes(uint64(stats.Bytes)))
-			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
-			fmt.Printf("   Output directory:  %s\n", job.OutputDir)
+			termsafe.Printf("   Data written:      %s\n", humanize.Bytes(uint64(stats.Bytes)))
+			termsafe.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
+			termsafe.Printf("   Output directory:  %s\n", job.OutputDir)
 			return outcome
 		},
 	}
@@ -1302,9 +1302,9 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 				return err
 			}
 			if removed == 0 {
-				fmt.Println("No jobs to clean.")
+				termsafe.Println("No jobs to clean.")
 			} else {
-				fmt.Printf("Removed %d job(s).\n", removed)
+				termsafe.Printf("Removed %d job(s).\n", removed)
 			}
 			return nil
 		},

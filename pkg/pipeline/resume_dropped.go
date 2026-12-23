@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -209,7 +209,7 @@ func (p *Pipeline) ownReplaced(ctx context.Context, client s3.ListObjectsV2APICl
 			own[key] = o
 			continue
 		case replacedInRoot:
-			fmt.Fprintf(os.Stderr, "⚠️  Kept s3://%s/%s, %s: it is in upload %s's root, s3://%s/%s, but isn't one of "+
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept s3://%s/%s, %s: it is in upload %s's root, s3://%s/%s, but isn't one of "+
 				"its chunks or files there. The resume doesn't delete it, and the budget doesn't count it\n",
 				p.config.S3Bucket, key, o.what, p.config.UploadID, p.config.S3Bucket, in)
 			continue
@@ -225,7 +225,7 @@ func (p *Pipeline) ownReplaced(ctx context.Context, client s3.ListObjectsV2APICl
 				}
 				unchecked[key] = err
 			case root != "":
-				fmt.Fprintf(os.Stderr, "⚠️  Kept s3://%s/%s, %s: an upload's manifest is stored in s3://%s/%s, the root "+
+				_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept s3://%s/%s, %s: an upload's manifest is stored in s3://%s/%s, the root "+
 					"it is in, so it may be that upload's. The resume doesn't delete it, and the budget doesn't count it\n",
 					p.config.S3Bucket, key, o.what, p.config.S3Bucket, root)
 			default:
@@ -233,7 +233,7 @@ func (p *Pipeline) ownReplaced(ctx context.Context, client s3.ListObjectsV2APICl
 			}
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "⚠️  Kept s3://%s/%s, %s: it isn't a chunk or file in upload %s's own root, s3://%s/%s, "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept s3://%s/%s, %s: it isn't a chunk or file in upload %s's own root, s3://%s/%s, "+
 			"so it may be another upload's object. The resume doesn't delete it, and the budget doesn't count it\n",
 			p.config.S3Bucket, key, o.what, p.config.UploadID, p.config.S3Bucket, p.sweepRoots()[0])
 	}
@@ -253,7 +253,7 @@ func (p *Pipeline) noteUnchecked(objects map[string]replacedObject, unchecked ma
 		if !ok || gone[key] {
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "⚠️  Kept s3://%s/%s, %s: the resume couldn't check whether an upload's manifest is "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Kept s3://%s/%s, %s: the resume couldn't check whether an upload's manifest is "+
 			"stored in s3://%s/%s, the root it is in (%v), so it may be that upload's. The resume doesn't delete it; "+
 			"the budget counts it, as it counts an object the resume couldn't delete\n",
 			p.config.S3Bucket, key, o.what, p.config.S3Bucket, root, unchecked[key])

@@ -35,6 +35,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 )
 
@@ -2468,7 +2469,7 @@ func (se *SelectiveExtractor) shortNamesProbe(root *os.Root, destDir string) fun
 // couldn't undo (warn, #2490).
 func (se *SelectiveExtractor) warnings() io.Writer {
 	if se.warn == nil {
-		return os.Stderr
+		return termsafe.Stderr()
 	}
 	return se.warn
 }

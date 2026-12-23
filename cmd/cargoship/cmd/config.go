@@ -18,12 +18,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/dustin/go-humanize"
+	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
-	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -226,14 +228,14 @@ func generateConfig() error {
 	// #998: the hint used to be `--generate > ~/.cargoship.yaml`, which
 	// truncates an existing config before the example is written (the #891
 	// class of loss). Point at a new file and at setup, which merges.
-	fmt.Printf("# CargoShip Configuration Example\n")
-	fmt.Printf("# Copy the keys you want into your config file, or run 'cargoship setup',\n")
-	fmt.Printf("# which updates your config and keeps what it doesn't ask about.\n\n")
-	fmt.Print(example)
+	termsafe.Printf("# CargoShip Configuration Example\n")
+	termsafe.Printf("# Copy the keys you want into your config file, or run 'cargoship setup',\n")
+	termsafe.Printf("# which updates your config and keeps what it doesn't ask about.\n\n")
+	termsafe.Print(example)
 
-	fmt.Printf("\n# To keep this example, save it to a NEW file:\n")
-	fmt.Printf("#   cargoship config --generate > cargoship-example.yaml\n")
-	fmt.Printf("# Don't redirect it onto an existing config: '>' empties the file first.\n")
+	termsafe.Printf("\n# To keep this example, save it to a NEW file:\n")
+	termsafe.Printf("#   cargoship config --generate > cargoship-example.yaml\n")
+	termsafe.Printf("# Don't redirect it onto an existing config: '>' empties the file first.\n")
 
 	return nil
 }
@@ -272,22 +274,22 @@ func regionShadow(settings *config.FileSettings) string {
 func validateConfig(manager *config.Manager, detailed bool) error {
 	slog.Debug("Starting configuration validation", "detailed", detailed)
 
-	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
-	fmt.Println("║             Configuration Validation                         ║")
-	fmt.Println("╚══════════════════════════════════════════════════════════════╝")
-	fmt.Println()
+	termsafe.Println("╔══════════════════════════════════════════════════════════════╗")
+	termsafe.Println("║             Configuration Validation                         ║")
+	termsafe.Println("╚══════════════════════════════════════════════════════════════╝")
+	termsafe.Println()
 
 	// #2616: first, the check every other command makes of the file
 	// (refuseUnreadableConfig): the settings, as ReadFileSettings reads them,
 	// and the magika section, as the upload commands read it.
 	if err := config.CheckConfigFile(configFile); err != nil {
-		fmt.Printf("❌ %v\n\n", err)
+		termsafe.Printf("❌ %v\n\n", err)
 		printValidationSummary([]string{err.Error()}, nil)
 		return fmt.Errorf("%w: configuration validation failed: %w; every command but config refuses to run with it", ErrUsage, err)
 	}
 	settings, settingsErr := config.LoadFileSettings(configFile)
 	if settingsErr != nil { // CheckConfigFile read it; only a file changed since can fail
-		fmt.Printf("❌ %v\n\n", settingsErr)
+		termsafe.Printf("❌ %v\n\n", settingsErr)
 		printValidationSummary([]string{settingsErr.Error()}, nil)
 		return fmt.Errorf("%w: configuration validation failed: %w", ErrUsage, settingsErr)
 	}
@@ -305,12 +307,12 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	cfg := manager.GetConfig()
 
 	// Validate AWS Configuration
-	fmt.Println("AWS Configuration:")
+	termsafe.Println("AWS Configuration:")
 	switch {
 	case settings.Region == "":
 		// #989: optional; commands use AWS_REGION / the profile, else the
 		// bucket's own region.
-		fmt.Println("  ℹ️  Region: Not set (commands use AWS_REGION / your profile, else the bucket's region)")
+		termsafe.Println("  ℹ️  Region: Not set (commands use AWS_REGION / your profile, else the bucket's region)")
 	case !cargoconfig.IsRegionName(settings.Region) && !regionEndpointSet(settings):
 		// #2708: as a command that takes its region from the file warns of
 		// it (warnRegionShape). #2708 review: a warning, as the commands
@@ -324,42 +326,42 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 			note += "; unused, as " + by
 		}
 		warnings = append(warnings, why)
-		fmt.Printf("  ⚠️  Region: %s (%s)\n", settings.Region, note)
+		termsafe.Printf("  ⚠️  Region: %s (%s)\n", settings.Region, note)
 	default:
-		fmt.Printf("  ✅ Region: %s\n", settings.Region)
+		termsafe.Printf("  ✅ Region: %s\n", settings.Region)
 	}
 
 	if settings.Profile != "" {
-		fmt.Printf("  ℹ️  Profile: %s\n", settings.Profile)
+		termsafe.Printf("  ℹ️  Profile: %s\n", settings.Profile)
 	}
 
 	// Detailed validation: check AWS credentials
 	if detailed {
-		fmt.Print("  Testing AWS credentials... ")
+		termsafe.Print("  Testing AWS credentials... ")
 		if err := verifyAWSConfig(settings.Region, settings.Profile); err != nil {
 			errors = append(errors, fmt.Sprintf("AWS credentials validation failed: %v", err))
-			fmt.Println("❌")
+			termsafe.Println("❌")
 		} else {
-			fmt.Println("✅")
+			termsafe.Println("✅")
 		}
 	}
-	fmt.Println()
+	termsafe.Println()
 
 	// Validate Storage Configuration
-	fmt.Println("Storage Configuration:")
+	termsafe.Println("Storage Configuration:")
 	if cfg.Storage.DefaultBucket != "" {
 		// #1464: not ✅, since no command reads the key (the key report below
 		// lists it as unread). Only the access test here uses it.
-		fmt.Printf("  ℹ️  Default Bucket: %s (no command reads it; --validate-detailed tests access to it)\n", cfg.Storage.DefaultBucket)
+		termsafe.Printf("  ℹ️  Default Bucket: %s (no command reads it; --validate-detailed tests access to it)\n", cfg.Storage.DefaultBucket)
 
 		// Detailed validation: check bucket access
 		if detailed {
-			fmt.Print("  Testing bucket access... ")
+			termsafe.Print("  Testing bucket access... ")
 			if err := verifyS3BucketAccess(settings.Region, settings.Profile, cfg.Storage.DefaultBucket); err != nil {
 				errors = append(errors, fmt.Sprintf("S3 bucket access validation failed: %v", err))
-				fmt.Println("❌")
+				termsafe.Println("❌")
 			} else {
-				fmt.Println("✅")
+				termsafe.Println("✅")
 			}
 		}
 	}
@@ -379,16 +381,16 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 				"ONEZONE_IA, INTELLIGENT_TIERING, GLACIER, GLACIER_IR or DEEP_ARCHIVE), so upload, sync, create upload, "+
 				"migrate and ghostship run refuse to run with it unless given --storage-class: fix it", sc))
 			refused++
-			fmt.Printf("  ❌ Storage Class: %s (invalid)\n", sc)
+			termsafe.Printf("  ❌ Storage Class: %s (invalid)\n", sc)
 		} else if class != sc {
-			fmt.Printf("  ✅ Storage Class: %s (%s)\n", sc, class)
+			termsafe.Printf("  ✅ Storage Class: %s (%s)\n", sc, class)
 		} else {
-			fmt.Printf("  ✅ Storage Class: %s\n", sc)
+			termsafe.Printf("  ✅ Storage Class: %s\n", sc)
 		}
 	}
 
-	fmt.Printf("  ✅ SSE Encryption: %t\n", !settings.SSEDisabled)
-	fmt.Println()
+	termsafe.Printf("  ✅ SSE Encryption: %t\n", !settings.SSEDisabled)
+	termsafe.Println()
 
 	// Validate Upload Configuration. #1630: no command reads the upload,
 	// metrics, logging or cargohold keys, so their lines are ℹ️ "(not read)",
@@ -404,14 +406,14 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	var lines []string
 	line := func(format string, a ...any) { lines = append(lines, fmt.Sprintf(format, a...)) }
 	section := func(title string) {
-		fmt.Println(title)
+		termsafe.Println(title)
 		if len(lines) == 0 {
-			fmt.Println("  ℹ️  None set (no command reads these keys)")
+			termsafe.Println("  ℹ️  None set (no command reads these keys)")
 		}
 		for _, l := range lines {
-			fmt.Println(l)
+			termsafe.Println(l)
 		}
-		fmt.Println()
+		termsafe.Println()
 		lines = nil
 	}
 
@@ -536,7 +538,7 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// nothing enforces (#2318), is an error, exit 2. Each was a warning, and
 	// the file validated.
 	{
-		printConfigKeyReport(os.Stdout, settings)
+		printConfigKeyReport(termsafe.Stdout(), settings)
 		budgets, policies := fileBudgetKeys(settings), filePolicyKeys(settings)
 		refused += len(budgets) + len(policies)
 		// #1630: each one is a warning, counted in the summary. They were
@@ -621,7 +623,7 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		return fmt.Errorf("configuration validation failed with %d error(s)", len(errors))
 	}
 
-	fmt.Println("✅ Configuration is valid!")
+	termsafe.Println("✅ Configuration is valid!")
 	if Verbose {
 		slog.Info("Configuration validation completed successfully",
 			"errors", len(errors),
@@ -635,12 +637,12 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 // printValidationSummary prints config --validate's summary: the count of
 // errors and warnings, then each error, or each warning when there is none.
 func printValidationSummary(errors, warnings []string) {
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println("Validation Summary:")
-	fmt.Printf("  Errors: %d\n", len(errors))
-	fmt.Printf("  Warnings: %d\n", len(warnings))
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println()
+	termsafe.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	termsafe.Println("Validation Summary:")
+	termsafe.Printf("  Errors: %d\n", len(errors))
+	termsafe.Printf("  Warnings: %d\n", len(warnings))
+	termsafe.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	termsafe.Println()
 
 	title, list := "⚠️  Warnings:", warnings
 	if len(errors) > 0 {
@@ -649,11 +651,11 @@ func printValidationSummary(errors, warnings []string) {
 	if len(list) == 0 {
 		return
 	}
-	fmt.Println(title)
+	termsafe.Println(title)
 	for _, s := range list {
-		fmt.Printf("   • %s\n", s)
+		termsafe.Printf("   • %s\n", s)
 	}
-	fmt.Println()
+	termsafe.Println()
 }
 
 func verifyAWSConfig(region, profile string) error {
@@ -711,7 +713,7 @@ func readShownConfig(manager *config.Manager) error {
 			"'cargoship config --validate'", ErrUsage, err)
 	}
 	if err := manager.ReadConfig(configFile); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "Warning: %v; no command reads the keys named, so their values have no "+
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: %v; no command reads the keys named, so their values have no "+
 			"effect, and their defaults are shown\n", err)
 	}
 	return nil
@@ -724,14 +726,14 @@ func showConfig(manager *config.Manager) error {
 
 	switch configFormat {
 	case "json":
-		encoder := json.NewEncoder(os.Stdout)
+		encoder := json.NewEncoder(termsafe.Stdout())
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(cfg)
 	case "yaml", "yml":
 		// #891: print, never write. This used to SaveConfig over the user's
 		// file and read it back, deleting comments and every key the struct
 		// doesn't model (including cost_control budgets).
-		enc := yaml.NewEncoder(os.Stdout)
+		enc := yaml.NewEncoder(termsafe.Stdout())
 		enc.SetIndent(4)
 		if err := enc.Encode(cfg); err != nil {
 			return fmt.Errorf("failed to format config as YAML: %w", err)
@@ -816,7 +818,7 @@ func editConfig() error {
 		return err
 	}
 	if edit.Created {
-		fmt.Printf("Creating new configuration file at %s\n", edit.Path)
+		termsafe.Printf("Creating new configuration file at %s\n", edit.Path)
 	}
 
 	// Get editor from environment
@@ -838,7 +840,7 @@ func editConfig() error {
 		return fmt.Errorf("no editor found. Set EDITOR or VISUAL environment variable")
 	}
 
-	fmt.Printf("Opening %s with %s...\n", edit.Path, editor)
+	termsafe.Printf("Opening %s with %s...\n", edit.Path, editor)
 
 	// Execute editor. The command is the user's own $EDITOR/$VISUAL, resolved
 	// via exec.LookPath above, and the only argument is CargoShip's own config
@@ -868,11 +870,11 @@ func editConfig() error {
 		return err
 	}
 	if note != "" {
-		fmt.Fprintf(os.Stderr, "Warning: %s\n", note)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: %s\n", note)
 		return nil
 	}
 
-	fmt.Printf("✅ Configuration saved and validated successfully!\n")
+	termsafe.Printf("✅ Configuration saved and validated successfully!\n")
 	return nil
 }
 
