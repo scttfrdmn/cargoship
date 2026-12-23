@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -87,6 +89,78 @@ func TestRefuseRootedSweep_KeepsARootAnotherUploadsManifestClears(t *testing.T) 
 			assert.NotContains(t, out.String(), "budget entry", "with no budget store, no entry is named")
 			assert.Equal(t, "1 object (8 B) of 1 upload, in rooted roots another upload's manifest names them in (see above)",
 				leftStoredLine(nil, kept...))
+		})
+	}
+}
+
+// TestDeletionRecord_AKeptRootedRootListedApart pins the #2797 review,
+// round 2. A scuttle of p deletes uploads V and W, and leaves V's rooted
+// root /p/uploads/V/, which another upload's manifest there names the chunk
+// of (rootedKept). The record listed that root with the prefix, in one
+// listing, so one that failed after the deletion recorded nothing, and W's
+// entry accrued on deleted data. It is listed on its own now, as the roots
+// outside the prefix are (listOutside): listed, V's entry stays open on the
+// chunk; refused, V alone is left out of the record, warned of, and W's
+// entry closes.
+func TestDeletionRecord_AKeptRootedRootListedApart(t *testing.T) {
+	const (
+		root   = "/p/uploads/V/"
+		chunk9 = root + "shard-0/chunk-9.tar.zst"
+	)
+	gone := []string{"p/uploads/V/manifest.json", "p/uploads/V/shard-0/chunk-0.tar.zst", "p/uploads/W/manifest.json",
+		"p/uploads/W/shard-0/chunk-0.tar.zst"}
+	at := time.Now().Add(-48 * time.Hour)
+	for _, tc := range []struct {
+		name   string
+		denied bool // S3 refuses the listing of V's rooted root after the deletion
+	}{
+		{name: "V's rooted root listed"},
+		{name: "V's rooted root refused", denied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			f := &fakeBuckets{pageSize: 1, deniedPrefixes: map[string]bool{}}
+			for _, k := range gone {
+				f.put("b", k, 10, s3types.ObjectStorageClassStandard, at)
+			}
+			f.put("b", chunk9, 8, s3types.ObjectStorageClassStandard, at)
+			mgr, err := loadCostManager(context.Background())
+			require.NoError(t, err)
+			for _, id := range []string{"V", "W"} {
+				require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), id, []cost.ClassUsage{{
+					StorageClass: cargoconfig.StorageClassStandard, SizeBytes: 10, StoredBytes: 10, Objects: 1,
+					Location: "s3://b/p"}}, "us-east-1", id, "p", nil))
+			}
+			kept := []rootedKept{{upload: uploadAt{prefix: "p", id: "V"}, root: root, objects: map[string]int64{chunk9: 8}}}
+
+			var out, errW bytes.Buffer
+			rec := listBeforeSweep(context.Background(), &errW, f, "b", "p/", cost.CloseScuttle, nil,
+				sweptCleaned{rooted: heldRootedOf(kept)})
+			require.NotNil(t, rec, errW.String())
+			removeObjects(f, "b", gone)
+			if tc.denied {
+				f.deniedPrefixes["b/"+root] = true
+			}
+			rec.record(context.Background(), &out, &errW, gone)
+
+			w := accrualEntryOf(t, "W")
+			require.Len(t, w, 1)
+			_, closed := w[0].ClosedAt()
+			assert.True(t, closed, "W's entry closes, whatever V's root answers:\n%s%s", out.String(), errW.String())
+			v := accrualEntryOf(t, "V")
+			require.Len(t, v, 1)
+			if tc.denied {
+				assert.Empty(t, v[0].Closes, "what is left of V can't be told, so nothing of it is closed")
+				assert.Contains(t, errW.String(), `The budget store doesn't record this deletion of upload "V": listing what is left of it `+
+					`under s3://b//p/uploads/V/`)
+				assert.NotContains(t, errW.String(), "The budget store doesn't record this deletion:", "the rest is recorded")
+				return
+			}
+			assert.Empty(t, errW.String())
+			require.Len(t, v[0].Closes, 1, out.String())
+			assert.False(t, v[0].Closes[0].Whole, "the chunk in its rooted root is still stored")
+			assert.EqualValues(t, 8, v[0].Closes[0].RemainingBytes)
+			assert.EqualValues(t, 1, v[0].Closes[0].RemainingObjects)
 		})
 	}
 }
