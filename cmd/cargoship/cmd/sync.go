@@ -3568,7 +3568,14 @@ type legacyChunksError struct {
 // versions after the full one build on it.
 const fullVersionOnce = "; that uploads the dataset once more, and later versions build on it as on any other"
 
+// Error is written so it can't act on the terminal (terminalSafe, #2779):
+// the IDs and the prefix it names are a manifest's.
 func (e *legacyChunksError) Error() string {
+	return terminalSafe(e.unescaped())
+}
+
+// unescaped is Error as it is, unescaped.
+func (e *legacyChunksError) unescaped() string {
 	// #2139 review of 413e2134: it may be an older version of the chain
 	// than the previous one.
 	which := "previous version " + e.uploadID
@@ -3624,6 +3631,11 @@ func (e *legacyChunksError) recordedBucket() string {
 // the refusal of a full version of an empty source in its place
 // (refuseEmptyForce, emptyFullCause).
 func (e *legacyChunksError) chainClause() string {
+	return terminalSafe(e.unescapedChainClause()) // #2779
+}
+
+// unescapedChainClause is chainClause as it is, unescaped.
+func (e *legacyChunksError) unescapedChainClause() string {
 	if e.rooted != nil { // #2141
 		return fmt.Sprintf("has a version, upload %s, that %s", e.uploadID, heldRootedClauseAt(e.rooted.bucket,
 			e.rooted.recorded, e.rooted.prefix, e.rooted.uploadID, e.rooted.root, e.rooted.listErr))

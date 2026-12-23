@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,7 +21,16 @@ import (
 // path.Join cleaned, /x/y/uploads/<id>/ for "/x//y", it names that root.
 // #2141 (c): one under another of the prefix's rooted uploads prefixes, as
 // /p//uploads/<id>/ is, is named as it is.
+//
+// #2779: what it names, read from a manifest or a listing, is written so it
+// can't act on the terminal (terminalSafe), as the refusals of delete, sync,
+// restore, prune and scuttle print it.
 func heldRootedClauseAt(bucket, recorded, prefix, id, root string, listErr error) string {
+	return terminalSafe(heldRootedClause(bucket, recorded, prefix, id, root, listErr))
+}
+
+// heldRootedClause is heldRootedClauseAt as it is, unescaped.
+func heldRootedClause(bucket, recorded, prefix, id, root string, listErr error) string {
 	clause := rootedPrefixClause(bucket, recorded, prefix) + ", "
 	if listErr != nil {
 		// manifest.HeldRooted's error names the listing.
@@ -44,8 +54,15 @@ func heldRootedClauseAt(bucket, recorded, prefix, id, root string, listErr error
 // a sync of such a release saved for s3://b//p/ (#2545). recorded is the
 // bucket its manifest records, the one the upload was made to, which a copy
 // read from another bucket doesn't share (#2139 review of 413e2134); "" for
-// bucket.
+// bucket. It is written so it can't act on the terminal (terminalSafe,
+// #2779): the prefix and the bucket a manifest records are anyone's who may
+// store one under the prefix.
 func rootedPrefixClause(bucket, recorded, prefix string) string {
+	return terminalSafe(rootedPrefix(bucket, recorded, prefix))
+}
+
+// rootedPrefix is rootedPrefixClause as it is, unescaped.
+func rootedPrefix(bucket, recorded, prefix string) string {
 	if recorded == "" {
 		recorded = bucket
 	}
@@ -87,8 +104,14 @@ func (e *rootedChainError) Error() string {
 // why names the version held rooted, the one built on, and where the first
 // one's objects are, and says why a version built on the chain wouldn't
 // restore their files: the refusal, and since #2141 (option (c)) the reason
-// for the full version a caller stores instead.
+// for the full version a caller stores instead. It is written so it can't
+// act on the terminal (terminalSafe, #2779).
 func (e *rootedChainError) why() string {
+	return terminalSafe(e.unescapedWhy())
+}
+
+// unescapedWhy is why as it is, unescaped.
+func (e *rootedChainError) unescapedWhy() string {
 	which := fmt.Sprintf("upload %s, %s,", e.uploadID, e.role)
 	if e.uploadID != e.latest {
 		which = fmt.Sprintf("upload %s, which upload %s, %s, chains to,", e.uploadID, e.latest, e.role)
@@ -186,8 +209,9 @@ func refuseRootedPrune(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 	if len(held) == 0 {
 		return nil
 	}
+	// #2779: the dataset and version IDs are a manifest's.
 	uploads := "s3://" + bucket + "/" + manifest.UploadsPrefix(prefix)
-	return fmt.Errorf("refusing to prune dataset %s, whichever versions --keep-last keeps: its %s. A prune resolves "+
+	return errors.New(terminalSafe(fmt.Sprintf("refusing to prune dataset %s, whichever versions --keep-last keeps: its %s. A prune resolves "+
 		"the objects of such a version there, and a kept version built on it under %s, so it would delete objects "+
 		"a kept version, or another copy of the version, reads, and leave others billed. Nothing was deleted. Prune "+
 		"refuses this dataset while a version of it has objects there, or the listing there fails. To prune it, first "+
@@ -196,5 +220,5 @@ func refuseRootedPrune(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 		"refuses a version that a later one builds on, so once a full version builds on none of them, delete the "+
 		"versions before it newest first: the next `cargoship sync`, or `upload --incremental`, of the dataset stores "+
 		"one in place of a version built on them. Then prune again",
-		datasetID, strings.Join(held, "; its "), uploads, uploads, uploads)
+		datasetID, strings.Join(held, "; its "), uploads, uploads, uploads)))
 }
