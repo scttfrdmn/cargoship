@@ -1209,19 +1209,21 @@ stops accruing there:
   under the prefix can put a chunked manifest in place of a direct upload's
   before v0.52.0, whose files are there. Before, the record counted nothing
   of the upload there, found nothing of it left, and closed its entry whole
-  while those files stay billed, which errs low. Now `delete` names what the
-  root holds as `Not deleted:`, and the record counts each of those
-  objects left as the upload's, in `files/` and outside it, where v0.31.0 to
-  v0.43.x stored such an upload's files, but one in an upload root below it
-  that holds a manifest, as a resume's sweep leaves one out: the entry stays
-  open on them, and closes by what was deleted of what it measures. A root
-  that holds a manifest of the upload at the prefix cleaned is that
-  upload's, so nothing of it is counted. Such a manifest is read first, and
-  counts only when it records that upload's ID and the prefix cleaned: an
-  object merely named like one, which anyone who may write under the prefix
-  can store, doesn't. When S3 denies listing the root,
-  the upload goes unrecorded, named, and its entries stay open, which errs
-  high, until a `budget reconcile --apply` that S3 lets list it
+  while those files stay billed, which errs low. Now `delete` lists the root
+  once it knows what it deletes, and names each object there that it doesn't
+  delete as `Not deleted:`. The record counts each of them left as the
+  upload's, in `files/` and outside it (v0.31.0 to v0.43.x stored such an
+  upload's files directly in the root), whatever manifest the root holds: the
+  entry stays open on them, and closes by what was deleted of what it
+  measures. No manifest there, however it reads, is taken as proof that the
+  objects are another upload's. So where the root genuinely holds another
+  copy of the upload, or another upload, the entry counts those objects too,
+  and books high until they're gone. A `budget reconcile` that lists the
+  prefix cleaned may still close the entry by a manifest's name there
+  ([#2801](https://github.com/scttfrdmn/cargoship/issues/2801)). When S3
+  denies `delete`'s listing of the root, the upload goes unrecorded, named,
+  and its entries stay open as they are, which errs high, even when S3 lets
+  the record's own listing after the delete through
   ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688)).
 - `delete` of an upload held rooted, whose manifest records `/p`, deletes
   its objects under `/p/uploads/<id>/` too, where a release before v0.44.0

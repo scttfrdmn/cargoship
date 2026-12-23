@@ -635,6 +635,7 @@ func cleanedRoots(cleaned map[uploadAt]cleanedFiles) []string {
 // reconcile` leaves one it can't list there unmeasured (addCleanedFiles),
 // said on errW: what is left of it there can't be told.
 func (r *deletionRecord) listCleaned(ctx context.Context, errW io.Writer, objects map[string]listedObject) {
+	r.deniedCleaned(errW)
 	for _, root := range cleanedRoots(r.cleaned) {
 		if r.unlisted[root] {
 			continue
@@ -662,6 +663,29 @@ func (r *deletionRecord) listCleaned(ctx context.Context, errW io.Writer, object
 			continue
 		}
 		maps.Copy(objects, got)
+	}
+}
+
+// deniedCleaned leaves out of r's record each upload of r.cleaned whose root
+// there S3 denied the deletion's listing of before it (cleanedFiles.denied),
+// marking the root unlisted, and says so on errW. #2782 review, round 2:
+// the record listed the root again, and with S3 letting that through,
+// counted nothing of what was there, which the deletion couldn't tell, and
+// closed the entry whole while it stays billed.
+func (r *deletionRecord) deniedCleaned(errW io.Writer) {
+	for _, u := range slices.SortedFunc(maps.Keys(r.cleaned), compareUploadAt) {
+		c := r.cleaned[u]
+		if c.denied == nil || r.unlisted[c.root] {
+			continue
+		}
+		if r.unlisted == nil {
+			r.unlisted = map[string]bool{}
+		}
+		r.unlisted[c.root] = true
+		_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: S3 denied listing its root under the "+
+			"prefix cleaned, s3://%s/%s, where a direct upload before v0.52.0 stored its files, before the deletion: %v. What was "+
+			"there can't be told, so its entries stay open as they are, and what is there, which may be another upload's, stays "+
+			"billed.\n", u.id, r.bucket, c.root, c.denied)
 	}
 }
 
@@ -699,11 +723,15 @@ func compareUploadAt(a, b uploadAt) int {
 // (manifest.CleanedLeftoverOf), and `budget reconcile` counts it
 // (cleanedCopyKeys): one in such a root is that upload's (sweptKept).
 //
-// unheld is whether the deletion read each object in root named like a
-// final manifest or control object of the upload at at and found none is a
-// manifest of it (readsOwnManifest, #2782 review, 2), so the record doesn't
-// take such a name there for that upload's (uploadOwners.withCleaned,
-// sweptKept).
+// unheld is whether files count as the upload's whatever manifest root
+// holds, which the record then takes for none of at's
+// (uploadOwners.withCleaned): a delete binds so what the root of an upload
+// whose manifest records no file there holds (cleanedLeft.bound, #2688), as
+// no manifest there, read by name or read and judged, is proof of whose
+// they are (#2782 review, round 2). denied is S3's refusal of the
+// deletion's listing of root before it, which leaves the upload out of the
+// record (listCleaned) though S3 lets the record's own listing through:
+// what was there can't be told.
 type cleanedFiles struct {
 	root   string
 	at     uploadAt
@@ -711,6 +739,7 @@ type cleanedFiles struct {
 	swept  string
 	copies map[string]bool
 	unheld bool
+	denied error
 }
 
 // cleanedFilesOf is, by upload, the files each of ms, the manifests of
@@ -941,7 +970,7 @@ func (r *deletionRecord) sweptKept(ctx context.Context, after map[string]listedO
 	cloned := false
 	for _, u := range slices.SortedFunc(maps.Keys(r.cleaned), compareUploadAt) {
 		c := r.cleaned[u]
-		if c.swept == "" || !tracked[u.id] || r.leftOut(u) || owners.manifests[c.at] && !c.unheld {
+		if c.swept == "" || !tracked[u.id] || r.leftOut(u) || owners.manifests[c.at] {
 			continue
 		}
 		if keys == nil {
