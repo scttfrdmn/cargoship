@@ -1245,7 +1245,8 @@ stops accruing there:
   they are, which errs high. When it denies only `delete`'s own listing,
   before it asks, of a root whose files or copies the manifest records,
   `delete` says so (`Not looked at:`), and the record counts what its own
-  listings find
+  listings find. So it does when that listing fails any other way, as on a
+  503, a throttle or a timeout, whatever the manifest records there
   ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688)).
   For any other upload, a chunked one of today among them, the record counts
   the delete as v0.54.0 did and nothing is said of that root, so a role

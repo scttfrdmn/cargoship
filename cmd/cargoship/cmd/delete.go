@@ -843,7 +843,8 @@ Examples:
 			printCleanedFiles(os.Stdout, bucket, manifest.NewObjectKeys(m, prefix), dataKeys, leftovers, leftRoot) // #2568
 			fmt.Print(cleanedNotLooked)                                                                            // #2572 review, N3
 			printKeptUnderCleanedRoot(os.Stdout, bucket, keptCleaned, uploadID)
-			strays.print(os.Stdout, bucket, prefix) // #2688
+			// #2688; the #2782 review, round 5, 2: what no other line names.
+			strays.saidElsewhere(kept, keptLeft, keptPriors, keptRooted).print(os.Stdout, bucket, prefix)
 			if n := len(open.stale); n > 0 {
 				fmt.Printf("   Incomplete:       %d multipart upload(s) under %s that received no part for over %s; "+
 					"aborted with it (S3 bills their parts until they are)\n", n, mpus.where(mpuKeys(open.stale)), orphanQuietPeriod)
@@ -1226,8 +1227,9 @@ Examples:
 			// #2511 review 2, N-d: and what the load and the plan said they
 			// didn't look at.
 			fmt.Print(unreadRooted)
-			fmt.Print(cleanedNotLooked)             // #2572 review, N3
-			strays.print(os.Stdout, bucket, prefix) // #2688
+			fmt.Print(cleanedNotLooked) // #2572 review, N3
+			// #2688; the #2782 review, round 5, 2: what no other line names.
+			strays.saidElsewhere(kept, keptLeft, keptPriors, keptRooted).print(os.Stdout, bucket, prefix)
 			mpus.notListed(os.Stdout)
 			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
 			printKept(uploadID, kept, keptBy)

@@ -128,7 +128,9 @@ same script.
   runs, both the upload's entry and one opened for it at `x/y` may bill them
   (see [Budgets](/guides/cost/budgets)). When S3 denies `delete`'s listing
   of a root whose files or copies the manifest records, it says so (`Not
-  looked at:`) and goes on. When S3 denies the record's own, the budget
+  looked at:`) and goes on, and so it does when that listing fails any
+  other way, as on a 503, a throttle or a timeout, whatever the manifest
+  records there. When S3 denies the record's own, the budget
   store doesn't record the deletion, and the upload's entries stay open
   until `budget reconcile --apply` can list that root
   ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688)). For any

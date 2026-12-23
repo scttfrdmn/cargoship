@@ -129,16 +129,13 @@ func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *tes
 				require.NoError(t, err, "%v:\n%s", args, out)
 				assert.NotContains(t, out, "Not looked at", "%v: its files are under a root the delete lists", args)
 				// #2782 review, round 3: what it keeps in the root is named
-				// as left there, on this path too.
+				// as left there, on this path too. Round 5, 2: but for what
+				// a Kept line names, each file of an upload root that holds a
+				// manifest, or of one below the upload's own: the manifest
+				// the root holds, which nothing else names.
 				keptThere := 0
-				switch {
-				case tc.held:
-					keptThere = 1 + len(deleted) + len(late)
-				case tc.nested:
-					keptThere = len(late)
-				}
-				if tc.below && !tc.bare {
-					keptThere++
+				if tc.held {
+					keptThere = 1
 				}
 				if keptThere == 0 {
 					assert.NotContains(t, out, "Not deleted", "%v", args)

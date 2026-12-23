@@ -25,9 +25,12 @@ import (
 // objects there: the manifest read records files of it there, or copies a
 // resume kept of them (cleanedFilesOf, withCleanedCopies), or the listing
 // found objects there. Only then is the root bound whole (bound), and a
-// listing that failed said. named is whether keys hold an object named like
-// a manifest or control object of at (holdsOwnManifest), which may make
-// them that upload's.
+// listing that failed said. Round 5, 1: or the listing failed other than
+// by S3's denial, as on a 503, a throttle or a timeout, which says nothing
+// of what is there: the residual of round 4, a root left unbound and
+// unsaid, is a denial's alone. named is whether keys hold an object named
+// like a manifest or control object of at (holdsOwnManifest), which may
+// make them that upload's.
 type cleanedLeft struct {
 	root   string
 	at     uploadAt
@@ -76,7 +79,7 @@ func listCleanedLeft(ctx context.Context, client s3.ListObjectsV2APIClient, buck
 	}
 	objects, err := listObjectsUnder(ctx, client, bucket, []string{root})
 	if err != nil {
-		l.failed = err
+		l.failed, l.stored = err, l.stored || !isAccessDenied(err)
 		return l
 	}
 	l.listed = slices.Sorted(maps.Keys(objects))
@@ -92,6 +95,29 @@ func (l cleanedLeft) leaving(deleting []string) cleanedLeft {
 		taken[k] = true
 	}
 	l.keys = slices.DeleteFunc(slices.Clone(l.listed), func(k string) bool { return taken[k] })
+	return l.withNamed()
+}
+
+// saidElsewhere is l, its keys without those of said, which another line of
+// the delete's summary names as kept, for a reason of its own: a copy of a
+// file the upload's root below it may hold (printKeptUnderCleanedRoots,
+// printCleanedCopies), an object another upload names (printKept,
+// printKeptAt), or one in another upload's root (printDeleteKeptRooted).
+// The #2782 review, round 5, 2: they were listed again as Not deleted, with
+// another reason, and counted there twice.
+func (l cleanedLeft) saidElsewhere(said ...[]string) cleanedLeft {
+	drop := map[string]bool{}
+	for _, ks := range said {
+		for _, k := range ks {
+			drop[k] = true
+		}
+	}
+	l.keys = slices.DeleteFunc(slices.Clone(l.keys), func(k string) bool { return drop[k] })
+	return l.withNamed()
+}
+
+// withNamed is l, its named set by its keys.
+func (l cleanedLeft) withNamed() cleanedLeft {
 	left := make(map[string]listedObject, len(l.keys))
 	for _, k := range l.keys {
 		left[k] = listedObject{}

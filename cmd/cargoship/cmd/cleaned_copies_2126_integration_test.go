@@ -333,8 +333,10 @@ func TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testin
 // short by its size, deleted being what is open less what is left
 // (AccrualEntry.deletedOf), and a reconcile books the rest once it is gone,
 // which errs high (#2163 review, N2). #2782 review, round 3: the record
-// counts that root whole, and delete names what it leaves there, the nested
-// copy and gone.txt, as Not deleted.
+// counts that root whole, and delete names what it leaves there as Not
+// deleted. Round 5, 2: gone.txt alone. The nested copy it keeps is named
+// once, where it says it keeps it, and was listed again as Not deleted,
+// with another reason, and counted there twice.
 func TestDelete_KeepsTheEntryOpenOnTheCopyItKeeps(t *testing.T) {
 	e := newUploadEmulator(t)
 	e.versioned2126(t)
@@ -358,11 +360,12 @@ func TestDelete_KeepsTheEntryOpenOnTheCopyItKeeps(t *testing.T) {
 	assert.False(t, c.Whole, "the copy it keeps is still stored")
 	assert.Equal(t, []int64{int64(len(files2126["wp/uploads/2024/c.txt"]) + len("cargoship-test 2126 gone\n")), 2},
 		[]int64{c.RemainingBytes, c.RemainingObjects}, "what is left is the nested copy, and gone.txt (#2163)")
-	assert.Contains(t, out, fmt.Sprintf("Not deleted:      %d object(s) under s3://%s/%s/j/uploads/%s/", len(kept), e.bucket, parent, id),
-		"delete names what the entry stays open on")
-	for _, k := range kept {
-		assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n", "delete names %s", k)
-	}
+	assert.Contains(t, out, fmt.Sprintf("Not deleted:      1 object(s) under s3://%s/%s/j/uploads/%s/", e.bucket, parent, id),
+		"delete names what the entry stays open on that it says nothing else of")
+	assert.Contains(t, out, "     - s3://"+e.bucket+"/"+kept[1]+"\n", "delete names gone.txt")
+	assert.Equal(t, 2, strings.Count(out, "     - s3://"+e.bucket+"/"+kept[0]+"\n"),
+		"the nested copy is named once in each summary, the one before the prompt and the one after, as Kept")
+	assert.Contains(t, out, "Kept:             1 copy of the files there, each in an upload root below this upload's")
 	assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
 }
 

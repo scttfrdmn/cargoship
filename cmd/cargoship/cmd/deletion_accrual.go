@@ -934,8 +934,17 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 		done[k] = true
 	}
 	tracked := uploadsWithOpenEntries(mgr.AccrualLedger())
-	r.listOutside(ctx, errW, after, tracked)                                  // #2216
-	r.cleaned = wholeCleanedFiles(r.cleaned, keysOfListings(r.before, after)) // the #2804 review, round 3; #2782
+	r.listOutside(ctx, errW, after, tracked) // #2216
+	// The #2804 review, round 3; #2782. Round 5, 3: a delete's listing
+	// before the deletion counts too, as it lists the root it binds whole
+	// (listCleaned). A sweep's is its prefix's, and the roots it binds whole
+	// are outside it (cleanedRootsKept), so its record counts what its
+	// listing after finds there, as before #2782.
+	listed := keysOfListings(after)
+	if r.reason == cost.CloseDelete {
+		listed = keysOfListings(r.before, after)
+	}
+	r.cleaned = wholeCleanedFiles(r.cleaned, listed)
 	owners := newUploadOwners(tracked, r.before, after).withLocated(locatedOpenEntries(mgr.AccrualLedger(), r.bucket))
 	kept := r.sweptKept(ctx, after, owners, tracked) // #2163
 	owners = owners.withCleaned(kept.cleaned).withRooted(r.rooted)

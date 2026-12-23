@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -101,8 +102,8 @@ func (e *uploadEmulator) chunkedOver2688(t *testing.T, src, prefix, id, scratch 
 // reconcile that judges it there and the close by hand.
 func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *testing.T) {
 	for i, tc := range []struct {
-		name, plant                    string
-		denied, deniedOnce, flat, real bool
+		name, plant                                string
+		denied, deniedOnce, failedOnce, flat, real bool
 	}{
 		{name: "the root listed"},
 		// #2782 review, 1: v0.31.0 to v0.43.x stored a direct upload's
@@ -114,6 +115,12 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 		// root of that layout, which it binds files/ of alone, empty, and
 		// closed the entry whole. Round 3: it counts what it lists there.
 		{name: "S3 denying the root's first listing alone", deniedOnce: true, flat: true},
+		// Round 5, 1: the residual is a denial's alone. A listing that
+		// failed otherwise, as on a 503, a throttle or a timeout, says
+		// nothing of whether the upload stored there, so the root is bound
+		// whole and said, where it was left unbound and unsaid, and the
+		// record closed the entry whole while the files stay billed.
+		{name: "S3 failing the root's first listing with a 503", failedOnce: true},
 		// Round 2: the manifest of an upload at the prefix cleaned keeps
 		// V's entry open on what the root holds too, which errs high.
 		{name: "the root holding an upload's manifest at the prefix cleaned", real: true},
@@ -164,6 +171,9 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 			if tc.deniedOnce {
 				listingDeniedOnce2782(t, root)
 			}
+			if tc.failedOnce {
+				listingFailsOnce2782(t, root, http.StatusServiceUnavailable, "ServiceUnavailable")
+			}
 
 			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--yes")
 			require.NoError(t, err, out)
@@ -187,6 +197,17 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 				require.Len(t, entries[0].Closes, 1)
 				assert.True(t, entries[0].Closes[0].Whole, "%+v", entries[0].Closes[0])
 				assert.Empty(t, openEntriesOf(t, id))
+				return
+			}
+			if tc.failedOnce {
+				assert.Contains(t, out, "Not looked at:    s3://"+e.bucket+"/"+root+", ")
+				assert.Contains(t, out, "stored its files: listing it failed (")
+				assert.Contains(t, out, "api error ServiceUnavailable")
+				assert.NotContains(t, out, "The budget store doesn't record this deletion")
+				for _, c := range entries[0].Closes {
+					assert.False(t, c.Whole, "what V's root holds is still stored: %+v", c)
+				}
+				assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
 				return
 			}
 			assert.Contains(t, out, fmt.Sprintf("Not deleted:      %d object(s) under s3://%s/%s", len(files), e.bucket, root))
@@ -234,8 +255,9 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 // deletes the rest. The listing was made before deletablePriors kept it,
 // and left out each key the delete looked at, so it said nothing of it, and
 // the record closed V's entry whole while it stays billed. The listing is
-// made once the keys the delete takes are final now, so it names it, and the
-// entry stays open on it.
+// made once the keys the delete takes are final now, and the entry stays
+// open on it. Round 5, 2: it is named once, as Kept, where it was named as
+// Not deleted too.
 func TestDelete_AnObjectKeptInTheCleanedRootCountsOnTheEntry(t *testing.T) {
 	ctx := context.Background()
 	e := newUploadEmulator(t)
@@ -267,8 +289,9 @@ func TestDelete_AnObjectKeptInTheCleanedRootCountsOnTheEntry(t *testing.T) {
 	require.NoError(t, err, out)
 	t.Log(out)
 	require.Equal(t, []string{kept}, e.keys(t, strings.TrimSuffix(root, "/")), "the object shaped like a chunk is kept")
-	assert.Contains(t, out, fmt.Sprintf("Not deleted:      1 object(s) under s3://%s/%s", e.bucket, root))
-	assert.Contains(t, out, "     - s3://"+e.bucket+"/"+kept+"\n")
+	assert.NotContains(t, out, "Not deleted:", "what it keeps is named once, as Kept")
+	assert.Equal(t, 2, strings.Count(out, "     - "+kept+"\n"), "once in each summary, the one before the prompt and the one after")
+	assert.Contains(t, out, "Kept:             1 object(s) at the keys an earlier release read or stored these objects at")
 	entries := accrualEntryOf(t, id)
 	require.Len(t, entries, 1)
 	for _, c := range entries[0].Closes {
@@ -278,22 +301,44 @@ func TestDelete_AnObjectKeptInTheCleanedRootCountsOnTheEntry(t *testing.T) {
 }
 
 // listingDeniedOnce2782 points the commands at a proxy of the emulator
-// that denies the first listing under deny, as S3 may deny one and not the
-// next, and lets every later one through.
-func listingDeniedOnce2782(t *testing.T, deny string) {
+// that denies the first listing of root, as S3 may deny one and not the
+// next, and lets every later one through (listingFailsOnce2782).
+func listingDeniedOnce2782(t *testing.T, root string) {
+	t.Helper()
+	listingFailsOnce2782(t, root, http.StatusForbidden, "AccessDenied")
+}
+
+// listingFailsOnce2782 points the commands at a proxy of the emulator that
+// fails the first ListObjectsV2 of exactly root (#2782 review, round 5, 4),
+// with status and code, at every attempt the SDK makes of it, by its
+// invocation ID, so that a 503 its retries would take fails the call. It
+// lets every other listing through, a later one of root too.
+func listingFailsOnce2782(t *testing.T, root string, status int, code string) {
 	t.Helper()
 	target, err := url.Parse(substrateURL)
 	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	var denied atomic.Bool
+	var (
+		mu     sync.Mutex
+		failed string // the invocation failed
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if r.Method == http.MethodGet && q.Get("list-type") == "2" && strings.HasPrefix(q.Get("prefix"), deny) &&
-			denied.CompareAndSwap(false, true) {
-			w.Header().Set("Content-Type", "application/xml")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`)
-			return
+		if r.Method == http.MethodGet && q.Get("list-type") == "2" && q.Get("prefix") == root {
+			id := r.Header.Get("Amz-Sdk-Invocation-Id")
+			mu.Lock()
+			if failed == "" {
+				failed = id
+			}
+			fail := id == failed
+			mu.Unlock()
+			if fail {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(status)
+				_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>%s</Message></Error>`,
+					code, http.StatusText(status))
+				return
+			}
 		}
 		proxy.ServeHTTP(w, r)
 	}))
