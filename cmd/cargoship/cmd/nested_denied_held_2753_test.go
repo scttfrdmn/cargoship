@@ -2,18 +2,21 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // TestBudgetReconcile_AnUploadWithOnlyADeniedNestedUploadsObjectsIsntHeld
@@ -85,6 +88,57 @@ func TestBudgetReconcile_AnUploadWithOnlyADeniedNestedUploadsObjectsIsntHeld(t *
 			require.NoError(t, err, out)
 			assert.Equal(t, 1, closesOfA(), "a run that lists B's location closes A's entry as gone:\n%s", out)
 			assert.Contains(t, out, `gone          "`+outer2687+`"`)
+		})
+	}
+}
+
+// TestListReconcileLocation_ADeniedNestedUploadsObjectsKeepTheirIdentity
+// pins that the objects #2760 keeps apart as a denied nested upload's carry
+// their identity as listed (cost.ObjectIdentity), as every other object a
+// listing keeps apart as a nested upload's does (#2729). A's root under
+// s3://b/nest holds no data of A's own, only B's, whose location S3 denies
+// the run, so nested names B's objects for A. Each was named "", which
+// matches no object a listing record's measure of A counted
+// (cost.ListedNested.Object), so a close that took them would book them
+// deleted, with an early deletion of data still stored, which errs high.
+// None does today: every close of A's entries is held while a location is
+// unlisted (cost.ReconcileUnlisted). So this pins the listing, not a run.
+func TestListReconcileLocation_ADeniedNestedUploadsObjectsKeepTheirIdentity(t *testing.T) {
+	const ia, std = s3types.ObjectStorageClassStandardIa, s3types.ObjectStorageClassStandard
+	at := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	chunk := nested2687 + "/uploads/" + inner2687 + "/shard-0/chunk-0.tar.zst"
+	inner := nested2687 + "/uploads/" + inner2687 + "/manifest.json.gz"
+	location := "s3://b/" + nested2687
+	for _, tc := range []struct {
+		name     string
+		manifest bool // A's root holds its manifest
+	}{
+		{name: "nothing of A's own"},
+		{name: "A's manifest only", manifest: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeBuckets{pageSize: 1000}
+			if tc.manifest {
+				f.put("b", "nest/uploads/"+outer2687+"/manifest.json.gz", 10, std, at)
+			}
+			f.put("b", chunk, 200, ia, at.Add(time.Hour))
+			f.put("b", inner, 20, std, at.Add(time.Hour))
+			for i := range f.objects["b"] {
+				o := &f.objects["b"][i]
+				o.ETag = aws.String(`"` + aws.ToString(o.Key) + `"`)
+			}
+			unlisted := map[uploadAt]string{{prefix: manifest.NormalizePrefix(nested2687), id: inner2687}: location}
+
+			uploads, nested, _, missing, err := listReconcileLocationCounting(context.Background(), f, "b", "nest", nil, unlisted, nil, nil, nil)
+			require.NoError(t, err)
+			require.False(t, missing)
+			assert.Empty(t, uploads[outer2687].Unmeasured, "A isn't left unmeasured there (#2753)")
+			assert.ElementsMatch(t, []cost.ListedNested{
+				{Upload: inner2687, Location: location, Class: "STANDARD_IA", Bytes: 200,
+					Object: cost.ObjectIdentity(chunk, `"`+chunk+`"`, 200, at.Add(time.Hour))},
+				{Upload: inner2687, Location: location, Class: "STANDARD", Bytes: 20,
+					Object: cost.ObjectIdentity(inner, `"`+inner+`"`, 20, at.Add(time.Hour))},
+			}, nested[outer2687], "B's objects, kept apart for A, as listed")
 		})
 	}
 }

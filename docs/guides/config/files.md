@@ -112,14 +112,64 @@ then ran with no budget enforced.
 CargoShip searches these paths in order and uses the first that exists:
 
 1. `~/.cargoship.yaml`
-2. `~/.config/cargoship/.cargoship.yaml`
-3. `./.cargoship.yaml` (current directory)
+2. `$XDG_CONFIG_HOME/cargoship/.cargoship.yaml`, when `XDG_CONFIG_HOME` is set
+   to an absolute path
+3. `~/.config/cargoship/.cargoship.yaml`. When both this file and the one in
+   `$XDG_CONFIG_HOME/cargoship/` exist, the `$XDG_CONFIG_HOME` one is read,
+   with a warning naming this one.
+4. `./.cargoship.yaml` (current directory), only when you own it, no one
+   else can write to it, and it has no other hard link; a symbolic link
+   there only when you own the link
 
 `.cargoship.yml` is accepted in each location too. Only the first file found is
 used; files are not merged. So a project-local `./.cargoship.yaml` is read only
-on a machine with neither `~/.cargoship.yaml` nor
-`~/.config/cargoship/.cargoship.yaml`; where either exists, the local file is
-ignored. `cargoship config --show` prints the file in use.
+on a machine with neither `~/.cargoship.yaml` nor a file in either user config
+directory; where either exists, the local file is ignored. `cargoship config
+--show` prints the file in use.
+
+A config file sets the bucket, the endpoint and the KMS key commands use, so
+since v0.55.0 a `./.cargoship.yaml` is read only when it is safe to, as git
+does a repository's configuration under `safe.directory`
+([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). On Linux and
+macOS it must be owned by the user CargoShip runs as, and not writable by
+others (`chmod o-w .cargoship.yaml`), nor by its group unless that group is
+your own: your primary group, named as you are, the group of your own that
+Debian, Ubuntu, Fedora and RHEL give each user with a umask of 002, so a file
+you create there is `0664`. Your primary group is the one the user database
+gives you, even when you run CargoShip as another group, after `newgrp` or
+`sg`. Where CargoShip can't look you or the group up, as
+for an LDAP, SSSD or AD user, a group numbered as your uid is enough (SSSD's
+`auto_private_groups` numbers the group so). A group named as you isn't yours
+when `/etc/group` lists anyone else in it, or `/etc/passwd` makes it anyone
+else's primary group, where those files can be read. CargoShip can't see members
+a directory service (LDAP, SSSD) adds, nor any of a group it takes by its
+number, so if others are in your group that way, `chmod g-w` the file. Any
+other group, macOS's `staff`
+included, must not be able to write to it (`chmod g-w .cargoship.yaml`); the
+warning says why the group isn't yours. A file on a FAT, exFAT or
+SMB mount shows as writable by everyone (`0777`), so one there is never read.
+Run as root through `sudo`, a file or a symbolic link owned by the user who ran
+`sudo` (`SUDO_UID`) counts as yours too, and their own group (`SUDO_GID`) as
+your own, as git's `safe.directory` takes them. A config file `setup` rewrites
+as root keeps its owner and group, so it stays yours. Where the filesystem
+doesn't let root give a file away (FAT, exFAT, NFS with `root_squash`), it is
+written root's, and `setup` warns, giving the `chown` that gives it back.
+ACLs, POSIX or macOS's, aren't checked, so a file of yours that an ACL lets
+others write to is read. On
+Windows it must be owned by that user, or by the Administrators group when
+CargoShip runs elevated; its ACL isn't checked. A file that fails is skipped with one warning that names it
+and says why, and the search goes on. A shared project tree, or `/tmp`, can't
+set your settings that way. A file that passes but can't be read, such as one
+of yours with mode `0200`, isn't skipped: like any config file that can't be
+read, it stops every command (see below).
+
+A link there could be someone else's way to one of your own files, which
+passes those checks. So a symbolic link at `./.cargoship.yaml` is followed
+only when you own the link itself, and a file there with more than one hard
+link is skipped, with the same warning. `cargoship setup` and `cargoship
+config --edit` don't write a `./.cargoship.yaml` that is a symbolic link,
+even your own: they refuse, naming it (exit `1`). Edit the file it links
+to, or name that file with `setup --output` or `config --file`.
 
 `--file` points `cargoship config` (for `--show`, `--validate` and `--edit`) at an
 explicit file. Other commands have no flag for this: they always use the search
@@ -222,8 +272,33 @@ cargoship config --edit
 
 Opens the config file in use in your default editor (`$EDITOR`): the one the
 search above finds, or `--file`. With no config anywhere it creates
-`~/.cargoship.yaml` from the example first. Without `$EDITOR` or `$VISUAL` it
+`~/.cargoship.yaml` from the example first, readable by you alone (`0600`, since
+v0.55.0; it was `0644`), as it can hold an SMTP password or a webhook URL. It
+creates the file only where nothing is there yet, not even a link, and
+otherwise exits `1`, leaving what is there unchanged. Without `$EDITOR` or `$VISUAL` it
 tries `nano`, `vim`, `vi` and `emacs`, and on Windows `notepad` first.
+
+When the editor exits, the file is checked as every command reads a config
+(`config --validate`). An invalid file is left as saved, and the command exits
+`1`, naming the problem. A `./.cargoship.yaml` is also checked as commands run in
+its directory check it: if the editor saved it so that others, or a group not
+your own, can write to it, or, run with `sudo`, left it root's, those commands
+skip it. The command exits `1` then, saying why and what to run. If the editor returns at once with the file
+unchanged, as some do unless told to wait, the check ran before you saved: the
+command warns, so run `cargoship config --validate` once you have saved.
+
+The editor edits the file itself. `config --edit` refuses a
+`./.cargoship.yaml` that is a link before the editor runs, and one the search
+skips: it exits `1`, naming the file and why, rather than open a new
+`~/.cargoship.yaml` in its place (name that with `--file`). If the file is a link
+once the editor exits (in the working directory, a symbolic or a hard link;
+elsewhere, a symbolic link where there was none), your save may have gone into
+the file it links to, and the command fails, saying so. It can't stop such a
+link from being made, though. In a directory others can create entries in, such
+as `/tmp` (sticky or not) or a shared project tree, someone can make one while
+the editor runs, and redirect your save into another file of yours. Edit config
+files only in directories you control
+([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)).
 
 ## Best practices
 

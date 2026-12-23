@@ -111,7 +111,7 @@ func TestPruneAndDelete_CheckAKeptVersionThatHoldsARemovedVersionsBalance(t *tes
 	e := newUploadEmulator(t)
 	const prefix = "prune-kept-depends-2432"
 	_, v2, v3, dataset := misbalancedMidChain(t, e, prefix, false)
-	compacted, err := compactVersion(context.Background(), io.Discard, e.s3, e.bucket, prefix, v3, dataset, nil, nil, newPruneTrust(e.s3, nil, e.bucket, prefix, false))
+	compacted, err := compactVersion(context.Background(), io.Discard, e.s3, e.bucket, prefix, v3, dataset, nil, nil, newPruneTrust(e.s3, nil, e.bucket, prefix, false, nil))
 	require.NoError(t, err)
 	require.True(t, compacted, "v3 stands compacted, as a prune that stopped leaves it")
 	v2URL := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2
@@ -132,6 +132,9 @@ func TestPruneAndDelete_CheckAKeptVersionThatHoldsARemovedVersionsBalance(t *tes
 		assert.Contains(t, err.Error(), "cargoship balance "+v3URL+" --repair", "%v", args)
 		assert.Equal(t, keys, e.keys(t, prefix), "%v: nothing is deleted", args)
 	}
+	// #2653: v1's root, whose chunk v2 names, is quiet, as delete takes it
+	// only past orphanQuietPeriod.
+	staleListing(t, nil)
 	out, err = runOut(t, NewDeleteCmd(), v2URL, "--yes", "--allow-dependents", "--allow-dropping-files", "--region", testRegion)
 	require.Error(t, err, out)
 	assert.Equal(t, 1, ExitCode(err))
@@ -198,6 +201,10 @@ func TestDelete_ACopyWarnsOnly(t *testing.T) {
 			})
 			url, args, copied := tc.copyOf(t, e, prefix, kept)
 			originals := e.keys(t, prefix)
+			// #2653: the root of the version prune deleted, whose chunk the
+			// copy names, is quiet, as delete takes it only past
+			// orphanQuietPeriod.
+			staleListing(t, nil)
 			copyID := url[strings.LastIndex(url, "/")+1:]
 
 			out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--dry-run", "--region", testRegion}, args...)...)
@@ -363,7 +370,7 @@ func TestCompactVersion_RefusesWhatItCantRecord(t *testing.T) {
 	require.NoError(t, m2.UploadToS3(ctx, e.s3, true))
 	keys := e.keys(t, prefix)
 
-	compacted, err := compactVersion(ctx, io.Discard, e.s3, e.bucket, prefix, v3, dataset, guarded, nil, newPruneTrust(e.s3, nil, e.bucket, prefix, false))
+	compacted, err := compactVersion(ctx, io.Discard, e.s3, e.bucket, prefix, v3, dataset, guarded, nil, newPruneTrust(e.s3, nil, e.bucket, prefix, false, nil))
 	require.Error(t, err)
 	assert.False(t, compacted)
 	assert.Contains(t, err.Error(), "compaction of "+v3+": --accept-unresolved accepted 1 file(s), such as ")

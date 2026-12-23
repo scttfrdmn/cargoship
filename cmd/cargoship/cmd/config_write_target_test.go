@@ -14,11 +14,14 @@ import (
 // isolatedHome points HOME (and USERPROFILE, which Windows reads) at a fresh
 // directory and the working directory at another, so the config search
 // (~, ~/.config/cargoship, .) sees only what the test puts there.
+// XDG_CONFIG_HOME is unset, so the user config directory is ~/.config
+// (#2709).
 func isolatedHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Chdir(t.TempDir())
 	return home
 }

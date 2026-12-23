@@ -75,8 +75,10 @@ func TestDelete_AKeptVersionLosesAFileOnlyWithItsObject(t *testing.T) {
 			v2 := e.keptCopy1742(t, v1)
 			restoresAll(t, v2, want)
 
+			// #2663 review round 4, finding 5: the prior key is outside every
+			// root of the prefix, so deleting the object there takes consent.
 			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prior1637+"/uploads/"+v1.UploadID,
-				"--yes", "--allow-dependents", "--region", testRegion)
+				"--yes", "--allow-dependents", "--allow-outside-objects", "--region", testRegion)
 			if !c.drops {
 				require.NoError(t, err, "v2 still reads a.bin, so the delete drops nothing:\n%s", out)
 				assert.NotContains(t, out, "takes them out of the backup")

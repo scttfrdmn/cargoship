@@ -42,8 +42,12 @@ func TestPrune_PreCompactBackupKeepsSSEKMS(t *testing.T) {
 			// reads the chain through the guard (#2614), which takes data
 			// S3 dates after its manifest as no sign of how it was stored,
 			// and refused the chain whenever a second turned between them.
+			// The #2697 review: under the key, as an upload under it
+			// stores its data. With its data outside KMS, prune refuses to
+			// store anything under a key the operator doesn't vouch for.
 			_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(m.Files[0].S3Key),
-				Body: bytes.NewReader([]byte("f"))})
+				Body: bytes.NewReader([]byte("f")), ServerSideEncryption: types.ServerSideEncryptionAwsKms,
+				SSEKMSKeyId: aws.String(key)})
 			require.NoError(t, err)
 			put(m)
 		}

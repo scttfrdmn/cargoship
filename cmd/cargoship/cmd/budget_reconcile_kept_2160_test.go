@@ -84,9 +84,43 @@ func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *tes
 			want: standard(40, 4)},
 		{name: "that, beside a manifest", stored: map[string]int64{named2169: 6, "files/src/vendor/uploads/v1/manifest.a.txt": 2,
 			"files/src/vendor/uploads/v1/manifest.json.gz": 1}, want: standard(30, 2)},
-		{name: "an object with an empty segment there", stored: map[string]int64{"files/d//e.txt": 3}, want: standard(30, 2)},
-		{name: "an object with a . segment there", stored: map[string]int64{"files/./f.txt": 3}, want: standard(30, 2)},
-		{name: "an object beside files/", stored: map[string]int64{"g.txt": 3}, want: standard(30, 2)},
+		// The #2764 review, finding 4: one with an empty, . or .. segment,
+		// which the sweep passes over, was left out without a word. It holds
+		// the upload now, as a stray does, but in a root that holds a
+		// manifest.
+		{name: "an object with an empty segment there", stored: map[string]int64{"files/d//e.txt": 3},
+			warns: oddStrayV("x/y/uploads/V/files/d//e.txt", "", true)},
+		{name: "an object with a . segment there", stored: map[string]int64{"files/./f.txt": 3},
+			warns: oddStrayV("x/y/uploads/V/files/./f.txt", "", true)},
+		{name: "an object with a .. segment there", stored: map[string]int64{"files/d/../f.txt": 3},
+			warns: oddStrayV("x/y/uploads/V/files/d/../f.txt", "", true)},
+		// A zero-byte key ending in "/", whose only empty segment is that
+		// last one, is a folder marker, as the S3 console's Create folder
+		// writes: it holds no bytes, so it is passed over, as before.
+		{name: "a folder marker there", stored: map[string]int64{"files/d/": 0}, want: standard(30, 2)},
+		{name: "the folder marker of files/", stored: map[string]int64{"files/": 0}, want: standard(30, 2)},
+		{name: "a folder marker that holds bytes", stored: map[string]int64{"files/d/": 3},
+			warns: oddStrayV("x/y/uploads/V/files/d/", "", true)},
+		{name: "a zero-byte key with an empty segment before its last", stored: map[string]int64{"files/d//e/": 0},
+			warns: oddStrayV("x/y/uploads/V/files/d//e/", "", true)},
+		{name: "two objects with a . segment there", stored: map[string]int64{"files/./f.txt": 3, "files/./g.txt": 4},
+			warns: oddStrayV("x/y/uploads/V/files/./f.txt", "1 more object", true)},
+		{name: "one with a . segment there, and one the sweep deletes", stored: map[string]int64{"files/./f.txt": 3, "files/gone.txt": 9},
+			warns: oddStrayV("x/y/uploads/V/files/./f.txt", "1 more object", false)},
+		// The #2764 review, round 2, finding 1: its check failing holds the
+		// upload, and doesn't stop the run, as no build before checked it.
+		{name: "an object with a . segment in an upload root below the upload's own whose check S3 throttles",
+			stored: map[string]int64{"files/d/uploads/B/./x.txt": 5}, slow: "files/d/uploads/B/manifest.",
+			warns: `warning: checking whether the object "s3://b/x/y/uploads/V/files/d/uploads/B/./x.txt", in the upload's ` +
+				`files/ directory under the prefix cleaned, at a key with an empty, "." or ".." segment, is another upload's, in ` +
+				`an upload root below the upload's own, failed (list s3://b/x/y/uploads/V/files/d/uploads/B/manifest.: api ` +
+				`error SlowDown: Please reduce your request rate), so reconcile can't tell whose it is` + refusedV +
+				`  Run reconcile again once S3 answers that listing: the next run checks the object again.` + "\n"},
+		{name: "an object with a . segment in an upload root below the upload's own that holds a manifest",
+			stored: map[string]int64{"files/d/uploads/B/./x.txt": 5, "files/d/uploads/B/manifest.json.gz": 1}, want: standard(30, 2)},
+		// #2696: one beside files/ may be a file a direct upload from v0.31.0
+		// to v0.43.x stored there, which the sweep doesn't keep.
+		{name: "an object beside files/", stored: map[string]int64{"g.txt": 3}, warns: strayBesideV("x/y/uploads/V/g.txt", "", "")},
 		{name: "an object the sweep deletes", stored: map[string]int64{"files/gone.txt": 9, nested: 7},
 			warns: strayV("x/y/uploads/V/files/gone.txt", "")},
 		{name: "two such objects", stored: map[string]int64{"files/gone.txt": 9, "files/left.txt": 4, nested: 7},

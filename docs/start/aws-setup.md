@@ -126,7 +126,10 @@ without that too, naming it. A `balance --execute` that
 to tell whether its new chunks would be stored as that manifest is, and
 refuses without it. `balance --dry-run` makes the same reads, and without
 either permission says the new chunks' storage class is unknown, and why,
-rather than failing.
+rather than failing. `dataset prune` reads it too, for a compaction whose
+manifest is under a KMS key none of its data is under, and without it
+refuses that compaction unless `--kms-key-id` or `storage.kms_key_id` names
+the key.
 
 Add these only if you use the matching features:
 
@@ -205,9 +208,15 @@ releases stored some uploads
   deleted: by `delete`, in a dataset with a version a release before v0.51.0
   wrote, or one [held rooted](/reference/glossary#held-rooted), with no flag
   past it; and by a scuttle, for an upload under the prefix whose manifest it
-  can't read, or that records `/PREFIX`. Since v0.55.0 a scuttle refuses
-  every upload under the prefix while S3 denies listing its roots there,
-  whatever its manifest records, and names the grant
+  can't read, or that records `/PREFIX`. **Since v0.55.0, a role scoped to
+  `PREFIX/*` needs this grant to delete a version `dataset prune`
+  compacted:** its objects in its pruned ancestors' `uploads/<id>/` may be
+  those of an upload held rooted there, and `delete` refuses them until it
+  can list the rooted roots. The grant is the only way past that refusal; no
+  flag deletes them without it
+  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). Since
+  v0.55.0 a scuttle refuses every upload under the prefix while S3 denies
+  listing its roots there, whatever its manifest records, and names the grant
   ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)): anyone who
   may store objects under the prefix can store a manifest again. `budget
   reconcile` holds such an upload's entry open on every run instead, with a
