@@ -1633,11 +1633,16 @@ them as escapes you read as text, such as `\x1b`, `\r` and `\u202e`:
 - **What passes.** Printable characters, spaces, newlines and tabs. So do
   CargoShip's own control sequences, such as the progress line's redraw and the
   colors of its headers. A name inside a colored header is escaped first.
+- **`browse` and `dashboard`.** The full-screen views escape each name they
+  show, such as a manifest's paths, upload ID and DVC stage, a writer's
+  heartbeat, and the errors a listing returns, before they style it. They
+  escape its newlines and tabs too (`\n`, `\t`), so a name can't draw a line of
+  its own that passes for another file in the restore list, or another row.
 - **What isn't covered.** A pipe to another program that writes to your terminal,
   such as `| cat`: CargoShip sees a pipe, not a terminal. Use `| cat -v` or
   `| less`, which show control characters as text. Nor, yet, output that a
   command writes to the process's stdout or stderr directly rather than through
-  its command's writers, or the interactive TUI; both follow #2815.
+  its command's writers; that follows #2815.
 
 ## What each credential can do
 

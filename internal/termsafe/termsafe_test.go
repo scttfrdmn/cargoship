@@ -49,6 +49,26 @@ func TestString_EscapesWhatCanActOnATerminal(t *testing.T) {
 	}
 }
 
+// TestLine_WritesANameAsOneLine pins Line, for a value shown on one line
+// (#2815's TUI review): String's rule, and the newline and tab escaped too,
+// so a name can't start a line that passes for another entry.
+func TestLine_WritesANameAsOneLine(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"plain", "data/a.txt", "data/a.txt"},
+		{"a forged entry", "a.txt\n  · /home/u/.ssh/authorized_keys", `a.txt\n  · /home/u/.ssh/authorized_keys`},
+		{"a tab", "a\tb", `a\tb`},
+		{"a line's end", "a\r\n", `a\r\n`},
+		{"String's escapes", "id\x1b[2J\u202e\n", `id\x1b[2J\u202e\n`},
+		{"a backslash is kept", `C:\n`, `C:\n`},
+		{"printable runes", "日本 🚢", "日本 🚢"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, Line(tt.in))
+		})
+	}
+}
+
 // TestWriter_WritesWhatStringReturns checks that the Writer writes what
 // String returns for all the bytes it was given, however they were split:
 // a character a Write ends partway through is held, written whole once the
@@ -190,7 +210,8 @@ func safeOutput(s string) bool {
 }
 
 // FuzzString checks that nothing String returns can act on a terminal, that
-// it is s itself when s needs no escape, and that the Writer writes the same.
+// it is s itself when s needs no escape, and that the Writer writes the same;
+// and that Line returns no newline or tab either.
 func FuzzString(f *testing.F) {
 	for _, s := range []string{"", "plain", "id\x1b[2J", "\u009b", "\u202e", "\x7f", "\xff\xfe", "🚢\r\n", "\U000E0001"} {
 		f.Add(s)
@@ -202,6 +223,13 @@ func FuzzString(f *testing.F) {
 		}
 		if safeOutput(s) && got != s {
 			t.Fatalf("String(%q) = %q, though it needs no escape", s, got)
+		}
+		line := Line(s)
+		if !safeOutput(line) || strings.ContainsAny(line, "\n\t") {
+			t.Fatalf("Line(%q) = %q, which holds a character it escapes", s, line)
+		}
+		if safeOutput(s) && !strings.ContainsAny(s, "\n\t") && line != s {
+			t.Fatalf("Line(%q) = %q, though it needs no escape", s, line)
 		}
 		var buf bytes.Buffer
 		w := Writer(&buf)
