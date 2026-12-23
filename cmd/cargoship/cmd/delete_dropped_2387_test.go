@@ -94,7 +94,7 @@ func TestPlanDeleteDrops_AnUnreadableDropIsPrintable(t *testing.T) {
 	g := &deleteGuard{finals: []*manifest.Manifest{target, dropVersion("v2", "ds\x1b]0;t\a", 2, "", "v1", no, "a")}}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := planDeleteDrops(ctx, target, "v1", g, "p", nil)
+	_, err := planDeleteDrops(ctx, target, "v1", g, "p", nil, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.ErrorContains(t, err, "takes out of its dataset ds]0;t, so nothing was deleted")
 	assert.NotContains(t, err.Error(), "\x1b")

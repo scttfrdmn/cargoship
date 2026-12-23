@@ -299,6 +299,13 @@ and its LastModified, which is when its compaction began.
 It prunes whatever else it would, says `Nothing to prune` when nothing else is
 left, and exits `1`, in a dry run too. A backup a release before v0.52.0 made
 records nothing, so it counts as one whose compaction may still be undone.
+Since v0.55.0 prune reads those backups before it plans
+([#2802](https://github.com/scttfrdmn/cargoship/issues/2802)). Before, a plan
+made without them could refuse a compaction that keeping them makes needless,
+such as that of a version whose parent they keep, in a chain that mixes direct
+and chunked versions, and the backups were never read. A `delete` refused for
+the files only its version holds names the `dataset prune` that removes the
+version alone only when no such backup builds on it: that prune would keep it.
 
 Prune reads the HEAD of the backup beside each self-contained kept version, at
 both keys its manifest may have, and its GET only when the HEAD records no

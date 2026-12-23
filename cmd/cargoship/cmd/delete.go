@@ -751,7 +751,8 @@ Examples:
 			// was refused for a file that stays.
 			var drops *deleteDrops
 			if interrupted == nil && orphan == nil {
-				if drops, err = dropsBeforeThePrompt(ctx, os.Stdout, m, uploadID, guard, prefix, objectKeys, allowDropping); err != nil {
+				if drops, err = dropsBeforeThePrompt(ctx, os.Stdout, m, uploadID, guard, prefix, objectKeys, allowDropping,
+					deletePins(s3Client, bucket, prefix, allowDropping)); err != nil {
 					return err
 				}
 			}
@@ -1110,7 +1111,7 @@ Examples:
 			// the delete removes, as re-checked.
 			if !ownLast {
 				if err := dropsAfterThePrompt(ctx, os.Stdout, m, uploadID, again, prefix, objectKeys, drops,
-					prefixURL(bucket, prefix), allowDropping); err != nil {
+					prefixURL(bucket, prefix), allowDropping, deletePins(s3Client, bucket, prefix, allowDropping)); err != nil {
 					return err
 				}
 			}
@@ -2979,6 +2980,10 @@ type deleteGuard struct {
 	unreadable []unreadableManifest // manifests that exist but couldn't be read, so either could be true (#919)
 	all        []*manifest.Manifest // every manifest it read, so delete can keep what another one names (#1432)
 	finals     []*manifest.Manifest // the final manifests among all: the versions, which an interrupted upload isn't (#1891)
+	// sources are where finals were read from, by upload ID, for the
+	// backups beside them (#2802, backupChains). A version read from a
+	// rooted location has none, and its backups are read at its UploadKey.
+	sources map[string]manifest.ManifestSource
 
 	// interrupted are the uploads among deps and refs that have only a
 	// partial manifest: interrupted runs, which resume would finish on the
@@ -3027,7 +3032,7 @@ func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.C
 		return nil, fmt.Errorf("unable to verify that no other upload depends on %s, so nothing was deleted; "+
 			"fix the listing (permissions, throttling) and retry: %w", uploadID, err)
 	}
-	all, unreadable := readFinalManifests(ctx, s3Client, kmsClient, bucket, prefix, ids)
+	all, unreadable, sources := readFinalManifestSources(ctx, s3Client, kmsClient, bucket, prefix, ids)
 	// #1625: an interrupted upload's partial manifest records its parent and
 	// names its objects as a final one does, and resume finishes the upload
 	// on them, so it is a dependent too.
@@ -3056,6 +3061,7 @@ func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.C
 		unreadable: others,
 		all:        all,
 		finals:     finals,
+		sources:    sources,
 	}
 	for _, m := range partials {
 		if m.UploadID != uploadID && slices.Contains(g.dependents(), m.UploadID) {
@@ -4550,17 +4556,10 @@ func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix stri
 	return final, interrupted, nil
 }
 
-// readFinalManifests reads the final manifest of each upload in ids. An
-// upload whose manifest is gone by then is left out; one whose manifest
+// readFinalManifestSources reads the final manifest of each upload in ids,
+// and returns, by upload ID, the object each was read from, with its ETag.
+// An upload whose manifest is gone by then is left out; one whose manifest
 // can't be read is unreadable (#919).
-func readFinalManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
-	ids []string) ([]*manifest.Manifest, []unreadableManifest) {
-	manifests, unreadable, _ := readFinalManifestSources(ctx, s3Client, kmsClient, bucket, prefix, ids)
-	return manifests, unreadable
-}
-
-// readFinalManifestSources is readFinalManifests, and also returns, by upload
-// ID, the object each manifest was read from, with its ETag.
 func readFinalManifestSources(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
 	ids []string) ([]*manifest.Manifest, []unreadableManifest, map[string]manifest.ManifestSource) {
 	var manifests []*manifest.Manifest
