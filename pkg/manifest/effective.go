@@ -362,8 +362,8 @@ func MergeChain(chain []*Manifest) *Manifest {
 // and its UnstoredFiles each entry with no S3Key that MergeChain's rule for
 // a file renamed only in case still counts at its place (recaseLedger),
 // where the view holds no stored file under that name, as a version records
-// it, and a record of each path a type hide took out, which the rule
-// counts too (typeHiddenRecords, #2789).
+// it, and a record of each path a type hide took out that the rule still
+// counts, as no newer version renamed it (typeHiddenRecords, #2789).
 //
 // #2728 review round 6: the rule counts each entry, stored or not (round
 // 5), while a merged view held only stored ones, so a merge over the view
@@ -481,7 +481,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	// item 3, recaseLedger), so over it a rename was proved that the chain
 	// doesn't prove, and a prune that compacted such a view dropped the
 	// older name, naming no drop. A view now records each path a type hide
-	// took out (typeHiddenRecords).
+	// took out that no newer version renamed (typeHiddenRecords).
 	key, folds := mergeKeys(chain)
 	renames := newRecaseLedger(chain, key, view) // #2728 review round 4
 	fileByPath := make(map[string][]FileEntry)
@@ -550,7 +550,9 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 				continue
 			}
 			if newer.hides(placeKey(win, k)) {
-				if view {
+				// #2809 review round 2: only an entry the ledger holds at
+				// the end of the chain, not one it took as renamed.
+				if _, renamed := renames.renamed(depth, i); view && !renamed {
 					typeHidden = append(typeHidden, entryAt{depth, i})
 				}
 				continue
@@ -727,6 +729,14 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 // compaction of v2 v4 renamed it. And reading each version's paths for
 // that test of the place made a view of 20,000 files with one type hide
 // take 4 s.
+//
+// Round 2: each entry the ledger holds at the end of the chain, not one a
+// newer version renamed (recaseLedger.renamed), which MergeChain leaves
+// out of hidden. Given v1, keeping case, storing A.txt, v2, ignoring case,
+// a.TXT, v3, keeping case, A.txt/f, and v4, ignoring case, A.TXT, the
+// chain proves both renames and HEAD holds A.TXT alone, while a view of v3
+// that recorded A.txt held two files at the place before v4, so the merge
+// over it proved nothing and kept a stale a.TXT.
 func typeHiddenRecords(chain []*Manifest, key func(depth int, p string) string, hidden []entryAt,
 	fileByPath map[string][]FileEntry) []FileEntry {
 	seen := map[string]bool{}

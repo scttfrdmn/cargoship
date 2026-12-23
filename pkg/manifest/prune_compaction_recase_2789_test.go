@@ -120,3 +120,35 @@ func TestPrune_ATypeHiddenFileANewerVersionRenamesBesideIsKept(t *testing.T) {
 		assert.Contains(t, filePaths2741(MergeChain([]*Manifest{v4, view})), "/s/a.txt")
 	})
 }
+
+// TestPrune_ATypeHiddenFileTheChainRenamedIsNotRecorded pins #2809 review
+// round 2. A view recorded each entry a type hide took out, the ones the
+// recase ledger had already taken as renamed too. v1, on a source that
+// keeps case, stores A.txt; v2, on one that ignores case, stores a.TXT,
+// which renames it; v3, keeping case, stores A.txt/f, which hides v1's
+// A.txt; v4, ignoring case, stores A.TXT, which renames a.TXT again. The
+// chain proves both renames, and HEAD holds A.TXT alone. A view of v1 to v3
+// recorded A.txt beside a.TXT, two files at the place before v4, so the
+// merge over it proved nothing and kept a stale a.TXT beside A.TXT. A view
+// records only an entry the ledger holds at the end of its chain now.
+func TestPrune_ATypeHiddenFileTheChainRenamedIsNotRecorded(t *testing.T) {
+	v1 := recaseVersion(1, "", "/s", false, []FileEntry{fileEntry("/s/A.txt", "d1A", 1)})
+	v2 := recaseVersion(2, "u1", "/s", true, []FileEntry{fileEntry("/s/a.TXT", "d2a", 2)})
+	v3 := recaseVersion(3, "u2", "/s", false, []FileEntry{fileEntry("/s/A.txt/f", "d3f", 3)})
+	v4 := recaseVersion(4, "u3", "/s", true, []FileEntry{fileEntry("/s/A.TXT", "d4A", 4)})
+	chain := filePaths2741(MergeChain([]*Manifest{v4, v3, v2, v1}))
+	require.Equal(t, []string{"/s/A.TXT"}, chain, "the chain proves both renames")
+
+	t.Run("a prune's compaction", func(t *testing.T) {
+		plan, _ := planOf(t, []*Manifest{v1, v2, v3, v4}, 2)
+		require.Equal(t, []string{"u2", "u1"}, ids(plan.Prune))
+		require.Equal(t, []string{"u3"}, plan.CompactIDs)
+		comp := MergeView([]*Manifest{v3, v2, v1})
+		comp.PreviousManifestID = ""
+		assert.Equal(t, chain, filePaths2741(MergeChain([]*Manifest{v4, comp})))
+	})
+	t.Run("a fleet writer's cache", func(t *testing.T) {
+		view := MergeView([]*Manifest{v3, v2, v1})
+		assert.Equal(t, chain, filePaths2741(MergeChain([]*Manifest{v4, view})))
+	})
+}
