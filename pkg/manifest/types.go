@@ -190,9 +190,9 @@ type Manifest struct {
 	// the versions it merged that the rule for a file renamed only in case
 	// still counts (#2703, #2747): only a version written before v0.42.0
 	// (#902) records such an entry. And a record, with no S3Key, of each
-	// stored entry a type hide took out (#2195) at a place where the view
-	// holds a file under another case, which that rule counts too (#2789,
-	// typeHiddenRecords). They are kept apart from Files, so a
+	// path a type hide took out (#2195), which that rule counts too: one for
+	// each such path (#2789, typeHiddenRecords). They are kept apart from
+	// Files, so a
 	// reader that lists, verifies or restores the view ignores them, as
 	// MergeChain drops such an entry of a chain; only that rule reads them
 	// (#2728 review round 7). Omitempty; a reader that doesn't know it

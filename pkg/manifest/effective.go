@@ -362,8 +362,8 @@ func MergeChain(chain []*Manifest) *Manifest {
 // and its UnstoredFiles each entry with no S3Key that MergeChain's rule for
 // a file renamed only in case still counts at its place (recaseLedger),
 // where the view holds no stored file under that name, as a version records
-// it, and a record of each stored entry a type hide took out that the rule
-// counts beside a file the view holds (typeHiddenRecords, #2789).
+// it, and a record of each path a type hide took out, which the rule
+// counts too (typeHiddenRecords, #2789).
 //
 // #2728 review round 6: the rule counts each entry, stored or not (round
 // 5), while a merged view held only stored ones, so a merge over the view
@@ -480,9 +480,8 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	// entries a type hide hid, which the rule counts in the chain (#2741,
 	// item 3, recaseLedger), so over it a rename was proved that the chain
 	// doesn't prove, and a prune that compacted such a view dropped the
-	// older name, naming no drop. A view now records each such entry that
-	// shares a place, under another case, with a file it holds
-	// (typeHiddenRecords).
+	// older name, naming no drop. A view now records each path a type hide
+	// took out (typeHiddenRecords).
 	key, folds := mergeKeys(chain)
 	renames := newRecaseLedger(chain, key, view) // #2728 review round 4
 	fileByPath := make(map[string][]FileEntry)
@@ -493,7 +492,6 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	var newer typedPaths              // the stored files of the versions newer than mm
 	holds := make([]bool, len(chain)) // #2297 review round 3: whether the view holds an entry of each
 	var typeHidden []entryAt          // #2789: the stored entries a type hide took out, for a view
-	wins := make([]bool, len(chain))  // each version's windowsVersion, once (#2809 review)
 	for depth, mm := range chain {
 		// #1982 review round 2: each path's key, once.
 		keys := make([]string, len(mm.Files))
@@ -526,7 +524,6 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 			spelled = spellingsKept(mm, keys)
 		}
 		win := windowsVersion(mm) // #2195: a `\` of its paths is a separator too
-		wins[depth] = win
 		for i, f := range mm.Files {
 			// #902: an entry with no S3Key was never stored (a failed run's manifest
 			// recorded it anyway). Letting it win would hide an older version's
@@ -670,7 +667,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 				eff.UnstoredFiles = append(eff.UnstoredFiles, f)
 			}
 		}
-		eff.UnstoredFiles = append(eff.UnstoredFiles, typeHiddenRecords(chain, key, wins, typeHidden, fileByPath)...)
+		eff.UnstoredFiles = append(eff.UnstoredFiles, typeHiddenRecords(chain, key, typeHidden, fileByPath)...)
 	}
 	eff.Chunks = make([]ChunkEntry, 0, len(needed))
 	for key := range needed {
@@ -707,9 +704,10 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 // typeHiddenRecords is, for MergeView, a record with no S3Key of each
 // stored entry of chain at hidden that a newer version's file took out of
 // the view because the path changed between a file and a directory (#2195,
-// typedPaths), when the view holds a file at its place under another case
-// of its ASCII letters: once for each version and path, so a split file's
-// parts are one record.
+// typedPaths): one for each such path, so a split file's parts, or a path
+// two versions stored, are one record. A view so holds one record for each
+// path a type hide took out, as many as the files a directory held when it
+// became a file.
 //
 // #2789: the rule for a rename only in case counts each entry of the
 // versions before the renaming one, a type hide's too (recaseLedger), and
@@ -720,40 +718,26 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 // of v2, which held a.txt alone, v3 renamed it: HEAD lost a.txt, and the
 // prune, which judged the chain, named nothing. A merge over the view now
 // counts the record, as a version's unstored entry (withUnstored), and
-// decides as the merge of the chain does. Only such a place changes what a
-// later merge keeps: where the view holds no file, the chain's rename takes
-// out an entry the view holds no more, so a record of every type hide
-// would only grow the view.
+// decides as the merge of the chain does.
 //
-// wins is each version's windowsVersion, which reads all of its paths:
-// #2809 review, it was read again for each path and each hidden entry, so a
-// view of 20,000 files with one type hide took 4 s, where a merge takes
-// 18 ms.
-func typeHiddenRecords(chain []*Manifest, key func(depth int, p string) string, wins []bool, hidden []entryAt,
+// #2809 review round 1: each such path, not only one beside a file the
+// view holds under another case. That file can come in a version newer
+// than the view: v1 storing A.txt, v2 A.txt/f, v3, keeping case, a.txt,
+// and v4, ignoring case, A.TXT, so the chain keeps a.txt, while over a
+// compaction of v2 v4 renamed it. And reading each version's paths for
+// that test of the place made a view of 20,000 files with one type hide
+// take 4 s.
+func typeHiddenRecords(chain []*Manifest, key func(depth int, p string) string, hidden []entryAt,
 	fileByPath map[string][]FileEntry) []FileEntry {
-	if len(hidden) == 0 {
-		return nil
-	}
-	held := make(map[string]bool, len(fileByPath))
-	for k, parts := range fileByPath {
-		if len(parts) > 0 {
-			held[foldASCII(placeKey(wins[parts[0].chainDepth], k))] = true
-		}
-	}
-	type versionPath struct {
-		depth int
-		path  string
-	}
-	seen := map[versionPath]bool{}
+	seen := map[string]bool{}
 	var out []FileEntry
 	for _, at := range hidden {
 		f := &chain[at.depth].Files[at.i]
 		k := key(at.depth, f.Path)
-		vp := versionPath{at.depth, f.Path}
-		if seen[vp] || len(fileByPath[k]) > 0 || !held[foldASCII(placeKey(wins[at.depth], k))] {
+		if seen[k] || len(fileByPath[k]) > 0 {
 			continue
 		}
-		seen[vp] = true
+		seen[k] = true
 		rec := FileEntry{Path: f.Path, Size: f.Size, ModTime: f.ModTime}
 		if unstoredRecord(&rec) == nil {
 			out = append(out, rec)
