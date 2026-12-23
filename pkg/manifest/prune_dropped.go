@@ -89,7 +89,7 @@ func (p *PrunePlan) keptView(chain []*Manifest, kept map[string]bool, at restore
 			held[heldEntry{f.chainDepth, f.Path}] = true
 		}
 	}
-	p.keptCopies(chain, eff, held, at)
+	p.keptCopies(chain, eff, held, kept, at)
 	// #2728 review round 3: the view must hold the file as renamed. A
 	// newer version may have deleted it, and stored another whose name
 	// differs from it only in case on a source that keeps case: the
@@ -115,13 +115,13 @@ type heldEntry struct {
 
 // keptCopies records in p.keptEntries each stored copy of a file that eff,
 // the view of chain, holds (held), where a restore of its own version
-// writes it, as a pruned version's file is placed (droppedFrom), when that
-// isn't where the view places it (#2741). Under --allow-mixed-roots the view
-// places an older version's file outside its own root at its whole path,
-// and the prune named the file it keeps as dropped, and refused a prune that
-// drops nothing. #2741 review, 4: each version's copy under its root, not
-// only the one the view takes, the newest: with v1 and v2 at /a storing
-// x.txt and v3 at /b kept alone, v1's copy was named dropped.
+// writes it, as a pruned version's file is placed (droppedFrom), when kept
+// doesn't hold that place (#2741). Under --allow-mixed-roots the view places
+// an older version's file outside its own root at its whole path, and the
+// prune named the file it keeps as dropped, and refused a prune that drops
+// nothing. #2741 review, 4: each version's copy, not only the one the view
+// takes, the newest: with v1 and v2 at /a storing x.txt and v3 at /b kept
+// alone, v1's copy was named dropped.
 //
 // #2741 review round 2: each file the view holds was placed for every
 // version of the chain whose root holds it, whether or not the version
@@ -131,32 +131,37 @@ type heldEntry struct {
 // every version reads its paths as the view does, the view places each copy
 // where its own version does, so kept holds it, and nothing is recorded.
 // Otherwise each version's own stored entries are read once.
-func (p *PrunePlan) keptCopies(chain []*Manifest, eff *Manifest, held map[heldEntry]bool, at restoredAt) {
+//
+// #2741 review round 3: a copy is of a file the view holds when the view
+// places it where it places that file (restoredAt), its root's case folded
+// as its reading folds it. Copies were matched by their whole paths, and
+// one outside its own version's root was skipped: a compaction at /b holds
+// /a/x.txt at its whole path, and the view of a newer version at /a places
+// it at x.txt, so the prune named the compaction's copy dropped. Below the
+// root a place keeps its case: on a source that records keeping case, X.txt
+// and x.txt are two files, and a prune drops the last copy of one the view
+// doesn't hold.
+func (p *PrunePlan) keptCopies(chain []*Manifest, eff *Manifest, held map[heldEntry]bool, kept map[string]bool, at restoredAt) {
 	if len(chain) < 2 || !slices.ContainsFunc(chain, func(m *Manifest) bool { return at.reading(m) != at.reading(eff) }) {
 		return
 	}
-	// The paths the view holds, in slash form, each as its version reads it.
-	paths := make(map[string]bool, len(held))
+	// The places at which this view, not another kept one, holds a file.
+	places := make(map[string]bool, len(held))
 	for h := range held {
-		paths[slashed(at.reading(chain[h.depth]).windowsFile(h.path), h.path)] = true
+		places[at.of(eff, h.path)] = true
 	}
-	if p.keptEntries == nil {
-		p.keptEntries = map[recasedAt]bool{}
-	}
-	for d, m := range chain {
+	for _, m := range chain {
 		rd := at.reading(m)
 		for i := range m.Files {
 			e := &m.Files[i]
-			if e.S3Key == "" {
+			if e.S3Key == "" || !places[at.of(eff, e.Path)] {
 				continue
 			}
-			whole := slashed(rd.windowsFile(e.Path), e.Path)
-			if !paths[whole] {
-				continue
-			}
-			// The copy the view takes, or one its version's root holds.
-			if place := rd.relative(e.Path); held[heldEntry{d, e.Path}] || place != whole {
-				p.keptEntries[recasedAt{version: m.UploadID, place: place}] = true
+			if own := rd.relative(e.Path); !kept[own] {
+				if p.keptEntries == nil {
+					p.keptEntries = map[recasedAt]bool{}
+				}
+				p.keptEntries[recasedAt{version: m.UploadID, place: own}] = true
 			}
 		}
 	}

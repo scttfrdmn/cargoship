@@ -141,7 +141,8 @@ func chain2741(n, files int, root, last string) []*Manifest {
 // A chain whose versions all read their paths as the view does now records
 // none, since kept holds each copy at the place its version gives it, and a
 // chain of two roots records one entry per stored copy of a file the view
-// holds.
+// holds that kept doesn't hold where its version places it (round 3): each
+// of /a's copies, not v20's y.txt.
 func TestDroppedPaths_KeptEntriesGrowWithTheStoredCopies(t *testing.T) {
 	const n, files = 20, 30
 	plan, dropped := planOf(t, chain2741(n, files, "/a", "/a"), 2)
@@ -158,7 +159,7 @@ func TestDroppedPaths_KeptEntriesGrowWithTheStoredCopies(t *testing.T) {
 	for _, v := range vs {
 		stored += len(v.Files)
 	}
-	assert.Len(t, plan.keptEntries, stored, "one entry per stored copy, not per version")
+	assert.Len(t, plan.keptEntries, stored-1, "one entry per stored copy, not per version")
 }
 
 // BenchmarkDroppedPaths_OneRoot is a prune's DroppedPaths, keep-last 10, of
@@ -187,5 +188,64 @@ func benchDropped2741(b *testing.B, last string) {
 		if _, err := plan.DroppedPaths(ctx, fetch); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// TestDroppedPaths_ACopyIsMatchedAsTheViewPlacesIt pins #2741 review round
+// 3. keptCopies matched a pruned copy to the files a kept view holds by
+// their whole paths, and skipped a copy outside its own version's root.
+// A compaction at /b holds /a/x.txt, an older root's file, at its whole
+// path, and the newer version at /a that is kept alone stores x.txt, which
+// the view places at x.txt: the prune named the compaction's copy dropped,
+// and refused a prune that drops nothing. And under Windows roots that
+// differ only in case, C:\Data\Sub and C:\data\sub, each version's x is
+// one file, but the paths differ, so v1's copy matched no file v3's view,
+// at C:\other, holds. A copy is matched now as the view places it.
+func TestDroppedPaths_ACopyIsMatchedAsTheViewPlacesIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		vs   []*Manifest
+		keep int
+	}{
+		{name: "a compaction's copy outside its root", keep: 1, vs: []*Manifest{
+			recaseVersion(1, "", "/b", false, []FileEntry{fileEntry("/a/x.txt", "d1x", 1), fileEntry("/b/y.txt", "d1y", 1)}),
+			recaseVersion(2, "u1", "/a", false, []FileEntry{fileEntry("/a/x.txt", "d2x", 2)}),
+		}},
+		{name: "Windows roots that differ only in case", keep: 1, vs: []*Manifest{
+			recaseVersion(1, "", `C:\Data\Sub`, true, []FileEntry{fileEntry(`C:\Data\Sub\x`, "d1x", 1)}),
+			recaseVersion(2, "u1", `C:\data\sub`, true, []FileEntry{fileEntry(`C:\data\sub\x`, "d2x", 2)}),
+			recaseVersion(3, "u2", `C:\other`, true, []FileEntry{fileEntry(`C:\other\y`, "d3y", 3)}),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, dropped := planOf(t, tc.vs, tc.keep)
+			require.Len(t, plan.Prune, len(tc.vs)-tc.keep)
+			assert.Empty(t, dropped, "the kept view holds each file")
+			assert.Empty(t, plan.UnrecordedDrops(dropped))
+		})
+	}
+
+	// A copy of a file the view doesn't hold is still dropped: one the
+	// newer version deleted, and, below a Windows root, on a source that
+	// records keeping case, X.txt beside the x.txt the view holds.
+	for _, tc := range []struct {
+		name string
+		vs   []*Manifest
+		want string
+	}{
+		{name: "deleted", want: "/a/z.txt", vs: []*Manifest{
+			recaseVersion(1, "", "/b", false, []FileEntry{fileEntry("/a/z.txt", "d1z", 1), fileEntry("/b/y.txt", "d1y", 1)}),
+			recaseVersion(2, "u1", "/a", false, []FileEntry{fileEntry("/a/x.txt", "d2x", 2)}, "/a/z.txt"),
+		}},
+		{name: "another case below the root", want: `C:\other\X.txt`, vs: []*Manifest{
+			recaseVersion(1, "", `C:\other`, false, []FileEntry{fileEntry(`C:\other\X.txt`, "d1X", 1)}),
+			recaseVersion(2, "u1", `C:\other`, false, []FileEntry{fileEntry(`C:\other\x.txt`, "d2x", 2)}, `C:\other\X.txt`),
+			recaseVersion(3, "u2", `C:\b`, false, []FileEntry{fileEntry(`C:\b\y`, "d3y", 3)}),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, dropped := planOf(t, tc.vs, 1)
+			assert.Equal(t, []string{tc.want}, dropped)
+		})
 	}
 }
