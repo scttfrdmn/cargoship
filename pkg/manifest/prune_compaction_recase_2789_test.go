@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -66,4 +67,22 @@ func TestMergeView_RecordsATypeHiddenFileOnlyBesideAHeldOne(t *testing.T) {
 	// No file at its place under another case: nothing to record.
 	alone := recaseVersion(1, "", "/s", false, []FileEntry{fileEntry("/s/A.txt", "d1A", 1), fileEntry("/s/b.txt", "d1b", 1)})
 	assert.Empty(t, MergeView([]*Manifest{v2, alone}).UnstoredFiles)
+}
+
+// BenchmarkMergeView_OneTypeHide20k is MergeView of a 20,000-file version
+// and a newer one whose file A.txt/f hides its A.txt (#2789 review round 1).
+func BenchmarkMergeView_OneTypeHide20k(b *testing.B) {
+	files := make([]FileEntry, 0, 20001)
+	for i := range 20000 {
+		files = append(files, fileEntry(fmt.Sprintf("/s/d%d/f%d", i%100, i), fmt.Sprintf("k%d", i), 1))
+	}
+	files = append(files, fileEntry("/s/A.txt", "kA", 1))
+	v1 := recaseVersion(1, "", "/s", false, files)
+	v2 := recaseVersion(2, "u1", "/s", false, []FileEntry{fileEntry("/s/A.txt/f", "k2", 2)})
+	chain := []*Manifest{v2, v1}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		MergeView(chain)
+	}
 }

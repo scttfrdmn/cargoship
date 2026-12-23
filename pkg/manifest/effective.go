@@ -493,6 +493,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	var newer typedPaths              // the stored files of the versions newer than mm
 	holds := make([]bool, len(chain)) // #2297 review round 3: whether the view holds an entry of each
 	var typeHidden []entryAt          // #2789: the stored entries a type hide took out, for a view
+	wins := make([]bool, len(chain))  // each version's windowsVersion, once (#2809 review)
 	for depth, mm := range chain {
 		// #1982 review round 2: each path's key, once.
 		keys := make([]string, len(mm.Files))
@@ -525,6 +526,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 			spelled = spellingsKept(mm, keys)
 		}
 		win := windowsVersion(mm) // #2195: a `\` of its paths is a separator too
+		wins[depth] = win
 		for i, f := range mm.Files {
 			// #902: an entry with no S3Key was never stored (a failed run's manifest
 			// recorded it anyway). Letting it win would hide an older version's
@@ -668,7 +670,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 				eff.UnstoredFiles = append(eff.UnstoredFiles, f)
 			}
 		}
-		eff.UnstoredFiles = append(eff.UnstoredFiles, typeHiddenRecords(chain, key, typeHidden, fileByPath)...)
+		eff.UnstoredFiles = append(eff.UnstoredFiles, typeHiddenRecords(chain, key, wins, typeHidden, fileByPath)...)
 	}
 	eff.Chunks = make([]ChunkEntry, 0, len(needed))
 	for key := range needed {
@@ -722,7 +724,12 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 // later merge keeps: where the view holds no file, the chain's rename takes
 // out an entry the view holds no more, so a record of every type hide
 // would only grow the view.
-func typeHiddenRecords(chain []*Manifest, key func(depth int, p string) string, hidden []entryAt,
+//
+// wins is each version's windowsVersion, which reads all of its paths:
+// #2809 review, it was read again for each path and each hidden entry, so a
+// view of 20,000 files with one type hide took 4 s, where a merge takes
+// 18 ms.
+func typeHiddenRecords(chain []*Manifest, key func(depth int, p string) string, wins []bool, hidden []entryAt,
 	fileByPath map[string][]FileEntry) []FileEntry {
 	if len(hidden) == 0 {
 		return nil
@@ -730,7 +737,7 @@ func typeHiddenRecords(chain []*Manifest, key func(depth int, p string) string, 
 	held := make(map[string]bool, len(fileByPath))
 	for k, parts := range fileByPath {
 		if len(parts) > 0 {
-			held[foldASCII(placeKey(windowsVersion(chain[parts[0].chainDepth]), k))] = true
+			held[foldASCII(placeKey(wins[parts[0].chainDepth], k))] = true
 		}
 	}
 	type versionPath struct {
@@ -743,7 +750,7 @@ func typeHiddenRecords(chain []*Manifest, key func(depth int, p string) string, 
 		f := &chain[at.depth].Files[at.i]
 		k := key(at.depth, f.Path)
 		vp := versionPath{at.depth, f.Path}
-		if seen[vp] || len(fileByPath[k]) > 0 || !held[foldASCII(placeKey(windowsVersion(chain[at.depth]), k))] {
+		if seen[vp] || len(fileByPath[k]) > 0 || !held[foldASCII(placeKey(wins[at.depth], k))] {
 			continue
 		}
 		seen[vp] = true
