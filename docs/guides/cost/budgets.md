@@ -1536,21 +1536,17 @@ upload has an entry open both there and at the location, that entry counts
 the object, so it holds nothing, as long as that listing counts the object
 itself in the upload, and what it measures the entry by holds it. The
 object is the one counted only where both listings found it at the same
-key, size, ETag and time, not where it was stored again between them. An
-entry of the upload at the location that counted the object too is cut by
-it there. Since v0.55.0, where a run with `--apply` measured that entry
-counting the object, as one does while the upload's manifest records it,
-and the entry has been neither cut nor raised since, the share of the cut
-that is the object is closed as `counted_twice`, naming the prefix cleaned:
-it wasn't deleted, so no early deletion is booked for it
-([#2768](https://github.com/scttfrdmn/cargoship/issues/2768)). The run
-records such a measure in its [listing record](#a-move-made-with-s3-replication).
-What an entry counts now shows nothing of whether it ever counted the
-object: one that never did counts as much as what is stored at the location
-and the object once some of the upload's data there is deleted. So a cut
-by an object no recorded measure shows the entry counted is booked as
-deleted, with any early deletion, as before, which errs high. A balance's
-chunks are no share of it, as a balance's entry counts them. When S3
+key, size, ETag and time, not where it was stored again between them. Where
+the upload's entries at the location booked the object too, and stand for
+it as well as for what the listing of the location measures, in bytes and
+in objects, the share of a cut there that is the object is closed as
+`counted_twice`, naming the prefix cleaned: it wasn't deleted, so no early
+deletion is booked for it. Before v0.55.0 that share was booked as deleted,
+with any early deletion, while the object stayed stored and counted at the
+prefix cleaned ([#2768](https://github.com/scttfrdmn/cargoship/issues/2768)).
+A balance's chunks are no share of it, as a balance's entry counts them.
+Where the entries count less, they don't stand for the object, and a cut is
+booked as deleted, as before, which errs high. When S3
 denies it (where only another project's entries are recorded, so the run
 goes on), or it leaves the upload unmeasured for another reason, or holds a
 balance's chunks of it that what is left of it, the upload's files there
@@ -1709,7 +1705,7 @@ zero-width space, shows as an escape.
 |---|---|---|
 | `gone` | none of the upload's objects is stored where its entry is recorded, nor under another location listed that no other open entry of it is recorded under (`moved`) | a close of its entry at the snapshot |
 | `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
-| `counted_twice` | the upload's files under a prefix path.Join cleans (`s3://b/x/y` for `s3://b/x//y`) are counted by its entry where its final manifest is, which stands for them too, as `--adopt` opened one before v0.54.0 ([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)). Or the upload's objects beside its `files/` under the prefix cleaned, which the listing there counts, are counted by its entry at the location too, as a run with `--apply` measured it, and it hasn't changed since ([#2768](https://github.com/scttfrdmn/cargoship/issues/2768)). Or an entry of the upload's record is in one class beside an entry reconcile opened (as `--adopt` does) while the record's had no location, which counts all of that class stored there, so the two count the same data ([#2532](https://github.com/scttfrdmn/cargoship/issues/2532)) | a close of its entry under the prefix cleaned, or a cut to what else is stored there; or, of its entry at the location, the share of a cut that is those objects; or a close of the record's entry. None of the files was deleted: where the entry counted nothing else, the close books no early deletion; where it counted more, the part counted there too is closed so, and only the rest books early deletion. Either is at the snapshot, so what the two entries counted before it stays counted twice. An entry priced on its raw size is judged by its objects, where it records them |
+| `counted_twice` | the upload's files under a prefix path.Join cleans (`s3://b/x/y` for `s3://b/x//y`) are counted by its entry where its final manifest is, which stands for them too, as `--adopt` opened one before v0.54.0 ([#2480](https://github.com/scttfrdmn/cargoship/issues/2480)). Or the upload's objects beside its `files/` under the prefix cleaned, which the listing there counts, are booked by its entries at the location too, which stand for them ([#2768](https://github.com/scttfrdmn/cargoship/issues/2768)). Or an entry of the upload's record is in one class beside an entry reconcile opened (as `--adopt` does) while the record's had no location, which counts all of that class stored there, so the two count the same data ([#2532](https://github.com/scttfrdmn/cargoship/issues/2532)) | a close of its entry under the prefix cleaned, or a cut to what else is stored there; or, of its entry at the location, the share of a cut that is those objects; or a close of the record's entry. None of the files was deleted: where the entry counted nothing else, the close books no early deletion; where it counted more, the part counted there too is closed so, and only the rest books early deletion. Either is at the snapshot, so what the two entries counted before it stays counted twice. An entry priced on its raw size is judged by its objects, where it records them |
 | `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded. The objects of an upload stored inside the upload's root (`<prefix>/uploads/<A>/nested`), which its own entry counts, are left out ([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)): a cut by those this entry may have counted too, which the listing record doesn't show it did, is charged as deleted, once, which errs high, and the reason names them |
 | `nested_counted` | objects of an upload stored inside its upload's root, which their own entry counts now, are left out of the listing of its upload, and the listing record shows this entry counted them: a run with `--apply` measured it while they were stored with no entry of their own, and it hasn't changed since ([#2729](https://github.com/scttfrdmn/cargoship/issues/2729)) | a close of its share of them at the snapshot, as a count made twice: none of them was deleted, so nothing is charged as deleted, and no early deletion is booked. Where they were all it counted, it is closed. What else it counts is judged on the same run, as any entry's is |
 | `located` | an entry with no location was matched by its upload ID to one location, where its upload's other open entries are recorded or a location listed holds the upload: one that holds it, or that a `--location` names | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |

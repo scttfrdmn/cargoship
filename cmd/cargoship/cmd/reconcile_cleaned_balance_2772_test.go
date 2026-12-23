@@ -29,15 +29,13 @@ func TestBudgetReconcile_ABalanceInAnUploadCleanedBooksItsFilesOnce(t *testing.T
 		atXY      [2]int64 // V's entry at x/y: bytes, objects
 		atXXY     [2]int64 // V's entry at x//y: bytes, objects
 		want      map[string]int64
-		deleted   int64 // what the run books deleted of V's entry at x//y
 	}{
 		{name: "a balance's chunk beside the files", atXY: [2]int64{7, 1}, atXXY: [2]int64{30, 2},
 			want: map[string]int64{"s3://b/x/y STANDARD": 7, "s3://b/x//y STANDARD": 30}},
 		// As the issue has it: c.txt, which the entry at x//y booked too, is
-		// counted at x/y, and its cut there is booked deleted, which errs
-		// high, as no recorded measure shows the entry counted it (#2768).
+		// counted at x/y, and that share of its cut is counted twice (#2768).
 		{name: "a balance's chunk and c.txt beside the files", besideTxt: true, atXY: [2]int64{5, 1}, atXXY: [2]int64{35, 3},
-			want: map[string]int64{"s3://b/x/y STANDARD": 12, "s3://b/x//y STANDARD": 30}, deleted: 5},
+			want: map[string]int64{"s3://b/x/y STANDARD": 12, "s3://b/x//y STANDARD": 30}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
@@ -58,11 +56,12 @@ func TestBudgetReconcile_ABalanceInAnUploadCleanedBooksItsFilesOnce(t *testing.T
 			require.NoError(t, err, out)
 			assert.Equal(t, tc.want, openSizes2480(t), "V's files are booked once: %s%s", out, warned.String())
 			assert.NotContains(t, warned.String(), "(#2696)", "V isn't held")
-			assert.NotContains(t, out, "\n  gone")
-			deleted, twice := cuts2768(t, "s3://b/x//y")
-			assert.Equal(t, [2]int64{tc.deleted, 0}, [2]int64{deleted, twice}, "booked deleted, and counted twice: %s", out)
-			deleted, twice = cuts2768(t, "s3://b/x/y")
-			assert.Equal(t, [2]int64{0, 0}, [2]int64{deleted, twice}, "nothing of V at x/y is cut: %s", out)
+			for _, d := range []string{"object deleted", "objects deleted", "deleted besides", "\n  gone"} {
+				assert.NotContains(t, out, d, "nothing of V is booked deleted")
+			}
+			if tc.besideTxt {
+				assert.Contains(t, out, `counted_twice "V"`)
+			}
 		})
 	}
 }

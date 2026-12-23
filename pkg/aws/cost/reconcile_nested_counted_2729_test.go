@@ -331,18 +331,6 @@ func TestListingRecord_AMeasureIsReadAsWritten(t *testing.T) {
 	got, err := decodeListings(data)
 	require.NoError(t, err)
 	assert.Equal(t, recordOf2729(ok), got)
-	// The #2768 review: a measure of objects beside the upload's files/
-	// under the prefix cleaned, alone or with nested ones.
-	for _, m := range []ListingMeasure{
-		{Entry: "a", At: on2729(19), Bytes: 300, Objects: 2, Closes: 1, Beside: []string{chunk}},
-		{Entry: "a", At: on2729(19), Bytes: 300, Objects: 2, Closes: 1, Nested: []string{chunk}, Beside: []string{chunk2729(on2729(17))}},
-	} {
-		data, err := encodeListings(recordOf2729(m))
-		require.NoError(t, err)
-		got, err := decodeListings(data)
-		require.NoError(t, err)
-		assert.Equal(t, recordOf2729(m), got)
-	}
 
 	for _, tc := range []struct {
 		name string
@@ -357,10 +345,6 @@ func TestListingRecord_AMeasureIsReadAsWritten(t *testing.T) {
 		{"more objects than it counts", []ListingMeasure{{Entry: "a", At: on2729(19), Bytes: 2, Objects: 1, Nested: []string{"a", "b"}}}},
 		{"a negative size", []ListingMeasure{{Entry: "a", At: on2729(19), Bytes: -1, Objects: 1, Nested: []string{chunk}}}},
 		{"a negative count of closes", []ListingMeasure{{Entry: "a", At: on2729(19), Bytes: 1, Objects: 1, Closes: -1, Nested: []string{chunk}}}},
-		{"an empty object beside files/", []ListingMeasure{{Entry: "a", At: on2729(19), Bytes: 1, Objects: 1, Beside: []string{""}}}},
-		{"objects beside files/ unsorted", []ListingMeasure{{Entry: "a", At: on2729(19), Bytes: 2, Objects: 2, Beside: []string{"b", "a"}}}},
-		{"more objects nested and beside files/ than it counts", []ListingMeasure{{Entry: "a", At: on2729(19), Bytes: 2, Objects: 1,
-			Nested: []string{"a"}, Beside: []string{"b"}}}},
 		{"entries unsorted", []ListingMeasure{{Entry: "b", At: on2729(19), Bytes: 1, Objects: 1, Nested: []string{chunk}},
 			{Entry: "a", At: on2729(19), Bytes: 1, Objects: 1, Nested: []string{chunk}}}},
 	} {

@@ -87,13 +87,6 @@ type ListingMeasure struct {
 	// its upload's root that the listing counted in that size
 	// (ListedNested.Object).
 	Nested []string `json:"nested"`
-	// Beside is, sorted, each once, the objects beside its upload's files/
-	// under the prefix path.Join cleans the location to that the listing
-	// counted in that size (ListedUpload.Beside): while the measure holds,
-	// a later run whose listing leaves them to the prefix cleaned's
-	// (ListedUpload.CountedBeside) closes its share of them as a count made
-	// twice (ReconcileCountedTwice), with no early deletion (#2768).
-	Beside []string `json:"beside,omitempty"`
 }
 
 // ListingUpload is an upload the recorded listings of a location have found
@@ -179,22 +172,15 @@ func (m ListingMeasure) validate(location string, at time.Time, i int, prev List
 			m.At.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339))
 	case m.Bytes < 0 || m.Objects < 0 || m.Closes < 0:
 		return fmt.Errorf("listing of %q: its measure of entry %q is negative", location, m.Entry)
-	case len(m.Nested) == 0 && len(m.Beside) == 0:
-		return fmt.Errorf("listing of %q: its measure of entry %q counts no object of a nested upload, nor one beside its "+
-			"upload's files/", location, m.Entry)
-	case int64(len(m.Nested)+len(m.Beside)) > m.Objects:
-		return fmt.Errorf("listing of %q: its measure of entry %q counts %d objects of nested uploads and beside its upload's "+
-			"files/, more than its %d objects", location, m.Entry, len(m.Nested)+len(m.Beside), m.Objects)
+	case len(m.Nested) == 0:
+		return fmt.Errorf("listing of %q: its measure of entry %q counts no object of a nested upload", location, m.Entry)
+	case int64(len(m.Nested)) > m.Objects:
+		return fmt.Errorf("listing of %q: its measure of entry %q counts %d objects of nested uploads, more than its %d objects",
+			location, m.Entry, len(m.Nested), m.Objects)
 	}
-	for _, objects := range []struct {
-		what string
-		of   []string
-	}{{"nested", m.Nested}, {"beside", m.Beside}} {
-		for j, o := range objects.of {
-			if o == "" || j > 0 && objects.of[j-1] >= o {
-				return fmt.Errorf("listing of %q: its measure of entry %q: the %s objects aren't sorted, each once, none empty",
-					location, m.Entry, objects.what)
-			}
+	for j, o := range m.Nested {
+		if o == "" || j > 0 && m.Nested[j-1] >= o {
+			return fmt.Errorf("listing of %q: its measure of entry %q: the nested objects aren't sorted, each once, none empty", location, m.Entry)
 		}
 	}
 	return nil

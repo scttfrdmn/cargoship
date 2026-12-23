@@ -165,18 +165,8 @@ func TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles(t *testing.T) {
 			if tc.warns != "" {
 				unmeasured = unmeasuredXY
 			}
-			got = withoutSmall(t, got)
-			if v := got["V"]; tc.recorded != "" {
-				// The #2768 review: so that a measure of V's entry records it.
-				require.Len(t, v.Beside, 1)
-				assert.NotEmpty(t, v.Beside[0].Object)
-				assert.Equal(t, cost.ListedNested{Upload: "V", Location: "s3://b/x/y", Class: "STANDARD", Bytes: 5,
-					Object: v.Beside[0].Object}, v.Beside[0])
-				v.Beside = nil
-				got["V"] = v
-			}
 			assert.Equal(t, map[string]cost.ListedUpload{"V": {Manifest: true, Data: tc.want, Newest: cleanedAt, Unmeasured: unmeasured}},
-				got)
+				withoutSmall(t, got))
 		})
 	}
 }
