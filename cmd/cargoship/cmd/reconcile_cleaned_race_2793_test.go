@@ -20,11 +20,13 @@ import (
 )
 
 // raceBuckets2793 is f, but for the first listing of at, before which it
-// calls race: what changes in the bucket between a run's listings.
+// calls race: what changes in the bucket between a run's listings. A
+// listing of reverse gives each page's objects in reverse order, as a store
+// that orders a broad prefix otherwise than a narrow one may.
 type raceBuckets2793 struct {
 	*fakeBuckets
-	at   string
-	race func()
+	at, reverse string
+	race        func()
 }
 
 // ListObjectsV2 lists r's fakeBuckets, calling race first on the first
@@ -35,7 +37,11 @@ func (r *raceBuckets2793) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV
 		r.race()
 		r.race = nil
 	}
-	return r.fakeBuckets.ListObjectsV2(ctx, in, opts...)
+	out, err := r.fakeBuckets.ListObjectsV2(ctx, in, opts...)
+	if err == nil && r.reverse != "" && aws.ToString(in.Prefix) == r.reverse {
+		slices.Reverse(out.Contents)
+	}
+	return out, err
 }
 
 // lister is r as a reconcileLister, in us-east-1.
@@ -71,6 +77,8 @@ func TestBudgetReconcile_AFileChangedBetweenTheListingsLeavesXYWhole(t *testing.
 		stored int64
 		beside s3types.ObjectStorageClass // c.txt's and d.txt's class
 		race   func(f *fakeBuckets, at time.Time)
+		// reversed lists x/y's uploads/ in one page, in reverse order.
+		reversed bool
 		// xxy is what V's entry at x//y counts, 30 B in 2 objects unless set.
 		xxy int64
 		// after is V's open sizes at x/y after the run, by class, nil for as
@@ -78,6 +86,10 @@ func TestBudgetReconcile_AFileChangedBetweenTheListingsLeavesXYWhole(t *testing.
 		after map[string]int64
 	}{
 		{name: "nothing changed between them", stored: 20, beside: std,
+			after: map[string]int64{"s3://b/x/y STANDARD": 45}},
+		// The review of #2858: a proof that took the listings' order counted
+		// the same objects, given in another order, as others.
+		{name: "nothing changed, x/y listed in another order", stored: 20, beside: std, reversed: true,
 			after: map[string]int64{"s3://b/x/y STANDARD": 45}},
 		{name: "a file stored between them", beside: std, race: func(f *fakeBuckets, at time.Time) {
 			f.put("b", fileB2136, 20, std, at)
@@ -94,6 +106,9 @@ func TestBudgetReconcile_AFileChangedBetweenTheListingsLeavesXYWhole(t *testing.
 			reconcileStore(t)
 			at := time.Now().Add(-48 * time.Hour)
 			f := &fakeBuckets{pageSize: 1}
+			if tc.reversed {
+				f.pageSize = 100
+			}
 			f.put("b", fileA2136, 10, std, at)
 			if tc.stored > 0 {
 				f.put("b", fileB2136, tc.stored, std, at)
@@ -112,6 +127,9 @@ func TestBudgetReconcile_AFileChangedBetweenTheListingsLeavesXYWhole(t *testing.
 			before := openSizes2480(t)
 
 			r := &raceBuckets2793{fakeBuckets: f, at: "x//y/uploads/"}
+			if tc.reversed {
+				r.reverse = "x/y/uploads/"
+			}
 			if tc.race != nil {
 				r.race = func() { tc.race(f, at) }
 			}
@@ -145,6 +163,72 @@ func TestBudgetReconcile_AFileChangedBetweenTheListingsLeavesXYWhole(t *testing.
 	}
 }
 
+// TestBudgetReconcile_ARaceAdoptsNothingAtXXYForAPlacedUpload pins the
+// review of #2858, finding 2. V's entry is placed at s3://b/x/y, where its
+// files are, and it has none at s3://b/x//y. A run whose listings of the
+// two don't prove they found the same objects in V's root at x/y leaves
+// x/y's listing whole, but the x//y listing counted V's files there with
+// nothing saying they are kept at x/y (FilesAt), so --apply --adopt opened
+// an entry at x//y for them. The next run then counted them twice, and cut
+// x/y's entry for the entry at x//y, which moved them there, and restarted
+// an IA class's minimum. V is held at x//y for that run instead, where
+// none of it is counted, and the warning says why: the files stay counted
+// at x/y alone, once, on that run and the next.
+func TestBudgetReconcile_ARaceAdoptsNothingAtXXYForAPlacedUpload(t *testing.T) {
+	std := s3types.ObjectStorageClassStandard
+	for _, tc := range []struct {
+		name string
+		// stored is b.txt's size before the run, 0 for none.
+		stored int64
+		race   func(f *fakeBuckets, at time.Time)
+		// next is V's open sizes once the next run, which nothing races,
+		// is done.
+		next map[string]int64
+	}{
+		{name: "a file stored between them", race: func(f *fakeBuckets, at time.Time) {
+			f.put("b", fileB2136, 20, std, at)
+		}, next: map[string]int64{"s3://b/x/y STANDARD": 30}},
+		{name: "a file resized between them", stored: 20, race: func(f *fakeBuckets, _ time.Time) {
+			resize2793(t, f, fileB2136, 35)
+		}, next: map[string]int64{"s3://b/x/y STANDARD": 45}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			at := time.Now().Add(-48 * time.Hour)
+			f := &fakeBuckets{pageSize: 1}
+			f.put("b", fileA2136, 10, std, at)
+			if tc.stored > 0 {
+				f.put("b", fileB2136, tc.stored, std, at)
+			}
+			storeManifest2095(t, f, ownV2136, manifestV2136())
+			recordV2136(t, "")
+			out, err := reconcileRun(t, f, reconcileOptions{apply: true, locations: []string{"s3://b/x/y"}})
+			require.NoError(t, err, out)
+			require.NotEmpty(t, entriesAt2480(t, "s3://b/x/y"), out)
+			require.Empty(t, entriesAt2480(t, ""), "V's entry is placed at x/y: %s", out)
+			before := openSizes2480(t)
+
+			r := &raceBuckets2793{fakeBuckets: f, at: "x//y/uploads/", race: func() { tc.race(f, at) }}
+			both := reconcileOptions{apply: true, adopt: true, project: "p", locations: []string{"s3://b/x/y", "s3://b/x//y"}}
+			var buf, warn bytes.Buffer
+			both.stderr = &warn
+			err = runBudgetReconcile(context.Background(), &buf, "", both, r.lister())
+			out = buf.String()
+			require.NoError(t, err, out)
+			assert.Empty(t, entriesAt2480(t, "s3://b/x//y"), "nothing is adopted at x//y on a run that couldn't tell where the files "+
+				"are counted: %s", out)
+			assert.Equal(t, before, openSizes2480(t), "V's entry at x/y stands as it is: %s", out)
+			assert.Contains(t, warn.String(), `upload "V"`, "the warning names the upload held at x//y")
+			assert.Contains(t, warn.String(), "between", "and says its root changed between the listings")
+
+			both.stderr = nil
+			out, err = reconcileRun(t, f, both)
+			require.NoError(t, err, out)
+			assert.Equal(t, tc.next, openSizes2480(t), "the next run counts V's files once, at x/y, where its entry is: %s", out)
+		})
+	}
+}
+
 // resize2793 stores key, in f's bucket b, again at size, as a PUT over it
 // does.
 func resize2793(t *testing.T, f *fakeBuckets, key string, size int64) {
@@ -161,23 +245,22 @@ func resize2793(t *testing.T, f *fakeBuckets, key string, size int64) {
 // sameRoots2793 is n listings' sums, each proving it found the objects the
 // others did in the root under x/y of each of ids: the sums of listings
 // that nothing changed between (#2793).
-func sameRoots2793(n int, ids ...string) []rootSums {
-	s := rootSums{}
-	for _, id := range ids {
-		s[manifest.UploadKey("x/y", id, "")] = sha256.Sum256([]byte(id))
-	}
-	out := make([]rootSums, n)
+func sameRoots2793(n int, ids ...string) []*rootSums {
+	key := &rootKey{}
+	out := make([]*rootSums, n)
 	for i := range out {
-		out[i] = s
+		out[i] = newRootSums(key)
+		for _, id := range ids {
+			out[i].sums[manifest.UploadKey("x/y", id, "")] = sha256.Sum256([]byte(id))
+		}
 	}
 	return out
 }
 
 // TestRootSums_ProveOnlyTheSameObjects pins the proof #2793's cut takes:
-// two listings' digests of a root are the same only where they found the
-// same objects there, at the same sizes and in the same classes, and a root
-// whose objects a listing gave apart, or that one of them didn't sum,
-// proves nothing.
+// two listings' sums of a root are the same only where they found the same
+// objects there, at the same sizes and in the same classes, in whatever
+// order, and a root that one of them didn't sum proves nothing.
 func TestRootSums_ProveOnlyTheSameObjects(t *testing.T) {
 	std, ia := s3types.ObjectStorageClassStandard, s3types.ObjectStorageClassStandardIa
 	const root, other = "x/y/uploads/V/", "x/y/uploads/W/"
@@ -185,12 +268,14 @@ func TestRootSums_ProveOnlyTheSameObjects(t *testing.T) {
 		return s3types.Object{Key: aws.String(key), Size: aws.Int64(size), StorageClass: class}
 	}
 	listed := []s3types.Object{object(root+"files/a.txt", 10, std), object(root+"files/b.txt", 20, ""), object(other+"x", 1, std)}
-	sumOf := func(objects ...s3types.Object) rootSums {
-		s := newRootSummer()
+	key, err := newRootKey()
+	require.NoError(t, err)
+	sumOf := func(objects ...s3types.Object) *rootSums {
+		s := newRootSums(key)
 		for _, o := range objects {
 			s.addUnder("x/y/uploads/", o)
 		}
-		return s.done()
+		return s
 	}
 	base := sumOf(listed...)
 	for _, tc := range []struct {
@@ -207,7 +292,11 @@ func TestRootSums_ProveOnlyTheSameObjects(t *testing.T) {
 		{name: "another size", objects: []s3types.Object{listed[0], object(root+"files/b.txt", 21, std), listed[2]}},
 		{name: "another class", objects: []s3types.Object{listed[0], object(root+"files/b.txt", 20, ia), listed[2]}},
 		{name: "another key", objects: []s3types.Object{listed[0], object(root+"files/c.txt", 20, std), listed[2]}},
-		{name: "the root's objects apart", objects: []s3types.Object{listed[0], listed[2], listed[1]}},
+		// The review of #2858: the same objects, in whatever order a listing
+		// gives them, prove each other.
+		{name: "the same objects in another order", objects: []s3types.Object{listed[2], listed[1], listed[0]}, proves: true},
+		{name: "the root's objects apart", objects: []s3types.Object{listed[0], listed[2], listed[1]}, proves: true},
+		{name: "an object twice", objects: []s3types.Object{listed[0], listed[1], listed[1], listed[2]}},
 		{name: "the root not summed", objects: []s3types.Object{listed[2]}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -217,10 +306,17 @@ func TestRootSums_ProveOnlyTheSameObjects(t *testing.T) {
 		})
 	}
 	assert.False(t, base.proves(nil, root), "a listing that summed nothing proves nothing")
-	assert.False(t, rootSums(nil).proves(base, root), "nor the other way")
-	var none *rootSummer
+	assert.False(t, (*rootSums)(nil).proves(base, root), "nor the other way")
+	otherKey, err := newRootKey()
+	require.NoError(t, err)
+	another := newRootSums(otherKey)
+	for _, o := range listed {
+		another.addUnder("x/y/uploads/", o)
+	}
+	assert.False(t, base.proves(another, root), "sums under another run's key prove nothing")
+	assert.NotEqual(t, base.sums[root], another.sums[root], "and the same objects sum otherwise under it")
+	var none *rootSums
 	none.add(root, listed[0])
 	none.addUnder("x/y/uploads/", listed[0])
-	none.end()
-	assert.Nil(t, none.done(), "a nil rootSummer sums nothing")
+	assert.False(t, none.proves(none, root), "a nil rootSums sums nothing")
 }

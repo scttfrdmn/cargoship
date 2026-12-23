@@ -1,78 +1,79 @@
 package cmd
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
-	"hash"
+	"fmt"
+	"math/bits"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+// rootKey is what a run's rootSums hash each object under: random, and the
+// same for each listing the run makes, so no one who may store objects in
+// a root can choose, ahead of a run, objects whose sum is another set's.
+type rootKey [32]byte
+
+// newRootKey is a random rootKey.
+func newRootKey() (*rootKey, error) {
+	k := new(rootKey)
+	if _, err := rand.Read(k[:]); err != nil {
+		return nil, fmt.Errorf("make the key reconcile's listings sum their objects under: %w", err)
+	}
+	return k, nil
+}
+
 // rootSums is, by upload root under a prefix (manifest.UploadKey(prefix,
-// id, "")), a digest of the objects a listing found there, in the order S3
-// listed them: each one's key, size and storage class (#2793). Two listings
-// that found the same objects in a root, at the same sizes and in the same
-// classes, have the same digest there, and two that didn't, a different one.
-type rootSums map[string][sha256.Size]byte
-
-// proves reports whether s and other, the digests of two listings, prove
-// they found the same objects in root: each has a digest of it, and they are
-// the same. A nil one proves nothing.
-func (s rootSums) proves(other rootSums, root string) bool {
-	a, ok := s[root]
-	b, also := other[root]
-	return ok && also && a == b
+// id, "")), the sum of the objects a listing found there (#2793): of each
+// one's SHA-256, under key, of its key, size and storage class, added mod
+// 2^256. A sum doesn't depend on the order a listing gives the objects in
+// (the #2858 review): a store that orders a broad prefix otherwise than a
+// narrow one gives a root's objects in another order, or apart. Two
+// listings that found the same objects in a root, at the same sizes and in
+// the same classes, have the same sum there, and two that didn't, but by
+// chance, another. A nil one sums nothing.
+type rootSums struct {
+	key  *rootKey
+	sums map[string][sha256.Size]byte
 }
 
-// rootSummer makes a listing's rootSums, root by root (#2793). S3 lists keys
-// in order, and a root's keys share a prefix, so a root's objects come
-// together; one whose objects come apart, as a store that lists out of order
-// may give them, gets no digest, which proves nothing. A nil rootSummer
-// makes none.
-type rootSummer struct {
-	sums   rootSums
-	broken map[string]bool // roots whose objects came apart
-	root   string          // the root being summed, or a broken one's
-	h      hash.Hash       // its digest so far, nil for a broken one's
-}
-
-// newRootSummer is a rootSummer with no digest yet.
-func newRootSummer() *rootSummer {
-	return &rootSummer{sums: rootSums{}, broken: map[string]bool{}}
+// newRootSums is a listing's rootSums under key, with no object summed yet.
+func newRootSums(key *rootKey) *rootSums {
+	return &rootSums{key: key, sums: map[string][sha256.Size]byte{}}
 }
 
 // add sums o, an object a listing found in root.
-func (s *rootSummer) add(root string, o s3types.Object) {
+func (s *rootSums) add(root string, o s3types.Object) {
 	if s == nil {
 		return
 	}
-	if root != s.root {
-		s.end()
-		s.root = root
-		if _, seen := s.sums[root]; seen || s.broken[root] {
-			delete(s.sums, root)
-			s.broken[root] = true
-			return
-		}
-		s.h = sha256.New()
-	}
-	if s.h == nil {
-		return
-	}
+	h := sha256.New()
+	_, _ = h.Write(s.key[:])
 	key, class := aws.ToString(o.Key), listedClassOf(o)
 	var n [binary.MaxVarintLen64]byte
-	_, _ = s.h.Write(n[:binary.PutUvarint(n[:], uint64(len(key)))])
-	_, _ = s.h.Write([]byte(key))
-	_, _ = s.h.Write(n[:binary.PutVarint(n[:], aws.ToInt64(o.Size))])
-	_, _ = s.h.Write(n[:binary.PutUvarint(n[:], uint64(len(class)))])
-	_, _ = s.h.Write([]byte(class))
+	_, _ = h.Write(n[:binary.PutUvarint(n[:], uint64(len(key)))])
+	_, _ = h.Write([]byte(key))
+	_, _ = h.Write(n[:binary.PutVarint(n[:], aws.ToInt64(o.Size))])
+	_, _ = h.Write(n[:binary.PutUvarint(n[:], uint64(len(class)))])
+	_, _ = h.Write([]byte(class))
+	var d [sha256.Size]byte
+	h.Sum(d[:0])
+	sum := s.sums[root]
+	var carry uint64
+	for i := sha256.Size - 8; i >= 0; i -= 8 { // big-endian, mod 2^256
+		var w uint64
+		w, carry = bits.Add64(binary.BigEndian.Uint64(sum[i:]), binary.BigEndian.Uint64(d[i:]), carry)
+		binary.BigEndian.PutUint64(sum[i:], w)
+	}
+	s.sums[root] = sum
 }
 
 // addUnder sums o, an object a listing of lp, a prefix's uploads/, found,
 // in the root of the upload its key is under, if any.
-func (s *rootSummer) addUnder(lp string, o s3types.Object) {
+func (s *rootSums) addUnder(lp string, o s3types.Object) {
 	if s == nil {
 		return
 	}
@@ -85,23 +86,14 @@ func (s *rootSummer) addUnder(lp string, o s3types.Object) {
 	}
 }
 
-// end ends the root being summed: its digest is taken.
-func (s *rootSummer) end() {
-	if s == nil {
-		return
+// proves reports whether s and other, the sums of two listings of a run,
+// prove they found the same objects in root: each summed it, under the
+// same key, and the two sums are the same. A nil one proves nothing.
+func (s *rootSums) proves(other *rootSums, root string) bool {
+	if s == nil || other == nil || s.key != other.key {
+		return false
 	}
-	if s.h != nil {
-		s.sums[s.root] = [sha256.Size]byte(s.h.Sum(nil))
-	}
-	s.root, s.h = "", nil
-}
-
-// done ends the root being summed, and returns the listing's digests, nil
-// for a nil rootSummer.
-func (s *rootSummer) done() rootSums {
-	if s == nil {
-		return nil
-	}
-	s.end()
-	return s.sums
+	a, ok := s.sums[root]
+	b, also := other.sums[root]
+	return ok && also && a == b
 }

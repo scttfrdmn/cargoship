@@ -1718,7 +1718,13 @@ by class totals, the upload's other objects there covered the difference,
 and `--apply` could cut an entry at `s3://b/x/y` below what is stored
 there, erring low. Left whole, the files are counted at both locations on
 that run, erring high; the next run that finds them unchanged counts them
-once ([#2793](https://github.com/scttfrdmn/cargoship/issues/2793)). For an
+once ([#2793](https://github.com/scttfrdmn/cargoship/issues/2793)). Where
+an entry of the upload is open at `s3://b/x/y`, the run also counts none
+of the upload's data under `s3://b/x//y`, and a warning names it: no entry
+is adopted, grown or cut there on that run, and the upload's entries there
+are left as they are (`manifest_only`), so the files can't move to
+`s3://b/x//y` because of a race. The proof doesn't depend on the order a
+store lists the objects in. For an
 entry at `s3://b/x//y`, what else is stored in the upload's root at
 `s3://b/x/y` is still reported. An entry
 placed at `s3://b/x/y` keeps counting them there, as its upload's own
