@@ -337,7 +337,12 @@ type SelectiveExtractor struct {
 	// content is hashed and compared to the manifest's recorded checksum, and a
 	// mismatch fails that file rather than writing corrupt bytes (#270). On by
 	// default; disable with SetVerify(false). Files with no recorded checksum
-	// (or a non-sha256 algorithm) are restored without a check.
+	// are restored without a check, and one recorded under an algorithm this
+	// build can't recompute is refused (CSH-SEC-005). A file bound by its
+	// SHA-256, a merged file or a duplicate read where a direct upload before
+	// v0.52.0 stored it, is checked against it with verification off too,
+	// whatever algorithm the manifest records (digestMismatch, the #2775
+	// review, round 5).
 	verify bool
 
 	// flatten writes each restored file at destDir/<basename> instead of the
@@ -565,15 +570,38 @@ func (se *SelectiveExtractor) checksumMismatch(entry *FileEntry, content []byte)
 // #2689 review round 5: a file of an upload a prune before v0.52.0 merged
 // into the version, read where a direct upload before v0.52.0 stored it
 // (FileEntry.ancestorKey), is checked with verification off too. Its SHA-256
-// is what binds it to the dataset (markCompactedAncestors).
+// is what binds it to the dataset (markCompactedAncestors). #2745: so is a
+// --enable-dedup duplicate read by the key of another file of its upload
+// there (FileEntry.dupKey).
+//
+// #2775 review, round 5: such a bound entry is checked against its SHA-256
+// whatever algorithm the manifest read records. Its binding was judged by
+// the SHA-256 the version that recorded it records, and a merged view takes
+// the newest version's algorithm: under another, the entry's own bytes were
+// refused as unverifiable.
 func (se *SelectiveExtractor) digestMismatch(entry *FileEntry, sum []byte) bool {
-	if (!se.verify && !entry.ancestorKey) || entry.Checksum == "" {
+	bound := boundBySHA256(se.manifest, entry)
+	if (!se.verify && !bound) || entry.Checksum == "" {
 		return false
 	}
-	if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
+	if !bound && !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
 		return true // unverifiable algorithm: fail closed
 	}
 	return hex.EncodeToString(sum) != entry.Checksum
+}
+
+// boundBySHA256 reports whether f, a file of m, is bound to its key by its
+// SHA-256: a merged file of a compacted version read where a direct upload
+// before v0.52.0 stored it (FileEntry.ancestorKey), or an --enable-dedup
+// duplicate read by the key of another file of its upload (FileEntry.dupKey,
+// ownDuplicateKey). Its binding was judged by the SHA-256 the version that
+// recorded it records, so every reader checks it against that SHA-256
+// whatever algorithm m records (#2775 review, rounds 5 and 6): restore
+// (digestMismatch) and verify --deep (DeepVerifier.verifyStandaloneObject).
+// Such a file is a direct object read whole, never a chunk's member, so no
+// frame or chunk check reads one.
+func boundBySHA256(m *Manifest, f *FileEntry) bool {
+	return f.ancestorKey || f.dupKey || ownDuplicateKey(m, f)
 }
 
 // restorePath maps a manifest FileEntry.Path to a destination path under
@@ -4331,6 +4359,8 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 	// compressed bytes before decoding — the strong per-range witness that
 	// catches a changed/hostile endpoint without trusting the S3 ETag.
 	if fr.Checksum != "" {
+		// A frame is a chunk's, and no file boundBySHA256 is read through one:
+		// the view's algorithm decides here.
 		if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
 			// CSH-SEC-005: unverifiable frame witness, fail closed
 			se.noteFailure(stats, all, &integrityError{fmt.Errorf("%s: frame checksum algorithm %q cannot be verified", label,

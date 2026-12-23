@@ -641,7 +641,7 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	for i := range m.Chunks {
 		note(m.Chunks[i].S3Key, m.Chunks[i].recordedIn)
 	}
-	shared := sharedAncestorKeys(m)
+	shared, sharedDup := sharedAncestorKeys(m), sharedDuplicateKeys(m)
 	for i := range m.Files {
 		f := &m.Files[i]
 		if f.fullKey && f.S3Key != "" {
@@ -653,8 +653,12 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 		// #2052, #2088 review H1: judged by the version that recorded it.
 		// #2689: or a compacted version's of an upload a prune merged into
 		// it, as its read judged, unless another entry records its key too
-		// (sharedAncestorKeys, review round 8).
-		if f.cleanedKey || (f.ancestorKey && !shared[f.S3Key]) || cleanedFileKey(m, f) {
+		// (sharedAncestorKeys, review round 8). #2745: or a --enable-dedup
+		// duplicate's of another file of its own upload, by its SHA-256,
+		// unless an entry with no binding records its key too
+		// (sharedDuplicateKeys, #2775 review).
+		dup := (f.dupKey || ownDuplicateKey(m, f)) && !sharedDup[f.S3Key]
+		if f.cleanedKey || dup || (f.ancestorKey && !shared[f.S3Key]) || cleanedFileKey(m, f) {
 			if k.cleaned == nil {
 				k.cleaned, k.outside, k.ownShaped = map[string]bool{}, map[string]bool{}, map[string]bool{}
 			}
@@ -2221,7 +2225,10 @@ func (dv *DeepVerifier) verifyStandaloneObject(ctx context.Context, f *FileEntry
 		fr.Detail = fmt.Sprintf("object is present and %d bytes as recorded, but the manifest "+
 			"stores no per-file checksum for it, so its contents cannot be confirmed "+
 			"(uploads before issue #725 recorded none on this path)", n)
-	case !dv.verifiableWithSHA256():
+	case !dv.verifiableWithSHA256() && !boundBySHA256(dv.manifest, f):
+		// #2775 review, round 6: a file bound to its key by its SHA-256 is
+		// checked against it whatever algorithm the view records, as restore
+		// checks it (boundBySHA256).
 		fr.Status = ChunkVerifyUnverifiable
 		fr.Detail = fmt.Sprintf("checksum algorithm %q cannot be recomputed", dv.manifest.ChecksumAlgorithm)
 	case fr.Actual == f.Checksum:

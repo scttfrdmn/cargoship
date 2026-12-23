@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // viewState is what a merged view of a chain (MergeChain, MergeView) knows of
@@ -34,11 +35,26 @@ import (
 // never on Files. Nor are UnstoredFiles: a merge reads them as entries with
 // no S3Key (withUnstored), which no key, and no depth, is read for.
 type viewState struct {
+	Version   int          `json:"version"`
 	Merged    bool         `json:"merged,omitempty"`
 	Compacted bool         `json:"compacted,omitempty"`
 	Files     []fileState  `json:"files,omitempty"`
 	Chunks    []chunkState `json:"chunks,omitempty"`
 }
+
+// viewStateVersion is the version of what MarshalViewState encodes: 2 since
+// it keeps a duplicate's binding (FileEntry.dupKey, the #2775 review, round
+// 3). A state of #2704's, which has no version, kept none, and nothing
+// works it out again, so a view read back from it read #2745's duplicate
+// under the prefix as typed, where nothing is stored, for as long as a
+// fleet writer kept merging its cycles over it. UnmarshalViewState refuses
+// a state of another version (round 4), so the cache's entry isn't trusted
+// and the view is read from S3 again: one of a later version as one that
+// needs a newer cargoship (ErrNeedsNewerCargoship). Round 5: a binding
+// carries the upload and format of the version that recorded it (dup_of),
+// and one without is refused, so a state of a build before that, which no
+// release wrote, is read from S3 again too.
+const viewStateVersion = 2
 
 // fileState is what viewState keeps of the FileEntry at Index of Files.
 type fileState struct {
@@ -48,8 +64,33 @@ type fileState struct {
 	ChainDepth int            `json:"chain_depth,omitempty"`
 	FullKey    bool           `json:"full_key,omitempty"`
 	CleanedKey bool           `json:"cleaned_key,omitempty"`
+	DupKey     bool           `json:"dup_key,omitempty"` // #2775 review, round 3
+	DupOf      *dupState      `json:"dup_of,omitempty"`  // round 5
 	RecordedIn *recordedState `json:"recorded_in,omitempty"`
 	AncestorOf *ancestorState `json:"ancestor_of,omitempty"`
+}
+
+// dupState is the dupRecord of an entry whose DupKey is set: the upload and
+// format of the version that recorded it.
+type dupState struct {
+	UploadID string `json:"upload_id"`
+	Format   string `json:"format"`
+}
+
+// dupStateOf is f's dupState, nil when f isn't read as a duplicate in its
+// upload's root.
+func dupStateOf(f *FileEntry) *dupState {
+	if !f.dupKey {
+		return nil
+	}
+	return &dupState{UploadID: f.dupOf.uploadID, Format: f.dupOf.format}
+}
+
+func (d *dupState) record() dupRecord {
+	if d == nil {
+		return dupRecord{}
+	}
+	return dupRecord{uploadID: d.UploadID, format: d.Format}
 }
 
 // ancestorState is an ancestorRoot that is set.
@@ -86,11 +127,38 @@ func (r *recordedState) entryPrefix() entryPrefix {
 	return entryPrefix{prefix: r.Prefix, bucket: r.Bucket, set: true}
 }
 
+// StatelessDuplicate reports whether m, a view read back from its JSON with
+// no state (UnmarshalViewState), holds a --enable-dedup duplicate only a
+// state binds in an upload's root (FileEntry.dupKey): one recording a
+// checksum at a key in the root of another upload than m's, under m's
+// prefix as path.Join cleaned it. A view binds its own upload's duplicates
+// with no state (ownDuplicateKey). The #2775 review, round 6, 1: a build
+// before #2704, as v0.54.0, saved a fleet writer's view with no state, and
+// read back so it reads such a duplicate under the prefix as typed, where
+// nothing is stored, so the view is read from its versions again.
+func StatelessDuplicate(m *Manifest) bool {
+	c := cleanedPrefix(m.Prefix)
+	if c == "" {
+		return false
+	}
+	for i := range m.Files {
+		f := &m.Files[i]
+		rel, ok := strings.CutPrefix(strings.TrimLeft(f.S3Key, "/"), c+"/"+uploadsDir)
+		id, _, nested := strings.Cut(rel, "/")
+		if ok && nested && f.IsDuplicate && !f.dupKey && f.Checksum != "" && id != m.UploadID && IsUploadIDSegment(id) {
+			return true
+		}
+	}
+	return false
+}
+
 // MarshalViewState encodes what m, as a merged view of a chain (MergeChain,
 // MergeView), knows of itself and its entries beyond what its JSON keeps:
 // the prefix and bucket of the version that recorded each entry, whether
 // its key is a full key or one a direct upload before #2052 stored under
-// the prefix as path.Join cleaned it, its depth in the chain, the format
+// the prefix as path.Join cleaned it, or, of a --enable-dedup duplicate,
+// another file of its upload stored there (FileEntry.dupKey, the #2775
+// review, round 3), its depth in the chain, the format
 // version that wrote each chunk, and which files are a compacted version's
 // of the uploads a prune merged into it, which MarkCachedView judges again
 // (#2704). A view read back from its JSON alone, as a
@@ -106,15 +174,15 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 	if m == nil {
 		return nil, errors.New("manifest: view state: nil manifest")
 	}
-	s := viewState{Merged: m.merged, Compacted: m.compacted}
+	s := viewState{Version: viewStateVersion, Merged: m.merged, Compacted: m.compacted}
 	for i := range m.Files {
 		f := &m.Files[i]
 		fs := fileState{Index: i, Path: f.Path, S3Key: f.S3Key, ChainDepth: f.chainDepth, FullKey: f.fullKey,
-			CleanedKey: f.cleanedKey, RecordedIn: recordedOf(f.recordedIn)}
+			CleanedKey: f.cleanedKey, DupKey: f.dupKey, DupOf: dupStateOf(f), RecordedIn: recordedOf(f.recordedIn)}
 		if f.ancestorOf.root != "" {
 			fs.AncestorOf = &ancestorState{Version: f.ancestorOf.version, Root: f.ancestorOf.root}
 		}
-		if fs.ChainDepth != 0 || fs.FullKey || fs.CleanedKey || fs.RecordedIn != nil || fs.AncestorOf != nil {
+		if fs.ChainDepth != 0 || fs.FullKey || fs.CleanedKey || fs.DupKey || fs.RecordedIn != nil || fs.AncestorOf != nil {
 			s.Files = append(s.Files, fs)
 		}
 	}
@@ -139,9 +207,11 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 // data, as MarshalViewState encoded it of that view, records (#2704). Empty
 // data records nothing. It refuses data that doesn't describe m, and then
 // sets nothing: an entry it names that m doesn't hold at that index, with
-// that path and key, entries out of order, a negative depth, or a merged
-// file of no version, or of a root that isn't an upload ID. A merged file
-// is read under the prefix as typed until MarkCachedView judges it.
+// that path and key, entries out of order, a negative depth, a key read as
+// a duplicate's in its upload's root for an entry that can't be one
+// (stateDupKey), or a merged file of no version, or of a root that isn't an
+// upload ID. A merged file is read under the prefix as typed until
+// MarkCachedView judges it.
 func UnmarshalViewState(m *Manifest, data []byte) error {
 	if m == nil {
 		return errors.New("manifest: view state: nil manifest")
@@ -153,6 +223,14 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return fmt.Errorf("manifest: view state: %w", err)
 	}
+	switch {
+	case s.Version > viewStateVersion:
+		return fmt.Errorf("manifest: view state: version %d, newer than this build's %d: %w", s.Version,
+			viewStateVersion, ErrNeedsNewerCargoship)
+	case s.Version < viewStateVersion:
+		return fmt.Errorf("manifest: view state: version %d, of a build before this one's %d, which kept no "+
+			"duplicate's binding: read the view from its versions again", s.Version, viewStateVersion)
+	}
 	prev := -1
 	for _, fs := range s.Files {
 		switch {
@@ -163,6 +241,15 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 				m.Files[fs.Index].Path, m.Files[fs.Index].S3Key, fs.Path, fs.S3Key)
 		case fs.ChainDepth < 0:
 			return fmt.Errorf("manifest: view state: file %d: chain depth %d", fs.Index, fs.ChainDepth)
+		case fs.DupKey && !stateDupKey(m, &m.Files[fs.Index], fs.RecordedIn.entryPrefix(), fs.DupOf.record(), fs.CleanedKey):
+			// #2775 review, round 4: held to what binds the entry itself.
+			// Round 5: in the root, and the layout, of the version that
+			// recorded it.
+			return fmt.Errorf("manifest: view state: file %d: read in its upload's root as a duplicate, which it "+
+				"can't be: no duplicate recording a SHA-256 at a plain key of a file the upload of the version that "+
+				"recorded it stored there, in that version's format", fs.Index)
+		case fs.DupOf != nil && !fs.DupKey:
+			return fmt.Errorf("manifest: view state: file %d: the version that recorded a duplicate it isn't read as", fs.Index)
 		case fs.AncestorOf != nil && (fs.AncestorOf.Version == "" || !IsUploadIDSegment(fs.AncestorOf.Root)):
 			return fmt.Errorf("manifest: view state: file %d: a merged file of version %q, of root %q", fs.Index,
 				fs.AncestorOf.Version, fs.AncestorOf.Root)
@@ -183,7 +270,8 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 	m.merged, m.compacted = s.Merged, s.Compacted
 	for _, fs := range s.Files {
 		f := &m.Files[fs.Index]
-		f.chainDepth, f.fullKey, f.cleanedKey = fs.ChainDepth, fs.FullKey, fs.CleanedKey
+		f.chainDepth, f.fullKey, f.cleanedKey, f.dupKey = fs.ChainDepth, fs.FullKey, fs.CleanedKey, fs.DupKey
+		f.dupOf = fs.DupOf.record()
 		f.recordedIn = fs.RecordedIn.entryPrefix()
 		f.ancestorKey, f.ancestorErr, f.ancestorOf = false, nil, ancestorRoot{} // judged again (MarkCachedView)
 		if a := fs.AncestorOf; a != nil {

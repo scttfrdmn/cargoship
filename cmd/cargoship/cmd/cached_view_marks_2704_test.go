@@ -21,7 +21,7 @@ func cachedCompactedView2704(t *testing.T) *manifest.Manifest {
 		Prefix: "x//y", SourcePath: "/src", ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256,
 		Files: []manifest.FileEntry{{Path: "/src/data.bin", S3Key: "x/y/uploads/v1/files/data.bin", Size: 1,
 			Checksum: strings.Repeat("ab", 32)}}}
-	require.NoError(t, manifest.UnmarshalViewState(m, []byte(`{"files":[{"index":0,"path":"/src/data.bin",`+
+	require.NoError(t, manifest.UnmarshalViewState(m, []byte(`{"version":2,"files":[{"index":0,"path":"/src/data.bin",`+
 		`"s3_key":"x/y/uploads/v1/files/data.bin","chain_depth":1,"ancestor_of":{"version":"v2","root":"v1"}}]}`)))
 	return m
 }

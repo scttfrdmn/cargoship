@@ -176,7 +176,7 @@ version's upload ID: its dataset's first version, and every version between
 that one and itself, as a prune that keeps only the newest of several syncs
 merges. Since v0.55.0 such a file is read there when its entry records the
 SHA-256 of its bytes, and every reader checks what it reads there against it,
-with `--no-verify` too: restore, browse, download, `restore jobs download`,
+whatever checksum algorithm a later version records, with `--no-verify` too: restore, browse, download, `restore jobs download`,
 shell's `get`, `cat` and `head`, and `verify --deep`. Restore keeps
 the file in a temporary file until it is checked, so one that doesn't match
 leaves nothing at the destination. `verify` without `--deep` reads no data, as

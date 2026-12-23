@@ -167,6 +167,206 @@ func cleanedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 	return key == root+directFilesDir+rel || key == root+rel
 }
 
+// ownDuplicateKey reports whether f, an entry of m, is a --enable-dedup
+// duplicate that records the key the direct uploader before #2052 stored
+// another file of m's own upload at, under m's prefix as path.Join cleaned
+// it, with the SHA-256 of its bytes (#2745). A direct upload from v0.31.0 to
+// v0.51.1 with --enable-dedup gave each duplicate the key of the file whose
+// content it has (Builder.PatchDuplicateLocations), and stored no object of
+// its own. cleanedFileKey binds an entry's own path alone, so such a
+// duplicate was read there only through the original's entry, which marks
+// the key (ObjectKeys): once a later version changed or deleted the
+// original, a chain's merged view held the duplicate alone, which was read
+// under the prefix as typed, where nothing was stored, and its restore got
+// a 404. The key is one a release that wrote m's format stored a file of
+// the upload at (duplicateKeyOfFormat), and what binds the bytes there to
+// the entry is its SHA-256, which every reader checks, with verification off
+// too (FileEntry.dupKey), as for a compacted version's merged file
+// (compactedAncestorKey).
+func ownDuplicateKey(m *Manifest, f *FileEntry) bool {
+	return f.IsDuplicate && recordsSHA256(m, f) && !cleanedFileKey(m, f) && duplicateKeyOfFormat(m, f)
+}
+
+// duplicateKeyOfFormat reports whether f, a duplicate of m, records a key in
+// the root of m's upload under m's prefix as path.Join cleaned it, by a path
+// with no ".", ".." or empty segment, where a direct upload of a release that
+// wrote m's format stored a file (#2775 review, round 2). It read one at any
+// plain path there, whatever the format, so a manifest planted under x//y
+// that claims a real x/y upload's ID named x/y/uploads/<id>/manifest.json.gz
+// as a duplicate, which readers then GET, and plain verify HEADs, whether
+// the planted SHA-256 is its or not: whether it exists, and its size.
+//
+// Format 2.2 (#521) was written from v0.31.0 to v0.50.x, and 2.3 (#1504)
+// from v0.51.0. A direct upload stored its files under the prefix cleaned
+// from v0.31.0 until #2052 (v0.52.0): directly in the upload's root to
+// v0.43.x, as <root><path>, and in its files/ directory from v0.44.0, as
+// <root>files/<path>. Before v0.31.0 every key was a full key (fullKeys).
+// v0.51.0 packs a run given --enable-dedup into chunks (#1461), but its
+// resume of a stopped direct run takes the setting from the run's state
+// (UploadState.EnableDeduplication), so it may write a 2.3 manifest whose
+// duplicates record files/ keys. So a key directly in the root is one of
+// format 2.2 alone, and one in files/ of 2.2 or 2.3. A format after 2.3 was
+// never written by a release that stored a file there.
+//
+// Nor is a key shaped like an object an upload stores of its own read there
+// (storedObjectShaped), a chunk's, a manifest's or a control object's, in
+// the root or in an upload root below it: no file of a direct upload was
+// stored at one, as the uploader keyed each file by its path.
+func duplicateKeyOfFormat(m *Manifest, f *FileEntry) bool {
+	return m.IsDirectUpload() && duplicateKeyIn(m.Prefix, dupRecord{uploadID: m.UploadID, format: m.Version}, f)
+}
+
+// dupRecord is the upload and format of the version that recorded an entry
+// MergeChain reads as a --enable-dedup duplicate in its upload's root
+// (FileEntry.dupOf).
+type dupRecord struct {
+	uploadID, format string
+}
+
+// duplicateKeyIn is duplicateKeyOfFormat of a direct upload's version, of
+// upload and format d, recorded under prefix.
+func duplicateKeyIn(prefix string, d dupRecord, f *FileEntry) bool {
+	c := cleanedPrefix(prefix)
+	if c == "" || f.S3Key == "" || !IsUploadIDSegment(d.uploadID) || !manifestAtLeast(d.format, 2, 2) ||
+		manifestAtLeast(d.format, 2, 4) {
+		return false
+	}
+	root := c + "/" + uploadsDir + d.uploadID + "/"
+	key := strings.TrimLeft(f.S3Key, "/")
+	rel, ok := strings.CutPrefix(key, root)
+	if !ok || !plainPath(rel) || storedObjectShaped(root, key) {
+		return false
+	}
+	return strings.HasPrefix(rel, directFilesDir) || !manifestAtLeast(d.format, 2, 3)
+}
+
+// stateDupKey reports whether f, an entry of m, a view read back from its
+// JSON, may be read in its upload's root as a --enable-dedup duplicate, as
+// the view's state says (FileEntry.dupKey, UnmarshalViewState): what
+// ownDuplicateKey requires of the entry itself (#2775 review, round 4). f
+// is a duplicate that records 64 hex digits, and isn't the file at its
+// own path's key there (cleaned, the state's cleaned_key), and its key is
+// one duplicateKeyIn binds for d, the upload and format of the version
+// that recorded it (FileEntry.dupOf, round 5), under the prefix it records:
+// a plain path in that upload's root under the prefix as path.Join cleaned
+// it, in the layout of that format, not shaped like a stored object there
+// (storedObjectShaped). A state that marks any other is refused: it would
+// read a chunk, a manifest or a control object, another upload's object,
+// or any object unchecked, as the duplicate's.
+func stateDupKey(m *Manifest, f *FileEntry, recorded entryPrefix, d dupRecord, cleaned bool) bool {
+	prefix := m.Prefix
+	if recorded.set {
+		prefix = recorded.prefix
+	}
+	if cleaned || !f.IsDuplicate || len(f.Checksum) != 2*sha256.Size {
+		return false
+	}
+	if _, err := hex.DecodeString(f.Checksum); err != nil {
+		return false
+	}
+	return duplicateKeyIn(prefix, d, f)
+}
+
+// storedObjectShaped reports whether key, in root, an upload's root, is at
+// the name of an object an upload stores of its own rather than a file's
+// (storedObjectName), directly in root or in an upload root below it
+// (InUploadRootBelow), as an upload stored at a prefix inside files/ keeps
+// them.
+//
+// #2775 review, round 5 (#2830): by the names an upload stores, not the
+// wider rule ownObjectShaped keeps for delete, prune and verify, any name
+// in the root that starts "manifest." and any key under a shard-…
+// directory. By that rule, a file of the source's a direct upload from
+// v0.31.0 to v0.43.x stored directly in its root, manifest.yaml or
+// shard-notes, had its duplicate read under the prefix as typed, where
+// nothing is stored: every reader got a 404. A duplicate's bytes are
+// checked against its SHA-256 wherever it is read (digestMismatch), so a
+// planted manifest naming an object an upload stores as a duplicate, which
+// these names refuse, reads nothing unchecked either way.
+func storedObjectShaped(root, key string) bool {
+	for _, r := range append([]string{root}, UploadRootsOf(key)...) {
+		rel, ok := strings.CutPrefix(key, r)
+		if !ok || len(r) < len(root) {
+			continue
+		}
+		if storedObjectName(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// storedObjectName reports whether rel, a key relative to an upload's root,
+// is the name of an object an upload stores there of its own: directly in
+// the root, a manifest object (IsManifestObjectName: the final manifests,
+// the partial ones and a compaction's backup) or a partial manifest
+// ("manifest.partial…", as `budget reconcile` takes a control object); in
+// a shard directory, shard-<n>/, a chunk, chunk-<m>.tar or chunk-<m>.tar.…,
+// or a balance's, chunk-rebalance-<m>.tar…, with n and m decimal (#2830).
+func storedObjectName(rel string) bool {
+	shard, name, nested := strings.Cut(rel, "/")
+	if !nested {
+		return IsManifestObjectName(rel) || strings.HasPrefix(rel, "manifest.partial")
+	}
+	n, ok := strings.CutPrefix(shard, "shard-")
+	if !ok || !isDecimal(n) || strings.Contains(name, "/") {
+		return false
+	}
+	m, ok := strings.CutPrefix(name, "chunk-")
+	if !ok {
+		return false
+	}
+	digits, ext, ok := strings.Cut(strings.TrimPrefix(m, "rebalance-"), ".")
+	return ok && isDecimal(digits) && (ext == "tar" || strings.HasPrefix(ext, "tar."))
+}
+
+// sharedDuplicateKeys returns the keys m's --enable-dedup duplicates are
+// read by in their upload's root (FileEntry.dupKey, ownDuplicateKey) that
+// another entry records too with no binding of its own, or a chunk: an
+// entry that isn't such a duplicate, a merged file (FileEntry.ancestorKey)
+// or the file at its own path's key there (cleanedFileKey), a duplicate
+// with no SHA-256 among them (#2775 review).
+//
+// ObjectKeys resolves a key, not an entry, as for sharedAncestorKeys: once
+// a duplicate's key was read in its upload's root, every entry that records
+// it was, and digestMismatch checks only a bound one with --no-verify. So a
+// duplicate with no SHA-256 beside one with it read the original's object
+// unchecked once a later version changed the original, and a manifest
+// planted under the prefix as typed with a duplicate given any 64 hex
+// digits beside one with none read any plain key in that root, a chunk's or
+// manifest's of a root of the v0.31.0 to v0.43.x layout too. A shared key
+// is read as typed for each of them, where nothing was stored. A real
+// upload of those releases recorded each duplicate's SHA-256 (the dedup
+// index's hash), and each file at a key of its own.
+func sharedDuplicateKeys(m *Manifest) map[string]bool {
+	var dups map[string]bool
+	for i := range m.Files {
+		if f := &m.Files[i]; f.S3Key != "" && (f.dupKey || ownDuplicateKey(m, f)) {
+			if dups == nil {
+				dups = map[string]bool{}
+			}
+			dups[f.S3Key] = true
+		}
+	}
+	if dups == nil {
+		return nil
+	}
+	shared := map[string]bool{}
+	for i := range m.Files {
+		f := &m.Files[i]
+		bound := f.dupKey || ownDuplicateKey(m, f) || f.ancestorKey || f.cleanedKey || cleanedFileKey(m, f)
+		if dups[f.S3Key] && !bound {
+			shared[f.S3Key] = true
+		}
+	}
+	for i := range m.Chunks {
+		if dups[m.Chunks[i].S3Key] {
+			shared[m.Chunks[i].S3Key] = true
+		}
+	}
+	return shared
+}
+
 // compactedAncestorKey returns the upload ID of the root f's key is in, and
 // ok, when f, an entry of m, records the key the direct uploader before
 // #2052 stored a file of another upload at, under m's prefix as path.Join
@@ -479,7 +679,8 @@ func sharedAncestorKeys(m *Manifest) map[string]bool {
 	shared := map[string]bool{}
 	for i := range m.Files {
 		f := &m.Files[i]
-		if merged[f.S3Key] && !f.ancestorKey && !f.cleanedKey && !cleanedFileKey(m, f) {
+		// #2745: a duplicate read by its upload's key is checked too.
+		if merged[f.S3Key] && !f.ancestorKey && !f.cleanedKey && !cleanedFileKey(m, f) && !f.dupKey && !ownDuplicateKey(m, f) {
 			shared[f.S3Key] = true
 		}
 	}
@@ -862,6 +1063,13 @@ func uploaderPath(sourcePath, p string) (rel string, ok bool) {
 // parent, so it isn't one (mergedUploadKey: m is the chain's merged view,
 // which records the parent the compaction drops). #2689 review round 4:
 // whichever upload's it is, the root's or a version's between.
+//
+// #2745: an older version's --enable-dedup duplicate read by the key of
+// another file of its upload (FileEntry.dupKey) is one, though a compaction
+// would name it as such a merged file: only a listing as the compaction is
+// read binds one (markCompactedAncestors), and prune's check of the
+// compaction it plans reads the key as typed, where nothing is stored, and
+// refused it with a cause that isn't this one (refuseUnstoredKeptObjects).
 func UnrecordableCleanedKeys(m *Manifest) []string {
 	var paths []string
 	for i := range m.Files {
@@ -870,6 +1078,7 @@ func UnrecordableCleanedKeys(m *Manifest) []string {
 		switch {
 		case f.cleanedKey && !cleanedFileKey(m, f):
 		case f.ancestorKey && !merged:
+		case f.dupKey && !ownDuplicateKey(m, f):
 		default:
 			continue
 		}
