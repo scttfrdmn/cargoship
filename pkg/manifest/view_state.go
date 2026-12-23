@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // viewState is what a merged view of a chain (MergeChain, MergeView) knows of
@@ -124,6 +125,31 @@ func (r *recordedState) entryPrefix() entryPrefix {
 		return entryPrefix{}
 	}
 	return entryPrefix{prefix: r.Prefix, bucket: r.Bucket, set: true}
+}
+
+// StatelessDuplicate reports whether m, a view read back from its JSON with
+// no state (UnmarshalViewState), holds a --enable-dedup duplicate only a
+// state binds in an upload's root (FileEntry.dupKey): one recording a
+// checksum at a key in the root of another upload than m's, under m's
+// prefix as path.Join cleaned it. A view binds its own upload's duplicates
+// with no state (ownDuplicateKey). The #2775 review, round 6, 1: a build
+// before #2704, as v0.54.0, saved a fleet writer's view with no state, and
+// read back so it reads such a duplicate under the prefix as typed, where
+// nothing is stored, so the view is read from its versions again.
+func StatelessDuplicate(m *Manifest) bool {
+	c := cleanedPrefix(m.Prefix)
+	if c == "" {
+		return false
+	}
+	for i := range m.Files {
+		f := &m.Files[i]
+		rel, ok := strings.CutPrefix(strings.TrimLeft(f.S3Key, "/"), c+"/"+uploadsDir)
+		id, _, nested := strings.Cut(rel, "/")
+		if ok && nested && f.IsDuplicate && !f.dupKey && f.Checksum != "" && id != m.UploadID && IsUploadIDSegment(id) {
+			return true
+		}
+	}
+	return false
 }
 
 // MarshalViewState encodes what m, as a merged view of a chain (MergeChain,

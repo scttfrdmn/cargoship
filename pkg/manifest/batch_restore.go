@@ -580,7 +580,7 @@ func (se *SelectiveExtractor) checksumMismatch(entry *FileEntry, content []byte)
 // the newest version's algorithm: under another, the entry's own bytes were
 // refused as unverifiable.
 func (se *SelectiveExtractor) digestMismatch(entry *FileEntry, sum []byte) bool {
-	bound := entry.ancestorKey || entry.dupKey || ownDuplicateKey(se.manifest, entry)
+	bound := boundBySHA256(se.manifest, entry)
 	if (!se.verify && !bound) || entry.Checksum == "" {
 		return false
 	}
@@ -588,6 +588,20 @@ func (se *SelectiveExtractor) digestMismatch(entry *FileEntry, sum []byte) bool 
 		return true // unverifiable algorithm: fail closed
 	}
 	return hex.EncodeToString(sum) != entry.Checksum
+}
+
+// boundBySHA256 reports whether f, a file of m, is bound to its key by its
+// SHA-256: a merged file of a compacted version read where a direct upload
+// before v0.52.0 stored it (FileEntry.ancestorKey), or an --enable-dedup
+// duplicate read by the key of another file of its upload (FileEntry.dupKey,
+// ownDuplicateKey). Its binding was judged by the SHA-256 the version that
+// recorded it records, so every reader checks it against that SHA-256
+// whatever algorithm m records (#2775 review, rounds 5 and 6): restore
+// (digestMismatch) and verify --deep (DeepVerifier.verifyStandaloneObject).
+// Such a file is a direct object read whole, never a chunk's member, so no
+// frame or chunk check reads one.
+func boundBySHA256(m *Manifest, f *FileEntry) bool {
+	return f.ancestorKey || f.dupKey || ownDuplicateKey(m, f)
 }
 
 // restorePath maps a manifest FileEntry.Path to a destination path under
@@ -4345,6 +4359,8 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 	// compressed bytes before decoding — the strong per-range witness that
 	// catches a changed/hostile endpoint without trusting the S3 ETag.
 	if fr.Checksum != "" {
+		// A frame is a chunk's, and no file boundBySHA256 is read through one:
+		// the view's algorithm decides here.
 		if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
 			// CSH-SEC-005: unverifiable frame witness, fail closed
 			se.noteFailure(stats, all, &integrityError{fmt.Errorf("%s: frame checksum algorithm %q cannot be verified", label,

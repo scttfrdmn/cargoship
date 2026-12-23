@@ -2215,7 +2215,10 @@ func (dv *DeepVerifier) verifyStandaloneObject(ctx context.Context, f *FileEntry
 		fr.Detail = fmt.Sprintf("object is present and %d bytes as recorded, but the manifest "+
 			"stores no per-file checksum for it, so its contents cannot be confirmed "+
 			"(uploads before issue #725 recorded none on this path)", n)
-	case !dv.verifiableWithSHA256():
+	case !dv.verifiableWithSHA256() && !boundBySHA256(dv.manifest, f):
+		// #2775 review, round 6: a file bound to its key by its SHA-256 is
+		// checked against it whatever algorithm the view records, as restore
+		// checks it (boundBySHA256).
 		fr.Status = ChunkVerifyUnverifiable
 		fr.Detail = fmt.Sprintf("checksum algorithm %q cannot be recomputed", dv.manifest.ChecksumAlgorithm)
 	case fr.Actual == f.Checksum:

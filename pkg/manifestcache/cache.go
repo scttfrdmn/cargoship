@@ -872,6 +872,13 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 // taken for the next version's.
 func (e Entry) checkView(m *manifest.Manifest) error {
 	switch {
+	case len(e.View) == 0 && e.ViewSHA256 == "" && m != nil && manifest.StatelessDuplicate(m):
+		// #2775 review, round 6, 1: an entry of a build before #2704, as
+		// v0.54.0, which saved no state, holds a duplicate only a state
+		// binds in its upload's root. Read back without it, the view reads
+		// the duplicate under the prefix as typed, where nothing is stored.
+		return errors.New("cached manifest has no view state, which a build before this one's didn't save, " +
+			"and a duplicate only one binds: read the view from its versions again")
 	case len(e.View) == 0 && e.ViewSHA256 == "":
 		return nil
 	case len(e.View) == 0 || sha256Hex(e.View) != e.ViewSHA256:
