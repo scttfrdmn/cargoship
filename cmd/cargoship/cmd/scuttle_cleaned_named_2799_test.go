@@ -2,6 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -9,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -126,4 +130,49 @@ func TestPrintKeptCleaned_NamesNoScuttleOfARootThatMayBeAnotherUploads(t *testin
 			assert.NotContains(t, got, open)
 		}
 	}
+}
+
+// TestScuttleRecord_CountsWhatLandsInACleanedRootAfterItIsListed pins the
+// #2804 review, round 1, finding 1. The scuttle lists V's root under the
+// prefix cleaned, x/y/uploads/V/, before it asks to confirm, and the record
+// counted the keys of that listing alone as V's. An object stored there
+// after it, as a v0.52.0 resume of V writes files/c.txt while the user sits
+// at a confirmation, was taken for the upload stored at x/y's, and V's
+// entry closed without it while it stays billed, which errs low. Every key
+// the record's own listing finds under that root is V's now.
+func TestScuttleRecord_CountsWhatLandsInACleanedRootAfterItIsListed(t *testing.T) {
+	const (
+		own   = "x//y/uploads/V/manifest.json.gz"
+		chunk = "x//y/uploads/V/shard-0/chunk-0.tar.zst"
+		a     = "x/y/uploads/V/files/a.txt"
+		c     = "x/y/uploads/V/files/c.txt"
+	)
+	at := time.Now().Add(-time.Hour)
+	reconcileStore(t)
+	f := &fakeBuckets{pageSize: 1}
+	f.put("b", a, 10, s3types.ObjectStorageClassStandard, at)
+	f.put("b", chunk, 40, s3types.ObjectStorageClassStandard, at)
+	storeManifest2095(t, f, own, &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y",
+		SourcePath: "/src", Chunks: []manifest.ChunkEntry{{S3Key: "uploads/V/shard-0/chunk-0.tar.zst", CompressedSize: 40}}})
+	record2135(t, "V", 57, 3)
+
+	ctx := context.Background()
+	before, err := listObjectsUnder(ctx, f, "b", []string{"x//y/"})
+	require.NoError(t, err)
+	kept := cleanedRootsKept(ctx, f, "b", "x//y/", maps.Keys(before))
+	require.Len(t, kept, 1)
+	f.put("b", c, 7, s3types.ObjectStorageClassStandard, time.Now()) // stored while the scuttle asks to confirm
+	var o, e bytes.Buffer
+	rec := listBeforeSweep(ctx, &e, f, "b", "x//y/", cost.CloseScuttle, before, bindKeptCleaned(kept))
+	deleted := slices.Sorted(maps.Keys(before))
+	removeObjects(f, "b", deleted)
+	rec.record(ctx, &o, &e, deleted)
+	t.Log(o.String(), e.String())
+
+	vs := accrualEntryOf(t, "V")
+	require.Len(t, vs, 1)
+	require.Len(t, vs[0].Closes, 1, "V's chunk is deleted")
+	got := vs[0].Closes[0]
+	assert.False(t, got.Whole, "a.txt and c.txt are stored")
+	assert.Equal(t, []int64{17, 2}, []int64{got.RemainingBytes, got.RemainingObjects}, "V's entry stays open on both")
 }

@@ -1452,12 +1452,14 @@ type sweptCleaned struct {
 }
 
 // bindKeptCleaned binds, for each root of kept (cleanedRootsKept), every
-// object it holds to its upload, so that the sweep's record counts each left
+// object in it to its upload, so that the sweep's record counts each left
 // there as the upload's (cleanedFiles.unheld), in files/ and outside it,
 // whatever manifest the root holds or the upload's under the prefix records.
-// One whose root's listing failed is bound with none: the record lists that
-// root again after the sweep, and leaves the upload out when that fails too
-// (listCleaned). A root S3 denied listing refuses the scuttle before it
+// They are what the record's own listing of the root after the sweep finds
+// there (cleanedFiles.whole), not what kept found before the scuttle asked
+// to confirm: an object stored there since is counted too (the #2804
+// review, round 1, finding 1). The record leaves the upload out when that
+// listing fails (listCleaned). A root S3 denied listing refuses the scuttle before it
 // deletes anything (refuseUnlistedCleaned).
 //
 // #2799: it read the upload's manifest under the prefix, and bound only the
@@ -1477,16 +1479,12 @@ type sweptCleaned struct {
 func bindKeptCleaned(kept []keptCleaned) sweptCleaned {
 	var s sweptCleaned
 	for _, k := range kept {
-		files := make(map[string]bool, len(k.objects))
-		for key := range k.objects {
-			files[key] = true
-		}
 		if s.cleaned == nil {
 			s.cleaned = map[uploadAt]cleanedFiles{}
 		}
 		s.cleaned[k.upload] = cleanedFiles{root: k.root,
-			at:    uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(k.upload.prefix)), id: k.upload.id},
-			files: files, unheld: true}
+			at:     uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(k.upload.prefix)), id: k.upload.id},
+			unheld: true, whole: true}
 	}
 	return s
 }

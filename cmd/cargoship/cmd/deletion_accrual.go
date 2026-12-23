@@ -205,8 +205,10 @@ func newUploadOwners(tracked map[string]bool, listings ...map[string]listedObjec
 // manifest or control object of the upload at the cleaned prefix in: they
 // are that upload's (#2088 review, H1), as `budget reconcile` takes them
 // (addCleanedFiles), and none of the upload's files there is counted. #2799:
-// but those bound whatever is named there (cleanedFiles.unheld).
-func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles) uploadOwners {
+// but those bound whatever is named there (cleanedFiles.unheld). The files
+// of one bound whole (cleanedFiles.whole) are every key of listings, the
+// record's, under its root.
+func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles, listings ...map[string]listedObject) uploadOwners {
 	for u, c := range cleaned {
 		if o.manifests[c.at] && !c.unheld {
 			continue
@@ -214,10 +216,21 @@ func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles) uploadOwner
 		if o.cleaned == nil {
 			o.cleaned, o.files = map[string]uploadAt{}, map[uploadAt]map[string]bool{}
 		}
-		for k := range c.files {
+		files := c.files
+		if c.whole {
+			files = map[string]bool{}
+			for _, l := range listings {
+				for k := range l {
+					if strings.HasPrefix(k, c.root) {
+						files[k] = true
+					}
+				}
+			}
+		}
+		for k := range files {
 			o.cleaned[k] = u
 		}
-		o.files[u] = c.files
+		o.files[u] = files
 	}
 	return o
 }
@@ -699,7 +712,11 @@ func compareUploadAt(a, b uploadAt) int {
 // holds, which the record then takes for none of at's
 // (uploadOwners.withCleaned): a scuttle binds so every object the root
 // holds (bindKeptCleaned, #2799), as an object's name is no proof of whose
-// it is.
+// it is. whole is whether the files are every object the record's listings
+// find under root, not files: the #2804 review, round 1, finding 1, a
+// scuttle's binding of the keys it listed before it asks to confirm took an
+// object stored there after it for none of the upload's, and closed the
+// entry without it while it stays billed.
 type cleanedFiles struct {
 	root   string
 	at     uploadAt
@@ -707,6 +724,7 @@ type cleanedFiles struct {
 	swept  string
 	copies map[string]bool
 	unheld bool
+	whole  bool
 }
 
 // cleanedFilesOf is, by upload, the files each of ms, the manifests of
@@ -804,7 +822,7 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 	r.listOutside(ctx, errW, after, tracked) // #2216
 	owners := newUploadOwners(tracked, r.before, after).withLocated(locatedOpenEntries(mgr.AccrualLedger(), r.bucket))
 	kept := r.sweptKept(ctx, after, owners, tracked) // #2163
-	owners = owners.withCleaned(kept.cleaned).withRooted(r.rooted)
+	owners = owners.withCleaned(kept.cleaned, r.before, after).withRooted(r.rooted)
 	before, left := byUpload(r.before, owners), byUpload(after, owners)
 	var ds []cost.AccrualDeletion
 	for _, u := range r.uploads {
