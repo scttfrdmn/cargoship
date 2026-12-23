@@ -478,7 +478,8 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	// the merge over it is the merge of the chain, but for one case (#2741,
 	// item 3, recaseLedger): a view drops the entries a type hide hid, which
 	// the rule counts in the chain, so over it a rename can be proved that
-	// the chain doesn't prove. The chain then keeps both names.
+	// the chain doesn't prove. The chain keeps both names, but a prune that
+	// compacts such a view drops the older one, naming no drop (#2789).
 	key, folds := mergeKeys(chain)
 	renames := newRecaseLedger(chain, key, view) // #2728 review round 4
 	fileByPath := make(map[string][]FileEntry)
@@ -788,18 +789,15 @@ type entryAt struct{ depth, i int }
 // can't compare, proves nothing, and the place is merged as before #2703:
 // each spelling is a path, and both are kept.
 //
-// #2741, item 3, as intended: the entries counted are each one the versions
-// recorded, not those #2195's type hides left (typedPaths). Given v1, on a
-// source that keeps case, storing a.txt and A.txt, v2 storing A.txt/f, and
-// v3, on one that ignores case, storing A.TXT, the chain counts two files at
-// the place before v3, and keeps a.txt beside A.TXT. A view of v1 and v2, as
-// a fleet writer's cache saves it or as a prune compacts v2, holds no A.txt,
-// and a merge over it takes A.TXT for a.txt renamed. It runs one way only:
-// the chain keeps both names, so nothing it holds is lost, a prune judges by
-// the chain (DroppedPaths), and a restore to a destination that ignores case
-// refuses the pair without --newest-name-wins, as before #2703. Counting the
-// type hides would have the rule replay the merge's order of hides for every
-// place it compares, to drop an old name the chain keeps. An entry is renamed only when
+// #2741, item 3: the entries counted are each one the versions recorded,
+// not those #2195's type hides left (typedPaths). Given v1, on a source that
+// keeps case, storing a.txt and A.txt, v2 storing A.txt/f, and v3, on one
+// that ignores case, storing A.TXT, the chain counts two files at the place
+// before v3, and keeps a.txt beside A.TXT. A view of v1 and v2, as a fleet
+// writer's cache saves it or as a prune compacts v2, holds no A.txt, and a
+// merge over it takes A.TXT for a.txt renamed. So a prune of v1 that compacts
+// v2 leaves HEAD without a.txt, and names no drop of it: a silent shrink, not
+// intended, #2789. An entry is renamed only when
 // no tombstone of its name came first (round 5, renamed).
 type recaseLedger struct {
 	chain []*Manifest

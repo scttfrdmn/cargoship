@@ -72,29 +72,23 @@ func TestDroppedPaths_AnOlderRootsFileAKeptViewHoldsIsKept(t *testing.T) {
 	assert.Equal(t, []string{"/a/x.txt"}, dropped)
 }
 
-// TestMergeChain_ARenameOverAViewThatTypeHidOneOfTwoFiles pins #2741, item 3,
-// as intended. #2728's rule proves a rename only in case from each entry of
-// the versions before the renaming one, their tombstones applied and renames
-// made, but not #2195's type hides. v1, on a source that keeps case, stores
-// a.txt and A.txt; v2 stores A.txt/f, so A.txt became a directory and its
-// file is hidden; v3, on a source that ignores case, stores A.TXT. The chain
-// counts two files at the place before v3 and keeps a.txt beside A.TXT, as
-// every merge did before #2703. A merge over a view of v1 and v2, a fleet
-// writer's cache or the compaction a prune makes of v2, counts one, and
-// takes v3's file for a.txt renamed. It runs one way only: the chain keeps
-// both, so nothing it holds is lost, and a prune judges by the chain, which
-// keeps a.txt's copy.
+// TestMergeChain_ARenameOverAViewThatTypeHidOneOfTwoFiles pins what the
+// chain keeps in #2741's item 3. #2728's rule proves a rename only in case
+// from each entry of the versions before the renaming one, their tombstones
+// applied and renames made, but not #2195's type hides. v1, on a source that
+// keeps case, stores a.txt and A.txt; v2 stores A.txt/f, so A.txt became a
+// directory and its file is hidden; v3, on a source that ignores case,
+// stores A.TXT. The chain counts two files at the place before v3 and keeps
+// a.txt beside A.TXT, as every merge did before #2703.
+//
+// A merge over a view of v1 and v2, a fleet writer's cache or the compaction
+// a prune makes of v2, counts one, and takes v3's file for a.txt renamed. So
+// a prune of v1 that compacts v2 leaves HEAD without a.txt, and names no drop
+// of it: a silent shrink, #2789. Nothing here asserts that as intended.
 func TestMergeChain_ARenameOverAViewThatTypeHidOneOfTwoFiles(t *testing.T) {
 	v1 := recaseVersion(1, "", "/s", false, []FileEntry{fileEntry("/s/a.txt", "d1a", 1), fileEntry("/s/A.txt", "d1A", 1)})
 	v2 := recaseVersion(2, "u1", "/s", false, []FileEntry{fileEntry("/s/A.txt/f", "d2f", 2)})
 	v3 := recaseVersion(3, "u2", "/s", true, []FileEntry{fileEntry("/s/A.TXT", "d3A", 3)})
 	chain := filePaths2741(MergeChain([]*Manifest{v3, v2, v1}))
-	over := filePaths2741(MergeChain([]*Manifest{v3, MergeView([]*Manifest{v2, v1})}))
 	assert.ElementsMatch(t, []string{"/s/A.TXT", "/s/a.txt"}, chain, "the chain keeps both")
-	assert.ElementsMatch(t, []string{"/s/A.TXT"}, over, "over the view, a rename")
-	assert.Subset(t, chain, over, "one way only")
-
-	plan, dropped := planOf(t, []*Manifest{v1, v2, v3}, 2)
-	require.Equal(t, []string{"u1"}, ids(plan.Prune))
-	assert.NotContains(t, dropped, "/s/a.txt", "the prune keeps a.txt's copy")
 }
