@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dustin/go-humanize"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -57,15 +58,18 @@ type fileItem struct {
 	selected bool
 }
 
-// Title returns the file path — used by the default list delegate.
+// Title returns the file path — used by the default list delegate. A
+// manifest names it, so it is made terminal-safe (#2815).
 func (fi fileItem) Title() string {
+	path := termsafe.String(fi.entry.Path)
 	if fi.selected {
-		return selectedItemStyle.Render("✓ " + fi.entry.Path)
+		return selectedItemStyle.Render("✓ " + path)
 	}
-	return fi.entry.Path
+	return path
 }
 
-// Description returns a one-line metadata summary.
+// Description returns a one-line metadata summary, made terminal-safe
+// (#2815).
 func (fi fileItem) Description() string {
 	parts := []string{humanize.Bytes(uint64(fi.entry.Size))}
 	if fi.entry.ContentHash != "" {
@@ -75,7 +79,7 @@ func (fi fileItem) Description() string {
 	if fi.entry.DVCMetadata != nil && fi.entry.DVCMetadata.Stage != "" {
 		parts = append(parts, "stage:"+fi.entry.DVCMetadata.Stage)
 	}
-	return dimStyle.Render(strings.Join(parts, "  ·  "))
+	return dimStyle.Render(termsafe.String(strings.Join(parts, "  ·  ")))
 }
 
 // FilterValue is the string used by the list's built-in filtering.
@@ -315,16 +319,17 @@ func (bm *BrowserModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (bm *BrowserModel) viewList() string {
 	var sb strings.Builder
 
-	// Title bar
+	// Title bar. #2815: the manifest names the upload ID and the filters'
+	// values, so each is made terminal-safe before it is styled.
 	title := browserTitleStyle.Render(
-		fmt.Sprintf("📦 CargoShip Browser — %s  (%d files)", bm.manifest.UploadID, bm.manifest.TotalFiles),
+		fmt.Sprintf("📦 CargoShip Browser — %s  (%d files)", termsafe.String(bm.manifest.UploadID), bm.manifest.TotalFiles),
 	)
 	sb.WriteString(title + "\n")
 
 	// Active filter chips
 	filters := bm.filterChips()
 	if filters != "" {
-		sb.WriteString(dimStyle.Render("  Filters: "+filters) + "\n")
+		sb.WriteString(dimStyle.Render("  Filters: "+termsafe.String(filters)) + "\n")
 	}
 
 	sb.WriteString(bm.list.View() + "\n")
@@ -413,7 +418,7 @@ func (bm *BrowserModel) viewConfirm() string {
 			sb.WriteString(dimStyle.Render(fmt.Sprintf("  … and %d more", len(paths)-8)) + "\n")
 			break
 		}
-		sb.WriteString(dimStyle.Render("  · "+p) + "\n")
+		sb.WriteString(dimStyle.Render("  · "+termsafe.String(p)) + "\n") // #2815
 	}
 	sb.WriteString("\n")
 	sb.WriteString(metaLabelStyle.Render("  Output directory: "))
