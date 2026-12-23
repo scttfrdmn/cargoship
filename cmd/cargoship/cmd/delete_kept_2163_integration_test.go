@@ -245,12 +245,16 @@ func TestDelete_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testi
 // both files again, so pruning v1 deletes all its files. Its record found
 // nothing of v1 left, and closed its entry whole, while old.jpg, which the
 // resume kept and booked, stays billed. It keeps the entry open on old.jpg.
+// #2783: the record counts v1's root there whole, as delete's does (#2782),
+// and prune names old.jpg as Not deleted, whose entry stays open until it is
+// gone.
 //
 // #2821: where old.jpg's root holds an object named like a manifest, the
 // resume books both, as no name tells whose they are. The record took both
 // for that upload's, by the name, and closed the entry whole while they stay
 // billed. It counts them as left now, by the sweep's rule, and keeps the
-// entry open on them.
+// entry open on them. #2783: by the whole binding, which counts both, and
+// prune names both as Not deleted.
 func TestPrune_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testing.T) {
 	for i, held := range []bool{false, true} {
 		t.Run(map[bool]string{false: "a root that holds no manifest", true: "a root that holds a manifest"}[held],
@@ -301,7 +305,9 @@ func prunedKeeping2163(t *testing.T, i int, held bool) {
 	assert.Equal(t, []int64{size, int64(len(left))}, []int64{c.RemainingBytes, c.RemainingObjects},
 		"what is left is old.jpg, and the manifest in its root if it holds one")
 	assert.Len(t, openEntriesOf(t, v1), 1, "and accrues")
-	assert.Contains(t, out, fmt.Sprintf("Budget store: upload %q's entry stays open on %d object", v1, len(left)))
+	assert.Contains(t, out, fmt.Sprintf("   Not deleted:      %d object(s) under s3://%s/%s/j/uploads/%s/,", len(left), e.bucket,
+		parent, v1), "prune says what holds the entry")
+	assert.Contains(t, out, "this upload's budget entry stays open on them until they are gone")
 	for _, k := range left {
 		assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n", "and names it")
 	}
