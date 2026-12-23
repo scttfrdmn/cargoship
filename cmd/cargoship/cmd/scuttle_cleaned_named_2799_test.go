@@ -105,8 +105,10 @@ func TestScuttleRecord_CountsAllACleanedRootHoldsWhateverIsNamedThere(t *testing
 // like a manifest of the upload stored at that prefix may hold that upload's
 // objects, so nothing says to delete it: it says what is there, that it may
 // be another upload's, and, with a budget store, that the upload's entry
-// stays open on it. A root that holds no such object is named for the
-// scuttle that deletes it first, as before (#2150 review, M1).
+// stays open on it, until it is gone or a reconcile that lists that prefix
+// finds a copy of the upload stored there. A root that holds no such object
+// is named for the scuttle that deletes it first, as before (#2150 review,
+// M1).
 func TestPrintKeptCleaned_NamesNoScuttleOfARootThatMayBeAnotherUploads(t *testing.T) {
 	kept := []keptCleaned{
 		{upload: uploadAt{prefix: "x//y", id: "V"}, root: "x/y/uploads/V/", named: true, objects: map[string]listedObject{
@@ -124,7 +126,10 @@ func TestPrintKeptCleaned_NamesNoScuttleOfARootThatMayBeAnotherUploads(t *testin
 			`that upload's: nothing here says to delete them.`)
 		assert.NotContains(t, got, "--prefix x/y/uploads/V/", "no command deletes what may be another upload's")
 		assert.Contains(t, got, "To delete them, before this scuttle: cargoship scuttle --bucket b --prefix x/y/uploads/W/\n")
-		const open = `This scuttle doesn't delete them, so upload "V"'s budget entry stays open on them until they are gone.`
+		// The #2804 review, round 1, finding 3: a reconcile that lists x/y
+		// closes it as a replica where a copy of V is stored there (#2801).
+		const open = `This scuttle doesn't delete them, so upload "V"'s budget entry stays open on them until they are ` +
+			`gone, or until a reconcile that lists s3://b/x/y finds a copy of the upload stored there.`
 		if budget {
 			assert.Contains(t, got, open)
 		} else {

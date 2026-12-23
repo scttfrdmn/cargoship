@@ -1527,7 +1527,10 @@ func hasKey(listing map[string]listedObject, key string) bool {
 // hold that upload's objects, so no scuttle of it is named: it says what is
 // there, that it may be that upload's, and, with a budget store, that the
 // entry of the upload the scuttle sweeps stays open on it, as the record
-// counts it (bindKeptCleaned).
+// counts it (bindKeptCleaned). The #2804 review, round 1, finding 3: until
+// it is gone, or until a reconcile that lists the prefix cleaned finds a
+// copy of the upload stored there and closes the entry as a replica's,
+// which a manifest-named object alone doesn't do (#2801).
 func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget bool) {
 	if len(kept) == 0 {
 		return
@@ -1545,11 +1548,12 @@ func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget boo
 		p("   - upload %q (%s): %s (%s) under s3://%s/%s\n", k.upload.id, location,
 			counted(len(k.objects), "object", "objects"), humanize.Bytes(uint64(k.bytes())), bucket, k.root)
 		if k.named {
+			cleanedAt := cost.UploadLocation(bucket, manifest.CleanedPrefix(k.upload.prefix))
 			p("     It holds an object named like a manifest of upload %q stored at %s, so they may be that upload's: nothing "+
-				"here says to delete them.\n", k.upload.id, cost.UploadLocation(bucket, manifest.CleanedPrefix(k.upload.prefix)))
+				"here says to delete them.\n", k.upload.id, cleanedAt)
 			if budget {
-				p("     This scuttle doesn't delete them, so upload %q's budget entry stays open on them until they are gone.\n",
-					k.upload.id)
+				p("     This scuttle doesn't delete them, so upload %q's budget entry stays open on them until they are gone, or "+
+					"until a reconcile that lists %s finds a copy of the upload stored there.\n", k.upload.id, cleanedAt)
 			}
 			continue
 		}

@@ -128,7 +128,9 @@ Before, a root that held an object named like a manifest of the upload stored at
 layout stored directly in the root, outside `files/`, counted as nothing left, so the
 scuttle closed the entry whole while they stayed billed. Such a root is named now
 with no command that deletes it, as its objects may be the other upload's, and the
-entry stays open on them until they are gone, which errs high where they are.
+entry stays open on them until they are gone, or until a `budget reconcile` that lists
+`s3://b/x/y` finds a copy of the upload stored there, which errs high where they are
+another upload's.
 
 A release before v0.44.0 kept the slash after the bucket. It stored an upload to
 `s3://b//p` under `/p/uploads/<id>/`, its sync of `s3://b//p/` under
