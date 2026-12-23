@@ -713,7 +713,10 @@ its data is under a KMS key, as the manifest object is stored: never under a
 key only the manifest's content records, which whoever wrote the manifest
 chose. When a repair is to be stored and how its data is stored can't be
 read, it stops with nothing changed, and a dry run of it exits 1 too
-([#2654](https://github.com/scttfrdmn/cargoship/issues/2654)).
+([#2654](https://github.com/scttfrdmn/cargoship/issues/2654)). That holds
+for a manifest whose content records no key, too. A rerun that removes a
+pre-#1012 copy, and has to store the manifest again, stores it as it was
+stored ([#2841](https://github.com/scttfrdmn/cargoship/issues/2841)).
 
 `sync`, `upload --incremental` and a `ghostship` cycle make the same check of
 the version chain they build on, and refuse such a manifest too: `sync` and
