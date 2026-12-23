@@ -106,7 +106,7 @@ func TestRefuseRootedSweep_NothingActsOnTheTerminal(t *testing.T) {
 			}
 			before, err := listObjectsUnder(ctx, f, "b", []string{"p/"})
 			require.NoError(t, err)
-			err = refuseRootedSweep(ctx, f, fakeSweepManifestsDenying(f, nil, nil), "b", "p/", maps.Keys(before))
+			_, err = refuseRootedSweep(ctx, f, fakeSweepManifestsDenying(f, nil, nil), "b", "p/", maps.Keys(before))
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "\x1b")
 			for _, w := range tc.want {
@@ -169,7 +169,7 @@ func TestRefuseRootedSweep_QuotesEachUploadID(t *testing.T) {
 			f.put("b", "/p/uploads/"+tc.id+"/shard-0/chunk-0.tar.zst", 1, s3types.ObjectStorageClassStandard, cleanedAt)
 			before, err := listObjectsUnder(ctx, f, "b", []string{"p/"})
 			require.NoError(t, err)
-			err = refuseRootedSweep(ctx, f, fakeSweepManifestsDenying(f, nil, nil), "b", "p/", maps.Keys(before))
+			_, err = refuseRootedSweep(ctx, f, fakeSweepManifestsDenying(f, nil, nil), "b", "p/", maps.Keys(before))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 		})

@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -38,7 +39,10 @@ import (
 // recorded it wrote it. Round 2: no object there is read, so one in GLACIER,
 // which S3 refuses a GET of, is judged as any other; and one who may list,
 // HEAD or GET the chunk, or who knows its size, can record its size, which
-// clears the root (the residual).
+// clears the root (the residual). #2755: the scuttle of p then deletes V's
+// manifest, as before, but its record counts the chunk on V's entry, which
+// stays open on it, where it closed it, which left the chunk billed with
+// nothing naming it.
 func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 	e := newVersionedUploadEmulator(t)
 	deletionStore(t)
@@ -120,7 +124,8 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 
 	// The residual: a manifest that names the chunk at the size the listing
 	// shows clears the root, whatever checksum it records, since nothing
-	// there is read: V's chunk stays, billed, with nothing naming it.
+	// there is read. #2755: V's chunk stays, billed, and V's entry stays
+	// open on it.
 	planted, err := (&manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "A", Bucket: e.bucket, Prefix: "/" + prefix,
 		SourcePath: "/src", ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256, TotalChunks: 1,
 		Chunks: byName(manifest.ChunkEntry{CompressedSize: int64(len(vData)), Checksum: hex.EncodeToString(otherSum[:])})}).ToJSON()
@@ -136,7 +141,10 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 		assert.ElementsMatch(t, rooted, e.keys(t, strings.TrimSuffix(root, "/")), "%v: nothing under the rooted root is deleted", args)
 	}
 	assert.Empty(t, e.keysUnder(t, prefix, id), "V's manifest is deleted")
-	assert.Empty(t, openEntriesOf(t, id), "and its entry closed")
+	mgr, err := loadCostManager(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]cost.ListedClass{string(cargoconfig.StorageClassStandard): {Bytes: int64(len(vData)), Objects: 1}},
+		mgr.ReconcileOpenSizes("s3://" + e.bucket + "/" + prefix)[id], "and its entry stays open on the chunk (#2755)")
 }
 
 // archivedChunkGets answers each GET of key as S3 answers one of a GLACIER

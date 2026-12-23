@@ -764,8 +764,21 @@ func listBeforeSweep(ctx context.Context, errW io.Writer, client s3.ListObjectsV
 	if len(uploads) == 0 {
 		return nil
 	}
-	return &deletionRecord{client: client, bucket: bucket, reason: reason, uploads: uploads, roots: []string{prefix}, before: before,
-		cleaned: swept.cleaned, excluded: swept.excluded}
+	// #2755: and the rooted roots it leaves that another upload's manifest
+	// there names the objects of, listed with the prefix after the sweep,
+	// what is there the upload's, so its entries stay open on it. The sweep
+	// deletes nothing there, so a listing before it would add nothing.
+	roots := []string{prefix}
+	rooted := normalizedRooted(swept.rooted)
+	for _, u := range slices.SortedFunc(maps.Keys(rooted), compareUploadAt) {
+		for _, r := range rooted[u].roots {
+			if !slices.Contains(roots, r) {
+				roots = append(roots, r)
+			}
+		}
+	}
+	return &deletionRecord{client: client, bucket: bucket, reason: reason, uploads: uploads, roots: roots, before: before,
+		cleaned: swept.cleaned, excluded: swept.excluded, rooted: rooted}
 }
 
 // warnUnrecordedDeletion says on errW that a deletion isn't recorded in the
