@@ -510,6 +510,7 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 	}
 	var heldBy []string
 	bases := map[string]*rootedSweepBase{}
+	ledger := sweepLedger(ctx)
 	for _, u := range sweptUploads(maps.Keys(listing)) {
 		if u.prefix == "" {
 			continue
@@ -584,11 +585,15 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				// (holdRootedRoots), so the scuttle that closes it judges
 				// the listing alike.
 				// #2713: naming the objects no other upload's manifest
-				// there shows are its own.
+				// there shows are its own. #2755: and those it does, where
+				// the budget store says they may be (rootedLedgerHeld).
 				unclaimed = map[string]rootedClaim{}
 				held := at[:0]
 				for _, f := range at {
 					c := rootedRootUnclaimed(ctx, client, bucket, f.root, f.objects, f.listed, f.more, f.listErr)
+					if c.why == "" && len(c.credited) > 0 {
+						c = rootedLedgerHeld(ctx, client, bucket, u, c, ledger)
+					}
 					if c.why != "" {
 						unclaimed[f.root] = c
 						f.objects, f.more = c.objects, c.more
@@ -726,6 +731,9 @@ type rootedClaim struct {
 	// own is, of each final manifest there read, whether it records the ID
 	// of the upload whose root it is (rootedOwnManifest).
 	own map[string]bool
+	// credited is, where every object there of the upload's own shape is
+	// another upload's by such a manifest, those objects (#2755), sorted.
+	credited []string
 	// listErr is the listing of every object there failing, after its first
 	// page showed more: whether one is another upload's or another tool's
 	// can't be told (rootedUnknownIn; the #2774 review round 2, finding 1).
@@ -823,8 +831,14 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 	for _, o := range c.manifests {
 		theirs[o.key] = true
 	}
+	var credited []string
 	for _, k := range objects {
-		if v := verdicts[k]; rootedOwnShaped(root, k) && !theirs[k] && !v.credited {
+		v := verdicts[k]
+		switch {
+		case !rootedOwnShaped(root, k) || theirs[k]:
+		case v.credited:
+			credited = append(credited, k)
+		default:
 			if v.why == "" {
 				v.why = "which no other upload's manifest there names"
 			}
@@ -832,7 +846,7 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		}
 	}
 	if len(c.held) == 0 {
-		return rootedClaim{}
+		return rootedClaim{manifests: c.manifests, credited: credited} // #2755: for the ledger to judge
 	}
 	if len(c.manifests) == 0 {
 		c.why = "objects are there, and no other upload's manifest that records its rooted prefix is stored " +
@@ -842,8 +856,23 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		c.objects, c.more = objects[:min(len(objects), rootedSweepNamed)], len(objects) > rootedSweepNamed
 		return c
 	}
+	c.why = fmt.Sprintf("objects there aren't named by the manifest of another upload stored there "+
+		"(%s), at the size the listing shows, and the ETag where it records one, so they are taken as its own: anyone who may "+
+		"store objects under the prefix can store such a manifest, naming objects by the names an upload gives them",
+		rootedOthersOf(bucket, c.manifests))
+	for _, h := range c.held[:min(len(c.held), rootedSweepNamed)] {
+		c.objects = append(c.objects, h.key)
+	}
+	c.more = len(c.held) > rootedSweepNamed
+	return c
+}
+
+// rootedOthersOf names manifests, other uploads' manifests in a rooted root
+// (rootedRootUnclaimed), each quoted, with the upload ID it records, quoted,
+// as anyone may write it (#2713 review round 3), joined with "; ".
+func rootedOthersOf(bucket string, manifests []rootedOther) string {
 	var others []string
-	for _, o := range c.manifests {
+	for _, o := range manifests {
 		if o.invalid {
 			others = append(others, fmt.Sprintf("%q, which records the upload ID %q, which isn't valid", "s3://"+bucket+"/"+o.key,
 				o.upload))
@@ -851,15 +880,103 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		}
 		others = append(others, fmt.Sprintf("%q, of upload %q", "s3://"+bucket+"/"+o.key, o.upload))
 	}
-	c.why = fmt.Sprintf("objects there aren't named by the manifest of another upload stored there "+
-		"(%s), at the size the listing shows, and the ETag where it records one, so they are taken as its own: anyone who may "+
-		"store objects under the prefix can store such a manifest, naming objects by the names an upload gives them",
-		strings.Join(others, "; "))
-	for _, h := range c.held[:min(len(c.held), rootedSweepNamed)] {
-		c.objects = append(c.objects, h.key)
+	return strings.Join(others, "; ")
+}
+
+// sweepLedger returns, for rootedSweepHeld, the budget store's ledger, read
+// once, when first asked for: nil, with no error, where there is no budget
+// store (#2755).
+func sweepLedger(ctx context.Context) func() (*cost.Manager, error) {
+	var (
+		mgr  *cost.Manager
+		err  error
+		read bool
+	)
+	return func() (*cost.Manager, error) {
+		if !read {
+			read = true
+			if budgetStoreExists() {
+				mgr, err = loadCostManager(ctx)
+			}
+		}
+		return mgr, err
 	}
-	c.more = len(c.held) > rootedSweepNamed
-	return c
+}
+
+// rootedLedgerHeld is c, the claim of a rooted root of upload u that
+// rootedRootUnclaimed clears, as another upload's manifest there names each
+// object there of an upload's own shape (c.credited), held where the budget
+// store says they may be u's own (#2755). Such a manifest shows them
+// another's only by the sizes, and ETags, a listing shows (#2713 review
+// round 4): anyone who may list the root and store objects under the
+// prefix can store one, and a scuttle of the prefix then deleted u's
+// manifest and closed its entry, which left them billed with nothing naming
+// them. What the ledger records no one who may only store objects can
+// change: where u's open entries (cost.Manager.UploadOpenSize), at its
+// prefix, or its rooted prefix, which is that location, or at none, count
+// more of it than is stored
+// under its roots under the prefix, in objects, or in bytes where each
+// counts stored bytes, what they count beyond may be these objects, and the
+// root is held, its objects named. It is held too where the ledger can't be
+// read, or the listing of those roots fails, as whose they are can't be
+// told then. With no budget store, nothing records what is u's, and c
+// stands; nor does an upload with no open entry there have an entry a
+// scuttle closes.
+func rootedLedgerHeld(ctx context.Context, client reconcileClient, bucket string, u uploadAt, c rootedClaim,
+	ledger func() (*cost.Manager, error)) rootedClaim {
+	hold := func(why, each string) rootedClaim {
+		c.why = why
+		for _, k := range c.credited {
+			c.held = append(c.held, rootedHeld{key: k, why: each})
+		}
+		c.objects, c.more = c.credited[:min(len(c.credited), rootedSweepNamed)], len(c.credited) > rootedSweepNamed
+		return c
+	}
+	named := fmt.Sprintf("which another upload's manifest there names, at the size the listing shows, but which upload %q's "+
+		"entries may count", u.id)
+	// naming is the start of each why: what the manifest shows, and doesn't.
+	naming := fmt.Sprintf("the manifest of another upload stored there (%s), which names each object there at the size the "+
+		"listing shows, doesn't show them that upload's", rootedOthersOf(bucket, c.manifests))
+	mgr, err := ledger()
+	switch {
+	case err != nil:
+		return hold(fmt.Sprintf("%s while the budget store, which records what upload %q's entries count, can't be read (%v)", naming,
+			u.id, err), named)
+	case mgr == nil:
+		return c
+	}
+	recorded, measured, open := mgr.UploadOpenSize(u.id, cost.UploadLocation(bucket, u.prefix)) // s3://b//p's too
+	if !open {
+		return c
+	}
+	var stored cost.ListedClass
+	for _, lp := range manifest.UploadsPrefixes(u.prefix) {
+		root := lp + u.id + "/"
+		missing, err := listEveryObject(ctx, client, bucket, root, func(o s3types.Object) {
+			name := strings.TrimPrefix(aws.ToString(o.Key), root)
+			// Not its manifests, nor an object of an upload stored inside
+			// its root, which that upload's entry counts: too few errs
+			// toward the hold.
+			if isFinalManifestName(name) || isUploadControlObject(name) || strings.Contains("/"+name, "/uploads/") {
+				return
+			}
+			stored.Bytes, stored.Objects = stored.Bytes+aws.ToInt64(o.Size), stored.Objects+1
+		})
+		if err == nil && missing {
+			err = errors.New("S3 answers that the bucket doesn't exist")
+		}
+		if err != nil {
+			return hold(fmt.Sprintf("%s while the listing of %q, which tells what of upload %q is stored under the prefix, fails (%v)",
+				naming, "s3://"+bucket+"/"+root, u.id, err), named)
+		}
+	}
+	if recorded.Objects <= stored.Objects && (!measured || recorded.Bytes <= stored.Bytes) {
+		return c
+	}
+	return hold(fmt.Sprintf("%s: upload %q's open entries count %d B in %d objects, more than is stored of it under the prefix %q, "+
+		"%d B in %d objects, so they may be its own, and anyone who may list the root and store objects under the prefix can store "+
+		"such a manifest, where no one who may only store objects can change what its entries count (#2755)", naming, u.id,
+		recorded.Bytes, recorded.Objects, u.prefix, stored.Bytes, stored.Objects), named)
 }
 
 // rootedHeldObjects names held, as rootedSweepObjects names objects, each
