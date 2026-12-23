@@ -545,6 +545,18 @@ jobs:
       # contended runner and fail with a spurious "context deadline exceeded"
       # (not a real crasher). A count has no time-based context, so that flake
       # cannot occur while still exercising ~500k inputs per target.
+      #
+      # Minimizing is bounded by a count too (#2853). By default Go spends up to
+      # 60s shrinking each input that finds new coverage, and holds back a
+      # worker's share of the -fuzztime count (a quarter, on this runner's four
+      # workers) while it does. Once what it holds back
+      # covers what is left of the count, no other worker fuzzes until it
+      # returns, so the job stalls with every worker idle. FuzzWriter_KeepsJSON
+      # spent 65% of its time stalled like that, and the job hit its 15-minute
+      # timeout on #2782 and #2852. With the bound, each target still runs its
+      # 500k inputs, and a crasher is still shrunk before Go writes it. Don't
+      # go much lower: at 1000x the corpus kept inputs up to 16 KB, and
+      # FuzzRestorePath ran 4x slower on them.
       - name: Fuzz manifest, chunking and termsafe targets
         run: |
           set -euo pipefail
@@ -552,7 +564,8 @@ jobs:
             local pkg="$1"; shift
             for target in "$@"; do
               echo "::group::$pkg $target"
-              go test "$pkg" -run '^$' -fuzz "^${target}$" -fuzztime 500000x
+              go test "$pkg" -run '^$' -fuzz "^${target}$" -fuzztime 500000x \
+                -fuzzminimizetime 10000x
               echo "::endgroup::"
             done
           }
