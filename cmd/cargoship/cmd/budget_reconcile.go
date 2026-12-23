@@ -1129,23 +1129,20 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 // there's location, the prefix l's location cleans to: the files are kept
 // there, with l's listing saying so (FilesAt); counted twice; or counted at
 // l, taken out of there's listing. It leaves both listings as they are
-// where there's can't count the upload (cleanedRest: it holds a final
-// manifest of it, can't count its data, or holds a balance's chunks of it
-// that what is left can't hold), or where either holds less than was
-// counted.
+// where there's can't count the upload (it holds a final manifest of it,
+// can't count its data, or holds a balance's chunks of it), or where
+// either holds less than was counted.
 func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.ListedUpload, open openSizes,
 	filesAt func(location, upload string) string) {
 	u, ok := there.Uploads[id]
-	if !ok {
+	if !ok || u.Manifest || u.Unmeasured != "" || len(u.Rebalance) > 0 {
 		return
 	}
-	rest, ok := cleanedRest(u, counted.Data)
-	if !ok {
-		return
-	}
+	rest, ok := withoutCounted(u.Data, counted.Data)
 	_, placed := open[there.Location][id]
 	kept := filesAt != nil && filesAt(l.Location, id) == there.Location // #2539
 	switch {
+	case !ok:
 	case placed && (kept || !standsFor(open[l.Location][id], l.Uploads[id].Data, counted.Data)): // #2457, #2480
 		own := l.Uploads[id]
 		if left, ok := withoutCounted(own.Data, counted.Data); ok {
@@ -1289,46 +1286,6 @@ func withoutCounted(data, counted map[string]cost.ListedClass) (rest map[string]
 		return nil, true
 	}
 	return rest, true
-}
-
-// cleanedRest is what is left of u, an upload's listing under a prefix
-// cleaned, once counted, what the listing of a prefix path.Join changes to
-// it counted of it there, is taken out (leaveCounted), and ok whether it is
-// taken out: not of a final manifest of it there, nor of data the listing
-// can't count, nor of less than counted (withoutCounted), nor where what is
-// left can't hold the balance's chunks it lists (holdsChunks): a class's
-// counts don't tell which of its objects were counted (#2442 review, Nit
-// 2). #2772: a listing that holds a balance's chunks was left whole, so
-// what the other listing counted of the upload's files was counted at both:
-// 77 bytes booked for 42 stored. The files are under files/, and a
-// balance's chunks never are, so what is left holds the chunks unless the
-// listings changed between them.
-func cleanedRest(u cost.ListedUpload, counted map[string]cost.ListedClass) (map[string]cost.ListedClass, bool) {
-	if u.Manifest || u.Unmeasured != "" {
-		return nil, false
-	}
-	rest, ok := withoutCounted(u.Data, counted)
-	if !ok || !holdsChunks(rest, u.Rebalance) {
-		return nil, false
-	}
-	return rest, true
-}
-
-// holdsChunks reports whether data, by class, holds at least chunks, a
-// balance's chunks a listing found, by class, in bytes and in objects.
-func holdsChunks(data map[string]cost.ListedClass, chunks []cost.ListedChunk) bool {
-	need := map[string]cost.ListedClass{}
-	for _, c := range chunks {
-		n := need[c.Class]
-		n.Bytes, n.Objects = n.Bytes+c.Bytes, n.Objects+1
-		need[c.Class] = n
-	}
-	for class, n := range need {
-		if d := data[class]; d.Bytes < n.Bytes || d.Objects < n.Objects {
-			return false
-		}
-	}
-	return true
 }
 
 // addListedData counts o, one of u's data objects, in the class S3 lists it
@@ -1743,11 +1700,10 @@ func holdOwed(uploads map[string]cost.ListedUpload, counted cleanedCounts, b *be
 // countsBeside reports whether cleaned, the listing of the prefix cleaned,
 // counts h's objects, upload id's beside its files/ there, in what the run
 // measures its entry there by (the #2764 review, round 2, finding 2):
-// cleaned measures the upload, and leaveCounted takes counted out of it
-// (cleanedRest), which it doesn't for a final manifest of it there, nor a
-// balance's chunks of it there that what is left can't hold (#2772); it
-// counted each of them in the upload, as keys noted (the #2764 review,
-// round 3, finding 1), so not one it counts in an upload nested in
+// cleaned measures the upload, which it doesn't for a final manifest of it
+// there, nor a balance's chunks of it there, which leaveCounted leaves as
+// they are; it counted each of them in the upload, as keys noted (the #2764
+// review, round 3, finding 1), so not one it counts in an upload nested in
 // that root (#2694), nor one stored after it was listed; and it holds at
 // least what they hold past counted, what the listing of the prefix
 // path.Join changes counted of the upload there, which leaveCounted takes
@@ -1759,10 +1715,10 @@ func countsBeside(cleaned *cost.ReconcileListing, keys *listedKeys, id string, c
 		return false
 	}
 	u, ok := cleaned.Uploads[id]
-	if !ok || !keys.counts(id, h.keys) {
+	if !ok || u.Manifest || u.Unmeasured != "" || len(u.Rebalance) > 0 || !keys.counts(id, h.keys) {
 		return false
 	}
-	rest, ok := cleanedRest(u, counted)
+	rest, ok := withoutCounted(u.Data, counted)
 	if !ok {
 		return false
 	}
