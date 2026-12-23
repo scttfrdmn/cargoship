@@ -1591,7 +1591,13 @@ files at `s3://b/x//y`, which counted them twice, erring high. Since
 v0.54.0 a run that lists both places such an entry at `s3://b/x//y`, and
 opens no second entry beside one placed at `s3://b/x/y` before, so the
 files are counted once
-([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). For an
+([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). A known
+limit: where the listing of `s3://b/x/y` also holds a balance's chunks of
+the upload, it is left whole, since a class's counts don't tell which of
+its objects the listing of `s3://b/x//y` counted. The files are then counted
+at both locations, so reconcile books them high, never low, until the
+balance's chunks are gone
+([#2772](https://github.com/scttfrdmn/cargoship/issues/2772)). For an
 entry at `s3://b/x//y`, what else is stored in the upload's root at
 `s3://b/x/y` is still reported. An entry
 placed at `s3://b/x/y` keeps counting them there, as its upload's own
