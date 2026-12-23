@@ -35,7 +35,11 @@ already carries the tag, as one tagged by hand once checked does, nor a
 resume's copy in the naming upload's root under the prefix with its // or .
 or .. collapsed that S3 denies listing, as it does a role whose
 s3:ListBucket reaches the prefix as typed alone. A direct file there fails
-the run, as before v0.55.0, and the flag tags it. When none of those kept
+the run, as before v0.55.0, and the flag tags it. One that a read it needed
+to judge failed for, with an error other than a denial or a not-found, such
+as a throttle (503 SlowDown) or a 5xx, is kept whatever the flags, naming the
+error, and fails the run, as before v0.55.0: run it again once S3 answers
+(https://github.com/scttfrdmn/cargoship/issues/2864). When none of those kept
 fails the run, they are summed up on stderr as a warning, as a failing
 run's error sums them up, and --json's kept_other_uploads counts those no flag
 tags, 0 included, for a scheduled run that checks only its exit code

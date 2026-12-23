@@ -78,6 +78,10 @@ type keptObject struct {
 	// AlreadyTagged is whether it carried the tag when it was judged, which
 	// tag-existing never removes (the #2777 review, round 2, finding 4).
 	AlreadyTagged bool `json:"already_tagged,omitempty"`
+	// Unjudged is whether a read judging it needed failed with an error
+	// other than a denial or a not-found, such as a throttle or a 5xx
+	// (unjudged): no flag tags it, and it fails the run (#2864).
+	Unjudged bool `json:"unjudged,omitempty"`
 	// prior is whether StoredAt is its prior key, and copied whether Key is
 	// the copy a resume kept under the prefix as path.Join cleaned it of a
 	// file the uploads name (#2126). manifestless is whether it is kept as
@@ -134,7 +138,23 @@ const (
 	tagDeniedWithFlag
 	// neverTag tags it with no flag.
 	neverTag
+	// unjudged tags it with no flag either, and fails the run, whatever the
+	// flags: a read judging it needed failed with an error other than a
+	// denial or a not-found, such as a throttle (503 SlowDown) or a 5xx
+	// (#2864). It was neverTag, which fails nothing, as no flag changes what
+	// is done with another upload's object (keptFails), so a throttled run
+	// exited 0, and a job that checks its exit code took it for done, with
+	// the object never transitioned. v0.54.0's tagDataObject returned such
+	// an error, and the run exited 1.
+	unjudged
 )
+
+// unjudgedReason is the reason of a kept object a read judging it needed
+// failed for (unjudged), what failed said by failed.
+func unjudgedReason(failed string) string {
+	return failed + ". It is left untagged, and fails the run, whatever the flags: run tag-existing again once S3 " +
+		"answers (#2864)"
+}
 
 // taggedRoots returns the roots the uploads of manifests, read under prefix,
 // store their objects in, by upload ID: each one's uploads/<id>/, in either
@@ -342,7 +362,7 @@ func (j *tagJudge) judge(ctx context.Context, o dataObject, at string) *keptObje
 		others = append(others, o.key)
 	}
 	for _, key := range others {
-		if verdict == neverTag {
+		if verdict >= neverTag {
 			break
 		}
 		if key == at || inNamingRoots(j.roots, o, key) {
@@ -359,8 +379,8 @@ func (j *tagJudge) judge(ctx context.Context, o dataObject, at string) *keptObje
 	}
 	// Round 10, finding 2: only a resume's copy fails nothing for a denied
 	// listing of its root, as before v0.55.0.
-	k := &keptObject{Key: o.key, NamedBy: o.by, Reason: reason, AllowOutsideTags: verdict != neverTag,
-		prior: o.prior != "" && at == o.prior, copied: o.copyRoot != "", manifestless: verdict == tagManifestlessWithFlag,
+	k := &keptObject{Key: o.key, NamedBy: o.by, Reason: reason, AllowOutsideTags: verdict < neverTag,
+		Unjudged: verdict == unjudged, prior: o.prior != "" && at == o.prior, copied: o.copyRoot != "", manifestless: verdict == tagManifestlessWithFlag,
 		denied: denial(verdict), vouch: vouch, quiet: verdict == tagCleanedDeniedWithFlag && o.copyRoot != ""}
 	if at != o.key {
 		k.StoredAt = at
@@ -407,7 +427,7 @@ func (j *tagJudge) storedAt(ctx context.Context, o dataObject, key string) (tagV
 			"there (%v), as it does for a key that doesn't exist where your s3:ListBucket doesn't reach. "+
 			"--allow-outside-objects tags it: with it you vouch that it isn't stored there", url, err)
 	}
-	return neverTag, fmt.Sprintf("can't tell whether it is also stored at %q: %v", url, err)
+	return unjudged, unjudgedReason(fmt.Sprintf("can't tell whether it is also stored at %q: %v", url, err))
 }
 
 // judgeKey judges key, a key S3 stores o at (the #2777 review, round 3),
@@ -493,8 +513,8 @@ func (j *tagJudge) judgeRootedRoot(ctx context.Context, id, root string) (tagVer
 			"(%v), as it does where your s3:ListBucket doesn't reach, so whether a manifest is stored there can't be told. "+
 			"%s", j.bucket, root, id, err, deniedListFlag)
 	case err != nil:
-		return neverTag, fmt.Sprintf("it is in s3://%s/%s, a rooted root of upload %s, and whether a manifest is stored "+
-			"there can't be told: %v", j.bucket, root, id, err)
+		return unjudged, unjudgedReason(fmt.Sprintf("it is in s3://%s/%s, a rooted root of upload %s, and whether a "+
+			"manifest is stored there can't be told: %v", j.bucket, root, id, err))
 	case held:
 		return neverTag, fmt.Sprintf("the object there may be another upload's (one is stored at %s): a release before "+
 			"v0.44.0 stored an upload's manifest in its rooted root, and the manifest of upload %s that names it is read "+
@@ -539,7 +559,7 @@ func (j *tagJudge) judgeOwnRoot(ctx context.Context, key, id, root, name string)
 			"can't be told. %s, so don't pass it while a fleet writer stores to the prefix", j.bucket, root, id, err,
 			deniedListFlag)
 	case err != nil:
-		return neverTag, fmt.Sprintf("can't check whether another upload stores it: %v", err)
+		return unjudged, unjudgedReason(fmt.Sprintf("can't check whether another upload stores it: %v", err))
 	case held != "":
 		return neverTag, fmt.Sprintf("the object there may be another upload's (one is stored at %s)", held)
 	}
@@ -595,7 +615,7 @@ func (j *tagJudge) judgeCleanedRoot(ctx context.Context, o dataObject, key, id, 
 			"role whose s3:ListBucket reaches the prefix as typed alone, so whether another upload stores it can't "+
 			"be told. %s. %s", where, err, left, deniedListFlag)
 	case err != nil:
-		return neverTag, fmt.Sprintf("can't check whether another upload stores it: %v", err)
+		return unjudged, unjudgedReason(fmt.Sprintf("can't check whether another upload stores it: %v", err))
 	case held != "":
 		return neverTag, fmt.Sprintf("the object there may be another upload's (one is stored at %s)", held)
 	}
@@ -723,12 +743,14 @@ func keptSummary(bucket, prefix string, kept []keptObject) string {
 		"the naming upload's, the first %q: %s (https://github.com/scttfrdmn/cargoship/issues/2770). Tagged, an "+
 		"object is transitioned or expired by every lifecycle rule that selects the tag %s, and %s",
 		len(kept), bucket, prefix, "s3://"+bucket+"/"+first.at(), first.Reason, lifecycle.ChunkTagging, plantedVersions)
-	outside, manifestless, denied, already, prior := 0, 0, 0, 0, false
+	outside, manifestless, denied, unjudgedN, already, prior := 0, 0, 0, 0, 0, false
 	for _, k := range kept {
-		if k.AlreadyTagged {
+		if k.AlreadyTagged && !k.Unjudged {
 			already++
 		}
 		switch {
+		case k.Unjudged:
+			unjudgedN++
 		case k.manifestless:
 			manifestless++
 		case k.denied:
@@ -771,7 +793,13 @@ func keptSummary(bucket, prefix string, kept []keptObject) string {
 				"to it", sep, denied)
 		}
 	}
-	if n := len(kept) - outside - manifestless - denied; n > 0 {
+	// #2864.
+	if unjudgedN > 0 {
+		fmt.Fprintf(&b, ". %d of them couldn't be judged, as a read judging each needed failed with an error other "+
+			"than a denial or a not-found, such as a throttle or a 5xx: no flag tags them, and they fail the run. Run "+
+			"tag-existing again once S3 answers", unjudgedN)
+	}
+	if n := len(kept) - outside - manifestless - denied - unjudgedN; n > 0 {
 		fmt.Fprintf(&b, ". No flag tags %d of them, which may be another upload's: each stays untransitioned, billed at "+
 			"its storage class until it is removed, or tagged by hand once checked, and fails nothing, as no flag "+
 			"changes what is done with it", n)
@@ -802,8 +830,12 @@ const plantedVersions = "a version that names another upload's objects may have 
 // role scoped to the prefix as typed is denied every such LIST, and such a
 // copy failed nothing before v0.55.0. A direct file there still fails the
 // run, as it did then (round 10, finding 2).
+//
+// #2864: and one a read judging it needed failed for (keptObject.Unjudged),
+// a throttle or a 5xx, fails the run, whatever the flags, already tagged or
+// not, as tagDataObject failed it before v0.55.0.
 func keptFails(k keptObject) bool {
-	return k.AllowOutsideTags && !k.AlreadyTagged && !k.quiet
+	return k.Unjudged || k.AllowOutsideTags && !k.AlreadyTagged && !k.quiet
 }
 
 // keptLine is how the report names k, kept untagged in bucket.

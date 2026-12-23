@@ -973,13 +973,18 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   of the others, flag or not: a denial of the rooted spelling's LIST read
   as a denial before the spelling that held another dataset's manifest was
   listed, and the flag tagged that dataset's chunk. Any other failure to read or list keeps it, flag or
-  not. Tagging is idempotent, unlike a prune's
+  not, and fails the run, naming the error: such a failure, a throttle
+  (`503 SlowDown`) or a 5xx, kept the object and exited `0`, so a scheduled
+  run that checks only its exit code took a throttled run for done, where
+  v0.54.0 exited `1` (#2864). Tagging is idempotent, unlike a prune's
   deletes, so each object is judged on its own: one that isn't provably the
   naming upload's is kept untagged and named, with why, in the report and in
   `--json`'s `kept_objects`, and the rest are tagged. The run exits `1` only
   when `--allow-outside-objects` would tag a kept object that doesn't
   already carry the tag, as prune refuses only where its flag changes what
-  it deletes; the error names the first such object, quoted. One no flag
+  it deletes, or when a read failed to judge a kept object, as above
+  (`"unjudged": true` in `kept_objects`); the error names the first such
+  object, quoted. One no flag
   tags fails nothing, as no flag changes what is done with it, and neither
   does one already tagged, by hand once checked or with the flag: either
   exited `1` every run, with nothing to clear it. Nor does a resume's copy
