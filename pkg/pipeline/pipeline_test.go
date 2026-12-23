@@ -151,6 +151,29 @@ func TestNewPipeline_Configuration(t *testing.T) {
 	}
 }
 
+// drainUntilClosed reads output until the stage that writes it closes it,
+// which it does once it has done all it will, and returns what it read
+// (#2805). The tests slept a fixed 500 ms and stopped the stage, which
+// cancelled it: on a loaded runner its walk hadn't finished, so it emitted
+// nothing. It fails the test if output isn't closed within a minute.
+func drainUntilClosed(t *testing.T, output <-chan *Job) []*Job {
+	t.Helper()
+	var jobs []*Job
+	deadline := time.After(time.Minute)
+	for {
+		select {
+		case job, ok := <-output:
+			if !ok {
+				return jobs
+			}
+			jobs = append(jobs, job)
+		case <-deadline:
+			t.Fatalf("the stage didn't close its output within a minute; %d job(s) read", len(jobs))
+			return jobs
+		}
+	}
+}
+
 func TestScannerStage_DiscoverFiles(t *testing.T) {
 	// Create temporary test directory
 	tmpDir, err := os.MkdirTemp("", "pipeline-test-*")
@@ -190,16 +213,11 @@ func TestScannerStage_DiscoverFiles(t *testing.T) {
 	err = scanner.Start(ctx)
 	require.NoError(t, err)
 
-	// Wait for scanner to complete
-	time.Sleep(500 * time.Millisecond)
-	_ = scanner.Stop()
-	// Note: Scanner closes output channel when done, don't close it here
-
-	// Collect chunks
-	var chunks []*Job
-	for job := range output {
-		chunks = append(chunks, job)
-	}
+	// The scanner closes output once it is done (#2805): stopped after a
+	// sleep, it may not be.
+	chunks := drainUntilClosed(t, output)
+	require.NoError(t, scanner.Stop())
+	require.NoError(t, scanner.Error())
 
 	// Verify files were discovered and chunked
 	assert.Greater(t, len(chunks), 0)
@@ -249,14 +267,16 @@ func TestScannerStage_ExcludePatterns(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx := context.Background()
-	_ = scanner.Start(ctx)
-	time.Sleep(500 * time.Millisecond)
-	_ = scanner.Stop()
-	// Note: Scanner closes output channel when done, don't close it here
+	require.NoError(t, scanner.Start(ctx))
+	// The scanner closes output once it is done (#2805): stopped after a
+	// sleep, as it was, it may not be, and emitted nothing.
+	jobs := drainUntilClosed(t, output)
+	require.NoError(t, scanner.Stop())
+	require.NoError(t, scanner.Error())
 
 	// Count included files
 	includedFiles := 0
-	for job := range output {
+	for _, job := range jobs {
 		for _, file := range job.Chunk.Files {
 			basename := filepath.Base(file.Path)
 			assert.True(t, testFiles[basename], "unexpected file: %s", basename)
