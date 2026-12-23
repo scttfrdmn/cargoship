@@ -184,18 +184,21 @@ there, at any depth under the prefix, as another dataset's at
 PREFIX/&lt;sub&gt;/uploads/&lt;id&gt;/ is, or one in any other upload root,
 &lt;base&gt;/uploads/&lt;id&gt;/ in any spelling (q/uploads/, the pre-#1012 q//uploads/,
 and /q/uploads/ and /q//uploads/, where a release before v0.44.0 stored the
-dataset at s3://b//q) and at any depth, that holds no manifest: it may be the
-data of a dataset at &lt;base&gt;, whose version a prune compacted, as a balanced
-chunk's prior key under a prefix that ends in /uploads is in a root of the
-dataset one level up. The Not deleted line of such an object gives the aws
-s3 rm command that removes it, which you run by hand once you have checked
-whose it is. Any key with uploads/&lt;segment&gt;/ in it,
-whatever the segment, is in such a root, so such an object outside the
-prefix's own uploads/ trees is always removed by hand: a direct upload's
-file under a source directory named uploads (&lt;prefix&gt;/web/uploads/logo/x.png),
-and, under the prefix "uploads", whose keys are all in the bucket root's
-uploads/&lt;x&gt;/, a balance's chunk at the key that release read it at and a
-direct upload's file in any directory. An object
+dataset at s3://b//q) and at any depth: it may be the data of a dataset at
+&lt;base&gt;, as a version a prune compacted still reads its ancestors' chunks in
+their roots once their manifests are gone, and a balanced chunk's prior key
+under a prefix that ends in /uploads is in a root of the dataset one level
+up. The Not deleted line of such an object names its key and the root it is
+in, and gives no command that deletes it: a version that names another
+upload's objects may have been planted by anyone who may write under the
+prefix, so check who wrote the versions that name one before you remove it
+by hand. Any key with uploads/&lt;segment&gt;/ in it, whatever the segment, is in
+such a root, so prune deletes no such object outside the prefix's own
+uploads/ trees: a direct upload's file under a source directory named
+uploads (&lt;prefix&gt;/web/uploads/logo/x.png), and, under the prefix "uploads",
+whose keys are all in the bucket root's uploads/&lt;x&gt;/, a direct upload's
+file in any directory and a balance's chunk at the key that release read it
+at, so a genuine balance's chunks are listed there too. An object
 another manifest names is kept, and the prune goes on. One in the root of an upload that holds no manifest, final or
 partial, is a version's a prune removed, which a version that prune
 compacted names, and is deleted; it asks that of each such root with a LIST
@@ -298,7 +301,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
       --accept-unresolved          Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which balance --repair refuses; balance --repair repairs or accepts them in any other version
       --allow-dropping-files       Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
       --allow-mixed-roots          Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
-      --allow-outside-objects      Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys or at the keys a release before #1637 read their chunks at, which prune otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made under the prefix "uploads" or in a bucket named "uploads". Check the manifests are genuine first: a planted one can name any object of the bucket. Never deletes one in any upload's root, <base>/uploads/<id>/ in any spelling and at any depth, nor an upload's manifest: those are left in place and listed as Not deleted, with or without it, and refuse no prune, and one in a root that holds no manifest is listed with the aws s3 rm command that removes it, for you to run once checked, as is any whose key has uploads/<segment>/ in it: a direct upload's file under a source directory named uploads, and under the prefix "uploads" a balance's chunk
+      --allow-outside-objects      Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys or at the keys a release before #1637 read their chunks at, which prune otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made in a bucket named "uploads". Check the manifests are genuine first: a planted one can name any object of the bucket. Never deletes one in any upload's root, <base>/uploads/<id>/ in any spelling and at any depth, nor an upload's manifest: those are left in place and listed as Not deleted, with their roots, with or without it, and refuse no prune, as is any whose key has uploads/<segment>/ in it: a direct upload's file under a source directory named uploads, and under the prefix "uploads" a balance's chunk. Each may be another dataset's: check who wrote the versions that name one before you remove it by hand
       --dataset-id string          Dataset ID to prune (from 'cargoship dataset list')
       --dry-run                    Preview what would be pruned without deleting
       --force                      Skip the confirmation prompt

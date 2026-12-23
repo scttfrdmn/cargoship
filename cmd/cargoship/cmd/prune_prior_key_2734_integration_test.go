@@ -258,8 +258,8 @@ func (e *uploadEmulator) plantBalancePriorIn2769(t *testing.T, prefix string, v1
 // No flag deletes it now, as it is in an upload root (the #2769 review,
 // round 4): the operator removes it by hand once checked. Nor does prune
 // refuse over it (round 7, finding 3): it lists it as Not deleted, in a dry
-// run too, in that root, with the balance's layout and how to remove it, and
-// prunes the rest, flag or not.
+// run too, in that root, with the balance's layout, and prunes the rest,
+// flag or not.
 func TestPrune_KeepsABalancesPriorKeyInAnotherDatasetsRoot(t *testing.T) {
 	const line = "cargoship-test 2769 prune ......................................\n"
 	e := newUploadEmulator(t)
@@ -293,12 +293,13 @@ func TestPrune_KeepsABalancesPriorKeyInAnotherDatasetsRoot(t *testing.T) {
 		assert.Contains(t, out, "Not deleted: 1 object(s)", "%v", args)
 		assert.Contains(t, out, "s3://"+e.bucket+"/"+victim+" (the key a release before #1637 read", "%v", args)
 		assert.Contains(t, out, planted.UploadID, "%v: the version that names it", args)
-		assert.Contains(t, out, "a balance --execute of a release from v0.42.0 to v0.51.1", "%v: and the genuine layout",
-			args)
+		assert.Contains(t, out, "A balance --execute of a release from v0.42.0 to v0.51.1 under the prefix \"uploads\"",
+			"%v: and the genuine layout", args)
 		// The #2769 review, finding 1: named as in that root, not in none.
-		assert.Contains(t, out, "in s3://"+e.bucket+"/q2769/uploads/"+planted.UploadID+"/, an upload root that "+
-			"holds no manifest: the data of a dataset at s3://"+e.bucket+"/q2769/", "%v", args)
-		assert.Contains(t, out, "remove it by hand: aws s3 rm s3://"+e.bucket+"/"+victim, "%v", args)
+		assert.Contains(t, out, "in s3://"+e.bucket+"/q2769/uploads/"+planted.UploadID+"/, an upload root of "+
+			"the dataset at s3://"+e.bucket+"/q2769/", "%v", args)
+		assert.Contains(t, out, "s3://"+e.bucket+"/"+victim+" (", "%v", args)
+		assert.NotContains(t, out, "aws s3 rm", "%v", args)
 		assert.NotContains(t, out, "Outside: ", "%v: nothing outside is deleted", args)
 		if args[0] == "--dry-run" {
 			assert.Equal(t, before, bucketKeys2734(t, e), "%v: nothing written or deleted", args)
@@ -421,8 +422,8 @@ func TestPrune_NamesAPriorKeyInAStoredDatasetsRootAsItsData(t *testing.T) {
 		assert.Contains(t, out, "Not deleted: 1 object(s)", "%v", args)
 		assert.Contains(t, out, "s3://"+e.bucket+"/"+c.victim+" (the key a release before #1637 read", "%v", args)
 		assert.Contains(t, out, "in s3://"+e.bucket+"/q2769s/uploads/"+c.planted.UploadID+"/, an upload root "+
-			"that holds no manifest: the data of a dataset at s3://"+e.bucket+"/q2769s/", "%v", args)
-		assert.Contains(t, out, "which no flag deletes", "%v", args)
+			"of the dataset at s3://"+e.bucket+"/q2769s/", "%v", args)
+		assert.Contains(t, out, "flag or not", "%v", args)
 		if args[0] == "--dry-run" {
 			assert.Equal(t, before, bucketKeys2734(t, e), "%v: nothing written or deleted", args)
 		}
@@ -449,7 +450,7 @@ func TestPrune_TheFlagKeepsAPriorKeyInAStoredDatasetsRoot(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Not deleted: 1 object(s)", "the victim is kept")
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+c.victim, "and named")
-	assert.Contains(t, out, "in "+root+", an upload root that holds no manifest: the data of a dataset at s3://"+
+	assert.Contains(t, out, "in "+root+", an upload root of the dataset at s3://"+
 		e.bucket+"/q2769f/", "in its root")
 	assert.NotContains(t, out, "Outside: ", "nothing outside is deleted")
 
@@ -492,8 +493,9 @@ func TestPrune_TheFlagKeepsAPriorKeyInAnOuterStoredDatasetsRoot(t *testing.T) {
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+c.victim, "and named")
 	assert.True(t, strings.HasPrefix(c.victim, strings.TrimPrefix(root, "s3://"+e.bucket+"/")),
 		"the victim is in the outer dataset's root too")
-	assert.Contains(t, out, "an upload root that holds no manifest", "in an upload root")
-	assert.Contains(t, out, "remove it by hand: aws s3 rm s3://"+e.bucket+"/"+c.victim)
+	assert.Contains(t, out, "an upload root of the dataset at", "in an upload root")
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+c.victim+" (")
+	assert.NotContains(t, out, "aws s3 rm")
 	assert.NotContains(t, out, "Outside: ", "nothing outside is deleted")
 
 	out, err = runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", c.datasetID, "--keep-last", "1",
@@ -571,7 +573,8 @@ func TestPrune_TheFlagKeepsAnObjectInARootedDatasetsRoot(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Not deleted: 1 object(s)", "the victim is kept")
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+c.victim, "and named")
-	assert.Contains(t, out, "remove it by hand: aws s3 rm s3://"+e.bucket+"/"+c.victim)
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+c.victim+" (")
+	assert.NotContains(t, out, "aws s3 rm")
 	assert.NotContains(t, out, "Outside: ", "nothing outside is deleted")
 
 	out, err = runOut(t, NewDatasetCmd(), "prune", url, "--dataset-id", c.datasetID, "--keep-last", "1",
@@ -585,7 +588,7 @@ func TestPrune_TheFlagKeepsAnObjectInARootedDatasetsRoot(t *testing.T) {
 	}
 }
 
-// TestPrune_SaysHowToRemoveABalancesChunkAStoredDatasetKeeps pins the #2769
+// TestPrune_ListsABalancesChunkUnderThePrefixUploadsAsKept pins the #2769
 // review, round 3, finding 2, as round 4 settled it: under the prefix
 // "uploads", a balance of a release from v0.42.0 to v0.51.1 stored a chunk
 // at its prior key, "uploads/<id>/shard-N/chunk-rebalance-M.tar.zst", in an
@@ -593,9 +596,11 @@ func TestPrune_TheFlagKeepsAnObjectInARootedDatasetsRoot(t *testing.T) {
 // though the refusal said --allow-outside-objects deletes such chunks with
 // the versions. They are removed by hand once checked: since the #2769
 // review, round 7, finding 3, no prune refuses over one, and the dry run,
-// flag or not, lists the chunk as Not deleted, with how to remove it; the
-// prune keeps it, whether or not a dataset is stored at the bucket root.
-func TestPrune_SaysHowToRemoveABalancesChunkAStoredDatasetKeeps(t *testing.T) {
+// flag or not, lists the chunk as Not deleted, with its root; the prune
+// keeps it, whether or not a dataset is stored at the bucket root. Since
+// round 8, finding 1, the line gives no command that deletes it, as the
+// chunk may be another dataset's.
+func TestPrune_ListsABalancesChunkUnderThePrefixUploadsAsKept(t *testing.T) {
 	const line = "cargoship-test 2769 by hand ....................................\n"
 	e := newUploadEmulator(t)
 	const prefix = "uploads"
@@ -609,7 +614,7 @@ func TestPrune_SaysHowToRemoveABalancesChunkAStoredDatasetKeeps(t *testing.T) {
 	_, chunk := e.plantBalancePrior2769(t, prefix, ms[0], "20200101-0000000000027692")
 	e.putObject(t, chunk, "cargoship-test 2769: a balance's chunk at its prior key\n")
 	url := "s3://" + e.bucket + "/" + prefix
-	byHand := "remove it by hand: aws s3 rm s3://" + e.bucket + "/" + chunk
+	listed := "s3://" + e.bucket + "/" + chunk + " ("
 
 	for _, args := range [][]string{{"--dry-run"}, {"--allow-outside-objects", "--dry-run"}} {
 		out, err := runOut(t, NewDatasetCmd(), append([]string{"prune", url, "--dataset-id", ms[0].DatasetID,
@@ -617,7 +622,8 @@ func TestPrune_SaysHowToRemoveABalancesChunkAStoredDatasetKeeps(t *testing.T) {
 		t.Log(out)
 		require.NoError(t, err, "%v: a chunk no flag deletes refuses no prune:\n%s", args, out)
 		assert.Contains(t, out, "Not deleted: 1 object(s)", "%v: the chunk is kept", args)
-		assert.Contains(t, out, byHand, "%v", args)
+		assert.Contains(t, out, listed, "%v", args)
+		assert.NotContains(t, out, "aws s3 rm", "%v", args)
 		assert.NotContains(t, out, "Outside: ", "%v", args)
 	}
 
@@ -625,7 +631,8 @@ func TestPrune_SaysHowToRemoveABalancesChunkAStoredDatasetKeeps(t *testing.T) {
 		"--force", "--region", testRegion)
 	t.Log(out)
 	require.NoError(t, err, out)
-	assert.Contains(t, out, byHand)
+	assert.Contains(t, out, listed)
+	assert.NotContains(t, out, "aws s3 rm")
 	assert.Contains(t, bucketKeys2734(t, e), chunk, "the chunk is left for the operator")
 }
 
@@ -678,7 +685,7 @@ func TestPrune_AnOutsideKeyNotStoredAsksNoTree(t *testing.T) {
 // spelling of the tree it is in, and a LIST S3 refused, as under a policy
 // scoped to q2769g/*, which refuses /q2769g/uploads/, aborted a prune v0.54.0
 // ran. No flag deletes an object in an upload root now, so no tree is
-// listed: the prune goes on, keeps it, and says how to remove it by hand.
+// listed: the prune goes on, keeps it, and names it.
 func TestPrune_TheFlagListsNoTreeAnObjectIsIn(t *testing.T) {
 	const line = "cargoship-test 2769 scoped .......................................\n"
 	e := newUploadEmulator(t)
@@ -710,7 +717,8 @@ func TestPrune_TheFlagListsNoTreeAnObjectIsIn(t *testing.T) {
 		t.Log(out)
 		require.NoError(t, err, "%v:\n%s", args, out)
 		assert.Contains(t, out, "Not deleted: 1 object(s)", "%v", args)
-		assert.Contains(t, out, "remove it by hand: aws s3 rm s3://"+e.bucket+"/"+prior, "%v", args)
+		assert.Contains(t, out, "s3://"+e.bucket+"/"+prior+" (", "%v", args)
+		assert.NotContains(t, out, "aws s3 rm", "%v", args)
 	}
 	assert.Zero(t, denied.Load(), "no tree is listed")
 	assert.Contains(t, bucketKeys2734(t, e), prior, "the object is left for the operator")
@@ -755,8 +763,9 @@ func TestPrune_KeepsAChunkWhosePriorKeyIsInAnotherUploadRoot(t *testing.T) {
 		assert.Contains(t, out, "Not deleted: 1 object(s)", "%v", args)
 		assert.Contains(t, out, "s3://"+e.bucket+"/"+prior, "%v", args)
 		assert.Contains(t, out, planted.UploadID, "%v: the version that names it", args)
-		assert.Contains(t, out, "an upload root that holds no manifest", "%v", args)
-		assert.Contains(t, out, "remove it by hand: aws s3 rm s3://"+e.bucket+"/"+prior, "%v", args)
+		assert.Contains(t, out, "an upload root of the dataset at", "%v", args)
+		assert.Contains(t, out, "s3://"+e.bucket+"/"+prior+" (", "%v", args)
+		assert.NotContains(t, out, "aws s3 rm", "%v", args)
 		if args[len(args)-1] == "--dry-run" {
 			assert.Equal(t, before, bucketKeys2734(t, e), "%v: nothing written or deleted", args)
 		}

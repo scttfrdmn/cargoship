@@ -731,20 +731,25 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   in any spelling (`q/uploads/`, the pre-#1012 `q//uploads/`, and
   `/q/uploads/` and `/q//uploads/`, where a release before v0.44.0 stored
   the dataset at `s3://b//q`) and at any depth: it may be the data of a
-  dataset at `<base>`, whose version a prune compacted, which nothing short of
-  a GET of each of its manifests tells apart. Prune leaves such an object in
-  place, flag or not, refuses no prune over it, and lists it as Not deleted
-  with the `aws s3 rm` command that removes it, for you to run once you have
-  checked whose it is.
+  dataset at `<base>`, as a version a prune compacted still reads its
+  ancestors' chunks in their roots once their manifests are gone, which
+  nothing short of a GET of each of its manifests tells apart. Prune leaves
+  such an object in place, flag or not, refuses no prune over it, and lists
+  it as Not deleted with its key and the root it is in. It gives no command
+  that deletes it: a version that names another upload's objects may have
+  been planted by anyone who may write under the prefix, to have a live
+  dataset's chunk listed, so check who wrote the versions that name one
+  before you remove it by hand.
   It lists only the object's own root, to tell whether a manifest is stored
   there, and no tree, so no LIST of another prefix, which a policy scoped to
   this one may refuse, stops it. The cost: any key with `uploads/<segment>/`
-  in it, whatever the segment, is in an upload root, so such an object
-  outside the prefix's own `uploads/` trees is always removed by hand. That
-  is a direct upload's file before v0.31.0 under a source directory named
+  in it, whatever the segment, is in an upload root, so prune deletes no such
+  object outside the prefix's own `uploads/` trees, and lists it. That is a
+  direct upload's file before v0.31.0 under a source directory named
   `uploads` (`<prefix>/web/uploads/logo/x.png`), and, under the prefix
-  `uploads`, whose keys are all in the bucket root's `uploads/<x>/`, such a
-  balance's chunks and a direct upload's files in any directory. It never
+  `uploads`, whose keys are all in the bucket root's `uploads/<x>/`, a direct
+  upload's files in any directory and such a balance's chunks, a genuine
+  balance's too. It never
   deletes another upload's object, in the root of an upload whose manifest is
   stored there, or that manifest: it leaves them in place and prunes the
   rest. An object another manifest names is kept, as before. One in the root

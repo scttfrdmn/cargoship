@@ -204,7 +204,7 @@ func TestPrunedOutsideJudgment(t *testing.T) {
 		"one in the root of an upload whose manifest is stored there, at any depth, is that upload's")
 	assert.False(t, prunedObject{}.another(), "one in no upload's root is no upload's")
 	assert.True(t, prunedObject{inRoot: "q/uploads/x/"}.another(),
-		"one in an upload root that holds no manifest, outside the prefix's own, is for the operator to remove (#2769)")
+		"one in another upload root, outside the prefix's own, is kept (#2769)")
 }
 
 // TestUploadRootIn pins the upload root an object outside the prefix's own
@@ -271,7 +271,7 @@ func TestKeptElsewhere(t *testing.T) {
 		},
 		{
 			// Round 7, finding 1: kept at every key, so each key S3 stores
-			// it at is named, its own too, to be removed by hand.
+			// it at is named, its own too.
 			name:   "another key in another root, kept at every key",
 			at:     []string{own, twin, other},
 			stored: map[string]bool{own: true, twin: true, other: true},
@@ -317,8 +317,15 @@ func TestStoredLinesNameEachKeysRoot(t *testing.T) {
 	require.Len(t, lines, 3)
 	assert.NotContains(t, lines[0], ": in s3://b/", "a key in no root names none")
 	assert.Contains(t, lines[0], ": in no upload's root, kept with the object")
-	assert.Contains(t, lines[0], "remove it by hand: aws s3 rm s3://b/"+none, "kept with the object, so named how to remove")
-	assert.Contains(t, lines[1], "in s3://b/"+rootB+", an upload root that holds no manifest: the data of a dataset at s3://b/q/web/")
-	assert.Contains(t, lines[2], "in s3://b/"+rootC+", an upload root that holds no manifest: the data of a dataset at s3://b/q/img/")
+	assert.Contains(t, lines[1], "in s3://b/"+rootB+", an upload root of the dataset at s3://b/q/web/")
+	assert.Contains(t, lines[2], "in s3://b/"+rootC+", an upload root of the dataset at s3://b/q/img/")
+	// The #2769 review, round 8, finding 1: no line gives a command that
+	// deletes what may be another dataset's, nor says its root holds no
+	// manifest, which only the object's own key's root was asked.
+	for i, l := range lines {
+		assert.NotContains(t, l, "aws s3 rm", "line %d", i)
+		assert.NotContains(t, l, "holds no manifest", "line %d", i)
+		assert.Contains(t, l, "check who wrote the versions that name it before you remove it", "line %d", i)
+	}
 	assert.NotContains(t, lines[2], rootB, "not the first key's root")
 }

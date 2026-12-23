@@ -526,6 +526,10 @@ func TestChunkKeys1637_PruneKeepsAnotherUploadsObjects(t *testing.T) {
 		require.NoError(t, err, "%v:\n%s", args, out)
 		assert.Contains(t, out, "Not deleted: ", "%v: prune says what it kept", args)
 		assert.Contains(t, out, "of another upload whose manifest is stored there", "%v", args)
+		// The #2769 review, round 8, finding 1: a kept object's line names
+		// it and its root, and gives no command that deletes it.
+		assert.NotContains(t, out, "aws s3 rm", "%v", args)
+		assert.Contains(t, out, "may have been planted by anyone who may write under the prefix", "%v", args)
 		assert.ElementsMatch(t, copies, e.keys(t, "uploads/"+v1.UploadID), "%v: prune must leave the bucket root's "+
 			"copy alone:\n%s", args, out)
 	}
@@ -665,7 +669,8 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 			switch {
 			case tt.byHand:
 				assert.Contains(t, out, "Not deleted: 1 object(s)", "the dry run names what no flag takes")
-				assert.Contains(t, out, "remove it by hand: aws s3 rm s3://"+e.bucket+"/"+at)
+				assert.Contains(t, out, "s3://"+e.bucket+"/"+at+" (")
+				assert.NotContains(t, out, "aws s3 rm")
 				assert.NotContains(t, out, "Outside: ")
 			case tt.refused != "":
 				assert.Contains(t, out, "Outside: 1 object(s)", "the dry run names what the flag takes")
