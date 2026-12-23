@@ -34,6 +34,10 @@ func getAvailableDiskSpace(path string) (int64, error) {
 	if ret == 0 {
 		return 0, fmt.Errorf("GetDiskFreeSpaceEx failed: %w", err)
 	}
+	// #2800 review: a volume that reports no size has no known free space.
+	if totalBytes == 0 {
+		return 0, fmt.Errorf("%s: %w (GetDiskFreeSpaceEx reports 0 bytes in all)", path, errNoSize)
+	}
 
 	return int64(freeBytesAvailable), nil
 }

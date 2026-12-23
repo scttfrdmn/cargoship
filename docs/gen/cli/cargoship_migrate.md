@@ -19,7 +19,10 @@ The migrate command:
 5. Optionally deletes the original archive
 
 Where the temp dir's filesystem reports no bytes free, migrate refuses before
-it extracts anything (#2800).
+it extracts anything (#2800). One that reports no size at all, as a FUSE mount
+whose filesystem doesn't answer statfs does, has no known free space: migrate
+warns and extracts with no byte limit there, as where the free space can't be
+read.
 
 It always packs into chunks, whatever the archive's size. upload and sync
 store a small tree's files as one object each (direct mode); migrate re-packs

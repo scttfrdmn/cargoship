@@ -397,7 +397,10 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 		// the filesystem refused one with a raw ENOSPC part-way. Free space
 		// read as none refuses, or as less, as FreeBSD's f_bavail is once
 		// root has used its reserve; free space that can't be read refuses
-		// nothing, as the #2757 review's inodes don't.
+		// nothing, as the #2757 review's inodes don't. Nor does a
+		// filesystem that reports no size (errNoSize, the #2800 review),
+		// whose free space isn't known: it is bounded by nothing, as v0.54.0
+		// extracted there.
 		if cleanupErr := os.RemoveAll(tempDir); cleanupErr != nil {
 			slog.Warn("failed to cleanup temp directory", "path", tempDir, "error", cleanupErr)
 		}
