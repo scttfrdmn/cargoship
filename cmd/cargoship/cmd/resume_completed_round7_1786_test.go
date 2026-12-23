@@ -55,7 +55,7 @@ func TestSupersedeEncryption(t *testing.T) {
 				"Run `cargoship upload /src s3://b/p --kms-key-id " + k + " --encrypt-manifest`"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := supersedeEncryption(tc.was, tc.f, tc.by, "/src", false)
+			err := supersedeEncryption(tc.was, tc.was.KMSKeyID, tc.f, tc.by, "/src", false)
 			if tc.want == nil {
 				assert.NoError(t, err)
 				return
@@ -121,7 +121,7 @@ func TestSupersedeEncryption_RefusesEveryDowngrade(t *testing.T) {
 			encryptionFlags{keySet: true, manifestSet: true}, noKey + " and " + plainManifest, emptyKey + " and " + noEM},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := supersedeEncryption(tc.was, tc.f, "", "/src", false)
+			err := supersedeEncryption(tc.was, tc.was.KMSKeyID, tc.f, "", "/src", false)
 			if tc.drops == "" {
 				assert.NoError(t, err)
 				return
@@ -146,7 +146,7 @@ func TestSupersedeEncryption_RefusesEveryDowngrade(t *testing.T) {
 		{"create, key: storage.kms_key_id K2", encryptionFlags{kmsKeyID: k2, configKeyID: k2}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := supersedeEncryption(keyed, tc.f, resumeByCreate, "/src", false)
+			err := supersedeEncryption(keyed, keyed.KMSKeyID, tc.f, resumeByCreate, "/src", false)
 			if tc.allow {
 				assert.NoError(t, err)
 				return

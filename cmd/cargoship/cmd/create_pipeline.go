@@ -586,7 +586,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				// Round 7 (I2): the new upload keeps the encryption the
 				// completed one was stored with, unless this run names its own.
 				superseding: func(stored *manifest.Manifest) error {
-					return supersedeEncryption(storedEncryption(done, prefix, stored, local), encryptionFlags{
+					was := storedEncryption(done, prefix, stored, local)
+					return supersedeEncryption(was, startedKey(was, local), encryptionFlags{
 						kmsKeyID: kmsKeyID, keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID,
 					}, resumeByCreate, sourceDirs[0], false)
 				},

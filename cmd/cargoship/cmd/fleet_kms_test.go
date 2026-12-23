@@ -71,7 +71,7 @@ func TestRefuseEncryptionDowngrade(t *testing.T) {
 		{name: "drops both", prev: both, wantErr: "--kms-key-id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := refuseEncryptionDowngrade(tc.prev, tc.key, tc.encrypt)
+			err := refuseEncryptionDowngrade(tc.prev, tc.key, tc.encrypt, nil)
 			if tc.wantErr == "" {
 				assert.NoError(t, err)
 				return

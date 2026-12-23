@@ -3940,13 +3940,15 @@ func nameSkipCap(errs []error) {
 // its --prev-manifest (#1652; sync's rule, #990): under the bucket's default
 // encryption, or with a plaintext manifest listing the changed files. A
 // different key is allowed (rotation). A full upload, without --incremental,
-// is how to drop encryption deliberately; way says how past a refusal.
+// is how to drop encryption deliberately; way says how past a refusal. It
+// runs before the guard judges prev's chain, so nothing shows prev's data
+// stored under the key its manifest records, and it names none (#2844).
 func refuseIncrementalDowngrade(prev *manifest.Manifest, kmsKeyID string, encryptManifest bool, way incrementalWay) error {
 	if prev == nil {
 		return nil
 	}
 	return refuseWeakerEncryption(prev, "the version this upload builds on (upload "+prev.UploadID+way.prevFlag()+")",
-		way.encryption, kmsKeyID, encryptManifest)
+		way.encryption, kmsKeyID, encryptManifest, nil)
 }
 
 // refuseHeadDowngrade fails an `upload --incremental` whose new version, the
@@ -3954,7 +3956,8 @@ func refuseIncrementalDowngrade(prev *manifest.Manifest, kmsKeyID string, encryp
 // encryption than heads, the versions it follows as HEAD (#1652 review;
 // datasetHeads.versions). Its encryption was held only to --prev-manifest's,
 // so a plaintext version written on an older plaintext one became HEAD above
-// an encrypted one. way says how past a refusal.
+// an encrypted one. way says how past a refusal. No guard judges heads, so
+// it names no key their manifests record (#2844).
 func refuseHeadDowngrade(heads []*manifest.Manifest, prevUploadID, kmsKeyID string, encryptManifest bool, way incrementalWay) error {
 	for _, h := range heads {
 		if h.UploadID == prevUploadID {
@@ -3962,7 +3965,7 @@ func refuseHeadDowngrade(heads []*manifest.Manifest, prevUploadID, kmsKeyID stri
 		}
 		version := fmt.Sprintf("version %d of this dataset (upload %s), numbered at or after %s, which this "+
 			"upload follows as the newest version,", h.VersionOrdinal, h.UploadID, way.prevName())
-		if err := refuseWeakerEncryption(h, version, way.encryption, kmsKeyID, encryptManifest); err != nil {
+		if err := refuseWeakerEncryption(h, version, way.encryption, kmsKeyID, encryptManifest, nil); err != nil {
 			return err
 		}
 	}

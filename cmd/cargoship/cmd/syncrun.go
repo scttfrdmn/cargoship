@@ -4551,7 +4551,8 @@ func fleetTrustKeyWay(k *manifest.ManifestKeyError, full string) string {
 // checks the version the cycle builds on, or, when the cache entry expired
 // and couldn't be re-validated, the dataset the entry names, which the cycle's full version continues
 // (#1454). An entry at an older schema names no encryption, so its full
-// version isn't checked.
+// version isn't checked. The manifest judged may be a cache entry no guard
+// judged this cycle, so the refusal names no key it records (#2844).
 func refuseFleetEncryptionDowngrade(p syncRunParams, prev previousManifestResolution) error {
 	m, version := prev.manifest, ""
 	if m != nil {
@@ -4562,7 +4563,7 @@ func refuseFleetEncryptionDowngrade(p syncRunParams, prev previousManifestResolu
 	if m == nil {
 		return nil
 	}
-	return refuseWeakerEncryption(m, version, fleetEncryptionWay(m), p.enc.kmsKeyID, p.enc.encryptManifest)
+	return refuseWeakerEncryption(m, version, fleetEncryptionWay(m), p.enc.kmsKeyID, p.enc.encryptManifest, nil)
 }
 
 // fleetEncryptionWay is refuseWeakerEncryption's way past for an agent cycle
@@ -4787,6 +4788,36 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 // chain is judged, for a caller that stores a full version (#2141).
 func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifest.Manifest, read manifest.ManifestSource,
 	role chainRole) ([]*manifest.Manifest, error) {
+	chain, _, err := s.guardedChainShown(ctx, latest, read, role)
+	return chain, err
+}
+
+// chainShows is what the guard that judged a chain shows of how its data is
+// stored (#2844), for a refusal to say: the zero value, with no guard, shows
+// nothing.
+type chainShows struct {
+	g *manifest.ManifestStorageGuard
+}
+
+// dataKey returns the KMS key the data the chain's newest version decides is
+// found stored under (manifest.ManifestStorageGuard.DataKey), "" when nothing
+// shows one: no guard, a HEAD that failed, a newest version that is sealed,
+// or no such data under a KMS key. It HEADs what the guard's judgment didn't,
+// so a caller asks only when it says the key.
+func (c chainShows) dataKey(ctx context.Context) string {
+	if c.g == nil {
+		return ""
+	}
+	if _, enc, err := c.g.DataKey(ctx); err == nil && enc.KMS() {
+		return enc.KMSKeyID
+	}
+	return ""
+}
+
+// guardedChainShown is guardedChainRead, which also returns what the guard
+// that judged the chain shows of how its data is stored, when it judged it.
+func (s syncManifestStore) guardedChainShown(ctx context.Context, latest *manifest.Manifest, read manifest.ManifestSource,
+	role chainRole) ([]*manifest.Manifest, chainShows, error) {
 	notes := s.parent.notes
 	if notes == nil {
 		notes = io.Discard
@@ -4822,7 +4853,7 @@ func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifes
 				oldest.PreviousManifestID, latest.UploadID, role.name, err, len(read)+1)
 			chain = append(chain, read...)
 		default:
-			return nil, fmt.Errorf("resolve the version chain of upload %s, %s: %w", latest.UploadID, role.name, err)
+			return nil, chainShows{}, fmt.Errorf("resolve the version chain of upload %s, %s: %w", latest.UploadID, role.name, err)
 		}
 	}
 	// #2139 review H1: a version built on a chain with a version held rooted
@@ -4842,7 +4873,7 @@ func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifes
 		rooted = err.(*rootedChainError)
 	}
 	if rooted != nil && (!role.fullOnRooted || !rooted.storesFull()) {
-		return nil, rooted
+		return nil, chainShows{}, rooted
 	}
 	// #2363 review: an encrypted manifest the caller read latest from is the
 	// object judged, as a read of the dataset reads it. locateManifest finds
@@ -4861,9 +4892,9 @@ func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifes
 			if unread(err) {
 				_, _ = fmt.Fprintf(notes, "⚠️  the manifest of upload %s, %s, can't be read (%v), so its version chain isn't "+
 					"checked as a restore would check it\n", latest.UploadID, role.name, err)
-				return nil, nil
+				return nil, chainShows{}, nil
 			}
-			return nil, err
+			return nil, chainShows{}, err
 		}
 	}
 	srcs[latest.UploadID] = src
@@ -4874,7 +4905,7 @@ func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifes
 	// guard, which takes no request for it either, since no key trusted gets
 	// past this: the guard's refusal of the same version said to trust its key.
 	if err := refuseUnclaimedSeal(chain, srcs, role); err != nil {
-		return nil, err
+		return nil, chainShows{}, err
 	}
 	writerKeys, unresolved := s.resolveWriterKeys(ctx, notes, latest, srcs)
 	// #2363; #2430 review: TrustListedIn names where trustKeys come from.
@@ -4888,19 +4919,19 @@ func (s syncManifestStore) guardedChainRead(ctx context.Context, latest *manifes
 		if unresolved != "" && errors.Is(err, manifest.ErrManifestKeyNotTrusted) {
 			// #2363 review 3: the failure leads, as trusting a key isn't its
 			// remedy.
-			return nil, &unresolvedAliasError{err: fmt.Errorf("upload %s, %s: %s. Without the key the alias names, "+
+			return nil, chainShows{}, &unresolvedAliasError{err: fmt.Errorf("upload %s, %s: %s. Without the key the alias names, "+
 				"this writer can't tell a version sealed under it from one sealed under another, so it refuses each: %w",
 				latest.UploadID, role.name, unresolved, err)}
 		}
-		return nil, fmt.Errorf("upload %s, %s: %w", latest.UploadID, role.name, err)
+		return nil, chainShows{}, fmt.Errorf("upload %s, %s: %w", latest.UploadID, role.name, err)
 	}
 	for _, n := range guard.Notes() {
 		_, _ = fmt.Fprintf(notes, "⚠️  %s\n", n)
 	}
 	if rooted != nil {
-		return chain, rooted
+		return chain, chainShows{guard}, rooted
 	}
-	return chain, nil
+	return chain, chainShows{guard}, nil
 }
 
 // unresolvedAliasError is guardedChainRead's refusal of a chain judged

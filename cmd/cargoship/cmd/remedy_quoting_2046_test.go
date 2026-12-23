@@ -77,7 +77,7 @@ func TestRemedies_ReadBackThroughTheShell_2046(t *testing.T) {
 		{"a create upload of an --encrypt-manifest upload", func() string {
 			was := &resume.UploadState{UploadID: id, Bucket: "b", Prefix: "my data/it’s", KMSKeyID: "alias/it's",
 				EncryptManifest: true}
-			return supersedeEncryption(was, encryptionFlags{}, resumeByCreate, src, false).Error()
+			return supersedeEncryption(was, was.KMSKeyID, encryptionFlags{}, resumeByCreate, src, false).Error()
 		}, [][]string{{"upload", src, "s3://b/my data/it’s", "--kms-key-id", "alias/it's", "--encrypt-manifest"}}},
 		{"a ghostship cycle's sync --force (#1784)", func() string {
 			p := syncRunParams{bucket: "fleet-bucket", prefix: pipeline.WriterPrefix("base/my data", "lab-nas-1"),
