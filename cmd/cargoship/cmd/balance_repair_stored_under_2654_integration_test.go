@@ -228,6 +228,13 @@ func TestBalanceRepair_AKeyItCantShowStopsOnlyARepairItStores(t *testing.T) {
 // repair's. It returns how many it answered so.
 func manifestSSEHiddenEndpoint2654(t *testing.T) (hidden func() int, reset func()) {
 	t.Helper()
+	return sseHiddenEndpoint(t, func(p string) bool { return strings.HasSuffix(p, "/"+manifest.ManifestFileNameGZ) })
+}
+
+// sseHiddenEndpoint is manifestSSEHiddenEndpoint2654 for the objects whose
+// path match picks.
+func sseHiddenEndpoint(t *testing.T, match func(path string) bool) (hidden func() int, reset func()) {
+	t.Helper()
 	target, err := url.Parse(substrateURL)
 	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(target)
@@ -236,7 +243,7 @@ func manifestSSEHiddenEndpoint2654(t *testing.T) (hidden func() int, reset func(
 	heads := map[string]int{}
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		r := resp.Request
-		if r.Method != http.MethodHead || !strings.HasSuffix(r.URL.Path, "/"+manifest.ManifestFileNameGZ) {
+		if r.Method != http.MethodHead || !match(r.URL.Path) {
 			return nil
 		}
 		mu.Lock()
@@ -388,4 +395,62 @@ func TestBalanceRepair_ARerunRestoresTheManifestAsItWasStored(t *testing.T) {
 	out, err = e.balance(t, prefix, m.UploadID, nil, "--repair")
 	t.Log(out)
 	require.NoError(t, err, "a read after trusts it:\n%s", out)
+}
+
+// TestBalanceRepair_ARepairRecordingNoKeyIsNeverRefusedForItsEvidence pins
+// the #2847 review: how the repair of a manifest whose content records no
+// KMS key is stored is worked out as best it can be, and never refuses the
+// repair. v0.54.0 stored such a repair with no read of how its data is
+// stored. Asked of the guard (DataKey), a HEAD of the data S3 refused
+// refused the repair, exit 1, on a plain dataset, and so did data found
+// stored again since the guard found it. The manifest object, which shows
+// how it is stored, is the evidence then, and the repair is stored, exit 0,
+// as at v0.54.0, as that object is.
+func TestBalanceRepair_ARepairRecordingNoKeyIsNeverRefusedForItsEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		keyed bool // the upload's data and manifest object are under a KMS key
+		// setup makes how the data is stored something the repair can't
+		// show by it.
+		setup func(t *testing.T) (asked func() int)
+	}{
+		{name: "its data's HEADs refused", setup: dataHeadDeniedEndpoint2654},
+		{name: "its data stored again since the guard found it", keyed: true, setup: func(t *testing.T) func() int {
+			hidden, _ := sseHiddenEndpoint(t, func(p string) bool { return strings.Contains(p, "/shard-") })
+			return hidden
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "repair2847-nokey"
+			var m *manifest.Manifest
+			var data *manifest.StoredSSE
+			var sse manifest.StoredSSE
+			if tc.keyed {
+				key := e.newKey(t)
+				m = e.keyedChunked2614(t, prefix, key, 12, 2048)
+				sse = manifest.StoredSSE{Algorithm: s3types.ServerSideEncryptionAwsKms, KMSKeyID: key}
+				data = &sse
+				bare := *m
+				bare.Encryption = nil
+				m = &bare
+			} else {
+				m = e.chunked2641(t, prefix, 12, 2048)
+			}
+			e.plantRepair2654(t, prefix, m, data, sse, "")
+			at := manifest.UploadKey(prefix, m.UploadID, manifest.ManifestFileNameGZ)
+			was := e.storedAs2614(t, at)
+			asked := tc.setup(t)
+
+			out, err := e.balance(t, prefix, m.UploadID, nil, "--repair", "--execute")
+			t.Log(out)
+			require.Positive(t, asked(), "the test needs a HEAD of the data that shows nothing")
+			require.NoError(t, err, out)
+			require.Contains(t, out, "Storing the repaired manifest")
+			assert.Equal(t, was, e.storedAs2614(t, at), "the repair is stored as its manifest object was")
+			got, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, m.UploadID)
+			require.NoError(t, err)
+			require.NotNil(t, got.RebalanceCheck, "the repair is stored")
+		})
+	}
 }
