@@ -155,9 +155,12 @@ type uploadOwners struct {
 	// (locatedOpenEntries).
 	located map[uploadAt]bool
 	// cleaned is the upload each file under the prefix cleaned is an object
-	// of, and files those of each upload.
+	// of, and files those of each upload. whole is, for each key under a
+	// root bound whole (cleanedFiles.whole), every upload whose root it is
+	// under: it is an object of each (withCleaned).
 	cleaned map[string]uploadAt
 	files   map[uploadAt]map[string]bool
+	whole   map[string][]uploadAt
 	// rooted is the rooted roots of each upload held rooted (withRooted).
 	rooted map[uploadAt]heldRooted
 }
@@ -206,39 +209,23 @@ func newUploadOwners(tracked map[string]bool, listings ...map[string]listedObjec
 // manifest or control object of the upload at the cleaned prefix in: they
 // are that upload's (#2088 review, H1), as `budget reconcile` takes them
 // (addCleanedFiles), and none of the upload's files there is counted. #2799:
-// but those bound whatever is named there (cleanedFiles.unheld). The files
-// of one bound whole (cleanedFiles.whole) are every key of keys, those of
-// the record's listing after the deletion, under its root.
+// but those bound whatever is named there (cleanedFiles.unheld).
 //
-// The #2804 review, round 1, finding 2: a key that is a file of two of
-// cleaned, under a root nested in the other's, is the upload's whose root is
-// innermost, and of two as deep the first upload's in order, as
-// locatedWithin takes the upload nested deepest. Each took it as the map
-// was walked, so a key under W's root, inside V's, went to V or W by chance,
-// and W's entry closed whole on some runs while its object stays billed.
-// Round 2, finding 1: but a nested upload takes it only when o tracks its
-// ID or locates it (withLocated), as locatedWithin takes one (#1941 review,
-// round 3); otherwise the outer upload keeps it. A root of an upload made of
-// nothing but an object named like its manifest, as a direct upload of a
-// mirror tree stores in its own files/, took the key for no one the budget
-// store records, and the outer upload's entry closed without it.
-func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles, keys iter.Seq[string]) uploadOwners {
-	root := map[string]string{} // the root of the upload each key of o.cleaned is a file of
-	give := func(k string, u uploadAt, r string) {
-		if held, ok := root[k]; ok && !o.nestedTakes(u, r, o.cleaned[k], held) {
-			return
-		}
-		if prev, ok := o.cleaned[k]; ok {
-			delete(o.files[prev], k)
-		}
-		o.cleaned[k], root[k] = u, r
-		o.files[u][k] = true
-	}
-	// whole is, by root, the uploads bound whole there, in order. Round 2,
-	// finding 2: each key of keys is looked at once, its roots found by its
-	// own prefixes that end in "/", where each upload bound whole scanned
-	// every key, O(uploads × keys).
-	whole := map[string][]uploadAt{}
+// The #2804 review, round 3: the files of an upload bound whole
+// (cleanedFiles.whole, wholeCleanedFiles) are objects of it, and of every
+// other upload bound whole whose root holds them (o.whole), not of one
+// upload a rule picks. A root nested in another's, W's
+// x/y/uploads/V/x/uploads/W/ inside V's x/y/uploads/V/, or one two uploads
+// share, V's at x//y and at x/./y, both cleaned to x/y, holds keys that may
+// be either upload's, and no listing tells whose. Rounds 1 and 2 gave each
+// to one, the upload whose root is innermost, where the budget store tracks
+// it, and where that was wrong the other's entry closed without an object S3
+// bills, which errs low; the second of two sharing a root got nothing. Each
+// counts it as left now, and the close of each records its deletion short
+// by it (AccrualEntry.deletedOf), which errs high, never low. The files of
+// a delete or prune (cleanedFilesOf) are each upload's own, all of them, as
+// #2110 counts them, all or none: no rule of roots applies to them.
+func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles) uploadOwners {
 	for _, u := range slices.SortedFunc(maps.Keys(cleaned), compareUploadAt) {
 		c := cleaned[u]
 		if o.manifests[c.at] && !c.unheld {
@@ -247,45 +234,19 @@ func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles, keys iter.S
 		if o.cleaned == nil {
 			o.cleaned, o.files = map[string]uploadAt{}, map[uploadAt]map[string]bool{}
 		}
-		o.files[u] = map[string]bool{}
-		if c.whole {
-			whole[c.root] = append(whole[c.root], u)
-			continue
-		}
+		o.files[u] = c.files
 		for k := range c.files {
-			give(k, u, c.root)
-		}
-	}
-	if len(whole) == 0 {
-		return o
-	}
-	for k := range keys {
-		for i := range len(k) {
-			if k[i] != '/' {
+			if !c.whole {
+				o.cleaned[k] = u
 				continue
 			}
-			r := k[:i+1]
-			for _, u := range whole[r] {
-				give(k, u, r)
+			if o.whole == nil {
+				o.whole = map[string][]uploadAt{}
 			}
+			o.whole[k] = append(o.whole[k], u)
 		}
 	}
 	return o
-}
-
-// nestedTakes reports whether u, whose root under the prefix cleaned is
-// root, takes a key that is a file of it from h, the upload that has it,
-// whose root there is held (withCleaned): root is nested inside held, and o
-// tracks u's ID or locates u, or held is nested inside root and o tracks or
-// locates h in neither way. Of two roots as deep, h keeps it.
-func (o uploadOwners) nestedTakes(u uploadAt, root string, h uploadAt, held string) bool {
-	switch {
-	case len(root) > len(held):
-		return o.tracked[u.id] || o.located[u]
-	case len(root) < len(held):
-		return !o.tracked[h.id] && !o.located[h]
-	}
-	return false
 }
 
 // of is the upload key is an object of, and false when it is none's.
@@ -385,18 +346,27 @@ func withUploadsOf(uploads []uploadAt, keys []string) []uploadAt {
 }
 
 // byUpload is objects divided by the upload each is an object of (owners),
-// each in one; an object that is none's is left out.
+// each in one, but one under a root bound whole, which is in each upload's
+// whose root it is under (uploadOwners.whole); an object that is none's is
+// left out.
 func byUpload(objects map[string]listedObject, owners uploadOwners) map[uploadAt]map[string]listedObject {
 	out := map[uploadAt]map[string]listedObject{}
-	for k, o := range objects {
-		u, ok := owners.of(k)
-		if !ok {
-			continue
-		}
+	add := func(u uploadAt, k string, o listedObject) {
 		if out[u] == nil {
 			out[u] = map[string]listedObject{}
 		}
 		out[u][k] = o
+	}
+	for k, o := range objects {
+		if us, ok := owners.whole[k]; ok {
+			for _, u := range us {
+				add(u, k, o)
+			}
+			continue
+		}
+		if u, ok := owners.of(k); ok {
+			add(u, k, o)
+		}
 	}
 	return out
 }
@@ -765,11 +735,12 @@ func compareUploadAt(a, b uploadAt) int {
 // holds, which the record then takes for none of at's
 // (uploadOwners.withCleaned): a scuttle binds so every object the root
 // holds (bindKeptCleaned, #2799), as an object's name is no proof of whose
-// it is. whole is whether the files are every object the record's listing
-// after the deletion finds under root, not files: the #2804 review, round 1, finding 1, a
-// scuttle's binding of the keys it listed before it asks to confirm took an
-// object stored there after it for none of the upload's, and closed the
-// entry without it while it stays billed.
+// it is. whole is whether files are every object the record's listing after
+// the deletion finds under root (wholeCleanedFiles), which the binding has
+// none of: the #2804 review, round 1, finding 1, a scuttle's binding of the
+// keys it listed before it asks to confirm took an object stored there
+// after it for none of the upload's, and closed the entry without it while
+// it stays billed.
 type cleanedFiles struct {
 	root   string
 	at     uploadAt
@@ -841,6 +812,44 @@ func listBeforeSweep(ctx context.Context, errW io.Writer, client s3.ListObjectsV
 		cleaned: swept.cleaned}
 }
 
+// wholeCleanedFiles is cleaned, with the files of each upload bound whole
+// (cleanedFiles.whole) every key of keys, those of the record's listing
+// after the deletion, under its root, so that each reader of the files
+// sees them. The #2804 review, round 3: a key under two such roots, one
+// nested in the other's or one both share, is a file of both uploads
+// (uploadOwners.withCleaned). Round 2, finding 2: each key is looked at
+// once, its roots found by its own prefixes that end in "/", where each
+// upload bound whole scanned every key, O(uploads × keys).
+func wholeCleanedFiles(cleaned map[uploadAt]cleanedFiles, keys iter.Seq[string]) map[uploadAt]cleanedFiles {
+	at := map[string][]uploadAt{} // the uploads bound whole at each root
+	out := cleaned
+	for u, c := range cleaned {
+		if !c.whole {
+			continue
+		}
+		if len(at) == 0 {
+			out = maps.Clone(cleaned)
+		}
+		c.files = map[string]bool{}
+		out[u] = c
+		at[c.root] = append(at[c.root], u)
+	}
+	if len(at) == 0 {
+		return cleaned
+	}
+	for k := range keys {
+		for i := range len(k) {
+			if k[i] != '/' {
+				continue
+			}
+			for _, u := range at[k[:i+1]] {
+				out[u].files[k] = true
+			}
+		}
+	}
+	return out
+}
+
 // warnUnrecordedDeletion says on errW that a deletion isn't recorded in the
 // budget store, and why.
 func warnUnrecordedDeletion(errW io.Writer, err error) {
@@ -872,10 +881,11 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 		done[k] = true
 	}
 	tracked := uploadsWithOpenEntries(mgr.AccrualLedger())
-	r.listOutside(ctx, errW, after, tracked) // #2216
+	r.listOutside(ctx, errW, after, tracked)                   // #2216
+	r.cleaned = wholeCleanedFiles(r.cleaned, maps.Keys(after)) // the #2804 review, round 3
 	owners := newUploadOwners(tracked, r.before, after).withLocated(locatedOpenEntries(mgr.AccrualLedger(), r.bucket))
 	kept := r.sweptKept(ctx, after, owners, tracked) // #2163
-	owners = owners.withCleaned(kept.cleaned, maps.Keys(after)).withRooted(r.rooted)
+	owners = owners.withCleaned(kept.cleaned).withRooted(r.rooted)
 	before, left := byUpload(r.before, owners), byUpload(after, owners)
 	var ds []cost.AccrualDeletion
 	for _, u := range r.uploads {

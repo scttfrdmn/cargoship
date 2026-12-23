@@ -1252,6 +1252,9 @@ stops accruing there:
   is empty. Since v0.55.0 that is every object left in the root, in
   `files/` or not, whatever manifest is there or the upload's manifest
   records ([#2799](https://github.com/scttfrdmn/cargoship/issues/2799)).
+  An object in two such roots, one nested in the other or one two uploads
+  share (`x//y` and `x/./y` both clean to `x/y`), counts on each upload's
+  entry, since no listing tells whose it is: that errs high, never low.
   Before, a root that held an object named like a manifest of the upload
   stored at the prefix cleaned was taken for that upload's, by the name
   alone, and left out, and only `files/` was counted, so a planted

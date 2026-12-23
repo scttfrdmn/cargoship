@@ -184,16 +184,55 @@ func TestScuttleRecord_CountsWhatLandsInACleanedRootAfterItIsListed(t *testing.T
 	assert.Equal(t, []int64{17, 2}, []int64{got.RemainingBytes, got.RemainingObjects}, "V's entry stays open on both")
 }
 
-// TestDeletionRecord_ANestedCleanedRootIsItsOwnUploads pins the #2804
-// review, round 1, finding 2. A scuttle binds each kept root under the
+// recordEntry2804 records upload id's one entry, in project "p" at
+// location, n bytes in objects objects, in STANDARD.
+func recordEntry2804(t *testing.T, id, location string, n, objects int64) {
+	t.Helper()
+	mgr, err := loadCostManager(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), id, []cost.ClassUsage{{
+		StorageClass: cargoconfig.StorageClassStandard, SizeBytes: n, StoredBytes: n, Objects: objects,
+		Location: location}}, "us-east-1", id, "p", nil))
+}
+
+// sweep2804 runs a scuttle's record of a sweep of x//y/ in f, with cleaned
+// the roots it keeps under the prefix cleaned, bound whole: it lists x//y/,
+// deletes all of it, and records the deletion.
+func sweep2804(t *testing.T, f *fakeBuckets, cleaned map[uploadAt]cleanedFiles) (out, errOut string) {
+	t.Helper()
+	ctx := context.Background()
+	before, err := listObjectsUnder(ctx, f, "b", []string{"x//y/"})
+	require.NoError(t, err)
+	var o, e bytes.Buffer
+	rec := listBeforeSweep(ctx, &e, f, "b", "x//y/", cost.CloseScuttle, before, sweptCleaned{cleaned: cleaned})
+	deleted := slices.Sorted(maps.Keys(before))
+	removeObjects(f, "b", deleted)
+	rec.record(ctx, &o, &e, deleted)
+	return o.String(), e.String()
+}
+
+// requireLeftOpenOn requires that upload id's one entry is closed in part,
+// once, and left open on left bytes in objects objects.
+func requireLeftOpenOn(t *testing.T, id string, left, objects int64, out string) {
+	t.Helper()
+	es := accrualEntryOf(t, id)
+	require.Len(t, es, 1)
+	require.Len(t, es[0].Closes, 1, "%s's chunk is deleted: %s", id, out)
+	c := es[0].Closes[0]
+	require.False(t, c.Whole, "%s's entry isn't closed whole: what its root under the prefix cleaned holds is stored", id)
+	require.Equal(t, []int64{left, objects}, []int64{c.RemainingBytes, c.RemainingObjects}, "%s's entry stays open on it", id)
+}
+
+// TestDeletionRecord_AKeyUnderNestedCleanedRootsCountsOnEachUpload pins
+// the #2804 review, round 3. A scuttle binds each root it keeps under the
 // prefix cleaned whole (bindKeptCleaned), and W's, x/y/uploads/V/x/uploads/W/,
-// is inside V's, x/y/uploads/V/. withCleaned gave each key to an upload as
-// it walked a map, so a key under W's root went to V or W by chance: W's
-// entry closed whole on some runs while its object stays billed, which errs
-// low. A key goes to the upload whose root is innermost now, and of two as
-// deep to the first upload in order, on every run: W's entry is tracked
-// (TestDeletionRecord_ANestedCleanedRootOfNoTrackedUploadIsTheOuterUploads).
-func TestDeletionRecord_ANestedCleanedRootIsItsOwnUploads(t *testing.T) {
+// is inside V's, x/y/uploads/V/. Round 1 gave a key under both to the upload
+// whose root is innermost, and round 2 only when the budget store tracks
+// it: each decided whose the key is, and where it decided wrong the other
+// upload's entry closed without an object S3 bills, which errs low. No rule
+// decides now: the key counts on each upload whose root bound whole holds
+// it, V's and W's, which errs high where it is one upload's, never low.
+func TestDeletionRecord_AKeyUnderNestedCleanedRootsCountsOnEachUpload(t *testing.T) {
 	const (
 		a = "x/y/uploads/V/files/a.txt"
 		b = "x/y/uploads/V/x/uploads/W/files/b.txt"
@@ -201,117 +240,143 @@ func TestDeletionRecord_ANestedCleanedRootIsItsOwnUploads(t *testing.T) {
 	v, w := uploadAt{prefix: "x//y", id: "V"}, uploadAt{prefix: "x//y/uploads/V/x", id: "W"}
 	cleaned := bindKeptCleaned([]keptCleaned{{upload: v, root: "x/y/uploads/V/"}, {upload: w, root: "x/y/uploads/V/x/uploads/W/"}}).cleaned
 	listing := map[string]listedObject{a: {size: 10}, b: {size: 6}}
-	for range 200 {
-		o := newUploadOwners(map[string]bool{"V": true, "W": true}).withCleaned(cleaned, maps.Keys(listing))
-		got, ok := o.of(b)
-		require.True(t, ok)
-		require.Equal(t, w, got, "W's key is W's")
-		got, ok = o.of(a)
-		require.True(t, ok)
-		require.Equal(t, v, got, "V's key is V's")
-		require.Equal(t, map[uploadAt]map[string]bool{v: {a: true}, w: {b: true}}, o.files, "and each upload's files are its own")
-	}
+	o := newUploadOwners(map[string]bool{"V": true, "W": true}).withCleaned(wholeCleanedFiles(cleaned, maps.Keys(listing)))
+	assert.Equal(t, map[uploadAt]map[string]bool{v: {a: true, b: true}, w: {b: true}}, o.files, "b is a file of V's and of W's")
+	assert.Equal(t, map[uploadAt]map[string]listedObject{v: {a: {size: 10}, b: {size: 6}}, w: {b: {size: 6}}}, byUpload(listing, o),
+		"and is counted for each")
 
 	at := time.Now().Add(-time.Hour)
-	for range 16 {
-		reconcileStore(t)
-		f := &fakeBuckets{pageSize: 1}
-		f.put("b", a, 10, s3types.ObjectStorageClassStandard, at)
-		f.put("b", b, 6, s3types.ObjectStorageClassStandard, at)
-		f.put("b", "x//y/uploads/V/shard-0/chunk-0.tar.zst", 40, s3types.ObjectStorageClassStandard, at)
-		f.put("b", "x//y/uploads/V/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
-		f.put("b", "x//y/uploads/V/x/uploads/W/shard-0/chunk-0.tar.zst", 50, s3types.ObjectStorageClassStandard, at)
-		f.put("b", "x//y/uploads/V/x/uploads/W/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
-		mgr, err := loadCostManager(context.Background())
-		require.NoError(t, err)
-		for _, e := range []struct {
-			id, location string
-			bytes        int64
-		}{{"V", "s3://b/x//y", 50}, {"W", "s3://b/x//y/uploads/V/x", 56}} {
-			require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), e.id, []cost.ClassUsage{{
-				StorageClass: cargoconfig.StorageClassStandard, SizeBytes: e.bytes, StoredBytes: e.bytes, Objects: 2,
-				Location: e.location}}, "us-east-1", e.id, "p", nil))
-		}
-		ctx := context.Background()
-		before, err := listObjectsUnder(ctx, f, "b", []string{"x//y/"})
-		require.NoError(t, err)
-		var out, errOut bytes.Buffer
-		rec := listBeforeSweep(ctx, &errOut, f, "b", "x//y/", cost.CloseScuttle, before, sweptCleaned{cleaned: cleaned})
-		deleted := slices.Sorted(maps.Keys(before))
-		removeObjects(f, "b", deleted)
-		rec.record(ctx, &out, &errOut, deleted)
-		for id, left := range map[string]int64{"V": 10, "W": 6} {
-			es := accrualEntryOf(t, id)
-			require.Len(t, es, 1)
-			require.Len(t, es[0].Closes, 1, "%s's chunk is deleted: %s%s", id, out.String(), errOut.String())
-			c := es[0].Closes[0]
-			require.False(t, c.Whole, "%s's file under the prefix cleaned is stored", id)
-			require.Equal(t, []int64{left, 1}, []int64{c.RemainingBytes, c.RemainingObjects}, "%s's entry stays open on its own file", id)
-		}
-	}
+	reconcileStore(t)
+	f := &fakeBuckets{pageSize: 1}
+	f.put("b", a, 10, s3types.ObjectStorageClassStandard, at)
+	f.put("b", b, 6, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "x//y/uploads/V/shard-0/chunk-0.tar.zst", 40, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "x//y/uploads/V/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "x//y/uploads/V/x/uploads/W/shard-0/chunk-0.tar.zst", 50, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "x//y/uploads/V/x/uploads/W/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+	recordEntry2804(t, "V", "s3://b/x//y", 50, 2)
+	recordEntry2804(t, "W", "s3://b/x//y/uploads/V/x", 56, 2)
+	out, errOut := sweep2804(t, f, cleaned)
+	t.Log(out, errOut)
+	requireLeftOpenOn(t, "V", 16, 2, out+errOut)
+	requireLeftOpenOn(t, "W", 6, 1, out+errOut)
 }
 
-// TestDeletionRecord_ANestedCleanedRootOfNoTrackedUploadIsTheOuterUploads
-// pins the #2804 review, round 2, finding 1. V, a direct upload to x//y,
-// stored a mirror tree: its own file x//y/uploads/V/files/uploads/Y/
+// TestDeletionRecord_AKeyUnderAMirrorsCleanedRootCountsOnTheOuterUpload
+// pins the #2804 review, rounds 2 and 3. V, a direct upload to x//y, stored
+// a mirror tree: its own file x//y/uploads/V/files/uploads/Y/
 // manifest.json.gz, which is named like a manifest of an upload Y stored at
 // x//y/uploads/V/files, and x/y/uploads/V/files/uploads/Y/f.txt under the
 // prefix cleaned. Bound whole beside V's, Y's root there took f.txt, as the
 // innermost root, though the budget store tracks no Y, so the record counted
-// it for no one and V's entry closed whole while f.txt stays billed. A plant
-// does the same. A key goes to a nested upload's root only when the budget
-// store tracks that upload, or its entry records its location, as
-// locatedWithin takes one (#1941 review, round 3); otherwise it stays the
-// outer upload's. (A scuttle's sweep doesn't keep Y while V's manifest is
-// listed, sweptUploads; this pins the record's rule for any two such roots.)
-func TestDeletionRecord_ANestedCleanedRootOfNoTrackedUploadIsTheOuterUploads(t *testing.T) {
+// it for no one and V's entry closed whole while f.txt stays billed. Round 2
+// left it V's then, but gave it to Y where the budget store tracks Y, and
+// V's entry closed whole all the same. f.txt counts on V's entry either way
+// now, and on Y's too where the store tracks it. (A scuttle's sweep doesn't
+// keep Y while V's manifest is listed, sweptUploads; this pins the record's
+// rule for any two such roots.)
+func TestDeletionRecord_AKeyUnderAMirrorsCleanedRootCountsOnTheOuterUpload(t *testing.T) {
 	const (
 		mirror = "x//y/uploads/V/files/uploads/Y/manifest.json.gz"
+		chunkY = "x//y/uploads/V/files/uploads/Y/shard-0/chunk-0.tar.zst"
 		f      = "x/y/uploads/V/files/uploads/Y/f.txt"
 	)
 	v, y := uploadAt{prefix: "x//y", id: "V"}, uploadAt{prefix: "x//y/uploads/V/files", id: "Y"}
 	cleaned := bindKeptCleaned([]keptCleaned{{upload: v, root: "x/y/uploads/V/"},
 		{upload: y, root: "x/y/uploads/V/files/uploads/Y/"}}).cleaned
-	for range 200 {
-		o := newUploadOwners(map[string]bool{"V": true}).withCleaned(cleaned, slices.Values([]string{f}))
-		got, ok := o.of(f)
-		require.True(t, ok)
-		require.Equal(t, v, got, "f.txt is V's: the budget store tracks no Y")
-	}
+	for _, tracked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("Y tracked %v", tracked), func(t *testing.T) {
+			ids := map[string]bool{"V": true, "Y": tracked}
+			o := newUploadOwners(ids).withCleaned(wholeCleanedFiles(cleaned, slices.Values([]string{f})))
+			got := byUpload(map[string]listedObject{f: {size: 7}}, o)
+			assert.Contains(t, got, v, "f.txt counts on V's entry")
+			assert.Contains(t, got, y, "and on Y's")
 
-	at := time.Now().Add(-time.Hour)
-	reconcileStore(t)
-	fb := &fakeBuckets{pageSize: 1}
-	fb.put("b", "x//y/uploads/V/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
-	fb.put("b", "x//y/uploads/V/shard-0/chunk-0.tar.zst", 40, s3types.ObjectStorageClassStandard, at)
-	fb.put("b", mirror, 3, s3types.ObjectStorageClassStandard, at)
-	fb.put("b", f, 7, s3types.ObjectStorageClassStandard, at)
-	record2135(t, "V", 50, 3)
-	ctx := context.Background()
-	before, err := listObjectsUnder(ctx, fb, "b", []string{"x//y/"})
-	require.NoError(t, err)
-	var out, errOut bytes.Buffer
-	rec := listBeforeSweep(ctx, &errOut, fb, "b", "x//y/", cost.CloseScuttle, before, sweptCleaned{cleaned: cleaned})
-	deleted := slices.Sorted(maps.Keys(before))
-	removeObjects(fb, "b", deleted)
-	rec.record(ctx, &out, &errOut, deleted)
-	t.Log(out.String(), errOut.String())
-	vs := accrualEntryOf(t, "V")
-	require.Len(t, vs, 1)
-	require.Len(t, vs[0].Closes, 1, "V's chunk and file under x//y are deleted")
-	c := vs[0].Closes[0]
-	assert.False(t, c.Whole, "f.txt is stored")
-	assert.Equal(t, []int64{7, 1}, []int64{c.RemainingBytes, c.RemainingObjects}, "V's entry stays open on f.txt")
+			at := time.Now().Add(-time.Hour)
+			reconcileStore(t)
+			fb := &fakeBuckets{pageSize: 1}
+			fb.put("b", "x//y/uploads/V/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+			fb.put("b", "x//y/uploads/V/shard-0/chunk-0.tar.zst", 40, s3types.ObjectStorageClassStandard, at)
+			fb.put("b", mirror, 3, s3types.ObjectStorageClassStandard, at)
+			fb.put("b", f, 7, s3types.ObjectStorageClassStandard, at)
+			record2135(t, "V", 50, 3)
+			if tracked {
+				fb.put("b", chunkY, 5, s3types.ObjectStorageClassStandard, at)
+				recordEntry2804(t, "Y", "s3://b/x//y/uploads/V/files", 12, 2)
+			}
+			out, errOut := sweep2804(t, fb, cleaned)
+			t.Log(out, errOut)
+			requireLeftOpenOn(t, "V", 7, 1, out+errOut)
+			if tracked {
+				requireLeftOpenOn(t, "Y", 7, 1, out+errOut)
+			}
+		})
+	}
 }
 
-// TestUploadOwners_WithCleanedVisitsEachKeyOnce pins the #2804 review,
-// round 2, finding 2. withCleaned took the files of each upload bound whole
-// from every key of every listing of the record, r.before's too, which
-// holds none under a root under the prefix cleaned: a scan of all of them
-// for each upload, 500 uploads of a scuttle over 2 million keys some 1e9
-// prefix checks. It walks the record's keys once now, finding each key's
-// roots by its own "/"-ended prefixes, and the files are the same.
-func TestUploadOwners_WithCleanedVisitsEachKeyOnce(t *testing.T) {
+// TestUploadOwners_ACleanedRootTwoUploadsShareCountsOnBoth pins the #2804
+// review, round 3. x//y and x/./y are cleaned to one prefix, x/y, so a
+// scuttle that keeps the root there of upload V stored at each binds that
+// one root, x/y/uploads/V/, to both. The first upload in order took every
+// key there, and the second's entry closed without them while they stay
+// billed, which errs low. Each key there counts on both entries now.
+func TestUploadOwners_ACleanedRootTwoUploadsShareCountsOnBoth(t *testing.T) {
+	const (
+		a = "x/y/uploads/V/files/a.txt"
+		b = "x/y/uploads/V/files/b.txt"
+	)
+	v1, v2 := uploadAt{prefix: "x//y", id: "V"}, uploadAt{prefix: "x/./y", id: "V"}
+	cleaned := bindKeptCleaned([]keptCleaned{{upload: v1, root: "x/y/uploads/V/"}, {upload: v2, root: "x/y/uploads/V/"}}).cleaned
+	after := map[string]listedObject{a: {size: 10, class: "STANDARD"}, b: {size: 20, class: "STANDARD"}}
+	o := newUploadOwners(map[string]bool{"V": true}).withCleaned(wholeCleanedFiles(cleaned, maps.Keys(after)))
+	assert.Equal(t, map[uploadAt]map[string]bool{v1: {a: true, b: true}, v2: {a: true, b: true}}, o.files,
+		"a and b are files of each")
+	left := byUpload(after, o)
+	for _, u := range []uploadAt{v1, v2} {
+		chunk := u.prefix + "/uploads/V/shard-0/chunk-0.tar.zst"
+		before := map[string]listedObject{chunk: {size: 40, class: "STANDARD"}, a: after[a], b: after[b]}
+		d, ok := accrualDeletionOf("b", u, cost.CloseScuttle, before, left[u], map[string]bool{chunk: true}, o.files[u])
+		require.True(t, ok, "%v's chunk is deleted", u)
+		assert.False(t, d.Whole, "%v's entry isn't closed whole: a and b are stored", u)
+		got := d.Classes["STANDARD"]
+		assert.Equal(t, []int64{30, 2}, []int64{got.RemainingBytes, got.RemainingObjects}, "%v's entry stays open on both", u)
+	}
+}
+
+// TestUploadOwners_ADeletionsCleanedFilesAreAllItsOwn pins the #2804
+// review, round 3. Rounds 1 and 2 applied their rule of nested roots to the
+// files a delete or a prune counts under the prefix cleaned (cleanedFilesOf)
+// too, and took one an upload's manifest records from it for another's
+// whose root is nested in its own, so the upload's set wasn't all of its
+// files, as #2110 counts them, all or none. Those are each upload's own, as
+// before: no rule of roots applies to them.
+func TestUploadOwners_ADeletionsCleanedFilesAreAllItsOwn(t *testing.T) {
+	const (
+		a = "x/y/uploads/V/files/a.txt"
+		n = "x/y/uploads/V/files/uploads/W/files/n.txt"
+	)
+	v, w := uploadAt{prefix: "x//y", id: "V"}, uploadAt{prefix: "x//y/uploads/V/files", id: "W"}
+	cleaned := map[uploadAt]cleanedFiles{
+		v: {root: "x/y/uploads/V/", at: uploadAt{prefix: "x/y", id: "V"}, files: map[string]bool{a: true, n: true}},
+		w: {root: "x/y/uploads/V/files/uploads/W/", at: uploadAt{prefix: "x/y/uploads/V/files", id: "W"}, files: map[string]bool{n: true}},
+	}
+	for range 50 {
+		o := newUploadOwners(map[string]bool{"V": true, "W": true}).withCleaned(cleaned)
+		require.Equal(t, map[uploadAt]map[string]bool{v: {a: true, n: true}, w: {n: true}}, o.files,
+			"each upload's files are all those it counts")
+	}
+}
+
+// TestWholeCleanedFiles_VisitsEachKeyOnce pins the #2804 review, round 2,
+// finding 2. withCleaned took the files of each upload bound whole from
+// every key of every listing of the record, r.before's too, which holds
+// none under a root under the prefix cleaned: a scan of all of them for each
+// upload, 500 uploads of a scuttle over 2 million keys some 1e9 prefix
+// checks. wholeCleanedFiles walks the record's keys once, finding each key's
+// roots by its own "/"-ended prefixes. Round 3: it fills each binding's
+// files, which every reader of them sees, and a key under two roots is a
+// file of both uploads, W's f.txt of V00's too.
+func TestWholeCleanedFiles_VisitsEachKeyOnce(t *testing.T) {
 	var kept []keptCleaned
 	tracked := map[string]bool{}
 	for i := range 20 {
@@ -324,9 +389,10 @@ func TestUploadOwners_WithCleanedVisitsEachKeyOnce(t *testing.T) {
 	tracked["W"] = true
 	cleaned := bindKeptCleaned(kept).cleaned
 
+	const nested = "x/y/uploads/V00/x/uploads/W/f.txt"
 	var keys []string
-	want := map[uploadAt]map[string]bool{w: {"x/y/uploads/V00/x/uploads/W/f.txt": true}}
-	keys = append(keys, "x/y/uploads/V00/x/uploads/W/f.txt", "x//y/uploads/V00/manifest.json.gz", "elsewhere/a.txt")
+	want := map[uploadAt]map[string]bool{w: {nested: true}}
+	keys = append(keys, nested, "x//y/uploads/V00/manifest.json.gz", "elsewhere/a.txt")
 	for _, k := range kept[:20] {
 		want[k.upload] = map[string]bool{}
 		for j := range 5 {
@@ -335,6 +401,7 @@ func TestUploadOwners_WithCleanedVisitsEachKeyOnce(t *testing.T) {
 			want[k.upload][key] = true
 		}
 	}
+	want[kept[0].upload][nested] = true
 	visits := 0
 	seq := func(yield func(string) bool) {
 		for _, k := range keys {
@@ -344,7 +411,15 @@ func TestUploadOwners_WithCleanedVisitsEachKeyOnce(t *testing.T) {
 			}
 		}
 	}
-	o := newUploadOwners(tracked).withCleaned(cleaned, seq)
+	filled := wholeCleanedFiles(cleaned, seq)
 	assert.Equal(t, len(keys), visits, "each key is visited once, not once for each upload bound whole")
-	assert.Equal(t, want, o.files, "and each upload's files are those under its root, the innermost's")
+	got := map[uploadAt]map[string]bool{}
+	for u, c := range filled {
+		got[u] = c.files
+	}
+	assert.Equal(t, want, got, "each upload's files are those under its root")
+	for _, c := range cleaned {
+		assert.Nil(t, c.files, "and the binding it is given is left as it is")
+	}
+	assert.Equal(t, want, newUploadOwners(tracked).withCleaned(filled).files, "as the record's owners take them")
 }
