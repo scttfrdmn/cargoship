@@ -21,6 +21,7 @@ func TestPruneDataKeys(t *testing.T) {
 		name    string
 		vals    []string
 		keys    []string
+		aliases []string
 		none    bool
 		refused string
 	}{
@@ -28,7 +29,11 @@ func TestPruneDataKeys(t *testing.T) {
 		{name: "none", vals: []string{"none"}, none: true},
 		{name: "a comma list of both", vals: []string{arn + ", none," + id}, keys: []string{arn, id}, none: true},
 		{name: "repeated", vals: []string{"none", arn}, keys: []string{arn}, none: true},
-		{name: "an alias", vals: []string{"alias/cargoship-test-2657"}, refused: "or none for data under no KMS key"},
+		// The #2657 review, round 2: an alias, as a manifest records one,
+		// which vouches for that alias as recorded.
+		{name: "an alias", vals: []string{"alias/cargoship-test-2657, " + arn}, keys: []string{arn},
+			aliases: []string{"alias/cargoship-test-2657"}},
+		{name: "alias/ alone", vals: []string{"alias/"}, refused: "or none for data under no KMS key"},
 		{name: "None, in any case", vals: []string{"None"}, none: true},
 		{name: "a name with a colon", vals: []string{"arn:cargoship-test"}, refused: "doesn't name one KMS key"},
 	} {
@@ -47,6 +52,7 @@ func TestPruneDataKeys(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.keys, []string(k.keys))
+			assert.Equal(t, tc.aliases, k.aliases)
 			assert.Equal(t, tc.none, k.none)
 		})
 	}
@@ -77,9 +83,20 @@ func TestKeptChainOf(t *testing.T) {
 	c = keptChainOf([]manifest.VersionDataKey{kms("v3", "p/uploads/v3/a", k2),
 		{ID: "v2", Object: "p/uploads/v2/a", Err: over}}, byID)
 	require.NotNil(t, c.unshown, "the key of v2's data can't be seen")
-	assert.Equal(t, unshownVersion{id: "v2", key: k1, why: "its data was stored over since its manifest"}, *c.unshown)
+	assert.Equal(t, unshownVersion{id: "v2", key: k1, why: "its data was stored over since its manifest", arn: k1},
+		*c.unshown)
 	assert.False(t, c.shows(k1), "a key only recorded shows nothing")
 	assert.True(t, c.vouched(pruneDataKeys{keys: manifestKeys{k1}}), "the operator's word for the recorded key")
+
+	// The #2657 review, round 2: a recorded alias is vouched for by the key
+	// it points at now, once resolved, or by the alias itself as recorded.
+	const alias = "alias/cargoship-test-2657"
+	c.unshown.key, c.unshown.arn = alias, ""
+	assert.False(t, c.vouched(pruneDataKeys{keys: manifestKeys{k1}}), "an alias not resolved names no key")
+	assert.True(t, c.vouched(pruneDataKeys{aliases: []string{alias}}), "the alias, as recorded")
+	assert.False(t, c.vouched(pruneDataKeys{aliases: []string{alias + "-other"}}), "another alias")
+	c.unshown.arn = k1
+	assert.True(t, c.vouched(pruneDataKeys{keys: manifestKeys{k1}}), "the key the alias points at now")
 
 	failed := errors.New("HEAD: 503 Service Unavailable")
 	c = keptChainOf([]manifest.VersionDataKey{{ID: "v3", Object: "p/uploads/v3/a", Err: failed}}, byID)

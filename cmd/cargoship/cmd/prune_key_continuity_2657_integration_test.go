@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -244,7 +245,13 @@ func deniesDataHead2657(t *testing.T, prefix string, ids ...string) *atomic.Int3
 func failsDataHead2657(t *testing.T, prefix string, status int, ids ...string) *atomic.Int32 {
 	t.Helper()
 	var n atomic.Int32
-	raceProxy(t, &raceStep{every: true, status: status, match: func(r *http.Request) bool {
+	raceProxy(t, dataHeadStep2657(prefix, status, &n, ids...))
+	return &n
+}
+
+// dataHeadStep2657 is the step of failsDataHead2657, counted in n.
+func dataHeadStep2657(prefix string, status int, n *atomic.Int32, ids ...string) *raceStep {
+	return &raceStep{every: true, status: status, match: func(r *http.Request) bool {
 		if r.Method != http.MethodHead || strings.Contains(r.URL.Path, "/"+manifest.ManifestFileNameGZ) {
 			return false
 		}
@@ -255,8 +262,63 @@ func failsDataHead2657(t *testing.T, prefix string, status int, ids ...string) *
 			}
 		}
 		return false
-	}})
+	}}
+}
+
+// deniesDataHeadAndDescribe2657 is deniesDataHead2657, and with describe
+// false, denies every kms:DescribeKey too, as KMS answers a role without it.
+func deniesDataHeadAndDescribe2657(t *testing.T, prefix string, describe bool, ids ...string) *atomic.Int32 {
+	t.Helper()
+	var n atomic.Int32
+	steps := []*raceStep{dataHeadStep2657(prefix, http.StatusForbidden, &n, ids...)}
+	if !describe {
+		steps = append(steps, &raceStep{every: true,
+			match: func(r *http.Request) bool { return r.Header.Get("X-Amz-Target") == "TrentService.DescribeKey" },
+			serve: func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+				w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprint(w, `{"__type":"AccessDeniedException","message":"cargoship-test 2657: not `+
+					`authorized to perform kms:DescribeKey"}`)
+			}})
+	}
+	raceProxy(t, steps...)
 	return &n
+}
+
+// aliasedDataset2657 stores a dataset under prefix whose versions record
+// alias, a new alias of key, as sync --kms-key-id records the key as typed:
+// v1, then v2 full over it (sync --force), each file changed, so v2 names
+// none of v1's data, which a prune of v1 deletes. With byARN, v2 is stored
+// naming key by its ARN, as S3 reports the key of data stored under an
+// alias, which the emulator doesn't: it reports the alias as given.
+func (e *uploadEmulator) aliasedDataset2657(t *testing.T, prefix, key string, byARN bool) (alias string, v1,
+	v2 *manifest.Manifest) {
+	t.Helper()
+	alias = fmt.Sprintf("alias/cargoship-test-2657-%d", time.Now().UnixNano())
+	_, err := e.kms.CreateAlias(context.Background(), &kms.CreateAliasInput{AliasName: aws.String(alias),
+		TargetKeyId: aws.String(key)})
+	require.NoError(t, err)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"})
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", alias))
+	touchFile(t, src, "a.txt", "cargoship-test 2657 a, changed\n", time.Now().Add(-time.Hour))
+	touchFile(t, src, "b.txt", "cargoship-test 2657 b, changed\n", time.Now().Add(-time.Hour))
+	v2Key := alias
+	if byARN {
+		v2Key = key
+	}
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", v2Key, "--force"))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 2)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	require.Empty(t, ms[1].PreviousManifestID, "sync --force writes a full version")
+	for i, m := range ms {
+		require.NotNil(t, m.Encryption)
+		require.Equal(t, []string{alias, v2Key}[i], m.Encryption.DataKMSKeyID, "sync records the key as typed")
+	}
+	for _, k := range manifest.OwnObjectKeys(ms[1], prefix) {
+		require.NotContains(t, manifest.OwnObjectKeys(ms[0], prefix), k, "v2 names none of v1's data")
+	}
+	return alias, ms[0], ms[1]
 }
 
 // TestPrune_ARefusedHEADOfRemovedDataTakesItsRecordedKey pins what #2657
@@ -467,5 +529,92 @@ func TestPrune_DataItKeepsDoesNotRefuseIt(t *testing.T) {
 	stored := e.keys(t, prefix)
 	for _, k := range data {
 		assert.Contains(t, stored, k, "v1's data, which compacted v2 names, is kept")
+	}
+}
+
+// TestPrune_ARemovedVersionsRecordedAliasIsResolved pins the #2657 review,
+// round 2, finding 2: sync --kms-key-id alias/x records the alias as typed,
+// and where S3 refused a HEAD of a removed version's data, that alias was
+// compared with the key ARN the kept chain shows (v2, stored naming the ARN
+// here, as the emulator reports an alias as given), which SameKey never
+// matches, so a dataset with no change of key was refused. The alias is
+// resolved now, by kms:DescribeKey, once a run. Where that is denied, the
+// refusal names the alias and the permission, and --trust-manifest-key
+// naming the alias as recorded lets the prune go on.
+func TestPrune_ARemovedVersionsRecordedAliasIsResolved(t *testing.T) {
+	for _, describe := range []bool{true, false} {
+		t.Run(fmt.Sprintf("kms:DescribeKey allowed %v", describe), func(t *testing.T) {
+			e := newUploadEmulator(t) // KMS: skips without the emulator
+			key := e.newKey(t)
+			prefix := fmt.Sprintf("removed-alias-2657-%v", describe)
+			alias, v1, v2 := e.aliasedDataset2657(t, prefix, key, true)
+			denied := deniesDataHeadAndDescribe2657(t, prefix, describe, v1.UploadID)
+
+			out, err := e.prune2614(t, prefix, v2.DatasetID)
+			t.Log(out)
+			if describe {
+				require.NoError(t, err, out)
+				assert.Contains(t, out, "Pruned 1 version(s)")
+				assert.Positive(t, denied.Load(), "the HEAD was refused")
+				assert.Equal(t, []string{v2.UploadID}, versionsUnder(t, e, prefix))
+				return
+			}
+			require.Error(t, err, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.ErrorContains(t, err, "is under KMS key "+alias+", as its manifest records (S3 refused a HEAD of its data)")
+			assert.ErrorContains(t, err, "granting kms:DescribeKey on it lets prune compare it")
+			assert.ErrorContains(t, err, "pass --trust-manifest-key "+alias)
+			both := []string{v1.UploadID, v2.UploadID}
+			slices.Sort(both)
+			assert.Equal(t, both, versionsUnder(t, e, prefix), "nothing is deleted")
+
+			out, err = e.prune2614(t, prefix, v2.DatasetID, "--trust-manifest-key", alias)
+			t.Log(out)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Pruned 1 version(s)")
+			assert.Equal(t, []string{v2.UploadID}, versionsUnder(t, e, prefix))
+		})
+	}
+}
+
+// TestPrune_AKeptVersionsRecordedAliasCanBeVouchedFor pins the #2657
+// review, round 2, finding 1: where S3 refused a HEAD of a kept version's
+// data, whose manifest records alias/x, the refusal said to pass
+// --trust-manifest-key alias/x, which the flag refused, as it named no one
+// key, and the key ARN it points at vouched for nothing, as SameKey never
+// matches an alias: the prune could never run. The alias is resolved now,
+// by kms:DescribeKey, and the refusal names the key, which vouches. Where
+// that is denied, it names the alias, which the flag takes as recorded.
+func TestPrune_AKeptVersionsRecordedAliasCanBeVouchedFor(t *testing.T) {
+	for _, describe := range []bool{true, false} {
+		t.Run(fmt.Sprintf("kms:DescribeKey allowed %v", describe), func(t *testing.T) {
+			e := newUploadEmulator(t) // KMS: skips without the emulator
+			key := e.newKey(t)
+			prefix := fmt.Sprintf("kept-alias-2657-%v", describe)
+			alias, v1, v2 := e.aliasedDataset2657(t, prefix, key, false)
+			denied := deniesDataHeadAndDescribe2657(t, prefix, describe, v1.UploadID, v2.UploadID)
+			before := e.keys(t, prefix)
+
+			out, err := e.prune2614(t, prefix, v2.DatasetID, "--dry-run")
+			t.Log(out)
+			require.Error(t, err, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.ErrorContains(t, err, "Kept version "+v2.UploadID+"'s data can't be seen (S3 refused a HEAD of its "+
+				"data), and its manifest records it under KMS key "+alias)
+			vouch := key
+			if !describe {
+				vouch = alias
+				assert.ErrorContains(t, err, "granting kms:DescribeKey on it")
+			}
+			assert.ErrorContains(t, err, "pass --trust-manifest-key "+vouch)
+			assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+			assert.Positive(t, denied.Load(), "the HEAD was refused")
+
+			out, err = e.prune2614(t, prefix, v2.DatasetID, "--trust-manifest-key", vouch)
+			t.Log(out)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Pruned 1 version(s)")
+			assert.Equal(t, []string{v2.UploadID}, versionsUnder(t, e, prefix))
+		})
 	}
 }

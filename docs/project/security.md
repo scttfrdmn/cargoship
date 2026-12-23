@@ -757,7 +757,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   its manifest, the key its manifest records is taken. Where that is so of a
   kept version's data, the key its manifest records is only its writer's
   word, so prune refuses unless `--trust-manifest-key` names it, or `none` for
-  one that records none. A HEAD of a removed version's data that fails
+  one that records none. A key a manifest records by an alias, as
+  `sync --kms-key-id` records one as typed, is compared by the key the alias
+  points at now, which prune asks of `kms:DescribeKey`, once a run, only where
+  it takes a manifest's record, as above. That permission is optional: without it, the alias matches
+  only itself, and `--trust-manifest-key` naming the alias exactly as recorded
+  vouches for the alias as the manifest records it, not for the key it points
+  at today. A HEAD of a removed version's data that fails
   otherwise is the run's error. **A dataset whose data isn't under a KMS key
   stays the [#1505](https://github.com/scttfrdmn/cargoship/issues/1505) gap,
   and so does one none of whose manifests records a key**, as one stored

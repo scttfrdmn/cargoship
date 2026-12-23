@@ -40,6 +40,52 @@ type pruneKeys struct {
 	def, defDesc string
 	defErr       error
 	resolved     map[string]resolvedKey
+	// recorded holds each alias a manifest records its data under, as
+	// resolved for keyContinuity (recordedKeyOf), once a run.
+	recorded map[string]recordedAlias
+}
+
+// recordedAlias is what an alias a manifest records its data under
+// (data_kms_key_id) names, as kms:DescribeKey reports it: arn, the key it
+// points at now, or why it can't be told, when arn is "".
+type recordedAlias struct {
+	arn string
+	why error
+}
+
+// recordedKeyOf returns the key key names, as a manifest records its data
+// under it (data_kms_key_id), for keyContinuity to compare where S3 refused
+// a HEAD of that data (the #2657 review, round 2): key itself when it names
+// one key, or is "", with no request; and for an alias, as sync
+// --kms-key-id records one as typed, the ARN of the key it points at now,
+// as kms:DescribeKey reports it, once a run. why is why it can't be told,
+// a refusal of the request or any other failure of it, when arn is "":
+// the alias then matches only itself, as recorded or as
+// --trust-manifest-key names it. No data key is generated under it: the
+// alias is whoever wrote the manifest's word.
+func (k *pruneKeys) recordedKeyOf(ctx context.Context, key string) (arn string, why error) {
+	if key == "" || encryption.NamesOneKey(key) {
+		return key, nil
+	}
+	if r, ok := k.recorded[key]; ok {
+		return r.arn, r.why
+	}
+	var r recordedAlias
+	if k.kms == nil {
+		r.why = errors.New("no KMS client")
+	} else {
+		out, err := k.kms.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(key)})
+		switch {
+		case err != nil:
+			r.why = err
+		case out.KeyMetadata == nil || !encryption.NamesOneKey(aws.ToString(out.KeyMetadata.Arn)):
+			r.why = errNoKeyARN
+		default:
+			r.arn = aws.ToString(out.KeyMetadata.Arn)
+		}
+	}
+	k.recorded[key] = r
+	return r.arn, r.why
 }
 
 // givenKey is a KMS key the operator names, by name, and from, how the
@@ -73,7 +119,8 @@ func operatorKeys(flag []string, config string) []givenKey {
 // newPruneKeys returns the pruneKeys of a prune of bucket: given are the
 // keys the operator names (operatorKeys), none for none.
 func newPruneKeys(s3Client storedKeyAPI, kmsClient *kms.Client, bucket string, given ...givenKey) *pruneKeys {
-	return &pruneKeys{s3: s3Client, kms: kmsClient, bucket: bucket, given: given, resolved: map[string]resolvedKey{}}
+	return &pruneKeys{s3: s3Client, kms: kmsClient, bucket: bucket, given: given, resolved: map[string]resolvedKey{},
+		recorded: map[string]recordedAlias{}}
 }
 
 // vouches reports whether key, the KMS key S3 reports an object stored

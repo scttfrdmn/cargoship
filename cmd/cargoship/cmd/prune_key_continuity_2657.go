@@ -70,6 +70,12 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 		// unshown says why the data's key can't be seen, which is then
 		// the one its manifest records (recordedKey); "" when it is seen.
 		unshown string
+		// alias is the alias the manifest records, when it records one
+		// (the #2657 review, round 2): enc is under the key it names
+		// now, or under the alias, as recorded, when unresolved says why
+		// that can't be told (pruneKeys.recordedKeyOf).
+		alias      string
+		unresolved error
 	}
 	// The chains the prune keeps, by the newest version of each, and every
 	// version in one: a version another kept version builds on is in that
@@ -131,6 +137,11 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 	shown := false
 	for _, m := range heads {
 		c := keptChainOf(t.judged[m.UploadID].g.DataKeys(ctx), byID)
+		if u := c.unshown; u != nil && u.key != "" {
+			// Round 2, finding 1: a recorded alias, compared and named
+			// by the key it points at now.
+			u.arn, u.unresolved = t.keys.recordedKeyOf(ctx, u.key)
+		}
 		if c.unkeyed || c.vouched(trusted) {
 			continue
 		}
@@ -171,9 +182,21 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 		case !d.Found:
 			continue
 		}
-		if enc.KMS() && enc.KMSKeyID != "" {
-			removed = append(removed, keyed{id: m.UploadID, object: object, enc: enc, unshown: unshown})
+		if !enc.KMS() || enc.KMSKeyID == "" {
+			continue
 		}
+		r := keyed{id: m.UploadID, object: object, enc: enc, unshown: unshown}
+		if unshown != "" && !encryption.NamesOneKey(enc.KMSKeyID) {
+			// Round 2, finding 2: an alias, as sync --kms-key-id records
+			// one as typed, compared by the key it points at now. SameKey
+			// never matches an alias with the key ARN S3 reports.
+			var arn string
+			r.alias = enc.KMSKeyID
+			if arn, r.unresolved = t.keys.recordedKeyOf(ctx, r.alias); arn != "" {
+				r.enc.KMSKeyID = arn
+			}
+		}
+		removed = append(removed, r)
 	}
 	if len(removed) == 0 {
 		return nil
@@ -187,8 +210,10 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 		count := map[int]int{}
 		for _, r := range removed {
 			// A key only recorded shows nothing, the same as the removed
-			// data's included.
-			if c.shows(r.enc.KMSKeyID) {
+			// data's included. An alias that can't be resolved can't be
+			// compared with the keys the chain shows: --trust-manifest-key
+			// naming it as recorded takes it as one of them (round 2).
+			if c.shows(r.enc.KMSKeyID) || r.unresolved != nil && len(c.shown) > 0 && trusted.namesAlias(r.alias) {
 				continue
 			}
 			i := slices.IndexFunc(others, func(o keyed) bool { return encryption.SameKey(o.enc.KMSKeyID, r.enc.KMSKeyID) })
@@ -209,13 +234,20 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 		kept := keptData{id: m.UploadID}
 		switch {
 		case c.unshown != nil:
-			kept.id, kept.key, kept.unshown = c.unshown.id, c.unshown.key, c.unshown.why
+			u := c.unshown
+			kept.id, kept.key, kept.unshown, kept.unresolved = u.id, u.key, u.why, u.unresolved
+			if u.key != "" && !encryption.NamesOneKey(u.key) {
+				kept.alias = u.key
+				if u.arn != "" {
+					kept.key = u.arn
+				}
+			}
 		case len(c.shown) > 0:
 			kept.key, kept.object, kept.also = c.shown[0].key, c.shown[0].object, c.shown[1:]
 		}
 		for i, r := range others {
 			refusals = append(refusals, keyContinuityRefusal(t.judge.bucket, kept, keptData{id: r.id, object: r.object,
-				key: r.enc.KMSKeyID, unshown: r.unshown}, count[i]-1))
+				key: r.enc.KMSKeyID, unshown: r.unshown, alias: r.alias, unresolved: r.unresolved}, count[i]-1))
 		}
 	}
 	if len(refusals) == 0 {
@@ -258,6 +290,12 @@ type keptData struct {
 	// also are the other keys a kept chain's data is found under, older
 	// versions' (the #2657 review, round 1, finding 1).
 	also []keyedObject
+	// alias is the alias the manifest records, when key is the one it
+	// records and it records one (the #2657 review, round 2): key is then
+	// the key it points at now, or the alias itself when unresolved says
+	// why that can't be told (pruneKeys.recordedKeyOf).
+	alias      string
+	unresolved error
 }
 
 // keyedObject is a KMS key and the first data object found under it.
@@ -280,9 +318,14 @@ type keptChain struct {
 }
 
 // unshownVersion is a version whose data's key can't be seen: id, the
-// version, key, the KMS key its manifest records, "" for none, and why.
+// version, key, the KMS key its manifest records, "" for none, and why;
+// and arn, the key that names (key itself when it names one key, and for an
+// alias, as sync --kms-key-id records one, the key it points at now, "" when
+// unresolved says why that can't be told: the #2657 review, round 2).
 type unshownVersion struct {
 	id, key, why string
+	arn          string
+	unresolved   error
 }
 
 // keptChainOf returns the keptChain of the DataKeys of a chain, whose
@@ -298,6 +341,9 @@ func keptChainOf(keys []manifest.VersionDataKey, byID map[string]*manifest.Manif
 					rec = recordedKey(m)
 				}
 				c.unshown = &unshownVersion{id: d.ID, key: rec.KMSKeyID, why: unshownWhy(d.Err)}
+				if encryption.NamesOneKey(rec.KMSKeyID) {
+					c.unshown.arn = rec.KMSKeyID
+				}
 			}
 		case d.Err != nil:
 			if c.failed == nil {
@@ -322,7 +368,9 @@ func (c keptChain) shows(key string) bool {
 // vouched reports whether trusted, --trust-manifest-key, vouches for c: it
 // names a key c's data is found under, or, where c's data's key can't be
 // seen, the key its manifest records, or none for one that records none or
-// a chain that shows no key.
+// a chain that shows no key. A recorded alias is vouched for by the key it
+// points at now (unshownVersion.arn), or by the alias itself, as recorded
+// (the #2657 review, round 2).
 func (c keptChain) vouched(trusted pruneDataKeys) bool {
 	named := func(key string) bool {
 		return slices.ContainsFunc(trusted.keys, func(k string) bool { return encryption.SameKey(k, key) })
@@ -330,8 +378,10 @@ func (c keptChain) vouched(trusted pruneDataKeys) bool {
 	switch {
 	case slices.ContainsFunc(c.shown, func(k keyedObject) bool { return named(k.key) }):
 		return true
+	case c.unshown != nil && c.unshown.key == "":
+		return trusted.none
 	case c.unshown != nil:
-		return c.unshown.key == "" && trusted.none || c.unshown.key != "" && named(c.unshown.key)
+		return trusted.namesAlias(c.unshown.key) || c.unshown.arn != "" && named(c.unshown.arn)
 	}
 	return len(c.shown) == 0 && c.failed == nil && trusted.none
 }
@@ -360,7 +410,12 @@ func unshownWhy(err error) string {
 func keyContinuityRefusal(bucket string, kept, removed keptData, more int) string {
 	removedAt := fmt.Sprintf("the data of version %s, which prune removes, is under KMS key %s (s3://%s/%s)",
 		removed.id, removed.key, bucket, removed.object)
-	if removed.unshown != "" {
+	switch {
+	case removed.unshown != "" && removed.alias != "" && removed.unresolved == nil:
+		removedAt = fmt.Sprintf("the data of version %s, which prune removes, is under KMS key %s, as its manifest "+
+			"records it by the alias %s, which names that key now (%s)", removed.id, removed.key, removed.alias,
+			removed.unshown)
+	case removed.unshown != "":
 		removedAt = fmt.Sprintf("the data of version %s, which prune removes, is under KMS key %s, as its manifest "+
 			"records (%s)", removed.id, removed.key, removed.unshown)
 	}
@@ -371,15 +426,22 @@ func keyContinuityRefusal(bucket string, kept, removed keptData, more int) strin
 		"a compaction it writes is stored as the kept chain was, and a later run judges the versions it keeps again"
 	switch {
 	case kept.unshown != "":
-		recorded, flag := "no KMS key", "none"
-		if kept.key != "" {
+		recorded, flag, resolve := "no KMS key", "none", ""
+		switch {
+		case kept.alias != "" && kept.unresolved == nil:
+			recorded, flag = fmt.Sprintf("KMS key %s (now %s)", kept.alias, kept.key), shellArg(kept.key)
+		case kept.alias != "":
+			recorded, flag = "KMS key "+kept.alias, shellArg(kept.alias)
+			resolve = aliasUnresolved(kept.alias, kept.unresolved, "name the key it points at") +
+				fmt.Sprintf(" --trust-manifest-key %s vouches for the alias %s.", flag, asRecorded)
+		case kept.key != "":
 			recorded, flag = "KMS key "+kept.key, shellArg(kept.key)
 		}
 		return fmt.Sprintf("Kept version %s's data can't be seen (%s), and its manifest records it under %s, which "+
 			"whoever stored that manifest chose, as a planted version's is; %s. If version %s is genuine, pass "+
 			"--trust-manifest-key %s, which vouches that the versions this prune keeps store their data under %s, "+
 			"or let prune HEAD that data (s3:GetObject on it). %s. If it isn't, find out who stored it before you "+
-			"prune.", kept.id, kept.unshown, recorded, removedAt, kept.id, flag, recorded, vouch)
+			"prune.%s", kept.id, kept.unshown, recorded, removedAt, kept.id, flag, recorded, vouch, resolve)
 	case kept.key == "":
 		return fmt.Sprintf("Kept version %s shows no KMS key, as none of the data its chain decides is found under "+
 			"one, and %s. If version %s is genuine, as after moving the dataset's data out of KMS (a full version "+
@@ -391,11 +453,28 @@ func keyContinuityRefusal(bucket string, kept, removed keptData, more int) strin
 	for _, k := range kept.also {
 		also += fmt.Sprintf(", and that of a version it builds on under %s (s3://%s/%s)", k.key, bucket, k.object)
 	}
+	resolve := ""
+	if removed.unresolved != nil {
+		resolve = aliasUnresolved(removed.alias, removed.unresolved, "compare it with the keys the kept versions show "+
+			"itself") + fmt.Sprintf(" If it names the kept versions' key, pass --trust-manifest-key %s instead, which "+
+			"vouches for the alias %s.", shellArg(removed.alias), asRecorded)
+	}
 	return fmt.Sprintf("Kept version %s's data is under KMS key %s (s3://%s/%s)%s, and %s. If %s is the dataset's key, "+
 		"as after a key rotation (sync --force --kms-key-id naming a new key), pass --trust-manifest-key %s, which vouches "+
-		"that it is. %s. If it isn't, find out who stored version %s before you prune.", kept.id, kept.key, bucket,
-		kept.object, also, removedAt, kept.key, shellArg(kept.key), vouch, kept.id)
+		"that it is. %s. If it isn't, find out who stored version %s before you prune.%s", kept.id, kept.key, bucket,
+		kept.object, also, removedAt, kept.key, shellArg(kept.key), vouch, kept.id, resolve)
 }
+
+// aliasUnresolved says that alias, which a manifest records its data under,
+// can't be resolved, for why (pruneKeys.recordedKeyOf), and that granting
+// kms:DescribeKey on it lets prune do what (the #2657 review, round 2).
+func aliasUnresolved(alias string, why error, what string) string {
+	return fmt.Sprintf(" The alias %s can't be resolved (kms:DescribeKey on it: %v): granting kms:DescribeKey on it "+
+		"lets prune %s.", alias, why, what)
+}
+
+// asRecorded is what --trust-manifest-key naming an alias vouches for.
+const asRecorded = "as the manifest records it, not for the key it points at today"
 
 // pruneDataKeys is dataset prune's --trust-manifest-key (#2657): keys, the
 // KMS keys a chain it keeps may show its data under, each named by its key
@@ -406,37 +485,52 @@ func keyContinuityRefusal(bucket string, kept, removed keptData, more int) strin
 type pruneDataKeys struct {
 	keys manifestKeys
 	none bool
+	// aliases are the aliases it names, each "alias/" and a name (the #2657
+	// review, round 2): one vouches for an alias a manifest records its data
+	// under, as recorded, not for the key it points at today, which a prune
+	// resolves only by kms:DescribeKey (pruneKeys.recordedKeyOf).
+	aliases []string
 }
 
-// String joins the keys, and "none".
+// String joins the keys, the aliases, and "none".
 func (k *pruneDataKeys) String() string {
-	vals := slices.Clone([]string(k.keys))
+	vals := slices.Concat([]string(k.keys), k.aliases)
 	if k.none {
 		vals = append(vals, "none")
 	}
 	return strings.Join(vals, ",")
 }
 
-// Type names the value in help.
-func (k *pruneDataKeys) Type() string { return "key-arn|none" }
+// namesAlias reports whether k names alias, an alias a manifest records,
+// exactly as recorded.
+func (k pruneDataKeys) namesAlias(alias string) bool {
+	return alias != "" && slices.Contains(k.aliases, alias)
+}
 
-// Set adds the keys s lists, separated by commas, and "none"; none when any
-// of them is neither "none" nor names one key.
+// Type names the value in help.
+func (k *pruneDataKeys) Type() string { return "key-arn|alias|none" }
+
+// Set adds the keys s lists, separated by commas, the aliases, and "none";
+// none when any of them is neither "none", nor an alias, nor names one key.
 func (k *pruneDataKeys) Set(s string) error {
-	var keys []string
+	var keys, aliases []string
 	none := false
 	for _, v := range strings.Split(s, ",") {
-		if v = strings.TrimSpace(v); strings.EqualFold(v, "none") {
+		switch v = strings.TrimSpace(v); {
+		case strings.EqualFold(v, "none"):
 			none = true
-			continue
+		case strings.HasPrefix(v, "alias/") && len(v) > len("alias/"):
+			aliases = append(aliases, v)
+		default:
+			keys = append(keys, v)
 		}
-		keys = append(keys, v)
 	}
 	if len(keys) > 0 {
 		if err := k.keys.Set(strings.Join(keys, ",")); err != nil {
-			return fmt.Errorf("%w, or none for data under no KMS key", err)
+			return fmt.Errorf("%w, or the alias a manifest records, or none for data under no KMS key", err)
 		}
 	}
 	k.none = k.none || none
+	k.aliases = append(k.aliases, aliases...)
 	return nil
 }

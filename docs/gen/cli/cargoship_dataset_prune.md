@@ -195,6 +195,12 @@ removed version's manifest records is taken. Where that is so of a kept
 version's data, which key it is under can't be seen, and the key its
 manifest records is its writer's word: prune refuses unless
 --trust-manifest-key names that key, or none for one that records none. A
+key a manifest records by an alias, as sync --kms-key-id records one as
+typed, is compared by the key the alias points at now, which prune asks of
+kms:DescribeKey, once a run, only where it takes a manifest's record, as
+above. That permission is optional: without it, the alias matches only itself, and
+--trust-manifest-key naming the alias exactly as recorded vouches for the
+alias as the manifest records it, not for the key it points at today. A
 HEAD of a removed version's data that fails otherwise is the run's error. A
 dataset none of whose manifests records a KMS key, and whose kept chains
 show none, is pruned as before, with no HEAD of the data it removes: so is
@@ -337,19 +343,19 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
 ### Options
 
 ```
-      --accept-unresolved                 Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which balance --repair refuses; balance --repair repairs or accepts them in any other version
-      --allow-dropping-files              Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
-      --allow-mixed-roots                 Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
-      --allow-outside-objects             Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys or at the keys a release before #1637 read their chunks at, which prune otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifests are genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, at any depth under the prefix: those are left in place
-      --dataset-id string                 Dataset ID to prune (from 'cargoship dataset list')
-      --dry-run                           Preview what would be pruned without deleting
-      --force                             Skip the confirmation prompt
-  -h, --help                              help for prune
-      --keep-last int                     Keep the newest N versions; delete older ones (required, >= 1)
-      --kms-key-id strings                A KMS key (ID, ARN or alias) the dataset's writers store it under, as sync's --kms-key-id names it; repeatable, or comma-separated, and added to the config file's storage.kms_key_id. Prune stores a compaction as before. Where none of the data it names is under a KMS key, it stores it under the key its manifest is stored under only when that is one of these keys or the bucket's default encryption's, and refuses otherwise, as it refuses the backup of a manifest under a key none of the data is under (#2697). After a change of key, name the new key here, or set storage.kms_key_id to it
-  -r, --region string                     AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --trust-manifest-key key-arn|none   Prune though the versions it keeps show their data under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list), or with none under no KMS key, while data it deletes is under another, as after a key rotation or a move out of KMS, or record it so where S3 refuses a HEAD of their data; without it such a prune is refused, as a version planted at the head may have taken the dataset's place (#2657). It vouches for this run alone, and stores nothing differently
-      --trust-plaintext-manifest          Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
+      --accept-unresolved                       Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which balance --repair refuses; balance --repair repairs or accepts them in any other version
+      --allow-dropping-files                    Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
+      --allow-mixed-roots                       Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
+      --allow-outside-objects                   Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys or at the keys a release before #1637 read their chunks at, which prune otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>. Check the manifests are genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, at any depth under the prefix: those are left in place
+      --dataset-id string                       Dataset ID to prune (from 'cargoship dataset list')
+      --dry-run                                 Preview what would be pruned without deleting
+      --force                                   Skip the confirmation prompt
+  -h, --help                                    help for prune
+      --keep-last int                           Keep the newest N versions; delete older ones (required, >= 1)
+      --kms-key-id strings                      A KMS key (ID, ARN or alias) the dataset's writers store it under, as sync's --kms-key-id names it; repeatable, or comma-separated, and added to the config file's storage.kms_key_id. Prune stores a compaction as before. Where none of the data it names is under a KMS key, it stores it under the key its manifest is stored under only when that is one of these keys or the bucket's default encryption's, and refuses otherwise, as it refuses the backup of a manifest under a key none of the data is under (#2697). After a change of key, name the new key here, or set storage.kms_key_id to it
+  -r, --region string                           AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --trust-manifest-key key-arn|alias|none   Prune though the versions it keeps show their data under this KMS key (a key ARN or key ID, or an alias exactly as a manifest records it, which vouches for the alias as recorded, not for the key it points at today; repeatable, or a comma list), or with none under no KMS key, while data it deletes is under another, as after a key rotation or a move out of KMS, or record it so where S3 refuses a HEAD of their data; without it such a prune is refused, as a version planted at the head may have taken the dataset's place (#2657). It vouches for this run alone, and stores nothing differently
+      --trust-plaintext-manifest                Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
 ```
 
 ### Options inherited from parent commands

@@ -249,6 +249,12 @@ removed version's manifest records is taken. Where that is so of a kept
 version's data, which key it is under can't be seen, and the key its
 manifest records is its writer's word: prune refuses unless
 --trust-manifest-key names that key, or none for one that records none. A
+key a manifest records by an alias, as sync --kms-key-id records one as
+typed, is compared by the key the alias points at now, which prune asks of
+kms:DescribeKey, once a run, only where it takes a manifest's record, as
+above. That permission is optional: without it, the alias matches only itself, and
+--trust-manifest-key naming the alias exactly as recorded vouches for the
+alias as the manifest records it, not for the key it points at today. A
 HEAD of a removed version's data that fails otherwise is the run's error. A
 dataset none of whose manifests records a KMS key, and whose kept chains
 show none, is pruned as before, with no HEAD of the data it removes: so is
@@ -857,8 +863,9 @@ held to the same promise; one built on any other records neither, as before.`,
 			"refuses otherwise, as it refuses the backup of a manifest under a key none of the data is under (#2697). "+
 			"After a change of key, name the new key here, or set storage.kms_key_id to it")
 	cmd.Flags().Var(&trustKeys, "trust-manifest-key",
-		"Prune though the versions it keeps show their data under this KMS key (a key ARN or key ID, not an alias; "+
-			"repeatable, or a comma list), or with none under no KMS key, while data it deletes is under another, as "+
+		"Prune though the versions it keeps show their data under this KMS key (a key ARN or key ID, or an alias "+
+			"exactly as a manifest records it, which vouches for the alias as recorded, not for the key it points at "+
+			"today; repeatable, or a comma list), or with none under no KMS key, while data it deletes is under another, as "+
 			"after a key rotation or a move out of KMS, or record it so where S3 refuses a HEAD of their data; without "+
 			"it such a prune is refused, as a version planted at "+
 			"the head may have taken the dataset's place (#2657). It vouches for this run alone, and stores nothing "+
