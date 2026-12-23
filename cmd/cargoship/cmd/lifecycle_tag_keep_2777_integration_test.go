@@ -201,6 +201,12 @@ func TestTagExisting_KeepsTheFilesOfADirectUploadStillStoringUnderThePrefixClean
 	out, err := e.tagExisting(t, typed, "--allow-outside-objects")
 	t.Log(out)
 	assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, victim)[lifecycle.ChunkTagKey], "the flag tags it:\n%s", out)
+	// The plant names the file at its own key under the prefix as typed too,
+	// where nothing is stored: that alone fails the run, and nothing is kept.
+	require.Error(t, err, "%s", out)
+	assert.Contains(t, out, typed+"/uploads/"+storing+"/files/a.txt: read tags: ")
+	assert.Contains(t, out, "failed:          1\n")
+	assert.NotContains(t, out, "kept:            ")
 }
 
 // TestTagExisting_TagsACompactionsAncestorsOnlyWithTheFlag pins the #2777
