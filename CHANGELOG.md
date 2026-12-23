@@ -88,16 +88,16 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   write in its pruned ancestors' roots, or of one whose pruned ancestors' rooted roots can't be
   listed (#2653); `scuttle` and `ghostship scuttle --purge-data` while a rooted root can't be
   listed, or holds an object no other upload's manifest there names, and `scuttle` while its root
-  under the prefix cleaned can't be listed (#2656, #2713, #2774), where the purge, which has revoked
-  the writer's IAM identity by then, deletes no data; `ghostship scuttle` without `iam:GetUser`,
-  and, without `--purge-data`, of a writer ID whose IAM user is another writer's under another case
-  (#2711); `migrate` past its extraction limits, or with no bytes free at its temp dir (#2736,
-  #2743, #2800); `config --edit` in a directory others can create entries in, or of a file that
-  became a link while you edited it, and `setup` or `config --edit` through a linked
-  `./.cargoship.yaml` (#2709, #2765); an `upload` or `sync` of a source holding only a stopped
-  restore's temporary files (#2660); a run whose `--dvc-auto` or `--generate-dvc-files` step a
-  signal skipped (#2710); and `lifecycle tag-existing` of an object that now needs
-  `--allow-outside-objects` and isn't tagged yet (#2770).
+  under the prefix cleaned can't be listed (#2656, #2713, #2774), where the purge checks before it
+  revokes the writer's IAM identity, and again after, and deletes no data when either check refuses;
+  `ghostship scuttle` without `iam:GetUser`, and, without `--purge-data`, of a writer ID whose IAM
+  user is another writer's under another case (#2711); `migrate` past its extraction limits, or with
+  no bytes free at its temp dir (#2736, #2743, #2800); `config --edit` in a directory others can
+  create entries in, or of a file that became a link while you edited it, and `setup` or `config
+  --edit` through a linked `./.cargoship.yaml` (#2709, #2765); an `upload` or `sync` of a source
+  holding only a stopped restore's temporary files (#2660); a run whose `--dvc-auto` or
+  `--generate-dvc-files` step a signal skipped (#2710); and `lifecycle tag-existing` of an object
+  that now needs `--allow-outside-objects` and isn't tagged yet (#2770).
 - **Exit 130 and 143 on SIGINT and SIGTERM, after cleaning up:** `restore`, `download`, `browse`,
   `restore jobs download` and the shell's `get`, `cat` and `head` (#2619, #2661), and `balance
   --dry-run` (#2641), which the signal killed (a shell reported that as 130 or 143 too); and `fleet
@@ -106,11 +106,11 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   a misplaced file (#2658) or that records no files, shards or chunks (#2698); `restore --file`
   naming one file twice (#2702); and `lifecycle tag-existing` of an object it keeps untagged in a
   root that holds a manifest, such as a direct file under the prefix cleaned (#2770), unless a read
-  it needed to judge the object failed with a throttle or a 5xx, which still exits 1 (#2864). Exit 0
-  where it was 2: an explicit `=false` of a flag that applies only with another (#2708), except
-  `balance`'s new trust flags, which still exit 2. New exit 2s: `config --validate` and `config
-  --show` for exactly the files a command refuses (#2616), and a quoted boolean in the config file,
-  whatever it spells (#2664).
+  it needed to judge the object failed with an error other than a denial or a not-found, such as a
+  throttle or a 5xx, which still exits 1 (#2864). Exit 0 where it was 2: an explicit `=false` of a
+  flag that applies only with another (#2708), except `balance`'s new trust flags, which still exit
+  2 on it. New exit 2s: `config --validate` and `config --show` for exactly the files a command
+  refuses (#2616), and a quoted boolean in the config file, whatever it spells (#2664).
 - **Output:** everything the CLI prints, its log and the error a command exits with escape control
   characters, C1 controls and bidi overrides, on stderr always and on stdout when it is a terminal
   (#2827, #2829, #2779, #2815). Piped or redirected stdout isn't escaped, and the CLI's own styling
@@ -198,9 +198,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   `kept_objects`). An object in no upload's root, or in an upload root that holds no manifest (a
   compacted version's pruned ancestors' chunks, or a rooted or cleaned root's files), needs the new
   `--allow-outside-objects`, where v0.54.0 tagged it with no flag; no flag tags another upload's
-  object. An object a read failed to judge, for a throttle or a 5xx, is kept untagged and fails the
-  run, exit 1, whatever the flags, as v0.54.0 failed it (#2864; `"unjudged": true` in
-  `kept_objects`): run it again once S3 answers.
+  object. An object a read failed to judge, with an error other than a denial or a not-found (a
+  throttle or a 5xx), is kept untagged and fails the run, exit 1, whatever the flags, as v0.54.0
+  failed it (#2864; `"unjudged": true` in `kept_objects`): run it again once S3 answers.
 - **`scuttle` judges a rooted root by what another upload's manifest there names** (#2713, #2755,
   #2696, #2774). For an upload whose manifest records `p` and names nothing under
   `/p/uploads/<id>/`, it refuses while that root holds any object no other upload's manifest there
@@ -364,10 +364,11 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   --keep-last` where an unchecked one builds on the version, since that prune would prune nothing.
 - **`dataset prune` no longer compacts a kept version whose parent only a backup's pin keeps**
   (#2707).
-- **`dataset prune`'s advice for a `.pre-compact.bak` follows the version's manifest** (#2659):
-  mark a backup beside a compaction checked and keep it, and delete one beside a manifest that
-  builds on the version before it. v0.52.0 to v0.54.0 said to copy it elsewhere and delete it,
-  which left a compaction with nothing that says it is one.
+- **`dataset prune`'s advice for a `.pre-compact.bak` follows the version's manifest** (#2659): mark
+  a backup beside a compaction checked and keep it, and delete one beside a manifest that builds on
+  the version before it. v0.52.0 to v0.54.0 said to copy it elsewhere and delete it, which, from
+  this release, leaves a compaction an earlier release stored with nothing that tells `balance` it
+  is one.
 - **A compacted version's compressed size counts its merged chunks** in `list`, `info`, `delete`'s
   plan and `cost upload` (#2679, #2686), so `info`'s "Space Saved" no longer claims a saving that
   isn't there.
@@ -460,9 +461,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   among the keys that "have no effect" (#2628).
 - **Boolean spellings are read alike** (#2618, #2664). `CARGOSHIP_UPLOAD_HISTORY` and
   `cost_control.upload_history_location` take `True`, `yes`, `on`, `false`, `no` and `off` as
-  booleans, where v0.54.0 took them for a relative path, and `false` in the variable turned the
-  history on, at `./false`. A quoted boolean in the config file is refused, exit 2, whatever it
-  spells.
+  booleans, where v0.54.0 took them for a relative path. The variable also takes `0` as off: in
+  v0.54.0, `0` or `false` in it turned the history on, at `./0` or `./false`. A quoted boolean in
+  the config file is refused, exit 2, whatever it spells.
 - **Flag and region lows** (#2708): an explicit `=false` of a flag that applies only with another is
   accepted, except for `balance`'s new trust flags; `--profile`'s CPU profile is written when the
   command fails; a command's own `-v` turns on debug logging; an unquoted number or boolean as
@@ -571,12 +572,13 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   uploads, as it can over plain HTTP, does the sweep remove it.
 - **Correction to v0.52.0's upgrade note on a `.pre-compact.bak` left by an earlier release**
   (#1853, #1905, #2659), which says to copy it elsewhere and delete it if no prune is running. That
-  is right only for a backup beside a manifest that builds on the version before it. A backup beside
-  a compaction, a manifest that records no `previous_manifest_id`, is what marks the version as
-  compacted: once it is gone, `balance` can't tell, for a version whose merged entries are in a
-  layout it doesn't attribute, and can move or delete another upload's data. Run the check this
-  release's `dataset prune` prints on the version's manifest first: keep and mark the backup where
-  it prints `COMPACTION`, delete it only where it prints `BUILDS-ON`, and do neither otherwise.
+  is right only for a backup beside a manifest that builds on the version before it. From this
+  release, a backup beside a compaction, a manifest that records no `previous_manifest_id`, is what
+  marks a compaction an earlier release stored as one to `balance`: once it is gone, `balance` can't
+  tell, for a version whose merged entries are in a layout it doesn't attribute, and can move or
+  delete another upload's data. Run the check this release's `dataset prune` prints on the version's
+  manifest first: keep and mark the backup where it prints `COMPACTION`, delete it only where it
+  prints `BUILDS-ON`, and do neither otherwise.
 - **Correction to v0.52.0's entry "A direct upload stores its files under the prefix as typed"**
   (#2052, #2689), which says the readers and `delete` find the files of the uploads stored before,
   from v0.31.0 on. For a version a `dataset prune` before v0.52.0 compacted, the readers didn't read
