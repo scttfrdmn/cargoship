@@ -227,6 +227,38 @@ func duplicateKeyOfFormat(m *Manifest, f *FileEntry) bool {
 	return strings.HasPrefix(rel, directFilesDir) || !manifestAtLeast(m.Version, 2, 3)
 }
 
+// stateDupKey reports whether f, an entry of m, a view read back from its
+// JSON, may be read in its upload's root as a --enable-dedup duplicate, as
+// the view's state says (FileEntry.dupKey, UnmarshalViewState): what
+// ownDuplicateKey requires of the entry itself, judged without the version
+// that recorded it, which the view doesn't keep but for its prefix,
+// recorded (#2775 review, round 4). f is a duplicate that records 64 hex
+// digits, and its key is a plain path in an upload's root under that
+// prefix as path.Join cleaned it, in files/ or directly in the root, and
+// isn't shaped like a stored object there (storedObjectShaped). A state
+// that marks any other is refused: it would read a chunk, a manifest or a
+// control object, or any object unchecked, as the duplicate's.
+func stateDupKey(m *Manifest, f *FileEntry, recorded entryPrefix) bool {
+	prefix := m.Prefix
+	if recorded.set {
+		prefix = recorded.prefix
+	}
+	c := cleanedPrefix(prefix)
+	if c == "" || f.S3Key == "" || !f.IsDuplicate || len(f.Checksum) != 2*sha256.Size {
+		return false
+	}
+	if _, err := hex.DecodeString(f.Checksum); err != nil {
+		return false
+	}
+	key := strings.TrimLeft(f.S3Key, "/")
+	rest, ok := strings.CutPrefix(key, c+"/"+uploadsDir)
+	if !ok {
+		return false
+	}
+	id, rel, ok := strings.Cut(rest, "/")
+	return ok && IsUploadIDSegment(id) && plainPath(rel) && !storedObjectShaped(c+"/"+uploadsDir+id+"/", key)
+}
+
 // storedObjectShaped reports whether key, in root, an upload's root, is
 // shaped like an object an upload stores of its own rather than a file: a
 // chunk's, under a shard-… directory, or a manifest's or control object's,

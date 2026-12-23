@@ -36,8 +36,58 @@ func TestViewState_ADuplicateReadInItsRootIsReadThereBack(t *testing.T) {
 	}
 	t.Run("a state that marks an entry no duplicate", func(t *testing.T) {
 		m := dedupDirect2745(sum2745)
-		err := UnmarshalViewState(m, []byte(`{"files":[{"index":0,"path":"/src/a.txt","s3_key":"x/y/uploads/u/files/a.txt","dup_key":true}]}`))
+		err := UnmarshalViewState(m, []byte(`{"version":2,"files":[{"index":0,"path":"/src/a.txt","s3_key":"x/y/uploads/u/files/a.txt","dup_key":true}]}`))
 		require.Error(t, err, "a state read the key of an entry that isn't a duplicate in its root")
 		assert.False(t, m.Files[0].dupKey)
 	})
+}
+
+// TestViewState_ADuplicatesBindingIsHeldToWhatBindsIt pins the #2775 review,
+// round 4, 1. A view's state marked a duplicate read in its upload's root
+// (dup_key) on any entry that is a duplicate, so a state saved with the
+// mark on one with no SHA-256, or on a key a chunk, a manifest or a control
+// object is stored at, read that object as the duplicate's. A state that
+// marks one is refused, as ownDuplicateKey refuses the entry itself: it
+// records no 64 hex digits, or its key isn't a plain one in an upload's
+// root under the prefix as path.Join cleaned it, or is shaped like a stored
+// object there. One that binds is set.
+func TestViewState_ADuplicatesBindingIsHeldToWhatBindsIt(t *testing.T) {
+	const root = "x/y/uploads/u/"
+	for _, tc := range []struct {
+		name, key, sum string
+		ok             bool
+	}{
+		{name: "a duplicate that binds", key: root + "files/a.txt", sum: sum2745, ok: true},
+		{name: "one that binds in the v0.31.0 to v0.43.x root", key: root + "a.txt", sum: sum2745, ok: true},
+		{name: "one with no SHA-256", key: root + "files/a.txt"},
+		{name: "one with too few hex digits", key: root + "files/a.txt", sum: sum2745[:40]},
+		{name: "one at the upload's manifest", key: root + "manifest.json.gz", sum: sum2745},
+		{name: "one at a chunk", key: root + "shard-0/chunk-0.tar.zst", sum: sum2745},
+		{name: "one at a partial manifest", key: root + "manifest.partial.json.gz", sum: sum2745},
+		{name: "one in no upload's root", key: "x/y/files/a.txt", sum: sum2745},
+		{name: "one with a .. segment", key: "x/y/uploads/u/v/../files/a.txt", sum: sum2745},
+		{name: "one under the prefix as typed", key: "x//y/uploads/u/files/a.txt", sum: sum2745},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := func() *Manifest {
+				return &Manifest{Version: ManifestVersion, UploadID: "v2", DatasetID: "u", Prefix: "x//y", Bucket: "b",
+					SourcePath: "/src", ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
+						{Path: "/src/b.txt", S3Key: tc.key, Size: 4, IsDuplicate: true, Checksum: tc.sum, DuplicateOfHash: tc.sum}}}
+			}
+			saved := view()
+			saved.merged, saved.Files[0].dupKey = true, true // as a state saved with the mark on it
+			state, err := MarshalViewState(saved)
+			require.NoError(t, err)
+			m := view()
+			err = UnmarshalViewState(m, state)
+			if tc.ok {
+				require.NoError(t, err)
+				assert.True(t, m.Files[0].dupKey)
+				return
+			}
+			require.Error(t, err, "a state bound %s, recording %q, in its upload's root", tc.key, tc.sum)
+			assert.False(t, m.Files[0].dupKey, "and nothing is set")
+			assert.False(t, m.merged)
+		})
+	}
 }

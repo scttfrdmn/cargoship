@@ -143,9 +143,10 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 // data records nothing. It refuses data that doesn't describe m, and then
 // sets nothing: an entry it names that m doesn't hold at that index, with
 // that path and key, entries out of order, a negative depth, a key read as
-// a duplicate's in its upload's root for an entry that isn't a duplicate,
-// or a merged file of no version, or of a root that isn't an upload ID. A merged file
-// is read under the prefix as typed until MarkCachedView judges it.
+// a duplicate's in its upload's root for an entry that can't be one
+// (stateDupKey), or a merged file of no version, or of a root that isn't an
+// upload ID. A merged file is read under the prefix as typed until
+// MarkCachedView judges it.
 func UnmarshalViewState(m *Manifest, data []byte) error {
 	if m == nil {
 		return errors.New("manifest: view state: nil manifest")
@@ -167,9 +168,10 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 				m.Files[fs.Index].Path, m.Files[fs.Index].S3Key, fs.Path, fs.S3Key)
 		case fs.ChainDepth < 0:
 			return fmt.Errorf("manifest: view state: file %d: chain depth %d", fs.Index, fs.ChainDepth)
-		case fs.DupKey && !m.Files[fs.Index].IsDuplicate:
-			return fmt.Errorf("manifest: view state: file %d: read in its upload's root as a duplicate, which it isn't",
-				fs.Index)
+		case fs.DupKey && !stateDupKey(m, &m.Files[fs.Index], fs.RecordedIn.entryPrefix()):
+			// #2775 review, round 4: held to what binds the entry itself.
+			return fmt.Errorf("manifest: view state: file %d: read in its upload's root as a duplicate, which it "+
+				"can't be: no duplicate recording a SHA-256 at a plain key of a file there", fs.Index)
 		case fs.AncestorOf != nil && (fs.AncestorOf.Version == "" || !IsUploadIDSegment(fs.AncestorOf.Root)):
 			return fmt.Errorf("manifest: view state: file %d: a merged file of version %q, of root %q", fs.Index,
 				fs.AncestorOf.Version, fs.AncestorOf.Root)
