@@ -1292,11 +1292,17 @@ stops accruing there:
   as v0.54.0 did, and a root empty when prune listed it isn't counted
   (#2816). An object there that a version prune keeps reads, or that another
   manifest under the prefix names, and the copy a resume kept of such a
-  file, which prune keeps with it, isn't named as `Not deleted:`. It counts
-  on the pruned version's entry all the same, as before: the kept version's
-  entry counts only what that version stored, so the pruned version's entry
-  stays open on it until a prune deletes it with the last version that reads
-  it ([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)). One more
+  file, which prune keeps with it, isn't named as `Not deleted:`. It is
+  counted on a line of its own instead: `Still named: N object(s) (SIZE) in
+  s3://b/x/y/uploads/<id>/ stay, named by upload ...`, with at most three
+  upload IDs, then `+N more`. Before #2783, of such objects, the pruned
+  version's entry counted only what its manifest bound there: the files it
+  records, which it counts as left while a kept version reads them, as the
+  kept version's entry counts only what that version stored
+  ([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)). Since
+  #2783 it counts every object in the root, those another manifest names
+  included, each counted in the output, and stays open on them until they
+  are gone. One more
   residual errs high. Where an upload root below the version's there holds
   another upload's manifest, everything in it, a copy a resume kept there
   among it, counts on the pruned version's entry, as for `delete`. v0.54.0

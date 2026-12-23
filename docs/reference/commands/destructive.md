@@ -152,8 +152,11 @@ same script.
   so a chunked manifest over a direct version's, a direct one recording one
   of its files, or an object stored there once prune had planned closed the
   entry whole while the rest stays billed. An object there that a version
-  prune keeps reads, or the copy a resume kept of one, isn't named as `Not
-  deleted:`, and counts on the pruned version's entry, as before. Where an
+  prune keeps reads or another manifest names, or the copy a resume kept of
+  one, isn't named as `Not deleted:`. It is counted on a `Still named:`
+  line, by the uploads that name it, and counts on the pruned version's
+  entry. Before, that entry counted only those the version's manifest
+  recorded. Where an
   upload root below the version's there holds another upload's manifest,
   what that root holds now counts on the pruned version's entry too, which
   errs high. Once you know it is the other upload's, close the entry by hand

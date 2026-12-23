@@ -286,7 +286,9 @@ func TestPrune_TheCleanedRootIsBoundOnlyWhereThePrunedVersionMayHaveStoredThere(
 // v1 and keeps b.txt, which v2 reads (KeepObjectKeys). #2783 named it as Not
 // deleted, "may be another upload's", which it isn't, so it isn't named as
 // left there, in a dry run or the prune, nor before prune refuses to compact
-// an incremental v2, whose compacted manifest can't name b.txt there.
+// an incremental v2, whose compacted manifest can't name b.txt there. Round
+// 2: it is counted as what v2 names (Still named), as the record counts it
+// on v1's entry.
 //
 // The record counts it left on v1's entry, as it did before #2783 (#1473;
 // #2110, item 1): v2's entry counts what v2 stored, a.txt, and no entry
@@ -347,6 +349,10 @@ func TestPrune_NamesNoFileAKeptVersionReadsAsLeftInThePrunedVersionsCleanedRoot(
 				}
 				assert.NotContains(t, out, "Not deleted:", "%s: v1's root there holds nothing prune leaves but what v2 reads", run)
 				assert.NotContains(t, out, "     - s3://"+e.bucket+"/"+read+"\n", "%s: b.txt isn't named as left there", run)
+				if tc.full || run == "--dry-run" { // an incremental is refused before prune asks
+					assert.Contains(t, out, fmt.Sprintf("   Still named:      1 object(s) (%d B) in s3://%s/%s stay, named by "+
+						"upload %s;", len(files2052["b.txt"]), e.bucket, root, v2), "%s: but as what v2 reads (round 2)", run)
+				}
 			}
 			if !tc.full {
 				assert.Equal(t, []string{root + "files/a.txt", read}, e.keys(t, strings.TrimSuffix(root, "/")), "nothing is deleted")
@@ -363,6 +369,95 @@ func TestPrune_NamesNoFileAKeptVersionReadsAsLeftInThePrunedVersionsCleanedRoot(
 			assert.Len(t, openEntriesOf(t, v1), 1, "and accrues")
 			assert.Empty(t, closesOf(t, v2)[cargoconfig.StorageClassStandard], "nothing of v2's is deleted")
 			assertReconciled(t)
+		})
+	}
+}
+
+// TestPrune_NamesWhatAnotherManifestNamesInThePrunedVersionsCleanedRoot is
+// the #2854 review's round 2. v1, a direct upload before #2052 under x//y,
+// stored its files under x/y/uploads/v1/files/, and v2 stores both again,
+// so `dataset prune --keep-last 1` prunes v1. Anyone who may PutObject
+// under the prefix can then write v2's manifest over, to read v1's a.txt
+// there in place of its own, so prune keeps a.txt (KeepObjectKeys). Round 1
+// left every object a kept version reads, or another manifest names, out of
+// Not deleted, and the record counts it on v1's entry all the same, so such
+// a manifest hid what holds the entry open. Each is counted, by the uploads
+// that name it, on a line of its own, in a dry run and before prune asks.
+//
+// A manifest of another dataset that names a.txt there doesn't name it:
+// the key is read under the prefix as typed, as #2088 review H1 binds a key
+// in another upload's root under the prefix cleaned. So prune deletes it,
+// and closes v1's entry whole, as on main.
+func TestPrune_NamesWhatAnotherManifestNamesInThePrunedVersionsCleanedRoot(t *testing.T) {
+	for i, tc := range []struct {
+		name  string
+		other bool // a manifest of another dataset names a.txt, not v2's
+	}{
+		{name: "the kept version's manifest written over to read it"},
+		{name: "another dataset's manifest", other: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newUploadEmulator(t)
+			deletionStore(t)
+			top := fmt.Sprintf("prune-2854r2-%d-%d", i, time.Now().UnixNano())
+			prefix := top + "//y"
+			src := writeSourceTree(t, files2052)
+			m1, ds := e.twoVersions2783(t, src, prefix, "--force-direct-upload", func(id string) {
+				e.asBeforeTheFix2052(t, prefix, id)
+			})
+			v1 := m1.UploadID
+			root := manifest.UploadKey(top+"/y", v1, "")
+			named := root + "files/a.txt"
+			a := slices.IndexFunc(m1.Files, func(f manifest.FileEntry) bool { return f.S3Key == named })
+			require.GreaterOrEqual(t, a, 0, "v1 records a.txt there: %+v", m1.Files)
+			var by string // the upload whose manifest names a.txt
+			if tc.other {
+				planted := *m1
+				id, err := manifest.NewUploadID(time.Now())
+				require.NoError(t, err)
+				planted.UploadID, planted.DatasetID, by = id, id, id
+				planted.Files = []manifest.FileEntry{m1.Files[a]}
+				planted.TotalFiles, planted.TotalBytes = 1, m1.Files[a].Size
+				require.NoError(t, planted.UploadToS3(ctx, e.s3, true))
+			} else {
+				ms := e.manifestsUnder(t, prefix)
+				require.Len(t, ms, 2)
+				m2 := ms[slices.IndexFunc(ms, func(m *manifest.Manifest) bool { return m.UploadID != v1 })]
+				i := slices.IndexFunc(m2.Files, func(f manifest.FileEntry) bool { return f.Path == m1.Files[a].Path })
+				require.GreaterOrEqual(t, i, 0, "v2 records a.txt: %+v", m2.Files)
+				m2.TotalBytes += m1.Files[a].Size - m2.Files[i].Size
+				m2.Files[i], by = m1.Files[a], m2.UploadID
+				require.NoError(t, m2.UploadToS3(ctx, e.s3, true))
+			}
+			args := []string{"prune", "s3://" + e.bucket + "/" + prefix, "--dataset-id", ds, "--keep-last", "1", "--region", testRegion}
+
+			line := fmt.Sprintf("   Still named:      1 object(s) (%d B) in s3://%s/%s stay, named by upload %s; with a budget "+
+				"store, they count on upload %s's entry while they stay\n", len(files2052["a.txt"]), e.bucket, root, by, v1)
+			for _, run := range []string{"--dry-run", "--force"} {
+				out, err := runOut(t, NewDatasetCmd(), append(args, run)...)
+				require.NoError(t, err, out)
+				t.Log(out)
+				if tc.other {
+					assert.NotContains(t, out, "Still named:", "%s: nothing in v1's root there is named elsewhere", run)
+				} else {
+					assert.Contains(t, out, line, "%s: what v2 reads in v1's root there is said", run)
+				}
+				assert.NotContains(t, out, "Not deleted:", "%s: and named once", run)
+			}
+			closes := closesOf(t, v1)[cargoconfig.StorageClassStandard]
+			require.Len(t, closes, 1, "%+v", closes)
+			c := closes[0]
+			if tc.other {
+				assert.Empty(t, e.keys(t, strings.TrimSuffix(root, "/")), "prune deletes a.txt, which no kept version reads")
+				assert.True(t, c.Whole, "%+v", c)
+				return
+			}
+			assert.Equal(t, []string{named}, e.keys(t, strings.TrimSuffix(root, "/")), "prune keeps what v2 reads")
+			assert.False(t, c.Whole, "a.txt is still stored")
+			assert.Equal(t, []int64{int64(len(files2052["a.txt"])), 1}, []int64{c.RemainingBytes, c.RemainingObjects},
+				"what is left of v1 is a.txt")
+			assert.Len(t, openEntriesOf(t, v1), 1, "and accrues")
 		})
 	}
 }

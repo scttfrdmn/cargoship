@@ -30,15 +30,17 @@ import (
 // of what is there: the residual of round 4, a root left unbound and
 // unsaid, is a denial's alone. named is whether keys hold an object named
 // like a manifest or control object of at (holdsOwnManifest), which may
-// make them that upload's.
+// make them that upload's. objects is what the listing found, by key, with
+// each object's size.
 type cleanedLeft struct {
-	root   string
-	at     uploadAt
-	listed []string
-	keys   []string
-	failed error
-	stored bool
-	named  bool
+	root    string
+	at      uploadAt
+	listed  []string
+	keys    []string
+	failed  error
+	stored  bool
+	named   bool
+	objects map[string]listedObject
 }
 
 // listCleanedLeft lists the root under the prefix cleaned of upload uploadID,
@@ -82,7 +84,7 @@ func listCleanedLeft(ctx context.Context, client s3.ListObjectsV2APIClient, buck
 		l.failed, l.stored = err, l.stored || !isAccessDenied(err)
 		return l
 	}
-	l.listed = slices.Sorted(maps.Keys(objects))
+	l.listed, l.objects = slices.Sorted(maps.Keys(objects)), objects
 	l.stored = l.stored || len(l.listed) > 0
 	return l.leaving(deleting)
 }

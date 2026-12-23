@@ -40,6 +40,17 @@ type PrunePlan struct {
 	// A view whose versions all place their files as it does records none
 	// (keptCopies): keptAt holds them.
 	keptEntries map[recasedAt]bool
+	// keptBy is, for each of KeepObjectKeys, the kept versions whose
+	// effective view references it (KeptBy).
+	keptBy map[string][]string
+}
+
+// KeptBy returns the upload IDs of the kept versions whose effective view
+// references key, one of KeepObjectKeys, in the plan's order, or nil when
+// none does. A prune names them as what keeps an object it doesn't delete
+// (#2854 review, round 2).
+func (p *PrunePlan) KeptBy(key string) []string {
+	return p.keptBy[key]
 }
 
 // mixedChainIssue tracks pruning a dataset that mixes direct and chunked
@@ -218,10 +229,19 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 			return nil, fmt.Errorf("resolve effective view of kept version %s: %w", k.UploadID, err)
 		}
 		keys := NewObjectKeys(eff, eff.Prefix)
-		for _, key := range OwnObjectKeys(eff, eff.Prefix) {
+		keep := func(key string) {
 			plan.KeepObjectKeys[key] = true
+			if plan.keptBy == nil {
+				plan.keptBy = map[string][]string{}
+			}
+			if !slices.Contains(plan.keptBy[key], k.UploadID) {
+				plan.keptBy[key] = append(plan.keptBy[key], k.UploadID)
+			}
+		}
+		for _, key := range OwnObjectKeys(eff, eff.Prefix) {
+			keep(key)
 			for _, alt := range keys.Alternates(key) {
-				plan.KeepObjectKeys[alt] = true
+				keep(alt)
 			}
 		}
 	}

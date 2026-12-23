@@ -3227,16 +3227,7 @@ func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix 
 		if skip[m.UploadID] {
 			continue
 		}
-		at := manifest.NewObjectKeys(m, readPrefix)
-		for _, k := range manifest.OwnObjectKeys(m, readPrefix) {
-			named[k] = true
-			for _, alt := range at.Alternates(k) {
-				named[alt] = true
-			}
-			if c, _, ok := manifest.CleanedCopyKey(readPrefix, k); ok {
-				named[c] = true
-			}
-		}
+		namedKeysOf(m, readPrefix, func(k string) { named[k] = true })
 	}
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
@@ -3245,6 +3236,24 @@ func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix 
 		}
 	}
 	return out
+}
+
+// namedKeysOf calls name with every key at which m, read from readPrefix,
+// names an object among its own entries, as keysNotNamedBy finds them: each
+// object's key, every other key a read may find it at (manifest.ObjectKeys,
+// #1637), and the copy of a direct file a resume kept under the prefix as
+// path.Join cleaned it (manifest.CleanedCopyKey, #2126).
+func namedKeysOf(m *manifest.Manifest, readPrefix string, name func(string)) {
+	at := manifest.NewObjectKeys(m, readPrefix)
+	for _, k := range manifest.OwnObjectKeys(m, readPrefix) {
+		name(k)
+		for _, alt := range at.Alternates(k) {
+			name(alt)
+		}
+		if c, _, ok := manifest.CleanedCopyKey(readPrefix, k); ok {
+			name(c)
+		}
+	}
 }
 
 // deleteS3Objects removes keys from bucket in batches of 1000 (the S3
