@@ -63,7 +63,9 @@ func NewRootCmd(lo io.Writer) *cobra.Command {
 // terminal: piped or redirected, its bytes are data (a YAML or JSON
 // document, an export), which a filter would alter. So `| cat` to a
 // terminal isn't covered. What the command prints with fmt.Print*, to
-// os.Stdout itself, isn't either, yet.
+// os.Stdout itself, isn't either, yet. A terminal-safe writer holds the
+// start of a character a write ends partway through, so main calls
+// FlushTerminal at the end.
 func NewTerminalRootCmd(stdout, stderr io.Writer, stdoutTerminal bool, versionInfo string) *cobra.Command {
 	if stdoutTerminal {
 		stdout = termsafe.Writer(stdout)
@@ -82,6 +84,13 @@ func NewTerminalRootCmd(stdout, stderr io.Writer, stdoutTerminal bool, versionIn
 		help(c, args)
 	})
 	return cmd
+}
+
+// FlushTerminal writes what root's terminal-safe writers hold of a
+// character the output ended partway through, as \xNN (termsafe.Flush).
+// main calls it once the command, and the error line it logs, are written.
+func FlushTerminal(root *cobra.Command) error {
+	return errors.Join(termsafe.Flush(root.OutOrStdout()), termsafe.Flush(root.ErrOrStderr()))
 }
 
 // NewRootCmdWithVersion creates the root command with custom version info

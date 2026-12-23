@@ -118,3 +118,28 @@ func TestCreateUploadProgress_RedrawsItsLineOnAFilteredTerminal(t *testing.T) {
 	assert.True(t, strings.HasPrefix(out.String(), "\r\x1b[K"), "%q", out.String())
 	assert.Contains(t, out.String(), "Uploading: 3 files")
 }
+
+// TestFlushTerminal_WritesWhatTheWritersHold checks what main writes at the
+// end (#2815's review): the bytes of a character the output ended partway
+// through, which the terminal-safe writers hold for a next write that
+// doesn't come, as \xNN. Piped, stdout holds nothing.
+func TestFlushTerminal_WritesWhatTheWritersHold(t *testing.T) {
+	for _, terminal := range []bool{true, false} {
+		var out, errOut bytes.Buffer
+		root := NewTerminalRootCmd(&out, &errOut, terminal, "test")
+		_, err := fmt.Fprint(root.OutOrStdout(), "a\xe2\x82")
+		require.NoError(t, err)
+		_, err = fmt.Fprint(root.ErrOrStderr(), "b\xe2")
+		require.NoError(t, err)
+		assert.Equal(t, "b", errOut.String(), "stderr holds the start of a character")
+		require.NoError(t, FlushTerminal(root))
+		assert.Equal(t, `b\xe2`, errOut.String())
+		if terminal {
+			assert.Equal(t, `a\xe2\x82`, out.String())
+		} else {
+			assert.Equal(t, "a\xe2\x82", out.String())
+		}
+		require.NoError(t, FlushTerminal(root))
+		assert.Equal(t, `b\xe2`, errOut.String(), "a second flush writes nothing")
+	}
+}

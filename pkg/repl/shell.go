@@ -224,13 +224,12 @@ func (s *Shell) executeCommand(input string) {
 	cmd := s.createCommandInstance()
 	cmd.SetArgs(args)
 
-	// Capture output
-	cmd.SetOut(os.Stdout)
-	cmd.SetErr(os.Stderr)
-
-	// Execute command
+	// #2815 review: the command writes to the root's own writers, which
+	// main makes terminal-safe. They were set to os.Stdout and os.Stderr
+	// here, so from the shell's first command on, nothing a command printed
+	// or logged was made safe, and its error was printed to stdout as it is.
 	if err := cmd.Execute(); err != nil {
-		fmt.Printf("Error: %v\n", err)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error: %v\n", err)
 	}
 }
 

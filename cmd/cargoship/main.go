@@ -62,9 +62,14 @@ func main() {
 	// terminal-safe, and stdout too when it is a terminal, decided once,
 	// here, from its fd.
 	stdoutTerminal := term.IsTerminal(int(os.Stdout.Fd()))
-	err := cmd.NewTerminalRootCmd(os.Stdout, os.Stderr, stdoutTerminal, buildVersionInfo()).
-		ExecuteContext(context.Background())
-	if code := reportAndCode(err); code != cmd.ExitOK {
+	root := cmd.NewTerminalRootCmd(os.Stdout, os.Stderr, stdoutTerminal, buildVersionInfo())
+	code := reportAndCode(root.ExecuteContext(context.Background()))
+	// The bytes of a character the output ended partway through, which the
+	// terminal-safe writers hold for the next write (#2815 review).
+	if err := cmd.FlushTerminal(root); err != nil && code == cmd.ExitOK {
+		code = cmd.ExitError
+	}
+	if code != cmd.ExitOK {
 		os.Exit(code)
 	}
 }

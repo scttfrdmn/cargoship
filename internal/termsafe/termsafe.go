@@ -27,6 +27,7 @@ package termsafe
 
 import (
 	"io"
+	"sync"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -44,43 +45,99 @@ func String(s string) string {
 	return string(appendSafe([]byte(s[:i]), []byte(s[i:])))
 }
 
-// Writer returns w with every Write made terminal-safe (String's rule). It
-// keeps no state between writes: a character split across two writes is
-// written as the bytes it is made of, each as \xNN. A Writer passed to it
-// is returned as it is.
+// Writer returns w with every Write made terminal-safe (String's rule). A
+// Write that ends partway through a character holds those bytes, at most
+// three, and the next Write writes them with the bytes it starts with. So
+// however the bytes are split across Writes, the Writer writes what String
+// returns for all of them, once Flush has written what it still holds: a
+// UTF-8 character, or a JSON document, cut by a buffer's boundary is written
+// whole. A Writer passed to it is returned as it is. It may be written from
+// several goroutines at once.
 func Writer(w io.Writer) io.Writer {
-	if _, ok := w.(writer); ok {
+	if _, ok := w.(*writer); ok {
 		return w
 	}
-	return writer{w: w}
+	return &writer{w: w}
 }
 
 // Raw returns the writer under w when w is one Writer returned, and w
 // otherwise. It is for the CLI's own control sequences, as a progress
 // line's \r\033[K or a style's colors, whose text must be made safe with
-// String first.
+// String first. A write to it goes before the bytes w holds.
 func Raw(w io.Writer) io.Writer {
-	if s, ok := w.(writer); ok {
+	if s, ok := w.(*writer); ok {
 		return s.w
 	}
 	return w
 }
 
-// writer is the io.Writer Writer returns.
-type writer struct{ w io.Writer }
+// Flush writes the bytes w holds, of a character no Write has completed,
+// each as \xNN, when w is one Writer returned; for any other writer it does
+// nothing. It is for the end of the output.
+func Flush(w io.Writer) error {
+	s, ok := w.(*writer)
+	if !ok {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.n == 0 {
+		return nil
+	}
+	if _, err := s.w.Write(appendSafe(nil, s.held[:s.n])); err != nil {
+		return err
+	}
+	s.n = 0
+	return nil
+}
 
-// Write writes p to w, made terminal-safe. It returns len(p) once w has
-// taken all of it.
-func (s writer) Write(p []byte) (int, error) {
-	i := firstUnsafe(p)
-	if i < 0 {
-		return s.w.Write(p)
+// writer is the io.Writer Writer returns.
+type writer struct {
+	mu   sync.Mutex
+	w    io.Writer
+	held [utf8.UTFMax - 1]byte // the start of a character the last Write ended in
+	n    int                   // the bytes of held in use
+}
+
+// Write writes p to w, made terminal-safe, after the bytes it holds, and
+// holds the bytes of a character p ends partway through. It returns len(p)
+// once w has taken the rest. When w fails, it holds what it held before,
+// so p can be written again.
+func (s *writer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data := p
+	if s.n > 0 {
+		data = append(s.held[:s.n:s.n], p...)
 	}
-	out := appendSafe(append(make([]byte, 0, len(p)+16), p[:i]...), p[i:])
-	if _, err := s.w.Write(out); err != nil {
-		return 0, err
+	end := partialStart(data)
+	if end > 0 {
+		out := data[:end]
+		if i := firstUnsafe(out); i >= 0 {
+			out = appendSafe(append(make([]byte, 0, end+16), out[:i]...), out[i:])
+		}
+		if _, err := s.w.Write(out); err != nil {
+			return 0, err
+		}
 	}
+	s.n = copy(s.held[:], data[end:])
 	return len(p), nil
+}
+
+// partialStart is the index in p where a character that p ends partway
+// through starts, or len(p) when p ends with a whole character, or with a
+// byte no character starts with, which appendSafe writes as \xNN.
+func partialStart(p []byte) int {
+	for i := len(p) - 1; i >= 0 && i >= len(p)-(utf8.UTFMax-1); i-- {
+		if !utf8.RuneStart(p[i]) {
+			continue
+		}
+		if !utf8.FullRune(p[i:]) {
+			return i
+		}
+		break
+	}
+	return len(p)
 }
 
 // firstUnsafe is the index in p of the first byte that appendSafe escapes,
