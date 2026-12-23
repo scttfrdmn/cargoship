@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -229,4 +230,76 @@ func TestUploadRootIn(t *testing.T) {
 	} {
 		assert.Equal(t, tc.want, uploadRootIn(tc.key), tc.key)
 	}
+}
+
+// TestKeptElsewhere pins what keptElsewhere keeps of an object in a pruned
+// root that holds no manifest (the #2769 review, rounds 4, 6 and 7).
+func TestKeptElsewhere(t *testing.T) {
+	const (
+		own   = "q/uploads/uploads/A/shard-0/chunk-rebalance-0.tar.zst"
+		twin  = "q/uploads//uploads/A/shard-0/chunk-rebalance-0.tar.zst"
+		prior = "q/uploads/A/shard-0/chunk-rebalance-0.tar.zst"
+		other = "q/uploads/B/shard-0/chunk-rebalance-0.tar.zst"
+		rootA = "q/uploads/A/"
+		rootB = "q/uploads/B/"
+	)
+	o := prunedObject{key: own, by: []string{"P"}, keys: []string{own, twin, prior, other}, root: "A"}
+	// elsewhere: prior and other are in another upload root, own and twin
+	// in o's.
+	elsewhere := func(k, root string) string {
+		return map[string]string{prior: rootA, other: rootB}[k]
+	}
+	tests := []struct {
+		name   string
+		at     []string
+		priors map[string][]string
+		stored map[string]bool
+		want   []prunedObject
+	}{
+		{
+			name:   "a prior key alone, kept at that key",
+			at:     []string{own, twin, prior},
+			priors: map[string][]string{prior: {own, twin}},
+			stored: map[string]bool{prior: true},
+			want: []prunedObject{{key: prior, by: []string{"P"}, keys: []string{prior}, stored: []string{prior},
+				priorOf: own, others: []string{own, twin}, inRoot: rootA}},
+		},
+		{
+			name:   "a prior key the chunk's own key holds, left to deletablePriors",
+			at:     []string{own, twin, prior},
+			priors: map[string][]string{prior: {own, twin}},
+			stored: map[string]bool{own: true, prior: true},
+		},
+		{
+			name:   "nothing stored in another root",
+			at:     []string{own, twin, prior},
+			priors: map[string][]string{prior: {own, twin}},
+			stored: map[string]bool{own: true},
+		},
+		{
+			// Round 7, finding 1: kept at every key, so each key S3 stores
+			// it at is named, its own too, to be removed by hand.
+			name:   "another key in another root, kept at every key",
+			at:     []string{own, twin, other},
+			stored: map[string]bool{own: true, twin: true, other: true},
+			want: []prunedObject{{key: own, by: []string{"P"}, keys: []string{own, twin, prior, other}, root: "A",
+				stored: []string{own, twin, other}, inRoot: rootB}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := keptElsewhere(o, tt.at, tt.priors, elsewhere,
+				func(k string) (bool, error) { return tt.stored[k], nil },
+				func(keys []string) (bool, error) {
+					return slices.ContainsFunc(keys, func(k string) bool { return tt.stored[k] }), nil
+				})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+	t.Run("a HEAD that fails", func(t *testing.T) {
+		_, err := keptElsewhere(o, []string{prior}, nil, elsewhere,
+			func(string) (bool, error) { return false, fmt.Errorf("HEAD: 403") }, nil)
+		assert.ErrorContains(t, err, "403")
+	})
 }

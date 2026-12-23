@@ -324,63 +324,27 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 			}
 			if !live {
 				// The #2769 review, round 4, fix 2: a compacted ancestor's,
-				// deleted at each of its keys, unless S3 stores it at one in
-				// another upload root, as a balanced chunk's prior key under
-				// a prefix that ends in /uploads is in a root of the dataset
-				// one level up.
-				//
-				// Round 6, finding 1: and only there. Each such prior key is
-				// kept as an object of its own, at that key alone, and the
-				// object is deleted at its others, its own key, twin and
-				// cleaned copy, as v0.54.0 deleted it: kept at every key, it
-				// was left billed at its own and named nowhere. One S3
-				// stores at another such key, which no release stored a copy
-				// at, is kept at every key, as before.
-				var priorAt []prunedObject
-				whole := false
-				for _, k := range at {
-					r := elsewhere(k, o.root)
-					if r == "" {
-						continue
-					}
-					// Round 6, finding 2: a prior key is deleted only when
-					// none of the chunk's other keys holds it
-					// (deletablePriors), as the prior keys above are judged.
-					// An object there with the chunk at its key had every
-					// prune without the flag refused, where v0.54.0 neither
-					// deleted nor refused.
-					if of, ok := priors[k]; ok && k != o.key {
-						held, err := storesAny(ctx, client, bucket, of)
-						if err != nil {
-							return j, unable(o.key, "whether S3 stores", err)
-						}
-						if held {
-							continue
-						}
-					}
+				// kept only where S3 stores it in another upload root.
+				objs, err := keptElsewhere(o, at, priors, elsewhere, func(k string) (bool, error) {
 					_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
 					switch {
 					case manifest.IsNotFound(err):
-						continue
+						return false, nil
 					case err != nil:
-						return j, unable(k, "whether S3 stores", err)
+						return false, unable(k, "whether S3 stores", err)
 					}
-					o.stored = append(o.stored, k)
-					of, isPrior := priors[k]
-					if !isPrior || k == o.key {
-						whole = true
-						continue
+					return true, nil
+				}, func(keys []string) (bool, error) {
+					held, err := storesAny(ctx, client, bucket, keys)
+					if err != nil {
+						return false, unable(o.key, "whether S3 stores", err)
 					}
-					priorAt = append(priorAt, prunedObject{key: k, by: o.by, keys: []string{k}, stored: []string{k},
-						priorOf: o.key, others: of, inRoot: r})
+					return held, nil
+				})
+				if err != nil {
+					return j, err
 				}
-				switch {
-				case whole:
-					o.inRoot = elsewhere(o.stored[0], o.root)
-					found = append(found, o)
-				default:
-					found = append(found, priorAt...)
-				}
+				found = append(found, objs...)
 				continue
 			}
 			o.live = true
@@ -436,6 +400,84 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 		}
 	}
 	return j, nil
+}
+
+// keptElsewhere judges o, an object in o.root, the root of an upload under
+// the prefix that holds no manifest, at at, the keys a prune deletes it at:
+// a compacted ancestor's, deleted at each of them, unless S3 stores it at
+// one in another upload root (elsewhere), as a balanced chunk's prior key
+// under a prefix that ends in /uploads is in a root of the dataset one level
+// up (the #2769 review, round 4, fix 2). It returns what of o is kept: each
+// such prior key, as an object of its own at that key alone, so that o is
+// deleted at its others, its own key, twin and cleaned copy, as v0.54.0
+// deleted it (round 6, finding 1); or, where S3 stores it at another such
+// key, which no release stored a copy at, o, kept at every key. A prior key
+// is deleted only when none of the chunk's other keys holds it
+// (deletablePriors), so one is left out when holds says one does (round 6,
+// finding 2): an object there had every prune without the flag refused,
+// where v0.54.0 neither deleted nor refused. Kept at every key, o is named at
+// each S3 stores it at (round 7, finding 1). stores reports whether S3
+// stores an object at a key, by a HEAD of it.
+func keptElsewhere(o prunedObject, at []string, priors map[string][]string, elsewhere func(k, root string) string,
+	stores func(k string) (bool, error), holds func(keys []string) (bool, error)) ([]prunedObject, error) {
+	var priorAt []prunedObject
+	whole := false
+	storedAt := map[string]bool{}
+	for _, k := range at {
+		r := elsewhere(k, o.root)
+		if r == "" {
+			continue
+		}
+		of, isPrior := priors[k]
+		if isPrior && k != o.key {
+			held, err := holds(of)
+			if err != nil {
+				return nil, err
+			}
+			if held {
+				continue
+			}
+		}
+		ok, err := stores(k)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		storedAt[k] = true
+		if !isPrior || k == o.key {
+			whole = true
+			continue
+		}
+		priorAt = append(priorAt, prunedObject{key: k, by: o.by, keys: []string{k}, stored: []string{k},
+			priorOf: o.key, others: of, inRoot: r})
+	}
+	if !whole {
+		return priorAt, nil
+	}
+	// Round 7, finding 1: kept at every key, it is named at each S3 stores
+	// it at, its own key in o.root, twin and cleaned copy too, each with how
+	// to remove it: only those in another root were, so the object at its
+	// own was left billed and named nowhere.
+	for _, k := range at {
+		if !storedAt[k] && elsewhere(k, o.root) == "" {
+			ok, err := stores(k)
+			if err != nil {
+				return nil, err
+			}
+			storedAt[k] = ok
+		}
+		if storedAt[k] {
+			o.stored = append(o.stored, k)
+		}
+	}
+	for _, k := range o.stored {
+		if o.inRoot = elsewhere(k, o.root); o.inRoot != "" {
+			break
+		}
+	}
+	return []prunedObject{o}, nil
 }
 
 // storesAny reports whether S3 stores an object at any of keys in bucket, by
