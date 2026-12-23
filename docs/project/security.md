@@ -1587,7 +1587,15 @@ someone who may write under `x//y`:
 - **What no reader can tell.** Someone who may write under `x//y/uploads/{upload-id}/`
   can store a manifest there that claims `{upload-id}`, the ID of a direct upload
   stored at `x/y`, and read that upload's files under `x/y/uploads/{upload-id}/` as
-  its own. `delete`, `dataset prune` and `lifecycle tag-existing` keep them while that
+  its own. A manifest that records format 2.2, as a direct upload from v0.31.0 to
+  v0.43.x did, can also name that upload's manifest and chunks in that root, keyed
+  as that release keyed a file stored directly in the root, and read them as its
+  files. What is read is checked against the checksum the planted entry records,
+  where it records one and verification is on; one that records none is read
+  unchecked. The format is the manifest's own claim, so nothing in the key tells
+  such a manifest from a genuine one of that release
+  ([#2798](https://github.com/scttfrdmn/cargoship/issues/2798)).
+  `delete`, `dataset prune` and `lifecycle tag-existing` keep them while that
   upload's manifest is in its root
   ([#2088](https://github.com/scttfrdmn/cargoship/issues/2088) H1), so the
   planted manifest reads them but can't remove them. Someone who can read a
