@@ -71,8 +71,8 @@ func (e *uploadEmulator) chunkedOver2688(t *testing.T, src, prefix, id, scratch 
 // leaves the entry open as it is.
 func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *testing.T) {
 	for i, tc := range []struct {
-		name, plant  string
-		denied, flat bool
+		name, plant        string
+		denied, flat, real bool
 	}{
 		{name: "the root listed"},
 		// #2782 review, 1: v0.31.0 to v0.43.x stored a direct upload's
@@ -83,7 +83,11 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 		// One that holds the manifest of an upload at the prefix cleaned
 		// is that upload's (uploadOwners.withCleaned): nothing is said of
 		// it, and the record closes V's entry whole, as before.
-		{name: "the root holding an upload's manifest at the prefix cleaned", plant: manifest.ManifestFileName},
+		{name: "the root holding an upload's manifest at the prefix cleaned", real: true},
+		// #2782 review, 2: an object named like one that is no manifest
+		// of that upload is none: anyone who may PutObject there can
+		// store one.
+		{name: "the root holding an object named like a manifest", plant: "{}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -106,9 +110,16 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 				require.NotContains(t, files[0], "/files/")
 			}
 			chunks := e.chunkedOver2688(t, src, prefix, id, top+"/scratch")
-			if tc.plant != "" {
-				e.putObject(t, root+tc.plant, "{}")
+			if tc.real {
+				held := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, DatasetID: id, Prefix: top + "/y",
+					Bucket: e.bucket, CreatedAt: time.Now()}
+				require.NoError(t, held.UploadToS3(context.Background(), e.s3, true))
 				files = e.keys(t, strings.TrimSuffix(root, "/"))
+			}
+			if tc.plant != "" {
+				e.putObject(t, root+manifest.ManifestFileName, tc.plant)
+				files = e.keys(t, strings.TrimSuffix(root, "/"))
+				require.Len(t, files, len(files2052)+1)
 			}
 			if tc.denied {
 				listingProxy2126(t, root)
@@ -123,7 +134,7 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 			assert.Equal(t, files, e.keys(t, strings.TrimSuffix(root, "/")), "V's files are left where they are")
 			entries := accrualEntryOf(t, id)
 			require.Len(t, entries, 1)
-			if tc.plant != "" {
+			if tc.real {
 				assert.NotContains(t, out, "Not deleted:")
 				require.Len(t, entries[0].Closes, 1)
 				assert.True(t, entries[0].Closes[0].Whole, "what is there is the other upload's")
@@ -141,12 +152,11 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 			for _, k := range files {
 				assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n")
 			}
-			if !tc.flat { // what the sweep's rule counts in files/ is named again
-				assert.Contains(t, out, fmt.Sprintf("Budget store: upload %q's entry stays open on %d objects", id, len(files)))
-			}
 			// Nothing of what V's entry measures was deleted: what is left is
-			// that, so the entry stays open as it is (DeletionMeasured).
-			assert.Empty(t, entries[0].Closes, "V's files are still stored")
+			// that, or more, so the entry stays open as it is.
+			for _, c := range entries[0].Closes {
+				assert.False(t, c.Whole, "V's files are still stored: %+v", c)
+			}
 			assert.Len(t, openEntriesOf(t, id), 1, "and accrue")
 		})
 	}

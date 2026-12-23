@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -20,8 +18,8 @@ import (
 // its files, when the manifest read records none there (#2688). root is that
 // root, "" when there is nothing to say; keys is what it holds that the
 // delete doesn't take, sorted; denied is S3's refusal to list it. counted is
-// those of keys outside the root's files/ that the record counts as the
-// upload's (bound): files/ is counted by the sweep's rule.
+// those of keys the record counts as the upload's (bound): each but one in an
+// upload root below the upload's that holds a manifest (heldRootsBelow).
 type cleanedLeft struct {
 	root    string
 	keys    []string
@@ -40,12 +38,11 @@ type cleanedLeft struct {
 // stored there stay stored and billed, and no manifest names them. The
 // record found nothing of the upload left, and closed its entry whole, which
 // errs low. What the root holds is said, and isn't deleted: it is named by
-// no manifest delete reads. One that holds a final manifest or control
-// object of the upload at the prefix cleaned is that upload's, as the record
-// takes it (uploadOwners.withCleaned), and is none of this delete's.
-// deleting is the keys the delete takes, left out. A listing S3 denies is
-// said; any other failure is returned.
-func listCleanedLeft(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix, uploadID string,
+// no manifest delete reads. One that holds a manifest of the upload at the
+// prefix cleaned is that upload's, and is none of this delete's
+// (readsOwnManifest). deleting is the keys the delete takes, left out. A
+// listing S3 denies is said; any other failure is returned.
+func listCleanedLeft(ctx context.Context, client reconcileClient, bucket, prefix, uploadID string,
 	cleaned map[uploadAt]cleanedFiles, deleting []string) (cleanedLeft, error) {
 	root := cleanedUploadRoot(prefix, uploadID)
 	if _, bound := cleaned[uploadAt{prefix: manifest.NormalizePrefix(prefix), id: uploadID}]; root == "" || bound {
@@ -58,7 +55,7 @@ func listCleanedLeft(ctx context.Context, client s3.ListObjectsV2APIClient, buck
 	case err != nil:
 		return cleanedLeft{}, err
 	}
-	if holdsOwnManifest(objects, uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(prefix)), id: uploadID}) {
+	if readsOwnManifest(ctx, client, bucket, objects, uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(prefix)), id: uploadID}) {
 		return cleanedLeft{}, nil
 	}
 	for _, k := range deleting {
@@ -68,13 +65,38 @@ func listCleanedLeft(ctx context.Context, client s3.ListObjectsV2APIClient, buck
 		return cleanedLeft{}, nil
 	}
 	l := cleanedLeft{root: root, keys: slices.Sorted(maps.Keys(objects))}
-	files, held := manifest.CleanedFilesRoot(prefix, uploadID), heldRootsBelow(objects, root)
+	held := heldRootsBelow(objects, root)
 	for _, k := range l.keys {
-		if !strings.HasPrefix(k, files) && !slices.ContainsFunc(manifest.UploadRootsOf(k), func(r string) bool { return held[r] }) {
+		if !slices.ContainsFunc(manifest.UploadRootsOf(k), func(r string) bool { return held[r] }) {
 			l.counted = append(l.counted, k)
 		}
 	}
 	return l, nil
+}
+
+// readsOwnManifest reports whether objects, a listing of the root of upload
+// at, the upload at the prefix cleaned, hold a manifest of it: an object
+// named like a final manifest or control object directly in the root
+// (holdsOwnManifest) that reads as a manifest recording at's upload ID and
+// prefix. #2782 review, 2: the name alone was taken for one, so a writer who
+// may PutObject under the prefix could store "{}" at x/y/uploads/<id>/
+// manifest.json beside the chunked manifest under x//y, and delete said
+// nothing of the direct upload's files there, and closed its entry whole
+// while they stay billed. One that can't be read, as an encrypted one
+// without its key, or a refusal, isn't taken for one: what the root holds is
+// said, and the entry stays open on it, which errs high.
+func readsOwnManifest(ctx context.Context, client reconcileClient, bucket string, objects map[string]listedObject,
+	at uploadAt) bool {
+	for _, k := range slices.Sorted(maps.Keys(objects)) {
+		if !holdsOwnManifest(map[string]listedObject{k: objects[k]}, at) {
+			continue
+		}
+		m, err := readListedManifestAsRecorded(ctx, client, bucket, k)
+		if err == nil && m.UploadID == at.id && manifest.NormalizePrefix(m.Prefix) == at.prefix {
+			return true
+		}
+	}
+	return false
 }
 
 // heldRootsBelow is the upload roots below root, an upload's, that objects,
@@ -107,10 +129,14 @@ func heldRootsBelow(objects map[string]listedObject, root string) map[string]boo
 // stored a direct upload's files directly in its root there, with no
 // files/, which the sweep's rule doesn't look at, so the record found
 // nothing of the upload left, and closed its entry whole while they stay
-// billed. Each object outside files/ is counted now, but one in an upload
+// billed. Each object listed there is counted now, but one in an upload
 // root below the upload's that holds a manifest (heldRootsBelow), another
 // upload's, as the sweep's rule leaves one out in files/
-// (manifest.LeftoverHeld).
+// (manifest.LeftoverHeld). Review 2: those in files/ too, as the sweep's
+// rule takes a root that holds an object named like a manifest for an
+// upload's (StoredUploads.Holding), which readsOwnManifest found none is;
+// and the root is marked so (cleanedFiles.unheld), so the record takes
+// such a name there for none either.
 func (l cleanedLeft) bound(cleaned map[uploadAt]cleanedFiles, prefix, uploadID string) map[uploadAt]cleanedFiles {
 	if l.root == "" {
 		return cleaned
@@ -125,7 +151,7 @@ func (l cleanedLeft) bound(cleaned map[uploadAt]cleanedFiles, prefix, uploadID s
 	}
 	out[uploadAt{prefix: manifest.NormalizePrefix(prefix), id: uploadID}] = cleanedFiles{root: l.root,
 		at:    uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(prefix)), id: uploadID},
-		files: files, swept: manifest.CleanedFilesRoot(prefix, uploadID)}
+		files: files, swept: manifest.CleanedFilesRoot(prefix, uploadID), unheld: true}
 	return out
 }
 

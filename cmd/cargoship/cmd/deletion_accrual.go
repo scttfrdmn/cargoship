@@ -207,7 +207,7 @@ func newUploadOwners(tracked map[string]bool, listings ...map[string]listedObjec
 // (addCleanedFiles), and none of the upload's files there is counted.
 func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles) uploadOwners {
 	for u, c := range cleaned {
-		if o.manifests[c.at] {
+		if o.manifests[c.at] && !c.unheld {
 			continue
 		}
 		if o.cleaned == nil {
@@ -698,12 +698,19 @@ func compareUploadAt(a, b uploadAt) int {
 // no upload root that holds a manifest, as the resume books it
 // (manifest.CleanedLeftoverOf), and `budget reconcile` counts it
 // (cleanedCopyKeys): one in such a root is that upload's (sweptKept).
+//
+// unheld is whether the deletion read each object in root named like a
+// final manifest or control object of the upload at at and found none is a
+// manifest of it (readsOwnManifest, #2782 review, 2), so the record doesn't
+// take such a name there for that upload's (uploadOwners.withCleaned,
+// sweptKept).
 type cleanedFiles struct {
 	root   string
 	at     uploadAt
 	files  map[string]bool
 	swept  string
 	copies map[string]bool
+	unheld bool
 }
 
 // cleanedFilesOf is, by upload, the files each of ms, the manifests of
@@ -934,7 +941,7 @@ func (r *deletionRecord) sweptKept(ctx context.Context, after map[string]listedO
 	cloned := false
 	for _, u := range slices.SortedFunc(maps.Keys(r.cleaned), compareUploadAt) {
 		c := r.cleaned[u]
-		if c.swept == "" || !tracked[u.id] || r.leftOut(u) || owners.manifests[c.at] {
+		if c.swept == "" || !tracked[u.id] || r.leftOut(u) || owners.manifests[c.at] && !c.unheld {
 			continue
 		}
 		if keys == nil {

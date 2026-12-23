@@ -105,10 +105,12 @@ same script.
   the upload's entry whole. Now it keeps what is there and names it as
   `Not deleted:`, before it asks and in its summary, since no manifest names
   it once the upload's is deleted. With a budget store, the entry stays open
-  on what a resume's sweep keeps there, as above, and on each object outside
-  `files/`, where v0.31.0 to v0.43.x stored the files. A root that holds a manifest
-  of the upload at the prefix cleaned, `x/y`, is that upload's, and nothing is
-  said of it. When S3 denies listing the root, `delete` says so
+  on what it names, in `files/` and outside it, where v0.31.0 to v0.43.x
+  stored the files, but an object in an upload root below that holds a
+  manifest. A root that holds a manifest of the upload at the prefix cleaned,
+  `x/y`, is that upload's, and nothing is said of it. `delete` reads that
+  manifest first: one that doesn't record the upload's ID and `x/y`, or an
+  object only named like one, doesn't count. When S3 denies listing the root, `delete` says so
   (`Not looked at:`) and goes on. The budget store doesn't record the deletion then, and
   the upload's entries stay open until `budget reconcile --apply` can list
   that root ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688)).
