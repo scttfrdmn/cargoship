@@ -203,8 +203,8 @@ key a manifest records by an alias, as sync --kms-key-id records one as
 typed, is compared by the key the alias points at now, which prune asks of
 kms:DescribeKey, once a run, only where it takes a manifest's record, as
 above. That permission is optional: without it, the alias matches only itself, and
---trust-manifest-key naming the alias exactly as recorded vouches for the
-alias as the manifest records it, not for the key it points at today. A
+--trust-manifest-key naming the alias exactly as recorded, alias/&lt;name&gt; or
+its alias ARN, vouches for the alias as the manifest records it, not for the key it points at today. A
 HEAD of a kept version's data that fails otherwise is the run's error. A
 dataset whose data isn't under a KMS key is pruned as before: only Object
 Lock or bucket versioning tells a planted version there from a genuine one.
@@ -355,7 +355,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
       --keep-last int                           Keep the newest N versions; delete older ones (required, >= 1)
       --kms-key-id strings                      A KMS key (ID, ARN or alias) the dataset's writers store it under, as sync's --kms-key-id names it; repeatable, or comma-separated, and added to the config file's storage.kms_key_id. Prune stores a compaction as before. Where none of the data it names is under a KMS key, it stores it under the key its manifest is stored under only when that is one of these keys or the bucket's default encryption's, and refuses otherwise, as it refuses the backup of a manifest under a key none of the data is under (#2697). After a change of key, name the new key here, or set storage.kms_key_id to it
   -r, --region string                           AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --trust-manifest-key key-arn|alias|none   Prune though the versions it keeps show their data under this KMS key (a key ARN or key ID, or an alias exactly as a manifest records it, which vouches for the alias as recorded, not for the key it points at today; repeatable, or a comma list), or with none under no KMS key, while data it deletes is under another, as after a key rotation or a move out of KMS, or record it so where S3 refuses a HEAD of their data; without it such a prune is refused, as a version planted at the head may have taken the dataset's place (#2657). It vouches for this run alone, and stores nothing differently
+      --trust-manifest-key key-arn|alias|none   Prune though the versions it keeps show their data under this KMS key (a key ARN or key ID, or an alias, alias/<name> or its alias ARN, exactly as a manifest records it, which vouches for the alias as recorded, not for the key it points at today; repeatable, or a comma list), or with none under no KMS key, while data it deletes is under another, as after a key rotation or a move out of KMS, or record it so where S3 refuses a HEAD of their data; without it such a prune is refused, as a version planted at the head may have taken the dataset's place (#2657). It vouches for this run alone, and stores nothing differently
       --trust-plaintext-manifest                Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
 ```
 

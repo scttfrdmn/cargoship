@@ -762,7 +762,7 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   points at now, which prune asks of `kms:DescribeKey`, once a run, only where
   it takes a manifest's record, as above. That permission is optional: without it, the alias matches
   only itself, and `--trust-manifest-key` naming the alias exactly as recorded
-  vouches for the alias as the manifest records it, not for the key it points
+  (`alias/<name>` or its alias ARN) vouches for the alias as the manifest records it, not for the key it points
   at today. Prune HEADs the data it deletes of each removed version that no
   kept version builds on, whatever its manifest records, which a planter can
   write: a HEAD or two each, up to 16 at once, which takes `s3:GetObject` on

@@ -34,6 +34,11 @@ func TestPruneDataKeys(t *testing.T) {
 		{name: "an alias", vals: []string{"alias/cargoship-test-2657, " + arn}, keys: []string{arn},
 			aliases: []string{"alias/cargoship-test-2657"}},
 		{name: "alias/ alone", vals: []string{"alias/"}, refused: "or none for data under no KMS key"},
+		// Round 3, finding 2: an alias ARN, as sync --kms-key-id records one.
+		{name: "an alias ARN", vals: []string{"arn:aws:kms:us-east-1:123456789012:alias/cargoship-test-2657"},
+			aliases: []string{"arn:aws:kms:us-east-1:123456789012:alias/cargoship-test-2657"}},
+		{name: "an alias ARN with no name", vals: []string{"arn:aws:kms:us-east-1:123456789012:alias/"},
+			refused: "doesn't name one KMS key"},
 		{name: "None, in any case", vals: []string{"None"}, none: true},
 		{name: "a name with a colon", vals: []string{"arn:cargoship-test"}, refused: "doesn't name one KMS key"},
 	} {

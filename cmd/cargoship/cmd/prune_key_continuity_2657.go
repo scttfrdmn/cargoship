@@ -520,9 +520,10 @@ type pruneDataKeys struct {
 	keys manifestKeys
 	none bool
 	// aliases are the aliases it names, each "alias/" and a name (the #2657
-	// review, round 2): one vouches for an alias a manifest records its data
-	// under, as recorded, not for the key it points at today, which a prune
-	// resolves only by kms:DescribeKey (pruneKeys.recordedKeyOf).
+	// review, round 2), or an alias ARN, arn:...:alias/<name> (round 3,
+	// finding 2): one vouches for an alias a manifest records its data
+	// under, exactly as recorded, not for the key it points at today, which
+	// a prune resolves only by kms:DescribeKey (pruneKeys.recordedKeyOf).
 	aliases []string
 }
 
@@ -544,6 +545,18 @@ func (k pruneDataKeys) namesAlias(alias string) bool {
 // Type names the value in help.
 func (k *pruneDataKeys) Type() string { return "key-arn|alias|none" }
 
+// namesAnAlias reports whether v names a KMS alias: "alias/<name>", or an
+// alias ARN, "arn:...:alias/<name>", as sync --kms-key-id records either as
+// typed (the #2657 review, round 3, finding 2).
+func namesAnAlias(v string) bool {
+	const a = "alias/"
+	if name, ok := strings.CutPrefix(v, a); ok {
+		return name != ""
+	}
+	i := strings.Index(v, ":"+a)
+	return strings.HasPrefix(v, "arn:") && i >= 0 && len(v) > i+1+len(a)
+}
+
 // Set adds the keys s lists, separated by commas, the aliases, and "none";
 // none when any of them is neither "none", nor an alias, nor names one key.
 func (k *pruneDataKeys) Set(s string) error {
@@ -553,7 +566,7 @@ func (k *pruneDataKeys) Set(s string) error {
 		switch v = strings.TrimSpace(v); {
 		case strings.EqualFold(v, "none"):
 			none = true
-		case strings.HasPrefix(v, "alias/") && len(v) > len("alias/"):
+		case namesAnAlias(v):
 			aliases = append(aliases, v)
 		default:
 			keys = append(keys, v)
