@@ -475,17 +475,17 @@ Examples:
 			congestionControl = cc
 			ccReport := cargoconfig.ResolveCongestionControl(cc)
 			if ccReport.Warning != "" {
-				fmt.Fprintf(os.Stderr, "⚠️  %s\n", ccReport.Warning)
+				_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %s\n", ccReport.Warning)
 			}
 			if !quiet {
-				fmt.Printf("TCP congestion control: %s\n", ccReport)
+				termsafe.Printf("TCP congestion control: %s\n", ccReport)
 			}
 
 			// Create S3 client with optimized HTTP transport
 			httpConfig := cargoconfig.DefaultHTTPTransportConfig()
 			httpConfig.CongestionControl = ccReport.Effective
 			httpConfig.OnCongestionError = func(err error) {
-				fmt.Fprintf(os.Stderr, "⚠️  %v\n", err)
+				_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %v\n", err)
 			}
 			// #986: --region, else AWS_REGION / the profile, else the bucket's region.
 			awsCfg, err := loadAWSConfig(ctx, region, bucket)
@@ -733,9 +733,9 @@ Examples:
 							jsonRes.StorageClass = storageClass
 						}
 						resumeUploadID, resumed = detectedState.UploadID, detectedState
-						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
+						termsafe.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
 					} else if !resumeFlag && shouldPrompt && !superseded {
-						fmt.Println("Starting fresh upload...")
+						termsafe.Println("Starting fresh upload...")
 					}
 				}
 				// #1439: with nothing to resume, --resume starts a new upload, so
@@ -803,7 +803,7 @@ Examples:
 			var shardEstimate *pipeline.CalculationResult
 			if shardCount == 0 {
 				if !quiet {
-					fmt.Println("🔍 Analyzing workload...")
+					termsafe.Println("🔍 Analyzing workload...")
 				}
 
 				calculator := pipeline.NewAdaptiveShardCalculator()
@@ -811,7 +811,7 @@ Examples:
 				if err != nil {
 					// Non-fatal: Fall back to default
 					if !quiet {
-						fmt.Printf("⚠️  Auto-detection failed (%v), using default: 8 shards\n\n", err)
+						termsafe.Printf("⚠️  Auto-detection failed (%v), using default: 8 shards\n\n", err)
 					}
 					shardCount = 8
 				} else {
@@ -841,11 +841,11 @@ Examples:
 				}
 
 				if !quiet {
-					fmt.Printf("🚀 Advanced Transporter: %s\n", transporterType)
+					termsafe.Printf("🚀 Advanced Transporter: %s\n", transporterType)
 					if enableOptimization {
-						fmt.Printf("   Optimization:      enabled (%s)\n", congestionControl)
+						termsafe.Printf("   Optimization:      enabled (%s)\n", congestionControl)
 					}
-					fmt.Printf("\n")
+					termsafe.Printf("\n")
 				}
 			}
 
@@ -887,12 +887,12 @@ Examples:
 				}
 
 				if !quiet {
-					fmt.Printf("🔍 Distributed Tracing: enabled\n")
-					fmt.Printf("   Exporter:          %s\n", tracingExporter)
+					termsafe.Printf("🔍 Distributed Tracing: enabled\n")
+					termsafe.Printf("   Exporter:          %s\n", tracingExporter)
 					if tracingEndpoint != "" {
-						fmt.Printf("   Endpoint:          %s\n", tracingEndpoint)
+						termsafe.Printf("   Endpoint:          %s\n", tracingEndpoint)
 					}
-					fmt.Printf("   Sample Rate:       %.0f%%\n\n", tracingSampleRate*100)
+					termsafe.Printf("   Sample Rate:       %.0f%%\n\n", tracingSampleRate*100)
 				}
 			}
 
@@ -919,8 +919,8 @@ Examples:
 				}()
 
 				if !quiet {
-					fmt.Printf("📊 Prometheus Metrics: enabled\n")
-					fmt.Printf("   Endpoint:          %s\n\n", metricsCollector.GetMetricsURL())
+					termsafe.Printf("📊 Prometheus Metrics: enabled\n")
+					termsafe.Printf("   Endpoint:          %s\n\n", metricsCollector.GetMetricsURL())
 				}
 
 				// Record upload start
@@ -957,14 +957,14 @@ Examples:
 				pipeline.KeepRecordedAccesses(tierSelector, resumed)
 
 				if !quiet {
-					fmt.Println("📊 Automatic storage tier selection enabled")
-					fmt.Printf("   Hot threshold:     %d days (STANDARD)\n", hotDays)
-					fmt.Printf("   Cold threshold:    %d days (GLACIER)\n", coldDays)
-					fmt.Printf("   Archive threshold: %d days (DEEP_ARCHIVE)\n", archiveDays)
+					termsafe.Println("📊 Automatic storage tier selection enabled")
+					termsafe.Printf("   Hot threshold:     %d days (STANDARD)\n", hotDays)
+					termsafe.Printf("   Cold threshold:    %d days (GLACIER)\n", coldDays)
+					termsafe.Printf("   Archive threshold: %d days (DEEP_ARCHIVE)\n", archiveDays)
 					if tierMax != "" {
-						fmt.Printf("   Maximum tier:      %s (capped)\n", tierMax)
+						termsafe.Printf("   Maximum tier:      %s (capped)\n", tierMax)
 					}
-					fmt.Println()
+					termsafe.Println()
 				}
 			}
 
@@ -992,7 +992,7 @@ Examples:
 						if len(lockShort) > 8 {
 							lockShort = lockShort[:8]
 						}
-						fmt.Printf("📋 DVC stage: %s (%s)\n", dvcStage, lockShort)
+						termsafe.Printf("📋 DVC stage: %s (%s)\n", dvcStage, lockShort)
 					}
 				}
 			}
@@ -1022,7 +1022,7 @@ Examples:
 						if len(commitShort) > 12 {
 							commitShort = commitShort[:12]
 						}
-						fmt.Printf("🔖 Git commit: %s\n", commitShort)
+						termsafe.Printf("🔖 Git commit: %s\n", commitShort)
 					}
 				}
 			}
@@ -1227,17 +1227,17 @@ Examples:
 				planSkipped.RestoreTemps = noteRestoreTemps(cmd.ErrOrStderr(), plan.restoreTemps)
 
 				if !quiet && plan.full {
-					fmt.Printf("📊 Full version: %d files (#2141)\n\n", len(plan.files))
+					termsafe.Printf("📊 Full version: %d files (#2141)\n\n", len(plan.files))
 				} else if !quiet {
 					stats := plan.stats
-					fmt.Printf("📊 Incremental Scan:\n")
-					fmt.Printf("   Files scanned:     %d\n", stats.FilesScanned)
-					fmt.Printf("   Unchanged (skip):  %d (%.2f GB saved)\n",
+					termsafe.Printf("📊 Incremental Scan:\n")
+					termsafe.Printf("   Files scanned:     %d\n", stats.FilesScanned)
+					termsafe.Printf("   Unchanged (skip):  %d (%.2f GB saved)\n",
 						stats.FilesSkipped, float64(stats.BytesSaved)/(1024*1024*1024))
 					if stats.NotRegular > 0 {
-						fmt.Printf("   Not regular files: %d (not stored)\n", stats.NotRegular)
+						termsafe.Printf("   Not regular files: %d (not stored)\n", stats.NotRegular)
 					}
-					fmt.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
+					termsafe.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
 				}
 				// #1959 review round 2: with none of the files the interrupted
 				// run was storing in the source either, which is what a volume
@@ -1268,7 +1268,7 @@ Examples:
 				// incremental.
 				if noChanges {
 					if !quiet {
-						fmt.Printf("✅ No changes since upload %s: nothing to upload.\n", prevUploadID)
+						termsafe.Printf("✅ No changes since upload %s: nothing to upload.\n", prevUploadID)
 					}
 					jsonRes.Unchanged, jsonRes.PreviousUploadID = true, prevUploadID
 					jsonRes.Skipped = planSkipped
@@ -1467,7 +1467,7 @@ Examples:
 				case parentMode == resume.TransferModeDirect:
 					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload=false", parentMode, uploadFullVersionHow))
 				case !quiet:
-					fmt.Println("📦 --direct-upload=false: packing every file into chunks")
+					termsafe.Println("📦 --direct-upload=false: packing every file into chunks")
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
@@ -1506,7 +1506,7 @@ Examples:
 				// rather than drop the flag in automatic direct mode.
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
 				if !quiet {
-					fmt.Printf("📦 %s %s chunks: packing every file into chunks, not direct objects\n",
+					termsafe.Printf("📦 %s %s chunks: packing every file into chunks, not direct objects\n",
 						strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
 				}
 			}
@@ -1539,7 +1539,7 @@ Examples:
 			if encryptManifest {
 				pipeline.RequireChunkedUpload(pipelineConfig)
 				if !quiet {
-					fmt.Println("🔒 --encrypt-manifest: packing every file into chunks (direct upload would name objects after files)")
+					termsafe.Println("🔒 --encrypt-manifest: packing every file into chunks (direct upload would name objects after files)")
 				}
 			}
 
@@ -1549,41 +1549,41 @@ Examples:
 				// level are the chunked path's only.
 				direct := plannedDirectUpload(pipelineConfig, absPath, shardEstimate, resumeUploadID != "" && resumeMode == "")
 				if shardEstimate != nil && !direct {
-					fmt.Printf("\n📊 Auto-selected shard count: %d\n\n", shardEstimate.ShardCount)
-					fmt.Println(shardEstimate.Rationale)
+					termsafe.Printf("\n📊 Auto-selected shard count: %d\n\n", shardEstimate.ShardCount)
+					termsafe.Println(shardEstimate.Rationale)
 					for _, warning := range shardEstimate.Warnings {
-						fmt.Printf("⚠️  %s\n", warning)
+						termsafe.Printf("⚠️  %s\n", warning)
 					}
-					fmt.Println()
+					termsafe.Println()
 				}
-				fmt.Printf("🚢 Upload Configuration:\n")
-				fmt.Printf("   Source:            %s\n", absPath)
+				termsafe.Printf("🚢 Upload Configuration:\n")
+				termsafe.Printf("   Source:            %s\n", absPath)
 				if root.IsLink() {
-					fmt.Printf("                      (followed from the symbolic link %s)\n", root.Given)
+					termsafe.Printf("                      (followed from the symbolic link %s)\n", root.Given)
 				}
-				fmt.Printf("   Destination:       s3://%s/%s\n", bucket, prefix)
+				termsafe.Printf("   Destination:       s3://%s/%s\n", bucket, prefix)
 				if direct {
-					fmt.Printf("   Storage:           %s\n", manifest.DirectStorageLabel)
-					fmt.Printf("   Compression:       none (each file is stored as it is)\n")
+					termsafe.Printf("   Storage:           %s\n", manifest.DirectStorageLabel)
+					termsafe.Printf("   Compression:       none (each file is stored as it is)\n")
 				} else {
 					// Show whether shard count was auto-selected or manual
 					if cmd.Flags().Changed("shard-count") {
-						fmt.Printf("   Shard Count:       %d (manual)\n", shardCount)
+						termsafe.Printf("   Shard Count:       %d (manual)\n", shardCount)
 					} else {
-						fmt.Printf("   Shard Count:       %d (auto-selected)\n", shardCount)
+						termsafe.Printf("   Shard Count:       %d (auto-selected)\n", shardCount)
 					}
-					fmt.Printf("   Shard Strategy:    %s\n", chunks.shardStrategy)
+					termsafe.Printf("   Shard Strategy:    %s\n", chunks.shardStrategy)
 					// #316: report what compression will actually do. zstd has only
 					// four tiers, so echoing the requested number alone would imply
 					// finer control than exists.
 					if chunks.compressionLevel != 0 {
-						fmt.Printf("   Compression Level: %d (zstd %s, fixed — content-aware selection off)\n",
+						termsafe.Printf("   Compression Level: %d (zstd %s, fixed — content-aware selection off)\n",
 							chunks.compressionLevel, pipeline.EffectiveZstdTier(chunks.compressionLevel))
 					} else {
-						fmt.Printf("   Compression Level: content-aware (per chunk, zstd 1-9)\n")
+						termsafe.Printf("   Compression Level: content-aware (per chunk, zstd 1-9)\n")
 					}
 				}
-				fmt.Printf("   Storage Class:     %s\n\n", storageClass)
+				termsafe.Printf("   Storage Class:     %s\n\n", storageClass)
 			}
 
 			// #1077: the lifecycle tag on data objects is opt-in, so a default
@@ -1855,7 +1855,7 @@ Examples:
 					metrics: metricsCollector != nil, url: uploadURL(bucket, prefix, result.UploadID)}
 				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, recorded, uploadStepsLeft(steps))
 				if !quiet {
-					printLegacyKept(os.Stdout, result.LegacyKept) // #2312: what it left in S3, as the summary says
+					printLegacyKept(termsafe.Stdout(), result.LegacyKept) // #2312: what it left in S3, as the summary says
 				}
 				setJSONResult()
 				// #2754 review, round 3, 4: a DVC step it asked for, left
@@ -1888,7 +1888,7 @@ Examples:
 							"⚠️  DVC annotation manifest re-upload failed: %v\n", rerr)
 						dvcFailed = fmt.Errorf("--dvc-auto failed: the stage annotations weren't stored: %w", rerr)
 					} else if !quiet {
-						fmt.Println("📋 DVC stage annotations written to manifest")
+						termsafe.Println("📋 DVC stage annotations written to manifest")
 					}
 				}
 			}
@@ -1911,15 +1911,15 @@ Examples:
 							"⚠️  DVC file generation failed: %v\n", dvcErr)
 						dvcFailed = errors.Join(dvcFailed, fmt.Errorf("--generate-dvc-files failed: %w", dvcErr))
 					} else if !quiet {
-						fmt.Printf("📄 DVC files generated: %d .dvc files → %s\n", n, outDir)
+						termsafe.Printf("📄 DVC files generated: %d .dvc files → %s\n", n, outDir)
 						if dvcKept > 0 {
-							fmt.Printf("   %d existing .dvc file(s) kept unchanged (#916)\n", dvcKept)
+							termsafe.Printf("   %d existing .dvc file(s) kept unchanged (#916)\n", dvcKept)
 						}
-						fmt.Println()
+						termsafe.Println()
 					}
 				} else {
 					if !quiet {
-						fmt.Println("⚠️  DVC file generation skipped: manifest not available")
+						termsafe.Println("⚠️  DVC file generation skipped: manifest not available")
 					}
 					dvcFailed = errors.Join(dvcFailed, errors.New("--generate-dvc-files failed: the manifest isn't available"))
 				}
@@ -1953,27 +1953,27 @@ Examples:
 
 			// Print success summary
 			if !quiet {
-				fmt.Printf("\n✅ Upload complete!\n\n")
-				fmt.Printf("📊 Summary:\n")
-				fmt.Printf("   Files Uploaded:    %d\n", result.TotalFiles)
-				fmt.Printf("   Total Size:        %.2f GB\n", float64(result.TotalBytes)/(1024*1024*1024))
+				termsafe.Printf("\n✅ Upload complete!\n\n")
+				termsafe.Printf("📊 Summary:\n")
+				termsafe.Printf("   Files Uploaded:    %d\n", result.TotalFiles)
+				termsafe.Printf("   Total Size:        %.2f GB\n", float64(result.TotalBytes)/(1024*1024*1024))
 				if pipe.UsedDirectUpload() {
 					// #1310: no shards or chunks were made; each file is an object.
-					fmt.Printf("   Storage:           %s\n", manifest.DirectStorageLabel)
-					fmt.Printf("   Objects Stored:    %d\n", directObjectsStored(pipe.GetManifest(), result))
+					termsafe.Printf("   Storage:           %s\n", manifest.DirectStorageLabel)
+					termsafe.Printf("   Objects Stored:    %d\n", directObjectsStored(pipe.GetManifest(), result))
 				} else {
-					fmt.Printf("   Shards Created:    %d\n", shardCount)
+					termsafe.Printf("   Shards Created:    %d\n", shardCount)
 				}
-				fmt.Printf("   Duration:          %v\n", result.TotalTime)
-				fmt.Printf("   Average Throughput: %.2f MB/s\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
-				printLegacyKept(os.Stdout, result.LegacyKept) // #2312
-				fmt.Printf("\n📍 Location:\n")
-				fmt.Printf("   S3 URL:            s3://%s/%s\n", bucket, prefix)
+				termsafe.Printf("   Duration:          %v\n", result.TotalTime)
+				termsafe.Printf("   Average Throughput: %.2f MB/s\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
+				printLegacyKept(termsafe.Stdout(), result.LegacyKept) // #2312
+				termsafe.Printf("\n📍 Location:\n")
+				termsafe.Printf("   S3 URL:            s3://%s/%s\n", bucket, prefix)
 				// #1300: name the manifest this upload wrote (the encrypted one under --encrypt-manifest).
-				fmt.Printf("   Manifest:          s3://%s/%s\n\n", bucket, finalManifestKey(prefix, result.UploadID, encryptManifest))
-				fmt.Printf("💡 Next steps:\n")
+				termsafe.Printf("   Manifest:          s3://%s/%s\n\n", bucket, finalManifestKey(prefix, result.UploadID, encryptManifest))
+				termsafe.Printf("💡 Next steps:\n")
 				for _, step := range uploadNextSteps(bucket, prefix, result.UploadID) {
-					fmt.Printf("   • %-18s %s\n", step.label, step.command)
+					termsafe.Printf("   • %-18s %s\n", step.label, step.command)
 				}
 			}
 
@@ -2652,28 +2652,28 @@ func parseS3Destination(dest string) (bucket, prefix string, err error) {
 // Returns true if user wants to resume, false to start fresh
 func promptForResume(state *resume.UploadState) bool {
 	// Display upload information
-	fmt.Println("\n📦 Detected interrupted upload:")
-	fmt.Printf("   Upload ID:       %s\n", state.UploadID)
-	fmt.Printf("   Source:          %s\n", state.SourceDir)
-	fmt.Printf("   Destination:     s3://%s/%s\n", state.Bucket, state.Prefix)
-	fmt.Printf("   Progress:        %.1f%% complete\n", state.Progress())
-	fmt.Printf("   Started:         %s ago\n", formatDuration(state.Age()))
+	termsafe.Println("\n📦 Detected interrupted upload:")
+	termsafe.Printf("   Upload ID:       %s\n", state.UploadID)
+	termsafe.Printf("   Source:          %s\n", state.SourceDir)
+	termsafe.Printf("   Destination:     s3://%s/%s\n", state.Bucket, state.Prefix)
+	termsafe.Printf("   Progress:        %.1f%% complete\n", state.Progress())
+	termsafe.Printf("   Started:         %s ago\n", formatDuration(state.Age()))
 
 	if state.TotalFiles > 0 {
-		fmt.Printf("   Files:           %d / %d completed\n", state.CompletedFiles, state.TotalFiles)
+		termsafe.Printf("   Files:           %d / %d completed\n", state.CompletedFiles, state.TotalFiles)
 	}
 
 	// Check if terminal is interactive
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		// Non-interactive mode - don't resume by default
 		// #1244: name --resume, the flag a cron job needs to continue it.
-		fmt.Println("\n⚠️  Non-interactive terminal detected - skipping resume prompt and starting a fresh upload")
-		fmt.Println("   Use --resume to continue the interrupted upload, or --force-restart to start fresh without this check")
+		termsafe.Println("\n⚠️  Non-interactive terminal detected - skipping resume prompt and starting a fresh upload")
+		termsafe.Println("   Use --resume to continue the interrupted upload, or --force-restart to start fresh without this check")
 		return false
 	}
 
 	// Prompt user
-	fmt.Print("\nResume this upload? [Y/n]: ")
+	termsafe.Print("\nResume this upload? [Y/n]: ")
 	var response string
 	_, err := fmt.Scanln(&response)
 	if err != nil {
@@ -3905,7 +3905,7 @@ func prevManifestLocated(s3Client *s3.Client, bucket, prefix string) func(contex
 		written := fmt.Sprintf("s3://%s/%s", prev.Bucket, manifest.NormalizePrefix(prev.Prefix))
 		if err != nil {
 			if prev.Bucket == bucket && manifest.NormalizePrefix(prev.Prefix) == prefix {
-				fmt.Fprintf(os.Stderr, "⚠️  could not check that the --prev-manifest upload %s is in s3://%s/%s (%v); "+
+				_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  could not check that the --prev-manifest upload %s is in s3://%s/%s (%v); "+
 					"its manifest was written there, so continuing\n", prev.UploadID, bucket, prefix, err)
 				return nil
 			}

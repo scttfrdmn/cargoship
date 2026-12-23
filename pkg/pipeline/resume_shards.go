@@ -1,8 +1,7 @@
 package pipeline
 
 import (
-	"fmt"
-
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -17,7 +16,7 @@ func keepStoredShardCount(config *PipelineConfig, m *manifest.Manifest) {
 		return
 	}
 	if !config.Quiet {
-		fmt.Printf("📦 Upload %s keeps the %d shards it started with (this run would have used %d)\n",
+		termsafe.Printf("📦 Upload %s keeps the %d shards it started with (this run would have used %d)\n",
 			m.UploadID, m.ShardCount, config.ShardCount)
 	}
 	config.ShardCount = m.ShardCount

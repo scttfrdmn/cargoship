@@ -11,6 +11,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -227,7 +228,7 @@ Examples:
 				if pattern != "" || len(shardIDs) > 0 {
 					return fmt.Errorf("no files matched the selection criteria (--pattern/--shard-ids)")
 				}
-				fmt.Println("⚠️  The manifest records no files")
+				termsafe.Println("⚠️  The manifest records no files")
 				return nil
 			}
 			// #1713 review: as restore --all refuses a version whose files
@@ -245,14 +246,14 @@ Examples:
 				totalSize += file.Size
 			}
 
-			fmt.Printf("📦 Selected %d files (%s uncompressed)\n\n",
+			termsafe.Printf("📦 Selected %d files (%s uncompressed)\n\n",
 				len(filesToDownload), humanize.Bytes(uint64(totalSize)))
 			// #983: --verbose was accepted and never read.
 			if verbose && !dryRun {
 				for _, file := range filesToDownload {
-					fmt.Printf("   %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
+					termsafe.Printf("   %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
 				}
-				fmt.Println()
+				termsafe.Println()
 			}
 
 			// Step 3: Report the chunk fan-in, and for a dry run stop here.
@@ -262,7 +263,7 @@ Examples:
 			// incremental chain can mix both kinds (#1106).
 			chunkFiles, directFiles := splitByStorage(m, filesToDownload)
 			if len(chunkFiles) > 0 {
-				fmt.Printf("🎯 Need to download %d chunks (out of %d total)\n\n", len(chunkFiles), m.TotalChunks)
+				termsafe.Printf("🎯 Need to download %d chunks (out of %d total)\n\n", len(chunkFiles), m.TotalChunks)
 			}
 			targets := make([]string, len(filesToDownload))
 			for i, file := range filesToDownload {
@@ -285,7 +286,7 @@ Examples:
 				printSlashed(cmd.ErrOrStderr(), "Would download", slashed)
 				copies.print(cmd.ErrOrStderr())
 				printDownloadPlan(m, bucket, chunkFiles, directFiles)
-				fmt.Printf("\nTotal: %d files, %s\n", len(filesToDownload), humanize.Bytes(uint64(totalSize)))
+				termsafe.Printf("\nTotal: %d files, %s\n", len(filesToDownload), humanize.Bytes(uint64(totalSize)))
 				// #2617: and exits 1 with the refusal of its reads, as the
 				// download does: of the objects it would read, by their
 				// HEADs, which leave out those of files --skip-existing keeps
@@ -298,7 +299,7 @@ Examples:
 				if len(report.Objects) == 0 && len(report.Refused) == 0 {
 					return nil
 				}
-				return dryRunExit(dryRunReadRefusal(ctx, os.Stdout, storage, "download", report.Objects, report.Refused))
+				return dryRunExit(dryRunReadRefusal(ctx, termsafe.Stdout(), storage, "download", report.Objects, report.Refused))
 			}
 			if copies.refusal != nil {
 				return copies.refusal
@@ -319,7 +320,7 @@ Examples:
 			countMissing(stats, missing) // #2210
 			printSlashed(cmd.ErrOrStderr(), "Downloaded", slashed)
 			printCopies(cmd.ErrOrStderr(), stats)
-			if err := readRefusal(os.Stdout, storage, "download", stats.Restored, outputDir); err != nil {
+			if err := readRefusal(termsafe.Stdout(), storage, "download", stats.Restored, outputDir); err != nil {
 				return err
 			}
 
@@ -329,27 +330,27 @@ Examples:
 			// #905: no success banner over a partial or failed download.
 			switch {
 			case stats.Failed == 0:
-				fmt.Printf("✅ Download complete!\n")
+				termsafe.Printf("✅ Download complete!\n")
 			case stats.Restored == 0:
-				fmt.Printf("❌ Download failed: no files were extracted\n")
+				termsafe.Printf("❌ Download failed: no files were extracted\n")
 			default:
-				fmt.Printf("⚠️  Download incomplete: %d of %d file(s) failed\n", stats.Failed, stats.Restored+stats.Failed)
+				termsafe.Printf("⚠️  Download incomplete: %d of %d file(s) failed\n", stats.Failed, stats.Restored+stats.Failed)
 			}
-			fmt.Printf("   Files extracted: %d files\n", stats.Restored)
+			termsafe.Printf("   Files extracted: %d files\n", stats.Restored)
 			if stats.Skipped > 0 {
-				fmt.Printf("   Kept (existing): %d files\n", stats.Skipped)
+				termsafe.Printf("   Kept (existing): %d files\n", stats.Skipped)
 			}
-			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
-			fmt.Printf("   Data size: %s\n", humanize.Bytes(uint64(stats.Bytes)))
-			fmt.Printf("   Duration: %s\n", duration.Round(time.Millisecond))
-			fmt.Printf("   Throughput: %.2f MB/s\n", throughput)
-			fmt.Printf("   Output directory: %s\n", outputDir)
+			termsafe.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
+			termsafe.Printf("   Data size: %s\n", humanize.Bytes(uint64(stats.Bytes)))
+			termsafe.Printf("   Duration: %s\n", duration.Round(time.Millisecond))
+			termsafe.Printf("   Throughput: %.2f MB/s\n", throughput)
+			termsafe.Printf("   Output directory: %s\n", outputDir)
 			// The error below names the first few reasons; --verbose lists every
 			// one recorded.
 			if verbose && len(stats.Errors) > 0 {
-				fmt.Fprintln(os.Stderr, "Failures:")
+				_, _ = fmt.Fprintln(termsafe.Stderr(), "Failures:")
 				for _, reason := range stats.Errors {
-					fmt.Fprintf(os.Stderr, "   %s\n", reason)
+					_, _ = fmt.Fprintf(termsafe.Stderr(), "   %s\n", reason)
 				}
 			}
 
@@ -489,7 +490,7 @@ func splitByStorage(m *manifest.Manifest, files []manifest.FileEntry) (chunkFile
 // files, then the direct-upload objects.
 func printDownloadPlan(m *manifest.Manifest, bucket string, chunkFiles map[string][]manifest.FileEntry, direct []manifest.FileEntry) {
 	if len(chunkFiles) > 0 {
-		fmt.Println("🔍 Dry run - would download:")
+		termsafe.Println("🔍 Dry run - would download:")
 		printed := make(map[string]bool, len(chunkFiles))
 		for i := range m.Chunks {
 			chunk := &m.Chunks[i]
@@ -498,17 +499,17 @@ func printDownloadPlan(m *manifest.Manifest, bucket string, chunkFiles map[strin
 				continue
 			}
 			printed[chunk.S3Key] = true
-			fmt.Printf("\n  Chunk %d (s3://%s/%s, %s compressed):\n",
+			termsafe.Printf("\n  Chunk %d (s3://%s/%s, %s compressed):\n",
 				chunk.ID, bucket, chunk.S3Key, humanize.Bytes(uint64(chunk.CompressedSize)))
 			for _, file := range files {
-				fmt.Printf("    - %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
+				termsafe.Printf("    - %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
 			}
 		}
 	}
 	if len(direct) > 0 {
-		fmt.Println("🔍 Dry run - would download (direct-upload objects):")
+		termsafe.Println("🔍 Dry run - would download (direct-upload objects):")
 		for _, file := range direct {
-			fmt.Printf("    - %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
+			termsafe.Printf("    - %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
 		}
 	}
 }

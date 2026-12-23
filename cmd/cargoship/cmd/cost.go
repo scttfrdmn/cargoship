@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
@@ -712,28 +713,28 @@ func runCostEstimate(ctx context.Context, region, sizeStr string, objects int64,
 
 	// Display results
 	if jsonOutput {
-		encoder := json.NewEncoder(os.Stdout)
+		encoder := json.NewEncoder(termsafe.Stdout())
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(estimate)
 	}
 
 	// Human-readable output
-	fmt.Printf("💰 %s\n", makeHeader("Cost Estimate"))
+	_, _ = fmt.Fprintf(rawStdout(), "💰 %s\n", makeHeader("Cost Estimate"))
 	// #1443: the size as given, priced uncompressed. Compression isn't
 	// modelled (#995), so this no longer claims a 22% compressed size.
-	fmt.Printf("   Size:             %.2f GB\n", sizeGB)
+	termsafe.Printf("   Size:             %.2f GB\n", sizeGB)
 	// #1528: the per-object charges are priced on this count.
 	if estimate.ObjectsAssumed {
-		fmt.Printf("   Objects:          %d (assumed: one per 100 MiB; give --objects)\n", estimate.Objects)
+		termsafe.Printf("   Objects:          %d (assumed: one per 100 MiB; give --objects)\n", estimate.Objects)
 	} else {
-		fmt.Printf("   Objects:          %d\n", estimate.Objects)
+		termsafe.Printf("   Objects:          %d\n", estimate.Objects)
 	}
-	fmt.Printf("   Storage Class:    %s\n", storageClassStr)
-	fmt.Printf("   Region:           %s\n", region)
-	fmt.Printf("   Operation:        %s\n", operation)
-	fmt.Printf("   Currency:         %s\n", estimate.Currency)
-	fmt.Printf("   Prices:           %s\n", priceSourceSummary(estimate.PriceSources)) // #1391
-	fmt.Println()
+	termsafe.Printf("   Storage Class:    %s\n", storageClassStr)
+	termsafe.Printf("   Region:           %s\n", region)
+	termsafe.Printf("   Operation:        %s\n", operation)
+	termsafe.Printf("   Currency:         %s\n", estimate.Currency)
+	termsafe.Printf("   Prices:           %s\n", priceSourceSummary(estimate.PriceSources)) // #1391
+	termsafe.Println()
 
 	// #1391: each line net of the contract pricing, with its list and savings
 	// beside it when there is a contract or a saving.
@@ -741,27 +742,27 @@ func runCostEstimate(ctx context.Context, region, sizeStr string, objects int64,
 	// requests and transfer once. The total, both, was given as a cost a
 	// month; it is the first month's.
 	v := newListNetView(cargoConfig.CostControl.Pricing.HasContract(), 4, estimate.TotalCostListNet)
-	fmt.Printf("📊 %s\n", makeHeader("Cost Breakdown"))
-	fmt.Printf("   Storage Cost:     %s/month%s\n", v.usd(estimate.StorageCost), v.note(estimate.StorageCostListNet))
+	_, _ = fmt.Fprintf(rawStdout(), "📊 %s\n", makeHeader("Cost Breakdown"))
+	termsafe.Printf("   Storage Cost:     %s/month%s\n", v.usd(estimate.StorageCost), v.note(estimate.StorageCostListNet))
 	if estimate.MonitoringCostListNet.ListCost > 0 {
-		fmt.Printf("   Monitoring:       %s/month%s\n", v.usd(estimate.MonitoringCostListNet.NetCost), v.note(estimate.MonitoringCostListNet))
+		termsafe.Printf("   Monitoring:       %s/month%s\n", v.usd(estimate.MonitoringCostListNet.NetCost), v.note(estimate.MonitoringCostListNet))
 	}
-	fmt.Printf("   Request Cost:     %s one-time%s\n", v.usd(estimate.RequestCost), v.note(estimate.RequestCostListNet))
-	fmt.Printf("   Data Transfer:    %s one-time%s\n", v.usd(estimate.DataTransferCost), v.note(estimate.DataTransferCostListNet))
-	fmt.Printf("   ─────────────────────────────\n")
-	fmt.Printf("   Monthly Cost:     %s/month%s\n", v.usd(estimate.MonthlyCost), v.note(estimate.MonthlyCostListNet))
-	fmt.Printf("   One-Time Cost:    %s\n", v.text(estimate.OneTimeCostListNet))
-	fmt.Printf("   First Month:      %s\n", v.text(estimate.TotalCostListNet))
-	fmt.Println()
+	termsafe.Printf("   Request Cost:     %s one-time%s\n", v.usd(estimate.RequestCost), v.note(estimate.RequestCostListNet))
+	termsafe.Printf("   Data Transfer:    %s one-time%s\n", v.usd(estimate.DataTransferCost), v.note(estimate.DataTransferCostListNet))
+	termsafe.Printf("   ─────────────────────────────\n")
+	termsafe.Printf("   Monthly Cost:     %s/month%s\n", v.usd(estimate.MonthlyCost), v.note(estimate.MonthlyCostListNet))
+	termsafe.Printf("   One-Time Cost:    %s\n", v.text(estimate.OneTimeCostListNet))
+	termsafe.Printf("   First Month:      %s\n", v.text(estimate.TotalCostListNet))
+	termsafe.Println()
 
 	if v.always {
-		fmt.Printf("🎁 %s\n", makeHeader("Contract Pricing, First Month"))
-		fmt.Printf("   List Cost:        $%.4f\n", estimate.TotalCostListNet.ListCost)
-		fmt.Printf("   Savings:          $%.4f\n", estimate.TotalCostListNet.Savings)
-		fmt.Printf("   Net Cost:         $%.4f\n", estimate.TotalCostListNet.NetCost)
-		fmt.Print(discountsLine("   ", estimate.DiscountsApplied))
-		fmt.Println("   Budgets are enforced on net prices: the budget gate charges the storage to the end of the budget's window, and the requests once.")
-		fmt.Println()
+		_, _ = fmt.Fprintf(rawStdout(), "🎁 %s\n", makeHeader("Contract Pricing, First Month"))
+		termsafe.Printf("   List Cost:        $%.4f\n", estimate.TotalCostListNet.ListCost)
+		termsafe.Printf("   Savings:          $%.4f\n", estimate.TotalCostListNet.Savings)
+		termsafe.Printf("   Net Cost:         $%.4f\n", estimate.TotalCostListNet.NetCost)
+		termsafe.Print(discountsLine("   ", estimate.DiscountsApplied))
+		termsafe.Println("   Budgets are enforced on net prices: the budget gate charges the storage to the end of the budget's window, and the requests once.")
+		termsafe.Println()
 	}
 
 	return nil
@@ -788,20 +789,20 @@ func runPricing(ctx context.Context, region string, jsonOutput bool) error {
 
 	// Display results
 	if jsonOutput {
-		encoder := json.NewEncoder(os.Stdout)
+		encoder := json.NewEncoder(termsafe.Stdout())
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(pricing)
 	}
 
 	// Human-readable output
-	fmt.Printf("💵 %s - %s\n", makeHeader("Current AWS Pricing"), region)
-	fmt.Printf("   Currency:         %s\n", pricing["currency"])
-	fmt.Printf("   Source:           %s\n", pricing["source"])
+	_, _ = fmt.Fprintf(rawStdout(), "💵 %s - %s\n", makeHeader("Current AWS Pricing"), termsafe.String(region))
+	termsafe.Printf("   Currency:         %s\n", pricing["currency"])
+	termsafe.Printf("   Source:           %s\n", pricing["source"])
 	if v, ok := pricing["fallback_table_verified_on"].(string); ok {
-		fmt.Printf("   Built-in table:   verified %s (%d days old)\n", v, pricingfallback.AgeDays(time.Now())) // #1391
+		termsafe.Printf("   Built-in table:   verified %s (%d days old)\n", v, pricingfallback.AgeDays(time.Now())) // #1391
 	}
-	fmt.Printf("   Last Updated:     %s\n", pricing["last_updated"])
-	fmt.Println()
+	termsafe.Printf("   Last Updated:     %s\n", pricing["last_updated"])
+	termsafe.Println()
 
 	// #1391: with contract pricing, each list price's net beside it.
 	net := func(group, key string) string {
@@ -811,24 +812,24 @@ func runPricing(ctx context.Context, region string, jsonOutput bool) error {
 		return ""
 	}
 	if storage, ok := pricing["storage_per_gb_month"].(map[string]float64); ok {
-		fmt.Printf("📦 %s\n", makeHeader("Storage Pricing (per GB per month)"))
+		_, _ = fmt.Fprintf(rawStdout(), "📦 %s\n", makeHeader("Storage Pricing (per GB per month)"))
 		for class, price := range storage {
-			fmt.Printf("   %-25s $%.6f%s%s\n", class, price, net("storage_per_gb_month", class), pricingRowSource(pricing, "storage_per_gb_month", class))
+			termsafe.Printf("   %-25s $%.6f%s%s\n", class, price, net("storage_per_gb_month", class), pricingRowSource(pricing, "storage_per_gb_month", class))
 		}
-		fmt.Println()
+		termsafe.Println()
 	}
 
 	if requests, ok := pricing["requests"].(map[string]float64); ok {
-		fmt.Printf("🔄 %s\n", makeHeader("Request Pricing"))
+		_, _ = fmt.Fprintf(rawStdout(), "🔄 %s\n", makeHeader("Request Pricing"))
 		for reqType, price := range requests {
-			fmt.Printf("   %-25s $%.6f%s%s\n", reqType, price, net("requests", reqType), pricingRowSource(pricing, "requests", reqType))
+			termsafe.Printf("   %-25s $%.6f%s%s\n", reqType, price, net("requests", reqType), pricingRowSource(pricing, "requests", reqType))
 		}
-		fmt.Println()
+		termsafe.Println()
 	}
 	if names, ok := pricing["discounts_applied"].([]string); ok {
-		fmt.Print(discountsLine("   ", names))
-		fmt.Println("   Prices are AWS's list prices; net is after your cost_control.pricing.")
-		fmt.Println()
+		termsafe.Print(discountsLine("   ", names))
+		termsafe.Println("   Prices are AWS's list prices; net is after your cost_control.pricing.")
+		termsafe.Println()
 	}
 
 	return nil
@@ -878,7 +879,7 @@ func runReport(ctx context.Context, region, period, outputFile string, jsonOutpu
 
 	// Display results
 	if jsonOutput {
-		encoder := json.NewEncoder(os.Stdout)
+		encoder := json.NewEncoder(termsafe.Stdout())
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(summary)
 	}
@@ -886,43 +887,43 @@ func runReport(ctx context.Context, region, period, outputFile string, jsonOutpu
 	// Human-readable output. #1391: costs are net of the contract pricing,
 	// with list and savings beside them when there are any.
 	v := newListNetView(cargoConfig.CostControl.Pricing.HasContract(), 2, summary.TotalCostListNet)
-	fmt.Printf("📈 %s - %s\n", makeHeader("Cost Report"), summary.Period)
-	fmt.Printf("   Total Cost:       $%.2f %s%s\n", summary.TotalCost, summary.Currency, v.note(summary.TotalCostListNet))
-	fmt.Printf("   Total Savings:    $%.2f %s\n", summary.TotalSavings, summary.Currency)
-	fmt.Print(discountsLine("   ", summary.DiscountsApplied))
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "📈 %s - %s\n", makeHeader("Cost Report"), termsafe.String(summary.Period))
+	termsafe.Printf("   Total Cost:       $%.2f %s%s\n", summary.TotalCost, summary.Currency, v.note(summary.TotalCostListNet))
+	termsafe.Printf("   Total Savings:    $%.2f %s\n", summary.TotalSavings, summary.Currency)
+	termsafe.Print(discountsLine("   ", summary.DiscountsApplied))
+	termsafe.Println()
 
 	if len(summary.ByService) > 0 {
-		fmt.Printf("🔧 %s\n", makeHeader("By Service"))
+		_, _ = fmt.Fprintf(rawStdout(), "🔧 %s\n", makeHeader("By Service"))
 		for service, cost := range summary.ByService {
-			fmt.Printf("   %-20s $%.2f%s\n", service, cost, v.note(summary.ByServiceListNet[service]))
+			termsafe.Printf("   %-20s $%.2f%s\n", service, cost, v.note(summary.ByServiceListNet[service]))
 		}
-		fmt.Println()
+		termsafe.Println()
 	}
 
 	if len(summary.ByRegion) > 0 {
-		fmt.Printf("🌍 %s\n", makeHeader("By Region"))
+		_, _ = fmt.Fprintf(rawStdout(), "🌍 %s\n", makeHeader("By Region"))
 		for reg, cost := range summary.ByRegion {
-			fmt.Printf("   %-20s $%.2f%s\n", reg, cost, v.note(summary.ByRegionListNet[reg]))
+			termsafe.Printf("   %-20s $%.2f%s\n", reg, cost, v.note(summary.ByRegionListNet[reg]))
 		}
-		fmt.Println()
+		termsafe.Println()
 	}
 
-	fmt.Printf("📊 %s\n", makeHeader("Trends"))
-	fmt.Printf("   Daily Average:       $%.2f\n", summary.Trends.DailyAverage)
-	fmt.Printf("   Weekly Average:      $%.2f\n", summary.Trends.WeeklyAverage)
-	fmt.Printf("   Monthly Projection:  $%.2f\n", summary.Trends.MonthlyProjection)
-	fmt.Printf("   Cost per GB:         $%.4f\n", summary.Trends.CostPerGB)
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "📊 %s\n", makeHeader("Trends"))
+	termsafe.Printf("   Daily Average:       $%.2f\n", summary.Trends.DailyAverage)
+	termsafe.Printf("   Weekly Average:      $%.2f\n", summary.Trends.WeeklyAverage)
+	termsafe.Printf("   Monthly Projection:  $%.2f\n", summary.Trends.MonthlyProjection)
+	termsafe.Printf("   Cost per GB:         $%.4f\n", summary.Trends.CostPerGB)
+	termsafe.Println()
 
 	if len(summary.Recommendations) > 0 {
-		fmt.Printf("💡 %s\n", makeHeader("Recommendations"))
+		_, _ = fmt.Fprintf(rawStdout(), "💡 %s\n", makeHeader("Recommendations"))
 		for _, rec := range summary.Recommendations {
 			priority := strings.ToUpper(rec.Priority)
-			fmt.Printf("   [%s] %s\n", priority, rec.Description)
-			fmt.Printf("        Potential Saving: $%.2f\n", rec.PotentialSaving)
+			termsafe.Printf("   [%s] %s\n", priority, rec.Description)
+			termsafe.Printf("        Potential Saving: $%.2f\n", rec.PotentialSaving)
 		}
-		fmt.Println()
+		termsafe.Println()
 	}
 
 	return nil
@@ -1107,49 +1108,49 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 		if err != nil {
 			return fmt.Errorf("failed to marshal JSON: %w", err)
 		}
-		fmt.Println(string(jsonBytes))
+		termsafe.Println(string(jsonBytes))
 		return nil
 	}
 
 	// Human-readable output
-	fmt.Printf("%s\n", makeHeader("📦 Upload Cost Analysis"))
-	fmt.Printf("   Upload ID:           %s\n", m.UploadID)
-	fmt.Printf("   Region:              %s\n", m.Region)
-	fmt.Printf("   Created:             %s\n", m.CreatedAt.Format("2006-01-02"))
-	fmt.Printf("   Duration:            %.0f days\n", durationDays)
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "%s\n", makeHeader("📦 Upload Cost Analysis"))
+	termsafe.Printf("   Upload ID:           %s\n", m.UploadID)
+	termsafe.Printf("   Region:              %s\n", m.Region)
+	termsafe.Printf("   Created:             %s\n", m.CreatedAt.Format("2006-01-02"))
+	termsafe.Printf("   Duration:            %.0f days\n", durationDays)
+	termsafe.Println()
 
-	fmt.Printf("%s\n", makeHeader("💰 Storage Costs"))
+	_, _ = fmt.Fprintf(rawStdout(), "%s\n", makeHeader("💰 Storage Costs"))
 	for _, class := range stored.classes() {
-		fmt.Printf("   %-20s %d object(s), %.4f GB\n", string(class)+":", stored.byClass[class].objects,
+		termsafe.Printf("   %-20s %d object(s), %.4f GB\n", string(class)+":", stored.byClass[class].objects,
 			float64(stored.byClass[class].bytes)/(1024*1024*1024))
 	}
-	fmt.Printf("   Prices:              %s\n", priceSourceSummary(calc.PriceSources()))
+	termsafe.Printf("   Prices:              %s\n", priceSourceSummary(calc.PriceSources()))
 	v := newListNetView(contractConfigured(), 2, monthlyListNet)
-	fmt.Printf("   Monthly Cost:        %s/month%s\n", v.usd(monthlyCost), v.note(monthlyListNet))
-	fmt.Printf("   Total Spent:         $%.2f (%.0f days)\n", totalSpent, durationDays)
-	fmt.Println()
+	termsafe.Printf("   Monthly Cost:        %s/month%s\n", v.usd(monthlyCost), v.note(monthlyListNet))
+	termsafe.Printf("   Total Spent:         $%.2f (%.0f days)\n", totalSpent, durationDays)
+	termsafe.Println()
 
 	if showSavings {
-		fmt.Printf("%s\n", makeHeader("🗜️  Compression Savings"))
-		fmt.Printf("   Actual Data:         %.2f GB\n", uncompressedSizeGB)
-		fmt.Printf("   Stored As:           %.2f GB (%.1f%% of original)\n",
+		_, _ = fmt.Fprintf(rawStdout(), "%s\n", makeHeader("🗜️  Compression Savings"))
+		termsafe.Printf("   Actual Data:         %.2f GB\n", uncompressedSizeGB)
+		termsafe.Printf("   Stored As:           %.2f GB (%.1f%% of original)\n",
 			compressedSizeGB, ratio*100)
-		fmt.Printf("   Uncompressed Cost:   $%.2f/month (if stored uncompressed)\n", uncompressedCost)
+		termsafe.Printf("   Uncompressed Cost:   $%.2f/month (if stored uncompressed)\n", uncompressedCost)
 		// #2503: the rule analyze's is (#2488). Data larger stored than the
 		// original, as incompressible data is with its framing, is an
 		// increase, and says the data grew; it was a negative "reduction".
 		switch note, increase := costs.CostChange(uncompressedCost, monthlyCost, false); {
 		case increase:
-			fmt.Printf("   Savings:             none: the data is larger stored than the original %s\n", note)
+			termsafe.Printf("   Savings:             none: the data is larger stored than the original %s\n", note)
 		case note == "":
-			fmt.Printf("   Savings:             $0.00/month\n")
+			termsafe.Printf("   Savings:             $0.00/month\n")
 		default:
-			fmt.Printf("   Savings:             $%.2f/month %s\n", savingsPerMonth, note)
+			termsafe.Printf("   Savings:             $%.2f/month %s\n", savingsPerMonth, note)
 		}
-		fmt.Printf("   Effective Cost:      $%.5f/GB (vs $%.5f/GB as stored)\n",
+		termsafe.Printf("   Effective Cost:      $%.5f/GB (vs $%.5f/GB as stored)\n",
 			effectiveCostPerGB, pricePerGBMonth)
-		fmt.Println()
+		termsafe.Println()
 	}
 
 	return nil
@@ -1282,32 +1283,32 @@ func runProjectsList(ctx context.Context, region string, jsonOutput bool) error 
 			"projects_list_net": byProject,
 			"total_list_net":    total,
 		}
-		encoder := json.NewEncoder(os.Stdout)
+		encoder := json.NewEncoder(termsafe.Stdout())
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(output)
 	}
 
 	// Human-readable output
 	if len(projects) == 0 {
-		fmt.Printf("📦 No projects found\n")
-		fmt.Printf("   Projects are created automatically when you upload data to S3.\n")
-		fmt.Printf("   Each upload has a unique project ID (manifest upload ID).\n")
+		termsafe.Printf("📦 No projects found\n")
+		termsafe.Printf("   Projects are created automatically when you upload data to S3.\n")
+		termsafe.Printf("   Each upload has a unique project ID (manifest upload ID).\n")
 		return nil
 	}
 
-	fmt.Printf("📦 %s\n", makeHeader(fmt.Sprintf("%d Projects with Cost Records", len(projects))))
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "📦 %s\n", makeHeader(fmt.Sprintf("%d Projects with Cost Records", len(projects))))
+	termsafe.Println()
 
 	v := newListNetView(cargoConfig.CostControl.Pricing.HasContract(), 4, total)
 	for i, projectID := range projects {
-		fmt.Printf("   %2d. %s\n", i+1, projectID)
-		fmt.Printf("       Total Cost: %s\n", v.text(byProject[projectID]))
+		termsafe.Printf("   %2d. %s\n", i+1, projectID)
+		termsafe.Printf("       Total Cost: %s\n", v.text(byProject[projectID]))
 	}
-	fmt.Println()
-	fmt.Printf("   All projects: %s\n", v.text(total))
-	fmt.Println()
-	fmt.Printf("💡 Tip: View details for a project with: cargoship cost project <PROJECT_ID>\n")
-	fmt.Println()
+	termsafe.Println()
+	termsafe.Printf("   All projects: %s\n", v.text(total))
+	termsafe.Println()
+	termsafe.Printf("💡 Tip: View details for a project with: cargoship cost project <PROJECT_ID>\n")
+	termsafe.Println()
 
 	return nil
 }
@@ -1371,11 +1372,11 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 				"average_cost_per_gb":       summary.AverageCostPerGB,
 				"discounts_applied":         summary.DiscountsApplied,
 			}
-			encoder := json.NewEncoder(os.Stdout)
+			encoder := json.NewEncoder(termsafe.Stdout())
 			encoder.SetIndent("", "  ")
 			return encoder.Encode(outputMap)
 		}
-		encoder := json.NewEncoder(os.Stdout)
+		encoder := json.NewEncoder(termsafe.Stdout())
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(output)
 	}
@@ -1383,60 +1384,60 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 	// Human-readable output. #1391: costs are net of the contract pricing,
 	// with list and savings beside them when there are any.
 	v := newListNetView(cargoConfig.CostControl.Pricing.HasContract(), 4, summary.TotalCostListNet, periodListNet)
-	fmt.Printf("📊 %s\n", makeHeader(fmt.Sprintf("Project: %s", projectID)))
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "📊 %s\n", makeHeader(fmt.Sprintf("Project: %s", projectID)))
+	termsafe.Println()
 
 	// Period-specific costs
 	if period != "all" {
-		fmt.Printf("📅 %s\n", makeHeader(fmt.Sprintf("Period: %s", period)))
-		fmt.Printf("   Period Cost:      $%.4f %s%s\n", periodCost, summary.Currency, v.note(periodListNet))
-		fmt.Println()
+		_, _ = fmt.Fprintf(rawStdout(), "📅 %s\n", makeHeader(fmt.Sprintf("Period: %s", period)))
+		termsafe.Printf("   Period Cost:      $%.4f %s%s\n", periodCost, summary.Currency, v.note(periodListNet))
+		termsafe.Println()
 	}
 
 	// Overall project stats. TotalCost is already net of the savings: the
 	// "Effective Cost" this printed took them off a second time (#1391).
-	fmt.Printf("💰 %s\n", makeHeader("Overall Project Costs"))
-	fmt.Printf("   Total Cost:       $%.4f %s%s\n", summary.TotalCost, summary.Currency, v.note(summary.TotalCostListNet))
-	fmt.Printf("   List Cost:        $%.4f %s\n", summary.TotalCostListNet.ListCost, summary.Currency)
-	fmt.Printf("   Total Savings:    $%.4f %s\n", summary.TotalSavings, summary.Currency)
-	fmt.Print(discountsLine("   ", summary.DiscountsApplied))
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "💰 %s\n", makeHeader("Overall Project Costs"))
+	termsafe.Printf("   Total Cost:       $%.4f %s%s\n", summary.TotalCost, summary.Currency, v.note(summary.TotalCostListNet))
+	termsafe.Printf("   List Cost:        $%.4f %s\n", summary.TotalCostListNet.ListCost, summary.Currency)
+	termsafe.Printf("   Total Savings:    $%.4f %s\n", summary.TotalSavings, summary.Currency)
+	termsafe.Print(discountsLine("   ", summary.DiscountsApplied))
+	termsafe.Println()
 
 	// Data volume
-	fmt.Printf("📦 %s\n", makeHeader("Data Volume"))
-	fmt.Printf("   Total Files:      %d\n", summary.TotalFiles)
-	fmt.Printf("   Total Size:       %.2f GB\n", summary.TotalSizeGB)
-	fmt.Printf("   Avg Cost/GB:      $%.6f\n", summary.AverageCostPerGB)
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "📦 %s\n", makeHeader("Data Volume"))
+	termsafe.Printf("   Total Files:      %d\n", summary.TotalFiles)
+	termsafe.Printf("   Total Size:       %.2f GB\n", summary.TotalSizeGB)
+	termsafe.Printf("   Avg Cost/GB:      $%.6f\n", summary.AverageCostPerGB)
+	termsafe.Println()
 
 	// Timeline
-	fmt.Printf("📅 %s\n", makeHeader("Timeline"))
-	fmt.Printf("   First Upload:     %s\n", summary.FirstUpload.Format("2006-01-02 15:04:05 MST"))
-	fmt.Printf("   Last Upload:      %s\n", summary.LastUpload.Format("2006-01-02 15:04:05 MST"))
+	_, _ = fmt.Fprintf(rawStdout(), "📅 %s\n", makeHeader("Timeline"))
+	termsafe.Printf("   First Upload:     %s\n", summary.FirstUpload.Format("2006-01-02 15:04:05 MST"))
+	termsafe.Printf("   Last Upload:      %s\n", summary.LastUpload.Format("2006-01-02 15:04:05 MST"))
 	duration := summary.LastUpload.Sub(summary.FirstUpload)
 	if duration > 0 {
-		fmt.Printf("   Duration:         %s\n", duration.Round(time.Second))
+		termsafe.Printf("   Duration:         %s\n", duration.Round(time.Second))
 	}
-	fmt.Println()
+	termsafe.Println()
 
 	// Regional breakdown
 	if len(summary.ByRegion) > 0 {
-		fmt.Printf("🌍 %s\n", makeHeader("Cost by Region"))
+		_, _ = fmt.Fprintf(rawStdout(), "🌍 %s\n", makeHeader("Cost by Region"))
 		for region, regionCost := range summary.ByRegion {
 			percent := percentOf(regionCost, summary.TotalCost)
-			fmt.Printf("   %-20s $%.4f (%.1f%%)%s\n", region, regionCost, percent, v.note(summary.ByRegionListNet[region]))
+			termsafe.Printf("   %-20s $%.4f (%.1f%%)%s\n", region, regionCost, percent, v.note(summary.ByRegionListNet[region]))
 		}
-		fmt.Println()
+		termsafe.Println()
 	}
 
 	// Storage class breakdown
 	if len(summary.ByStorageClass) > 0 {
-		fmt.Printf("💾 %s\n", makeHeader("Cost by Storage Class"))
+		_, _ = fmt.Fprintf(rawStdout(), "💾 %s\n", makeHeader("Cost by Storage Class"))
 		for class, classCost := range summary.ByStorageClass {
 			percent := percentOf(classCost, summary.TotalCost)
-			fmt.Printf("   %-25s $%.4f (%.1f%%)%s\n", class, classCost, percent, v.note(summary.ByStorageClassListNet[class]))
+			termsafe.Printf("   %-25s $%.4f (%.1f%%)%s\n", class, classCost, percent, v.note(summary.ByStorageClassListNet[class]))
 		}
-		fmt.Println()
+		termsafe.Println()
 	}
 
 	return nil
@@ -1489,7 +1490,7 @@ func runForecast(ctx context.Context, region, projectID, modelStr string, days i
 
 	// JSON output
 	if jsonOutput {
-		encoder := json.NewEncoder(os.Stdout)
+		encoder := json.NewEncoder(termsafe.Stdout())
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(forecast)
 	}
@@ -1500,51 +1501,51 @@ func runForecast(ctx context.Context, region, projectID, modelStr string, days i
 		scope = fmt.Sprintf("project %s", projectID)
 	}
 
-	fmt.Printf("📈 %s\n", makeHeader(fmt.Sprintf("Cost Forecast for %s", scope)))
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "📈 %s\n", makeHeader(fmt.Sprintf("Cost Forecast for %s", scope)))
+	termsafe.Println()
 
-	fmt.Printf("Model:              %s\n", forecast.Model)
-	fmt.Printf("Generated:          %s\n", forecast.GeneratedAt.Format(time.RFC3339))
-	fmt.Printf("Historical Data:    %d days\n", forecast.HistoricalDays)
-	fmt.Printf("Forecast Period:    %d days\n", forecast.ForecastDays)
-	fmt.Printf("Base Cost:          $%.2f\n", forecast.BaseCost)
-	fmt.Printf("Base Date:          %s\n", forecast.BaseDate.Format("2006-01-02"))
-	fmt.Println()
+	termsafe.Printf("Model:              %s\n", forecast.Model)
+	termsafe.Printf("Generated:          %s\n", forecast.GeneratedAt.Format(time.RFC3339))
+	termsafe.Printf("Historical Data:    %d days\n", forecast.HistoricalDays)
+	termsafe.Printf("Forecast Period:    %d days\n", forecast.ForecastDays)
+	termsafe.Printf("Base Cost:          $%.2f\n", forecast.BaseCost)
+	termsafe.Printf("Base Date:          %s\n", forecast.BaseDate.Format("2006-01-02"))
+	termsafe.Println()
 
-	fmt.Printf("📊 %s\n", makeHeader("Cost Predictions"))
+	_, _ = fmt.Fprintf(rawStdout(), "📊 %s\n", makeHeader("Cost Predictions"))
 	if forecast.Predicted7Days > 0 {
-		fmt.Printf("   7 days:          $%.2f\n", forecast.Predicted7Days)
+		termsafe.Printf("   7 days:          $%.2f\n", forecast.Predicted7Days)
 	}
 	if forecast.Predicted14Days > 0 {
-		fmt.Printf("   14 days:         $%.2f\n", forecast.Predicted14Days)
+		termsafe.Printf("   14 days:         $%.2f\n", forecast.Predicted14Days)
 	}
 	if forecast.Predicted30Days > 0 {
-		fmt.Printf("   30 days:         $%.2f\n", forecast.Predicted30Days)
+		termsafe.Printf("   30 days:         $%.2f\n", forecast.Predicted30Days)
 	}
 	if forecast.Predicted60Days > 0 {
-		fmt.Printf("   60 days:         $%.2f\n", forecast.Predicted60Days)
+		termsafe.Printf("   60 days:         $%.2f\n", forecast.Predicted60Days)
 	}
 	if forecast.Predicted90Days > 0 {
-		fmt.Printf("   90 days:         $%.2f\n", forecast.Predicted90Days)
+		termsafe.Printf("   90 days:         $%.2f\n", forecast.Predicted90Days)
 	}
-	fmt.Println()
+	termsafe.Println()
 
 	// Confidence intervals
 	if forecast.Confidence30Days != nil {
-		fmt.Printf("🎯 %s\n", makeHeader("30-Day Confidence Interval (95%)"))
-		fmt.Printf("   Prediction:      $%.2f\n", forecast.Confidence30Days.Prediction)
-		fmt.Printf("   Lower Bound:     $%.2f\n", forecast.Confidence30Days.LowerBound)
-		fmt.Printf("   Upper Bound:     $%.2f\n", forecast.Confidence30Days.UpperBound)
-		fmt.Println()
+		_, _ = fmt.Fprintf(rawStdout(), "🎯 %s\n", makeHeader("30-Day Confidence Interval (95%)"))
+		termsafe.Printf("   Prediction:      $%.2f\n", forecast.Confidence30Days.Prediction)
+		termsafe.Printf("   Lower Bound:     $%.2f\n", forecast.Confidence30Days.LowerBound)
+		termsafe.Printf("   Upper Bound:     $%.2f\n", forecast.Confidence30Days.UpperBound)
+		termsafe.Println()
 	}
 
 	// Model accuracy
-	fmt.Printf("✅ %s\n", makeHeader("Model Accuracy"))
-	fmt.Printf("   R² Score:        %.3f (%.1f%%)\n", forecast.R2Score, forecast.R2Score*100)
-	fmt.Printf("   MAE:             $%.2f\n", forecast.MeanAbsoluteError)
-	fmt.Printf("   RMSE:            $%.2f\n", forecast.RootMeanSquaredError)
-	fmt.Printf("   Accuracy:        %.1f%%\n", forecast.ModelAccuracy*100)
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "✅ %s\n", makeHeader("Model Accuracy"))
+	termsafe.Printf("   R² Score:        %.3f (%.1f%%)\n", forecast.R2Score, forecast.R2Score*100)
+	termsafe.Printf("   MAE:             $%.2f\n", forecast.MeanAbsoluteError)
+	termsafe.Printf("   RMSE:            $%.2f\n", forecast.RootMeanSquaredError)
+	termsafe.Printf("   Accuracy:        %.1f%%\n", forecast.ModelAccuracy*100)
+	termsafe.Println()
 
 	return nil
 }
@@ -1573,7 +1574,7 @@ func runBurnrate(ctx context.Context, region, projectID string, days int, jsonOu
 
 	// JSON output
 	if jsonOutput {
-		encoder := json.NewEncoder(os.Stdout)
+		encoder := json.NewEncoder(termsafe.Stdout())
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(analysis)
 	}
@@ -1584,28 +1585,28 @@ func runBurnrate(ctx context.Context, region, projectID string, days int, jsonOu
 		scope = fmt.Sprintf("project %s", projectID)
 	}
 
-	fmt.Printf("🔥 %s\n", makeHeader(fmt.Sprintf("Burn Rate Analysis for %s", scope)))
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "🔥 %s\n", makeHeader(fmt.Sprintf("Burn Rate Analysis for %s", scope)))
+	termsafe.Println()
 
-	fmt.Printf("📊 %s\n", makeHeader("Current Burn Rates"))
-	fmt.Printf("   Daily:           $%.2f/day\n", analysis.CurrentDailyRate)
+	_, _ = fmt.Fprintf(rawStdout(), "📊 %s\n", makeHeader("Current Burn Rates"))
+	termsafe.Printf("   Daily:           $%.2f/day\n", analysis.CurrentDailyRate)
 	if analysis.CurrentWeeklyRate > 0 {
-		fmt.Printf("   Weekly:          $%.2f/week\n", analysis.CurrentWeeklyRate)
+		termsafe.Printf("   Weekly:          $%.2f/week\n", analysis.CurrentWeeklyRate)
 	}
 	if analysis.CurrentMonthlyRate > 0 {
-		fmt.Printf("   Monthly:         $%.2f/month\n", analysis.CurrentMonthlyRate)
+		termsafe.Printf("   Monthly:         $%.2f/month\n", analysis.CurrentMonthlyRate)
 	}
-	fmt.Println()
+	termsafe.Println()
 
-	fmt.Printf("📈 %s\n", makeHeader("Historical Statistics"))
-	fmt.Printf("   Average:         $%.2f/day\n", analysis.AverageDailyRate)
-	fmt.Printf("   Min:             $%.2f/day\n", analysis.MinDailyRate)
-	fmt.Printf("   Max:             $%.2f/day\n", analysis.MaxDailyRate)
-	fmt.Printf("   Std Dev:         $%.2f\n", analysis.StdDevDailyRate)
-	fmt.Printf("   Volatility:      %.1f%%\n", analysis.Volatility*100)
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "📈 %s\n", makeHeader("Historical Statistics"))
+	termsafe.Printf("   Average:         $%.2f/day\n", analysis.AverageDailyRate)
+	termsafe.Printf("   Min:             $%.2f/day\n", analysis.MinDailyRate)
+	termsafe.Printf("   Max:             $%.2f/day\n", analysis.MaxDailyRate)
+	termsafe.Printf("   Std Dev:         $%.2f\n", analysis.StdDevDailyRate)
+	termsafe.Printf("   Volatility:      %.1f%%\n", analysis.Volatility*100)
+	termsafe.Println()
 
-	fmt.Printf("📉 %s\n", makeHeader("Trend Analysis"))
+	_, _ = fmt.Fprintf(rawStdout(), "📉 %s\n", makeHeader("Trend Analysis"))
 	var trendIcon string
 	switch analysis.TrendDirection {
 	case "increasing":
@@ -1615,24 +1616,24 @@ func runBurnrate(ctx context.Context, region, projectID string, days int, jsonOu
 	default:
 		trendIcon = "➡️"
 	}
-	fmt.Printf("   Direction:       %s %s\n", trendIcon, analysis.TrendDirection)
-	fmt.Printf("   Strength:        %.1f%%\n", analysis.TrendStrength*100)
-	fmt.Printf("   Acceleration:    $%.2f/day²\n", analysis.AccelerationRate)
-	fmt.Println()
+	termsafe.Printf("   Direction:       %s %s\n", trendIcon, analysis.TrendDirection)
+	termsafe.Printf("   Strength:        %.1f%%\n", analysis.TrendStrength*100)
+	termsafe.Printf("   Acceleration:    $%.2f/day²\n", analysis.AccelerationRate)
+	termsafe.Println()
 
-	fmt.Printf("🔮 %s\n", makeHeader("Predicted Burn Rates"))
-	fmt.Printf("   30 days:         $%.2f/day\n", analysis.PredictedDailyRate30Days)
-	fmt.Printf("   60 days:         $%.2f/day\n", analysis.PredictedDailyRate60Days)
-	fmt.Printf("   90 days:         $%.2f/day\n", analysis.PredictedDailyRate90Days)
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "🔮 %s\n", makeHeader("Predicted Burn Rates"))
+	termsafe.Printf("   30 days:         $%.2f/day\n", analysis.PredictedDailyRate30Days)
+	termsafe.Printf("   60 days:         $%.2f/day\n", analysis.PredictedDailyRate60Days)
+	termsafe.Printf("   90 days:         $%.2f/day\n", analysis.PredictedDailyRate90Days)
+	termsafe.Println()
 
 	// Confidence intervals
 	if ci95, ok := analysis.ConfidenceIntervals[95]; ok {
-		fmt.Printf("🎯 %s\n", makeHeader("Confidence Interval (95%)"))
-		fmt.Printf("   Prediction:      $%.2f/day\n", ci95.Prediction)
-		fmt.Printf("   Lower Bound:     $%.2f/day\n", ci95.LowerBound)
-		fmt.Printf("   Upper Bound:     $%.2f/day\n", ci95.UpperBound)
-		fmt.Println()
+		_, _ = fmt.Fprintf(rawStdout(), "🎯 %s\n", makeHeader("Confidence Interval (95%)"))
+		termsafe.Printf("   Prediction:      $%.2f/day\n", ci95.Prediction)
+		termsafe.Printf("   Lower Bound:     $%.2f/day\n", ci95.LowerBound)
+		termsafe.Printf("   Upper Bound:     $%.2f/day\n", ci95.UpperBound)
+		termsafe.Println()
 	}
 
 	return nil
@@ -1672,7 +1673,7 @@ func runExhaustion(ctx context.Context, region, projectID string, budget, spent 
 
 	// JSON output
 	if jsonOutput {
-		encoder := json.NewEncoder(os.Stdout)
+		encoder := json.NewEncoder(termsafe.Stdout())
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(forecast)
 	}
@@ -1683,58 +1684,58 @@ func runExhaustion(ctx context.Context, region, projectID string, budget, spent 
 		scope = fmt.Sprintf("project %s", projectID)
 	}
 
-	fmt.Printf("⚠️  %s\n", makeHeader(fmt.Sprintf("Budget Exhaustion Prediction for %s", scope)))
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "⚠️  %s\n", makeHeader(fmt.Sprintf("Budget Exhaustion Prediction for %s", scope)))
+	termsafe.Println()
 
-	fmt.Printf("💰 %s\n", makeHeader("Budget Status"))
-	fmt.Printf("   Total Budget:    $%.2f\n", budget)
-	fmt.Printf("   Current Spend:   $%.2f\n", spent)
-	fmt.Printf("   Remaining:       $%.2f\n", budget-spent)
-	fmt.Printf("   Usage:           %.1f%%\n", (spent/budget)*100)
-	fmt.Println()
+	_, _ = fmt.Fprintf(rawStdout(), "💰 %s\n", makeHeader("Budget Status"))
+	termsafe.Printf("   Total Budget:    $%.2f\n", budget)
+	termsafe.Printf("   Current Spend:   $%.2f\n", spent)
+	termsafe.Printf("   Remaining:       $%.2f\n", budget-spent)
+	termsafe.Printf("   Usage:           %.1f%%\n", (spent/budget)*100)
+	termsafe.Println()
 
 	// Exhaustion prediction
-	fmt.Printf("📅 %s\n", makeHeader("Exhaustion Forecast"))
+	_, _ = fmt.Fprintf(rawStdout(), "📅 %s\n", makeHeader("Exhaustion Forecast"))
 	if forecast.BudgetExhaustionDate != nil {
 		if forecast.DaysUntilExhaustion == 0 {
-			fmt.Printf("   Status:          ⚠️  BUDGET EXHAUSTED\n")
-			fmt.Printf("   Exhausted On:    %s (today)\n", forecast.BudgetExhaustionDate.Format("2006-01-02"))
-			fmt.Printf("   Probability:     %.0f%%\n", forecast.ExhaustionProbability*100)
+			termsafe.Printf("   Status:          ⚠️  BUDGET EXHAUSTED\n")
+			termsafe.Printf("   Exhausted On:    %s (today)\n", forecast.BudgetExhaustionDate.Format("2006-01-02"))
+			termsafe.Printf("   Probability:     %.0f%%\n", forecast.ExhaustionProbability*100)
 		} else if forecast.DaysUntilExhaustion > 0 {
-			fmt.Printf("   Exhaustion Date: %s\n", forecast.BudgetExhaustionDate.Format("2006-01-02"))
-			fmt.Printf("   Days Until:      %d days\n", forecast.DaysUntilExhaustion)
-			fmt.Printf("   Probability:     %.1f%% (of running out by then)\n", forecast.ExhaustionProbability*100)
+			termsafe.Printf("   Exhaustion Date: %s\n", forecast.BudgetExhaustionDate.Format("2006-01-02"))
+			termsafe.Printf("   Days Until:      %d days\n", forecast.DaysUntilExhaustion)
+			termsafe.Printf("   Probability:     %.1f%% (of running out by then)\n", forecast.ExhaustionProbability*100)
 
 			// Warning levels
 			if forecast.DaysUntilExhaustion <= 7 {
-				fmt.Printf("   Warning:         🔴 CRITICAL - Budget exhausts within a week\n")
+				termsafe.Printf("   Warning:         🔴 CRITICAL - Budget exhausts within a week\n")
 			} else if forecast.DaysUntilExhaustion <= 14 {
-				fmt.Printf("   Warning:         🟡 HIGH - Budget exhausts within 2 weeks\n")
+				termsafe.Printf("   Warning:         🟡 HIGH - Budget exhausts within 2 weeks\n")
 			} else if forecast.DaysUntilExhaustion <= 30 {
-				fmt.Printf("   Warning:         🟠 MEDIUM - Budget exhausts within a month\n")
+				termsafe.Printf("   Warning:         🟠 MEDIUM - Budget exhausts within a month\n")
 			} else {
-				fmt.Printf("   Warning:         🟢 LOW - Budget exhausts in %d days\n", forecast.DaysUntilExhaustion)
+				termsafe.Printf("   Warning:         🟢 LOW - Budget exhausts in %d days\n", forecast.DaysUntilExhaustion)
 			}
 		}
 	} else {
 		// #1367: the forecast stays within the budget; the probability is the
 		// chance it runs out within the 90 days anyway.
-		fmt.Printf("   Status:          ✅ Forecast stays within the budget for 90 days\n")
-		fmt.Printf("   Probability:     %.1f%% (of running out within 90 days)\n", forecast.ExhaustionProbability*100)
+		termsafe.Printf("   Status:          ✅ Forecast stays within the budget for 90 days\n")
+		termsafe.Printf("   Probability:     %.1f%% (of running out within 90 days)\n", forecast.ExhaustionProbability*100)
 	}
-	fmt.Println()
+	termsafe.Println()
 
 	// Forecast details
-	fmt.Printf("📈 %s\n", makeHeader("Cost Forecast"))
-	fmt.Printf("   Model:           %s\n", forecast.Model)
-	fmt.Printf("   Base Cost:       $%.2f\n", forecast.BaseCost)
+	_, _ = fmt.Fprintf(rawStdout(), "📈 %s\n", makeHeader("Cost Forecast"))
+	termsafe.Printf("   Model:           %s\n", forecast.Model)
+	termsafe.Printf("   Base Cost:       $%.2f\n", forecast.BaseCost)
 	if forecast.Predicted30Days > 0 {
-		fmt.Printf("   30-day Forecast: $%.2f\n", forecast.Predicted30Days)
+		termsafe.Printf("   30-day Forecast: $%.2f\n", forecast.Predicted30Days)
 	}
 	if forecast.Predicted90Days > 0 {
-		fmt.Printf("   90-day Forecast: $%.2f\n", forecast.Predicted90Days)
+		termsafe.Printf("   90-day Forecast: $%.2f\n", forecast.Predicted90Days)
 	}
-	fmt.Println()
+	termsafe.Println()
 
 	return nil
 }
@@ -1855,49 +1856,49 @@ func runBenchmarkCompare(
 
 	// Display ASCII charts if requested
 	if showChart {
-		fmt.Println()
-		fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-		fmt.Println("                         COST BENCHMARK COMPARISON")
-		fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-		fmt.Println()
+		termsafe.Println()
+		termsafe.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+		termsafe.Println("                         COST BENCHMARK COMPARISON")
+		termsafe.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+		termsafe.Println()
 
 		// Show comparison table if we have both costs
 		if cargoshipCost != nil && competitorCost != nil {
-			fmt.Print(cost.ComparisonTable(cargoshipCost, competitorCost))
-			fmt.Println()
-			fmt.Print(cost.CostComparisonChart(cargoshipCost.AnnualTCO, competitorCost.AnnualTCO, "CargoShip", "Competitor"))
-			fmt.Println()
+			termsafe.Print(cost.ComparisonTable(cargoshipCost, competitorCost))
+			termsafe.Println()
+			_, _ = fmt.Fprint(rawStdout(), cost.CostComparisonChart(cargoshipCost.AnnualTCO, competitorCost.AnnualTCO, "CargoShip", "Competitor"))
+			termsafe.Println()
 		}
 
 		// Show CargoShip advantages if available
 		if cargoshipCost != nil && cargoshipCost.CargoShipAdvantages != nil {
-			fmt.Print(cost.SavingsBreakdownChart(cargoshipCost.CargoShipAdvantages))
-			fmt.Println()
+			_, _ = fmt.Fprint(rawStdout(), cost.SavingsBreakdownChart(cargoshipCost.CargoShipAdvantages))
+			termsafe.Println()
 		}
 
 		// Show monthly vs annual projection
 		if cargoshipCost != nil {
-			fmt.Print(cost.MonthlyVsAnnualChart(
+			_, _ = fmt.Fprint(rawStdout(), cost.MonthlyVsAnnualChart(
 				cargoshipCost.MonthlyRunningCost,
 				cargoshipCost.TotalUploadCost,
 				cargoshipCost.AnnualTCO,
 			))
 		} else if competitorCost != nil {
-			fmt.Print(cost.MonthlyVsAnnualChart(
+			_, _ = fmt.Fprint(rawStdout(), cost.MonthlyVsAnnualChart(
 				competitorCost.MonthlyRunningCost,
 				competitorCost.TotalUploadCost,
 				competitorCost.AnnualTCO,
 			))
 		}
 
-		fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-		fmt.Println()
+		termsafe.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+		termsafe.Println()
 
 		return nil
 	}
 
 	// Output as JSON (default behavior for script integration)
-	encoder := json.NewEncoder(os.Stdout)
+	encoder := json.NewEncoder(termsafe.Stdout())
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(result)
 }
@@ -1921,21 +1922,21 @@ func runCostSummary(ctx context.Context, region, dvcStage, gitCommit string, jso
 		}
 
 		if jsonOutput {
-			enc := json.NewEncoder(os.Stdout)
+			enc := json.NewEncoder(termsafe.Stdout())
 			enc.SetIndent("", "  ")
 			return enc.Encode(summary)
 		}
 
-		fmt.Printf("DVC Stage: %s\n", summary.DVCStage)
-		fmt.Printf("  Total cost:    $%.4f %s\n", summary.TotalCost, summary.Currency)
-		fmt.Printf("  Total size:    %.3f GB\n", summary.TotalSizeGB)
-		fmt.Printf("  Records:       %d\n", summary.RecordCount)
-		fmt.Printf("  First run:     %s\n", summary.FirstRun.Format(time.RFC3339))
-		fmt.Printf("  Last run:      %s\n", summary.LastRun.Format(time.RFC3339))
+		termsafe.Printf("DVC Stage: %s\n", summary.DVCStage)
+		termsafe.Printf("  Total cost:    $%.4f %s\n", summary.TotalCost, summary.Currency)
+		termsafe.Printf("  Total size:    %.3f GB\n", summary.TotalSizeGB)
+		termsafe.Printf("  Records:       %d\n", summary.RecordCount)
+		termsafe.Printf("  First run:     %s\n", summary.FirstRun.Format(time.RFC3339))
+		termsafe.Printf("  Last run:      %s\n", summary.LastRun.Format(time.RFC3339))
 		if len(summary.ByCommit) > 0 {
-			fmt.Println("  By commit:")
+			termsafe.Println("  By commit:")
 			for commit, c := range summary.ByCommit {
-				fmt.Printf("    %s  $%.4f\n", commit, c)
+				termsafe.Printf("    %s  $%.4f\n", commit, c)
 			}
 		}
 		return nil
@@ -1948,7 +1949,7 @@ func runCostSummary(ctx context.Context, region, dvcStage, gitCommit string, jso
 	}
 
 	if jsonOutput {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(termsafe.Stdout())
 		enc.SetIndent("", "  ")
 		return enc.Encode(records)
 	}
@@ -1957,16 +1958,16 @@ func runCostSummary(ctx context.Context, region, dvcStage, gitCommit string, jso
 	for _, r := range records {
 		totalCost += r.Cost
 	}
-	fmt.Printf("Git commit: %s\n", gitCommit)
-	fmt.Printf("  Records:    %d\n", len(records))
-	fmt.Printf("  Total cost: $%.4f\n", totalCost)
-	fmt.Println("  Records:")
+	termsafe.Printf("Git commit: %s\n", gitCommit)
+	termsafe.Printf("  Records:    %d\n", len(records))
+	termsafe.Printf("  Total cost: $%.4f\n", totalCost)
+	termsafe.Println("  Records:")
 	for _, r := range records {
 		dvcInfo := ""
 		if r.DVCStage != "" {
 			dvcInfo = fmt.Sprintf(" [stage: %s]", r.DVCStage)
 		}
-		fmt.Printf("    %s  %s  $%.4f%s\n",
+		termsafe.Printf("    %s  %s  $%.4f%s\n",
 			r.Timestamp.Format("2006-01-02T15:04:05Z"),
 			r.FileName,
 			r.Cost,
@@ -2010,7 +2011,7 @@ func runComplianceReport(ctx context.Context, region, budgetID, grantNumber, age
 
 	var output string
 	if jsonOutput {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(termsafe.Stdout())
 		enc.SetIndent("", "  ")
 		if outputFile != "" {
 			f, ferr := os.Create(outputFile)
@@ -2029,10 +2030,10 @@ func runComplianceReport(ctx context.Context, region, budgetID, grantNumber, age
 		if werr := os.WriteFile(outputFile, []byte(output), 0o644); werr != nil {
 			return fmt.Errorf("failed to write output file: %w", werr)
 		}
-		fmt.Fprintf(os.Stderr, "Compliance report written to %s\n", outputFile)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Compliance report written to %s\n", outputFile)
 		return nil
 	}
-	fmt.Print(output)
+	termsafe.Print(output)
 	return nil
 }
 

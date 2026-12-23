@@ -41,7 +41,8 @@ var warningPrefixes = []string{"Warning", "⚠️", "Failed"}
 // the package's source for a print to stdout (fmt.Print, Printf, Println,
 // fmt.Fprint* on os.Stdout, or infof) whose format string starts as a warning
 // does, so a new one is caught too; stdoutReportLines holds the report lines
-// that start so.
+// that start so. Since #2815 a print to stdout is termsafe.Print, Printf or
+// Println, or a write to termsafe.Stdout(), and the walk knows them too.
 func TestPipelineWarnings_AreNotOnStdout(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)
@@ -67,7 +68,7 @@ func TestPipelineWarnings_AreNotOnStdout(t *testing.T) {
 				used[key] = true
 				return true
 			}
-			t.Errorf("%s prints a warning on stdout, %s; print it on stderr (fmt.Fprintf(os.Stderr, ...)), or "+
+			t.Errorf("%s prints a warning on stdout, %s; print it on stderr (fmt.Fprintf(termsafe.Stderr(), ...)), or "+
 				"add it to stdoutReportLines if it is report output", fset.Position(call.Pos()), format)
 			return true
 		})
@@ -78,8 +79,9 @@ func TestPipelineWarnings_AreNotOnStdout(t *testing.T) {
 }
 
 // stdoutFormat is the format string of call, quoted as in the source, when
-// call prints on stdout: fmt.Print, Printf or Println, fmt.Fprint* on
-// os.Stdout, or a pipeline's infof. A format joined with + is its first part.
+// call prints on stdout: fmt.Print, Printf or Println, termsafe.Print, Printf
+// or Println, fmt.Fprint* on os.Stdout or termsafe.Stdout(), or a pipeline's
+// infof. A format joined with + is its first part.
 func stdoutFormat(call *ast.CallExpr) (string, bool) {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
@@ -88,7 +90,8 @@ func stdoutFormat(call *ast.CallExpr) (string, bool) {
 	args := call.Args
 	switch {
 	case sel.Sel.Name == "infof":
-	case isIdent(sel.X, "fmt") && (sel.Sel.Name == "Print" || sel.Sel.Name == "Printf" || sel.Sel.Name == "Println"):
+	case (isIdent(sel.X, "fmt") || isIdent(sel.X, "termsafe")) &&
+		(sel.Sel.Name == "Print" || sel.Sel.Name == "Printf" || sel.Sel.Name == "Println"):
 	case isIdent(sel.X, "fmt") && strings.HasPrefix(sel.Sel.Name, "Fprint") && len(args) > 0 && isStdout(args[0]):
 		args = args[1:]
 	default:
@@ -117,7 +120,22 @@ func isIdent(e ast.Expr, name string) bool {
 	return ok && id.Name == name
 }
 
+// isStdout reports whether e is os.Stdout, or termsafe.Stdout() or a
+// termsafe.Raw of it.
 func isStdout(e ast.Expr) bool {
+	if call, ok := e.(*ast.CallExpr); ok {
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || !isIdent(sel.X, "termsafe") {
+			return false
+		}
+		switch {
+		case sel.Sel.Name == "Stdout" && len(call.Args) == 0:
+			return true
+		case sel.Sel.Name == "Raw" && len(call.Args) == 1:
+			return isStdout(call.Args[0])
+		}
+		return false
+	}
 	sel, ok := e.(*ast.SelectorExpr)
 	return ok && isIdent(sel.X, "os") && sel.Sel.Name == "Stdout"
 }

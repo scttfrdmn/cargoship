@@ -62,10 +62,13 @@ func NewRootCmd(lo io.Writer) *cobra.Command {
 // filtered. stdout is filtered only when stdoutTerminal says it is a
 // terminal: piped or redirected, its bytes are data (a YAML or JSON
 // document, an export), which a filter would alter. So `| cat` to a
-// terminal isn't covered. What the command prints with fmt.Print*, to
-// os.Stdout itself, isn't either, yet. A terminal-safe writer holds the
-// start of a character a write ends partway through, so main calls
-// FlushTerminal at the end.
+// terminal isn't covered. What a command prints itself goes to
+// termsafe.Stdout and termsafe.Stderr, never to os.Stdout or os.Stderr
+// (scripts/ci/check-raw-output.sh): main has termsafe.Filter them the same
+// way, and given os.Stdout and os.Stderr, the root's writers are the very
+// writers those return. A terminal-safe writer holds the start of a
+// character a write ends partway through, so main calls FlushTerminal at
+// the end.
 func NewTerminalRootCmd(stdout, stderr io.Writer, stdoutTerminal bool, versionInfo string) *cobra.Command {
 	if stdoutTerminal {
 		stdout = termsafe.Writer(stdout)
@@ -86,11 +89,13 @@ func NewTerminalRootCmd(stdout, stderr io.Writer, stdoutTerminal bool, versionIn
 	return cmd
 }
 
-// FlushTerminal writes what root's terminal-safe writers hold of a
-// character the output ended partway through, as \xNN (termsafe.Flush).
-// main calls it once the command, and the error line it logs, are written.
+// FlushTerminal writes what root's terminal-safe writers, and
+// termsafe.Stdout's and termsafe.Stderr's, hold of a character the output
+// ended partway through, as \xNN (termsafe.Flush). main calls it once the
+// command, and the error line it logs, are written.
 func FlushTerminal(root *cobra.Command) error {
-	return errors.Join(termsafe.Flush(root.OutOrStdout()), termsafe.Flush(root.ErrOrStderr()))
+	return errors.Join(termsafe.Flush(root.OutOrStdout()), termsafe.Flush(root.ErrOrStderr()),
+		termsafe.Flush(termsafe.Stdout()), termsafe.Flush(termsafe.Stderr()))
 }
 
 // NewRootCmdWithVersion creates the root command with custom version info
@@ -254,23 +259,23 @@ func initConfig() {
 	// read now (PinConfigFile).
 	cf, warning, err := config.PinConfigFile(explicit)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Warning:", err)
+		_, _ = fmt.Fprintln(termsafe.Stderr(), "Warning:", err)
 	}
 	if warning != "" {
-		fmt.Fprintln(os.Stderr, "Warning:", warning)
+		_, _ = fmt.Fprintln(termsafe.Stderr(), "Warning:", warning)
 	}
 
 	if cf == nil {
 		return
 	}
 	if err := cf.ReadInto(viper.GetViper()); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not read config file %s: %v\n", cf.Path, err)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: could not read config file %s: %v\n", cf.Path, err)
 		return
 	}
-	fmt.Fprintln(os.Stderr, "Using config file:", cf.Path)
+	_, _ = fmt.Fprintln(termsafe.Stderr(), "Using config file:", cf.Path)
 	// #989: say which keys in the file have no effect, once per run.
 	if s, err := cf.Settings(); err == nil {
-		warnUnreadConfigKeys(os.Stderr, s)
+		warnUnreadConfigKeys(termsafe.Stderr(), s)
 	}
 }
 

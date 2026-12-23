@@ -8,6 +8,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/metrics"
 )
 
@@ -49,8 +50,8 @@ func runMetrics(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%w: use --test flag to send test metrics to CloudWatch", ErrUsage) // #1463
 	}
 
-	fmt.Printf("🔍 Testing CloudWatch metrics integration...\n")
-	fmt.Printf("   Namespace: %s\n", metricsNamespace)
+	termsafe.Printf("🔍 Testing CloudWatch metrics integration...\n")
+	termsafe.Printf("   Namespace: %s\n", metricsNamespace)
 
 	// Load AWS config (#986: --region, else AWS_REGION / the profile).
 	ctx := context.Background()
@@ -58,7 +59,7 @@ func runMetrics(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to load AWS config: %w", err)
 	}
-	fmt.Printf("   Region: %s\n", cfg.Region)
+	termsafe.Printf("   Region: %s\n", cfg.Region)
 
 	// Create CloudWatch client
 	cloudwatchClient := cloudwatch.NewFromConfig(cfg)
@@ -75,7 +76,7 @@ func runMetrics(cmd *cobra.Command, args []string) error {
 	publisher := metrics.NewCloudWatchPublisher(cloudwatchClient, metricsConfig)
 
 	// Test upload metrics
-	fmt.Printf("\n📊 Publishing upload metrics...\n")
+	termsafe.Printf("\n📊 Publishing upload metrics...\n")
 	uploadMetrics := &metrics.UploadMetrics{
 		Duration:        45 * time.Second,
 		ThroughputMBps:  15.5,
@@ -94,7 +95,7 @@ func runMetrics(cmd *cobra.Command, args []string) error {
 	}
 
 	// Test cost metrics
-	fmt.Printf("💰 Publishing cost metrics...\n")
+	termsafe.Printf("💰 Publishing cost metrics...\n")
 	costMetrics := &metrics.CostMetrics{
 		EstimatedMonthlyCost:    2.30,
 		EstimatedAnnualCost:     27.60,
@@ -110,7 +111,7 @@ func runMetrics(cmd *cobra.Command, args []string) error {
 	}
 
 	// Test network metrics
-	fmt.Printf("🌐 Publishing network metrics...\n")
+	termsafe.Printf("🌐 Publishing network metrics...\n")
 	networkMetrics := &metrics.NetworkMetrics{
 		BandwidthMBps:      25.0,
 		LatencyMs:          50.0,
@@ -125,7 +126,7 @@ func runMetrics(cmd *cobra.Command, args []string) error {
 	}
 
 	// Test operational metrics
-	fmt.Printf("⚙️ Publishing operational metrics...\n")
+	termsafe.Printf("⚙️ Publishing operational metrics...\n")
 	operationalMetrics := &metrics.OperationalMetrics{
 		ActiveUploads:    3,
 		QueuedUploads:    7,
@@ -140,7 +141,7 @@ func runMetrics(cmd *cobra.Command, args []string) error {
 	}
 
 	// Test lifecycle metrics
-	fmt.Printf("🔄 Publishing lifecycle metrics...\n")
+	termsafe.Printf("🔄 Publishing lifecycle metrics...\n")
 	lifecycleMetrics := &metrics.LifecycleMetrics{
 		ActivePolicies:          1,
 		EstimatedSavingsPercent: 95.7,
@@ -154,22 +155,22 @@ func runMetrics(cmd *cobra.Command, args []string) error {
 	}
 
 	// Flush any remaining metrics
-	fmt.Printf("🚀 Flushing metrics to CloudWatch...\n")
+	termsafe.Printf("🚀 Flushing metrics to CloudWatch...\n")
 	if err := publisher.Flush(ctx); err != nil {
 		return fmt.Errorf("failed to flush metrics: %w", err)
 	}
 
-	fmt.Printf("\n✅ All test metrics published successfully!\n")
-	fmt.Printf("\n🔍 Check CloudWatch console:\n")
-	fmt.Printf("   https://console.aws.amazon.com/cloudwatch/home?region=%s#metricsV2:graph=~();search=%s\n",
+	termsafe.Printf("\n✅ All test metrics published successfully!\n")
+	termsafe.Printf("\n🔍 Check CloudWatch console:\n")
+	termsafe.Printf("   https://console.aws.amazon.com/cloudwatch/home?region=%s#metricsV2:graph=~();search=%s\n",
 		metricsRegion, metricsNamespace)
 
-	fmt.Printf("\n📈 Key metrics published:\n")
-	fmt.Printf("   • Upload performance (duration, throughput, errors)\n")
-	fmt.Printf("   • Cost optimization (savings, storage classes)\n")
-	fmt.Printf("   • Network conditions (bandwidth, latency, optimization)\n")
-	fmt.Printf("   • Operational status (uploads, memory, CPU)\n")
-	fmt.Printf("   • Lifecycle policies (savings, transitions)\n")
+	termsafe.Printf("\n📈 Key metrics published:\n")
+	termsafe.Printf("   • Upload performance (duration, throughput, errors)\n")
+	termsafe.Printf("   • Cost optimization (savings, storage classes)\n")
+	termsafe.Printf("   • Network conditions (bandwidth, latency, optimization)\n")
+	termsafe.Printf("   • Operational status (uploads, memory, CPU)\n")
+	termsafe.Printf("   • Lifecycle policies (savings, transitions)\n")
 
 	return nil
 }

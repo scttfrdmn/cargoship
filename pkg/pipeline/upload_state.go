@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -300,7 +300,7 @@ func keepListedTransferMode(ctx context.Context, client listObjectsAPI, config *
 	}
 	mode, err := ListedTransferMode(ctx, client, config.S3Bucket, config.S3Prefix, uploadID)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not list upload %s to find how its files are stored (%v); choosing the transfer mode afresh\n",
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: could not list upload %s to find how its files are stored (%v); choosing the transfer mode afresh\n",
 			uploadID, err)
 		return
 	}
@@ -338,7 +338,7 @@ func keepListedMode(config *PipelineConfig, uploadID, mode string) {
 	}
 	KeepTransferMode(config, mode)
 	if !config.Quiet {
-		fmt.Printf("📦 Upload %s %s; the resume keeps that\n", uploadID, how)
+		termsafe.Printf("📦 Upload %s %s; the resume keeps that\n", uploadID, how)
 	}
 }
 

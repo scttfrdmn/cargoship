@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"slices"
 	"time"
 
@@ -122,9 +121,9 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	}
 
 	// #894: with --format json, stdout is the JSON report alone.
-	var progress io.Writer = os.Stdout
+	progress := termsafe.Stdout()
 	if analyzeFormat == "json" {
-		progress = os.Stderr
+		progress = termsafe.Stderr()
 	}
 
 	_, _ = fmt.Fprintf(progress, "Analyzing S3 bucket: s3://%s", bucket)
@@ -175,7 +174,7 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	// Set up progress callback
 	if analyzeShowProgress {
 		scanner.SetProgressCallback(func(stats *s3pkg.BucketStats) {
-			_, _ = fmt.Fprintf(progress, "\rScanning... Objects: %s | Size: %s",
+			_, _ = fmt.Fprintf(termsafe.Raw(progress), "\rScanning... Objects: %s | Size: %s", // #2815: \r redraws the line
 				humanize.Comma(stats.ObjectCount),
 				humanize.Bytes(uint64(stats.TotalSize)))
 		})
@@ -201,9 +200,9 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	// Output results
 	switch analyzeFormat {
 	case "json":
-		return outputAnalysisJSON(os.Stdout, result)
+		return outputAnalysisJSON(termsafe.Stdout(), result)
 	case "table":
-		return outputAnalysisTable(os.Stdout, result, showSavings, contractConfigured())
+		return outputAnalysisTable(termsafe.Stdout(), result, showSavings, contractConfigured())
 	default:
 		return fmt.Errorf("unsupported format: %s", analyzeFormat)
 	}

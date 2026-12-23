@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"io"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -47,6 +48,13 @@ func makeGradientRamp(length int) []lipgloss.Color {
 func styled(style lipgloss.Style, text string) string {
 	return style.Render(termsafe.String(text))
 }
+
+// rawStdout is termsafe.Stdout as the CLI writes its own escapes to it: a
+// line that holds makeHeader's bold, a chart's colors or a progress line's
+// \r, which the terminal-safe writer would escape too (#2815). Each value
+// such a line holds is made terminal-safe first: makeHeader and styled make
+// their text so, and termsafe.String any other.
+func rawStdout() io.Writer { return termsafe.Raw(termsafe.Stdout()) }
 
 // makeGradientText is str with each character in a color of the gradient,
 // made terminal-safe first (styled).

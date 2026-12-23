@@ -4,7 +4,6 @@ package tracing
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
@@ -13,6 +12,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.21.0"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/internal/version"
 )
 
@@ -67,7 +67,7 @@ func NewTracerProvider(ctx context.Context, cfg Config) (*sdktrace.TracerProvide
 		// points os.Stdout at stderr while it runs, printed its spans on the
 		// real stdout, ahead of the JSON document.
 		exporter, err = stdouttrace.New(
-			stdouttrace.WithWriter(os.Stdout),
+			stdouttrace.WithWriter(termsafe.Stdout()),
 			stdouttrace.WithPrettyPrint(),
 		)
 		if err != nil {

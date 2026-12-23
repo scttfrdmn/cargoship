@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -144,9 +145,9 @@ func (g *deleteGuard) reportPin(uploadID string, o guardOverrides) {
 	if g.pin == nil {
 		return
 	}
-	fmt.Printf("\n⛔ A compaction's backup builds on %s: %s.\n", terminalSafe(uploadID), backupPinned(g.bucket, uploadID, *g.pin))
+	termsafe.Printf("\n⛔ A compaction's backup builds on %s: %s.\n", terminalSafe(uploadID), backupPinned(g.bucket, uploadID, *g.pin))
 	if o.dependents {
-		fmt.Printf("   --allow-dependents set: proceeding anyway — an undo of that compaction WILL chain version %s "+
+		termsafe.Printf("   --allow-dependents set: proceeding anyway — an undo of that compaction WILL chain version %s "+
 			"to a manifest that is gone, and a restore of it then fails.\n", terminalSafe(g.pin.of))
 	}
 }

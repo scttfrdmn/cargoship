@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
@@ -425,14 +426,14 @@ func listLifecycleTemplates() error {
 		Foreground(lipgloss.Color("12")).
 		MarginBottom(1)
 
-	fmt.Println(styled(headerStyle, "📋 Available Lifecycle Policy Templates")) // #2815
+	_, _ = fmt.Fprintln(rawStdout(), styled(headerStyle, "📋 Available Lifecycle Policy Templates")) // #2815
 
 	for _, template := range templates {
-		fmt.Printf("\n🔧 %s (%s)\n", template.Name, template.ID)
-		fmt.Printf("   %s\n", template.Description)
-		fmt.Printf("   💰 Estimated savings: %.0f%% monthly\n", template.Savings.MonthlyPercent)
+		termsafe.Printf("\n🔧 %s (%s)\n", template.Name, template.ID)
+		termsafe.Printf("   %s\n", template.Description)
+		termsafe.Printf("   💰 Estimated savings: %.0f%% monthly\n", template.Savings.MonthlyPercent)
 
-		fmt.Printf("   📝 Rules:\n")
+		termsafe.Printf("   📝 Rules:\n")
 		for _, rule := range template.Rules {
 			var parts []string
 			if len(rule.Transitions) > 0 {
@@ -448,13 +449,13 @@ func listLifecycleTemplates() error {
 			if rule.AbortIncompleteUploads != nil {
 				parts = append(parts, fmt.Sprintf("aborts incomplete uploads after %dd", *rule.AbortIncompleteUploads))
 			}
-			fmt.Printf("      • %s: %s\n", rule.ID, strings.Join(parts, "; "))
+			termsafe.Printf("      • %s: %s\n", rule.ID, strings.Join(parts, "; "))
 		}
 	}
 
-	fmt.Printf("\nTransitions move only objects tagged %s=%s (archive chunks); manifests are never transitioned.\n",
+	termsafe.Printf("\nTransitions move only objects tagged %s=%s (archive chunks); manifests are never transitioned.\n",
 		lifecycle.ChunkTagKey, lifecycle.ChunkTagValue)
-	fmt.Printf("\n💡 Usage: cargoship lifecycle --bucket YOUR_BUCKET --prefix YOUR_PREFIX --template TEMPLATE_ID\n")
+	termsafe.Printf("\n💡 Usage: cargoship lifecycle --bucket YOUR_BUCKET --prefix YOUR_PREFIX --template TEMPLATE_ID\n")
 	return nil
 }
 
@@ -480,9 +481,9 @@ func applyLifecycleTemplate(ctx context.Context, manager *lifecycle.Manager, tmp
 	selectedTemplate := &tmpl
 
 	scope := lifecycleScope()
-	fmt.Printf("📋 Applying lifecycle policy: %s\n", selectedTemplate.Name)
-	fmt.Printf("   %s\n", selectedTemplate.Description)
-	fmt.Printf("   Scope: %s (transitions apply to objects tagged %s=%s; manifests stay put)\n",
+	termsafe.Printf("📋 Applying lifecycle policy: %s\n", selectedTemplate.Name)
+	termsafe.Printf("   %s\n", selectedTemplate.Description)
+	termsafe.Printf("   Scope: %s (transitions apply to objects tagged %s=%s; manifests stay put)\n",
 		scope, lifecycle.ChunkTagKey, lifecycle.ChunkTagValue)
 
 	// Validate the policy
@@ -495,25 +496,25 @@ func applyLifecycleTemplate(ctx context.Context, manager *lifecycle.Manager, tmp
 		return fmt.Errorf("failed to apply policy: %w", err)
 	}
 
-	fmt.Printf("✅ Lifecycle policy applied successfully!\n")
+	termsafe.Printf("✅ Lifecycle policy applied successfully!\n")
 	// #1077: chunk tagging is opt-in, so say what the template will and won't move.
-	fmt.Printf("\nℹ️  The template tiers only objects tagged %s. Uploads aren't tagged by default:\n", lifecycle.ChunkTagging)
-	fmt.Printf("   - upload or sync with --tag-chunks (ghostship config: tag_chunks: true); it needs s3:PutObjectTagging\n")
-	fmt.Printf("   - for data already uploaded, run: cargoship lifecycle tag-existing s3://%s/%s\n",
+	termsafe.Printf("\nℹ️  The template tiers only objects tagged %s. Uploads aren't tagged by default:\n", lifecycle.ChunkTagging)
+	termsafe.Printf("   - upload or sync with --tag-chunks (ghostship config: tag_chunks: true); it needs s3:PutObjectTagging\n")
+	termsafe.Printf("   - for data already uploaded, run: cargoship lifecycle tag-existing s3://%s/%s\n",
 		lifecycleBucket, lifecycle.NormalizePrefix(lifecyclePrefix))
-	fmt.Printf("   Untagged objects stay in the class they were uploaded in. Manifests are never tagged.\n")
+	termsafe.Printf("   Untagged objects stay in the class they were uploaded in. Manifests are never tagged.\n")
 	return nil
 }
 
 // removeLifecyclePolicy removes the lifecycle policy from the bucket
 func removeLifecyclePolicy(ctx context.Context, manager *lifecycle.Manager) error {
-	fmt.Printf("🗑️ Removing lifecycle policy from bucket...\n")
+	termsafe.Printf("🗑️ Removing lifecycle policy from bucket...\n")
 
 	if err := manager.RemovePolicy(ctx); err != nil {
 		return fmt.Errorf("failed to remove policy: %w", err)
 	}
 
-	fmt.Printf("✅ Lifecycle policy removed successfully!\n")
+	termsafe.Printf("✅ Lifecycle policy removed successfully!\n")
 	return nil
 }
 
@@ -521,7 +522,7 @@ func removeLifecyclePolicy(ctx context.Context, manager *lifecycle.Manager) erro
 // field as S3 returned it, so --import restores them (#996: it wrote an empty
 // rule list and printed the bucket's rule count).
 func exportLifecyclePolicy(ctx context.Context, manager *lifecycle.Manager, filename string) error {
-	fmt.Printf("📤 Exporting current lifecycle policy to %s...\n", filename)
+	termsafe.Printf("📤 Exporting current lifecycle policy to %s...\n", filename)
 
 	data, n, err := manager.ExportConfiguration(ctx)
 	if err != nil {
@@ -531,17 +532,17 @@ func exportLifecyclePolicy(ctx context.Context, manager *lifecycle.Manager, file
 		return fmt.Errorf("failed to write file: %w", err)
 	}
 
-	fmt.Printf("✅ Policy exported successfully!\n")
-	fmt.Printf("   Rules: %d\n", n)
+	termsafe.Printf("✅ Policy exported successfully!\n")
+	termsafe.Printf("   Rules: %d\n", n)
 	if n == 0 {
-		fmt.Printf("   The bucket has no lifecycle rules.\n")
+		termsafe.Printf("   The bucket has no lifecycle rules.\n")
 	}
 	return nil
 }
 
 // importLifecyclePolicy imports a policy from a file
 func importLifecyclePolicy(ctx context.Context, manager *lifecycle.Manager, filename string) error {
-	fmt.Printf("📥 Importing lifecycle policy from %s...\n", filename)
+	termsafe.Printf("📥 Importing lifecycle policy from %s...\n", filename)
 
 	// Read file
 	data, err := os.ReadFile(filename)
@@ -556,8 +557,8 @@ func importLifecyclePolicy(ctx context.Context, manager *lifecycle.Manager, file
 		if err != nil {
 			return fmt.Errorf("failed to import policy: %w", err)
 		}
-		fmt.Printf("✅ Policy imported and applied successfully!\n")
-		fmt.Printf("   Rules: %d (rules with other IDs were kept)\n", n)
+		termsafe.Printf("✅ Policy imported and applied successfully!\n")
+		termsafe.Printf("   Rules: %d (rules with other IDs were kept)\n", n)
 		return nil
 	}
 
@@ -572,29 +573,29 @@ func importLifecyclePolicy(ctx context.Context, manager *lifecycle.Manager, file
 		return fmt.Errorf("failed to apply imported policy: %w", err)
 	}
 
-	fmt.Printf("✅ Policy imported and applied successfully!\n")
-	fmt.Printf("   Policy: %s\n", template.Name)
-	fmt.Printf("   Rules: %d\n", len(template.Rules))
+	termsafe.Printf("✅ Policy imported and applied successfully!\n")
+	termsafe.Printf("   Policy: %s\n", template.Name)
+	termsafe.Printf("   Rules: %d\n", len(template.Rules))
 	return nil
 }
 
 // showCurrentPolicy displays the current lifecycle policy
 func showCurrentPolicy(ctx context.Context, manager *lifecycle.Manager) error {
-	fmt.Printf("📋 Current lifecycle policy for bucket: %s\n\n", lifecycleBucket)
+	termsafe.Printf("📋 Current lifecycle policy for bucket: %s\n\n", lifecycleBucket)
 
 	currentPolicy, err := manager.GetCurrentPolicy(ctx)
 	if err != nil {
 		// Check if it's a "no policy" error
 		if strings.Contains(err.Error(), "NoSuchLifecycleConfiguration") {
-			fmt.Printf("❌ No lifecycle policy configured for this bucket.\n")
-			fmt.Printf("\n💡 Use --template to apply a predefined policy or --list-templates to see options.\n")
+			termsafe.Printf("❌ No lifecycle policy configured for this bucket.\n")
+			termsafe.Printf("\n💡 Use --template to apply a predefined policy or --list-templates to see options.\n")
 			return nil
 		}
 		return fmt.Errorf("failed to get current policy: %w", err)
 	}
 
-	fmt.Printf("✅ Active lifecycle policy found\n")
-	fmt.Printf("   Rules: %d\n\n", len(currentPolicy.Rules))
+	termsafe.Printf("✅ Active lifecycle policy found\n")
+	termsafe.Printf("   Rules: %d\n\n", len(currentPolicy.Rules))
 
 	// Display rules in a readable format. #1921: every field but Status is
 	// optional, and rules other tools wrote (the console, Terraform) leave
@@ -605,17 +606,17 @@ func showCurrentPolicy(ctx context.Context, manager *lifecycle.Manager) error {
 		if id == "" {
 			id = "(no ID)"
 		}
-		fmt.Printf("🔧 Rule %d: %s\n", i+1, id)
-		fmt.Printf("   Status: %s\n", rule.Status)
+		termsafe.Printf("🔧 Rule %d: %s\n", i+1, id)
+		termsafe.Printf("   Status: %s\n", rule.Status)
 		for _, line := range lifecycleFilterLines(rule) {
-			fmt.Printf("   %s\n", line)
+			termsafe.Printf("   %s\n", line)
 		}
 
 		// Show transitions
 		if len(rule.Transitions) > 0 {
-			fmt.Printf("   Transitions:\n")
+			termsafe.Printf("   Transitions:\n")
 			for _, transition := range rule.Transitions {
-				fmt.Printf("      • %s → %s\n", lifecycleWhen(transition.Days, transition.Date), transition.StorageClass)
+				termsafe.Printf("      • %s → %s\n", lifecycleWhen(transition.Days, transition.Date), transition.StorageClass)
 			}
 		}
 
@@ -623,13 +624,13 @@ func showCurrentPolicy(ctx context.Context, manager *lifecycle.Manager) error {
 		if e := rule.Expiration; e != nil {
 			switch {
 			case e.Days != nil || e.Date != nil:
-				fmt.Printf("   Expiration: %s\n", lifecycleWhen(e.Days, e.Date))
+				termsafe.Printf("   Expiration: %s\n", lifecycleWhen(e.Days, e.Date))
 			case aws.ToBool(e.ExpiredObjectDeleteMarker):
-				fmt.Printf("   Expiration: expired object delete markers\n")
+				termsafe.Printf("   Expiration: expired object delete markers\n")
 			}
 		}
 
-		fmt.Println()
+		termsafe.Println()
 	}
 
 	return nil

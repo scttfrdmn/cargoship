@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 // ReadConfigFile returns the defaults overlaid with the settings in the YAML file
@@ -219,7 +221,7 @@ func writeMerged(path string, full *yaml.Node, want map[string]bool, header stri
 		// The file is written, so this isn't an error, and the writers
 		// return nothing else: the warning goes to stderr, where the CLI's
 		// go (#2709 review round 8, 2).
-		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: %s\n", warning)
 	}
 	UnpinConfigFile() // a reader after this reads what was written (#2709 review round 4)
 	return backup, nil
