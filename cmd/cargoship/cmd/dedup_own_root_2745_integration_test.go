@@ -288,3 +288,50 @@ func TestRestore_ADuplicatesKeyAnUncheckedEntrySharesIsntReadInItsRoot(t *testin
 	assert.Contains(t, out, "/src/b.txt MISSING: duplicate: object "+c.stored+" could not be fetched")
 	assert.Contains(t, out, "/src/c.txt UNVERIFIABLE: duplicate records no content hash")
 }
+
+// TestRestore_ABoundDuplicateIsCheckedByItsSHA256WhateverTheViewRecords pins
+// the #2775 review, round 5, 3. With --no-verify, a duplicate read in its
+// upload's root (FileEntry.dupKey) was checked as the merged view's
+// checksum algorithm allowed, the newest version's, while what binds it is
+// the SHA-256 the version that recorded it records. v2 records another
+// algorithm, or none: the duplicate is checked against its SHA-256 all the
+// same, so its bytes restore, and other bytes of its size at its key are
+// refused.
+func TestRestore_ABoundDuplicateIsCheckedByItsSHA256WhateverTheViewRecords(t *testing.T) {
+	for name, algorithm := range map[string]string{"another algorithm": "md5", "no algorithm": ""} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newUploadEmulator(t)
+			c := e.dedupChain2745(t, false, false)
+			v2, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, "dedup//data", c.v2)
+			require.NoError(t, err)
+			v2.ChecksumAlgorithm = algorithm
+			require.NoError(t, v2.UploadToS3(ctx, e.s3, true))
+
+			for _, r := range readers2745() {
+				if !strings.HasSuffix(r.name, "--no-verify") {
+					continue
+				}
+				t.Run(r.name, func(t *testing.T) {
+					e.putObject(t, c.stored, string(c.body))
+					dest := filepath.Join(t.TempDir(), "dest")
+					require.NoError(t, os.Mkdir(dest, 0o700))
+					out, err := r.read(t, c.url(e, c.v2), dest)
+					require.NoError(t, err, "%s refused the duplicate's own bytes:\n%s", r.name, out)
+					got, err := os.ReadFile(filepath.Join(dest, "b.txt"))
+					require.NoError(t, err, out)
+					assert.Equal(t, string(c.body), string(got))
+
+					other := []byte(strings.Repeat("O", len(c.body)))
+					e.putObject(t, c.stored, string(other))
+					dest = filepath.Join(t.TempDir(), "dest")
+					require.NoError(t, os.Mkdir(dest, 0o700))
+					out, err = r.read(t, c.url(e, c.v2), dest)
+					require.Error(t, err, "%s read other bytes:\n%s", r.name, out)
+					assert.NoFileExists(t, filepath.Join(dest, "b.txt"))
+					assert.Contains(t, out+err.Error(), "checksum mismatch for /src/b.txt: stored object does not match manifest")
+				})
+			}
+		})
+	}
+}
