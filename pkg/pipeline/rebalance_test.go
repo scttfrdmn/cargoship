@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -407,7 +408,12 @@ func TestCreateRebalancePlan_SkipDuplicates(t *testing.T) {
 
 // TestRebalanceShards_RefusesEncryptedUpload pins #903: execution re-uploads chunks
 // without the upload's KMS settings and the caller rewrites the manifest in
-// plaintext, so an encrypted upload is refused. A dry run is still allowed.
+// plaintext, so an encrypted upload is refused, with a *RefusalError before
+// anything is read or written. #2843: a dry run still plans the moves, and
+// says execution would refuse them (Refusal): it said nothing of it, so
+// balance --dry-run exited 0 where --execute refused, and a dry run says why
+// --execute would refuse (#2665). An encrypted upload that is balanced has
+// nothing to move, in either mode, and nothing refused.
 func TestRebalanceShards_RefusesEncryptedUpload(t *testing.T) {
 	for _, enc := range []*manifest.EncryptionMetadata{
 		{Enabled: true},
@@ -419,13 +425,25 @@ func TestRebalanceShards_RefusesEncryptedUpload(t *testing.T) {
 		m := imbalancedManifest()
 		m.Encryption = enc
 		_, err := RebalanceShards(context.Background(), m, &RebalanceConfig{ImbalanceThreshold: 2.0})
-		if err == nil || !strings.Contains(err.Error(), "encrypted upload") {
-			t.Errorf("encryption %+v: err = %v, want a refusal", enc, err)
+		var refused *RefusalError
+		if !errors.As(err, &refused) || !strings.Contains(err.Error(), "encrypted upload") {
+			t.Errorf("encryption %+v: err = %v, want a *RefusalError", enc, err)
 		}
 
 		dry, err := RebalanceShards(context.Background(), m, &RebalanceConfig{ImbalanceThreshold: 2.0, DryRun: true})
-		if err != nil || !dry.Success {
-			t.Errorf("encryption %+v: a dry run should still work: %v", enc, err)
+		switch {
+		case err != nil || !dry.Success || dry.Plan == nil || len(dry.Plan.Moves) == 0:
+			t.Errorf("encryption %+v: a dry run should still plan the moves: %v", enc, err)
+		case dry.Refusal == nil || !strings.Contains(dry.Refusal.Error(), "encrypted upload"):
+			t.Errorf("encryption %+v: a dry run should say execution refuses it: %v", enc, dry.Refusal)
+		}
+
+		for _, dryRun := range []bool{false, true} { // balanced by a threshold its imbalance is under
+			r, err := RebalanceShards(context.Background(), m, &RebalanceConfig{ImbalanceThreshold: 1000,
+				DryRun: dryRun})
+			if err != nil || !r.Success || r.Refusal != nil {
+				t.Errorf("encryption %+v, dry run %v: a balanced upload has nothing to move: %v", enc, dryRun, err)
+			}
 		}
 	}
 }

@@ -567,11 +567,13 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// --execute would refuse before any error it then fails with, which
 		// returned before it, unsaid. --execute returns each as it finds it,
 		// so it has none to say.
-		var refusal, moved error
+		var refusal, moved, encrypted error
 		// Round 6, nit: with the backup unknown, a plan takes every entry
 		// for the upload's own, which may be wrong, so none is shown.
 		backup := errOrNil(unknown) // round 5: --execute refuses it
-		said := func() bool { return sayRefused(relocated, refusal, backup, untrusted, unstorable, moved) }
+		said := func() bool {
+			return sayRefused(relocated, refusal, backup, untrusted, unstorable, moved, encrypted)
+		}
 		// #2450: checked as prune and delete check a version (#2432), before
 		// anything is written. --execute refuses; a dry run shows its plan,
 		// and says the run would be refused.
@@ -596,7 +598,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 					said()
 					return err
 				}
-				moved = would.err
+				moved, encrypted = would.err, would.encrypted
 			}
 		}
 		if !said() {
@@ -1639,8 +1641,14 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		if err := signalled(); err != nil {
 			return err
 		}
-		if wouldRefuse != nil {
-			return &balanceWouldRefuse{err: wouldRefuse}
+		// #2843: and the refusal of an encrypted upload, after its plan, as
+		// of a copied or moved one (#903).
+		var encrypted error
+		if result.Refusal != nil {
+			encrypted = errors.New(result.Refusal.Reason)
+		}
+		if wouldRefuse != nil || encrypted != nil {
+			return &balanceWouldRefuse{err: wouldRefuse, encrypted: encrypted}
 		}
 		return nil
 	}
@@ -2147,14 +2155,17 @@ func dryRunStorage(ctx context.Context, out io.Writer, s3Client *s3.Client, kmsC
 
 // balanceWouldRefuse is a dry run's finding that --execute would refuse
 // (dryRunStorage), which the balance says with the run's other refusals,
-// exit 1 (the #2641 review, round 5, B3).
-type balanceWouldRefuse struct{ err error }
+// exit 1 (the #2641 review, round 5, B3): err, of how the chunks are stored,
+// and encrypted, of an encrypted upload (#903, #2843), each nil for none.
+type balanceWouldRefuse struct{ err, encrypted error }
 
-// Error returns the refusal --execute would make.
-func (e *balanceWouldRefuse) Error() string { return e.err.Error() }
+// Error returns the refusals --execute would make.
+func (e *balanceWouldRefuse) Error() string { return errors.Join(e.err, e.encrypted).Error() }
 
-// Unwrap returns the refusal --execute would make.
-func (e *balanceWouldRefuse) Unwrap() error { return e.err }
+// Unwrap returns the refusals --execute would make.
+func (e *balanceWouldRefuse) Unwrap() []error {
+	return slices.DeleteFunc([]error{e.err, e.encrypted}, func(err error) bool { return err == nil })
+}
 
 // unlessStopped returns what confirm, printing on out, returns, or, once ctx
 // is done first, an error saying so (#1994): confirm may wait on an answer
