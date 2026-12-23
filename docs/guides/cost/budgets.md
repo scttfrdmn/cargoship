@@ -1562,8 +1562,11 @@ It counts all of an upload's files or none, under
 either root, since a file it passed over would be booked as deleted. It
 counts none when the manifest records a key shaped like a chunk or a
 manifest, or a key in neither of the upload's roots, or when the upload's
-root there holds a manifest and the manifest records a file there, since
-that root belongs to another upload stored at the cleaned prefix. It counts
+root there holds an object named like a manifest, whatever the manifest
+records there, since no name tells whether what is there is this upload's
+or another upload's stored at the cleaned prefix (since v0.55.0,
+[#2801](https://github.com/scttfrdmn/cargoship/issues/2801); before, only
+when the manifest recorded a file there). It counts
 none either when it can't read the manifest, the manifest records another
 upload ID, or S3 denies listing the upload's root there and the manifest
 records a file there, or a file under the location's own
