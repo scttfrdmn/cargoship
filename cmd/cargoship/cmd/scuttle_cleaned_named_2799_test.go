@@ -106,8 +106,10 @@ func TestScuttleRecord_CountsAllACleanedRootHoldsWhateverIsNamedThere(t *testing
 // like a manifest of the upload stored at that prefix may hold that upload's
 // objects, so nothing says to delete it: it says what is there, that it may
 // be another upload's, and, with a budget store, that the upload's entry
-// stays open on it, until it is gone or a reconcile that lists that prefix
-// finds a copy of the upload stored there. A root that holds no such object
+// stays open on it until it is gone, and the reconcile that names the run
+// that closes it where it is a copy of the upload
+// (TestBudgetReconcile_NamesTheRunThatClosesTheEntryOfAKeptCopy). A root
+// that holds no such object
 // is named for the scuttle that deletes it first, as before (#2150 review,
 // M1).
 func TestPrintKeptCleaned_NamesNoScuttleOfARootThatMayBeAnotherUploads(t *testing.T) {
@@ -127,15 +129,85 @@ func TestPrintKeptCleaned_NamesNoScuttleOfARootThatMayBeAnotherUploads(t *testin
 			`that upload's: nothing here says to delete them.`)
 		assert.NotContains(t, got, "--prefix x/y/uploads/V/", "no command deletes what may be another upload's")
 		assert.Contains(t, got, "To delete them, before this scuttle: cargoship scuttle --bucket b --prefix x/y/uploads/W/\n")
-		// The #2804 review, round 1, finding 3: a reconcile that lists x/y
-		// closes it as a replica where a copy of V is stored there (#2801).
+		// The #2804 review, round 3, finding 6: where a copy of V is stored
+		// there, the reconcile that finds it, and names the run that closes
+		// V's entry.
 		const open = `This scuttle doesn't delete them, so upload "V"'s budget entry stays open on them until they are ` +
-			`gone, or until a reconcile that lists s3://b/x/y finds a copy of the upload stored there.`
+			`gone. If they are a copy of the upload, cargoship budget reconcile --location s3://b/x/y --apply finds it ` +
+			`there and names the run with --adopt that closes the entry and opens one for the copy, as S3 bills a move.`
 		if budget {
 			assert.Contains(t, got, open)
 		} else {
 			assert.NotContains(t, got, open)
 		}
+	}
+}
+
+// TestBudgetReconcile_NamesTheRunThatClosesTheEntryOfAKeptCopy pins what
+// scuttle's notice says of a kept root that holds a copy of the upload (the
+// #2804 review, round 3, finding 6). After a scuttle of x//y, V's entry is
+// open at s3://b/x//y on what x/y/uploads/V/ holds, here a copy of V: its
+// manifest at x/y and its files. `budget reconcile --location s3://b/x/y
+// --apply` finds V there, moved, or a replica where the copy is no newer
+// than V's entry, keeps the entry open, and names the run with --adopt
+// (and --moved-at, for a replica) that closes it. That run closes it and
+// opens one at x/y for the copy.
+func TestBudgetReconcile_NamesTheRunThatClosesTheEntryOfAKeptCopy(t *testing.T) {
+	const copyManifest = "x/y/uploads/V/manifest.json.gz"
+	for _, tc := range []struct {
+		name    string
+		replica bool // the copy is no newer than V's entry, as S3 Replication keeps LastModified
+		named   string
+	}{
+		{name: "moved", named: `budget reconcile "p" --adopt closes it`},
+		{name: "a replica", replica: true, named: `budget reconcile "p" --adopt --moved-at V=TIME`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			at := time.Now().Add(-time.Hour)
+			recordV2136(t, "s3://b/x//y")
+			time.Sleep(20 * time.Millisecond) // the copy, and --moved-at, are after V's entry
+			if !tc.replica {
+				at = time.Now()
+			}
+			movedAt := time.Now()
+			time.Sleep(20 * time.Millisecond)
+			f := &fakeBuckets{pageSize: 1}
+			f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, at)
+			f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, at)
+			body, err := (&manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x/y",
+				SourcePath: "/src", Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: fileA2136, Size: 10},
+					{Path: "/src/b.txt", S3Key: fileB2136, Size: 20}}}).ToJSONCompressed()
+			require.NoError(t, err)
+			f.put("b", copyManifest, int64(len(body)), s3types.ObjectStorageClassStandard, at)
+			f.bodies = map[string]map[string][]byte{"b": {copyManifest: body}}
+
+			out, err := reconcileRun(t, f, reconcileOptions{apply: true, locations: []string{"s3://b/x/y"}, minAge: time.Nanosecond})
+			require.NoError(t, err, out)
+			assert.Contains(t, out, tc.named, "the run the notice names names the run that closes V's entry")
+			assert.Empty(t, entryV2136(t).Closes, "and keeps it open")
+
+			o := reconcileOptions{project: "p", adopt: true, apply: true, locations: []string{"s3://b/x/y"}, minAge: time.Nanosecond}
+			if tc.replica {
+				o.movedAt = []string{"V=" + movedAt.UTC().Format(time.RFC3339Nano)}
+			}
+			out, err = reconcileRun(t, f, o)
+			require.NoError(t, err, out)
+			es := accrualEntryOf(t, "V")
+			require.Len(t, es, 2, out)
+			for _, e := range es {
+				switch e.Location {
+				case "s3://b/x//y":
+					require.Len(t, e.Closes, 1, out)
+					assert.True(t, e.Closes[0].Whole, "V's entry at x//y is closed")
+				case "s3://b/x/y":
+					assert.Empty(t, e.Closes, "and one is open for the copy at x/y")
+					assert.Equal(t, int64(30), e.StoredBytes)
+				default:
+					t.Fatalf("an entry at %s", e.Location)
+				}
+			}
+		})
 	}
 }
 

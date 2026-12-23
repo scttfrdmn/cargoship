@@ -1262,9 +1262,12 @@ stops accruing there:
   in the root itself, let the scuttle close the entry whole while they
   stayed billed. Such a root is named now with no command that deletes it,
   since its objects may be that other upload's, and the entry stays open on
-  them until they are gone, or until a reconcile that lists the prefix
-  cleaned finds a copy of the upload stored there, which errs high where
-  they are another upload's. Scuttle no
+  them until they are gone, which errs high where they are another
+  upload's. If they are a copy of the upload, scuttle names
+  `budget reconcile --location s3://b/x/y --apply`, which finds it there,
+  moved or a replica, keeps the entry open, and names the run with
+  `--adopt` (and `--moved-at`, for a copy S3 Replication made) that closes
+  it and opens one for the copy, as S3 bills a move. Scuttle no
   longer reads the upload's manifest for this, and no longer leaves an
   upload unrecorded because its manifest can't be read or records a key it
   can't count. When that root can't be listed after the deletion, the
