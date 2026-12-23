@@ -131,13 +131,15 @@ func TestPrune_ATypeHiddenFileANewerVersionRenamesBesideIsKept(t *testing.T) {
 // recorded A.txt beside a.TXT, two files at the place before v4, so the
 // merge over it proved nothing and kept a stale a.TXT beside A.TXT. A view
 // records only an entry the ledger holds at the end of its chain now.
+// #2796: v3 records that its source keeps case, so v4's A.TXT is compared
+// with its A.txt/f exactly, and HEAD holds both.
 func TestPrune_ATypeHiddenFileTheChainRenamedIsNotRecorded(t *testing.T) {
 	v1 := recaseVersion(1, "", "/s", false, []FileEntry{fileEntry("/s/A.txt", "d1A", 1)})
 	v2 := recaseVersion(2, "u1", "/s", true, []FileEntry{fileEntry("/s/a.TXT", "d2a", 2)})
 	v3 := recaseVersion(3, "u2", "/s", false, []FileEntry{fileEntry("/s/A.txt/f", "d3f", 3)})
 	v4 := recaseVersion(4, "u3", "/s", true, []FileEntry{fileEntry("/s/A.TXT", "d4A", 4)})
 	chain := filePaths2741(MergeChain([]*Manifest{v4, v3, v2, v1}))
-	require.Equal(t, []string{"/s/A.TXT"}, chain, "the chain proves both renames")
+	require.Equal(t, []string{"/s/A.TXT", "/s/A.txt/f"}, chain, "the chain proves both renames")
 
 	t.Run("a prune's compaction", func(t *testing.T) {
 		plan, _ := planOf(t, []*Manifest{v1, v2, v3, v4}, 2)

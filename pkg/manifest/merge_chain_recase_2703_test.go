@@ -106,7 +106,11 @@ func TestMergeChain_ARenameOnlyInCaseHidesTheOlderName(t *testing.T) {
 // recorded nothing and v2 ignored case, so the chain kept v1's a.txt beside
 // v3's A.txt, and the view, recording v2's answer, hid it. The writer's HEAD
 // and the bucket's disagreed. Only the newer version's answer decides, and
-// a view is only ever the older one.
+// a view is only ever the older one. #2796: a type hide reads an older
+// version that records keeping case exactly, and a view by its one record,
+// so the merge over a view that records false keeps an entry of its versions
+// that recorded true or nothing which the chain hides, and only that
+// (https://github.com/scttfrdmn/cargoship/issues/2831).
 func TestMergeChain_ARenameOnlyInCaseMergesAlikeOverAView(t *testing.T) {
 	roundTrip := func(t *testing.T, m *Manifest) *Manifest {
 		t.Helper()
@@ -138,7 +142,13 @@ func TestMergeChain_ARenameOnlyInCaseMergesAlikeOverAView(t *testing.T) {
 						v1 := func() *Manifest { return foldingVersion(t, f1, "v1", l.v1...) }
 						want := mergedFiles(v3(), v2(), v1())
 						view := roundTrip(t, MergeChain([]*Manifest{v2(), v1()}))
-						assert.Equal(t, want, mergedFiles(v3(), view), "over the cached view of [v2, v1]")
+						got := mergedFiles(v3(), view)
+						for p, v := range want {
+							assert.Equal(t, v, got[p], "over the cached view of [v2, v1]: %s", p)
+						}
+						if len(got) != len(want) {
+							assert.True(t, recordsKeepingCase(view), "over the cached view of [v2, v1], which records false (#2831): %v", got)
+						}
 					})
 				}
 			}

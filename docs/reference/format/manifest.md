@@ -267,26 +267,20 @@ version records `true`, the paths are compared by their ASCII letters without
 case ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)): the file `dir`
 hides an older `Dir/x.dat`, and files under `Data/` hide an older file `data`.
 On a source that keeps case those are two paths, and both stay. Since v0.55.0,
-for an older version that records `false` under a macOS or Linux root, only
-the part of a path below the newer version's root is compared without case
-([#2796](https://github.com/scttfrdmn/cargoship/issues/2796)). The root itself
-is compared as recorded. This matters only under `--allow-mixed-roots`.
-Before, a version uploaded from macOS at `/data`, holding the file
-`/data/dir`, hid `/Data/dir/x` of a version uploaded from Linux at `/Data`.
-That is a file in a real directory of another root, and a restore of the
-latest version left it out without a word. Now both stay. Every other older
-version is compared as before, the whole path without case:
-- one that records `true`;
-- one that records nothing, which defers to the newer one;
-- one of a Windows or UNC root, whose roots are one root however they are
-  cased;
-- any version, against a newer version's file outside its root, or one of a
-  newer version that records no root.
-
-Each older entry is judged by its own path. An entry under a drive letter or
-UNC root is compared whole, even in a merged view that also holds macOS or
-Linux entries. An entry that a newer file hides also decides its path, so an
-older entry at the same path stays hidden too, as before v0.55.0.
+a type hide compares paths exactly for an older version that records `false`,
+whatever its root or OS
+([#2796](https://github.com/scttfrdmn/cargoship/issues/2796)). Where v0.54.0
+hid such a file, the latest version keeps it beside the newer file. A restore
+to a destination that ignores case then names the collision. `verify` compares
+such a dataset exactly, so it passes the pair. Before, under
+`--allow-mixed-roots`, a version uploaded from macOS at `/data`, holding the
+file `/data/dir`, hid `/Data/dir/x` of a version uploaded from Linux at
+`/Data`. That is a file in a real directory of another root, and a restore of
+the latest version left it out without a word. With one root, an older
+version's `Dir/x.dat` that records `false` now stays beside a newer `dir` too.
+An older version that records `true` or nothing is compared as before, the
+whole path without case. A file that a newer file hides also decides its path,
+so an older entry at the same path stays hidden too, as in v0.54.0.
 
 Letters beyond ASCII are compared as recorded, since filesystems that ignore
 case don't all fold them alike.
@@ -307,7 +301,7 @@ The view's value is what `verify` compares by. It is also how a merge over
 the view reads the view's entries. The merge hides older entries by each newer
 version's own value, and reads the view, as one older version, by the view's
 value. So when the view records `false`, its entries from versions that
-recorded `true` or nothing are compared in two parts too. As a result, a merge
+recorded `true` or nothing are compared exactly too. As a result, a merge
 over a compaction or a fleet writer's cache can keep a file that the merge of
 the chain hides ([#2831](https://github.com/scttfrdmn/cargoship/issues/2831)),
 but never hides one the chain keeps. A restore to a destination that ignores

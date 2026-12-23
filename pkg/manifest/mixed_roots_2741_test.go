@@ -26,10 +26,9 @@ func filePaths2741(m *Manifest) []string {
 // that differs from the newer one only in case, as a volume that ignores
 // case does: on APFS, /Data and /data are one directory, so v2's file
 // /data/dir replaced v1's directory /Data/dir; on Windows, C:\data\sub
-// replaced C:\Data\Sub. Below the newer version's root its answer decides,
-// whatever the older one's. #2796: an older macOS or Linux root that records
-// that its source keeps case is compared exactly
-// (TestMergeChain_ATypeHideFoldsAnOlderRootOnlyWhenItsSourceIgnoresCase).
+// replaced C:\Data\Sub. #2796: an older version that records that its
+// source keeps case is compared exactly, whatever its root
+// (TestMergeChain_ATypeHideComparesExactlyForAnOlderVersionThatKeepsCase).
 func TestMergeChain_ATypeHideFoldsTheWholeKey(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -39,8 +38,8 @@ func TestMergeChain_ATypeHideFoldsTheWholeKey(t *testing.T) {
 	}{
 		{"APFS roots /Data and /data", "/Data", "/Data/dir/x", "/data", "/data/dir", true},
 		{"Windows nested roots", `C:\Data\Sub`, `C:\Data\Sub\x`, `C:\data`, `C:\data\sub`, true},
-		{"one root: Dir/ became the file dir", "/data", "/data/Dir/x", "/data", "/data/dir", false},
-		{"one root: the file DIR became dir/", "/data", "/data/DIR", "/data", "/data/dir/y", false},
+		{"one root: Dir/ became the file dir", "/data", "/data/Dir/x", "/data", "/data/dir", true},
+		{"one root: the file DIR became dir/", "/data", "/data/DIR", "/data", "/data/dir/y", true},
 		{"the root /, a directory as spelled", "/", "/data", "/data", "/data/y", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,16 +87,18 @@ func TestDroppedPaths_AnOlderRootsFileAKeptViewHoldsIsKept(t *testing.T) {
 // a prune makes of v2, counted one, and took v3's file for a.txt renamed, so
 // a prune of v1 that compacted v2 left HEAD without a.txt, and named no drop
 // of it (#2789). The view records the type-hidden A.txt now, with no S3Key,
-// and the merge over it keeps both, as the chain does.
+// and the merge over it keeps both, as the chain does. #2796: v2 records
+// that its source keeps case, so v3's A.TXT is compared with its A.txt/f
+// exactly, and both stay, in the chain and over the view.
 func TestMergeChain_ARenameOverAViewThatTypeHidOneOfTwoFiles(t *testing.T) {
 	v1 := recaseVersion(1, "", "/s", false, []FileEntry{fileEntry("/s/a.txt", "d1a", 1), fileEntry("/s/A.txt", "d1A", 1)})
 	v2 := recaseVersion(2, "u1", "/s", false, []FileEntry{fileEntry("/s/A.txt/f", "d2f", 2)})
 	v3 := recaseVersion(3, "u2", "/s", true, []FileEntry{fileEntry("/s/A.TXT", "d3A", 3)})
 	chain := filePaths2741(MergeChain([]*Manifest{v3, v2, v1}))
-	assert.ElementsMatch(t, []string{"/s/A.TXT", "/s/a.txt"}, chain, "the chain keeps both")
+	assert.ElementsMatch(t, []string{"/s/A.TXT", "/s/A.txt/f", "/s/a.txt"}, chain, "the chain keeps both")
 	view := MergeView([]*Manifest{v2, v1})
 	view.PreviousManifestID = ""
-	assert.ElementsMatch(t, []string{"/s/A.TXT", "/s/a.txt"}, filePaths2741(MergeChain([]*Manifest{v3, view})),
+	assert.ElementsMatch(t, []string{"/s/A.TXT", "/s/A.txt/f", "/s/a.txt"}, filePaths2741(MergeChain([]*Manifest{v3, view})),
 		"and so does the merge over the view (#2789)")
 }
 
