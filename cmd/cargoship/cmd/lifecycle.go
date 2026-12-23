@@ -751,6 +751,12 @@ type tagExistingReport struct {
 	// (keptFails, round 8). Those that are named are counted among Objects,
 	// and not among Failed.
 	KeptObjects []keptObject `json:"kept_objects,omitempty"`
+	// KeptOtherUploads is how many of KeptObjects no flag tags, as each may
+	// be another upload's (#2795): a version that names one may have been
+	// planted by anyone who may write under the prefix. They fail nothing,
+	// so a scheduled run that checks only its exit code reads them here, 0
+	// included, as the warning on stderr sums them up.
+	KeptOtherUploads int `json:"kept_other_uploads"`
 }
 
 func newLifecycleTagExistingCmd() *cobra.Command {
@@ -792,7 +798,9 @@ or .. collapsed that S3 denies listing, as it does a role whose
 s3:ListBucket reaches the prefix as typed alone. A direct file there fails
 the run, as before v0.55.0, and the flag tags it. When none of those kept
 fails the run, they are summed up on stderr as a warning, as a failing
-run's error sums them up. A version
+run's error sums them up, and --json's kept_other_uploads counts those no flag
+tags, 0 included, for a scheduled run that checks only its exit code
+(https://github.com/scttfrdmn/cargoship/issues/2795). A version
 that names another upload's objects may have been planted by anyone who may
 write under the prefix: find out who wrote the manifests that name a kept
 object before you tag it, or anything else, by hand. It lists no uploads/
@@ -1089,6 +1097,9 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 			report.Objects++
 		}
 		report.KeptObjects = append(report.KeptObjects, *o.kept)
+		if !o.kept.AllowOutsideTags {
+			report.KeptOtherUploads++ // #2795
+		}
 		return true
 	})
 	// One for every worker, so each root a prior key is in is listed once

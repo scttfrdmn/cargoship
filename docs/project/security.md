@@ -839,7 +839,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   that deletes it: a version that names another upload's objects may have
   been planted by anyone who may write under the prefix, to have a live
   dataset's chunk listed, so check who wrote the versions that name one
-  before you remove it by hand.
+  before you remove it by hand. The prune still exits `0`, and says so on
+  stderr too, as a warning that names the first such object, for a
+  scheduled `prune --force` that checks only its exit code
+  ([#2795](https://github.com/scttfrdmn/cargoship/issues/2795)).
   It lists only the object's own root, to tell whether a manifest is stored
   there, and no tree, so no LIST of another prefix, which a policy scoped to
   this one may refuse, stops it. The cost: any key with `uploads/<segment>/`
@@ -972,7 +975,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   did before v0.55.0. The flag tags either, reading the root as holding no
   manifest, and vouches for a denial at any key of an object, whether or
   not it decided the object's verdict. When none of the kept objects fails the run, they are summed up on stderr
-  as a warning, as a failing run's error sums them up. A resume's copy under the
+  as a warning, as a failing run's error sums them up, and `--json`'s
+  `kept_other_uploads` counts those no flag tags, `0` included, for a
+  scheduled run that checks only its exit code (#2795). A resume's copy under the
   prefix with its `//`, `.` or `..` collapsed that no flag tags, as in a
   root that holds a manifest, is named in `kept_cleaned_copies`, as before
   v0.55.0. A version that names another upload's objects may have been

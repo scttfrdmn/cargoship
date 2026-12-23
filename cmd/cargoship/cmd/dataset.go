@@ -325,7 +325,8 @@ up. The Not deleted line of such an object names its key and the root it is
 in, and gives no command that deletes it: a version that names another
 upload's objects may have been planted by anyone who may write under the
 prefix, so check who wrote the versions that name one before you remove it
-by hand. Any key with uploads/<segment>/ in it, whatever the segment, is in
+by hand. The prune still exits 0, and says so on stderr too, as a warning
+that names the first such object (#2795). Any key with uploads/<segment>/ in it, whatever the segment, is in
 such a root, so prune deletes no such object outside the prefix's own
 uploads/ trees: a direct upload's file under a source directory named
 uploads (<prefix>/web/uploads/logo/x.png), and, under the prefix "uploads",
@@ -652,6 +653,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			}
 			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s)%s + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), atPrior, len(plan.Prune))
 			outside.print(out, bucket, "")
+			outside.warnKept(cmd.ErrOrStderr(), bucket, "") // #2795
 			// #1981 review, F4: and the chunks a balance of a pruned version
 			// wrote that no manifest names, as a balance that failed leaves
 			// them, in a dry run too, so the plan, the prompt and what is
@@ -818,6 +820,7 @@ held to the same promise; one built on any other records neither, as before.`,
 				return slices.ContainsFunc(outside.kept, func(k prunedObject) bool { return k.key == o.key })
 			})
 			again.print(out, bucket, " (an upload's manifest was stored in their root since the plan)")
+			again.warnKept(cmd.ErrOrStderr(), bucket, " (an upload's manifest was stored in their root since the plan)")
 			deletionKeys = again.leave(prefix, deletionKeys)
 			//    #1637: and no upload stored at an earlier release's key
 			//    meanwhile.

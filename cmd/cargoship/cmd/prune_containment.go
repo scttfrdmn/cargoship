@@ -594,6 +594,30 @@ func (j prunedOutsideJudgment) print(w io.Writer, bucket, since string) {
 	}
 }
 
+// warnKept says on w, stderr, what print lists as Not deleted, j.kept, in
+// bucket, as a warning: a version that names another upload's objects may
+// have been planted, and the prune exits 0 (#2795). The listing is on
+// stdout, so a scheduled prune --force that checks its exit code, and
+// mails its stderr, never saw it. since is print's. It names the first
+// object, and is written so it can't act on the terminal (terminalSafe):
+// the keys are what a manifest names.
+func (j prunedOutsideJudgment) warnKept(w io.Writer, bucket, since string) {
+	n := storedCount(j.kept)
+	if n == 0 {
+		return
+	}
+	first := storedLines(bucket, j.kept)[0]
+	balance := ""
+	if slices.ContainsFunc(j.kept, func(o prunedObject) bool { return o.priorOf != "" }) {
+		balance = " A genuine balance --execute of a release from v0.42.0 to v0.51.1 under the prefix \"uploads\" is " +
+			"listed so too."
+	}
+	_, _ = fmt.Fprintln(w, terminalSafe(fmt.Sprintf("Warning: dataset prune: %d object(s) the pruned versions' "+
+		"manifests name in another upload's root, or its manifest, were not deleted%s, the first %s. A version that "+
+		"names another upload's objects may have been planted by anyone who may write under the prefix: check who "+
+		"wrote the versions that name one (Not deleted, on stdout).%s", n, since, first, balance)))
+}
+
 // storedCount is how many keys S3 stores the objects of objs at
 // (prunedObject.stored).
 func storedCount(objs []prunedObject) int {
