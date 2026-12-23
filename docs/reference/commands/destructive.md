@@ -116,7 +116,8 @@ same script.
   v0.31.0 to v0.43.x stored the files, one stored while `delete` runs too,
   and whatever manifest the root, or an upload root below it, holds. No
   manifest there, however it reads, counts as proof that they are another
-  upload's, so the exceptions above are `dataset prune`'s alone. Where the
+  upload's, so the exceptions above don't apply there, for `delete` or,
+  since v0.55.0, `dataset prune` (below). Where the
   root genuinely holds another copy of the upload, the entry counts its
   objects too, and books high until they're gone. A `budget reconcile` that
   lists `x/y` may still close the entry by a manifest's name there
@@ -142,6 +143,17 @@ same script.
   Allow `s3:ListBucket` on `x/y/uploads/` to have it counted. An object
   stored in a root that was empty when `delete` listed it isn't counted
   either ([#2816](https://github.com/scttfrdmn/cargoship/issues/2816)).
+  Since v0.55.0 `dataset prune` counts the root there of each version it
+  removes the same way, wherever the version may have stored there, and
+  names what it leaves there as `Not deleted:`, before it asks and in a dry
+  run ([#2783](https://github.com/scttfrdmn/cargoship/issues/2783),
+  [#2832](https://github.com/scttfrdmn/cargoship/issues/2832)). Before, its
+  budget store record counted only what the version's manifest binds there,
+  so a chunked manifest over a direct version's, a direct one recording one
+  of its files, or an object stored there once prune had planned closed the
+  entry whole while the rest stays billed. Where the root holds a copy of a
+  file a version prune keeps reads, that copy counts on the pruned version's
+  entry too, which errs high.
 - **Open multipart uploads are aborted** (since v0.52.0). A run that stopped
   while storing a chunk leaves its multipart upload open under `uploads/<id>/`,
   and S3 bills its parts until it is aborted. `delete` aborts every one there

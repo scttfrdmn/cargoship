@@ -703,7 +703,7 @@ func (r *deletionRecord) listCleaned(ctx context.Context, errW io.Writer, object
 					// (holdCleanedRoots). #2782 review, round 3: a root
 					// bound whole may hold another upload's objects.
 					remove := "remove it"
-					if r.cleaned[u].whole && r.reason == cost.CloseDelete {
+					if r.cleaned[u].whole && r.bindsWhole() {
 						remove = "it may be another upload's"
 					}
 					_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: listing its root under the prefix cleaned, "+
@@ -717,6 +717,15 @@ func (r *deletionRecord) listCleaned(ctx context.Context, errW io.Writer, object
 		}
 		maps.Copy(objects, got)
 	}
+}
+
+// bindsWhole reports whether r is the record of a delete or a prune, which
+// binds an upload's root under the prefix cleaned whole where it may have
+// stored there (cleanedLeft.bound, #2782, #2783) and lists it before the
+// deletion, not a sweep's, which binds the roots it keeps there whole and
+// lists them after it alone (listBeforeSweep).
+func (r *deletionRecord) bindsWhole() bool {
+	return r.reason == cost.CloseDelete || r.reason == cost.ClosePrune
 }
 
 // leftOut reports whether u is left out of r's record: its root under the
@@ -937,11 +946,12 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 	r.listOutside(ctx, errW, after, tracked) // #2216
 	// The #2804 review, round 3; #2782. Round 5, 3: a delete's listing
 	// before the deletion counts too, as it lists the root it binds whole
-	// (listCleaned). A sweep's is its prefix's, and the roots it binds whole
-	// are outside it (cleanedRootsKept), so its record counts what its
-	// listing after finds there, as before #2782.
+	// (listCleaned), and so does a prune's (#2783). A sweep's is its
+	// prefix's, and the roots it binds whole are outside it
+	// (cleanedRootsKept), so its record counts what its listing after finds
+	// there, as before #2782.
 	listed := keysOfListings(after)
-	if r.reason == cost.CloseDelete {
+	if r.bindsWhole() {
 		listed = keysOfListings(r.before, after)
 	}
 	r.cleaned = wholeCleanedFiles(r.cleaned, listed)

@@ -1220,9 +1220,10 @@ stops accruing there:
   stored such an upload's files directly in the root), one stored there
   while `delete` runs too, and whatever manifest the root, or an upload root
   below it, holds. The entry stays open on them, and closes by what was
-  deleted of what it measures. This replaces, for `delete`, the rules above
-  for copies and for what a resume's sweep keeps there, which stay `dataset
-  prune`'s. No manifest there, however it reads, is taken as proof that the
+  deleted of what it measures. This replaces, for `delete`, and since
+  [#2783](https://github.com/scttfrdmn/cargoship/issues/2783) for `dataset
+  prune` (below), the rules above for copies and for what a resume's sweep
+  keeps there. No manifest there, however it reads, is taken as proof that the
   objects are another upload's. So where the root genuinely holds another
   copy of the upload, or another upload, the entry counts those objects too,
   and books high until they're gone. `delete` lists the root once it knows
@@ -1258,6 +1259,27 @@ stops accruing there:
   on `x/y/uploads/` for it to be counted. And an object stored in a root
   that was empty when `delete` listed it, before it asks, isn't counted
   either ([#2816](https://github.com/scttfrdmn/cargoship/issues/2816)).
+- Since v0.55.0 `dataset prune` counts the root there of each version it
+  removes the same way, wherever the version may have stored there, and
+  names what it leaves there as `Not deleted:`, before it asks and in a dry
+  run ([#2783](https://github.com/scttfrdmn/cargoship/issues/2783),
+  [#2832](https://github.com/scttfrdmn/cargoship/issues/2832)). Before, its
+  record counted only what the version's manifest binds there. A chunked
+  manifest written over a direct version's binds none of its files, so the
+  record didn't list the root at all. A direct one recording one of the
+  version's files there had it count that one alone, and nothing counted the
+  rest in the v0.31.0 to v0.43.x layout, which stored them in the root
+  itself, outside `files/`. And an object stored there once prune had
+  planned was counted for none. Each closed the version's entry whole while
+  what the root holds stays billed, which errs low. Now the record lists the
+  root itself, before the deletion and after it, and the entry stays open on
+  every object there, whatever manifest the root holds, as for `delete`
+  above, with the same notice where the root holds an object named like a
+  manifest of the upload at `x/y`, and the same residuals: a chunked version
+  of today, by a role denied listing `x/y/uploads/`, has its close recorded
+  as v0.54.0 did, and a root empty when prune listed it isn't counted
+  (#2816). Where the root holds a copy of a file a version prune keeps
+  reads, that copy counts on the pruned version's entry too, which errs high.
 - `delete` of an upload held rooted, whose manifest records `/p`, deletes
   its objects under `/p/uploads/<id>/` too, where a release before v0.44.0
   stored an upload to `s3://b//p`, and a v0.44.0–v0.51.1 resume of its

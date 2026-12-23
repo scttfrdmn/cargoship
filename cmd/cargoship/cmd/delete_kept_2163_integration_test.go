@@ -238,6 +238,9 @@ func TestDelete_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testi
 // both files again, so pruning v1 deletes all its files. Its record found
 // nothing of v1 left, and closed its entry whole, while old.jpg, which the
 // resume kept and booked, stays billed. It keeps the entry open on old.jpg.
+// #2783: the record counts v1's root there whole, as delete's does (#2782),
+// and prune names old.jpg as Not deleted, whose entry stays open until it is
+// gone.
 func TestPrune_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testing.T) {
 	e := newUploadEmulator(t)
 	deletionStore(t)
@@ -271,6 +274,8 @@ func TestPrune_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testin
 	assert.False(t, c.Whole, "old.jpg is still stored")
 	assert.Equal(t, []int64{int64(len(nestedBody2163)), 1}, []int64{c.RemainingBytes, c.RemainingObjects}, "what is left is old.jpg")
 	assert.Len(t, openEntriesOf(t, v1), 1, "and accrues")
-	assert.Contains(t, out, fmt.Sprintf("Budget store: upload %q's entry stays open on 1 object", v1))
+	assert.Contains(t, out, fmt.Sprintf("   Not deleted:      1 object(s) under s3://%s/%s/j/uploads/%s/,", e.bucket, parent, v1),
+		"prune says what holds the entry")
+	assert.Contains(t, out, "this upload's budget entry stays open on them until they are gone")
 	assert.Contains(t, out, "     - s3://"+e.bucket+"/"+nested+"\n", "and names it")
 }

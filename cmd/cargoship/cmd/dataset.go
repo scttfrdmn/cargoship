@@ -703,8 +703,19 @@ held to the same promise; one built on any other records neither, as before.`,
 			unsaid := func(kept []string) []string {
 				return slices.DeleteFunc(slices.Clone(kept), func(k string) bool { return said[k] })
 			}
+			// #2783, #2832: and what the root under the prefix cleaned of each
+			// version it removes holds that it doesn't take, in a dry run too,
+			// each object named once (prunedCleanedLeft). The record counts
+			// it all where the version may have stored there.
+			cleaned := withCleanedCopies(cleanedFilesOf(prefix, plan.Prune...), prefix, found, plan.Prune...)
+			strays := listPrunedCleanedLeft(ctx, s3Client, bucket, prefix, plan.Prune, deletionKeys, cleaned)
+			saidKept := slices.Collect(maps.Keys(said))
+			for _, o := range outside.kept {
+				saidKept = append(saidKept, o.keys...)
+			}
 
 			if dryRun {
+				strays.print(out, bucket, prefix, saidKept)
 				// #2438: and every object the kept versions would name once
 				// compacted is stored, in a dry run too. One it can't list
 				// is a warning here, as the pruned versions' roots are.
@@ -748,6 +759,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			}
 			printCleanedCopies(out, bucket, copies, nil, printKeptMergedFiles(out, bucket, prefix, unsaid(keptPriors), mergedFile),
 				"them", "its version's")
+			strays.leaving(deletionKeys).print(out, bucket, prefix, saidKept, keptPriors)
 			if !force {
 				_, _ = fmt.Fprintf(out, "\n⚠️  This permanently deletes %d objects. Type 'yes' to confirm: ", len(deletionKeys))
 				reader := bufio.NewReader(os.Stdin)
@@ -856,8 +868,10 @@ held to the same promise; one built on any other records neither, as before.`,
 			// the prefix cleaned, which it deletes there (#2088). #2126: and
 			// the copies of their files a resume kept there, those it leaves
 			// in a root S3 denies it listing too (#2147 review, M1).
+			// #2783, #2832: and the root there of each version that may have
+			// stored there, whole (prunedCleanedLeft.bound).
 			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.ClosePrune, pruned, deletionKeys,
-				withCleanedCopies(cleanedFilesOf(prefix, plan.Prune...), prefix, found, plan.Prune...))
+				strays.bound(cleaned, prefix))
 			deleted, confirmed, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, deletionKeys)
 			// #2015: and when a delete failed, or its answer didn't confirm
 			// it, it doesn't say the versions are pruned.

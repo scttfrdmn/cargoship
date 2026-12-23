@@ -178,17 +178,24 @@ func wholeCleanedRoot(cleaned map[uploadAt]cleanedFiles, prefix, uploadID string
 	return out
 }
 
-// print says on w what l leaves stored and billed in bucket, for an upload
-// read from prefix. It may be another upload's, so nothing says to remove
-// it (#2782 review, round 2). Round 4: a listing that failed is said only
-// where the upload may have stored there (l.stored); and where what is left
+// print is printBy for delete.
+func (l cleanedLeft) print(w io.Writer, bucket, prefix string) {
+	l.printBy(w, bucket, prefix, "delete")
+}
+
+// printBy says on w what l leaves stored and billed in bucket, for an upload
+// read from prefix, by the command by, which deletes the upload: delete, or
+// dataset prune, which deletes a version it prunes (#2783). It may be
+// another upload's, so nothing says to remove it (#2782 review, round 2).
+// Round 4: a listing that failed is said only where the upload may have
+// stored there (l.stored); and where what is left
 // holds an object named like a manifest of the upload at the prefix
 // cleaned (l.named), it names, with a budget store, the reconcile that
 // judges it there and the close by hand, as scuttle does (#2804). Round 6:
 // the keys are what anyone who may PutObject there chose, and a failed
 // listing's error may quote them, so each is written as terminalSafe writes
 // it, as printNamed writes what it names.
-func (l cleanedLeft) print(w io.Writer, bucket, prefix string) {
+func (l cleanedLeft) printBy(w io.Writer, bucket, prefix, by string) {
 	where := terminalSafe(fmt.Sprintf("where a direct upload of a release from v0.31.0 to v0.51.1 to s3://%s/%s stored its files",
 		bucket, manifest.NormalizePrefix(prefix)))
 	b, root := terminalSafe(bucket), terminalSafe(l.root)
@@ -199,14 +206,14 @@ func (l cleanedLeft) print(w io.Writer, bucket, prefix string) {
 		if isAccessDenied(l.failed) {
 			why = "S3 denied listing it"
 		}
-		_, _ = fmt.Fprintf(w, "   Not looked at:    s3://%s/%s, %s: %s (%s). delete takes nothing there but what the manifest "+
+		_, _ = fmt.Fprintf(w, "   Not looked at:    s3://%s/%s, %s: %s (%s). %s takes nothing there but what the manifest "+
 			"read records, and what else is there, which may be another upload's, stays stored and billed. With a budget "+
 			"store, this upload's entry stays open on what the record of this deletion finds there, or as it is when that "+
-			"listing fails too\n", b, root, where, why, terminalSafe(l.failed.Error()))
+			"listing fails too\n", b, root, where, why, terminalSafe(l.failed.Error()), by)
 	case len(l.keys) > 0:
-		_, _ = fmt.Fprintf(w, "   Not deleted:      %d object(s) under s3://%s/%s, %s, that delete doesn't take. They stay "+
+		_, _ = fmt.Fprintf(w, "   Not deleted:      %d object(s) under s3://%s/%s, %s, that %s doesn't take. They stay "+
 			"stored and billed, and may be another upload's. With a budget store, this upload's budget entry stays open on "+
-			"them until they are gone:\n", len(l.keys), b, root, where)
+			"them until they are gone:\n", len(l.keys), b, root, where, by)
 		keys := make([]string, len(l.keys))
 		for i, k := range l.keys {
 			keys[i] = terminalSafe(k)
