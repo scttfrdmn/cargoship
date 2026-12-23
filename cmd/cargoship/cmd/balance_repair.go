@@ -29,11 +29,34 @@ type balanceRepairOptions struct {
 	// store is how each write of the manifest is stored: as it was read, by
 	// a run a trust flag let it through (balanceStoredAs); none otherwise.
 	store []manifest.WriteOption
+	// storeAs, when not nil, works out how the repair is stored instead of
+	// store, once there is one to store (repairStoredUnder, #2654): nil
+	// options leave store as it is. Its error is the run's, with nothing
+	// stored. A dry run asks it too, of a repair to store, and its refusal
+	// is the one --execute would make (the #2840 review, round 2, 3).
+	storeAs func(context.Context) ([]manifest.WriteOption, error)
 	// refused is why --repair --execute would be refused, which a dry run
 	// says, and exits 1 (the review of #2665, round 5); nil for none. Round
 	// 6, finding 3: only a repair that changes the manifest is refused, as
 	// nothing else is stored.
 	refused error
+}
+
+// storeOf returns how each write of the repair is stored: as storeAs works
+// it out, when it is set and gives any options, and as store says
+// otherwise. Its error is storeAs's.
+func (o balanceRepairOptions) storeOf(ctx context.Context) ([]manifest.WriteOption, error) {
+	if o.storeAs == nil {
+		return o.store, nil
+	}
+	as, err := o.storeAs(ctx)
+	switch {
+	case err != nil:
+		return nil, err
+	case as == nil:
+		return o.store, nil
+	}
+	return as, nil
 }
 
 // balanceRepairReport is balance --repair's JSON report.
@@ -123,6 +146,25 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 	} else if opt.refused != nil {
 		_, _ = fmt.Fprintf(text, "⚠ %v. This repair changes nothing, so that doesn't stop it\n\n", opt.refused)
 	}
+	// The #2840 review, round 2, 3: a dry run of a repair to store says so of
+	// how it would be stored (storeAs) too, as of the refusal above (#2665):
+	// --execute's refusal is the dry run's, exit 1, and a read S3 failed is
+	// the run's error in both.
+	if !opt.execute && r.Changed() && refused == nil && opt.storeAs != nil {
+		var unread *balanceChainUnread
+		switch _, err := opt.storeAs(ctx); {
+		case errors.As(err, &unread):
+			printRepairFindings(text, r, repairDry)
+			if opt.json {
+				if jerr := writeRepairReport(out, r, opt, false, nil); jerr != nil {
+					return errors.Join(err, jerr)
+				}
+			}
+			return err
+		case err != nil:
+			refused = err
+		}
+	}
 	if opt.execute && refused != nil {
 		printRepairFindings(text, r, repairDry)
 		err := fmt.Errorf("refusing to balance %s, so nothing was changed: %w", m.UploadID, refused)
@@ -135,9 +177,19 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 	}
 	state, stored := repairDry, false
 	if opt.execute && r.Changed() {
+		store, err := opt.storeOf(ctx)
+		if err != nil {
+			printRepairFindings(text, r, repairNotStored)
+			if opt.json {
+				if jerr := writeRepairReport(out, r, opt, false, nil); jerr != nil {
+					return errors.Join(err, jerr)
+				}
+			}
+			return err
+		}
 		var serr error
 		if stored, serr = storeRepairedManifest(ctx, text, errOut, s3Client, kmsClient, m, src, bucket, prefix, before,
-			opt.store); serr != nil {
+			store); serr != nil {
 			state = repairNotStored
 			if stored {
 				state = repairStored // what failed came after the store
