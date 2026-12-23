@@ -24,7 +24,8 @@ type CompressionDetector struct {
 	entropyThreshold float64
 
 	// Issue #34 Phase 3.3: Cache for compression decisions to avoid re-analyzing same extensions
-	// Maps extension (e.g., ".txt") to compression decision (shouldCompress, reason)
+	// Maps extension (e.g., ".txt") to compression decision (shouldCompress, reason).
+	// Only a decision made from the extension alone is cached (#2812).
 	decisionCache sync.Map // map[string]*compressionDecision
 }
 
@@ -54,6 +55,12 @@ func NewCompressionDetector() *CompressionDetector {
 // ShouldCompress returns true if the file should be compressed
 // Issue #34 Phase 3.3: Now uses cache to avoid re-analyzing files with same extension
 //
+// #2812: only a decision made from the extension alone is cached by it. One
+// that read the file's content (its magic bytes, or the #511 probe) is that
+// file's: cached, the first .dat whose header was a GZIP signature turned
+// compression off for every .dat after it, and a plain one turned it on for
+// gzipped ones.
+//
 // #1711 review: open opens the file when its content is to be read, once: the
 // archiver's opens it through openContainedSourceFile, as the archive does.
 // ShouldCompress opened path itself, by name, following links and blocking
@@ -73,13 +80,14 @@ func (d *CompressionDetector) ShouldCompress(path string, open func() (*os.File,
 	// Cache miss - compute decision
 	var shouldCompress bool
 	var reason string
-	probed := false // a content probe ran; its result is content-, not extension-, specific
+	read := false // the file's content was judged: the decision is that file's, not its extension's
 
 	// Check file extension against known compressed formats
 	if ext != "" && d.skipExtensions[ext] {
 		shouldCompress = false
 		reason = "already_compressed_extension:" + ext
 	} else if shouldCheckMagicBytes(path) {
+		read = true
 		f, err := open()
 		if err != nil {
 			f = nil
@@ -96,7 +104,6 @@ func (d *CompressionDetector) ShouldCompress(path string, open func() (*os.File,
 			// stored frameless, so a random reader never decodes a pointless frame.
 			shouldCompress = false
 			reason = "incompressible_probe"
-			probed = true
 		} else {
 			shouldCompress = true
 			reason = "compressible"
@@ -106,9 +113,10 @@ func (d *CompressionDetector) ShouldCompress(path string, open func() (*os.File,
 		reason = "compressible"
 	}
 
-	// Store in cache for future lookups (only cache by extension for consistency).
-	// A probe-based decision is content-specific, so it is NOT cached by extension.
-	if ext != "" && !probed {
+	// Store in cache for future lookups. A decision from the file's content
+	// (magic bytes, probe) is content-specific, so it is NOT cached by
+	// extension (#511, #2812).
+	if ext != "" && !read {
 		d.decisionCache.Store(ext, &compressionDecision{
 			shouldCompress: shouldCompress,
 			reason:         reason,
