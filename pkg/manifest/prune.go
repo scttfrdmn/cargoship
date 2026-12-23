@@ -236,9 +236,13 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 // view, to protect the objects it names, so a delete that asked it for the
 // --keep-last to name merged every other version's chain; this resolves
 // their chains only, which is all its plan can fail on.
-func KeepLastOf(ctx context.Context, members []*Manifest, target *Manifest, fetch ChainFetcher) int {
+//
+// alsoKeep is the versions a prune keeps for a compaction's backup, as
+// PlanKeepLast takes them. #2802: a prune keeps target when one pins it,
+// so no --keep-last prunes it, and the delete that asked named one.
+func KeepLastOf(ctx context.Context, members []*Manifest, target *Manifest, fetch ChainFetcher, alsoKeep ...string) int {
 	n := len(members) - 1
-	if n < 1 || target == nil {
+	if n < 1 || target == nil || slices.Contains(alsoKeep, target.UploadID) {
 		return 0
 	}
 	sorted := newestFirst(members)
@@ -254,6 +258,19 @@ func KeepLastOf(ctx context.Context, members []*Manifest, target *Manifest, fetc
 		}
 	}
 	return n
+}
+
+// KeptByKeepLast returns the versions of members, a dataset's, that a
+// --keep-last n keeps before any version is kept for a compaction's backup,
+// newest first, and the others, as PlanKeepLast counts them. #2802: a
+// prune reads the backups those versions lead to before it plans, and
+// plans once, with the versions they pin. It planned first without them,
+// and a refusal of that plan, as of a compaction a pin would have made
+// needless, stopped the prune before the pins were read.
+func KeptByKeepLast(members []*Manifest, n int) (kept, rest []*Manifest) {
+	sorted := newestFirst(members)
+	n = min(max(n, 0), len(sorted))
+	return sorted[:n], sorted[n:]
 }
 
 // newestFirst returns members sorted as --keep-last counts them: the highest

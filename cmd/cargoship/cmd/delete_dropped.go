@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -45,6 +48,24 @@ type unreadKept struct {
 	uploadID, through string
 }
 
+// backupPinsOf reads, by upload ID, the versions among g's final manifests
+// that a pending backup beside any of from, versions of a dataset, builds
+// on (backupChains): those a dataset prune keeps for a compaction that may
+// still be undone (#2802).
+type backupPinsOf func(ctx context.Context, g *deleteGuard, from []*manifest.Manifest) (map[string]backupPin, error)
+
+// deletePins is the backupPinsOf of a delete under prefix in bucket, or nil
+// when allow (--allow-dropping-files): only the refusal that flag lifts
+// names a prune (deleteDrops.refusal).
+func deletePins(s3Client *s3.Client, bucket, prefix string, allow bool) backupPinsOf {
+	if allow {
+		return nil
+	}
+	return func(ctx context.Context, g *deleteGuard, from []*manifest.Manifest) (map[string]backupPin, error) {
+		return backupChains(ctx, s3Client, bucket, prefix, from, byUploadID(g.finals), g.sources, nil)
+	}
+}
+
 // planDeleteDrops plans the delete of m, stored as upload uploadID under
 // prefix, which removes the objects at keys, among g's final manifests. A
 // version of a dataset of its own, as the only version of one, drops nothing
@@ -64,8 +85,14 @@ type unreadKept struct {
 // none a restore can read, and an entry that names an object the delete
 // removes keeps none (manifest.DroppedPathsByEntries). The plan reads each
 // version's entries once.
+//
+// #2802: the --keep-last its refusal names is of the prune that keeps the
+// versions a compaction's backup builds on, as dataset prune does
+// (manifest.KeepLastOf). None is named when a backup pins m, which such a
+// prune keeps. pinsOf reads them, only for a refusal that names one; nil
+// reads none.
 func planDeleteDrops(ctx context.Context, m *manifest.Manifest, uploadID string, g *deleteGuard, prefix string,
-	keys []string) (*deleteDrops, error) {
+	keys []string, pinsOf backupPinsOf) (*deleteDrops, error) {
 	fetch := inMemoryFetch(g.finals)
 	if _, err := manifest.ResolveChain(ctx, m, fetch); err != nil {
 		if id := unreadableAncestor(m, g); id != "" {
@@ -115,8 +142,18 @@ func planDeleteDrops(ctx context.Context, m *manifest.Manifest, uploadID string,
 			unread = append(unread, unreadKept{uploadID: v.UploadID, through: id})
 		}
 	}
-	return &deleteDrops{dataset: dataset, uploadID: uploadID, files: files, promised: plan.KeepsDeletedFiles(),
-		keepLast: manifest.KeepLastOf(ctx, members, m, fetch), unreadKept: unread}, nil
+	promised := plan.KeepsDeletedFiles()
+	keepLast := manifest.KeepLastOf(ctx, members, m, fetch)
+	if keepLast > 0 && promised && pinsOf != nil {
+		pins, err := pinsOf(ctx, g, keep)
+		if err != nil {
+			return nil, fmt.Errorf("unable to read the backups beside the versions of dataset %s, which say whether a "+
+				"dataset prune removes upload %s alone, so nothing was deleted: %w", printable(dataset), uploadID, err)
+		}
+		keepLast = manifest.KeepLastOf(ctx, members, m, fetch, slices.Sorted(maps.Keys(pins))...)
+	}
+	return &deleteDrops{dataset: dataset, uploadID: uploadID, files: files, promised: promised,
+		keepLast: keepLast, unreadKept: unread}, nil
 }
 
 // unreadableAncestor returns the upload among g's unreadable manifests that
@@ -169,8 +206,8 @@ func removedBy(prefix string, keys []string) func(*manifest.Manifest, *manifest.
 // dropsBeforeThePrompt plans the delete's drops (planDeleteDrops) and says
 // on w what they are.
 func dropsBeforeThePrompt(ctx context.Context, w io.Writer, m *manifest.Manifest, uploadID string, g *deleteGuard,
-	prefix string, keys []string, allow bool) (*deleteDrops, error) {
-	d, err := planDeleteDrops(ctx, m, uploadID, g, prefix, keys)
+	prefix string, keys []string, allow bool, pinsOf backupPinsOf) (*deleteDrops, error) {
+	d, err := planDeleteDrops(ctx, m, uploadID, g, prefix, keys, pinsOf)
 	if err != nil {
 		return nil, err
 	}
@@ -185,8 +222,8 @@ func dropsBeforeThePrompt(ctx context.Context, w io.Writer, m *manifest.Manifest
 // found re-checking, and says on w what the delete drops when the plan
 // names a file before, the plan made before the prompt, didn't.
 func dropsAfterThePrompt(ctx context.Context, w io.Writer, m *manifest.Manifest, uploadID string, g *deleteGuard,
-	prefix string, keys []string, before *deleteDrops, pruneURL string, allow bool) error {
-	now, err := planDeleteDrops(ctx, m, uploadID, g, prefix, keys)
+	prefix string, keys []string, before *deleteDrops, pruneURL string, allow bool, pinsOf backupPinsOf) error {
+	now, err := planDeleteDrops(ctx, m, uploadID, g, prefix, keys, pinsOf)
 	if err != nil {
 		return err
 	}

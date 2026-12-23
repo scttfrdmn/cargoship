@@ -495,26 +495,26 @@ held to the same promise; one built on any other records neither, as before.`,
 				return err
 			}
 
-			plan, err := manifest.PlanKeepLast(ctx, members, keepLast, fetch)
-			if err != nil {
-				return err
-			}
 			// #1858 review round 3: and the versions that the backup of a
 			// compaction that may still be undone builds on, read after the
 			// manifests. Its undo chains the compacted version to them again.
-			pins, err := backupChains(ctx, s3Client, bucket, prefix, plan.Keep, byUploadID(all), sources, nil)
+			// #2802: read before the plan, which is made once, with them. A
+			// plan made first without them returned its refusal, as of a
+			// compaction of a version whose parent a backup pins, which the
+			// plan with them doesn't make, and the pins were never read.
+			newest, older := manifest.KeptByKeepLast(members, keepLast)
+			pins, err := backupChains(ctx, s3Client, bucket, prefix, newest, byUploadID(all), sources, nil)
 			if err != nil {
 				return fmt.Errorf("unable to read the backups beside the kept versions, so nothing was changed: %w", err)
 			}
-			pinned := pinnedVersions(plan.Prune, pins)
-			if len(pinned) > 0 {
-				ids := make([]string, len(pinned))
-				for i, m := range pinned {
-					ids[i] = m.UploadID
-				}
-				if plan, err = manifest.PlanKeepLast(ctx, members, keepLast, fetch, ids...); err != nil {
-					return err
-				}
+			pinned := pinnedVersions(older, pins)
+			ids := make([]string, len(pinned))
+			for i, m := range pinned {
+				ids[i] = m.UploadID
+			}
+			plan, err := manifest.PlanKeepLast(ctx, members, keepLast, fetch, ids...)
+			if err != nil {
+				return err
 			}
 			// #2154: and none of its compactions merges a version whose keys
 			// name the bucket it was copied from, before it writes anything,
