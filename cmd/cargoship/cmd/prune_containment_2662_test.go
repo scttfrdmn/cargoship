@@ -139,10 +139,7 @@ func TestPrunedOutside(t *testing.T) {
 func TestPrunedOutsideRefusal(t *testing.T) {
 	err := prunedOutsideRefusal("b", "p", "ds", "nothing was changed", []prunedObject{
 		{key: "p/notes/keep.txt", by: []string{"v1"}, stored: []string{"p/notes/keep.txt"}},
-		{key: "p/uploads/x/a", by: []string{"v1", "v2"}, root: "x", live: true, stored: []string{"p/uploads/x/a"}},
-		{key: "p/uploads/x/manifest.json.gz", by: []string{"v1"}, manifestObject: true,
-			stored: []string{"p/uploads/x/manifest.json.gz", "p//uploads/x/manifest.json.gz"}},
-		{key: "p/sub/uploads/z/a", by: []string{"v1"}, held: "p/sub/uploads/z/", stored: []string{"p/sub/uploads/z/a"}},
+		{key: "p/d/a", by: []string{"v1", "v2"}, stored: []string{"p/d/a", "p//d/a"}},
 	})
 	require.Error(t, err)
 	for _, s := range []string{
@@ -150,19 +147,15 @@ func TestPrunedOutsideRefusal(t *testing.T) {
 		"issues/2662",
 		"p/uploads/<id>/",
 		"--allow-outside-objects deletes those in no upload's root",
-		"No flag deletes another upload's",
+		"Prune deletes no other upload's",
+		"refuses no prune over one",
 		"before v0.31.0",
 		"s3://b/p/notes/keep.txt, named by version v1: in no upload's root",
-		"s3://b/p/uploads/x/a, named by version v1, v2: in the uploads/<id>/ of upload x, whose manifest is stored there",
-		"s3://b/p/uploads/x/manifest.json.gz, named by version v1: another upload's manifest object",
-		"it would delete 5 data object(s)",
+		"s3://b/p/d/a, named by version v1, v2: in no upload's root",
+		"it would delete 3 data object(s)",
 		"at any depth under the prefix",
-		// #2732 review, finding 2.
-		"s3://b/p/sub/uploads/z/a, named by version v1: in s3://b/p/sub/uploads/z/, the root of an upload whose " +
-			"manifest is stored there",
 		// #2732 review, finding 1.
-		"s3://b/p//uploads/x/manifest.json.gz, another key of s3://b/p/uploads/x/manifest.json.gz, which version v1 " +
-			"names: another upload's manifest object",
+		"s3://b/p//d/a, another key of s3://b/p/d/a, which version v1, v2 names: in no upload's root",
 	} {
 		assert.ErrorContains(t, err, s)
 	}
@@ -328,9 +321,4 @@ func TestStoredLinesNameEachKeysRoot(t *testing.T) {
 	assert.Contains(t, lines[1], "in s3://b/"+rootB+", an upload root that holds no manifest: the data of a dataset at s3://b/q/web/")
 	assert.Contains(t, lines[2], "in s3://b/"+rootC+", an upload root that holds no manifest: the data of a dataset at s3://b/q/img/")
 	assert.NotContains(t, lines[2], rootB, "not the first key's root")
-
-	err := prunedOutsideRefusal("b", "q", "D", "nothing was changed", []prunedObject{o})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "s3://b/"+none+", named by version P: in no upload's root, kept with")
-	assert.Contains(t, err.Error(), "s3://b/"+inC+", another key of s3://b/"+none+", which version P names: in s3://b/"+rootC)
 }

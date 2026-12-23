@@ -698,20 +698,22 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   plant stored over an older version had `prune --keep-last 1 --force` delete
   the objects it named, another upload's manifest too, and exit `0`
   ([#2662](https://github.com/scttfrdmn/cargoship/issues/2662)). Since
-  v0.55.0, before it changes anything, in a dry run too, prune refuses (exit
-  `1`) when an object it would delete is outside the `uploads/<id>/` of every
-  version it removes, no other manifest under the prefix names it, and S3
-  stores it, at the key a manifest names or at another key prune deletes such
-  an object at: its pre-#1012 twin, `<prefix>//<rest>`, or its copy under the
+  v0.55.0 prune judges each object it would delete that is outside the
+  `uploads/<id>/` of every version it removes, that no other manifest under
+  the prefix names, and that S3 stores, at the key a manifest names or at
+  another key prune deletes such an object at: its pre-#1012 twin, `<prefix>//<rest>`, or its copy under the
   prefix with its `//` collapsed. So it does at the key a release before
   #1637 read a chunk at, for a chunk in those roots, when that key is outside
   them and the chunk isn't at its own key: a version planted at a bucket root
   that claims an old format and the bucket `uploads/<its id>` named any object
   of the bucket that way
-  ([#2734](https://github.com/scttfrdmn/cargoship/issues/2734)). That is an object in no upload's root, another upload's manifest
-  object, or one in the root of an upload whose manifest, final or partial, is
-  stored there, at any depth under the prefix, as another dataset's at
-  `<prefix>/<sub>/uploads/<id>/` is. A direct upload before v0.31.0 stored each file at
+  ([#2734](https://github.com/scttfrdmn/cargoship/issues/2734)). Before it
+  changes anything, in a dry run too, it refuses (exit `1`) over each such
+  object in no upload's root. Another upload's object, its manifest object or
+  one in the root of an upload whose manifest, final or partial, is stored
+  there, at any depth under the prefix, as another dataset's at
+  `<prefix>/<sub>/uploads/<id>/` is, it never deletes and refuses no prune
+  over: it lists it as Not deleted and prunes the rest. A direct upload before v0.31.0 stored each file at
   `<prefix>/<path>`, and a `balance --execute` of a release from v0.42.0 to
   v0.51.1 stored the chunks it made at the key such a release read them at,
   under the prefix `uploads` or in a bucket named `uploads`: once you have
@@ -731,8 +733,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   the dataset at `s3://b//q`) and at any depth: it may be the data of a
   dataset at `<base>`, whose version a prune compacted, which nothing short of
   a GET of each of its manifests tells apart. Prune leaves such an object in
-  place, flag or not, and lists it as Not deleted with the `aws s3 rm`
-  command that removes it, for you to run once you have checked whose it is.
+  place, flag or not, refuses no prune over it, and lists it as Not deleted
+  with the `aws s3 rm` command that removes it, for you to run once you have
+  checked whose it is.
   It lists only the object's own root, to tell whether a manifest is stored
   there, and no tree, so no LIST of another prefix, which a policy scoped to
   this one may refuse, stops it. The cost: any key with `uploads/<segment>/`

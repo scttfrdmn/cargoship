@@ -104,13 +104,14 @@ func (e *uploadEmulator) otherUpload2662(t *testing.T, prefix string) *manifest.
 // `dataset prune --keep-last 1 --force` delete that object, exit 0, and leave
 // v1's own a.txt billed, named by nothing. Prune now refuses, exit 1, with
 // nothing changed, in a dry run too, when an object it would delete is
-// outside the roots the pruned versions store their objects in: in no
-// upload's root, another upload's manifest object, or in the root of an
-// upload whose manifest is stored there. --allow-outside-objects takes the
-// first, as a direct upload before v0.31.0 stored its files there, and names
-// it, and leaves the others in place, as another upload's, and prunes the
-// rest. One another manifest names is kept, and the prune goes on, as
-// v0.54.0 kept it.
+// outside the roots the pruned versions store their objects in and in no
+// upload's root: --allow-outside-objects takes it, as a direct upload before
+// v0.31.0 stored its files there, and names it. Another upload's manifest
+// object, or one in the root of an upload whose manifest is stored there, it
+// never deletes, and refuses no prune over (the #2769 review, round 7,
+// finding 3): it names it as Not deleted, flag or not, and prunes the rest.
+// One another manifest names is kept, and the prune goes on, as v0.54.0
+// kept it.
 func TestPrune_DeletesNothingOutsideThePrunedVersions(t *testing.T) {
 	tests := []struct {
 		name string
@@ -120,19 +121,21 @@ func TestPrune_DeletesNothingOutsideThePrunedVersions(t *testing.T) {
 		// named is set when another manifest names target: prune keeps it
 		// and goes on.
 		named bool
-		why   string
-		// taken is whether --allow-outside-objects deletes target: else it
-		// leaves it in place, and says so.
+		// why is in the refusal of a taken target, or the Not deleted
+		// listing of another.
+		why string
+		// taken is whether --allow-outside-objects deletes target: else
+		// prune leaves it in place, says so, and goes on, flag or not.
 		taken bool
 	}{
 		{name: "an object in no upload's root", why: "in no upload's root", taken: true,
 			target: func(prefix string, _ *manifest.Manifest) string { return prefix + "/notes/keep.txt" }},
 		{name: "another upload's object its manifest doesn't name",
-			why: "whose manifest is stored there",
+			why: "of another upload whose manifest is stored there",
 			target: func(prefix string, other *manifest.Manifest) string {
 				return manifest.UploadKey(prefix, other.UploadID, "extra.txt")
 			}},
-		{name: "another upload's manifest", why: "manifest object",
+		{name: "another upload's manifest", why: "or its manifest",
 			target: func(prefix string, other *manifest.Manifest) string {
 				return manifest.UploadKey(prefix, other.UploadID, manifest.ManifestFileNameGZ)
 			}},
@@ -161,9 +164,14 @@ func TestPrune_DeletesNothingOutsideThePrunedVersions(t *testing.T) {
 				}
 				out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
 				t.Log(out)
-				if tt.named {
-					require.NoError(t, err, "dry run %v: another manifest names it, so prune keeps it and goes on:\n%s",
-						dry, out)
+				if tt.named || !tt.taken {
+					require.NoError(t, err, "dry run %v: another manifest names it, or it is another upload's, so "+
+						"prune keeps it and goes on:\n%s", dry, out)
+					if !tt.named {
+						assert.Contains(t, out, "Not deleted: 1 object(s)", "dry run %v", dry)
+						assert.Contains(t, out, "s3://"+e.bucket+"/"+target, "dry run %v", dry)
+						assert.Contains(t, out, tt.why, "dry run %v", dry)
+					}
 					continue
 				}
 				if err == nil {
@@ -179,24 +187,24 @@ func TestPrune_DeletesNothingOutsideThePrunedVersions(t *testing.T) {
 				assert.ErrorContains(t, err, "--allow-outside-objects")
 				assert.Equal(t, before, e.keys(t, prefix), "dry run %v: nothing written or deleted", dry)
 			}
-			if tt.named {
+			if tt.named || !tt.taken {
 				assert.Equal(t, targetBody, e.objectBody(t, target), "the object the plant names is as it was")
+				if !tt.named {
+					_, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, v1.UploadID)
+					assert.True(t, manifest.IsNotFound(err), "v1 is pruned: %v", err)
+				}
 				out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
 				require.NoError(t, err, "the other upload reads as before:\n%s", out)
 				return
 			}
 
 			// --allow-outside-objects: the dry run names it and changes
-			// nothing; the prune takes it, or leaves it as another upload's.
+			// nothing; the prune takes it.
 			out, err := e.prune2614(t, prefix, v2.DatasetID, "--allow-outside-objects", "--dry-run")
 			t.Log(out)
 			require.NoError(t, err, "the flag prunes past it:\n%s", out)
 			assert.Contains(t, out, "s3://"+e.bucket+"/"+target)
-			if tt.taken {
-				assert.Contains(t, out, "Outside: 1 object(s)")
-			} else {
-				assert.Contains(t, out, "Not deleted: 1 object(s)")
-			}
+			assert.Contains(t, out, "Outside: 1 object(s)")
 			assert.Equal(t, before, e.keys(t, prefix), "a dry run writes and deletes nothing")
 			out, err = e.prune2614(t, prefix, v2.DatasetID, "--allow-outside-objects")
 			t.Log(out)
@@ -204,13 +212,7 @@ func TestPrune_DeletesNothingOutsideThePrunedVersions(t *testing.T) {
 			assert.Contains(t, out, "s3://"+e.bucket+"/"+target, "the prune names it")
 			_, err = manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, v1.UploadID)
 			assert.True(t, manifest.IsNotFound(err), "v1 is pruned: %v", err)
-			if tt.taken {
-				assert.NotContains(t, e.keys(t, prefix), target, "the flag deletes it with the versions")
-				return
-			}
-			assert.Equal(t, targetBody, e.objectBody(t, target), "the flag never deletes another upload's")
-			out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
-			require.NoError(t, err, "the other upload reads as before:\n%s", out)
+			assert.NotContains(t, e.keys(t, prefix), target, "the flag deletes it with the versions")
 		})
 	}
 }
@@ -259,8 +261,9 @@ func TestPrune_DeletesTheObjectsACompactedVersionNamesInItsAncestorsRoots(t *tes
 // version names in the root of an upload that holds no manifest is taken as
 // a pruned ancestor's, which a compacted version names (#1022). An upload
 // whose manifest is stored there once the plan is made, here as prune backs
-// up the version it compacts, is another upload's, and prune refuses with
-// nothing deleted, as at the plan.
+// up the version it compacts, is another upload's: prune leaves it in place,
+// says so, and prunes the rest, flag or not, as at the plan (the #2769
+// review, round 7, finding 3).
 func TestPrune_AsksAgainBeforeItDeletesWhetherAnUploadIsStoredThere(t *testing.T) {
 	for _, allow := range []bool{false, true} {
 		t.Run(fmt.Sprintf("--allow-outside-objects=%v", allow), func(t *testing.T) {
@@ -270,8 +273,7 @@ func TestPrune_AsksAgainBeforeItDeletesWhetherAnUploadIsStoredThere(t *testing.T
 }
 
 // asksAgain2662 is TestPrune_AsksAgainBeforeItDeletesWhetherAnUploadIsStoredThere,
-// with --allow-outside-objects when allow: it leaves the object in place,
-// says so, and prunes the rest.
+// with --allow-outside-objects when allow.
 func asksAgain2662(t *testing.T, allow bool) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -301,17 +303,10 @@ func asksAgain2662(t *testing.T, allow bool) {
 	out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
 	t.Log(out)
 	require.True(t, stored, "the upload's manifest was stored as prune backed up the version it compacts")
-	if allow {
-		require.NoError(t, err, out)
-		assert.Contains(t, out, "Not deleted (an upload's manifest was stored in their root since the plan): 1 object(s)")
-		assert.Contains(t, out, "s3://"+e.bucket+"/"+extra)
-		assert.Contains(t, e.keys(t, prefix), extra, "the object is as it was")
-		return
-	}
-	require.Error(t, err, "prune deleted an object in the root of an upload whose manifest is stored there:\n%s", out)
-	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-	assert.ErrorContains(t, err, "so nothing was deleted (the compacted versions are valid)")
-	assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+extra)
-	assert.ErrorContains(t, err, "whose manifest is stored there")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Not deleted (an upload's manifest was stored in their root since the plan): 1 object(s)")
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+extra)
 	assert.Contains(t, e.keys(t, prefix), extra, "the object is as it was")
+	_, err = manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1.UploadID)
+	assert.True(t, manifest.IsNotFound(err), "v1 is pruned: %v", err)
 }

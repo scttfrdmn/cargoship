@@ -389,8 +389,14 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 		}
 		found = append(found, o)
 	}
-	if len(found) > 0 && !allowOutside {
-		return j, prunedOutsideRefusal(bucket, prefix, datasetID, changed, found)
+	// The #2769 review, round 7, finding 3: refused only where the flag
+	// would take something. An object only ever kept, another upload's
+	// (prunedObject.another), is listed as Not deleted, and the prune goes
+	// on, flag or not: every balanced chunk's prior key under the prefix
+	// "uploads" is one, and a genuine dataset there needed the flag on every
+	// run, to delete nothing, where v0.54.0 went on.
+	if takes := slices.DeleteFunc(slices.Clone(found), prunedObject.another); len(takes) > 0 && !allowOutside {
+		return j, prunedOutsideRefusal(bucket, prefix, datasetID, changed, takes)
 	}
 	for _, o := range found {
 		if o.another() {
@@ -626,7 +632,9 @@ func rootHoldsManifest(ctx context.Context, stored *manifest.StoredUploads, o pr
 }
 
 // prunedOutsideRefusal is the refusal of the prune of dataset datasetID for
-// refused, the objects judgePrunedOutside refuses, in bucket under prefix.
+// refused, the objects judgePrunedOutside refuses, in bucket under prefix:
+// those in no upload's root, which --allow-outside-objects takes, as it
+// refuses none over another upload's (the #2769 review, round 7, finding 3).
 // changed says what the prune changed so far.
 func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []prunedObject) error {
 	var b strings.Builder
@@ -638,12 +646,13 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 		"manifest; a manifest planted under the prefix by anyone who may write there can name any object of the "+
 		"bucket. Find out who wrote those manifests before you change anything. A direct upload before v0.31.0 "+
 		"stored each file at <prefix>/<path>: once you have checked that the manifests are genuine, "+
-		"--allow-outside-objects deletes those in no upload's root with the versions. No flag deletes another "+
+		"--allow-outside-objects deletes those in no upload's root with the versions. Prune deletes no other "+
 		"upload's, in the root of an upload whose manifest is stored there, at any depth under the prefix, or its "+
-		"manifest: the flag leaves those in place. Nor does any flag delete one in an upload root that holds no "+
-		"manifest, in any spelling and at any depth, outside this prefix's: it may be the data of a dataset at a "+
-		"prefix above this one, whose version a prune compacted. The flag leaves it in place, and once you have "+
-		"checked whose it is, you remove it by hand, as its line says. Any key with uploads/<segment>/ in it, "+
+		"manifest, and refuses no prune over one: it leaves those in place, flag or not, and lists them as Not "+
+		"deleted, in a dry run too. Nor does it delete one in an upload root that holds no manifest, in any "+
+		"spelling and at any depth, outside this prefix's: it may be the data of a dataset at a prefix above this "+
+		"one, whose version a prune compacted. It leaves it in place, and once you have checked whose it is, you "+
+		"remove it by hand, as its Not deleted line says. Any key with uploads/<segment>/ in it, "+
 		"whatever the segment, is in such a root, as a direct upload's file under a source directory named "+
 		"uploads is (<prefix>/web/uploads/logo/x.png)", datasetID, changed, storedCount(refused),
 		manifest.UploadsPrefix(prefix))
@@ -654,29 +663,16 @@ func prunedOutsideRefusal(bucket, prefix, datasetID, changed string, refused []p
 		b.WriteString(". A balance --execute of a release from v0.42.0 to v0.51.1 stored the chunks it made at the key " +
 			"such a release read them at (#1637), under the prefix \"uploads\" or in a bucket named \"uploads\", and a " +
 			"manifest planted under the prefix places that key by the prefix and bucket it records. Under the prefix " +
-			"\"uploads\", that key is in an upload root, uploads/<id>/, so no flag deletes such a chunk: once you have " +
-			"checked that the versions are genuine and the chunk theirs, you remove it by hand, as its line says. In a " +
-			"bucket named \"uploads\", --allow-outside-objects deletes those in no upload's root with the versions")
+			"\"uploads\", that key is in an upload root, uploads/<id>/, so prune deletes no such chunk, and refuses " +
+			"no prune over one: once you have checked that the versions are genuine and the chunk theirs, you remove it " +
+			"by hand, as its Not deleted line says. In a bucket named \"uploads\", --allow-outside-objects deletes " +
+			"those in no upload's root with the versions")
 	}
 	b.WriteString(":")
+	const where = "in no upload's root"
 	n := 0
 	for _, o := range refused {
-		where := "in no upload's root"
-		switch {
-		case o.live:
-			where = fmt.Sprintf("in the uploads/<id>/ of upload %s, whose manifest is stored there", o.root)
-		case o.manifestObject:
-			where = "another upload's manifest object"
-		case o.held != "":
-			where = fmt.Sprintf("in s3://%s/%s, the root of an upload whose manifest is stored there", bucket, o.held)
-		case o.inRoot != "":
-			where = "" // keptWhere's, by key
-		}
 		for _, k := range o.stored {
-			where := where
-			if where == "" {
-				where = keptWhere(bucket, k)
-			}
 			if n++; n == 11 {
 				fmt.Fprintf(&b, "\n  ... and %d more", storedCount(refused)-10)
 				return errors.New(b.String())
