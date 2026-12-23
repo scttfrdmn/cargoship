@@ -745,7 +745,14 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   run judges the kept versions again. A version a kept version builds on is
   judged in that chain, as above, so a key change by `sync --kms-key-id`
   without `--force` prunes as before, and data a version it keeps names, which
-  it keeps, refuses nothing. Where S3 refuses a HEAD of a removed
+  it keeps, refuses nothing. Data that only another dataset's manifest under
+  the prefix names, which prune keeps too, is judged as if deleted: prune asks
+  that manifest again only once it has compacted, by when one stored over
+  meanwhile may name nothing. So when a dataset shares data with another, as
+  after an earlier prune split one in two
+  ([#1022](https://github.com/scttfrdmn/cargoship/issues/1022)), and the kept
+  versions show another key, the prune needs `--trust-manifest-key`. Where S3
+  refuses a HEAD of a removed
   version's data (no `s3:GetObject` on it), or the data was stored over since
   its manifest, the key its manifest records is taken. Where that is so of a
   kept version's data, the key its manifest records is only its writer's

@@ -18,7 +18,12 @@ import (
 // compared, not the newest's alone (the #2657 review, round 1, finding 1).
 // deleting is what the prune deletes as planned, which only shrinks after:
 // data a version it keeps names, as one an earlier prune compacted names its
-// pruned ancestors', is kept, and refuses nothing (finding 3). Every chain it
+// pruned ancestors', is kept, and refuses nothing (finding 3). Data only
+// another dataset's manifest names is judged: the prune asks that manifest
+// again only after its compactions (keysNotNamedBy), so a manifest planted
+// to name the data, and stored over meanwhile to name nothing, would have
+// taken the check's place, and a dataset that shares data with another, as
+// one an earlier prune split (#1022), needs the flag. Every chain it
 // keeps must show it, not one of them: a version planted at the head takes
 // a --keep-last slot too. A version a kept chain builds on is judged in that
 // chain (judgeKept), as after a change of key by sync --kms-key-id, whose

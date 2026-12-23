@@ -237,8 +237,13 @@ compaction may be stored under (#2697), vouches for none of this. A version
 a kept version builds on, as after sync --kms-key-id naming a new key
 without --force, is judged in that version's chain, as above, and isn't
 asked, and data a version it keeps names, which it keeps, refuses nothing.
-Each key is the one S3 reports the data stored under, a HEAD or two
-of each removed version's data; where S3 refuses that HEAD (no s3:GetObject
+Data that only another dataset's manifest under the prefix names, which
+prune keeps too, is judged as if deleted: prune asks that manifest again only
+once it has compacted, by when one stored over meanwhile may name nothing. So
+when a dataset shares data with another, as after an earlier prune split one
+in two (#1022), and the kept versions show another key, the prune needs
+--trust-manifest-key. Each key is the one S3 reports the data stored under, a
+HEAD or two of each removed version's data; where S3 refuses that HEAD (no s3:GetObject
 on the data), or the data was stored over since its manifest, the key the
 removed version's manifest records is taken. Where that is so of a kept
 version's data, which key it is under can't be seen, and the key its
