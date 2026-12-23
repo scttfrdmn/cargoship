@@ -154,8 +154,9 @@ func TestDirectUploaderStage_BasicUpload(t *testing.T) {
 	input <- job
 	close(input)
 
-	// Wait for completion
-	time.Sleep(100 * time.Millisecond)
+	// The uploader closes output once it is done (#2805): stopped after a
+	// sleep, it may not be.
+	drainUntilClosed(t, output)
 	_ = uploader.Stop()
 
 	// Verify upload was called
@@ -333,8 +334,9 @@ func TestDirectUploaderStage_RetryLogic(t *testing.T) {
 	input <- job
 	close(input)
 
-	// Wait for completion
-	time.Sleep(200 * time.Millisecond)
+	// The uploader closes output once it is done, retries included
+	// (#2805): stopped after a sleep, it may not be.
+	drainUntilClosed(t, output)
 	_ = uploader.Stop()
 
 	// Verify upload succeeded after retries

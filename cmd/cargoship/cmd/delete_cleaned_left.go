@@ -143,7 +143,7 @@ func wholeCleanedRoot(cleaned map[uploadAt]cleanedFiles, prefix, uploadID string
 		out = map[uploadAt]cleanedFiles{}
 	}
 	out[uploadAt{prefix: manifest.NormalizePrefix(prefix), id: uploadID}] = cleanedFiles{root: root,
-		at: uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(prefix)), id: uploadID}, whole: true}
+		at: uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(prefix)), id: uploadID}, unheld: true, whole: true}
 	return out
 }
 

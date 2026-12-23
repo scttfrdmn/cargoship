@@ -38,7 +38,10 @@ Scuttle doesn't delete them, since that prefix holds the uploads stored there
 too. Before it asks to confirm, and in its summary ("Left stored"), it names
 each such upload's root there, what it holds, and the scuttle of that root
 that deletes it. Run that first: the upload's manifest under the prefix is
-what names those files, and once scuttle deletes it, nothing does.
+what names those files, and once scuttle deletes it, nothing does. A root
+that holds an object named like a manifest of the upload stored at the
+collapsed prefix may hold that upload's objects, so scuttle names no command
+for it, and says they may be that upload's.
 
 A release before v0.44.0 kept the slash after the bucket: it stored an
 upload to s3://b//p under /p/uploads/&lt;id&gt;/, its sync of s3://b//p/ under
@@ -66,7 +69,10 @@ ledger's entries of the uploads under the prefix, booking the rest of a
 storage class's minimum storage duration for data deleted before it ends. A
 prefix inside an upload's root (&lt;prefix&gt;/uploads/&lt;id&gt;/files/sub/) deletes
 part of the upload: scuttle lists the rest of its root after the deletion,
-and the entry stays open on what is left there. An
+and the entry stays open on what is left there. So it does on what an
+upload's rooted root (/p/uploads/&lt;id&gt;/) holds when another upload's manifest
+there names each object at the size the listing shows: whose they are can't
+be told, so scuttle deletes none of them and lists them as not deleted. An
 entry recorded with no location, as before v0.52.0, is closed by its upload
 ID, unless the upload is also recorded under another location. If that early
 deletion takes or keeps a cost budget over its limit, scuttle warns; it
@@ -75,14 +81,12 @@ its entry open on them, and a "budget reconcile --apply" keeps it open while
 their root there holds objects. Scuttle their root first, and this scuttle
 closes the entry itself. A scuttle of the root after this one records its
 deletion under the collapsed prefix, not the upload's location, so a "budget
-reconcile --location" of the upload's location after it closes the entry. A
-v0.52.0 resume of such an upload stores its files again under the prefix, and
-keeps copies of them and other objects in that root, which it books: they
-keep the entry open the same way, and the record names those that aren't
-copies. An upload whose files there it can't tell are its own (its manifest
-can't be read or records a key it can't count, their root can't be listed,
-or the check of an upload root there for a manifest fails) is left out of
-the record, with a warning.
+reconcile --location" of the upload's location after it closes the entry.
+Every object left in that root counts on the entry, in files/ or not,
+whatever manifest is there or the upload's manifest records: a name is no
+proof of whose an object is, so the entry errs high where they are another
+upload's, never low. An upload whose root there can't be listed after the
+deletion is left out of the record, with a warning.
 
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)

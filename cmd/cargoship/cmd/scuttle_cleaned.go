@@ -39,12 +39,15 @@ import (
 // keptCleaned is an upload's root under its prefix as path.Join cleaned it,
 // which a sweep of another prefix leaves (cleanedRootsKept), and what it
 // holds there; or err, the listing of it failing, when what it holds can't
-// be told.
+// be told. named is whether it holds an object named like a final manifest
+// or control object of the upload stored at the prefix cleaned, so that what
+// it holds may be that upload's (printKeptCleaned).
 type keptCleaned struct {
 	upload  uploadAt
 	root    string
 	objects map[string]listedObject
 	err     error
+	named   bool
 }
 
 // bytes is what k's objects hold.
@@ -60,10 +63,17 @@ func (k keptCleaned) bytes() int64 {
 // prefix in bucket (sweptUploads), that is stored under a prefix path.Join
 // changes, its root under that prefix as path.Join cleaned it, when the
 // sweep of prefix doesn't hold it too: x/y's uploads/<id>/ for x//y. A root
-// is kept when it holds objects, and no final manifest or control object of
-// its own (that of the upload stored at the cleaned prefix, whose files
-// those are, #2088 review H1), or when its listing fails. Kept roots are
+// is kept when it holds objects, or when its listing fails. Kept roots are
 // sorted by upload.
+//
+// #2799: whatever is named there. A root that held a final manifest or
+// control object of the upload stored at the cleaned prefix was taken for
+// that upload's, by the object's name alone (#2088 review H1), and left out,
+// so a planted "{}" named manifest.json.gz there let the scuttle close the
+// entry of the upload it swept whole, while that upload's files there stay
+// billed, which errs low. It is kept now, named (keptCleaned.named), and
+// what it holds counts on that entry (bindKeptCleaned), which errs high
+// where it is the other upload's.
 func cleanedRootsKept(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix string,
 	keys iter.Seq[string]) []keptCleaned {
 	if prefix == "" {
@@ -84,10 +94,11 @@ func cleanedRootsKept(ctx context.Context, client s3.ListObjectsV2APIClient, buc
 			kept = append(kept, keptCleaned{upload: u, root: root, err: err})
 			continue
 		}
-		if len(objects) == 0 || holdsOwnManifest(objects, uploadAt{prefix: manifest.NormalizePrefix(cleaned), id: u.id}) {
+		if len(objects) == 0 {
 			continue
 		}
-		kept = append(kept, keptCleaned{upload: u, root: root, objects: objects})
+		kept = append(kept, keptCleaned{upload: u, root: root, objects: objects,
+			named: holdsOwnManifest(objects, uploadAt{prefix: manifest.NormalizePrefix(cleaned), id: u.id})})
 	}
 	return kept
 }
@@ -173,13 +184,18 @@ func sweptUploads(keys iter.Seq[string]) []uploadAt {
 // root holds objects. A root S3 refuses the listing of is refused whatever
 // the manifest records (#2656, maintainer decision D1): nothing tells whose
 // they are (rootedSweepHeld).
+//
+// #2755: kept is, when it doesn't refuse, each rooted root another upload's
+// manifest clears, crediting that upload with the objects there
+// (rootedKept): the scuttle doesn't delete them, and its record counts them
+// on the upload's entries.
 func refuseRootedSweep(ctx context.Context, client reconcileClient, read sweepManifests, bucket, prefix string,
-	keys iter.Seq[string]) error {
-	held, way := rootedSweepHeld(ctx, client, read, bucket, prefix, keys)
+	keys iter.Seq[string]) (kept []rootedKept, err error) {
+	held, way, kept := rootedSweepHeld(ctx, client, read, bucket, prefix, keys)
 	if len(held) == 0 {
-		return nil
+		return kept, nil
 	}
-	return fmt.Errorf("refusing to scuttle s3://%s/%s: %s. Scuttle deletes only what is under the prefix, so it would delete the "+
+	return nil, fmt.Errorf("refusing to scuttle s3://%s/%s: %s. Scuttle deletes only what is under the prefix, so it would delete the "+
 		"manifest that names them, leave them billed, and close the upload's budget entry (#2141, #2143). Nothing was deleted. %s",
 		bucket, prefix, terminalSafe(held), terminalSafe(way.text("this scuttle", "scuttle this prefix again")))
 }
@@ -208,6 +224,8 @@ func refuseUnlistedCleaned(bucket, prefix string, kept []keptCleaned) error {
 	if len(held) == 0 {
 		return nil
 	}
+	// #2779: the upload IDs and roots are a listing's, so the refusal is
+	// written so it can't act on the terminal.
 	msg := fmt.Sprintf("refusing to scuttle s3://%s/%s: the listing of %s failed, so whether a direct upload before v0.52.0 "+
 		"stored files there can't be told, and no manifest shows what that listing would (#2656). Scuttle deletes only what is "+
 		"under the prefix, so it would delete the manifest that names them, leave them billed, and close the upload's budget "+
@@ -215,7 +233,7 @@ func refuseUnlistedCleaned(bucket, prefix string, kept []keptCleaned) error {
 	if len(grants) > 0 {
 		msg += fmt.Sprintf(". Allow s3:ListBucket on bucket %q for %s, then scuttle again", bucket, joinAnd(grants))
 	}
-	return errors.New(msg)
+	return errors.New(terminalSafe(msg))
 }
 
 // refuseRootedPurge is refuseRootedSweep for `ghostship scuttle
@@ -223,14 +241,14 @@ func refuseUnlistedCleaned(bucket, prefix string, kept []keptCleaned) error {
 // #2141 (c): the purge deleted the manifest of an upload stored there whose
 // data a rooted root holds, left the data billed with nothing naming it,
 // closed the entry whole, and exited 0, as scuttle did. done says what the
-// scuttle did before it refused.
+// scuttle did before it refused. kept is as refuseRootedSweep's (#2755).
 func refuseRootedPurge(ctx context.Context, client reconcileClient, read sweepManifests, bucket, prefix string, keys []string,
-	done string) error {
-	held, way := rootedSweepHeld(ctx, client, read, bucket, prefix, slices.Values(keys))
+	done string) (kept []rootedKept, err error) {
+	held, way, kept := rootedSweepHeld(ctx, client, read, bucket, prefix, slices.Values(keys))
 	if len(held) == 0 {
-		return nil
+		return kept, nil
 	}
-	return fmt.Errorf("refusing to purge s3://%s/%s: %s. The purge deletes only what is under the writer's data prefix, so it "+
+	return nil, fmt.Errorf("refusing to purge s3://%s/%s: %s. The purge deletes only what is under the writer's data prefix, so it "+
 		"would delete the manifest that names them, leave them billed, and close the upload's budget entry (#2141). Nothing was "+
 		"deleted, and %s. %s", bucket, prefix, terminalSafe(held), done, terminalSafe(way.text("the purge", "re-run this purge")))
 }
@@ -306,30 +324,64 @@ func (c rootedCheck) text() string {
 // key, which may be another upload's or another tool's (rootedUnknownIn):
 // a manifest that can't be read as one of the upload whose root it is
 // (manifest), or an object that is neither a chunk nor under files/. err is
-// the listing of the root failing, when whether one is there can't be told.
+// the listing of the root failing, when whether one is there can't be told
+// (rootedListFailed), and grant what lets S3 list it, when S3 denied that.
+// sealed is the decrypt of key, an encrypted manifest, as one of the upload
+// whose root it is, failing (rootedOwnManifest, #2780).
 type rootedUnknown struct {
 	bucket, root, key string
 	manifest          bool
 	err               error
+	grant             string
+	sealed            error
 }
 
-// text says how to go on from u (rootedSweepWay.text): by a way that
-// deletes nothing, as rootedCheck's does, never by a scuttle of the root,
-// which deletes every object there (the #2774 review, finding 1).
-func (u rootedUnknown) text() string {
+// rootedListFailed is the rootedUnknown of root, a rooted root in bucket
+// whose listing failed with err: its first page, or a later one.
+func rootedListFailed(bucket, root string, err error) rootedUnknown {
+	u := rootedUnknown{bucket: bucket, root: root, err: err}
+	if isAccessDenied(err) {
+		_, id := path.Split(strings.TrimSuffix(root, "/"))
+		u.grant = "s3:ListBucket on the prefix " + strings.TrimSuffix(root, id+"/")
+	}
+	return u
+}
+
+// text says how to go on from u (rootedSweepWay.text), sweep being what
+// judges the root once it is listed ("this scuttle"): by a way that deletes
+// nothing, as rootedCheck's does, never by a scuttle of the root, which
+// deletes every object there (the #2774 review, finding 1). #2780: and for
+// a root whose listing failed, its first page too, as S3 denies one to a
+// policy whose s3:ListBucket is limited to the prefix as typed, the way is
+// what lets S3 list it, after which sweep judges each object there. The
+// scuttle of the root it named was run after the grant, and deleted every
+// object there unjudged.
+func (u rootedUnknown) text(sweep string) string {
 	root := "s3://" + u.bucket + "/" + u.root
-	what := "which is neither a chunk nor under files/"
-	if u.manifest {
+	move := "Move each that isn't the upload's out of that root, to a prefix where no upload is stored, and remove the upload's own"
+	if u.err != nil {
+		how := fmt.Sprintf("Once S3 lists it, %s judges whose each object there is", sweep)
+		if u.grant != "" {
+			how = fmt.Sprintf("Allow %s, so that S3 lists it, and %s judges whose each object there is", u.grant, sweep)
+		}
+		return fmt.Sprintf("Don't scuttle %q, which deletes every object there unjudged: the listing of it failed (%v), so "+
+			"whose each object there is can't be told. %s. Where it can't be listed, find out whose each object there is "+
+			"before you remove any. %s", root, u.err, how, move)
+	}
+	what, tell := "which is neither a chunk nor under files/", ""
+	switch {
+	case u.sealed != nil:
+		_, id := path.Split(strings.TrimSuffix(u.root, "/"))
+		what = fmt.Sprintf("an encrypted manifest that doesn't decrypt here as one of upload %q (%v)", id, u.sealed)
+		if isKMSAccessDenied(u.sealed) {
+			tell = fmt.Sprintf("Allow kms:Decrypt on the KMS key it is sealed under, and %s tells whether it is the upload's. ", sweep)
+		}
+	case u.manifest:
 		what = "a manifest that can't be read here"
 	}
-	which := fmt.Sprintf("%q, %s, may be another upload's or another tool's", "s3://"+u.bucket+"/"+u.key, what)
-	if u.err != nil {
-		which = fmt.Sprintf("the listing of it failed (%v), so whether one may be another upload's or another tool's can't be told",
-			u.err)
-	}
 	return fmt.Sprintf("Find out whose each object under %q is before you remove any, and don't scuttle that root, which "+
-		"deletes every object there: %s. Move each that isn't the upload's out of that root, to a prefix where no upload "+
-		"is stored, and remove the upload's own", root, which)
+		"deletes every object there: %q, %s, may be another upload's or another tool's. %s%s", root,
+		"s3://"+u.bucket+"/"+u.key, what, tell, move)
 }
 
 // rootedUnknownIn is, of the objects held under root, a rooted root in
@@ -347,12 +399,12 @@ func (u rootedUnknown) text() string {
 // (rootedClaim.listErr), is one: whether any object there is another's
 // can't be told, and a scuttle of the root deletes those never listed too
 // (the #2774 review round 2, finding 1).
-func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root string, c rootedClaim,
+func rootedUnknownIn(ctx context.Context, client reconcileClient, read sweepManifests, bucket, root string, c rootedClaim,
 	listed map[string]rootedListed, more bool) (rootedUnknown, bool) {
 	var keys []string
 	switch {
 	case c.listErr != nil:
-		return rootedUnknown{bucket: bucket, root: root, err: c.listErr}, true
+		return rootedListFailed(bucket, root, c.listErr), true
 	case c.why != "":
 		for _, h := range c.held {
 			keys = append(keys, h.key)
@@ -365,7 +417,7 @@ func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root s
 			err = errors.New("S3 answers that the bucket doesn't exist")
 		}
 		if err != nil {
-			return rootedUnknown{bucket: bucket, root: root, err: err}, true
+			return rootedListFailed(bucket, root, err), true
 		}
 	default:
 		keys = slices.Sorted(maps.Keys(listed))
@@ -376,8 +428,8 @@ func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root s
 		switch {
 		case !ok || rel == "":
 		case manifest.IsManifestObjectName(rel):
-			if !rootedOwnManifest(ctx, client, bucket, k, rootID, c.own) {
-				return rootedUnknown{bucket: bucket, root: root, key: k, manifest: true}, true
+			if own, sealed := rootedOwnManifest(ctx, client, read, bucket, k, rootID, c.own); !own {
+				return rootedUnknown{bucket: bucket, root: root, key: k, manifest: true, sealed: sealed}, true
 			}
 		case !rootedChunkShaped(root, k) && !strings.HasPrefix(rel, "files/"):
 			return rootedUnknown{bucket: bucket, root: root, key: k}, true
@@ -396,12 +448,63 @@ func rootedUnknownIn(ctx context.Context, client reconcileClient, bucket, root s
 // manifest an interrupted run before v0.44.0 stored there, which a resume
 // finished under p/uploads/<id>/, was taken for one that may be another
 // upload's, and no way on was named.
-func rootedOwnManifest(ctx context.Context, client reconcileClient, bucket, key, id string, read map[string]bool) bool {
-	if own, ok := read[key]; ok {
-		return own
+//
+// #2780: an encrypted one, final or partial, is decrypted with the caller's
+// own KMS access (sweepManifests.sealed), bound to id (CSH-SEC-004), and is
+// the upload's when that succeeds; sealed is why it didn't. It is never
+// read as plaintext: anyone who may store objects under the prefix can
+// store a plaintext manifest at its name.
+func rootedOwnManifest(ctx context.Context, client reconcileClient, read sweepManifests, bucket, key, id string,
+	judged map[string]bool) (own bool, sealed error) {
+	if own, ok := judged[key]; ok {
+		return own, nil
 	}
-	m, err := readListedManifestAsRecorded(ctx, client, bucket, key)
-	return err == nil && m.UploadID == id
+	if !isSealedManifestName(path.Base(key)) {
+		m, err := readListedManifestAsRecorded(ctx, client, bucket, key)
+		return err == nil && m.UploadID == id, nil
+	}
+	if read.sealed == nil {
+		return false, nil
+	}
+	data, err := readManifestObject(ctx, client, bucket, key)
+	if err != nil {
+		return false, nil // one that can't be read here
+	}
+	m, err := read.sealed(ctx, key, data, id)
+	switch {
+	case err != nil:
+		return false, err
+	case m.UploadID != id:
+		return false, fmt.Errorf("it records upload %q", m.UploadID)
+	}
+	return true, nil
+}
+
+// isSealedManifestName reports whether name is that of an encrypted
+// manifest object: a final one, plain or compressed, or a partial one.
+func isSealedManifestName(name string) bool {
+	return name == manifest.EncryptedManifestFileName || name == manifest.EncryptedManifestFileNameGZ ||
+		name == manifest.PartialEncryptedManifestFileNameGZ
+}
+
+// readManifestObject is the object at key in bucket, a manifest object,
+// read whole, up to manifest.MaxManifestObjectBytes, as
+// readListedManifestAsRecorded reads one.
+func readManifestObject(ctx context.Context, c reconcileClient, bucket, key string) ([]byte, error) {
+	where := "s3://" + bucket + "/" + key
+	got, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err != nil {
+		return nil, fmt.Errorf("read the manifest %q: %w", where, err)
+	}
+	defer func() { _ = got.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(got.Body, manifest.MaxManifestObjectBytes+1))
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("read the manifest %q: %w", where, err)
+	case int64(len(data)) > manifest.MaxManifestObjectBytes:
+		return nil, fmt.Errorf("the manifest %q can't be read: it exceeds %d bytes", where, manifest.MaxManifestObjectBytes)
+	}
+	return data, nil
 }
 
 // rootedCommand is cmd with args, each quoted for the shell (shellArg), or,
@@ -478,14 +581,17 @@ func (w rootedSweepWay) text(sweep, then string) string {
 		s = append(s, c.text())
 	}
 	for _, u := range w.unknowns {
-		s = append(s, u.text())
+		s = append(s, u.text(sweep))
 	}
 	return strings.Join(s, ". ") + ". Then " + then
 }
 
 // rootedSweepHeld returns, for refuseRootedSweep and refuseRootedPurge,
 // what holds a sweep of prefix, everything under which is keys, joined with
-// "; ", or "" for none, and what to run first.
+// "; ", or "" for none, and what to run first; and kept, each rooted root it
+// doesn't hold because another upload's manifest there credits that upload
+// with the objects there (rootedKept, #2755), which the sweep leaves and its
+// record counts on the upload's entries.
 //
 // An upload is judged by the manifest restore reads, decrypted with the
 // caller's own KMS access, or, for an interrupted upload, by its partial
@@ -500,9 +606,9 @@ func (w rootedSweepWay) text(sweep, then string) string {
 // base is listed alone now; when S3 denies that too, each other root there
 // is taken as denied, with no request (rootedSweepBase.probe).
 func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepManifests, bucket, prefix string,
-	keys iter.Seq[string]) (held string, way rootedSweepWay) {
+	keys iter.Seq[string]) (held string, way rootedSweepWay, kept []rootedKept) {
 	if prefix == "" {
-		return "", way // the whole bucket: every root is swept
+		return "", way, nil // the whole bucket: every root is swept
 	}
 	listing := map[string]listedObject{}
 	for k := range keys {
@@ -589,10 +695,13 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 				held := at[:0]
 				for _, f := range at {
 					c := rootedRootUnclaimed(ctx, client, bucket, f.root, f.objects, f.listed, f.more, f.listErr)
-					if c.why != "" {
+					switch {
+					case c.why != "":
 						unclaimed[f.root] = c
 						f.objects, f.more = c.objects, c.more
 						held = append(held, f)
+					case len(c.credited) > 0: // #2755
+						kept = append(kept, rootedKept{upload: u, root: f.root, objects: c.credited, manifests: c.manifests})
 					}
 				}
 				if at = held; len(at) == 0 {
@@ -647,8 +756,13 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 			default:
 				heldBy = append(heldBy, why+rootedSweepObjects(bucket, f.objects, f.more))
 				// The #2774 review, finding 1: a scuttle of the root deletes
-				// every object there, which may be another upload's.
-				if n, ok := rootedUnknownIn(ctx, client, bucket, f.root, c, f.listed, f.more); ok && f.listErr == nil {
+				// every object there, which may be another upload's. #2780:
+				// one S3 didn't list too, which it lists once allowed to.
+				if f.listErr != nil {
+					way.unknowns = append(way.unknowns, rootedListFailed(bucket, f.root, f.listErr))
+					continue
+				}
+				if n, ok := rootedUnknownIn(ctx, client, read, bucket, f.root, c, f.listed, f.more); ok {
 					way.unknowns = append(way.unknowns, n)
 					continue
 				}
@@ -656,7 +770,7 @@ func rootedSweepHeld(ctx context.Context, client reconcileClient, read sweepMani
 			}
 		}
 	}
-	return strings.Join(heldBy, "; "), way
+	return strings.Join(heldBy, "; "), way, kept
 }
 
 // isKMSAccessDenied reports whether err is KMS refusing a request for want
@@ -726,6 +840,11 @@ type rootedClaim struct {
 	// own is, of each final manifest there read, whether it records the ID
 	// of the upload whose root it is (rootedOwnManifest).
 	own map[string]bool
+	// credited is, where the listing shows every object there of the
+	// upload's own shape another's, those objects, at the size it lists
+	// (#2755): the sweep doesn't delete them, and its record counts them on
+	// the upload's entries (rootedKept).
+	credited map[string]int64
 	// listErr is the listing of every object there failing, after its first
 	// page showed more: whether one is another upload's or another tool's
 	// can't be told (rootedUnknownIn; the #2774 review round 2, finding 1).
@@ -771,9 +890,13 @@ type rootedClaim struct {
 // transfer over a large copy, and couldn't read one in GLACIER or one it
 // may not read. Round 4: anyone who may list the objects, HEAD or GET them
 // (either answers an object's size), or who knows their sizes, can give the
-// evidence, leaving the ETag out, and so clear the root: that leaves the
-// upload's objects billed with nothing naming them, as #2713 did, but
-// deletes none of them.
+// evidence, leaving the ETag out, and so clear the root. #2755: so a root
+// such a manifest clears is no trust decision. The sweep deletes none of
+// its objects, and they are credited (rootedClaim.credited): the sweep's
+// record counts them on the upload's entries, which stay open on them. That
+// errs high if they are the other upload's, never low. Before, the record
+// closed the entries, which left the upload's objects billed with nothing
+// naming them.
 func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, root string, objects []string,
 	listed map[string]rootedListed, more bool, listErr error) rootedClaim {
 	if listErr != nil {
@@ -832,7 +955,13 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		}
 	}
 	if len(c.held) == 0 {
-		return rootedClaim{}
+		credited := map[string]int64{}
+		for _, k := range objects {
+			if rootedOwnShaped(root, k) && !theirs[k] {
+				credited[k] = listed[k].size
+			}
+		}
+		return rootedClaim{manifests: c.manifests, credited: credited}
 	}
 	if len(c.manifests) == 0 {
 		c.why = "objects are there, and no other upload's manifest that records its rooted prefix is stored " +
@@ -842,8 +971,23 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		c.objects, c.more = objects[:min(len(objects), rootedSweepNamed)], len(objects) > rootedSweepNamed
 		return c
 	}
+	c.why = fmt.Sprintf("objects there aren't named by the manifest of another upload stored there "+
+		"(%s), at the size the listing shows, and the ETag where it records one, so they are taken as its own: anyone who may "+
+		"store objects under the prefix can store such a manifest, naming objects by the names an upload gives them",
+		rootedOthersOf(bucket, c.manifests))
+	for _, h := range c.held[:min(len(c.held), rootedSweepNamed)] {
+		c.objects = append(c.objects, h.key)
+	}
+	c.more = len(c.held) > rootedSweepNamed
+	return c
+}
+
+// rootedOthersOf names manifests, other uploads' manifests in a rooted root
+// (rootedRootUnclaimed), each quoted, with the upload ID it records, quoted,
+// as anyone may write it (#2713 review round 3), joined with "; ".
+func rootedOthersOf(bucket string, manifests []rootedOther) string {
 	var others []string
-	for _, o := range c.manifests {
+	for _, o := range manifests {
 		if o.invalid {
 			others = append(others, fmt.Sprintf("%q, which records the upload ID %q, which isn't valid", "s3://"+bucket+"/"+o.key,
 				o.upload))
@@ -851,15 +995,87 @@ func rootedRootUnclaimed(ctx context.Context, client reconcileClient, bucket, ro
 		}
 		others = append(others, fmt.Sprintf("%q, of upload %q", "s3://"+bucket+"/"+o.key, o.upload))
 	}
-	c.why = fmt.Sprintf("objects there aren't named by the manifest of another upload stored there "+
-		"(%s), at the size the listing shows, and the ETag where it records one, so they are taken as its own: anyone who may "+
-		"store objects under the prefix can store such a manifest, naming objects by the names an upload gives them",
-		strings.Join(others, "; "))
-	for _, h := range c.held[:min(len(c.held), rootedSweepNamed)] {
-		c.objects = append(c.objects, h.key)
+	return strings.Join(others, "; ")
+}
+
+// rootedKept is a rooted root of upload that a sweep of a prefix leaves
+// (rootedSweepHeld, #2755): another upload's manifest there, of manifests,
+// names each object there of the upload's own shape at the size the listing
+// shows, objects, by key, at that size. Anyone who may list the root and
+// store objects under the prefix can store such a manifest, so the sweep
+// makes no trust decision on it: it deletes none of them, refuses nothing,
+// and its record counts them on the upload's entries (heldRootedOf), which
+// stay open on them until they are gone. That errs high if they are the
+// other upload's, never low.
+type rootedKept struct {
+	upload    uploadAt
+	root      string
+	objects   map[string]int64
+	manifests []rootedOther
+}
+
+// bytes is what k's objects hold.
+func (k rootedKept) bytes() int64 {
+	var n int64
+	for _, size := range k.objects {
+		n += size
 	}
-	c.more = len(c.held) > rootedSweepNamed
-	return c
+	return n
+}
+
+// heldRootedOf is, by upload, the roots of kept and the objects there, as
+// the record of a sweep counts them (sweptCleaned.rooted): what is under
+// such a root after the sweep is the upload's, a data object unless it is a
+// final manifest or a control object, each of objects one (heldRooted.owns).
+// nil is none.
+func heldRootedOf(kept []rootedKept) map[uploadAt]heldRooted {
+	if len(kept) == 0 {
+		return nil
+	}
+	out := map[uploadAt]heldRooted{}
+	for _, k := range kept {
+		h := out[k.upload]
+		h.roots = append(h.roots, k.root)
+		if h.files == nil {
+			h.files = map[string]bool{}
+		}
+		for key := range k.objects {
+			h.files[key] = true
+		}
+		out[k.upload] = h
+	}
+	return out
+}
+
+// printKeptRooted says on w what a sweep leaves of kept (#2755): each root,
+// whose manifest there names its objects, and each object, quoted, the first
+// rootedSweepNamed, with no command that deletes anything there, since they
+// may be that upload's. With a budget store, it says the upload's entry
+// stays open on them until they are gone.
+func printKeptRooted(w io.Writer, bucket string, kept []rootedKept, budget bool) {
+	if len(kept) == 0 {
+		return
+	}
+	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+	p("⚠️  Not deleted, outside the prefix: another upload's manifest in each of these roots names the objects there at the\n")
+	p("   size the listing shows. Anyone who may list a root and store objects under the prefix can store such a manifest, so\n")
+	p("   whose they are can't be told, and none is deleted. Each is billed still:\n")
+	for _, k := range kept {
+		p("   - upload %q (%q): %s (%s) under %q, which %s names:\n", k.upload.id, cost.UploadLocation(bucket, k.upload.prefix),
+			counted(len(k.objects), "object", "objects"), humanize.Bytes(uint64(k.bytes())), "s3://"+bucket+"/"+k.root,
+			rootedOthersOf(bucket, k.manifests))
+		keys := slices.Sorted(maps.Keys(k.objects))
+		for _, key := range keys[:min(len(keys), rootedSweepNamed)] {
+			p("     %q\n", "s3://"+bucket+"/"+key)
+		}
+		if n := len(keys) - rootedSweepNamed; n > 0 {
+			p("     and %d more\n", n)
+		}
+		if budget {
+			p("     Not deleted, so upload %q's budget entry stays open on them until they are gone.\n", k.upload.id)
+		}
+	}
+	p("   Check whose they are before you remove any: the other upload's manifest there may be genuine.\n\n")
 }
 
 // rootedHeldObjects names held, as rootedSweepObjects names objects, each
@@ -1027,10 +1243,14 @@ func rootedChunkShaped(root, key string) bool {
 // upload ID it records when that is another. partial reads an interrupted
 // upload's partial manifest, decrypted when it is encrypted, as delete reads
 // one, whatever upload ID it records: a partial manifest isn't re-keyed
-// (#2514). A nil one reads nothing.
+// (#2514). sealed decrypts data, the encrypted manifest object stored at
+// key, final or partial, as one of upload id, with the caller's own KMS
+// access, bound to id (CSH-SEC-004), for a manifest found in a rooted root
+// by its key (rootedOwnManifest, #2780). A nil one reads nothing.
 type sweepManifests struct {
 	final   func(ctx context.Context, bucket string, u uploadAt) (*manifest.Manifest, string, error)
 	partial func(ctx context.Context, bucket string, u uploadAt) (*manifest.Manifest, error)
+	sealed  func(ctx context.Context, key string, data []byte, id string) (*manifest.Manifest, error)
 }
 
 // s3SweepManifests is sweepManifests through client and kmsClient: the
@@ -1046,6 +1266,12 @@ func s3SweepManifests(client *s3.Client, kmsClient *kms.Client) sweepManifests {
 		},
 		partial: func(ctx context.Context, bucket string, u uploadAt) (*manifest.Manifest, error) {
 			return manifest.DownloadPartialManifestFromS3WithDecryption(ctx, client, kmsClient, bucket, u.prefix, u.id)
+		},
+		sealed: func(ctx context.Context, key string, data []byte, id string) (*manifest.Manifest, error) {
+			if path.Base(key) == manifest.PartialEncryptedManifestFileNameGZ {
+				return manifest.DecryptPartialManifest(ctx, kmsClient, data, id)
+			}
+			return manifest.DecryptManifestObject(ctx, kmsClient, data, strings.HasSuffix(key, ".gz"), id)
 		},
 	}
 }
@@ -1333,96 +1559,52 @@ func holdsOwnManifest(objects map[string]listedObject, at uploadAt) bool {
 	return false
 }
 
-// sweptCleaned is what a sweep's budget record counts of the files kept
-// under the prefix cleaned (listBeforeSweep): cleaned is the files of each
-// upload its manifest records there, all of them (cleanedFileKeys), with the
-// copies of its files a resume kept there (#2165), and
-// excluded why each upload whose files there it can't tell is left out.
+// sweptCleaned is what a sweep's budget record counts of what is kept under
+// the prefix cleaned (listBeforeSweep): cleaned is, by upload, every object
+// of the upload's root there (bindKeptCleaned). rooted is, by upload, the
+// rooted roots the sweep leaves that another upload's manifest there names
+// the objects of (heldRootedOf, #2755): the record lists them after the
+// sweep, and counts what is there as the upload's, so its entries stay open
+// on it.
 type sweptCleaned struct {
-	cleaned  map[uploadAt]cleanedFiles
-	excluded map[uploadAt]string
+	cleaned map[uploadAt]cleanedFiles
+	rooted  map[uploadAt]heldRooted
 }
 
-// bindKeptCleaned reads, for each root of kept (cleanedRootsKept), the
-// manifest of its upload that before, the sweep's listing, holds, and gives
-// the files it records there, all or none, as a delete counts them (#2110),
-// with the copies of its files there.
-// An upload is excluded when its manifest can't be read, or records a key it
-// can't count (whyUncountable): the objects kept there may be its own, and a
-// record without them would close what is stored, which errs low. One whose
-// root's listing failed is bound as the others are: the record lists that
-// root again after the sweep, and leaves the upload out when that fails too
-// (listCleaned).
+// bindKeptCleaned binds, for each root of kept (cleanedRootsKept), every
+// object in it to its upload, so that the sweep's record counts each left
+// there as the upload's (cleanedFiles.unheld), in files/ and outside it,
+// whatever manifest the root holds or the upload's under the prefix records.
+// They are what the record's own listing of the root after the sweep finds
+// there (cleanedFiles.whole), not what kept found before the scuttle asked
+// to confirm: an object stored there since is counted too (the #2804
+// review, round 1, finding 1). The record leaves the upload out when that
+// listing fails (listCleaned). A root S3 denied listing refuses the scuttle before it
+// deletes anything (refuseUnlistedCleaned).
 //
-// #2165: a resume with #2052 of a direct upload before it stores the files
-// again under the prefix as typed, so its manifest records none there. It
-// keeps the stopped run's copies of them there, and the objects its sweep of
-// the upload's files/ root there keeps by its rule (manifest.CleanedLeftoverOf,
-// #2111, #2125), and books them. Such an upload was skipped, as one with
-// none of its own there, so the record found nothing of it left, and closed
-// its entry whole while they stay billed, which errs low. Each direct upload
-// is bound now with the copies of its files there (cleanedCopyKeys) and that
-// root (cleanedFiles.swept), as a delete binds one (withCleanedCopies), so
-// that the record counts what is left there as a delete's does
-// (deletionRecord.sweptKept). The sweep deletes nothing there. #2165 review,
-// N1: so is one no resume touched, a direct upload before #2052 whose
-// manifest records its files there. When they are gone while its files/
-// root holds an object the sweep's rule counts, the record counts that
-// object left, and, with none of the upload's data deleted, records nothing:
-// the entry stays open as it is, as `budget reconcile` holds it while the
-// root holds anything (holdCleanedRoots), which errs high. It closed whole.
-func bindKeptCleaned(ctx context.Context, client reconcileClient, bucket string, before map[string]listedObject,
-	kept []keptCleaned) sweptCleaned {
+// #2799: it read the upload's manifest under the prefix, and bound only the
+// files it records there, with the copies of them a resume kept (#2165), and
+// what of its files/ root there the sweep's rule keeps and books
+// (cleanedFiles.swept, #2163). An upload whose manifest couldn't be read, or
+// recorded a key it couldn't count, was left out of the record, its entry
+// open as it was. But the sweep's rule takes a root that holds an object
+// named like a manifest for an upload's, by its name, and counts files/
+// alone, so a planted "{}" there, over a chunked manifest that records no
+// file there (#2656), or the files a direct upload of v0.31.0 to v0.43.x
+// stored in the root itself, outside files/, counted as nothing left, and
+// the record closed the entry whole while they stay billed, which errs low.
+// So no name decides here: what is left in the root counts on the entry,
+// which errs high where it is another upload's, never low, as a delete
+// counts what is left in such a root (#2782).
+func bindKeptCleaned(kept []keptCleaned) sweptCleaned {
 	var s sweptCleaned
-	exclude := func(u uploadAt, why string) {
-		if s.excluded == nil {
-			s.excluded = map[uploadAt]string{}
-		}
-		s.excluded[u] = why
-	}
 	for _, k := range kept {
-		u := k.upload
-		held := fmt.Sprintf("its root under the prefix cleaned, %q, holds %s", "s3://"+bucket+"/"+k.root, counted(len(k.objects), "object", "objects"))
-		if k.err != nil {
-			held = fmt.Sprintf("its root under the prefix cleaned, %q, can't be listed (%v), and may hold objects", "s3://"+bucket+"/"+k.root, k.err)
-		}
-		key, ok := plaintextManifestIn(before, u)
-		if !ok {
-			exclude(u, held+", which a direct upload before v0.52.0 stored its files in, and no manifest of it that can be read tells "+
-				"which are its own")
-			continue
-		}
-		m, err := readListedManifest(ctx, client, bucket, key, u.id)
-		if err != nil {
-			exclude(u, fmt.Sprintf("%s, which a direct upload before v0.52.0 stored its files in, and the manifest that tells which are its own "+
-				"can't be read (%v)", held, err))
-			continue
-		}
-		files, bad := cleanedFileKeys(m, u.prefix, u.id, k.root)
-		if bad != "" {
-			exclude(u, fmt.Sprintf("%s, and its manifest %q records a file at %q, which %s",
-				held, "s3://"+bucket+"/"+key, bad, whyUncountable(u.prefix, u.id, k.root, bad, m)))
-			continue
-		}
-		// #2656: a chunked upload's manifest that records no file there
-		// stood for none of the upload being there, so the scuttle closed
-		// its entry whole, though anyone who may PutObject under the prefix
-		// can store one again that names no file of a direct upload's,
-		// stored there and left billed. What is left in its root there is
-		// counted as its own now (deletionRecord.sweptKept), as for a direct
-		// upload. A root S3 denied listing refuses the scuttle before it
-		// deletes anything (refuseUnlistedCleaned).
-		// #2165: with the copies of its files a resume kept there, which it
-		// booked (#2126), as a delete counts them (withCleanedCopies).
-		copies := map[string]bool{}
-		for c := range cleanedCopyKeys(m, u.prefix, k.root) {
-			files[c], copies[c] = true, true
-		}
 		if s.cleaned == nil {
 			s.cleaned = map[uploadAt]cleanedFiles{}
 		}
-		s.cleaned[u] = cleanedFiles{root: k.root, at: uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(u.prefix)), id: u.id},
-			files: files, swept: manifest.CleanedFilesRoot(u.prefix, u.id), copies: copies}
+		s.cleaned[k.upload] = cleanedFiles{root: k.root,
+			at:     uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(k.upload.prefix)), id: k.upload.id},
+			unheld: true, whole: true}
 	}
 	return s
 }
@@ -1459,6 +1641,23 @@ func hasKey(listing map[string]listedObject, key string) bool {
 // open, unmeasured, while the root holds objects (holdCleanedRoots, #2136),
 // where it closed the entry as gone while they stayed billed. #2150 review,
 // N2: each argument is quoted as a shell takes it (shellArg).
+//
+// #2799: a root that holds an object named like a final manifest or control
+// object of the upload stored at the prefix cleaned (keptCleaned.named) may
+// hold that upload's objects, so no scuttle of it is named: it says what is
+// there, that it may be that upload's, and, with a budget store, that the
+// entry of the upload the scuttle sweeps stays open on it, as the record
+// counts it (bindKeptCleaned), until it is gone. The #2804 review, round 3,
+// finding 6: where it is a copy of the upload, a reconcile that lists the
+// prefix cleaned finds the upload there, moved or a replica, keeps the entry
+// open, and names the run with --adopt (and --moved-at, for a replica) that
+// closes it and opens one for the copy, so the notice names that reconcile.
+// Round 1 said such a reconcile closes the entry itself, which it doesn't.
+// Round 5: where an open entry of the upload at the prefix cleaned counts
+// the copy already, as one --adopt opened there does, the record counts it
+// on this entry too (bindKeptCleaned), and both bill it until that
+// reconcile, which closes this one as gone, so the notice says so, and how
+// to close it by hand.
 func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget bool) {
 	if len(kept) == 0 {
 		return
@@ -1466,22 +1665,45 @@ func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget boo
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
 	p("⚠️  Stored outside the prefix, so scuttle doesn't delete them: a direct upload before v0.52.0 to a prefix with an\n")
 	p("   interior // or a . or .. segment stored its files under the prefix with those collapsed. Each is billed still:\n")
-	named := false
+	commands := false
 	for _, k := range kept {
+		// #2779: the root and the error name a listed key, and the prefix may
+		// be a manifest's, so each is written so it can't act on the terminal,
+		// and no command is printed for one that holds what would
+		// (rootedCommand).
 		location := cost.UploadLocation(bucket, k.upload.prefix)
 		if k.err != nil {
-			p("   - upload %q (%s): its root s3://%s/%s can't be listed: %v\n", k.upload.id, location, bucket, k.root, k.err)
+			p("   - upload %q (%s): its root %s can't be listed: %s\n", k.upload.id, terminalSafe(location),
+				terminalSafe("s3://"+bucket+"/"+k.root), terminalSafe(k.err.Error()))
 			continue
 		}
-		p("   - upload %q (%s): %s (%s) under s3://%s/%s\n", k.upload.id, location,
-			counted(len(k.objects), "object", "objects"), humanize.Bytes(uint64(k.bytes())), bucket, k.root)
-		p("     To delete them, before this scuttle: cargoship scuttle --bucket %s --prefix %s\n", shellArg(bucket), shellArg(k.root))
-		if budget {
-			p("     After it: that scuttle, then cargoship budget reconcile --location %s --apply\n", shellArg(location))
+		p("   - upload %q (%s): %s (%s) under %s\n", k.upload.id, terminalSafe(location),
+			counted(len(k.objects), "object", "objects"), humanize.Bytes(uint64(k.bytes())), terminalSafe("s3://"+bucket+"/"+k.root))
+		if k.named {
+			cleanedAt := cost.UploadLocation(bucket, manifest.CleanedPrefix(k.upload.prefix))
+			p("     It holds an object named like a manifest of upload %q stored at %s, so they may be that upload's: nothing "+
+				"here says to delete them.\n", k.upload.id, terminalSafe(cleanedAt))
+			if budget {
+				closeBy := rootedCommand("cargoship budget entry close PROJECT", "--upload", k.upload.id, "--location", location)
+				if terminalSafe(k.upload.id) == k.upload.id && terminalSafe(location) == location {
+					closeBy += ` --class CLASS --at TIME --note "WHY" --apply`
+				}
+				p("     This scuttle doesn't delete them, so upload %q's budget entry stays open on them until they are gone. If "+
+					"they are a copy of the upload, %s finds it there. Where an open entry of the upload there counts it already, "+
+					"as one budget reconcile --adopt opened does, both entries bill it until that run, which closes this one; "+
+					"otherwise it names the run with --adopt that closes this one and opens one for the copy, as S3 bills a move. "+
+					"Or close this one by hand: %s.\n", k.upload.id,
+					rootedCommand("cargoship budget reconcile", "--location", cleanedAt, "--apply"), closeBy)
+			}
+			continue
 		}
-		named = true
+		p("     To delete them, before this scuttle: %s\n", rootedCommand("cargoship scuttle", "--bucket", bucket, "--prefix", k.root))
+		if budget {
+			p("     After it: that scuttle, then %s\n", rootedCommand("cargoship budget reconcile", "--location", location, "--apply"))
+		}
+		commands = true
 	}
-	if named {
+	if commands {
 		p("   Scuttle each root first: once this scuttle deletes an upload's manifest, nothing names its files there.\n")
 		if budget {
 			p("   This scuttle then closes each upload's budget entry. After it, `cargoship budget reconcile --apply` keeps an\n")
@@ -1492,8 +1714,9 @@ func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget boo
 }
 
 // leftStoredLine is what a scuttle's summary says it left stored of kept,
-// or "" when it left nothing there.
-func leftStoredLine(kept []keptCleaned) string {
+// and of rooted, the rooted roots another upload's manifest names the
+// objects of (#2755), or "" when it left nothing there.
+func leftStoredLine(kept []keptCleaned, rooted ...rootedKept) string {
 	var objects, uploads, unlisted int
 	var size int64
 	for _, k := range kept {
@@ -1516,6 +1739,17 @@ func leftStoredLine(kept []keptCleaned) string {
 			more = " more"
 		}
 		parts = append(parts, fmt.Sprintf("%d%s %s root there can't be listed", unlisted, more, plural(unlisted, "upload's", "uploads'")))
+	}
+	if len(rooted) > 0 {
+		objects, size = 0, 0
+		ups := map[uploadAt]bool{}
+		for _, k := range rooted {
+			objects += len(k.objects)
+			size += k.bytes()
+			ups[k.upload] = true
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s) of %s, in rooted roots another upload's manifest names them in (see above)",
+			counted(objects, "object", "objects"), humanize.Bytes(uint64(size)), counted(len(ups), "upload", "uploads")))
 	}
 	return strings.Join(parts, "; ")
 }

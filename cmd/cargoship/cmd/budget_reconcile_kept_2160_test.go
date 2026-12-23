@@ -74,8 +74,12 @@ func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *tes
 		{name: "an object in an upload root below the upload's own that holds no manifest",
 			stored: map[string]int64{nested: 7}, want: standard(37, 3)},
 		{name: "that, and the copy of a file", stored: map[string]int64{"files/a.txt": 10, nested: 7}, want: standard(47, 4)},
+		// #2806: an object named like a manifest there holds the upload, as
+		// one in its own root does (#2801), where its name alone made the
+		// objects beside it another upload's.
 		{name: "an object in an upload root below the upload's own that holds a manifest",
-			stored: map[string]int64{nestedHeld: 5, "files/d/uploads/B/manifest.json.gz": 1}, want: standard(30, 2)},
+			stored: map[string]int64{nestedHeld: 5, "files/d/uploads/B/manifest.json.gz": 1},
+			warns:  namedV("x/y/uploads/V/files/d/uploads/B/manifest.json.gz", "x/y/uploads/V/files/d/uploads/B/", 1)},
 		// #2169: a file named manifest.… makes no root another upload's; a
 		// manifest object does, found past names that sort before it.
 		{name: "a file named manifest.txt in an upload root below the upload's own",
@@ -83,7 +87,8 @@ func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *tes
 		{name: "that, and a file beside it", stored: map[string]int64{named2169: 6, "files/src/vendor/uploads/v1/lib.go": 4},
 			want: standard(40, 4)},
 		{name: "that, beside a manifest", stored: map[string]int64{named2169: 6, "files/src/vendor/uploads/v1/manifest.a.txt": 2,
-			"files/src/vendor/uploads/v1/manifest.json.gz": 1}, want: standard(30, 2)},
+			"files/src/vendor/uploads/v1/manifest.json.gz": 1},
+			warns: namedV("x/y/uploads/V/files/src/vendor/uploads/v1/manifest.a.txt", "x/y/uploads/V/files/src/vendor/uploads/v1/", 2)},
 		// The #2764 review, finding 4: one with an empty, . or .. segment,
 		// which the sweep passes over, was left out without a word. It holds
 		// the upload now, as a stray does, but in a root that holds a
@@ -117,7 +122,8 @@ func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *tes
 				`error SlowDown: Please reduce your request rate), so reconcile can't tell whose it is` + refusedV +
 				`  Run reconcile again once S3 answers that listing: the next run checks the object again.` + "\n"},
 		{name: "an object with a . segment in an upload root below the upload's own that holds a manifest",
-			stored: map[string]int64{"files/d/uploads/B/./x.txt": 5, "files/d/uploads/B/manifest.json.gz": 1}, want: standard(30, 2)},
+			stored: map[string]int64{"files/d/uploads/B/./x.txt": 5, "files/d/uploads/B/manifest.json.gz": 1},
+			warns:  namedV("x/y/uploads/V/files/d/uploads/B/./x.txt", "x/y/uploads/V/files/d/uploads/B/", 1)},
 		// #2696: one beside files/ may be a file a direct upload from v0.31.0
 		// to v0.43.x stored there, which the sweep doesn't keep.
 		{name: "an object beside files/", stored: map[string]int64{"g.txt": 3}, warns: strayBesideV("x/y/uploads/V/g.txt", "", "")},

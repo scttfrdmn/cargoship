@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -222,8 +223,12 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			want: []string{"upload \"V\", whose manifest" + d1, listGrant}},
 		{name: "a p/*-scoped role: an encrypted manifest KMS won't decrypt", sweep: "p/", denied: scoped,
 			stored: []string{sealed}, bodies: map[string][]byte{sealed: manifestOf("p")}, kms: []string{sealed},
-			want: []string{"upload \"V\", whose manifest \"s3://b/" + sealed + "\" can't be read", "AccessDeniedException",
-				fmt.Sprintf(bothGrants, "manifest"), "cargoship scuttle --bucket b --prefix /p/uploads/V/"}},
+			// #2780: S3 denies listing the root, so the way is the grant, and
+			// no scuttle of the root, which deleted every object there
+			// unjudged once S3 listed it.
+			want: append([]string{"upload \"V\", whose manifest \"s3://b/" + sealed + "\" can't be read", "AccessDeniedException",
+				fmt.Sprintf(bothGrants, "manifest")}, unlistedAt("/p/uploads/V/", "/p/uploads/")...),
+			notWant: []string{"cargoship scuttle"}},
 		{name: "a p/*-scoped role: an interrupted upload whose partial manifest records p", sweep: "p/", denied: scoped,
 			stored: []string{partial, ownChunk}, bodies: map[string][]byte{partial: manifestOf("p")},
 			want: []string{"upload \"V\", whose partial manifest" + d1, listGrant}},
@@ -265,8 +270,9 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			want: []string{"upload \"W\", whose manifest (copied or moved from upload \"V\")" + d1, listGrant}},
 		{name: "a p/*-scoped role: a copy of upload V's manifest into W, that records /p", sweep: "p/", scopedAll: true,
 			stored: []string{copied}, bodies: map[string][]byte{copied: manifestAs("V", "/p")},
-			want: []string{"upload \"W\", whose manifest (copied or moved from upload \"V\") records the prefix \"/p\"", listGrant,
-				"cargoship scuttle --bucket b --prefix /p/uploads/W/"}, notWant: []string{"cargoship delete"}},
+			want: append([]string{"upload \"W\", whose manifest (copied or moved from upload \"V\") records the prefix \"/p\"",
+				listGrant}, unlistedAt("/p/uploads/W/", "/p/uploads/")...),
+			notWant: []string{"cargoship delete", "cargoship scuttle"}},
 		// #2141 (c) review round 2, N-R2-1: a delete of W refuses a manifest
 		// copied from another upload, so W's root, listed, is named to scuttle.
 		{name: "a copy of upload V's manifest into W, that records /p, and objects under /p/uploads/W/", sweep: "p/",
@@ -295,11 +301,13 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		{name: "S3 denies listing the rooted root", sweep: "p/", denied: []string{"b//p/uploads/", "b//p/uploads/V/"},
 			stored: []string{"p/uploads/V/manifest.json", chunk},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")},
-			want: []string{"and the listing of where that release stored its objects failed", "AccessDenied",
-				"(allow s3:ListBucket on the prefix /p/uploads/, to tell)", scuttleV},
+			want: append([]string{"and the listing of where that release stored its objects failed", "AccessDenied",
+				"(allow s3:ListBucket on the prefix /p/uploads/, to tell)"}, unlistedAt("/p/uploads/V/", "/p/uploads/")...),
 			// #2141 (c) review round 2, N-R2-1: a delete of V refuses a root S3
-			// can't list, so it is named to scuttle.
-			notWant: []string{"cargoship delete"}},
+			// can't list. #2780: and so does the way on, which named the
+			// scuttle of the root, which deleted every object there unjudged
+			// once S3 listed it.
+			notWant: []string{"cargoship delete", "cargoship scuttle"}},
 		// #2141 (c) review round 2, N-R2-1: a probe S3 throttles is no
 		// denial, so the next root under the base is listed alone, not taken
 		// as denied.
@@ -307,10 +315,10 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			denied: []string{"b//p/uploads/"}, throttled: []string{"b//p/uploads/A/"},
 			stored: []string{"p/uploads/A/manifest.json", "p/uploads/V/manifest.json", chunk},
 			bodies: map[string][]byte{"p/uploads/A/manifest.json": manifestAs("A", "/p"), "p/uploads/V/manifest.json": manifestOf("/p")},
-			want: []string{"upload \"A\", whose manifest records the prefix \"/p\"", "SlowDown",
-				"cargoship scuttle --bucket b --prefix /p/uploads/A/",
+			want: append([]string{"upload \"A\", whose manifest records the prefix \"/p\"", "SlowDown",
 				"objects of it are under s3://b//p/uploads/V/ (\"s3://b//p/uploads/V/shard-0/chunk-0.tar.zst\")", deleteV},
-			notWant: []string{"not listed"}},
+				unlistedAt("/p/uploads/A/", "")...),
+			notWant: []string{"not listed", "cargoship scuttle --bucket b --prefix /p/uploads/A/"}},
 		{name: "S3 denies listing the base, not the root, which is listed alone", sweep: "p/", denied: []string{"b//p/uploads/"},
 			stored: []string{"p/uploads/V/manifest.json", chunk},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")},
@@ -593,6 +601,42 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots",
 				unknownAt("/p/uploads/V/", "/p/uploads/V/manifest.encrypted.json.gz", unreadManifest)},
 			notWant: []string{scuttleV, "delete-object"}},
+		// #2780: an encrypted manifest there that decrypts, with the
+		// caller's own KMS access, as one of the upload whose root it is
+		// (CSH-SEC-004) is that upload's. It was taken for one that may be
+		// another upload's, and no way on was named. One that doesn't
+		// decrypt so names why, and, where KMS denied the decrypt, the grant
+		// that tells.
+		{name: "a manifest that records p, and its own encrypted manifest under the rooted root", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.encrypted.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.encrypted.json.gz": sealed2780(manifestOf("/p"))},
+			want:    []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV},
+			notWant: []string{"Find out whose"}},
+		{name: "a manifest that records p and names a key under the rooted root, and its own encrypted partial manifest there",
+			sweep:  "p/",
+			stored: []string{"p/uploads/V/manifest.json", chunk, "/p/uploads/V/manifest.partial.encrypted.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestNaming("p", chunk),
+				"/p/uploads/V/manifest.partial.encrypted.json.gz": sealed2780(manifestOf("/p"))},
+			want:    []string{"upload \"V\", whose manifest records the prefix \"p\" but names", scuttleV},
+			notWant: []string{"Find out whose"}},
+		{name: "a manifest that records p, and an encrypted manifest under the rooted root sealed for another upload", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.encrypted.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.encrypted.json.gz": sealed2780(manifestAs("A", "/p"))},
+			want: []string{"Find out whose each object under \"s3://b//p/uploads/V/\" is before you remove any",
+				"\"s3://b//p/uploads/V/manifest.encrypted.json.gz\", an encrypted manifest that doesn't decrypt here as one of " +
+					"upload \"V\" (", "InvalidCiphertextException"},
+			notWant: []string{scuttleV, "cargoship delete", "delete-object", "Allow kms:Decrypt"}},
+		{name: "a manifest that records p, and its own encrypted manifest under the rooted root that KMS won't decrypt", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.encrypted.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.encrypted.json.gz": sealed2780(manifestOf("/p"))},
+			kms: []string{"/p/uploads/V/manifest.encrypted.json.gz"},
+			want: []string{"\"s3://b//p/uploads/V/manifest.encrypted.json.gz\", an encrypted manifest that doesn't decrypt here as one " +
+				"of upload \"V\" (", "AccessDeniedException", "may be another upload's or another tool's. Allow kms:Decrypt on the KMS " +
+				"key it is sealed under, and this scuttle tells whether it is the upload's. Move each that isn't the upload's out"},
+			notWant: []string{scuttleV, "cargoship delete", "delete-object"}},
 		{name: "a manifest that records p, and a manifest that can't be read under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": []byte("not json")},
@@ -676,7 +720,7 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			if tc.throttled != nil {
 				c = throttlingLister{f, tc.throttled}
 			}
-			err = refuseRootedSweep(ctx, c, fakeSweepManifestsDenying(f, tc.kms, tc.s3), "b", tc.sweep, maps.Keys(before))
+			_, err = refuseRootedSweep(ctx, c, fakeSweepManifestsDenying(f, tc.kms, tc.s3), "b", tc.sweep, maps.Keys(before))
 			for _, p := range tc.notListed {
 				assert.NotContains(t, f.listed, p, "never listed")
 			}
@@ -708,6 +752,23 @@ func unknownAt(root, key, what string) string {
 	return "Find out whose each object under \"s3://b/" + root + "\" is before you remove any, and don't scuttle that root, " +
 		"which deletes every object there: \"s3://b/" + key + "\", " + what + ", may be another upload's or another tool's. " +
 		"Move each that isn't the upload's out of that root, to a prefix where no upload is stored, and remove the upload's own"
+}
+
+// unlistedAt is how a refusal says to go on from the rooted root root in
+// bucket b, whose listing failed, in two parts, around why it failed: by
+// what lets S3 list it, the grant of s3:ListBucket on the prefix base, or
+// with base "", a listing that S3 answers, after which the scuttle judges
+// each object there; no scuttle of the root, which deletes every object
+// there unjudged (#2780).
+func unlistedAt(root, base string) []string {
+	how := "Once S3 lists it, this scuttle judges whose each object there is"
+	if base != "" {
+		how = "Allow s3:ListBucket on the prefix " + base + ", so that S3 lists it, and this scuttle judges whose each object there is"
+	}
+	return []string{"Don't scuttle \"s3://b/" + root + "\", which deletes every object there unjudged: the listing of it failed (",
+		"), so whose each object there is can't be told. " + how + ". Where it can't be listed, find out whose each object " +
+			"there is before you remove any. Move each that isn't the upload's out of that root, to a prefix where no upload is " +
+			"stored, and remove the upload's own"}
 }
 
 // Why unknownAt's object may be another upload's or another tool's.
@@ -820,7 +881,7 @@ func TestRefuseRootedSweep_ABaseListingCutShortListsEachRoot(t *testing.T) {
 	before, err := listObjectsUnder(ctx, f, "b", []string{"p/"})
 	require.NoError(t, err)
 	f.pageSize, f.pages = 1, "no-token"
-	err = refuseRootedSweep(ctx, f, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
+	_, err = refuseRootedSweep(ctx, f, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
 	require.Error(t, err)
 	for _, id := range []string{"A", "B"} {
 		assert.Contains(t, err.Error(), "upload \""+id+"\", whose manifest records the prefix \"/p\"")
@@ -882,7 +943,7 @@ func TestRefuseRootedSweep_ListsEachRootedBaseOnce(t *testing.T) {
 			if tc.scoped {
 				c = rootedDeniedLister{f}
 			}
-			err := refuseRootedSweep(context.Background(), c, fakeSweepManifests(f), "b", "p/", slices.Values(keys))
+			_, err := refuseRootedSweep(context.Background(), c, fakeSweepManifests(f), "b", "p/", slices.Values(keys))
 			switch {
 			case tc.scoped:
 				require.Error(t, err)
@@ -960,7 +1021,35 @@ func fakeSweepManifestsDenying(f *fakeBuckets, denied, s3Denied []string) sweepM
 			return m, from, nil
 		},
 		partial: read(manifest.PartialEncryptedManifestFileNameGZ, manifest.PartialManifestFileNameGZ),
+		// #2780: an encrypted manifest by its key, as a plaintext one, bound
+		// to id: one KMS won't decrypt, or one that records another upload
+		// ID, as the identity binding (CSH-SEC-004) refuses it, fails.
+		sealed: func(_ context.Context, key string, data []byte, id string) (*manifest.Manifest, error) {
+			if slices.Contains(denied, key) {
+				return nil, fmt.Errorf("decrypt %s: %w", key, &smithy.GenericAPIError{Code: "AccessDeniedException",
+					Message: "not authorized to perform: kms:Decrypt"})
+			}
+			plain, ok := bytes.CutPrefix(data, []byte(sealedAs2780))
+			if !ok {
+				return nil, errors.New("not sealed")
+			}
+			m, err := manifest.FromJSONAuto(plain)
+			if err == nil && m.UploadID != id {
+				err = &smithy.GenericAPIError{Code: "InvalidCiphertextException", Message: "sealed for another upload"}
+			}
+			return m, err
+		},
 	}
+}
+
+// sealedAs2780 starts what sealed2780 stores.
+const sealedAs2780 = "sealed:"
+
+// sealed2780 is data as fakeSweepManifestsDenying's sealed reader decrypts
+// it, and no plaintext read reads it: an encrypted manifest stored in a
+// rooted root, found by its key (#2780).
+func sealed2780(data []byte) []byte {
+	return append([]byte(sealedAs2780), data...)
 }
 
 // gzipped2667 is data gzip-compressed, as a manifest.json.gz is stored.
@@ -997,12 +1086,13 @@ func TestRefuseRootedSweep_ARootListingCutShortNamesNoScuttle(t *testing.T) {
 	require.NoError(t, err)
 	f.pageSize = 2
 	c := &requestLog{fakeBuckets: f, deniedPages: "/p/uploads/V/"}
-	err = refuseRootedSweep(ctx, c, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
+	_, err = refuseRootedSweep(ctx, c, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
 	require.Error(t, err)
 	assert.Contains(t, c.log, "LIST /p/uploads/V/ after /p/uploads/V/shard-0/chunk-1.tar.zst", "its second page is asked for")
 	assert.Contains(t, err.Error(), "whose objects are there can't be told: the listing of \"s3://b//p/uploads/V/\" failed (")
-	assert.Contains(t, err.Error(), "Find out whose each object under \"s3://b//p/uploads/V/\" is before you remove any, and "+
-		"don't scuttle that root, which deletes every object there: the listing of it failed (")
+	for _, w := range unlistedAt("/p/uploads/V/", "/p/uploads/") {
+		assert.Contains(t, err.Error(), w)
+	}
 	assert.NotContains(t, err.Error(), "cargoship scuttle")
 	assert.NotContains(t, err.Error(), "cargoship delete")
 }

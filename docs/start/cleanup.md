@@ -119,7 +119,22 @@ first: the upload's manifest under the prefix is what names those files, and onc
 scuttle deletes it, nothing does. The same goes for what a v0.52.0 resume of such
 an upload kept there, the copies of its files and the objects its sweep keeps: with
 a budget store, the upload's entry stays open on them
-([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)).
+([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). Since v0.55.0 every
+object left in that root counts on the upload's entry, in `files/` or not, whatever
+manifest is there or the upload's manifest records, since an object's name is no
+proof of whose it is ([#2799](https://github.com/scttfrdmn/cargoship/issues/2799)).
+Before, a root that held an object named like a manifest of the upload stored at
+`x/y` was taken for that upload's and left out, and the files the v0.31.0 – v0.43.x
+layout stored directly in the root, outside `files/`, counted as nothing left, so the
+scuttle closed the entry whole while they stayed billed. Such a root is named now
+with no command that deletes it, as its objects may be the other upload's, and the
+entry stays open on them until they are gone, which errs high where they are another
+upload's. If they are a copy of the upload, `cargoship budget reconcile --location
+s3://b/x/y --apply` finds it there, keeps the entry open, and names the run with
+`--adopt` that closes it and opens one for the copy, as S3 bills a move. Where an open
+entry of the upload at `s3://b/x/y` counts the copy already, as one `--adopt` opened
+there does, both entries bill it until that reconcile closes the swept upload's entry
+as `gone`, or until you close it by hand with `cargoship budget entry close`.
 
 A release before v0.44.0 kept the slash after the bucket. It stored an upload to
 `s3://b//p` under `/p/uploads/<id>/`, its sync of `s3://b//p/` under
@@ -134,9 +149,9 @@ deletes nothing. It names the root, the objects there and what to run first
 the budget store, when the upload's manifest is its own (not one copied or moved from
 another upload ID) and records `/p`, and the root is one S3 listed and the delete
 deletes: `/p/uploads/<id>/` for `/p`, `/p//uploads/<id>/` for `/p/`, and
-`/x//y/uploads/<id>/` and `/x/y/uploads/<id>/` for `/x//y`. Otherwise it is the scuttle
-of the root, which records nothing until the scuttle of the prefix closes the upload's
-entry. An upload is judged
+`/x//y/uploads/<id>/` and `/x/y/uploads/<id>/` for `/x//y`. Otherwise, for a root S3
+listed, it is the scuttle of the root, which records nothing until the scuttle of the
+prefix closes the upload's entry. An upload is judged
 by the manifest restore reads, an encrypted one decrypted with your own KMS access, or
 by an interrupted upload's partial manifest, and one copied or moved from another
 upload ID by the prefix and keys it records. When that can't be read, scuttle refuses
@@ -144,7 +159,11 @@ while such a root holds objects or its listing fails, and names the grant that w
 tell: `s3:ListBucket` on `/p/uploads/`, or `kms:Decrypt` on the manifest's key when KMS
 refused the decrypt. Since v0.55.0 a root whose listing S3 denies refuses the scuttle
 whatever the upload's manifest records, and so does an upload's root under the prefix
-with its `//` or `.` or `..` collapsed (`x/y/uploads/<id>/` for `x//y`). A listed root
+with its `//` or `.` or `..` collapsed (`x/y/uploads/<id>/` for `x//y`). For such a
+root, the way forward is the grant, after which the scuttle of the prefix lists the root
+and judges each object there; since v0.55.0 it no longer names the scuttle of the root,
+which, run after the grant, deleted every object there unjudged
+([#2780](https://github.com/scttfrdmn/cargoship/issues/2780)). A listed root
 that holds objects refuses it too when the upload's manifest, plaintext or encrypted,
 records `p`. Since v0.55.0 that is any object, not only chunks and `files/`: a direct
 upload from v0.31.0 to v0.43.x stored its files at `uploads/<id>/<path>`, not under
@@ -152,16 +171,20 @@ upload from v0.31.0 to v0.43.x stored its files at `uploads/<id>/<path>`, not un
 ([#2696](https://github.com/scttfrdmn/cargoship/issues/2696)). Before, such an object
 was taken for another tool's, and the scuttle deleted the upload's manifest and closed
 its entry while the file stayed billed. When what is held there includes a manifest
-that can't be read as one that records the upload's own ID (an encrypted one, or one
-that records another upload ID, such as another upload's partial manifest or a prune's
-backup of its manifest), or an object that is neither a chunk nor under `files/`, or
-when the listing of every object there fails after its first page, the refusal names
+that can't be read as one that records the upload's own ID (an encrypted one that
+doesn't decrypt as the upload's, or one that records another upload ID, such as another
+upload's partial manifest or a prune's backup of its manifest), or an object that is neither a chunk nor under `files/`, or
+when the listing of the root fails, on its first page or a later one, the refusal names
 no command that deletes anything there: an object there may be another upload's or
 another tool's, and a scuttle of the root deletes every object in it. Find out whose
 each object is, move each that isn't the upload's out of the root to a prefix where no
 upload is stored, remove the upload's own, and scuttle again. A manifest there that
 records the upload's own ID, such as the partial manifest an interrupted upload before
-v0.44.0 stored there, is the upload's. It doesn't refuse
+v0.44.0 stored there, is the upload's. Since v0.55.0 an encrypted one there is
+decrypted with your own KMS access, bound to the upload's ID, and is the upload's when
+it decrypts ([#2780](https://github.com/scttfrdmn/cargoship/issues/2780)); where KMS
+denies the decrypt, the refusal names `kms:Decrypt` on its key, after which the scuttle
+tells. It doesn't refuse
 when every object there is named by another upload's final manifest
 (`manifest.json` or `manifest.json.gz`) in the root that can be read and records
 the rooted prefix whose root it is: `/p` in `/p/uploads/<id>/`, or `/x/y` in
@@ -182,9 +205,16 @@ costs no transfer, and an object in GLACIER or one you may not read is judged as
 other. Someone who may only store objects under `p` can't give that evidence. Anyone
 who may also list the objects, HEAD or GET them (either answers an object's size), or
 who knows their sizes some other way, can give it, leaving the ETag out, and so clear
-the root: that leaves the upload's objects billed with nothing naming them, but deletes
-none of them. For such a
-root, the refusal names each object it holds and why: the manifest doesn't name it,
+the root. So since v0.55.0 a root such a manifest clears is no trust decision
+([#2755](https://github.com/scttfrdmn/cargoship/issues/2755)). The scuttle doesn't
+refuse and doesn't delete the objects there. It deletes the upload's manifest under `p`,
+as it means to, and lists the objects it left in the root as `Not deleted`, with no
+command that deletes them. With a budget store, its record counts them on the upload's
+entries, which stay open on them until they are gone. That books high if they are the
+other upload's, never low. Before, the record closed the entries, which left the
+upload's objects billed with nothing naming them. Check whose they are before you
+remove any: the other upload's manifest may be genuine. For a
+root such a manifest doesn't clear, the refusal names each object it holds and why: the manifest doesn't name it,
 records another size or ETag, or records no size of a chunk. It gives no command
 that deletes anything there. A scuttle of the root would delete the other upload's
 manifest and copy too, and an object can be that copy's even when its ETag differs from

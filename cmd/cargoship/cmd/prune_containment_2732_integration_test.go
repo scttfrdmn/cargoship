@@ -27,9 +27,11 @@ import (
 // prune delete the object at the other one, exit 0: another upload's
 // manifest, stored at its pre-#1012 spelling, and another upload's file at
 // the key a direct upload before #2052 stored it. Prune now judges each key
-// it deletes such an object at: it refuses, with nothing changed, and
-// --allow-outside-objects leaves the object in place. It deletes no twin of
-// a key outside every upload's root, where no release stored one.
+// it deletes such an object at: it leaves such an object in place, lists it
+// as Not deleted, in a dry run too, and prunes the rest, flag or not, as it
+// refuses no prune over another upload's (the #2769 review, round 7, finding
+// 3). It deletes no twin of a key outside every upload's root, where no
+// release stored one.
 func TestPrune_JudgesEveryKeyItDeletesAnObjectAt(t *testing.T) {
 	tests := []struct {
 		name string
@@ -39,12 +41,13 @@ func TestPrune_JudgesEveryKeyItDeletesAnObjectAt(t *testing.T) {
 		plant func(t *testing.T, e *uploadEmulator, prefix string, other *manifest.Manifest) (named, at string)
 		// cleaned is set when the row's prefix needs an interior "//".
 		cleaned bool
-		// refused is whether prune refuses: else it leaves the object at
-		// the other key in place and prunes the rest.
-		refused bool
+		// another is whether the object at the other key is another
+		// upload's, which prune lists as Not deleted: else it says nothing
+		// of it. Either way it leaves it in place and prunes the rest.
+		another bool
 		why     string
 	}{
-		{name: "another upload's manifest at its pre-#1012 spelling", refused: true, why: "manifest object",
+		{name: "another upload's manifest at its pre-#1012 spelling", another: true, why: "or its manifest",
 			plant: func(t *testing.T, e *uploadEmulator, prefix string, other *manifest.Manifest) (string, string) {
 				named := manifest.UploadKey(prefix, other.UploadID, manifest.ManifestFileNameGZ)
 				at := prefix + "//uploads/" + other.UploadID + "/" + manifest.ManifestFileNameGZ
@@ -52,8 +55,8 @@ func TestPrune_JudgesEveryKeyItDeletesAnObjectAt(t *testing.T) {
 				e.deleteKeys(t, named)
 				return named, at
 			}},
-		{name: "another upload's file where a direct upload before #2052 stored it", cleaned: true, refused: true,
-			why: "whose manifest is stored there",
+		{name: "another upload's file where a direct upload before #2052 stored it", cleaned: true, another: true,
+			why: "of another upload whose manifest is stored there",
 			plant: func(t *testing.T, e *uploadEmulator, prefix string, other *manifest.Manifest) (string, string) {
 				named := manifest.UploadKey(prefix, other.UploadID, "files/extra.txt")
 				at, _, ok := manifest.CleanedCopyKey(prefix, named)
@@ -85,35 +88,19 @@ func TestPrune_JudgesEveryKeyItDeletesAnObjectAt(t *testing.T) {
 			require.False(t, e.stored2126(t, named), "S3 doesn't store %s", named)
 			url := "s3://" + e.bucket + "/" + at
 
-			if tt.refused {
-				for _, dry := range []bool{true, false} {
-					var args []string
-					if dry {
-						args = append(args, "--dry-run")
-					}
-					out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
-					t.Log(out)
-					if !assert.Error(t, err, "dry run %v: prune passed, exit 0", dry) {
-						continue
-					}
-					assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-					assert.ErrorContains(t, err, "so nothing was changed")
-					assert.ErrorContains(t, err, url)
-					assert.ErrorContains(t, err, tt.why)
-					require.True(t, e.stored2126(t, at), "dry run %v: %s is as it was", dry, at)
-				}
+			if tt.another {
+				out, err := e.prune2614(t, prefix, v2.DatasetID, "--dry-run")
+				t.Log(out)
+				require.NoError(t, err, "another upload's refuses no prune:\n%s", out)
+				assert.Contains(t, out, "Not deleted: 1 object(s)")
+				assert.Contains(t, out, url, "the dry run names what it leaves")
+				assert.Contains(t, out, tt.why)
+				require.True(t, e.stored2126(t, at), "the dry run: %s is as it was", at)
 			}
-			// With the flag where prune refuses: it leaves the object as
-			// another upload's. Without it elsewhere: there is nothing to
-			// refuse, as prune deletes nothing outside a root.
-			var args []string
-			if tt.refused {
-				args = append(args, "--allow-outside-objects")
-			}
-			out, err := e.prune2614(t, prefix, v2.DatasetID, args...)
+			out, err := e.prune2614(t, prefix, v2.DatasetID)
 			t.Log(out)
 			require.NoError(t, err, out)
-			if tt.refused {
+			if tt.another {
 				assert.Contains(t, out, url, "the prune names what it leaves")
 			}
 			require.True(t, e.stored2126(t, at), "prune deleted %s, the object at another key of %s", at, named)

@@ -5,8 +5,11 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/user"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -398,4 +401,252 @@ func modeReason(name string, perm os.FileMode, owner, group int, id identity) st
 			"run chmod g-w ./%s to have it read", group, perm, why, name)
 	}
 	return ""
+}
+
+// sharedDirReason says why someone other than the user CargoShip runs as, or
+// root, can create entries in dir, the directory of the config file config
+// --edit opens, or "" when no one can (#2765): a link made there while the
+// editor runs can send its save into another file of the user's. "" too
+// for a directory that isn't there, where the edit can't create the file.
+// It reads the mode and owner, not ACLs (the #2791 review, round 1,
+// finding 2), so an ACL entry that lets another user create entries passes
+// on macOS, and on Linux is seen only as the group mask's g+w. err is why
+// it can't tell (the #2791 review, round 4, finding 1).
+func sharedDirReason(dir string) (string, error) {
+	info, err := os.Stat(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return "", nil
+	case err != nil:
+		return "", err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", fmt.Errorf("can't tell who owns %s", dir)
+	}
+	return dirModeReason(info.Mode(), int(st.Uid), int(st.Gid), currentIdentity()), nil
+}
+
+// dirModeReason is sharedDirReason of a directory of mode mode, owned by uid
+// owner and group gid group, for id: it is owned by another user than id's,
+// or root; others can create entries in it, sticky or not, since a sticky
+// bit stops them removing an entry, not making one; or its group can, and
+// that group isn't id's own private group (identity.groupReason), whose
+// owner, for a directory root owns, is id's user.
+func dirModeReason(mode os.FileMode, owner, group int, id identity) string {
+	perm := mode.Perm()
+	sticky := ""
+	if mode&os.ModeSticky != 0 {
+		sticky = ", sticky, which stops others removing an entry, not making one"
+	}
+	switch {
+	case owner != 0 && !id.owns(owner):
+		return "it is " + ownedBy(owner, id)
+	case perm&0o002 != 0:
+		return fmt.Sprintf("others can create entries in it (mode %04o%s)", perm, sticky)
+	case perm&0o020 == 0:
+		return ""
+	}
+	who := owner
+	if !id.owns(owner) {
+		who = id.uid
+	}
+	why := id.groupReason(who, group)
+	if why == "" {
+		return ""
+	}
+	return fmt.Sprintf("its group, gid %d, can create entries in it (mode %04o%s), and %s", group, perm, sticky,
+		strings.ReplaceAll(why, "write to the file", "create entries in it"))
+}
+
+// maxEditLinks is how many links sharedEditDir follows from the path named,
+// as many as Linux's path resolution follows.
+const maxEditLinks = 40
+
+// sharedEditDir resolves path as the kernel does, component by component,
+// and says why of the first directory, of those it judges, that others can
+// create entries in (sharedDirReason), or that others can rename the
+// entries of (ancestorReason), and where, how path reaches it: each that
+// holds a link the path resolves through, and the directory of the file it
+// ends at, which the editor saves into, and the directories above those.
+// why is "" for none, and err why the path can't be resolved (#2765).
+//
+// The #2791 review, round 1, finding 1: only path's own directory was
+// judged, the link's, while the editor saves where the link leads. Round 2:
+// a link the path resolves through as a directory, ~/cfg in
+// ~/cfg/cargoship.yaml, was followed by os.Stat unjudged, so another
+// user's link in /tmp it led through could be repointed while the editor
+// ran; and a relative target was cleaned lexically, so in
+// sub/../cargoship.yaml, sub a link to /tmp/d, the .. was taken in the
+// directory sub is in, not in /tmp/d's, where the kernel takes it. So the
+// path is resolved as the kernel resolves it: a ".." is taken in the
+// directory resolved so far, a link's target is resolved in its stead, its
+// directory judged first, and an entry that isn't there ends the
+// resolution, as nothing below it can be a link.
+//
+// Round 3, finding 2: the directories above those it judges weren't
+// judged, so in /shared/mine/cargoship.yaml, /shared 0777 and not sticky,
+// another user could move /shared/mine aside while the editor ran, make a
+// /shared/mine of theirs with a link at cargoship.yaml, and the save went
+// where it led. Each directory above one it judges is judged now
+// (ancestorReason): it is refused when others can write to it and it isn't
+// sticky; a sticky one, as /tmp is, is accepted, and its group bits aren't
+// judged.
+//
+// Round 3, finding 1: only sharedDirReason was a no-op on Windows, so this
+// refused there, where the help says nothing is checked, when it couldn't
+// resolve the path: a Getwd or EvalSymlinks that fails on a subst or mapped
+// drive, an Lstat or Readlink error, a chain of links too long. It is unix
+// alone now; on Windows, and where CargoShip can't tell who can create
+// entries, it refuses nothing (locate_windows.go, locate_other.go).
+//
+// Round 4, finding 1: a path it couldn't resolve, a Getwd, EvalSymlinks,
+// Lstat, Readlink or Stat that fails, as one of a file taken for a
+// directory, or of one CargoShip can't search, does, or a chain of more
+// than maxEditLinks links, was refused as a directory others can write to,
+// which it needn't be. err says what failed now. Finding 3: the rest of the
+// path after an entry that isn't there was cleaned lexically, so in
+// missing/../shared/cargoship.yaml the ".." cancelled a name the kernel
+// never gets past, and shared was judged. The rest is joined unchanged,
+// and when a ".." is in it the path is resolved no further: the directory
+// that the entry isn't in, the deepest there, is judged.
+func sharedEditDir(path string) (where, why string, err error) {
+	above := map[string]bool{} // the directories ancestorReason judged
+	// Not filepath.Abs, which cleans the path lexically: a relative path is
+	// resolved from the working directory, whose path EvalSymlinks gives
+	// without links, so a ".." in it is the kernel's.
+	vol := filepath.VolumeName(path)
+	resolved := vol + string(filepath.Separator)
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err == nil {
+			wd, err = filepath.EvalSymlinks(wd)
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("the working directory: %w", err)
+		}
+		vol, resolved = filepath.VolumeName(wd), wd
+	}
+	// judge is why of dir, a directory the path resolves through or ends in,
+	// and of those above it, with the risk of each (round 4, finding 2).
+	judge := func(dir string) (string, error) {
+		why, err := sharedDirReason(dir)
+		switch {
+		case err != nil:
+			return "", err
+		case why != "":
+			return why + ": a link made there while your editor runs can send its save into another file of yours",
+				nil
+		}
+		return ancestorReason(dir, above)
+	}
+	queue := pathComponents(path[len(filepath.VolumeName(path)):])
+	for hops := 0; len(queue) > 0; {
+		c := queue[0]
+		queue = queue[1:]
+		switch c {
+		case ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
+		}
+		next := filepath.Join(resolved, c)
+		li, err := os.Lstat(next)
+		switch {
+		case errors.Is(err, fs.ErrNotExist) && slices.Contains(queue, ".."):
+			why, err := judge(resolved)
+			return fmt.Sprintf("%s goes through %s, which isn't there, so it is resolved no further than %s", path,
+				next, resolved), why, err
+		case errors.Is(err, fs.ErrNotExist):
+			// Unchanged: no ".." is left to cancel a name in it.
+			resolved = strings.Join(append([]string{next}, queue...), string(filepath.Separator))
+			queue = nil
+		case err != nil:
+			return "", "", err
+		case li.Mode()&fs.ModeSymlink != 0:
+			if why, err := judge(resolved); why != "" || err != nil {
+				return fmt.Sprintf("%s resolves through the link %s, which is in %s", path, next, resolved), why, err
+			}
+			if hops++; hops > maxEditLinks {
+				return "", "", fmt.Errorf("it leads through more than %d links", maxEditLinks)
+			}
+			target, err := os.Readlink(next)
+			if err != nil {
+				return "", "", err
+			}
+			if filepath.IsAbs(target) || filepath.VolumeName(target) != "" {
+				v := filepath.VolumeName(target)
+				if v == "" {
+					v = vol
+				}
+				resolved, target = v+string(filepath.Separator), target[len(filepath.VolumeName(target)):]
+			}
+			queue = append(pathComponents(target), queue...)
+		default:
+			resolved = next
+		}
+	}
+	dir := filepath.Dir(resolved)
+	if dir == resolved {
+		return "", "", nil
+	}
+	if why, err = judge(dir); why == "" || err != nil {
+		return "", "", err
+	}
+	if resolved == path {
+		return path + " is in " + dir, why, nil
+	}
+	return fmt.Sprintf("%s resolves to %s, which is in %s", path, resolved, dir), why, nil
+}
+
+// pathComponents returns the names in p, a path, in order, without the
+// empty ones its separators leave.
+func pathComponents(p string) []string {
+	return strings.FieldsFunc(p, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) })
+}
+
+// ancestorReason says why others can rename the entries of a directory
+// above dir, one sharedEditDir judges, or "" when they can't (the #2791
+// review, round 3, finding 2): they can move the directory below it aside
+// while the editor runs, and put one of theirs in its place, with a link
+// where the editor saves. dir is absolute and resolved. One that isn't
+// there is passed, as are those above one in above, those already judged.
+// err is why it can't tell (round 4, finding 1).
+func ancestorReason(dir string, above map[string]bool) (string, error) {
+	for d := filepath.Dir(dir); ; d = filepath.Dir(d) {
+		if above[d] {
+			return "", nil
+		}
+		above[d] = true
+		info, err := os.Stat(d)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return "", err
+		default:
+			if why := ancestorModeReason(d, info.Mode()); why != "" {
+				return why + ": they can move the directory below it aside while your editor runs, and put one " +
+					"of theirs in its place, with a link where your editor saves that sends the save into " +
+					"another file of yours", nil
+			}
+		}
+		if filepath.Dir(d) == d {
+			return "", nil
+		}
+	}
+}
+
+// ancestorModeReason is ancestorReason of name, a directory above one
+// sharedEditDir judges, of mode mode: others can write to it (o+w), and it
+// isn't sticky. A sticky one, as /tmp is, is fine: others can make entries
+// in it, but not rename the user's. Its group bits and owner aren't judged:
+// on macOS staff, every local user's primary group, can write to a volume
+// mounted noowners (drwxrwxr-x you:staff), which can't be told from a
+// shared one, so only the provably bad case is refused.
+func ancestorModeReason(name string, mode os.FileMode) string {
+	if mode&os.ModeSticky != 0 || mode.Perm()&0o002 == 0 {
+		return ""
+	}
+	return fmt.Sprintf("others can rename the entries of %s, above it (mode %04o, not sticky)", name, mode.Perm())
 }

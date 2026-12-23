@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -77,15 +76,16 @@ func TestExtract_AnEntryOverAHardLinkLeavesTheFileItLinksTo(t *testing.T) {
 // bytes back to the write limit as truncating freed them, so an entry over
 // a file another link kept wrote past MaxBytes: here, 8 MiB new on disk
 // within a limit of 6. It gives them back now only where the file is its
-// sole link, as createHardLink does.
+// sole link, as createHardLink does. #2757 review, round 4: and only for a
+// file of the extraction's own, which it counted: a.bin already in OutputDir
+// gives back nothing, its sole link or not (credit), and the extraction of
+// one of its own over its sole link is given back
+// (TestExtract_AReplacedEntryGivesBackWhatTheExtractionChargedIt).
 func TestExtract_AFileAnEntryReplacesIsCreditedOnlyAsItsSoleLink(t *testing.T) {
 	const mib = 1 << 20
 	archive := tar2736(t, true, entry2736{name: "a.bin", size: 4 * mib}, entry2736{name: "c.bin", size: 4 * mib})
 	for _, linked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("another link %v", linked), func(t *testing.T) {
-			if !linked && runtime.GOOS == "windows" {
-				t.Skip("a file's link count isn't read on Windows, so a file an entry replaces isn't credited")
-			}
 			_, _, err := extract2736(t, archive, "replaced.tar.zst", 6*mib, true, func(dir string) {
 				if err := os.WriteFile(filepath.Join(dir, "a.bin"), make([]byte, 4*mib), 0o644); err != nil {
 					t.Fatal(err)
@@ -98,8 +98,9 @@ func TestExtract_AFileAnEntryReplacesIsCreditedOnlyAsItsSoleLink(t *testing.T) {
 				}
 			}, nil)
 			if !linked {
-				if err != nil {
-					t.Fatalf("an a.bin in place of its sole link, and c.bin, 4 MiB new on disk, didn't fit 6: %v", err)
+				if !errors.Is(err, ErrMaxBytes) {
+					t.Fatalf("the a.bin already in OutputDir, which the extraction never counted, was given back, so 8 MiB "+
+						"fit 6: %v", err)
 				}
 				return
 			}

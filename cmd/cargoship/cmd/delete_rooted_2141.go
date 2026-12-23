@@ -259,18 +259,20 @@ func planRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manif
 			root, err = failed[0].root, failed[0].err
 		}
 	}
+	// #2779: the upload ID and the root are a manifest's and a listing's, so
+	// each refusal is written so it can't act on the terminal.
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("refusing to delete upload %s: its manifest %s. Nothing was deleted: a delete that went on "+
-			"would remove the manifest and leave whatever of the upload is there billed, with nothing naming it. Allow "+
-			"s3:ListBucket on the prefix %s (s3://%s/%s), and run delete again",
-			m.UploadID, heldRootedClauseAt(bucket, m.Bucket, m.Prefix, m.UploadID, root, err), root, bucket, root)
+		return nil, errors.New(terminalSafe(fmt.Sprintf("refusing to delete upload %s: its manifest %s. Nothing was "+
+			"deleted: a delete that went on would remove the manifest and leave whatever of the upload is there billed, "+
+			"with nothing naming it. Allow s3:ListBucket on the prefix %s (s3://%s/%s), and run delete again",
+			m.UploadID, heldRootedClause(bucket, m.Bucket, m.Prefix, m.UploadID, root, err), root, bucket, root)))
 	case manifest.RootedCleanedAtBucketRoot(m.Prefix) && root != "" && root != rd.own:
-		return nil, fmt.Errorf("refusing to delete upload %s: its manifest %s. A delete can't name its files there: "+
-			"s3://%s/%s is also where an upload to the bucket root was stored before v0.44.0, and the readers don't read "+
-			"them there either. Nothing was deleted. To remove them by hand, key by key, see %s",
-			m.UploadID, heldRootedClauseAt(bucket, m.Bucket, m.Prefix, m.UploadID, root, nil), bucket, root,
-			pipeline.StrayPrefixRemovalGuide)
+		return nil, errors.New(terminalSafe(fmt.Sprintf("refusing to delete upload %s: its manifest %s. A delete can't "+
+			"name its files there: s3://%s/%s is also where an upload to the bucket root was stored before v0.44.0, and "+
+			"the readers don't read them there either. Nothing was deleted. To remove them by hand, key by key, see %s",
+			m.UploadID, heldRootedClause(bucket, m.Bucket, m.Prefix, m.UploadID, root, nil), bucket, root,
+			pipeline.StrayPrefixRemovalGuide)))
 	}
 	at, err := finalManifestRoot(ctx, c, bucket, uploadRoots(prefix, uploadID), files)
 	if err != nil {

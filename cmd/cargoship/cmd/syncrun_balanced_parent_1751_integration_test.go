@@ -114,10 +114,21 @@ func TestRunOneSync_BalancedCachedParentWithLostDataGivesAFullVersion(t *testing
 
 // randomText returns n random bytes as a string: content that
 // compression can't shrink.
+//
+// #2788: its first bytes are 'r' at 0 and 4, which no signature the
+// archiver's compression detector takes for compressed data starts with
+// (pipeline.CompressionDetector). Random, they matched one, GZIP's 1F 8B or
+// MP3's FF FB among them, once in about 13,300, and the detector caches the
+// verdict by extension, so a run stored every .dat chunk as chunk-N.tar.
 func randomText(t *testing.T, n int) string {
 	t.Helper()
 	b := make([]byte, n)
 	_, err := rand.Read(b)
 	require.NoError(t, err)
+	for _, i := range []int{0, 4} {
+		if i < n {
+			b[i] = 'r'
+		}
+	}
 	return string(b)
 }

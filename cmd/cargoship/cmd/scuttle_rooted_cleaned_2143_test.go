@@ -251,7 +251,7 @@ func TestRefuseRootedCleanedSweep(t *testing.T) {
 			if tc.denied != "" {
 				f.deniedPrefixes[tc.denied] = true
 			}
-			err = refuseRootedSweep(ctx, archivedGetter{f, tc.glacier}, fakeSweepManifests(f), "b", tc.sweep, maps.Keys(before))
+			_, err = refuseRootedSweep(ctx, archivedGetter{f, tc.glacier}, fakeSweepManifests(f), "b", tc.sweep, maps.Keys(before))
 			if tc.want == nil {
 				require.NoError(t, err)
 			} else {

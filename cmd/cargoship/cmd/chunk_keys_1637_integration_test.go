@@ -4,11 +4,13 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -312,6 +314,28 @@ func (e *uploadEmulator) rebalanced1637(t *testing.T, m *manifest.Manifest) stri
 	return newKey
 }
 
+// rebalancedAtPrior is rebalanced1637 under any prefix and bucket: m's first
+// chunk, read under prefix, is named "chunk-rebalance-<n>" and stored at its
+// prior key, where a balance --execute from v0.42.0 until #1637 left it. In
+// a bucket named "uploads" that is "<prefix>/<id>/", in no upload root, and
+// under the prefix "uploads" the bucket root's uploads/<id>/, which delete
+// never deletes from (#2781). It returns that key.
+func (e *uploadEmulator) rebalancedAtPrior(t *testing.T, m *manifest.Manifest, prefix string) string {
+	t.Helper()
+	require.NotEmpty(t, m.Chunks)
+	key := m.Chunks[0].S3Key
+	newKey := strings.Replace(key, "/chunk-", "/chunk-rebalance-", 1)
+	require.NotEqual(t, key, newKey)
+	c := *m
+	c.Chunks = slices.Clone(m.Chunks)
+	c.Chunks[0].S3Key = newKey
+	at := manifest.NewObjectKeys(&c, prefix)
+	prior, ok := at.PriorObjectKey(at.Key(newKey))
+	require.True(t, ok, "%s has a prior key", newKey)
+	e.rekey(t, m, key, newKey, prior)
+	return prior
+}
+
 // rebalancedAtKey makes m's first chunk one that a balance --execute after
 // #1637 wrote: named "chunk-rebalance-<n>", and stored at its key. It returns
 // that key.
@@ -339,7 +363,7 @@ func (e *uploadEmulator) directBefore031(t *testing.T, m *manifest.Manifest, pat
 		}
 	}
 	require.NotEmpty(t, key, "no file %s in %s", path, m.UploadID)
-	full := prior1637 + "/" + path
+	full := strings.TrimSuffix(m.Prefix, "/") + "/" + path
 	m.Version = "2.1"
 	e.rekey(t, m, key, full, full)
 	return full
@@ -371,48 +395,53 @@ const chunkShapedFile = "d/shard-0/chunk-7.bin"
 // The same upload copied to the bucket root has its objects at those keys, so
 // one is deleted only when the object is not at its current key.
 func TestChunkKeys1637_DeleteRemovesPriorLocations(t *testing.T) {
-	t.Run("a chunk balance wrote", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		m, url := e.upload1637(t, files1637, "--direct-upload=false")
-		at := e.rebalanced1637(t, m)
-		restoresAll(t, url, files1637)
+	// #2663 review round 4, finding 5: the prior key is in the root of the
+	// bucket root's upload of that ID, outside every root of the prefix,
+	// where a planted manifest places it at any such chunk. #2781: that is
+	// an upload root, uploads/<id>/, which may hold another dataset's data,
+	// as a compacted version's ancestors' roots hold theirs: delete keeps
+	// it, flag or not, refuses nothing over it, and lists it as Not deleted,
+	// with no command that removes it.
+	for _, args := range [][]string{nil, {"--allow-outside-objects"}} {
+		t.Run(fmt.Sprintf("a chunk balance wrote %v", args), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			m, url := e.upload1637(t, files1637, "--direct-upload=false")
+			at := e.rebalanced1637(t, m)
+			restoresAll(t, url, files1637)
 
-		// #2663 review round 4, finding 5: the prior key is in the root of
-		// the bucket root's upload of that ID, outside every root of the
-		// prefix, where a planted manifest places it at any such chunk, so
-		// delete refuses, naming it, and deletes it with consent.
-		before := e.keys(t, prior1637)
-		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
-		require.Error(t, err, out)
-		assert.Equal(t, ExitError, ExitCode(err))
-		assert.ErrorContains(t, err, "- s3://"+e.bucket+"/"+at)
-		assert.ErrorContains(t, err, "--allow-outside-objects")
-		assert.Equal(t, before, e.keys(t, prior1637), "nothing deleted")
-		out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
-		require.NoError(t, err, out)
-		assert.Empty(t, e.keys(t, prior1637), "delete left %s behind:\n%s", at, out)
-	})
+			out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion, "--yes"}, args...)...)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Not deleted:")
+			assert.Contains(t, out, "- s3://"+e.bucket+"/"+at+": in s3://"+e.bucket+"/"+manifest.UploadKey("", m.UploadID, ""))
+			assert.NotContains(t, out, "aws s3 rm")
+			assert.Equal(t, []string{at}, e.keys(t, prior1637), "delete keeps only the chunk at its prior key:\n%s", out)
+		})
+	}
 
-	t.Run("a direct file before v0.31.0", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		files := map[string]string{"a.txt": "cargoship-test 1637 a\n", chunkShapedFile: "cargoship-test 1637 chunk-shaped\n"}
-		m, url := e.upload1637(t, files, "--force-direct-upload")
-		at := e.directBefore031(t, m, chunkShapedFile)
-		restoresAll(t, url, files)
+	// #2653: a full key, <prefix>/<path>, is outside every upload's root,
+	// where a planted manifest names any object it likes. The #2781 review,
+	// round 1: under the prefix "uploads", uploads/d/shard-0/… is in an
+	// upload root of the bucket root's tree, uploads/d/, whatever the
+	// segment, which may be another dataset's: delete keeps it, flag or
+	// not, refuses nothing over it, and lists it as Not deleted. A full key
+	// in no upload root refuses the delete, and goes with consent, as
+	// TestDelete_RefusesAManifestNamingObjectsOutsideItsRoots pins.
+	for _, args := range [][]string{nil, {"--allow-outside-objects"}} {
+		t.Run(fmt.Sprintf("a direct file before v0.31.0 %v", args), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			files := map[string]string{"a.txt": "cargoship-test 1637 a\n", chunkShapedFile: "cargoship-test 1637 chunk-shaped\n"}
+			m, url := e.upload1637(t, files, "--force-direct-upload")
+			at := e.directBefore031(t, m, chunkShapedFile)
+			restoresAll(t, url, files)
 
-		// #2653: a full key, <prefix>/<path>, is outside every upload's
-		// root, where a planted manifest names any object it likes, so
-		// delete refuses, naming it, and deletes it with consent.
-		before := e.keys(t, prior1637)
-		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
-		require.Error(t, err, out)
-		assert.Equal(t, ExitError, ExitCode(err))
-		assert.ErrorContains(t, err, "- s3://"+e.bucket+"/"+at)
-		assert.Equal(t, before, e.keys(t, prior1637), "nothing deleted")
-		out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
-		require.NoError(t, err, out)
-		assert.Empty(t, e.keys(t, prior1637), "delete left %s behind:\n%s", at, out)
-	})
+			out, err := runOut(t, NewDeleteCmd(), append([]string{url, "--region", testRegion, "--yes"}, args...)...)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Not deleted:")
+			assert.Contains(t, out, "- s3://"+e.bucket+"/"+at+": in s3://"+e.bucket+"/uploads/d/, which may be")
+			assert.NotContains(t, out, "aws s3 rm")
+			assert.Equal(t, []string{at}, e.keys(t, prior1637), "delete keeps only the file in an upload root:\n%s", out)
+		})
+	}
 
 	t.Run("the same upload at the bucket root is kept", func(t *testing.T) {
 		e := newUploadEmulator(t)
@@ -483,16 +512,24 @@ func TestChunkKeys1637_DirectBefore031FullKeys(t *testing.T) {
 	require.NoError(t, err, out)
 
 	// #2653: the file at a full key outside every upload's root refuses
-	// the delete, which names it, and goes with consent.
+	// the delete, and goes with consent. The #2781 review, round 1: under
+	// the prefix "uploads", the chunk-shaped one, uploads/d/shard-0/…, is
+	// in an upload root of the bucket root's tree, uploads/d/, which may be
+	// another dataset's: delete keeps it, flag or not, and lists it. The
+	// other, in the root of the prefix's own tree that holds no manifest,
+	// refuses the delete while that root may be a run still storing.
 	before := e.keys(t, prior1637)
 	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 	require.Error(t, err, out)
-	assert.ErrorContains(t, err, "- s3://"+e.bucket+"/"+prior1637+"/"+chunkShapedFile)
+	assert.ErrorContains(t, err, "a run may still be storing that upload")
 	assert.Equal(t, before, e.keys(t, prior1637), "nothing deleted")
 	staleListing(t, nil) // the other's root, which holds no manifest, is quiet
 	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-outside-objects")
 	require.NoError(t, err, out)
-	assert.Empty(t, e.keys(t, prior1637), "delete left part of %v behind:\n%s", full, out)
+	kept := prior1637 + "/" + chunkShapedFile
+	assert.Contains(t, out, "- s3://"+e.bucket+"/"+kept+": in s3://"+e.bucket+"/uploads/d/, which may be")
+	assert.Equal(t, []string{kept}, e.keys(t, prior1637), "delete leaves only the file in an upload root of %v:\n%s",
+		full, out)
 }
 
 // copyToRoot copies every object of upload id under the prefix prior1637 to
@@ -542,11 +579,24 @@ func TestChunkKeys1637_PruneKeepsAnotherUploadsObjects(t *testing.T) {
 	require.NoError(t, err)
 	base := "s3://" + e.bucket + "/" + prior1637
 
-	out, err := runOut(t, NewDatasetCmd(), "prune", base, "--dataset-id", ds, "--keep-last", "1",
-		"--force", "--region", testRegion)
-	require.NoError(t, err, out)
-	assert.ElementsMatch(t, copies, e.keys(t, "uploads/"+v1.UploadID), "prune must leave the bucket root's copy alone:\n%s", out)
-	assert.Contains(t, out, "may be another upload's", "prune says what it kept")
+	// #2769: the prior key is outside the pruned version's roots, in the
+	// root of the copy at the bucket root, whose manifest is stored there:
+	// another upload's, which prune never deletes. The #2769 review, round
+	// 7, finding 3: so it refuses no prune over it either, as v0.54.0
+	// refused none, and lists it as Not deleted, flag or not.
+	for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
+		out, err := runOut(t, NewDatasetCmd(), append([]string{"prune", base, "--dataset-id", ds, "--keep-last", "1",
+			"--region", testRegion}, args...)...)
+		require.NoError(t, err, "%v:\n%s", args, out)
+		assert.Contains(t, out, "Not deleted: ", "%v: prune says what it kept", args)
+		assert.Contains(t, out, "of another upload whose manifest is stored there", "%v", args)
+		// The #2769 review, round 8, finding 1: a kept object's line names
+		// it and its root, and gives no command that deletes it.
+		assert.NotContains(t, out, "aws s3 rm", "%v", args)
+		assert.Contains(t, out, "may have been planted by anyone who may write under the prefix", "%v", args)
+		assert.ElementsMatch(t, copies, e.keys(t, "uploads/"+v1.UploadID), "%v: prune must leave the bucket root's "+
+			"copy alone:\n%s", args, out)
+	}
 	restoresAll(t, base, want, "--dataset-id", ds)
 }
 
@@ -564,15 +614,27 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 		// atPrior is whether that key is the object's prior key, which the
 		// prune's summary counts, rather than its key.
 		atPrior bool
-		// refused is whether prune refuses, in a dry run too, with nothing
+		// refused is what prune refuses with, in a dry run too, with nothing
 		// changed, unless --allow-outside-objects: #2662, a direct file
 		// before v0.31.0 is at <prefix>/<path>, outside every upload's root,
 		// where a manifest planted under the prefix can name any object.
-		refused bool
+		// "" when prune doesn't refuse.
+		refused string
+		// byHand is set when no flag deletes the object, as one in an upload
+		// root: under the prefix "uploads", a balanced chunk's prior key is
+		// in the bucket root's uploads/<id>/, which the operator removes by
+		// hand once checked (the #2769 review, round 4), as is any key with
+		// uploads/<segment>/ in it (round 5, finding 2). Prune refuses no
+		// prune over one, flag or not, and lists it as Not deleted (round 7,
+		// finding 3).
+		byHand bool
+		// prefix is the dataset's, prior1637 when "".
+		prefix string
 	}{
 		{
 			name:    "a chunk balance wrote",
 			atPrior: true,
+			byHand:  true,
 			v1:      map[string]string{"a.bin": bigFile("v1 "+line, 6)},
 			v2:      map[string]string{"a.bin": bigFile("v2 "+line, 6), "b.bin": bigFile("b "+line, 6)},
 			prior: func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string {
@@ -582,7 +644,8 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 		},
 		{
 			name:    "a direct file before v0.31.0",
-			refused: true,
+			prefix:  "data2769d",
+			refused: "before v0.31.0",
 			v1:      map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v1\n"},
 			v2:      map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v2\n"},
 			prior: func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string {
@@ -590,12 +653,39 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 				return e.directBefore031(t, v1, chunkShapedFile)
 			},
 		},
+		{
+			name: "a direct file before v0.31.0 under the prefix uploads",
+			// Under the prefix "uploads", its key, uploads/d/shard-0/…, is
+			// in an upload root of the bucket root's tree too.
+			byHand: true,
+			v1:     map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v1\n"},
+			v2:     map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v2\n"},
+			prior: func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string {
+				require.Empty(t, v1.Chunks, "v1 must be a direct upload")
+				return e.directBefore031(t, v1, chunkShapedFile)
+			},
+		},
+		{
+			// The #2769 review, round 5, finding 2: under any prefix, a file
+			// under a source directory named uploads has uploads/<segment>/
+			// in its key, so it is in an upload root, which no flag deletes.
+			name:   "a direct file under a directory named uploads",
+			prefix: "data2769w",
+			byHand: true,
+			v1:     map[string]string{"keep.txt": "cargoship-test 2769 keep\n", "web/uploads/logo/x.png": "cargoship-test 2769 v1\n"},
+			v2:     map[string]string{"keep.txt": "cargoship-test 2769 keep\n", "web/uploads/logo/x.png": "cargoship-test 2769 v2\n"},
+			prior: func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string {
+				require.Empty(t, v1.Chunks, "v1 must be a direct upload")
+				return e.directBefore031(t, v1, "web/uploads/logo/x.png")
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			prefix := cmp.Or(tt.prefix, prior1637)
 			e := newUploadEmulator(t)
 			src := writeSourceTree(t, tt.v1)
-			require.NoError(t, e.sync(t, src, prior1637))
+			require.NoError(t, e.sync(t, src, prefix))
 			later := time.Now().Add(time.Minute)
 			for name, body := range tt.v2 {
 				if tt.v1[name] == body {
@@ -605,30 +695,30 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 				require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
 				require.NoError(t, os.Chtimes(p, later, later))
 			}
-			require.NoError(t, e.sync(t, src, prior1637))
+			require.NoError(t, e.sync(t, src, prefix))
 
-			vs := deletionTestVersions(t, e, prior1637)
+			vs := deletionTestVersions(t, e, prefix)
 			require.Len(t, vs, 2)
 			at := tt.prior(t, e, vs[0])
 			ds, err := manifest.DatasetIDOf(context.Background(), vs[0], nil)
 			require.NoError(t, err)
-			base := "s3://" + e.bucket + "/" + prior1637
+			base := "s3://" + e.bucket + "/" + prefix
 			restoresAll(t, base, tt.v2, "--dataset-id", ds)
-			if tt.refused {
-				before := e.keys(t, prior1637)
+			if tt.refused != "" {
+				before := e.keys(t, prefix)
 				for _, args := range [][]string{{"--dry-run"}, {"--force"}} {
 					out, err := runOut(t, NewDatasetCmd(), append([]string{"prune", base, "--dataset-id", ds,
 						"--keep-last", "1", "--region", testRegion}, args...)...)
 					require.Error(t, err, "%v:\n%s", args, out)
 					assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 					assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+at)
-					assert.ErrorContains(t, err, "before v0.31.0")
-					assert.Equal(t, before, e.keys(t, prior1637), "%v: nothing written or deleted", args)
+					assert.ErrorContains(t, err, tt.refused)
+					assert.Equal(t, before, e.keys(t, prefix), "%v: nothing written or deleted", args)
 				}
 				restoresAll(t, base, tt.v2, "--dataset-id", ds)
 			}
 			var allow []string
-			if tt.refused {
+			if tt.refused != "" {
 				allow = []string{"--allow-outside-objects"}
 			}
 
@@ -640,7 +730,13 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 			} else {
 				assert.NotContains(t, out, "earlier release's key")
 			}
-			if tt.refused {
+			switch {
+			case tt.byHand:
+				assert.Contains(t, out, "Not deleted: 1 object(s)", "the dry run names what no flag takes")
+				assert.Contains(t, out, "s3://"+e.bucket+"/"+at+" (")
+				assert.NotContains(t, out, "aws s3 rm")
+				assert.NotContains(t, out, "Outside: ")
+			case tt.refused != "":
 				assert.Contains(t, out, "Outside: 1 object(s)", "the dry run names what the flag takes")
 				assert.Contains(t, out, "s3://"+e.bucket+"/"+at)
 			}
@@ -648,7 +744,11 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 			out, err = runOut(t, NewDatasetCmd(), append([]string{"prune", base, "--dataset-id", ds, "--keep-last", "1",
 				"--force", "--region", testRegion}, allow...)...)
 			require.NoError(t, err, out)
-			assert.NotContains(t, e.keys(t, prior1637), at, "prune left the pruned version's object behind:\n%s", out)
+			if tt.byHand {
+				assert.Contains(t, e.keys(t, prefix), at, "no flag deletes it:\n%s", out)
+			} else {
+				assert.NotContains(t, e.keys(t, prefix), at, "prune left the pruned version's object behind:\n%s", out)
+			}
 			restoresAll(t, base, tt.v2, "--dataset-id", ds)
 		})
 	}
@@ -712,6 +812,12 @@ func TestChunkKeys1637_RestorePreflightTriesEveryLocation(t *testing.T) {
 // TestChunkKeys1637_TagExistingFindsPriorLocations: lifecycle tag-existing
 // tagged each object at its current key only, so it failed on an object a
 // writer before #1637 stored where that resolution named it.
+//
+// #2770: such a key is outside the upload's root, where a planted manifest
+// places any object, so tag-existing keeps it untagged, and exits 1. The
+// #2777 review, round 3: under the prefix "uploads" it is in an upload's
+// root of the bucket root's tree, which no flag tags. Round 8: so it is
+// named, and fails nothing, as no flag changes what is done with it.
 func TestChunkKeys1637_TagExistingFindsPriorLocations(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -732,9 +838,20 @@ func TestChunkKeys1637_TagExistingFindsPriorLocations(t *testing.T) {
 			m, _ := e.upload1637(t, tt.files, tt.args...)
 			at := tt.prior(t, e, m)
 
-			out, err := e.tagExisting(t, prior1637)
-			require.NoError(t, err, out)
-			assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, at)[lifecycle.ChunkTagKey], "%s must be tagged:\n%s", at, out)
+			// #2777 review, round 3: in the upload-shaped root of the
+			// prefix's parent, the bucket root's uploads/<id>/, it can't be
+			// told from another upload's, so no flag tags it: it is left
+			// untransitioned, for the operator to tag by hand once checked.
+			for _, args := range [][]string{nil, {"--allow-outside-objects"}} {
+				out, err := e.tagExisting(t, prior1637, args...)
+				require.NoError(t, err, "%v:\n%s", args, out)
+				assert.Contains(t, out, "kept:", "%v", args)
+				assert.Contains(t, out, "    s3://"+e.bucket+"/"+at+", ", "%v: it is named", args)
+				assert.Contains(t, out, "a genuine chunk a balance --execute before #1637 stored, or file a direct "+
+					"upload before v0.31.0 stored", "%v", args)
+				assert.Contains(t, out, "tagged by hand once checked", "%v", args)
+				assert.Empty(t, e.tags(t, at)[lifecycle.ChunkTagKey], "%v: %s must not be tagged", args, at)
+			}
 		})
 	}
 }
@@ -751,9 +868,19 @@ func TestChunkKeys1637_TagExistingKeepsOffAnotherUploadsObject(t *testing.T) {
 	copies := e.copyToRoot(t, m.UploadID)
 	e.deleteKeys(t, chunkKeysOf(e.keys(t, prior1637+"/uploads/"+m.UploadID))...)
 
-	out, _ := e.tagExisting(t, prior1637)
-	for _, k := range chunkKeysOf(copies) {
-		assert.Empty(t, e.tags(t, k)[lifecycle.ChunkTagKey], "%s is the copy's, and must not be tagged:\n%s", k, out)
+	// #2770: outside the upload's root, in another upload's, so kept
+	// untagged, and never tagged with the flag either. The #2777 review,
+	// round 8: named, it fails nothing, as no flag changes it.
+	out, err := e.tagExisting(t, prior1637)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "kept:")
+	assert.Contains(t, out, "the root of an upload in another dataset's uploads/ tree")
+	assert.Contains(t, out, "it may be that upload's")
+	for _, args := range [][]string{nil, {"--allow-outside-objects"}} {
+		out, _ = e.tagExisting(t, prior1637, args...)
+		for _, k := range chunkKeysOf(copies) {
+			assert.Empty(t, e.tags(t, k)[lifecycle.ChunkTagKey], "%v: %s is the copy's, and must not be tagged:\n%s", args, k, out)
+		}
 	}
-	assert.Contains(t, out, "may be another upload's", "tag-existing says why it didn't tag it")
+	assert.Contains(t, out, "it may be that upload's", "tag-existing says why it didn't tag it")
 }
