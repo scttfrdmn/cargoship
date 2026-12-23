@@ -3,8 +3,10 @@
 package cmd
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -243,14 +245,16 @@ func TestBalance_RefusesToMoveChunksOutOfAKey(t *testing.T) {
 	require.NoError(t, err, out)
 	ms := e.manifestsUnder(t, prefix)
 	require.Len(t, ms, 1)
+	// #2784: the guard judges the upload by the first chunks its manifest
+	// names, which are in the order their uploads completed, and that isn't
+	// fixed: in CI the chunk balance moves files out of finished third, and
+	// was among them. So the chunks it moves files out of are put last, as
+	// an upload whose small files finish last stores them.
+	e.putChunksLast2784(t, prefix, ms[0].UploadID, balanceSources2784(ctx, t, ms[0]))
+	ms = e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 1)
 	m := ms[0]
-	plan, err := pipeline.RebalanceShards(ctx, m, &pipeline.RebalanceConfig{ImbalanceThreshold: 1.01, DryRun: true})
-	require.NoError(t, err)
-	require.NotNil(t, plan.Plan, "the test needs a balance that moves files")
-	var sources []string
-	for _, mv := range plan.Plan.Moves {
-		sources = append(sources, mv.File.S3Key)
-	}
+	sources := balanceSources2784(ctx, t, m)
 	// The first three chunks, which the guard judges the upload by, stay
 	// outside KMS; a later one balance moves files out of goes under a key.
 	at := slices.IndexFunc(m.Chunks, func(c manifest.ChunkEntry) bool { return slices.Contains(sources, c.S3Key) })
@@ -290,4 +294,46 @@ func TestBalance_RefusesToMoveChunksOutOfAKey(t *testing.T) {
 	alg, under := e.chunkSSE2641(t, chunk)
 	assert.Equal(t, "aws:kms", alg)
 	assert.Equal(t, key, under, "the chunk is still under the key")
+}
+
+// balanceSources2784 returns the keys of the chunks a balance of m at a
+// threshold of 1.01 moves files out of.
+func balanceSources2784(ctx context.Context, t *testing.T, m *manifest.Manifest) []string {
+	t.Helper()
+	plan, err := pipeline.RebalanceShards(ctx, m, &pipeline.RebalanceConfig{ImbalanceThreshold: 1.01, DryRun: true})
+	require.NoError(t, err)
+	require.NotNil(t, plan.Plan, "the test needs a balance that moves files")
+	var sources []string
+	for _, mv := range plan.Plan.Moves {
+		sources = append(sources, mv.File.S3Key)
+	}
+	return sources
+}
+
+// putChunksLast2784 stores the manifest of upload id under prefix again with
+// the chunks whose keys are in last after the others, each in the order it
+// had (#2784). Its numbers are kept as they are written (json.Number).
+func (e *uploadEmulator) putChunksLast2784(t *testing.T, prefix, id string, last []string) {
+	t.Helper()
+	obj, err := e.s3.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(prefix + "/uploads/" + id + "/" + manifest.ManifestFileNameGZ)})
+	require.NoError(t, err)
+	defer func() { _ = obj.Body.Close() }()
+	zr, err := gzip.NewReader(obj.Body)
+	require.NoError(t, err)
+	dec := json.NewDecoder(zr)
+	dec.UseNumber()
+	var raw map[string]any
+	require.NoError(t, dec.Decode(&raw))
+	chunks, ok := raw["chunks"].([]any)
+	require.True(t, ok, "the manifest names its chunks")
+	isLast := func(c any) bool {
+		key, _ := c.(map[string]any)["s3_key"].(string)
+		return slices.Contains(last, key)
+	}
+	moved := append(slices.DeleteFunc(slices.Clone(chunks), isLast),
+		slices.DeleteFunc(slices.Clone(chunks), func(c any) bool { return !isLast(c) })...)
+	require.Len(t, moved, len(chunks))
+	raw["chunks"] = moved
+	e.putRawManifest(t, prefix, id, raw)
 }
