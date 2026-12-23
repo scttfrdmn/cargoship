@@ -491,10 +491,11 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	// in a dry run too. Round 9: so is a read of how it is stored.
 	var untrusted error
 	var trusted bool
+	var guard *manifest.ManifestStorageGuard
 	var unread *balanceChainUnread
 	if balanceExecute || balanceDryRun || balanceRepair {
-		if trusted, untrusted = judgeBalanceChain(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, bucket, prefix, m, src,
-			balanceTrust, balanceTrustKeys, balanceRepair); untrusted != nil &&
+		if trusted, guard, untrusted = judgeBalanceChain(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, bucket, prefix, m,
+			src, balanceTrust, balanceTrustKeys, balanceRepair); untrusted != nil &&
 			(balanceExecute || errors.As(untrusted, &unread)) {
 			sayRefused(relocated)
 			return untrusted
@@ -518,6 +519,18 @@ func runBalance(cmd *cobra.Command, args []string) error {
 			unstorable = err
 		default:
 			store, storedAs = []manifest.WriteOption{manifest.StoredUnder(asRead)}, &asRead
+		}
+	}
+	// #2654: and a repair of a chain let through with no flag is stored as
+	// its data, or its manifest object, is found stored, not under a key only
+	// the manifest's content records (repairStoredUnder).
+	if balanceRepair && balanceExecute && !trusted && guard != nil {
+		sse, err := repairStoredUnder(ctx, guard, s3Client, bucket, m, src)
+		if err != nil {
+			return err
+		}
+		if sse != nil {
+			store = []manifest.WriteOption{manifest.StoredUnder(*sse)}
 		}
 	}
 
@@ -646,38 +659,85 @@ func runBalance(cmd *cobra.Command, args []string) error {
 // under the bucket's default KMS key, --execute was refused. --repair
 // --execute stores the repair as the manifest was stored, and writes no
 // data, so it is refused for neither.
+//
+// g is the guard that judged the chain, for how a run stores what it writes
+// (repairStoredUnder, #2654); nil when err isn't.
 func judgeBalanceChain(ctx context.Context, warn io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket,
 	prefix string, m *manifest.Manifest, src manifest.ManifestSource, trust bool, trustKeys []string,
-	repair bool) (trusted bool, err error) {
+	repair bool) (trusted bool, g *manifest.ManifestStorageGuard, err error) {
 	j := newChainJudge(s3Client, kmsClient, bucket, prefix, trust, trustKeys)
 	srcs := map[string]manifest.ManifestSource{m.UploadID: src}
 	chain, err := j.resolve(ctx, m, srcs, nil)
 	if err != nil && chainReadFailed(err) {
-		return false, &balanceChainUnread{err: fmt.Errorf("unable to balance %s, so nothing was changed: a read of "+
+		return false, nil, &balanceChainUnread{err: fmt.Errorf("unable to balance %s, so nothing was changed: a read of "+
 			"its version chain, which balance judges as a read does before it writes, failed: %w", m.UploadID, err)}
 	}
 	if err != nil {
-		return false, fmt.Errorf("refusing to balance %s, so nothing was changed: its version chain, which balance "+
+		return false, nil, fmt.Errorf("refusing to balance %s, so nothing was changed: its version chain, which balance "+
 			"judges as a read does before it writes, can't be read: %w. No flag gets past this: store that "+
 			"version's manifest again where it was, or write a full version of the dataset (sync --force), which "+
 			"builds on none, and balance that", m.UploadID, err)
 	}
-	g, err := j.judge(ctx, warn, chain, srcs, balanceReads)
+	g, err = j.judge(ctx, warn, chain, srcs, balanceReads)
 	if guardReadFailed(err) {
-		return false, &balanceChainUnread{err: fmt.Errorf("unable to balance %s, so nothing was changed: a read of "+
+		return false, nil, &balanceChainUnread{err: fmt.Errorf("unable to balance %s, so nothing was changed: a read of "+
 			"how its version chain is stored, which balance judges as a read does before it writes, failed: %w",
 			m.UploadID, err)}
 	}
 	if err != nil {
-		return false, fmt.Errorf("refusing to balance %s, so nothing was changed: its version chain isn't one a read "+
+		return false, nil, fmt.Errorf("refusing to balance %s, so nothing was changed: its version chain isn't one a read "+
 			"trusts, and balance would rewrite the files it names into new chunks, delete the chunks it vacates, and "+
 			"store its manifest again, on its word: %w", m.UploadID, err)
 	}
 	plaintext, keys := g.TrustUsed()
 	if !plaintext || repair {
-		return plaintext || keys, nil
+		return plaintext || keys, g, nil
 	}
-	return true, balanceKMSRefusal(ctx, g, bucket, m)
+	return true, g, balanceKMSRefusal(ctx, g, bucket, m)
+}
+
+// repairStoredUnder returns how balance --repair --execute stores the
+// repair of m, read as src from bucket, of a chain g judged and let through
+// with no trust flag, when that isn't as the manifest's content records:
+// nil when the content records no KMS key for the data, which leaves the
+// repair stored as the bucket stores objects by default, as before, and when
+// it records the one the evidence shows (#2654). The evidence is how the
+// data the chain's newest version decides is found stored (DataKey), and,
+// with none of it found under a KMS key, how the manifest object is: the key
+// the content records shows only that whoever wrote that manifest chose it,
+// and the guard judges the chain by where its data is found. The repair of
+// a manifest stored under the data's key, recording another, was stored under
+// that one with the operator's credentials, so every read after took it as
+// written by someone who may use the key. A sealed manifest's key is its
+// envelope's, and its repair is stored as before.
+func repairStoredUnder(ctx context.Context, g *manifest.ManifestStorageGuard, s3Client s3.HeadObjectAPIClient,
+	bucket string, m *manifest.Manifest, src manifest.ManifestSource) (*manifest.StoredSSE, error) {
+	if m.Encryption == nil || m.Encryption.DataKMSKeyID == "" || m.Encryption.ManifestEncrypted {
+		return nil, nil
+	}
+	key := src.Key
+	if object, enc, err := g.DataKey(ctx); err == nil && object != "" && enc.KMS() {
+		key = object
+	}
+	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err != nil {
+		return nil, fmt.Errorf("unable to repair %s, so nothing was changed: its manifest records the KMS key %s for its "+
+			"data, which balance --repair stores the repair under only when its data, or its manifest object, is "+
+			"found stored under it, and a HEAD of s3://%s/%s, to tell how that is stored, failed: %w", m.UploadID,
+			m.Encryption.DataKMSKeyID, bucket, key, err)
+	}
+	if key == src.Key && src.ETag != "" && aws.ToString(head.ETag) != src.ETag {
+		return nil, fmt.Errorf("refusing to repair %s, so nothing was changed: another command stored its manifest "+
+			"s3://%s/%s again since balance read it; run balance --repair again", m.UploadID, bucket, src.Key)
+	}
+	sse := manifest.StoredSSEOf(head)
+	if sse.KMS() && manifest.SameStoredKey(sse.KMSKeyID, m.Encryption.DataKMSKeyID) {
+		return nil, nil
+	}
+	if head.ServerSideEncryption == types.ServerSideEncryptionAes256 {
+		sse.Algorithm = types.ServerSideEncryptionAes256
+	}
+	return &sse, nil
 }
 
 // balanceChainUnread is judgeBalanceChain's error for a read of the version
