@@ -222,7 +222,8 @@ up. The Not deleted line of such an object names its key and the root it is
 in, and gives no command that deletes it: a version that names another
 upload's objects may have been planted by anyone who may write under the
 prefix, so check who wrote the versions that name one before you remove it
-by hand. Any key with uploads/&lt;segment&gt;/ in it, whatever the segment, is in
+by hand. The prune still exits 0, and says so on stderr too, as a warning
+that names the first such object (#2795). Any key with uploads/&lt;segment&gt;/ in it, whatever the segment, is in
 such a root, so prune deletes no such object outside the prefix's own
 uploads/ trees: a direct upload's file under a source directory named
 uploads (&lt;prefix&gt;/web/uploads/logo/x.png), and, under the prefix "uploads",
