@@ -1338,10 +1338,24 @@ someone who may write under `x//y`:
   manifest of their own, so the checksum binds a merged file only against someone
   who can read neither. A file's location binds it then, as it binds every file
   whose entry records no SHA-256.
-- **What to grant.** Deny `s3:PutObject` on the prefix's other spellings (`x//y/*`,
-  `x/./y/*`, and any other that `path.Join` cleans to `x/y`) to anyone who isn't
-  allowed to read `x/y`. Then no manifest under those spellings can be written by
-  someone the files under `x/y` aren't already readable by.
+- **What to grant: an allow-list.** Grant `s3:PutObject` under the dataset's prefix
+  only on its canonical spelling, `x/y/*`, and only to those who may read `x/y`, with
+  no broader `s3:PutObject` grant in the bucket. The spellings that `path.Join`
+  cleans to `x/y` have no end (`x//y`, `x///y`, `x/./y`, `x/../x/y`, `./x/y`, and
+  each with a leading slash, as a release before v0.44.0 recorded `s3://b//x//y`), so
+  no list of them to deny is complete. With the allow-list, whoever can write a
+  manifest under any spelling of `x/y` may already read `x/y`.
+- **Where a deny is used instead,** as on top of a broader grant, deny `s3:PutObject`
+  in the bucket policy on patterns that cover the shapes, not the spellings: `x//*`
+  and `x/*//*` (an empty segment), `*/./*` and `*/../*` (a `.` or `..` segment),
+  `./*`, `../*` and `/*` (one at the start). In IAM a `*` matches across `/`. A deny
+  doesn't remove a manifest already stored under such a spelling: list the bucket for
+  keys with `//`, `/./` or `/../` in them, or that start with `/`, `./` or `../`. In an
+  identity policy it binds only the principals that carry it. It refuses every
+  write of those shapes, your own tools' included. The patterns starting with `x`
+  cover only that dataset, so each dataset needs its own, and a shape they don't
+  list isn't covered. So a deny gives the guarantee above only for the shapes
+  its patterns cover, and only for the principals it binds.
 
 ## What each credential can do
 

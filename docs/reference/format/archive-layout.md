@@ -228,10 +228,13 @@ them while that upload's manifest is in its root
 What no reader can tell apart: a manifest planted under `x//y` that claims an
 upload's ID, as above; and a manifest written by someone who can read a
 compacted version's manifest, which can record the SHA-256 of the files it
-merged. To close both, deny `s3:PutObject` on the prefix's other spellings
-(`x//y/*`, `x/./y/*`, and any other that cleans to `x/y`) to anyone not
-allowed to read `x/y`: then whoever can write such a manifest can already read
-those files. See [Security model](/project/security#prefixes-that-path-join-cleans).
+merged. To close both, allow-list writes: grant `s3:PutObject` under the
+dataset's prefix only on its canonical spelling, `x/y/*`, and only to those who
+may read `x/y`. Then whoever can write such a manifest can already read those
+files. Denying the other spellings can't name them all, since those that clean
+to `x/y` have no end (`x//y`, `x///y`, `x/./y`, `x/../x/y`, `./x/y`, …). For
+deny patterns that cover their shapes, and what those don't cover, see
+[Security model](/project/security#prefixes-that-path-join-cleans).
 
 Delete, prune and lifecycle never remove or tag a merged file read under the
 cleaned prefix,
