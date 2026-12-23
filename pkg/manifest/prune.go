@@ -136,7 +136,11 @@ func mixedModes(chain []*Manifest) (a, b *Manifest) {
 //
 // The versions alsoKeep names, by upload ID, are kept too, wherever they
 // rank (#1858 review round 3): prune keeps those that the backup of a
-// compaction that may still be undone builds on.
+// compaction that may still be undone builds on. They are kept as they are,
+// never compacted, so each must build on a version the plan keeps, or on
+// none: prune pins a backup's whole chain (backupChains), and a plan that
+// would keep one chained to a version it prunes, and so to a manifest the
+// prune deletes, is refused (#2707).
 func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFetcher, alsoKeep ...string) (*PrunePlan, error) {
 	if n < 1 {
 		return nil, fmt.Errorf("keep-last must be >= 1")
@@ -160,11 +164,25 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		}
 	}
 
+	// #2707: a pinned version is kept as it is, so its parent must be kept.
+	pruned := map[string]bool{}
+	for _, m := range plan.Prune {
+		pruned[m.UploadID] = true
+	}
+	for _, k := range plan.Keep[n:] {
+		if pruned[k.PreviousManifestID] {
+			return nil, fmt.Errorf("version %d (upload %s), kept for a backup, builds on upload %s, which keep-last %d "+
+				"prunes: it would be left chained to a deleted manifest; keep the versions it builds on too",
+				k.VersionOrdinal, k.UploadID, k.PreviousManifestID, n)
+		}
+	}
+
 	// A kept version whose parent is pruned chains through pruned ancestors →
 	// compact it so it no longer depends on a pruned manifest. A kept version
 	// whose parent is kept needs nothing: its chain reaches a compacted or root
-	// version before it reaches a pruned one.
-	compact, mixed, err := compactions(ctx, sorted, n, fetch)
+	// version before it reaches a pruned one. #2707: a version alsoKeep pins is
+	// kept, so the one that builds on it needs nothing either.
+	compact, mixed, err := compactions(ctx, sorted[:n], plan.Prune, fetch)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +239,7 @@ func KeepLastOf(ctx context.Context, members []*Manifest, target *Manifest, fetc
 	if sorted[n] != target {
 		return 0
 	}
-	if _, mixed, err := compactions(ctx, sorted, n, fetch); err != nil || mixed != nil {
+	if _, mixed, err := compactions(ctx, sorted[:n], sorted[n:], fetch); err != nil || mixed != nil {
 		return 0
 	}
 	for _, k := range sorted[:n] {
@@ -255,7 +273,7 @@ func keepLastThatPlans(ctx context.Context, sorted []*Manifest, m int, fetch Cha
 	if m < 1 || m >= len(sorted) {
 		return false
 	}
-	_, mixed, err := compactions(ctx, sorted, m, fetch)
+	_, mixed, err := compactions(ctx, sorted[:m], sorted[m:], fetch)
 	return err == nil && mixed == nil
 }
 
@@ -277,20 +295,22 @@ type mixedCompaction struct {
 	k, full, a, b *Manifest
 }
 
-// compactions returns the versions a prune that keeps the newest n of sorted
-// (newest first, n < len(sorted)) compacts: each kept version whose parent
-// it prunes, which chains through pruned ancestors. The first of them whose
+// compactions returns the versions of kept, the newest a prune keeps (newest
+// first), that a prune that prunes prune compacts: each whose parent it
+// prunes, which chains through pruned ancestors. The first of them whose
 // chain back to its full version mixes modes (#1817), which compaction can't
 // merge, is returned as mixed. A kept version whose parent is kept needs
 // nothing: its chain reaches a compacted or root version before it reaches a
-// pruned one.
-func compactions(ctx context.Context, sorted []*Manifest, n int, fetch ChainFetcher) ([]string, *mixedCompaction, error) {
-	pruned := make(map[string]bool, len(sorted)-n)
-	for _, m := range sorted[n:] {
+// pruned one. #2707: the pruned versions are prune, not every version past
+// kept, which PlanKeepLast may keep too (alsoKeep): a version that builds on
+// one was compacted for nothing.
+func compactions(ctx context.Context, kept, prune []*Manifest, fetch ChainFetcher) ([]string, *mixedCompaction, error) {
+	pruned := make(map[string]bool, len(prune))
+	for _, m := range prune {
 		pruned[m.UploadID] = true
 	}
 	var ids []string
-	for _, k := range sorted[:n] {
+	for _, k := range kept {
 		if k.PreviousManifestID == "" || !pruned[k.PreviousManifestID] {
 			continue
 		}
