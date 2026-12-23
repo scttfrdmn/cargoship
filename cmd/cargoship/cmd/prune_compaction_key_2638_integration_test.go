@@ -92,7 +92,8 @@ func TestPrune_RefusesToCompactAChainAcrossAKeyChangeItWouldVouchForNoneOf(t *te
 // the refusal above leaves: a version that stored data of its own under the
 // new key, as a sync after a change of key does, vouches for the data it
 // names under the old one once compacted under the new, as a read judges it.
-// So prune compacts it, and the dataset reads with no flag.
+// So prune compacts it, given the new key once, which the chain's base
+// doesn't show (#2752), and the dataset reads with no flag.
 func TestPrune_CompactsAChainAcrossAKeyChangeWhoseVersionHoldsData(t *testing.T) {
 	e := newUploadEmulator(t)
 	k1, k2 := e.newKey(t), e.newKey(t)
@@ -100,7 +101,7 @@ func TestPrune_CompactsAChainAcrossAKeyChangeWhoseVersionHoldsData(t *testing.T)
 	_, dataset := e.rotatedDataset2638(t, prefix, k1, k2)
 	vs := deletionTestVersions(t, e, prefix)
 
-	out, err := e.prune2614(t, prefix, dataset)
+	out, err := e.prune2614(t, prefix, dataset, "--kms-key-id", k2)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "Compacted upload")
 	assert.Equal(t, k2, e.manifestSSEKey(t, prefix, vs[1].UploadID), "under the key of the data it holds")
@@ -194,7 +195,8 @@ func TestPrune_UndoesACompactionAsTheVersionWasStored(t *testing.T) {
 // superseded, which the compaction doesn't name and prune deletes: v1's
 // under K1, after v2 stored every file again under K2, and v3 deleted one.
 // The prune was refused, exit 1, for a change of key the compaction names
-// nothing of. It is compacted under K2 now, and the dataset reads.
+// nothing of. It is compacted under K2 now, given once, as the chain's
+// base, under K1, doesn't show it (#2752), and the dataset reads.
 func TestPrune_CompactsByTheKeyOfWhatItNames(t *testing.T) {
 	e := newUploadEmulator(t)
 	k1, k2 := e.newKey(t), e.newKey(t)
@@ -214,7 +216,7 @@ func TestPrune_CompactsByTheKeyOfWhatItNames(t *testing.T) {
 	require.Empty(t, vs[2].Files, "a deletion-only version")
 	require.Len(t, vs[1].Files, 3, "a version that stored every file again")
 
-	out, err := e.prune2614(t, prefix, vs[0].DatasetID)
+	out, err := e.prune2614(t, prefix, vs[0].DatasetID, "--kms-key-id", k2)
 	t.Log(out)
 	require.NoError(t, err, "the compaction names nothing under K1:\n%s", out)
 	require.Contains(t, out, "Compacted upload")

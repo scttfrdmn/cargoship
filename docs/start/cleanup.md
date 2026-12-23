@@ -119,7 +119,22 @@ first: the upload's manifest under the prefix is what names those files, and onc
 scuttle deletes it, nothing does. The same goes for what a v0.52.0 resume of such
 an upload kept there, the copies of its files and the objects its sweep keeps: with
 a budget store, the upload's entry stays open on them
-([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)).
+([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). Since v0.55.0 every
+object left in that root counts on the upload's entry, in `files/` or not, whatever
+manifest is there or the upload's manifest records, since an object's name is no
+proof of whose it is ([#2799](https://github.com/scttfrdmn/cargoship/issues/2799)).
+Before, a root that held an object named like a manifest of the upload stored at
+`x/y` was taken for that upload's and left out, and the files the v0.31.0 – v0.43.x
+layout stored directly in the root, outside `files/`, counted as nothing left, so the
+scuttle closed the entry whole while they stayed billed. Such a root is named now
+with no command that deletes it, as its objects may be the other upload's, and the
+entry stays open on them until they are gone, which errs high where they are another
+upload's. If they are a copy of the upload, `cargoship budget reconcile --location
+s3://b/x/y --apply` finds it there, keeps the entry open, and names the run with
+`--adopt` that closes it and opens one for the copy, as S3 bills a move. Where an open
+entry of the upload at `s3://b/x/y` counts the copy already, as one `--adopt` opened
+there does, both entries bill it until that reconcile closes the swept upload's entry
+as `gone`, or until you close it by hand with `cargoship budget entry close`.
 
 A release before v0.44.0 kept the slash after the bucket. It stored an upload to
 `s3://b//p` under `/p/uploads/<id>/`, its sync of `s3://b//p/` under

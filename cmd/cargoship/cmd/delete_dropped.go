@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -28,6 +31,10 @@ type deleteDrops struct {
 	// keepLast is the --keep-last of a dataset prune that removes this
 	// version alone, or 0 when none does.
 	keepLast int
+	// pinsUnread is why the backups beside the dataset's versions, which
+	// say whether that prune keeps this version (#2802), couldn't be read,
+	// or nil: then no prune is named, and the refusal says why.
+	pinsUnread error
 	// unreadable is the upload whose manifest couldn't be read that the
 	// version's chain runs through (--allow-unreadable), so what it drops
 	// can't be told (#1891 review round 2), or "".
@@ -43,6 +50,24 @@ type deleteDrops struct {
 // through, whose manifest couldn't be read.
 type unreadKept struct {
 	uploadID, through string
+}
+
+// backupPinsOf reads, by upload ID, the versions among g's final manifests
+// that a pending backup beside any of from, versions of a dataset, builds
+// on (backupChains): those a dataset prune keeps for a compaction that may
+// still be undone (#2802).
+type backupPinsOf func(ctx context.Context, g *deleteGuard, from []*manifest.Manifest) (map[string]backupPin, error)
+
+// deletePins is the backupPinsOf of a delete under prefix in bucket, or nil
+// when allow (--allow-dropping-files): only the refusal that flag lifts
+// names a prune (deleteDrops.refusal).
+func deletePins(s3Client *s3.Client, bucket, prefix string, allow bool) backupPinsOf {
+	if allow {
+		return nil
+	}
+	return func(ctx context.Context, g *deleteGuard, from []*manifest.Manifest) (map[string]backupPin, error) {
+		return backupChains(ctx, s3Client, bucket, prefix, from, byUploadID(g.finals), g.sources, nil)
+	}
 }
 
 // planDeleteDrops plans the delete of m, stored as upload uploadID under
@@ -64,8 +89,16 @@ type unreadKept struct {
 // none a restore can read, and an entry that names an object the delete
 // removes keeps none (manifest.DroppedPathsByEntries). The plan reads each
 // version's entries once.
+//
+// #2802: the --keep-last its refusal names is of the prune that keeps the
+// versions a compaction's backup builds on, as dataset prune does
+// (manifest.KeepLastOf). None is named when a backup pins m, which such a
+// prune keeps. pinsOf reads them, only for a refusal that names one; nil
+// reads none. #2824 review round 1: when they can't be read, as S3 refuses
+// a read or a backup is in an archive storage class, none is named either,
+// and the refusal, which lists the files as before, says why.
 func planDeleteDrops(ctx context.Context, m *manifest.Manifest, uploadID string, g *deleteGuard, prefix string,
-	keys []string) (*deleteDrops, error) {
+	keys []string, pinsOf backupPinsOf) (*deleteDrops, error) {
 	fetch := inMemoryFetch(g.finals)
 	if _, err := manifest.ResolveChain(ctx, m, fetch); err != nil {
 		if id := unreadableAncestor(m, g); id != "" {
@@ -115,8 +148,18 @@ func planDeleteDrops(ctx context.Context, m *manifest.Manifest, uploadID string,
 			unread = append(unread, unreadKept{uploadID: v.UploadID, through: id})
 		}
 	}
-	return &deleteDrops{dataset: dataset, uploadID: uploadID, files: files, promised: plan.KeepsDeletedFiles(),
-		keepLast: manifest.KeepLastOf(ctx, members, m, fetch), unreadKept: unread}, nil
+	promised := plan.KeepsDeletedFiles()
+	keepLast := manifest.KeepLastOf(ctx, members, m, fetch)
+	var pinsUnread error
+	if keepLast > 0 && promised && pinsOf != nil {
+		if pins, err := pinsOf(ctx, g, keep); err != nil {
+			keepLast, pinsUnread = 0, err
+		} else {
+			keepLast = manifest.KeepLastOf(ctx, members, m, fetch, slices.Sorted(maps.Keys(pins))...)
+		}
+	}
+	return &deleteDrops{dataset: dataset, uploadID: uploadID, files: files, promised: promised,
+		keepLast: keepLast, pinsUnread: pinsUnread, unreadKept: unread}, nil
 }
 
 // unreadableAncestor returns the upload among g's unreadable manifests that
@@ -169,8 +212,8 @@ func removedBy(prefix string, keys []string) func(*manifest.Manifest, *manifest.
 // dropsBeforeThePrompt plans the delete's drops (planDeleteDrops) and says
 // on w what they are.
 func dropsBeforeThePrompt(ctx context.Context, w io.Writer, m *manifest.Manifest, uploadID string, g *deleteGuard,
-	prefix string, keys []string, allow bool) (*deleteDrops, error) {
-	d, err := planDeleteDrops(ctx, m, uploadID, g, prefix, keys)
+	prefix string, keys []string, allow bool, pinsOf backupPinsOf) (*deleteDrops, error) {
+	d, err := planDeleteDrops(ctx, m, uploadID, g, prefix, keys, pinsOf)
 	if err != nil {
 		return nil, err
 	}
@@ -185,8 +228,8 @@ func dropsBeforeThePrompt(ctx context.Context, w io.Writer, m *manifest.Manifest
 // found re-checking, and says on w what the delete drops when the plan
 // names a file before, the plan made before the prompt, didn't.
 func dropsAfterThePrompt(ctx context.Context, w io.Writer, m *manifest.Manifest, uploadID string, g *deleteGuard,
-	prefix string, keys []string, before *deleteDrops, pruneURL string, allow bool) error {
-	now, err := planDeleteDrops(ctx, m, uploadID, g, prefix, keys)
+	prefix string, keys []string, before *deleteDrops, pruneURL string, allow bool, pinsOf backupPinsOf) error {
+	now, err := planDeleteDrops(ctx, m, uploadID, g, prefix, keys, pinsOf)
 	if err != nil {
 		return err
 	}
@@ -260,6 +303,10 @@ func (d *deleteDrops) refusal(pruneURL string, allow bool) error {
 	if d.keepLast > 0 && printable(d.dataset) == d.dataset {
 		prune = fmt.Sprintf(", or prune it as the dataset's oldest version: cargoship dataset prune %s --dataset-id %s "+
 			"--keep-last %d --allow-dropping-files", shellArg(pruneURL), shellArg(d.dataset), d.keepLast)
+	}
+	if d.pinsUnread != nil {
+		prune = fmt.Sprintf(" (no dataset prune is named: the backups beside the dataset's versions, which say whether "+
+			"one removes this version alone, couldn't be read: %s)", terminalSafe(d.pinsUnread.Error()))
 	}
 	return fmt.Errorf("refusing to delete %s: every other version of its dataset (dataset ID %s) records that its sync "+
 		"doesn't track deletes (sync, or ghostship run, without --track-deletes), so a file deleted from the source stays "+

@@ -28,22 +28,18 @@ import (
 // aborted and the objects deleted.
 //
 // v2 builds on v1, whose first chunk a balance before #1637 stored at its
-// prior key, so delete checks whether another upload stores it there. v2's
-// manifest is set aside before the delete, so v1 has no dependent when
-// delete first looks, and it is put back at one of the re-check's requests:
-// its first listing of v1's multipart uploads (delete lists them once per
-// upload root before its prompt, and again after it), or its first look at
-// the prior key after that.
+// prior key. v2's manifest is set aside before the delete, so v1 has no
+// dependent when delete first looks, and it is put back at the re-check's
+// first listing of v1's multipart uploads (delete lists them once per upload
+// root before its prompt, and again after it). It was put back at the
+// re-check's first look at the prior key after that too, in the bucket
+// root's uploads/<id>/: #2781 keeps every object at a prior key in an
+// upload root other than the upload's own at the plan, so the re-check asks
+// no root about one, and the multipart re-listing is the last of the
+// upload's own re-checks.
 func TestDelete_ADependentWrittenDuringItsLastListingsIsRefused(t *testing.T) {
 	isUploadsListing := func(r *http.Request) bool {
 		return r.Method == http.MethodGet && r.URL.Query().Has("uploads")
-	}
-	// StoredUploads' look for a manifest object in a root, which since #2169
-	// lists the root's manifest.… names with a "/" delimiter, not one key.
-	isPriorKeyLook := func(r *http.Request) bool {
-		q := r.URL.Query()
-		return r.Method == http.MethodGet && q.Get("list-type") == "2" && q.Get("delimiter") == "/" &&
-			strings.HasSuffix(q.Get("prefix"), "/manifest.")
 	}
 	for _, c := range []struct {
 		name string
@@ -54,9 +50,6 @@ func TestDelete_ADependentWrittenDuringItsLastListingsIsRefused(t *testing.T) {
 	}{
 		{"at the multipart uploads' re-listing", func(r *http.Request, listings, before int32) bool {
 			return isUploadsListing(r) && listings == before+1
-		}},
-		{"at the prior key's re-check", func(r *http.Request, listings, before int32) bool {
-			return isPriorKeyLook(r) && listings > before
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

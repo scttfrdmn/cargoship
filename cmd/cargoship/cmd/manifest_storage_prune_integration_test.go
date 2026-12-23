@@ -19,14 +19,14 @@ import (
 
 // pruneKeepLast runs `dataset prune --keep-last n --force` on datasetID under
 // prefix.
-func (e *uploadEmulator) pruneKeepLast(t *testing.T, prefix, datasetID string, n string) {
+func (e *uploadEmulator) pruneKeepLast(t *testing.T, prefix, datasetID string, n string, args ...string) {
 	t.Helper()
 	c := NewDatasetCmd()
 	var out bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&out)
-	c.SetArgs([]string{"prune", "s3://" + e.bucket + "/" + prefix, "--dataset-id", datasetID, "--keep-last", n,
-		"--force", "--region", testRegion})
+	c.SetArgs(append([]string{"prune", "s3://" + e.bucket + "/" + prefix, "--dataset-id", datasetID, "--keep-last", n,
+		"--force", "--region", testRegion}, args...))
 	c.SilenceUsage = true
 	require.NoError(t, c.Execute(), out.String())
 }
@@ -40,6 +40,11 @@ func (e *uploadEmulator) pruneKeepLast(t *testing.T, prefix, datasetID string, n
 // trusted", verify --deep failed, and restore wrote one file and exited 1.
 // They are accepted on the word of the version that names them, when that
 // version is itself stored under the key of its own data.
+//
+// #2752: the prune compacts the head under the new key, which the chain's
+// base, under the old, doesn't show, so it takes the operator's word for
+// it once: --kms-key-id naming it. Without it the prune is refused and
+// changes nothing.
 func TestReaders_AGenuineDatasetAfterAKeyChangeAndAPrune(t *testing.T) {
 	e := newUploadEmulator(t) // KMS: skips without the emulator
 	k1, k2 := e.newKey(t), e.newKey(t)
@@ -62,7 +67,19 @@ func TestReaders_AGenuineDatasetAfterAKeyChangeAndAPrune(t *testing.T) {
 	if v1.VersionOrdinal > head.VersionOrdinal {
 		head, v1 = v1, head
 	}
-	e.pruneKeepLast(t, prefix, head.DatasetID, "1")
+	t.Run("prune without --kms-key-id is refused", func(t *testing.T) {
+		before := e.keys(t, prefix)
+		out, err := e.prune2614(t, prefix, head.DatasetID)
+		t.Log(out)
+		require.Error(t, err, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, refusal2752(head.UploadID, k2))
+		assert.ErrorContains(t, err, "version "+v1.UploadID+", the base of its chain, shows its data under KMS key "+k1)
+		assert.ErrorContains(t, err, "pass --kms-key-id "+k2+" or --trust-manifest-key "+k2)
+		assert.ErrorContains(t, err, "once a change of key")
+		assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
+	})
+	e.pruneKeepLast(t, prefix, head.DatasetID, "1", "--kms-key-id", k2)
 
 	// What #1618 is about: the compacted version names the pruned one's
 	// objects, and the pruned one's manifest is gone.

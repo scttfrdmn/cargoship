@@ -67,7 +67,7 @@ func TestPlanDeleteDrops_AKeptVersionWhoseChainCantBeRead(t *testing.T) {
 	g := &deleteGuard{finals: []*manifest.Manifest{target, dropVersion("v2", "d1", 2, "", "v1", no, "a"),
 		dropVersion("v3", "d1", 3, "u1", "", no, "b")},
 		unreadable: []unreadableManifest{{UploadID: "u1", Err: errors.New("access denied")}}}
-	d, err := planDeleteDrops(t.Context(), target, "v1", g, "p", nil)
+	d, err := planDeleteDrops(t.Context(), target, "v1", g, "p", nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, d)
 	assert.Equal(t, []string{"/src/b"}, d.files, "v3, whose chain can't be read, is counted as holding none")
@@ -81,7 +81,7 @@ func TestPlanDeleteDrops_AKeptVersionWhoseChainCantBeRead(t *testing.T) {
 		"is counted as holding none of them: upload v3, through upload u1).")
 
 	g.unreadable = []unreadableManifest{{UploadID: "u9", Err: errors.New("access denied")}}
-	d, err = planDeleteDrops(t.Context(), target, "v1", g, "p", nil)
+	d, err = planDeleteDrops(t.Context(), target, "v1", g, "p", nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, d)
 	out.Reset()

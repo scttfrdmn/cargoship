@@ -183,7 +183,9 @@ func TestReaders_OneSampleStoredOverUnderTheSealKeyIsAChangeOfKey(t *testing.T) 
 // #2582's B2, judging each sample since #2586, took those for data stored
 // again: a sync with --encrypt-manifest under k over it was refused, no flag
 // getting past it, and so was every read of a version sealed over it. B2
-// judges a version's own data; pruned objects outside KMS show no key.
+// judges a version's own data; pruned objects outside KMS show no key. The
+// prune vouches for k, which the chain's base, with no key, doesn't show
+// (#2752).
 func TestSync_ACompactedDatasetThatMovedFromNoKeyToOneSealsAndReads(t *testing.T) {
 	e := newUploadEmulator(t)
 	k := e.newKey(t)
@@ -202,7 +204,7 @@ func TestSync_ACompactedDatasetThatMovedFromNoKeyToOneSealsAndReads(t *testing.T
 	require.Len(t, vs, 3)
 	head := vs[2]
 	require.Empty(t, head.Files, "a deletion-only version")
-	e.pruneKeepLast(t, prefix, head.DatasetID, "1")
+	e.pruneKeepLast(t, prefix, head.DatasetID, "1", "--kms-key-id", k)
 	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, head.UploadID)
 	require.NoError(t, err)
 	require.Empty(t, m.PreviousManifestID, "the kept version is compacted")

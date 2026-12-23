@@ -696,7 +696,22 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   stored as, and for the latter where the key of the data can't be shown
   (data stored over, or a HEAD S3 refused) too, and for either where nothing
   shows that key, as for a chain whose newest version is sealed. That data is the compaction's own, under its upload's root,
-  which vouches for the older versions' data under another key. A compaction
+  which vouches for the older versions' data under another key. That key is
+  taken only where the base of the chain, the version it is built from, shows
+  its data under it too, or the operator vouches for it, as above, or
+  `--trust-manifest-key` names it. A version planted over the dataset by
+  anyone who may store an object under the prefix, with its own data and its
+  manifest under a key of theirs the operator may use, had the compaction and
+  its backup stored under that key with the operator's credentials, readable
+  only while its owner let you
+  ([#2752](https://github.com/scttfrdmn/cargoship/issues/2752)). Only the base
+  predates what may be planted over it: a key an intermediate version alone
+  shows may be a planter's too, who can plant two. Prune refuses otherwise,
+  exit `1`, before it changes anything, in a dry run too, naming the key, the
+  version and its chain's base. After `sync --kms-key-id NEW` without
+  `--force`, or a move of the dataset into KMS, the next prune that compacts
+  needs `--kms-key-id NEW` or `--trust-manifest-key NEW` once: the compaction
+  is then its chain's base. A compaction
   with no data of its own under a KMS key, as one of a deletion-only version,
   vouches for none, and a read judges each object by the key it is stored under. So
   prune refuses one over data under more than one key, as after a change of
@@ -839,7 +854,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   that deletes it: a version that names another upload's objects may have
   been planted by anyone who may write under the prefix, to have a live
   dataset's chunk listed, so check who wrote the versions that name one
-  before you remove it by hand.
+  before you remove it by hand. The prune still exits `0`, and says so on
+  stderr too, as a warning that names the first such object, for a
+  scheduled `prune --force` that checks only its exit code
+  ([#2795](https://github.com/scttfrdmn/cargoship/issues/2795)).
   It lists only the object's own root, to tell whether a manifest is stored
   there, and no tree, so no LIST of another prefix, which a policy scoped to
   this one may refuse, stops it. The cost: any key with `uploads/<segment>/`
@@ -972,7 +990,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   did before v0.55.0. The flag tags either, reading the root as holding no
   manifest, and vouches for a denial at any key of an object, whether or
   not it decided the object's verdict. When none of the kept objects fails the run, they are summed up on stderr
-  as a warning, as a failing run's error sums them up. A resume's copy under the
+  as a warning, as a failing run's error sums them up, and `--json`'s
+  `kept_other_uploads` counts those no flag tags, `0` included, for a
+  scheduled run that checks only its exit code (#2795). A resume's copy under the
   prefix with its `//`, `.` or `..` collapsed that no flag tags, as in a
   root that holds a manifest, is named in `kept_cleaned_copies`, as before
   v0.55.0. A version that names another upload's objects may have been
@@ -1480,10 +1500,21 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   until [#1637](https://github.com/scttfrdmn/cargoship/issues/1637) stored it
   under the prefix `uploads` or in a bucket named `uploads`, follows from the
   prefix and bucket the manifest records. A planted one places it at any
-  object shaped like such a chunk outside the prefix's upload roots, such as
-  one in the root of a version of another dataset that `dataset prune`
-  compacted. `delete` refuses to delete an object there without
-  `--allow-outside-objects`. No delete takes an object in the `uploads/<id>/`
+  object shaped like such a chunk. Outside every upload root, `delete`
+  refuses to delete an object there without `--allow-outside-objects`. An
+  object the manifest names, at its key or at such a key, in an upload root,
+  `uploads/<id>/`, other than the upload's own and outside the prefix's own
+  `uploads/` trees, that holds no manifest, no delete takes, whatever the
+  flags. Such a root may be that of a version of another dataset that
+  `dataset prune` compacted, whose data the compaction still reads there, as
+  a manifest planted under a prefix that ends in `/uploads` names the data of
+  the dataset one level up. The object refuses nothing, and is listed as
+  **Not deleted**, with its root
+  ([#2781](https://github.com/scttfrdmn/cargoship/issues/2781)). Any key
+  with `uploads/<segment>/` in it, whatever the segment, is in such a root,
+  and a genuine balance under the prefix `uploads` stored its chunks there
+  too, so those are kept as well: check who wrote the manifest, and that no
+  dataset at the root reads them, before you remove them by hand. No delete takes an object in the `uploads/<id>/`
   of another upload that holds its manifest, under any spelling of the prefix
   (a file under `x/y/uploads/<id>/` of an upload to `x//y` whose manifest is
   under `x//y/uploads/<id>/`). When another manifest under the prefix names

@@ -24,7 +24,10 @@ type outsideLister2663 struct {
 // With --allow-outside-objects, delete looked for that upload's manifest in
 // the roots of the file's key alone, found none, and took the file of a
 // live upload. The emulator stores x//y and x/y as one path, so this is
-// judged against a bucket of keys.
+// judged against a bucket of keys. The #2781 review, round 1: a file in an
+// upload root that holds no manifest isn't taken either, flag or not, and
+// refuses nothing: it is kept, with its root, and listed, as that root may
+// be another dataset's.
 func TestJudgeOutside_FindsAManifestUnderThePrefixAsTyped(t *testing.T) {
 	const (
 		prefix = "x//y"
@@ -49,17 +52,23 @@ func TestJudgeOutside_FindsAManifestUnderThePrefixAsTyped(t *testing.T) {
 			f := outsideLister2663{fakeLister2298: newFakeLister2298(c.stored...)}
 			j, err := judgeOutside(context.Background(), f, "b", prefix, own, nil, cont, true)
 			require.NoError(t, err)
+			assert.Empty(t, j.taken, "a file in another upload root is never taken")
 			if c.live {
-				assert.Empty(t, j.taken, "a live upload's file is never taken")
 				assert.Equal(t, [][]string{{file}}, j.kept)
+				assert.Empty(t, j.rooted)
 			} else {
-				assert.Equal(t, []string{file}, j.taken, "with consent")
 				assert.Empty(t, j.kept)
+				assert.Equal(t, map[string]string{file: "x/y/uploads/" + other + "/"}, j.rooted, "kept, with its root")
 			}
 			j, err = judgeOutside(context.Background(), f, "b", prefix, own, nil, cont, false)
 			require.NoError(t, err)
 			assert.Empty(t, j.taken, "and without consent, nothing outside")
-			assert.Error(t, j.refusal("b", own))
+			if c.live {
+				assert.Error(t, j.refusal("b", own))
+			} else {
+				assert.NoError(t, j.refusal("b", own), "one kept refuses nothing")
+				assert.Equal(t, map[string]string{file: "x/y/uploads/" + other + "/"}, j.rooted)
+			}
 		})
 	}
 }

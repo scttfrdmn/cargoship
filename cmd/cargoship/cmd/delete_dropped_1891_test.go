@@ -129,7 +129,7 @@ func TestPlanDeleteDrops(t *testing.T) {
 					keys = append(keys, at.Key(f.S3Key))
 				}
 			}
-			d, err := planDeleteDrops(t.Context(), c.target, c.target.UploadID, &deleteGuard{finals: finals}, "p", keys)
+			d, err := planDeleteDrops(t.Context(), c.target, c.target.UploadID, &deleteGuard{finals: finals}, "p", keys, nil)
 			require.NoError(t, err)
 			if c.files == nil {
 				assert.Nil(t, d)
@@ -178,7 +178,7 @@ func TestPlanDeleteDrops_AChainThroughAnUnreadableManifest(t *testing.T) {
 	target := dropVersion("v2", "d1", 2, "u1", "", no, "a", "b")
 	g := &deleteGuard{finals: []*manifest.Manifest{target, dropVersion("v3", "d1", 3, "", "v2", no, "a")},
 		unreadable: []unreadableManifest{{UploadID: "u1", Err: errors.New("access denied")}}}
-	d, err := planDeleteDrops(t.Context(), target, "v2", g, "p", nil)
+	d, err := planDeleteDrops(t.Context(), target, "v2", g, "p", nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, d)
 	var out bytes.Buffer
@@ -188,7 +188,7 @@ func TestPlanDeleteDrops_AChainThroughAnUnreadableManifest(t *testing.T) {
 	assert.NoError(t, d.refusal("s3://b/p", false), "nothing it can't tell is refused")
 
 	g.unreadable = []unreadableManifest{{UploadID: "u9", Err: errors.New("access denied")}}
-	d, err = planDeleteDrops(t.Context(), target, "v2", g, "p", nil)
+	d, err = planDeleteDrops(t.Context(), target, "v2", g, "p", nil, nil)
 	require.NoError(t, err)
 	assert.Nil(t, d, "a chain broken elsewhere drops nothing a restore reads")
 }
@@ -202,11 +202,11 @@ func TestPlanDeleteDrops_ACancelledPlan(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var out bytes.Buffer
-	d, err := dropsBeforeThePrompt(ctx, &out, target, "v1", g, "p", nil, false)
+	d, err := dropsBeforeThePrompt(ctx, &out, target, "v1", g, "p", nil, false, nil)
 	assert.Nil(t, d)
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.ErrorContains(t, err, "unable to tell which files the delete of upload v1 takes out of its dataset d1, so nothing was deleted")
-	err = dropsAfterThePrompt(ctx, &out, target, "v1", g, "p", nil, nil, "s3://b/p", false)
+	err = dropsAfterThePrompt(ctx, &out, target, "v1", g, "p", nil, nil, "s3://b/p", false, nil)
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.Empty(t, out.String())
 }
@@ -223,12 +223,12 @@ func TestDropsAfterThePrompt(t *testing.T) {
 	noPromise := &deleteGuard{finals: []*manifest.Manifest{target, dropVersion("v2", "d1", 2, "", "v1", nil, "a")}}
 
 	var out bytes.Buffer
-	prompt, err := dropsBeforeThePrompt(t.Context(), &out, target, "v1", before, "p", nil, false)
+	prompt, err := dropsBeforeThePrompt(t.Context(), &out, target, "v1", before, "p", nil, false, nil)
 	require.NoError(t, err)
 	require.Nil(t, prompt, "its dataset's only version")
 	assert.Empty(t, out.String())
 
-	err = dropsAfterThePrompt(t.Context(), &out, target, "v1", full, "p", nil, prompt, "s3://b/p", false)
+	err = dropsAfterThePrompt(t.Context(), &out, target, "v1", full, "p", nil, prompt, "s3://b/p", false, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "refusing to delete v1")
 	assert.Contains(t, err.Error(), "found re-checking just before the delete")
@@ -240,14 +240,14 @@ func TestDropsAfterThePrompt(t *testing.T) {
 			g = full
 		}
 		out.Reset()
-		require.NoError(t, dropsAfterThePrompt(t.Context(), &out, target, "v1", g, "p", nil, prompt, "s3://b/p", allow))
+		require.NoError(t, dropsAfterThePrompt(t.Context(), &out, target, "v1", g, "p", nil, prompt, "s3://b/p", allow, nil))
 		assert.Contains(t, out.String(), "Found re-checking just before the delete", "allow %v", allow)
 		assert.Contains(t, out.String(), "/src/b", "allow %v: the new drop is named", allow)
 
-		named, err := planDeleteDrops(t.Context(), target, "v1", g, "p", nil)
+		named, err := planDeleteDrops(t.Context(), target, "v1", g, "p", nil, nil)
 		require.NoError(t, err)
 		out.Reset()
-		require.NoError(t, dropsAfterThePrompt(t.Context(), &out, target, "v1", g, "p", nil, named, "s3://b/p", allow))
+		require.NoError(t, dropsAfterThePrompt(t.Context(), &out, target, "v1", g, "p", nil, named, "s3://b/p", allow, nil))
 		assert.Empty(t, out.String(), "allow %v: the prompt named it", allow)
 	}
 }
@@ -289,7 +289,7 @@ func TestPlanDeleteDrops_ManyVersionsTakeMemoryInTheirEntries(t *testing.T) {
 		runtime.GC()
 		runtime.ReadMemStats(&before)
 		start := time.Now()
-		d, err := planDeleteDrops(t.Context(), m, m.UploadID, &deleteGuard{finals: finals}, "p", nil)
+		d, err := planDeleteDrops(t.Context(), m, m.UploadID, &deleteGuard{finals: finals}, "p", nil, nil)
 		took := time.Since(start)
 		runtime.ReadMemStats(&after)
 		require.NoError(t, err)

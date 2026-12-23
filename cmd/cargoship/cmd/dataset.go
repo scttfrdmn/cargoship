@@ -194,7 +194,18 @@ access denied, a key state or key store that refuses it, or a request KMS
 rejects as invalid), as a throttle, a 5xx, an expired login or a TLS error
 does, where no other key vouches. That data is
 the compaction's own, under its upload's root, which vouches for the older
-versions' data under another key. A compaction with no data of its own under a KMS key, as one of
+versions' data under another key. That key, the key of the data a read
+judges the compaction by, is taken only where the base of the chain, the
+version it is built from, shows its data under it too, or the operator
+vouches for it, as above, or --trust-manifest-key names it: a version
+planted over the dataset by anyone who may store an object under the
+prefix, with its own data and its manifest under a key of theirs the
+operator may use, had the compaction and its backup stored under that key
+(#2752). Prune refuses otherwise, exit 1, before it changes anything, in a
+dry run too, naming the key, the version and its chain's base. After sync
+--kms-key-id names a new key without --force, or moves a dataset into KMS,
+the next prune that compacts needs that key named once, by --kms-key-id or
+--trust-manifest-key: the compaction is then its chain's base. A compaction with no data of its own under a KMS key, as one of
 a version a deletion-only sync wrote, vouches for none, and a read judges
 each object by the key it is stored under, so prune refuses one over data
 under more than one key, as after a change of key: write a full version
@@ -325,7 +336,8 @@ up. The Not deleted line of such an object names its key and the root it is
 in, and gives no command that deletes it: a version that names another
 upload's objects may have been planted by anyone who may write under the
 prefix, so check who wrote the versions that name one before you remove it
-by hand. Any key with uploads/<segment>/ in it, whatever the segment, is in
+by hand. The prune still exits 0, and says so on stderr too, as a warning
+that names the first such object (#2795). Any key with uploads/<segment>/ in it, whatever the segment, is in
 such a root, so prune deletes no such object outside the prefix's own
 uploads/ trees: a direct upload's file under a source directory named
 uploads (<prefix>/web/uploads/logo/x.png), and, under the prefix "uploads",
@@ -495,26 +507,26 @@ held to the same promise; one built on any other records neither, as before.`,
 				return err
 			}
 
-			plan, err := manifest.PlanKeepLast(ctx, members, keepLast, fetch)
-			if err != nil {
-				return err
-			}
 			// #1858 review round 3: and the versions that the backup of a
 			// compaction that may still be undone builds on, read after the
 			// manifests. Its undo chains the compacted version to them again.
-			pins, err := backupChains(ctx, s3Client, bucket, prefix, plan.Keep, byUploadID(all), sources, nil)
+			// #2802: read before the plan, which is made once, with them. A
+			// plan made first without them returned its refusal, as of a
+			// compaction of a version whose parent a backup pins, which the
+			// plan with them doesn't make, and the pins were never read.
+			newest, older := manifest.KeptByKeepLast(members, keepLast)
+			pins, err := backupChains(ctx, s3Client, bucket, prefix, newest, byUploadID(all), sources, nil)
 			if err != nil {
 				return fmt.Errorf("unable to read the backups beside the kept versions, so nothing was changed: %w", err)
 			}
-			pinned := pinnedVersions(plan.Prune, pins)
-			if len(pinned) > 0 {
-				ids := make([]string, len(pinned))
-				for i, m := range pinned {
-					ids[i] = m.UploadID
-				}
-				if plan, err = manifest.PlanKeepLast(ctx, members, keepLast, fetch, ids...); err != nil {
-					return err
-				}
+			pinned := pinnedVersions(older, pins)
+			ids := make([]string, len(pinned))
+			for i, m := range pinned {
+				ids[i] = m.UploadID
+			}
+			plan, err := manifest.PlanKeepLast(ctx, members, keepLast, fetch, ids...)
+			if err != nil {
+				return err
 			}
 			// #2154: and none of its compactions merges a version whose keys
 			// name the bucket it was copied from, before it writes anything,
@@ -564,6 +576,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			// Round 3, 3: each --kms-key-id names, and storage.kms_key_id.
 			trust := newPruneTrust(s3Client, kmsClient, bucket, prefix, trustPlaintext,
 				newPruneKeys(s3Client, kmsClient, bucket, operatorKeys(kmsKeyIDs, userSettings().KMSKeyID)...))
+			trust.trusted = trustKeys // #2752
 			if err := trust.judgeKept(ctx, cmd.ErrOrStderr(), datasetID, plan.Keep, plan.CompactIDs, fetch,
 				sources); err != nil {
 				return err
@@ -652,6 +665,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			}
 			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s)%s + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), atPrior, len(plan.Prune))
 			outside.print(out, bucket, "")
+			outside.warnKept(cmd.ErrOrStderr(), bucket, "") // #2795
 			// #1981 review, F4: and the chunks a balance of a pruned version
 			// wrote that no manifest names, as a balance that failed leaves
 			// them, in a dry run too, so the plan, the prompt and what is
@@ -818,6 +832,7 @@ held to the same promise; one built on any other records neither, as before.`,
 				return slices.ContainsFunc(outside.kept, func(k prunedObject) bool { return k.key == o.key })
 			})
 			again.print(out, bucket, " (an upload's manifest was stored in their root since the plan)")
+			again.warnKept(cmd.ErrOrStderr(), bucket, " (an upload's manifest was stored in their root since the plan)")
 			deletionKeys = again.leave(prefix, deletionKeys)
 			//    #1637: and no upload stored at an earlier release's key
 			//    meanwhile.
@@ -895,15 +910,19 @@ held to the same promise; one built on any other records neither, as before.`,
 			"compaction as before. Where none of the data it names is under a KMS key, it stores it under the key its "+
 			"manifest is stored under only when that is one of these keys or the bucket's default encryption's, and "+
 			"refuses otherwise, as it refuses the backup of a manifest under a key none of the data is under (#2697). "+
-			"After a change of key, name the new key here, or set storage.kms_key_id to it")
+			"Where its chain's base doesn't show the key of the data it is judged by, it stores it under that key only "+
+			"when that is one of these keys, the bucket's default encryption's or one --trust-manifest-key names, and "+
+			"refuses otherwise (#2752). After a change of key, name the new key here once, or set storage.kms_key_id "+
+			"to it")
 	cmd.Flags().Var(&trustKeys, "trust-manifest-key",
 		"Prune though the versions it keeps show their data under this KMS key (a key ARN or key ID, or an alias, "+
 			"alias/<name> or its alias ARN, exactly as a manifest records it, which vouches for the alias as recorded, "+
 			"not for the key it points at today; repeatable, or a comma list), or with none under no KMS key, while data it deletes is under another, as "+
 			"after a key rotation or a move out of KMS, or record it so where S3 refuses a HEAD of their data; without "+
 			"it such a prune is refused, as a version planted at "+
-			"the head may have taken the dataset's place (#2657). It vouches for this run alone, and stores nothing "+
-			"differently")
+			"the head may have taken the dataset's place (#2657). A key it names also lets a compaction be stored under "+
+			"it where its chain's base doesn't show it, as after sync --kms-key-id named a new key without --force "+
+			"(#2752). It vouches for this run alone, and stores nothing differently")
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,
 		"Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys "+
 			"or at the keys a release before #1637 read their chunks at, which prune "+
@@ -1888,6 +1907,10 @@ type pruneTrust struct {
 	// keys are the KMS keys the operator vouches for, which a compaction
 	// stored as its manifest is may be stored under (the #2697 review).
 	keys *pruneKeys
+	// trusted is --trust-manifest-key's keys, which keyContinuity takes as
+	// the dataset's (#2657), and a compaction may be stored under when its
+	// chain's base doesn't show its key (refuseUnbasedKey; #2752).
+	trusted pruneDataKeys
 }
 
 // judgedChain is a version chain pruneTrust judged: the guard that judged
@@ -2074,7 +2097,8 @@ func (t pruneTrust) judgeKept(ctx context.Context, warn io.Writer, datasetID str
 			_, err = t.compactionSSE(ctx, g, merged, sources, origKey, origSSE, false)
 		}
 		var writers *writersKeyError
-		if errors.As(err, &writers) {
+		var unbased *baseKeyError // #2752
+		if errors.As(err, &writers) || errors.As(err, &unbased) {
 			return fmt.Errorf("refusing to prune dataset %s, so nothing was changed: kept version %s is compacted, "+
 				"and %w", datasetID, id, err)
 		}
@@ -2445,6 +2469,16 @@ func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGu
 	if object == "" && unkeyed && sse.KMS() {
 		if err := t.refuseWritersKey(ctx, "its compaction, and the backup of its manifest,", merged, key,
 			sse.KMSKeyID); err != nil {
+			return manifest.StoredSSE{}, err
+		}
+	}
+	// #2752: and where the compaction is stored as its data is (object),
+	// under the key of the newest version's own data, the chain's base
+	// shows that key, or the operator vouches for it. A version planted
+	// over the dataset with its own data and manifest under its planter's
+	// key had the compaction and its backup stored under that key.
+	if object != "" {
+		if err := t.refuseUnbasedKey(ctx, g, merged, object, enc); err != nil {
 			return manifest.StoredSSE{}, err
 		}
 	}
