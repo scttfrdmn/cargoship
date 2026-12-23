@@ -1263,11 +1263,7 @@ stops accruing there:
   stayed billed. Such a root is named now with no command that deletes it,
   since its objects may be that other upload's, and the entry stays open on
   them until they are gone, which errs high where they are another
-  upload's. Where the budget store has an open entry of the upload at the
-  prefix cleaned, as `budget reconcile --adopt` opens for a copy there,
-  that entry bills them, and the scuttle closes the swept upload's entry
-  without them. If they are a copy of the upload no entry there counts,
-  scuttle names
+  upload's. If they are a copy of the upload, scuttle names
   `budget reconcile --location s3://b/x/y --apply`, which finds it there,
   moved or a replica, keeps the entry open, and names the run with
   `--adopt` (and `--moved-at`, for a copy S3 Replication made) that closes
