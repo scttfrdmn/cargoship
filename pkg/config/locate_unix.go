@@ -481,8 +481,16 @@ const maxEditLinks = 40
 // directory judged first, and an entry that isn't there ends the
 // resolution, as nothing below it can be a link. A chain of more than
 // maxEditLinks links, or an entry or a link that can't be read, is refused:
-// where the editor saves can't be told. The directories above those it
-// judges are not judged.
+// where the editor saves can't be told.
+//
+// Round 3, finding 2: the directories above those it judges weren't
+// judged, so in /shared/mine/cargoship.yaml, /shared 0777 and not sticky,
+// another user could move /shared/mine aside while the editor ran, make a
+// /shared/mine of theirs with a link at cargoship.yaml, and the save went
+// where it led. Each directory above one it judges is judged now
+// (ancestorReason): it is refused when others can write to it and it isn't
+// sticky; a sticky one, as /tmp is, is accepted, and its group bits aren't
+// judged.
 //
 // Round 3, finding 1: only sharedDirReason was a no-op on Windows, so this
 // refused there, where the help says nothing is checked, when it couldn't
@@ -491,6 +499,7 @@ const maxEditLinks = 40
 // alone now; on Windows, and where CargoShip can't tell who can create
 // entries, it refuses nothing (locate_windows.go, locate_other.go).
 func sharedEditDir(path string) (file, dir string, link bool, why string) {
+	above := map[string]bool{} // the directories ancestorReason judged
 	// Not filepath.Abs, which cleans the path lexically: a relative path is
 	// resolved from the working directory, whose path EvalSymlinks gives
 	// without links, so a ".." in it is the kernel's.
@@ -529,6 +538,9 @@ func sharedEditDir(path string) (file, dir string, link bool, why string) {
 			if why := sharedDirReason(resolved); why != "" {
 				return next, resolved, true, why
 			}
+			if why := ancestorReason(resolved, above); why != "" {
+				return next, resolved, true, why
+			}
 			if hops++; hops > maxEditLinks {
 				return next, resolved, true, fmt.Sprintf("CargoShip doesn't follow a chain of more than %d links to "+
 					"tell where your editor saves", maxEditLinks)
@@ -554,6 +566,9 @@ func sharedEditDir(path string) (file, dir string, link bool, why string) {
 		if why := sharedDirReason(dir); why != "" {
 			return resolved, dir, false, why
 		}
+		if why := ancestorReason(dir, above); why != "" {
+			return resolved, dir, false, why
+		}
 	}
 	return "", "", false, ""
 }
@@ -562,4 +577,47 @@ func sharedEditDir(path string) (file, dir string, link bool, why string) {
 // empty ones its separators leave.
 func pathComponents(p string) []string {
 	return strings.FieldsFunc(p, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) })
+}
+
+// ancestorReason says why others can rename the entries of a directory
+// above dir, one sharedEditDir judges, or "" when they can't (the #2791
+// review, round 3, finding 2): they can move the directory below it aside
+// while the editor runs, and put one of theirs in its place, with a link
+// where the editor saves. dir is absolute and resolved. One that isn't
+// there is passed, as are those above one in above, those already judged.
+func ancestorReason(dir string, above map[string]bool) string {
+	for d := filepath.Dir(dir); ; d = filepath.Dir(d) {
+		if above[d] {
+			return ""
+		}
+		above[d] = true
+		info, err := os.Stat(d)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return fmt.Sprintf("CargoShip can't tell who can rename the entries of %s, above it (%v)", d, err)
+		default:
+			if why := ancestorModeReason(d, info.Mode()); why != "" {
+				return why + ": they can move the directory below it aside while your editor runs, and put one " +
+					"of theirs in its place"
+			}
+		}
+		if filepath.Dir(d) == d {
+			return ""
+		}
+	}
+}
+
+// ancestorModeReason is ancestorReason of name, a directory above one
+// sharedEditDir judges, of mode mode: others can write to it (o+w), and it
+// isn't sticky. A sticky one, as /tmp is, is fine: others can make entries
+// in it, but not rename the user's. Its group bits and owner aren't judged:
+// on macOS staff, every local user's primary group, can write to a volume
+// mounted noowners (drwxrwxr-x you:staff), which can't be told from a
+// shared one, so only the provably bad case is refused.
+func ancestorModeReason(name string, mode os.FileMode) string {
+	if mode&os.ModeSticky != 0 || mode.Perm()&0o002 == 0 {
+		return ""
+	}
+	return fmt.Sprintf("others can rename the entries of %s, above it (mode %04o, not sticky)", name, mode.Perm())
 }

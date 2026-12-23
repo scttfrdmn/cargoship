@@ -351,12 +351,19 @@ func writeFileAtomicAs(path string, data []byte, mode fs.FileMode, prior os.File
 // in one: the path is resolved as the kernel resolves it, and each
 // directory that holds a link it resolves through, the file's or a
 // directory's, and the one the file ends in, is judged (sharedEditDir, the
-// #2791 review, rounds 1 and 2). Only those directories are judged, not
-// those above them, and by their mode and
-// owner, not their ACLs (finding 2): macOS doesn't show an ACL entry in the
-// mode at all, and Linux shows a named user's only through the group mask,
-// which the group check judges by the directory's group, not that user. On
-// Windows none is judged.
+// #2791 review, rounds 1 and 2). Each directory above those is judged too
+// (round 3, finding 2), but only by others' write: one others can write to
+// that isn't sticky is refused, as they can move the directory below it
+// aside while the editor runs and put one of theirs in its place; a sticky
+// one, as /tmp is, is accepted. Only the directory the file ends in and
+// those holding a link are refused when sticky, or when a group that isn't
+// the user's own can write to them. The directories are judged by their
+// mode and owner, not their ACLs (round 1, finding 2): macOS doesn't show
+// an ACL entry in the mode at all, and Linux shows a named user's only
+// through the group mask, which the group check judges by the directory's
+// group, not that user. An ancestor writable by its group isn't checked:
+// on macOS staff, every local user's primary group, can write to a volume
+// mounted noowners. On Windows none is judged.
 type ConfigEdit struct {
 	// Path is the config file edited (LoadWriteTarget).
 	Path string

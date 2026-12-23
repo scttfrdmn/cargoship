@@ -61,6 +61,116 @@ func TestDirModeReason(t *testing.T) {
 	}
 }
 
+// TestAncestorModeReason pins the #2791 review, round 3, finding 2: a
+// directory above one config --edit judges is refused when others can
+// write to it and it isn't sticky. A sticky one, as /tmp is, is fine, and
+// its group bits and owner aren't judged: on macOS staff, every local
+// user's primary group, can write to a volume mounted noowners.
+func TestAncestorModeReason(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+		want string // the reason, "" for none
+	}{
+		{name: "root's", mode: 0o755},
+		{name: "others can write", mode: 0o777,
+			want: "others can rename the entries of /shared, above it (mode 0777, not sticky)"},
+		{name: "others can write, not read", mode: 0o733,
+			want: "others can rename the entries of /shared, above it (mode 0733, not sticky)"},
+		{name: "sticky, as /tmp is", mode: os.ModeSticky | 0o777},
+		{name: "its group can write, as staff can a volume mounted noowners", mode: 0o775},
+		{name: "its group can write, sticky", mode: os.ModeSticky | 0o775},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ancestorModeReason("/shared", tc.mode))
+		})
+	}
+}
+
+// TestStartConfigEdit_RefusesAnAncestorOthersCanRenameEntriesIn pins the
+// #2791 review, round 3, finding 2: only the directories holding a link
+// and the file were judged, not those above them. In
+// /shared/mine/cargoship.yaml, /shared 0777 and not sticky, another user
+// could run mv /shared/mine /shared/old, mkdir /shared/mine and
+// ln -s ~/.bashrc /shared/mine/cargoship.yaml while the editor ran, and the
+// save landed in ~/.bashrc. It is refused now, naming /shared, both when
+// the file is there and when a link to it is, and opens when /shared is
+// sticky, or when only its group can write to it.
+func TestStartConfigEdit_RefusesAnAncestorOthersCanRenameEntriesIn(t *testing.T) {
+	const body = "aws:\n  region: us-west-2\n"
+	layout := func(t *testing.T, mode os.FileMode) (shared, path string) {
+		t.Helper()
+		// Without links, as the refusal names it: a TMPDIR under /var is
+		// under /private/var on macOS.
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		shared = filepath.Join(base, "shared")
+		mine := filepath.Join(shared, "mine")
+		require.NoError(t, os.MkdirAll(mine, 0o700))
+		require.NoError(t, os.Chmod(mine, 0o700))
+		path = filepath.Join(mine, "cargoship.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+		require.NoError(t, os.Chmod(shared, mode))
+		t.Cleanup(func() { _ = os.Chmod(shared, 0o700) })
+		return shared, path
+	}
+	link := func(t *testing.T, to string) string {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, 0o700))
+		l := filepath.Join(dir, "cargoship.yaml")
+		require.NoError(t, os.Symlink(to, l))
+		return l
+	}
+	for _, viaLink := range []bool{false, true} {
+		shared, path := layout(t, 0o777)
+		named := path
+		if viaLink {
+			named = link(t, path)
+		}
+		e, err := StartConfigEdit(named, "")
+		require.Error(t, err, "link %v", viaLink)
+		assert.Nil(t, e)
+		assert.True(t, errors.Is(err, ErrSharedConfigDir), "link %v: %v", viaLink, err)
+		assert.ErrorContains(t, err, "others can rename the entries of "+shared+", above it (mode 0777, not sticky)",
+			"link %v", viaLink)
+		assert.ErrorContains(t, err, "put one of theirs in its place", "link %v", viaLink)
+
+		require.NoError(t, os.Chmod(shared, os.ModeSticky|0o777))
+		e, err = StartConfigEdit(named, "")
+		require.NoError(t, err, "link %v: a sticky /shared is fine", viaLink)
+		assert.Equal(t, named, e.Path, "link %v", viaLink)
+	}
+
+	t.Run("its group can write to it", func(t *testing.T) {
+		// Yours, 0775, of the group the directory it is in gives it: staff
+		// on macOS, every local user's primary group, which isn't judged.
+		shared, path := layout(t, 0o775)
+		e, err := StartConfigEdit(path, "")
+		require.NoError(t, err, "an ancestor its group can write to isn't judged (%s)", shared)
+		assert.Equal(t, path, e.Path)
+	})
+
+	t.Run("a link held under it", func(t *testing.T) {
+		shared, path := layout(t, 0o777)
+		require.NoError(t, os.Chmod(shared, os.ModeSticky|0o777))
+		// The file is in a private directory; the link to it is in
+		// /shared/mine, under a /shared others can rename entries in.
+		target := filepath.Join(t.TempDir(), "cargoship.yaml")
+		require.NoError(t, os.WriteFile(target, []byte(body), 0o600))
+		require.NoError(t, os.Remove(path))
+		require.NoError(t, os.Symlink(target, path))
+		_, err := StartConfigEdit(path, "")
+		require.NoError(t, err, "a sticky /shared is fine")
+		require.NoError(t, os.Chmod(shared, 0o777))
+		_, err = StartConfigEdit(path, "")
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrSharedConfigDir), "%v", err)
+		assert.ErrorContains(t, err, "resolves through the link "+path)
+		assert.ErrorContains(t, err, "others can rename the entries of "+shared+", above it")
+	})
+}
+
 // TestStartConfigEdit_RefusesASharedDirectory pins #2765: config --edit ran
 // the editor on a config file in a directory others can create entries in,
 // where a link made at the file while the editor ran, as vim's save leaves

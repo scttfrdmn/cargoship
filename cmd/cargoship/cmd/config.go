@@ -74,11 +74,15 @@ the directory the file ends in, or in a directory that holds a link the path
 resolves through, the file's or a directory's: a link made or changed there
 while the editor runs can send its save into another of your files. Move the
 file to a directory only you can write to and edit it there, or open it in
-your editor yourself. Only those directories are checked: the directories that
-hold a link, and the one the file ends in, not those above them. They are
-checked by their mode and owner, not their ACLs: macOS doesn't show an ACL
-entry in the mode at all, and Linux shows a named user's only through the
-group bits. On Windows none is checked.
+your editor yourself. The directories above those are checked too: one others
+can write to that isn't sticky is refused, as they can move the directory
+below it aside while the editor runs and put one of theirs in its place; a
+sticky one, such as /tmp, is accepted. Only the directory the file ends in
+and those that hold a link are refused when sticky, or when a group that
+isn't yours can write to them. Directories are checked by their mode and
+owner, not their ACLs: macOS doesn't show an ACL entry in the mode at all,
+and Linux shows a named user's only through the group bits. An ancestor
+writable by its group isn't checked. On Windows none is checked.
 
 Examples:
   # Generate example configuration file
