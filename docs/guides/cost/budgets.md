@@ -1267,7 +1267,13 @@ stops accruing there:
   `budget reconcile --location s3://b/x/y --apply`, which finds it there,
   moved or a replica, keeps the entry open, and names the run with
   `--adopt` (and `--moved-at`, for a copy S3 Replication made) that closes
-  it and opens one for the copy, as S3 bills a move. Scuttle no
+  it and opens one for the copy, as S3 bills a move. Where an open entry of
+  the upload at the prefix cleaned counts the copy already, as one
+  `--adopt` opened there does, the scuttle's record counts it on the swept
+  upload's entry too, so both entries bill it, which errs high, until that
+  reconcile closes the swept upload's entry as `gone`. Or close it by hand
+  with `cargoship budget entry close PROJECT --upload ID --location
+  s3://b/x//y --class CLASS --at TIME --note "WHY" --apply`. Scuttle no
   longer reads the upload's manifest for this, and no longer leaves an
   upload unrecorded because its manifest can't be read or records a key it
   can't count. When that root can't be listed after the deletion, the

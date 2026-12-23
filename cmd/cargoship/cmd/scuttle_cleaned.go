@@ -1533,6 +1533,11 @@ func hasKey(listing map[string]listedObject, key string) bool {
 // open, and names the run with --adopt (and --moved-at, for a replica) that
 // closes it and opens one for the copy, so the notice names that reconcile.
 // Round 1 said such a reconcile closes the entry itself, which it doesn't.
+// Round 5: where an open entry of the upload at the prefix cleaned counts
+// the copy already, as one --adopt opened there does, the record counts it
+// on this entry too (bindKeptCleaned), and both bill it until that
+// reconcile, which closes this one as gone, so the notice says so, and how
+// to close it by hand.
 func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget bool) {
 	if len(kept) == 0 {
 		return
@@ -1555,9 +1560,12 @@ func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget boo
 				"here says to delete them.\n", k.upload.id, cleanedAt)
 			if budget {
 				p("     This scuttle doesn't delete them, so upload %q's budget entry stays open on them until they are gone. If "+
-					"they are a copy of the upload, cargoship budget reconcile --location %s --apply finds it there and names the "+
-					"run with --adopt that closes the entry and opens one for the copy, as S3 bills a move.\n", k.upload.id,
-					shellArg(cleanedAt))
+					"they are a copy of the upload, cargoship budget reconcile --location %s --apply finds it there. Where an open "+
+					"entry of the upload there counts it already, as one budget reconcile --adopt opened does, both entries bill it "+
+					"until that run, which closes this one; otherwise it names the run with --adopt that closes this one and opens "+
+					"one for the copy, as S3 bills a move. Or close this one by hand: cargoship budget entry close PROJECT --upload "+
+					"%s --location %s --class CLASS --at TIME --note \"WHY\" --apply.\n", k.upload.id, shellArg(cleanedAt),
+					shellArg(k.upload.id), shellArg(location))
 			}
 			continue
 		}

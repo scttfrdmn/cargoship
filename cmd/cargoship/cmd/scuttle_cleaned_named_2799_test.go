@@ -132,9 +132,16 @@ func TestPrintKeptCleaned_NamesNoScuttleOfARootThatMayBeAnotherUploads(t *testin
 		// The #2804 review, round 3, finding 6: where a copy of V is stored
 		// there, the reconcile that finds it, and names the run that closes
 		// V's entry.
+		// Round 5: and that where an open entry of V at x/y counts the
+		// copy already, both bill it until that reconcile closes V's
+		// (TestScuttleRecord_AKeptCopyWithItsOwnEntryIsBilledOnBothUntilAReconcile),
+		// or a close by hand.
 		const open = `This scuttle doesn't delete them, so upload "V"'s budget entry stays open on them until they are ` +
 			`gone. If they are a copy of the upload, cargoship budget reconcile --location s3://b/x/y --apply finds it ` +
-			`there and names the run with --adopt that closes the entry and opens one for the copy, as S3 bills a move.`
+			`there. Where an open entry of the upload there counts it already, as one budget reconcile --adopt opened ` +
+			`does, both entries bill it until that run, which closes this one; otherwise it names the run with --adopt ` +
+			`that closes this one and opens one for the copy, as S3 bills a move. Or close this one by hand: cargoship ` +
+			`budget entry close PROJECT --upload V --location s3://b/x//y --class CLASS --at TIME --note "WHY" --apply.`
 		if budget {
 			assert.Contains(t, got, open)
 		} else {
@@ -209,6 +216,63 @@ func TestBudgetReconcile_NamesTheRunThatClosesTheEntryOfAKeptCopy(t *testing.T) 
 			}
 		})
 	}
+}
+
+// TestScuttleRecord_AKeptCopyWithItsOwnEntryIsBilledOnBothUntilAReconcile
+// pins the residual the #2804 review, round 5, accepts. V was copied from
+// x//y to x/y, and a `budget reconcile --adopt` opened an entry of V there
+// for the copy, while V's entry at x//y stayed open on the original. A
+// scuttle of x//y counts what V's root under the prefix cleaned holds, the
+// copy, on V's x//y entry, as on every entry whose root holds it: the x/y
+// entry's isn't proof that it bills all of it. Both entries bill the copy,
+// which errs high, until the reconcile the notice names lists x/y, measures
+// the x/y entry against what is stored there, and closes the x//y entry as
+// gone.
+func TestScuttleRecord_AKeptCopyWithItsOwnEntryIsBilledOnBothUntilAReconcile(t *testing.T) {
+	const (
+		own   = "x//y/uploads/V/manifest.json.gz"
+		chunk = "x//y/uploads/V/shard-0/chunk-0.tar.zst"
+		copyM = "x/y/uploads/V/manifest.json.gz"
+		a     = "x/y/uploads/V/files/a.txt"
+		b     = "x/y/uploads/V/files/b.txt"
+	)
+	at := time.Now().Add(-time.Hour)
+	reconcileStore(t)
+	f := &fakeBuckets{pageSize: 1}
+	f.put("b", chunk, 40, s3types.ObjectStorageClassStandard, at)
+	storeManifest2095(t, f, own, &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y",
+		SourcePath: "/src", Chunks: []manifest.ChunkEntry{{S3Key: "uploads/V/shard-0/chunk-0.tar.zst", CompressedSize: 40}}})
+	f.put("b", a, 10, s3types.ObjectStorageClassStandard, at)
+	f.put("b", b, 20, s3types.ObjectStorageClassStandard, at)
+	storeManifest2095(t, f, copyM, &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x/y",
+		SourcePath: "/src", Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: a, Size: 10}, {Path: "/src/b.txt", S3Key: b, Size: 20}}})
+	record2135(t, "V", 40, 1)
+	recordEntry2804(t, "V", "s3://b/x/y", 30, 2) // as the adoption of the copy opened it
+
+	out, errOut := scuttle2135(t, f, "x//y/")
+	t.Log(out, errOut)
+	entries := func() map[string]cost.AccrualEntry {
+		t.Helper()
+		es := map[string]cost.AccrualEntry{}
+		for _, e := range accrualEntryOf(t, "V") {
+			es[e.Location] = e
+		}
+		require.Len(t, es, 2)
+		return es
+	}
+	es := entries()
+	assert.Empty(t, es["s3://b/x//y"].Closes, "V's x//y entry stays open on the copy its root holds")
+	assert.Empty(t, es["s3://b/x/y"].Closes, "and so does its x/y entry, which errs high")
+
+	rout, err := reconcileRun(t, f, reconcileOptions{apply: true, locations: []string{"s3://b/x/y"}, minAge: time.Nanosecond})
+	require.NoError(t, err, rout)
+	t.Log(rout)
+	es = entries()
+	require.Len(t, es["s3://b/x//y"].Closes, 1, "the reconcile the notice names closes V's x//y entry")
+	assert.True(t, es["s3://b/x//y"].Closes[0].Whole)
+	assert.Regexp(t, `gone\s+"V"`, rout)
+	assert.Empty(t, es["s3://b/x/y"].Closes, "and leaves the x/y entry, which agrees with what is stored there")
+	assert.Equal(t, int64(30), es["s3://b/x/y"].StoredBytes)
 }
 
 // TestScuttleRecord_CountsWhatLandsInACleanedRootAfterItIsListed pins the

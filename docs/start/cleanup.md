@@ -131,7 +131,10 @@ with no command that deletes it, as its objects may be the other upload's, and t
 entry stays open on them until they are gone, which errs high where they are another
 upload's. If they are a copy of the upload, `cargoship budget reconcile --location
 s3://b/x/y --apply` finds it there, keeps the entry open, and names the run with
-`--adopt` that closes it and opens one for the copy, as S3 bills a move.
+`--adopt` that closes it and opens one for the copy, as S3 bills a move. Where an open
+entry of the upload at `s3://b/x/y` counts the copy already, as one `--adopt` opened
+there does, both entries bill it until that reconcile closes the swept upload's entry
+as `gone`, or until you close it by hand with `cargoship budget entry close`.
 
 A release before v0.44.0 kept the slash after the bucket. It stored an upload to
 `s3://b//p` under `/p/uploads/<id>/`, its sync of `s3://b//p/` under
