@@ -232,9 +232,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   always and on stdout when it is a terminal, and `browse` and `dashboard` show a newline or tab in
   a name as `\n` or `\t`. Piped stdout is unchanged, and much of what commands print straight to
   stdout or stderr isn't escaped yet (#2815 stays open). Scuttle's warnings and rooted refusals, and
-  `delete`'s note of what it leaves under the prefix cleaned, print no `cargoship scuttle`,
-  `cargoship delete`, `budget reconcile` or `budget entry close` command whose ID, root or location
-  holds such a character, and say why.
+  `delete`'s and `dataset prune`'s notes of what they leave under the prefix cleaned, print no
+  `cargoship scuttle`, `cargoship delete`, `budget reconcile` or `budget entry close` command whose
+  ID, root or location holds such a character, and say why.
 - **Every S3 listing asks for its keys URL-encoded** (#2610), and decodes them. In v0.54.0 a key
   with a control character failed the listing, and a carriage return, as in macOS's `Icon\r`, read
   as a line feed: the object was taken for missing, or the misread key was deleted and booked while
