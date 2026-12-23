@@ -120,6 +120,18 @@ type ExtractorConfig struct {
 	// 0 counts bytes, and directories as none.
 	BlockSize int64
 
+	// EntryBlock, if above 0 and below BlockSize, is the block MaxBytes
+	// counts what isn't a regular file's content in, in place of BlockSize
+	// (#2838 review, 2): the block an entry counts at least, with
+	// MaxEntries 0 or EntryBlocks, an empty file and a hard link it makes
+	// among them, a symlink's target, and a directory. A filesystem with
+	// large blocks, such as XFS, btrfs or tmpfs with 64 KiB ones, takes no
+	// block for an empty file, and mostly keeps a directory or a symlink
+	// in its inode or in less than one of those: counted a whole one each,
+	// an archive of many empty entries was refused that fits. 0 is
+	// BlockSize.
+	EntryBlock int64
+
 	// MaxEntries, if above 0, is the most inodes the extraction may create
 	// in OutputDir (#2743): one for each regular file, directory and symlink
 	// at a path that held nothing, and for each hard link the filesystem
@@ -214,6 +226,9 @@ func NewExtractor(config *ExtractorConfig) (*Extractor, error) {
 	}
 	if config.BlockSize < 0 {
 		return nil, fmt.Errorf("BlockSize cannot be negative: %d", config.BlockSize)
+	}
+	if config.EntryBlock < 0 {
+		return nil, fmt.Errorf("EntryBlock cannot be negative: %d", config.EntryBlock)
 	}
 	if config.MaxEntries < 0 {
 		return nil, fmt.Errorf("MaxEntries cannot be negative: %d", config.MaxEntries)
@@ -384,10 +399,15 @@ func (e *Extractor) pastDecodeLimit(limit int64) error {
 // name. It fails, so they aren't written, when they would take it past
 // MaxBytes (#2736).
 func (e *Extractor) spend(n int64, name string) error {
+	return e.spendCost(e.cost(n), name)
+}
+
+// spendCost is spend of an entry that costs n, as cost or linkCost counts
+// it.
+func (e *Extractor) spendCost(n int64, name string) error {
 	if e.config.MaxBytes <= 0 {
 		return nil
 	}
-	n = e.cost(n)
 	if n > e.config.MaxBytes-e.written {
 		var in string
 		if e.config.BlockSize > 0 {
@@ -401,23 +421,46 @@ func (e *Extractor) spend(n int64, name string) error {
 }
 
 // cost is what MaxBytes counts for an entry the extraction creates with n
-// bytes of content: its blocks (blocks), and with BlockSize set and no
+// bytes of content: its blocks (blocksOf), and with BlockSize set and no
 // MaxEntries, or EntryBlocks, at least one (#2757 review). A filesystem with
 // no fixed number of inodes, which migrate sets no MaxEntries for, takes
 // room for every entry, an empty file and a hard link too, and without the
 // block an archive of millions of empty entries extracted unbounded.
+//
+// #2838 review, 2: n is a regular file's content, which counts in
+// BlockSize, and the block at least is entryBlock's.
 func (e *Extractor) cost(n int64) int64 {
-	c := e.blocks(n)
+	return e.floored(blocksOf(n, e.config.BlockSize))
+}
+
+// linkCost is what MaxBytes counts for a symlink whose target is n bytes:
+// its blocks of entryBlock, and the floor cost has (#2838 review, 2).
+func (e *Extractor) linkCost(n int64) int64 {
+	return e.floored(blocksOf(n, e.entryBlock()))
+}
+
+// floored is c, at least entryBlock with BlockSize set and no MaxEntries,
+// or EntryBlocks (cost).
+func (e *Extractor) floored(c int64) int64 {
 	if e.config.BlockSize > 0 && (e.config.MaxEntries <= 0 || e.config.EntryBlocks) {
-		c = max(c, e.config.BlockSize)
+		c = max(c, e.entryBlock())
 	}
 	return c
 }
 
-// blocks is n bytes of an entry's content as MaxBytes counts them: in
-// whole blocks, with BlockSize set (#2743).
-func (e *Extractor) blocks(n int64) int64 {
-	b := e.config.BlockSize
+// entryBlock is the block what isn't a regular file's content counts in:
+// EntryBlock, where it is set and below BlockSize, and BlockSize
+// otherwise (#2838 review, 2).
+func (e *Extractor) entryBlock() int64 {
+	if b := e.config.EntryBlock; b > 0 && b < e.config.BlockSize {
+		return b
+	}
+	return e.config.BlockSize
+}
+
+// blocksOf is n bytes of an entry's content as MaxBytes counts them: in
+// whole blocks of b, with b set (#2743).
+func blocksOf(n, b int64) int64 {
 	switch {
 	case b <= 0:
 		return n
@@ -453,7 +496,8 @@ func (e *Extractor) newEntry(name string) error {
 }
 
 // newDir counts the directory dir the extraction is about to create: an
-// inode, and with BlockSize set, a block (#2743).
+// inode, and with BlockSize set, a block (#2743), of entryBlock (#2838
+// review, 2).
 func (e *Extractor) newDir(dir string) error {
 	if err := e.newEntry(dir + "/"); err != nil {
 		return err
@@ -461,7 +505,7 @@ func (e *Extractor) newDir(dir string) error {
 	if e.config.BlockSize <= 0 {
 		return nil
 	}
-	return e.spend(e.config.BlockSize, dir+"/")
+	return e.spendCost(e.entryBlock(), dir+"/")
 }
 
 // newInode reports whether an entry at a path where Lstat found fi, or
@@ -496,13 +540,19 @@ const (
 // back that and no more. Only an extraction that may replace an entry,
 // with OverwriteExisting, and has a limit, records them.
 func (e *Extractor) charged(path string, n, bytes int64) {
+	e.chargedCost(path, e.cost(n), bytes)
+}
+
+// chargedCost is charged of an entry that cost n, as cost or linkCost
+// counts it.
+func (e *Extractor) chargedCost(path string, n, bytes int64) {
 	if e.config.MaxBytes <= 0 || !e.config.OverwriteExisting {
 		return
 	}
 	if e.charges == nil {
 		e.charges = map[string]charge{}
 	}
-	c := charge{cost: e.cost(n), bytes: bytes}
+	c := charge{cost: n, bytes: bytes}
 	if _, ok := e.charges[path]; ok {
 		e.charges[path] = c
 		return
@@ -891,11 +941,13 @@ func (e *Extractor) createSymlink(root *os.Root, relPath, outputPath string, hea
 
 	// #2743: a symlink counts its target, rounded up to a block, a short
 	// one too. ext4, XFS and others keep a short target in the inode, so
-	// that overcounts, and errs safe (#2757 review, round 4).
-	if err := e.spend(int64(len(header.Linkname)), header.Name); err != nil {
+	// that overcounts, and errs safe (#2757 review, round 4). #2838 review,
+	// 2: a block of entryBlock, not the unit a file's content counts in.
+	cost := e.linkCost(int64(len(header.Linkname)))
+	if err := e.spendCost(cost, header.Name); err != nil {
 		return err
 	}
-	e.charged(relPath, int64(len(header.Linkname)), 0)
+	e.chargedCost(relPath, cost, 0)
 	if newInode(existing, lerr) {
 		if err := e.newEntry(header.Name); err != nil {
 			return err
