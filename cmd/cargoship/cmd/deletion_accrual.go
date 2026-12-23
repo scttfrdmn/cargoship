@@ -707,7 +707,8 @@ func compareUploadAt(a, b uploadAt) int {
 // whole is whether every object under root is the upload's, whatever its
 // name and whatever manifest root holds, which the record then takes for
 // none of at's (uploadOwners.withCleaned): a delete binds its upload's root
-// there so on every path (wholeCleanedRoot, #2688), as no manifest there,
+// there so on every path where the upload may have stored there
+// (wholeCleanedRoot, cleanedLeft.bound, #2688), as no manifest there,
 // read by name or read and judged, is proof of whose they are (#2782
 // review, round 2), and what the manifest it read records there is no
 // bound on what is there (round 3). The record takes files then to be each

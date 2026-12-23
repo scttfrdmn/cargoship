@@ -96,9 +96,12 @@ same script.
   --apply` closes the entry once nothing is left in that root. A `scuttle` of
   `x//y` deletes nothing there, and the entry stays open on what the resume kept
   there the same way, so scuttle that root, as `scuttle` says, and reconcile.
-  Since v0.55.0 `delete` counts that root whole instead, on every path: an
-  upload's with a final manifest, an interrupted one's, and one with no
-  manifest, whatever the manifest it reads records there. Anyone who may
+  Since v0.55.0 `delete` counts that root whole instead, wherever the upload
+  may have stored there: where the manifest it reads records files of it
+  there, or copies a resume kept of them, or where its listing of that root,
+  before it asks, finds objects there. That holds on every path: an upload's
+  with a final manifest, an interrupted one's, and one with no manifest,
+  whatever the manifest records there. Anyone who may
   write under the prefix can put a manifest in place of a direct upload's: a
   chunked one records no file there, and a direct one may record one of
   many. Before, `delete` looked there only for what that manifest records:
@@ -117,12 +120,26 @@ same script.
   root genuinely holds another copy of the upload, the entry counts its
   objects too, and books high until they're gone. A `budget reconcile` that
   lists `x/y` may still close the entry by a manifest's name there
-  ([#2801](https://github.com/scttfrdmn/cargoship/issues/2801)). When S3
-  denies `delete`'s listing of the root, it says so (`Not looked at:`) and
-  goes on. When S3 denies the record's own, the budget store doesn't record
-  the deletion, and the upload's entries stay open until `budget reconcile
-  --apply` can list that root
-  ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688)).
+  ([#2801](https://github.com/scttfrdmn/cargoship/issues/2801)). Where the
+  root holds an object named like a manifest of the upload stored at `x/y`,
+  `delete` says that they may be that upload's. With a budget store, it names
+  the `budget reconcile --location s3://b/x/y --apply` that judges them there
+  and the `budget entry close` that closes the entry by hand. Until either
+  runs, both the upload's entry and one opened for it at `x/y` may bill them
+  (see [Budgets](/guides/cost/budgets)). When S3 denies `delete`'s listing
+  of a root whose files or copies the manifest records, it says so (`Not
+  looked at:`) and goes on. When S3 denies the record's own, the budget
+  store doesn't record the deletion, and the upload's entries stay open
+  until `budget reconcile --apply` can list that root
+  ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688)). For any
+  other upload, a chunked one of today among them, `delete` says nothing of
+  that root, and the budget store records the delete as v0.54.0 did, so a
+  role whose `s3:ListBucket` covers only `x//y/*` has the close recorded.
+  Where such a role is denied the listing and the manifest records nothing
+  there, what the root holds isn't counted, and the entry closes whole.
+  Allow `s3:ListBucket` on `x/y/uploads/` to have it counted. An object
+  stored in a root that was empty when `delete` listed it isn't counted
+  either ([#2816](https://github.com/scttfrdmn/cargoship/issues/2816)).
 - **Open multipart uploads are aborted** (since v0.52.0). A run that stopped
   while storing a chunk leaves its multipart upload open under `uploads/<id>/`,
   and S3 bills its parts until it is aborted. `delete` aborts every one there

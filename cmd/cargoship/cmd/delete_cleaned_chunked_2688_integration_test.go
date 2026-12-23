@@ -92,6 +92,13 @@ func (e *uploadEmulator) chunkedOver2688(t *testing.T, src, prefix, id, scratch 
 // it, and counts all of it as V's (wholeCleanedRoot). A listing S3 denies
 // the delete before it asks is said, and the record's own decides: with S3
 // letting it through, the entry stays open on what is there.
+//
+// Round 4: the root is bound only where V may have stored there. With S3
+// denying the listing before the prompt, nothing says so, as the chunked
+// manifest records nothing there: the record closes V's entry as v0.54.0
+// did, which is the residual a role denied listing x/y keeps. And a root
+// that holds an object named like a manifest of V at x/y names the
+// reconcile that judges it there and the close by hand.
 func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *testing.T) {
 	for i, tc := range []struct {
 		name, plant                    string
@@ -169,22 +176,42 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 			entries := accrualEntryOf(t, id)
 			require.Len(t, entries, 1)
 			if tc.denied || tc.deniedOnce {
-				assert.Contains(t, out, "Not looked at:    s3://"+e.bucket+"/"+root+", where a direct upload")
-				assert.Contains(t, out, "S3 denied listing it")
-			}
-			if tc.denied {
-				assert.Contains(t, out, "The budget store doesn't record this deletion of upload \""+id+"\"")
-				assert.Empty(t, entries[0].Closes, "the record leaves the entry open as it is")
-				assert.Len(t, openEntriesOf(t, id), 1)
+				// Round 4, the residual: the chunked manifest records nothing
+				// there, and the listing before the prompt found nothing, so
+				// nothing says V stored there. The root isn't bound, and the
+				// record closes V's entry whole, as v0.54.0 did, while V's
+				// files stay billed. Bound, every delete under x//y by a role
+				// whose s3:ListBucket covers x//y/* alone went unrecorded.
+				assert.NotContains(t, out, "Not looked at:    s3://"+e.bucket+"/"+root)
+				assert.NotContains(t, out, "The budget store doesn't record this deletion")
+				require.Len(t, entries[0].Closes, 1)
+				assert.True(t, entries[0].Closes[0].Whole, "%+v", entries[0].Closes[0])
+				assert.Empty(t, openEntriesOf(t, id))
 				return
 			}
-			if tc.deniedOnce {
-				assert.NotContains(t, out, "The budget store doesn't record this deletion", "the record lists the root itself")
-			} else {
-				assert.Contains(t, out, fmt.Sprintf("Not deleted:      %d object(s) under s3://%s/%s", len(files), e.bucket, root))
-				assert.Contains(t, out, "this upload's budget entry stays open on them until they are gone")
-				for _, k := range files {
-					assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n")
+			assert.Contains(t, out, fmt.Sprintf("Not deleted:      %d object(s) under s3://%s/%s", len(files), e.bucket, root))
+			assert.Contains(t, out, "this upload's budget entry stays open on them until they are gone")
+			for _, k := range files {
+				assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n")
+			}
+			// Round 4: a root that holds an object named like a manifest of
+			// the upload at the prefix cleaned names the reconcile that judges
+			// it there and the close by hand, as scuttle does (#2804): until
+			// one runs, the entry counts it, and so may that upload's.
+			cleanedAt := "s3://" + e.bucket + "/" + top + "/y"
+			named := []string{
+				fmt.Sprintf("It holds an object named like a manifest of upload %q stored at %s, so they may be that upload's",
+					id, cleanedAt),
+				"If they are a copy of the upload, cargoship budget reconcile --location " + cleanedAt + " --apply finds it there.",
+				"both entries bill it until that run, which closes this one",
+				"Or close this one by hand: cargoship budget entry close PROJECT --upload " + id + " --location s3://" +
+					e.bucket + "/" + prefix + ` --class CLASS --at TIME --note "WHY" --apply.`,
+			}
+			for _, n := range named {
+				if tc.real || tc.plant != "" {
+					assert.Contains(t, out, n)
+				} else {
+					assert.NotContains(t, out, n)
 				}
 			}
 			// Nothing of what V's entry measures was deleted: what is left is
@@ -359,6 +386,41 @@ func TestDelete_TheCleanedRootCountsWholeOnEveryPath(t *testing.T) {
 			assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
 		})
 	}
+}
+
+// TestDelete_TheCleanedRootIsBoundOnlyWhereTheUploadMayHaveStoredThere pins
+// the #2782 review, round 4. Round 3 bound the upload's root under the
+// prefix cleaned, x/y/uploads/<id>/ under x//y, whole on every path, so the
+// budget store's record listed it for every delete under such a prefix. A
+// role whose s3:ListBucket covers only x//y/* is denied that listing, so
+// each such delete went unrecorded, with "Not looked at:" said of a root
+// the upload never stored in: a chunked upload of today too, whose close
+// v0.54.0 recorded. The root is bound whole now only where the upload may
+// have stored there: the manifest read records files of it there, or the
+// listing before the prompt found objects there. (A direct upload before
+// #2052, whose manifest records its files there, isn't deleted at all by
+// such a role: delete refuses when it can't list them.)
+func TestDelete_TheCleanedRootIsBoundOnlyWhereTheUploadMayHaveStoredThere(t *testing.T) {
+	e := newUploadEmulator(t)
+	deletionStore(t)
+	top := fmt.Sprintf("delete-2782r4-%d", time.Now().UnixNano())
+	prefix := top + "//y"
+	src := writeSourceTree(t, files2052)
+	id := e.uploadedIDWith(t, src, prefix, "--direct-upload=false", "--project", "p")
+	root := manifest.UploadKey(top+"/y", id, "")
+	listingProxy2126(t, top+"/y/") // a role whose s3:ListBucket covers x//y/* alone
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--yes")
+	require.NoError(t, err, out)
+	t.Log(out)
+	assert.Contains(t, out, "Deletion complete!")
+	assert.NotContains(t, out, root, "nothing is said of a root the upload never stored in")
+	assert.NotContains(t, out, "The budget store doesn't record this deletion")
+	entries := accrualEntryOf(t, id)
+	require.Len(t, entries, 1)
+	require.Len(t, entries[0].Closes, 1, "the record closes the entry, as v0.54.0 did")
+	assert.True(t, entries[0].Closes[0].Whole, "%+v", entries[0].Closes[0])
+	assert.Empty(t, openEntriesOf(t, id))
 }
 
 // storedOnDelete2782 points the commands at a proxy of the emulator that,

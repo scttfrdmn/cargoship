@@ -1204,9 +1204,12 @@ stops accruing there:
   `budget reconcile --apply` keeps the entries open until their root there
   holds nothing.
 - Since v0.55.0 `delete` counts the upload's root under the prefix cleaned,
-  `x/y/uploads/<id>/` for `x//y`, whole, on every path: an upload's with a
-  final manifest, an interrupted one's, and one with no manifest, whatever
-  the manifest it reads records there. Anyone who may write under the prefix
+  `x/y/uploads/<id>/` for `x//y`, whole, wherever the upload may have stored
+  there: where the manifest it reads records files of it there, or copies a
+  resume kept of them, or where its listing of that root, before it asks,
+  finds objects there. That holds on every path: an upload's with a final
+  manifest, an interrupted one's, and one with no manifest, whatever the
+  manifest records there. Anyone who may write under the prefix
   can put a manifest in place of a direct upload's before v0.52.0, whose
   files are there: a chunked one records none of them, and a direct one may
   record one of many. Before, the record counted only what that manifest
@@ -1226,12 +1229,34 @@ stops accruing there:
   what it deletes, and names each object there that it doesn't take as `Not
   deleted:`. A `budget reconcile` that lists the prefix cleaned may still
   close the entry by a manifest's name there
-  ([#2801](https://github.com/scttfrdmn/cargoship/issues/2801)). When S3
-  denies the record's listing of the root, the upload goes unrecorded,
-  named, and its entries stay open as they are, which errs high. When it
-  denies only `delete`'s own listing, before it asks, `delete` says so (`Not
-  looked at:`), and the record counts what its own listings find
+  ([#2801](https://github.com/scttfrdmn/cargoship/issues/2801)). Where the
+  root holds an object named like a manifest of the upload stored at `x/y`,
+  `Not deleted:` says that they may be that upload's. With a budget store, it
+  names `budget reconcile --location s3://b/x/y --apply`, which finds it
+  there if it is a copy of the upload, keeps the entry open, and names the
+  run with `--adopt` that closes it and opens one for the copy, as S3 bills a
+  move. Where an open entry of the upload at `s3://b/x/y` counts the copy
+  already, as one `--adopt` opened there does, both entries bill it, which
+  errs high, until that reconcile closes the deleted upload's entry as
+  `gone`. Or close it by hand with `cargoship budget entry close PROJECT
+  --upload ID --location s3://b/x//y --class CLASS --at TIME --note "WHY"
+  --apply`, as `delete` names it. When S3 denies the record's listing of
+  the root, the upload goes unrecorded, named, and its entries stay open as
+  they are, which errs high. When it denies only `delete`'s own listing,
+  before it asks, of a root whose files or copies the manifest records,
+  `delete` says so (`Not looked at:`), and the record counts what its own
+  listings find
   ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688)).
+  For any other upload, a chunked one of today among them, the record counts
+  the delete as v0.54.0 did and nothing is said of that root, so a role
+  whose `s3:ListBucket` covers only `x//y/*` has the close recorded. That
+  leaves two residuals, which err low. Where S3 denies `delete`'s listing of
+  the root and the manifest records nothing there, as a chunked manifest
+  written over a direct upload's records nothing, the record closes the
+  entry whole, while what the root holds stays billed. Allow `s3:ListBucket`
+  on `x/y/uploads/` for it to be counted. And an object stored in a root
+  that was empty when `delete` listed it, before it asks, isn't counted
+  either ([#2816](https://github.com/scttfrdmn/cargoship/issues/2816)).
 - `delete` of an upload held rooted, whose manifest records `/p`, deletes
   its objects under `/p/uploads/<id>/` too, where a release before v0.44.0
   stored an upload to `s3://b//p`, and a v0.44.0–v0.51.1 resume of its

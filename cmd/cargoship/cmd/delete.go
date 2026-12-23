@@ -725,8 +725,11 @@ Examples:
 			// final, so an object at one it looked at and kept is said.
 			// Round 3: on every path, whatever the manifest records there.
 			// It is only said: the budget store's record lists that root
-			// itself, and counts it whole (wholeCleanedRoot).
-			strays := listCleanedLeft(ctx, s3Client, bucket, prefix, uploadID, objectKeys)
+			// itself, and counts it whole (wholeCleanedRoot). Round 4: where
+			// the upload may have stored there, which the manifest read, its
+			// copies and this listing say (cleanedLeft.stored).
+			inCleaned := withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m)
+			strays := listCleanedLeft(ctx, s3Client, bucket, prefix, uploadID, objectKeys, inCleaned)
 
 			// #1891: and the files it takes out of its dataset. Nothing
 			// depends on a version that a later full version replaced, so the
@@ -1147,10 +1150,10 @@ Examples:
 			}
 			strays = strays.leaving(objectKeys) // #2782 review, round 2: what the delete takes, as checked again
 			// #2688, the #2782 review, round 3: the upload's root under the
-			// prefix cleaned counted whole, on every path.
+			// prefix cleaned counted whole. Round 4: where the upload may have
+			// stored there, and as v0.54.0 recorded it otherwise.
 			rec := listBeforeDeletionRooted(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete,
-				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys,
-				wholeCleanedRoot(withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m), prefix, uploadID), rootedRoots)
+				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys, strays.bound(inCleaned, prefix, uploadID), rootedRoots)
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
 

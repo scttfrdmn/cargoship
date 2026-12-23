@@ -9,20 +9,33 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // cleanedLeft is what a delete of an upload under a prefix path.Join changes
 // leaves in the upload's root under the prefix as path.Join cleaned it,
 // x/y/uploads/<id>/ under x//y, where a direct upload before v0.52.0 stored
-// its files (#2688). root is that root, "" when there is none; listed is
-// what it holds, sorted; keys is those of listed the delete doesn't take
+// its files (#2688). root is that root, "" when there is none; at is the
+// upload at the prefix cleaned whose root that is too; listed is what it
+// holds, sorted; keys is those of listed the delete doesn't take
 // (leaving); failed is why it couldn't be listed.
+//
+// #2782 review, round 4: stored is whether the upload may have stored
+// objects there: the manifest read records files of it there, or copies a
+// resume kept of them (cleanedFilesOf, withCleanedCopies), or the listing
+// found objects there. Only then is the root bound whole (bound), and a
+// listing that failed said. named is whether keys hold an object named like
+// a manifest or control object of at (holdsOwnManifest), which may make
+// them that upload's.
 type cleanedLeft struct {
 	root   string
+	at     uploadAt
 	listed []string
 	keys   []string
 	failed error
+	stored bool
+	named  bool
 }
 
 // listCleanedLeft lists the root under the prefix cleaned of upload uploadID,
@@ -47,17 +60,28 @@ type cleanedLeft struct {
 // deletion and after it, and counts all of it as the upload's
 // (wholeCleanedRoot), so a listing that fails here is said, and refuses
 // nothing.
+//
+// Round 4: cleaned is what the record binds of the manifest read there
+// (withCleanedCopies), which says, with the listing, whether the upload may
+// have stored there (cleanedLeft.stored).
 func listCleanedLeft(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix, uploadID string,
-	deleting []string) cleanedLeft {
+	deleting []string, cleaned map[uploadAt]cleanedFiles) cleanedLeft {
 	root := cleanedUploadRoot(prefix, uploadID)
 	if root == "" {
 		return cleanedLeft{}
 	}
+	l := cleanedLeft{root: root, at: uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(prefix)), id: uploadID}}
+	for _, c := range cleaned {
+		l.stored = l.stored || c.root == root
+	}
 	objects, err := listObjectsUnder(ctx, client, bucket, []string{root})
 	if err != nil {
-		return cleanedLeft{root: root, failed: err}
+		l.failed = err
+		return l
 	}
-	return cleanedLeft{root: root, listed: slices.Sorted(maps.Keys(objects))}.leaving(deleting)
+	l.listed = slices.Sorted(maps.Keys(objects))
+	l.stored = l.stored || len(l.listed) > 0
+	return l.leaving(deleting)
 }
 
 // leaving is l, its keys those it listed that deleting, the keys a delete
@@ -68,7 +92,26 @@ func (l cleanedLeft) leaving(deleting []string) cleanedLeft {
 		taken[k] = true
 	}
 	l.keys = slices.DeleteFunc(slices.Clone(l.listed), func(k string) bool { return taken[k] })
+	left := make(map[string]listedObject, len(l.keys))
+	for _, k := range l.keys {
+		left[k] = listedObject{}
+	}
+	l.named = holdsOwnManifest(left, l.at)
 	return l
+}
+
+// bound is cleaned with the upload's root there bound whole
+// (wholeCleanedRoot) where the upload may have stored there (l.stored), and
+// cleaned as it is otherwise, as v0.54.0 recorded the delete (#2782 review,
+// round 4). Bound on every path, the record listed that root for every
+// delete under such a prefix, so a role whose s3:ListBucket covers the
+// prefix alone, x//y/*, left each unrecorded, a chunked upload's of today
+// too, which never stored there.
+func (l cleanedLeft) bound(cleaned map[uploadAt]cleanedFiles, prefix, uploadID string) map[uploadAt]cleanedFiles {
+	if !l.stored {
+		return cleaned
+	}
+	return wholeCleanedRoot(cleaned, prefix, uploadID)
 }
 
 // wholeCleanedRoot is cleaned with the root of upload uploadID, read from
@@ -88,6 +131,8 @@ func (l cleanedLeft) leaving(deleting []string) cleanedLeft {
 // an object stored there since. Each closed the upload's entry whole while
 // what the root holds stays billed. That errs high where the root holds
 // another upload's objects, which the record counts as the upload's.
+// Round 4: on every path where the upload may have stored there
+// (cleanedLeft.bound).
 func wholeCleanedRoot(cleaned map[uploadAt]cleanedFiles, prefix, uploadID string) map[uploadAt]cleanedFiles {
 	root := cleanedUploadRoot(prefix, uploadID)
 	if root == "" {
@@ -104,11 +149,16 @@ func wholeCleanedRoot(cleaned map[uploadAt]cleanedFiles, prefix, uploadID string
 
 // print says on w what l leaves stored and billed in bucket, for an upload
 // read from prefix. It may be another upload's, so nothing says to remove
-// it (#2782 review, round 2).
+// it (#2782 review, round 2). Round 4: a listing that failed is said only
+// where the upload may have stored there (l.stored); and where what is left
+// holds an object named like a manifest of the upload at the prefix
+// cleaned (l.named), it names, with a budget store, the reconcile that
+// judges it there and the close by hand, as scuttle does (#2804).
 func (l cleanedLeft) print(w io.Writer, bucket, prefix string) {
 	where := fmt.Sprintf("where a direct upload of a release from v0.31.0 to v0.51.1 to s3://%s/%s stored its files",
 		bucket, manifest.NormalizePrefix(prefix))
 	switch {
+	case l.failed != nil && !l.stored: // round 4: a root the upload never stored in is no part of it
 	case l.failed != nil:
 		why := "listing it failed"
 		if isAccessDenied(l.failed) {
@@ -123,5 +173,34 @@ func (l cleanedLeft) print(w io.Writer, bucket, prefix string) {
 			"stored and billed, and may be another upload's. With a budget store, this upload's budget entry stays open on "+
 			"them until they are gone:\n", len(l.keys), bucket, l.root, where)
 		listObjectURLs(w, bucket, l.keys)
+		if l.named {
+			l.printNamed(w, bucket, prefix)
+		}
 	}
+}
+
+// printNamed says on w that what l leaves in bucket holds an object named
+// like a manifest of l.at, the upload at the prefix cleaned, for an upload
+// read from prefix, and, with a budget store, what closes the upload's
+// entry, in the words scuttle says them in (printKeptCleaned, #2804). The
+// record counts it all on the upload's entry, which errs high where it is
+// that other upload's (#2782 review, round 4).
+func (l cleanedLeft) printNamed(w io.Writer, bucket, prefix string) {
+	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+	cleanedAt := cost.UploadLocation(bucket, l.at.prefix)
+	p("     It holds an object named like a manifest of upload %q stored at %s, so they may be that upload's: nothing "+
+		"here says to delete them.\n", l.at.id, terminalSafe(cleanedAt))
+	if !budgetStoreExists() {
+		return
+	}
+	location := cost.UploadLocation(bucket, prefix)
+	closeBy := rootedCommand("cargoship budget entry close PROJECT", "--upload", l.at.id, "--location", location)
+	if terminalSafe(l.at.id) == l.at.id && terminalSafe(location) == location {
+		closeBy += ` --class CLASS --at TIME --note "WHY" --apply`
+	}
+	p("     If they are a copy of the upload, %s finds it there. Where an open entry of the upload there counts it already, "+
+		"as one budget reconcile --adopt opened does, both entries bill it until that run, which closes this one; "+
+		"otherwise it names the run with --adopt that closes this one and opens one for the copy, as S3 bills a move. "+
+		"Or close this one by hand: %s.\n", rootedCommand("cargoship budget reconcile", "--location", cleanedAt, "--apply"),
+		closeBy)
 }
