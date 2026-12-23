@@ -83,15 +83,19 @@ type ExtractorConfig struct {
 	// MaxBytes, if above 0, is the most bytes the extraction may write
 	// (#2736): each regular file's size, a sparse file's holes included, each
 	// symlink's target, and the copy of a hard link the filesystem can't
-	// make, less what each regular file or symlink an entry replaces had
-	// counted (a regular file only where no other hard link names it, and on
-	// Windows, whose link counts aren't read, never: there, each copy of a
-	// file an appended tar holds counts). With BlockSize set, it counts them
+	// make, less what each file, hard link or symlink of the extraction's own
+	// that a later entry replaces was counted (a regular file or hard link
+	// only where no other hard link names its file, and on Windows, whose
+	// link counts aren't read, never: there, each copy of a file an appended
+	// tar holds counts). One already in OutputDir, with OverwriteExisting,
+	// gives back nothing, as the extraction counted nothing for it, and so
+	// does one past the first 1,048,576 entries it extracts (#2757 review,
+	// round 4). With BlockSize set, it counts them
 	// in blocks (#2743). An extraction that would write more fails with
 	// ErrMaxBytes before it does. MaxBytes also sets a decode limit on the
 	// whole tar stream (headers, members, and the entries it skips or can't
 	// extract): MaxBytes, plus 4 KiB for each file, hard link and symlink it
-	// extracts, plus the bytes it gave back for the files they replaced, at
+	// extracts, plus the bytes of its own regular files they replaced, at
 	// most MaxBytes in all, plus 1 MiB. So it is never more than twice
 	// MaxBytes, plus 4 KiB an entry and 1 MiB, however often an archive
 	// rewrites a file. An extraction that decodes more fails with
@@ -150,11 +154,12 @@ type Extractor struct {
 	config    *ExtractorConfig
 	startTime time.Time
 	stats     ExtractionStats
-	written   int64        // the bytes the extraction has written, or is about to (#2736)
-	decode    *decodeLimit // the tar stream's decode limit, nil for none
-	extracted int          // the files, hard links and symlinks it has extracted
-	replaced  int64        // the bytes of the regular files its entries replaced
-	created   int64        // the inodes it has created, or is about to (#2743)
+	written   int64             // the bytes the extraction has written, or is about to (#2736)
+	decode    *decodeLimit      // the tar stream's decode limit, nil for none
+	extracted int               // the files, hard links and symlinks it has extracted
+	replaced  int64             // the bytes of the regular files its entries replaced
+	created   int64             // the inodes it has created, or is about to (#2743)
+	charges   map[string]charge // what it counted for each entry it extracted, by its path (credit)
 
 	// link makes a hard link inside root; nil is (*os.Root).Link. A test
 	// sets one that fails, as a filesystem without hard links does.
@@ -225,7 +230,7 @@ func NewExtractor(config *ExtractorConfig) (*Extractor, error) {
 // Extract performs streaming extraction from S3 to local filesystem
 func (e *Extractor) Extract(ctx context.Context) (*ExtractionStats, error) {
 	e.startTime = time.Now()
-	e.written, e.decode, e.extracted, e.replaced, e.created = 0, nil, 0, 0, 0
+	e.written, e.decode, e.extracted, e.replaced, e.created, e.charges = 0, nil, 0, 0, 0, nil
 
 	// Download from S3
 	result, err := e.config.S3Client.GetObject(ctx, &s3.GetObjectInput{
@@ -458,25 +463,61 @@ func newInode(fi os.FileInfo, err error) bool {
 	return err != nil || (fi.Mode().IsRegular() && otherLinks(fi))
 }
 
-// credit gives back what fi, a regular file or symlink an entry replaces,
-// counted to the write limit. For a regular file, it lets the decode limit
-// read as many more bytes, since the entry's bytes decode again (#2744
-// review), up to MaxBytes in all. A symlink's target is in its header,
-// which the decode limit allows for.
-func (e *Extractor) credit(fi os.FileInfo) {
-	if e.config.MaxBytes <= 0 {
+// charge is what the extraction counted for an entry it extracted (#2757
+// review, round 4): cost, to the write limit, and bytes, of a regular file
+// the bytes it decoded, which the decode limit gives back when a later entry
+// replaces it.
+type charge struct{ cost, bytes int64 }
+
+// maxCharges is how many entries' charges an extraction remembers: one past
+// them gives back nothing when a later entry replaces it, which errs toward
+// refusing an archive, never toward writing past MaxBytes, and keeps the
+// record bounded at about 100 MiB.
+const maxCharges = 1 << 20
+
+// charged records what spend counted for the entry at path, of n bytes of
+// content, bytes of them decoded from the stream, so that credit gives
+// back that and no more. Only an extraction that may replace an entry,
+// with OverwriteExisting, and has a limit, records them.
+func (e *Extractor) charged(path string, n, bytes int64) {
+	if e.config.MaxBytes <= 0 || !e.config.OverwriteExisting {
 		return
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		e.written -= e.cost(fi.Size())
+	if e.charges == nil {
+		e.charges = map[string]charge{}
+	}
+	if _, ok := e.charges[path]; ok || len(e.charges) < maxCharges {
+		e.charges[path] = charge{cost: e.cost(n), bytes: bytes}
+	}
+}
+
+// credit gives back, when an entry replaces the one at path, what the
+// extraction counted for that one (charged), and forgets it: to the write
+// limit, where freed, as the entry there was the last name of its file,
+// and to the decode limit, as many more bytes as it decoded for it, since
+// the entry's bytes decode again (#2744 review), up to MaxBytes in all. A
+// symlink's target is in its header, which the decode limit allows for.
+// #2757 review, round 4: it gave back what the entry there would cost, so
+// one already in OutputDir, which the extraction never counted, gave back
+// its blocks, and a hard link, counted cost(0), its file's: an archive that
+// replaced them wrote past MaxBytes. Gone with the last name of its file,
+// what is left of a file another link names is that link's: one whose own
+// charge is cost(0) gives back no more than that, which errs low.
+func (e *Extractor) credit(path string, freed bool) {
+	c, ok := e.charges[path]
+	if !ok {
 		return
 	}
-	if !fi.Mode().IsRegular() {
+	delete(e.charges, path)
+	if !freed || e.config.MaxBytes <= 0 {
+		return
+	}
+	e.written -= c.cost
+	if c.bytes <= 0 {
 		return
 	}
 	before := min(e.replaced, e.config.MaxBytes)
-	e.written -= e.cost(fi.Size())
-	e.replaced += fi.Size()
+	e.replaced += c.bytes
 	if e.decode != nil {
 		// #2744 review, round 2: the decode limit's credit is at most
 		// MaxBytes in all. Uncapped, an archive that rewrites one name over
@@ -710,9 +751,7 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 		// link names it, as for a hard link (createHardLink). Credited as
 		// truncating it freed them, an entry over a file another link kept
 		// wrote past MaxBytes.
-		if soleLink(existing) {
-			e.credit(existing)
-		}
+		e.credit(relPath, soleLink(existing))
 	}
 	// #2743: the file it creates is a new inode where nothing was there, and
 	// where it replaced a file another hard link names, whose inode stays
@@ -725,6 +764,7 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 	if err := e.spend(header.Size, header.Name); err != nil {
 		return err
 	}
+	e.charged(relPath, header.Size, header.Size)
 	if fresh {
 		if err := e.newEntry(header.Name); err != nil {
 			return err
@@ -822,9 +862,7 @@ func (e *Extractor) createSymlink(root *os.Root, relPath, outputPath string, hea
 	if e.config.OverwriteExisting && lerr == nil && root.Remove(relPath) == nil {
 		// #2743: a symlink removed frees what it took, and a file only
 		// where no other link names it.
-		if existing.Mode()&os.ModeSymlink != 0 || soleLink(existing) {
-			e.credit(existing)
-		}
+		e.credit(relPath, existing.Mode()&os.ModeSymlink != 0 || soleLink(existing))
 	}
 
 	// #2743: a symlink takes its target, which a short one keeps in its
@@ -832,6 +870,7 @@ func (e *Extractor) createSymlink(root *os.Root, relPath, outputPath string, hea
 	if err := e.spend(int64(len(header.Linkname)), header.Name); err != nil {
 		return err
 	}
+	e.charged(relPath, int64(len(header.Linkname)), 0)
 	if newInode(existing, lerr) {
 		if err := e.newEntry(header.Name); err != nil {
 			return err
@@ -924,9 +963,7 @@ func (e *Extractor) createHardLink(root *os.Root, relPath string, header *tar.He
 		}
 		// #2744 review: removing a file frees its bytes only where no other
 		// link names it.
-		if soleLink(lfi) {
-			e.credit(lfi)
-		}
+		e.credit(relPath, soleLink(lfi))
 	}
 
 	link := e.link
@@ -939,6 +976,7 @@ func (e *Extractor) createHardLink(root *os.Root, relPath string, header *tar.He
 	if err := e.spend(0, header.Name); err != nil {
 		return err
 	}
+	e.charged(relPath, 0, 0)
 	if err := link(root, targetRel, relPath); err != nil {
 		// #2736: a copy writes the target's bytes again, which count in
 		// place of the link's.
@@ -946,6 +984,7 @@ func (e *Extractor) createHardLink(root *os.Root, relPath string, header *tar.He
 		if err := e.spend(fi.Size(), header.Name); err != nil {
 			return err
 		}
+		e.charged(relPath, fi.Size(), 0)
 		// #2743: and is an inode of its own.
 		if newInode(lfi, lerr) {
 			if err := e.newEntry(header.Name); err != nil {
