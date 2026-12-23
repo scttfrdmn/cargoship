@@ -48,10 +48,20 @@ with a manifest.
 
 The migrate command:
 1. Downloads the traditional archive from S3
-2. Extracts files to a temporary location, and stops once the files' bytes
-   pass 90% of the free space there (an archive's size says nothing of what
-   it decodes to). It counts bytes, not filesystem blocks or inodes, so an
-   archive of very many tiny files can still fill the disk (#2743)
+2. Extracts files to a temporary location, and stops once the 4 KiB blocks
+   its files take pass 90% of the free space there (an archive's size says
+   nothing of what it decodes to). On ext2, ext3 and ext4, which have a
+   fixed number of inodes, and on a type migrate doesn't know that reports
+   some free, it also stops once the files, directories and symlinks it
+   creates pass 90% of the free inodes there; on ext2, ext3 and ext4 with
+   none free, it refuses. Elsewhere (XFS, btrfs, ZFS, APFS, HFS+, NTFS),
+   and on a type it doesn't know, each file, directory, symlink and hard
+   link counts at least a block. It may refuse on a filesystem that stores
+   tiny files inline (btrfs, ZFS); point --temp-dir elsewhere. It counts
+   4 KiB blocks; a filesystem with larger clusters (exFAT, FAT, NTFS with
+   64 KiB clusters, ext4 with bigalloc) takes more per small file than it
+   counts, so leave room for that there, or point --temp-dir at one with
+   4 KiB blocks
 3. Re-uploads them as compressed, sharded chunks
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
@@ -293,7 +303,7 @@ Examples:
 
 	// Flags
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().StringVar(&tempDir, "temp-dir", "", "Temporary directory for extraction, which stops once the extracted files' bytes pass 90% of its free space (default: OS temp)")
+	cmd.Flags().StringVar(&tempDir, "temp-dir", "", "Temporary directory for extraction, which stops once the extracted files' 4 KiB blocks pass 90% of its free space, or, on ext2, ext3, ext4 and a type migrate doesn't know, its entries pass 90% of the free inodes (default: OS temp)")
 	cmd.Flags().BoolVar(&keepTemp, "keep-temp", false, "Keep temporary files after migration")
 	cmd.Flags().BoolVar(&deleteOriginal, "delete-original", false, "Delete original archive after successful migration")
 	cmd.Flags().IntVar(&shardCount, "shard-count", 8, "Number of shards (S3 prefixes) to spread chunks over (1-100)")
