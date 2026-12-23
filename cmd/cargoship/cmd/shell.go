@@ -299,18 +299,6 @@ func (sh *archiveShell) writeln(s string) {
 	_, _ = fmt.Fprintln(sh.out, s)
 }
 
-// data is where cat and head write a file's bytes: the shell's output
-// itself, under its terminal-safe writer (#2815). A file's bytes are data,
-// so they are written as they are, on a terminal as when piped, as cat(1)
-// writes them; escaping them would change them. What the shell prints of
-// its own, names among it, still goes to sh.out. The bytes sh.out holds, of
-// a character a write ended partway through, are written first, to keep
-// the order.
-func (sh *archiveShell) data() io.Writer {
-	_ = termsafe.Flush(sh.out)
-	return termsafe.Raw(sh.out)
-}
-
 func (sh *archiveShell) prompt() string {
 	if sh.cwd == "" {
 		return "archive:/> "
@@ -510,8 +498,12 @@ func (sh *archiveShell) cmdCat(ctx context.Context, args []string) {
 	if sh.refuseOutsideRoot("cat", "read", p, allowMixed) {
 		return
 	}
+	// #2815: sh.out is terminal-safe on a terminal, so a file anyone who may
+	// store objects under the prefix planted can't clear the screen, set the
+	// clipboard or draw a prompt; its control characters show as escapes.
+	// Piped, sh.out is stdout itself, and cat writes the file's bytes.
 	sh.streamFile(ctx, "cat", p, func(r io.Reader) error {
-		_, err := io.Copy(sh.data(), r)
+		_, err := io.Copy(sh.out, r)
 		return err
 	})
 }
@@ -536,11 +528,11 @@ func (sh *archiveShell) cmdHead(ctx context.Context, args []string) {
 	if sh.refuseOutsideRoot("head", "read", p, allowMixed) {
 		return
 	}
+	// #2815: as cat's, escaped on a terminal and the file's lines piped.
 	sh.streamFile(ctx, "head", p, func(r io.Reader) error {
-		w := sh.data()
 		sc := bufio.NewScanner(r)
 		for i := 0; i < n && sc.Scan(); i++ {
-			_, _ = fmt.Fprintln(w, sc.Text())
+			sh.writeln(sc.Text())
 		}
 		return sc.Err()
 	})
