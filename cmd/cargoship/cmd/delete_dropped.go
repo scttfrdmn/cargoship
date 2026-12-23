@@ -31,6 +31,10 @@ type deleteDrops struct {
 	// keepLast is the --keep-last of a dataset prune that removes this
 	// version alone, or 0 when none does.
 	keepLast int
+	// pinsUnread is why the backups beside the dataset's versions, which
+	// say whether that prune keeps this version (#2802), couldn't be read,
+	// or nil: then no prune is named, and the refusal says why.
+	pinsUnread error
 	// unreadable is the upload whose manifest couldn't be read that the
 	// version's chain runs through (--allow-unreadable), so what it drops
 	// can't be told (#1891 review round 2), or "".
@@ -90,7 +94,9 @@ func deletePins(s3Client *s3.Client, bucket, prefix string, allow bool) backupPi
 // versions a compaction's backup builds on, as dataset prune does
 // (manifest.KeepLastOf). None is named when a backup pins m, which such a
 // prune keeps. pinsOf reads them, only for a refusal that names one; nil
-// reads none.
+// reads none. #2824 review round 1: when they can't be read, as S3 refuses
+// a read or a backup is in an archive storage class, none is named either,
+// and the refusal, which lists the files as before, says why.
 func planDeleteDrops(ctx context.Context, m *manifest.Manifest, uploadID string, g *deleteGuard, prefix string,
 	keys []string, pinsOf backupPinsOf) (*deleteDrops, error) {
 	fetch := inMemoryFetch(g.finals)
@@ -144,16 +150,16 @@ func planDeleteDrops(ctx context.Context, m *manifest.Manifest, uploadID string,
 	}
 	promised := plan.KeepsDeletedFiles()
 	keepLast := manifest.KeepLastOf(ctx, members, m, fetch)
+	var pinsUnread error
 	if keepLast > 0 && promised && pinsOf != nil {
-		pins, err := pinsOf(ctx, g, keep)
-		if err != nil {
-			return nil, fmt.Errorf("unable to read the backups beside the versions of dataset %s, which say whether a "+
-				"dataset prune removes upload %s alone, so nothing was deleted: %w", printable(dataset), uploadID, err)
+		if pins, err := pinsOf(ctx, g, keep); err != nil {
+			keepLast, pinsUnread = 0, err
+		} else {
+			keepLast = manifest.KeepLastOf(ctx, members, m, fetch, slices.Sorted(maps.Keys(pins))...)
 		}
-		keepLast = manifest.KeepLastOf(ctx, members, m, fetch, slices.Sorted(maps.Keys(pins))...)
 	}
 	return &deleteDrops{dataset: dataset, uploadID: uploadID, files: files, promised: promised,
-		keepLast: keepLast, unreadKept: unread}, nil
+		keepLast: keepLast, pinsUnread: pinsUnread, unreadKept: unread}, nil
 }
 
 // unreadableAncestor returns the upload among g's unreadable manifests that
@@ -297,6 +303,10 @@ func (d *deleteDrops) refusal(pruneURL string, allow bool) error {
 	if d.keepLast > 0 && printable(d.dataset) == d.dataset {
 		prune = fmt.Sprintf(", or prune it as the dataset's oldest version: cargoship dataset prune %s --dataset-id %s "+
 			"--keep-last %d --allow-dropping-files", shellArg(pruneURL), shellArg(d.dataset), d.keepLast)
+	}
+	if d.pinsUnread != nil {
+		prune = fmt.Sprintf(" (no dataset prune is named: the backups beside the dataset's versions, which say whether "+
+			"one removes this version alone, couldn't be read: %s)", terminalSafe(d.pinsUnread.Error()))
 	}
 	return fmt.Errorf("refusing to delete %s: every other version of its dataset (dataset ID %s) records that its sync "+
 		"doesn't track deletes (sync, or ghostship run, without --track-deletes), so a file deleted from the source stays "+

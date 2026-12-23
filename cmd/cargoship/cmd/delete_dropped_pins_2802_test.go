@@ -15,7 +15,8 @@ import (
 // delete part. The --keep-last a refused delete names is of the prune that
 // keeps the versions a compaction's backup builds on: none when one pins
 // the version deleted. The backups are read only for a refusal that names
-// a prune, and a read that fails stops the delete.
+// a prune, and when they can't be read the refusal names none, and says
+// why (#2824 review round 1).
 func TestPlanDeleteDrops_ThePruneNamedKeepsWhatABackupPins(t *testing.T) {
 	no := new(bool)
 	target := dropVersion("v1", "d1", 1, "", "", no, "a", "b")
@@ -55,15 +56,27 @@ func TestPlanDeleteDrops_ThePruneNamedKeepsWhatABackupPins(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, d.keepLast)
 	})
+	// #2824 review round 1: the refusal v0.54.0 gave, with its list of
+	// files, naming no prune, and why.
 	t.Run("the backups can't be read", func(t *testing.T) {
 		failing := func(context.Context, *deleteGuard, []*manifest.Manifest) (map[string]backupPin, error) {
-			return nil, errors.New("cargoship-test 2802 denied")
+			return nil, errors.New("cargoship-test 2802 denied\x1b[2J")
 		}
-		_, err := planDeleteDrops(t.Context(), target, "v1", g, "p", nil, failing)
+		d, err := planDeleteDrops(t.Context(), target, "v1", g, "p", nil, failing)
+		require.NoError(t, err)
+		require.NotNil(t, d)
+		assert.Equal(t, []string{"/src/b"}, d.files)
+		assert.Zero(t, d.keepLast)
+		err = d.refusal("s3://b/p", false)
 		require.Error(t, err)
-		assert.ErrorContains(t, err, "unable to read the backups beside the versions of dataset d1")
-		assert.ErrorContains(t, err, "so nothing was deleted")
-		assert.ErrorContains(t, err, "cargoship-test 2802 denied")
+		assert.Contains(t, err.Error(), "refusing to delete v1")
+		assert.Contains(t, err.Error(), "/src/b")
+		assert.Contains(t, err.Error(), "--allow-dropping-files to delete it anyway")
+		assert.Contains(t, err.Error(), "no dataset prune is named: the backups beside the dataset's versions, "+
+			"which say whether one removes this version alone, couldn't be read: cargoship-test 2802 denied")
+		assert.NotContains(t, err.Error(), "\x1b", "the error is made safe for a terminal")
+		assert.NotContains(t, err.Error(), "--keep-last")
+		assert.NoError(t, d.refusal("s3://b/p", true), "--allow-dropping-files")
 	})
 	t.Run("no refusal names a prune", func(t *testing.T) {
 		yes := true
