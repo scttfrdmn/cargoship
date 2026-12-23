@@ -86,10 +86,12 @@ func TestListReconcileLocation_CountsTheCopiesAResumeKept(t *testing.T) {
 		// the upload.
 		{name: "an object there that is no file's copy", stored: map[string]int64{"files/c.txt": 40},
 			warns: strayV("x/y/uploads/V/files/c.txt", "")},
+		// #2801: a root that holds an object named like a manifest holds the
+		// upload: no name tells whose the objects there are.
 		{name: "a copy in a root another upload's manifest is in",
-			stored: map[string]int64{"files/a.txt": 10, "manifest.json.gz": 1}, want: standard(30, 2)},
+			stored: map[string]int64{"files/a.txt": 10, "manifest.json.gz": 1}, warns: "warning: " + namedRootV + refusedV},
 		{name: "a copy in a root a partial manifest is in",
-			stored: map[string]int64{"files/a.txt": 10, "manifest.partial.json.gz": 1}, want: standard(30, 2)},
+			stored: map[string]int64{"files/a.txt": 10, "manifest.partial.json.gz": 1}, warns: "warning: " + namedRootV + refusedV},
 		{name: "a copy nested in an upload root below the upload's own that holds no manifest", files: nested,
 			stored: map[string]int64{"files/a.txt": 10, "files/d/uploads/B/x.txt": 5}, want: standard(30, 4)},
 		{name: "a copy nested in an upload root below the upload's own that holds a manifest", files: nested,
