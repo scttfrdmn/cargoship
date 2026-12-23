@@ -327,12 +327,23 @@ func archivedBackupError(bucket, key, manifestKey, class string, err error) erro
 
 // unreadableBackupError is the error of a backup at key, beside the
 // self-contained version whose manifest is at manifestKey, that isn't a
-// manifest prune can read (err).
+// manifest prune can read (err): an *unreadableBackup, which delete tells
+// apart from a read S3 failed (backupUnusable, #2826).
 func unreadableBackupError(bucket, key, manifestKey string, err error) error {
-	return fmt.Errorf("s3://%s/%s, which a prune leaves beside a version it compacts, isn't a manifest prune can read "+
-		"(%w), so which versions it builds on can't be told. %s. Then run prune again", bucket, key, err,
-		backupRule(bucket, manifestKey, key, seenCompaction, ""))
+	return &unreadableBackup{err: fmt.Errorf("s3://%s/%s, which a prune leaves beside a version it compacts, isn't a "+
+		"manifest prune can read (%w), so which versions it builds on can't be told. %s. Then run prune again", bucket,
+		key, err, backupRule(bucket, manifestKey, key, seenCompaction, ""))}
 }
+
+// unreadableBackup is the error unreadableBackupError returns: err, which
+// says which backup and why.
+type unreadableBackup struct{ err error }
+
+// Error says which backup isn't a manifest prune can read, and why.
+func (e *unreadableBackup) Error() string { return e.err.Error() }
+
+// Unwrap returns the error unreadableBackupError made.
+func (e *unreadableBackup) Unwrap() error { return e.err }
 
 // archivedBackup reports whether err, the error of a GET of a backup whose
 // HEAD is head, is S3's answer for an object in an archive storage class

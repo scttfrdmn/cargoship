@@ -1089,6 +1089,12 @@ Examples:
 				again.report(uploadID, overrides)
 				return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
 			}
+			// #2839 review, finding 3: and a backup only the re-check
+			// finds, which --allow-dependents lets the delete go past, is
+			// said before anything is deleted, as the first check's is.
+			if again.pin != nil && guard.pin == nil {
+				again.reportPin(uploadID, overrides)
+			}
 			// #1432: an upload written while it waited may name one of the
 			// objects the manifest doesn't; that one is kept too.
 			unlisted, keptNow, keptByNow := splitNamedByOthers(unlisted, again.all, prefix, uploadID)
@@ -3084,8 +3090,13 @@ func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.C
 		}
 	}
 	// #2826: and the backups beside its dataset's versions, read after the
-	// manifests they are beside, as dataset prune reads them.
-	g.pin, g.pinUnread = deleteBackupPin(ctx, s3Client, bucket, prefix, uploadID, target, g)
+	// manifests they are beside, as dataset prune reads them. A read S3
+	// fails is the delete's error (the #2839 review, finding 1).
+	if g.pin, g.pinUnread, err = deleteBackupPin(ctx, s3Client, bucket, prefix, uploadID, target, g); err != nil {
+		return nil, fmt.Errorf("unable to read the backups a prune leaves beside the versions of upload %s's dataset, "+
+			"which say whether the compaction of one may still be undone onto it, so nothing was deleted; retry once S3 "+
+			"answers: %w", uploadID, err)
+	}
 	return g, nil
 }
 
@@ -3116,13 +3127,7 @@ func (g *deleteGuard) report(uploadID string, o guardOverrides) {
 		fmt.Printf("   Interrupted:      %s (a partial manifest only; resume would finish it on objects this delete "+
 			"removes, so resume it, or delete it, first)\n", strings.Join(g.interrupted, ", "))
 	}
-	if g.pin != nil {
-		fmt.Printf("\n⛔ A compaction's backup builds on %s: %s.\n", uploadID, backupPinned(g.bucket, uploadID, *g.pin))
-		if o.dependents {
-			fmt.Printf("   --allow-dependents set: proceeding anyway — an undo of that compaction WILL chain version %s "+
-				"to a manifest that is gone, and a restore of it then fails.\n", g.pin.of)
-		}
-	}
+	g.reportPin(uploadID, o) // #2826
 	if len(g.dependents()) > 0 {
 		fmt.Println("   Deleting it would make those uploads unrestorable.")
 		if o.dependents {
@@ -3161,7 +3166,7 @@ func (g *deleteGuard) refusal(uploadID string, o guardOverrides) error {
 		// #2826: dataset prune keeps such a version (#1858).
 		return fmt.Errorf("refusing to delete %s, so nothing was deleted: %s. dataset prune keeps such a version. %s "+
 			"Re-run with --allow-dependents to delete it anyway", uploadID, backupPinned(g.bucket, uploadID, *g.pin),
-			interruptedCompactionAdvice(g.bucket, *g.pin))
+			terminalSafe(interruptedCompactionAdvice(g.bucket, *g.pin)))
 	}
 	if len(g.unreadable) > 0 && !o.unreadable {
 		return fmt.Errorf("refusing to delete %s: %d upload manifest(s) under this prefix could not be read, so a version that "+
