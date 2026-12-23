@@ -123,7 +123,14 @@ func TestResume_AChangedCompletedEncryptedUploadKeepsItsEncryption(t *testing.T)
 				require.Error(t, err, "the new upload isn't stored in plaintext without a word:\n%s", out)
 				assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
 				assert.ErrorContains(t, err, c.usage)
-				assert.ErrorContains(t, err, "already completed, stored with KMS key "+stored)
+				if c.noState {
+					// #2844: no local state records the key, so only the final
+					// manifest's content does, and it isn't named.
+					assert.ErrorContains(t, err, "already completed, stored with a KMS key")
+					assert.NotContains(t, err.Error(), stored)
+				} else {
+					assert.ErrorContains(t, err, "already completed, stored with KMS key "+stored)
+				}
 				assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
 				assert.Equal(t, !c.noState, resume.StateExists(id), "the state is kept, so the same command is refused again")
 				return

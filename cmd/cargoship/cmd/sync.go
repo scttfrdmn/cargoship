@@ -337,6 +337,9 @@ version instead.
 			// reads are the manifest objects findSyncVersions read, by upload
 			// ID, for the snapshot of parent (#1978).
 			var reads map[string]manifest.ManifestSource
+			// shows is what the guard that judged chain shows of how its
+			// data is stored, for the refusal of a weaker encryption (#2844).
+			var shows chainShows
 
 			if !force {
 				var versions manifest.RootVersions
@@ -346,7 +349,7 @@ version instead.
 					if versions.Latest != nil {
 						read = reads[versions.Latest.UploadID]
 					}
-					previousManifest, chain, err = resolveSyncChain(ctx, store, versions.Latest, read, absPath)
+					previousManifest, chain, shows, err = resolveSyncChain(ctx, store, versions.Latest, read, absPath)
 				}
 				// #1359: the path as given resolved elsewhere last time, as when a
 				// "latest" link moved from run-42 to run-43. Say which dataset this
@@ -396,7 +399,9 @@ version instead.
 					return previousManifestReadError(bucket, prefix, err)
 				default:
 					// #990: don't quietly write the next version under weaker encryption.
-					if err := refuseEncryptionDowngrade(previousManifest, kmsKeyID, encryptManifest); err != nil {
+					// #2844: naming the key only where its data is shown under it.
+					if err := refuseEncryptionDowngrade(previousManifest, kmsKeyID, encryptManifest,
+						func() string { return shows.dataKey(ctx) }); err != nil {
 						return err
 					}
 					// #1506: as read, so a delete or prune of it while this
@@ -1089,13 +1094,14 @@ func (e syncEncryption) manifestKMS() encryption.KMSClient {
 // an encrypted dataset with weaker encryption than prev's: under the bucket's
 // default encryption, or with a plaintext manifest listing the changed files
 // (#990). A different key is allowed (rotation). --force starts a new full
-// version instead, which is how to drop encryption deliberately.
-func refuseEncryptionDowngrade(prev *manifest.Manifest, kmsKeyID string, encryptManifest bool) error {
+// version instead, which is how to drop encryption deliberately. shown is as
+// for refuseWeakerEncryption.
+func refuseEncryptionDowngrade(prev *manifest.Manifest, kmsKeyID string, encryptManifest bool, shown func() string) error {
 	if prev == nil {
 		return nil
 	}
 	return refuseWeakerEncryption(prev, "the previous version (upload "+prev.UploadID+")",
-		passOr("--force to start a new full version"), kmsKeyID, encryptManifest)
+		passOr("--force to start a new full version"), kmsKeyID, encryptManifest, shown)
 }
 
 // refuseWeakerEncryption fails a write of the next version of an encrypted
@@ -1106,20 +1112,43 @@ func refuseEncryptionDowngrade(prev *manifest.Manifest, kmsKeyID string, encrypt
 // how past it, given pass, the flag that keeps the encryption, and keep,
 // what it keeps (passOr; #1652 review round 3: a resumed upload can't pass
 // it).
+//
+// #2844: the refusal names the key prev's manifest records its data under
+// only when shown, the KMS key a guard found that data stored under, is that
+// key; nil, or "", shows none. A guard trusts a plaintext manifest stored
+// under a KMS key without comparing that key with the one its content
+// records, so the key named as the one to pass was one whoever stored the
+// manifest chose, and an operator who passed it stored the next version's
+// data under it. Otherwise the refusal says to pass the key the data is
+// stored under, and names none. shown is called only for that refusal: it
+// may make a request.
 func refuseWeakerEncryption(prev *manifest.Manifest, version string, way func(pass, keep string) string,
-	kmsKeyID string, encryptManifest bool) error {
+	kmsKeyID string, encryptManifest bool, shown func() string) error {
 	if prev == nil || prev.Encryption == nil {
 		return nil
 	}
-	if prev.Encryption.DataKMSKeyID != "" && kmsKeyID == "" {
-		return fmt.Errorf("%w: %s stored its data under KMS key %s; %s",
-			ErrUsage, version, prev.Encryption.DataKMSKeyID, way("--kms-key-id", "to keep encrypting this dataset"))
+	if recorded := prev.Encryption.DataKMSKeyID; recorded != "" && kmsKeyID == "" {
+		keep := way("--kms-key-id", "to keep encrypting this dataset")
+		if shown != nil && encryption.SameKey(recorded, shown()) {
+			return fmt.Errorf("%w: %s stored its data under KMS key %s; %s", ErrUsage, version, recorded, keep)
+		}
+		return fmt.Errorf("%w: %s records that its data is under a KMS key; %s. %s", ErrUsage, version, keep,
+			unshownKeyAdvice("The key to give is", "its manifest", "nothing this run read shows its data stored under it"))
 	}
 	if prev.Encryption.ManifestEncrypted && !encryptManifest {
 		return fmt.Errorf("%w: %s has an encrypted manifest; %s",
 			ErrUsage, version, way("--encrypt-manifest", "to keep its file names encrypted"))
 	}
 	return nil
+}
+
+// unshownKeyAdvice is what a refusal that names no KMS key says of the one to
+// give (#2844): give leads up to the key the data is stored under, and the
+// key the manifest named records isn't named, for the reason unshown gives.
+func unshownKeyAdvice(give, manifest, unshown string) string {
+	return fmt.Sprintf("%s the key its data is stored under, which a HEAD of one of its data objects shows (aws s3api "+
+		"head-object reports it as SSEKMSKeyId). The key %s records isn't named: %s, and whoever stored that "+
+		"manifest chose it", give, manifest, unshown)
 }
 
 // passOr is refuseWeakerEncryption's way past for a writer that may pass the
@@ -3331,7 +3360,7 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 	if v.Latest != nil {
 		read = reads[v.Latest.UploadID]
 	}
-	dataset, chain, err := resolveSyncChain(ctx, s, v.Latest, read, sourcePath)
+	dataset, chain, _, err := resolveSyncChain(ctx, s, v.Latest, read, sourcePath)
 	if errors.Is(err, errNoPreviousManifest) && v.Latest == nil {
 		return syncPredecessor{listed: listed}, err
 	}
@@ -3344,15 +3373,16 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 // resolveSyncChain resolves latest, the newest manifest of sourcePath, through
 // its version chain into the dataset a sync diffs against (#691). It also
 // returns the chain, newest first, which a sync judges for the source roots
-// its versions record (#1870). read is the manifest object the lister read
-// latest from (guardedChainRead, #2363). A nil latest is
+// its versions record (#1870), and what the guard that judged the chain
+// shows of how its data is stored (#2844). read is the manifest object the
+// lister read latest from (guardedChainRead, #2363). A nil latest is
 // errNoPreviousManifest.
 func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest.Manifest, read manifest.ManifestSource,
-	sourcePath string) (*manifest.Manifest, []*manifest.Manifest, error) {
+	sourcePath string) (*manifest.Manifest, []*manifest.Manifest, chainShows, error) {
 	if latest == nil {
-		return nil, nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
+		return nil, nil, chainShows{}, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
 	}
-	chain, err := s.guardedChainRead(ctx, latest, read, syncBuildsOn) // #1629: judged as a read judges it
+	chain, shows, err := s.guardedChainShown(ctx, latest, read, syncBuildsOn) // #1629: judged as a read judges it
 	// #2141, option (c): a chain with a version held rooted is judged, and
 	// returned with why a sync doesn't build on it.
 	rooted := (*rootedChainError)(nil)
@@ -3360,7 +3390,7 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 		err = nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, chainShows{}, err
 	}
 	for _, m := range chain {
 		if manifest.HasUnreachableLegacyChunks(m) {
@@ -3370,7 +3400,7 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 				legacy.bucket, legacy.readPrefix = s.bucket, s.prefix
 				legacy.held, legacy.listErr = manifest.HeldRooted(ctx, s.s3, s.bucket, s.prefix, m)
 			}
-			return nil, nil, legacy
+			return nil, nil, chainShows{}, legacy
 		}
 	}
 	if rooted != nil {
@@ -3378,11 +3408,11 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 		// the files of the version held rooted, so the sync stores a full
 		// version, as it does for #1012's chunks, which continues the dataset
 		// and is guarded as one is (#1642).
-		return nil, nil, &legacyChunksError{uploadID: rooted.uploadID, prefix: rooted.prefix, chain: chain,
+		return nil, nil, chainShows{}, &legacyChunksError{uploadID: rooted.uploadID, prefix: rooted.prefix, chain: chain,
 			dataset: mergedDataset(chain), bucket: s.bucket, readPrefix: s.prefix, held: rooted.listErr == nil,
 			listErr: rooted.listErr, rooted: rooted}
 	}
-	return mergedDataset(chain), chain, nil
+	return mergedDataset(chain), chain, shows, nil
 }
 
 // withChain returns listed, the manifests a sync listed, with each version of

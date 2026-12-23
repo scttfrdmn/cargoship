@@ -12,6 +12,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/config"
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -437,7 +438,8 @@ func uploadCompletedHolds(settings *config.FileSettings, done *pipeline.Complete
 	return completedHolds{
 		unchanged: func(*manifest.Manifest) error { return completedKept(settings, state, asked, answered) },
 		superseding: func(stored *manifest.Manifest) error {
-			return supersedeEncryption(storedEncryption(done, prefix, stored, state), asked.encryption, "", absPath, answered)
+			was := storedEncryption(done, prefix, stored, state)
+			return supersedeEncryption(was, startedKey(was, state), asked.encryption, "", absPath, answered)
 		},
 	}
 }
@@ -509,6 +511,19 @@ func storedEncryption(done *pipeline.CompletedUploadError, prefix string, stored
 	return was
 }
 
+// startedKey returns the KMS key a refusal of the new upload that supersedes
+// was's upload may name as the one to pass (#2844): was's key, when state,
+// this machine's local resume state of the upload, records it too, as this
+// machine started the upload under it. "" otherwise: was's key is then what
+// the upload's final manifest records alone, which whoever stored that
+// manifest chose, and nothing shows the upload's data stored under it.
+func startedKey(was, state *resume.UploadState) string {
+	if state != nil && encryption.SameKey(state.KMSKeyID, was.KMSKeyID) {
+		return was.KMSKeyID
+	}
+	return ""
+}
+
 // supersedeEncryption holds the new upload that a resume of was's upload
 // starts, having found it completed with absPath changed since
 // (settleCompleted), to the encryption was records (#1786 review round 7,
@@ -542,7 +557,14 @@ func storedEncryption(done *pipeline.CompletedUploadError, prefix string, stored
 // --kms-key-id or the config file, keeps the data under one, and only
 // --encrypt-manifest the manifest encrypted. Another key, with
 // --encrypt-manifest kept, is no downgrade.
-func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath string, answered bool) error {
+//
+// #2844: named is the key the refusal may name as was's (startedKey); ""
+// names none, and the refusal names KEY, the key the upload's data is stored
+// under, in its place. was's key, from the final manifest's content, was named
+// whatever stored that manifest, and an operator who passed it stored the new
+// upload under a key whoever stored the manifest chose.
+func supersedeEncryption(was *resume.UploadState, named string, f encryptionFlags, by, absPath string,
+	answered bool) error {
 	if was.KMSKeyID == "" && !was.EncryptManifest {
 		return nil
 	}
@@ -550,16 +572,25 @@ func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath
 	if answered {
 		starts, without = "resuming it starts", "answer no to the prompt"
 	}
+	described, unshown := describeEncryption(was), ""
+	if was.KMSKeyID != "" && named == "" {
+		described = "a KMS key"
+		if was.EncryptManifest {
+			described += " and an encrypted manifest"
+		}
+		unshown = ". " + unshownKeyAdvice("KEY is", "its final manifest",
+			"this machine's resume state of the upload doesn't record it")
+	}
 	what := fmt.Sprintf("upload %s already completed, stored with %s, and %s changed since, so %s a new upload",
-		was.UploadID, describeEncryption(was), absPath, starts)
+		was.UploadID, described, absPath, starts)
 	if by == resumeByCreate {
 		switch {
 		case was.EncryptManifest:
 			return fmt.Errorf("%w: %s, whose manifest, which lists every file's path, create upload would write in "+
 				"plaintext: it takes no --encrypt-manifest. Run `cargoship upload %s %s --kms-key-id %s "+
 				"--encrypt-manifest` to store it encrypted as the completed upload is, or create upload without --resume "+
-				"to start a new upload with a plaintext manifest", ErrUsage, what, shellArg(absPath),
-				shellArg("s3://"+was.Bucket+"/"+was.Prefix), shellArg(keyOrPlaceholder(was.KMSKeyID)))
+				"to start a new upload with a plaintext manifest%s", ErrUsage, what, shellArg(absPath),
+				shellArg("s3://"+was.Bucket+"/"+was.Prefix), shellArg(keyOrPlaceholder(named)), unshown)
 		case f.kmsKeyID != "":
 			return nil
 		}
@@ -568,14 +599,14 @@ func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath
 			names = `passes --kms-key-id ""`
 		}
 		return fmt.Errorf("%w: %s, and this run %s, so it would be stored without one. Pass --kms-key-id %s to "+
-			"store it encrypted as before, or %s to start an unencrypted new upload",
-			ErrUsage, what, names, was.KMSKeyID, without)
+			"store it encrypted as before, or %s to start an unencrypted new upload%s",
+			ErrUsage, what, names, keyOrPlaceholder(named), without, unshown)
 	}
 	// What the run would store less of, the flags that keep it, and the flags
 	// the run passes that ask for less.
 	var dropped, pass, asks []string
 	if was.KMSKeyID != "" && f.kmsKeyID == "" {
-		dropped, pass = append(dropped, "without a KMS key"), append(pass, "--kms-key-id "+was.KMSKeyID)
+		dropped, pass = append(dropped, "without a KMS key"), append(pass, "--kms-key-id "+keyOrPlaceholder(named))
 		if f.keySet {
 			asks = append(asks, `passes --kms-key-id ""`)
 		}
@@ -583,7 +614,7 @@ func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath
 	if was.EncryptManifest && !f.encryptManifest {
 		dropped = append(dropped, "with its manifest, which lists every file's path, in plaintext")
 		if len(pass) == 0 && f.kmsKeyID == "" {
-			pass = append(pass, "--kms-key-id "+keyOrPlaceholder(was.KMSKeyID))
+			pass = append(pass, "--kms-key-id "+keyOrPlaceholder(named))
 		}
 		pass = append(pass, "--encrypt-manifest")
 		if f.manifestSet {
@@ -608,11 +639,11 @@ func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath
 	}
 	result := "an unencrypted new upload"
 	if f.kmsKeyID != "" {
-		result = "a new upload with a plaintext manifest"
+		result, unshown = "a new upload with a plaintext manifest", "" // it names no KEY to pass
 	}
 	return fmt.Errorf("%w: %s, and this run %s, so it would be stored %s. Pass %s to store it encrypted as "+
-		"before, or %s to start %s", ErrUsage, what, names, strings.Join(dropped, " and "), strings.Join(pass, " "),
-		without, result)
+		"before, or %s to start %s%s", ErrUsage, what, names, strings.Join(dropped, " and "), strings.Join(pass, " "),
+		without, result, unshown)
 }
 
 // keyOrPlaceholder is key, or KEY when it is empty, for a command to suggest.

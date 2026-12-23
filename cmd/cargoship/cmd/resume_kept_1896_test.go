@@ -34,7 +34,7 @@ func TestCompletedResumes_KeepTheProject(t *testing.T) {
 	create := func(st *resume.UploadState, project string, set bool) error {
 		found := &createResumeFound{id: st.UploadID, local: st, partial: &manifest.Manifest{UploadID: st.UploadID}}
 		return createCompletedKept(context.Background(), found, &pipeline.CompletedUploadError{UploadID: st.UploadID},
-			&manifest.Manifest{UploadID: st.UploadID}, func(*resume.UploadState) (string, error) { return "", nil },
+			&manifest.Manifest{UploadID: st.UploadID}, func(*resume.UploadState, string) (string, error) { return "", nil },
 			"STANDARD", false, project, set, nil, "b", "p")
 	}
 	for _, by := range []struct {
