@@ -18,12 +18,11 @@ a cleaned or rooted root holds, and a nested upload's objects, on the right entr
 #2694, #2799, #2832). A `./.cargoship.yaml` is read only when it is yours alone (#2709). `migrate`
 bounds an archive's extraction by the space and inodes at its temp dir (#2736, #2743). `restore`,
 `download`, `browse`, `restore jobs download` and the shell stop cleanly on a signal (#2619, #2661).
-Every S3 listing asks for URL-encoded keys (#2610), and the log, errors and what commands write
-through their own output escape what a terminal acts on (#2827, #2829, #2779); much of what commands
-print straight to stdout or stderr isn't escaped yet (#2815 stays open). The manifest format stays
-2.3, with new optional fields that older releases ignore (#2659, #2700, #2701, #2747); the accrual
-ledger and listing record keep their format versions, and the listing record gains the optional
-`measured` (#2763).
+Every S3 listing asks for URL-encoded keys (#2610), and everything the CLI prints, its log and its
+errors escape what a terminal acts on, on stderr always and on stdout when it is a terminal (#2827,
+#2829, #2779, #2815). The manifest format stays 2.3, with new optional fields that older releases
+ignore (#2659, #2700, #2701, #2747); the accrual ledger and listing record keep their format
+versions, and the listing record gains the optional `measured` (#2763).
 
 ### Upgrade notes
 What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
@@ -111,12 +110,14 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   `balance`'s new trust flags, which still exit 2. New exit 2s: `config --validate` and `config
   --show` for exactly the files a command refuses (#2616), and a quoted boolean in the config file,
   whatever it spells (#2664).
-- **Output:** the log, the error a command exits with, and what commands write through their own
-  output escape control characters, C1 controls and bidi overrides, on stderr always and on stdout
-  when it is a terminal; piped stdout is unchanged, and much of what commands print straight to
-  stdout or stderr isn't escaped yet (#2827, #2829, #2779; #2815 stays open). `cargoship shell`
-  prints a command's error on stderr (#2827), and a command's own `-v` turns on debug logging
-  (#2708).
+- **Output:** everything the CLI prints, its log and the error a command exits with escape control
+  characters, C1 controls and bidi overrides, on stderr always and on stdout when it is a terminal
+  (#2827, #2829, #2779, #2815). Piped or redirected stdout isn't escaped, and the CLI's own styling
+  (a header's bold, a chart's colors, a progress line's `\r`) is written as it is, with the values
+  in it escaped. `cargoship shell` prints a command's error on stderr (#2827), and a command's own
+  `-v` turns on debug logging (#2708). On a terminal the shell's `cat` and `head` show a file's
+  control characters as escapes: `cat` shows a CRLF file's lines ending in `\r` (#2815). To see its
+  bytes, pipe the shell's output or `get` the file.
 
 ### Security
 - **`dataset prune` judges each chain it keeps as a read does** (#2614). Before it prints its plan
@@ -227,15 +228,19 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **An extraction replaces an existing path, rather than writing into it** (#2749), as GNU tar
   does, so an appended tar's later entry no longer rewrites the file an earlier hard link points
   to.
-- **The log, errors and what commands write through their own output escape the characters a
-  terminal acts on** (#2827, #2829, #2779, refs #2815): a control character, C1 control or bidi
-  override in a bucket, key, upload ID or tag is written as `\x1b`, `\r` or `\u202e`, on stderr
-  always and on stdout when it is a terminal, and `browse` and `dashboard` show a newline or tab in
-  a name as `\n` or `\t`. Piped stdout is unchanged, and much of what commands print straight to
-  stdout or stderr isn't escaped yet (#2815 stays open). Scuttle's warnings and rooted refusals, and
-  `delete`'s and `dataset prune`'s notes of what they leave under the prefix cleaned, print no
-  `cargoship scuttle`, `cargoship delete`, `budget reconcile` or `budget entry close` command whose
-  ID, root or location holds such a character, and say why.
+- **Everything the CLI prints, its log and its errors escape the characters a terminal acts on**
+  (#2827, #2829, #2779, #2815): a control character, C1 control or bidi override in a bucket, key,
+  upload ID or tag is written as `\x1b`, `\r` or `\u202e`, on stderr always and on stdout when it is
+  a terminal, and `browse` and `dashboard` show a newline or tab in a name as `\n` or `\t`. Piped or
+  redirected stdout isn't escaped, and the CLI's own styling (a header's bold, a chart's colors, a
+  progress line's `\r`) is written as it is, with the values in it escaped. Scuttle's warnings and
+  rooted refusals, and `delete`'s and `dataset prune`'s notes of what they leave under the prefix
+  cleaned, print no `cargoship scuttle`, `cargoship delete`, `budget reconcile` or `budget entry
+  close` command whose ID, root or location holds such a character, and say why.
+- **The shell's `cat` and `head` show a file's control characters as escapes on a terminal**
+  (#2815), so a file anyone who may store objects under the prefix planted can't clear the screen,
+  set the clipboard or draw a fake prompt. Piped or redirected, `cat` writes the file's bytes and
+  `head` its first lines, as v0.54.0 did, and `get` downloads the file as it is.
 - **Every S3 listing asks for its keys URL-encoded** (#2610), and decodes them. In v0.54.0 a key
   with a control character failed the listing, and a carriage return, as in macOS's `Icon\r`, read
   as a line feed: the object was taken for missing, or the misread key was deleted and booked while
@@ -537,8 +542,10 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   `x/y/k` apart, with a guard test that fails on an older pin; the tests that relied on its
   aliasing play such a store themselves, and comments no longer say it folds them (#2724).
 - **A view's type-hide records are pinned bounded** (#2842).
-- **CI:** the compat lane runs for any change to the code it builds (#2678), and the fuzz burst
-  bounds its minimizing and trims its costliest targets so it finishes (#2853).
+- **CI:** the compat lane runs for any change to the code it builds (#2678), the fuzz burst bounds
+  its minimizing and trims its costliest targets so it finishes (#2853), and
+  `scripts/ci/check-raw-output.sh` fails a print straight to `os.Stdout` or `os.Stderr` in any
+  package the CLI builds (#2815).
 
 ### Dependencies
 - Go: aws-sdk-go-v2 1.49.1, s3 1.118.1, kms 1.64.1, sts 1.56.1, iam 1.71.0, cloudwatch 1.78.1 and
