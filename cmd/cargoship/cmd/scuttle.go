@@ -96,7 +96,10 @@ ledger's entries of the uploads under the prefix, booking the rest of a
 storage class's minimum storage duration for data deleted before it ends. A
 prefix inside an upload's root (<prefix>/uploads/<id>/files/sub/) deletes
 part of the upload: scuttle lists the rest of its root after the deletion,
-and the entry stays open on what is left there. An
+and the entry stays open on what is left there. So it does on what an
+upload's rooted root (/p/uploads/<id>/) holds when another upload's manifest
+there names each object at the size the listing shows: whose they are can't
+be told, so scuttle deletes none of them and lists them as not deleted. An
 entry recorded with no location, as before v0.52.0, is closed by its upload
 ID, unless the upload is also recorded under another location. If that early
 deletion takes or keeps a cost budget over its limit, scuttle warns; it
@@ -206,8 +209,12 @@ Examples:
 			// it refuses to leave, in a dry run too.
 			// #2141 (c) review: an encrypted manifest is read as restore
 			// reads it, with the caller's own KMS access.
-			if err := refuseRootedSweep(ctx, s3Client, s3SweepManifests(s3Client, kms.NewFromConfig(cfg)), bucket, prefix,
-				listed); err != nil {
+			// #2755: and a rooted root another upload's manifest there names
+			// the objects of is left, its objects named, and counted on the
+			// upload's entries, which stay open on them.
+			rootedKept, err := refuseRootedSweep(ctx, s3Client, s3SweepManifests(s3Client, kms.NewFromConfig(cfg)), bucket, prefix,
+				listed)
+			if err != nil {
 				return err
 			}
 
@@ -241,7 +248,8 @@ Examples:
 			}
 			fmt.Println()
 			printKeptCleaned(os.Stdout, bucket, kept, budgetStoreExists())
-			left := leftStoredLine(kept)
+			printKeptRooted(os.Stdout, bucket, rootedKept, budgetStoreExists())
+			left := leftStoredLine(kept, rootedKept...)
 
 			// Dry run - just show what would be deleted
 			if dryRun {
@@ -319,8 +327,9 @@ Examples:
 				for _, o := range allObjects {
 					before[aws.ToString(o.Key)] = listedObjectOf(o)
 				}
-				rec = listBeforeSweep(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, cost.CloseScuttle, before,
-					bindKeptCleaned(ctx, s3Client, bucket, before, kept))
+				swept := bindKeptCleaned(ctx, s3Client, bucket, before, kept)
+				swept.rooted = heldRootedOf(rootedKept) // #2755
+				rec = listBeforeSweep(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, cost.CloseScuttle, before, swept)
 			}
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()

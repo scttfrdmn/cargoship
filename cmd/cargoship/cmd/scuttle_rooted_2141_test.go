@@ -720,7 +720,7 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			if tc.throttled != nil {
 				c = throttlingLister{f, tc.throttled}
 			}
-			err = refuseRootedSweep(ctx, c, fakeSweepManifestsDenying(f, tc.kms, tc.s3), "b", tc.sweep, maps.Keys(before))
+			_, err = refuseRootedSweep(ctx, c, fakeSweepManifestsDenying(f, tc.kms, tc.s3), "b", tc.sweep, maps.Keys(before))
 			for _, p := range tc.notListed {
 				assert.NotContains(t, f.listed, p, "never listed")
 			}
@@ -881,7 +881,7 @@ func TestRefuseRootedSweep_ABaseListingCutShortListsEachRoot(t *testing.T) {
 	before, err := listObjectsUnder(ctx, f, "b", []string{"p/"})
 	require.NoError(t, err)
 	f.pageSize, f.pages = 1, "no-token"
-	err = refuseRootedSweep(ctx, f, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
+	_, err = refuseRootedSweep(ctx, f, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
 	require.Error(t, err)
 	for _, id := range []string{"A", "B"} {
 		assert.Contains(t, err.Error(), "upload \""+id+"\", whose manifest records the prefix \"/p\"")
@@ -943,7 +943,7 @@ func TestRefuseRootedSweep_ListsEachRootedBaseOnce(t *testing.T) {
 			if tc.scoped {
 				c = rootedDeniedLister{f}
 			}
-			err := refuseRootedSweep(context.Background(), c, fakeSweepManifests(f), "b", "p/", slices.Values(keys))
+			_, err := refuseRootedSweep(context.Background(), c, fakeSweepManifests(f), "b", "p/", slices.Values(keys))
 			switch {
 			case tc.scoped:
 				require.Error(t, err)
@@ -1086,7 +1086,7 @@ func TestRefuseRootedSweep_ARootListingCutShortNamesNoScuttle(t *testing.T) {
 	require.NoError(t, err)
 	f.pageSize = 2
 	c := &requestLog{fakeBuckets: f, deniedPages: "/p/uploads/V/"}
-	err = refuseRootedSweep(ctx, c, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
+	_, err = refuseRootedSweep(ctx, c, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
 	require.Error(t, err)
 	assert.Contains(t, c.log, "LIST /p/uploads/V/ after /p/uploads/V/shard-0/chunk-1.tar.zst", "its second page is asked for")
 	assert.Contains(t, err.Error(), "whose objects are there can't be told: the listing of \"s3://b//p/uploads/V/\" failed (")
