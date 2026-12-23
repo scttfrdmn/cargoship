@@ -147,6 +147,52 @@ func TestTagExisting_KeepsTheChunkOfAnUploadStillStoring(t *testing.T) {
 	assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, victim)[lifecycle.ChunkTagKey], "the flag tags it:\n%s", out)
 }
 
+// TestTagExisting_KeepsTheFilesOfADirectUploadStillStoringUnderThePrefixCleaned
+// pins the #2777 review, round 7, finding 1: the root of the naming upload
+// under the prefix as path.Join cleaned it, x/y/uploads/<id>/ under x//y,
+// was taken as that upload's own, unjudged, and only Holding guarded it,
+// which passes while the root holds no manifest. A direct upload to x/y
+// still storing, which has saved none yet, has its files there; a version
+// planted under x//y at its ID named them, tag-existing tagged them with no
+// flag, and an expire rule deleted them. They are kept now, the run exits
+// 1, and --allow-outside-objects tags them.
+func TestTagExisting_KeepsTheFilesOfADirectUploadStillStoringUnderThePrefixCleaned(t *testing.T) {
+	e := newUploadEmulator(t)
+	const base = "cleaned2777"
+	const typed, cleaned = base + "//y", base + "/y"
+	id := e.uploadedIDWith(t, writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2777 round 7 a\n"}), typed,
+		"--force-direct-upload")
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, typed, id)
+	require.NoError(t, err)
+	require.Len(t, m.Files, 1)
+	require.Empty(t, m.Chunks, "the upload must be direct")
+
+	// The plant: a version under x//y at the ID of an upload to x/y still
+	// storing, which names its files.
+	const storing = "20991231-0000000000002778"
+	m.UploadID = storing
+	m.Files[0].S3Key = strings.ReplaceAll(m.Files[0].S3Key, id, storing)
+	e.storeManifest2777(t, m)
+	victim := cleaned + "/uploads/" + storing + "/files/a.txt"
+	e.putObject(t, victim, "cargoship-test 2777 round 7: a file of a direct upload still storing\n")
+
+	for _, args := range [][]string{{"--dry-run"}, nil} {
+		out, err := e.tagExisting(t, typed, args...)
+		t.Log(out)
+		require.Error(t, err, "%v:\n%s", args, out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", args, err)
+		assert.Empty(t, e.tags(t, victim)[lifecycle.ChunkTagKey], "%v: the storing upload's file must not be tagged:\n%s",
+			args, out)
+		assert.Contains(t, out, "s3://"+e.bucket+"/"+victim, "%v", args)
+		assert.Contains(t, out, "the root of upload "+storing+" under the prefix with its // or . or .. collapsed, which "+
+			"holds no manifest", "%v", args)
+		assert.Contains(t, out, "a direct upload to s3://"+e.bucket+"/"+cleaned+" still storing", "%v", args)
+	}
+	out, err := e.tagExisting(t, typed, "--allow-outside-objects")
+	t.Log(out)
+	assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, victim)[lifecycle.ChunkTagKey], "the flag tags it:\n%s", out)
+}
+
 // TestTagExisting_TagsACompactionsAncestorsOnlyWithTheFlag pins the #2777
 // review, round 3: a version a prune before v0.55.0 compacted records no
 // compaction in its manifest, only in the backup that prune keeps beside it,

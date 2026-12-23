@@ -821,10 +821,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   ([#2770](https://github.com/scttfrdmn/cargoship/issues/2770)). Since
   v0.55.0, before it tags anything, in a dry run too, it judges each object
   it would tag outside the roots of the uploads whose manifests name it
-  (their `uploads/<id>/`, in either form, and their root under the prefix
-  with its `//`, `.` or `..` collapsed, where a direct upload before v0.52.0
-  stored its files; an object in another upload's root that its manifest
-  doesn't name is outside them), by every key S3 stores it at: the
+  (their `uploads/<id>/`, in either form; an object in another upload's
+  root that its manifest doesn't name is outside them), by every key S3
+  stores it at: the
   key a manifest names, and each other key restore reads it at; a direct
   file's copy a resume kept is judged as an object of its own, not with the
   file. The worst of them decides, and no `uploads/`
@@ -857,7 +856,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     `s3://b//p`, their manifests included. There it is kept while a
     manifest is stored there, as a version planted at a genuine rooted
     upload's ID that records `/p` is read from the prefix, not from there;
-    and tagged only with the flag while none is (below).
+    and tagged only with the flag while none is (below). Nor in their root
+    under the prefix with its `//`, `.` or `..` collapsed, `x/y/uploads/<id>/`
+    under `x//y`, where a direct upload before v0.52.0 stored its files, and
+    a resume kept copies of them: a direct upload to `x/y` stores its files
+    there too. It is judged as a root of the prefix's own: kept while
+    another upload's manifest is stored in any spelling of it, and tagged
+    only with the flag while none is.
   - **Tagged only with `--allow-outside-objects`.** An object none of whose
     keys is in any upload's root, in any spelling, as a direct upload before
     v0.31.0 stored each file at `<prefix>/<path>`, and a `balance --execute`
@@ -873,10 +878,15 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     v0.44.0 stored there, interrupted before it saved one, may yet be
     resumed, and a version planted under the prefix that records `/p` can
     claim its ID; a resume from v0.44.0 to v0.51.1 stored a direct upload's
-    files there too, which now need the flag. And one with another key whose tags S3
-    denies reading, or in a root S3 denies listing (above). Check first that the manifests are genuine:
-    with the flag you also vouch that nothing is storing to the prefix, so
-    don't pass it while a fleet writer stores to the prefix.
+    files there too, which now need the flag. And one in the naming
+    upload's root under the prefix collapsed that holds no manifest: a
+    direct upload to `x/y` still storing has saved none yet, and a version
+    planted under `x//y` at its ID names its files; the files a direct
+    upload before v0.52.0 stored there, and the copies a resume kept of
+    them, now need the flag. And one with another key whose tags S3
+    denies reading, or in a root S3 denies listing (above). Check first that the manifests are genuine: with the flag you also
+    vouch that nothing is storing to the prefix, or to it collapsed, so
+    don't pass it while a fleet writer stores there.
   - **Never tagged.** An object in the root of an upload under the prefix
     whose manifest can't be read, or that holds another upload's manifest,
     final or partial; and one in the root of an upload in another dataset's

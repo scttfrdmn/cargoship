@@ -19,9 +19,7 @@ the tag are left alone, so running it again is safe.
 
 Before it tags anything, in a dry run too, it judges each object it would tag
 outside the roots of the uploads whose manifests name it (each one's
-uploads/&lt;id&gt;/, in either form, and its root under the prefix with its // or .
-or .. collapsed, where a direct upload before v0.52.0 stored its files, and a
-resume kept copies of them; one in another upload's root that upload's
+uploads/&lt;id&gt;/, in either form; one in another upload's root that upload's
 manifest doesn't name is outside them), by every key S3 stores it at: the key a
 manifest names, and each other key restore reads it at, such as the key a
 release before #1637 read a chunk at. The copy of a direct file that a resume
@@ -40,7 +38,11 @@ another upload's manifest is stored can't be told.
 
 One in a rooted spelling of the naming upload's roots, /p/uploads/&lt;id&gt;/, where
 a release before v0.44.0 stored the uploads of s3://b//p, their manifests
-included, is kept while a manifest is stored there. One in the root
+included, is kept while a manifest is stored there. So is one in the naming
+upload's root under the prefix with its // or . or .. collapsed,
+x/y/uploads/&lt;id&gt;/ under x//y, where a direct upload before v0.52.0 stored its
+files, and a resume kept copies of them: a direct upload to x/y stores its
+files there too, and its manifest once it saves one. One in the root
 of an upload here whose manifest can't be read, or that holds another upload's
 manifest, is kept.
 One in the root of an upload in another dataset's uploads/ tree, nested in the
@@ -62,6 +64,11 @@ theirs, which a planted manifest can claim as it claims any key; and each in
 a rooted spelling of the naming upload's roots that holds no manifest, as an
 upload a release before v0.44.0 stored there, interrupted, may yet be resumed,
 and a resume from v0.44.0 to v0.51.1 stored a direct upload's files there; and
+each in the naming upload's root under the prefix with its // or . or ..
+collapsed that holds no manifest, as a direct upload before v0.52.0 stored its
+files there, and a resume kept copies of them, but a direct upload to the
+prefix so collapsed still storing has saved none yet, and a manifest planted
+under the prefix can claim its ID; and
 each with
 another key whose tags S3 denies reading, as S3 does for a key that doesn't
 exist where your s3:ListBucket doesn't reach (a role scoped to s3:prefix p/*
@@ -71,16 +78,18 @@ root S3 denies listing, as it does a role whose s3:ListBucket is scoped to
 p/* each /p/uploads/&lt;id&gt;/: with the flag that root reads as holding no
 manifest. Check first that the manifests are genuine: with the flag you also
 vouch that nothing is
-storing to the prefix, so don't pass it while a fleet writer stores to the
-prefix. It changes nothing else. One that already carries the
+storing to the prefix, or to it with its // or . or .. collapsed, so don't
+pass it while a fleet writer stores there. It changes nothing else. One that already carries the
 tag is judged as any other, every run, so those need the flag each time: a kept
 one is named with the tag it carries, which tag-existing never removes.
 
 Under a prefix with an interior // or a . or .. segment, it also tags the copy
 of each direct-mode file that a resume kept where a direct upload before
-v0.52.0 stored it, under the prefix with those collapsed, unless it may be
-another upload's. A lifecycle rule on S3_URL doesn't reach those copies. A
-root of them S3 denies listing is reported, and its copies left untagged.
+v0.52.0 stored it, under the prefix with those collapsed, judged as any
+other object in that root: only --allow-outside-objects tags it while the
+root holds no manifest. A lifecycle rule on S3_URL doesn't reach those
+copies. A root of them S3 denies listing is reported, and its copies left
+untagged.
 
 It exits non-zero if any manifest can't be read, any object can't be tagged or
 is kept untagged, or a root of those copies can't be listed for another reason,
@@ -102,7 +111,7 @@ cargoship lifecycle tag-existing S3_URL [flags]
 ### Options
 
 ```
-      --allow-outside-objects   Also tag the objects the manifests name that tag-existing otherwise keeps untagged: those in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, as the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made in a bucket named "uploads"; those in a root of the prefix's uploads/, or a naming upload's rooted root (/PREFIX/uploads/<id>/), that holds no manifest, as the pruned ancestors' chunks of a version a prune compacted, and the files a resume before v0.52.0 stored rooted; and those S3 denies CargoShip what it needs to judge them, the tags at another key of them or a listing of a root they are in, as S3 does where your s3:ListBucket doesn't reach, which with the flag read as not stored and as holding no manifest. Check the manifests are genuine first, as a planted one can name any object of the bucket, and claim a compaction: with the flag you also vouch that nothing is storing to the prefix, as an upload still storing has saved no manifest in its root yet, so don't pass it while a fleet writer stores to the prefix. No flag tags an object in the root of an upload in another dataset's uploads/ tree, nested in the prefix, beside it, its parent's or rooted (/PREFIX/uploads/), nor one in a root that holds another upload's manifest
+      --allow-outside-objects   Also tag the objects the manifests name that tag-existing otherwise keeps untagged: those in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, as the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made in a bucket named "uploads"; those in a root of the prefix's uploads/, or a naming upload's rooted root (/PREFIX/uploads/<id>/) or its root under the prefix with its // or . or .. collapsed, that holds no manifest, as the pruned ancestors' chunks of a version a prune compacted, the files a resume before v0.52.0 stored rooted, and the files a direct upload before v0.52.0 stored, and the copies a resume kept of them, under the prefix collapsed; and those S3 denies CargoShip what it needs to judge them, the tags at another key of them or a listing of a root they are in, as S3 does where your s3:ListBucket doesn't reach, which with the flag read as not stored and as holding no manifest. Check the manifests are genuine first, as a planted one can name any object of the bucket, and claim a compaction: with the flag you also vouch that nothing is storing to the prefix, or to it collapsed, as an upload still storing has saved no manifest in its root yet, so don't pass it while a fleet writer stores there. No flag tags an object in the root of an upload in another dataset's uploads/ tree, nested in the prefix, beside it, its parent's or rooted (/PREFIX/uploads/), nor one in a root that holds another upload's manifest
       --dry-run                 Report what would be tagged without changing any tags
   -h, --help                    help for tag-existing
       --json                    Print the report as JSON

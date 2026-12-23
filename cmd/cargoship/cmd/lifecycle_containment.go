@@ -26,13 +26,15 @@ const allowOutsideTagFlagHelp = "Also tag the objects the manifests name that ta
 	"those in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, as the " +
 	"files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to " +
 	"v0.51.1 made in a bucket named \"uploads\"; those in a root of the prefix's uploads/, or a naming upload's " +
-	"rooted root (/PREFIX/uploads/<id>/), that holds no manifest, as the pruned ancestors' chunks of a version a " +
-	"prune compacted, and the files a resume before v0.52.0 stored rooted; and those S3 denies CargoShip what it needs to " +
+	"rooted root (/PREFIX/uploads/<id>/) or its root under the prefix with its // or . or .. collapsed, that holds " +
+	"no manifest, as the pruned ancestors' chunks of a version a prune compacted, the files a resume before v0.52.0 " +
+	"stored rooted, and the files a direct upload before v0.52.0 stored, and the copies a resume kept of them, under " +
+	"the prefix collapsed; and those S3 denies CargoShip what it needs to " +
 	"judge them, the tags at another key of them or a listing of a root they are in, as S3 does where your " +
 	"s3:ListBucket doesn't reach, which with the flag read as not stored and as holding no manifest. Check the manifests are genuine first, as a planted one can name any object of the " +
-	"bucket, and claim a compaction: with the flag you also vouch that nothing is storing to the prefix, as an " +
-	"upload still storing has saved no manifest in its root yet, so don't pass it while a fleet writer stores to " +
-	"the prefix. No flag tags an object in the root of an upload in another dataset's uploads/ tree, nested in the " +
+	"bucket, and claim a compaction: with the flag you also vouch that nothing is storing to the prefix, or to it " +
+	"collapsed, as an upload still storing has saved no manifest in its root yet, so don't pass it while a fleet " +
+	"writer stores there. No flag tags an object in the root of an upload in another dataset's uploads/ tree, nested in the " +
 	"prefix, beside it, its parent's or rooted (/PREFIX/uploads/), nor one in a root that holds another upload's " +
 	"manifest"
 
@@ -119,15 +121,17 @@ const (
 
 // taggedRoots returns the roots the uploads of manifests, read under prefix,
 // store their objects in, by upload ID: each one's uploads/<id>/, in either
-// form (uploadRoots), and its root under the prefix as path.Join cleaned
-// it, where a direct upload before #2052 stored its files and a resume kept
-// their copies (cleanedUploadRoot, #2777 review, 1). rooted are their
-// rooted spellings, "/<root>", where a release before v0.44.0 stored the
-// uploads of s3://b//p (#2132), and, for one that records a rooted prefix
-// "/p" and is read from p, its rooted roots, where its keys resolve
-// (manifest.RootedUploadRoots, #2143): a key in one is the naming upload's
-// only while no manifest is stored there (judgeKey). trees are the
-// prefix's own uploads/ trees, manifest.UploadsPrefixes.
+// form (uploadRoots). cleaned are their roots under the prefix as path.Join
+// cleaned it, where a direct upload before #2052 stored its files and a
+// resume kept their copies (cleanedUploadRoot, #2777 review, 1), which a
+// direct upload to the prefix so cleaned shares: a key in one is judged as
+// in a root of the prefix's own (judgeCleanedRoot, round 7, finding 1).
+// rooted are the rooted spellings of both, "/<root>", where a release
+// before v0.44.0 stored the uploads of s3://b//p (#2132), and, for one that
+// records a rooted prefix "/p" and is read from p, its rooted roots, where
+// its keys resolve (manifest.RootedUploadRoots, #2143): a key in one is the
+// naming upload's only while no manifest is stored there (judgeKey). trees
+// are the prefix's own uploads/ trees, manifest.UploadsPrefixes.
 //
 // The #2777 review, round 3: no rooted tree is the prefix's own, neither
 // manifest.RootedUploadsPrefixes nor that of a manifest that records a
@@ -137,8 +141,9 @@ const (
 // release before v0.44.0 stored there was tagged as a pruned ancestor's
 // with a compaction the plant claims, or with the flag. An object in such a
 // root is in an upload root of another tree now, which no flag tags.
-func taggedRoots(prefix string, manifests []*manifest.Manifest) (roots, rooted map[string][]string, trees []string) {
-	roots, rooted = map[string][]string{}, map[string][]string{}
+func taggedRoots(prefix string, manifests []*manifest.Manifest) (roots, rooted, cleaned map[string][]string,
+	trees []string) {
+	roots, rooted, cleaned = map[string][]string{}, map[string][]string{}, map[string][]string{}
 	add := func(to []string, rs ...string) []string {
 		for _, r := range rs {
 			if !slices.Contains(to, r) {
@@ -153,20 +158,22 @@ func taggedRoots(prefix string, manifests []*manifest.Manifest) (roots, rooted m
 		if manifest.IsRootedPrefix(m.Prefix) && manifest.NormalizePrefix(m.Prefix) == manifest.NormalizePrefix(prefix) {
 			ownRooted = manifest.RootedUploadRoots(m)
 		}
-		if c := cleanedUploadRoot(prefix, m.UploadID); c != "" {
-			own = append(own, c)
-		}
 		roots[m.UploadID] = add(roots[m.UploadID], own...)
-		for _, r := range own {
+		spelled := slices.Clone(own)
+		if c := cleanedUploadRoot(prefix, m.UploadID); c != "" && !slices.Contains(own, c) {
+			cleaned[m.UploadID] = add(cleaned[m.UploadID], c)
+			spelled = append(spelled, c)
+		}
+		for _, r := range spelled {
 			ownRooted = append(ownRooted, "/"+strings.TrimLeft(r, "/"))
 		}
 		for _, r := range ownRooted {
-			if !slices.Contains(own, r) {
+			if !slices.Contains(spelled, r) {
 				rooted[m.UploadID] = add(rooted[m.UploadID], r)
 			}
 		}
 	}
-	return roots, rooted, manifest.UploadsPrefixes(prefix)
+	return roots, rooted, cleaned, manifest.UploadsPrefixes(prefix)
 }
 
 // inNamingRoots reports whether key, a key of o, is in the roots of an
@@ -185,9 +192,9 @@ type tagJudge struct {
 	api            objectTaggingAPI
 	stored         *manifest.StoredUploads
 	bucket, prefix string
-	// roots, rooted and trees are taggedRoots's.
-	roots, rooted map[string][]string
-	trees         []string
+	// roots, rooted, cleaned and trees are taggedRoots's.
+	roots, rooted, cleaned map[string][]string
+	trees                  []string
 	// unreadable are the uploads here whose manifests can't be read.
 	unreadable map[string]bool
 }
@@ -220,16 +227,19 @@ type tagJudge struct {
 // prefix as path.Join cleaned it, and a copy of one a resume kept there
 // (dataObject.copyRoot), which only Holding guarded, so a version planted
 // under x//y had another upload's copy, in x/y/uploads/<its id>/, tagged
-// with no flag. In the upload's own root there, they are guarded as before
-// (tagDataObject, storedCopies). One shaped like an upload's own object, and
-// a compacted version's file of an upload a prune merged into it (o.own,
-// o.root), are never tagged, whatever the flags (tagDataObject).
+// with no flag. Round 7, finding 1: in the naming upload's own root there,
+// they are judged too (judgeCleanedRoot), as tagDataObject's and
+// storedCopies's Holding pass while that root holds no manifest. One shaped
+// like an upload's own object, and a compacted version's file of an upload
+// a prune merged into it (o.own, o.root), are never tagged, whatever the
+// flags (tagDataObject), nor is a copy in an upload root below the upload's
+// own there (o.nested, storedCopies), which none of them judges.
 func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefix string, manifests []*manifest.Manifest,
 	unreadable []unreadableManifest, objects []dataObject, allowOutside bool) (judged []dataObject, outside []string) {
-	roots, rooted, trees := taggedRoots(prefix, manifests)
+	roots, rooted, cleaned, trees := taggedRoots(prefix, manifests)
 	var idx []int
 	for i, o := range objects {
-		if o.own || o.root {
+		if o.own || o.root || o.nested {
 			continue
 		}
 		in := func(k string) bool { return inNamingRoots(roots, o, k) }
@@ -242,7 +252,7 @@ func judgeTaggedOutside(ctx context.Context, api objectTaggingAPI, bucket, prefi
 		return judged, nil
 	}
 	j := &tagJudge{api: api, stored: manifest.NewStoredUploads(api, bucket), bucket: bucket, prefix: prefix, roots: roots,
-		rooted: rooted, trees: trees, unreadable: map[string]bool{}}
+		rooted: rooted, cleaned: cleaned, trees: trees, unreadable: map[string]bool{}}
 	for _, u := range unreadable {
 		j.unreadable[u.UploadID] = true
 	}
@@ -378,7 +388,8 @@ func (j *tagJudge) storedAt(ctx context.Context, o dataObject, key string) (tagV
 //   - in the roots of an upload whose manifest names o (taggedRoots), it is
 //     tagged, and in a rooted spelling of them kept while a manifest is
 //     stored in that root, and tagged only with the flag while none is
-//     (judgeRootedRoot);
+//     (judgeRootedRoot); in its root under the prefix cleaned, judged as in
+//     a root of the prefix's own (judgeCleanedRoot);
 //   - in an upload's root in a tree of the prefix's own (judgeOwnRoot), it
 //     is kept as another upload's, or tagged only with the flag;
 //   - in an upload's root, in any spelling of key (keySpellings), of any
@@ -397,6 +408,13 @@ func (j *tagJudge) judgeKey(ctx context.Context, o dataObject, key string) (tagV
 		for _, r := range j.rooted[id] {
 			if strings.HasPrefix(key, r) {
 				return j.judgeRootedRoot(ctx, id, r)
+			}
+		}
+	}
+	for _, id := range o.by {
+		for _, r := range j.cleaned[id] {
+			if strings.HasPrefix(key, r) {
+				return j.judgeCleanedRoot(ctx, o, key, id, r)
 			}
 		}
 	}
@@ -509,6 +527,50 @@ func (j *tagJudge) judgeOwnRoot(ctx context.Context, key, id, root, name string)
 const deniedListFlag = "--allow-outside-objects tags it: with it you vouch that no other upload's manifest is stored " +
 	"there, and that nothing is storing to it"
 
+// judgeCleanedRoot judges key, in root, the root of upload id, whose
+// manifest names it, under the prefix as path.Join cleaned it,
+// x/y/uploads/<id>/ under x//y (cleanedUploadRoot), where a direct upload
+// before v0.52.0 stored its files and a resume kept copies of them. It is
+// judged as judgeOwnRoot judges a root of the prefix's own: one that holds a
+// manifest, in any spelling of key but the roots of the uploads that name o
+// (their manifests are read from there), is another upload's, and kept; one
+// S3 denies listing is tagged only with the flag; and so is one that holds
+// none.
+//
+// The #2777 review, round 7, finding 1: it was taken as the naming
+// upload's own root, unjudged, and only tagDataObject's Holding guarded a
+// direct file there (dataObject.cleaned), which passes while the root holds
+// no manifest. A direct upload u7 to s3://b/x/y still storing has saved
+// none yet; a version planted under x//y at ID u7 named its files, they
+// were tagged with no flag, and an expire rule deleted them.
+func (j *tagJudge) judgeCleanedRoot(ctx context.Context, o dataObject, key, id, root string) (tagVerdict, string) {
+	where := fmt.Sprintf("it is in s3://%s/%s, the root of upload %s under the prefix with its // or . or .. collapsed",
+		j.bucket, root, id)
+	if manifest.IsManifestObjectName(strings.TrimPrefix(key, root)) {
+		return neverTag, "it is another upload's manifest object"
+	}
+	var naming []string
+	for _, by := range o.by {
+		naming = append(naming, j.roots[by]...)
+	}
+	held, err := j.holding(ctx, keySpellings(j.prefix, key), naming...)
+	switch {
+	case manifest.IsAccessDenied(err):
+		return tagDeniedWithFlag, fmt.Sprintf("%s, and S3 denied listing a root it is in (%v), as it does where your "+
+			"s3:ListBucket doesn't reach, so whether another upload stores it can't be told. %s", where, err,
+			deniedListFlag)
+	case err != nil:
+		return neverTag, fmt.Sprintf("can't check whether another upload stores it: %v", err)
+	case held != "":
+		return neverTag, fmt.Sprintf("the object there may be another upload's (one is stored at %s)", held)
+	}
+	return tagManifestlessWithFlag, fmt.Sprintf("%s, which holds no manifest: a direct upload before v0.52.0 stored "+
+		"its files there, and a resume kept copies of them, but so does a direct upload to s3://%s/%s still storing, "+
+		"which has saved no manifest yet, and a manifest planted under the prefix can claim its ID. "+
+		"--allow-outside-objects tags it: with it you vouch that nothing is storing to s3://%s/%s", where, j.bucket,
+		manifest.CleanedPrefix(j.prefix), j.bucket, manifest.CleanedPrefix(j.prefix))
+}
+
 // taggedUploadRootIn returns the deepest upload root key is in,
 // "<base>/uploads/<id>/" (manifest.UploadRootsOf), as prune's uploadRootIn
 // does (#2773), under a name of its own until #2735 unifies them.
@@ -549,13 +611,22 @@ func keySpellings(prefix, key string) []string {
 }
 
 // holding returns the root of an upload whose manifest is stored there, at
-// any depth, that a spelling of a key is in (manifest.StoredUploads.Holding),
-// "" for none.
-func (j *tagJudge) holding(ctx context.Context, spellings []string) (string, error) {
+// any depth, that a spelling of a key is in (manifest.UploadRootsOf), but
+// skip, "" for none.
+func (j *tagJudge) holding(ctx context.Context, spellings []string, skip ...string) (string, error) {
+	seen := map[string]bool{}
 	for _, k := range spellings {
-		held, err := j.stored.Holding(ctx, k)
-		if err != nil || held != "" {
-			return held, err
+		for _, root := range manifest.UploadRootsOf(k) {
+			if seen[root] || slices.Contains(skip, root) {
+				continue
+			}
+			seen[root] = true
+			if held, err := j.stored.Holds(ctx, root); err != nil || held {
+				if err != nil {
+					return "", err
+				}
+				return root, nil
+			}
 		}
 	}
 	return "", nil
@@ -625,7 +696,8 @@ func keptSummary(bucket, prefix string, kept []keptObject) string {
 			sep = "; "
 		}
 		if manifestless > 0 {
-			fmt.Fprintf(&b, "%s%d in a root of the prefix's own, or a rooted root of a naming upload's, that holds no "+
+			fmt.Fprintf(&b, "%s%d in a root of the prefix's own, or a naming upload's rooted root or its root under the "+
+				"prefix with its // or . or .. collapsed, that holds no "+
 				"manifest, as an upload still storing, or one interrupted that a resume may yet complete, has saved "+
 				"none in its root yet, and a version a prune compacted names its pruned ancestors' objects in theirs, "+
 				"which a manifest planted under the prefix can claim. With the flag you vouch that nothing is "+

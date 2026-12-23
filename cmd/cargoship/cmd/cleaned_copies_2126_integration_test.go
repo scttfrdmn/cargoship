@@ -213,10 +213,19 @@ func TestPrune_RemovesTheCopiesAStoppedRunLeftOfThePrunedVersionsFiles(t *testin
 
 // TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned is the
 // delete pin's for `lifecycle tag-existing`: it tags the copies as it tags
-// the files they copy, under the same binding, so a lifecycle rule that
-// covers them tiers them as it tiers the files. It left them untagged, in the
-// class they were stored in. --json counts them apart from the files, in
-// fields of their own (#2147 review, L2), and names those it keeps.
+// the files they copy, so a lifecycle rule that covers them tiers them as it
+// tiers the files. It left them untagged, in the class they were stored in.
+// --json counts them apart from the files, in fields of their own (#2147
+// review, L2), and names those it keeps.
+//
+// The #2777 review, round 7, finding 1: a copy is in the upload's root under
+// the prefix cleaned, which a direct upload to that prefix still storing
+// shares, before it saves a manifest, and a manifest planted under the
+// prefix as typed can claim its ID. So one in a root that holds no manifest
+// is tagged only with --allow-outside-objects, and one in a root that holds
+// one is kept, flag or not; each fails the run, named in kept_objects. The
+// copy nested in an upload root below the upload's own there is never
+// tagged, as before, and named in kept_cleaned_copies.
 func TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testing.T) {
 	for i, tc := range []struct {
 		name     string
@@ -236,35 +245,67 @@ func TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testin
 			if tc.manifest {
 				e.putObject(t, parent+"/j/uploads/"+id+"/"+manifest.ManifestFileName, "cargoship-test 2126")
 			}
+			copyTagged := func(want bool, run string) {
+				t.Helper()
+				for _, k := range copies {
+					_, tagged := e.tags(t, k)[lifecycle.ChunkTagKey]
+					assert.Equal(t, want, tagged, "%s: %s", run, k)
+				}
+				for _, k := range kept {
+					assert.NotContains(t, e.tags(t, k), lifecycle.ChunkTagKey, "%s: %s is left untagged", run, k)
+				}
+			}
+			report := func(out string) map[string]any {
+				t.Helper()
+				var r map[string]any // the report, which the run's error follows
+				require.NoError(t, json.NewDecoder(strings.NewReader(out)).Decode(&r), out)
+				named, _ := r["kept_cleaned_copies"].([]any)
+				assert.ElementsMatch(t, []any{kept[0]}, named, "the nested copy is named kept: %s", out)
+				return r
+			}
 
 			out, err := e.tagExisting(t, prefix, "--json")
-			require.NoError(t, err, out)
-			var report map[string]any
-			require.NoError(t, json.Unmarshal([]byte(out), &report), out)
+			require.Error(t, err, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			r := report(out)
 			for rel := range files2126 {
 				assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, prefix+"/uploads/"+id+"/files/"+rel)[lifecycle.ChunkTagKey],
 					"%s is tagged", rel)
 			}
-			for _, k := range copies {
-				_, tagged := e.tags(t, k)[lifecycle.ChunkTagKey]
-				assert.Equal(t, !tc.manifest, tagged, "%s is tagged unless an upload's manifest is in its root", k)
-			}
-			for _, k := range kept {
-				assert.NotContains(t, e.tags(t, k), lifecycle.ChunkTagKey, "%s is left untagged", k)
-			}
-			want := map[bool]float64{false: 2, true: 0}[tc.manifest]
-			assert.Equal(t, want, report["cleaned_copies"], "--json counts the copies tagged: %s", out)
-			keptCopies := []any{kept[0]}
+			copyTagged(false, "no flag")
+			why := "which holds no manifest"
 			if tc.manifest {
-				keptCopies = []any{copies[0], copies[1], kept[0]}
+				why = "the object there may be another upload's"
 			}
-			named, _ := report["kept_cleaned_copies"].([]any)
-			assert.ElementsMatch(t, keptCopies, named, "and names those kept: %s", out)
+			keptObjects, _ := r["kept_objects"].([]any)
+			var keptKeys []any
+			for _, o := range keptObjects {
+				k, _ := o.(map[string]any)
+				keptKeys = append(keptKeys, k["key"])
+				assert.Contains(t, k["reason"], why, "%v", k)
+				assert.Equal(t, !tc.manifest, k["allow_outside_tags"] == true, "%v", k)
+			}
+			assert.ElementsMatch(t, []any{copies[0], copies[1]}, keptKeys, "the copies are kept: %s", out)
 			// #2147 review, L2: the fields of v0.51.1 count what they
 			// counted then, the files; the copies are counted apart.
-			assert.Equal(t, float64(3), report["objects"], "objects counts the files: %s", out)
-			assert.Equal(t, float64(3), report["tagged"], "and tagged: %s", out)
-			assert.Equal(t, want, report["cleaned_copies_tagged"], "the copies tagged are counted apart: %s", out)
+			assert.Equal(t, float64(3), r["objects"], "objects counts the files: %s", out)
+			assert.Equal(t, float64(3), r["tagged"], "and tagged: %s", out)
+			assert.Equal(t, float64(0), r["cleaned_copies_tagged"], "no copy is tagged: %s", out)
+
+			out, err = e.tagExisting(t, prefix, "--json", "--allow-outside-objects")
+			if tc.manifest {
+				require.Error(t, err, out)
+				report(out)
+				copyTagged(false, "the flag")
+				return
+			}
+			require.NoError(t, err, out)
+			r = report(out)
+			copyTagged(true, "the flag")
+			assert.Equal(t, float64(2), r["cleaned_copies"], "--json counts the copies tagged: %s", out)
+			assert.Equal(t, float64(2), r["cleaned_copies_tagged"], "the copies tagged are counted apart: %s", out)
+			assert.ElementsMatch(t, []any{copies[0], copies[1]}, r["outside_objects"], "and named: %s", out)
+			assert.Equal(t, float64(3), r["already_tagged"], "the files were tagged before: %s", out)
 		})
 	}
 }
