@@ -50,3 +50,34 @@ func TestPlanKeepLast_APinnedVersionWhoseParentItPrunes(t *testing.T) {
 	assert.Empty(t, plan.Prune)
 	assert.Empty(t, plan.CompactIDs)
 }
+
+// TestPlanKeepLast_TheRefusalsSmallerKeepLastKeepsThePins pins #2792 review
+// round 1. A refusal to compact a chain that mixes modes names the largest
+// smaller --keep-last that plans a prune (keepLastThatPlans), but judged
+// each value as if it pruned every version past it, those alsoKeep pins
+// too. Here the dataset forks at v3, a full chunked version a backup pins:
+// v5, the HEAD, is direct, on v3, and v4 is direct, on v2, direct, on v1,
+// chunked. A keep-last 2 compacts v4 with its mixed chain, and is refused.
+// A keep-last 1 keeps v3 and so compacts nothing, but it was judged to
+// compact v5 with v3, and the refusal named no smaller value. Each value is
+// now judged with the pins kept, as PlanKeepLast plans it.
+func TestPlanKeepLast_TheRefusalsSmallerKeepLastKeepsThePins(t *testing.T) {
+	vs := []*Manifest{modeVersion("u1", 1, "", "k1", true), modeVersion("u2", 2, "u1", "d2", false),
+		modeVersion("u3", 3, "", "k3", true), modeVersion("u4", 4, "u2", "d4", false),
+		modeVersion("u5", 5, "u3", "d5", false)}
+	byID := map[string]*Manifest{}
+	for _, v := range vs {
+		byID[v.UploadID] = v
+	}
+	fetch := chainFetch(byID)
+	_, err := PlanKeepLast(context.Background(), vs, 2, fetch, "u3")
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "upload u4")
+	assert.ErrorContains(t, err, "--keep-last 1 keeps fewer versions")
+
+	plan, err := PlanKeepLast(context.Background(), vs, 1, fetch, "u3")
+	require.NoError(t, err, "the --keep-last 1 the refusal names")
+	assert.Equal(t, []string{"u5", "u3"}, ids(plan.Keep))
+	assert.NotEmpty(t, plan.Prune, "and it prunes something")
+	assert.Empty(t, plan.CompactIDs)
+}
