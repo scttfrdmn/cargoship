@@ -344,14 +344,34 @@ func mergedFileKeyOf(m *Manifest, f *FileEntry, id string) bool {
 // there: bytes that match it are the file's, whoever stored them. A read
 // from x//y, x/./y or any other prefix that cleans to x/y is still listed.
 func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
-	var marked []int
-	var roots []string
+	var marked []*FileEntry
 	for i := range m.Files {
 		if id, ok := compactedAncestorKey(m, &m.Files[i]); ok {
-			marked, roots = append(marked, i), append(roots, id)
+			m.Files[i].ancestorOf = ancestorRoot{version: m.UploadID, root: id}
+			marked = append(marked, &m.Files[i])
 		}
 	}
-	if len(marked) == 0 {
+	judgeAncestors(ctx, c, bucket, readPrefix, m.Prefix, marked, cachedPrefixHoldsUpload)
+}
+
+// ancestorRoot is what an entry markCompactedAncestors judges is a file of:
+// the compacted version that names it, and the upload, a prune merged into
+// that version, whose root it is in (FileEntry.ancestorOf).
+type ancestorRoot struct {
+	version, root string
+}
+
+// judgeAncestors sets on each of files, the files of uploads a prune merged
+// into a compacted version that records prefix (FileEntry.ancestorOf), the
+// verdict of a read from readPrefix in bucket with c (markCompactedAncestors):
+// read where its upload stored it (ancestorKey), or under the prefix as
+// typed and refused with why (ancestorErr). holds is how it finds whether a
+// dataset is stored at the prefix as path.Join cleaned it: a read from S3
+// takes the verdict the process reached (cachedPrefixHoldsUpload), and
+// MarkCachedView lists afresh (freshPrefixHoldsUpload).
+func judgeAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix, prefix string, files []*FileEntry,
+	holds func(context.Context, s3.ListObjectsV2APIClient, string, string) (string, error)) {
+	if len(files) == 0 {
 		return
 	}
 	// A read from another prefix. #2689 review round 10, 3: as path.Join
@@ -360,25 +380,71 @@ func markCompactedAncestors(ctx context.Context, c s3.ListObjectsV2APIClient, bu
 	// compared as typed, it was taken for another prefix. Review round 12:
 	// one from x/y itself, or /x/y/, which reads them where a copy of the
 	// dataset to x/y stores them, isn't.
-	cleaned := cleanedPrefix(m.Prefix)
-	if cleanedPath(readPrefix) != cleanedPath(m.Prefix) || NormalizePrefix(readPrefix) == cleaned {
-		for _, i := range marked {
-			m.Files[i].ancestorKey = true
+	cleaned := cleanedPrefix(prefix)
+	if cleanedPath(readPrefix) != cleanedPath(prefix) || NormalizePrefix(readPrefix) == cleaned {
+		for _, f := range files {
+			f.ancestorKey, f.ancestorErr = true, nil
 		}
 		return
 	}
-	held, err := cachedPrefixHoldsUpload(ctx, c, bucket, cleaned)
-	for j, i := range marked {
+	held, err := holds(ctx, c, bucket, cleaned)
+	for _, f := range files {
+		f.ancestorKey, f.ancestorErr = false, nil
 		switch {
 		case err != nil:
-			m.Files[i].ancestorErr = &compactedRootError{bucket: bucket, cleaned: cleaned, version: m.UploadID,
-				root: roots[j], err: err}
+			f.ancestorErr = &compactedRootError{bucket: bucket, cleaned: cleaned, version: f.ancestorOf.version,
+				root: f.ancestorOf.root, err: err}
 		case held != "":
-			m.Files[i].ancestorErr = &compactedRootHeldError{bucket: bucket, cleaned: cleaned, version: m.UploadID,
-				root: roots[j], manifest: held}
+			f.ancestorErr = &compactedRootHeldError{bucket: bucket, cleaned: cleaned, version: f.ancestorOf.version,
+				root: f.ancestorOf.root, manifest: held}
 		default:
-			m.Files[i].ancestorKey = true
+			f.ancestorKey = true
 		}
+	}
+}
+
+// MarkCachedView judges again each file of m, a view of a chain read back
+// from its JSON and its state (UnmarshalViewState), as a manifest cache
+// reads one, that is a file of an upload a prune before v0.52.0 merged into
+// the version it compacted, as a read of that version from readPrefix in
+// bucket with c judges it (markCompactedAncestors, #2689): read where its
+// upload stored it, or under the prefix as typed and refused with why. The
+// state keeps which files are such files, and never the verdict, which is
+// one listing's (the #2704 review, 1 and 2): a listing that failed once
+// would refuse the file for good, a dataset stored at the cleaned prefix
+// since would never be seen, and the reason would come back as text, which
+// errors.As doesn't match. Each is judged by the prefix its own version
+// records. A nil c lists nothing, and leaves them read under the prefix as
+// typed, as a read with none does.
+//
+// The #2704 review, round 2, 1: it lists afresh on each call, and its verdict
+// replaces the one the process keeps (freshPrefixHoldsUpload). It took the
+// process's (cachedPrefixHoldsUpload), which a ghostship agent keeps for as
+// long as it runs, so every cycle read the files where their upload stored
+// them, by the listing of its first, after a dataset was stored at the
+// cleaned prefix. A cycle reads one view back, and lists for it once.
+func MarkCachedView(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) {
+	if m == nil || c == nil {
+		return
+	}
+	byPrefix := map[string][]*FileEntry{}
+	var prefixes []string
+	for i := range m.Files {
+		f := &m.Files[i]
+		if f.ancestorOf.root == "" {
+			continue
+		}
+		p := m.Prefix
+		if f.recordedIn.set {
+			p = f.recordedIn.prefix
+		}
+		if _, seen := byPrefix[p]; !seen {
+			prefixes = append(prefixes, p)
+		}
+		byPrefix[p] = append(byPrefix[p], f)
+	}
+	for _, p := range prefixes {
+		judgeAncestors(ctx, c, bucket, readPrefix, p, byPrefix[p], freshPrefixHoldsUpload)
 	}
 }
 
@@ -592,7 +658,8 @@ const maxHeldVerdicts = 1024
 // a reader could be led to read: the files it marks are bound by the
 // SHA-256 their version records, which every reader checks
 // (markCompactedAncestors). A client that isn't an *s3.Client, a test's,
-// lists each time.
+// lists each time. MarkCachedView doesn't take the verdict: it lists, and
+// its verdict replaces it (freshPrefixHoldsUpload).
 func cachedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (string, error) {
 	client, ok := c.(*s3.Client)
 	if !ok || client == nil {
@@ -609,13 +676,40 @@ func cachedPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, b
 	if err != nil {
 		return held, err
 	}
+	keepHeldVerdict(key, held)
+	return held, nil
+}
+
+// freshPrefixHoldsUpload is cleanedPrefixHoldsUpload, listed now, whatever
+// verdict the process reached before: the verdict it reaches replaces that
+// one (cachedPrefixHoldsUpload), so a read from S3 after it agrees with it,
+// and an error drops it, so the next read lists again. MarkCachedView judges
+// a view read back by it (the #2704 review, round 2, 1).
+func freshPrefixHoldsUpload(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (string, error) {
+	held, err := cleanedPrefixHoldsUpload(ctx, c, bucket, prefix)
+	client, ok := c.(*s3.Client)
+	if !ok || client == nil {
+		return held, err
+	}
+	key := heldVerdictKey{client: weak.Make(client), bucket: bucket, prefix: prefix}
+	if err != nil {
+		heldVerdicts.Lock()
+		delete(heldVerdicts.of, key)
+		heldVerdicts.Unlock()
+		return held, err
+	}
+	keepHeldVerdict(key, held)
+	return held, nil
+}
+
+// keepHeldVerdict keeps held as the verdict of key in heldVerdicts.
+func keepHeldVerdict(key heldVerdictKey, held string) {
 	heldVerdicts.Lock()
 	defer heldVerdicts.Unlock()
 	if heldVerdicts.of == nil || len(heldVerdicts.of) >= maxHeldVerdicts {
 		heldVerdicts.of = map[heldVerdictKey]string{}
 	}
 	heldVerdicts.of[key] = held
-	return held, nil
 }
 
 // compactedRootTrees returns the uploads/ trees that hold the manifests of

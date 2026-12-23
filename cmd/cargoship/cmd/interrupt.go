@@ -50,15 +50,99 @@ func warnSignalOnFailure(w io.Writer, sig os.Signal, what string) {
 		signalName(sig), what)
 }
 
+// signalHold is a run's signal handler, whose caught and stop signalHandler
+// returned, held past the run that didn't stop for a signal until what
+// follows it records the run's cost (#2710). The handler was stopped as the
+// run ended, so a signal between that and the record had its default
+// handling, which ended the process, and the run's cost went unrecorded.
+//
+// #2754 review: a signal the held handler caught was then only said, and
+// the run went on, as with --dvc-auto to store its manifest again, and
+// exited 0, so a supervisor's SIGTERM no longer stopped it. The caller
+// releases the handler once the cost is recorded, and a signal release
+// returns stops the run there (warnStoppedAfterRecord).
+type signalHold struct {
+	caught func() os.Signal
+	stop   func()
+	// said is the signal the run's end said, as a run that failed on its own
+	// says it (warnSignalOnFailure), nil if none; say says one for a return
+	// before the record (end).
+	said os.Signal
+	say  func(os.Signal)
+	once sync.Once
+	late os.Signal // caught, not said, and not yet returned by release
+}
+
+// holdSignals holds the handler whose caught and stop signalHandler
+// returned; said and say are signalHold's.
+func holdSignals(caught func() os.Signal, stop func(), said os.Signal, say func(os.Signal)) *signalHold {
+	return &signalHold{caught: caught, stop: stop, said: said, say: say}
+}
+
+// release stops the handler, the first time it is called, and returns the
+// signal it caught that the run's end didn't say, nil if none, for the caller
+// to say. A later call returns nil.
+func (h *signalHold) release() os.Signal {
+	h.once.Do(func() {
+		h.stop()
+		// caught reports the first signal only, so one said is the one
+		// caught.
+		if sig := h.caught(); sig != nil && h.said == nil {
+			h.late = sig
+		}
+	})
+	late := h.late
+	h.late = nil
+	return late
+}
+
+// end releases the handler for a return before the record, and says with say
+// a signal release returns. A caller defers it.
+func (h *signalHold) end() {
+	if late := h.release(); late != nil {
+		h.say(late)
+	}
+}
+
+// runCompleted reports whether a run that ended with result and err stored
+// its upload, which stands.
+func runCompleted(result *pipeline.Result, err error) bool {
+	return err == nil && result != nil && result.Success
+}
+
 // warnRunSignal warns on w of sig, which reached the run of upload id, ended
 // with result and err, without stopping it (interruptedRun): after the upload
 // completed, which stands, or as the run failed on its own.
 func warnRunSignal(w io.Writer, sig os.Signal, id string, result *pipeline.Result, err error) {
-	if err == nil && result != nil && result.Success {
+	if runCompleted(result, err) {
 		warnLateSignal(w, sig, id)
 		return
 	}
 	warnSignalOnFailure(w, sig, "upload "+id)
+}
+
+// warnStoppedAfterRecord warns on w that sig, which the run of upload id
+// caught without stopping it, arrived after the upload completed, which
+// stands, and that the run stopped once the upload's cost record came to
+// recorded, as a signal asks (#2754 review): without skipped, the steps it
+// would have taken next, each named with the command that takes it later,
+// where one does. It says nothing of --resume, which refuses an upload that
+// is complete.
+//
+// #2754 review, round 3, 2: it said the cost was recorded whatever the
+// record came to. An upload with no project, and no budget store, has none,
+// and one that failed, as its warning says, recorded nothing.
+func warnStoppedAfterRecord(w io.Writer, sig os.Signal, id string, recorded costOutcome, skipped []string) {
+	_, _ = fmt.Fprintf(w, "⚠️  %s arrived after upload %s completed; %s. The run stopped there", signalName(sig), id,
+		recorded.said())
+	if len(skipped) == 0 {
+		_, _ = fmt.Fprintln(w)
+		return
+	}
+	_, _ = fmt.Fprintln(w, ", without:")
+	for _, step := range skipped {
+		_, _ = fmt.Fprintf(w, "   • %s\n", step)
+	}
 }
 
 // InterruptedError reports an upload that SIGINT or SIGTERM stopped (#1244).

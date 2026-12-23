@@ -299,7 +299,7 @@ func TestScuttle_RefusesWhileARootedDirectUploadsFilesAreUnderTheRootPathJoinCol
 		t.Log(err)
 		assert.Equal(t, ExitError, ExitCode(err), mode)
 		assert.Contains(t, err.Error(), "refusing to scuttle s3://"+e.bucket+"/x//y/", mode)
-		assert.Contains(t, err.Error(), "upload "+id+", whose manifest records the prefix \"/x//y\"", mode)
+		assert.Contains(t, err.Error(), "upload \""+id+"\", whose manifest records the prefix \"/x//y\"", mode)
 		assert.Contains(t, err.Error(), "objects of it are under s3://"+e.bucket+"/"+root, mode)
 		// #2141 (c) review, N4: the delete of the upload, which deletes its
 		// files there and records that in the budget store.

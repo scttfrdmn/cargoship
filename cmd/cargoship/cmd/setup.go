@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"strconv"
@@ -48,9 +47,15 @@ It writes only the settings you choose, all of them keys CargoShip reads; an
 empty answer leaves a setting unset (or, for an existing file, as it was).
 
 The wizard writes the config file CargoShip reads: the first of
-~/.cargoship.yaml, ~/.cargoship.yml, ~/.config/cargoship/.cargoship.yaml (or
-.yml) and ./.cargoship.yaml (or .yml), else a new ~/.cargoship.yaml. A symlinked
-config is updated through the link. If the file exists, its current values are
+~/.cargoship.yaml, ~/.cargoship.yml, $XDG_CONFIG_HOME/cargoship/.cargoship.yaml
+(or .yml) when XDG_CONFIG_HOME is set, ~/.config/cargoship/.cargoship.yaml (or
+.yml) and ./.cargoship.yaml (or .yml) when you own it and no one else can write
+to it,
+else a new ~/.cargoship.yaml. A symlinked
+config is updated through the link, but not one in the working directory, which
+setup refuses to write. Nor does it write a new ~/.cargoship.yaml in place of a
+./.cargoship.yaml the search skips: it exits 1, naming the file and why; name
+the file to write with --output. If the file exists, its current values are
 the defaults, setup asks before changing it (or needs --force), only the
 settings it asks about are updated, and the previous file is kept as .bak.
 
@@ -89,8 +94,13 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 
 	// #982: the config in use (or --output), not always ~/.cargoship.yaml,
 	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
-	configPath, err := cargoshipConfig.WriteTarget(outputPath)
-	if err != nil {
+	// #2709: read from the handle the search checked, and written only while
+	// it holds what was read.
+	configPath, current, err := cargoshipConfig.LoadWriteTarget(outputPath)
+	switch {
+	case errors.Is(err, cargoshipConfig.ErrLinkedConfig), errors.Is(err, cargoshipConfig.ErrSkippedConfig):
+		return err // a link in the working directory, or a file there the search skips, not the flag (#2709 review)
+	case err != nil:
 		return fmt.Errorf("%w: --output: %w", ErrUsage, err)
 	}
 
@@ -107,10 +117,9 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 	}
 
 	answers := setupAnswers{}
-	_, statErr := os.Stat(configPath)
-	existing := statErr == nil
+	existing := current != nil
 	if existing {
-		loaded, err := cargoshipConfig.ReadFileSettings(configPath)
+		loaded, err := current.Settings()
 		if err != nil {
 			return fmt.Errorf("setup will not overwrite a configuration it can't read; fix or move it first: %w", err)
 		}
@@ -128,8 +137,6 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 			}
 			fmt.Println()
 		}
-	} else if !errors.Is(statErr, fs.ErrNotExist) {
-		return fmt.Errorf("check %s: %w", configPath, statErr)
 	}
 
 	// Step 1: AWS Configuration
@@ -150,7 +157,7 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 	}
 
 	// Step 4: Save Configuration
-	backup, err := saveConfiguration(&answers, configPath)
+	backup, err := saveConfiguration(&answers, configPath, current)
 	if err != nil {
 		return fmt.Errorf("failed to save configuration: %w", err)
 	}
@@ -335,8 +342,9 @@ const setupHeader = "CargoShip configuration, written by 'cargoship setup'. It h
 
 // saveConfiguration writes the answers that are set into path, keeping
 // everything else in an existing file, and returns the backup of the previous
-// file ("" if new).
-func saveConfiguration(a *setupAnswers, path string) (string, error) {
+// file ("" if new). current is the file setup read there, nil if new: it is
+// written only while it holds what setup read (#2709).
+func saveConfiguration(a *setupAnswers, path string, current *cargoshipConfig.ConfigFile) (string, error) {
 	keys := map[string]string{}
 	for key, value := range map[string]string{
 		"aws.region":                    a.Region,
@@ -350,7 +358,11 @@ func saveConfiguration(a *setupAnswers, path string) (string, error) {
 	}
 	slog.Debug("Saving configuration", "path", path, "keys", len(keys))
 
-	backup, err := cargoshipConfig.WriteConfigKeys(path, keys, setupHeader)
+	write := func() (string, error) { return cargoshipConfig.WriteNewConfigKeys(path, keys, setupHeader) }
+	if current != nil {
+		write = func() (string, error) { return current.WriteKeys(keys, setupHeader) }
+	}
+	backup, err := write()
 	if err != nil {
 		slog.Error("Failed to save configuration", "error", err, "path", path)
 		return "", err

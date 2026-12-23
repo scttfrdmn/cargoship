@@ -1707,9 +1707,12 @@ Examples:
 			// at a prompt still ends the process at once.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := pipe.Run(runCtx, absPath)
-			stopSignals()
+			// #2710: the handler is held until the run's cost is recorded,
+			// below (holdSignals). A run that saw the signal's cancellation
+			// finds it caught now: the handler records it first.
 			sig := caughtSignal()
 			if interruptedRun(sig, result, err) {
+				stopSignals()
 				if metricsCollector != nil {
 					metricsCollector.RecordUploadError(ctx, pipelineConfig.UploadID, "interrupted", "pipeline")
 				}
@@ -1718,11 +1721,19 @@ Examples:
 					Unsaved: !resumableState(pipelineConfig.UploadID), Started: result != nil,
 					Partial: result != nil && result.PartialManifestStored}
 			}
-			if sig != nil {
-				// The run had already completed, and the upload stands; or it
-				// failed on its own, and that failure is reported (#2038 review).
-				warnRunSignal(cmd.ErrOrStderr(), sig, pipelineConfig.UploadID, result, err)
+			// The run failed on its own, and that failure is reported (#2038
+			// review). One that completed stands, and stops once its cost is
+			// recorded, below (#2754 review).
+			var said os.Signal
+			if sig != nil && !runCompleted(result, err) {
+				warnSignalOnFailure(cmd.ErrOrStderr(), sig, "upload "+pipelineConfig.UploadID)
+				said = sig
 			}
+			runErr := err
+			held := holdSignals(caughtSignal, stopSignals, said, func(late os.Signal) {
+				warnRunSignal(cmd.ErrOrStderr(), late, pipelineConfig.UploadID, result, runErr)
+			})
+			defer held.end()
 			if err != nil {
 				// Record error metrics if enabled. result may be nil when the
 				// pipeline fails before producing one (e.g. stage startup), so
@@ -1766,7 +1777,7 @@ Examples:
 					held.tags = uploadTagMap
 				}
 				if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
-					heldRecorder(ctx, cmd.ErrOrStderr(), nil, held)); refused != nil {
+					heldRecorder(runCtx, cmd.ErrOrStderr(), nil, held)); refused != nil {
 					return refused
 				}
 				// #1622, #1651: the final manifest may be stored. Nothing was
@@ -1812,10 +1823,42 @@ Examples:
 			// #2199: and what the interrupted runs stored booked from when the
 			// first one started.
 			location, run := cost.UploadLocation(bucket, prefix), resumedRunOf(resumed, result)
+			// #2754 review, round 2: under runCtx, which a signal the handler
+			// holds cancels, so the signal cuts the record's live prices
+			// short, and the record takes the table's (costRecordContexts).
+			recorded := costUntracked // #2754 review, round 3, 2
 			if dvcProject != "" {
-				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes, uploadedStored, uploadTagMap, run)
+				recorded = recordUploadCost(runCtx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes,
+					uploadedStored, uploadTagMap, run)
 			} else if budgetStoreExists() {
-				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored, nil, run)
+				recorded = recordUploadCost(runCtx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored,
+					nil, run)
+			}
+			// #1279: the result object --json prints.
+			setJSONResult := func() {
+				jsonRes.setFromPipeline(pipe, result, encryptManifest)
+				jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
+				jsonRes.Skipped.Special += planSkipped.Special
+				jsonRes.Skipped.RestoreTemps += planSkipped.RestoreTemps // #2660
+				jsonRes.PreviousUploadID = prevUploadID
+			}
+			// #2710: recorded, so a signal from here on has its default
+			// handling again. #2754 review: one caught since the run stops it
+			// here, as the signal asks, with the upload and its record kept.
+			// It was only said, and the run went on to store its manifest
+			// again (--dvc-auto) and exit 0. The files it left out, which the
+			// summary would follow with, still exit 1.
+			if late := held.release(); late != nil {
+				steps := uploadSteps{dvcAuto: dvcAuto, dvcFiles: generateDVCFiles, dvcDir: dvcOutputDir, source: absPath,
+					metrics: metricsCollector != nil, url: uploadURL(bucket, prefix, result.UploadID)}
+				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, recorded, uploadStepsLeft(steps))
+				if !quiet {
+					printLegacyKept(os.Stdout, result.LegacyKept) // #2312: what it left in S3, as the summary says
+				}
+				setJSONResult()
+				// #2754 review, round 3, 4: a DVC step it asked for, left
+				// untaken, exits 1, as one that fails does (#2213).
+				return uploadOutcome(cmd.ErrOrStderr(), result, bucket, prefix, skippedSteps(late, steps))
 			}
 
 			// #2213: a DVC step that was asked for and failed fails the run
@@ -1932,11 +1975,7 @@ Examples:
 				}
 			}
 
-			jsonRes.setFromPipeline(pipe, result, encryptManifest)
-			jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
-			jsonRes.Skipped.Special += planSkipped.Special
-			jsonRes.Skipped.RestoreTemps += planSkipped.RestoreTemps // #2660
-			jsonRes.PreviousUploadID = prevUploadID
+			setJSONResult()
 			// #1766: the files it left out, and #2213: a DVC step that failed.
 			// Either exits 1, with the upload stored.
 			return uploadOutcome(cmd.ErrOrStderr(), result, bucket, prefix, dvcFailed)
@@ -4215,13 +4254,14 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // cost.UploadLocation(bucket, prefix), which each class's accrual entry
 // records (#1472). resumed is, for an upload --resume, what the upload's
 // interrupted runs stored, which its entries book from the first run's
-// start (#2199); nil for a new upload.
+// start (#2199); nil for a new upload. It returns what the record came to
+// (costOutcome).
 func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result,
-	bytes, stored int64, tags map[string]string, resumed *resumedRun) {
+	bytes, stored int64, tags map[string]string, resumed *resumedRun) costOutcome {
 	// #2043 review M1: a resume's, with the early deletion of what its sweep
 	// deleted (recordResumeCost). The callers record only with a project or
 	// into an existing budget store, as recordCompletedCost does.
-	recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
+	return recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
 		region: region, uploadID: result.UploadID, bytes: bytes, stored: stored, objects: result.StoredObjects(),
 		usage: uploadClassUsage(storageClass, result, bytes, stored), tags: tags, location: location, resumed: resumed}, result)
 }
@@ -4768,6 +4808,75 @@ func uploadNextSteps(bucket, prefix, uploadID string) []uploadNextStep {
 		{label: "View info:", command: "cargoship info " + u},
 		{label: "List files:", command: "cargoship list " + u},
 	}
+}
+
+// uploadSteps are the steps an upload whose cost is recorded takes next, as
+// its flags ask: dvcAuto for --dvc-auto, dvcFiles for --generate-dvc-files,
+// into dvcDir (--dvc-output-dir), or source, the directory uploaded, when
+// that is "", and metrics for --prometheus-addr. url is the upload's.
+type uploadSteps struct {
+	dvcAuto, dvcFiles, metrics bool
+	dvcDir, source, url        string
+}
+
+// uploadStepsLeft names the steps s that a run stopped once its cost was
+// recorded left untaken (#2754 review), each with the command that takes it
+// later, where one does, for warnStoppedAfterRecord.
+func uploadStepsLeft(s uploadSteps) []string {
+	var left []string
+	if s.dvcAuto {
+		left = append(left, "its DVC stage annotations (--dvc-auto), which no command adds to a stored upload")
+	}
+	if s.dvcFiles {
+		dir := s.dvcDir
+		if dir == "" {
+			dir = s.source
+		}
+		left = append(left, fmt.Sprintf("its .dvc files (--generate-dvc-files), which `cargoship dvc export %s %s` "+
+			"writes", shellArg(s.url), shellArg(dir)))
+	}
+	if s.metrics {
+		left = append(left, "its completion in the Prometheus metrics (--prometheus-addr)")
+	}
+	// The opt-in upload history (#261, recordUploadOutcome).
+	if store, err := uploadHistoryStore(); err == nil && store.Enabled() {
+		left = append(left, "its record in the upload history")
+	}
+	return left
+}
+
+// skippedStepsError is why an upload whose run a signal stopped once its
+// cost was recorded exits 1 (#2754 review, round 3, 4): it left untaken
+// steps it was asked for, --dvc-auto's and --generate-dvc-files's, which
+// exit 1 when they fail (#2213). It exited 0, with the success JSON, so a
+// script took the run for whole. Steps names each by its flag, as --json's
+// skipped_steps does. The steps the run takes as it can, the Prometheus
+// metrics and the upload history, exit 0 when they fail, and their being
+// left untaken does too, as the warning says.
+type skippedStepsError struct {
+	Signal os.Signal
+	Steps  []string
+}
+
+func (e *skippedStepsError) Error() string {
+	return fmt.Sprintf("%s stopped the run before %s, which it was asked for, as the warning above says",
+		signalName(e.Signal), strings.Join(e.Steps, " and "))
+}
+
+// skippedSteps is the skippedStepsError of the steps s asks for that a run
+// sig stopped once its cost was recorded left untaken, nil for none.
+func skippedSteps(sig os.Signal, s uploadSteps) error {
+	var steps []string
+	if s.dvcAuto {
+		steps = append(steps, "--dvc-auto")
+	}
+	if s.dvcFiles {
+		steps = append(steps, "--generate-dvc-files")
+	}
+	if len(steps) == 0 {
+		return nil
+	}
+	return &skippedStepsError{Signal: sig, Steps: steps}
 }
 
 // directObjectsStored is how many objects a direct upload stored, one per

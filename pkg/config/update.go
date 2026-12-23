@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -52,7 +53,7 @@ func WriteConfigSections(path string, cfg *Config, sections []string) (backup st
 	for _, s := range sections {
 		want[s] = true
 	}
-	return writeMerged(path, &full, want, "")
+	return writeMerged(path, &full, want, "", nil)
 }
 
 // WriteConfigKeys sets each dotted key in keys (aws.region, storage.kms_key_id)
@@ -62,6 +63,33 @@ func WriteConfigSections(path string, cfg *Config, sections []string) (backup st
 // new config holds nothing CargoShip doesn't read. A new file starts with
 // header as a comment.
 func WriteConfigKeys(path string, keys map[string]string, header string) (backup string, err error) {
+	return writeConfigKeys(path, keys, header, nil)
+}
+
+// WriteKeys is WriteConfigKeys for cf, the config file LoadWriteTarget
+// read: it refuses, writing nothing, when the file at cf.Path no longer
+// holds the bytes cf read (#2709). setup merges its answers into the file
+// whose owner and mode the search checked and whose values it showed, not
+// into one put at the path since.
+func (cf *ConfigFile) WriteKeys(keys map[string]string, header string) (backup string, err error) {
+	if cf.Err != nil {
+		return "", fmt.Errorf("read %s: %w", cf.Path, cf.Err)
+	}
+	return writeConfigKeys(cf.Path, keys, header, cf)
+}
+
+// WriteNewConfigKeys is WriteConfigKeys for a config file that wasn't
+// there when the command looked, as LoadWriteTarget found none at path: it
+// refuses, writing nothing, when one is there now (#2709 review). setup
+// creates the file with its answers alone, and doesn't merge them into a
+// file put at the path since, which it never read or showed.
+func WriteNewConfigKeys(path string, keys map[string]string, header string) (backup string, err error) {
+	return writeConfigKeys(path, keys, header, &ConfigFile{Path: path, absent: true})
+}
+
+// writeConfigKeys is WriteConfigKeys, and, with read set, WriteKeys and
+// WriteNewConfigKeys.
+func writeConfigKeys(path string, keys map[string]string, header string, read *ConfigFile) (string, error) {
 	var full yaml.Node
 	if err := full.Encode(nestKeys(keys)); err != nil {
 		return "", fmt.Errorf("encode config keys: %w", err)
@@ -71,7 +99,7 @@ func WriteConfigKeys(path string, keys map[string]string, header string) (backup
 		top, _, _ := strings.Cut(key, ".")
 		want[top] = true
 	}
-	return writeMerged(path, &full, want, header)
+	return writeMerged(path, &full, want, header, read)
 }
 
 // nestKeys turns dotted keys into nested maps: {"aws.region": "x"} becomes
@@ -96,24 +124,42 @@ func nestKeys(keys map[string]string) map[string]any {
 
 // writeMerged merges the top-level keys of full that want names into the YAML
 // file at path and writes it back, keeping a backup. header is the comment a
-// new file starts with ("" for none).
-func writeMerged(path string, full *yaml.Node, want map[string]bool, header string) (backup string, err error) {
+// new file starts with ("" for none). With read, the file must hold what read
+// read (WriteKeys), or, for one read found absent, still be absent
+// (WriteNewConfigKeys). One read in the working directory is written only
+// while it isn't a link (refuseCwdLink, #2709 review).
+func writeMerged(path string, full *yaml.Node, want map[string]bool, header string,
+	read *ConfigFile) (backup string, err error) {
+	if read != nil && read.cwd {
+		if err := refuseCwdLink(path); err != nil {
+			return "", err
+		}
+	}
 	path, err = followSymlinks(path)
 	if err != nil {
 		return "", err
 	}
 
 	mode := fs.FileMode(0o600)
+	var prior os.FileInfo
 	old, err := os.ReadFile(path)
 	switch {
 	case err == nil:
 		if fi, serr := os.Stat(path); serr == nil {
-			mode = fi.Mode().Perm()
+			mode, prior = fi.Mode().Perm(), fi
 		}
 	case errors.Is(err, fs.ErrNotExist):
 		old = nil
 	default:
 		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	switch {
+	case read == nil:
+	case read.absent && old != nil:
+		return "", fmt.Errorf("%s was created after the command looked for it, so it was left unchanged; run the "+
+			"command again", path)
+	case !read.absent && (old == nil || !bytes.Equal(old, read.Data)):
+		return "", fmt.Errorf("%s changed after it was read, so it was left unchanged; run the command again", path)
 	}
 
 	var doc yaml.Node
@@ -160,13 +206,22 @@ func writeMerged(path string, full *yaml.Node, want map[string]bool, header stri
 	}
 	if old != nil {
 		backup = path + ".bak"
-		if err := writeFileAtomic(backup, old, mode); err != nil {
+		// The .bak isn't read, so whose it is warns of nothing.
+		if _, err := writeFileAtomic(backup, old, mode, prior); err != nil {
 			return "", fmt.Errorf("back up %s (left unchanged): %w", path, err)
 		}
 	}
-	if err := writeFileAtomic(path, append(keepText, buf.Bytes()...), mode); err != nil {
+	warning, err := writeFileAtomic(path, append(keepText, buf.Bytes()...), mode, prior)
+	if err != nil {
 		return backup, err
 	}
+	if warning != "" {
+		// The file is written, so this isn't an error, and the writers
+		// return nothing else: the warning goes to stderr, where the CLI's
+		// go (#2709 review round 8, 2).
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
+	}
+	UnpinConfigFile() // a reader after this reads what was written (#2709 review round 4)
 	return backup, nil
 }
 
@@ -231,11 +286,27 @@ func followSymlinks(path string) (string, error) {
 }
 
 // writeFileAtomic writes data to a temporary file beside path and renames it into
-// place, so a failure never leaves a half-written file.
-func writeFileAtomic(path string, data []byte, mode fs.FileMode) (err error) {
+// place, so a failure never leaves a half-written file. The file gets mode,
+// and the owner and group of the config file of which prior is what Stat
+// said, the one it replaces, when there is one (keepOwner).
+//
+// #2709 review round 7, 2: the file renamed into place was the writer's, so
+// sudo cargoship setup in the user's project gave its ./.cargoship.yaml to
+// root, and every later run without sudo skipped it, as a file another user
+// owns, its security.require_encryption with it. Round 8, 2: where the
+// filesystem doesn't let root give a file away, the file is written root's
+// anyway, and the warning returned says so, and how to give it back.
+func writeFileAtomic(path string, data []byte, mode fs.FileMode, prior os.FileInfo) (warning string, err error) {
+	return writeFileAtomicAs(path, data, mode, prior, os.Geteuid(), os.Lchown)
+}
+
+// writeFileAtomicAs is writeFileAtomic run as euid, where chown changes a
+// file's owner and group.
+func writeFileAtomicAs(path string, data []byte, mode fs.FileMode, prior os.FileInfo, euid int,
+	chown func(name string, uid, gid int) error) (warning string, err error) {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return "", fmt.Errorf("write %s: %w", path, err)
 	}
 	tmp := f.Name()
 	defer func() {
@@ -246,16 +317,191 @@ func writeFileAtomic(path string, data []byte, mode fs.FileMode) (err error) {
 		}
 	}()
 	if _, err = f.Write(data); err != nil {
-		return err
+		return "", err
 	}
 	if err = f.Sync(); err != nil {
-		return err
+		return "", err
 	}
 	if err = f.Close(); err != nil {
-		return err
+		return "", err
 	}
 	if err = os.Chmod(tmp, mode); err != nil {
-		return err
+		return "", err
 	}
-	return os.Rename(tmp, path)
+	if warning, err = keepOwner(tmp, path, prior, euid, chown); err != nil {
+		return "", err
+	}
+	return warning, os.Rename(tmp, path)
+}
+
+// ConfigEdit is an edit of a config file in place, as config --edit makes
+// it: the editor edits the file itself, as v0.54.0's did (#2709 review
+// round 8, 1). StartConfigEdit refuses a link in the working directory
+// before the editor runs (LoadWriteTarget). Finish says, loudly, when the
+// file became one while it ran, and checks what the editor saved.
+//
+// Rounds 6 and 7 had the editor edit a private copy, written back once it
+// was valid, where others could change the file's directory. Each answer
+// raised another problem: an editor that returns before you save, a sticky
+// /tmp, a write-back that wasn't atomic. So it was dropped. What is left:
+// in a directory others can create entries in, /tmp included, sticky or
+// not, a link made there while the editor runs can send its save into
+// another file of yours. Edit config files only in directories you control.
+type ConfigEdit struct {
+	// Path is the config file edited (LoadWriteTarget).
+	Path string
+	// Created is whether no file was at Path, so StartConfigEdit created it,
+	// holding the initial text it was given.
+	Created bool
+
+	cwd bool
+	// link is whether Path was a symbolic link when the edit started.
+	link bool
+	// prior is what os.Lstat said of Path when the edit started; nil for
+	// none.
+	prior os.FileInfo
+	// data is the bytes the edit started from.
+	data []byte
+}
+
+// quickReturn is how soon an editor that returns with the file unchanged
+// may have returned before you saved: some editors run on after they
+// return, unless told to wait (#2709 review round 7, 1).
+const quickReturn = 2 * time.Second
+
+// StartConfigEdit starts an edit of the config file LoadWriteTarget returns
+// for explicit. One not there yet is created first, holding initial, as
+// v0.54.0 created it, but 0600, as writeMerged writes one: it can hold an
+// SMTP password or a webhook URL, and v0.54.0's 0644 let every user read it
+// (#2709 review round 9, 4).
+func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
+	return startConfigEdit(explicit, initial, createConfigFile)
+}
+
+// startConfigEdit is StartConfigEdit, creating a file not there yet with
+// create (createConfigFile).
+func startConfigEdit(explicit, initial string, create func(path string, data []byte) error) (*ConfigEdit, error) {
+	path, cf, err := LoadWriteTarget(explicit)
+	if err != nil {
+		return nil, err
+	}
+	e := &ConfigEdit{Path: path, Created: cf == nil}
+	if cf != nil {
+		e.cwd, e.data = cf.cwd, cf.Data
+	}
+	if li, err := os.Lstat(path); err == nil {
+		e.link, e.prior = li.Mode()&fs.ModeSymlink != 0, li
+	}
+	if e.Created {
+		e.data = []byte(initial)
+		if err := create(path, e.data); err != nil {
+			return nil, err
+		}
+	}
+	return e, nil
+}
+
+// createConfigFile creates path, a config file that wasn't there when the
+// command looked, holding data, 0600, only where nothing is now (O_EXCL),
+// as WriteNewConfigKeys writes one only while none is there.
+//
+// #2709 review round 10, 1: os.WriteFile followed a link at path, so a
+// dangling one had the example written where it points, and truncated a
+// file another process made since the command looked for one.
+func createConfigFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	switch {
+	case errors.Is(err, fs.ErrExist):
+		if li, lerr := os.Lstat(path); lerr == nil && li.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symbolic link to a file that isn't there, so it was left unchanged: name the "+
+				"file it links to, or remove the link", path)
+		}
+		return fmt.Errorf("%s was created after the command looked for it, so it was left unchanged; run the "+
+			"command again", path)
+	case err != nil:
+		return fmt.Errorf("failed to create config file: %w", err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed to create config file %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("failed to create config file %s: %w", path, err)
+	}
+	return nil
+}
+
+// Finish finishes the edit, once the editor returned, took after it
+// started. It checks that Path didn't become a link while the editor ran
+// (stillThere), that commands run in the working directory don't skip it
+// (skipped), and the file as every command reads a config
+// (CheckConfigFile). It returns a note to warn of when the editor returned
+// quickly with the file unchanged: an editor that runs on after it returns
+// leaves your save unchecked.
+func (e *ConfigEdit) Finish(took time.Duration) (note string, err error) {
+	if err := e.stillThere(); err != nil {
+		return "", err
+	}
+	// #2709 review round 9, 3: CheckConfigFile reads Path as named, without
+	// the working directory's checks, so a file the editor saved where
+	// others, or a group not the user's own, can write to it was "saved and
+	// validated", and every command run there then skipped it.
+	if why := e.skipped(); why != "" {
+		return "", fmt.Errorf("%s was saved, but commands run in this directory will skip it: %s", e.Path, why)
+	}
+	// #2709 review round 5: what the editor saved, not the file as the run
+	// read it first (PinConfigFile).
+	UnpinConfigFile()
+	if err := CheckConfigFile(e.Path); err != nil {
+		return "", fmt.Errorf("the edited configuration %s is not valid, and was left as saved: %w (fix it, then run "+
+			"'cargoship config --edit' or 'cargoship config --validate')", e.Path, err)
+	}
+	if took >= quickReturn {
+		return "", nil
+	}
+	if now, err := os.ReadFile(e.Path); err != nil || !bytes.Equal(now, e.data) {
+		return "", nil
+	}
+	return fmt.Sprintf("the editor returned %s after it started, with %s unchanged: if it runs on after it "+
+		"returns, what you save isn't checked, so run cargoship config --validate once you have saved",
+		took.Round(time.Millisecond), e.Path), nil
+}
+
+// skipped says why commands run in the working directory would skip Path,
+// a config file there, as the search would (cwdSearch.candidate), or as a
+// run without sudo would once the editor, run with sudo, left it root's
+// (rootTookReason): "" when none would, and for a file elsewhere.
+func (e *ConfigEdit) skipped() string {
+	if !e.cwd {
+		return ""
+	}
+	if _, why, found := theCwdSearch().candidate(e.Path, false); found && why != "" {
+		return why
+	}
+	now, err := os.Lstat(e.Path)
+	if err != nil || e.prior == nil {
+		return ""
+	}
+	return rootTookReason(e.Path, e.prior, now, os.Geteuid())
+}
+
+// stillThere says, loudly, when Path became a link while the editor ran, so
+// the editor's save may have gone into the file it links to: in the working
+// directory, a symbolic or hard link (refuseCwdLink), and elsewhere a
+// symbolic link where there was none. The file being another than it was
+// isn't one: an editor that saves a new file and renames it over the old,
+// as vim does by default, makes it so.
+func (e *ConfigEdit) stillThere() error {
+	if e.cwd {
+		if err := refuseCwdLink(e.Path); err != nil {
+			return fmt.Errorf("%s became a link while you edited it, so your editor may have saved into the file it "+
+				"links to; check that file: %w", e.Path, err)
+		}
+		return nil
+	}
+	if li, err := os.Lstat(e.Path); err == nil && !e.link && li.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%s became a symbolic link while you edited it, so your editor may have saved into the file "+
+			"it links to; check that file", e.Path)
+	}
+	return nil
 }

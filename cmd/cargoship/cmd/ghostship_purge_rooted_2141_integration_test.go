@@ -44,7 +44,7 @@ func TestGhostshipScuttle_PurgeRefusesWhileARootedRootHoldsAnUploadsData(t *test
 	out, err := runGhostship(t, "scuttle", "w1", "--purge-data", "s3://"+e.bucket+"/"+base, "--yes", "--region", testRegion)
 	require.Error(t, err, out)
 	assert.Contains(t, err.Error(), "refusing to purge s3://"+e.bucket+"/"+data+"/")
-	assert.Contains(t, err.Error(), fmt.Sprintf("upload %s, whose manifest records the prefix %q", id, "/"+data))
+	assert.Contains(t, err.Error(), fmt.Sprintf("upload %q, whose manifest records the prefix %q", id, "/"+data))
 	assert.Contains(t, err.Error(), "objects of it are under s3://"+e.bucket+"/"+root+" (")
 	for _, k := range rooted {
 		assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+k, "it names the objects")

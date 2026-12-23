@@ -69,11 +69,11 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 	// #2713 review round 2: the way forward deletes nothing there, by a
 	// scuttle of the root or by an object's key, since either can delete a
 	// genuine copy of A: it says to check whose the objects are.
-	check := fmt.Sprintf("Check whose the objects held under s3://%[1]s/%[2]s are, and don't scuttle that root: it holds the "+
-		"manifest of another upload. If s3://%[1]s/%[2]s%[3]s, of upload \"A\", isn't a genuine upload's manifest, delete it. "+
-		"If it is, move that upload's copy out of s3://%[1]s/%[2]s first, its manifest and every object it names, held or not, "+
+	check := fmt.Sprintf("Check whose the objects held under %[1]q are, and don't scuttle that root: it holds the "+
+		"manifest of another upload. If %[2]q, of upload \"A\", isn't a genuine upload's manifest, delete it. "+
+		"If it is, move that upload's copy out of %[1]q first, its manifest and every object it names, held or not, "+
 		"to a prefix where no upload is stored: list that prefix first, to check that it is empty. Then scuttle this prefix "+
-		"again", e.bucket, root, manifest.ManifestFileName)
+		"again", "s3://"+e.bucket+"/"+root, "s3://"+e.bucket+"/"+root+manifest.ManifestFileName)
 	for _, plant := range []struct {
 		name   string
 		chunks []manifest.ChunkEntry
@@ -100,9 +100,9 @@ func TestScuttle_APlantedManifestClearsOnlyWhatItNames(t *testing.T) {
 			out, err := runOut(t, NewScuttleCmd(), append([]string{"--bucket", e.bucket, "--prefix", prefix, "--region", testRegion},
 				args...)...)
 			require.Error(t, err, "%s %v: the scuttle took V's chunk for another upload's:\n%s", plant.name, args, out)
-			assert.Contains(t, err.Error(), fmt.Sprintf("upload %s, whose manifest records the prefix %q and names nothing under "+
-				"its rooted roots, but objects there shaped as an upload's own aren't named by the manifest of another upload "+
-				"stored there (s3://%s/%s%s, of upload \"A\")", id, prefix, e.bucket, root, manifest.ManifestFileName), "%s %v",
+			assert.Contains(t, err.Error(), fmt.Sprintf("upload %q, whose manifest records the prefix %q and names nothing under "+
+				"its rooted roots, but objects there aren't named by the manifest of another upload "+
+				"stored there (%q, of upload \"A\")", id, prefix, "s3://"+e.bucket+"/"+root+manifest.ManifestFileName), "%s %v",
 				plant.name, args)
 			assert.Contains(t, err.Error(), "("+strconv.Quote("s3://"+e.bucket+"/"+chunk)+", "+plant.why+")", "%s %v: it names the chunk, and why",
 				plant.name, args)

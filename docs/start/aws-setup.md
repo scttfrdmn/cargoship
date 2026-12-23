@@ -126,7 +126,10 @@ without that too, naming it. A `balance --execute` that
 to tell whether its new chunks would be stored as that manifest is, and
 refuses without it. `balance --dry-run` makes the same reads, and without
 either permission says the new chunks' storage class is unknown, and why,
-rather than failing.
+rather than failing. `dataset prune` reads it too, for a compaction whose
+manifest is under a KMS key none of its data is under, and without it
+refuses that compaction unless `--kms-key-id` or `storage.kms_key_id` names
+the key.
 
 Add these only if you use the matching features:
 
