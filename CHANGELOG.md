@@ -36,22 +36,23 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   `storage.kms_key_id` or the bucket's default key already names the new key. A deletion-only
   version after a rotation needs `--kms-key-id NEW`, or `storage.kms_key_id` set to it.
 - **New permissions** (#2614, #2641, #2653, #2656, #2657, #2659, #2689, #2697, #2711). `dataset
-  prune` HEADs the data it deletes, and the data of the version it compacts, which takes
-  `s3:GetObject`: without it, a compaction refuses, and so does a prune of a KMS dataset that
-  removes a version below a full version, unless `--trust-manifest-key` vouches for the kept
-  versions' key once you know they are genuine. `s3:ListBucket` on `/PREFIX/uploads/` and
-  `/PREFIX//uploads/` is needed to `delete` a version `dataset prune` compacted, for `budget
-  reconcile` to measure the uploads under `PREFIX`, which it otherwise holds as booked, and for
-  `cargoship scuttle --bucket B --prefix PREFIX` and `ghostship scuttle --purge-data`, which refuse
-  without it: a role scoped to `PREFIX/*` that could scuttle in v0.54.0 now exits 1. Under a prefix
-  such as `x//y` both scuttles also list `/x/y/uploads/`, and `scuttle` lists `x/y/uploads/`.
-  Reading a compacted direct version under `x//y` takes `s3:ListBucket` on `x/y/uploads/` and its
-  other spellings, and `balance`'s HEAD of the `.pre-compact.bak` of a version whose manifest names
-  objects outside every `uploads/<id>/`, and records no other sign of a merge, takes it on the
-  bucket. `balance --execute` of chunks under a KMS key, and a prune that relies on the bucket's
-  default key, need `s3:GetEncryptionConfiguration`, and `kms:DescribeKey` where that default is the
-  AWS managed key (for `balance`, an alias too). `ghostship scuttle` needs `iam:GetUser`, and so
-  does `ghostship init --mint` when a writer's IAM name already exists.
+  prune` HEADs the data it deletes, and the data a compaction names, which takes `s3:GetObject`:
+  without it, a prune that compacts refuses, whether or not the data is under a KMS key, and so does
+  a prune of a KMS dataset that removes a version below a full version, unless
+  `--trust-manifest-key` vouches for the kept versions' key once you know they are genuine.
+  `s3:ListBucket` on `/PREFIX/uploads/` and `/PREFIX//uploads/` is needed to `delete` a version
+  `dataset prune` compacted, for `budget reconcile` to measure the uploads under `PREFIX`, which it
+  otherwise holds as booked, and for `cargoship scuttle --bucket B --prefix PREFIX` and `ghostship
+  scuttle --purge-data`, which refuse without it: a role scoped to `PREFIX/*` that could scuttle in
+  v0.54.0 now exits 1. Under a prefix such as `x//y` both scuttles also list `/x/y/uploads/`, and
+  `scuttle` lists `x/y/uploads/`. Reading a compacted direct version under `x//y` takes
+  `s3:ListBucket` on `x/y/uploads/` and its other spellings, and `balance`'s HEAD of the
+  `.pre-compact.bak` of a version whose manifest names objects outside every `uploads/<id>/`, and
+  records no other sign of a merge, takes it on the bucket. `balance --execute` of chunks under a
+  KMS key, and a prune that relies on the bucket's default key, need
+  `s3:GetEncryptionConfiguration`, and `kms:DescribeKey` where that default is the AWS managed key
+  (for `balance`, an alias too). `ghostship scuttle` needs `iam:GetUser`, and so does `ghostship
+  init --mint` when a writer's IAM name already exists.
 - **Objects outside an upload's own root** (#2653, #2662, #2769, #2770, #2781). `delete` and
   `dataset prune` refuse, exit 1, to delete an object a manifest names in no upload's root, such as
   a direct upload's file from before v0.31.0, unless `--allow-outside-objects` is passed, and
@@ -168,8 +169,8 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   anything, unless prune's new `--kms-key-id`, `storage.kms_key_id` or the bucket's default key
   vouches for that key (for the data's key, `--trust-manifest-key` does too). It refuses too, exit
   1, to compact a version with no data of its own under KMS over data under more than one key, until
-  a full version (`sync --force`), and one where S3 refuses a HEAD of the data that shows its key,
-  or dates that data after its manifest (#2614).
+  a full version (`sync --force`), and one where S3 refuses a HEAD of the data the compaction names,
+  under a KMS key or not, or dates the data that shows its key after its manifest (#2614).
 - **`balance --repair` stores a repair as its data or manifest object is stored** (#2654, #2841),
   not under the key the manifest's content records, which whoever wrote it chose. It HEADs that
   evidence first, and exits 1 with nothing changed where the HEAD fails or the object was stored
