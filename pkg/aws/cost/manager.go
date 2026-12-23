@@ -829,12 +829,27 @@ func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, si
 // caller measured it, and on its raw SizeBytes otherwise (#1702); the volume
 // quota counts SizeBytes either way. It returns RecordCompletedUpload's errors.
 func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName string, usage []ClassUsage, region string, jobID string, projectID string, tags map[string]string) error {
-	priced, err := m.reporter.recordArchivalCosts(ctx, fileName, usage, region, jobID, projectID, tags)
+	return m.RecordCompletedUploadPriced(ctx, ctx, fileName, usage, region, jobID, projectID, tags)
+}
+
+// RecordCompletedUploadPriced is RecordCompletedUploadByClass with the live
+// prices it asks for, of its records and of their accrual entries, asked
+// under price, and its budget alerts sent under ctx (#2754 review, round 3,
+// 3). A caller that cuts its live prices short, at a bound or on a signal,
+// records at the built-in table's prices, and still sends the alerts the
+// record calls for: they were sent under the prices' context, so a price
+// lookup that stalled until the bound, or a signal that cut it short,
+// failed the email, Slack or webhook alert, and a budget the upload crossed
+// wasn't notified. The budget store is written under the context it was
+// loaded with.
+func (m *Manager) RecordCompletedUploadPriced(ctx, price context.Context, fileName string, usage []ClassUsage, region, jobID,
+	projectID string, tags map[string]string) error {
+	priced, err := m.reporter.recordArchivalCosts(price, fileName, usage, region, jobID, projectID, tags)
 	if err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
 	}
 	m.recordAccrual(priced)
-	saveErr := m.saveRecorded(ctx)
+	saveErr := m.saveRecorded(price)
 	if err := m.checkAndSendBudgetAlerts(ctx, projectID); err != nil {
 		m.logger.Error("Failed to check budget alerts", "error", err)
 	}

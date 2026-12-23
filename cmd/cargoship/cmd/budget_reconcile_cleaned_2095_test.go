@@ -49,6 +49,33 @@ func strayV(key, more string) string {
 		`s3:DeleteObject removes them.` + "\n"
 }
 
+// oddStrayV is strayV for strays under files/ of which one or more, the
+// first, key, among them, has an empty, "." or ".." segment, which a
+// resume's sweep passes over (the #2764 review, finding 4); allOdd when each
+// has. The warning says to remove them with aws s3api, which sends a key
+// exactly as given.
+func oddStrayV(key, more string, allOdd bool) string {
+	reason := `a resume may have kept and booked them, so reconcile can't tell what the entry counts`
+	if allOdd {
+		reason = `their keys have an empty, "." or ".." segment, as no release's key for a file does, and a resume's sweep ` +
+			`leaves such objects unbooked, so reconcile can't tell whose they are, nor whether the entry counts them`
+	}
+	if more == "" {
+		return `warning: the upload's root under the prefix cleaned holds "s3://b/` + key + `", which is neither a file the ` +
+			`manifest records nor a copy of one, in no upload root that holds a manifest: its key has an empty, "." or ".." ` +
+			`segment, as no release's key for a file does, and a resume's sweep leaves such an object unbooked, so reconcile ` +
+			`can't tell whose it is, nor whether the entry counts it` + refusedV +
+			`  If it isn't another tool's object, remove it, for example with aws s3api delete-object, which sends its key ` +
+			`exactly as given, and the next run measures the upload; until then each run leaves the entry as booked. A ` +
+			`ghostship cycle keeps such an object until a role with s3:DeleteObject removes it.` + "\n"
+	}
+	return `warning: the upload's root under the prefix cleaned holds "s3://b/` + key + `" and ` + more + `, which are ` +
+		`neither files the manifest records nor copies of them, in no upload root that holds a manifest: ` + reason + refusedV +
+		`  If they aren't another tool's objects, remove them, for example with aws s3api delete-object, which sends each ` +
+		`key exactly as given, and the next run measures the upload; until then each run leaves the entry as booked. A ` +
+		`ghostship cycle keeps such objects until a role with s3:DeleteObject removes them.` + "\n"
+}
+
 // unmeasuredXY is why the listing counts none of an upload's data under
 // x//y that it can't count whole (cost.ListedUpload.Unmeasured), which the
 // report gives as its entry's reason.
@@ -118,7 +145,10 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 		// so the upload is held.
 		{name: "an object there that no entry records", besides: map[string]int64{"x/y/uploads/V/files/c.txt": 40},
 			warns: strayV("x/y/uploads/V/files/c.txt", "")},
-		{name: "an object beside files/ that no entry records", besides: map[string]int64{"x/y/uploads/V/c.txt": 40}, want: own},
+		// #2696: it may be a file of V that a direct upload from v0.31.0 to
+		// v0.43.x stored there, which the manifest doesn't record.
+		{name: "an object beside files/ that no entry records, which refuses V", besides: map[string]int64{"x/y/uploads/V/c.txt": 40},
+			warns: strayBesideV("x/y/uploads/V/c.txt", "", "")},
 		{name: "an entry naming a chunk of the root", claims: "shard-0/chunk-0.tar.zst",
 			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
 				`which is shaped like an upload's own object, a chunk's or a manifest's` + refusedV},

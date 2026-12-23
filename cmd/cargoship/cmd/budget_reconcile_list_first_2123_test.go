@@ -253,7 +253,7 @@ func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
 	}{
 		{name: "one page", pageSize: 1000, want: counted, requests: read},
 		{name: "an object a page", pageSize: 1, want: counted,
-			requests: append(slices.Clone(read), "LIST "+root+" after "+root+"files/a.txt", "LIST "+root+" after "+root+"files/b.txt")},
+			requests: append(slices.Clone(read), "LIST "+root+" after "+root+"files/a.txt")},
 		{name: "refused, with another upload's manifest in the root", pageSize: 1, another: true, want: refused,
 			requests: read[:3], warns: `the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are`},
 		{name: "a later page denied", pageSize: 1, denied: true, want: refused,
@@ -281,9 +281,9 @@ func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
 			if tc.empty {
 				r.emptyFirst = root
 			}
-			// g.txt is an object there no entry records, beside files/, where
-			// a resume's sweep doesn't look, so it holds nothing (#2160).
-			for _, k := range append(files, root+"g.txt") {
+			// #2696: no object beside files/, which holds the upload
+			// (TestListReconcileLocation_HoldsWhatIsBesideTheCleanedFiles).
+			for _, k := range files {
 				r.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
 			}
 			if tc.another {

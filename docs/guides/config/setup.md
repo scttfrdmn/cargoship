@@ -9,10 +9,16 @@ and KMS key for `upload` and `sync`, and tests the result. It writes only the
 settings you choose, all of them [keys CargoShip reads](/guides/config/files#what-the-file-sets),
 so a new config has no baked-in region or storage class and nothing that has no
 effect. It writes them to the config file CargoShip reads: the first `.cargoship.yaml` or `.cargoship.yml` in your
-home directory, `~/.config/cargoship/` or the working directory (see
-[config files](/guides/config/files)), else a new `~/.cargoship.yaml`. If that file is a
+home directory, `$XDG_CONFIG_HOME/cargoship/`, `~/.config/cargoship/` or the
+working directory, when you own the file there
+(see [config files](/guides/config/files)), else a new `~/.cargoship.yaml`. If that file is a
 symlink, as a dotfile manager makes, setup updates the file it points to and keeps
-the link.
+the link. A `./.cargoship.yaml` that is a symbolic link, setup refuses to write:
+name the file it links to with `--output`. Nor does it write a new
+`~/.cargoship.yaml` in place of a `./.cargoship.yaml` the search skips (someone
+else's, one others or a group not yours can write to, or a link someone else
+owns): it exits `1`, naming the file and why. Fix it as that says, or name the
+file to write with `--output`.
 
 ```bash
 cargoship setup

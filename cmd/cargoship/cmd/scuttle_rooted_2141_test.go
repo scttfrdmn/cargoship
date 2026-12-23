@@ -163,41 +163,50 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		{name: "a resume of an upload to s3://b//p", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", chunk, "/p/uploads/V/shard-0/chunk-1.tar.zst"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")},
-			want: []string{"refusing to scuttle s3://b/p/: upload V, whose manifest records the prefix \"/p\"",
+			want: []string{"refusing to scuttle s3://b/p/: upload \"V\", whose manifest records the prefix \"/p\"",
 				"objects of it are under s3://b//p/uploads/V/ (\"s3://b//p/uploads/V/shard-0/chunk-0.tar.zst\", " +
 					"\"s3://b//p/uploads/V/shard-0/chunk-1.tar.zst\")", "Nothing was deleted", deleteV},
 			notWant: []string{scuttleV}},
 		{name: "a resume of its sync to s3://b//p/", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", "/p//uploads/V/shard-0/chunk-0.tar.zst"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p/")},
-			want: []string{"upload V, whose manifest records the prefix \"/p/\"", "objects of it are under s3://b//p//uploads/V/ (",
+			want: []string{"upload \"V\", whose manifest records the prefix \"/p/\"", "objects of it are under s3://b//p//uploads/V/ (",
 				deleteV}, notWant: []string{"cargoship scuttle"}},
 		{name: "a manifest that records /p, and objects under /p//uploads/V/, which its delete leaves", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", chunk, "/p//uploads/V/other.bin"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("/p")},
-			want:   []string{deleteV, "cargoship scuttle --bucket b --prefix /p//uploads/V/"}, notWant: []string{scuttleV}},
+			// The #2774 review, finding 1: other.bin may be another tool's,
+			// so the way on deletes nothing there.
+			want:    []string{deleteV, unknownAt("/p//uploads/V/", "/p//uploads/V/other.bin", noChunkShape)},
+			notWant: []string{scuttleV, "cargoship scuttle --bucket b --prefix /p//uploads/V/"}},
 		{name: "a chunked upload to s3://b//x//y", sweep: "x//y/",
 			stored: []string{"x//y/uploads/V/manifest.json", "/x//y/uploads/V/shard-0/chunk-0.tar.zst"},
 			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("/x//y")},
-			want: []string{"upload V, whose manifest records the prefix \"/x//y\"", "objects of it are under s3://b//x//y/uploads/V/ (",
+			want: []string{"upload \"V\", whose manifest records the prefix \"/x//y\"", "objects of it are under s3://b//x//y/uploads/V/ (",
 				"cargoship delete s3://b/x//y/uploads/V"}, notWant: []string{"cargoship scuttle"}},
 		{name: "an encrypted manifest KMS won't decrypt", sweep: "p/", stored: []string{sealed, chunk}, kms: []string{sealed},
 			bodies: map[string][]byte{sealed: manifestOf("p")},
-			want: []string{"upload V, whose manifest \"s3://b/" + sealed + "\" can't be read to tell whether it records the " +
-				"prefix \"/p\" (", "AccessDeniedException", "), and objects are under s3://b//p/uploads/V/, where a release before " +
+			want: []string{"upload \"V\", whose manifest \"s3://b/" + sealed + "\" can't be read to tell whether it records the " +
+				"prefix \"/p\" (", "AccessDeniedException", "), and objects are under \"s3://b//p/uploads/V/\", where a release before " +
 				"v0.52.0 stored an upload to s3://b//p (allow kms:Decrypt on the KMS key its manifest is sealed under, to tell) " +
 				"(\"s3://b//p/uploads/V/shard-0/chunk-0.tar.zst\")"}},
 		{name: "an encrypted manifest that records /p", sweep: "p/", stored: []string{sealed, chunk},
 			bodies: map[string][]byte{sealed: manifestOf("/p")},
-			want:   []string{"upload V, whose manifest records the prefix \"/p\"", "objects of it are under s3://b//p/uploads/V/ ("}},
+			want:   []string{"upload \"V\", whose manifest records the prefix \"/p\"", "objects of it are under s3://b//p/uploads/V/ ("}},
 		// #2667 review round 4, finding 9: judged by the listing, as a
 		// plaintext one is, and as budget reconcile holds it.
 		{name: "an encrypted manifest that records p", sweep: "p/", stored: []string{sealed, chunk},
 			bodies: map[string][]byte{sealed: manifestOf("p")},
-			want: []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots, but objects " +
-				"there are shaped as an upload's own", "objects are under s3://b//p/uploads/V/", scuttleV}},
-		{name: "an encrypted manifest that records p, and another tool's object under the rooted root", sweep: "p/",
-			stored: []string{sealed, "/p/uploads/V/other-tool.bin"}, bodies: map[string][]byte{sealed: manifestOf("p")}},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots, but objects " +
+				"are there", "objects are under \"s3://b//p/uploads/V/\"", scuttleV}},
+		// #2696: an object of no chunk's shape, outside files/, may be a
+		// file a direct upload from v0.31.0 to v0.43.x stored there, at
+		// uploads/<id>/<path>: held, not taken for another tool's.
+		{name: "an encrypted manifest that records p, and an object of no chunk's shape under the rooted root", sweep: "p/",
+			stored: []string{sealed, "/p/uploads/V/other-tool.bin"}, bodies: map[string][]byte{sealed: manifestOf("p")},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots, but objects " +
+				"are there", "objects are under \"s3://b//p/uploads/V/\"", unknownAt("/p/uploads/V/", "/p/uploads/V/other-tool.bin", noChunkShape)},
+			notWant: []string{scuttleV, "delete-object"}},
 		{name: "an encrypted manifest that records p, and another upload's manifest under the rooted root", sweep: "p/",
 			stored: []string{sealed, chunk, "/p/uploads/V/manifest.json"},
 			bodies: withChunk(map[string][]byte{sealed: manifestOf("p"), "/p/uploads/V/manifest.json": manifestAs("A", "/p")})},
@@ -206,82 +215,82 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		{name: "an encrypted manifest that records p, and its own manifest under the rooted root that records /p", sweep: "p/",
 			stored: []string{sealed, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{sealed: manifestOf("p"), "/p/uploads/V/manifest.json": manifestOf("/p")},
-			want: []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots, but objects " +
-				"there are shaped as an upload's own", scuttleV}},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots, but objects " +
+				"are there", scuttleV}},
 		{name: "a p/*-scoped role: an encrypted manifest that records p", sweep: "p/", denied: scoped,
 			stored: []string{sealed}, bodies: map[string][]byte{sealed: manifestOf("p")},
-			want: []string{"upload V, whose manifest" + d1, listGrant}},
+			want: []string{"upload \"V\", whose manifest" + d1, listGrant}},
 		{name: "a p/*-scoped role: an encrypted manifest KMS won't decrypt", sweep: "p/", denied: scoped,
 			stored: []string{sealed}, bodies: map[string][]byte{sealed: manifestOf("p")}, kms: []string{sealed},
-			want: []string{"upload V, whose manifest \"s3://b/" + sealed + "\" can't be read", "AccessDeniedException",
+			want: []string{"upload \"V\", whose manifest \"s3://b/" + sealed + "\" can't be read", "AccessDeniedException",
 				fmt.Sprintf(bothGrants, "manifest"), "cargoship scuttle --bucket b --prefix /p/uploads/V/"}},
 		{name: "a p/*-scoped role: an interrupted upload whose partial manifest records p", sweep: "p/", denied: scoped,
 			stored: []string{partial, ownChunk}, bodies: map[string][]byte{partial: manifestOf("p")},
-			want: []string{"upload V, whose partial manifest" + d1, listGrant}},
+			want: []string{"upload \"V\", whose partial manifest" + d1, listGrant}},
 		{name: "a p/*-scoped role: an interrupted upload whose sealed partial manifest records p", sweep: "p/", denied: scoped,
 			stored: []string{sealedP}, bodies: map[string][]byte{sealedP: manifestOf("p")},
-			want: []string{"upload V, whose partial manifest" + d1, listGrant}},
+			want: []string{"upload \"V\", whose partial manifest" + d1, listGrant}},
 		{name: "a p/*-scoped role: an interrupted upload whose partial manifest KMS won't decrypt", sweep: "p/", denied: scoped,
 			stored: []string{sealedP}, bodies: map[string][]byte{sealedP: manifestOf("p")}, kms: []string{sealedP},
-			want: []string{"upload V, whose partial manifest \"s3://b/" + sealedP + "\" can't be read", "AccessDeniedException",
+			want: []string{"upload \"V\", whose partial manifest \"s3://b/" + sealedP + "\" can't be read", "AccessDeniedException",
 				fmt.Sprintf(bothGrants, "partial manifest")}},
 		{name: "a p/*-scoped role: an interrupted upload whose partial manifest can't be read", sweep: "p/", denied: scoped,
 			stored: []string{partial},
-			want: []string{"upload V, whose partial manifest \"s3://b/" + partial + "\" can't be read",
+			want: []string{"upload \"V\", whose partial manifest \"s3://b/" + partial + "\" can't be read",
 				"(allow s3:ListBucket on the prefix /p/uploads/, to tell)"}},
 		{name: "an interrupted upload whose partial manifest records /p", sweep: "p/", stored: []string{partial, chunk},
 			bodies: map[string][]byte{partial: manifestOf("/p")},
-			want:   []string{"upload V, whose partial manifest records the prefix \"/p\"", "objects of it are under s3://b//p/uploads/V/ ("}},
+			want:   []string{"upload \"V\", whose partial manifest records the prefix \"/p\"", "objects of it are under s3://b//p/uploads/V/ ("}},
 		{name: "a manifest that records p and names a key under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", chunk},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestNaming("p", chunk)},
-			want: []string{"upload V, whose manifest records the prefix \"p\" but names s3://b/" + chunk + ", and objects are " +
-				"under s3://b//p/uploads/V/"}},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" but names \"s3://b/" + chunk + "\", and objects are " +
+				"under \"s3://b//p/uploads/V/\""}},
 		{name: "a p/*-scoped role: a manifest that records p and names a key under the rooted root", sweep: "p/", denied: scoped,
 			stored: []string{"p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestNaming("p", chunk)},
-			want: []string{"upload V, whose manifest records the prefix \"p\" but names s3://b/" + chunk,
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" but names \"s3://b/" + chunk + "\"",
 				"(allow s3:ListBucket on the prefix /p/uploads/, to tell)"}},
 		{name: "a p/*-scoped role: a manifest that records p", sweep: "p/", denied: scoped,
 			stored: []string{"p/uploads/V/manifest.json", ownChunk}, bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p")},
-			want: []string{"upload V, whose manifest" + d1, listGrant}},
+			want: []string{"upload \"V\", whose manifest" + d1, listGrant}},
 		{name: "a p/*-scoped role: a direct upload's file named like another upload's manifest", sweep: "p/", scopedAll: true,
 			stored: []string{vManifest, nested, ownChunk}, bodies: map[string][]byte{vManifest: manifestOf("p"), nested: []byte(`{"name": "app"}`)},
-			want: []string{"upload V, whose manifest" + d1, listGrant}, notWant: []string{"upload 2024"}},
+			want: []string{"upload \"V\", whose manifest" + d1, listGrant}, notWant: []string{"upload 2024"}},
 		{name: "a direct upload's file named like another upload's manifest is the upload's", sweep: "p/",
 			stored: []string{vManifest, nested}, bodies: map[string][]byte{vManifest: manifestOf("p"), nested: []byte(`{"name": "app"}`)},
 			notListed: []string{"b//p/uploads/V/files/static/uploads/", "b//p/uploads/V/files/static//uploads/"}},
 		{name: "a p/*-scoped role: a copy of upload V's manifest into W, that records p", sweep: "p/", scopedAll: true,
 			stored: []string{copied, "p/uploads/W/shard-0/chunk-0.tar.zst"}, bodies: map[string][]byte{copied: manifestAs("V", "p")},
-			want: []string{"upload W, whose manifest (copied or moved from upload V)" + d1, listGrant}},
+			want: []string{"upload \"W\", whose manifest (copied or moved from upload \"V\")" + d1, listGrant}},
 		{name: "a p/*-scoped role: a copy of upload V's manifest into W, that records /p", sweep: "p/", scopedAll: true,
 			stored: []string{copied}, bodies: map[string][]byte{copied: manifestAs("V", "/p")},
-			want: []string{"upload W, whose manifest (copied or moved from upload V) records the prefix \"/p\"", listGrant,
+			want: []string{"upload \"W\", whose manifest (copied or moved from upload \"V\") records the prefix \"/p\"", listGrant,
 				"cargoship scuttle --bucket b --prefix /p/uploads/W/"}, notWant: []string{"cargoship delete"}},
 		// #2141 (c) review round 2, N-R2-1: a delete of W refuses a manifest
 		// copied from another upload, so W's root, listed, is named to scuttle.
 		{name: "a copy of upload V's manifest into W, that records /p, and objects under /p/uploads/W/", sweep: "p/",
 			stored: []string{copied, "/p/uploads/W/shard-0/chunk-0.tar.zst"}, bodies: map[string][]byte{copied: manifestAs("V", "/p")},
-			want: []string{"upload W, whose manifest (copied or moved from upload V) records the prefix \"/p\"",
+			want: []string{"upload \"W\", whose manifest (copied or moved from upload \"V\") records the prefix \"/p\"",
 				"objects of it are under s3://b//p/uploads/W/ (\"s3://b//p/uploads/W/shard-0/chunk-0.tar.zst\")",
 				"cargoship scuttle --bucket b --prefix /p/uploads/W/"}, notWant: []string{"cargoship delete"}},
 		{name: "a p/*-scoped role: a copy of upload V's partial manifest into W, that records p", sweep: "p/", scopedAll: true,
 			stored: []string{copiedP, ownChunk}, bodies: map[string][]byte{copiedP: manifestAs("V", "p")},
-			want: []string{"upload W, whose partial manifest (copied or moved from upload V)" + d1, listGrant}},
+			want: []string{"upload \"W\", whose partial manifest (copied or moved from upload \"V\")" + d1, listGrant}},
 		{name: "a p/*-scoped role: a copy of upload V's partial manifest into W, that records /p", sweep: "p/", scopedAll: true,
 			stored: []string{copiedP}, bodies: map[string][]byte{copiedP: manifestAs("V", "/p")},
-			want: []string{"upload W, whose partial manifest (copied or moved from upload V) records the prefix \"/p\"", listGrant}},
+			want: []string{"upload \"W\", whose partial manifest (copied or moved from upload \"V\") records the prefix \"/p\"", listGrant}},
 		// #2141 (c) review, I2: the root of the first upload under a base S3
 		// denies is listed alone; S3 denies it too, so V's is taken as
 		// denied, unlisted, and V, which nothing can be read of, is refused.
 		{name: "a p/*-scoped role: a second upload whose partial manifest can't be read", sweep: "p/", scopedAll: true,
 			stored: []string{"p/uploads/A/manifest.partial.json.gz", partial},
-			want: []string{"upload A, whose partial manifest", "upload V, whose partial manifest \"s3://b/" + partial + "\" can't be read",
-				"not listed: S3 denied listing s3://b//p/uploads/, and s3://b//p/uploads/A/ under it", listGrant},
+			want: []string{"upload \"A\", whose partial manifest", "upload \"V\", whose partial manifest \"s3://b/" + partial + "\" can't be read",
+				"not listed: S3 denied listing \"s3://b//p/uploads/\", and \"s3://b//p/uploads/A/\" under it", listGrant},
 			notListed: []string{"b//p/uploads/V/", "b//p//uploads/V/"}},
 		{name: "a p/*-scoped role: an encrypted manifest S3 denies the GET of", sweep: "p/", scopedAll: true,
 			stored: []string{sealed}, bodies: map[string][]byte{sealed: manifestOf("p")}, s3: []string{sealed},
-			want:    []string{"upload V, whose manifest \"s3://b/" + sealed + "\" can't be read", "api error AccessDenied", listGrant},
+			want:    []string{"upload \"V\", whose manifest \"s3://b/" + sealed + "\" can't be read", "api error AccessDenied", listGrant},
 			notWant: []string{"kms:Decrypt"}},
 		{name: "S3 denies listing the rooted root", sweep: "p/", denied: []string{"b//p/uploads/", "b//p/uploads/V/"},
 			stored: []string{"p/uploads/V/manifest.json", chunk},
@@ -298,7 +307,7 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			denied: []string{"b//p/uploads/"}, throttled: []string{"b//p/uploads/A/"},
 			stored: []string{"p/uploads/A/manifest.json", "p/uploads/V/manifest.json", chunk},
 			bodies: map[string][]byte{"p/uploads/A/manifest.json": manifestAs("A", "/p"), "p/uploads/V/manifest.json": manifestOf("/p")},
-			want: []string{"upload A, whose manifest records the prefix \"/p\"", "SlowDown",
+			want: []string{"upload \"A\", whose manifest records the prefix \"/p\"", "SlowDown",
 				"cargoship scuttle --bucket b --prefix /p/uploads/A/",
 				"objects of it are under s3://b//p/uploads/V/ (\"s3://b//p/uploads/V/shard-0/chunk-0.tar.zst\")", deleteV},
 			notWant: []string{"not listed"}},
@@ -324,13 +333,14 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		// PutObject under p can store, over an upload a v0.44.0-v0.51.1
 		// resume split, doesn't show that what is under /p/uploads/V/ is
 		// another's: the listing does, by a manifest of another upload
-		// there, or objects none of which is shaped as an upload's own.
+		// there that names each object (#2696: any object, not only one
+		// shaped as an upload's own).
 		{name: "a manifest that records p, and a chunk under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p")},
-			want: []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots, but objects " +
-				"there are shaped as an upload's own, and no other upload's manifest that records its rooted prefix is stored there",
-				"objects are under s3://b//p/uploads/V/", scuttleV}},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots, but objects " +
+				"are there, and no other upload's manifest that records its rooted prefix is stored there",
+				"objects are under \"s3://b//p/uploads/V/\"", scuttleV}},
 		{name: "a manifest that records p, and another upload's manifest under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: withChunk(map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
@@ -349,9 +359,9 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		{name: "a manifest that records p, and another upload's manifest under the rooted root that names nothing", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": manifestAsNaming("A", "/p")},
-			want: []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots, but " +
-				"objects there shaped as an upload's own aren't named by the manifest of another upload stored there " +
-				"(s3://b//p/uploads/V/manifest.json, of upload \"A\")", "(\"s3://b/" + chunk + "\", which no other upload's manifest there names)",
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots, but " +
+				"objects there aren't named by the manifest of another upload stored there " +
+				"(\"s3://b//p/uploads/V/manifest.json\", of upload \"A\")", "(\"s3://b/" + chunk + "\", which no other upload's manifest there names)",
 				// #2713 review: the way forward deletes nothing there: a
 				// scuttle of the root deleted A's copy, and a delete of an
 				// object held can delete one of it.
@@ -362,7 +372,7 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/shard-0/chunk-1.tar.zst", "/p/uploads/V/manifest.json.gz"},
 			bodies: withChunk(map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
 				"/p/uploads/V/manifest.json.gz": gzipped2667(t, manifestAs("A", "/p"))}),
-			want: []string{"aren't named by the manifest of another upload stored there (s3://b//p/uploads/V/manifest.json.gz, of upload \"A\")",
+			want: []string{"aren't named by the manifest of another upload stored there (\"s3://b//p/uploads/V/manifest.json.gz\", of upload \"A\")",
 				"(\"s3://b//p/uploads/V/shard-0/chunk-1.tar.zst\", which no other upload's manifest there names)", checkV("manifest.json.gz")},
 			notWant: []string{"s3://b/" + chunk, "delete-object", scuttleV}},
 		{name: "a manifest that records p, and another upload's manifest under the rooted root that names a key of its own root",
@@ -373,11 +383,16 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			want: []string{"aren't named by the manifest of another upload stored there",
 				"(\"s3://b/" + chunk + "\", which no other upload's manifest there names)", checkV("manifest.json")},
 			notWant: []string{scuttleV, "delete-object"}},
-		{name: "a manifest that records p, and another upload's manifest under the rooted root that names all but another tool's object",
+		// #2696: and the object it doesn't name, of no chunk's shape, is
+		// held, as a file of V's a release from v0.31.0 to v0.43.x stored.
+		{name: "a manifest that records p, and another upload's manifest under the rooted root that names all but an object of no chunk's shape",
 			sweep:  "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/other-tool.bin", "/p/uploads/V/manifest.json"},
 			bodies: withChunk(map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
-				"/p/uploads/V/manifest.json": manifestAs("A", "/p")})},
+				"/p/uploads/V/manifest.json": manifestAs("A", "/p")}),
+			want: []string{"aren't named by the manifest of another upload stored there",
+				"(\"s3://b//p/uploads/V/other-tool.bin\", which no other upload's manifest there names)", checkV("manifest.json")},
+			notWant: []string{scuttleV, "delete-object", chunk + "\", which"}},
 		// #2713 review: a key alone shows nothing, since an upload names its
 		// objects predictably. Another upload's manifest there that names
 		// V's chunk by the name A gives its first chunk, read as a copy there
@@ -392,7 +407,7 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
 				"/p/uploads/V/manifest.json": manifestAsRecording("A", "/p", manifest.ChunkEntry{S3Key: predictable})},
-			want: []string{"aren't named by the manifest of another upload stored there (s3://b//p/uploads/V/manifest.json, of " +
+			want: []string{"aren't named by the manifest of another upload stored there (\"s3://b//p/uploads/V/manifest.json\", of " +
 				"upload \"A\"), at the size the listing shows", "(\"s3://b/" + chunk + "\", which the manifest of upload \"A\" records no " +
 				"size of)", "Nothing was deleted", checkV("manifest.json")},
 			notWant: []string{"delete-object", scuttleV}},
@@ -487,7 +502,7 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 				"p/uploads/W/shard-0/chunk-0.tar.zst"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": manifestAs("W", "/p"),
 				"p/uploads/W/manifest.json": manifestAs("W", "p"), chunk: vBytes},
-			want:    []string{"(s3://b//p/uploads/V/manifest.json, of upload \"W\")", checkVOf("manifest.json", "W")},
+			want:    []string{"(\"s3://b//p/uploads/V/manifest.json\", of upload \"W\")", checkVOf("manifest.json", "W")},
 			notWant: []string{"s3://b//p/uploads/W", "s3://b/p/uploads/W", "for example", "delete-object", scuttleV}},
 		// An ID no upload has (resume.ValidateUploadID) shows the manifest
 		// isn't a genuine upload's, and none of the objects there its, and
@@ -496,17 +511,17 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: chunkBytes2713,
 				"/p/uploads/V/manifest.json": manifestAsNaming("../x", "/p", "uploads/V/shard-0/chunk-0.tar.zst")},
-			want: []string{"(s3://b//p/uploads/V/manifest.json, which records the upload ID \"../x\", which isn't valid)",
+			want: []string{"(\"s3://b//p/uploads/V/manifest.json\", which records the upload ID \"../x\", which isn't valid)",
 				"(\"s3://b/" + chunk + "\", which no other upload's manifest there names)",
-				"Check whose the objects held under s3://b//p/uploads/V/ are, and don't scuttle that root: it holds the manifest of " +
-					"another upload. s3://b//p/uploads/V/manifest.json records the upload ID \"../x\", which isn't valid, so it " +
+				"Check whose the objects held under \"s3://b//p/uploads/V/\" are, and don't scuttle that root: it holds the manifest " +
+					"of another upload. \"s3://b//p/uploads/V/manifest.json\" records the upload ID \"../x\", which isn't valid, so it " +
 					"isn't a genuine upload's manifest: delete it. Then scuttle this prefix again"},
 			notWant: []string{"If it is", "for example", "delete-object", scuttleV}},
 		{name: "another upload's manifest under the rooted root that records an ID with a control character in it", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), chunk: vBytes,
 				"/p/uploads/V/manifest.json": manifestAs("W\x1b[2J", "/p")},
-			want:    []string{"(s3://b//p/uploads/V/manifest.json, of upload \"W\\x1b[2J\")", checkVOf("manifest.json", "W\x1b[2J")},
+			want:    []string{"(\"s3://b//p/uploads/V/manifest.json\", of upload \"W\\x1b[2J\")", checkVOf("manifest.json", "W\x1b[2J")},
 			notWant: []string{"\x1b", "for example", "delete-object", scuttleV}},
 		// #2667 review round 5, B9: upload V's own manifest under its rooted
 		// root, which records "/p", shows the objects there V's: that is what
@@ -515,42 +530,120 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 		{name: "a manifest that records p, and its own manifest under the rooted root that records /p", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": manifestOf("/p")},
-			want: []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots, but objects " +
-				"there are shaped as an upload's own, and no other upload's manifest", scuttleV}},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots, but objects " +
+				"are there, and no other upload's manifest", scuttleV}},
 		{name: "a manifest that records p, and its own compressed manifest under the rooted root that records /p", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json.gz"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
 				"/p/uploads/V/manifest.json.gz": gzipped2667(t, manifestOf("/p"))},
-			want: []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV}},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV}},
 		// #2667 review round 4, finding 8: only a final manifest that can be
 		// read and records "/p" shows the objects another upload's. Any other
 		// manifest-named object there, which anyone who may store objects
-		// under the prefix can store, shows nothing.
+		// under the prefix can store, shows nothing. The #2774 review,
+		// finding 1: but it may be another upload's, so the way on deletes
+		// nothing there.
 		{name: "a manifest that records p, and a partial manifest under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.partial.json.gz"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
 				"/p/uploads/V/manifest.partial.json.gz": gzipped2667(t, manifestAs("A", "/p"))},
-			want: []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV}},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots",
+				unknownAt("/p/uploads/V/", "/p/uploads/V/manifest.partial.json.gz", unreadManifest)},
+			notWant: []string{scuttleV, "delete-object"}},
+		// The #2774 review round 2, finding 2: the upload's own manifest
+		// there, such as the partial manifest an interrupted run before
+		// v0.44.0 stored, which a resume finished under p/uploads/V/, records
+		// V: it is the upload's, in every path, and the way on is a scuttle
+		// of the root, as before #2774. It was taken for one that may be
+		// another's, and no way on was named.
+		{name: "a manifest that records p, and its own partial manifest under the rooted root", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.partial.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
+				"/p/uploads/V/manifest.partial.json.gz": gzipped2667(t, manifestOf("/p"))},
+			want:    []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV},
+			notWant: []string{"Find out whose"}},
+		{name: "a manifest that records p and names a key under the rooted root, and its own partial manifest there", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", chunk, "/p/uploads/V/manifest.partial.json.gz"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestNaming("p", chunk),
+				"/p/uploads/V/manifest.partial.json.gz": gzipped2667(t, manifestOf("/p"))},
+			want:    []string{"upload \"V\", whose manifest records the prefix \"p\" but names \"s3://b/" + chunk + "\"", scuttleV},
+			notWant: []string{"Find out whose"}},
+		{name: "only a prune's backup under the prefix, and its own partial manifest under the rooted root", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json.gz.pre-compact.bak", ownChunk, chunk,
+				"/p/uploads/V/manifest.partial.json.gz"},
+			bodies:  map[string][]byte{"/p/uploads/V/manifest.partial.json.gz": gzipped2667(t, manifestOf("/p"))},
+			want:    []string{"upload \"V\", of which no manifest or partial manifest under the prefix can be read", scuttleV},
+			notWant: []string{"Find out whose"}},
+		{name: "a manifest that records p and names a key under the rooted root, and its own manifest there that can't be read",
+			sweep:   "p/",
+			stored:  []string{"p/uploads/V/manifest.json", chunk, "/p/uploads/V/manifest.json"},
+			bodies:  map[string][]byte{"p/uploads/V/manifest.json": manifestNaming("p", chunk), "/p/uploads/V/manifest.json": []byte("sealed")},
+			want:    []string{unknownAt("/p/uploads/V/", "/p/uploads/V/manifest.json", unreadManifest)},
+			notWant: []string{scuttleV, "cargoship delete", "delete-object"}},
 		{name: "a manifest that records p, and a prune's backup under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json.gz.pre-compact.bak"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"),
 				"/p/uploads/V/manifest.json.gz.pre-compact.bak": gzipped2667(t, manifestAs("A", "/p"))},
-			want: []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV}},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots",
+				unknownAt("/p/uploads/V/", "/p/uploads/V/manifest.json.gz.pre-compact.bak", unreadManifest)},
+			notWant: []string{scuttleV, "delete-object"}},
 		{name: "a manifest that records p, and an encrypted manifest under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.encrypted.json.gz"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p")},
-			want:   []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV}},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots",
+				unknownAt("/p/uploads/V/", "/p/uploads/V/manifest.encrypted.json.gz", unreadManifest)},
+			notWant: []string{scuttleV, "delete-object"}},
 		{name: "a manifest that records p, and a manifest that can't be read under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": []byte("not json")},
-			want:   []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV}},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots",
+				unknownAt("/p/uploads/V/", "/p/uploads/V/manifest.json", unreadManifest)},
+			notWant: []string{scuttleV, "delete-object"}},
 		{name: "a manifest that records p, and one under the rooted root that records p too", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, chunk, "/p/uploads/V/manifest.json"},
 			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": manifestOf("p")},
-			want:   []string{"upload V, whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV}},
-		{name: "a manifest that records p, and another tool's object under the rooted root", sweep: "p/",
+			want:   []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots", scuttleV}},
+		// #2696: held, as a file a release from v0.31.0 to v0.43.x stored at
+		// uploads/<id>/<path> may be.
+		{name: "a manifest that records p, and an object of no chunk's shape under the rooted root", sweep: "p/",
 			stored: []string{"p/uploads/V/manifest.json", ownChunk, "/p/uploads/V/other-tool.bin"},
-			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p")}},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p")},
+			want: []string{"upload \"V\", whose manifest records the prefix \"p\" and names nothing under its rooted roots, but objects " +
+				"are there", "\"s3://b//p/uploads/V/other-tool.bin\"", unknownAt("/p/uploads/V/", "/p/uploads/V/other-tool.bin", noChunkShape)},
+			notWant: []string{scuttleV, "delete-object"}},
+		// The #2774 review, finding 1: a manifest there that can't be read as
+		// one, encrypted under a key this caller can't use, or a partial
+		// manifest, may be another upload's, whose files are there too. A
+		// scuttle of the root, which the way on named, deleted them.
+		{name: "a manifest that records p, and an encrypted manifest under the rooted root, with files", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, "/p/uploads/V/manifest.encrypted.json.gz", "/p/uploads/V/files/a.txt"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p")},
+			want: []string{"Nothing was deleted",
+				unknownAt("/p/uploads/V/", "/p/uploads/V/manifest.encrypted.json.gz", unreadManifest)},
+			notWant: []string{scuttleV, "cargoship delete", "delete-object"}},
+		{name: "a manifest that records p, and a manifest.json under the rooted root that can't be read, with files", sweep: "p/",
+			stored:  []string{"p/uploads/V/manifest.json", ownChunk, "/p/uploads/V/files/a.txt", "/p/uploads/V/manifest.json"},
+			bodies:  map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/manifest.json": []byte("sealed")},
+			want:    []string{"Nothing was deleted", unknownAt("/p/uploads/V/", "/p/uploads/V/manifest.json", unreadManifest)},
+			notWant: []string{scuttleV, "cargoship delete", "delete-object"}},
+		// #2696: a file a release from v0.31.0 to v0.43.x stored at
+		// uploads/<id>/<path>, which another upload's manifest there names at
+		// the size S3 lists, is that upload's, as a chunk is; at another
+		// size, it is held.
+		{name: "another upload's manifest under the rooted root that names a file there, where a release before v0.44.0 stored it",
+			sweep:  "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, "/p/uploads/V/a.txt", "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/a.txt": vBytes,
+				"/p/uploads/V/manifest.json": manifestNamingFiles("A", "/p",
+					manifest.FileEntry{Path: "/src/a.txt", S3Key: "uploads/A/a.txt", Size: int64(len(vBytes))})}},
+		{name: "the same, at another size", sweep: "p/",
+			stored: []string{"p/uploads/V/manifest.json", ownChunk, "/p/uploads/V/a.txt", "/p/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"p/uploads/V/manifest.json": manifestOf("p"), "/p/uploads/V/a.txt": vBytes,
+				"/p/uploads/V/manifest.json": manifestNamingFiles("A", "/p",
+					manifest.FileEntry{Path: "/src/a.txt", S3Key: "uploads/A/a.txt", Size: int64(len(vBytes)) + 1})},
+			want: []string{fmt.Sprintf("(\"s3://b//p/uploads/V/a.txt\", which the manifest of upload \"A\" records at %d bytes, "+
+				"where S3 lists %d)", len(vBytes)+1, len(vBytes)), "Nothing was deleted", checkV("manifest.json")},
+			notWant: []string{"delete-object", scuttleV}},
 		{name: "a sweep of /p/, which holds the rooted root", sweep: "/p/",
 			stored: []string{"/p/uploads/V/manifest.json", chunk}},
 	} {
@@ -607,6 +700,22 @@ func TestRefuseRootedSweep_TheRootedRoot(t *testing.T) {
 	}
 }
 
+// unknownAt is how a refusal says to go on from objects held under the
+// rooted root root in bucket b, among them key, which may be another
+// upload's or another tool's, what says why (the #2774 review, finding 1):
+// no scuttle of the root, which deletes every object there.
+func unknownAt(root, key, what string) string {
+	return "Find out whose each object under \"s3://b/" + root + "\" is before you remove any, and don't scuttle that root, " +
+		"which deletes every object there: \"s3://b/" + key + "\", " + what + ", may be another upload's or another tool's. " +
+		"Move each that isn't the upload's out of that root, to a prefix where no upload is stored, and remove the upload's own"
+}
+
+// Why unknownAt's object may be another upload's or another tool's.
+const (
+	unreadManifest = "a manifest that can't be read here"
+	noChunkShape   = "which is neither a chunk nor under files/"
+)
+
 // checkV is how a refusal says to go on from objects held under upload V's
 // rooted root /p/uploads/V/ in bucket b, which holds upload A's manifest
 // there, named name (#2713 review): no scuttle of the root, and no delete
@@ -619,9 +728,10 @@ func checkV(name string) string {
 // anyone may write it. Round 3: it names no prefix to move the copy to,
 // since that of the ID it records may hold that upload.
 func checkVOf(name, id string) string {
-	return "Check whose the objects held under s3://b//p/uploads/V/ are, and don't scuttle that root: it holds the manifest " +
-		"of another upload. If s3://b//p/uploads/V/" + name + ", of upload " + strconv.Quote(id) + ", isn't a genuine upload's " +
-		"manifest, delete it. If it is, move that upload's copy out of s3://b//p/uploads/V/ first, its manifest and every " +
+	return "Check whose the objects held under \"s3://b//p/uploads/V/\" are, and don't scuttle that root: it holds the manifest " +
+		"of another upload. If " + strconv.Quote("s3://b//p/uploads/V/"+name) + ", of upload " + strconv.Quote(id) + ", isn't a " +
+		"genuine upload's manifest, delete it. If it is, move that upload's copy out of \"s3://b//p/uploads/V/\" first, its " +
+		"manifest and every " +
 		"object it names, held or not, to a prefix where no upload is stored: list that prefix first, to check that it is " +
 		"empty. Then scuttle this prefix again"
 }
@@ -713,7 +823,7 @@ func TestRefuseRootedSweep_ABaseListingCutShortListsEachRoot(t *testing.T) {
 	err = refuseRootedSweep(ctx, f, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
 	require.Error(t, err)
 	for _, id := range []string{"A", "B"} {
-		assert.Contains(t, err.Error(), "upload "+id+", whose manifest records the prefix \"/p\"")
+		assert.Contains(t, err.Error(), "upload \""+id+"\", whose manifest records the prefix \"/p\"")
 		assert.Contains(t, err.Error(), "s3://b//p/uploads/"+id+"/data.bin")
 	}
 }
@@ -773,13 +883,20 @@ func TestRefuseRootedSweep_ListsEachRootedBaseOnce(t *testing.T) {
 				c = rootedDeniedLister{f}
 			}
 			err := refuseRootedSweep(context.Background(), c, fakeSweepManifests(f), "b", "p/", slices.Values(keys))
-			if tc.scoped {
+			switch {
+			case tc.scoped:
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), "upload U39, whose manifest records the prefix \"p\" and names nothing under its "+
+				assert.Contains(t, err.Error(), "upload \"U39\", whose manifest records the prefix \"p\" and names nothing under its "+
 					"rooted roots, but no manifest shows what that listing would")
 				assert.Contains(t, err.Error(), "(allow s3:ListBucket on the prefix /p/uploads/, to tell)")
-			} else {
-				require.NoError(t, err, "each manifest records p: what is there is another tool's")
+			case tc.rooted:
+				// #2696: what is there may be U00's own, a file a release from
+				// v0.31.0 to v0.43.x stored at uploads/<id>/<path>.
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "upload \"U00\", whose manifest records the prefix \"p\" and names nothing under its "+
+					"rooted roots, but objects are there")
+			default:
+				require.NoError(t, err, "each manifest records p, and nothing is under its rooted roots")
 			}
 			var rooted []string
 			for _, l := range f.listed {
@@ -855,4 +972,37 @@ func gzipped2667(t *testing.T, data []byte) []byte {
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	return b.Bytes()
+}
+
+// TestRefuseRootedSweep_ARootListingCutShortNamesNoScuttle pins the #2774
+// review round 2, finding 1. A rooted root of an upload whose manifest
+// records p and names nothing there, whose first page shows more objects,
+// is listed whole to tell whose they are (rootedRootUnclaimed). When a later
+// page of that listing failed, the claim held no object, so none was found
+// that may be another upload's or another tool's, and the way on was a
+// scuttle of the root, which deletes every object there, those never listed
+// too. It names no command that deletes anything there now.
+func TestRefuseRootedSweep_ARootListingCutShortNamesNoScuttle(t *testing.T) {
+	m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "p", SourcePath: "/src",
+		TotalChunks: 1, Chunks: []manifest.ChunkEntry{{S3Key: "uploads/V/shard-0/chunk-0.tar.zst", CompressedSize: 1}}}
+	data, err := m.ToJSON()
+	require.NoError(t, err)
+	f := &fakeBuckets{pageSize: 100, bodies: map[string]map[string][]byte{"b": {"p/uploads/V/manifest.json": data}}}
+	for _, k := range []string{"p/uploads/V/manifest.json", "p/uploads/V/shard-0/chunk-0.tar.zst",
+		"/p/uploads/V/shard-0/chunk-0.tar.zst", "/p/uploads/V/shard-0/chunk-1.tar.zst", "/p/uploads/V/shard-0/chunk-2.tar.zst"} {
+		f.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+	}
+	ctx := context.Background()
+	before, err := listObjectsUnder(ctx, f, "b", []string{"p/"})
+	require.NoError(t, err)
+	f.pageSize = 2
+	c := &requestLog{fakeBuckets: f, deniedPages: "/p/uploads/V/"}
+	err = refuseRootedSweep(ctx, c, fakeSweepManifests(f), "b", "p/", maps.Keys(before))
+	require.Error(t, err)
+	assert.Contains(t, c.log, "LIST /p/uploads/V/ after /p/uploads/V/shard-0/chunk-1.tar.zst", "its second page is asked for")
+	assert.Contains(t, err.Error(), "whose objects are there can't be told: the listing of \"s3://b//p/uploads/V/\" failed (")
+	assert.Contains(t, err.Error(), "Find out whose each object under \"s3://b//p/uploads/V/\" is before you remove any, and "+
+		"don't scuttle that root, which deletes every object there: the listing of it failed (")
+	assert.NotContains(t, err.Error(), "cargoship scuttle")
+	assert.NotContains(t, err.Error(), "cargoship delete")
 }

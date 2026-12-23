@@ -231,7 +231,7 @@ func TestCompactVersion_JudgesTheChainAsRead(t *testing.T) {
 
 	var warn bytes.Buffer
 	compacted, err := compactVersion(context.Background(), &warn, e.s3, e.bucket, prefix, planted.UploadID,
-		v2.DatasetID, nil, nil, newPruneTrust(e.s3, nil, e.bucket, prefix, false))
+		v2.DatasetID, nil, nil, newPruneTrust(e.s3, nil, e.bucket, prefix, false, nil))
 	t.Log(warn.String())
 	require.Error(t, err)
 	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)

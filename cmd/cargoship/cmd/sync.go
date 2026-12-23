@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -23,6 +24,7 @@ import (
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -782,8 +784,10 @@ version instead.
 			// pipeline will store them directly (#1294). A budget store that can't
 			// be loaded refuses the sync (#1078); --ignore-budget skips the check.
 			var costMgr *cost.Manager
+			gate := newGateContext(ctx) // #2754 review, round 3
+			defer gate.stop()
 			if !ignoreBudget {
-				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "sync"); err != nil {
+				if costMgr, err = loadBudgetGate(gate.ctx, cmd.ErrOrStderr(), "sync"); err != nil {
 					return err
 				}
 				if costMgr != nil {
@@ -826,19 +830,33 @@ version instead.
 			// shutdown killed it mid-run and saved nothing.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := pipe.Run(runCtx, absPath)
-			stopSignals()
-			if sig := caughtSignal(); interruptedRun(sig, result, err) {
+			// #2710: the handler is held until the run's cost is recorded,
+			// below, or what a refused version leaves is (holdSignals). A
+			// run that saw the signal's cancellation finds it caught now:
+			// the handler records it first.
+			sig := caughtSignal()
+			if interruptedRun(sig, result, err) {
+				stopSignals()
 				// #2314 review: resumable only when the run saved a state. One
 				// stopped before its first write (with no result: the upload
 				// ID check's listing) saved none.
 				return &syncInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID},
 					partial: pipelineConfig.EnablePartialManifest, saved: resumableState(pipelineConfig.UploadID),
 					started: syncStored(result), trust: resumeTrustFlags(pipelineConfig.PreviousUploadID, trustPlaintext, trustKeys)}
-			} else if sig != nil {
-				// After the sync completed, or as it failed on its own (#2038
-				// review), as upload says it.
-				warnRunSignal(cmd.ErrOrStderr(), sig, pipelineConfig.UploadID, result, err)
 			}
+			// As it failed on its own (#2038 review), as upload says it. A
+			// sync that completed stops once its cost is recorded, below, as
+			// upload does (#2754 review).
+			var said os.Signal
+			if sig != nil && !runCompleted(result, err) {
+				warnSignalOnFailure(cmd.ErrOrStderr(), sig, "upload "+pipelineConfig.UploadID)
+				said = sig
+			}
+			runErr := err
+			held := holdSignals(caughtSignal, stopSignals, said, func(late os.Signal) {
+				warnRunSignal(cmd.ErrOrStderr(), late, pipelineConfig.UploadID, result, runErr)
+			})
+			defer held.end()
 			if err != nil {
 				return fmt.Errorf("sync failed: %w", err)
 			}
@@ -847,9 +865,9 @@ version instead.
 				// what it stored is removed. #2039: what that delete leaves is
 				// recorded, as this sync would record what it stored.
 				if refused := refusedVersion(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors,
-					heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
+					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
-						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix)})); refused != nil {
+						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix), gate: gate})); refused != nil {
 					return refused
 				}
 				return err
@@ -857,17 +875,26 @@ version instead.
 			// #991: record what this sync stored, so its project's quota and the
 			// global ceiling fill. Best-effort: the bytes are already in S3.
 			// #2198: with its objects under 128 KB, where the run knows each
-			// one's size.
-			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+			// one's size. #2754 review, round 2: under runCtx, which a signal
+			// the handler holds cancels, so the signal cuts its live prices
+			// short (costRecordContexts).
+			recorded := recordCompletedCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
 				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
 				usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.TotalBytes,
 					StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects()}},
-				location: cost.UploadLocation(bucket, prefix),
+				location: cost.UploadLocation(bucket, prefix), gate: gate,
 			})
+			// #2710: recorded, so a signal from here on has its default
+			// handling again. #2754 review: one caught since the run stops it
+			// here, as upload's does, without the summary.
+			late := held.release()
+			if late != nil {
+				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, result.UploadID, recorded, nil)
+			}
 
 			// Success summary
-			if !quiet {
+			if !quiet && late == nil {
 				fmt.Printf("\n✅ Sync complete!\n")
 				fmt.Printf("   Upload ID: %s\n", result.UploadID)
 				fmt.Printf("   Sync type: %s (detected)\n", syncType)
@@ -1275,6 +1302,113 @@ type completedCost struct {
 	// accrual entry books from the first run's start (#2199); nil for any
 	// other record.
 	resumed *resumedRun
+	// gate is the context the budget gate's manager, which records c, was
+	// loaded under, which the record bounds (gateContext); nil when the
+	// record loads its own.
+	gate *gateContext
+}
+
+// costRecordBound bounds a record of an upload's cost (#2754 review, round
+// 2): the load of the budget store and the saves to it, as an s3:// store
+// makes them. The record ran on the command's context, which nothing times
+// out, so a budget store or a Price List that took the request and never
+// answered held the run, and a signal the run's handler held (#2710) didn't
+// stop it: a supervisor that escalated to SIGKILL lost the record. A var, so
+// a test can shorten it.
+var costRecordBound = 2 * time.Minute
+
+// costPricingBound bounds the live prices a cost record asks for, within
+// costRecordBound. A price not had by then is the dated built-in table's,
+// which the record warns of, as it does when the Price List fails: the
+// record is made, never skipped for a price. A var, so a test can shorten it.
+var costPricingBound = pricingpkg.FetchTimeout
+
+// costRecordContexts returns the contexts a cost record runs under, from ctx,
+// the caller's, and done, which ends them. store, which the budget store is
+// loaded under, an s3:// store reads and writes under, and the record's
+// budget alerts are sent under (#2754 review, round 3, 3), has ctx's values,
+// and costRecordBound, but not ctx's cancellation, so a signal that cancels
+// ctx doesn't lose the record. price, which the record's live prices are
+// asked under, ends with ctx, as the signal a run's handler holds through the
+// record cancels its context, or at costPricingBound: the record then takes
+// the table's prices.
+func costRecordContexts(ctx context.Context) (store, price context.Context, done func()) {
+	store, cancelStore := context.WithTimeout(context.WithoutCancel(ctx), costRecordBound)
+	price, cancelPrice := context.WithTimeout(ctx, costPricingBound)
+	return store, price, func() {
+		cancelPrice()
+		cancelStore()
+	}
+}
+
+// gateContext is the context a budget gate's manager is loaded under, which
+// its s3:// store reads and writes under for as long as it is used, the
+// run's cost record among them (#2754 review, round 3). The store kept the
+// command's context, which nothing times out, so a store that took the
+// record's save and never answered held the run past the signal its handler
+// held. It has the command's values, and its cancellation until the record
+// starts, which then bounds it by costRecordBound, as the store a record
+// loads itself is (costRecordContexts). The signal a run's handler holds
+// cancels the run's context, never this one.
+type gateContext struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	unlink func() bool
+	once   sync.Once
+}
+
+// newGateContext returns a gateContext of parent, the command's context. The
+// caller defers its stop.
+func newGateContext(parent context.Context) *gateContext {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	return &gateContext{ctx: ctx, cancel: cancel, unlink: context.AfterFunc(parent, cancel)}
+}
+
+// record starts the bound of the cost record, the first time it is called:
+// from then on the command's cancellation doesn't reach g, and costRecordBound
+// ends it. A nil g, a record with no gate's manager, does nothing.
+func (g *gateContext) record() {
+	if g == nil {
+		return
+	}
+	g.once.Do(func() {
+		g.unlink()
+		time.AfterFunc(costRecordBound, g.cancel)
+	})
+}
+
+// stop ends g's context.
+func (g *gateContext) stop() {
+	g.unlink()
+	g.cancel()
+}
+
+// costOutcome is what a cost record came to (recordCompletedCost), which
+// the warning of a signal that stopped a run once the record was made says
+// (warnStoppedAfterRecord, #2754 review, round 3, 2).
+type costOutcome int
+
+const (
+	// costRecorded is a record made and saved.
+	costRecorded costOutcome = iota
+	// costUntracked is no record: the upload names no project, and no budget
+	// store exists, so no budget tracks it.
+	costUntracked
+	// costFailed is a record that failed, or wasn't saved, which its warning
+	// says.
+	costFailed
+)
+
+// said is what o was, as warnStoppedAfterRecord says it of a completed
+// upload.
+func (o costOutcome) said() string {
+	switch o {
+	case costRecorded:
+		return "the upload is complete, and its cost is recorded"
+	case costUntracked:
+		return "the upload is complete, and no budget tracks its cost: it names no project, and there is no budget store"
+	}
+	return "the upload is complete, but its cost isn't recorded, as the warning above says"
 }
 
 // recordCompletedCost records c against its project and the global ceiling
@@ -1284,17 +1418,24 @@ type completedCost struct {
 // unbudgeted sync never creates a store. mgr is the manager the gate loaded,
 // nil when the gate was skipped; one is loaded if needed. Best-effort: a
 // failure is a warning on warn, since the bytes are already in S3. It
-// reports whether it recorded c, and saved it.
-func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) bool {
+// returns what the record came to: costRecorded once it recorded c, and
+// saved it.
+func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) costOutcome {
 	if c.projectID == "" && !budgetStoreExists() {
-		return false
+		return costUntracked
 	}
+	// #2754 review, round 2: bounded, and priced from the table once ctx
+	// ends (costRecordContexts).
+	store, price, done := costRecordContexts(ctx)
+	defer done()
 	if mgr == nil {
 		var err error
-		if mgr, err = loadCostManager(ctx); err != nil {
+		if mgr, err = loadCostManager(store); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
-			return false
+			return costFailed
 		}
+	} else {
+		c.gate.record() // #2754 review, round 3: the gate's store is bounded too
 	}
 	usage := c.usage
 	if len(usage) == 0 {
@@ -1302,11 +1443,13 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 			Objects: c.objects}}
 	}
 	usage = c.resumed.usage(locatedUsage(usage, c.location)) // #2199
-	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
+	// #2754 review, round 3, 3: its budget alerts under store, which the
+	// signal and the prices' bound don't end.
+	if err := mgr.RecordCompletedUploadPriced(store, price, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
-		return false
+		return costFailed
 	}
-	return true
+	return costRecorded
 }
 
 // locatedUsage is a copy of usage with each class's Location set to
@@ -2852,7 +2995,7 @@ func heldRecorder(ctx context.Context, warn io.Writer, mgr *cost.Manager, c comp
 	}
 	return func(left []rootObject) bool {
 		c.usage = heldUsage(left, c.storageClass, c.location)
-		return recordCompletedCost(ctx, warn, mgr, c)
+		return recordCompletedCost(ctx, warn, mgr, c) == costRecorded
 	}
 }
 

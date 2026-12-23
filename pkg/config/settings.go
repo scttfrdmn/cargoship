@@ -234,16 +234,17 @@ func isOldDefaultStorageClasses(n *yaml.Node) bool {
 }
 
 // LoadFileSettings reads the config file ResolveConfigFile finds (or
-// explicit). With no config file it returns empty settings and no error.
+// explicit), from the handle the search checked (LoadConfigFile, #2709).
+// With no config file it returns empty settings and no error.
 func LoadFileSettings(explicit string) (*FileSettings, error) {
-	path, _, err := ResolveConfigFile(explicit)
+	cf, _, err := LoadConfigFile(explicit)
 	if err != nil {
 		return &FileSettings{}, err
 	}
-	if path == "" {
+	if cf == nil {
 		return &FileSettings{}, nil
 	}
-	return ReadFileSettings(path)
+	return cf.Settings()
 }
 
 // ErrUnreadableConfig marks a config file that exists but can't be read or
@@ -252,26 +253,26 @@ var ErrUnreadableConfig = errors.New("the config file can't be read")
 
 // CheckConfigFile reports whether the config file ResolveConfigFile finds (or
 // explicit) can be read and parsed, by both readers that use it: the settings
-// (ReadFileSettings) and the magika section (viper). With no config file it
-// returns nil. An error names the file and the reason, and matches
-// ErrUnreadableConfig (#1349): such a file used to be warned about and then
-// ignored, dropping every key in it, security.require_encryption included.
+// (ParseFileSettings) and the magika section (viper), each given the bytes
+// read from the handle the search checked (LoadConfigFile, #2709). With no
+// config file it returns nil. An error names the file and the reason, and
+// matches ErrUnreadableConfig (#1349): such a file used to be warned about
+// and then ignored, dropping every key in it, security.require_encryption
+// included.
 func CheckConfigFile(explicit string) error {
-	path, _, err := ResolveConfigFile(explicit)
-	if err != nil || path == "" {
+	cf, _, err := LoadConfigFile(explicit)
+	if err != nil || cf == nil {
 		return err
 	}
-	if _, err := ReadFileSettings(path); err != nil {
+	if _, err := cf.Settings(); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnreadableConfig, err)
 	}
 	v := viper.New()
-	v.SetConfigType("yaml")
-	v.SetConfigFile(path)
-	if err := v.ReadInConfig(); err != nil {
-		return fmt.Errorf("%w: read %s: %w", ErrUnreadableConfig, path, err)
+	if err := cf.ReadInto(v); err != nil {
+		return fmt.Errorf("%w: read %s: %w", ErrUnreadableConfig, cf.Path, err)
 	}
 	if err := checkMagika(v); err != nil {
-		return fmt.Errorf("%w: %s: %w", ErrUnreadableConfig, path, err)
+		return fmt.Errorf("%w: %s: %w", ErrUnreadableConfig, cf.Path, err)
 	}
 	return nil
 }
@@ -302,11 +303,17 @@ func (m MagikaConfig) check() error {
 
 // ReadFileSettings reads the settings of the YAML config file at path.
 func ReadFileSettings(path string) (*FileSettings, error) {
-	s := &FileSettings{Path: path}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return s, fmt.Errorf("read %s: %w", path, err)
+		return &FileSettings{Path: path}, fmt.Errorf("read %s: %w", path, err)
 	}
+	return ParseFileSettings(path, data)
+}
+
+// ParseFileSettings reads the settings of data, the YAML config file at
+// path, as ReadFileSettings does, without reading path.
+func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
+	s := &FileSettings{Path: path}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return s, fmt.Errorf("parse %s: %w", path, err)

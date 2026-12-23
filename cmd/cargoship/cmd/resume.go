@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"time"
 
@@ -133,8 +134,10 @@ Each state file contains upload progress, configuration, and file hashes.
 				projectID, tags = state.Settings.ProjectID, state.Settings.Tags
 			}
 			var costMgr *cost.Manager
+			gate := newGateContext(ctx) // #2754 review, round 3
+			defer gate.stop()
 			if !ignoreBudget {
-				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "resume"); err != nil {
+				if costMgr, err = loadBudgetGate(gate.ctx, cmd.ErrOrStderr(), "resume"); err != nil {
 					return err
 				}
 				if costMgr != nil {
@@ -233,16 +236,26 @@ Each state file contains upload progress, configuration, and file hashes.
 			// context nothing cancelled, so a signal killed it mid-run.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := pipe.Run(runCtx, state.SourceDir)
-			stopSignals()
+			// #2710: the handler is held until the run's cost is recorded,
+			// below (holdSignals), as upload's is.
 			sig := caughtSignal()
 			if interruptedRun(sig, result, err) {
+				stopSignals()
 				return &resumeInterruptedError{&InterruptedError{Signal: sig, UploadID: state.UploadID}, flags}
 			}
-			if sig != nil {
-				// After the upload completed, or as the run failed on its own
-				// (#2038 review), as upload says it.
-				warnRunSignal(cmd.ErrOrStderr(), sig, state.UploadID, result, err)
+			// As the run failed on its own (#2038 review), as upload says it.
+			// A run that completed stops once its cost is recorded, below, as
+			// upload's does (#2754 review).
+			var said os.Signal
+			if sig != nil && !runCompleted(result, err) {
+				warnSignalOnFailure(cmd.ErrOrStderr(), sig, "upload "+state.UploadID)
+				said = sig
 			}
+			runErr := err
+			held := holdSignals(caughtSignal, stopSignals, said, func(late os.Signal) {
+				warnRunSignal(cmd.ErrOrStderr(), late, state.UploadID, result, runErr)
+			})
+			defer held.end()
 			if err != nil {
 				return fmt.Errorf("resume failed: %w", err)
 			}
@@ -254,10 +267,10 @@ Each state file contains upload progress, configuration, and file hashes.
 				// #2050 review round 1: a cycle's leftovers are recorded as the
 				// resume records the upload below.
 				if refused := refusedRun(ctx, s3Client, state.Bucket, state.Prefix, state.UploadID, result.Errors, role, state,
-					heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
+					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: state.StorageClass, region: state.Region, uploadID: state.UploadID, tags: tags,
 						location: cost.UploadLocation(state.Bucket, state.Prefix),
-						resumed:  resumedRunOf(state, result)})); refused != nil { // #2199
+						resumed:  resumedRunOf(state, result), gate: gate})); refused != nil { // #2199
 					return refused
 				}
 				// #1622: the pipeline doesn't print an unconfirmed manifest's
@@ -278,13 +291,20 @@ Each state file contains upload progress, configuration, and file hashes.
 			// first one started.
 			bytes := resumeRecordedBytes(pipe.GetManifest(), result, max(state.TotalBytes, result.TotalBytes))
 			stored := resumeRecordedStored(pipe.GetManifest(), result, result.StoredBytes())
-			recordResumeCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+			// #2754 review, round 2: under runCtx, as upload's record is.
+			recorded := recordResumeCost(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes, stored: stored,
 				usage: uploadClassUsage(state.StorageClass, result, bytes, stored), tags: tags,
-				location: cost.UploadLocation(state.Bucket, state.Prefix), resumed: resumedRunOf(state, result),
+				location: cost.UploadLocation(state.Bucket, state.Prefix), resumed: resumedRunOf(state, result), gate: gate,
 			}, result)
-			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
+			// #2710: recorded. #2754 review: a signal caught since the run
+			// stops it here, as upload's does, said once.
+			if late := held.release(); late != nil {
+				warnStoppedAfterRecord(cmd.ErrOrStderr(), late, state.UploadID, recorded, nil)
+			} else {
+				fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
+			}
 			// #2312: the copies a direct upload before v0.44.0 left, which it kept.
 			printLegacyKept(cmd.OutOrStdout(), result.LegacyKept)
 			return leftOutError(cmd.ErrOrStderr(), result) // #1766: the files it left out exit 1

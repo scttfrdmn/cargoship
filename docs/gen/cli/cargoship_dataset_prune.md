@@ -111,19 +111,46 @@ only then does it HEAD again what the judgment of the chain HEADs. Either way
 it HEADs again, just before it stores, the objects above: those the
 compaction names, and the one that shows how to store it. It is stored under
 the KMS key of the data a read of it judges it by, or, when none of its data
-is under one, the key its manifest is stored under, with that object's
-algorithm and Bucket Key setting: not the key the manifest's content
-records, which whoever wrote it chose. That data is the compaction's own,
-under its upload's root, which vouches for the older versions' data under
-another key. A compaction with no data of its own under a KMS key, as one of
+is under one, as its manifest is stored, with that object's algorithm and
+Bucket Key setting: not the key the manifest's content records, which
+whoever wrote it chose. Where none of the data it names is found under a KMS
+key, none found and none named too, and that manifest is under a key that is
+none of the operator's: those --kms-key-id names (repeatable, or
+comma-separated), the config file's storage.kms_key_id, and the bucket's
+default encryption's, prune refuses, exit 1, before it stores anything, in
+a dry run too, and names the key: only whoever stored that manifest vouches
+for that key, and the compaction and its backup could be read only while
+that key's owner let you (#2697). So it refuses, too, to store the backup of
+the version's manifest, stored as that manifest is, under a key none of the
+compaction's data is under, unless the operator vouches for it. After a
+change of key, as when sync --kms-key-id names a new key while
+storage.kms_key_id still names the old, prune so refuses a version with no
+data of its own, as a deletion-only sync writes, stored under the new key
+over data under the old: vouch for the new key with --kms-key-id, or set
+storage.kms_key_id to it. It reads
+the bucket's default encryption then (s3:GetEncryptionConfiguration), and
+resolves an alias with kms:DescribeKey, or, where that fails, by a data
+key generated under it (kms:GenerateDataKey, which a store under the key
+takes anyway), as sync does; the AWS managed key alias/aws/s3, a bucket's
+default with no key named, resolves by kms:DescribeKey alone. A read of the
+default that fails other than by S3's refusal, as a throttle past the SDK's
+retries, is the run's error, exit 1, and refuses no key, and so is a resolve
+of an alias that fails other than by KMS's answer about the key (not found,
+access denied, a key state or key store that refuses it, or a request KMS
+rejects as invalid), as a throttle, a 5xx, an expired login or a TLS error
+does, where no other key vouches. That data is
+the compaction's own, under its upload's root, which vouches for the older
+versions' data under another key. A compaction with no data of its own under a KMS key, as one of
 a version a deletion-only sync wrote, vouches for none, and a read judges
 each object by the key it is stored under, so prune refuses one over data
 under more than one key, as after a change of key: write a full version
 (sync --force) first. The backup of the version's manifest, and an undo of a
 compaction, store it as it was stored when prune read it. A prune that can't
 tell how to store a compaction, as when the data that shows its key was
-stored over since its manifest, or can't store it under one key, refuses
-before it stores anything, in a dry run too, exit 1. The data a compaction
+stored over since its manifest, or, where the compaction is stored as its
+manifest is, that manifest is stored otherwise than when prune read it to
+back it up, or can't store it under one key, refuses before it stores
+anything, in a dry run too, exit 1. The data a compaction
 is judged by is what it names, not what a version superseded. A flag's
 effect is per run, and never launders: the compaction of a chain
 --trust-plaintext-manifest let a version of through, an older one too, is
@@ -133,7 +160,10 @@ too, which prune refuses without the flag. Where that manifest is under the
 key, or one of the keys, of the compaction's data, or one that can't be shown
 (data stored over, or a HEAD S3 refused), the compaction is stored with
 SSE-S3; where S3 reports no encryption for it, or a HEAD fails otherwise,
-prune refuses, exit 1, in a dry run too. Each object a compaction is judged
+prune refuses, exit 1, in a dry run too. Where that manifest, or the
+version's own, which its backup is stored as, is under a key none of the
+data is under, or the key of the data can't be shown, prune refuses as above
+unless the operator vouches for that key. Each object a compaction is judged
 by is judged by S3's date of it, as a version's own data is: one stored over
 since its version's manifest shows no key.
 
@@ -281,6 +311,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
       --force                      Skip the confirmation prompt
   -h, --help                       help for prune
       --keep-last int              Keep the newest N versions; delete older ones (required, >= 1)
+      --kms-key-id strings         A KMS key (ID, ARN or alias) the dataset's writers store it under, as sync's --kms-key-id names it; repeatable, or comma-separated, and added to the config file's storage.kms_key_id. Prune stores a compaction as before. Where none of the data it names is under a KMS key, it stores it under the key its manifest is stored under only when that is one of these keys or the bucket's default encryption's, and refuses otherwise, as it refuses the backup of a manifest under a key none of the data is under (#2697). After a change of key, name the new key here, or set storage.kms_key_id to it
   -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
 ```

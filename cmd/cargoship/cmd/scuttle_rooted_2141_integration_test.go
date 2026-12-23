@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestScuttle_RefusesWhileARootedRootHoldsAnUploadsData(t *testing.T) {
 		out, err := runOut(t, NewScuttleCmd(), append([]string{"--bucket", e.bucket, "--prefix", prefix, "--region", testRegion},
 			args...)...)
 		require.Error(t, err, "%v:\n%s", args, out)
-		assert.Contains(t, err.Error(), fmt.Sprintf("upload %s, whose manifest records the prefix %q", id, "/"+prefix), args)
+		assert.Contains(t, err.Error(), fmt.Sprintf("upload %q, whose manifest records the prefix %q", id, "/"+prefix), args)
 		assert.Contains(t, err.Error(), "objects of it are under s3://"+e.bucket+"/"+root+" (", args)
 		for _, k := range rooted {
 			assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+k, "%v: it names the objects", args)
@@ -79,13 +80,19 @@ func TestScuttle_RefusesWhileARootedRootHoldsAnUploadsData(t *testing.T) {
 
 // TestScuttle_ReadsAnEncryptedManifestToJudgeWhatARootedRootHolds pins the
 // #2141 (c) review against the emulator. Upload V, under p, has an
-// encrypted manifest that records p, and another tool's object is under
-// /p/uploads/<id>/. Nothing read of the manifest told whether it records "/p",
-// so the scuttle of p was refused. It is read now as restore reads it, with
-// the caller's own KMS access: it records p, so the object there is another's,
-// and the scuttle goes on, leaving it. While KMS won't decrypt it, the
-// scuttle is refused, naming the manifest, the root and the object, and
-// deletes nothing.
+// encrypted manifest that records p, and an object of no chunk's shape is
+// under /p/uploads/<id>/. Nothing read of the manifest told whether it
+// records "/p", so the scuttle of p was refused. It is read now as restore
+// reads it, with the caller's own KMS access. While KMS won't decrypt it,
+// the scuttle is refused, naming the manifest, the root and the object, and
+// deletes nothing. Once it decrypts, it records p and names nothing there,
+// and the scuttle went on, taking the object for another tool's. #2696: it
+// may be a file of V's, as a direct upload from v0.31.0 to v0.43.x stored
+// its files at uploads/<id>/<path>, so the scuttle is refused still, naming
+// it, and deletes nothing. The #2774 review, finding 1: it may be another
+// tool's too, so the way on names no command that deletes it, as a scuttle
+// of the root would. Moved out of the root, as the way on says, it is kept,
+// and the scuttle of p goes on.
 func TestScuttle_ReadsAnEncryptedManifestToJudgeWhatARootedRootHolds(t *testing.T) {
 	e := newVersionedUploadEmulator(t)
 	ctx := context.Background()
@@ -104,7 +111,7 @@ func TestScuttle_ReadsAnEncryptedManifestToJudgeWhatARootedRootHolds(t *testing.
 	require.NoError(t, err)
 	out, err := runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", prefix, "--dry-run", "--region", testRegion)
 	require.Error(t, err, "KMS won't decrypt it:\n%s", out)
-	assert.Contains(t, err.Error(), fmt.Sprintf("upload %s, whose manifest %q can't be read to tell whether it records the prefix %q",
+	assert.Contains(t, err.Error(), fmt.Sprintf("upload %q, whose manifest %q can't be read to tell whether it records the prefix %q",
 		id, "s3://"+e.bucket+"/"+prefix+"/uploads/"+id+"/manifest.encrypted.json.gz", "/"+prefix))
 	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+stray, "it names the object")
 	assert.Contains(t, err.Error(), "Nothing was deleted")
@@ -112,8 +119,28 @@ func TestScuttle_ReadsAnEncryptedManifestToJudgeWhatARootedRootHolds(t *testing.
 
 	_, err = e.kms.EnableKey(ctx, &kms.EnableKeyInput{KeyId: aws.String(key)})
 	require.NoError(t, err)
+	root := strings.TrimSuffix(stray, "other-tool.bin")
 	out, err = runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", prefix, "--force", "--region", testRegion)
-	require.NoError(t, err, "its manifest decrypts and records the prefix:\n%s", out)
+	require.Error(t, err, "its manifest decrypts and records the prefix, but the object there may be V's:\n%s", out)
+	assert.Contains(t, err.Error(), fmt.Sprintf("upload %q, whose manifest records the prefix %q and names nothing under its "+
+		"rooted roots, but objects are there", id, prefix))
+	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+stray, "it names the object")
+	assert.Contains(t, err.Error(), "Nothing was deleted")
+	assert.Contains(t, err.Error(), fmt.Sprintf("Find out whose each object under %q is before you remove any, and don't "+
+		"scuttle that root", "s3://"+e.bucket+"/"+root))
+	assert.NotContains(t, err.Error(), "cargoship scuttle --bucket", "no command that deletes it")
+	assert.Equal(t, manifests, e.keysUnder(t, prefix, id), "its manifest is kept")
+	assert.Equal(t, []string{stray}, e.keys(t, strings.TrimSuffix(root, "/")), "and the object")
+
+	// It is another tool's: moved out of the root, as the way on says.
+	kept := prefix + "-other-tool/other-tool.bin"
+	_, err = e.s3.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(kept),
+		CopySource: aws.String(e.bucket + "/" + stray)})
+	require.NoError(t, err)
+	_, err = e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(stray)})
+	require.NoError(t, err)
+	out, err = runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", prefix, "--force", "--region", testRegion)
+	require.NoError(t, err, "then the scuttle of the prefix:\n%s", out)
 	assert.Empty(t, e.keysUnder(t, prefix, id))
-	assert.Equal(t, []string{stray}, e.keys(t, strings.TrimSuffix(stray, "/other-tool.bin")), "the other tool's object is left")
+	assert.Equal(t, []string{kept}, e.keys(t, path.Dir(kept)), "the other tool's object is kept")
 }
