@@ -842,7 +842,17 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 	// full sync answers, so the cycle started a new dataset beside the one
 	// the entry names, where #1582 refuses it (ErrWrittenByNewerCargoship).
 	if mode != loadIdentity {
-		if err := e.checkView(m); err != nil {
+		switch err := e.checkView(m); {
+		case errors.Is(err, manifest.ErrNeedsNewerCargoship):
+			// #2775 review, round 4: a view state of a later version
+			// (manifest.UnmarshalViewState) is that cargoship's, as its
+			// manifest's format would be.
+			return nil, Entry{}, newerEntry(e, err)
+		case err != nil:
+			// One of an earlier version, saved before the state kept a
+			// duplicate's binding, isn't trusted: the view is read from S3
+			// again, or a write-only writer uploads a full version of the
+			// dataset the entry names (LoadIdentity).
 			return nil, Entry{}, fmt.Errorf("manifestcache: %w (ignoring)", err)
 		}
 	}

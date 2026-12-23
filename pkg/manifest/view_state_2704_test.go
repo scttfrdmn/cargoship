@@ -116,6 +116,8 @@ func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 
 // TestViewState_RefusesAStateOfAnotherManifest pins that a state is set only
 // on the manifest it was encoded with, and then whole or not at all (#2704).
+// Each is of this build's version (viewStateVersion, the #2775 review, round
+// 4), so it is refused for what it says.
 func TestViewState_RefusesAStateOfAnotherManifest(t *testing.T) {
 	m := func() *Manifest {
 		return &Manifest{Version: ManifestVersion, UploadID: "v3", Files: []FileEntry{{Path: "/src/a", S3Key: "k/a"},
@@ -123,20 +125,20 @@ func TestViewState_RefusesAStateOfAnotherManifest(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, state string }{
 		{"not JSON", `{`},
-		{"a file it doesn't hold", `{"merged":true,"files":[{"index":2,"path":"/src/c","s3_key":"k/c","full_key":true}]}`},
-		{"a negative index", `{"files":[{"index":-1,"path":"/src/a","s3_key":"k/a","full_key":true}]}`},
-		{"another path", `{"files":[{"index":0,"path":"/src/b","s3_key":"k/a","full_key":true}]}`},
-		{"another key", `{"files":[{"index":0,"path":"/src/a","s3_key":"k/b","full_key":true}]}`},
-		{"files out of order", `{"files":[{"index":1,"path":"/src/b","s3_key":"k/b","full_key":true},` +
+		{"a file it doesn't hold", `{"version":2,"merged":true,"files":[{"index":2,"path":"/src/c","s3_key":"k/c","full_key":true}]}`},
+		{"a negative index", `{"version":2,"files":[{"index":-1,"path":"/src/a","s3_key":"k/a","full_key":true}]}`},
+		{"another path", `{"version":2,"files":[{"index":0,"path":"/src/b","s3_key":"k/a","full_key":true}]}`},
+		{"another key", `{"version":2,"files":[{"index":0,"path":"/src/a","s3_key":"k/b","full_key":true}]}`},
+		{"files out of order", `{"version":2,"files":[{"index":1,"path":"/src/b","s3_key":"k/b","full_key":true},` +
 			`{"index":0,"path":"/src/a","s3_key":"k/a","full_key":true}]}`},
-		{"a file twice", `{"files":[{"index":0,"path":"/src/a","s3_key":"k/a","full_key":true},` +
+		{"a file twice", `{"version":2,"files":[{"index":0,"path":"/src/a","s3_key":"k/a","full_key":true},` +
 			`{"index":0,"path":"/src/a","s3_key":"k/a","cleaned_key":true}]}`},
-		{"a negative depth", `{"files":[{"index":0,"path":"/src/a","s3_key":"k/a","chain_depth":-1}]}`},
-		{"a merged file of no version", `{"files":[{"index":0,"path":"/src/a","s3_key":"k/a","ancestor_of":{"version":"","root":"v1"}}]}`},
-		{"a merged file of a root that isn't an upload ID", `{"files":[{"index":0,"path":"/src/a","s3_key":"k/a",` +
+		{"a negative depth", `{"version":2,"files":[{"index":0,"path":"/src/a","s3_key":"k/a","chain_depth":-1}]}`},
+		{"a merged file of no version", `{"version":2,"files":[{"index":0,"path":"/src/a","s3_key":"k/a","ancestor_of":{"version":"","root":"v1"}}]}`},
+		{"a merged file of a root that isn't an upload ID", `{"version":2,"files":[{"index":0,"path":"/src/a","s3_key":"k/a",` +
 			`"ancestor_of":{"version":"v2","root":"v/1"}}]}`},
-		{"a chunk it doesn't hold", `{"chunks":[{"index":1,"s3_key":"c/1","writer_version":"2.0"}]}`},
-		{"another chunk key", `{"chunks":[{"index":0,"s3_key":"c/1","writer_version":"2.0"}]}`},
+		{"a chunk it doesn't hold", `{"version":2,"chunks":[{"index":1,"s3_key":"c/1","writer_version":"2.0"}]}`},
+		{"another chunk key", `{"version":2,"chunks":[{"index":0,"s3_key":"c/1","writer_version":"2.0"}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := m()

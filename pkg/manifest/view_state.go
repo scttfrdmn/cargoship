@@ -34,11 +34,23 @@ import (
 // never on Files. Nor are UnstoredFiles: a merge reads them as entries with
 // no S3Key (withUnstored), which no key, and no depth, is read for.
 type viewState struct {
+	Version   int          `json:"version"`
 	Merged    bool         `json:"merged,omitempty"`
 	Compacted bool         `json:"compacted,omitempty"`
 	Files     []fileState  `json:"files,omitempty"`
 	Chunks    []chunkState `json:"chunks,omitempty"`
 }
+
+// viewStateVersion is the version of what MarshalViewState encodes: 2 since
+// it keeps a duplicate's binding (FileEntry.dupKey, the #2775 review, round
+// 3). A state of #2704's, which has no version, kept none, and nothing
+// works it out again, so a view read back from it read #2745's duplicate
+// under the prefix as typed, where nothing is stored, for as long as a
+// fleet writer kept merging its cycles over it. UnmarshalViewState refuses
+// a state of another version (round 4), so the cache's entry isn't trusted
+// and the view is read from S3 again: one of a later version as one that
+// needs a newer cargoship (ErrNeedsNewerCargoship).
+const viewStateVersion = 2
 
 // fileState is what viewState keeps of the FileEntry at Index of Files.
 type fileState struct {
@@ -109,7 +121,7 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 	if m == nil {
 		return nil, errors.New("manifest: view state: nil manifest")
 	}
-	s := viewState{Merged: m.merged, Compacted: m.compacted}
+	s := viewState{Version: viewStateVersion, Merged: m.merged, Compacted: m.compacted}
 	for i := range m.Files {
 		f := &m.Files[i]
 		fs := fileState{Index: i, Path: f.Path, S3Key: f.S3Key, ChainDepth: f.chainDepth, FullKey: f.fullKey,
@@ -157,6 +169,14 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 	var s viewState
 	if err := json.Unmarshal(data, &s); err != nil {
 		return fmt.Errorf("manifest: view state: %w", err)
+	}
+	switch {
+	case s.Version > viewStateVersion:
+		return fmt.Errorf("manifest: view state: version %d, newer than this build's %d: %w", s.Version,
+			viewStateVersion, ErrNeedsNewerCargoship)
+	case s.Version < viewStateVersion:
+		return fmt.Errorf("manifest: view state: version %d, of a build before this one's %d, which kept no "+
+			"duplicate's binding: read the view from its versions again", s.Version, viewStateVersion)
 	}
 	prev := -1
 	for _, fs := range s.Files {

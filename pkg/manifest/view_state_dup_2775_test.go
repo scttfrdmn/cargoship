@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"encoding/json"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -90,4 +92,49 @@ func TestViewState_ADuplicatesBindingIsHeldToWhatBindsIt(t *testing.T) {
 			assert.False(t, m.merged)
 		})
 	}
+}
+
+// TestViewState_AStateOfAnEarlierBuildIsRebuilt pins the #2775 review,
+// round 4, 2. A view's state saved before it kept a duplicate's binding
+// (dup_key) has none, and nothing works it out again, so a fleet writer's
+// cached view read #2745's duplicate under the prefix as typed after the
+// upgrade, where nothing is stored, cycle after cycle. Such a state is at
+// an earlier version now, and is refused, as one this build doesn't trust,
+// so the view is read from S3 again, merged from its versions, and read
+// back from what that view saves, it reads the duplicate in its root. One
+// a later build wrote is refused as one that needs a newer cargoship.
+func TestViewState_AStateOfAnEarlierBuildIsRebuilt(t *testing.T) {
+	const stored = "x/y/uploads/u/files/a.txt"
+	v2 := laterVersions2745()["a later version deleted the original"]
+	view := MergeView([]*Manifest{v2, dedupDirect2745(sum2745)})
+	state, err := MarshalViewState(view)
+	require.NoError(t, err)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(state, &fields))
+	require.Contains(t, fields, "version", "a state says which build's it is")
+
+	raw, err := json.Marshal(view)
+	require.NoError(t, err)
+	for name, version := range map[string]json.RawMessage{"an earlier build's": nil, "a later build's": json.RawMessage(`99`)} {
+		t.Run(name, func(t *testing.T) {
+			old := maps.Clone(fields)
+			delete(old, "version")
+			if version != nil {
+				old["version"] = version
+			}
+			data, err := json.Marshal(old)
+			require.NoError(t, err)
+			back, err := FromJSON(raw)
+			require.NoError(t, err)
+			err = UnmarshalViewState(back, data)
+			require.Error(t, err, "%s state was trusted", name)
+			if version != nil {
+				assert.ErrorIs(t, err, ErrNeedsNewerCargoship)
+			}
+			assert.False(t, back.merged, "nothing is set")
+		})
+	}
+	rebuilt := readBackView(t, MergeView([]*Manifest{v2, dedupDirect2745(sum2745)}))
+	dup := entry2745(t, rebuilt, "/src/b.txt").S3Key
+	assert.Equal(t, stored, NewObjectKeys(rebuilt, "x//y").Key(dup), "the view rebuilt from S3 reads it in its root")
 }
