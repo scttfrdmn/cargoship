@@ -19,16 +19,16 @@ func filePaths2741(m *Manifest) []string {
 	return out
 }
 
-// TestMergeChain_ATypeHideFoldsTheWholeKey pins #2741, item 1, as intended.
-// #2297's type hide folds a version's whole merge key, root included, when
-// its source ignores case. Under --allow-mixed-roots that hides an older
-// version's file under another root that differs from the newer one only in
-// case, as a volume that ignores case does: on APFS, /Data and /data are one
-// directory, so v2's file /data/dir replaced v1's directory /Data/dir; on
-// Windows, C:\data\sub replaced C:\Data\Sub. Folding only below the newer
-// version's root brought such a file back into the view. Narrowing the fold
-// would need both versions' case flags and the platform, so the whole-key
-// fold stays: it hides at least what a volume that ignores case would.
+// TestMergeChain_ATypeHideFoldsTheWholeKey pins #2741, item 1. #2297's type
+// hide folds a version's whole merge key, root included, when its source
+// ignores case, for an older version whose source ignores case too. Under
+// --allow-mixed-roots that hides an older version's file under another root
+// that differs from the newer one only in case, as a volume that ignores
+// case does: on APFS, /Data and /data are one directory, so v2's file
+// /data/dir replaced v1's directory /Data/dir; on Windows, C:\data\sub
+// replaced C:\Data\Sub. Below the newer version's root its answer decides,
+// whatever the older one's. #2796: an older root that keeps case is compared
+// exactly (TestMergeChain_ATypeHideFoldsAnOlderRootOnlyWhenItsSourceIgnoresCase).
 func TestMergeChain_ATypeHideFoldsTheWholeKey(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -37,7 +37,6 @@ func TestMergeChain_ATypeHideFoldsTheWholeKey(t *testing.T) {
 		oldFolds       bool
 	}{
 		{"APFS roots /Data and /data", "/Data", "/Data/dir/x", "/data", "/data/dir", true},
-		{"a root that keeps case beside one that ignores it", "/Data", "/Data/dir/x", "/data", "/data/dir", false},
 		{"Windows nested roots", `C:\Data\Sub`, `C:\Data\Sub\x`, `C:\data`, `C:\data\sub`, true},
 		{"one root: Dir/ became the file dir", "/data", "/data/Dir/x", "/data", "/data/dir", false},
 		{"one root: the file DIR became dir/", "/data", "/data/DIR", "/data", "/data/dir/y", false},
