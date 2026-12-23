@@ -358,6 +358,12 @@ release (unreleased)" section.
   root nested in it. Each is left `manifest_only`, its entry as booked, with a warning, where
   v0.54.0 could book billed data deleted. It lists each upload's cleaned root, a chunked upload's
   too: one more LIST per upload per run.
+- **`budget reconcile` cuts `x/y`'s listing by what `x//y` counted only where both listings found
+  the same objects in the upload's root** (#2793). v0.54.0 cut it by class totals, so a file
+  stored, resized or moved to another class between the two listings let `--apply` cut the entry
+  at `x/y` below what is stored there. Otherwise the upload is held for that run, with a warning
+  naming it: at `x//y` where an entry of it is open at `x/y`, else at `x/y`, so nothing of it is
+  adopted, grown or cut there and its entries there show as `manifest_only`.
 - **`delete`, `dataset prune` and `scuttle` count a cleaned root whole** (#2782, #2783, #2832,
   #2799). Under a prefix such as `x//y`, an upload's root `x/y/uploads/<id>/`, where the upload may
   have stored there, is counted on its budget entry whatever manifest is there, and the entry stays
