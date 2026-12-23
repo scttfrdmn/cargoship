@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -38,42 +40,68 @@ func plain2812(i int) []byte {
 // extension whose content it reads (.dat, .bin, .tmp, or one it doesn't
 // know) decided every other's. A .dat starting with the GZIP signature
 // turned compression off for the plain .dat files after it, and a plain one
-// turned it on for the gzipped ones. A verdict from the extension alone is
-// still the extension's.
+// turned it on for the gzipped ones. Each of an extension's first 8 is
+// judged on its content now, then their majority decides the rest, which
+// aren't opened (the #2812 review, round 1); a tie is compressible. A
+// verdict from the extension alone is still the extension's, and opens
+// nothing.
 func TestShouldCompress_JudgesEachFilesContent(t *testing.T) {
+	const gz, plain = "gz", "plain"
+	repeat := func(kind string, n int) []string { return slices.Repeat([]string{kind}, n) }
 	tests := []struct {
-		name  string
-		files []string // "gz" or "plain"
-		ext   string
-		want  []bool
+		name   string
+		ext    string
+		files  []string
+		want   []bool
+		opened int
 	}{
 		{name: "a gzipped .dat first, then plain", ext: ".dat",
-			files: []string{"gz", "plain", "plain"}, want: []bool{false, true, true}},
+			files: []string{gz, plain, plain}, want: []bool{false, true, true}, opened: 3},
 		{name: "a plain .dat first, then gzipped", ext: ".dat",
-			files: []string{"plain", "gz", "gz"}, want: []bool{true, false, false}},
+			files: []string{plain, gz, gz}, want: []bool{true, false, false}, opened: 3},
 		{name: "a gzipped .bin first, then plain", ext: ".bin",
-			files: []string{"gz", "plain"}, want: []bool{false, true}},
+			files: []string{gz, plain}, want: []bool{false, true}, opened: 2},
 		{name: "an unknown extension, plain first", ext: ".xyz",
-			files: []string{"plain", "gz"}, want: []bool{true, false}},
+			files: []string{plain, gz}, want: []bool{true, false}, opened: 2},
+		{name: "the 9th onward takes the first 8's majority", ext: ".dat",
+			files:  slices.Concat([]string{gz, plain, gz, gz, plain, gz, gz, gz}, repeat(plain, 3)),
+			want:   slices.Concat([]bool{false, true, false, false, true, false, false, false}, slices.Repeat([]bool{false}, 3)),
+			opened: 8},
+		{name: "a tie is compressible", ext: ".dat",
+			files: slices.Concat(repeat(gz, 4), repeat(plain, 4), repeat(gz, 2)),
+			want:  slices.Concat(slices.Repeat([]bool{false}, 4), slices.Repeat([]bool{true}, 6)), opened: 8},
+		{name: "a minority of headers doesn't flip it", ext: ".bin",
+			files:  slices.Concat([]string{gz, plain, plain, gz, plain, plain, gz, plain}, repeat(gz, 3)),
+			want:   slices.Concat([]bool{false, true, true, false, true, true, false, true}, slices.Repeat([]bool{true}, 3)),
+			opened: 8},
 		{name: ".txt is judged by its extension", ext: ".txt",
-			files: []string{"plain", "gz"}, want: []bool{true, true}},
+			files: []string{plain, gz}, want: []bool{true, true}, opened: 0},
 		{name: ".gz is judged by its extension", ext: ".gz",
-			files: []string{"gz", "plain"}, want: []bool{false, false}},
+			files: []string{gz, plain}, want: []bool{false, false}, opened: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			require.Len(t, tt.want, len(tt.files))
 			dir := t.TempDir()
 			d := NewCompressionDetector()
+			opened := 0
 			for i, kind := range tt.files {
 				p := filepath.Join(dir, fmt.Sprintf("f%d%s", i, tt.ext))
 				body := plain2812(i)
-				if kind == "gz" {
+				if kind == gz {
 					body = gzipped2812(t, string(body))
 				}
 				require.NoError(t, os.WriteFile(p, body, 0o600))
-				got, reason := d.ShouldCompress(p, openForTest(p))
+				got, reason := d.ShouldCompress(p, func() (*os.File, error) {
+					opened++
+					return openForTest(p)()
+				})
 				assert.Equal(t, tt.want[i], got, "file %d (%s): %s", i, kind, reason)
+				if i >= 8 && tt.opened > 0 { // sampledPerExtension, which main hasn't: this runs there
+					assert.Contains(t, reason, "sampled_majority:", "file %d", i)
+				}
 			}
+			assert.Equal(t, tt.opened, opened, "files opened")
 		})
 	}
 }
@@ -127,12 +155,13 @@ func TestArchiverStage_Process_OneGzipHeaderDoesNotDecideTheChunk(t *testing.T) 
 }
 
 // TestShouldCompress_TheProbeIsCachedAsInV054 pins what #2812 keeps of
-// v0.54.0's cache for the #511 probe: once a file of an extension whose
-// magic bytes identify no format is judged compressible, no later file of
-// it is probed, so a large incompressible one after a compressible one is
-// compressed, a residual outside #2812; its magic bytes are still read. An
-// incompressible verdict isn't cached: each such file is probed until one
-// of the extension is judged compressible.
+// v0.54.0's cache for the #511 probe, within an extension's first 8 files:
+// once a file of an extension whose magic bytes identify no format is
+// judged compressible, no later file of it is probed, so a large
+// incompressible one after a compressible one is compressed, a residual
+// outside #2812; its magic bytes are still read. An incompressible verdict
+// isn't cached: each such file is probed until one of the extension is
+// judged compressible.
 func TestShouldCompress_TheProbeIsCachedAsInV054(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string, body []byte) string {
@@ -164,4 +193,28 @@ func TestShouldCompress_TheProbeIsCachedAsInV054(t *testing.T) {
 		assert.Equal(t, s.should, should, "step %d (%s): %s", i, filepath.Base(s.path), reason)
 		assert.Equal(t, s.reason, reason, "step %d (%s)", i, filepath.Base(s.path))
 	}
+}
+
+// TestExtensionSample_DecidesOnceUnderConcurrency pins the #2812 review,
+// round 1: an extension's verdict is given once, by the 8th file judged,
+// however many are judged at once, as the archiver's workers judge them.
+func TestExtensionSample_DecidesOnceUnderConcurrency(t *testing.T) {
+	var e extensionSample
+	verdicts := make(chan *compressionDecision, 64)
+	var wg sync.WaitGroup
+	for i := range 64 {
+		wg.Go(func() {
+			if v := e.add(i%4 != 0); v != nil {
+				verdicts <- v
+			}
+		})
+	}
+	wg.Wait()
+	close(verdicts)
+	var got []*compressionDecision
+	for v := range verdicts {
+		got = append(got, v)
+	}
+	require.Len(t, got, 1)
+	assert.Equal(t, sampledPerExtension, e.judged)
 }
