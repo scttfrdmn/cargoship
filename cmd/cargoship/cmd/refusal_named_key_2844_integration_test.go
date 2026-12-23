@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // recordKey2844 stores upload id's plaintext manifest under prefix again,
@@ -117,6 +118,22 @@ func TestWriters_NameOnlyAKeyTheDataIsShownUnder(t *testing.T) {
 		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
 		assert.NotContains(t, err.Error(), r, "the key the final manifest's writer chose isn't named")
 		assert.ErrorContains(t, err, "the key its data is stored under")
+		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is stored")
+	})
+	// The #2846 review: a completed upload unchanged since, which this
+	// machine has no resume state of, is checked against the key its final
+	// manifest records, which the refusal named as the one to resume with.
+	t.Run("create upload --resume of an unchanged completed upload with no local state", func(t *testing.T) {
+		const prefix = "named-key-2844-create-unchanged"
+		src, id := encryptedCompleted(t, e, prefix, k, false)
+		require.NoError(t, resume.DeleteState(id), "as `cargoship resume clean` does, or another host")
+		e.recordKey2844(t, prefix, id, k, r)
+		before := e.keys(t, prefix)
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--kms-key-id", e.newKey(t))
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.NotContains(t, err.Error(), r, "the key the final manifest's writer chose isn't named")
+		assert.ErrorContains(t, err, "resume it with the key it was started with")
 		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is stored")
 	})
 }

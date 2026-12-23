@@ -135,3 +135,51 @@ func TestSupersedeEncryption_NamesNoUnstartedKey(t *testing.T) {
 		})
 	}
 }
+
+// TestResumeEncryptionNamed_NamesNoUnstartedKey pins the #2846 review: a
+// resume's refusal over the key an upload was started with names that key
+// only as named, as create upload --resume of a completed upload with no
+// local state names none of the key its final manifest records. Named, each
+// refusal reads as resumeEncryptionOr's.
+func TestResumeEncryptionNamed_NamesNoUnstartedKey(t *testing.T) {
+	const k, other = "arn:aws:kms:us-east-1:111122223333:key/recorded", "arn:aws:kms:us-east-1:111122223333:key/other"
+	const restart = "or run it without --resume to start a new upload"
+	started := &resume.UploadState{UploadID: "u", KMSKeyID: k}
+	for _, tc := range []struct {
+		name         string
+		f            encryptionFlags
+		named, plain string // in the refusal, named and with none named
+	}{
+		{"--kms-key-id \"\"", encryptionFlags{keySet: true},
+			"was started with --kms-key-id " + k + `, and --kms-key-id "" would store the rest without it; resume it without the flag`,
+			`was started with a KMS key, and --kms-key-id "" would store the rest without it; resume it without the flag`},
+		{"storage.kms_key_id names another", encryptionFlags{kmsKeyID: other, configKeyID: other},
+			"resume it with --kms-key-id " + k + ", which overrides the config file",
+			"resume it with the key it was started with, passed as --kms-key-id, which overrides the config file"},
+		{"--kms-key-id names another", encryptionFlags{kmsKeyID: other, keySet: true},
+			"resume it with the same key, written as it was then (" + k + ": an alias, key ID or ARN of the same key " +
+				"counts as another), or without --kms-key-id to take it",
+			"was started with a KMS key, not --kms-key-id " + other + "; resume it with the key it was started with, " +
+				"written as it was then (an alias, key ID or ARN of the same key counts as another), or without " +
+				"--kms-key-id to take it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := resumeEncryptionNamed(started, tc.f, restart, k)
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrUsage), "exit 2: %v", err)
+			assert.ErrorContains(t, err, tc.named)
+			_, _, orErr := resumeEncryptionOr(started, tc.f, restart)
+			assert.EqualError(t, orErr, err.Error(), "named, it reads as resumeEncryptionOr's")
+
+			_, _, err = resumeEncryptionNamed(started, tc.f, restart, "")
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrUsage), "exit 2: %v", err)
+			assert.NotContains(t, err.Error(), k, "the key the final manifest records isn't named")
+			assert.ErrorContains(t, err, tc.plain)
+			assert.ErrorContains(t, err, restart+". The key it was started with is the key its data is stored under")
+		})
+	}
+	key, _, err := resumeEncryptionNamed(started, encryptionFlags{}, restart, "")
+	require.NoError(t, err, "a run that names no key takes the one it was started with")
+	assert.Equal(t, k, key)
+}

@@ -544,15 +544,17 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// started's encryption, takes. #1459, #1624 review round 3: it is checked
 	// against security.require_encryption first, since only a new upload can
 	// take a key the upload started without. It said to pass --kms-key-id or
-	// set storage.kms_key_id, which the resume then refused.
-	resumeKey := func(started *resume.UploadState) (string, error) {
+	// set storage.kms_key_id, which the resume then refused. named is the
+	// key its refusals may name as started's (resumeEncryptionNamed, #2846
+	// review).
+	resumeKey := func(started *resume.UploadState, named string) (string, error) {
 		if err := requireStartedEncryption(settings, started, "create upload",
 			"run it without --resume, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); err != nil {
 			return "", err
 		}
-		key, _, err := resumeEncryptionOr(started, encryptionFlags{kmsKeyID: kmsKeyID,
+		key, _, err := resumeEncryptionNamed(started, encryptionFlags{kmsKeyID: kmsKeyID,
 			keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID},
-			"or run it without --resume to start a new upload")
+			"or run it without --resume to start a new upload", named)
 		return key, err
 	}
 	if resumeMode {
@@ -1211,9 +1213,11 @@ func (e *createInterruptedError) Unwrap() error { return e.InterruptedError }
 // not known to be the upload's. #1896: and the project the local state
 // records (resumeProject), project being --project and projectSet whether it
 // was passed. With no local state no project is recorded, so --project's is
-// taken.
+// taken. #2846 review: the key a refusal names is the one this machine's
+// resume state records too (startedKey); with none, what the final manifest
+// records is named no more than a sync names it (#2844).
 func createCompletedKept(ctx context.Context, found *createResumeFound, done *pipeline.CompletedUploadError,
-	stored *manifest.Manifest, resumeKey func(*resume.UploadState) (string, error), storageClass string, classSet bool,
+	stored *manifest.Manifest, resumeKey func(*resume.UploadState, string) (string, error), storageClass string, classSet bool,
 	project string, projectSet bool, client *s3.Client, bucket, prefix string) error {
 	started := storedEncryption(done, prefix, stored, nil)
 	if found.local != nil {
@@ -1222,7 +1226,7 @@ func createCompletedKept(ctx context.Context, found *createResumeFound, done *pi
 			return err
 		}
 	}
-	if _, err := resumeKey(started); err != nil {
+	if _, err := resumeKey(started, startedKey(started, found.local)); err != nil {
 		return err
 	}
 	if found.local == nil {
