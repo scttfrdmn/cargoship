@@ -71,11 +71,16 @@ func TestDeletionRecord_CountsTheCopiesAResumeKeptUnderTheCleanedPrefix(t *testi
 			besides: map[string]int64{"x/j/uploads/U/manifest.json.gz": 9},
 			deletes: []string{a, b, c, own}, deleted: []string{a, b, c, own}, want: &cost.AccrualClose{Whole: true}},
 		// #2165, also noted: the nested copy is in an upload root below U's
-		// that holds a manifest, that upload's: the delete keeps it, and the
-		// resume didn't book it (cleanedLeftovers).
+		// that holds a manifest, which may be that upload's: the delete keeps
+		// it. #2821: the resume books it, and the object named like a
+		// manifest, as no name tells whose they are (keptHeld), so the record
+		// counts both as left, by the sweep's rule. The entry here is booked
+		// as a resume before #2821 booked it, without the manifest, so the
+		// close records the deletion short by its 9 B (#2163 review, N2).
 		{name: "a nested copy in a root that holds a manifest", reason: cost.CloseDelete,
 			besides: map[string]int64{"x/j/uploads/U/files/wp/uploads/2024/manifest.json.gz": 9},
-			deletes: []string{a, b, c, ca, cb, own}, deleted: []string{a, b, c, ca, cb, own}, want: &cost.AccrualClose{Whole: true}},
+			deletes: []string{a, b, c, ca, cb, own}, deleted: []string{a, b, c, ca, cb, own},
+			want: &cost.AccrualClose{StoredBytes: 56, Objects: 4, RemainingBytes: 14, RemainingObjects: 2}},
 		{name: "a manifest that records a key it can't count", reason: cost.CloseDelete, records: "x/j/uploads/U/shard-0/chunk-0.tar.zst",
 			deletes: []string{a, b, c, ca, cb, own}, deleted: []string{a, b, c, ca, cb, own}, want: &cost.AccrualClose{Whole: true}},
 		{name: "a root that holds none of them", reason: cost.CloseDelete, copies: "none",
