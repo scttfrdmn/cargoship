@@ -79,7 +79,14 @@ func mixedChainError(a, b *Manifest) error {
 // plan a prune (keepLastThatPlans): keep, the one that keeps full, and fewer,
 // the largest below the one asked for, each 0 when it doesn't plan one. A
 // kept range that starts at a full version compacts nothing of its branch.
-func mixedCompactionError(k, full *Manifest, keep, fewer int, mixed error) error {
+//
+// #2792 review round 3: each value is judged with the pinned versions, those
+// a compaction's backup builds on, that the prune found for its own
+// --keep-last, n. A prune at another value reads the backups again, and a
+// backup it prunes, or one only its kept versions lead to, can pin other
+// versions, so the refusal says that such a prune may keep others, or
+// refuse.
+func mixedCompactionError(k, full *Manifest, keep, fewer, pinned, n int, mixed error) error {
 	var ways []string
 	if keep > 0 {
 		ways = append(ways, fmt.Sprintf("--keep-last %d keeps version %d, so the range kept starts at a full version", keep,
@@ -89,10 +96,16 @@ func mixedCompactionError(k, full *Manifest, keep, fewer int, mixed error) error
 		ways = append(ways, fmt.Sprintf("--keep-last %d keeps fewer versions, and compacts none whose chain mixes modes", fewer))
 	}
 	ways = append(ways, "upload a full version (sync --force) and prune to it")
+	pins := ""
+	if pinned > 0 && (keep > 0 || fewer > 0) {
+		pins = fmt.Sprintf(". Each --keep-last named keeps the %d version(s) that a compaction's backup builds on, "+
+			"as this prune found them for --keep-last %d: a prune at that value reads the backups again, so it may "+
+			"keep other versions, or refuse", pinned, n)
+	}
 	return fmt.Errorf("prune would compact version %d (upload %s), the oldest version it keeps of its branch, "+
 		"with the versions it builds on back to its full version %d (upload %s): %w. Deleting whole versions "+
-		"needs no compaction, whatever their mode: %s",
-		k.VersionOrdinal, k.UploadID, full.VersionOrdinal, full.UploadID, mixed, strings.Join(ways, "; or "))
+		"needs no compaction, whatever their mode: %s%s",
+		k.VersionOrdinal, k.UploadID, full.VersionOrdinal, full.UploadID, mixed, strings.Join(ways, "; or "), pins)
 }
 
 // mixedModes returns the first two versions of chain (newest first, as
@@ -181,7 +194,8 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		if !keepLastThatPlans(ctx, sorted, keep, fetch, alsoKeep) {
 			keep = 0
 		}
-		return nil, mixedCompactionError(mixed.k, mixed.full, keep, fewer, mixedChainError(mixed.a, mixed.b))
+		return nil, mixedCompactionError(mixed.k, mixed.full, keep, fewer, len(plan.Keep)-n, n,
+			mixedChainError(mixed.a, mixed.b))
 	}
 	plan.CompactIDs = compact
 

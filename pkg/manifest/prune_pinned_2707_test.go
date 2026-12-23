@@ -79,6 +79,11 @@ func TestPlanKeepLast_TheRefusalsSmallerKeepLastKeepsThePins(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "upload u4")
 	assert.ErrorContains(t, err, "--keep-last 1 keeps fewer versions")
+	// Round 3: judged with the pins found for keep-last 2, which a prune at
+	// 1 reads again.
+	assert.ErrorContains(t, err, "Each --keep-last named keeps the 1 version(s) that a compaction's backup "+
+		"builds on, as this prune found them for --keep-last 2: a prune at that value reads the backups again, "+
+		"so it may keep other versions, or refuse")
 
 	plan, err := PlanKeepLast(context.Background(), vs, 1, fetch, "u3")
 	require.NoError(t, err, "the --keep-last 1 the refusal names")
