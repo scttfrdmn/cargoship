@@ -190,7 +190,8 @@ func TestScuttleRecord_CountsWhatLandsInACleanedRootAfterItIsListed(t *testing.T
 // it walked a map, so a key under W's root went to V or W by chance: W's
 // entry closed whole on some runs while its object stays billed, which errs
 // low. A key goes to the upload whose root is innermost now, and of two as
-// deep to the first upload in order, on every run.
+// deep to the first upload in order, on every run: W's entry is tracked
+// (TestDeletionRecord_ANestedCleanedRootOfNoTrackedUploadIsTheOuterUploads).
 func TestDeletionRecord_ANestedCleanedRootIsItsOwnUploads(t *testing.T) {
 	const (
 		a = "x/y/uploads/V/files/a.txt"
@@ -200,7 +201,7 @@ func TestDeletionRecord_ANestedCleanedRootIsItsOwnUploads(t *testing.T) {
 	cleaned := bindKeptCleaned([]keptCleaned{{upload: v, root: "x/y/uploads/V/"}, {upload: w, root: "x/y/uploads/V/x/uploads/W/"}}).cleaned
 	listing := map[string]listedObject{a: {size: 10}, b: {size: 6}}
 	for range 200 {
-		o := newUploadOwners(nil).withCleaned(cleaned, listing)
+		o := newUploadOwners(map[string]bool{"V": true, "W": true}).withCleaned(cleaned, listing)
 		got, ok := o.of(b)
 		require.True(t, ok)
 		require.Equal(t, w, got, "W's key is W's")
@@ -247,4 +248,57 @@ func TestDeletionRecord_ANestedCleanedRootIsItsOwnUploads(t *testing.T) {
 			require.Equal(t, []int64{left, 1}, []int64{c.RemainingBytes, c.RemainingObjects}, "%s's entry stays open on its own file", id)
 		}
 	}
+}
+
+// TestDeletionRecord_ANestedCleanedRootOfNoTrackedUploadIsTheOuterUploads
+// pins the #2804 review, round 2, finding 1. V, a direct upload to x//y,
+// stored a mirror tree: its own file x//y/uploads/V/files/uploads/Y/
+// manifest.json.gz, which is named like a manifest of an upload Y stored at
+// x//y/uploads/V/files, and x/y/uploads/V/files/uploads/Y/f.txt under the
+// prefix cleaned. Bound whole beside V's, Y's root there took f.txt, as the
+// innermost root, though the budget store tracks no Y, so the record counted
+// it for no one and V's entry closed whole while f.txt stays billed. A plant
+// does the same. A key goes to a nested upload's root only when the budget
+// store tracks that upload, or its entry records its location, as
+// locatedWithin takes one (#1941 review, round 3); otherwise it stays the
+// outer upload's. (A scuttle's sweep doesn't keep Y while V's manifest is
+// listed, sweptUploads; this pins the record's rule for any two such roots.)
+func TestDeletionRecord_ANestedCleanedRootOfNoTrackedUploadIsTheOuterUploads(t *testing.T) {
+	const (
+		mirror = "x//y/uploads/V/files/uploads/Y/manifest.json.gz"
+		f      = "x/y/uploads/V/files/uploads/Y/f.txt"
+	)
+	v, y := uploadAt{prefix: "x//y", id: "V"}, uploadAt{prefix: "x//y/uploads/V/files", id: "Y"}
+	cleaned := bindKeptCleaned([]keptCleaned{{upload: v, root: "x/y/uploads/V/"},
+		{upload: y, root: "x/y/uploads/V/files/uploads/Y/"}}).cleaned
+	for range 200 {
+		o := newUploadOwners(map[string]bool{"V": true}).withCleaned(cleaned, map[string]listedObject{f: {size: 7}})
+		got, ok := o.of(f)
+		require.True(t, ok)
+		require.Equal(t, v, got, "f.txt is V's: the budget store tracks no Y")
+	}
+
+	at := time.Now().Add(-time.Hour)
+	reconcileStore(t)
+	fb := &fakeBuckets{pageSize: 1}
+	fb.put("b", "x//y/uploads/V/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+	fb.put("b", "x//y/uploads/V/shard-0/chunk-0.tar.zst", 40, s3types.ObjectStorageClassStandard, at)
+	fb.put("b", mirror, 3, s3types.ObjectStorageClassStandard, at)
+	fb.put("b", f, 7, s3types.ObjectStorageClassStandard, at)
+	record2135(t, "V", 50, 3)
+	ctx := context.Background()
+	before, err := listObjectsUnder(ctx, fb, "b", []string{"x//y/"})
+	require.NoError(t, err)
+	var out, errOut bytes.Buffer
+	rec := listBeforeSweep(ctx, &errOut, fb, "b", "x//y/", cost.CloseScuttle, before, sweptCleaned{cleaned: cleaned})
+	deleted := slices.Sorted(maps.Keys(before))
+	removeObjects(fb, "b", deleted)
+	rec.record(ctx, &out, &errOut, deleted)
+	t.Log(out.String(), errOut.String())
+	vs := accrualEntryOf(t, "V")
+	require.Len(t, vs, 1)
+	require.Len(t, vs[0].Closes, 1, "V's chunk and file under x//y are deleted")
+	c := vs[0].Closes[0]
+	assert.False(t, c.Whole, "f.txt is stored")
+	assert.Equal(t, []int64{7, 1}, []int64{c.RemainingBytes, c.RemainingObjects}, "V's entry stays open on f.txt")
 }

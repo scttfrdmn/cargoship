@@ -215,6 +215,12 @@ func newUploadOwners(tracked map[string]bool, listings ...map[string]listedObjec
 // locatedWithin takes the upload nested deepest. Each took it as the map
 // was walked, so a key under W's root, inside V's, went to V or W by chance,
 // and W's entry closed whole on some runs while its object stays billed.
+// Round 2, finding 1: but a nested upload takes it only when o tracks its
+// ID or locates it (withLocated), as locatedWithin takes one (#1941 review,
+// round 3); otherwise the outer upload keeps it. A root of an upload made of
+// nothing but an object named like its manifest, as a direct upload of a
+// mirror tree stores in its own files/, took the key for no one the budget
+// store records, and the outer upload's entry closed without it.
 func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles, listings ...map[string]listedObject) uploadOwners {
 	root := map[string]string{} // the root of the upload each key of o.cleaned is a file of
 	for _, u := range slices.SortedFunc(maps.Keys(cleaned), compareUploadAt) {
@@ -238,7 +244,7 @@ func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles, listings ..
 		}
 		o.files[u] = map[string]bool{}
 		for k := range files {
-			if r, ok := root[k]; ok && len(r) >= len(c.root) {
+			if r, ok := root[k]; ok && !o.nestedTakes(u, c.root, o.cleaned[k], r) {
 				continue
 			}
 			if prev, ok := o.cleaned[k]; ok {
@@ -249,6 +255,21 @@ func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles, listings ..
 		}
 	}
 	return o
+}
+
+// nestedTakes reports whether u, whose root under the prefix cleaned is
+// root, takes a key that is a file of it from h, the upload that has it,
+// whose root there is held (withCleaned): root is nested inside held, and o
+// tracks u's ID or locates u, or held is nested inside root and o tracks or
+// locates h in neither way. Of two roots as deep, h keeps it.
+func (o uploadOwners) nestedTakes(u uploadAt, root string, h uploadAt, held string) bool {
+	switch {
+	case len(root) > len(held):
+		return o.tracked[u.id] || o.located[u]
+	case len(root) < len(held):
+		return !o.tracked[h.id] && !o.located[h]
+	}
+	return false
 }
 
 // of is the upload key is an object of, and false when it is none's.
