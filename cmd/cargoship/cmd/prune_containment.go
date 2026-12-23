@@ -118,11 +118,12 @@ func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 	trees := manifest.UploadsPrefixes(prefix)
 	var out []prunedObject
 	for _, k := range plan.PrunableObjectKeys() {
-		if cleaned[k] || len(underRoots([]string{k}, roots)) > 0 {
+		at := placeKey(roots, trees, k) // #2735: as delete places it (containedKeys)
+		if cleaned[k] || at.own {
 			continue
 		}
 		o := prunedObject{key: k, by: by[k], keys: append([]string{k}, others[k]...)}
-		o.root, o.manifestObject = rootIn(trees, k)
+		o.placed(at)
 		out = append(out, o)
 	}
 	listed := map[string]bool{}
@@ -138,34 +139,29 @@ func prunedOutside(prefix string, plan *manifest.PrunePlan) []prunedObject {
 		// kept, have no other key: deletablePriors guards them as before.
 		// A chunk outside the roots is judged above, its prior key with it
 		// (prunedOtherKeys).
-		if len(of) == 0 || listed[p] || len(underRoots([]string{p}, roots)) > 0 ||
-			len(underRoots(of[:1], roots)) == 0 {
+		if len(of) == 0 || listed[p] {
+			continue
+		}
+		at := placeKey(roots, trees, p)
+		if at.own || !placeKey(roots, trees, of[0]).own {
 			continue
 		}
 		o := prunedObject{key: p, by: by[of[0]], keys: []string{p}, priorOf: of[0], others: of}
-		o.root, o.manifestObject = rootIn(trees, p)
+		o.placed(at)
 		out = append(out, o)
 	}
 	slices.SortFunc(out, func(a, b prunedObject) int { return cmp.Compare(a.key, b.key) })
 	return out
 }
 
-// rootIn returns, for key, the ID of the upload whose root in one of trees,
-// the prefix's uploads/ trees, holds it under a name no manifest object
-// has, or that it is that upload's manifest object; "" and false for a key
-// in no such root.
-func rootIn(trees []string, key string) (root string, manifestObject bool) {
-	for _, t := range trees {
-		id, name, ok := manifest.UploadIDFromKey(t, key)
-		if !ok || !manifest.IsUploadIDSegment(id) {
-			continue
-		}
-		if manifest.IsManifestObjectName(name) {
-			return "", true
-		}
-		return id, false
+// placed records at, where o's key lies (placeKey), in o: the ID of the
+// upload whose root holds it under a name no manifest object has, or that it
+// is that upload's manifest object.
+func (o *prunedObject) placed(at keyPlace) {
+	if at.inRoot() {
+		o.root = at.id
 	}
-	return "", false
+	o.manifestObject = at.manifestObject()
 }
 
 // prunedOtherKeys maps each of plan's data objects (PrunableObjectKeys), read
