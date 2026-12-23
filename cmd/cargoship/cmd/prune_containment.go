@@ -343,6 +343,21 @@ func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, 
 					if r == "" {
 						continue
 					}
+					// Round 6, finding 2: a prior key is deleted only when
+					// none of the chunk's other keys holds it
+					// (deletablePriors), as the prior keys above are judged.
+					// An object there with the chunk at its key had every
+					// prune without the flag refused, where v0.54.0 neither
+					// deleted nor refused.
+					if of, ok := priors[k]; ok && k != o.key {
+						held, err := storesAny(ctx, client, bucket, of)
+						if err != nil {
+							return j, unable(o.key, "whether S3 stores", err)
+						}
+						if held {
+							continue
+						}
+					}
 					_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
 					switch {
 					case manifest.IsNotFound(err):
