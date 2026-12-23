@@ -92,3 +92,22 @@ func TestMergeChain_ARenameOverAViewThatTypeHidOneOfTwoFiles(t *testing.T) {
 	chain := filePaths2741(MergeChain([]*Manifest{v3, v2, v1}))
 	assert.ElementsMatch(t, []string{"/s/A.TXT", "/s/a.txt"}, chain, "the chain keeps both")
 }
+
+// TestDroppedPaths_EachPrunedCopyOfAFileAKeptViewHoldsIsKept pins #2741
+// review, 4. keptEntries recorded a kept view's file at the place only of
+// the version the view takes it from, the newest that stores it, so an
+// older pruned version's copy of the same file was still named dropped: v1
+// and v2 at /a store x.txt, v3 at /b is the only version kept, and v1 and
+// v2 are pruned. Each version of the chain whose root holds the path keeps
+// it now.
+func TestDroppedPaths_EachPrunedCopyOfAFileAKeptViewHoldsIsKept(t *testing.T) {
+	vs := []*Manifest{
+		recaseVersion(1, "", "/a", false, []FileEntry{fileEntry("/a/x.txt", "d1x", 1)}),
+		recaseVersion(2, "u1", "/a", false, []FileEntry{fileEntry("/a/x.txt", "d2x", 2)}),
+		recaseVersion(3, "u2", "/b", false, []FileEntry{fileEntry("/b/y.txt", "d3y", 3)}),
+	}
+	plan, dropped := planOf(t, vs, 1)
+	require.ElementsMatch(t, []string{"u1", "u2"}, ids(plan.Prune))
+	assert.Empty(t, dropped, "the kept view holds /a/x.txt")
+	assert.Empty(t, plan.UnrecordedDrops(dropped))
+}

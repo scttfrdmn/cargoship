@@ -98,12 +98,20 @@ func (p *PrunePlan) keptView(chain []*Manifest, kept map[string]bool, at restore
 			// outside its root at its whole path, and the prune named the
 			// file it keeps as dropped, and refused a prune that drops
 			// nothing.
+			// #2741 review, 4: and where each version of the chain whose
+			// root holds the path places it, as an older pruned version's
+			// copy of the file is placed: the view takes the file from its
+			// newest version alone, so with v1 and v2 at /a storing x.txt
+			// and v3 at /b kept alone, v1's copy was named dropped.
 			if len(chain) > 1 {
-				m := chain[f.chainDepth]
 				if p.keptEntries == nil {
 					p.keptEntries = map[recasedAt]bool{}
 				}
-				p.keptEntries[recasedAt{version: m.UploadID, place: at.of(m, f.Path)}] = true
+				for d, m := range chain {
+					if d == f.chainDepth || at.holds(m, f.Path) {
+						p.keptEntries[recasedAt{version: m.UploadID, place: at.of(m, f.Path)}] = true
+					}
+				}
 			}
 		}
 	}
@@ -236,12 +244,24 @@ type restoredAt map[*Manifest]pathReading
 
 // of is where a restore of m writes path, a path m records.
 func (r restoredAt) of(m *Manifest, path string) string {
+	return r.reading(m).relative(path)
+}
+
+// holds reports whether m's source root holds path, so that a restore of m
+// writes it below that root (of), not at its whole path (#2741 review, 4).
+func (r restoredAt) holds(m *Manifest, path string) bool {
+	rd := r.reading(m)
+	return rd.relative(path) != slashed(rd.windowsFile(path), path)
+}
+
+// reading is how m's paths are read (readingOf), kept in r.
+func (r restoredAt) reading(m *Manifest) pathReading {
 	rd, ok := r[m]
 	if !ok {
 		rd = readingOf(m.SourcePath, m.Files)
 		r[m] = rd
 	}
-	return rd.relative(path)
+	return rd
 }
 
 // UnrecordedDrops returns, in order, those of dropped (from DroppedPaths) that
