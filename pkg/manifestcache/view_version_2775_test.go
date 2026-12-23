@@ -42,17 +42,19 @@ func dedupChain2775() []*manifest.Manifest {
 // Load refuses such an entry now, and LoadIdentity still names its dataset,
 // so a write-only writer uploads a full version of it, and one that reads
 // S3 merges the view from its versions again: saved over the entry, it
-// reads the duplicate in its root. An entry whose state a later build saved
-// is refused as one a newer cargoship wrote (#1582).
+// reads the duplicate in its root. #2848: so is an entry whose state a
+// later build saved. It was refused as one a newer cargoship wrote (#1582),
+// so after a downgrade every cycle of a write-only writer failed, though
+// this build reads its manifest and the dataset it names. A view state is
+// the cache's, read again from S3, and no format of the manifest's.
 func TestStore_AViewStateOfAnotherBuildIsntTrusted(t *testing.T) {
 	const stored = "x/y/uploads/u/files/a.txt"
 	for _, tc := range []struct {
 		name    string
 		version json.RawMessage
-		newer   bool
 	}{
 		{name: "an earlier build's"},
-		{name: "a later build's", version: json.RawMessage(`99`), newer: true},
+		{name: "a later build's", version: json.RawMessage(`99`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestStore(t)
@@ -83,12 +85,14 @@ func TestStore_AViewStateOfAnotherBuildIsntTrusted(t *testing.T) {
 			m, err := s.Load(k, 0)
 			require.Error(t, err, "%s view state was trusted", tc.name)
 			assert.Nil(t, m)
-			assert.Equal(t, tc.newer, errors.Is(err, ErrWrittenByNewerCargoship), "%v", err)
-			if !tc.newer {
-				id, err := s.LoadIdentity(k)
-				require.NoError(t, err)
-				assert.Equal(t, "u", id.DatasetID, "the entry still names its dataset")
-			}
+			assert.False(t, errors.Is(err, ErrWrittenByNewerCargoship), "refused as a newer cargoship's entry: %v", err)
+			assert.ErrorContains(t, err, "(ignoring)")
+			_, _, err = s.LoadExpired(k)
+			require.Error(t, err, "%s view state was trusted", tc.name)
+			assert.False(t, errors.Is(err, ErrWrittenByNewerCargoship), "LoadExpired: %v", err)
+			id, err := s.LoadIdentity(k)
+			require.NoError(t, err)
+			assert.Equal(t, "u", id.DatasetID, "the entry still names its dataset")
 
 			require.NoError(t, s.Save(k, manifest.MergeView(dedupChain2775()), "test"))
 			got, err := s.Load(k, 0)
