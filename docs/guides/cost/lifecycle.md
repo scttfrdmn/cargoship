@@ -121,7 +121,11 @@ s3://my-bucket/backup: 12 upload(s), 4810 data object(s) referenced
 ```
 
 It exits non-zero if a manifest can't be read or an object can't be tagged,
-after tagging everything else, and lists each failure. `--json` prints the same
+after tagging everything else, and lists each failure. So it does when a read
+it needs to judge an object fails with an error other than a denial or a
+not-found, such as a throttle (`503 SlowDown`) or a 5xx: the object is kept
+untagged and named with the error (`"unjudged": true` in `--json`'s
+`kept_objects`), whatever the flags, and the next run judges it again (#2864). `--json` prints the same
 report as JSON. The identity needs `s3:ListBucket`, `s3:GetObject`,
 `s3:GetObjectTagging` and `s3:PutObjectTagging` (plus `kms:Decrypt` for
 encrypted manifests); `--dry-run` needs no write access.

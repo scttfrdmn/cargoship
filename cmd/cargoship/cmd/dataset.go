@@ -2437,10 +2437,15 @@ func (t pruneTrust) storedSSE(ctx context.Context, g *manifest.ManifestStorageGu
 	object, enc, unkeyed, err := compactionKey(ctx, g, merged, again)
 	switch {
 	case errors.Is(err, manifest.ErrCompactionKeys):
+		// #2865: the prune after it removes versions whose data is under a
+		// key the full version doesn't show, which it refuses without
+		// --trust-manifest-key naming the full version's key (#2657).
 		return manifest.StoredSSE{}, fmt.Errorf("%w. Prune doesn't compact a version over a change of key that it "+
 			"stored no data under: write a full version of the dataset (sync --force), which stores all of its data "+
-			"under the key it is given and builds on no version, and prune again, which then removes the versions "+
-			"before it and compacts none", err)
+			"under the key it is given and builds on no version, and prune again with --trust-manifest-key naming "+
+			"that key's ARN or ID (none, for a full version stored outside KMS), which then removes the versions "+
+			"before it and compacts none. Without the flag, that prune refuses too, as the versions it removes hold "+
+			"data under a key the full version doesn't show (#2657); --kms-key-id vouches for none of it", err)
 	case err != nil:
 		return manifest.StoredSSE{}, fmt.Errorf("the KMS key its data is stored under can't be shown: %w", err)
 	}
