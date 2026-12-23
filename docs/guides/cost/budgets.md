@@ -1723,8 +1723,10 @@ an entry of the upload is open at `s3://b/x/y`, the run also counts none
 of the upload's data under `s3://b/x//y`, and a warning names it: no entry
 is adopted, grown or cut there on that run, and the upload's entries there
 are left as they are (`manifest_only`), so the files can't move to
-`s3://b/x//y` because of a race. The proof doesn't depend on the order a
-store lists the objects in. For an
+`s3://b/x//y` because of a race. Where none is, as when its one entry is
+at `s3://b/x//y`, it counts none of the upload's data under `s3://b/x/y`
+on that run instead, and the entry at `s3://b/x//y` counts the files. The
+proof doesn't depend on the order a store lists the objects in. For an
 entry at `s3://b/x//y`, what else is stored in the upload's root at
 `s3://b/x/y` is still reported. An entry
 placed at `s3://b/x/y` keeps counting them there, as its upload's own

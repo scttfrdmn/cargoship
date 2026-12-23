@@ -229,6 +229,75 @@ func TestBudgetReconcile_ARaceAdoptsNothingAtXXYForAPlacedUpload(t *testing.T) {
 	}
 }
 
+// TestBudgetReconcile_ARaceAdoptsNothingAtXYForAnUploadAtXXY pins the
+// review of #2858, round 2, the other side of finding 2. V's one entry is
+// at s3://b/x//y, where its manifest is, and stands for its files under
+// s3://b/x/y, as it does once a run with --apply measures it (#2110). A
+// run whose listings of the two don't prove they found the same objects in
+// V's root at x/y left x/y's listing whole, and reported the files there as
+// untracked, data no open entry stands for, which the entry at x//y does,
+// and with nothing saying why. --adopt opened no entry there for them only
+// because it adopts an upload's data where a final manifest of it is
+// listed, and one in V's root at x/y takes leaveCounted's earlier exit. V
+// is held in x/y's listing for that run, where none of it is counted, and
+// the warning says why: the entry at x//y counts the files, as its listing
+// finds them, alone, once, on that run and the next.
+func TestBudgetReconcile_ARaceAdoptsNothingAtXYForAnUploadAtXXY(t *testing.T) {
+	std := s3types.ObjectStorageClassStandard
+	for _, tc := range []struct {
+		name string
+		// stored is b.txt's size before the run, 0 for none.
+		stored int64
+		race   func(f *fakeBuckets, at time.Time)
+		// after is V's open sizes once the run, and the next, are done: the
+		// entry at x//y counts the files as its listing found them.
+		after map[string]int64
+	}{
+		{name: "a file stored between them", race: func(f *fakeBuckets, at time.Time) {
+			f.put("b", fileB2136, 20, std, at)
+		}, after: map[string]int64{"s3://b/x//y STANDARD": 30}},
+		{name: "a file resized between them", stored: 20, race: func(f *fakeBuckets, _ time.Time) {
+			resize2793(t, f, fileB2136, 35)
+		}, after: map[string]int64{"s3://b/x//y STANDARD": 45}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			at := time.Now().Add(-48 * time.Hour)
+			f := &fakeBuckets{pageSize: 1}
+			f.put("b", fileA2136, 10, std, at)
+			if tc.stored > 0 {
+				f.put("b", fileB2136, tc.stored, std, at)
+			}
+			storeManifest2095(t, f, ownV2136, manifestV2136())
+			recordV2136(t, "s3://b/x//y")
+			both := reconcileOptions{apply: true, adopt: true, project: "p", locations: []string{"s3://b/x/y", "s3://b/x//y"}}
+			out, err := reconcileRun(t, f, both)
+			require.NoError(t, err, out)
+			require.Equal(t, map[string]int64{"s3://b/x//y STANDARD": 10 + tc.stored}, openSizes2480(t),
+				"V's one entry, at x//y, counts its files at x/y: %s", out)
+
+			r := &raceBuckets2793{fakeBuckets: f, at: "x//y/uploads/", race: func() { tc.race(f, at) }}
+			var buf, warn bytes.Buffer
+			both.stderr = &warn
+			err = runBudgetReconcile(context.Background(), &buf, "", both, r.lister())
+			out = buf.String()
+			require.NoError(t, err, out)
+			assert.Empty(t, entriesAt2480(t, "s3://b/x/y"), "nothing is adopted at x/y on a run that couldn't tell where the files "+
+				"are counted: %s", out)
+			assert.NotContains(t, out, "Untracked", "nor are the files there reported as data no open entry stands for, which the "+
+				"entry at x//y does")
+			assert.Equal(t, tc.after, openSizes2480(t), "V's entry at x//y counts the files, as its listing found them: %s", out)
+			assert.Contains(t, warn.String(), `upload "V"`, "the warning names the upload held at x/y")
+			assert.Contains(t, warn.String(), "between", "and says its root changed between the listings")
+
+			both.stderr = nil
+			out, err = reconcileRun(t, f, both)
+			require.NoError(t, err, out)
+			assert.Equal(t, tc.after, openSizes2480(t), "the next run counts V's files once, at x//y, where its entry is: %s", out)
+		})
+	}
+}
+
 // resize2793 stores key, in f's bucket b, again at size, as a PUT over it
 // does.
 func resize2793(t *testing.T, f *fakeBuckets, key string, size int64) {

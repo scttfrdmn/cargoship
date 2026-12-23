@@ -1091,8 +1091,10 @@ type cleanedCounts map[string]cost.ListedUpload
 // x/y's entry for it, which moved them there, and restarted an IA class's
 // minimum. Held, nothing of the upload is adopted, grown or cut at x//y on
 // that run, and a run that finds the root unchanged decides where the files
-// are counted, as any run does. warn, when it isn't nil, says which upload
-// was held, and why.
+// are counted, as any run does. Where none is open at x/y, it is held in
+// x/y's listing instead (round 2), and x//y's counts the files: whole, x/y's
+// reported them as data no open entry stands for, which those at x//y do.
+// warn, when it isn't nil, says which upload was held, and why.
 //
 // An entry already placed at x/y, by a run that listed it alone, is the one
 // exception (#2457): with them left out there, it found none of its upload
@@ -1172,8 +1174,9 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 // can't count its data, or holds a balance's chunks of it), where either
 // holds less than was counted, or where proven is false: the two listings
 // aren't proven to have found the same objects in the upload's root there
-// (#2793). Then, where an entry of the upload is open there, it holds the
-// upload in l (holdUnproven), which warn, when it isn't nil, says.
+// (#2793). Then it holds the upload in l where an entry of it is open
+// there, and else in there (holdUnproven), which warn, when it isn't nil,
+// says.
 func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.ListedUpload, proven bool, open openSizes,
 	filesAt func(location, upload string) string, warn io.Writer) {
 	u, ok := there.Uploads[id]
@@ -1182,9 +1185,13 @@ func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.Listed
 	}
 	_, placed := open[there.Location][id]
 	if !proven {
+		// The #2858 review, round 2: where no entry of it is open there, it
+		// is held there instead, and l counts the files.
+		held, at := there, l.Location
 		if placed {
-			holdUnproven(l, there.Location, id, warn)
+			held, at = l, there.Location
 		}
+		holdUnproven(held, there.Location, l.Location, at, id, warn)
 		return
 	}
 	rest, ok := withoutCounted(u.Data, counted.Data)
@@ -1211,30 +1218,32 @@ func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.Listed
 	}
 }
 
-// holdUnproven holds upload id in l, the listing of a prefix path.Join
-// changes, for the run (the #2858 review): its root at there, the location
-// of the prefix cleaned, where an entry of it is open, changed between the
-// run's listings of the two (#2793), so which of its files there the
-// upload's entries in l stand for can't be told. It counts none of the
-// upload's data, so none is adopted, grown or cut in l, and its entries in
-// l are left as they are (ReconcileManifestOnly); there's listing counts
-// the files, whole, which errs high until a run finds the root unchanged.
-// warn, when it isn't nil, says so.
-func holdUnproven(l cost.ReconcileListing, there, id string, warn io.Writer) {
+// holdUnproven holds upload id in held, for the run (the #2858 review): its
+// root at there, the location of the prefix cleaned, changed between the
+// run's listings of there and of from, a prefix path.Join cleans to it
+// (#2793), so which of its files there the upload's entries at either
+// stand for can't be told. held is one of the two listings, and at the
+// other, which counts the files: from's where an entry of the upload is
+// open at there, so that none is adopted or grown at from for them, which
+// the next run would move there, restarting an IA class's minimum; else
+// there's, so that none is adopted there for them while from's entries
+// count them (round 2). It counts none of the upload's data in held, so
+// none is adopted, grown or cut there, and its entries there are left as
+// they are (ReconcileManifestOnly). warn, when it isn't nil, says so.
+func holdUnproven(held cost.ReconcileListing, there, from, at, id string, warn io.Writer) {
 	bucket, cleaned, _ := cost.ParseLocation(there)
 	root := "s3://" + bucket + "/" + manifest.UploadKey(cleaned, id, "")
-	u := l.Uploads[id]
+	u := held.Uploads[id]
 	u.Data, u.Rebalance, u.Small, u.Within = nil, nil, nil, nil
 	u.Unmeasured = fmt.Sprintf("its root under the prefix cleaned, %q, changed between the run's listings of %q and of %q (an object "+
-		"stored, resized or moved to another class), and an entry of it at %q counts its files there, so which of them its entries "+
-		"here stand for can't be told: reconcile counts none of its data here on this run, and counts the files at %q", root, there,
-		l.Location, there, there)
-	l.Uploads[id] = u
+		"stored, resized or moved to another class), so which of its files there its entries stand for can't be told: reconcile "+
+		"counts none of its data here on this run, and counts the files at %q", root, there, from, at)
+	held.Uploads[id] = u
 	if warn != nil {
 		_, _ = fmt.Fprintf(warn, "warning: upload %q's root under the prefix cleaned, %q, changed between this run's listings of %q and "+
 			"of %q, so reconcile counts none of its data at %q on this run, adopts none there, and leaves any entry of it there "+
-			"unmeasured (manifest_only); its files are counted at %q, where an entry of it is open, which errs high until a run "+
-			"finds the root unchanged\n", id, root, there, l.Location, l.Location, there)
+			"unmeasured (manifest_only); its files are counted at %q, and a run that finds the root unchanged counts them once\n",
+			id, root, there, from, held.Location, at)
 	}
 }
 
