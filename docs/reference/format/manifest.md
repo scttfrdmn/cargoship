@@ -555,7 +555,7 @@ has no ancestors, but keeps its version's own `created_at`. After a writer's
 clock stepped back, that can be older than a change it merged, so a date
 between the two took the compaction, which holds the later change. Such a read
 counts a compaction from the later of `created_at` and `newest_created_at`.
-`created_at` itself is unchanged, so `dataset log` and every other reader show
+`created_at` itself is unchanged, so `dataset versions` and every other reader show
 the version's own time. The field is omitted when zero. A compaction stored
 without it (by a release before v0.55.0, which records no `compaction` at all)
 is counted from its `created_at`, as before, and a release before v0.55.0
