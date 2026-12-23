@@ -141,20 +141,31 @@ type heldEntry struct {
 // root a place keeps its case: on a source that records keeping case, X.txt
 // and x.txt are two files, and a prune drops the last copy of one the view
 // doesn't hold.
+//
+// #2828: a copy is of a file the view holds, too, when the merge keys it as
+// that file (mergeKeys), as the newest mention of the place replaces it.
+// The merge reads two spellings of each Windows root as one root, whatever
+// the newest version's root, and the view places the older one outside its
+// own root at its whole path: with v1 at C:\Data\Sub and v2 at C:\data\sub
+// storing x, and v3 at C:\other kept alone, the view holds v2's x, and v1's
+// copy, which it replaces, was named dropped.
 func (p *PrunePlan) keptCopies(chain []*Manifest, eff *Manifest, held map[heldEntry]bool, kept map[string]bool, at restoredAt) {
 	if len(chain) < 2 || !slices.ContainsFunc(chain, func(m *Manifest) bool { return at.reading(m) != at.reading(eff) }) {
 		return
 	}
-	// The places at which this view, not another kept one, holds a file.
-	places := make(map[string]bool, len(held))
+	// The places at which this view, not another kept one, holds a file,
+	// and the merge's keys of the files it holds.
+	key, _ := mergeKeys(chain)
+	places, keys := make(map[string]bool, len(held)), make(map[string]bool, len(held))
 	for h := range held {
 		places[at.of(eff, h.path)] = true
+		keys[key(h.depth, h.path)] = true
 	}
-	for _, m := range chain {
+	for d, m := range chain {
 		rd := at.reading(m)
 		for i := range m.Files {
 			e := &m.Files[i]
-			if e.S3Key == "" || !places[at.of(eff, e.Path)] {
+			if e.S3Key == "" || !places[at.of(eff, e.Path)] && !keys[key(d, e.Path)] {
 				continue
 			}
 			if own := rd.relative(e.Path); !kept[own] {

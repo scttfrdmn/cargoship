@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1363,14 +1364,13 @@ func CheckPathTypes(res *ValidationResult, m *Manifest) {
 
 // mergeKeys returns how MergeChain keys path p of chain[depth]: in slash
 // form (#1004), and, when that version is a Windows writer's whose root is
-// the newest version's but for case, with the root spelled as the newest
-// version spells it (#1826). NTFS and SMB compare names without case, and
-// GetFullPathName keeps the case the user typed, so `C:\Data` and `c:\data`
-// are one root, and `C:\Data\x` and `c:\data\x` one file, of which the
-// newest mention wins. The names under the root keep their case: two that
-// differ only in it can be two files, in a case-sensitive directory or a
-// POSIX restore of one. A path that isn't under its root as spelled, but
-// for case, keeps its spelling.
+// another version's but for case, with the root spelled as the newest
+// version of that root spells it (#1826, #2828). NTFS and SMB compare names
+// without case, and GetFullPathName keeps the case the user typed, so
+// `C:\Data` and `c:\data` are one root, and `C:\Data\x` and `c:\data\x` one
+// file, of which the newest mention wins. The names under the root keep
+// their case: two that differ only in it can be two files, in a
+// case-sensitive directory or a POSIX restore of one.
 //
 // #1982: every path under the root but for case, of every version of the
 // root, its tombstones too, and the newest version's. Only a version whose
@@ -1382,42 +1382,89 @@ func CheckPathTypes(res *ValidationResult, m *Manifest) {
 // the other spelling's copy beside a newer version's when its root was the
 // newest one's as spelled, one place from two versions.
 //
-// folds[depth] reports whether it respells chain[depth]'s paths, and is nil
-// when it respells none (#1982 review round 2): only such a version can hold
-// one place under two spellings (spellingsKept).
+// #2828: of each Windows root, whatever the newest version's root. Only the
+// newest version's was respelled, so under --allow-mixed-roots, once a
+// version uploaded from Linux was the newest, C:\Data and C:\data were two
+// roots: a tombstone of C:\data\a named no entry of C:\Data, and the deleted
+// file came back, while a view of those versions, whose newest is one of
+// them, read them as one root and dropped it. And a path outside its own
+// version's root, as a merged view holds its versions' entries, is spelled
+// as the deepest Windows root of the chain it is under but for case: a
+// view's root is its newest version's, and says nothing of the others'.
+// Any other path keeps its spelling. Roots nested in each other are two
+// roots, which a view can't tell apart (#2836).
+//
+// folds[depth] reports whether it may respell chain[depth]'s paths, and is
+// nil when it respells none (#1982 review round 2): only such a version can
+// hold one place under two spellings (spellingsKept).
 func mergeKeys(chain []*Manifest) (key func(depth int, p string) string, folds []bool) {
 	plain := func(_ int, p string) string { return filepath.ToSlash(p) }
-	if len(chain) < 2 || chain[0] == nil || chain[0].SourcePath == "" {
+	if len(chain) < 2 {
 		return plain, nil
 	}
 	roots := chainRootsOf(chain)
-	to := roots[0].key
-	if !roots[0].win {
-		return plain, nil // a macOS or Linux root keeps its case (rootOf.same)
-	}
 	// same holds of two keys that differ only in case when either is a
 	// Windows writer's, and then both are (chainRootsOf). Each rune of one is
 	// then of the width of the other's at that place (sameButCase), so the
 	// respelling below lines up byte for byte: a `\` it copies lands on a "/"
-	// of the newest root. A case pair of two widths is two roots.
-	folds = make([]bool, len(chain))
+	// of the root as spelled. A case pair of two widths is two roots.
+	to := make([]string, len(chain)) // each version's root as the newest version of it spells it
+	var spellings []string           // each Windows root once, so spelled
 	for d, r := range roots {
-		folds[d] = r.ok && r.same(roots[0])
-	}
-	n := len(to)
-	return func(depth int, p string) string {
-		if !folds[depth] || len(p) < n || len(p) > n && p[n] != '/' && p[n] != '\\' ||
-			spelledAs(p[:n], to) || !sameButCase(slashed(true, p[:n]), to) {
-			return filepath.ToSlash(p)
+		if !r.ok || !r.win {
+			continue // a macOS or Linux root keeps its case (rootOf.same)
 		}
-		b := []byte(to)
-		for i := range n {
-			if p[i] == '\\' {
-				b[i] = '\\' // the separator as the path spells it
+		to[d] = roots[slices.IndexFunc(roots, func(o rootOf) bool { return o.ok && o.same(r) })].key
+		if !slices.Contains(spellings, to[d]) {
+			spellings = append(spellings, to[d])
+		}
+	}
+	if spellings == nil {
+		return plain, nil
+	}
+	slices.SortStableFunc(spellings, func(a, b string) int { return cmp.Compare(len(b), len(a)) }) // the deepest first
+	folds = make([]bool, len(chain))
+	for d := range folds {
+		folds[d] = true
+	}
+	return func(depth int, p string) string {
+		if t := to[depth]; t != "" {
+			if k, ok := keyUnder(p, t); ok {
+				return k
 			}
 		}
-		return filepath.ToSlash(string(b) + p[n:])
+		if hasDrive(p) || uncSpelled(strings.ReplaceAll(p, `\`, "/")) {
+			for _, t := range spellings {
+				if k, ok := keyUnder(p, t); ok {
+					return k
+				}
+			}
+		}
+		return filepath.ToSlash(p)
 	}, folds
+}
+
+// keyUnder returns p's merge key when p is under to, a Windows root key,
+// but for case (mergeKeys): with to's spelling, or as it is when it is so
+// spelled already (spelledAs). It reports false when p isn't under to.
+func keyUnder(p, to string) (string, bool) {
+	n := len(to)
+	if len(p) < n || len(p) > n && p[n] != '/' && p[n] != '\\' {
+		return "", false
+	}
+	if spelledAs(p[:n], to) { // the common case, before slashed allocates
+		return filepath.ToSlash(p), true
+	}
+	if !sameButCase(slashed(true, p[:n]), to) {
+		return "", false
+	}
+	b := []byte(to)
+	for i := range n {
+		if p[i] == '\\' {
+			b[i] = '\\' // the separator as the path spells it
+		}
+	}
+	return filepath.ToSlash(string(b) + p[n:]), true
 }
 
 // spelledAs reports whether root, a path's first len(to) bytes, is to, a

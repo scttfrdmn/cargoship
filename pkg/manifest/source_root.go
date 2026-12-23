@@ -400,11 +400,40 @@ func windowsVersion(m *Manifest) bool {
 	return false
 }
 
+// windowsRootOf reports whether m's root is a Windows writer's, whose case
+// names no other directory (#1826): windowsVersion, judged by the root and
+// the stored paths under it. #2828: a merged view under --allow-mixed-roots,
+// as a prune compacts it and a fleet writer's cache saves it, holds its
+// versions' entries outside its own root, and one of a Windows writer's,
+// C:\Data\a, made the view's Linux root /data a Windows one
+// (windowsVersion), and so /Data, the same but for case, one root with it
+// (chainRootsOf): the merge over the view keyed /data/x as /Data/x, a newer
+// version's, and dropped it, and a prune named no drop. A root of "." or
+// none is judged by the whole version, as readingOf judges it.
+func windowsRootOf(m *Manifest) bool {
+	if windowsRoot(m.SourcePath) || uncRoot(m.SourcePath, m.Files) {
+		return true
+	}
+	rd := readingOf(m.SourcePath, m.Files)
+	whole := m.SourcePath == "" || m.SourcePath == "."
+	root := cleanSlash(true, m.SourcePath)
+	for i := range m.Files {
+		f := &m.Files[i]
+		if f.S3Key == "" || !rd.windowsFile(f.Path) {
+			continue
+		}
+		if p := cleanSlash(true, f.Path); whole || underRoot(root, p) || underFoldedRoot(root, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // rootOf is a version's source root as the root rule compares it.
 type rootOf struct {
 	ok  bool   // the version records a root
 	key string // rootKey
-	// win is whether the root is a Windows writer's (windowsVersion), so
+	// win is whether the root is a Windows writer's (windowsRootOf), so
 	// that a root the same but for case is the same root (#1826).
 	win bool
 }
@@ -442,7 +471,7 @@ func sameButCase(a, b string) bool {
 
 // chainRootsOf returns the root of each version of chain, as MixedSourceRoots
 // and MergeChain compare them. A version's files say whether its root is a
-// UNC one (uncRoot) and a Windows writer's (windowsVersion), and they say it
+// UNC one (uncRoot) and a Windows writer's (windowsRootOf), and they say it
 // of each version whose root is spelled the same but for case, so that one
 // that records no file, as a deletion-only version, agrees.
 func chainRootsOf(chain []*Manifest) []rootOf {
@@ -464,7 +493,7 @@ func chainRootsOf(chain []*Manifest) []rootOf {
 			continue
 		}
 		u := fold(unc, rootKey(m.SourcePath, true))
-		roots[i] = rootOf{ok: true, key: rootKey(m.SourcePath, u), win: u || windowsVersion(m)}
+		roots[i] = rootOf{ok: true, key: rootKey(m.SourcePath, u), win: u || windowsRootOf(m)}
 		if roots[i].win && !slices.Contains(win, roots[i].key) {
 			win = append(win, roots[i].key)
 		}
