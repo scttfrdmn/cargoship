@@ -101,12 +101,22 @@ func judgeOwnRoot(ctx context.Context, c s3.ListObjectsV2APIClient, read func(st
 		}
 		return
 	}
-	if len(keys) == 0 || copiedHere(id, keyOf, own, keys, read) {
+	if len(keys) == 0 {
+		return
+	}
+	held, err := notCopied(bucket, id, keyOf, own, keys, read)
+	if err != nil {
+		for _, f := range own { // #2778 review round 2, 3
+			f.ancestorErr = &cleanedRootUncheckedError{bucket: bucket, prefix: prefix, version: id, files: files, err: err}
+		}
+		return
+	}
+	if held == "" {
 		return
 	}
 	for _, f := range own {
 		f.ancestorErr = &cleanedRootHeldError{bucket: bucket, prefix: prefix, cleaned: cleaned, version: id,
-			files: files, manifest: keys[0]}
+			files: files, manifest: held}
 	}
 }
 
@@ -178,57 +188,103 @@ func markOwnCleanedRootsOfView(ctx context.Context, c s3.ListObjectsV2APIClient,
 	}
 }
 
-// copiedHere reports whether each manifest object of keys, in the root of
-// m's own files under the prefix as path.Join cleaned it, records m's upload
-// ID and names each of own, those files, read from readPrefix, at the key m
-// reads it at, with its size and checksum (#2778 review, 1). It reads each
-// with read, and reports false when read is nil or fails, as for a partial
-// or encrypted manifest, whose files it can't compare.
-func copiedHere(id string, keyOf func(*FileEntry) string, own []*FileEntry, keys []string,
-	read func(string) (*Manifest, error)) bool {
+// notCopied returns the key of the first manifest object of keys, in the
+// root of upload id's own files under the prefix as path.Join cleaned it,
+// in bucket, that isn't a copy of the version's (copiedHere, #2778 review,
+// 1): one that records another upload ID or doesn't name each of own, those
+// files, as the version reads them (keyOf), or one it can't compare, a
+// partial or encrypted one, or one that doesn't decode (errUncompared). ""
+// when each is a copy. It reads each with read; a nil read compares none,
+// and refuses by the first.
+//
+// #2778 review round 2, 3: any failure of that read refused the files for
+// good, "No flag makes cargoship read them", a 503, a timeout or a
+// cancelled read alike. A manifest gone since the listing is none. One S3
+// refuses the read of can't be told of, as a tree it refuses the listing of
+// can't, and is passed over: unless another refuses them, the files are
+// read as v0.54.0 read them. Any other failure is the read's error.
+func notCopied(bucket, id string, keyOf func(*FileEntry) string, own []*FileEntry, keys []string,
+	read func(string) (*Manifest, error)) (string, error) {
 	if read == nil {
-		return false
+		return keys[0], nil
 	}
 	for _, key := range keys {
+		if name := path.Base(key); name != ManifestFileNameGZ && name != ManifestFileName {
+			return key, nil // a partial or encrypted one, whose files it can't compare
+		}
 		h, err := read(key)
-		if err != nil || h == nil || h.UploadID != id {
+		switch {
+		case err == nil:
+		case errors.Is(err, errUncompared):
+			return key, nil
+		case isNotFound(err), isAccessDenied(err):
+			continue
+		default:
+			return "", fmt.Errorf("read s3://%s/%s: %w", bucket, key, err)
+		}
+		if !copiedHere(h, key, id, keyOf, own) {
+			return key, nil
+		}
+	}
+	return "", nil
+}
+
+// copiedHere reports whether h, the manifest object at key in the root of
+// upload id's own files under the prefix as path.Join cleaned it, records
+// that upload ID and names each of own, those files, at the key the version
+// reads it at (keyOf), with its size and checksum (#2778 review, 1), as a
+// copy of the tree from x//y to x/y stores one.
+func copiedHere(h *Manifest, key, id string, keyOf func(*FileEntry) string, own []*FileEntry) bool {
+	if h == nil || h.UploadID != id {
+		return false
+	}
+	tree := strings.TrimSuffix(key, path.Base(key))
+	tree = strings.TrimSuffix(strings.TrimSuffix(tree, id+"/"), uploadsDir)
+	hk := NewObjectKeys(h, strings.TrimRight(tree, "/"))
+	named := map[string][]*FileEntry{}
+	for i := range h.Files {
+		if f := &h.Files[i]; f.S3Key != "" {
+			named[hk.Key(f.S3Key)] = append(named[hk.Key(f.S3Key)], f)
+		}
+	}
+	for _, f := range own {
+		if !slices.ContainsFunc(named[keyOf(f)], func(g *FileEntry) bool {
+			return g.Size == f.Size && g.Checksum == f.Checksum
+		}) {
 			return false
-		}
-		tree := strings.TrimSuffix(key, path.Base(key))
-		tree = strings.TrimSuffix(strings.TrimSuffix(tree, id+"/"), uploadsDir)
-		hk := NewObjectKeys(h, strings.TrimRight(tree, "/"))
-		named := map[string][]*FileEntry{}
-		for i := range h.Files {
-			if f := &h.Files[i]; f.S3Key != "" {
-				named[hk.Key(f.S3Key)] = append(named[hk.Key(f.S3Key)], f)
-			}
-		}
-		for _, f := range own {
-			if !slices.ContainsFunc(named[keyOf(f)], func(g *FileEntry) bool {
-				return g.Size == f.Size && g.Checksum == f.Checksum
-			}) {
-				return false
-			}
 		}
 	}
 	return true
 }
 
+// errUncompared is the error of a manifest object notCopied can't compare
+// with a version: one that isn't a final plaintext manifest, or that
+// doesn't decode. Such a manifest isn't a copy of the version's, and
+// refuses its files.
+var errUncompared = errors.New("not a manifest it can compare")
+
 // readManifestObject reads the plaintext manifest object at key in bucket,
-// a final one, compressed or not, for copiedHere. Any other is an error.
+// a final one, compressed or not, for notCopied. Any other, and one that
+// doesn't decode, is errUncompared; a failure of the GET is S3's error.
 func readManifestObject(ctx context.Context, c *s3.Client, bucket, key string) (*Manifest, error) {
 	name := path.Base(key)
 	if name != ManifestFileNameGZ && name != ManifestFileName {
-		return nil, fmt.Errorf("s3://%s/%s isn't a final plaintext manifest", bucket, key)
+		return nil, fmt.Errorf("s3://%s/%s isn't a final plaintext manifest: %w", bucket, key, errUncompared)
 	}
 	data, _, _, err := downloadS3ObjectStored(ctx, c, bucket, key)
 	if err != nil {
 		return nil, err
 	}
+	var m *Manifest
 	if name == ManifestFileName {
-		return FromJSON(data)
+		m, err = FromJSON(data)
+	} else {
+		m, err = FromJSONCompressed(data)
 	}
-	return FromJSONCompressed(data)
+	if err != nil {
+		return nil, fmt.Errorf("s3://%s/%s: %w: %w", bucket, key, errUncompared, err)
+	}
+	return m, nil
 }
 
 // ownRootThreshold is how many upload IDs under one prefix as path.Join
@@ -451,8 +507,10 @@ func (e *cleanedRootHeldError) Error() string {
 // cleanedRootUncheckedError is why a read doesn't read a file a direct
 // upload before #2052 stored for the version's own upload under its prefix
 // as path.Join cleaned it, in root files (markOwnCleanedRoots, #2778 review,
-// 3): the listing that checks whether an upload's manifest is stored there
-// failed with err, other than by S3's refusal.
+// 3): the listing that checks whether an upload's manifest is stored there,
+// or, since round 2, 3, the read of one stored there that tells whether it
+// is a copy of the version's (notCopied), failed with err, other than by
+// S3's refusal.
 type cleanedRootUncheckedError struct {
 	bucket, prefix string
 	version, files string
@@ -461,16 +519,16 @@ type cleanedRootUncheckedError struct {
 
 func (e *cleanedRootUncheckedError) Error() string {
 	return fmt.Sprintf("can't read the files of upload %s under s3://%s/%s, where a direct upload before v0.52.0 to "+
-		"s3://%s/%s stored them: can't tell whether an upload's manifest is stored there, which would make them that "+
-		"upload's: %v. Run it again once S3 answers the listing (#2738)", e.version, e.bucket, e.files, e.bucket, e.prefix, e.err)
+		"s3://%s/%s stored them: can't tell whether an upload's manifest stored there makes them that upload's: %v. "+
+		"Run it again once S3 answers (#2738)", e.version, e.bucket, e.files, e.bucket, e.prefix, e.err)
 }
 
 func (e *cleanedRootUncheckedError) Unwrap() error { return e.err }
 
 // IsCleanedRootUnchecked reports whether err, an ObjectKeys.CompactedRootErr,
 // refuses a version's own file because the listing that checks its root
-// under the prefix as path.Join cleaned it failed (cleanedRootUncheckedError,
-// #2778 review, 3).
+// under the prefix as path.Join cleaned it, or the read of a manifest there,
+// failed (cleanedRootUncheckedError, #2778 review, 3).
 func IsCleanedRootUnchecked(err error) bool {
 	var unchecked *cleanedRootUncheckedError
 	return errors.As(err, &unchecked)

@@ -224,7 +224,10 @@ that claims its ID doesn't own them. A manifest there that records the same
 upload ID and names each of those files at the same key, size and SHA-256, as a
 copy of the dataset's tree from `x//y` to `x/y` with an S3 client stores one,
 describes exactly what the version reads, and refuses nothing. An encrypted or
-partial one can't be compared, and refuses. Restore, browse, `verify --deep`, download,
+partial one can't be compared, and refuses, as does one that doesn't decode. One
+deleted since the listing is none, and one S3 refuses the read of is passed over,
+as a listing S3 refuses is. Any other failure of that read, such as a `503`,
+refuses them, naming it, until S3 answers, and `delete` deletes nothing. Restore, browse, `verify --deep`, download,
 `restore jobs download` and shell's `get` and `cat` refuse them before they read
 anything, naming that manifest, and no flag makes cargoship read them from that
 version. `delete` leaves them where they are stored and says so; it said they
