@@ -181,18 +181,9 @@ and at the ETag the listing shows if the manifest records one. The scuttle judge
 costs no transfer, and an object in GLACIER or one you may not read is judged as any
 other. Someone who may only store objects under `p` can't give that evidence. Anyone
 who may also list the objects, HEAD or GET them (either answers an object's size), or
-who knows their sizes some other way, can give it, leaving the ETag out. Since v0.55.0
-that clears the root only where the budget store shows the objects aren't the upload's
-([#2755](https://github.com/scttfrdmn/cargoship/issues/2755)): where the upload's open
-entries, at its prefix or at none, count more of it than is stored under its roots
-under the prefix, in objects, or in bytes where each counts stored bytes, what they
-count beyond may be the objects there, and the root is held. The root is held too where
-the budget store can't be read, or the listing of those roots fails. What the entries count no one
-who may only store objects can change. Before, such a manifest cleared the root, and the
-scuttle deleted the upload's manifest and closed its entry, which left its objects
-billed with nothing naming them, though it deleted none of them. With no budget store,
-or no open entry of the upload, nothing records what is the upload's, and such a
-manifest still clears the root. For such a
+who knows their sizes some other way, can give it, leaving the ETag out, and so clear
+the root: that leaves the upload's objects billed with nothing naming them, but deletes
+none of them. For such a
 root, the refusal names each object it holds and why: the manifest doesn't name it,
 records another size or ETag, or records no size of a chunk. It gives no command
 that deletes anything there. A scuttle of the root would delete the other upload's

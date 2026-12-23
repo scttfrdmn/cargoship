@@ -4771,41 +4771,6 @@ func (e *AccrualEntry) StandsForUpload() bool {
 	return open && e.Origin != AccrualCarried
 }
 
-// UploadOpenSize is what the open entries of upload id that stand for its
-// data (StandsForUpload), every project's, recorded at one of locations or
-// at none, count, summed, and whether any is open (ok). measured is whether
-// each counts stored bytes, as a listing measures them; one priced on its
-// raw size counts bytes S3 doesn't store. A location that isn't one is
-// passed over. It is what a scuttle compares what is stored of the upload
-// with, before it takes objects in the upload's rooted root for another
-// upload's (#2755): what the ledger records, no one who may only store
-// objects can change.
-func (m *Manager) UploadOpenSize(id string, locations ...string) (size ListedClass, measured, ok bool) {
-	want := map[string]bool{}
-	for _, location := range locations {
-		if key, err := canonicalLocation(location); err == nil && key != "" {
-			want[key] = true
-		}
-	}
-	measured = true
-	l := m.AccrualLedger()
-	for _, i := range l.live() {
-		e := &l.Entries[i]
-		if e.UploadID != id || !e.StandsForUpload() {
-			continue
-		}
-		if e.Location != "" {
-			if key, err := canonicalLocation(e.Location); err != nil || !want[key] {
-				continue
-			}
-		}
-		bytes, objects, _ := e.openSize()
-		size.Bytes, size.Objects = size.Bytes+bytes, size.Objects+objects
-		measured, ok = measured && e.measured(), true
-	}
-	return size, measured && ok, ok
-}
-
 // ReconcileOpenSizes is, by upload, what the open entries recorded at
 // location, every project's, count there, summed by the class S3 lists
 // their data in (#2480): what a listing there that agrees with them holds.
