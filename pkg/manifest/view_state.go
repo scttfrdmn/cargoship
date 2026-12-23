@@ -49,8 +49,12 @@ type viewState struct {
 // under the prefix as typed, where nothing is stored, for as long as a
 // fleet writer kept merging its cycles over it. UnmarshalViewState refuses
 // a state of another version (round 4), so the cache's entry isn't trusted
-// and the view is read from S3 again: one of a later version as one that
-// needs a newer cargoship (ErrNeedsNewerCargoship). Round 5: a binding
+// and the view is read from S3 again, one of a later version too (#2848):
+// it was refused as one that needs a newer cargoship
+// (ErrNeedsNewerCargoship), which the cache took for an entry this build
+// can't read, though a state is the cache's and no format of the
+// manifest's, so after a downgrade a write-only writer's every cycle
+// failed. Round 5: a binding
 // carries the upload and format of the version that recorded it (dup_of),
 // and one without is refused, so a state of a build before that, which no
 // release wrote, is read from S3 again too. 3 since #2798: a state keeps
@@ -229,9 +233,9 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 		return fmt.Errorf("manifest: view state: %w", err)
 	}
 	switch {
-	case s.Version > viewStateVersion:
-		return fmt.Errorf("manifest: view state: version %d, newer than this build's %d: %w", s.Version,
-			viewStateVersion, ErrNeedsNewerCargoship)
+	case s.Version > viewStateVersion: // #2848: no ErrNeedsNewerCargoship, as the manifest this build reads
+		return fmt.Errorf("manifest: view state: version %d, of a build after this one's %d: read the view "+
+			"from its versions again", s.Version, viewStateVersion)
 	case s.Version < viewStateVersion:
 		return fmt.Errorf("manifest: view state: version %d, of a build before this one's %d, which kept no "+
 			"duplicate's binding: read the view from its versions again", s.Version, viewStateVersion)

@@ -700,12 +700,17 @@ func (r *deletionRecord) listCleaned(ctx context.Context, errW io.Writer, object
 					// is named by its manifest alone, which the deletion
 					// removes. #2136: reconcile holds the entries while
 					// that root holds objects, or S3 denies listing it
-					// (holdCleanedRoots).
+					// (holdCleanedRoots). #2782 review, round 3: a root
+					// bound whole may hold another upload's objects.
+					remove := "remove it"
+					if r.cleaned[u].whole && r.reason == cost.CloseDelete {
+						remove = "it may be another upload's"
+					}
 					_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: listing its root under the prefix cleaned, "+
 						"where a direct upload before v0.52.0 stored its files, failed: %v. Its entries stay open. What is left of it there, "+
-						"which no manifest names once the upload's is deleted, stays billed: remove it. `cargoship budget reconcile --apply` "+
+						"which no manifest names once the upload's is deleted, stays billed: %s. `cargoship budget reconcile --apply` "+
 						"keeps the entries open while that root holds objects, or S3 denies listing it, and closes them once nothing of the "+
-						"upload is stored there or under its location.\n", u.id, err)
+						"upload is stored there or under its location.\n", u.id, err, remove)
 				}
 			}
 			continue
@@ -760,6 +765,15 @@ func compareUploadAt(a, b uploadAt) int {
 // keys it listed before it asks to confirm took an object stored there
 // after it for none of the upload's, and closed the entry without it while
 // it stays billed.
+//
+// A delete binds its upload's root there both ways (wholeCleanedRoot,
+// #2688) where the upload may have stored there (cleanedLeft.bound, the
+// #2782 review, round 4), as no manifest there, read by name or read and
+// judged, is proof of whose they are (round 2), and what the manifest it
+// read records there is no bound on what is there (round 3). Its record's
+// listing before the deletion holds that root too (listCleaned), so files
+// are each key under root either listing found, one the delete takes there
+// among them, with swept "" and no copies.
 type cleanedFiles struct {
 	root   string
 	at     uploadAt
@@ -836,9 +850,12 @@ func listBeforeSweep(ctx context.Context, errW io.Writer, client s3.ListObjectsV
 }
 
 // wholeCleanedFiles is cleaned, with the files of each upload bound whole
-// (cleanedFiles.whole) every key of keys, those of the record's listing
-// after the deletion, under its root, so that each reader of the files
-// sees them. The #2804 review, round 3: a key under two such roots, one
+// (cleanedFiles.whole) every key of keys, those of the record's listings,
+// under its root, so that each reader of the files sees them. A sweep's
+// listing before the deletion holds none there, as the roots it binds
+// aren't under its prefix (listBeforeSweep); a delete's holds what it
+// lists there (listCleaned), so a key it takes there is the upload's (the
+// #2782 review, round 3). The #2804 review, round 3: a key under two such roots, one
 // nested in the other's or one both share, is a file of both uploads
 // (uploadOwners.withCleaned). Round 2, finding 2: each key is looked at
 // once, its roots found by its own prefixes that end in "/", where each
@@ -873,6 +890,19 @@ func wholeCleanedFiles(cleaned map[uploadAt]cleanedFiles, keys iter.Seq[string])
 	return out
 }
 
+// keysOfListings is the keys of each of ls, in turn.
+func keysOfListings(ls ...map[string]listedObject) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, l := range ls {
+			for k := range l {
+				if !yield(k) {
+					return
+				}
+			}
+		}
+	}
+}
+
 // warnUnrecordedDeletion says on errW that a deletion isn't recorded in the
 // budget store, and why.
 func warnUnrecordedDeletion(errW io.Writer, err error) {
@@ -904,8 +934,17 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 		done[k] = true
 	}
 	tracked := uploadsWithOpenEntries(mgr.AccrualLedger())
-	r.listOutside(ctx, errW, after, tracked)                   // #2216
-	r.cleaned = wholeCleanedFiles(r.cleaned, maps.Keys(after)) // the #2804 review, round 3
+	r.listOutside(ctx, errW, after, tracked) // #2216
+	// The #2804 review, round 3; #2782. Round 5, 3: a delete's listing
+	// before the deletion counts too, as it lists the root it binds whole
+	// (listCleaned). A sweep's is its prefix's, and the roots it binds whole
+	// are outside it (cleanedRootsKept), so its record counts what its
+	// listing after finds there, as before #2782.
+	listed := keysOfListings(after)
+	if r.reason == cost.CloseDelete {
+		listed = keysOfListings(r.before, after)
+	}
+	r.cleaned = wholeCleanedFiles(r.cleaned, listed)
 	owners := newUploadOwners(tracked, r.before, after).withLocated(locatedOpenEntries(mgr.AccrualLedger(), r.bucket))
 	kept := r.sweptKept(ctx, after, owners, tracked) // #2163
 	owners = owners.withCleaned(kept.cleaned).withRooted(r.rooted)

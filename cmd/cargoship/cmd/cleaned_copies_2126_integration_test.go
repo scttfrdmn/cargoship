@@ -97,8 +97,8 @@ func (e *uploadEmulator) cleanedCopies2126(t *testing.T, parent, id string) (cop
 // the upload, so it deletes each copy of one there too, under #2088 review
 // H1's binding: not when an upload's manifest is stored in a root it is in.
 // A copy in an upload root below the upload's (#2125 review B1′) is kept and
-// named; an object there that is a copy of none of the upload's files is no
-// concern of the delete.
+// named; an object there that is a copy of none of the upload's files isn't
+// deleted, and is named as left there (the #2782 review, round 3).
 func TestDelete_RemovesTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testing.T) {
 	for i, tc := range []struct {
 		name     string
@@ -137,7 +137,7 @@ func TestDelete_RemovesTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testing.
 				assert.Contains(t, out, "to be deleted with it\n", "the dry run says the copies are to go")
 			}
 			assert.Contains(t, out, "s3://"+e.bucket+"/"+kept[0], "and the copy it keeps")
-			assert.NotContains(t, out, kept[1], "and nothing that is no copy")
+			assert.Contains(t, out, "     - s3://"+e.bucket+"/"+kept[1]+"\n", "and what it leaves there that is no copy (#2782 review, round 3)")
 
 			out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 			require.NoError(t, err, out)
@@ -332,7 +332,11 @@ func TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testin
 // Here none ran, and nothing booked it, so the close records the deletion
 // short by its size, deleted being what is open less what is left
 // (AccrualEntry.deletedOf), and a reconcile books the rest once it is gone,
-// which errs high (#2163 review, N2).
+// which errs high (#2163 review, N2). #2782 review, round 3: the record
+// counts that root whole, and delete names what it leaves there as Not
+// deleted. Round 5, 2: gone.txt alone. The nested copy it keeps is named
+// once, where it says it keeps it, and was listed again as Not deleted,
+// with another reason, and counted there twice.
 func TestDelete_KeepsTheEntryOpenOnTheCopyItKeeps(t *testing.T) {
 	e := newUploadEmulator(t)
 	e.versioned2126(t)
@@ -356,9 +360,12 @@ func TestDelete_KeepsTheEntryOpenOnTheCopyItKeeps(t *testing.T) {
 	assert.False(t, c.Whole, "the copy it keeps is still stored")
 	assert.Equal(t, []int64{int64(len(files2126["wp/uploads/2024/c.txt"]) + len("cargoship-test 2126 gone\n")), 2},
 		[]int64{c.RemainingBytes, c.RemainingObjects}, "what is left is the nested copy, and gone.txt (#2163)")
-	assert.Contains(t, out, fmt.Sprintf("Budget store: upload %q's entry stays open on 1 object", id),
-		"the record names gone.txt alone: delete names the nested copy it keeps")
-	assert.Contains(t, out, "     - s3://"+e.bucket+"/"+kept[1]+"\n", "the record names gone.txt")
+	assert.Contains(t, out, fmt.Sprintf("Not deleted:      1 object(s) under s3://%s/%s/j/uploads/%s/", e.bucket, parent, id),
+		"delete names what the entry stays open on that it says nothing else of")
+	assert.Contains(t, out, "     - s3://"+e.bucket+"/"+kept[1]+"\n", "delete names gone.txt")
+	assert.Equal(t, 2, strings.Count(out, "     - s3://"+e.bucket+"/"+kept[0]+"\n"),
+		"the nested copy is named once in each summary, the one before the prompt and the one after, as Kept")
+	assert.Contains(t, out, "Kept:             1 copy of the files there, each in an upload root below this upload's")
 	assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
 }
 

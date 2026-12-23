@@ -308,7 +308,9 @@ func TestExtract_SymlinksAndDirectoriesCountWhatTheyTake(t *testing.T) {
 // millions of empty entries, a few KiB of zstd, extracted unbounded, until
 // the metadata they take filled the disk. With BlockSize set and no
 // MaxEntries, every entry the extraction creates counts at least a block.
-// Where MaxEntries bounds the entries, they count what they take.
+// Where MaxEntries bounds the entries, they count what they take, but a hard
+// link, which creates no inode for MaxEntries to count, counts a block
+// anyway (#2785).
 func TestExtract_WithNoEntryLimitEachEntryCountsABlock(t *testing.T) {
 	const mib = 1 << 20
 	links := []entry2736{{name: "a.bin", size: 1}}
@@ -332,7 +334,7 @@ func TestExtract_WithNoEntryLimitEachEntryCountsABlock(t *testing.T) {
 		// to be a fixed table, both bound them.
 		{"300 empty files past 1 MiB with EntryBlocks", files2743("", 300, 0), 1000, true, true},
 		{"300 hard links past 1 MiB", links, 0, false, true},
-		{"300 hard links where MaxEntries bounds them", links, 1000, false, false},
+		{"300 hard links past 1 MiB where MaxEntries bounds the inodes", links, 1000, false, true},
 		{"300 hard links past 1 MiB with EntryBlocks", links, 1000, true, true},
 		{"an empty file rewritten 300 times", same, 0, false, replacedOverLimit2743() != nil},
 	} {

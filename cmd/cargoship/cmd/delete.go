@@ -739,6 +739,17 @@ Examples:
 			}
 			objectKeys := append(append(append([]string(nil), dataKeys...), unlisted...), manifestKeys...)
 			storedSize := present.total(objectKeys)
+			// #2688: and what the upload's root under the prefix cleaned
+			// holds that it doesn't take, which is said, and kept. #2782
+			// review, round 2: listed once the keys the delete takes are
+			// final, so an object at one it looked at and kept is said.
+			// Round 3: on every path, whatever the manifest records there.
+			// It is only said: the budget store's record lists that root
+			// itself, and counts it whole (wholeCleanedRoot). Round 4: where
+			// the upload may have stored there, which the manifest read, its
+			// copies and this listing say (cleanedLeft.stored).
+			inCleaned := withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m)
+			strays := listCleanedLeft(ctx, s3Client, bucket, prefix, uploadID, objectKeys, inCleaned)
 
 			// #1891: and the files it takes out of its dataset. Nothing
 			// depends on a version that a later full version replaced, so the
@@ -834,6 +845,9 @@ Examples:
 			printCleanedFiles(os.Stdout, bucket, manifest.NewObjectKeys(m, prefix), dataKeys, leftovers, leftRoot) // #2568
 			fmt.Print(cleanedNotLooked)                                                                            // #2572 review, N3
 			printKeptUnderCleanedRoot(os.Stdout, bucket, keptCleaned, uploadID)
+			// #2688; the #2782 review, round 5, 2: what no other line names.
+			// Round 6, 2: keptCleaned among them, which the line above names.
+			strays.saidElsewhere(kept, keptLeft, keptPriors, keptRooted, keptCleaned).print(os.Stdout, bucket, prefix)
 			if n := len(open.stale); n > 0 {
 				fmt.Printf("   Incomplete:       %d multipart upload(s) under %s that received no part for over %s; "+
 					"aborted with it (S3 bills their parts until they are)\n", n, mpus.where(mpuKeys(open.stale)), orphanQuietPeriod)
@@ -1168,9 +1182,12 @@ Examples:
 			if roots := rooted.listed(); len(roots) > 0 {
 				rootedRoots = map[uploadAt]heldRooted{{prefix: prefix, id: uploadID}: {roots: roots, files: ownFileKeys(m, prefix)}}
 			}
+			strays = strays.leaving(objectKeys) // #2782 review, round 2: what the delete takes, as checked again
+			// #2688, the #2782 review, round 3: the upload's root under the
+			// prefix cleaned counted whole. Round 4: where the upload may have
+			// stored there, and as v0.54.0 recorded it otherwise.
 			rec := listBeforeDeletionRooted(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete,
-				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys,
-				withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m), rootedRoots)
+				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys, strays.bound(inCleaned, prefix, uploadID), rootedRoots)
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
 
@@ -1222,6 +1239,8 @@ Examples:
 			// didn't look at.
 			fmt.Print(unreadRooted)
 			fmt.Print(cleanedNotLooked) // #2572 review, N3
+			// #2688; the #2782 review, round 5, 2: what no other line names.
+			strays.saidElsewhere(kept, keptLeft, keptPriors, keptRooted).print(os.Stdout, bucket, prefix)
 			mpus.notListed(os.Stdout)
 			printKeptOpen(os.Stdout, bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
 			printKept(uploadID, kept, keptBy)
