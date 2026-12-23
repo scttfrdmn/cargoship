@@ -583,6 +583,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		unlisted bool
 		beside   *besideCleaned // of a prefix path.Join changes, when the run lists the prefix cleaned
 		keys     *listedKeys    // of a prefix another location the run lists cleans to (holdOwed)
+		sums     rootSums       // of the upload roots it and such another location both list (#2793)
 	}
 	results := make([]listedAt, len(locations))
 	listed := setOf(locations)
@@ -621,8 +622,12 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			return fmt.Errorf("list %q%s, so nothing was changed: %w", loc, why, err)
 		}
 		beside := besides[loc]
+		var sums *rootSummer
+		if beside != nil || keys[loc] != nil { // #2793
+			sums = newRootSummer()
+		}
 		uploads, nested, cleaned, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, located[bucket], unlistedAt[bucket],
-			beside, keys[loc], o.stderr)
+			beside, keys[loc], sums, o.stderr)
 		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
 			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), listed, uploads)
 		}
@@ -638,7 +643,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		}
 		dropUnmeasuredCounts(uploads, cleaned)
 		results[i] = listedAt{listing: &cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads,
-			Nested: attachNested(uploads, nested)}, counted: cleaned, beside: beside, keys: keys[loc]}
+			Nested: attachNested(uploads, nested)}, counted: cleaned, beside: beside, keys: keys[loc], sums: sums.done()}
 		if missing {
 			continue
 		}
@@ -670,6 +675,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	}
 	listings := make([]cost.ReconcileListing, 0, len(locations))
 	counted := make([]cleanedCounts, 0, len(locations))
+	sums := make([]rootSums, 0, len(locations))
 	var unlisted []string
 	for i, r := range results {
 		switch {
@@ -678,9 +684,10 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		case r.listing != nil:
 			listings = append(listings, *r.listing)
 			counted = append(counted, r.counted)
+			sums = append(sums, r.sums)
 		}
 	}
-	leaveCleanedCounted(listings, counted, open, start.FilesAt) // #2110, item 2
+	leaveCleanedCounted(listings, counted, sums, open, start.FilesAt) // #2110, item 2
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
 		Project: o.project, At: at, MinAge: o.minAge, Listings: listings, Given: given,
 		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted, MovedAt: movedAt,
@@ -808,11 +815,15 @@ func setOf(ss []string) map[string]bool {
 // holdOwed); it is nil when the run doesn't list it. keys, when the run
 // lists a prefix that path.Join changes to this one, notes the keys of what
 // it counts of each upload with an entry open at both (listedKeys); it is
-// nil when the run doesn't. missing is S3 answering that the bucket doesn't
-// exist; any other failure is an error, and so is a listing cut short
-// (listEveryObject).
+// nil when the run doesn't. sums, when the run lists both a prefix path.Join
+// changes and the prefix it cleans to, sums each upload root under the
+// prefix cleaned as the listing finds it (rootSums, #2793): the roots under
+// this prefix's uploads/ when path.Join leaves it as it is, and the roots
+// addCleanedFiles lists when it changes it; it is nil when the run doesn't.
+// missing is S3 answering that the bucket doesn't exist; any other failure
+// is an error, and so is a listing cut short (listEveryObject).
 func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucket, prefix string, located map[uploadAt]bool,
-	unlisted map[uploadAt]string, beside *besideCleaned, keys *listedKeys, warn io.Writer) (map[string]cost.ListedUpload,
+	unlisted map[uploadAt]string, beside *besideCleaned, keys *listedKeys, sums *rootSummer, warn io.Writer) (map[string]cost.ListedUpload,
 	map[string][]cost.ListedNested, cleanedCounts, bool, error) {
 	uploads, counts := map[string]cost.ListedUpload{}, cleanedCounts{}
 	cleaned := manifest.CleanedPrefix(prefix)
@@ -822,6 +833,9 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 	deniedNested := map[string][]cost.ListedNested{} // by the upload whose root they are under (#2753)
 	for li, lp := range manifest.UploadsPrefixes(prefix) {
 		missing, err := listEveryObject(ctx, c, bucket, lp, func(o s3types.Object) {
+			if li == 0 && cleaned == "" {
+				sums.addUnder(lp, o) // #2793: every object in a root, as addCleanedFiles lists it
+			}
 			id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
 			if !ok {
 				return
@@ -875,6 +889,9 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 		if missing || err != nil {
 			return nil, nil, nil, missing, err
 		}
+		if li == 0 {
+			sums.end()
+		}
 	}
 	// #2106 review, Low: a chunked upload, whose root holds a chunk, stores
 	// no file under the cleaned prefix, and its manifest can run to tens of
@@ -884,7 +901,7 @@ func listReconcileLocationCounting(ctx context.Context, c reconcileClient, bucke
 	// PutObject under the prefix had --apply book a direct upload's files
 	// under the prefix cleaned deleted, while they stay billed.
 	if len(manifests) > 0 { // under a prefix path.Join changes only
-		if missing, err := addCleanedFiles(ctx, c, bucket, prefix, cleaned, uploads, manifests, beside, counts, warn); missing || err != nil {
+		if missing, err := addCleanedFiles(ctx, c, bucket, prefix, cleaned, uploads, manifests, beside, counts, sums, warn); missing || err != nil {
 			return nil, nil, nil, missing, err
 		}
 	}
@@ -1057,6 +1074,16 @@ type cleanedCounts map[string]cost.ListedUpload
 // of a class than was counted, as one does when objects changed between
 // the two listings, is left as it is.
 //
+// #2793: so is one that didn't find in the upload's root there the objects
+// the other listing found, at the same sizes and in the same classes, as
+// sums prove (rootSums, by listing, as listings are). The two listings
+// aren't atomic, and the run lists x/y first: what was counted was taken
+// out of x/y's listing by class totals alone, so a file stored, resized or
+// moved to another class between them was taken out too, and the
+// upload's other objects there covered the difference. Its entry at x/y
+// was then cut below what is stored there, which errs low. Left whole, the
+// files are counted at both, which errs high, as before #2110.
+//
 // An entry already placed at x/y, by a run that listed it alone, is the one
 // exception (#2457): with them left out there, it found none of its upload
 // where it is recorded, and the report called it a replica stored under
@@ -1093,7 +1120,8 @@ type cleanedCounts map[string]cost.ListedUpload
 // the upload's manifest at x//y can't be read, keeps the decision while
 // such an entry is open, and moves no data (carryFilesAt, #2558 review).
 // open holds every location the run was to list, one S3 denied it too.
-func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts, open openSizes, filesAt func(location, upload string) string) {
+func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCounts, sums []rootSums, open openSizes,
+	filesAt func(location, upload string) string) {
 	at := make(map[string]int, len(listings))
 	for i, l := range listings {
 		at[l.Location] = i
@@ -1110,7 +1138,8 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 		there := cost.UploadLocation(bucket, cleaned)
 		if j, ok := at[there]; ok && !listings[j].BucketMissing {
 			for id, counted := range counts[i] {
-				leaveCounted(l, listings[j], id, counted, open, filesAt)
+				proven := sumsOf(sums, i).proves(sumsOf(sums, j), manifest.UploadKey(cleaned, id, ""))
+				leaveCounted(l, listings[j], id, counted, proven, open, filesAt)
 			}
 		}
 		// #2558 review, M1: the record's decision holds while an entry of
@@ -1130,12 +1159,14 @@ func leaveCleanedCounted(listings []cost.ReconcileListing, counts []cleanedCount
 // there, with l's listing saying so (FilesAt); counted twice; or counted at
 // l, taken out of there's listing. It leaves both listings as they are
 // where there's can't count the upload (it holds a final manifest of it,
-// can't count its data, or holds a balance's chunks of it), or where
-// either holds less than was counted.
-func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.ListedUpload, open openSizes,
+// can't count its data, or holds a balance's chunks of it), where either
+// holds less than was counted, or where proven is false: the two listings
+// aren't proven to have found the same objects in the upload's root there
+// (#2793).
+func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.ListedUpload, proven bool, open openSizes,
 	filesAt func(location, upload string) string) {
 	u, ok := there.Uploads[id]
-	if !ok || u.Manifest || u.Unmeasured != "" || len(u.Rebalance) > 0 {
+	if !ok || u.Manifest || u.Unmeasured != "" || len(u.Rebalance) > 0 || !proven {
 		return
 	}
 	rest, ok := withoutCounted(u.Data, counted.Data)
@@ -1161,6 +1192,14 @@ func leaveCounted(l, there cost.ReconcileListing, id string, counted cost.Listed
 		u.Data, u.Small, u.Within = rest, withoutCountedSmall(u.Small, counted.Small, rest), nil
 		there.Uploads[id] = u
 	}
+}
+
+// sumsOf is sums[i], nil when sums has none.
+func sumsOf(sums []rootSums, i int) rootSums {
+	if i < len(sums) {
+		return sums[i]
+	}
+	return nil
 }
 
 // carryFilesAt reports whether upload id's listing at location keeps the
@@ -1436,10 +1475,13 @@ func plaintextManifestRank(li int, name string) (rank int, ok bool) {
 //
 // #2110, item 2: it notes in counts, by upload, what it counted of each
 // there, by class, which leaveCleanedCounted takes out of a listing of the
-// prefix cleaned. None of a refused upload.
+// prefix cleaned. None of a refused upload. #2793: sums sums each root it
+// lists there, every object of it, which leaveCleanedCounted takes as proof
+// that that listing found the objects counted here, at the size and in the
+// class counted.
 func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cleaned string,
 	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, beside *besideCleaned, counts cleanedCounts,
-	warn io.Writer) (missing bool, err error) {
+	sums *rootSummer, warn io.Writer) (missing bool, err error) {
 	stored := manifest.NewStoredUploads(c, bucket)
 	refuse := func(why, id string) { holdCleaned(uploads, id, cleaned, why, warn) }
 	for _, id := range slices.Sorted(maps.Keys(manifests)) {
@@ -1516,6 +1558,7 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 		kept := sweptKept{stored: stored, root: manifest.CleanedFilesRoot(prefix, id), copies: copies,
 			besideCounted: beside != nil && beside.open[id]}
 		count := func(o s3types.Object) {
+			sums.add(root, o)
 			if files[aws.ToString(o.Key)] || kept.counts(ctx, o) {
 				addListedData(&u, o)
 				noteListed(&u, o)
@@ -1526,6 +1569,7 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			count(o)
 		}
 		missing, err := pages.rest(ctx, count)
+		sums.end()
 		switch {
 		case isAccessDenied(err):
 			refuse(deniedRoot(err), id)

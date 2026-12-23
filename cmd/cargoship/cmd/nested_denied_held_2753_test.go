@@ -129,7 +129,7 @@ func TestListReconcileLocation_ADeniedNestedUploadsObjectsKeepTheirIdentity(t *t
 			}
 			unlisted := map[uploadAt]string{{prefix: manifest.NormalizePrefix(nested2687), id: inner2687}: location}
 
-			uploads, nested, _, missing, err := listReconcileLocationCounting(context.Background(), f, "b", "nest", nil, unlisted, nil, nil, nil)
+			uploads, nested, _, missing, err := listReconcileLocationCounting(context.Background(), f, "b", "nest", nil, unlisted, nil, nil, nil, nil)
 			require.NoError(t, err)
 			require.False(t, missing)
 			assert.Empty(t, uploads[outer2687].Unmeasured, "A isn't left unmeasured there (#2753)")

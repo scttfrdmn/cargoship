@@ -20,7 +20,7 @@ import (
 // for the tests of a listing, which judge what it found; the run takes the
 // counts too (#2442 review, Nit 4).
 func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (map[string]cost.ListedUpload, bool, error) {
-	uploads, _, _, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, nil, nil, nil, nil, warn)
+	uploads, _, _, missing, err := listReconcileLocationCounting(ctx, c, bucket, prefix, nil, nil, nil, nil, nil, warn)
 	return uploads, missing, err
 }
 
@@ -226,7 +226,7 @@ func TestLeaveCleanedCounted(t *testing.T) {
 			if tc.counts != nil {
 				counts = tc.counts
 			}
-			leaveCleanedCounted(listings, []cleanedCounts{counts, nil}, nil, nil)
+			leaveCleanedCounted(listings, []cleanedCounts{counts, nil}, sameRoots2793(2, "V"), nil, nil)
 			got, held := listings[1].Uploads["V"]
 			if tc.want == nil {
 				assert.False(t, held, "V is left out of x/y's listing: %+v", got)
@@ -267,7 +267,7 @@ func TestLeaveCleanedCounted(t *testing.T) {
 				{Location: "s3://b/x//y", Uploads: map[string]cost.ListedUpload{"V": {Manifest: true}}},
 				{Location: tc.location, Uploads: map[string]cost.ListedUpload{"V": tc.at}},
 			}
-			leaveCleanedCounted(listings, []cleanedCounts{counted, nil}, nil, nil)
+			leaveCleanedCounted(listings, []cleanedCounts{counted, nil}, sameRoots2793(2, "V"), nil, nil)
 			assert.Equal(t, tc.at, listings[1].Uploads["V"])
 		})
 	}
@@ -318,6 +318,7 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 			storeManifest2095(t, f, ownV2136, manifestV2136())
 			var listings []cost.ReconcileListing
 			var counted []cleanedCounts
+			var sums []rootSums // #2793
 			// #2696: as a run that lists x/y with an entry of V open there,
 			// which counts V's objects there beside its files/ when it
 			// measures V (holdOwed); with none, they hold V.
@@ -328,16 +329,18 @@ func TestLeaveCleanedCounted_KeepsSmallPerClass(t *testing.T) {
 				if prefix == "x/y" {
 					beside, noted = nil, keys
 				}
+				summed := newRootSummer()
 				uploads, _, counts, missing, err := listReconcileLocationCounting(context.Background(), f, "b", prefix, nil, nil, beside,
-					noted, nil)
+					noted, summed, nil)
 				require.NoError(t, err)
 				require.False(t, missing)
 				listings = append(listings, cost.ReconcileListing{Location: cost.UploadLocation("b", prefix), Uploads: uploads})
 				counted = append(counted, counts)
+				sums = append(sums, summed.done())
 			}
 			holdOwed(listings[0].Uploads, counted[0], atXY, &listings[1], keys, nil, nil)
 			require.NotEmpty(t, counted[0], "the listing of x//y counts V's files under x/y, or the test tests nothing")
-			leaveCleanedCounted(listings, counted, nil, nil)
+			leaveCleanedCounted(listings, counted, sums, nil, nil)
 			left, held := withoutSmall(t, listings[1].Uploads)["V"]
 			require.True(t, held, "V's other objects there are left")
 			got := map[string]cost.ListedClass{}
