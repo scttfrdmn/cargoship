@@ -204,10 +204,11 @@ func newUploadOwners(tracked map[string]bool, listings ...map[string]listedObjec
 // whose files they are, but those in a root a listing found a final
 // manifest or control object of the upload at the cleaned prefix in: they
 // are that upload's (#2088 review, H1), as `budget reconcile` takes them
-// (addCleanedFiles), and none of the upload's files there is counted.
+// (addCleanedFiles), and none of the upload's files there is counted. #2799:
+// but those bound whatever is named there (cleanedFiles.unheld).
 func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles) uploadOwners {
 	for u, c := range cleaned {
-		if o.manifests[c.at] {
+		if o.manifests[c.at] && !c.unheld {
 			continue
 		}
 		if o.cleaned == nil {
@@ -510,11 +511,6 @@ type deletionRecord struct {
 	// whose root one is are left out of the record.
 	cleaned  map[uploadAt]cleanedFiles
 	unlisted map[string]bool
-	// excluded is why each upload a sweep leaves files of under the prefix
-	// cleaned, which it can't tell are the upload's own, is left out of the
-	// record (sweptCleaned, #2135): it is said on errW when the budget store
-	// has an open entry of it.
-	excluded map[uploadAt]string
 	// rooted is the rooted roots of each of uploads held rooted
 	// (listBeforeDeletionRooted, #2141), which roots holds: what is under
 	// them is the upload's (uploadOwners.withRooted, accrualDeletionAt).
@@ -690,20 +686,27 @@ func compareUploadAt(a, b uploadAt) int {
 // #2163: swept is the upload's files/ root there (manifest.CleanedFilesRoot)
 // for a delete's or prune's record, which counts with files what the
 // deletion leaves there that a resume's sweep keeps and books
-// (deletionRecord.sweptKept). #2165: and for a scuttle's (bindKeptCleaned).
+// (deletionRecord.sweptKept).
 //
 // copies is those of files that are copies a resume kept of the upload's
-// files, not files its manifest records (withCleanedCopies,
-// bindKeptCleaned). #2165, also noted: the record counts one left only in
-// no upload root that holds a manifest, as the resume books it
-// (manifest.CleanedLeftoverOf), and `budget reconcile` counts it
-// (cleanedCopyKeys): one in such a root is that upload's (sweptKept).
+// files, not files its manifest records (withCleanedCopies). #2165, also
+// noted: the record counts one left only in no upload root that holds a
+// manifest, as the resume books it (manifest.CleanedLeftoverOf), and
+// `budget reconcile` counts it (cleanedCopyKeys): one in such a root is that
+// upload's (sweptKept).
+//
+// unheld is whether files count as the upload's whatever manifest root
+// holds, which the record then takes for none of at's
+// (uploadOwners.withCleaned): a scuttle binds so every object the root
+// holds (bindKeptCleaned, #2799), as an object's name is no proof of whose
+// it is.
 type cleanedFiles struct {
 	root   string
 	at     uploadAt
 	files  map[string]bool
 	swept  string
 	copies map[string]bool
+	unheld bool
 }
 
 // cleanedFilesOf is, by upload, the files each of ms, the manifests of
@@ -739,11 +742,10 @@ func cleanedFilesOf(prefix string, ms ...*manifest.Manifest) map[uploadAt]cleane
 // under prefix are objects of (uploadsOfKey), and before is the deletion's
 // own listing of prefix, or nil to list it here.
 //
-// #2135: swept is the files the sweep leaves of its uploads under the prefix
-// as path.Join cleaned it (bindKeptCleaned), whose roots there are listed
-// each on its own after the deletion (listCleaned), so that they are counted
-// left, and the uploads it can't tell those of, which are left out of the
-// record. Those roots aren't under prefix, so the sweep deletes nothing in
+// #2135: swept is what the sweep leaves of its uploads under the prefix as
+// path.Join cleaned it (bindKeptCleaned), whose roots there are listed each
+// on its own after the deletion (listCleaned), so that it is counted left.
+// Those roots aren't under prefix, so the sweep deletes nothing in
 // them, and a listing before it would add nothing. Counted under prefix
 // alone, a scuttle of x//y found nothing left of a direct upload before
 // #2052, whose files are under x/y, and closed its entry whole, though they
@@ -765,7 +767,7 @@ func listBeforeSweep(ctx context.Context, errW io.Writer, client s3.ListObjectsV
 		return nil
 	}
 	return &deletionRecord{client: client, bucket: bucket, reason: reason, uploads: uploads, roots: []string{prefix}, before: before,
-		cleaned: swept.cleaned, excluded: swept.excluded}
+		cleaned: swept.cleaned}
 }
 
 // warnUnrecordedDeletion says on errW that a deletion isn't recorded in the
@@ -807,16 +809,6 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 	var ds []cost.AccrualDeletion
 	for _, u := range r.uploads {
 		if !tracked[u.id] || r.leftOut(u) {
-			continue
-		}
-		if why, ok := r.excluded[u]; ok {
-			// #2150 review, M1: what the root holds is named by the
-			// upload's manifest alone, deleted here. #2136: reconcile holds
-			// the entry while that root holds objects (holdCleanedRoots).
-			_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: %s. Its entry stays open as it is. "+
-				"What its root under the prefix cleaned holds, which no manifest names once the upload's is deleted, stays billed: "+
-				"scuttle that root. `cargoship budget reconcile --apply` keeps the entry open while that root holds objects, or S3 "+
-				"denies listing it, and closes it once nothing of the upload is stored there or under its location.\n", u.id, why)
 			continue
 		}
 		if why, ok := kept.unchecked[u]; ok {

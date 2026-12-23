@@ -1249,16 +1249,21 @@ stops accruing there:
   whose files there are gone, while the root still holds such an object,
   keeps its entry open as it is, with no close, as `budget reconcile`
   holds it while the root holds anything, which errs high until the root
-  is empty. When the entry stays open on an object other than a copy, the
-  record names those objects, then what else the root holds that it
-  doesn't count, such as an object the manifest doesn't record in an
-  upload root that holds a manifest, a copy included: that upload's. When
-  it stays open on copies alone, the record names nothing, and scuttle's
-  own notice names the root and what it holds. When
-  its manifest can't be read, records a key it can't count, that root
-  can't be listed, or the listing that tells whether an upload root there
-  holds a manifest fails, the upload goes unrecorded, and scuttle names
-  it. Either way
+  is empty. Since v0.55.0 that is every object left in the root, in
+  `files/` or not, whatever manifest is there or the upload's manifest
+  records ([#2799](https://github.com/scttfrdmn/cargoship/issues/2799)).
+  Before, a root that held an object named like a manifest of the upload
+  stored at the prefix cleaned was taken for that upload's, by the name
+  alone, and left out, and only `files/` was counted, so a planted
+  `manifest.json.gz` there, or the files the v0.31.0 – v0.43.x layout stored
+  in the root itself, let the scuttle close the entry whole while they
+  stayed billed. Such a root is named now with no command that deletes it,
+  since its objects may be that other upload's, and the entry stays open on
+  them until they are gone, which errs high where they are. Scuttle no
+  longer reads the upload's manifest for this, and no longer leaves an
+  upload unrecorded because its manifest can't be read or records a key it
+  can't count. When that root can't be listed after the deletion, the
+  upload goes unrecorded, with a warning. Either way
   the entry stays open, and `budget reconcile --apply` keeps it open while
   that root holds objects (`manifest_only`, under
   [Reconciling](#reconciling-the-ledger-with-s3)). Scuttle deletes the
@@ -1286,13 +1291,16 @@ Since v0.52.0, `scuttle` of a prefix that holds a direct upload from before
 v0.52.0 to a prefix with an interior `//`, or a `.` or `..` segment, also
 lists that upload's root under the prefix cleaned, which is outside the
 prefix it scuttles. It does in a dry run too, and with no budget store, so
-it needs `s3:ListBucket` on that prefix. With a budget store it also reads
-the upload's manifest, which needs `s3:GetObject` on
-`<prefix>/uploads/*/manifest.json*`. Neither stops the scuttle. A root S3
-refuses listing is named as one that can't be listed, with no command to
-delete it, and an upload whose manifest it can't read goes unrecorded, with
-a warning. A policy that limits `s3:ListBucket` with an `s3:prefix`
-condition on the prefix as typed gets that line for each such upload.
+it needs `s3:ListBucket` on that prefix. Since v0.55.0 a root S3 refuses
+listing refuses the scuttle, in a dry run too, and names the grant
+([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)), so a policy
+that limits `s3:ListBucket` with an `s3:prefix` condition on the prefix as
+typed needs it on the prefix cleaned too. Before v0.55.0, with a budget
+store, scuttle also read the upload's manifest (`s3:GetObject` on
+`<prefix>/uploads/*/manifest.json*`) to tell which objects there are its
+files, and left an upload whose manifest it couldn't read unrecorded. It no
+longer reads it for this: every object in the root counts on the upload's
+entry ([#2799](https://github.com/scttfrdmn/cargoship/issues/2799)).
 
 Since v0.54.0, a `scuttle` of a prefix that holds uploads, and a
 `ghostship scuttle --purge-data`, also list, for each upload prefix `p`
