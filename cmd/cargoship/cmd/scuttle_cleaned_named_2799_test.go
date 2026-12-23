@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -201,7 +202,7 @@ func TestDeletionRecord_ANestedCleanedRootIsItsOwnUploads(t *testing.T) {
 	cleaned := bindKeptCleaned([]keptCleaned{{upload: v, root: "x/y/uploads/V/"}, {upload: w, root: "x/y/uploads/V/x/uploads/W/"}}).cleaned
 	listing := map[string]listedObject{a: {size: 10}, b: {size: 6}}
 	for range 200 {
-		o := newUploadOwners(map[string]bool{"V": true, "W": true}).withCleaned(cleaned, listing)
+		o := newUploadOwners(map[string]bool{"V": true, "W": true}).withCleaned(cleaned, maps.Keys(listing))
 		got, ok := o.of(b)
 		require.True(t, ok)
 		require.Equal(t, w, got, "W's key is W's")
@@ -272,7 +273,7 @@ func TestDeletionRecord_ANestedCleanedRootOfNoTrackedUploadIsTheOuterUploads(t *
 	cleaned := bindKeptCleaned([]keptCleaned{{upload: v, root: "x/y/uploads/V/"},
 		{upload: y, root: "x/y/uploads/V/files/uploads/Y/"}}).cleaned
 	for range 200 {
-		o := newUploadOwners(map[string]bool{"V": true}).withCleaned(cleaned, map[string]listedObject{f: {size: 7}})
+		o := newUploadOwners(map[string]bool{"V": true}).withCleaned(cleaned, slices.Values([]string{f}))
 		got, ok := o.of(f)
 		require.True(t, ok)
 		require.Equal(t, v, got, "f.txt is V's: the budget store tracks no Y")
@@ -301,4 +302,49 @@ func TestDeletionRecord_ANestedCleanedRootOfNoTrackedUploadIsTheOuterUploads(t *
 	c := vs[0].Closes[0]
 	assert.False(t, c.Whole, "f.txt is stored")
 	assert.Equal(t, []int64{7, 1}, []int64{c.RemainingBytes, c.RemainingObjects}, "V's entry stays open on f.txt")
+}
+
+// TestUploadOwners_WithCleanedVisitsEachKeyOnce pins the #2804 review,
+// round 2, finding 2. withCleaned took the files of each upload bound whole
+// from every key of every listing of the record, r.before's too, which
+// holds none under a root under the prefix cleaned: a scan of all of them
+// for each upload, 500 uploads of a scuttle over 2 million keys some 1e9
+// prefix checks. It walks the record's keys once now, finding each key's
+// roots by its own "/"-ended prefixes, and the files are the same.
+func TestUploadOwners_WithCleanedVisitsEachKeyOnce(t *testing.T) {
+	var kept []keptCleaned
+	tracked := map[string]bool{}
+	for i := range 20 {
+		id := fmt.Sprintf("V%02d", i)
+		kept = append(kept, keptCleaned{upload: uploadAt{prefix: "x//y", id: id}, root: "x/y/uploads/" + id + "/"})
+		tracked[id] = true
+	}
+	w := uploadAt{prefix: "x//y/uploads/V00/x", id: "W"}
+	kept = append(kept, keptCleaned{upload: w, root: "x/y/uploads/V00/x/uploads/W/"})
+	tracked["W"] = true
+	cleaned := bindKeptCleaned(kept).cleaned
+
+	var keys []string
+	want := map[uploadAt]map[string]bool{w: {"x/y/uploads/V00/x/uploads/W/f.txt": true}}
+	keys = append(keys, "x/y/uploads/V00/x/uploads/W/f.txt", "x//y/uploads/V00/manifest.json.gz", "elsewhere/a.txt")
+	for _, k := range kept[:20] {
+		want[k.upload] = map[string]bool{}
+		for j := range 5 {
+			key := fmt.Sprintf("%sfiles/%d.txt", k.root, j)
+			keys = append(keys, key)
+			want[k.upload][key] = true
+		}
+	}
+	visits := 0
+	seq := func(yield func(string) bool) {
+		for _, k := range keys {
+			visits++
+			if !yield(k) {
+				return
+			}
+		}
+	}
+	o := newUploadOwners(tracked).withCleaned(cleaned, seq)
+	assert.Equal(t, len(keys), visits, "each key is visited once, not once for each upload bound whole")
+	assert.Equal(t, want, o.files, "and each upload's files are those under its root, the innermost's")
 }

@@ -37,6 +37,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"math"
 	"slices"
@@ -206,8 +207,8 @@ func newUploadOwners(tracked map[string]bool, listings ...map[string]listedObjec
 // are that upload's (#2088 review, H1), as `budget reconcile` takes them
 // (addCleanedFiles), and none of the upload's files there is counted. #2799:
 // but those bound whatever is named there (cleanedFiles.unheld). The files
-// of one bound whole (cleanedFiles.whole) are every key of listings, the
-// record's, under its root.
+// of one bound whole (cleanedFiles.whole) are every key of keys, those of
+// the record's listing after the deletion, under its root.
 //
 // The #2804 review, round 1, finding 2: a key that is a file of two of
 // cleaned, under a root nested in the other's, is the upload's whose root is
@@ -221,8 +222,23 @@ func newUploadOwners(tracked map[string]bool, listings ...map[string]listedObjec
 // nothing but an object named like its manifest, as a direct upload of a
 // mirror tree stores in its own files/, took the key for no one the budget
 // store records, and the outer upload's entry closed without it.
-func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles, listings ...map[string]listedObject) uploadOwners {
+func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles, keys iter.Seq[string]) uploadOwners {
 	root := map[string]string{} // the root of the upload each key of o.cleaned is a file of
+	give := func(k string, u uploadAt, r string) {
+		if held, ok := root[k]; ok && !o.nestedTakes(u, r, o.cleaned[k], held) {
+			return
+		}
+		if prev, ok := o.cleaned[k]; ok {
+			delete(o.files[prev], k)
+		}
+		o.cleaned[k], root[k] = u, r
+		o.files[u][k] = true
+	}
+	// whole is, by root, the uploads bound whole there, in order. Round 2,
+	// finding 2: each key of keys is looked at once, its roots found by its
+	// own prefixes that end in "/", where each upload bound whole scanned
+	// every key, O(uploads × keys).
+	whole := map[string][]uploadAt{}
 	for _, u := range slices.SortedFunc(maps.Keys(cleaned), compareUploadAt) {
 		c := cleaned[u]
 		if o.manifests[c.at] && !c.unheld {
@@ -231,27 +247,27 @@ func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles, listings ..
 		if o.cleaned == nil {
 			o.cleaned, o.files = map[string]uploadAt{}, map[uploadAt]map[string]bool{}
 		}
-		files := c.files
-		if c.whole {
-			files = map[string]bool{}
-			for _, l := range listings {
-				for k := range l {
-					if strings.HasPrefix(k, c.root) {
-						files[k] = true
-					}
-				}
-			}
-		}
 		o.files[u] = map[string]bool{}
-		for k := range files {
-			if r, ok := root[k]; ok && !o.nestedTakes(u, c.root, o.cleaned[k], r) {
+		if c.whole {
+			whole[c.root] = append(whole[c.root], u)
+			continue
+		}
+		for k := range c.files {
+			give(k, u, c.root)
+		}
+	}
+	if len(whole) == 0 {
+		return o
+	}
+	for k := range keys {
+		for i := range len(k) {
+			if k[i] != '/' {
 				continue
 			}
-			if prev, ok := o.cleaned[k]; ok {
-				delete(o.files[prev], k)
+			r := k[:i+1]
+			for _, u := range whole[r] {
+				give(k, u, r)
 			}
-			o.cleaned[k], root[k] = u, c.root
-			o.files[u][k] = true
 		}
 	}
 	return o
@@ -749,8 +765,8 @@ func compareUploadAt(a, b uploadAt) int {
 // holds, which the record then takes for none of at's
 // (uploadOwners.withCleaned): a scuttle binds so every object the root
 // holds (bindKeptCleaned, #2799), as an object's name is no proof of whose
-// it is. whole is whether the files are every object the record's listings
-// find under root, not files: the #2804 review, round 1, finding 1, a
+// it is. whole is whether the files are every object the record's listing
+// after the deletion finds under root, not files: the #2804 review, round 1, finding 1, a
 // scuttle's binding of the keys it listed before it asks to confirm took an
 // object stored there after it for none of the upload's, and closed the
 // entry without it while it stays billed.
@@ -859,7 +875,7 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 	r.listOutside(ctx, errW, after, tracked) // #2216
 	owners := newUploadOwners(tracked, r.before, after).withLocated(locatedOpenEntries(mgr.AccrualLedger(), r.bucket))
 	kept := r.sweptKept(ctx, after, owners, tracked) // #2163
-	owners = owners.withCleaned(kept.cleaned, r.before, after).withRooted(r.rooted)
+	owners = owners.withCleaned(kept.cleaned, maps.Keys(after)).withRooted(r.rooted)
 	before, left := byUpload(r.before, owners), byUpload(after, owners)
 	var ds []cost.AccrualDeletion
 	for _, u := range r.uploads {
