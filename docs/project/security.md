@@ -852,11 +852,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   `--json`'s `kept_objects`, the rest are tagged, and the run exits `1`. The
   error names the first kept object, quoted.
   - **Tagged.** An object in the naming upload's roots, or in an earlier
-    version's that names it. In their rooted spelling, `/p/uploads/<id>/`,
-    where a release before v0.44.0 stored the uploads of `s3://b//p`, their
-    manifests included, only while no manifest is stored there: a version
-    planted at a genuine rooted upload's ID that records `/p` is read from
-    the prefix, not from there.
+    version's that names it, but not in their rooted spelling,
+    `/p/uploads/<id>/`, where a release before v0.44.0 stored the uploads of
+    `s3://b//p`, their manifests included. There it is kept while a
+    manifest is stored there, as a version planted at a genuine rooted
+    upload's ID that records `/p` is read from the prefix, not from there;
+    and tagged only with the flag while none is (below).
   - **Tagged only with `--allow-outside-objects`.** An object none of whose
     keys is in any upload's root, in any spelling, as a direct upload before
     v0.31.0 stored each file at `<prefix>/<path>`, and a `balance --execute`
@@ -867,7 +868,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     compaction is recorded in the manifest, or in the backup beside it, which
     a planter writes as it writes the keys, so a recorded one tags nothing
     without the flag: a plant claiming one had an upload's chunks tagged
-    while it was still storing. And one with another key whose tags S3
+    while it was still storing. And one in a rooted spelling of the naming
+    upload's roots that holds no manifest: an upload a release before
+    v0.44.0 stored there, interrupted before it saved one, may yet be
+    resumed, and a version planted under the prefix that records `/p` can
+    claim its ID; a resume from v0.44.0 to v0.51.1 stored a direct upload's
+    files there too, which now need the flag. And one with another key whose tags S3
     denies reading, or in a root S3 denies listing (above). Check first that the manifests are genuine:
     with the flag you also vouch that nothing is storing to the prefix, so
     don't pass it while a fleet writer stores to the prefix.

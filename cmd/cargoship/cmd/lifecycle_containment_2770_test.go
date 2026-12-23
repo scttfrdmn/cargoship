@@ -150,9 +150,17 @@ func TestJudgeTaggedOutside(t *testing.T) {
 		{name: "a root of the prefix's own that can't be listed", ms: []*manifest.Manifest{m("u2", "uploads/u1/shard-0/chunk-0.tar.zst")},
 			stored: storedTags2770(pruned), unlisted: true, allow: true,
 			kept: map[string]string{pruned: "can't check whether another upload stores it: list s3://b/p"}},
-		{name: "a rooted upload's own rooted root",
-			ms:     []*manifest.Manifest{{UploadID: "u1", Bucket: "b", Prefix: "/p", Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}}}},
-			stored: storedTags2770("/p/uploads/u1/shard-0/chunk-0.tar.zst")},
+		// The #2777 review, round 6, finding 3: only with the flag, as in a
+		// root of the prefix's own that holds no manifest.
+		{name: "a rooted upload's own rooted root, which holds no manifest",
+			ms:          []*manifest.Manifest{{UploadID: "u1", Bucket: "b", Prefix: "/p", Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}}}},
+			stored:      storedTags2770("/p/uploads/u1/shard-0/chunk-0.tar.zst"),
+			kept:        map[string]string{"/p/uploads/u1/shard-0/chunk-0.tar.zst": "its rooted root, s3://b//p/uploads/u1/, holds no manifest"},
+			outsideKept: []string{"/p/uploads/u1/shard-0/chunk-0.tar.zst"}},
+		{name: "a rooted upload's own rooted root, which holds no manifest, with the flag", allow: true,
+			ms:      []*manifest.Manifest{{UploadID: "u1", Bucket: "b", Prefix: "/p", Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}}}},
+			stored:  storedTags2770("/p/uploads/u1/shard-0/chunk-0.tar.zst"),
+			outside: []string{"/p/uploads/u1/shard-0/chunk-0.tar.zst"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeTagging{tags: tc.stored}
@@ -979,6 +987,44 @@ func TestJudgeTaggedOutside_KeepsARootedUploadsChunkAPlantNames(t *testing.T) {
 				assert.Empty(t, f.puts)
 			}
 		})
+	}
+}
+
+// TestJudgeTaggedOutside_KeepsAnInterruptedRootedUploadsChunksAPlantNames
+// pins the #2777 review, round 6, finding 3: judgeRootedRoot tagged, with no
+// flag, an object in a rooted root that holds no manifest, which
+// judgeOwnRoot tags only with it, as an interrupted upload's chunks may yet
+// be resumed. An upload a release before v0.44.0 stored for s3://b//p,
+// interrupted before it saved a manifest, left its chunks in /p/uploads/Z/;
+// a version planted under p recording "/p" at ID Z named them, and an expire
+// rule deleted them once tagged. They are kept without the flag now, and the
+// flag tags them.
+func TestJudgeTaggedOutside_KeepsAnInterruptedRootedUploadsChunksAPlantNames(t *testing.T) {
+	chunks := []string{"/p/uploads/Z/shard-0/chunk-0.tar.zst", "/p/uploads/Z/shard-0/chunk-1.tar.zst"}
+	ms := []*manifest.Manifest{{UploadID: "Z", Bucket: "b", Prefix: "/p", Chunks: []manifest.ChunkEntry{
+		{S3Key: "uploads/Z/shard-0/chunk-0.tar.zst"}, {S3Key: "uploads/Z/shard-0/chunk-1.tar.zst"}}}}
+	objects := dataObjectKeys(ms, "p")
+	require.Len(t, objects, 2)
+	for _, allow := range []bool{false, true} {
+		f := &fakeTagging{tags: storedTags2770(chunks...)}
+		judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, objects, allow)
+		assert.Empty(t, f.puts)
+		kept := taggingKept(judged)
+		if allow {
+			assert.Empty(t, kept, "the flag tags them")
+			assert.Equal(t, chunks, outside, "and names them")
+			continue
+		}
+		assert.Empty(t, outside)
+		require.Len(t, kept, 2, "no flag tags none of them")
+		for _, c := range chunks {
+			require.Contains(t, kept, c)
+			assert.True(t, kept[c].AllowOutsideTags, "%s", c)
+			assert.True(t, strings.HasPrefix(kept[c].Reason, "its rooted root, s3://b//p/uploads/Z/, holds no manifest"),
+				kept[c].Reason)
+			assert.Contains(t, kept[c].Reason, "--allow-outside-objects tags it")
+		}
+		assert.Contains(t, keptSummary("b", "p", []keptObject{*kept[chunks[0]]}), "a rooted root of a naming upload's")
 	}
 }
 

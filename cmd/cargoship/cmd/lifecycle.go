@@ -794,7 +794,7 @@ another upload's manifest is stored can't be told.
 
 One in a rooted spelling of the naming upload's roots, /p/uploads/<id>/, where
 a release before v0.44.0 stored the uploads of s3://b//p, their manifests
-included, is tagged only while no manifest is stored there. One in the root
+included, is kept while a manifest is stored there. One in the root
 of an upload here whose manifest can't be read, or that holds another upload's
 manifest, is kept.
 One in the root of an upload in another dataset's uploads/ tree, nested in the
@@ -812,7 +812,11 @@ direct upload before v0.31.0 stored each file at <prefix>/<path>, and a balance
 stored the chunks it made; and each in the uploads/<id>/ of another upload
 here whose root holds no manifest, as an upload still storing has saved none
 yet, and a version a prune compacted names its pruned ancestors' objects in
-theirs, which a planted manifest can claim as it claims any key; and each with
+theirs, which a planted manifest can claim as it claims any key; and each in
+a rooted spelling of the naming upload's roots that holds no manifest, as an
+upload a release before v0.44.0 stored there, interrupted, may yet be resumed,
+and a resume from v0.44.0 to v0.51.1 stored a direct upload's files there; and
+each with
 another key whose tags S3 denies reading, as S3 does for a key that doesn't
 exist where your s3:ListBucket doesn't reach (a role scoped to s3:prefix p/*
 is denied each /p/uploads/<id>/ twin of an upload that records the rooted

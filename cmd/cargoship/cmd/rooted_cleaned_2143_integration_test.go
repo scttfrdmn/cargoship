@@ -235,7 +235,9 @@ func TestPrune_ADatasetWithARootedDirectVersionWhoseFilesPathJoinStoredApart(t *
 // x/y/uploads/<id>/, failed to tag every one, and exited 1. It tags them
 // where they are, under #2088 review H1's binding: not while the root they
 // are in holds an upload's manifest, as the root of an upload a release
-// before v0.44.0 stored for s3://b//x/y with the same ID does.
+// before v0.44.0 stored for s3://b//x/y with the same ID does. The #2777
+// review, round 6, finding 3: only with --allow-outside-objects while it
+// holds none, as an interrupted upload's chunks there may yet be resumed.
 func TestTagExisting_TagsARootedDirectUploadsFilesWherePathJoinStoredThem(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -259,15 +261,24 @@ func TestTagExisting_TagsARootedDirectUploadsFilesWherePathJoinStoredThem(t *tes
 			}
 
 			out, err := e.tagExisting(t, "x//y")
+			require.Error(t, err, out)
 			if tc.manifest {
-				require.Error(t, err, out)
 				assert.Contains(t, out, "one is stored at /x/y/uploads/"+id+"/", "it names the root")
 			} else {
+				// The #2777 review, round 6, finding 3: a rooted root that
+				// holds no manifest is tagged only with the flag, as an
+				// interrupted upload's may yet be resumed.
+				assert.Contains(t, out, "its rooted root, s3://"+e.bucket+"//x/y/uploads/"+id+"/, holds no manifest")
+				assert.ErrorContains(t, err, "--allow-outside-objects tags")
+				for _, k := range stored {
+					assert.NotContains(t, e.tags(t, k), lifecycle.ChunkTagKey, "%s is kept without the flag", k)
+				}
+				out, err = e.tagExisting(t, "x//y", "--allow-outside-objects")
 				require.NoError(t, err, out)
 			}
 			for _, k := range stored {
 				_, tagged := e.tags(t, k)[lifecycle.ChunkTagKey]
-				assert.Equal(t, !tc.manifest, tagged, "%s is tagged unless an upload's manifest is in its root", k)
+				assert.Equal(t, !tc.manifest, tagged, "%s is tagged, with the flag, unless an upload's manifest is in its root", k)
 			}
 		})
 	}

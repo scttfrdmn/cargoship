@@ -40,7 +40,7 @@ another upload's manifest is stored can't be told.
 
 One in a rooted spelling of the naming upload's roots, /p/uploads/&lt;id&gt;/, where
 a release before v0.44.0 stored the uploads of s3://b//p, their manifests
-included, is tagged only while no manifest is stored there. One in the root
+included, is kept while a manifest is stored there. One in the root
 of an upload here whose manifest can't be read, or that holds another upload's
 manifest, is kept.
 One in the root of an upload in another dataset's uploads/ tree, nested in the
@@ -58,7 +58,11 @@ direct upload before v0.31.0 stored each file at &lt;prefix&gt;/&lt;path&gt;, an
 stored the chunks it made; and each in the uploads/&lt;id&gt;/ of another upload
 here whose root holds no manifest, as an upload still storing has saved none
 yet, and a version a prune compacted names its pruned ancestors' objects in
-theirs, which a planted manifest can claim as it claims any key; and each with
+theirs, which a planted manifest can claim as it claims any key; and each in
+a rooted spelling of the naming upload's roots that holds no manifest, as an
+upload a release before v0.44.0 stored there, interrupted, may yet be resumed,
+and a resume from v0.44.0 to v0.51.1 stored a direct upload's files there; and
+each with
 another key whose tags S3 denies reading, as S3 does for a key that doesn't
 exist where your s3:ListBucket doesn't reach (a role scoped to s3:prefix p/*
 is denied each /p/uploads/&lt;id&gt;/ twin of an upload that records the rooted
@@ -98,7 +102,7 @@ cargoship lifecycle tag-existing S3_URL [flags]
 ### Options
 
 ```
-      --allow-outside-objects   Also tag the objects the manifests name that tag-existing otherwise keeps untagged: those in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, as the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made in a bucket named "uploads"; those in a root of the prefix's uploads/ that holds no manifest, as the pruned ancestors' chunks of a version a prune compacted; and those S3 denies CargoShip what it needs to judge them, the tags at another key of them or a listing of a root they are in, as S3 does where your s3:ListBucket doesn't reach, which with the flag read as not stored and as holding no manifest. Check the manifests are genuine first, as a planted one can name any object of the bucket, and claim a compaction: with the flag you also vouch that nothing is storing to the prefix, as an upload still storing has saved no manifest in its root yet, so don't pass it while a fleet writer stores to the prefix. No flag tags an object in the root of an upload in another dataset's uploads/ tree, nested in the prefix, beside it, its parent's or rooted (/PREFIX/uploads/), nor one in a root that holds another upload's manifest
+      --allow-outside-objects   Also tag the objects the manifests name that tag-existing otherwise keeps untagged: those in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, as the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made in a bucket named "uploads"; those in a root of the prefix's uploads/, or a naming upload's rooted root (/PREFIX/uploads/<id>/), that holds no manifest, as the pruned ancestors' chunks of a version a prune compacted, and the files a resume before v0.52.0 stored rooted; and those S3 denies CargoShip what it needs to judge them, the tags at another key of them or a listing of a root they are in, as S3 does where your s3:ListBucket doesn't reach, which with the flag read as not stored and as holding no manifest. Check the manifests are genuine first, as a planted one can name any object of the bucket, and claim a compaction: with the flag you also vouch that nothing is storing to the prefix, as an upload still storing has saved no manifest in its root yet, so don't pass it while a fleet writer stores to the prefix. No flag tags an object in the root of an upload in another dataset's uploads/ tree, nested in the prefix, beside it, its parent's or rooted (/PREFIX/uploads/), nor one in a root that holds another upload's manifest
       --dry-run                 Report what would be tagged without changing any tags
   -h, --help                    help for tag-existing
       --json                    Print the report as JSON

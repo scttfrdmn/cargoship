@@ -25,8 +25,9 @@ import (
 const allowOutsideTagFlagHelp = "Also tag the objects the manifests name that tag-existing otherwise keeps untagged: " +
 	"those in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, as the " +
 	"files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to " +
-	"v0.51.1 made in a bucket named \"uploads\"; those in a root of the prefix's uploads/ that holds no manifest, as " +
-	"the pruned ancestors' chunks of a version a prune compacted; and those S3 denies CargoShip what it needs to " +
+	"v0.51.1 made in a bucket named \"uploads\"; those in a root of the prefix's uploads/, or a naming upload's " +
+	"rooted root (/PREFIX/uploads/<id>/), that holds no manifest, as the pruned ancestors' chunks of a version a " +
+	"prune compacted, and the files a resume before v0.52.0 stored rooted; and those S3 denies CargoShip what it needs to " +
 	"judge them, the tags at another key of them or a listing of a root they are in, as S3 does where your " +
 	"s3:ListBucket doesn't reach, which with the flag read as not stored and as holding no manifest. Check the manifests are genuine first, as a planted one can name any object of the " +
 	"bucket, and claim a compaction: with the flag you also vouch that nothing is storing to the prefix, as an " +
@@ -375,8 +376,9 @@ func (j *tagJudge) storedAt(ctx context.Context, o dataObject, key string) (tagV
 // with no LIST of any tree:
 //
 //   - in the roots of an upload whose manifest names o (taggedRoots), it is
-//     tagged, and in a rooted spelling of them only while no manifest is
-//     stored in that root (judgeRootedRoot);
+//     tagged, and in a rooted spelling of them kept while a manifest is
+//     stored in that root, and tagged only with the flag while none is
+//     (judgeRootedRoot);
 //   - in an upload's root in a tree of the prefix's own (judgeOwnRoot), it
 //     is kept as another upload's, or tagged only with the flag;
 //   - in an upload's root, in any spelling of key (keySpellings), of any
@@ -425,6 +427,14 @@ func (j *tagJudge) judgeKey(ctx context.Context, o dataObject, key string) (tagV
 // at its ID recording "/p" names the objects of (the #2777 review, round 3),
 // and the key is kept.
 //
+// Round 6, finding 3: one in a rooted root that holds no manifest was
+// tagged with no flag, which judgeOwnRoot tags only with the flag, as an
+// interrupted upload's chunks may yet be resumed. An upload a release
+// before v0.44.0 stored for s3://b//p, interrupted before it saved a
+// manifest, left its chunks in /p/uploads/Z/; a version planted under p
+// recording "/p" at ID Z named them, and an expire rule deleted them once
+// tagged. It is tagManifestlessWithFlag now.
+//
 // Round 6, finding 2: a role whose s3:ListBucket is scoped to p/* is denied
 // every such LIST, so the key was kept whatever the flags. A denial is
 // tagDeniedWithFlag now, as one of a read of tags is (storedAt); any other
@@ -444,7 +454,11 @@ func (j *tagJudge) judgeRootedRoot(ctx context.Context, id, root string) (tagVer
 			"v0.44.0 stored an upload's manifest in its rooted root, and the manifest of upload %s that names it is read "+
 			"from the prefix, not from there", root, id)
 	}
-	return tagIt, ""
+	return tagManifestlessWithFlag, fmt.Sprintf("its rooted root, s3://%s/%s, holds no manifest: it may be the chunk of "+
+		"an upload a release before v0.44.0 stored there, interrupted before it saved one, which a resume may yet "+
+		"complete, and a manifest planted under the prefix that records the rooted prefix can claim its ID, %s. "+
+		"--allow-outside-objects tags it: with it you vouch that nothing is storing to it, or will resume an upload "+
+		"there", j.bucket, root, id)
 }
 
 // judgeOwnRoot judges key, in root, the uploads/<id>/ of upload id in a tree
@@ -611,9 +625,10 @@ func keptSummary(bucket, prefix string, kept []keptObject) string {
 			sep = "; "
 		}
 		if manifestless > 0 {
-			fmt.Fprintf(&b, "%s%d in a root of the prefix's own that holds no manifest, as an upload still storing has "+
-				"saved none in its root yet, and a version a prune compacted names its pruned ancestors' objects in "+
-				"theirs, which a manifest planted under the prefix can claim. With the flag you vouch that nothing is "+
+			fmt.Fprintf(&b, "%s%d in a root of the prefix's own, or a rooted root of a naming upload's, that holds no "+
+				"manifest, as an upload still storing, or one interrupted that a resume may yet complete, has saved "+
+				"none in its root yet, and a version a prune compacted names its pruned ancestors' objects in theirs, "+
+				"which a manifest planted under the prefix can claim. With the flag you vouch that nothing is "+
 				"storing to the prefix: don't pass it while a fleet writer stores to the prefix", sep, manifestless)
 			sep = "; "
 		}
