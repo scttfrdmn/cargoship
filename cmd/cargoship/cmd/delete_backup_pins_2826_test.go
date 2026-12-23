@@ -40,7 +40,10 @@ func TestBackupUnusable(t *testing.T) {
 		// The #2839 review, round 2, finding 3: a body the connection cut
 		// off, or a network error, wherever it is in the error.
 		{"a body cut off", read(io.ErrUnexpectedEOF), false},
-		{"a body cut off, in a decode", unreadableBackupError("b", "k", "m", io.ErrUnexpectedEOF), false},
+		// Round 3: but a stored gzip cut short, read whole, is lasting
+		// corruption no undo can use, whatever the decode's error.
+		{"a stored gzip cut short", unreadableBackupError("b", "k", "m", io.ErrUnexpectedEOF), true},
+		{"a decode that names a context error", unreadableBackupError("b", "k", "m", context.Canceled), true},
 		{"a network error", read(&net.OpError{Op: "read", Err: errors.New("connection reset by peer")}), false},
 		{"a cancelled context S3 denied", read(errors.Join(context.Canceled, &smithy.GenericAPIError{Code: "AccessDenied"})),
 			false},

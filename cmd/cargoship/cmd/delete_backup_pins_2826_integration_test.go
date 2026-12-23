@@ -5,6 +5,7 @@ package cmd
 import (
 	"crypto/rand"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -188,6 +191,19 @@ func TestDelete_GoesOnWhenTheBackupsCantBeRead(t *testing.T) {
 			e.putObject(t, bak, "cargoship-test 2826 not a manifest")
 			return &raceStep{match: func(*http.Request) bool { return false }}
 		}, "isn't a manifest prune can read"},
+		// The #2839 review, round 3: a stored backup whose gzip is cut
+		// short, read whole, is lasting corruption no undo can use, not a
+		// read the connection cut off.
+		{"a backup whose gzip is cut short", func(e *uploadEmulator, bak string) *raceStep {
+			got, err := e.s3.GetObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(bak)})
+			require.NoError(t, err)
+			body, err := io.ReadAll(got.Body)
+			_ = got.Body.Close()
+			require.NoError(t, err)
+			require.Equal(t, []byte{0x1f, 0x8b}, body[:2], "the backup is gzipped")
+			e.putObject(t, bak, string(body[:len(body)/2]))
+			return &raceStep{match: func(*http.Request) bool { return false }}
+		}, "unexpected EOF"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)

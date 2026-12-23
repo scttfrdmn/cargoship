@@ -86,18 +86,23 @@ func deleteBackupPin(ctx context.Context, s3Client *s3.Client, bucket, prefix, u
 // read none, did.
 //
 // Round 2, finding 3: a read that the connection cut off, timed out or was
-// cancelled is no such answer, wherever in the error it is: it is the
-// delete's.
+// cancelled is no such answer: it is the delete's. Round 3: that holds only
+// outside an *unreadableBackup. The body is read whole before it is
+// decoded, outside it (readPendingBackup), so a cut-off body inside one, as
+// of a stored gzip cut short, is lasting corruption, which no undo can use
+// either: failing every delete over it was a new refusal for good.
 func backupUnusable(err error) bool {
+	var unreadable *unreadableBackup
+	if errors.As(err, &unreadable) {
+		return true
+	}
 	var netErr net.Error
 	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) {
 		return false
 	}
 	var apiErr smithy.APIError
-	var unreadable *unreadableBackup
-	return manifest.IsAccessDenied(err) || errors.As(err, &unreadable) ||
-		errors.As(err, &apiErr) && apiErr.ErrorCode() == "InvalidObjectState"
+	return manifest.IsAccessDenied(err) || errors.As(err, &apiErr) && apiErr.ErrorCode() == "InvalidObjectState"
 }
 
 // headForbidden reports whether err is S3's 403 to a HEAD, which carries no
