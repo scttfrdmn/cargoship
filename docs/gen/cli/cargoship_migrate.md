@@ -18,6 +18,9 @@ The migrate command:
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
 
+Where the temp dir's filesystem reports no bytes free, migrate refuses before
+it extracts anything (#2800).
+
 It always packs into chunks, whatever the archive's size. upload and sync
 store a small tree's files as one object each (direct mode); migrate re-packs
 an archive, so it never does.

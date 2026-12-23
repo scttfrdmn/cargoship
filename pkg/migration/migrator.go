@@ -391,6 +391,20 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 	} else {
 		extractorConfig.MaxBytes = extractLimit(free)
 	}
+	if freeErr == nil && free <= 0 {
+		// #2800: the limit is at least 1, since 0 is none, so the extraction
+		// began, and its empty files, which count no bytes, extracted until
+		// the filesystem refused one with a raw ENOSPC part-way. Free space
+		// read as none refuses, or as less, as FreeBSD's f_bavail is once
+		// root has used its reserve; free space that can't be read refuses
+		// nothing, as the #2757 review's inodes don't.
+		if cleanupErr := os.RemoveAll(tempDir); cleanupErr != nil {
+			slog.Warn("failed to cleanup temp directory", "path", tempDir, "error", cleanupErr)
+		}
+		return "", nil, fmt.Errorf("extraction failed: no bytes are free at %s, so %q can't be extracted there "+
+			"(%w is 90%% of the bytes free): free space there, or migrate with a temp dir (--temp-dir) on a disk "+
+			"with more", tempDirBase, "s3://"+source.Bucket+"/"+source.Key, extraction.ErrMaxBytes)
+	}
 
 	extractor, err := extraction.NewExtractor(extractorConfig)
 	if err != nil {
