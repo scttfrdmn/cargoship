@@ -118,8 +118,13 @@ type uploadResult struct {
 	// recorded the rest, and its manifest doesn't list them. Error and
 	// ExitCode are then set, as the run exits 1.
 	SkippedFiles []pipeline.SkippedFile `json:"skipped_files,omitempty"`
-	Error        string                 `json:"error,omitempty"`
-	ExitCode     int                    `json:"exit_code,omitempty"`
+	// SkippedSteps are the steps the run was asked for that a signal stopped
+	// it before, once the upload was stored and its cost recorded, each by
+	// its flag: --dvc-auto and --generate-dvc-files (#2754 review, round 3,
+	// 4). Error and ExitCode are then set, as the run exits 1.
+	SkippedSteps []string `json:"skipped_steps,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	ExitCode     int      `json:"exit_code,omitempty"`
 
 	// LegacyKept is what a resume kept under its upload at keys a direct
 	// upload before v0.44.0 stored its files at, which no manifest names
@@ -236,10 +241,20 @@ func runWithJSONResult(cmd *cobra.Command, result *uploadResult, run func() erro
 	}()
 
 	// #1766: a run that left files out wrote its manifest, so its object is
-	// the result, which names them, with the error it exits with.
+	// the result, which names them, with the error it exits with. #2754
+	// review, round 3, 4: so is one a signal stopped before steps it was
+	// asked for.
 	var left *pipeline.SkippedFilesError
-	if errors.As(err, &left) && result.UploadID != "" {
-		result.SkippedFiles, result.Error, result.ExitCode = left.Files, err.Error(), ExitCode(err)
+	var steps *skippedStepsError
+	leftOut, stopped := errors.As(err, &left), errors.As(err, &steps)
+	if (leftOut || stopped) && result.UploadID != "" {
+		if leftOut {
+			result.SkippedFiles = left.Files
+		}
+		if stopped {
+			result.SkippedSteps = steps.Steps
+		}
+		result.Error, result.ExitCode = err.Error(), ExitCode(err)
 	} else if err != nil {
 		writeJSONError(stdout, err, result.UploadID)
 		return err
