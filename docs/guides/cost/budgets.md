@@ -1203,27 +1203,34 @@ stops accruing there:
   After a `--yes` or `--force`, remove them by hand, as the warning says:
   `budget reconcile --apply` keeps the entries open until their root there
   holds nothing.
-- Since v0.55.0 `delete` of an upload whose manifest records no file of it
-  under the prefix cleaned, as a chunked manifest doesn't, lists the upload's
-  root there all the same when it isn't held rooted. Anyone who may write
-  under the prefix can put a chunked manifest in place of a direct upload's
-  before v0.52.0, whose files are there. Before, the record counted nothing
-  of the upload there, found nothing of it left, and closed its entry whole
-  while those files stay billed, which errs low. Now `delete` lists the root
-  once it knows what it deletes, and names each object there that it doesn't
-  delete as `Not deleted:`. The record counts each of them left as the
-  upload's, in `files/` and outside it (v0.31.0 to v0.43.x stored such an
-  upload's files directly in the root), whatever manifest the root holds: the
-  entry stays open on them, and closes by what was deleted of what it
-  measures. No manifest there, however it reads, is taken as proof that the
+- Since v0.55.0 `delete` counts the upload's root under the prefix cleaned,
+  `x/y/uploads/<id>/` for `x//y`, whole, on every path: an upload's with a
+  final manifest, an interrupted one's, and one with no manifest, whatever
+  the manifest it reads records there. Anyone who may write under the prefix
+  can put a manifest in place of a direct upload's before v0.52.0, whose
+  files are there: a chunked one records none of them, and a direct one may
+  record one of many. Before, the record counted only what that manifest
+  recorded there, found nothing of the upload left, and closed its entry
+  whole while the rest stay billed, which errs low. Now the record lists the
+  root itself, before the deletion and after it, and counts every object
+  there as the upload's: in `files/` and outside it (v0.31.0 to v0.43.x
+  stored such an upload's files directly in the root), one stored there
+  while `delete` runs too, and whatever manifest the root, or an upload root
+  below it, holds. The entry stays open on them, and closes by what was
+  deleted of what it measures. This replaces, for `delete`, the rules above
+  for copies and for what a resume's sweep keeps there, which stay `dataset
+  prune`'s. No manifest there, however it reads, is taken as proof that the
   objects are another upload's. So where the root genuinely holds another
   copy of the upload, or another upload, the entry counts those objects too,
-  and books high until they're gone. A `budget reconcile` that lists the
-  prefix cleaned may still close the entry by a manifest's name there
+  and books high until they're gone. `delete` lists the root once it knows
+  what it deletes, and names each object there that it doesn't take as `Not
+  deleted:`. A `budget reconcile` that lists the prefix cleaned may still
+  close the entry by a manifest's name there
   ([#2801](https://github.com/scttfrdmn/cargoship/issues/2801)). When S3
-  denies `delete`'s listing of the root, the upload goes unrecorded, named,
-  and its entries stay open as they are, which errs high, even when S3 lets
-  the record's own listing after the delete through
+  denies the record's listing of the root, the upload goes unrecorded,
+  named, and its entries stay open as they are, which errs high. When it
+  denies only `delete`'s own listing, before it asks, `delete` says so (`Not
+  looked at:`), and the record counts what its own listings find
   ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688)).
 - `delete` of an upload held rooted, whose manifest records `/p`, deletes
   its objects under `/p/uploads/<id>/` too, where a release before v0.44.0
@@ -1257,10 +1264,10 @@ stops accruing there:
   files under the prefix cleaned. It names each upload's root there, what it
   holds and the scuttle of that root that deletes it, before it asks to
   confirm, in a dry run, and in its summary (`Left stored:`). The upload's
-  entry stays open on those files, counted as `delete` counts them
+  entry stays open on those files, counted as `dataset prune` counts them
   ([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)). It stays
   open, too, on what a resume of the upload by v0.52.0 kept there, counted
-  as `delete` counts it: the copies of the upload's files, an object in an
+  as `dataset prune` counts it: the copies of the upload's files, an object in an
   upload root below the upload's own that holds no manifest, and one that
   is neither a file the manifest records nor a copy of one
   ([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). Such a

@@ -719,21 +719,14 @@ Examples:
 			}
 			objectKeys := append(append(append([]string(nil), dataKeys...), unlisted...), manifestKeys...)
 			storedSize := present.total(objectKeys)
-			// #2688: and, of a final manifest that records no file of the
-			// upload's under the prefix cleaned (a chunked one), what its
-			// root there holds, which is said, and kept, and which the
-			// budget store's record counts left. One held rooted has its
-			// root there listed whole already (rooted.cleanedRoots). #2782
+			// #2688: and what the upload's root under the prefix cleaned
+			// holds that it doesn't take, which is said, and kept. #2782
 			// review, round 2: listed once the keys the delete takes are
-			// final, so an object at one it looked at and kept is counted.
-			var strays cleanedLeft
-			if interrupted == nil && orphan == nil && rooted == nil {
-				strays, err = listCleanedLeft(ctx, s3Client, bucket, prefix, uploadID,
-					withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m), objectKeys)
-				if err != nil {
-					return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", named, err)
-				}
-			}
+			// final, so an object at one it looked at and kept is said.
+			// Round 3: on every path, whatever the manifest records there.
+			// It is only said: the budget store's record lists that root
+			// itself, and counts it whole (wholeCleanedRoot).
+			strays := listCleanedLeft(ctx, s3Client, bucket, prefix, uploadID, objectKeys)
 
 			// #1891: and the files it takes out of its dataset. Nothing
 			// depends on a version that a later full version replaced, so the
@@ -1153,9 +1146,11 @@ Examples:
 				rootedRoots = map[uploadAt]heldRooted{{prefix: prefix, id: uploadID}: {roots: roots, files: ownFileKeys(m, prefix)}}
 			}
 			strays = strays.leaving(objectKeys) // #2782 review, round 2: what the delete takes, as checked again
+			// #2688, the #2782 review, round 3: the upload's root under the
+			// prefix cleaned counted whole, on every path.
 			rec := listBeforeDeletionRooted(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete,
 				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys,
-				strays.bound(withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m), prefix, uploadID), rootedRoots) // #2688
+				wholeCleanedRoot(withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m), prefix, uploadID), rootedRoots)
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
 

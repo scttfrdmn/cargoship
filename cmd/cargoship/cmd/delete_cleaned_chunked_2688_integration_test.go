@@ -4,17 +4,21 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -83,6 +87,11 @@ func (e *uploadEmulator) chunkedOver2688(t *testing.T, src, prefix, id, scratch 
 // one of the upload at the prefix cleaned too, which errs high. And a root
 // whose listing S3 denied before the delete leaves V out of the record,
 // though S3 lets the record's own listing after it through.
+//
+// Round 3: the record lists that root itself, before the deletion and after
+// it, and counts all of it as V's (wholeCleanedRoot). A listing S3 denies
+// the delete before it asks is said, and the record's own decides: with S3
+// letting it through, the entry stays open on what is there.
 func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *testing.T) {
 	for i, tc := range []struct {
 		name, plant                    string
@@ -96,7 +105,7 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 		{name: "S3 denying the root's listing", denied: true},
 		// Round 2: the record's own listing, after the delete, found the
 		// root of that layout, which it binds files/ of alone, empty, and
-		// closed the entry whole.
+		// closed the entry whole. Round 3: it counts what it lists there.
 		{name: "S3 denying the root's first listing alone", deniedOnce: true, flat: true},
 		// Round 2: the manifest of an upload at the prefix cleaned keeps
 		// V's entry open on what the root holds too, which errs high.
@@ -162,15 +171,21 @@ func TestDelete_AChunkedManifestOverACleanedDirectUploadKeepsItsFilesBilled(t *t
 			if tc.denied || tc.deniedOnce {
 				assert.Contains(t, out, "Not looked at:    s3://"+e.bucket+"/"+root+", where a direct upload")
 				assert.Contains(t, out, "S3 denied listing it")
+			}
+			if tc.denied {
 				assert.Contains(t, out, "The budget store doesn't record this deletion of upload \""+id+"\"")
 				assert.Empty(t, entries[0].Closes, "the record leaves the entry open as it is")
 				assert.Len(t, openEntriesOf(t, id), 1)
 				return
 			}
-			assert.Contains(t, out, fmt.Sprintf("Not deleted:      %d object(s) under s3://%s/%s", len(files), e.bucket, root))
-			assert.Contains(t, out, "this upload's budget entry stays open on them until they are gone")
-			for _, k := range files {
-				assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n")
+			if tc.deniedOnce {
+				assert.NotContains(t, out, "The budget store doesn't record this deletion", "the record lists the root itself")
+			} else {
+				assert.Contains(t, out, fmt.Sprintf("Not deleted:      %d object(s) under s3://%s/%s", len(files), e.bucket, root))
+				assert.Contains(t, out, "this upload's budget entry stays open on them until they are gone")
+				for _, k := range files {
+					assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n")
+				}
 			}
 			// Nothing of what V's entry measures was deleted: what is left is
 			// that, or more, so the entry stays open as it is.
@@ -257,4 +272,122 @@ func listingDeniedOnce2782(t *testing.T, deny string) {
 	}))
 	t.Cleanup(srv.Close)
 	useEndpoint(t, srv.URL)
+}
+
+// TestDelete_TheCleanedRootCountsWholeOnEveryPath pins the #2782 review,
+// round 3. A direct upload V under x//y before #2052 stored its files under
+// the prefix cleaned, x/y/uploads/V/files/, or, of v0.31.0 to v0.43.x, in
+// x/y/uploads/V/ itself. The budget store's record of a delete counted what
+// is there only as the manifest it read bound it: a planted direct manifest
+// recording one of V's files in the root had it count that one alone, and
+// the rest went unsaid; an interrupted upload whose partial manifest names a
+// chunk had it count none; and an object stored there once the delete had
+// listed the root was counted for none. Each found nothing of V left, and
+// closed V's entry whole while the root holds objects, billed. On every
+// path the record lists that root itself, before the deletion and after
+// it, and counts all of it as V's, so the entry stays open on what is left.
+func TestDelete_TheCleanedRootCountsWholeOnEveryPath(t *testing.T) {
+	for i, tc := range []struct {
+		name                       string
+		oneFile, interrupted, late bool
+	}{
+		{name: "a direct manifest recording one of its files there", oneFile: true},
+		{name: "an interrupted upload whose partial manifest names a chunk", interrupted: true},
+		{name: "an object stored there once the delete has listed it", late: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newUploadEmulator(t)
+			deletionStore(t)
+			top := fmt.Sprintf("delete-2782r3-%d-%d", i, time.Now().UnixNano())
+			prefix := top + "//y"
+			src := writeSourceTree(t, files2052)
+			id := e.uploadedIDWith(t, src, prefix, "--force-direct-upload", "--project", "p")
+			e.asBeforeTheFix2052(t, prefix, id)
+			root := manifest.UploadKey(top+"/y", id, "")
+			files := e.keys(t, strings.TrimSuffix(root, "/"))
+			require.Len(t, files, len(files2052))
+			at := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+			left := files
+			stored := func() error { return nil }
+			switch {
+			case tc.oneFile:
+				// Of the v0.31.0 to v0.43.x layout, the files in the root,
+				// outside files/, which no rule of a resume's sweep counts.
+				m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+				require.NoError(t, err)
+				for i := range m.Files {
+					f := &m.Files[i]
+					to := root + strings.TrimPrefix(f.S3Key, root+"files/")
+					require.NotEqual(t, f.S3Key, to, "%s isn't in files/", f.S3Key)
+					e.putObject(t, to, string(e.object(t, f.S3Key)))
+					e.deleteKeys(t, f.S3Key)
+					f.S3Key = to
+				}
+				files = e.keys(t, strings.TrimSuffix(root, "/"))
+				m.Version, m.Files = "2.2", m.Files[:1]
+				m.TotalFiles, m.TotalBytes = 1, m.Files[0].Size
+				require.NoError(t, m.UploadToS3(ctx, e.s3, true))
+				left = slices.DeleteFunc(slices.Clone(files), func(k string) bool { return k == m.Files[0].S3Key })
+				require.Len(t, left, len(files)-1, "the manifest records one of them")
+			case tc.interrupted:
+				e.chunkedOver2688(t, src, prefix, id, top+"/scratch")
+				at = e.interruptUpload(t, prefix, id)
+				staleListing(t, nil)
+			case tc.late:
+				late := root + "late.txt"
+				stored = storedOnDelete2782(t, e, late)
+				left = []string{late}
+			}
+
+			out, err := runOut(t, NewDeleteCmd(), at, "--region", testRegion, "--yes")
+			require.NoError(t, err, out)
+			t.Log(out)
+			require.NoError(t, stored())
+			assert.Equal(t, left, e.keys(t, strings.TrimSuffix(root, "/")), "what the delete doesn't take there is left")
+			if !tc.late {
+				assert.Contains(t, out, fmt.Sprintf("Not deleted:      %d object(s) under s3://%s/%s", len(left), e.bucket, root))
+				for _, k := range left {
+					assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n")
+				}
+			}
+			entries := accrualEntryOf(t, id)
+			require.Len(t, entries, 1)
+			for _, c := range entries[0].Closes {
+				assert.False(t, c.Whole, "what V's root there holds is still stored: %+v", c)
+			}
+			assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
+		})
+	}
+}
+
+// storedOnDelete2782 points the commands at a proxy of the emulator that,
+// at the first DeleteObjects, stores key in e before it forwards it, as a
+// writer may once a delete has listed what it deletes. It returns what
+// storing it returned, or an error when no DeleteObjects came.
+func storedOnDelete2782(t *testing.T, e *uploadEmulator, key string) func() error {
+	t.Helper()
+	target, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var seen atomic.Bool
+	errs := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Query().Has("delete") && seen.CompareAndSwap(false, true) {
+			_, err := e.s3.PutObject(r.Context(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key),
+				Body: strings.NewReader("cargoship-test 2782 late\n")})
+			errs <- err
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	useEndpoint(t, srv.URL)
+	return func() error {
+		select {
+		case err := <-errs:
+			return err
+		default:
+			return errors.New("no DeleteObjects came")
+		}
+	}
 }

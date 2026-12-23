@@ -207,7 +207,7 @@ func newUploadOwners(tracked map[string]bool, listings ...map[string]listedObjec
 // (addCleanedFiles), and none of the upload's files there is counted.
 func (o uploadOwners) withCleaned(cleaned map[uploadAt]cleanedFiles) uploadOwners {
 	for u, c := range cleaned {
-		if o.manifests[c.at] && !c.unheld {
+		if o.manifests[c.at] && !c.whole {
 			continue
 		}
 		if o.cleaned == nil {
@@ -635,7 +635,6 @@ func cleanedRoots(cleaned map[uploadAt]cleanedFiles) []string {
 // reconcile` leaves one it can't list there unmeasured (addCleanedFiles),
 // said on errW: what is left of it there can't be told.
 func (r *deletionRecord) listCleaned(ctx context.Context, errW io.Writer, objects map[string]listedObject) {
-	r.deniedCleaned(errW)
 	for _, root := range cleanedRoots(r.cleaned) {
 		if r.unlisted[root] {
 			continue
@@ -652,40 +651,22 @@ func (r *deletionRecord) listCleaned(ctx context.Context, errW io.Writer, object
 					// is named by its manifest alone, which the deletion
 					// removes. #2136: reconcile holds the entries while
 					// that root holds objects, or S3 denies listing it
-					// (holdCleanedRoots).
+					// (holdCleanedRoots). #2782 review, round 3: a root
+					// bound whole may hold another upload's objects.
+					remove := "remove it"
+					if r.cleaned[u].whole {
+						remove = "it may be another upload's"
+					}
 					_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: listing its root under the prefix cleaned, "+
 						"where a direct upload before v0.52.0 stored its files, failed: %v. Its entries stay open. What is left of it there, "+
-						"which no manifest names once the upload's is deleted, stays billed: remove it. `cargoship budget reconcile --apply` "+
+						"which no manifest names once the upload's is deleted, stays billed: %s. `cargoship budget reconcile --apply` "+
 						"keeps the entries open while that root holds objects, or S3 denies listing it, and closes them once nothing of the "+
-						"upload is stored there or under its location.\n", u.id, err)
+						"upload is stored there or under its location.\n", u.id, err, remove)
 				}
 			}
 			continue
 		}
 		maps.Copy(objects, got)
-	}
-}
-
-// deniedCleaned leaves out of r's record each upload of r.cleaned whose root
-// there S3 denied the deletion's listing of before it (cleanedFiles.denied),
-// marking the root unlisted, and says so on errW. #2782 review, round 2:
-// the record listed the root again, and with S3 letting that through,
-// counted nothing of what was there, which the deletion couldn't tell, and
-// closed the entry whole while it stays billed.
-func (r *deletionRecord) deniedCleaned(errW io.Writer) {
-	for _, u := range slices.SortedFunc(maps.Keys(r.cleaned), compareUploadAt) {
-		c := r.cleaned[u]
-		if c.denied == nil || r.unlisted[c.root] {
-			continue
-		}
-		if r.unlisted == nil {
-			r.unlisted = map[string]bool{}
-		}
-		r.unlisted[c.root] = true
-		_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: S3 denied listing its root under the "+
-			"prefix cleaned, s3://%s/%s, where a direct upload before v0.52.0 stored its files, before the deletion: %v. What was "+
-			"there can't be told, so its entries stay open as they are, and what is there, which may be another upload's, stays "+
-			"billed.\n", u.id, r.bucket, c.root, c.denied)
 	}
 }
 
@@ -723,23 +704,22 @@ func compareUploadAt(a, b uploadAt) int {
 // (manifest.CleanedLeftoverOf), and `budget reconcile` counts it
 // (cleanedCopyKeys): one in such a root is that upload's (sweptKept).
 //
-// unheld is whether files count as the upload's whatever manifest root
-// holds, which the record then takes for none of at's
-// (uploadOwners.withCleaned): a delete binds so what the root of an upload
-// whose manifest records no file there holds (cleanedLeft.bound, #2688), as
-// no manifest there, read by name or read and judged, is proof of whose
-// they are (#2782 review, round 2). denied is S3's refusal of the
-// deletion's listing of root before it, which leaves the upload out of the
-// record (listCleaned) though S3 lets the record's own listing through:
-// what was there can't be told.
+// whole is whether every object under root is the upload's, whatever its
+// name and whatever manifest root holds, which the record then takes for
+// none of at's (uploadOwners.withCleaned): a delete binds its upload's root
+// there so on every path (wholeCleanedRoot, #2688), as no manifest there,
+// read by name or read and judged, is proof of whose they are (#2782
+// review, round 2), and what the manifest it read records there is no
+// bound on what is there (round 3). The record takes files then to be each
+// key under root its listings, before the deletion and after it, found
+// (deletionRecord.boundWhole), with swept "" and no copies.
 type cleanedFiles struct {
 	root   string
 	at     uploadAt
 	files  map[string]bool
 	swept  string
 	copies map[string]bool
-	unheld bool
-	denied error
+	whole  bool
 }
 
 // cleanedFilesOf is, by upload, the files each of ms, the manifests of
@@ -825,6 +805,7 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 		return
 	}
 	r.listCleaned(ctx, errW, after)
+	r.cleaned = r.boundWhole(after) // #2782 review, round 3
 	mgr, err := loadCostManager(ctx)
 	if err != nil {
 		warnUnrecordedDeletion(errW, err)
@@ -870,6 +851,34 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 		}
 	}
 	recordDeletionsWith(ctx, mgr, w, errW, ds)
+}
+
+// boundWhole is r.cleaned with the files of each upload whose root there is
+// bound whole (cleanedFiles.whole) every key under that root that r's
+// listing before the deletion, or after, after, found: what is stored there
+// now, an object put there since the delete listed it before it asked too
+// (#2782 review, round 3), counted by the root it is under.
+func (r *deletionRecord) boundWhole(after map[string]listedObject) map[uploadAt]cleanedFiles {
+	out, cloned := r.cleaned, false
+	for _, u := range slices.SortedFunc(maps.Keys(r.cleaned), compareUploadAt) {
+		c := r.cleaned[u]
+		if !c.whole {
+			continue
+		}
+		c.files = map[string]bool{}
+		for _, l := range []map[string]listedObject{r.before, after} {
+			for k := range l {
+				if strings.HasPrefix(k, c.root) {
+					c.files[k] = true
+				}
+			}
+		}
+		if !cloned {
+			out, cloned = maps.Clone(r.cleaned), true
+		}
+		out[u] = c
+	}
+	return out
 }
 
 // listOutside lists into after, each on its own, the roots of r's uploads the

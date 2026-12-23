@@ -96,28 +96,32 @@ same script.
   --apply` closes the entry once nothing is left in that root. A `scuttle` of
   `x//y` deletes nothing there, and the entry stays open on what the resume kept
   there the same way, so scuttle that root, as `scuttle` says, and reconcile.
-  Since v0.55.0 `delete` also lists the upload's root there when the manifest
-  it reads records no file of the upload there, as a chunked one doesn't.
-  Anyone who may write under the prefix can put one in place of a direct
-  upload's manifest. Before, `delete` looked there only for what a direct
-  manifest records: it deleted the manifest and said `Deletion complete!`,
-  while the direct upload's files stayed billed, and the budget store closed
-  the upload's entry whole. Now it lists the root once it knows what it
-  deletes, keeps what is there, and names it as `Not deleted:`, before it
-  asks and in its summary, since no manifest names it once the upload's is
-  deleted. It may be another upload's, so `delete` doesn't say to remove it.
-  With a budget store, the entry stays open on each object it names, in
-  `files/` and outside it, where v0.31.0 to v0.43.x stored the files,
-  whatever manifest the root holds: no manifest there, however it reads,
-  counts as proof that they are another upload's. Where the root genuinely
-  holds another copy of the upload, the entry counts its objects too, and
-  books high until they're gone. A `budget reconcile` that lists `x/y` may
-  still close the entry by a manifest's name there
+  Since v0.55.0 `delete` counts that root whole instead, on every path: an
+  upload's with a final manifest, an interrupted one's, and one with no
+  manifest, whatever the manifest it reads records there. Anyone who may
+  write under the prefix can put a manifest in place of a direct upload's: a
+  chunked one records no file there, and a direct one may record one of
+  many. Before, `delete` looked there only for what that manifest records:
+  it deleted the manifest and said `Deletion complete!`, while the rest
+  stayed billed, and the budget store closed the upload's entry whole. Now
+  it lists the root once it knows what it deletes, keeps what it doesn't
+  take, and names it as `Not deleted:`, before it asks and in its summary,
+  since no manifest names it once the upload's is deleted. It may be another
+  upload's, so `delete` doesn't say to remove it. With a budget store, the
+  record lists the root itself, before the deletion and after it, and the
+  entry stays open on every object there: in `files/` and outside it, where
+  v0.31.0 to v0.43.x stored the files, one stored while `delete` runs too,
+  and whatever manifest the root, or an upload root below it, holds. No
+  manifest there, however it reads, counts as proof that they are another
+  upload's, so the exceptions above are `dataset prune`'s alone. Where the
+  root genuinely holds another copy of the upload, the entry counts its
+  objects too, and books high until they're gone. A `budget reconcile` that
+  lists `x/y` may still close the entry by a manifest's name there
   ([#2801](https://github.com/scttfrdmn/cargoship/issues/2801)). When S3
-  denies listing the root, `delete` says so (`Not looked at:`) and goes on.
-  The budget store doesn't record the deletion then, even when S3 lets the
-  record's own listing after it through, and the upload's entries stay open
-  until `budget reconcile --apply` can list that root
+  denies `delete`'s listing of the root, it says so (`Not looked at:`) and
+  goes on. When S3 denies the record's own, the budget store doesn't record
+  the deletion, and the upload's entries stay open until `budget reconcile
+  --apply` can list that root
   ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688)).
 - **Open multipart uploads are aborted** (since v0.52.0). A run that stopped
   while storing a chunk leaves its multipart upload open under `uploads/<id>/`,
