@@ -535,8 +535,13 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 			part := partOf{key: k, part: f.PartIndex}
 			if keep, ok := spelled[k]; ok {
 				s := slashed(true, f.Path)
+				// #1982: another spelling of the root, of the same bytes.
+				// #2809 review round 3: it needs no type-hide record of its
+				// own. Both spellings have merge key k, which the recase
+				// ledger counts as one file (recasePlace.work), so the
+				// record of the spelling kept covers it.
 				if keep != "" && keep != s {
-					continue // #1982: another spelling of the root, of the same bytes
+					continue
 				}
 				part.spelling = s // two copies of one place, each kept whole
 			}
