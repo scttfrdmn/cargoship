@@ -18,16 +18,18 @@ import (
 
 // allowOutsideTagFlagHelp is the help of tag-existing's
 // --allow-outside-objects (#2770), as prune's flag of that name says it.
-const allowOutsideTagFlagHelp = "Also tag the objects the manifests name in no upload's root, at their keys or at the " +
-	"keys a release before #1637 read their chunks at, and those in a root of the prefix's uploads/ that holds no " +
-	"manifest, which tag-existing otherwise keeps untagged: the files of a direct upload before v0.31.0, at " +
-	"PREFIX/<path>; the chunks a balance --execute from v0.42.0 to v0.51.1 made in a bucket named \"uploads\"; and " +
-	"the pruned ancestors' chunks of a version a prune compacted. Check the manifests are genuine first, as a " +
-	"planted one can name any object of the bucket, and claim a compaction: with the flag you also vouch that " +
-	"nothing is storing to the prefix, as an upload still storing has saved no manifest in its root yet, so don't " +
-	"pass it while a fleet writer stores to the prefix. No " +
-	"flag tags an object in the root of an upload in another dataset's uploads/ tree, nested in the prefix, beside " +
-	"it, its parent's or rooted (/PREFIX/uploads/), nor one in a root that holds another upload's manifest"
+const allowOutsideTagFlagHelp = "Also tag the objects the manifests name that tag-existing otherwise keeps untagged: " +
+	"those in no upload's root, at their keys or at the keys a release before #1637 read their chunks at, as the " +
+	"files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to " +
+	"v0.51.1 made in a bucket named \"uploads\"; those in a root of the prefix's uploads/ that holds no manifest, as " +
+	"the pruned ancestors' chunks of a version a prune compacted; and those with another key whose tags S3 denies " +
+	"reading, as S3 does for a key that doesn't exist where your s3:ListBucket doesn't reach, which with the flag " +
+	"reads as not stored. Check the manifests are genuine first, as a planted one can name any object of the " +
+	"bucket, and claim a compaction: with the flag you also vouch that nothing is storing to the prefix, as an " +
+	"upload still storing has saved no manifest in its root yet, so don't pass it while a fleet writer stores to " +
+	"the prefix. No flag tags an object in the root of an upload in another dataset's uploads/ tree, nested in the " +
+	"prefix, beside it, its parent's or rooted (/PREFIX/uploads/), nor one in a root that holds another upload's " +
+	"manifest"
 
 // locatedObject is where a data object's tags were read (manifest.ReadAtAlternates):
 // the key that holds it and its tags there, or why none could be read.
@@ -62,7 +64,8 @@ type keptObject struct {
 	Reason string `json:"reason"`
 	// AllowOutsideTags is whether --allow-outside-objects tags it: in no
 	// upload's root, or in a root of the prefix's own that holds no
-	// manifest (the #2777 review, round 3). No flag tags the rest.
+	// manifest (the #2777 review, round 3), or with another key whose tags
+	// S3 denied reading (round 5, finding 1). No flag tags the rest.
 	AllowOutsideTags bool `json:"allow_outside_tags,omitempty"`
 	// AlreadyTagged is whether it carried the tag when it was judged, which
 	// tag-existing never removes (the #2777 review, round 2, finding 4).
@@ -71,8 +74,9 @@ type keptObject struct {
 	// the copy a resume kept under the prefix as path.Join cleaned it of a
 	// file the uploads name (#2126). manifestless is whether it is kept as
 	// in a root of the prefix's own that holds no manifest
-	// (tagManifestlessWithFlag).
-	prior, copied, manifestless bool
+	// (tagManifestlessWithFlag), and denied whether as at another key whose
+	// tags S3 denied reading (tagDeniedWithFlag).
+	prior, copied, manifestless, denied bool
 }
 
 // at returns where S3 stores k's object.
@@ -98,6 +102,11 @@ const (
 	// a root of the prefix's own that holds no manifest, a compaction
 	// recorded or not (the #2777 review, round 4, finding 2).
 	tagManifestlessWithFlag
+	// tagDeniedWithFlag tags it only with --allow-outside-objects: with
+	// another key whose tags S3 denied reading, which may store it there
+	// (round 4, finding 3), or not, as S3 denies a read of a missing key
+	// where the caller's s3:ListBucket doesn't reach (round 5, finding 1).
+	tagDeniedWithFlag
 	// neverTag tags it with no flag.
 	neverTag
 )
@@ -306,7 +315,8 @@ func (j *tagJudge) judge(ctx context.Context, o dataObject, at string) *keptObje
 		return nil
 	}
 	k := &keptObject{Key: o.key, NamedBy: o.by, Reason: reason, AllowOutsideTags: verdict != neverTag,
-		prior: o.prior != "" && at == o.prior, copied: o.copyRoot != "", manifestless: verdict == tagManifestlessWithFlag}
+		prior: o.prior != "" && at == o.prior, copied: o.copyRoot != "", manifestless: verdict == tagManifestlessWithFlag,
+		denied: verdict == tagDeniedWithFlag}
 	if at != o.key {
 		k.StoredAt = at
 	}
@@ -324,6 +334,15 @@ func (j *tagJudge) judge(ctx context.Context, o dataObject, at string) *keptObje
 // stored there, and it was tagged. Such a probe is rare, as an object is
 // probed only by its keys outside the naming upload's roots, so erring to
 // keeping it costs little.
+//
+// Round 5, finding 1: S3 denies a read of a missing key too, where the
+// caller's s3:ListBucket doesn't reach, as under a role scoped to
+// s3:prefix p/* it does each rooted twin, /p/uploads/<id>/…, of an upload
+// that records the rooted prefix /p. Kept whatever the flags, every such
+// object was kept, and every run exited 1. --allow-outside-objects tags it
+// (tagDeniedWithFlag): with it the operator vouches the object isn't stored
+// there, and a denied key reads as not stored. A key found stored is judged
+// as any other, so one in another tree's root keeps it, flag or not.
 func (j *tagJudge) storedAt(ctx context.Context, o dataObject, key string) (tagVerdict, string) {
 	_, err := j.api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(j.bucket), Key: aws.String(key)})
 	url := "s3://" + j.bucket + "/" + key
@@ -334,7 +353,9 @@ func (j *tagJudge) storedAt(ctx context.Context, o dataObject, key string) (tagV
 	case manifest.IsNotFound(err):
 		return tagIt, ""
 	case manifest.IsAccessDenied(err):
-		return neverTag, fmt.Sprintf("can't tell whether it is also stored at %q: S3 denied reading its tags there: %v", url, err)
+		return tagDeniedWithFlag, fmt.Sprintf("can't tell whether it is also stored at %q: S3 denied reading its tags "+
+			"there (%v), as it does for a key that doesn't exist where your s3:ListBucket doesn't reach. "+
+			"--allow-outside-objects tags it: with it you vouch that it isn't stored there", url, err)
 	}
 	return neverTag, fmt.Sprintf("can't tell whether it is also stored at %q: %v", url, err)
 }
@@ -515,17 +536,19 @@ func keptSummary(bucket, prefix string, kept []keptObject) string {
 		"under the prefix by anyone who may write there can name any object of the bucket. Find out who wrote those "+
 		"manifests before you change anything", len(kept), bucket, prefix, "s3://"+bucket+"/"+kept[0].at(),
 		kept[0].Reason, lifecycle.ChunkTagging)
-	outside, manifestless, prior := 0, 0, false
+	outside, manifestless, denied, prior := 0, 0, 0, false
 	for _, k := range kept {
 		switch {
 		case k.manifestless:
 			manifestless++
+		case k.denied:
+			denied++
 		case k.AllowOutsideTags:
 			outside++
 			prior = prior || k.prior
 		}
 	}
-	if flagged := outside + manifestless; flagged > 0 {
+	if flagged := outside + manifestless + denied; flagged > 0 {
 		fmt.Fprintf(&b, ". Once you have checked that the manifests are genuine, --allow-outside-objects tags %d of them",
 			flagged)
 		sep := ": "
@@ -546,9 +569,15 @@ func keptSummary(bucket, prefix string, kept []keptObject) string {
 				"saved none in its root yet, and a version a prune compacted names its pruned ancestors' objects in "+
 				"theirs, which a manifest planted under the prefix can claim. With the flag you vouch that nothing is "+
 				"storing to the prefix: don't pass it while a fleet writer stores to the prefix", sep, manifestless)
+			sep = "; "
+		}
+		if denied > 0 {
+			fmt.Fprintf(&b, "%s%d at another key of it whose tags S3 denied reading, as S3 does for a key that doesn't "+
+				"exist where your s3:ListBucket doesn't reach. With the flag you vouch that it isn't stored there, and "+
+				"a denied key reads as not stored", sep, denied)
 		}
 	}
-	if n := len(kept) - outside - manifestless; n > 0 {
+	if n := len(kept) - outside - manifestless - denied; n > 0 {
 		fmt.Fprintf(&b, ". No flag tags %d of them, which may be another upload's: each stays untransitioned, billed at "+
 			"its storage class until it is removed, or tagged by hand once checked", n)
 	}

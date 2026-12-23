@@ -827,10 +827,18 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   doesn't name is outside them), by every key S3 stores it at: the
   key a manifest names, each other key restore reads it at, and a direct
   file's copy a resume kept. The worst of them decides, and no `uploads/`
-  tree is listed to decide it. A key is taken as not stored only when S3
-  answers NotFound: one whose tags S3 denies reading, as a policy that
-  denies `s3:GetObjectTagging` on another dataset's `uploads/` does, keeps
-  the object, flag or not, as it may be stored there. Tagging is idempotent, unlike a prune's
+  tree is listed to decide it, but each judged object costs a tag read (a
+  `GET`) per other key of it outside the naming upload's roots. A key is
+  taken as not stored only when S3 answers NotFound: one whose tags S3
+  denies reading, as a policy that denies `s3:GetObjectTagging` on another
+  dataset's `uploads/` does, keeps the object, as it may be stored there.
+  S3 denies a read of a key that doesn't exist too, where the caller's
+  `s3:ListBucket` doesn't reach: a role scoped to `s3:prefix` `p/*` is
+  denied the `/p/uploads/<id>/` twin of each object of an upload that
+  records the rooted prefix `/p`. So `--allow-outside-objects` tags such an
+  object, reading the denied key as not stored: with it you vouch that the
+  object isn't stored there. A key S3 is found to store it at is judged as
+  any other. Tagging is idempotent, unlike a prune's
   deletes, so each object is judged on its own: one that isn't provably the
   naming upload's is kept untagged and named, with why, in the report and in
   `--json`'s `kept_objects`, the rest are tagged, and the run exits `1`. The
@@ -851,7 +859,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
     compaction is recorded in the manifest, or in the backup beside it, which
     a planter writes as it writes the keys, so a recorded one tags nothing
     without the flag: a plant claiming one had an upload's chunks tagged
-    while it was still storing. Check first that the manifests are genuine:
+    while it was still storing. And one with another key whose tags S3
+    denies reading (above). Check first that the manifests are genuine:
     with the flag you also vouch that nothing is storing to the prefix, so
     don't pass it while a fleet writer stores to the prefix.
   - **Never tagged.** An object in the root of an upload under the prefix

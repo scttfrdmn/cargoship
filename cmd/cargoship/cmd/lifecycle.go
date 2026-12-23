@@ -740,8 +740,9 @@ type tagExistingReport struct {
 	// OutsideObjects are the keys of the objects outside the roots of the
 	// uploads that name them that --allow-outside-objects tags, or would in
 	// a dry run (#2770): in no upload's root, or in a root of another upload
-	// here that holds no manifest (the #2777 review, round 3). They are
-	// counted among Objects.
+	// here that holds no manifest (the #2777 review, round 3), or with
+	// another key whose tags S3 denied reading (round 5, finding 1). They
+	// are counted among Objects.
 	OutsideObjects []string `json:"outside_objects,omitempty"`
 	// KeptObjects are the objects the manifests name that it left untagged,
 	// in a dry run too, as each may not be the naming upload's, and why
@@ -783,9 +784,10 @@ the prefix by anyone who may write there can name any object of the bucket, and
 every lifecycle rule that selects the tag transitions or expires what carries
 it. Each such object that isn't provably the naming upload's is kept untagged
 and named, with why, in the report and in --json's kept_objects, and the rest
-are tagged; the run then exits 1. It lists no uploads/ tree to judge one. One
-with a key whose tags S3 denies reading is kept, flag or not: it may be stored
-there.
+are tagged; the run then exits 1. It lists no uploads/ tree to judge one, but
+reads the tags (a GET) at each other key of each judged object outside the
+roots of the uploads that name it, to tell whether S3 stores it there too. One
+with a key whose tags S3 denies reading is kept: it may be stored there.
 
 One in a rooted spelling of the naming upload's roots, /p/uploads/<id>/, where
 a release before v0.44.0 stored the uploads of s3://b//p, their manifests
@@ -807,8 +809,12 @@ direct upload before v0.31.0 stored each file at <prefix>/<path>, and a balance
 stored the chunks it made; and each in the uploads/<id>/ of another upload
 here whose root holds no manifest, as an upload still storing has saved none
 yet, and a version a prune compacted names its pruned ancestors' objects in
-theirs, which a planted manifest can claim as it claims any key. Check first
-that the manifests are genuine: with the flag you also vouch that nothing is
+theirs, which a planted manifest can claim as it claims any key; and each with
+another key whose tags S3 denies reading, as S3 does for a key that doesn't
+exist where your s3:ListBucket doesn't reach (a role scoped to s3:prefix p/*
+is denied each /p/uploads/<id>/ twin of an upload that records the rooted
+prefix /p): with the flag a denied key reads as not stored. Check first that
+the manifests are genuine: with the flag you also vouch that nothing is
 storing to the prefix, so don't pass it while a fleet writer stores to the
 prefix. It changes nothing else. One that already carries the
 tag is judged as any other, every run, so those need the flag each time: a kept
@@ -1285,8 +1291,8 @@ func printTagExistingReport(w io.Writer, r *tagExistingReport, asJSON bool) erro
 	if n := len(r.OutsideObjects); n > 0 {
 		// #2770.
 		_, _ = fmt.Fprintf(w, "  %-16s %d, of the objects above, outside the roots of the uploads that name them, in no "+
-			"upload's root or in a root here that holds no manifest, which --allow-outside-objects %s\n", "outside roots:", n,
-			verb)
+			"upload's root or in a root here that holds no manifest, or with another key whose tags S3 denied reading, "+
+			"which --allow-outside-objects %s\n", "outside roots:", n, verb)
 		for _, k := range r.OutsideObjects {
 			_, _ = fmt.Fprintf(w, "    s3://%s/%s\n", r.Bucket, k)
 		}
