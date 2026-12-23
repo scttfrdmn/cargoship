@@ -103,42 +103,31 @@ func claimsInFlightChunks() (*manifest.Manifest, []string) {
 // x//y can name the chunk of a chunked upload at x/y by a path it claims.
 // Only Holding stood in the way, and in the #1691 window, before that
 // upload's first partial manifest, its root holds none: delete and prune
-// removed the chunk. A key there shaped like an upload's chunk or manifest is
-// kept now, whatever the root holds.
+// removed the chunk. A key there shaped like an upload's chunk or manifest was
+// kept, whatever the root holds. #2798: and it isn't read there now
+// (cleanedFileKey), so none of delete, prune and lifecycle has it to act on:
+// each takes the key as typed, where nothing was stored.
 func TestDeleteAndPrune_KeepAnUploadsOwnObjectsUnderTheCleanedPrefix(t *testing.T) {
 	m, keys := claimsInFlightChunks()
 	chunk := keys[0]
-	stored := map[string]int64{chunk: 1} // the in-flight upload's first chunk, no manifest yet
-	present := existingSet{chunk: 1}
+	typed := []string{"x//y/" + keys[0], "x//y/" + keys[1]}
 
 	t.Run("delete", func(t *testing.T) {
-		require.ElementsMatch(t, keys, uploadObjectKeys(m, m.Prefix), "the entries are read where they say")
-		f := &fakeLister{pageSize: 1000, objects: stored}
-		deletable, kept, err := deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"), []string{chunk},
-			uploadPriorKeys(m, m.Prefix), uploadOwnObjectKeys(m, m.Prefix), present)
-		require.NoError(t, err)
-		assert.Empty(t, deletable, "another upload's chunk is never deleted")
-		assert.Equal(t, []string{chunk}, kept)
+		got := uploadObjectKeys(m, m.Prefix)
+		assert.ElementsMatch(t, typed, got, "the entries are read as typed")
+		assert.NotContains(t, got, chunk, "another upload's chunk is never deleted")
+		assert.NotContains(t, uploadOwnObjectKeys(m, m.Prefix), chunk)
 	})
 	t.Run("dataset prune", func(t *testing.T) {
 		plan := &manifest.PrunePlan{Prune: []*manifest.Manifest{m}, KeepObjectKeys: map[string]bool{}}
-		require.ElementsMatch(t, keys, plan.PrunableObjectKeys())
-		f := &fakeLister{pageSize: 1000, objects: stored}
-		deletable, kept, err := deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"), []string{chunk},
-			plan.PrunablePriorKeys(), plan.PrunableOwnObjectKeys(), present)
-		require.NoError(t, err)
-		assert.Empty(t, deletable, "another upload's chunk is never pruned")
-		assert.Equal(t, []string{chunk}, kept)
+		got := plan.PrunableObjectKeys()
+		assert.ElementsMatch(t, typed, got)
+		assert.NotContains(t, got, chunk, "another upload's chunk is never pruned")
 	})
 	t.Run("lifecycle tag-existing", func(t *testing.T) {
-		f := &fakeTagging{tags: map[string]map[string]string{chunk: {}}}
-		objects := dataObjectKeys([]*manifest.Manifest{m}, m.Prefix)
-		require.Len(t, objects, 1, "a manifest-named key is never tagged")
-		require.Equal(t, chunk, objects[0].key)
-		_, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", objects[0], false)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "may be another upload's")
-		assert.Empty(t, f.puts, "another upload's chunk is never tagged")
+		for _, o := range dataObjectKeys([]*manifest.Manifest{m}, m.Prefix) {
+			assert.NotEqual(t, chunk, o.key, "another upload's chunk is never tagged")
+		}
 	})
 }
 

@@ -39,7 +39,7 @@ func TestViewState_ADuplicateReadInItsRootIsReadThereBack(t *testing.T) {
 	}
 	t.Run("a state that marks an entry no duplicate", func(t *testing.T) {
 		m := dedupDirect2745(sum2745)
-		err := UnmarshalViewState(m, []byte(`{"version":2,"files":[{"index":0,"path":"/src/a.txt","s3_key":"x/y/uploads/u/files/a.txt","dup_key":true}]}`))
+		err := UnmarshalViewState(m, []byte(`{"version":3,"files":[{"index":0,"path":"/src/a.txt","s3_key":"x/y/uploads/u/files/a.txt","dup_key":true}]}`))
 		require.Error(t, err, "a state read the key of an entry that isn't a duplicate in its root")
 		assert.False(t, m.Files[0].dupKey)
 	})

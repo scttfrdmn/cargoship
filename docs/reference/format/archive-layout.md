@@ -216,7 +216,20 @@ A version's own files, which a direct upload before v0.52.0 stored in its own
 root under the cleaned prefix (`x/y/uploads/{its upload-id}/files/…`, or
 `x/y/uploads/{its upload-id}/…` for one from v0.31.0 to v0.43.x), are read
 there by its upload ID alone, whether or not their entries record a SHA-256,
-since v0.52.0 (#2052). Nothing checks that the root is that version's: a
+since v0.52.0 (#2052). Since v0.55.0 such a file is read there only where a
+release of the manifest's format stored one. That is directly in the root only
+for format 2.2, since only v0.31.0 to v0.43.x stored files there, and in
+`files/` for 2.2 and 2.3.
+It is never read at the name of an object an upload stores of its own: a
+manifest object directly in the root, such as `manifest.json.gz`, a partial
+manifest, or a chunk, `shard-<n>/chunk-<m>.tar…`. So a manifest planted under
+`x//y` can't read another upload's manifest or chunk as its file. A file from
+v0.31.0 to v0.43.x stored directly in the root at such a name, from the top of
+the source, is read under the prefix as typed instead, where nothing was
+stored, and restore fails it. A file named like a manifest object but not one,
+such as `manifest.yaml`, is still read there, as is any file in `files/`,
+whatever its name
+([#2798](https://github.com/scttfrdmn/cargoship/issues/2798)). Nothing checks that the root is that version's: a
 manifest planted under `x//y` that claims the ID of a direct upload stored at
 `x/y` reads that upload's files under `x/y/uploads/{upload-id}/` as its own:
 restore, download, shell and `verify --deep` read them as the planted version's

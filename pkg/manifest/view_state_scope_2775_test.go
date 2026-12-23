@@ -24,7 +24,7 @@ func dupState2775(key, id, format string) []byte {
 	if id != "" {
 		of = `,"dup_of":{"upload_id":"` + id + `","format":"` + format + `"}`
 	}
-	return []byte(`{"version":2,"merged":true,"files":[{"index":0,"path":"/src/b.txt","s3_key":"` + key +
+	return []byte(`{"version":3,"merged":true,"files":[{"index":0,"path":"/src/b.txt","s3_key":"` + key +
 		`","dup_key":true` + of + `}]}`)
 }
 

@@ -106,7 +106,7 @@ func TestStore_RefusesAViewThatIsntTheEntrys(t *testing.T) {
 		{"a digest with no state", func(e *Entry) { e.View = nil }},
 		{"a state with no digest", func(e *Entry) { e.ViewSHA256 = "" }},
 		{"a state of another manifest", func(e *Entry) {
-			e.View = json.RawMessage(`{"version":2,"files":[{"index":0,"path":"/src/other.txt","s3_key":"x/y/uploads/v1/files/a.txt","cleaned_key":true}]}`)
+			e.View = json.RawMessage(`{"version":3,"files":[{"index":0,"path":"/src/other.txt","s3_key":"x/y/uploads/v1/files/a.txt","cleaned_key":true}]}`)
 			e.ViewSHA256 = sha256Hex(e.View)
 		}},
 	} {

@@ -145,8 +145,27 @@ func plainPath(rel string) bool {
 // typed, as every other key is (ResolveObjectKey). An entry can still claim
 // another upload's ID and path, so delete, prune and lifecycle act on such a
 // key only when no manifest is stored in its root (ObjectKeys.InCleanedPrefix).
+//
+// #2798: and only where a direct upload of a release that wrote m's format
+// stored a file (keyInLayoutOf), as a duplicate's key is read there (the
+// #2775 review, round 2): directly in the root at format 2.2 alone, in
+// files/ at 2.2 or 2.3; and, directly in the root, never at the name of an
+// object an upload stores of its own (storedObjectName), a manifest's, a
+// partial manifest's or a chunk's. It bound the entry's own path there
+// whatever the format and the name, so a version planted under x//y that
+// claims the ID of an upload stored at x/y read that upload's manifest or
+// chunk as a file of a path it chose, and restore wrote those bytes there.
+// A name in files/, an upload root below it included, is the upload's own
+// file's: such a tree of the source, files/d/uploads/B/manifest.json, is
+// read there, as reconcile counts it (#2106 review), where a duplicate's
+// key isn't (storedObjectShaped, #2830), as the SHA-256 that binds a
+// duplicate's bytes binds no file's.
 func cleanedFileKey(m *Manifest, f *FileEntry) bool {
-	return cleanedFileKeyOf(m, f, m.UploadID)
+	if !cleanedFileKeyOf(m, f, m.UploadID) {
+		return false
+	}
+	root, key, ok := keyInLayoutOf(m.Prefix, dupRecord{uploadID: m.UploadID, format: m.Version}, f)
+	return ok && !storedObjectName(strings.TrimPrefix(key, root))
 }
 
 // cleanedFileKeyOf reports whether f, an entry of m, records the key the
@@ -226,18 +245,30 @@ type dupRecord struct {
 // duplicateKeyIn is duplicateKeyOfFormat of a direct upload's version, of
 // upload and format d, recorded under prefix.
 func duplicateKeyIn(prefix string, d dupRecord, f *FileEntry) bool {
+	root, key, ok := keyInLayoutOf(prefix, d, f)
+	return ok && !storedObjectShaped(root, key)
+}
+
+// keyInLayoutOf reports whether f records a key in the root of upload
+// d.uploadID under prefix as path.Join cleaned it, by a path with no ".",
+// ".." or empty segment, where a direct upload of a release that wrote
+// format d.format stored a file (duplicateKeyOfFormat): directly in the
+// root at format 2.2, in files/ at 2.2 or 2.3. root is that root, and key
+// f's key, its leading slashes dropped. A duplicate's key must be one
+// (duplicateKeyIn), and a file's own (cleanedFileKey, #2798).
+func keyInLayoutOf(prefix string, d dupRecord, f *FileEntry) (root, key string, ok bool) {
 	c := cleanedPrefix(prefix)
 	if c == "" || f.S3Key == "" || !IsUploadIDSegment(d.uploadID) || !manifestAtLeast(d.format, 2, 2) ||
 		manifestAtLeast(d.format, 2, 4) {
-		return false
+		return "", "", false
 	}
-	root := c + "/" + uploadsDir + d.uploadID + "/"
-	key := strings.TrimLeft(f.S3Key, "/")
-	rel, ok := strings.CutPrefix(key, root)
-	if !ok || !plainPath(rel) || storedObjectShaped(root, key) {
-		return false
+	root = c + "/" + uploadsDir + d.uploadID + "/"
+	key = strings.TrimLeft(f.S3Key, "/")
+	rel, in := strings.CutPrefix(key, root)
+	if !in || !plainPath(rel) {
+		return "", "", false
 	}
-	return strings.HasPrefix(rel, directFilesDir) || !manifestAtLeast(d.format, 2, 3)
+	return root, key, strings.HasPrefix(rel, directFilesDir) || !manifestAtLeast(d.format, 2, 3)
 }
 
 // stateDupKey reports whether f, an entry of m, a view read back from its

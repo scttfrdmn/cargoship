@@ -44,9 +44,16 @@ func TestObjectKeys_ARootedPrefixPathJoinCleans(t *testing.T) {
 			want: "/y/uploads/u/files/a.txt", alts: []string{"y/uploads/u/files/a.txt"}, cleaned: true},
 		{name: "recorded without the slash", recorded: "/x//y", read: "x//y", s3Key: "x/y/uploads/u/files/a.txt",
 			want: "x/y/uploads/u/files/a.txt", alts: []string{"/x/y/uploads/u/files/a.txt"}, cleaned: true},
+		// #2798: a key at the name of an object an upload stores of its
+		// own isn't read there (storedObjectShaped), as in another
+		// upload's root; one named like a manifest but not one is, and is
+		// such an object's to delete, prune and lifecycle.
 		{name: "shaped like the root's own manifest", recorded: "/x//y", read: "x//y", path: "/src/manifest.json.gz",
-			s3Key: "/x/y/uploads/u/manifest.json.gz", want: "/x/y/uploads/u/manifest.json.gz",
-			alts: []string{"x/y/uploads/u/manifest.json.gz"}, cleaned: true, own: true},
+			s3Key: "/x/y/uploads/u/manifest.json.gz", want: "x//y/x/y/uploads/u/manifest.json.gz",
+			alts: []string{"x//y//x/y/uploads/u/manifest.json.gz", "/x//y/x/y/uploads/u/manifest.json.gz"}},
+		{name: "named like a manifest", recorded: "/x//y", read: "x//y", path: "/src/manifest.yaml",
+			s3Key: "/x/y/uploads/u/manifest.yaml", want: "/x/y/uploads/u/manifest.yaml",
+			alts: []string{"x/y/uploads/u/manifest.yaml"}, cleaned: true, own: true},
 		// As before.
 		{name: "moved", recorded: "/x//y", read: "x//y", s3Key: "/x/y/uploads/u/files/a.txt", moved: true,
 			want: "x/y/uploads/u/files/a.txt", cleaned: true},

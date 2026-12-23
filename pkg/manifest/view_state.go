@@ -53,8 +53,13 @@ type viewState struct {
 // needs a newer cargoship (ErrNeedsNewerCargoship). Round 5: a binding
 // carries the upload and format of the version that recorded it (dup_of),
 // and one without is refused, so a state of a build before that, which no
-// release wrote, is read from S3 again too.
-const viewStateVersion = 2
+// release wrote, is read from S3 again too. 3 since #2798: a state keeps
+// which entries are read by their own path in their upload's root under
+// the prefix cleaned (cleaned_key), and the read back sets it as it is, so
+// one saved before cleanedFileKey held such a key to its format's layout,
+// and refused a stored object's name, which no release wrote either, would
+// read an entry there that the view built from S3 reads as typed.
+const viewStateVersion = 3
 
 // fileState is what viewState keeps of the FileEntry at Index of Files.
 type fileState struct {
