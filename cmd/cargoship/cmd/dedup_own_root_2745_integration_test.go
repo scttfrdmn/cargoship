@@ -335,3 +335,96 @@ func TestRestore_ABoundDuplicateIsCheckedByItsSHA256WhateverTheViewRecords(t *te
 		})
 	}
 }
+
+// TestRestore_ADuplicateOfARootLayoutFileNamedLikeAStoredObjectReads pins
+// #2830, from the #2775 review, round 5. A direct upload from v0.31.0 to
+// v0.43.x under a prefix path.Join changes stored its files directly in its
+// root under the prefix cleaned, with no files/: a file of the source's
+// named manifest.yaml, or shard-notes, at dedup/data/uploads/<u>/<name>.
+// With --enable-dedup, b.txt, a duplicate of it, records that key. The rule
+// that bound such a duplicate to its upload's root refused any name that
+// starts "manifest." or "shard-" there, as delete's and prune's guard does
+// (ownObjectShaped), so once a later version deleted the original, the
+// duplicate was read under the prefix as typed, where nothing is stored:
+// every reader got a 404. Only the names an upload stores are refused now,
+// so it is read where it is stored, and checked against its SHA-256.
+func TestRestore_ADuplicateOfARootLayoutFileNamedLikeAStoredObjectReads(t *testing.T) {
+	const prefix = "dedup//data"
+	for i, name := range []string{"manifest.yaml", "shard-notes"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_DATA_HOME", t.TempDir()) // restore jobs' store
+			e := newUploadEmulator(t)
+			now := time.Now()
+			u := fmt.Sprintf("20261223-%016x", now.UnixNano()+int64(2*i))
+			v2 := fmt.Sprintf("20261223-%016x", now.UnixNano()+int64(2*i+1))
+			body := []byte(strings.Repeat("cargoship-test 2830 "+name+", which b.txt duplicates. ", 2))
+			stored := "dedup/data/uploads/" + u + "/" + name // the v0.31.0 to v0.43.x layout: no files/
+			sum := sha256.Sum256(body)
+			hexSum := hex.EncodeToString(sum[:])
+
+			b, err := manifest.NewBuilder(u, "/src", e.bucket, prefix, testRegion)
+			require.NoError(t, err)
+			b.SetShardCount(1)
+			size := int64(len(body))
+			for _, p := range []string{"/src/" + name, "/src/b.txt"} {
+				b.AddFile(manifest.FileEntry{Path: p, Size: size, ModTime: now})
+				b.RecordDirect(p, manifest.DirectFileRecord{S3Key: stored, Size: size, ModTime: now, Mode: 0o600, Checksum: hexSum})
+			}
+			root := b.Finalize()
+			root.Version = "2.2" // v0.31.0 to v0.43.x
+			root.DatasetID, root.VersionOrdinal, root.SyncType = u, 1, manifest.SyncTypeFull
+			for i := range root.Files {
+				if f := &root.Files[i]; f.Path == "/src/b.txt" {
+					f.IsDuplicate, f.DuplicateOfHash, f.OriginalS3Key = true, hexSum, stored
+				}
+			}
+			require.NoError(t, root.UploadToS3(context.Background(), e.s3, true))
+			e.putObject(t, stored, string(body))
+
+			b, err = manifest.NewBuilder(v2, "/src", e.bucket, prefix, testRegion)
+			require.NoError(t, err)
+			b.SetShardCount(1)
+			b.SetDeletedPaths([]string{"/src/" + name})
+			cBody := []byte("v2's c.txt")
+			cKey := "dedup/data/uploads/" + v2 + "/c.txt"
+			cSum := sha256.Sum256(cBody)
+			b.AddFile(manifest.FileEntry{Path: "/src/c.txt", Size: int64(len(cBody)), ModTime: now})
+			b.RecordDirect("/src/c.txt", manifest.DirectFileRecord{S3Key: cKey, Size: int64(len(cBody)), ModTime: now,
+				Mode: 0o600, Checksum: hex.EncodeToString(cSum[:])})
+			later := b.Finalize()
+			later.Version = "2.2"
+			later.DatasetID, later.PreviousManifestID, later.VersionOrdinal, later.SyncType = u, u, 2, manifest.SyncTypeIncremental
+			require.NoError(t, later.UploadToS3(context.Background(), e.s3, true))
+			e.putObject(t, cKey, string(cBody))
+
+			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2
+			for _, r := range readers2745() {
+				t.Run(r.name, func(t *testing.T) {
+					dest := filepath.Join(t.TempDir(), "dest")
+					require.NoError(t, os.Mkdir(dest, 0o700))
+					out, err := r.read(t, url, dest)
+					require.NoError(t, err, out)
+					if r.name == "restore" || r.name == "restore --no-verify" {
+						assert.Equal(t, map[string]string{"b.txt": string(body), "c.txt": string(cBody)}, snapshotTree(t, dest))
+					}
+					if r.writes {
+						got, err := os.ReadFile(filepath.Join(dest, "b.txt"))
+						require.NoError(t, err, out)
+						assert.Equal(t, string(body), string(got))
+					}
+					if r.prints {
+						assert.Contains(t, out, string(body))
+					}
+				})
+			}
+
+			other := []byte(strings.Repeat("O", len(body)))
+			e.putObject(t, stored, string(other))
+			dest := filepath.Join(t.TempDir(), "dest")
+			require.NoError(t, os.Mkdir(dest, 0o700))
+			out, err := runOut(t, NewRestoreCmd(), url, dest, "--all", "--no-verify", "--region", testRegion)
+			require.Error(t, err, "other bytes of its size restored:\n%s", out)
+			assert.Contains(t, out+err.Error(), "checksum mismatch for /src/b.txt: stored object does not match manifest")
+		})
+	}
+}

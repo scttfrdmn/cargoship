@@ -267,24 +267,57 @@ func stateDupKey(m *Manifest, f *FileEntry, recorded entryPrefix, d dupRecord, c
 	return duplicateKeyIn(prefix, d, f)
 }
 
-// storedObjectShaped reports whether key, in root, an upload's root, is
-// shaped like an object an upload stores of its own rather than a file: a
-// chunk's, under a shard-… directory, or a manifest's or control object's,
-// whose names all start with "manifest." (IsManifestObjectName and the
-// partial manifests, a wider rule, as ownObjectShaped's), directly in root
-// or in an upload root below it (InUploadRootBelow), as an upload stored at
-// a prefix inside files/ keeps them.
+// storedObjectShaped reports whether key, in root, an upload's root, is at
+// the name of an object an upload stores of its own rather than a file's
+// (storedObjectName), directly in root or in an upload root below it
+// (InUploadRootBelow), as an upload stored at a prefix inside files/ keeps
+// them.
+//
+// #2775 review, round 5 (#2830): by the names an upload stores, not the
+// wider rule ownObjectShaped keeps for delete, prune and verify, any name
+// in the root that starts "manifest." and any key under a shard-…
+// directory. By that rule, a file of the source's a direct upload from
+// v0.31.0 to v0.43.x stored directly in its root, manifest.yaml or
+// shard-notes, had its duplicate read under the prefix as typed, where
+// nothing is stored: every reader got a 404. A duplicate's bytes are
+// checked against its SHA-256 wherever it is read (digestMismatch), so a
+// planted manifest naming an object an upload stores as a duplicate, which
+// these names refuse, reads nothing unchecked either way.
 func storedObjectShaped(root, key string) bool {
 	for _, r := range append([]string{root}, UploadRootsOf(key)...) {
 		rel, ok := strings.CutPrefix(key, r)
 		if !ok || len(r) < len(root) {
 			continue
 		}
-		if strings.HasPrefix(rel, "shard-") || !strings.Contains(rel, "/") && strings.HasPrefix(rel, manifestNamePrefix) {
+		if storedObjectName(rel) {
 			return true
 		}
 	}
 	return false
+}
+
+// storedObjectName reports whether rel, a key relative to an upload's root,
+// is the name of an object an upload stores there of its own: directly in
+// the root, a manifest object (IsManifestObjectName: the final manifests,
+// the partial ones and a compaction's backup) or a partial manifest
+// ("manifest.partial…", as `budget reconcile` takes a control object); in
+// a shard directory, shard-<n>/, a chunk, chunk-<m>.tar or chunk-<m>.tar.…,
+// or a balance's, chunk-rebalance-<m>.tar…, with n and m decimal (#2830).
+func storedObjectName(rel string) bool {
+	shard, name, nested := strings.Cut(rel, "/")
+	if !nested {
+		return IsManifestObjectName(rel) || strings.HasPrefix(rel, "manifest.partial")
+	}
+	n, ok := strings.CutPrefix(shard, "shard-")
+	if !ok || !isDecimal(n) || strings.Contains(name, "/") {
+		return false
+	}
+	m, ok := strings.CutPrefix(name, "chunk-")
+	if !ok {
+		return false
+	}
+	digits, ext, ok := strings.Cut(strings.TrimPrefix(m, "rebalance-"), ".")
+	return ok && isDecimal(digits) && (ext == "tar" || strings.HasPrefix(ext, "tar."))
 }
 
 // sharedDuplicateKeys returns the keys m's --enable-dedup duplicates are
