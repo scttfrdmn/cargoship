@@ -1412,9 +1412,10 @@ func plaintextManifestRank(li int, name string) (rank int, ok bool) {
 // booked them deleted while they stay billed. Any direct upload's manifest
 // that records a file in its files/ root under prefix records one such a
 // copy may be of, so S3 denying the listing of the root refuses it, as it
-// refuses one that records a file there. A root that holds a manifest holds
-// another upload's files, so the copies there aren't counted, and the
-// upload, whose manifest records no file there, is counted without them.
+// refuses one that records a file there. #2801: a root that holds an object
+// named like a manifest refuses it too, whatever its manifest records there:
+// it was taken for another upload's, by the name alone, and the upload,
+// whose manifest records no file there, was counted without what it holds.
 // #2157 review, M1: a copy nested in an upload root below the upload's own
 // is counted too when its own root holds no manifest, as the resume books it,
 // though #2147's delete keeps it.
@@ -1490,6 +1491,15 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 		// The roots the upload's manifest would be in there: Holding finds a
 		// root in each uploads/ segment of the key, and this one has none
 		// below the root, as a file's key may (files/d/uploads/B/…).
+		//
+		// #2801: a root that holds an object named like a manifest holds the
+		// upload, whatever its manifest records there. It took the objects
+		// there for that upload's, by the name alone, and, when the manifest
+		// records no file there, counted the upload without them (#2149), so
+		// a planted "{}" there, over a chunked manifest at prefix (#2656),
+		// had --apply book a direct upload's files there deleted while they
+		// stay billed, which errs low. Held, its entry stays as it is, which
+		// errs high where they are another upload's, never low.
 		held, err := stored.Holding(ctx, root+manifest.ManifestFileNameGZ)
 		switch {
 		case isAccessDenied(err):
@@ -1497,11 +1507,10 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			continue
 		case err != nil:
 			return false, fmt.Errorf("list %q, to tell whether another upload's manifest is stored there: %w", "s3://"+bucket+"/"+root, err)
-		case held != "" && len(files) > 0:
-			refuse(fmt.Sprintf("the root %q holds a manifest, another upload's, whose files these are", "s3://"+bucket+"/"+held), id)
-			continue
 		case held != "":
-			continue // #2149: the copies are that upload's, and a delete keeps them
+			refuse(fmt.Sprintf("the root %q holds an object named like a manifest, which may be another upload's, and no name "+
+				"tells whether the objects there are this upload's files or that upload's", "s3://"+bucket+"/"+held), id)
+			continue
 		}
 		u, there := uploads[id], cost.ListedUpload{}
 		kept := sweptKept{stored: stored, root: manifest.CleanedFilesRoot(prefix, id), copies: copies,

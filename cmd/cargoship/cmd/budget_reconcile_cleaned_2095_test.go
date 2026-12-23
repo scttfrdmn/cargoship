@@ -24,6 +24,11 @@ var cleanedAt = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 // refusedV is how reconcile's warning of upload V, under x//y, that it can't
 // count whole ends (#2106 review round 2, Low 1).
+// namedRootV is why reconcile holds upload V, under x//y, whose root under
+// the prefix cleaned holds an object named like a manifest (#2801).
+const namedRootV = `the root "s3://b/x/y/uploads/V/" holds an object named like a manifest, which may be another upload's, ` +
+	`and no name tells whether the objects there are this upload's files or that upload's`
+
 const refusedV = `, so reconcile counts none of upload "V"'s data, and leaves any entry of it unmeasured (manifest_only): ` +
 	`a direct upload before v0.52.0 may have stored files of it under "x/y", and a count without them would book them as deleted` + "\n"
 
@@ -134,10 +139,10 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 		{name: "the upload's own, stored before the fix", want: own},
 		{name: "another upload's, whose manifest is in that root",
 			besides: map[string]int64{"x/y/uploads/V/manifest.json.gz": 1},
-			warns:   `warning: the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are` + refusedV},
+			warns:   `warning: ` + namedRootV + refusedV},
 		{name: "a partial upload's, whose partial manifest is in that root",
 			besides: map[string]int64{"x/y/uploads/V/manifest.partial.json.gz": 1},
-			warns:   `warning: the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are` + refusedV},
+			warns:   `warning: ` + namedRootV + refusedV},
 		{name: "an entry recorded in neither of the upload's roots", recorded: "x//y/elsewhere/b.txt",
 			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x//y/elsewhere/b.txt", ` +
 				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/"` + refusedV},
@@ -399,7 +404,7 @@ func TestBudgetReconcile_LeavesAnUploadItCantCountWholeUnmeasured(t *testing.T) 
 				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/"`},
 		{name: "both roots, and a manifest in its root there", cleaned: both,
 			besides: map[string]int64{"x/y/uploads/V/manifest.json.gz": 1},
-			warns:   `the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are`},
+			warns:   namedRootV},
 		{name: "both roots, and a manifest S3 doesn't serve", cleaned: both, unread: true,
 			warns: `read the manifest "s3://b/x//y/uploads/V/manifest.json.gz": NoSuchKey: The specified key does not exist.`},
 		{name: "only a key it can't count there", cleaned: map[string]int64{"shard-0/chunk-0.tar.zst": 50},

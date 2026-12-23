@@ -255,7 +255,7 @@ func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
 		{name: "an object a page", pageSize: 1, want: counted,
 			requests: append(slices.Clone(read), "LIST "+root+" after "+root+"files/a.txt")},
 		{name: "refused, with another upload's manifest in the root", pageSize: 1, another: true, want: refused,
-			requests: read[:3], warns: `the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are`},
+			requests: read[:3], warns: namedRootV},
 		{name: "a later page denied", pageSize: 1, denied: true, want: refused,
 			requests: append(slices.Clone(read), "LIST "+root+" after "+root+"files/a.txt"),
 			warns:    `S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" (`},
