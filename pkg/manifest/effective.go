@@ -456,7 +456,8 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	// #2297: as that version's source compared names. On a source that
 	// ignores case (SourceFoldsCase), the directory Dir/ that became the
 	// file dir was one place, and the dataset kept Dir/x beside dir.
-	// #2796: below its root, for an older version whose source keeps case.
+	// #2796: below its root, for an older version that records that its
+	// source keeps case, of a macOS or Linux root.
 	//
 	// #2703: so were a.txt and A.txt, and a sync without --track-deletes
 	// that found the file renamed only in case recorded no tombstone of the
@@ -493,15 +494,23 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 	var newer typedPaths              // the stored files of the versions newer than mm
 	holds := make([]bool, len(chain)) // #2297 review round 3: whether the view holds an entry of each
 	var typeHidden []entryAt          // #2789: the stored entries a type hide took out, for a view
-	// #2796: whether a version older than each ignores case, and whether
-	// one keeps it or records nothing, for the type hides of its files.
-	olderFolds, olderKeeps := make([]bool, len(chain)), make([]bool, len(chain))
-	for depth := len(chain) - 2; depth >= 0; depth-- {
-		folds := foldsCase(chain[depth+1])
-		olderFolds[depth] = olderFolds[depth+1] || folds
-		olderKeeps[depth] = olderKeeps[depth+1] || !folds
-	}
+	// #2796: whether each version reads a newer version's places, of a
+	// source that ignores case, exactly up to that version's root
+	// (typedPaths.hides), and whether a version older than each reads them
+	// so, or whole.
+	twoPart := make([]bool, len(chain))
 	var roots []rootOf // chainRootsOf, once a type hide needs it
+	if len(chain) > 1 && slices.ContainsFunc(chain[1:], recordsKeepingCase) && slices.ContainsFunc(chain[:len(chain)-1], foldsCase) {
+		roots = chainRootsOf(chain)
+		for depth, mm := range chain {
+			twoPart[depth] = recordsKeepingCase(mm) && !roots[depth].win
+		}
+	}
+	olderWhole, olderTwoPart := make([]bool, len(chain)), make([]bool, len(chain))
+	for depth := len(chain) - 2; depth >= 0; depth-- {
+		olderWhole[depth] = olderWhole[depth+1] || !twoPart[depth+1]
+		olderTwoPart[depth] = olderTwoPart[depth+1] || twoPart[depth+1]
+	}
 	for depth, mm := range chain {
 		// #1982 review round 2: each path's key, once.
 		keys := make([]string, len(mm.Files))
@@ -565,7 +574,7 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 			if taken[part] {
 				continue
 			}
-			if newer.hides(placeKey(win, k), ignoresCase) {
+			if newer.hides(placeKey(win, k), twoPart[depth]) {
 				// #2809 review round 2: only an entry the ledger holds at
 				// the end of the chain, not one it took as renamed.
 				if _, renamed := renames.renamed(depth, i); view && !renamed {
@@ -600,17 +609,14 @@ func mergeChain(chain []*Manifest, recased func(depth, i int, succ entryAt), vie
 		// #2195: after its own files, which can't hide each other: one scan
 		// can't find a file both at a path and under it. #2297: as its
 		// source compares names. #2796: and below its root only, for an
-		// older version whose source keeps case.
+		// older version that records that its source keeps case.
 		var root recaseRoot
-		if ignoresCase && olderKeeps[depth] {
-			if roots == nil {
-				roots = chainRootsOf(chain)
-			}
+		if ignoresCase && olderTwoPart[depth] {
 			root = recaseRootOf(mm, win, func(p string) string { return key(depth, p) }, roots[depth])
 		}
 		for i := range mm.Files {
 			if mm.Files[i].S3Key != "" {
-				newer.add(placeKey(win, keys[i]), ignoresCase, root, olderFolds[depth], olderKeeps[depth])
+				newer.add(placeKey(win, keys[i]), ignoresCase, root, olderWhole[depth], olderTwoPart[depth])
 			}
 		}
 	}
@@ -796,27 +802,36 @@ type partOf struct {
 // are kept folded (foldASCII), apart from the others'. The zero value holds
 // none.
 //
-// #2796: a place is folded whole, the root's part included, only for an
-// older version whose source ignores case too. Under --allow-mixed-roots
-// that is what a volume that ignores case does: on APFS /Data and /data are
-// one directory, so a version at /data storing the file /data/dir replaced
-// the directory /Data/dir of a version at /Data; on Windows C:\data\sub
-// replaces C:\Data\Sub. But the whole-key fold (#2741, item 1, which
-// documented it as intended) hid the file /Data/dir/x of a version uploaded
-// from Linux at /Data, a file in a real directory of another root, and a
-// restore of HEAD left it out and said nothing. For an older version whose
-// source keeps case, or records nothing, as each before v0.54.0 does, a
+// #2796: a place is folded whole, the root's part included, as a volume
+// that ignores case compares it: on APFS /Data and /data are one directory,
+// so under --allow-mixed-roots a version at /data storing the file /data/dir
+// replaced the directory /Data/dir of a version at /Data; on Windows
+// C:\data\sub replaces C:\Data\Sub. But the whole-key fold (#2741, item 1,
+// which documented it as intended) hid the file /Data/dir/x of a version
+// uploaded from Linux at /Data, a file in a real directory of another root,
+// and a restore of HEAD left it out and said nothing. For an older version
+// that records that its source keeps case, of a macOS or Linux root, a
 // place is compared exactly up to the newer version's root and folded only
 // below it (below), as the re-case rule compares (recaseRoot, #2728 review
 // round 3): there the newer version's answer decides. Two files kept is a
 // restore that can name a collision; one hidden is a file lost without a
 // word.
+//
+// #2823 review round 1: only there, as each other hide is v0.54.0's. A
+// version that records nothing, as each before v0.54.0, defers to the
+// newer one (#2297 review round 4), and a Windows or UNC version's roots
+// are one root however they are cased (chainRootsOf), so of v1 at
+// C:\Data\Sub, recording nothing or keeping case, and v2 storing the file
+// C:\data\sub, a restore to NTFS collided. A newer version that records no
+// root, or a file outside it, is compared whole (unrooted).
 type typedPaths struct {
 	exact, folded placeTypes
 	// below is, by the root of each newer version whose source ignores
 	// case (recaseRoot.at), the places of its files below that root,
-	// folded (foldASCII).
-	below map[string]*placeTypes
+	// folded (foldASCII); unrooted, folded, the places of its files
+	// outside it, or of a version that records no root.
+	below    map[string]*placeTypes
+	unrooted placeTypes
 }
 
 // placeTypes is the places of typedPaths of one kind of source: those at
@@ -826,25 +841,26 @@ type placeTypes struct {
 }
 
 // add records a stored file at place k of a version whose source ignores
-// case when folds, under root, its recaseRoot. olderFolds and olderKeeps
-// are whether a version older than it ignores case, and whether one keeps
-// it or records nothing (foldsCase): only the kinds of places those read
-// are kept.
-func (t *typedPaths) add(k string, folds bool, root recaseRoot, olderFolds, olderKeeps bool) {
+// case when folds, under root, its recaseRoot. whole and twoPart are
+// whether a version older than it reads places folded whole, and whether
+// one reads them in two parts, up to the root and below it (hides): only
+// the kinds of places those read are kept.
+func (t *typedPaths) add(k string, folds bool, root recaseRoot, whole, twoPart bool) {
 	if !folds {
 		t.exact.add(k)
 		return
 	}
-	if olderFolds {
+	if whole {
 		t.folded.add(foldASCII(k))
 	}
-	if !olderKeeps {
+	if !twoPart {
+		return
+	}
+	if !root.set || !strings.HasPrefix(k, root.at+"/") {
+		t.unrooted.add(foldASCII(k)) // #2823 review round 1: whole, as in v0.54.0
 		return
 	}
 	t.exact.add(k)
-	if !root.set || !strings.HasPrefix(k, root.at+"/") {
-		return // compared exactly
-	}
 	p := t.below[root.at]
 	if p == nil {
 		if t.below == nil {
@@ -860,14 +876,18 @@ func (t *typedPaths) add(k string, folds bool, root recaseRoot, olderFolds, olde
 // the dataset: a newer version stores a file under k, so k was a directory
 // since, or at a place above k, so k's directory was a file. A newer
 // version whose source ignores case says so of k however its ASCII letters
-// are cased: of the whole place when folds, the older version's source
-// ignoring case too, and else only of the part below its own root (#2796).
-func (t *typedPaths) hides(k string, folds bool) bool {
+// are cased: of the whole place, and when twoPart, the older version
+// recording that its source keeps case, of a macOS or Linux root, only of
+// the part below the newer version's root (#2796).
+func (t *typedPaths) hides(k string, twoPart bool) bool {
 	if t.exact.hides(k) {
 		return true
 	}
-	if folds {
+	if !twoPart {
 		return t.folded.files != nil && t.folded.hides(foldASCII(k))
+	}
+	if t.unrooted.files != nil && t.unrooted.hides(foldASCII(k)) {
+		return true
 	}
 	for at, p := range t.below {
 		if strings.HasPrefix(k, at+"/") && p.hides(foldASCII(k[len(at)+1:])) {

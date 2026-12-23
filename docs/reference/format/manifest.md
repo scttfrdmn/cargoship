@@ -266,18 +266,25 @@ version's entries at the paths above and below it
 version records `true`, the paths are compared by their ASCII letters without
 case ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)): the file `dir`
 hides an older `Dir/x.dat`, and files under `Data/` hide an older file `data`.
-On a source that keeps case those are two paths, and both stay. Since v0.55.0
-only the part of a path below the newer version's root is compared without
-case, unless the older version records `true` too
-([#2796](https://github.com/scttfrdmn/cargoship/issues/2796)). This matters
-only under `--allow-mixed-roots`. Before, a version uploaded from macOS at
-`/data`, holding the file `/data/dir`, hid `/Data/dir/x` of a version uploaded
-from Linux at `/Data`. That is a file in a real directory of another root, and
-a restore of the latest version left it out without a word. Of an older version
-that records `false` or nothing, the root is compared as recorded, and both
-stay. Letters beyond
-ASCII are compared as recorded, since filesystems that ignore case don't all
-fold them alike.
+On a source that keeps case those are two paths, and both stay. Since v0.55.0,
+for an older version that records `false` under a macOS or Linux root, only
+the part of a path below the newer version's root is compared without case
+([#2796](https://github.com/scttfrdmn/cargoship/issues/2796)). The root itself
+is compared as recorded. This matters only under `--allow-mixed-roots`.
+Before, a version uploaded from macOS at `/data`, holding the file
+`/data/dir`, hid `/Data/dir/x` of a version uploaded from Linux at `/Data`.
+That is a file in a real directory of another root, and a restore of the
+latest version left it out without a word. Now both stay. Every other older
+version is compared as before, the whole path without case:
+- one that records `true`;
+- one that records nothing, which defers to the newer one;
+- one of a Windows or UNC root, whose roots are one root however they are
+  cased;
+- any version, against a newer version's file outside its root, or one of a
+  newer version that records no root.
+
+Letters beyond ASCII are compared as recorded, since filesystems that ignore
+case don't all fold them alike.
 
 The merged view of a chain records what its newest version records, except
 that it records `false` when a version the view holds a file of records `false`.

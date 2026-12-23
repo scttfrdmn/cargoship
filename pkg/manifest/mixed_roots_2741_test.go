@@ -27,8 +27,9 @@ func filePaths2741(m *Manifest) []string {
 // case does: on APFS, /Data and /data are one directory, so v2's file
 // /data/dir replaced v1's directory /Data/dir; on Windows, C:\data\sub
 // replaced C:\Data\Sub. Below the newer version's root its answer decides,
-// whatever the older one's. #2796: an older root that keeps case is compared
-// exactly (TestMergeChain_ATypeHideFoldsAnOlderRootOnlyWhenItsSourceIgnoresCase).
+// whatever the older one's. #2796: an older macOS or Linux root that records
+// that its source keeps case is compared exactly
+// (TestMergeChain_ATypeHideFoldsAnOlderRootOnlyWhenItsSourceIgnoresCase).
 func TestMergeChain_ATypeHideFoldsTheWholeKey(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
