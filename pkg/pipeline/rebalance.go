@@ -793,6 +793,16 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 		return nil, &RefusalError{Reason: err.Error() + "; nothing was read or written"}
 	}
 
+	// #903: rebalancing re-uploads chunks without the upload's KMS settings and the
+	// caller rewrites the manifest in plaintext, so an encrypted upload would be
+	// silently downgraded (and an encrypted manifest left pointing at the old keys).
+	// #2843: refused before a dry run returns too, which planned the moves and
+	// succeeded, so balance --dry-run exited 0 where --execute refused.
+	if e := m.Encryption; e != nil && (e.Enabled || e.ManifestEncrypted || e.DataKMSKeyID != "") {
+		return nil, &RefusalError{Reason: "rebalancing an encrypted upload is not supported: the new chunks and " +
+			"manifest would not carry its encryption; nothing was read or written"}
+	}
+
 	// If dry run, return plan without executing. #1571: the shard counts were
 	// both half the shards the moves touch.
 	if config.DryRun {
@@ -808,14 +818,6 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 			initialBalance.ImbalanceRatio,
 			plan.TargetBalance.ImbalanceRatio)
 		return result, nil
-	}
-
-	// #903: rebalancing re-uploads chunks without the upload's KMS settings and the
-	// caller rewrites the manifest in plaintext, so an encrypted upload would be
-	// silently downgraded (and an encrypted manifest left pointing at the old keys).
-	if e := m.Encryption; e != nil && (e.Enabled || e.ManifestEncrypted || e.DataKMSKeyID != "") {
-		return nil, fmt.Errorf("rebalancing an encrypted upload is not supported: " +
-			"the new chunks and manifest would not carry its encryption")
 	}
 
 	// #1531: the new chunks are written in the class of the chunks they come
