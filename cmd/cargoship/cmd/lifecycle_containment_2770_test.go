@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,8 +12,10 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -725,6 +728,50 @@ func TestJudgeTaggedOutside_KeepsAnObjectAnotherOfWhoseKeysS3Denies(t *testing.T
 				strconv.Quote("s3://b/"+tc.kept)+": S3 denied"), "%s: %s", name, judged[0].kept.Reason)
 			assert.Contains(t, judged[0].kept.Reason, "--allow-outside-objects", name)
 		}
+	}
+}
+
+// methodNotAllowed2777 is the error the SDK returns for a read of the tags
+// of a key S3 answers 405 MethodNotAllowed, with x-amz-delete-marker: true
+// when marker is, as for one whose current version is a delete marker.
+func methodNotAllowed2777(marker bool) error {
+	h := http.Header{}
+	if marker {
+		h.Set("x-amz-delete-marker", "true")
+	}
+	return &smithy.OperationError{ServiceID: "S3", OperationName: "GetObjectTagging", Err: &awshttp.ResponseError{
+		ResponseError: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusMethodNotAllowed, Header: h}},
+			Err: &smithy.GenericAPIError{Code: "MethodNotAllowed",
+				Message: "The specified method is not allowed against this resource."},
+		}}}
+}
+
+// TestJudgeTaggedOutside_TagsAnObjectWhoseOtherKeyIsADeleteMarker pins the
+// #2777 review, round 6, finding 1: in a versioned bucket, a read of the
+// tags of a key whose current version is a delete marker is answered 405
+// MethodNotAllowed with x-amz-delete-marker: true. storedAt kept the object
+// for it, flag or not, so an object whose prior key or twin was deleted
+// since, as a balance deletes the prior key, was kept every run, and every
+// run exited 1. That answer means not stored now; any other 405 keeps it.
+func TestJudgeTaggedOutside_TagsAnObjectWhoseOtherKeyIsADeleteMarker(t *testing.T) {
+	const own = "p/uploads/u1/shard-0/chunk-0.tar.zst"
+	const prior = "p/sub/uploads/n1/shard-0/chunk-0.tar.zst"
+	ms := []*manifest.Manifest{chunkedManifest2770("p", "u1", "uploads/u1/shard-0/chunk-0.tar.zst")}
+	o := dataObject{key: own, alts: []string{prior}, prior: prior, by: []string{"u1"}}
+	for _, marker := range []bool{true, false} {
+		f := &fakeTagging{tags: storedTags2770(own, "p/uploads/u1/manifest.json.gz"),
+			getErrs: map[string]error{prior: methodNotAllowed2777(marker)}}
+		judged, outside := judgeTaggedOutside(context.Background(), f, "b", "p", ms, nil, []dataObject{o}, false)
+		assert.Empty(t, outside, "marker %v", marker)
+		require.Len(t, judged, 1)
+		if marker {
+			assert.Nil(t, judged[0].kept, "a delete marker at its prior key: tagged with no flag")
+			continue
+		}
+		require.NotNil(t, judged[0].kept, "any other 405 keeps it")
+		assert.False(t, judged[0].kept.AllowOutsideTags)
+		assert.Contains(t, judged[0].kept.Reason, "can't tell whether it is also stored at "+strconv.Quote("s3://b/"+prior))
 	}
 }
 

@@ -2,15 +2,19 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"path"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -344,6 +348,11 @@ func (j *tagJudge) judge(ctx context.Context, o dataObject, at string) *keptObje
 // (tagDeniedWithFlag): with it the operator vouches the object isn't stored
 // there, and a denied key reads as not stored. A key found stored is judged
 // as any other, so one in another tree's root keeps it, flag or not.
+//
+// Round 6, finding 1: a key whose current version is a delete marker
+// (isDeleteMarker) reads as not stored too. It was kept for, flag or not,
+// so an object whose prior key or twin was deleted since, as a balance
+// deletes the prior key in a versioned bucket, was kept every run.
 func (j *tagJudge) storedAt(ctx context.Context, o dataObject, key string) (tagVerdict, string) {
 	_, err := j.api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(j.bucket), Key: aws.String(key)})
 	url := "s3://" + j.bucket + "/" + key
@@ -351,7 +360,7 @@ func (j *tagJudge) storedAt(ctx context.Context, o dataObject, key string) (tagV
 	case err == nil:
 		v, why := j.judgeKey(ctx, o, key)
 		return v, fmt.Sprintf("S3 stores it at another key of it too, %s: %s", url, why)
-	case manifest.IsNotFound(err):
+	case manifest.IsNotFound(err), isDeleteMarker(err):
 		return tagIt, ""
 	case manifest.IsAccessDenied(err):
 		return tagDeniedWithFlag, fmt.Sprintf("can't tell whether it is also stored at %q: S3 denied reading its tags "+
@@ -515,6 +524,21 @@ func (j *tagJudge) holding(ctx context.Context, spellings []string) (string, err
 		}
 	}
 	return "", nil
+}
+
+// isDeleteMarker reports whether err is S3's answer to a read of the tags of
+// a key whose current version is a delete marker: 405 MethodNotAllowed, with
+// x-amz-delete-marker: true (the #2777 review, round 6, finding 1). Nothing
+// else is: any other 405, or a delete marker's header on another status or
+// code, isn't.
+func isDeleteMarker(err error) bool {
+	var re *awshttp.ResponseError
+	if !errors.As(err, &re) || re.Response == nil || re.HTTPStatusCode() != http.StatusMethodNotAllowed ||
+		re.Response.Header.Get("x-amz-delete-marker") != "true" {
+		return false
+	}
+	var api smithy.APIError
+	return errors.As(err, &api) && api.ErrorCode() == "MethodNotAllowed"
 }
 
 // hasChunkTag reports whether tags hold the chunk tag (lifecycle.ChunkTagging).

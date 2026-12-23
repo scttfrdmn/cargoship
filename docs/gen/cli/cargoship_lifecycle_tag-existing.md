@@ -32,8 +32,10 @@ it. Each such object that isn't provably the naming upload's is kept untagged
 and named, with why, in the report and in --json's kept_objects, and the rest
 are tagged; the run then exits 1. It lists no uploads/ tree to judge one, but
 reads the tags (a GET) at each other key of each judged object outside the
-roots of the uploads that name it, to tell whether S3 stores it there too. One
-with a key whose tags S3 denies reading is kept: it may be stored there.
+roots of the uploads that name it, to tell whether S3 stores it there too. A
+key S3 answers NotFound for, or whose current version is a delete marker, is
+taken as not stored. One with a key whose tags S3 denies reading is kept: it
+may be stored there.
 
 One in a rooted spelling of the naming upload's roots, /p/uploads/&lt;id&gt;/, where
 a release before v0.44.0 stored the uploads of s3://b//p, their manifests

@@ -830,7 +830,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   file. The worst of them decides, and no `uploads/`
   tree is listed to decide it, but each judged object costs a tag read (a
   `GET`) per other key of it outside the naming upload's roots. A key is
-  taken as not stored only when S3 answers NotFound: one whose tags S3
+  taken as not stored only when S3 answers NotFound, or that its current
+  version is a delete marker (`405 MethodNotAllowed` with
+  `x-amz-delete-marker: true`, as a balance that deleted a prior key in a
+  versioned bucket leaves it): one whose tags S3
   denies reading, as a policy that denies `s3:GetObjectTagging` on another
   dataset's `uploads/` does, keeps the object, as it may be stored there.
   S3 denies a read of a key that doesn't exist too, where the caller's
