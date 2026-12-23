@@ -29,11 +29,14 @@ import (
 // bills it. Only a manifest object's name counts now, so both count it, and
 // agree.
 //
-// A root that also holds a manifest, manifest.json.gz, is still another
-// upload's to the resume, which leaves the copy and books none of it. #2806:
+// A root that also holds a manifest, manifest.json.gz, was still another
+// upload's to the resume, which left the copy and booked none of it. #2806:
 // no name tells whose the objects there are, so reconcile no longer counts
 // the upload without them, by that name, but holds it (manifest_only), its
-// entry as the resume booked it, and names the root.
+// entry as the resume booked it, and names the root. #2821: nor does the
+// resume, which keeps what it finds in that root, as before, and books it
+// all on the upload's entry, the object named like a manifest too, which
+// errs high where they are another upload's, never low.
 func TestBudgetReconcile_CountsTheCopyOfAFileNamedLikeAManifest(t *testing.T) {
 	const aBody, namedBody = "cargoship-test 2169 a\n", "cargoship-test 2169 vendored manifest\n"
 	const named = "src/vendor/uploads/v1/manifest.txt"
@@ -60,8 +63,9 @@ func TestBudgetReconcile_CountsTheCopyOfAFileNamedLikeAManifest(t *testing.T) {
 			e.putObject(t, root+"a.txt", aBody)
 			e.putObject(t, root+named, namedBody)
 			held := root + "src/vendor/uploads/v1/" + manifest.ManifestFileNameGZ
+			const heldBody = "cargoship-test 2169 another upload's manifest\n"
 			if tc.manifest {
-				e.putObject(t, held, "cargoship-test 2169 another upload's manifest\n")
+				e.putObject(t, held, heldBody)
 			}
 			sweepEndpoint(t, "2026-01-01T00:00:00.000Z", false, false)
 
@@ -85,8 +89,11 @@ func TestBudgetReconcile_CountsTheCopyOfAFileNamedLikeAManifest(t *testing.T) {
 			want := 2 * files // the files under x//j, and their copies the resume kept
 			if tc.manifest {
 				_, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(held)})
-				require.NoError(t, err, "the resume leaves the other upload's manifest")
-				want -= int64(len(namedBody)) // in another upload's root: neither booked nor counted
+				require.NoError(t, err, "the resume keeps the object named like a manifest")
+				want += int64(len(heldBody)) // #2821: kept and booked, as the copy in its root is
+				assert.Contains(t, out, "Kept 2 files (", "the resume names what it keeps in that root")
+				assert.Contains(t, out, `in an upload root that holds an object named like a manifest, s3://`+e.bucket+"/"+
+					root+"src/vendor/uploads/v1/", "and the root")
 			}
 			booked := std()
 			require.Equal(t, want, booked, "the resume booked the files and the copies it kept")

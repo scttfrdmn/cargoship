@@ -105,13 +105,19 @@ var files2163 = map[string]string{"a.txt": "cargoship-test 2163 a\n", "b.txt": "
 // the upload's files/ root under the prefix cleaned.
 const nestedBody2163 = "cargoship-test 2163 nested\n"
 
+// heldBody2163 is the object named like a manifest that resumedKeeping2163
+// stores in old.jpg's root when it is held.
+const heldBody2163 = "cargoship-test 2163"
+
 // resumedKeeping2163 resumes, in e, a direct upload of src under parent//j,
 // of project p, that a run before #2052 stopped before its first
 // partial-manifest save, leaving wp/uploads/2024/old.jpg in its files/ root
 // under the prefix cleaned, parent/j/uploads/<id>/files/. Its key holds an
 // upload root below the upload's own (#2125 review B1′), so the resume's
-// sweep keeps it (keptNested), and books it, unless that root holds a
-// manifest (held), which makes it that upload's. Every listing is dated
+// sweep keeps it (keptNested), and books it. When that root holds a
+// manifest (held), which may make it that upload's, the sweep keeps both and
+// books both (keptHeld, #2821): no name tells whose they are. Every listing
+// is dated
 // before the resume, as the sweep takes what a stopped run left. It returns
 // the upload's ID and old.jpg's key, with the commands pointed at the
 // emulator again. The bucket is unversioned: no key is stored at two
@@ -124,7 +130,7 @@ func (e *uploadEmulator) resumedKeeping2163(t *testing.T, src, parent string, he
 	nested = parent + "/j/uploads/" + id + "/files/wp/uploads/2024/old.jpg"
 	e.putObject(t, nested, nestedBody2163)
 	if held {
-		e.putObject(t, parent+"/j/uploads/"+id+"/files/wp/uploads/2024/"+manifest.ManifestFileNameGZ, "cargoship-test 2163")
+		e.putObject(t, parent+"/j/uploads/"+id+"/files/wp/uploads/2024/"+manifest.ManifestFileNameGZ, heldBody2163)
 	}
 	sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", func(*http.Request) bool { return false })
 	out, err := resumeOut(t, id)
@@ -136,12 +142,13 @@ func (e *uploadEmulator) resumedKeeping2163(t *testing.T, src, parent string, he
 	files := int64(len(files2163["a.txt"]) + len(files2163["b.txt"]))
 	booked := files + int64(len(nestedBody2163))
 	if held {
-		booked = files
+		booked += int64(len(heldBody2163)) // #2821
 	}
 	open := openEntriesOf(t, id)
 	require.Len(t, open, 1)
 	e2 := open[cargoconfig.StorageClassStandard]
-	require.Equal(t, []int64{booked}, []int64{e2.PricedBytes()}, "the resume booked the files, and old.jpg unless its root holds a manifest")
+	require.Equal(t, []int64{booked}, []int64{e2.PricedBytes()},
+		"the resume booked the files, and old.jpg, and the manifest in its root if it holds one")
 	return id, nested
 }
 
@@ -202,7 +209,12 @@ func TestDelete_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testi
 				assert.True(t, e.stored2126(t, parent+"/j/uploads/"+id+"/files/wp/uploads/2024/"+manifest.ManifestFileNameGZ),
 					"the manifest in old.jpg's root is left as it is")
 				require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)
-				assert.True(t, entries[0].Closes[0].Whole, "old.jpg is that upload's, which the resume didn't book")
+				// #2821: the resume booked old.jpg and the manifest, but the
+				// record still takes them for that upload's, by the name
+				// (sweptKept's #2165 rule), as it did when the resume didn't
+				// book them, and closes the entry whole: the follow-up the
+				// #2821 PR names.
+				assert.True(t, entries[0].Closes[0].Whole, "old.jpg is taken for that upload's")
 				assert.NotContains(t, out, "entry stays open on", "and is named as nothing of this upload's")
 			default:
 				require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)

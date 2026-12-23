@@ -547,6 +547,17 @@ whole upload:
   except that one in a root below that holds no manifest is aborted, and by
   the rules above for one under the upload's own root: initiated before the
   resume, and quiet for 15 minutes.
+  A file in an upload root there that holds an object named like a
+  manifest is kept, named on stderr (`…: each is in an upload root that
+  holds an object named like a manifest, s3://…, which may be another
+  upload's, and no name tells whether they are this upload's files or that
+  upload's. …`), and counted by the budget, which errs high where it is that
+  upload's. A multipart upload there is left, named, and the budget counts
+  its parts. The name is no proof of whose they are: a planted
+  `manifest.json.gz` would make the upload's own files look like another
+  upload's. Before v0.55.0 the sweep left them out, and the budget didn't
+  count them
+  ([#2821](https://github.com/scttfrdmn/cargoship/issues/2821)).
   If a root can't be checked for a manifest, the upload is left, named on
   stderr, and the budget counts its parts. The sweep
   keeps the stopped run's copy of each file the resume stored again, under

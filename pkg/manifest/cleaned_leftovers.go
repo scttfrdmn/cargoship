@@ -20,9 +20,11 @@ const (
 	// can take for another object's (#2113). The sweep neither deletes nor
 	// books it.
 	LeftoverIgnored LeftoverFate = iota
-	// LeftoverHeld is one in an upload root that holds an upload's manifest,
-	// final or partial (StoredUploads.Holding): that upload's (#2088 review
-	// H1). The sweep leaves it, and doesn't book it.
+	// LeftoverHeld is one in an upload root that holds an object named like
+	// an upload's manifest, final or partial (StoredUploads.Holding): that
+	// upload's (#2088 review H1), or this upload's, as no name tells which.
+	// The sweep keeps it, says so, and books it (#2821), and `budget
+	// reconcile` holds the upload as booked (#2806).
 	LeftoverHeld
 	// LeftoverNested is one in an upload root below the upload's own that
 	// holds none (InUploadRootBelow). An upload stored at a prefix inside the
