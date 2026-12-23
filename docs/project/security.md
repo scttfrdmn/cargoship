@@ -732,31 +732,70 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   plant stored over an older version had `prune --keep-last 1 --force` delete
   the objects it named, another upload's manifest too, and exit `0`
   ([#2662](https://github.com/scttfrdmn/cargoship/issues/2662)). Since
-  v0.55.0, before it changes anything, in a dry run too, prune refuses (exit
-  `1`) when an object it would delete is outside the `uploads/<id>/` of every
-  version it removes, no other manifest under the prefix names it, and S3
-  stores it, at the key a manifest names or at another key prune deletes such
-  an object at: its pre-#1012 twin, `<prefix>//<rest>`, or its copy under the
+  v0.55.0 prune judges each object it would delete that is outside the
+  `uploads/<id>/` of every version it removes, that no other manifest under
+  the prefix names, and that S3 stores, at the key a manifest names or at
+  another key prune deletes such an object at: its pre-#1012 twin, `<prefix>//<rest>`, or its copy under the
   prefix with its `//` collapsed. So it does at the key a release before
   #1637 read a chunk at, for a chunk in those roots, when that key is outside
   them and the chunk isn't at its own key: a version planted at a bucket root
   that claims an old format and the bucket `uploads/<its id>` named any object
   of the bucket that way
-  ([#2734](https://github.com/scttfrdmn/cargoship/issues/2734)). That is an object in no upload's root, another upload's manifest
-  object, or one in the root of an upload whose manifest, final or partial, is
-  stored there, at any depth under the prefix, as another dataset's at
-  `<prefix>/<sub>/uploads/<id>/` is. A direct upload before v0.31.0 stored each file at
-  `<prefix>/<path>`: once you have checked that the manifests are genuine,
-  `--allow-outside-objects` deletes those in no upload's root with the
-  versions and names each, as `delete`'s flag of that name does
-  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). It never
+  ([#2734](https://github.com/scttfrdmn/cargoship/issues/2734)). Before it
+  changes anything, in a dry run too, it refuses (exit `1`) over each such
+  object in no upload's root. Another upload's object, its manifest object or
+  one in the root of an upload whose manifest, final or partial, is stored
+  there, at any depth under the prefix, as another dataset's at
+  `<prefix>/<sub>/uploads/<id>/` is, it never deletes and refuses no prune
+  over: it lists it as Not deleted and prunes the rest. A direct upload before v0.31.0 stored each file at
+  `<prefix>/<path>`, and a `balance --execute` of a release from v0.42.0 to
+  v0.51.1 stored the chunks it made at the key such a release read them at,
+  under the prefix `uploads` or in a bucket named `uploads`: once you have
+  checked that the manifests are genuine, `--allow-outside-objects` deletes
+  those in no upload's root with the versions and names each, as `delete`'s
+  flag of that name does
+  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). Before
+  v0.55.0 prune deleted such a balance's chunks without the flag, which let a
+  version planted under a prefix that ends in `/uploads` name
+  `<prefix>/<id>/shard-N/chunk-rebalance-M.tar.zst`, in the root of upload
+  `<id>` of the dataset one level up, and have prune delete it when that root
+  holds no manifest, as a compacted version's doesn't
+  ([#2769](https://github.com/scttfrdmn/cargoship/issues/2769)). Since
+  v0.55.0 no flag deletes an object in an upload root, `<base>/uploads/<id>/`
+  in any spelling (`q/uploads/`, the pre-#1012 `q//uploads/`, and
+  `/q/uploads/` and `/q//uploads/`, where a release before v0.44.0 stored
+  the dataset at `s3://b//q`) and at any depth: it may be the data of a
+  dataset at `<base>`, as a version a prune compacted still reads its
+  ancestors' chunks in their roots once their manifests are gone, which
+  nothing short of a GET of each of its manifests tells apart. Prune leaves
+  such an object in place, flag or not, refuses no prune over it, and lists
+  it as Not deleted with its key and the root it is in. It gives no command
+  that deletes it: a version that names another upload's objects may have
+  been planted by anyone who may write under the prefix, to have a live
+  dataset's chunk listed, so check who wrote the versions that name one
+  before you remove it by hand.
+  It lists only the object's own root, to tell whether a manifest is stored
+  there, and no tree, so no LIST of another prefix, which a policy scoped to
+  this one may refuse, stops it. The cost: any key with `uploads/<segment>/`
+  in it, whatever the segment, is in an upload root, so prune deletes no such
+  object outside the prefix's own `uploads/` trees, and lists it. That is a
+  direct upload's file before v0.31.0 under a source directory named
+  `uploads` (`<prefix>/web/uploads/logo/x.png`), and, under the prefix
+  `uploads`, whose keys are all in the bucket root's `uploads/<x>/`, a direct
+  upload's files in any directory and such a balance's chunks, a genuine
+  balance's too. It never
   deletes another upload's object, in the root of an upload whose manifest is
   stored there, or that manifest: it leaves them in place and prunes the
   rest. An object another manifest names is kept, as before. One in the root
   of an upload that holds no manifest is taken for a version an earlier prune
   removed, whose objects the version it compacted names, and is deleted;
   prune asks that again just before it deletes. Such a root could also be a
-  run's that hasn't saved its first manifest, which nothing tells apart.
+  run's that hasn't saved its first manifest, which nothing tells apart. Each
+  object is judged at every key prune deletes it at, not only the one its
+  manifest names: one S3 stores at a key in another upload root, as a
+  balanced chunk's key from before #1637 under a prefix that ends in
+  `/uploads` is in a root of the dataset one level up, is kept as one in that
+  root is.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against
