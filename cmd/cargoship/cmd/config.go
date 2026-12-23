@@ -68,9 +68,29 @@ Configuration file locations (searched in order):
   the search skips (name that with --file)
 
 --edit runs your editor on the file itself, and checks it once the editor
-exits. In a directory others can create entries in, /tmp included, sticky or
-not, a link made there while the editor runs can send its save into another
-of your files: edit config files only in directories you control.
+exits. It resolves the path as the system does, link by link, and refuses,
+and exits 1, when others can create entries, /tmp included, sticky or not, in
+the directory the file ends in, or in a directory that holds a link the path
+resolves through, the file's or a directory's: a link made or changed there
+while the editor runs can send its save into another of your files. Move the
+file to a directory only you can write to and edit it there, or open it in
+your editor yourself. The directories above those are checked too: one others
+can write to that isn't sticky is refused, as they can move the directory
+below it aside while the editor runs and put one of theirs in its place; a
+sticky one, such as /tmp, is accepted. Only the directory the file ends in
+and those that hold a link are refused when sticky, or when a group that
+isn't yours can write to them. A path it can't resolve, as one through a
+loop of links or a directory you can't search is, is refused with what
+failed.
+
+Limits: directories are checked by their mode and owner, not their ACLs:
+macOS doesn't show an ACL entry in the mode at all, and Linux shows a named
+user's only through the group bits. A directory above those that another
+user than you or root owns isn't checked, though that user can rename the
+entries in it, nor is one its group can write to, on any platform. On
+Windows none is checked. Editing a private copy and writing it back, as
+sudoedit does, would close these
+(https://github.com/scttfrdmn/cargoship/issues/2803).
 
 Examples:
   # Generate example configuration file
@@ -791,7 +811,9 @@ func editConfig() error {
 	case errors.Is(err, config.ErrUnsupportedConfigFormat):
 		return fmt.Errorf("%w: --file: %w", ErrUsage, err)
 	case err != nil:
-		return err // a link in the working directory (#2709 review), or a file it can't create
+		// A link in the working directory (#2709 review), a directory others
+		// can create entries in (#2765), or a file it can't create.
+		return err
 	}
 	if edit.Created {
 		fmt.Printf("Creating new configuration file at %s\n", edit.Path)

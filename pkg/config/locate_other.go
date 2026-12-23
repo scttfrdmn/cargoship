@@ -49,3 +49,13 @@ func untrustedConfig(_ *os.File, _ os.FileInfo) string {
 func keepOwner(_, _ string, _ os.FileInfo, _ int, _ func(name string, uid, gid int) error) (string, error) {
 	return "", nil
 }
+
+// sharedDirReason says why others can create entries in dir, the directory
+// of the config file config --edit opens (#2765): never here, where
+// CargoShip can't tell who can.
+func sharedDirReason(_ string) (string, error) { return "", nil }
+
+// sharedEditDir is the directory others can create entries in that config
+// --edit's path resolves through (#2765): none here, where CargoShip
+// can't tell who can (the #2791 review, round 3, finding 1).
+func sharedEditDir(_ string) (where, why string, err error) { return "", "", nil }
