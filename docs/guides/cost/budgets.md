@@ -1148,10 +1148,15 @@ stops accruing there:
   delete them there. They list that root too, and count those files as the
   upload's, as `budget reconcile` does
   ([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). That
-  includes counting all of an upload's files there or none, and none in a
-  root that holds another upload's manifest. With none counted, the deletion
-  counts only the upload's objects under the location's own
-  `uploads/<id>/`. That root needs `s3:ListBucket` on the prefix cleaned
+  includes counting all of an upload's files there or none. Before v0.55.0
+  it also meant counting none in a root that holds another upload's
+  manifest. Since v0.55.0 `delete` and `dataset prune` count every object
+  in the root, whatever manifest it holds, wherever the upload may have
+  stored there
+  ([#2688](https://github.com/scttfrdmn/cargoship/issues/2688),
+  [#2783](https://github.com/scttfrdmn/cargoship/issues/2783), below). With
+  none counted, the deletion counts only the upload's objects under the
+  location's own `uploads/<id>/`. That root needs `s3:ListBucket` on the prefix cleaned
   (see [Reconcile permissions](#reconcile-permissions)). When S3 refuses the
   listing, only that upload goes unrecorded: the command names it, and its
   entries stay open. What is left of it under the prefix cleaned, which no
@@ -1285,8 +1290,25 @@ stops accruing there:
   manifest of the upload at `x/y`, and the same residuals: a chunked version
   of today, by a role denied listing `x/y/uploads/`, has its close recorded
   as v0.54.0 did, and a root empty when prune listed it isn't counted
-  (#2816). Where the root holds a copy of a file a version prune keeps
-  reads, that copy counts on the pruned version's entry too, which errs high.
+  (#2816). An object there that a version prune keeps reads, or that another
+  manifest under the prefix names, and the copy a resume kept of such a
+  file, which prune keeps with it, isn't named as `Not deleted:`. It counts
+  on the pruned version's entry all the same, as before: the kept version's
+  entry counts only what that version stored, so the pruned version's entry
+  stays open on it until a prune deletes it with the last version that reads
+  it ([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)). One more
+  residual errs high. Where an upload root below the version's there holds
+  another upload's manifest, everything in it, a copy a resume kept there
+  among it, counts on the pruned version's entry, as for `delete`. v0.54.0
+  left such a copy out as the other upload's
+  ([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). The rule is
+  the simple one: every object left in the root counts, inside `files/` or
+  outside it, whatever its key's shape. `Not deleted:` names them. A `cargoship budget reconcile --location s3://b/x//y --apply` keeps
+  the entry open while that root holds any object
+  ([#2136](https://github.com/scttfrdmn/cargoship/issues/2136)). So once
+  you know they are the other upload's, close it by hand with `cargoship
+  budget entry close PROJECT --upload ID --location s3://b/x//y --class
+  CLASS --at TIME --note "WHY" --apply`.
 - `delete` of an upload held rooted, whose manifest records `/p`, deletes
   its objects under `/p/uploads/<id>/` too, where a release before v0.44.0
   stored an upload to `s3://b//p`, and a v0.44.0–v0.51.1 resume of its

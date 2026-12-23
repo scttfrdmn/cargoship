@@ -151,9 +151,14 @@ same script.
   budget store record counted only what the version's manifest binds there,
   so a chunked manifest over a direct version's, a direct one recording one
   of its files, or an object stored there once prune had planned closed the
-  entry whole while the rest stays billed. Where the root holds a copy of a
-  file a version prune keeps reads, that copy counts on the pruned version's
-  entry too, which errs high.
+  entry whole while the rest stays billed. An object there that a version
+  prune keeps reads, or the copy a resume kept of one, isn't named as `Not
+  deleted:`, and counts on the pruned version's entry, as before. Where an
+  upload root below the version's there holds another upload's manifest,
+  what that root holds now counts on the pruned version's entry too, which
+  errs high. Once you know it is the other upload's, close the entry by hand
+  with `budget entry close`, as a `budget reconcile` keeps it open while the
+  root holds any object (see [Budgets](/guides/cost/budgets)).
 - **Open multipart uploads are aborted** (since v0.52.0). A run that stopped
   while storing a chunk leaves its multipart upload open under `uploads/<id>/`,
   and S3 bills its parts until it is aborted. `delete` aborts every one there

@@ -708,7 +708,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			// each object named once (prunedCleanedLeft). The record counts
 			// it all where the version may have stored there.
 			cleaned := withCleanedCopies(cleanedFilesOf(prefix, plan.Prune...), prefix, found, plan.Prune...)
-			strays := listPrunedCleanedLeft(ctx, s3Client, bucket, prefix, plan.Prune, deletionKeys, cleaned)
+			strays := listPrunedCleanedLeft(ctx, s3Client, bucket, prefix, plan, all, deletionKeys, cleaned)
 			saidKept := slices.Collect(maps.Keys(said))
 			for _, o := range outside.kept {
 				saidKept = append(saidKept, o.keys...)

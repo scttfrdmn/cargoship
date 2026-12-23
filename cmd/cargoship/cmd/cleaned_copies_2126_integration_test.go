@@ -166,9 +166,9 @@ func TestDelete_RemovesTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testing.
 // again and reads v1's b.txt. Pruning v1 deletes its a.txt, and the stopped
 // run's copy of it, which nothing named. It keeps v1's b.txt, which v2
 // reads, and the copy of b.txt too: on a store that holds the two keys as
-// one object, deleting it would lose v2's b.txt. #2783: and it names what
-// it leaves in v1's root there, that copy among them, as Not deleted, which
-// the record counts on v1's entry.
+// one object, deleting it would lose v2's b.txt. #2783, the #2854 review,
+// finding 1: nor does it name that copy as left in v1's root there (Not
+// deleted), as it is kept for the file v2 reads.
 func TestPrune_RemovesTheCopiesAStoppedRunLeftOfThePrunedVersionsFiles(t *testing.T) {
 	e := newUploadEmulator(t)
 	e.versioned2126(t)
@@ -193,10 +193,7 @@ func TestPrune_RemovesTheCopiesAStoppedRunLeftOfThePrunedVersionsFiles(t *testin
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+copies[0], "the dry run names the copy")
 	assert.Contains(t, out, "to be deleted with them\n", "as what is to go (#2147 review, nit)")
-	_, toGo, _ := strings.Cut(out, "to be deleted with them\n")
-	toGo, _, _ = strings.Cut(toGo, "Not deleted:")
-	assert.NotContains(t, toGo, copies[1], "of a file the kept version reads, it keeps the copy")
-	assert.Contains(t, out, "     - s3://"+e.bucket+"/"+copies[1]+"\n", "and names it as left there (#2783)")
+	assert.NotContains(t, out, copies[1], "of a file the kept version reads, it keeps the copy, and says nothing of it")
 	require.True(t, e.stored2126(t, copies[0]), "a dry run deletes nothing")
 
 	out, err = runOut(t, NewDatasetCmd(), append(args, "--force")...)

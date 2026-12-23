@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -276,4 +277,92 @@ func TestPrune_TheCleanedRootIsBoundOnlyWhereThePrunedVersionMayHaveStoredThere(
 	require.Len(t, entries[0].Closes, 1, "the record closes the entry, as v0.54.0 did")
 	assert.True(t, entries[0].Closes[0].Whole, "%+v", entries[0].Closes[0])
 	assert.Empty(t, openEntriesOf(t, v1))
+}
+
+// TestPrune_NamesNoFileAKeptVersionReadsAsLeftInThePrunedVersionsCleanedRoot
+// is the #2854 review's finding 1. v1, a direct upload before #2052 under
+// x//y, stored its files under x/y/uploads/v1/files/, and v2, which stores
+// a.txt again, reads v1's b.txt there. `dataset prune --keep-last 1` prunes
+// v1 and keeps b.txt, which v2 reads (KeepObjectKeys). #2783 named it as Not
+// deleted, "may be another upload's", which it isn't, so it isn't named as
+// left there, in a dry run or the prune, nor before prune refuses to compact
+// an incremental v2, whose compacted manifest can't name b.txt there.
+//
+// The record counts it left on v1's entry, as it did before #2783 (#1473;
+// #2110, item 1): v2's entry counts what v2 stored, a.txt, and no entry
+// counts b.txt but v1's, which stays open on it until a prune deletes it
+// with the last version that reads it. Closed whole, b.txt stays billed and
+// counted by no entry, which errs low.
+func TestPrune_NamesNoFileAKeptVersionReadsAsLeftInThePrunedVersionsCleanedRoot(t *testing.T) {
+	for i, tc := range []struct {
+		name string
+		full bool // v2 is recorded as a full version, which prune doesn't compact
+	}{
+		{name: "an incremental, which prune refuses to compact"},
+		{name: "a full version", full: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newUploadEmulator(t)
+			deletionStore(t)
+			top := fmt.Sprintf("prune-2854-%d-%d", i, time.Now().UnixNano())
+			prefix := top + "//y"
+			src := writeSourceTree(t, files2052)
+			v1 := e.uploadedIDWith(t, src, prefix, "--force-direct-upload", "--project", "p")
+			e.asBeforeTheFix2052(t, prefix, v1)
+			touchFile(t, src, "a.txt", "cargoship-test 2854 a, v2\n", time.Now().Add(time.Minute))
+			out, err := e.upload(t, src, prefix, "--force-direct-upload", "--project", "p", "--incremental", "--prev-manifest",
+				e.prevManifestFile(t, prefix, v1))
+			require.NoError(t, err, out)
+			v2 := e.newUploadID(t, prefix, v1)
+			root := manifest.UploadKey(top+"/y", v1, "")
+			read := root + "files/b.txt"
+			require.Equal(t, []string{root + "files/a.txt", read}, e.keys(t, strings.TrimSuffix(root, "/")))
+			m1, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
+			require.NoError(t, err)
+			if tc.full {
+				// v2 records v1's b.txt where v1 stored it, as a version
+				// compacted by an earlier release does.
+				m2, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v2)
+				require.NoError(t, err)
+				b := slices.IndexFunc(m1.Files, func(f manifest.FileEntry) bool { return f.S3Key == read })
+				require.GreaterOrEqual(t, b, 0, "v1 records b.txt there: %+v", m1.Files)
+				m2.Files = append(m2.Files, m1.Files[b])
+				m2.TotalFiles, m2.TotalBytes = m2.TotalFiles+1, m2.TotalBytes+m1.Files[b].Size
+				m2.SyncType, m2.PreviousManifestID = "full", ""
+				require.NoError(t, m2.UploadToS3(ctx, e.s3, true))
+			}
+			ds, err := manifest.DatasetIDOf(ctx, m1, nil)
+			require.NoError(t, err)
+			args := []string{"prune", "s3://" + e.bucket + "/" + prefix, "--dataset-id", ds, "--keep-last", "1", "--region", testRegion}
+
+			for _, run := range []string{"--dry-run", "--force"} {
+				out, err := runOut(t, NewDatasetCmd(), append(args, run)...)
+				t.Log(out)
+				if tc.full {
+					require.NoError(t, err, out)
+				} else {
+					require.Error(t, err, out)
+					assert.Contains(t, err.Error(), "so it isn't compacted", "%s: prune refuses, as before #2783", run)
+				}
+				assert.NotContains(t, out, "Not deleted:", "%s: v1's root there holds nothing prune leaves but what v2 reads", run)
+				assert.NotContains(t, out, "     - s3://"+e.bucket+"/"+read+"\n", "%s: b.txt isn't named as left there", run)
+			}
+			if !tc.full {
+				assert.Equal(t, []string{root + "files/a.txt", read}, e.keys(t, strings.TrimSuffix(root, "/")), "nothing is deleted")
+				assert.Empty(t, closesOf(t, v1)[cargoconfig.StorageClassStandard], "nor recorded")
+				return
+			}
+			assert.Equal(t, []string{read}, e.keys(t, strings.TrimSuffix(root, "/")), "prune keeps the file v2 reads")
+			closes := closesOf(t, v1)[cargoconfig.StorageClassStandard]
+			require.Len(t, closes, 1, "v1 is closed in part: %+v", closes)
+			c := closes[0]
+			assert.False(t, c.Whole, "b.txt is still stored")
+			assert.Equal(t, []int64{int64(len(files2052["b.txt"])), 1}, []int64{c.RemainingBytes, c.RemainingObjects},
+				"what is left of v1 is b.txt")
+			assert.Len(t, openEntriesOf(t, v1), 1, "and accrues")
+			assert.Empty(t, closesOf(t, v2)[cargoconfig.StorageClassStandard], "nothing of v2's is deleted")
+			assertReconciled(t)
+		})
+	}
 }
