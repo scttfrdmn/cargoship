@@ -213,6 +213,8 @@ func refuseUnlistedCleaned(bucket, prefix string, kept []keptCleaned) error {
 	if len(held) == 0 {
 		return nil
 	}
+	// #2779: the upload IDs and roots are a listing's, so the refusal is
+	// written so it can't act on the terminal.
 	msg := fmt.Sprintf("refusing to scuttle s3://%s/%s: the listing of %s failed, so whether a direct upload before v0.52.0 "+
 		"stored files there can't be told, and no manifest shows what that listing would (#2656). Scuttle deletes only what is "+
 		"under the prefix, so it would delete the manifest that names them, leave them billed, and close the upload's budget "+
@@ -220,7 +222,7 @@ func refuseUnlistedCleaned(bucket, prefix string, kept []keptCleaned) error {
 	if len(grants) > 0 {
 		msg += fmt.Sprintf(". Allow s3:ListBucket on bucket %q for %s, then scuttle again", bucket, joinAnd(grants))
 	}
-	return errors.New(msg)
+	return errors.New(terminalSafe(msg))
 }
 
 // refuseRootedPurge is refuseRootedSweep for `ghostship scuttle
@@ -1686,16 +1688,21 @@ func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget boo
 	p("   interior // or a . or .. segment stored its files under the prefix with those collapsed. Each is billed still:\n")
 	named := false
 	for _, k := range kept {
+		// #2779: the root and the error name a listed key, and the prefix may
+		// be a manifest's, so each is written so it can't act on the terminal,
+		// and no command is printed for one that holds what would
+		// (rootedCommand).
 		location := cost.UploadLocation(bucket, k.upload.prefix)
 		if k.err != nil {
-			p("   - upload %q (%s): its root s3://%s/%s can't be listed: %v\n", k.upload.id, location, bucket, k.root, k.err)
+			p("   - upload %q (%s): its root %s can't be listed: %s\n", k.upload.id, terminalSafe(location),
+				terminalSafe("s3://"+bucket+"/"+k.root), terminalSafe(k.err.Error()))
 			continue
 		}
-		p("   - upload %q (%s): %s (%s) under s3://%s/%s\n", k.upload.id, location,
-			counted(len(k.objects), "object", "objects"), humanize.Bytes(uint64(k.bytes())), bucket, k.root)
-		p("     To delete them, before this scuttle: cargoship scuttle --bucket %s --prefix %s\n", shellArg(bucket), shellArg(k.root))
+		p("   - upload %q (%s): %s (%s) under %s\n", k.upload.id, terminalSafe(location),
+			counted(len(k.objects), "object", "objects"), humanize.Bytes(uint64(k.bytes())), terminalSafe("s3://"+bucket+"/"+k.root))
+		p("     To delete them, before this scuttle: %s\n", rootedCommand("cargoship scuttle", "--bucket", bucket, "--prefix", k.root))
 		if budget {
-			p("     After it: that scuttle, then cargoship budget reconcile --location %s --apply\n", shellArg(location))
+			p("     After it: that scuttle, then %s\n", rootedCommand("cargoship budget reconcile", "--location", location, "--apply"))
 		}
 		named = true
 	}
