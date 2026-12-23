@@ -226,10 +226,22 @@ func (o uploadOwners) of(key string) (uploadAt, bool) {
 	if u, ok := o.cleaned[key]; ok {
 		return u, true
 	}
+	// The #2797 review, round 3: the innermost rooted root that holds key,
+	// as locatedWithin takes the upload nested deepest, and of two as deep
+	// the first upload in order. The first of the map whose root held it
+	// was V's or W's by chance, for W's root inside V's.
+	var in uploadAt
+	depth := -1
 	for u, h := range o.rooted {
-		if _, ok := underRootedRoot(key, h.roots); ok {
-			return u, true
+		for _, r := range h.roots {
+			if name, ok := strings.CutPrefix(key, r); ok && name != "" &&
+				(len(r) > depth || len(r) == depth && compareUploadAt(u, in) < 0) {
+				in, depth = u, len(r)
+			}
 		}
+	}
+	if depth >= 0 {
+		return in, true
 	}
 	uploads := uploadsOfKey(key)
 	if u, ok := locatedWithin(uploads, 0, o.located); ok { // #2687: an upload nested in another's root

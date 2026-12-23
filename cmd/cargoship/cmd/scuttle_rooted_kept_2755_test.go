@@ -164,3 +164,60 @@ func TestDeletionRecord_AKeptRootedRootListedApart(t *testing.T) {
 		})
 	}
 }
+
+// TestDeletionRecord_ANestedKeptRootedRootIsItsOwnUploads pins the #2797
+// review, round 3. V's kept rooted root is /p/uploads/V/, and W's, an upload
+// stored inside V's root, /p/uploads/V/x/uploads/W/. uploadOwners.of took a
+// key under W's root for the first upload of a map whose root holds it, V's
+// or W's by chance, so one entry stayed open on the other's bytes while the
+// other closed short. The innermost root holds it now, on every run.
+func TestDeletionRecord_ANestedKeptRootedRootIsItsOwnUploads(t *testing.T) {
+	const (
+		vRoot = "/p/uploads/V/"
+		wRoot = "/p/uploads/V/x/uploads/W/"
+		v9    = vRoot + "shard-0/chunk-9.tar.zst"
+		w9    = wRoot + "shard-0/chunk-9.tar.zst"
+	)
+	gone := []string{"p/uploads/V/manifest.json", "p/uploads/V/shard-0/chunk-0.tar.zst",
+		"p/uploads/V/x/uploads/W/manifest.json", "p/uploads/V/x/uploads/W/shard-0/chunk-0.tar.zst"}
+	kept := []rootedKept{
+		{upload: uploadAt{prefix: "p", id: "V"}, root: vRoot, objects: map[string]int64{v9: 8}},
+		{upload: uploadAt{prefix: "p/uploads/V/x", id: "W"}, root: wRoot, objects: map[string]int64{w9: 6}},
+	}
+	o := uploadOwners{rooted: normalizedRooted(heldRootedOf(kept))}
+	for range 200 {
+		u, ok := o.of(w9)
+		require.True(t, ok)
+		require.Equal(t, uploadAt{prefix: "p/uploads/V/x", id: "W"}, u, "W's chunk is W's")
+	}
+	at := time.Now().Add(-48 * time.Hour)
+	for run := range 16 {
+		reconcileStore(t)
+		f := &fakeBuckets{pageSize: 1}
+		for _, k := range gone {
+			f.put("b", k, 10, s3types.ObjectStorageClassStandard, at)
+		}
+		f.put("b", v9, 8, s3types.ObjectStorageClassStandard, at)
+		f.put("b", w9, 6, s3types.ObjectStorageClassStandard, at)
+		mgr, err := loadCostManager(context.Background())
+		require.NoError(t, err)
+		for id, location := range map[string]string{"V": "s3://b/p", "W": "s3://b/p/uploads/V/x"} {
+			require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), id, []cost.ClassUsage{{
+				StorageClass: cargoconfig.StorageClassStandard, SizeBytes: 10, StoredBytes: 10, Objects: 1,
+				Location: location}}, "us-east-1", id, "p", nil))
+		}
+
+		var out, errW bytes.Buffer
+		rec := listBeforeSweep(context.Background(), &errW, f, "b", "p/", cost.CloseScuttle, nil, sweptCleaned{rooted: heldRootedOf(kept)})
+		require.NotNil(t, rec, errW.String())
+		removeObjects(f, "b", gone)
+		rec.record(context.Background(), &out, &errW, gone)
+		for id, want := range map[string]int64{"V": 8, "W": 6} {
+			es := accrualEntryOf(t, id)
+			require.Len(t, es, 1, "run %d", run)
+			require.Len(t, es[0].Closes, 1, "run %d, %s:\n%s%s", run, id, out.String(), errW.String())
+			assert.EqualValues(t, want, es[0].Closes[0].RemainingBytes, "run %d: %s's entry stays open on its own chunk", run, id)
+			assert.EqualValues(t, 1, es[0].Closes[0].RemainingObjects, "run %d, %s", run, id)
+		}
+	}
+}
