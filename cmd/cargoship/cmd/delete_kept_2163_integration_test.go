@@ -113,14 +113,20 @@ var files2163 = map[string]string{"a.txt": "cargoship-test 2163 a\n", "b.txt": "
 // the upload's files/ root under the prefix cleaned.
 const nestedBody2163 = "cargoship-test 2163 nested\n"
 
+// heldBody2163 is the object named like a manifest that resumedKeeping2163
+// stores in old.jpg's root when it is held.
+const heldBody2163 = "cargoship-test 2163"
+
 // resumedKeeping2163 resumes, in e, a direct upload of src under parent//j,
 // of project p, that a run before #2052 stopped before its first
 // partial-manifest save, leaving wp/uploads/2024/old.jpg in its files/ root
 // under the prefix cleaned, parent/j/uploads/<id>/files/. Its key holds an
 // upload root below the upload's own (#2125 review B1′), so the resume's
-// sweep keeps it (keptNested), and books it, unless that root holds a
-// manifest (held), which makes it that upload's. Every listing is dated
-// before the resume, as the sweep takes what a stopped run left. It returns
+// sweep keeps it (keptNested), and books it. When that root holds a
+// manifest (held), which may make it that upload's, the sweep keeps both and
+// books both (keptHeld, #2821): no name tells whose they are. Every listing
+// is dated before the resume, as the sweep takes what a stopped run left. It
+// returns
 // the upload's ID and old.jpg's key, with the commands pointed at the
 // emulator again. The bucket is unversioned: no key is stored at two
 // spellings (#2142).
@@ -132,7 +138,7 @@ func (e *uploadEmulator) resumedKeeping2163(t *testing.T, src, parent string, he
 	nested = parent + "/j/uploads/" + id + "/files/wp/uploads/2024/old.jpg"
 	e.putObject(t, nested, nestedBody2163)
 	if held {
-		e.putObject(t, parent+"/j/uploads/"+id+"/files/wp/uploads/2024/"+manifest.ManifestFileNameGZ, "cargoship-test 2163")
+		e.putObject(t, parent+"/j/uploads/"+id+"/files/wp/uploads/2024/"+manifest.ManifestFileNameGZ, heldBody2163)
 	}
 	sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", func(*http.Request) bool { return false })
 	out, err := resumeOut(t, id)
@@ -144,12 +150,13 @@ func (e *uploadEmulator) resumedKeeping2163(t *testing.T, src, parent string, he
 	files := int64(len(files2163["a.txt"]) + len(files2163["b.txt"]))
 	booked := files + int64(len(nestedBody2163))
 	if held {
-		booked = files
+		booked += int64(len(heldBody2163)) // #2821
 	}
 	open := openEntriesOf(t, id)
 	require.Len(t, open, 1)
 	e2 := open[cargoconfig.StorageClassStandard]
-	require.Equal(t, []int64{booked}, []int64{e2.PricedBytes()}, "the resume booked the files, and old.jpg unless its root holds a manifest")
+	require.Equal(t, []int64{booked}, []int64{e2.PricedBytes()},
+		"the resume booked the files, and old.jpg, and the manifest in its root if it holds one")
 	return id, nested
 }
 
@@ -172,9 +179,10 @@ func (e *uploadEmulator) resumedKeeping2163(t *testing.T, src, parent string, he
 // #2782 review, round 3: the record counts the upload's root there whole,
 // whatever manifest it, or an upload root below it, holds. So a check S3
 // denies leaves nothing out, and a root that holds a manifest counts on the
-// entry too, which errs high: what is left, old.jpg and that manifest, is
-// more than the entry measures, so no close is recorded. delete names what
-// it leaves there as Not deleted.
+// entry too. delete names what it leaves there as Not deleted. #2821: the
+// resume booked old.jpg and that manifest, so the entry measures them, and
+// the close records the files' deletion, and the two left, not the entry
+// closed whole while they stay billed.
 func TestDelete_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testing.T) {
 	for i, tc := range []struct {
 		name   string
@@ -211,17 +219,16 @@ func TestDelete_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testi
 				held := root + "files/wp/uploads/2024/" + manifest.ManifestFileNameGZ
 				assert.True(t, e.stored2126(t, held), "the manifest in old.jpg's root is left as it is")
 				left = append(left, held)
-				// What is left counted, old.jpg and the manifest, is more
-				// than the entry measures, the files alone, so no close is
-				// recorded, which errs high.
-				assert.Empty(t, entries[0].Closes, "%+v", entries[0].Closes)
-			} else {
-				require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)
-				c := entries[0].Closes[0]
-				assert.False(t, c.Whole, "old.jpg is still stored")
-				assert.Equal(t, []int64{int64(len(nestedBody2163)), 1}, []int64{c.RemainingBytes, c.RemainingObjects},
-					"what is left is old.jpg")
 			}
+			size := int64(len(nestedBody2163))
+			if tc.held {
+				size += int64(len(heldBody2163))
+			}
+			require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)
+			c := entries[0].Closes[0]
+			assert.False(t, c.Whole, "old.jpg is still stored")
+			assert.Equal(t, []int64{size, int64(len(left))}, []int64{c.RemainingBytes, c.RemainingObjects},
+				"what is left is old.jpg, and the manifest in its root if it holds one")
 			assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
 			assert.NotContains(t, out, "The budget store doesn't record this deletion", "the record lists the root itself")
 			assert.Contains(t, out, fmt.Sprintf("   Not deleted:      %d object(s) under s3://%s/%s,", len(left), e.bucket, root),
@@ -238,14 +245,30 @@ func TestDelete_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testi
 // both files again, so pruning v1 deletes all its files. Its record found
 // nothing of v1 left, and closed its entry whole, while old.jpg, which the
 // resume kept and booked, stays billed. It keeps the entry open on old.jpg.
+//
+// #2821: where old.jpg's root holds an object named like a manifest, the
+// resume books both, as no name tells whose they are. The record took both
+// for that upload's, by the name, and closed the entry whole while they stay
+// billed. It counts them as left now, by the sweep's rule, and keeps the
+// entry open on them.
 func TestPrune_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testing.T) {
+	for i, held := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a root that holds no manifest", true: "a root that holds a manifest"}[held],
+			func(t *testing.T) { prunedKeeping2163(t, i, held) })
+	}
+}
+
+// prunedKeeping2163 is TestPrune_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned's
+// case i, held whether old.jpg's root holds a manifest.
+func prunedKeeping2163(t *testing.T, i int, held bool) {
+	t.Helper()
 	e := newUploadEmulator(t)
 	deletionStore(t)
 	ctx := context.Background()
-	parent := fmt.Sprintf("prune-kept-2163-%d", time.Now().UnixNano())
+	parent := fmt.Sprintf("prune-kept-2163-%d-%d", i, time.Now().UnixNano())
 	prefix := parent + "//j"
 	src := writeSourceTree(t, files2163)
-	v1, nested := e.resumedKeeping2163(t, src, parent, false)
+	v1, nested := e.resumedKeeping2163(t, src, parent, held)
 	touchFile(t, src, "a.txt", "cargoship-test 2163 a, v2\n", time.Now().Add(time.Minute))
 	touchFile(t, src, "b.txt", "cargoship-test 2163 b, v2\n", time.Now().Add(time.Minute))
 	out, err := e.upload(t, src, prefix, "--force-direct-upload", "--project", "p", "--incremental", "--prev-manifest",
@@ -264,13 +287,22 @@ func TestPrune_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testin
 		assert.False(t, e.stored2126(t, prefix+"/uploads/"+v1+"/files/"+rel), "v1's %s is pruned", rel)
 	}
 	assert.True(t, e.stored2126(t, nested), "old.jpg is kept: it may be another upload's")
+	left, size := []string{nested}, int64(len(nestedBody2163))
+	if held {
+		k := parent + "/j/uploads/" + v1 + "/files/wp/uploads/2024/" + manifest.ManifestFileNameGZ
+		assert.True(t, e.stored2126(t, k), "the manifest in old.jpg's root is left as it is")
+		left, size = append(left, k), size+int64(len(heldBody2163))
+	}
 	entries := accrualEntryOf(t, v1)
 	require.Len(t, entries, 1)
 	require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)
 	c := entries[0].Closes[0]
 	assert.False(t, c.Whole, "old.jpg is still stored")
-	assert.Equal(t, []int64{int64(len(nestedBody2163)), 1}, []int64{c.RemainingBytes, c.RemainingObjects}, "what is left is old.jpg")
+	assert.Equal(t, []int64{size, int64(len(left))}, []int64{c.RemainingBytes, c.RemainingObjects},
+		"what is left is old.jpg, and the manifest in its root if it holds one")
 	assert.Len(t, openEntriesOf(t, v1), 1, "and accrues")
-	assert.Contains(t, out, fmt.Sprintf("Budget store: upload %q's entry stays open on 1 object", v1))
-	assert.Contains(t, out, "     - s3://"+e.bucket+"/"+nested+"\n", "and names it")
+	assert.Contains(t, out, fmt.Sprintf("Budget store: upload %q's entry stays open on %d object", v1, len(left)))
+	for _, k := range left {
+		assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n", "and names it")
+	}
 }

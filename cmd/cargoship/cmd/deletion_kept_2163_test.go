@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -75,8 +74,15 @@ func TestDeletionRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(
 			named: []string{stray, nested}},
 		{name: "a copy it deletes, and a nested object", reason: cost.CloseDelete,
 			stored: map[string]int64{root + "a.txt": 10, nested: 7}, want: left(40, 3, 7, 1), named: []string{nested}},
+		// #2821: the resume books what it keeps in a root that holds an
+		// object named like a manifest, as no name tells whose it is, so the
+		// record counts it as left, by the sweep's rule.
 		{name: "an object in an upload root below the upload's own that holds a manifest", reason: cost.CloseDelete,
-			stored: map[string]int64{root + "d/uploads/B/x.txt": 5, root + "d/uploads/B/manifest.json.gz": 1}, want: whole},
+			stored: map[string]int64{root + "d/uploads/B/x.txt": 5, root + "d/uploads/B/manifest.json.gz": 1},
+			want:   left(30, 2, 6, 2), named: []string{root + "d/uploads/B/manifest.json.gz", root + "d/uploads/B/x.txt"}},
+		{name: "in a root that holds a manifest, pruned", reason: cost.ClosePrune,
+			stored: map[string]int64{root + "d/uploads/B/x.txt": 5, root + "d/uploads/B/manifest.json.gz": 1},
+			want:   left(30, 2, 6, 2), named: []string{root + "d/uploads/B/manifest.json.gz", root + "d/uploads/B/x.txt"}},
 		{name: "an object with a . segment there, and one beside files/", reason: cost.CloseDelete,
 			stored: map[string]int64{root + "./f.txt": 3, "x/j/uploads/U/g.txt": 3}, want: whole},
 		// #2163 review, N1: reconcile holds the entry while anything is in
@@ -84,8 +90,8 @@ func TestDeletionRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(
 		{name: "a nested object, and objects there it doesn't count", reason: cost.CloseDelete,
 			stored: map[string]int64{nested: 7, "x/j/uploads/U/g.txt": 3, root + "d/uploads/B/x.txt": 5,
 				root + "d/uploads/B/manifest.json.gz": 1},
-			want: left(30, 2, 7, 1), named: []string{nested},
-			others: []string{root + "d/uploads/B/manifest.json.gz", root + "d/uploads/B/x.txt", "x/j/uploads/U/g.txt"}},
+			want: left(30, 2, 13, 3), named: []string{root + "d/uploads/B/manifest.json.gz", root + "d/uploads/B/x.txt", nested},
+			others: []string{"x/j/uploads/U/g.txt"}},
 		{name: "a check of its root S3 denies", reason: cost.CloseDelete, stored: map[string]int64{nested: 7}, denied: check,
 			warns: `⚠️  The budget store doesn't record this deletion of upload "U": S3 denied a listing it needs to tell ` +
 				`whether "s3://b/` + nested + `", which the deletion left in its root under the prefix cleaned, is another ` +
@@ -109,7 +115,7 @@ func TestDeletionRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(
 				if k == root+"a.txt" {
 					deletes = append(deletes, k)
 				}
-				if !strings.HasSuffix(k, manifest.ManifestFileNameGZ) && !slices.Contains(tc.others, k) {
+				if !slices.Contains(tc.others, k) { // #2821: one named like a manifest too
 					booked, objects = booked+n, objects+1
 				}
 			}
