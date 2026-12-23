@@ -749,11 +749,13 @@ type tagExistingReport struct {
 	// in a dry run too, as each may not be the naming upload's, and why
 	// (#2770; the #2777 review, round 2): the rest are tagged. Only one
 	// --allow-outside-objects tags, not already tagged, fails the run
-	// (keptFails, round 8). Those that are named are counted among Objects,
-	// and not among Failed.
+	// (keptFails, round 8), and one a read judging it needed failed for,
+	// whatever the flags (keptObject.Unjudged, #2864). Those that are named
+	// are counted among Objects, and not among Failed.
 	KeptObjects []keptObject `json:"kept_objects,omitempty"`
 	// KeptOtherUploads is how many of KeptObjects no flag tags, as each may
-	// be another upload's (#2795): a version that names one may have been
+	// be another upload's (#2795), not one a read failed to judge (#2864): a
+	// version that names one may have been
 	// planted by anyone who may write under the prefix. They fail nothing,
 	// so a scheduled run that checks only its exit code reads them here, 0
 	// included, as the warning on stderr sums them up.
@@ -797,7 +799,11 @@ already carries the tag, as one tagged by hand once checked does, nor a
 resume's copy in the naming upload's root under the prefix with its // or .
 or .. collapsed that S3 denies listing, as it does a role whose
 s3:ListBucket reaches the prefix as typed alone. A direct file there fails
-the run, as before v0.55.0, and the flag tags it. When none of those kept
+the run, as before v0.55.0, and the flag tags it. One that a read it needed
+to judge failed for, with an error other than a denial or a not-found, such
+as a throttle (503 SlowDown) or a 5xx, is kept whatever the flags, naming the
+error, and fails the run, as before v0.55.0: run it again once S3 answers
+(https://github.com/scttfrdmn/cargoship/issues/2864). When none of those kept
 fails the run, they are summed up on stderr as a warning, as a failing
 run's error sums them up, and --json's kept_other_uploads counts those no flag
 tags, 0 included, for a scheduled run that checks only its exit code
@@ -1090,7 +1096,9 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 		if o.kept == nil {
 			return false
 		}
-		if o.copyRoot != "" && !o.kept.AllowOutsideTags {
+		// #2864: but one a read failed to judge fails the run, as a kept
+		// object does, so it is named among them.
+		if o.copyRoot != "" && !o.kept.AllowOutsideTags && !o.kept.Unjudged {
 			report.KeptCleanedCopies = append(report.KeptCleanedCopies, o.key)
 			return true
 		}
@@ -1098,8 +1106,8 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 			report.Objects++
 		}
 		report.KeptObjects = append(report.KeptObjects, *o.kept)
-		if !o.kept.AllowOutsideTags {
-			report.KeptOtherUploads++ // #2795
+		if !o.kept.AllowOutsideTags && !o.kept.Unjudged {
+			report.KeptOtherUploads++ // #2795; #2864: not one that fails the run
 		}
 		return true
 	})
