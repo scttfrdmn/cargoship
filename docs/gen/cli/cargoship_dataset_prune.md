@@ -168,10 +168,9 @@ by is judged by S3's date of it, as a version's own data is: one stored over
 since its version's manifest shows no key.
 
 Nor does prune, in a dry run too, delete the data of a version it removes
-that no version it keeps builds on, where that data is under a KMS key and a
-version it keeps shows another key, or none: none of the data its chain
-decides is found under a KMS key
-(https://github.com/scttfrdmn/cargoship/issues/2657). A full version planted
+that no version it keeps builds on, where that data is under a KMS key that a
+chain it keeps doesn't show: none of the data of any of its versions is
+found under that key (https://github.com/scttfrdmn/cargoship/issues/2657). A full version planted
 at the head, naming no files or files outside KMS, is a plaintext manifest a
 read can't tell from a genuine one, and took a --keep-last slot, so prune
 deleted the data of every version below it. It refuses instead, exit 1,

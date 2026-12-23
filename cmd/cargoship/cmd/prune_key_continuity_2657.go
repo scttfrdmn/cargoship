@@ -13,8 +13,9 @@ import (
 // keyContinuity refuses the prune of dataset datasetID, before anything is
 // stored or deleted, in a dry run too, when a version it removes that no
 // chain it keeps builds on has data stored under a KMS key, and a chain it
-// keeps doesn't show that key: none of the data that chain decides is found
-// under a KMS key, or it is found under another (#2657). Every chain it
+// keeps doesn't show that key: none of the data of any of its versions is
+// found under it (#2657), each key its versions' data is under compared,
+// not the newest's alone (the #2657 review, round 1, finding 1). Every chain it
 // keeps must show it, not one of them: a version planted at the head takes
 // a --keep-last slot too. A version a kept chain builds on is judged in that
 // chain (judgeKept), as after a change of key by sync --kms-key-id, whose
@@ -117,45 +118,24 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 	if len(removed) == 0 {
 		return nil
 	}
+	byID := map[string]*manifest.Manifest{}
+	for _, m := range slices.Concat(plan.Keep, plan.Prune) {
+		byID[m.UploadID] = m
+	}
 	var refusals []string
 	for _, m := range heads {
-		object, enc, err := t.judged[m.UploadID].g.DataKey(ctx)
-		unshown := ""
-		switch {
-		case err != nil && keyUnshown(err):
-			// Which key the kept chain's data is under can't be seen, and
-			// the key its manifest records is whoever wrote it's word, as a
-			// plant's is: the judge let the chain through on that record
-			// (CheckChain), which can't tell one KMS key from another. So
-			// the prune goes on only when --trust-manifest-key names that
-			// key, or none for one that records none, as the refusal says.
-			object, enc, unshown = "", recordedKey(m), unshownWhy(err)
-		case err != nil:
-			return fmt.Errorf("refusing to prune dataset %s, so nothing was changed: which KMS key the data of kept "+
-				"version %s is under can't be told, and prune deletes no data under a KMS key that the versions it "+
-				"keeps don't show (#2657): %w", datasetID, m.UploadID, err)
-		}
-		if unshown == "" && enc.KMS() && enc.KMSKeyID == "" {
+		c := keptChainOf(t.judged[m.UploadID].g.DataKeys(ctx), byID)
+		if c.unkeyed || c.vouched(trusted) {
 			continue
 		}
-		key := ""
-		switch {
-		case enc.KMS():
-			key = enc.KMSKeyID
-			if slices.ContainsFunc(trusted.keys, func(k string) bool { return encryption.SameKey(k, key) }) {
-				continue
-			}
-		case trusted.none:
-			continue
-		}
-		// Each other key the removed versions' data is under, by the first
-		// of them under it, and how many are.
+		// Each key the removed versions' data is under that the chain
+		// doesn't show, by the first of them under it, and how many are.
 		var others []keyed
 		count := map[int]int{}
 		for _, r := range removed {
 			// A key only recorded shows nothing, the same as the removed
 			// data's included.
-			if key != "" && unshown == "" && encryption.SameKey(key, r.enc.KMSKeyID) {
+			if c.shows(r.enc.KMSKeyID) {
 				continue
 			}
 			i := slices.IndexFunc(others, func(o keyed) bool { return encryption.SameKey(o.enc.KMSKeyID, r.enc.KMSKeyID) })
@@ -165,10 +145,24 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 			}
 			count[i]++
 		}
+		if len(others) == 0 {
+			continue
+		}
+		if c.failed != nil {
+			return fmt.Errorf("unable to prune dataset %s, so nothing was changed: which KMS keys the data of kept "+
+				"version %s's chain is under can't be told, as a HEAD of s3://%s/%s, data of version %s, failed: %w",
+				datasetID, m.UploadID, t.judge.bucket, c.failed.Object, c.failed.ID, c.failed.Err)
+		}
+		kept := keptData{id: m.UploadID}
+		switch {
+		case c.unshown != nil:
+			kept.id, kept.key, kept.unshown = c.unshown.id, c.unshown.key, c.unshown.why
+		case len(c.shown) > 0:
+			kept.key, kept.object, kept.also = c.shown[0].key, c.shown[0].object, c.shown[1:]
+		}
 		for i, r := range others {
-			refusals = append(refusals, keyContinuityRefusal(t.judge.bucket, keptData{id: m.UploadID, object: object,
-				key: key, unshown: unshown}, keptData{id: r.id, object: r.object, key: r.enc.KMSKeyID,
-				unshown: r.unshown}, count[i]-1))
+			refusals = append(refusals, keyContinuityRefusal(t.judge.bucket, kept, keptData{id: r.id, object: r.object,
+				key: r.enc.KMSKeyID, unshown: r.unshown}, count[i]-1))
 		}
 	}
 	if len(refusals) == 0 {
@@ -187,6 +181,85 @@ func (t pruneTrust) keyContinuity(ctx context.Context, datasetID string, plan *m
 // records (recordedKey), "" when it is seen.
 type keptData struct {
 	id, object, key, unshown string
+	// also are the other keys a kept chain's data is found under, older
+	// versions' (the #2657 review, round 1, finding 1).
+	also []keyedObject
+}
+
+// keyedObject is a KMS key and the first data object found under it.
+type keyedObject struct {
+	key, object string
+}
+
+// keptChain is what keyContinuity finds of a chain it keeps, from the
+// guard's DataKeys of it (the #2657 review, round 1, finding 1): shown, each
+// KMS key its versions' data is found under, by the first object under it,
+// newest first; unkeyed, set when data was found under SSE-KMS with no key
+// ID, which can't be compared and is taken as v0.54.0 took it; unshown, the
+// newest version whose data's key can't be seen (keyUnshown), with the key
+// its manifest records; and failed, the first other HEAD that failed.
+type keptChain struct {
+	shown   []keyedObject
+	unkeyed bool
+	unshown *unshownVersion
+	failed  *manifest.VersionDataKey
+}
+
+// unshownVersion is a version whose data's key can't be seen: id, the
+// version, key, the KMS key its manifest records, "" for none, and why.
+type unshownVersion struct {
+	id, key, why string
+}
+
+// keptChainOf returns the keptChain of the DataKeys of a chain, whose
+// versions' manifests byID holds.
+func keptChainOf(keys []manifest.VersionDataKey, byID map[string]*manifest.Manifest) keptChain {
+	var c keptChain
+	for i, d := range keys {
+		switch {
+		case d.Err != nil && keyUnshown(d.Err):
+			if c.unshown == nil {
+				rec := manifest.ObjectEncryption{}
+				if m := byID[d.ID]; m != nil {
+					rec = recordedKey(m)
+				}
+				c.unshown = &unshownVersion{id: d.ID, key: rec.KMSKeyID, why: unshownWhy(d.Err)}
+			}
+		case d.Err != nil:
+			if c.failed == nil {
+				c.failed = &keys[i]
+			}
+		case d.Found && d.Enc.KMS() && d.Enc.KMSKeyID == "":
+			c.unkeyed = true
+		case d.Found && d.Enc.KMS():
+			if !c.shows(d.Enc.KMSKeyID) {
+				c.shown = append(c.shown, keyedObject{key: d.Enc.KMSKeyID, object: d.Object})
+			}
+		}
+	}
+	return c
+}
+
+// shows reports whether key is one c's data is found under.
+func (c keptChain) shows(key string) bool {
+	return slices.ContainsFunc(c.shown, func(k keyedObject) bool { return encryption.SameKey(k.key, key) })
+}
+
+// vouched reports whether trusted, --trust-manifest-key, vouches for c: it
+// names a key c's data is found under, or, where c's data's key can't be
+// seen, the key its manifest records, or none for one that records none or
+// a chain that shows no key.
+func (c keptChain) vouched(trusted pruneDataKeys) bool {
+	named := func(key string) bool {
+		return slices.ContainsFunc(trusted.keys, func(k string) bool { return encryption.SameKey(k, key) })
+	}
+	switch {
+	case slices.ContainsFunc(c.shown, func(k keyedObject) bool { return named(k.key) }):
+		return true
+	case c.unshown != nil:
+		return c.unshown.key == "" && trusted.none || c.unshown.key != "" && named(c.unshown.key)
+	}
+	return len(c.shown) == 0 && c.failed == nil && trusted.none
 }
 
 // recordedKey returns how m's manifest records its data stored: under the
@@ -240,10 +313,14 @@ func keyContinuityRefusal(bucket string, kept, removed keptData, more int) strin
 			"keeps store their data under no KMS key. %s. If it isn't, find out who stored it before you prune.",
 			kept.id, removedAt, kept.id, vouch)
 	}
-	return fmt.Sprintf("Kept version %s's data is under KMS key %s (s3://%s/%s), and %s. If %s is the dataset's key, "+
+	also := ""
+	for _, k := range kept.also {
+		also += fmt.Sprintf(", and that of a version it builds on under %s (s3://%s/%s)", k.key, bucket, k.object)
+	}
+	return fmt.Sprintf("Kept version %s's data is under KMS key %s (s3://%s/%s)%s, and %s. If %s is the dataset's key, "+
 		"as after a key rotation (sync --force --kms-key-id naming a new key), pass --trust-manifest-key %s, which vouches "+
 		"that it is. %s. If it isn't, find out who stored version %s before you prune.", kept.id, kept.key, bucket,
-		kept.object, removedAt, kept.key, shellArg(kept.key), vouch, kept.id)
+		kept.object, also, removedAt, kept.key, shellArg(kept.key), vouch, kept.id)
 }
 
 // pruneDataKeys is dataset prune's --trust-manifest-key (#2657): keys, the

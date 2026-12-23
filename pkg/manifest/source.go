@@ -2327,6 +2327,48 @@ func (g *ManifestStorageGuard) DataKey(ctx context.Context) (object string, enc 
 	return "", ObjectEncryption{}, nil
 }
 
+// VersionDataKey is how the own data of one version of a guard's chain is
+// stored, as DataKey looks for it (DataKeys): ID, the version's upload ID;
+// Object, the first of its data found under a KMS key, or, when none is,
+// the first found; Enc, how S3 reported Object stored; Found, whether any
+// of it was found; and Err, a HEAD that failed, S3's refusal included, or
+// data found stored over, which shows no key. On Err, Object is the key
+// looked for.
+type VersionDataKey struct {
+	ID, Object string
+	Enc        ObjectEncryption
+	Found      bool
+	Err        error
+}
+
+// DataKeys returns how the own data of each version of the chain is
+// stored, newest first, as DataKey looks for it: each key the chain's data
+// is found under, where DataKey gives the first alone (the #2657 review,
+// round 1, finding 1). After a change of key without --force, the newest
+// version's data is under the new key and an older one's under the old. It
+// is nil for a chain whose newest version is sealed, as DataKey's object is
+// "" for one. It HEADs what CheckChain or CheckHead didn't.
+func (g *ManifestStorageGuard) DataKeys(ctx context.Context) []VersionDataKey {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.chain == nil || len(g.chain.versions) == 0 || g.manifestOf(ctx, g.chain.versions[0].id).encrypted {
+		return nil
+	}
+	out := make([]VersionDataKey, 0, len(g.chain.versions))
+	for j, v := range g.chain.versions {
+		o := g.ownOf(ctx, j)
+		d := VersionDataKey{ID: v.id, Object: o.key, Enc: o.enc, Found: o.found}
+		switch {
+		case o.err != nil:
+			d.Err = o.err
+		case o.denied != nil && !o.found:
+			d.Err = o.denied
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
 // CheckChain judges the chain as a read of all of its data would, but reads
 // no data: the check sync makes of the versions it builds on (#1629). Each
 // plaintext version is judged against the data it decides, as a read judges

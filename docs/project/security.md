@@ -734,7 +734,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   below it and exited `0`. Since v0.55.0, before it changes anything, in a
   dry run too, prune refuses (exit `1`) to delete the data of a version it
   removes that no version it keeps builds on, where that data is under a KMS
-  key and a version it keeps shows another key or none
+  key that a chain it keeps doesn't show: none of the data of any of its
+  versions is found under that key
   ([#2657](https://github.com/scttfrdmn/cargoship/issues/2657)). Each key is
   the one S3 reports the data stored under, never the one a manifest records.
   After a genuine key rotation (`sync --force --kms-key-id` naming a new key),

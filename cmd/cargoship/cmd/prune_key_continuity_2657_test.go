@@ -1,10 +1,14 @@
 package cmd
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // TestPruneDataKeys pins prune's --trust-manifest-key (#2657): key ARNs and
@@ -46,4 +50,43 @@ func TestPruneDataKeys(t *testing.T) {
 			assert.Equal(t, tc.none, k.none)
 		})
 	}
+}
+
+// TestKeptChainOf pins the #2657 review, round 1, finding 1: a kept chain
+// shows each KMS key its versions' data is found under, not the newest
+// version's alone, and is vouched for by --trust-manifest-key naming any of
+// them.
+func TestKeptChainOf(t *testing.T) {
+	const k1 = "0f3c2a4e-2657-4c1a-9a7e-000000000001"
+	const k2 = "0f3c2a4e-2657-4c1a-9a7e-000000000002"
+	kms := func(id, object, key string) manifest.VersionDataKey {
+		return manifest.VersionDataKey{ID: id, Object: object, Found: true,
+			Enc: manifest.ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: key}}
+	}
+	byID := map[string]*manifest.Manifest{"v2": {UploadID: "v2",
+		Encryption: &manifest.EncryptionMetadata{DataKMSKeyID: k1}}}
+
+	c := keptChainOf([]manifest.VersionDataKey{kms("v3", "p/uploads/v3/a", k2), kms("v2", "p/uploads/v2/a", k1)}, byID)
+	assert.True(t, c.shows(k2), "the newest version's key")
+	assert.True(t, c.shows(k1), "and the key of the version it builds on")
+	assert.Equal(t, []keyedObject{{key: k2, object: "p/uploads/v3/a"}, {key: k1, object: "p/uploads/v2/a"}}, c.shown)
+	assert.True(t, c.vouched(pruneDataKeys{keys: manifestKeys{k1}}), "a key of an older version vouches too")
+	assert.False(t, c.vouched(pruneDataKeys{none: true}), "none vouches for no chain that shows a key")
+
+	over := fmt.Errorf("HEAD: %w", manifest.ErrDataStoredOver)
+	c = keptChainOf([]manifest.VersionDataKey{kms("v3", "p/uploads/v3/a", k2),
+		{ID: "v2", Object: "p/uploads/v2/a", Err: over}}, byID)
+	require.NotNil(t, c.unshown, "the key of v2's data can't be seen")
+	assert.Equal(t, unshownVersion{id: "v2", key: k1, why: "its data was stored over since its manifest"}, *c.unshown)
+	assert.False(t, c.shows(k1), "a key only recorded shows nothing")
+	assert.True(t, c.vouched(pruneDataKeys{keys: manifestKeys{k1}}), "the operator's word for the recorded key")
+
+	failed := errors.New("HEAD: 503 Service Unavailable")
+	c = keptChainOf([]manifest.VersionDataKey{{ID: "v3", Object: "p/uploads/v3/a", Err: failed}}, byID)
+	require.NotNil(t, c.failed)
+	assert.Equal(t, "p/uploads/v3/a", c.failed.Object)
+	assert.False(t, c.vouched(pruneDataKeys{none: true}), "a failed HEAD shows nothing, none included")
+
+	c = keptChainOf([]manifest.VersionDataKey{kms("v3", "p/uploads/v3/a", "")}, byID)
+	assert.True(t, c.unkeyed, "SSE-KMS with no key ID can't be compared")
 }

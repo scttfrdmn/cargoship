@@ -347,3 +347,39 @@ func TestPrune_ARefusedHEADOfKeptDataTakesTheOperatorsWord(t *testing.T) {
 	assert.Contains(t, out, "Pruned 2 version(s)")
 	assert.Equal(t, []string{head.UploadID}, versionsUnder(t, e, prefix))
 }
+
+// TestPrune_AKeptChainShowsEveryKeyItsDataIsUnder pins the #2657 review,
+// round 1, finding 1: a kept chain was compared by one key, the first of its
+// data DataKey found under one, newest first. v1 full under K1, v2 full
+// under K1 (sync --force), v3 on v2 under K2 (sync --kms-key-id K2, no
+// --force): --keep-last 1 keeps v3 and v2, which it compacts, and removes
+// v1, whose data under K1 was judged against K2 alone and refused, though v2
+// shows K1. The kept chain shows each key its versions' data is under: the
+// prune goes on, as a change of key without --force pruned before, and the
+// dataset restores.
+func TestPrune_AKeptChainShowsEveryKeyItsDataIsUnder(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	k1, k2 := e.newKey(t), e.newKey(t)
+	const prefix = "kept-keys-2657"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2657 a\n", "b.txt": "cargoship-test 2657 b\n"})
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1))
+	touchFile(t, src, "c.txt", "cargoship-test 2657 c\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k1, "--force"))
+	touchFile(t, src, "d.txt", "cargoship-test 2657 d\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix, "--kms-key-id", k2))
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 3)
+	slices.SortFunc(ms, func(a, b *manifest.Manifest) int { return a.VersionOrdinal - b.VersionOrdinal })
+	require.Empty(t, ms[1].PreviousManifestID, "sync --force writes a full version")
+	require.Equal(t, ms[1].UploadID, ms[2].PreviousManifestID, "v3 builds on v2")
+
+	for _, args := range [][]string{{"--dry-run"}, nil} {
+		out, err := e.prune2614(t, prefix, ms[2].DatasetID, args...)
+		t.Log(out)
+		require.NoError(t, err, "%v: v2, which the kept chain holds, shows K1:\n%s", args, out)
+	}
+	assert.Equal(t, []string{ms[2].UploadID}, versionsUnder(t, e, prefix))
+	restoresAll(t, "s3://"+e.bucket+"/"+prefix, map[string]string{"a.txt": "cargoship-test 2657 a\n",
+		"b.txt": "cargoship-test 2657 b\n", "c.txt": "cargoship-test 2657 c\n", "d.txt": "cargoship-test 2657 d\n"},
+		"--dataset-id", ms[2].DatasetID)
+}
