@@ -532,6 +532,7 @@ Examples:
 				return err
 			}
 			guard.report(uploadID, overrides)
+			warnBackupsUnread(cmd.ErrOrStderr(), uploadID, guard.pinUnread, nil) // #2826, in a dry run too
 			// #1561: a fleet writer building on this upload doesn't refuse
 			// the delete, but its operator should stop it first.
 			if w := liveWriterWarning(ctx, s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
@@ -1081,9 +1082,17 @@ Examples:
 					outsideNow.printKept(os.Stdout, bucket)
 				}
 			}
+			warnBackupsUnread(cmd.ErrOrStderr(), uploadID, again.pinUnread, guard.pinUnread) // #2826
 			if err := again.refusal(uploadID, overrides); err != nil {
 				again.report(uploadID, overrides)
 				return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
+			}
+			// #2839 review, finding 3: and a backup only the re-check
+			// finds, which --allow-dependents lets the delete go past, is
+			// said before anything is deleted, as the first check's is.
+			// Round 2, finding 4: so is one other than the first check's.
+			if again.pin != nil && !samePin(guard.pin, again.pin) {
+				again.reportPin(uploadID, overrides)
 			}
 			// #1432: an upload written while it waited may name one of the
 			// objects the manifest doesn't; that one is kept too.
@@ -1240,7 +1249,8 @@ Examples:
 	cmd.Flags().BoolVar(&allowDependents, "allow-dependents", false,
 		"Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, "+
 			"and keep none of its files: when the dataset's syncs don't track deletes, a delete that drops files no other version "+
-			"holds also needs --allow-dropping-files)")
+			"holds also needs --allow-dropping-files), or the backup a prune left beside a version it compacted builds on it "+
+			"(the compaction may still be undone, and the undo then chains that version to a manifest that is gone, #2826)")
 	cmd.Flags().BoolVar(&allowUnreadable, "allow-unreadable", false,
 		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); "+
 			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/; "+
@@ -2989,6 +2999,15 @@ type deleteGuard struct {
 	// partial manifest: interrupted runs, which resume would finish on the
 	// objects the delete removes (#1625).
 	interrupted []string
+
+	// pin is the backup of a compaction that may still be undone that
+	// builds on the target, whose undo chains the compacted version to it
+	// again, or nil (#2826, deleteBackupPin); pinUnread is why the backups
+	// couldn't be read, which doesn't stop the delete (warnBackupsUnread).
+	// bucket is where the backup is.
+	pin       *backupPin
+	pinUnread []backupUnread
+	bucket    string
 }
 
 // guardOverrides are the explicit flags that let a delete go ahead despite a
@@ -3062,11 +3081,20 @@ func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.C
 		all:        all,
 		finals:     finals,
 		sources:    sources,
+		bucket:     bucket,
 	}
 	for _, m := range partials {
 		if m.UploadID != uploadID && slices.Contains(g.dependents(), m.UploadID) {
 			g.interrupted = append(g.interrupted, m.UploadID)
 		}
+	}
+	// #2826: and the backups beside its dataset's versions, read after the
+	// manifests they are beside, as dataset prune reads them. A read S3
+	// fails is the delete's error (the #2839 review, finding 1).
+	if g.pin, g.pinUnread, err = deleteBackupPin(ctx, s3Client, bucket, prefix, uploadID, target, g); err != nil {
+		return nil, fmt.Errorf("unable to read the backups a prune leaves beside the versions of upload %s's dataset, "+
+			"which say whether the compaction of one may still be undone onto it, so nothing was deleted; retry once S3 "+
+			"answers: %w", uploadID, err)
 	}
 	return g, nil
 }
@@ -3098,6 +3126,7 @@ func (g *deleteGuard) report(uploadID string, o guardOverrides) {
 		fmt.Printf("   Interrupted:      %s (a partial manifest only; resume would finish it on objects this delete "+
 			"removes, so resume it, or delete it, first)\n", strings.Join(g.interrupted, ", "))
 	}
+	g.reportPin(uploadID, o) // #2826
 	if len(g.dependents()) > 0 {
 		fmt.Println("   Deleting it would make those uploads unrestorable.")
 		if o.dependents {
@@ -3124,8 +3153,19 @@ func (g *deleteGuard) refusal(uploadID string, o guardOverrides) error {
 		if len(g.interrupted) > 0 {
 			interrupted = fmt.Sprintf(" (interrupted, with a partial manifest only: %s)", strings.Join(g.interrupted, ", "))
 		}
-		return fmt.Errorf("refusing to delete %s: %d dependent upload(s) (%s) would be stranded%s; "+
-			"re-run with --allow-dependents to delete it anyway", uploadID, len(deps), strings.Join(deps, ", "), interrupted)
+		pinned := ""
+		if g.pin != nil { // #2826
+			pinned = "; and " + backupPinned(g.bucket, uploadID, *g.pin)
+		}
+		return fmt.Errorf("refusing to delete %s: %d dependent upload(s) (%s) would be stranded%s%s; "+
+			"re-run with --allow-dependents to delete it anyway", uploadID, len(deps), strings.Join(deps, ", "), interrupted,
+			pinned)
+	}
+	if g.pin != nil && !o.dependents {
+		// #2826: dataset prune keeps such a version (#1858).
+		return fmt.Errorf("refusing to delete %s, so nothing was deleted: %s. dataset prune keeps such a version. %s "+
+			"Re-run with --allow-dependents to delete it anyway", uploadID, backupPinned(g.bucket, uploadID, *g.pin),
+			terminalSafe(interruptedCompactionAdvice(g.bucket, *g.pin)))
 	}
 	if len(g.unreadable) > 0 && !o.unreadable {
 		return fmt.Errorf("refusing to delete %s: %d upload manifest(s) under this prefix could not be read, so a version that "+

@@ -327,12 +327,23 @@ func archivedBackupError(bucket, key, manifestKey, class string, err error) erro
 
 // unreadableBackupError is the error of a backup at key, beside the
 // self-contained version whose manifest is at manifestKey, that isn't a
-// manifest prune can read (err).
+// manifest prune can read (err): an *unreadableBackup, which delete tells
+// apart from a read S3 failed (backupUnusable, #2826).
 func unreadableBackupError(bucket, key, manifestKey string, err error) error {
-	return fmt.Errorf("s3://%s/%s, which a prune leaves beside a version it compacts, isn't a manifest prune can read "+
-		"(%w), so which versions it builds on can't be told. %s. Then run prune again", bucket, key, err,
-		backupRule(bucket, manifestKey, key, seenCompaction, ""))
+	return &unreadableBackup{err: fmt.Errorf("s3://%s/%s, which a prune leaves beside a version it compacts, isn't a "+
+		"manifest prune can read (%w), so which versions it builds on can't be told. %s. Then run prune again", bucket,
+		key, err, backupRule(bucket, manifestKey, key, seenCompaction, ""))}
 }
+
+// unreadableBackup is the error unreadableBackupError returns: err, which
+// says which backup and why.
+type unreadableBackup struct{ err error }
+
+// Error says which backup isn't a manifest prune can read, and why.
+func (e *unreadableBackup) Error() string { return e.err.Error() }
+
+// Unwrap returns the error unreadableBackupError made.
+func (e *unreadableBackup) Unwrap() error { return e.err }
 
 // archivedBackup reports whether err, the error of a GET of a backup whose
 // HEAD is head, is S3's answer for an object in an archive storage class
@@ -398,7 +409,27 @@ func interruptedCompactionAdvice(bucket string, pin backupPin) string {
 // only after it has checked or undone the compaction.
 func backupChains(ctx context.Context, s3Client *s3.Client, bucket, prefix string, from []*manifest.Manifest,
 	byID map[string]*manifest.Manifest, sources map[string]manifest.ManifestSource, skip map[string]bool) (map[string]backupPin, error) {
+	pins, _, err := backupChainsOf(ctx, s3Client, bucket, prefix, from, byID, sources, skip, nil)
+	return pins, err
+}
+
+// backupUnread is a version whose backups couldn't be read (backupChainsOf),
+// and why.
+type backupUnread struct {
+	of  string
+	err error
+}
+
+// backupChainsOf is backupChains, but a read of a version's backups that
+// fails with an error unusable takes is said in unread, with that version,
+// and the others are read on, so one backup that can't be used hides no
+// other's pins (the #2839 review, round 2, finding 2). A nil unusable takes
+// none, as backupChains reads them.
+func backupChainsOf(ctx context.Context, s3Client *s3.Client, bucket, prefix string, from []*manifest.Manifest,
+	byID map[string]*manifest.Manifest, sources map[string]manifest.ManifestSource, skip map[string]bool,
+	unusable func(error) bool) (map[string]backupPin, []backupUnread, error) {
 	pins := map[string]backupPin{}
+	var unread []backupUnread
 	read := map[string]bool{}
 	var queue []string
 	for _, m := range from {
@@ -419,7 +450,11 @@ func backupChains(ctx context.Context, s3Client *s3.Client, bucket, prefix strin
 		}
 		baks, err := pendingBackupsOf(ctx, s3Client, bucket, prefix, id, manifestKey)
 		if err != nil {
-			return nil, err
+			if unusable == nil || !unusable(err) {
+				return nil, nil, err
+			}
+			unread = append(unread, backupUnread{of: id, err: err})
+			continue
 		}
 		for _, bak := range baks {
 			for cur := bak.m.PreviousManifestID; cur != ""; {
@@ -435,7 +470,7 @@ func backupChains(ctx context.Context, s3Client *s3.Client, bucket, prefix strin
 			}
 		}
 	}
-	return pins, nil
+	return pins, unread, nil
 }
 
 // pinnedVersions returns the versions of pruned that pins names, in order.
