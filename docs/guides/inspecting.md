@@ -131,6 +131,18 @@ that version uploaded, not the whole dataset. In `dataset list` they are the
 whole dataset, every version merged (since v0.47.0; they used to be the newest
 version's own counts).
 
+`dataset diff` compares a file both versions hold by its SHA-256 when both record
+one, and otherwise by its size, then by its MD5 when both record that. Since
+v0.56.0 ([#2887](https://github.com/scttfrdmn/cargoship/issues/2887)), when the
+two can't be compared by either hash, as when a version comes from
+`sync --no-file-checksums` or from before v0.38.0, a file of the same size is
+modified, unverified, when the versions
+name another stored object for it or another modification time. It was stored
+again, and its bytes may differ: the line reads
+`~ PATH (unverified: stored again at the same size, …)`, the summary counts it
+(`~2 modified (1 unverified)`), and `--json` lists it in `modified` and in
+`modified_unverified`. Before, it counted as unchanged.
+
 Since v0.52.0, `dataset versions` has a `MANIFEST` column, and its `--json` the
 `manifest_encrypted` and `readable` fields
 ([#1937](https://github.com/scttfrdmn/cargoship/issues/1937)). They say which
