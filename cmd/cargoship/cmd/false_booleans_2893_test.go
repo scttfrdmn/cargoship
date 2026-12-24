@@ -1,0 +1,47 @@
+package cmd
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+// TestFalseBooleans_2893AskForNothing pins #2893: v0.55.0's #2708 had an
+// explicit =false of a boolean flag that applies only with another ask for
+// nothing, and so not be refused, but cost report and config --generate
+// still checked those flags with Changed, and refused =false, exit 2. Each
+// case here gets past the flag check.
+func TestFalseBooleans_2893AskForNothing(t *testing.T) {
+	isolatedHome(t)
+	for _, tt := range []struct {
+		name    string
+		args    []string
+		refusal string
+	}{
+		{"cost report --text=false", []string{"cost", "report", "--text=false"}, "--text applies only to a compliance report"},
+		{"config --generate --show=false", []string{"config", "--generate", "--show=false"}, "can't be combined with"},
+		{"config --generate --validate=false", []string{"config", "--generate", "--validate=false"}, "can't be combined with"},
+		{"config --generate --validate-detailed=false", []string{"config", "--generate", "--validate-detailed=false"},
+			"can't be combined with"},
+		{"config --generate --edit=false", []string{"config", "--generate", "--edit=false"}, "can't be combined with"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := runRootAll(t, tt.args...)
+			if err != nil {
+				assert.NotContains(t, err.Error(), tt.refusal, "refused:\n%s", out)
+			}
+			assert.NotContains(t, out, tt.refusal)
+		})
+	}
+
+	// What does ask for something is refused still.
+	for _, args := range [][]string{
+		{"cost", "report", "--text"},
+		{"config", "--generate", "--show"},
+		{"config", "--generate", "--validate=true"},
+		{"config", "--generate", "--file", "x.yaml"},
+	} {
+		_, err := runRootAll(t, args...)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v: %v", args, err)
+	}
+}
