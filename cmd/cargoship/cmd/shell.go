@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -529,12 +530,36 @@ func (sh *archiveShell) cmdHead(ctx context.Context, args []string) {
 		return
 	}
 	// #2815: as cat's, escaped on a terminal and the file's lines piped.
+	// #2878: read in pieces of the reader's buffer, so a line of any length
+	// is shown, holding no more than the buffer: a bufio.Scanner refuses a
+	// line over 64 KiB. As the Scanner did, a CR before the newline is
+	// dropped, and a last line without a newline is ended with one.
 	sh.streamFile(ctx, "head", p, func(r io.Reader) error {
-		sc := bufio.NewScanner(r)
-		for i := 0; i < n && sc.Scan(); i++ {
-			sh.writeln(sc.Text())
+		br := bufio.NewReader(r)
+		open := false // a line is written in part: the file may end in it
+		for i := 0; i < n; {
+			piece, more, err := br.ReadLine()
+			switch {
+			case errors.Is(err, io.EOF) && open:
+				_, err = io.WriteString(sh.out, "\n")
+				return err
+			case errors.Is(err, io.EOF):
+				return nil
+			case err != nil:
+				return err
+			}
+			if _, err := sh.out.Write(piece); err != nil {
+				return err
+			}
+			open = more
+			if !more {
+				if _, err := io.WriteString(sh.out, "\n"); err != nil {
+					return err
+				}
+				i++
+			}
 		}
-		return sc.Err()
+		return nil
 	})
 }
 
@@ -737,10 +762,15 @@ func (sh *archiveShell) streamFile(ctx context.Context, cmdName, p string, fn fu
 	}
 	sctx, signals := catchReadSignalsFrom(ctx, cmdName, "read")
 	signals.scratch("open the shell again and run the same " + cmdName)
-	var failed error
+	// failed is the outcome a caught signal reports. unsaid is fn's error,
+	// which nothing has printed: #2878, a cat or a head whose read or write
+	// failed with no signal said nothing.
+	var failed, unsaid error
 	defer func() {
 		if out := signals.outcome(sh.out, failed); signals.caught() != nil {
 			sh.ended, sh.endErr = true, out
+		} else if unsaid != nil {
+			sh.writef("%v\n", unsaid)
 		}
 	}()
 
@@ -775,6 +805,7 @@ func (sh *archiveShell) streamFile(ctx context.Context, cmdName, p string, fn fu
 	defer func() { _ = f.Close() }()
 	if err := fn(&untilDone{ctx: sctx, r: f}); err != nil {
 		failed = fmt.Errorf("%s: %s: %w", cmdName, p, err)
+		unsaid = failed
 	}
 }
 

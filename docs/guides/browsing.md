@@ -105,6 +105,12 @@ temporary directory, is removed. Before, the signal killed the shell and left
 that directory with the file in it. Elsewhere in the shell, a signal ends it
 at once, as before.
 
+Since v0.56.0 ([#2878](https://github.com/scttfrdmn/cargoship/issues/2878)),
+a `cat` or a `head` whose read or write fails with no signal says so
+(`head: data/a.json: …`), and the shell goes on. Before, it printed nothing.
+`head` shows a line of any length. Before, a first line over 64 KiB, as
+minified JSON or a binary file can hold, printed nothing.
+
 The shell splits a command line into words as a POSIX shell does, so a path
 with a space can be named (since v0.54.0,
 [#2366](https://github.com/scttfrdmn/cargoship/issues/2366); before, it split
