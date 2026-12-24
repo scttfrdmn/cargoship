@@ -2936,18 +2936,18 @@ func simpleUpcase(name string) string {
 // darwin's filesystems do, others don't. Then assumed is why (#2128 review).
 // A probe it can't remove is said on warn (removeProbe, #2490).
 func normalizationInsensitive(root *os.Root, warn io.Writer) (insensitive bool, assumed error) {
-	var suffix [6]byte
+	var suffix [probeHexDigits / 2]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return runtime.GOOS == "darwin", fmt.Errorf("normalization probe: %w", err)
 	}
-	base := ".cargoship-norm-probe-" + hex.EncodeToString(suffix[:]) + "-"
-	f, err := root.OpenFile(base+"e\u0301", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) // NFD é
+	nfd, nfc := normProbeNames(suffix) // #2888: names IsRestoreTempName knows
+	f, err := root.OpenFile(nfd, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return runtime.GOOS == "darwin", fmt.Errorf("normalization probe: %w", err)
 	}
 	_ = f.Close()
-	defer removeProbe(root, base+"e\u0301", "ignores Unicode normalization", warn)
-	_, err = root.Stat(base + "\u00e9") // NFC é
+	defer removeProbe(root, nfd, "ignores Unicode normalization", warn)
+	_, err = root.Stat(nfc)
 	return err == nil, nil
 }
 
@@ -2957,11 +2957,11 @@ func normalizationInsensitive(root *os.Root, warn io.Writer) (insensitive bool, 
 // (#2128 review). A probe it can't remove is said on warn (removeProbe,
 // #2490).
 func caseInsensitive(root *os.Root, warn io.Writer) (insensitive bool, assumed error) {
-	var suffix [6]byte
+	var suffix [probeHexDigits / 2]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return platformCaseInsensitive(), fmt.Errorf("case probe: %w", err)
 	}
-	name := ".cargoship-case-probe-" + hex.EncodeToString(suffix[:]) + "-Aa"
+	name := caseProbeName(suffix) // #2888: a name IsRestoreTempName knows
 	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return platformCaseInsensitive(), fmt.Errorf("case probe: %w", err)
