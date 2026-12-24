@@ -1,0 +1,12 @@
+# Trivy ignore list. Every entry names its issue, says why it is safe to
+# ignore, and expires: on the exp: date the scan fails on it again, so an
+# ignore can't outlive its reason silently.
+
+# orjson, transitive through dvc in dvc-cargoship/uv.lock (#2737). No orjson
+# release fixes either CVE yet (every version through 3.13.0 is affected).
+# CargoShip doesn't ship orjson: it isn't in the Go binaries or the published
+# wheel, and dvc_cargoship never imports it; the lock is only the plugin's
+# test environment. When a fixed release ships, raise the floor in
+# dvc-cargoship/pyproject.toml, run uv lock, and remove these lines.
+CVE-2026-120506 exp:2027-03-31
+CVE-2026-111182 exp:2027-03-31
