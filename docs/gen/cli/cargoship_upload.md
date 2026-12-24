@@ -109,7 +109,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --encrypt-manifest                 Encrypt manifest with KMS envelope encryption (requires --kms-key-id)
       --fail-on string                   With --check-access, abort if the worst finding is at least this severe: none, unknown, warn, critical (warn/critical do NOT trip on checks that couldn't be evaluated — use 'unknown' to also fail when a check was denied) (default "none")
       --force-direct-upload              Force direct upload regardless of thresholds (for benchmarking)
-      --force-restart                    Ignore saved state and start fresh upload (bypasses resume detection)
+      --force-restart                    Ignore saved state and start fresh upload (bypasses resume detection; not with --resume)
       --frame-size string                Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB; at least 64KiB); 0 disables framing (default "16MiB")
       --generate-dvc-files               Generate DVC sidecar .dvc files after upload; if that fails, the upload is kept and it exits 1
       --git-metadata                     Embed Git repository metadata (commit, branch, tag, remote) in the manifest; before anything is uploaded, a source in no git repository with a commit exits 2, and one whose metadata can't be read, or with no git installed, exits 1
