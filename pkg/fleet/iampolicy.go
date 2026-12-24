@@ -17,6 +17,10 @@ import (
 // iamPolicyVersion is the fixed AWS IAM policy language version.
 const iamPolicyVersion = "2012-10-17"
 
+// sseKMSKeyCondition is the S3 condition key that holds the KMS key a write
+// stores its object under (#2884).
+const sseKMSKeyCondition = "s3:x-amz-server-side-encryption-aws-kms-key-id"
+
 // ErrInvalidKMSKeyARN is the error, wrapped, of a WriterPolicyOptions.KMSKeyARN
 // that isn't a KMS key ARN (#1651).
 var ErrInvalidKMSKeyARN = errors.New("not a KMS key ARN")
@@ -132,7 +136,10 @@ type WriterPolicyOptions struct {
 // compromised writer can't delete anything or touch another writer's data. It
 // can overwrite its own objects (PutObject carries no if-none-match condition),
 // so only S3 Versioning or Object Lock on the bucket keeps their earlier bytes
-// (#1254). See WriterPolicyOptions.WriteOnly for the strict variant.
+// (#1254). See WriterPolicyOptions.WriteOnly for the strict variant. With a
+// KMS key, a PutObject that stores its object under any other KMS key, the
+// AWS managed key aws/s3 included, is denied (#2884); one under no KMS key
+// (SSE-S3) isn't.
 func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 	if o.Bucket == "" {
 		return "", fmt.Errorf("bucket is required")
@@ -293,6 +300,30 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 				},
 			})
 		}
+		// #2884: a PutObject under any KMS key but the fleet key is denied.
+		// The AWS managed key aws/s3 needs no grant here, as its key policy
+		// lets every principal in the account use it through S3, so a config
+		// that moved s3_config.kms_key_id to it stored the writer's data where
+		// s3:GetObject alone reads it, and nothing refused the write. S3 gives
+		// the condition key the key ARN of the key the object is stored under,
+		// whether the request names it by its ARN, its key ID or an alias, or
+		// names none and the bucket's default encryption does (the S3 User
+		// Guide, "Requiring server-side encryption"). A request under no KMS
+		// key has no value for it, and StringNotEquals holds of a missing key,
+		// so the Null test keeps the deny off an SSE-S3 write: the drop a
+		// signed config may make (drop_encryption) still writes. A part or the
+		// completion of a multipart upload is judged by its upload's key, or
+		// has none; either way the fleet key's uploads pass.
+		doc.Statement = append(doc.Statement, statement{
+			Sid:      "WriterNoOtherKMSKey",
+			Effect:   "Deny",
+			Action:   []string{"s3:PutObject"},
+			Resource: resources{objectResource},
+			Condition: map[string]condKeys{
+				"Null":            {sseKMSKeyCondition: {"false"}},
+				"StringNotEquals": {sseKMSKeyCondition: {o.KMSKeyARN}},
+			},
+		})
 	}
 
 	out, err := json.MarshalIndent(doc, "", "  ")
