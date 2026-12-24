@@ -158,7 +158,11 @@ ACLs, POSIX or macOS's, aren't checked, so a file of yours that an ACL lets
 others write to is read. On
 Windows it must be owned by that user, or by the Administrators group when
 CargoShip runs elevated; its ACL isn't checked. A file that fails is skipped with one warning that names it
-and says why, and the search goes on. A shared project tree, or `/tmp`, can't
+and says why, and the search goes on. Before you make a skipped file private,
+or move its settings to `~/.cargoship.yaml`, check its bucket, endpoint, KMS
+key and `security.*` settings: anyone who could write to it may have changed
+them. The warning says so; before v0.56.0 it gave only the `chmod`
+([#2898](https://github.com/scttfrdmn/cargoship/issues/2898)). A shared project tree, or `/tmp`, can't
 set your settings that way. A file that passes but can't be read, such as one
 of yours with mode `0200`, isn't skipped: like any config file that can't be
 read, it stops every command (see below).

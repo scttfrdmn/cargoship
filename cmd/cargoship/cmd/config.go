@@ -285,7 +285,7 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	if err := config.CheckConfigFile(configFile); err != nil {
 		termsafe.Printf("❌ %v\n\n", err)
 		printValidationSummary([]string{err.Error()}, nil)
-		return fmt.Errorf("%w: configuration validation failed: %w; every command but config refuses to run with it", ErrUsage, err)
+		return fmt.Errorf("%w: configuration validation failed: %w; every command but config --edit refuses to run with it", ErrUsage, err)
 	}
 	settings, settingsErr := config.LoadFileSettings(configFile)
 	if settingsErr != nil { // CheckConfigFile read it; only a file changed since can fail
@@ -709,8 +709,8 @@ func verifyS3BucketAccess(region, profile, bucket string) error {
 // --validate warns of it.
 func readShownConfig(manager *config.Manager) error {
 	if err := config.CheckConfigFile(configFile); err != nil {
-		return fmt.Errorf("%w: %w; every command but config refuses to run with it: fix it, and see "+
-			"'cargoship config --validate'", ErrUsage, err)
+		return fmt.Errorf("%w: %w; every command but config --edit refuses to run with it: fix it ('cargoship config --edit' "+
+			"opens it), and see 'cargoship config --validate'", ErrUsage, err)
 	}
 	if err := manager.ReadConfig(configFile); err != nil {
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: %v; no command reads the keys named, so their values have no "+
