@@ -872,6 +872,14 @@ identity with your own tooling. That policy is the genuine write-only footprint
   `files/`, is readable if its name is exactly one of the six manifest names. A file named
   anything else, such as `k8s/manifest.yaml`, isn't.
 - Any access to another writer's prefix.
+- With `--kms-key-arn`, `s3:PutObject` under any other KMS key: an explicit deny covers it,
+  since v0.56.0 ([#2884](https://github.com/scttfrdmn/cargoship/issues/2884)). The AWS
+  managed key `aws/s3` needs no grant, since every principal in the account may use it
+  through S3, so before, a config that moved `kms_key_id` to it stored the writer's data
+  where `s3:GetObject` alone reads it. A write under SSE-S3 isn't denied, so a config that
+  drops the key still writes under the bucket's default encryption, unless that default
+  is SSE-KMS under another key (`aws/s3` included): then put a policy made without
+  `--kms-key-arn` in place first. A writer keeps the policy it has until you replace it.
 
 With `--kms-key-arn` the config skeleton also sets `s3_config.kms_key_id`, so the agent
 stores data and manifests under the key (see [Encryption](#encryption)). It must be the

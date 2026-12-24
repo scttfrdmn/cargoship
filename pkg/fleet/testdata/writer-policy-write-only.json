@@ -81,6 +81,26 @@
           ]
         }
       }
+    },
+    {
+      "Sid": "WriterNoOtherKMSKey",
+      "Effect": "Deny",
+      "Action": [
+        "s3:PutObject"
+      ],
+      "Resource": "arn:aws:s3:::fleet-bucket/writers/w1/*",
+      "Condition": {
+        "Null": {
+          "s3:x-amz-server-side-encryption-aws-kms-key-id": [
+            "false"
+          ]
+        },
+        "StringNotEquals": {
+          "s3:x-amz-server-side-encryption-aws-kms-key-id": [
+            "arn:aws:kms:us-west-2:111122223333:key/abcd"
+          ]
+        }
+      }
     }
   ]
 }
