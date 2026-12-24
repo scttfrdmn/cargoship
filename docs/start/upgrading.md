@@ -359,7 +359,8 @@ changed from v0.54.0, the last release.
     scoped to `PREFIX/*`, to delete a version `dataset prune` compacted
     ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)), to run
     `budget reconcile`, which without it holds as booked (`manifest_only`)
-    the uploads under `PREFIX` it can't count whole there, and to run
+    the uploads under `PREFIX` that their own records don't account for
+    there, and to run
     `cargoship scuttle --bucket BUCKET --prefix PREFIX`, or `ghostship
     scuttle --purge-data` for the uploads under the writer's data prefix
     ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)). For a
