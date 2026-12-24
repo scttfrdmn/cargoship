@@ -99,7 +99,7 @@ func TestSanitizeWriterID_AllowList(t *testing.T) {
 				t.Errorf("SanitizeWriterID(%q) = %v; want an error mentioning %q", tc.id, err, tc.want)
 			}
 			// Every entry point refuses it: the flag, and the environment.
-			if _, err := ResolveWriterID(tc.id); err == nil {
+			if _, err := ResolveWriterID(tc.id, true); err == nil {
 				t.Errorf("ResolveWriterID(%q) accepted it", tc.id)
 			}
 		})
@@ -126,28 +126,36 @@ func TestDeriveWriterID(t *testing.T) {
 func TestResolveWriterID(t *testing.T) {
 	// Empty flag + no env => legacy "" (no isolation segment).
 	t.Setenv(writerIDEnvVar, "")
-	if got, err := ResolveWriterID(""); err != nil || got != "" {
+	if got, err := ResolveWriterID("", false); err != nil || got != "" {
 		t.Errorf("empty => %q,%v; want \"\",nil", got, err)
 	}
 	// Explicit flag value.
-	if got, err := ResolveWriterID("lab-nas-1"); err != nil || got != "lab-nas-1" {
+	if got, err := ResolveWriterID("lab-nas-1", true); err != nil || got != "lab-nas-1" {
 		t.Errorf("flag => %q,%v; want lab-nas-1", got, err)
 	}
-	// Env fallback when flag empty.
+	// Env fallback when the flag isn't given.
 	t.Setenv(writerIDEnvVar, "env-writer")
-	if got, err := ResolveWriterID(""); err != nil || got != "env-writer" {
+	if got, err := ResolveWriterID("", false); err != nil || got != "env-writer" {
 		t.Errorf("env => %q,%v; want env-writer", got, err)
 	}
 	// Flag beats env.
-	if got, _ := ResolveWriterID("flag-writer"); got != "flag-writer" {
+	if got, _ := ResolveWriterID("flag-writer", true); got != "flag-writer" {
 		t.Errorf("flag should beat env, got %q", got)
 	}
+	// #2890: a flag given as "" beats env too: the single-writer layout.
+	if got, err := ResolveWriterID("", true); err != nil || got != "" {
+		t.Errorf("--writer-id \"\" => %q,%v; want \"\",nil (the env filled it in)", got, err)
+	}
 	// "auto" derives the opaque id.
-	if got, err := ResolveWriterID("auto"); err != nil || got != DeriveWriterID() {
+	if got, err := ResolveWriterID("auto", true); err != nil || got != DeriveWriterID() {
 		t.Errorf("auto => %q,%v; want derived id", got, err)
 	}
+	t.Setenv(writerIDEnvVar, "auto")
+	if got, err := ResolveWriterID("", false); err != nil || got != DeriveWriterID() {
+		t.Errorf("env auto => %q,%v; want derived id", got, err)
+	}
 	// Invalid explicit id is an error (never silently rewritten).
-	if _, err := ResolveWriterID("bad/id"); err == nil {
+	if _, err := ResolveWriterID("bad/id", true); err == nil {
 		t.Error("invalid id should error")
 	}
 }

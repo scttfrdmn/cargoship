@@ -43,7 +43,7 @@ These are the only `CARGOSHIP_*` variables CargoShip reads.
 
 | Variable | Read by | Purpose |
 |----------|---------|---------|
-| `CARGOSHIP_WRITER_ID` | `upload`, `sync`, `ghostship run` | Default writer identity when `--writer-id` (and a fleet config's `writer_id`/`id`) is unset. `auto` derives one from the host. |
+| `CARGOSHIP_WRITER_ID` | `upload`, `sync`, `ghostship run`, `ghostship init`, `ghostship iam-policy` | Default writer identity when `--writer-id` isn't given (for `ghostship run --config`, nor a fleet config's `writer_id`/`id`). `auto` derives one from the host. An explicit `--writer-id ""` beats it: `upload` and `sync` store in the single-writer layout, `iam-policy` scopes to the base prefix, and `init` and `run` refuse to run with no writer id (exit `2`). Before v0.56.0 the variable filled in an empty `--writer-id` ([#2890](https://github.com/scttfrdmn/cargoship/issues/2890)). |
 | `CARGOSHIP_BUDGET_STORE` | `budget`, `alerts`, `cost`, `dashboard`, `upload`, `create upload`, `migrate`, `sync`, `resume`, `ghostship run`, `fleet monitor` | Where the budget store lives when `--store` isn't given: a local path, or an `s3://…` URL to share budgets across machines. It overrides the config file's `cost_control.budget_store_location`. |
 | `CARGOSHIP_SMTP_PASSWORD` | alert delivery | SMTP password for email alerts. |
 | `CARGOSHIP_SLACK_WEBHOOK_URL` | alert delivery | Slack webhook URL. |
