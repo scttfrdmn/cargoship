@@ -54,6 +54,9 @@ Selective extraction options (give one; none downloads every file):
   --shard-ids  : Only download the files in these shards, numbered from 0 to
                  the upload's shard count minus 1 ('info --verbose' lists them)
 
+One given empty (--files "", --pattern "", or an empty path in --files) is a
+usage error, not a download of every file.
+
 A --files path that matches no file gets a warning, and the other files are
 downloaded. The download then counts it as a failed file and exits 1, as
 restore --file does.
@@ -99,6 +102,9 @@ Examples:
 			defer func() { err = signals.outcome(cmd.ErrOrStderr(), err) }()
 			if workers < 1 {
 				return fmt.Errorf("%w: --workers must be at least 1 (got %d)", ErrUsage, workers)
+			}
+			if err := checkEmptySelectors(cmd, files, pattern); err != nil {
+				return err
 			}
 			// #1461: each of these selects the files, and the first one set won,
 			// so `--files a --pattern '*.log'` downloaded a and ignored the pattern.
@@ -414,6 +420,29 @@ func parseS3URL(s3URL string) (bucket, prefix string, err error) {
 	// #1118: one prefix form, as parseS3Destination returns (#1012). "s3://b//p"
 	// reached the readers and writers as "/p", a different S3 key prefix.
 	return bucket, manifest.NormalizePrefix(prefix), nil
+}
+
+// checkEmptySelectors refuses a --files or --pattern that was given and
+// selects by nothing (#2891). pflag reads `--files ""` as no paths, and an
+// empty selector read as none downloaded the whole upload, exit 0, so a
+// script's `--files "$LIST"` with LIST empty paid the egress of every file.
+// An empty path in --files (`--files "a.txt,"`) can name no file either.
+// --shard-ids needs no check: pflag refuses `--shard-ids ""` as no integer.
+func checkEmptySelectors(cmd *cobra.Command, files []string, pattern string) error {
+	if cmd.Flags().Changed("files") {
+		if len(files) == 0 {
+			return fmt.Errorf("%w: --files is empty; give the paths to download, or leave --files off to download every file", ErrUsage)
+		}
+		for _, p := range files {
+			if p == "" {
+				return fmt.Errorf("%w: --files names an empty path (%q); each comma-separated path must name a file", ErrUsage, strings.Join(files, ","))
+			}
+		}
+	}
+	if cmd.Flags().Changed("pattern") && pattern == "" {
+		return fmt.Errorf("%w: --pattern is empty; give a pattern, or leave --pattern off to download every file", ErrUsage)
+	}
+	return nil
 }
 
 // shardsOf names an upload's n shards for a refusal: "shards 0 to 7".

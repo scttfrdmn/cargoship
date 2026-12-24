@@ -20,6 +20,9 @@ Selective extraction options (give one; none downloads every file):
   --shard-ids  : Only download the files in these shards, numbered from 0 to
                  the upload's shard count minus 1 ('info --verbose' lists them)
 
+One given empty (--files "", --pattern "", or an empty path in --files) is a
+usage error, not a download of every file.
+
 A --files path that matches no file gets a warning, and the other files are
 downloaded. The download then counts it as a failed file and exits 1, as
 restore --file does.
