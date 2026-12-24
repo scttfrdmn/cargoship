@@ -555,19 +555,22 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
 - **v0.54.0's real-AWS report row** in the verification report (#2605).
 
 ### Testing
-- **Flaky tests fixed** (#2604, #2691, #2721, #2766, #2784, #2788, #2805): a wait for a later
-  second by S3's clock; a test proxy that never forwards a write held past the signal; a hold timed
-  from the hold, not the test's start; both clocks pinned in a trailing-store overrun subtest; a
-  balance test that puts its chunks in order itself; test data that never looks compressed; and
-  stage tests that wait for the stage to finish, not a fixed sleep.
+- **Flaky tests fixed** (#2604, #2691, #2721, #2766, #2784, #2788, #2805, #2869): a wait for a
+  later second by S3's clock; a test proxy that never forwards a write held past the signal; a hold
+  timed from the hold, not the test's start; both clocks pinned in a trailing-store overrun subtest;
+  a balance test that puts its chunks in order itself; test data that never looks compressed; stage
+  tests that wait for the stage to finish, not a fixed sleep; and a test that compares a command's
+  prints across runs masks each time of the run they print.
 - **The Substrate emulator is v0.137.0** (#2715), which keeps twin keys such as `x//y/k` and
   `x/y/k` apart, with a guard test that fails on an older pin; the tests that relied on its
   aliasing play such a store themselves, and comments no longer say it folds them (#2724).
 - **A view's type-hide records are pinned bounded** (#2842).
 - **CI:** the compat lane runs for any change to the code it builds (#2678), the fuzz burst bounds
-  its minimizing and trims its costliest targets so it finishes (#2853), and
+  its minimizing and trims its costliest targets so it finishes (#2853),
   `scripts/ci/check-raw-output.sh` fails a print straight to `os.Stdout` or `os.Stderr` in any
-  package the CLI builds (#2815).
+  package the CLI builds (#2815), and the Trivy scan ignores orjson's two unfixed CVEs
+  (CVE-2026-120506, CVE-2026-111182) until 2027-03-31, when it fails on them again: orjson is only
+  in the DVC plugin's test environment, not in the binaries or the published wheel (#2737).
 
 ### Dependencies
 - Go: aws-sdk-go-v2 1.49.1, s3 1.118.1, kms 1.64.1, sts 1.56.1, iam 1.71.0, cloudwatch 1.78.1 and
