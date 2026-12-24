@@ -31,7 +31,7 @@ CargoShip also honors a few standard tool/runtime variables:
 
 | Variable | Purpose |
 |----------|---------|
-| `EDITOR` / `VISUAL` | Editor launched by `cargoship config --edit`. |
+| `VISUAL` / `EDITOR` | Editor launched by `cargoship config --edit`: `VISUAL`, else `EDITOR`, each a command line with any arguments (`code --wait`), run as git runs it ([Editing](/guides/config/files#editing)). Before v0.56.0 `EDITOR` came first, and a value with arguments failed ([#2892](https://github.com/scttfrdmn/cargoship/issues/2892)). |
 | `GOMEMLIMIT` / `GOGC` | Go runtime memory/GC tuning, respected if set. |
 | `XDG_DATA_HOME` | Base directory for restore-job state, the budget store and the history files (see [Restoring](/guides/restoring)). |
 
