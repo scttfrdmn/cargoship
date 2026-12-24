@@ -541,11 +541,6 @@ func TestParseSizeEdgeCases(t *testing.T) {
 		wantErr  bool
 	}{
 		{
-			name:     "zero",
-			input:    "0GB",
-			expected: 0,
-		},
-		{
 			name:     "very large",
 			input:    "999TB",
 			expected: 999 * 1024 * 1024 * 1024 * 1024,
@@ -556,10 +551,19 @@ func TestParseSizeEdgeCases(t *testing.T) {
 			expected: 1073741, // int64(0.001 * 1024 * 1024 * 1024)
 		},
 		{
-			name:     "negative",
-			input:    "-1GB",
-			expected: -1 * 1024 * 1024 * 1024,
+			name:     "the most an int64 holds, in TB",
+			input:    "8388607TB",
+			expected: 8388607 * 1024 * 1024 * 1024 * 1024,
 		},
+		// #2881: a size of zero or less, NaN, Inf or over an int64 of
+		// bytes priced as a negative or undefined cost.
+		{name: "zero", input: "0GB", wantErr: true},
+		{name: "negative", input: "-1GB", wantErr: true},
+		{name: "under one byte", input: "0.5B", wantErr: true},
+		{name: "NaN", input: "NaN", wantErr: true},
+		{name: "Inf", input: "infGB", wantErr: true},
+		{name: "minus Inf", input: "-inf", wantErr: true},
+		{name: "over an int64 of bytes", input: "8388608TB", wantErr: true},
 	}
 
 	for _, tt := range tests {
