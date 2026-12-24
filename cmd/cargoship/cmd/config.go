@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -176,10 +175,11 @@ func runConfig(cmd *cobra.Command, args []string) error {
 	// warned of: a logging.level of loud. --edit then never opened the
 	// editor on the file it was run to fix.
 	if configShow {
-		if err := readShownConfig(manager); err != nil {
+		shown, err := readShownConfig(manager)
+		if err != nil {
 			return err
 		}
-		return showConfig(manager)
+		return showConfig(shown)
 	}
 	if configEdit {
 		return editConfig()
@@ -700,95 +700,163 @@ func verifyS3BucketAccess(region, profile, bucket string) error {
 	return nil
 }
 
-// readShownConfig reads the file in use (or --file) into manager for --show,
-// as --validate reads it (#2616 review). A file every other command refuses
-// (CheckConfigFile) is refused, exit 2, as --validate refuses it; #1460
-// showed such a file with a warning that the commands refuse it, and
-// LoadConfig failed on some, exit 1. A value of a key no command reads that
-// doesn't decode is a warning on stderr, and shown as its default, as
-// --validate warns of it.
-func readShownConfig(manager *config.Manager) error {
+// readShownConfig reads the file in use (or --file) for --show, as the
+// commands read it (#2896), and as --validate reads it (#2616 review). A file
+// every other command refuses (CheckConfigFile) is refused, exit 2, as
+// --validate refuses it; #1460 showed such a file with a warning that the
+// commands refuse it, and LoadConfig failed on some, exit 1. A value of a key
+// no command reads that doesn't decode is a warning on stderr, as --validate
+// warns of it.
+func readShownConfig(manager *config.Manager) (shownConfig, error) {
 	if err := config.CheckConfigFile(configFile); err != nil {
-		return fmt.Errorf("%w: %w; every command but config refuses to run with it: fix it, and see "+
+		return shownConfig{}, fmt.Errorf("%w: %w; every command but config refuses to run with it: fix it, and see "+
 			"'cargoship config --validate'", ErrUsage, err)
+	}
+	settings, err := config.LoadFileSettings(configFile)
+	if err != nil { // CheckConfigFile read it, so this doesn't happen
+		return shownConfig{}, fmt.Errorf("%w: %w", ErrUsage, err)
 	}
 	if err := manager.ReadConfig(configFile); err != nil {
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: %v; no command reads the keys named, so their values have no "+
-			"effect, and their defaults are shown\n", err)
+			"effect\n", err)
 	}
-	return nil
+	return newShownConfig(settings, manager.GetConfig().Magika), nil
 }
 
-// showConfig prints manager's configuration, with its secrets redacted, in
-// --format.
-func showConfig(manager *config.Manager) error {
-	cfg := redactedConfig(manager.GetConfig())
+// shownConfig is what config --show prints (#2896): each key the commands
+// read from the config file (config.ReadKeys), under the file's own key
+// names, with the value they take from it, or its default when the file
+// doesn't set it. It printed the whole of config.Config: no cost_control key,
+// though four are read, 27 keys that nothing reads, and, with --format json,
+// Go's field names (AWS, DefaultStorageClass) for the file's.
+type shownConfig struct {
+	AWS         shownAWS         `yaml:"aws" json:"aws"`
+	Storage     shownStorage     `yaml:"storage" json:"storage"`
+	Security    shownSecurity    `yaml:"security" json:"security"`
+	Magika      shownMagika      `yaml:"magika" json:"magika"`
+	CostControl shownCostControl `yaml:"cost_control" json:"cost_control"`
+}
 
+// shownAWS is config --show's aws section. "" is unset: the commands take
+// the region and the profile from AWS's own chain.
+type shownAWS struct {
+	Region  string `yaml:"region" json:"region"`
+	Profile string `yaml:"profile" json:"profile"`
+}
+
+// shownStorage is config --show's storage section. A default_storage_class
+// of "" is unset: the writers' --storage-class default, STANDARD, applies.
+type shownStorage struct {
+	DefaultStorageClass string `yaml:"default_storage_class" json:"default_storage_class"`
+	KMSKeyID            string `yaml:"kms_key_id" json:"kms_key_id"`
+	SSEEncryption       bool   `yaml:"sse_encryption" json:"sse_encryption"`
+}
+
+// shownSecurity is config --show's security section.
+type shownSecurity struct {
+	RequireEncryption bool `yaml:"require_encryption" json:"require_encryption"`
+}
+
+// shownMagika is config --show's magika section: config.MagikaConfig, field
+// for field, so a field added there and not here doesn't build
+// (newShownConfig converts one to the other).
+type shownMagika struct {
+	Enabled       bool   `yaml:"enabled" json:"enabled"`
+	BinaryPath    string `yaml:"binary_path" json:"binary_path"`
+	BatchSize     int    `yaml:"batch_size" json:"batch_size"`
+	Timeout       string `yaml:"timeout" json:"timeout"`
+	EnableCache   bool   `yaml:"enable_cache" json:"enable_cache"`
+	UseMimeType   bool   `yaml:"use_mime_type" json:"use_mime_type"`
+	IncludeScores bool   `yaml:"include_scores" json:"include_scores"`
+}
+
+// shownCostControl is config --show's cost_control section: the keys of it
+// that are read. UploadHistoryLocation is false, true (the default history
+// file) or the history file's path, as the key takes them.
+type shownCostControl struct {
+	BudgetStoreLocation   string       `yaml:"budget_store_location" json:"budget_store_location"`
+	RequireLivePricing    bool         `yaml:"require_live_pricing" json:"require_live_pricing"`
+	UploadHistoryLocation any          `yaml:"upload_history_location" json:"upload_history_location"`
+	Pricing               shownPricing `yaml:"pricing" json:"pricing"`
+}
+
+// shownPricing is config --show's cost_control.pricing section, the
+// contract pricing. A nil egress_waiver is none.
+type shownPricing struct {
+	Discounts      []cargoconfig.Discount                                 `yaml:"discounts" json:"discounts"`
+	PriceOverrides map[cargoconfig.StorageClass]cargoconfig.PriceOverride `yaml:"price_overrides" json:"price_overrides"`
+	EgressWaiver   *cargoconfig.EgressWaiver                              `yaml:"egress_waiver" json:"egress_waiver"`
+}
+
+// newShownConfig is config --show's view of s, the file's settings as the
+// commands read them, and m, its magika section as the upload commands read
+// it.
+func newShownConfig(s *config.FileSettings, m config.MagikaConfig) shownConfig {
+	var history any = s.UploadHistory
+	switch s.UploadHistory {
+	case "":
+		history = false
+	case "1", "true": // uploadHistoryLocation's default file
+		history = true
+	}
+	pricing := shownPricing{
+		Discounts:      s.Pricing.Discounts,
+		PriceOverrides: s.Pricing.PriceOverrides,
+		EgressWaiver:   s.Pricing.EgressWaiver,
+	}
+	if pricing.Discounts == nil {
+		pricing.Discounts = []cargoconfig.Discount{}
+	}
+	if pricing.PriceOverrides == nil {
+		pricing.PriceOverrides = map[cargoconfig.StorageClass]cargoconfig.PriceOverride{}
+	}
+	// The class as the writers take it (writerStorageClass): standard-ia is
+	// STANDARD_IA. One they refuse is shown as the file gives it.
+	class := s.StorageClass
+	if c, err := validateStorageClassFlag(class); class != "" && err == nil {
+		class = c
+	}
+	return shownConfig{
+		AWS: shownAWS{Region: s.Region, Profile: s.Profile},
+		Storage: shownStorage{
+			DefaultStorageClass: class,
+			KMSKeyID:            s.KMSKeyID,
+			SSEEncryption:       !s.SSEDisabled,
+		},
+		Security: shownSecurity{RequireEncryption: s.RequireEncryption},
+		Magika:   shownMagika(m),
+		CostControl: shownCostControl{
+			BudgetStoreLocation:   s.BudgetStore,
+			RequireLivePricing:    s.RequireLivePricing,
+			UploadHistoryLocation: history,
+			Pricing:               pricing,
+		},
+	}
+}
+
+// showConfig prints shown in --format. #2896: no key a command reads from
+// the file is a credential, so none is redacted (#1042 redacted
+// aws.secret_access_key and aws.session_token, which nothing reads, and
+// which --show no longer prints).
+func showConfig(shown shownConfig) error {
 	switch configFormat {
 	case "json":
 		encoder := json.NewEncoder(termsafe.Stdout())
 		encoder.SetIndent("", "  ")
-		return encoder.Encode(cfg)
+		return encoder.Encode(shown)
 	case "yaml", "yml":
 		// #891: print, never write. This used to SaveConfig over the user's
 		// file and read it back, deleting comments and every key the struct
 		// doesn't model (including cost_control budgets).
 		enc := yaml.NewEncoder(termsafe.Stdout())
 		enc.SetIndent(4)
-		if err := enc.Encode(cfg); err != nil {
+		if err := enc.Encode(shown); err != nil {
 			return fmt.Errorf("failed to format config as YAML: %w", err)
 		}
 		return enc.Close()
 	default:
 		return fmt.Errorf("unsupported format: %s (use yaml or json)", configFormat)
 	}
-}
-
-// redactedValue replaces a secret in config --show output.
-const redactedValue = "[redacted]"
-
-// secretKeyWords mark a config key whose value is a credential.
-var secretKeyWords = []string{"secret", "token", "password", "passwd", "private_key", "api_key", "credential"}
-
-// redactedConfig returns a copy of cfg for printing, with the value of every
-// secret-like key replaced (#1042). config --show printed
-// aws.secret_access_key and aws.session_token verbatim, into terminals, logs
-// and support tickets.
-func redactedConfig(cfg *config.Config) *config.Config {
-	out := *cfg
-	redactSecrets(reflect.ValueOf(&out).Elem())
-	return &out
-}
-
-// redactSecrets replaces the non-empty string fields of struct v, and of the
-// structs it holds by value, whose key looks like a credential. v must be
-// addressable. Pointers are not followed, so the original is never changed.
-func redactSecrets(v reflect.Value) {
-	t := v.Type()
-	for i := range v.NumField() {
-		f := v.Field(i)
-		switch f.Kind() {
-		case reflect.Struct:
-			redactSecrets(f)
-		case reflect.String:
-			if f.String() != "" && f.CanSet() && isSecretKey(t.Field(i)) {
-				f.SetString(redactedValue)
-			}
-		}
-	}
-}
-
-// isSecretKey reports whether a config field's key (its yaml name, or its Go
-// name) looks like a credential.
-func isSecretKey(f reflect.StructField) bool {
-	name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
-	name = strings.ToLower(name + " " + f.Name)
-	for _, w := range secretKeyWords {
-		if strings.Contains(name, w) || strings.Contains(name, strings.ReplaceAll(w, "_", "")) {
-			return true
-		}
-	}
-	return false
 }
 
 // fallbackEditors are the editors config --edit tries, in order, when EDITOR

@@ -43,10 +43,10 @@ read and enforce, and failed on values of keys no command reads. It now also
 checks `cost_control.upload_history_location` as `cost history` does: a relative
 path is an error.
 
-`config --show` and `config --edit` agree with it. `--show` prints a file that
-every command can read, a value of a key no command reads included (one that
-doesn't decode is shown as its default, with a warning on stderr). It refuses a
-file the commands can't read, exit `2`, as `--validate` does. `--edit` opens the
+`config --show` and `config --edit` agree with it. `--show` prints the keys the
+commands read from a file every command can read (a value of a key no command
+reads that doesn't decode is warned of on stderr). It refuses a file the
+commands can't read, exit `2`, as `--validate` does. `--edit` opens the
 editor on any file, one that doesn't load included, and checks the result as the
 commands do. Before v0.55.0 both loaded the file with checks of their own first
 ([#2616](https://github.com/scttfrdmn/cargoship/issues/2616)). `--show` failed,
@@ -226,12 +226,26 @@ cargoship config --show
 cargoship config --show --format json
 ```
 
-Prints the config file merged with the built-in default of every schema key,
-with `secret_access_key` and `session_token` redacted. Default output is YAML;
-`--format json` for machine parsing. It shows the file, not what a command will
-end up using: it doesn't apply flags or environment variables such as
-`AWS_REGION`, and most of the keys it lists are read by no command. To see which
-keys take effect, run `cargoship config --validate`.
+Prints each key the commands read from the config file, in the sections `aws`,
+`storage`, `security`, `magika` and `cost_control`, under the file's own key
+names, with the value the commands take from the file. A key the file doesn't
+set shows its default: `false` for an off switch, `sse_encryption: true`, the
+`magika` defaults, and an empty value where the command chooses: AWS's own
+region and profile, the writers' `STANDARD` storage class, no KMS key, and the
+default budget store. `upload_history_location` is `false`, `true` (the default
+history file) or the history file's path. Default output is YAML; `--format
+json` for machine parsing, with the same key names.
+
+Keys that nothing reads aren't shown, so no credential is: no command reads
+`aws.secret_access_key` or `aws.session_token` from the file. To see which keys
+of the file take no effect, run `cargoship config --validate`. It shows the
+file, not what a command will end up using: it doesn't apply flags or
+environment variables such as `AWS_REGION` or `CARGOSHIP_BUDGET_STORE`.
+
+Before v0.56.0 `--show` printed every key of CargoShip's schema, 27 of which
+nothing reads, left out every `cost_control` key, and with `--format json` used
+Go's field names (`AWS`, `DefaultStorageClass`) instead of the file's
+([#2896](https://github.com/scttfrdmn/cargoship/issues/2896)).
 
 ## Validate before you rely on it
 
