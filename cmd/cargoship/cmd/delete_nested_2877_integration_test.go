@@ -1,0 +1,294 @@
+//go:build integration
+
+package cmd
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// nested2877 is an upload A under prefix and an upload B stored inside A's
+// root, at <prefix>/uploads/<A>/inner (#2877).
+type nested2877 struct {
+	prefix, a  string
+	bPrefix, b string
+	bKeys      []string // every object of B's, its manifest among them
+}
+
+// aRoot is A's own root.
+func (n nested2877) aRoot() string { return n.prefix + "/uploads/" + n.a + "/" }
+
+// bRoot is B's root, inside A's.
+func (n nested2877) bRoot() string { return n.bPrefix + "/uploads/" + n.b + "/" }
+
+// url is A's URL, as upload prints it.
+func (n nested2877) url(bucket string) string {
+	return "s3://" + bucket + "/" + n.prefix + "/uploads/" + n.a
+}
+
+// uploadMode is the --direct-upload flag of a direct or a chunked upload.
+func uploadMode(direct bool) string {
+	if direct {
+		return "--direct-upload"
+	}
+	return "--direct-upload=false"
+}
+
+// nest2877 uploads A under prefix, then B under A's root, each direct or
+// chunked by direct.
+func (e *uploadEmulator) nest2877(t *testing.T, prefix string, direct bool) nested2877 {
+	t.Helper()
+	srcA := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2877 a\n", "d/a2.txt": "cargoship-test 2877 a2\n"})
+	out, err := e.upload(t, srcA, prefix, uploadMode(direct))
+	require.NoError(t, err, out)
+	n := nested2877{prefix: prefix, a: uploadIDFromKeys(t, prefix, e.keys(t, prefix))}
+	n.bPrefix = n.aRoot() + "inner"
+	srcB := writeSourceTree(t, map[string]string{"b.txt": "cargoship-test 2877 b\n", "sub/b2.txt": "cargoship-test 2877 b2\n"})
+	out, err = e.upload(t, srcB, n.bPrefix, uploadMode(direct))
+	require.NoError(t, err, out)
+	n.bKeys = e.keys(t, n.bPrefix)
+	n.b = uploadIDFromKeys(t, n.bPrefix, n.bKeys)
+	require.Contains(t, n.bKeys, n.bRoot()+manifest.ManifestFileNameGZ, "B stores its manifest in its root")
+	return n
+}
+
+// requireNestedIntact fails unless every object of B's is still stored and
+// B's manifest reads, and nothing of A's own is left.
+func (e *uploadEmulator) requireNestedIntact(t *testing.T, n nested2877, out string) {
+	t.Helper()
+	left := e.keys(t, n.prefix)
+	for _, k := range n.bKeys {
+		assert.Contains(t, left, k, "the delete of A removed an object of B, stored inside A's root:\n%s", out)
+	}
+	_, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, n.bPrefix, n.b)
+	assert.NoError(t, err, "B's manifest must still read:\n%s", out)
+	var own []string
+	for _, k := range left {
+		if strings.HasPrefix(k, n.aRoot()) && !strings.HasPrefix(k, n.bPrefix+"/") {
+			own = append(own, k)
+		}
+	}
+	assert.Empty(t, own, "A's own objects must go:\n%s", out)
+}
+
+// TestDelete_KeepsAnUploadStoredInsideItsRoot pins #2877: delete of upload
+// A swept, as objects its manifest doesn't name (#1432), every object under
+// its uploads/<A>/, and an upload B stored inside it, at
+// <prefix>/uploads/<A>/inner/uploads/<B>/, went whole, its manifest too,
+// with exit 0. The guard read only the manifests directly under
+// <prefix>/uploads/, so it never saw B's. The same sweep takes everything
+// under uploads/<A>/ of an interrupted upload, one whose partial manifest
+// can't be read (--allow-unreadable), and one with no manifest. B is kept,
+// and named as Not deleted, for a direct and a chunked upload.
+func TestDelete_KeepsAnUploadStoredInsideItsRoot(t *testing.T) {
+	for _, direct := range []bool{true, false} {
+		for _, tc := range []struct {
+			name  string
+			shape func(e *uploadEmulator, t *testing.T, n nested2877)
+			args  []string
+		}{
+			{name: "a complete upload", shape: func(*uploadEmulator, *testing.T, nested2877) {}},
+			{name: "an interrupted upload", shape: func(e *uploadEmulator, t *testing.T, n nested2877) {
+				e.interruptUpload(t, n.prefix, n.a)
+			}},
+			{name: "an interrupted upload whose partial manifest can't be read", shape: func(e *uploadEmulator, t *testing.T,
+				n nested2877) {
+				e.interruptUpload(t, n.prefix, n.a)
+				e.putObject(t, n.aRoot()+manifest.PartialManifestFileNameGZ, "cargoship-test 2877 not a manifest")
+			}, args: []string{"--allow-unreadable"}},
+			{name: "an upload with no manifest", shape: func(e *uploadEmulator, t *testing.T, n nested2877) {
+				e.orphanUpload(t, n.prefix, n.a)
+			}},
+		} {
+			t.Run(uploadMode(direct)+"/"+tc.name, func(t *testing.T) {
+				e := newUploadEmulator(t)
+				n := e.nest2877(t, "nest2877", direct)
+				tc.shape(e, t, n)
+				staleListing(t, nil)
+
+				out, err := runOut(t, NewDeleteCmd(), append([]string{n.url(e.bucket), "--region", testRegion, "--dry-run"},
+					tc.args...)...)
+				require.NoError(t, err, out)
+				assert.Contains(t, out, "Not deleted:", "the plan must say B's objects stay:\n%s", out)
+				assert.Contains(t, out, "s3://"+e.bucket+"/"+n.bRoot(), "the plan must name B's root:\n%s", out)
+				assert.NotContains(t, out, "   - s3://"+e.bucket+"/"+n.bRoot()+manifest.ManifestFileNameGZ+"\n",
+					"the dry run must not list B's manifest for deletion:\n%s", out)
+
+				out, err = runOut(t, NewDeleteCmd(), append([]string{n.url(e.bucket), "--region", testRegion, "--yes"},
+					tc.args...)...)
+				require.NoError(t, err, out)
+				t.Log(out)
+				e.requireNestedIntact(t, n, out)
+				assert.Contains(t, out, "Not deleted:", "the summary must say B's objects stay:\n%s", out)
+				assert.Contains(t, out, "s3://"+e.bucket+"/"+n.bRoot(), "the summary must name B's root:\n%s", out)
+			})
+		}
+	}
+}
+
+// TestDelete_KeepsWhatAnUploadStoredInsideItsRootNames pins #2877: an
+// object under uploads/<A>/ outside any upload root, which A's manifest
+// doesn't name, is A's unless a manifest stored inside A's root names it, as
+// a direct upload before v0.31.0 to <prefix>/uploads/<A>/inner stored its
+// files at <prefix>/uploads/<A>/inner/<path>. That one is kept too.
+func TestDelete_KeepsWhatAnUploadStoredInsideItsRootNames(t *testing.T) {
+	for _, direct := range []bool{true, false} {
+		t.Run(uploadMode(direct), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			n := e.nest2877(t, "named2877", direct)
+			ctx := context.Background()
+			b, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, n.bPrefix, n.b)
+			require.NoError(t, err)
+			named := n.bPrefix + "/legacy.txt" // outside B's root, inside A's
+			e.putObject(t, named, "cargoship-test 2877 named by B")
+			b.Files = append(b.Files, manifest.FileEntry{Path: "legacy.txt", Size: int64(len("cargoship-test 2877 named by B")),
+				S3Key: named})
+			b.TotalFiles = int64(len(b.Files))
+			require.NoError(t, b.UploadToS3(ctx, e.s3, true))
+			stray := n.aRoot() + "shard-0/chunk-stray.tar.zst" // A's leftover, named by no one
+			e.putObject(t, stray, "cargoship-test 2877 stray")
+
+			out, err := runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes")
+			require.NoError(t, err, out)
+			t.Log(out)
+			left := e.keys(t, n.prefix)
+			assert.Contains(t, left, named, "the object B's manifest names must stay:\n%s", out)
+			assert.NotContains(t, left, stray, "A's leftover that no upload names must go:\n%s", out)
+			for _, k := range n.bKeys {
+				assert.Contains(t, left, k, "B's objects must stay:\n%s", out)
+			}
+			assert.Contains(t, out, n.b, "the plan must name the upload that names the kept object:\n%s", out)
+		})
+	}
+}
+
+// TestDelete_LeavesTheOpenMultipartUploadsOfAnUploadStoredInsideItsRoot
+// pins #2877: delete aborted every stale multipart upload under
+// uploads/<A>/, an upload's stored inside it among them.
+func TestDelete_LeavesTheOpenMultipartUploadsOfAnUploadStoredInsideItsRoot(t *testing.T) {
+	for _, direct := range []bool{true, false} {
+		t.Run(uploadMode(direct), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			n := e.nest2877(t, "mpu2877", direct)
+			own := n.aRoot() + "shard-0/chunk-open.tar.zst"
+			theirs := n.bRoot() + "shard-0/chunk-open.tar.zst"
+			e.openMultipart(t, own)
+			e.openMultipart(t, theirs)
+			staleMultipart(t, false)
+
+			out, err := runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes")
+			require.NoError(t, err, out)
+			t.Log(out)
+			open := e.openMultipartKeys(t, n.prefix)
+			assert.Contains(t, open, theirs, "the delete of A aborted a multipart upload in B's root:\n%s", out)
+			assert.NotContains(t, open, own, "A's own stale multipart upload must be aborted:\n%s", out)
+			assert.Contains(t, out, "Not aborted:", "the plan must say which it leaves open:\n%s", out)
+			e.requireNestedIntact(t, n, out)
+		})
+	}
+}
+
+// TestDelete_RefusesWhenTheManifestOfAnUploadInsideItsRootCantBeRead pins
+// #2877: the manifest of an upload stored inside uploads/<A>/ that can't be
+// read leaves what it names under uploads/<A>/ unknown, so the delete is
+// refused, and nothing is deleted. --allow-unreadable takes the delete past
+// it, and still keeps what is in that upload's root.
+func TestDelete_RefusesWhenTheManifestOfAnUploadInsideItsRootCantBeRead(t *testing.T) {
+	e := newUploadEmulator(t)
+	n := e.nest2877(t, "refused2877", true)
+	before := e.keys(t, n.prefix)
+	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Query().Has("list-type") || !strings.Contains(r.URL.Path, n.bRoot()+"manifest.") {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+			`<Message>cargoship-test 2877 denied</Message></Error>`))
+		return true
+	})
+	staleListingTo(t, os.Getenv("AWS_ENDPOINT_URL"), nil)
+
+	out, err := runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--dry-run")
+	require.Error(t, err, "a dry run of a delete that would be refused fails:\n%s", out)
+	assert.Contains(t, out, "This delete would be REFUSED", out)
+
+	out, err = runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes")
+	require.Error(t, err, "the delete went on past a manifest it couldn't read:\n%s", out)
+	assert.Equal(t, before, e.keys(t, n.prefix), "a refused delete deletes nothing:\n%s", out)
+	assert.Contains(t, err.Error(), n.bRoot(), "the refusal must name the root")
+	assert.Contains(t, err.Error(), "--allow-unreadable", "the refusal must name the way past it")
+
+	out, err = runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes", "--allow-unreadable")
+	require.NoError(t, err, out)
+	t.Log(out)
+	left := e.keys(t, n.prefix)
+	for _, k := range n.bKeys {
+		assert.Contains(t, left, k, "B's objects must stay:\n%s", out)
+	}
+	assert.False(t, slices.ContainsFunc(left, func(k string) bool {
+		return strings.HasPrefix(k, n.aRoot()) && !strings.HasPrefix(k, n.bPrefix+"/")
+	}), "A's own objects must go:\n%s", out)
+	assert.Contains(t, out, "Not read:", "the summary must say which manifest it couldn't read:\n%s", out)
+}
+
+// TestDelete_DirectFilesUnderADirectoryNamedUploads pins what #2877 keeps of
+// a direct upload's own files in a source directory named uploads, whose
+// keys are in an upload root inside the upload's own,
+// <p>/uploads/<A>/files/site/uploads/<x>/. A file its manifest names there is
+// deleted with it, unless an object named like an upload's manifest is in
+// that root, as a web app's manifest.json is: no name tells it from another
+// upload's manifest, so the files there are kept, and named, and the delete
+// isn't refused over a manifest it can't read, as that object is this
+// upload's file. A file there its manifest doesn't name, as of an upload with
+// no manifest, is kept, as an upload stored there that hasn't saved its first
+// manifest yet would be.
+func TestDelete_DirectFilesUnderADirectoryNamedUploads(t *testing.T) {
+	for _, orphan := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a complete upload", true: "an upload with no manifest"}[orphan], func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "webapp2877"
+			src := writeSourceTree(t, map[string]string{
+				"a.txt":                          "cargoship-test 2877 a\n",
+				"site/uploads/pwa/manifest.json": `{"name": "cargoship-test 2877 web app"}`,
+				"site/uploads/pwa/icon.txt":      "cargoship-test 2877 icon\n",
+				"site/uploads/2024/photo.txt":    "cargoship-test 2877 photo\n",
+			})
+			out, err := e.upload(t, src, prefix, "--direct-upload")
+			require.NoError(t, err, out)
+			id := uploadIDFromKeys(t, prefix, e.keys(t, prefix))
+			files := prefix + "/uploads/" + id + "/files/"
+			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+			if orphan {
+				e.orphanUpload(t, prefix, id)
+				staleListing(t, nil)
+			}
+
+			out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+			require.NoError(t, err, out)
+			t.Log(out)
+			left := e.keys(t, prefix)
+			assert.NotContains(t, left, files+"a.txt", out)
+			assert.Contains(t, left, files+"site/uploads/pwa/manifest.json", out)
+			assert.Contains(t, left, files+"site/uploads/pwa/icon.txt", out)
+			assert.Contains(t, out, "s3://"+e.bucket+"/"+files+"site/uploads/pwa/ (2 object(s))", out)
+			if orphan {
+				assert.Contains(t, left, files+"site/uploads/2024/photo.txt",
+					"a file no manifest names in an upload root inside the upload's is kept:\n%s", out)
+				assert.Contains(t, out, "s3://"+e.bucket+"/"+files+"site/uploads/2024/ (1 object(s))", out)
+			} else {
+				assert.NotContains(t, left, files+"site/uploads/2024/photo.txt",
+					"a file the manifest names, in an upload root that holds no manifest, is the upload's:\n%s", out)
+			}
+		})
+	}
+}
