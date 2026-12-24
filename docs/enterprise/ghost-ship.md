@@ -1522,6 +1522,21 @@ older keys in the chain, so list both until it does. If the old key may be compr
 don't list it: whoever holds it could seal a version that the cycles then build on. Store
 the full version under the new key first, and let the cycles be refused until it exists.
 
+**Then the operator's prune.** `dataset prune` doesn't yet prune a dataset with encrypted
+manifests, so a fleet with `encrypt_manifest: true` has no prune step here. A fleet without
+it stores plaintext manifests under SSE-KMS, and after a move of `kms_key_id` its cycles
+store incremental versions under the new key. Since v0.55.0 the first `dataset prune` from
+the control machine after the move that compacts is refused, with nothing changed, until
+you vouch for the new key
+([#2657](https://github.com/scttfrdmn/cargoship/issues/2657),
+[#2752](https://github.com/scttfrdmn/cargoship/issues/2752)). Pass `--kms-key-id NEW`
+once, unless the operator's `storage.kms_key_id` or the bucket's default encryption names
+it. After a `sync --force` full version under the new key, pass `--trust-manifest-key NEW`
+instead. Vouch only once `cargoship dataset versions` shows that the upload ID the refusal
+names was stored after you rolled the config out: a version planted under the writer's
+prefix could otherwise make the prune delete its data. See
+[After a change of key, then prune](/guides/features/encryption#prune-after-a-change-of-key).
+
 With an alias as `kms_key_id`, re-pointing the alias moves the fleet to a new key without
 a new config. Before you re-point it, sign a config that lists the alias's current target
 ARN in `trust_manifest_keys` (`aws kms describe-key --key-id ALIAS` shows it). Listing the
@@ -1817,6 +1832,23 @@ cargoship dataset prune s3://my-bucket/writers/lab-nas-1 --dataset-id <id> --kee
 `dataset prune` needs `s3:DeleteObject` — exactly the permission the agent withholds — so it
 belongs to an operator role, not the fleet. (It does not yet support encrypted-manifest
 datasets; those are retained until that lands.)
+
+Since v0.55.0 the operator role also needs:
+
+- `s3:GetObject` on the writers' data, not only their manifests, for a prune that
+  compacts. It HEADs the data the compaction names to tell how to store it, and is
+  refused where S3 refuses that HEAD
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)).
+- `s3:GetEncryptionConfiguration` on the bucket for a prune that relies on the bucket's
+  default key, with `kms:DescribeKey` on `aws/s3` when that default is the AWS managed key
+  ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)).
+
+Prune also refuses, in a dry run too, a version a read refuses, an object a manifest names
+in no upload root, and, after a move of the fleet's KMS key, data under the old key until
+you vouch for the new one ([above](#moving-a-fleet-to-a-new-kms-key)). Find out who wrote
+a version the refusal names before you pass the flag it names: anyone who may write under
+the writer's prefix, the writer included, can store one. See
+[Upgrading](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle).
 
 ### What a failed cycle leaves
 
