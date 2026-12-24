@@ -127,8 +127,10 @@ on a machine with neither `~/.cargoship.yaml` nor a file in either user config
 directory; where either exists, the local file is ignored. `cargoship config
 --show` prints the file in use.
 
-A config file sets the bucket, the endpoint and the KMS key commands use, so
-since v0.55.0 a `./.cargoship.yaml` is read only when it is safe to, as git
+A config file sets the KMS key and encryption policy that commands use, the
+AWS profile, the budget store, and the program an upload runs for Magika
+(`magika.binary_path`), so since v0.55.0 a `./.cargoship.yaml` is read only
+when it is safe to, as git
 does a repository's configuration under `safe.directory`
 ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). On Linux and
 macOS it must be owned by the user CargoShip runs as, and not writable by
@@ -159,7 +161,12 @@ others write to is read. On
 Windows it must be owned by that user, or by the Administrators group when
 CargoShip runs elevated; its ACL isn't checked. A file that fails is skipped with one warning that names it
 and says why, and the search goes on. A shared project tree, or `/tmp`, can't
-set your settings that way. A file that passes but can't be read, such as one
+set your settings that way. Before you make a skipped file readable with the
+`chmod` its warning names, check its settings (the AWS profile and region,
+`storage.kms_key_id`, `security.*`, `magika.binary_path` and
+`cost_control.*`): anyone who could write to it may have changed them.
+`config --validate` shows the skip only in that warning, on stderr: v0.55.0's
+report still says the configuration is valid, exit `0`. A file that passes but can't be read, such as one
 of yours with mode `0200`, isn't skipped: like any config file that can't be
 read, it stops every command (see below).
 

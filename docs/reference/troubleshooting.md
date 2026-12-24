@@ -40,7 +40,12 @@ group other than your own private group (one `/etc/group` and `/etc/passwd` give
 one else; members a directory service adds aren't seen), that has another hard link, or that is a
 symbolic link someone else owns, is skipped with a warning that says so, and none
 of its settings apply
-([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). `setup` and `config --edit`
+([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). Before you make a skipped
+file readable with the `chmod` the warning names, check its settings (the AWS profile and
+region, `storage.kms_key_id`, `security.*`, `magika.binary_path` and `cost_control.*`):
+anyone who could write to it may have changed them. `config --validate` shows the skip only
+in that `Warning: skipping …` line on stderr: v0.55.0's report still says the configuration
+is valid, exit `0`. `setup` and `config --edit`
 refuse to write a `./.cargoship.yaml` that is a symbolic link; name the file it links to with
 `setup --output` or `config --file`. Nor do they write a new `~/.cargoship.yaml` in place of
 a `./.cargoship.yaml` the search skips: they exit `1`, naming it and why; fix it as that
