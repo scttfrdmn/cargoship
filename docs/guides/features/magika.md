@@ -52,7 +52,11 @@ no effect, and each run names it on stderr as an unread key. A value of the wron
 type (`batch_size: lots`), or a `timeout` that isn't a duration above zero, stops
 every command with exit `2`, as a config file that can't be parsed does. Before
 v0.51.0 such a value turned detection off without a word, and a misspelt key
-went unreported.
+went unreported. The booleans take `true` or `false`, unquoted (`yes`/`no` and
+`on`/`off` read the same), as the config file's other boolean keys do: a quoted
+`"true"` or a `1` stops every command with exit `2`. In v0.55.0 either one
+turned detection on, and `yes`, `on` or `off` stopped every command
+([#2889](https://github.com/scttfrdmn/cargoship/issues/2889)).
 
 ## How detection drives compression
 
