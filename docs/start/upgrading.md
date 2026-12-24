@@ -275,9 +275,8 @@ Do these before or right after upgrading to v0.55.0. The
 - Expect exit `1` from `restore --dry-run` and `download --dry-run` for a
   version the restore would refuse, from `balance --dry-run` of an encrypted
   upload, and from `lifecycle tag-existing` when it keeps an untagged object
-  that `--allow-outside-objects` would tag, or one a read failed to judge:
-  read `kept_objects` in its `--json` ([Lifecycle
-  tagging](#v0-55-0-lifecycle-tagging)).
+  that `--allow-outside-objects` would tag: read `kept_objects` in its
+  `--json` ([Lifecycle tagging](#v0-55-0-lifecycle-tagging)).
 - Check the commands they run against the new exit `1`s and `2`s in the
   [v0.55.0](#v0-55-0) groups.
 
