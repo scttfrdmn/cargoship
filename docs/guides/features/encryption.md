@@ -51,6 +51,41 @@ in place with `--sse aws:kms --sse-kms-key-id KEY` to re-encrypt. Before v0.44.0
 manifest objects themselves weren't stored under the key either.
 :::
 
+### After a change of key, then prune {#prune-after-a-change-of-key}
+
+A `sync` with a new `--kms-key-id` stores its versions under the new key, and
+the older versions stay under the old one. Since v0.55.0 the next `dataset
+prune` that would delete data under a key the versions it keeps don't show, or
+compact under a key nothing vouches for, is refused, exit `1`, with nothing
+changed, until you vouch for the change
+([#2657](https://github.com/scttfrdmn/cargoship/issues/2657),
+[#2752](https://github.com/scttfrdmn/cargoship/issues/2752)). A version planted
+by someone who may write under the prefix could otherwise make a prune delete
+your data. The refusal names the kept version's upload ID, its key and the flag
+to pass:
+
+- After `sync --force --kms-key-id NEW`: `--trust-manifest-key NEW`, the new
+  key's ARN or ID. After a full version that moves the data out of KMS:
+  `--trust-manifest-key none`.
+- After `sync --kms-key-id NEW` without `--force`, or a move into KMS:
+  `--kms-key-id NEW` or `--trust-manifest-key NEW`, once, unless
+  `storage.kms_key_id` or the bucket's default encryption already names the
+  new key.
+- After a rotation (`sync --kms-key-id NEW` while `storage.kms_key_id` names
+  the old key), for a version with no data of its own under the new key, as a
+  deletion-only sync writes: `--kms-key-id NEW`, or `storage.kms_key_id` set
+  to it.
+
+Vouch only for a change you made. Check with `cargoship dataset versions` (or
+your sync's log) that the upload ID the refusal names is one your own sync
+wrote, at that time. If it isn't, find out who stored that version before you
+prune. A role without `s3:GetObject` on the data needs `--trust-manifest-key`
+with the dataset's key on each prune that removes a version below a full
+version. `dataset prune` doesn't yet prune a dataset with encrypted manifests,
+so this applies to one whose manifests are stored under SSE-KMS but not
+envelope-encrypted. See
+[Upgrading](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle).
+
 ## Envelope-encrypt the manifest
 
 The [manifest](/intro/concepts#manifest) is the index of what's in your upload —
@@ -90,7 +125,11 @@ key or one it is told to trust. So does the resume of an interrupted one,
 `cargoship resume <upload-id> --trust-manifest-key OLD_KEY_ARN`, which the
 interruption names ([#2620](https://github.com/scttfrdmn/cargoship/issues/2620)).
 To skip the flag, rotate with a full version (`sync --force`). AWS KMS automatic
-rotation keeps the key, so it needs neither. See
+rotation keeps the key, so it needs neither. Everywhere but `dataset prune`,
+`--trust-manifest-key` takes a key ARN or key ID, not an alias. On `dataset
+prune` it also takes an alias exactly as a version's manifest records it, and
+`none` ([above](#prune-after-a-change-of-key)). A dataset with encrypted
+manifests isn't pruned yet, so its rotation needs no prune step. See
 [Encrypted manifests and the key they are sealed under](/project/security#encrypted-manifests-and-the-key-they-are-sealed-under).
 
 A plaintext manifest is checked by how it's stored. Since v0.51.0 a reader

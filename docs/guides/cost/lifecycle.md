@@ -103,22 +103,60 @@ using `--tag-chunks`:
 cargoship lifecycle tag-existing s3://my-bucket/backup --dry-run   # see what it would tag
 cargoship lifecycle tag-existing s3://my-bucket/backup
 ```
+
+Since v0.55.0, a prefix that holds a direct upload from before v0.31.0 keeps
+that upload's files untagged, and the run exits `1`, until you pass
+`--allow-outside-objects`. Check who wrote the manifests first, as
+[below](#kept-untagged).
 :::
 
 `tag-existing` reads every upload's manifest under the prefix, decrypting it
 with KMS when it's encrypted. It tags only the chunk and direct-mode objects
 those manifests reference, resolved against the prefix you pass, so it works on
 an archive that has been copied or moved. It never tags a manifest, and it keeps
-any tags an object already has. Objects that already carry the tag are skipped,
-so running it again is safe. If you keep uploading without `--tag-chunks`, run it
-again after those uploads to tag their chunks too.
+any tags an object already has. An object that already carries the tag is
+judged again on every run, as the others are (below), and counted as `already
+tagged`, so running it again is safe. If you keep uploading without
+`--tag-chunks`, run it again after those uploads to tag their chunks too.
 
 ```
 s3://my-bucket/backup: 12 upload(s), 4810 data object(s) referenced
-  tagged:          4810
+  tagged:          4796
   already tagged:  0
   failed:          0
+  kept:            14, of the objects above, not tagged: each may not be the naming upload's, and a version that names another upload's objects may have been planted by anyone who may write under the prefix: find out who wrote the manifests that name one before you tag it, or anything else, by hand
+    s3://my-bucket/backup/photos/2019/a.jpg, named by upload 20190301-0a1b2c3d4e5f6071: it is in no upload's root, outside the roots of the uploads that name it
+    …
 ```
+
+<a id="kept-untagged"></a>**Kept untagged.** Since v0.55.0 `tag-existing`
+tags only objects it can show are the naming upload's
+([#2770](https://github.com/scttfrdmn/cargoship/issues/2770)). Anyone who may
+write under the prefix can store a manifest that names any object in the
+bucket, and a tagged object is transitioned or expired by every rule that
+selects the tag. So it keeps untagged, and lists under `kept:` with the
+reason, each object outside the roots of the uploads that name it that it
+can't show is theirs:
+
+- An object in another upload's root, in the root of an upload whose manifest
+  can't be read, or in another dataset's tree. No flag tags it.
+- An object in no upload's root, as a direct upload before v0.31.0 stored its
+  files at `<prefix>/<path>`, or in a root that holds no manifest, as an
+  upload still storing, or a compacted version's pruned ancestors, has.
+  `--allow-outside-objects` tags it, and the report lists it under `outside
+  roots:`.
+
+A kept object isn't transitioned, so it stays billed at its storage class. The
+run exits `1` while it keeps an object that `--allow-outside-objects` would
+tag and that isn't tagged yet. Before you pass the flag, find out who wrote
+the manifests that name the kept objects, by CloudTrail data events against
+your own record of the uploads
+([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)),
+and check that nothing, a fleet writer (`ghostship run`) included, is storing
+to the prefix: with the flag you vouch for both. In `--json`, `kept_objects`
+lists the kept objects, and `kept_other_uploads` counts those no flag tags, so
+a script can alert on `kept_other_uploads > 0`. See
+[Upgrading](/start/upgrading#v0-55-0-lifecycle-tagging).
 
 It exits non-zero if a manifest can't be read or an object can't be tagged,
 after tagging everything else, and lists each failure. So it does when a read

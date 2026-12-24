@@ -41,6 +41,26 @@ finish it on the objects the delete removes, so resume it, or delete it, first. 
 error names the upload that blocks it. `--allow-dependents` and `--allow-unreadable`
 override those two checks, and leave whatever depended on the upload unrestorable.
 
+Since v0.55.0 `delete` deletes only what it can show is the upload's, since
+anyone who may write under the prefix can store a manifest that names any object
+in the bucket ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). In a
+`--dry-run` too, it refuses, exit `1`, with nothing deleted:
+
+- a manifest that `restore` would refuse, such as a plaintext manifest stored
+  outside its data's KMS key, until `--trust-plaintext-manifest` or
+  `--trust-manifest-key`;
+- a manifest that names objects outside the upload's own `uploads/<id>/` and in
+  no upload root, as a direct upload before v0.31.0 stored its files, until
+  `--allow-outside-objects`. It never deletes another upload's objects, flag or
+  not.
+
+The error names each object. Before you pass a flag, find out who wrote the
+manifest: check CloudTrail's data events against your own record of the upload
+([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
+Then run the delete with `--dry-run` and the flag, read what it would take, and
+run it again without `--dry-run`. See
+[Upgrading](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle).
+
 Since v0.52.0 `delete` also says when the upload is the last version of its
 dataset to hold some files, as when a later `sync --force` left out the files
 deleted locally: the delete takes them out of the backup. It names them, in a
