@@ -21,10 +21,16 @@ has the full detail.
   things come first:
   - **Check the config file in each directory you run CargoShip from.** A
     `./.cargoship.yaml` is now read only when it is yours alone; otherwise it
-    is skipped, with a warning, and its settings don't apply. A quoted boolean
-    in `security.require_encryption`, `storage.sse_encryption` or
-    `cost_control.require_live_pricing` now stops every command with exit `2`
-    (#2709, #2664). Run v0.55.0's `cargoship config --validate` in each one.
+    is skipped, with `Warning: skipping …` on stderr, and its settings don't
+    apply. A quoted boolean in `security.require_encryption`,
+    `storage.sse_encryption` or `cost_control.require_live_pricing` now stops
+    every command with exit `2` (#2709, #2664). Run v0.55.0's
+    `cargoship config --validate` in each one, and look for that warning:
+    v0.55.0's report still says the configuration is valid, exit `0`. Before
+    you `chmod` a skipped file as the warning says, check its settings (the
+    AWS profile and region, `storage.kms_key_id`, `security.*`,
+    `magika.binary_path` and `cost_control.*`): anyone who could write to it
+    may have changed them.
   - **Upgrade every machine that shares a budget store to v0.54.0 or later
     first.** A `balance --execute` or `budget entry reattribute` of v0.55.0 in
     STANDARD_IA, ONEZONE_IA or GLACIER_IR can write the accrual ledger in
@@ -36,11 +42,16 @@ has the full detail.
     command removes a booked charge (#2729).
 
   The rest can follow the upgrade, but check scripts and agents against the
-  [checklist](#upgrade-checklist): `ghostship scuttle` needs `iam:GetUser`, a
+  [checklist](#from-v0-54-x): `ghostship scuttle` needs `iam:GetUser`, a
   scuttle, `budget reconcile` or a `delete` of a compacted version may need
-  `s3:ListBucket` on `/PREFIX/uploads/` and `/PREFIX//uploads/`,
+  `s3:ListBucket` on `/PREFIX/uploads/` and `/PREFIX//uploads/`, a
+  `dataset prune` that compacts needs `s3:GetObject` on the dataset's data,
   `dataset prune` refuses after a change of KMS key until you vouch for the
-  new key, and `restore` and `download` exit `130` or `143` on a signal.
+  new key, `delete`, `dataset prune` and `balance` refuse a manifest a read
+  refuses, `delete` and `dataset prune` of a direct upload from before
+  v0.31.0 need `--allow-outside-objects` once you have checked who wrote its
+  manifests, and `restore`, `download` and `fleet monitor --once` exit `130`
+  or `143` on a signal.
 - **v0.54.0: read its [upgrade notes](#v0-54-0) before you upgrade.** Three
   things come first:
   - **Upgrade every machine that shares a budget store together, before any of
@@ -161,7 +172,7 @@ Find the release you run now, and do everything on that row and the rows above i
 
 | You run | Do this before or right after upgrading |
 |---------|------------------------------------------|
-| v0.54.x | Run v0.55.0's `cargoship config --validate` in each directory you run CargoShip from: a `./.cargoship.yaml` that isn't yours alone is now skipped, and a quoted boolean in `security.require_encryption`, `storage.sse_encryption` or `cost_control.require_live_pricing` stops every command with exit `2`. Upgrade every machine that shares a budget store to v0.54.0 or later before any of them runs `balance --execute` or `budget entry reattribute` in STANDARD_IA, ONEZONE_IA or GLACIER_IR. Where an upload is stored inside another upload's root, run `budget reconcile` as a dry run before its first `--apply`. After a change of KMS key, give `dataset prune` the `--trust-manifest-key` or `--kms-key-id` its refusal names, once `dataset versions` shows that the version under the new key is the one your own sync wrote ([Delete, prune, balance and scuttle](#v0-55-0-delete-prune-balance-and-scuttle)); a role without `s3:GetObject` on a KMS dataset's data passes `--trust-manifest-key` with the dataset's key to each prune that removes a version below a full version. Pass `--allow-outside-objects` to `delete` and `dataset prune` of a direct upload from before v0.31.0, once you know its manifests are genuine. Grant `iam:GetUser` on the writers' IAM users (`arn:aws:iam::ACCOUNT:user/*cargoship-writer-*`) to the roles that run `ghostship scuttle` and `ghostship init --mint`. For a role scoped to `PREFIX/*` that deletes a version `dataset prune` compacted, or runs `budget reconcile`, `cargoship scuttle --bucket BUCKET --prefix PREFIX` or `ghostship scuttle --purge-data`, allow `s3:ListBucket` on `/PREFIX/uploads/` and `/PREFIX//uploads/`; under a prefix such as `x//y`, both scuttles and `budget reconcile` need it on `/x/y/uploads/` too, and `cargoship scuttle` and `budget reconcile` on `x/y/uploads/`. A role whose `s3:ListBucket` covers only `x//y` needs it on `x/y/uploads/`, `x/y//uploads/`, `/x/y/uploads/` and `/x/y//uploads/` to read a direct version there that a `dataset prune` before v0.52.0 compacted ([Prefixes with doubled slashes or dot segments](#v0-55-0-prefixes-with-doubled-slashes-or-dot-segments)). Grant `s3:GetObject` on a dataset's data, not only its manifests, to the roles that run `dataset prune`, or `balance --repair` of an upload whose manifest records a KMS key. Grant `s3:GetEncryptionConfiguration` to the roles that run `balance --execute` on chunks under a KMS key, or a `dataset prune` that relies on the bucket's default key, with `kms:DescribeKey` on the AWS managed `aws/s3` key when the default is that key, and for `balance` on the default's key when the default names it by an alias. Grant `s3:ListBucket` on the bucket, beside `s3:GetObject`, to the roles that run `balance` of a version `dataset prune` compacted. Make scripts expect exit `130` or `143` on a signal from `restore`, `download`, `browse`, `restore jobs download`, the archive shell, `fleet monitor --once` and `balance --dry-run`, and exit `1` from `restore --dry-run` and `download --dry-run` for a version the restore would refuse and from `balance --dry-run` of an encrypted upload, and check the commands they run against the new exit `1`s and `2`s in the [v0.55.0](#v0-55-0) groups. Then [check your data](#check-your-existing-data-once) for the v0.55.0 rows. |
+| v0.54.x | Do everything in [From v0.54.x](#from-v0-54-x), below the table: config files, budget stores, KMS keys and trusted manifests, IAM grants, and scripts. Then [check your data](#check-your-existing-data-once) for the v0.55.0 rows. |
 | v0.53.x | Upgrade every machine that shares a budget store together, before any of them writes to it, after a `cargoship budget status <project>` with v0.54.0 on one of them. After a change of KMS key, pass `--trust-manifest-key` with the old and the new key to reads, and the old key to `sync` and `upload --incremental` (or list it in a signed fleet config's `trust_manifest_keys`), or write one full version under the new key. Remove the `security` keys nothing enforces (`allowed_regions`, `allowed_storage_classes`, `blocked_extensions`, `max_file_size`) from config files, and check each file with `cargoship config --validate`. Run `balance --repair` on a dataset whose `dataset prune`, `delete` or `balance --execute` is refused for a file a v0.31.0–v0.51.1 balance misplaced. For a role scoped to a prefix that runs `delete` on data a release before v0.52.0 wrote, allow `s3:ListBucket` on `/PREFIX/uploads/` and `/PREFIX//uploads/`, and `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BUCKET//PREFIX/uploads/*`; under a prefix such as `x//y`, also allow `s3:ListBucket` on `x/y/uploads/`, and `s3:DeleteObject`, `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BUCKET/x/y/uploads/*` ([Prefixes with doubled slashes or dot segments](#v0-54-0-prefixes-with-doubled-slashes-or-dot-segments)). To delete an upload [held rooted](/reference/glossary#held-rooted), or to scuttle or reconcile such a prefix, it needs more: the "Least privilege" tip in [AWS setup](/start/aws-setup#minimal-iam-policy) lists every grant. Make scripts expect exit `130` or `143` from `sync`, `migrate` and `ghostship run --once` on a signal, and exit `1` from `fleet monitor --once` for a writer that warned or a budget it couldn't check, and check the commands they run against the new exit `1`s and `2`s in the [v0.54.0](#v0-54-0) groups. Don't downgrade while a restore job saved by v0.54.0 waits. Then [check your data](#check-your-existing-data-once) for the v0.54.0 rows. |
 | v0.52.x ([v0.52.1 and v0.52.2](#v0-52-1-and-v0-52-2) change no product code) | Move each budget a config file sets into the budget store with `budget set`, and remove the keys from the file. Upgrade every machine that shares a budget store together. Grant `s3:ListBucket` on the upload's root (`<prefix>/uploads/<id>/`) to roles that `scuttle` a prefix inside one, or run `ghostship scuttle --purge-data`. On a Windows fleet agent whose watch path goes through a junction or volume mount point, set `follow_root_symlink: true` on that path, signed with `allow_scope_expansion: true`. Change `ghostship run --config FILE --public-key KEY` to `ghostship run --config-url s3://BUCKET/BASE --public-key KEY --writer-id ID` with a signed config, or drop `--public-key`. Make scripts treat exit `1` with `skipped_files` in `--json` as "stored without those files" ([Uploads](#next-uploads)), and check the commands they run against the new exit `1`s and `2`s in the [v0.53.0](#v0-53-0) groups. If `fleet monitor` runs with a `--threshold` other than `2h`, pass the same value to `fleet status`. Drop `create upload --skip-existing`. Then [check your data](#check-your-existing-data-once) for the v0.53.0 rows. |
 | v0.51.x | Grant the S3 budget store's `accrual/*` permissions on every machine that shares it ([S3 budget store](/start/aws-setup#an-s3-budget-store)), and move any budget a config file sets into the store with `budget set`. Give each budget the window you mean (`budget set --period`): one set before v0.52.0 has none, so it counts everything since its first record. Check each config file with the new release's `cargoship config --validate`. Run `verify --deep` on datasets you pruned and then balanced. Give roles that run `delete` the multipart permissions. For a fleet: move it if its base is refused, regenerate the writer policies, and remove `--interval 1h` from each bundle's `compose.yaml` so that a signed `scan_interval` applies. Update scripts that split the `fleet status` table by column. Then [check your data](#check-your-existing-data-once) for the v0.52.0 rows. |
@@ -171,6 +182,104 @@ Find the release you run now, and do everything on that row and the rows above i
 | v0.47.x | A source that is a symbolic link to a directory is now followed; a fleet watch path that is one needs `follow_root_symlink` ([v0.48.0](#v0-48-0)). Scripts that read the upload ID under `--quiet` must use `--json`. |
 | v0.46.x or earlier | Read the [v0.47.0 upgrade notes](#v0-47-0) first: validate every config file, upgrade all machines that share a budget store together, and fix the fleet config keys `validate-config` names. |
 | Any release before the one you install | [Check your existing data once](#check-your-existing-data-once), for the rows that apply. |
+
+### From v0.54.x {#from-v0-54-x}
+
+Do these before or right after upgrading to v0.55.0. The
+[v0.55.0](#v0-55-0) groups give the detail.
+
+**Config files**
+
+- Run v0.55.0's `cargoship config --validate` in each directory you run
+  CargoShip from, and look on stderr for `Warning: skipping <path>: …`: a
+  `./.cargoship.yaml` that isn't yours alone is now skipped, and v0.55.0's
+  report still says the configuration is valid, exit `0`, for the file it
+  reads in its place, or for none. Before you make a skipped file readable
+  with the `chmod` the warning names, check its settings (the AWS profile and
+  region, `storage.kms_key_id`, `security.*`, `magika.binary_path` and
+  `cost_control.*`): anyone who could write to it may have changed them. Or
+  move the settings you know are yours to `~/.cargoship.yaml`.
+- Remove the quotes from a boolean in `security.require_encryption`,
+  `storage.sse_encryption` or `cost_control.require_live_pricing`, and quote
+  an `aws.region` that is a number: either now stops every command with exit
+  `2` ([Configuration and the command
+  line](#v0-55-0-configuration-and-the-command-line)).
+
+**Budget stores**
+
+- Upgrade every machine that shares a budget store to v0.54.0 or later
+  before any of them runs `balance --execute` or `budget entry reattribute`
+  in STANDARD_IA, ONEZONE_IA or GLACIER_IR.
+- Where an upload is stored inside another upload's root, run
+  `budget reconcile` as a dry run before its first `--apply`.
+
+**KMS keys and trusted manifests**
+
+- After a change of KMS key, `dataset prune` refuses until you pass the
+  `--trust-manifest-key` or `--kms-key-id` its refusal names. Pass it only for
+  a change you made: the refusal names the kept version's upload ID and its
+  key, so check with `dataset versions` (or your sync's log) that this upload
+  ID is the one your own sync wrote, at that time ([Delete, prune, balance and
+  scuttle](#v0-55-0-delete-prune-balance-and-scuttle)).
+- A role without `s3:GetObject` on a KMS dataset's data passes
+  `--trust-manifest-key` with the dataset's key to each prune that removes a
+  version below a full version, once you know the versions it keeps are
+  genuine. Granting it `s3:GetObject` on the data (below) lets prune see the
+  keys the data is stored under instead.
+- `delete`, `dataset prune` and `balance` now judge a manifest as a read does,
+  and refuse, exit `1`, one a read refuses: a plaintext manifest stored
+  outside its data's KMS key, as after a copy of the dataset that didn't keep
+  its objects under the key, now stops a retention script's `delete`. Pass
+  `--trust-plaintext-manifest` or `--trust-manifest-key` only once you know the
+  manifest is genuine ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
+- `delete` and `dataset prune` of a direct upload from before v0.31.0, whose
+  files are at `PREFIX/<path>`, need `--allow-outside-objects`. Pass it once
+  you have checked who wrote the manifests (CloudTrail data events, against
+  your own record of the upload;
+  [recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)),
+  and run with `--dry-run` first to see what it takes.
+
+**IAM grants**
+
+- `iam:GetUser` on the writers' IAM users
+  (`arn:aws:iam::ACCOUNT:user/*cargoship-writer-*`), for the roles that run
+  `ghostship scuttle` and `ghostship init --mint`.
+- For a role scoped to `PREFIX/*` that deletes a version `dataset prune`
+  compacted, or runs `budget reconcile`,
+  `cargoship scuttle --bucket BUCKET --prefix PREFIX` or
+  `ghostship scuttle --purge-data`: `s3:ListBucket` on `/PREFIX/uploads/` and
+  `/PREFIX//uploads/`. Under a prefix such as `x//y`, both scuttles and
+  `budget reconcile` need it on `/x/y/uploads/` too, and `cargoship scuttle`
+  and `budget reconcile` on `x/y/uploads/`.
+- For a role whose `s3:ListBucket` covers only `x//y`: `s3:ListBucket` on
+  `x/y/uploads/`, `x/y//uploads/`, `/x/y/uploads/` and `/x/y//uploads/`, to
+  read a direct version there that a `dataset prune` before v0.52.0 compacted
+  ([Prefixes with doubled slashes or dot
+  segments](#v0-55-0-prefixes-with-doubled-slashes-or-dot-segments)).
+- `s3:GetObject` on a dataset's data, not only its manifests, for the roles
+  that run `dataset prune`, or `balance --repair` of an upload whose manifest
+  records a KMS key.
+- `s3:GetEncryptionConfiguration` for the roles that run `balance --execute`
+  on chunks under a KMS key, or a `dataset prune` that relies on the bucket's
+  default key. Add `kms:DescribeKey` on the AWS managed `aws/s3` key when the
+  default is that key, and, for `balance`, on the default's key when the
+  default names it by an alias.
+- `s3:ListBucket` on the bucket, beside `s3:GetObject`, for the roles that run
+  `balance` of a version `dataset prune` compacted.
+
+**Scripts and agents**
+
+- Expect exit `130` or `143` on a signal from `restore`, `download`,
+  `browse`, `restore jobs download`, the archive shell, `fleet monitor --once`
+  and `balance --dry-run`.
+- Expect exit `1` from `restore --dry-run` and `download --dry-run` for a
+  version the restore would refuse, from `balance --dry-run` of an encrypted
+  upload, and from `lifecycle tag-existing` when it keeps an untagged object
+  that `--allow-outside-objects` would tag, or one a read failed to judge:
+  read `kept_objects` in its `--json` ([Lifecycle
+  tagging](#v0-55-0-lifecycle-tagging)).
+- Check the commands they run against the new exit `1`s and `2`s in the
+  [v0.55.0](#v0-55-0) groups.
 
 ## Check your existing data once
 
