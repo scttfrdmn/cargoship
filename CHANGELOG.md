@@ -42,17 +42,18 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   `--trust-manifest-key` vouches for the kept versions' key once you know they are genuine (by
   `dataset versions`, as above). `s3:ListBucket` on `/PREFIX/uploads/` and `/PREFIX//uploads/` is
   needed to `delete` a version `dataset prune` compacted, for `budget reconcile` to measure the
-  uploads under `PREFIX`, which it otherwise holds as booked, and for `cargoship scuttle --bucket B
-  --prefix PREFIX` and `ghostship scuttle --purge-data`, which refuse without it: a role scoped to
-  `PREFIX/*` that could scuttle in v0.54.0 now exits 1. Under a prefix such as `x//y` both scuttles
-  also list `/x/y/uploads/`, and `scuttle` and `budget reconcile` list `x/y/uploads/`. Reading a
-  compacted direct version under `x//y` takes `s3:ListBucket` on `x/y/uploads/` and its other
-  spellings, and `balance`'s HEAD of the `.pre-compact.bak` of a version whose manifest names
-  objects outside every `uploads/<id>/`, and records no other sign of a merge, takes it on the
-  bucket. `balance --execute` of chunks under a KMS key, and a prune that relies on the bucket's
-  default key, need `s3:GetEncryptionConfiguration`, and `kms:DescribeKey` where that default is the
-  AWS managed key (for `balance`, an alias too). `ghostship scuttle` needs `iam:GetUser`, and so
-  does `ghostship init --mint` when a writer's IAM name already exists.
+  uploads under `PREFIX` that their own records don't account for there, which it otherwise holds as
+  booked, and for `cargoship scuttle --bucket B --prefix PREFIX` and `ghostship scuttle
+  --purge-data`, which refuse without it: a role scoped to `PREFIX/*` that could scuttle in v0.54.0
+  now exits 1. Under a prefix such as `x//y` both scuttles and `budget reconcile` also list
+  `/x/y/uploads/`, and `scuttle` and `budget reconcile` list `x/y/uploads/`. Reading a compacted
+  direct version under `x//y` takes `s3:ListBucket` on `x/y/uploads/` and its other spellings, and
+  `balance`'s HEAD of the `.pre-compact.bak` of a version whose manifest names objects outside every
+  `uploads/<id>/`, and records no other sign of a merge, takes it on the bucket. `balance --execute`
+  of chunks under a KMS key, and a prune that relies on the bucket's default key, need
+  `s3:GetEncryptionConfiguration`, and `kms:DescribeKey` where that default is the AWS managed key
+  (for `balance`, an alias too). `ghostship scuttle` needs `iam:GetUser`, and so does `ghostship
+  init --mint` when a writer's IAM name already exists.
 - **Objects outside an upload's own root** (#2653, #2662, #2769, #2770, #2781). `delete` and
   `dataset prune` refuse, exit 1, to delete an object a manifest names in no upload's root, such as
   a direct upload's file from before v0.31.0, unless `--allow-outside-objects` is passed, and
@@ -99,7 +100,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   --edit` through a linked `./.cargoship.yaml` (#2709, #2765); an `upload` or `sync` of a source
   holding only a stopped restore's temporary files (#2660); a run whose `--dvc-auto` or
   `--generate-dvc-files` step a signal skipped (#2710); and `lifecycle tag-existing` of an object
-  that now needs `--allow-outside-objects` and isn't tagged yet (#2770).
+  that now needs `--allow-outside-objects` and isn't tagged yet (#2770), except a resume's copy in a
+  root under the prefix cleaned that S3 denies listing, which fails nothing, as in v0.54.0, and is
+  listed in `kept_objects`.
 - **Exit 130 and 143 on SIGINT and SIGTERM, after cleaning up:** `restore`, `download`, `browse`,
   `restore jobs download` and the shell's `get`, `cat` and `head` (#2619, #2661), and `balance
   --dry-run` (#2641), which the signal killed (a shell reported that as 130 or 143 too); and `fleet
@@ -227,7 +230,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   can no longer set the bucket, endpoint or KMS key of a command run there. `setup` and `config
   --edit` don't write through a linked one, a config `config --edit` creates is `0600`, and `sudo
   cargoship setup` keeps the file's owner where the file system lets root give a file away (on FAT,
-  exFAT or NFS with `root_squash` it warns that the file is root's now, and names a `sudo chown`).
+  exFAT or NFS with `root_squash` it warns that the file "is owned by root now" and to run `sudo
+  chown UID:GID FILE` "to give it back"; that chown fails there too, so write the file again without
+  sudo, as the user who owns it).
 - **`config --edit` refuses a file in a directory others can create entries in** (#2765), before
   the editor starts: a link made there while it runs could send its save into another of your
   files. It fails, exit 1, when the file became a link while you edited it (#2709).
@@ -430,12 +435,12 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   `manifest_only` on a run S3 denies listing a location nested in it. A share counted twice closes
   as the new `nested_counted`, with no early deletion.
 - **`budget reconcile` holds an upload it can't count whole** (#2656, #2696, #2764, #2801, #2806):
-  under a role whose `s3:ListBucket` doesn't cover `/p/uploads/` and `/p//uploads/`, whatever its
-  manifest records, and under a prefix such as `x//y` where its cleaned root can't be listed, or
-  holds an object beside `files/`, or an object named like a manifest, at its top or in an upload
-  root nested in it. Each is left `manifest_only`, its entry as booked, with a reason or a warning,
-  where v0.54.0 could book billed data deleted. It lists each upload's cleaned root, a chunked
-  upload's too: one more LIST per upload per run.
+  under a role whose `s3:ListBucket` doesn't cover `/p/uploads/` and `/p//uploads/` (and
+  `/x/y/uploads/` under `x//y`), whatever its manifest records, and under a prefix such as `x//y`
+  where its cleaned root can't be listed, or holds an object beside `files/`, or an object named
+  like a manifest, at its top or in an upload root nested in it. Each is left `manifest_only`, its
+  entry as booked, with a reason or a warning, where v0.54.0 could book billed data deleted. It
+  lists each upload's cleaned root, a chunked upload's too: one more LIST per upload per run.
 - **`budget reconcile` cuts `x/y`'s listing by what `x//y` counted only where both listings found
   the same objects in the upload's root** (#2793). v0.54.0 cut it by class totals, so a file
   stored, resized or moved to another class between the two listings let `--apply` cut the entry
