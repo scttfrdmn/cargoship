@@ -791,8 +791,38 @@ func isSecretKey(f reflect.StructField) bool {
 	return false
 }
 
-// fallbackEditors are the editors config --edit tries, in order, when EDITOR
-// and VISUAL are unset. Windows has notepad, which it always ships, first
+// configEditor is the editor config --edit runs, as a command line: VISUAL,
+// else EDITOR, or "" for neither (#2892). EDITOR was read first, the reverse
+// of git, crontab and sudoedit.
+func configEditor() string {
+	for _, v := range []string{"VISUAL", "EDITOR"} {
+		if e := strings.TrimSpace(os.Getenv(v)); e != "" {
+			return e
+		}
+	}
+	return ""
+}
+
+// editorCommand is the command that runs editor, a command line from VISUAL
+// or EDITOR, on path (#2892). One that names a program as a whole, a path
+// with a space in it among them, is run as that program, as before. Any
+// other is run as git runs it (editorArgs), so an editor with arguments,
+// such as code --wait or emacsclient -t, runs: it was run as one program's
+// name, which failed, exit 1.
+func editorCommand(editor, path string) *exec.Cmd {
+	name, args := editor, []string{path}
+	if _, err := exec.LookPath(editor); err != nil {
+		name, args = editorArgs(editor, path)
+	}
+	// The command is the user's own VISUAL or EDITOR, and the only argument
+	// CargoShip's own config path: the "taint" is the invoking user's
+	// environment, and they could run the editor directly anyway.
+	// #nosec G702,G204 -- launches the user's configured editor by design
+	return exec.Command(name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches the user's configured editor by design
+}
+
+// fallbackEditors are the editors config --edit tries, in order, when VISUAL
+// and EDITOR are unset. Windows has notepad, which it always ships, first
 // (#1464): with only the Unix editors, --edit failed on a stock Windows.
 func fallbackEditors(goos string) []string {
 	unix := []string{"nano", "vim", "vi", "emacs"}
@@ -821,12 +851,13 @@ func editConfig() error {
 		termsafe.Printf("Creating new configuration file at %s\n", edit.Path)
 	}
 
-	// Get editor from environment
-	editor := os.Getenv("EDITOR")
-	if editor == "" {
-		editor = os.Getenv("VISUAL")
-	}
-	if editor == "" {
+	// #2892: VISUAL, else EDITOR, as git, crontab and sudoedit read them,
+	// each a command line (editorCommand). EDITOR was read first.
+	editor := configEditor()
+	var cmd *exec.Cmd
+	if editor != "" {
+		cmd = editorCommand(editor, edit.Path)
+	} else {
 		// Try common editors
 		for _, e := range fallbackEditors(runtime.GOOS) {
 			if _, err := exec.LookPath(e); err == nil {
@@ -834,20 +865,14 @@ func editConfig() error {
 				break
 			}
 		}
-	}
-
-	if editor == "" {
-		return fmt.Errorf("no editor found. Set EDITOR or VISUAL environment variable")
+		if editor == "" {
+			return fmt.Errorf("no editor found. Set VISUAL or EDITOR environment variable")
+		}
+		// #nosec G204 -- one of fallbackEditors, a fixed name found on PATH
+		cmd = exec.Command(editor, edit.Path) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- one of fallbackEditors, a fixed name found on PATH
 	}
 
 	termsafe.Printf("Opening %s with %s...\n", edit.Path, editor)
-
-	// Execute editor. The command is the user's own $EDITOR/$VISUAL, resolved
-	// via exec.LookPath above, and the only argument is CargoShip's own config
-	// path — the "taint" is the invoking user's environment, and they could run
-	// the editor directly anyway.
-	// #nosec G702,G204 -- launches the user's configured editor by design
-	cmd := exec.Command(editor, edit.Path) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches user-configured  by design
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

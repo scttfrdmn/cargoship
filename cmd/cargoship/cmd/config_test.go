@@ -376,6 +376,7 @@ func appendingEditor(t *testing.T) string {
 }
 
 func TestEditConfigWithEditor(t *testing.T) {
+	t.Setenv("VISUAL", "") // #2892: VISUAL comes before EDITOR
 	if testing.Short() {
 		t.Skip("Skipping editor integration test in short mode")
 	}
@@ -429,6 +430,7 @@ storage:
 }
 
 func TestEditConfigCreatesNewFile(t *testing.T) {
+	t.Setenv("VISUAL", "") // #2892: VISUAL comes before EDITOR
 	if testing.Short() {
 		t.Skip("Skipping editor integration test in short mode")
 	}
@@ -522,6 +524,7 @@ func TestEditConfigWithVISUALEditor(t *testing.T) {
 }
 
 func TestEditConfigInvalidConfiguration(t *testing.T) {
+	t.Setenv("VISUAL", "") // #2892: VISUAL comes before EDITOR
 	if testing.Short() {
 		t.Skip("Skipping editor integration test in short mode")
 	}
@@ -653,6 +656,7 @@ func TestRunConfigWithShow(t *testing.T) {
 }
 
 func TestRunConfigWithEdit(t *testing.T) {
+	t.Setenv("VISUAL", "") // #2892: VISUAL comes before EDITOR
 	if testing.Short() {
 		t.Skip("Skipping editor integration test in short mode")
 	}

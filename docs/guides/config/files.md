@@ -270,12 +270,21 @@ mode. Before, `--validate --show` validated and dropped the show, and
 cargoship config --edit
 ```
 
-Opens the config file in use in your default editor (`$EDITOR`): the one the
-search above finds, or `--file`. With no config anywhere it creates
+Opens the config file in use in your editor, `$VISUAL`, else `$EDITOR`: the
+one the search above finds, or `--file`. The variable is a command line, run as
+git runs it: one that names a program as a whole is run as that program, and
+any other is run through `/bin/sh`, with the file as `"$1"`. So `code --wait`,
+`subl -w` and `emacsclient -t` work, and a program path with a space in it
+needs quotes when it is given with arguments (`"/path/my editor" -w`). On
+Windows, a value with arguments is split into words as Windows splits a command
+line, and the file is passed after them. Before v0.56.0 the value was run as one
+program's name, so an editor with arguments failed with exit `1`, and `$EDITOR`
+was read before `$VISUAL`
+([#2892](https://github.com/scttfrdmn/cargoship/issues/2892)). With no config anywhere it creates
 `~/.cargoship.yaml` from the example first, readable by you alone (`0600`, since
 v0.55.0; it was `0644`), as it can hold an SMTP password or a webhook URL. It
 creates the file only where nothing is there yet, not even a link, and
-otherwise exits `1`, leaving what is there unchanged. Without `$EDITOR` or `$VISUAL` it
+otherwise exits `1`, leaving what is there unchanged. Without `$VISUAL` or `$EDITOR` it
 tries `nano`, `vim`, `vi` and `emacs`, and on Windows `notepad` first.
 
 When the editor exits, the file is checked as every command reads a config
