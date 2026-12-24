@@ -25,6 +25,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -1154,7 +1155,7 @@ func sweepPrunedRoots(ctx context.Context, out, errOut io.Writer, client *s3.Cli
 		}) {
 			urls := make([]string, len(left))
 			for i, k := range left {
-				urls[i] = "s3://" + bucket + "/" + k
+				urls[i] = "s3://" + bucket + "/" + termsafe.LineFor(errOut, k) // #2879: a row each
 			}
 			_, _ = fmt.Fprintf(errOut, "Warning: the manifest of pruned version %s is still stored once this prune's "+
 				"deletes are done, so the %d chunk(s) a balance of it stored while this prune ran are left with it, "+
@@ -3969,14 +3970,15 @@ func newDatasetDiffCmd() *cobra.Command {
 			_, _ = fmt.Fprintf(out, "Dataset %s: v%d → v%d\n", datasetID, fromM.VersionOrdinal, toM.VersionOrdinal)
 			_, _ = fmt.Fprintf(out, "  +%d added  -%d removed  ~%d modified  =%d unchanged\n",
 				len(d.Added), len(d.Removed), len(d.Modified), d.Unchanged)
+			// #2879: each path on its row, on a terminal.
 			for _, p := range d.Added {
-				_, _ = fmt.Fprintf(out, "  + %s\n", p)
+				_, _ = fmt.Fprintf(out, "  + %s\n", termsafe.LineFor(out, p))
 			}
 			for _, p := range d.Removed {
-				_, _ = fmt.Fprintf(out, "  - %s\n", p)
+				_, _ = fmt.Fprintf(out, "  - %s\n", termsafe.LineFor(out, p))
 			}
 			for _, p := range d.Modified {
-				_, _ = fmt.Fprintf(out, "  ~ %s\n", p)
+				_, _ = fmt.Fprintf(out, "  ~ %s\n", termsafe.LineFor(out, p))
 			}
 			return nil
 		},

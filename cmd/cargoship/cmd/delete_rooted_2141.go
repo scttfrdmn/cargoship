@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -127,7 +128,7 @@ func printKeptUnderCleanedRoot(w io.Writer, bucket string, kept []string, upload
 			_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(kept)-10)
 			break
 		}
-		_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
+		_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, termsafe.LineFor(w, k)) // #2879
 	}
 }
 

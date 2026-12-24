@@ -189,22 +189,23 @@ JSON output (--json):
 				termsafe.Printf("\n📄 Files (%d total):\n\n", len(files))
 			}
 
-			// Display files
+			// Display files. #2879: each name on its row, on a terminal.
+			out := termsafe.Stdout()
 			for i, file := range files {
 				if verbose {
 					// Verbose output with full details
-					termsafe.Printf("[%d] %s\n", i+1, file.Path)
+					termsafe.Printf("[%d] %s\n", i+1, termsafe.LineFor(out, file.Path))
 					termsafe.Printf("    Size: %s\n", humanize.Bytes(uint64(file.Size)))
 					termsafe.Printf("    Modified: %s\n", file.ModTime.Format(time.RFC3339))
 					if !direct {
 						termsafe.Printf("    Chunk: %d, Shard: %d\n", file.ChunkID, file.ShardID)
 					}
-					termsafe.Printf("    S3 Key: %s\n", file.S3Key)
+					termsafe.Printf("    S3 Key: %s\n", termsafe.LineFor(out, file.S3Key))
 					termsafe.Println()
 				} else {
 					// Compact output
 					termsafe.Printf("%-80s %10s  %s\n",
-						truncate(file.Path, 80),
+						truncate(termsafe.LineFor(out, file.Path), 80),
 						humanize.Bytes(uint64(file.Size)),
 						file.ModTime.Format("2006-01-02 15:04"),
 					)

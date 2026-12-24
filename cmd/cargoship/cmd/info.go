@@ -160,7 +160,9 @@ Examples:
 				return nil
 			}
 
-			// Display upload metadata
+			// Display upload metadata. #2879: a name or key the manifest
+			// records is shown on its row, on a terminal.
+			row := func(s string) string { return termsafe.LineFor(termsafe.Stdout(), s) }
 			_, _ = fmt.Fprintf(rawStdout(), "📦 %s\n", makeHeader("Upload Information"))
 			termsafe.Printf("   Upload ID:        %s\n", m.UploadID)
 			termsafe.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
@@ -174,8 +176,8 @@ Examples:
 					duration.Round(time.Second))
 			}
 
-			termsafe.Printf("   Source:           %s\n", m.SourcePath)
-			termsafe.Printf("   Hostname:         %s\n", m.Hostname)
+			termsafe.Printf("   Source:           %s\n", row(m.SourcePath))
+			termsafe.Printf("   Hostname:         %s\n", row(m.Hostname))
 			termsafe.Printf("   Manifest Version: %s\n", m.Version)
 			termsafe.Printf("   Manifest Form:    %s\n", src) // #1039
 			if len(m.FormatFeatures) > 0 {
@@ -185,10 +187,10 @@ Examples:
 
 			// Storage location
 			_, _ = fmt.Fprintf(rawStdout(), "📍 %s\n", makeHeader("Storage Location"))
-			termsafe.Printf("   Bucket:           %s\n", m.Bucket)
-			termsafe.Printf("   Prefix:           %s\n", m.Prefix)
-			termsafe.Printf("   Region:           %s\n", m.Region)
-			termsafe.Printf("   S3 URL:           s3://%s/%s\n", m.Bucket, m.Prefix)
+			termsafe.Printf("   Bucket:           %s\n", row(m.Bucket))
+			termsafe.Printf("   Prefix:           %s\n", row(m.Prefix))
+			termsafe.Printf("   Region:           %s\n", row(m.Region))
+			termsafe.Printf("   S3 URL:           s3://%s/%s\n", row(m.Bucket), row(m.Prefix))
 			termsafe.Println()
 
 			// File statistics
@@ -243,7 +245,7 @@ Examples:
 
 				for _, shard := range m.Shards {
 					termsafe.Printf("   Shard %d:\n", shard.ID)
-					termsafe.Printf("      Prefix:           %s\n", shard.Prefix)
+					termsafe.Printf("      Prefix:           %s\n", row(shard.Prefix))
 					termsafe.Printf("      Chunks:           %d chunks\n", shard.ChunkCount)
 					termsafe.Printf("      Files:            %s files\n", humanize.Comma(shard.FileCount))
 					termsafe.Printf("      Uncompressed:     %s\n", humanize.Bytes(uint64(shard.UncompressedSize)))
