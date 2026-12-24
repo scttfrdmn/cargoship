@@ -76,6 +76,13 @@ cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./r
 Give at most one of the three; none downloads every file. Since v0.51.0 a
 download with two is refused (exit 2). It used to apply only the first of
 `--files`, `--pattern` and `--shard-ids`, in that order, and ignore the rest.
+A selector given empty is refused too (exit 2) since v0.56.0: `--files ""`,
+`--pattern ""`, and a `--files` list with an empty path in it (`--files
+"a.csv,"`). Before, an empty `--files` or `--pattern` was read as no selector
+and downloaded every file, exit 0, so a script whose `--files "$LIST"` came out
+empty fetched the whole upload. An empty path was a path not found: the other
+files were downloaded, then the download exited 1.
+`--shard-ids ""` has always been refused as a bad flag value.
 
 A selection that matches nothing is an error (exit 1), not an empty download.
 A `--files` path that matches no file in the manifest gets a warning, and the
