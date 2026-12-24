@@ -494,6 +494,17 @@ func unopenedReason(p string, link os.FileInfo, openErr error) string {
 	return untrustedPath(p, info)
 }
 
+// checkedSettings are the settings of a skipped config file that the skip
+// warning says to check before the file is made private, or its settings
+// moved (#2898): anyone who could write to it may have changed them, and
+// they choose where the commands send data and how they encrypt it.
+const checkedSettings = "its bucket, endpoint, KMS key and security.* settings"
+
+// ownerCheck ends the reason the search skips a config file someone else
+// owns (#2898).
+const ownerCheck = "its owner may have set " + checkedSettings + ", so check them, then move its settings to " +
+	"~/.cargoship.yaml if you trust them"
+
 // linkAdvice ends the reason the search skips a symbolic link someone else
 // owns for (linkReason).
 const linkAdvice = ", and may link to one of your files: remove it, or make the link yourself if you trust the " +

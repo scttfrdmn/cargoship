@@ -168,7 +168,7 @@ func ownerReason(owner, user *windows.SID, isMember func(*windows.SID) (bool, er
 // ownerAdvice is the reason the search skips a file owned by someone else,
 // of which who is ownerMismatch.
 func ownerAdvice(who string) string {
-	return "it is " + who + ": move its settings to ~/.cargoship.yaml if you trust them"
+	return "it is " + who + ": " + ownerCheck
 }
 
 // ownerMismatch says that owner, not user, owns a file, "owned by ..., not

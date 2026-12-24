@@ -129,8 +129,9 @@ func TestModeReason(t *testing.T) {
 
 	assert.Empty(t, modeReason(name, 0o644, uid, staff, shared))
 	assert.Empty(t, modeReason(name, 0o600, 0, 0, identity{privateGroup: own.privateGroup}))
-	assert.Equal(t, "it is owned by uid 1001, not by you (uid 1000): move its settings to ~/.cargoship.yaml if you trust them",
-		modeReason(name, 0o600, 1001, upg, own))
+	assert.Equal(t, "it is owned by uid 1001, not by you (uid 1000): its owner may have set its bucket, endpoint, "+
+		"KMS key and security.* settings, so check them, then move its settings to ~/.cargoship.yaml if you trust "+
+		"them", modeReason(name, 0o600, 1001, upg, own))
 	assert.Contains(t, modeReason(name, 0o600, 0, 0, own), "owned by uid 0", "root's file, read by another user")
 
 	// A group of the reader's own can write to it: read.
@@ -139,16 +140,19 @@ func TestModeReason(t *testing.T) {
 	// Another group, or the reader's primary group shared with others: the
 	// warning says which, and what to run (#2709 review round 7, 3).
 	assert.Equal(t, "its group, gid 20, can write to it (mode 0664), and that isn't your primary group, gid 1000, "+
-		"so others in it can write to the file: none of its settings apply; run chmod g-w ./.cargoship.yaml to "+
-		"have it read", modeReason(name, 0o664, uid, staff, own))
+		"so others in it can write to the file: none of its settings apply; anyone in the group may have changed "+
+		"them, so check its bucket, endpoint, KMS key and security.* settings, then run chmod g-w ./.cargoship.yaml "+
+		"to have it read", modeReason(name, 0o664, uid, staff, own))
 	assert.Equal(t, "its group, gid 20, can write to it (mode 0664), and it is staff, which others may be in: none "+
-		"of its settings apply; run chmod g-w ./.cargoship.yml to have it read",
+		"of its settings apply; anyone in the group may have changed them, so check its bucket, endpoint, KMS key "+
+		"and security.* settings, then run chmod g-w ./.cargoship.yml to have it read",
 		modeReason(".cargoship.yml", 0o664, uid, staff, shared), "macOS's staff, every user's group")
 	// Others can write to it: never read, nor on a mount that shows 0777.
 	for _, perm := range []os.FileMode{0o666, 0o602, 0o777} {
 		assert.Equal(t, "others can write to it (mode "+octal(perm)+"), as every file on a FAT, exFAT or SMB mount "+
-			"shows: none of its settings apply; run chmod o-w ./.cargoship.yaml to have it read, or move its "+
-			"settings to ~/.cargoship.yaml", modeReason(name, perm, uid, upg, own))
+			"shows: none of its settings apply; anyone who can write to it may have changed them, so check its "+
+			"bucket, endpoint, KMS key and security.* settings, then run chmod o-w ./.cargoship.yaml to have it "+
+			"read, or move its settings to ~/.cargoship.yaml", modeReason(name, perm, uid, upg, own))
 	}
 }
 
@@ -225,7 +229,8 @@ func TestLoadConfigFile_AFileItsOwnGroupCanWrite(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, cf, "a file another group can write to is read")
 	assert.Contains(t, w, "its group, gid "+strconv.Itoa(gid)+", can write to it (mode 0664), and it is staff")
-	assert.Contains(t, w, "none of its settings apply; run chmod g-w ./.cargoship.yaml to have it read")
+	assert.Contains(t, w, "none of its settings apply; anyone in the group may have changed them, so check its "+
+		"bucket, endpoint, KMS key and security.* settings, then run chmod g-w ./.cargoship.yaml to have it read")
 }
 
 // TestResolveConfigFile_AWorkingDirectoryItCantSearch pins #2709 review
@@ -438,10 +443,10 @@ func TestModeReason_UnderSudo(t *testing.T) {
 		"sudo set no SUDO_GID, so CargoShip can't tell the primary group of uid 1000")
 	assert.Contains(t, modeReason(name, 0o666, user, user, sudo), "others can write to it")
 	assert.Empty(t, modeReason(name, 0o644, 0, 0, sudo), "root's own file")
-	assert.Equal(t, "it is owned by uid 1001, not by you (uid 0, run by uid 1000 with sudo): move its settings to "+
-		"~/.cargoship.yaml if you trust them", modeReason(name, 0o644, 1001, 1001, sudo))
-	assert.Equal(t, "it is owned by uid 1000, not by you (uid 0): move its settings to ~/.cargoship.yaml if you "+
-		"trust them", modeReason(name, 0o644, user, user, root), "root without sudo")
+	assert.Equal(t, "it is owned by uid 1001, not by you (uid 0, run by uid 1000 with sudo): "+ownerCheck,
+		modeReason(name, 0o644, 1001, 1001, sudo))
+	assert.Equal(t, "it is owned by uid 1000, not by you (uid 0): "+ownerCheck, modeReason(name, 0o644, user, user, root),
+		"root without sudo")
 
 	assert.Empty(t, linkOwnerReason(user, sudo))
 	assert.Empty(t, linkOwnerReason(0, sudo))

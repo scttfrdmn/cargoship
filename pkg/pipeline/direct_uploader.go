@@ -605,8 +605,9 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 	// it once its manifest is stored, or counts it in Undeleted
 	// (deleteSkippedObjects). #2311: whichever PUT stored it. Taken from the
 	// last PUT alone, a torn object the first PUT stored was neither deleted
-	// nor counted when S3 refused the later ones (BadDigest: the file changed
-	// while they were sent).
+	// nor counted when the later ones failed: S3 refused them over plain HTTP
+	// (BadDigest: the file changed while they were sent), or, over TLS, S3
+	// stored the changed body and the check after the PUT failed it (#2602).
 	var changed *sentChangedError
 	if errors.As(lastErr, &changed) {
 		sk := SkippedFile{Path: file.Path, Reason: SkipChanged,
