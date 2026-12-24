@@ -112,14 +112,20 @@ func DeriveWriterID() string {
 	return "w-" + hex.EncodeToString(sum[:])[:8]
 }
 
-// ResolveWriterID resolves the effective writer id for an upload (#520): the flag
-// value, else the CARGOSHIP_WRITER_ID environment variable, else "" (legacy
+// ResolveWriterID resolves the effective writer id for an upload (#520): the
+// --writer-id flag's value, flagVal, when the command line gives the flag
+// (set), else the CARGOSHIP_WRITER_ID environment variable, else "" (legacy
 // single-writer, no isolation segment). The sentinel "auto" (from either source)
 // derives a stable opaque id via DeriveWriterID. Any explicit id is validated with
 // SanitizeWriterID and a bad value is an error, never silently rewritten.
-func ResolveWriterID(flagVal string) (string, error) {
+//
+// #2890: a flag given as "" is "", the single-writer layout, as the flag's
+// help says: the variable filled it in, so `upload --writer-id ""` stored
+// under writers/<id>/ with no word. A flagVal that isn't "" is used whether
+// or not set says so.
+func ResolveWriterID(flagVal string, set bool) (string, error) {
 	v := flagVal
-	if v == "" {
+	if v == "" && !set {
 		v = os.Getenv(writerIDEnvVar)
 	}
 	if v == "" {

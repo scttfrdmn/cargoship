@@ -109,7 +109,7 @@ Examples:
 			if err != nil {
 				return fleetURLUsage("S3 URL", err)
 			}
-			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
+			resolvedWriterID, err := pipeline.ResolveWriterID(writerID, cmd.Flags().Changed("writer-id"))
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1651: it exited 1
 			}

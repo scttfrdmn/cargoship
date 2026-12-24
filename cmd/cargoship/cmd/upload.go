@@ -205,7 +205,7 @@ Examples:
 			// collides. Empty writer id keeps today's exact layout. Fold once here so
 			// every downstream use of prefix (access preflight, resume, config, the
 			// printed paths) is writer-scoped.
-			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
+			resolvedWriterID, err := pipeline.ResolveWriterID(writerID, cmd.Flags().Changed("writer-id"))
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1331
 			}

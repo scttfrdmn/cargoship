@@ -71,7 +71,7 @@ Example:
 				return fleetURLUsage("S3 URL", err)
 			}
 			// #1651: usage errors (exit 2); they exited 1.
-			id, err := pipeline.ResolveWriterID(writerID)
+			id, err := pipeline.ResolveWriterID(writerID, cmd.Flags().Changed("writer-id"))
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
 			}

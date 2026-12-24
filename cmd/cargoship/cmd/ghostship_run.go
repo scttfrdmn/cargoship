@@ -356,7 +356,7 @@ Examples:
 				if perr != nil {
 					return fleetURLUsage("--config-url", perr)
 				}
-				writerID, err = pipeline.ResolveWriterID(flagWriterID)
+				writerID, err = pipeline.ResolveWriterID(flagWriterID, cmd.Flags().Changed("writer-id"))
 				if err != nil {
 					return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
 				}
@@ -545,7 +545,7 @@ Examples:
 				if perr != nil {
 					return fleetURLUsage("S3 URL", perr) // #1309
 				}
-				writerID, err = pipeline.ResolveWriterID(flagWriterID)
+				writerID, err = pipeline.ResolveWriterID(flagWriterID, cmd.Flags().Changed("writer-id"))
 				if err != nil {
 					return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
 				}
@@ -1318,7 +1318,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 	switch {
 	case flagWriterID != "":
 		from = "--writer-id"
-		writerID, err = pipeline.ResolveWriterID(flagWriterID)
+		writerID, err = pipeline.ResolveWriterID(flagWriterID, true)
 	case cfg.WriterID != "":
 		from = "the config's writer_id"
 		writerID, err = pipeline.SanitizeWriterID(cfg.WriterID)
@@ -1327,7 +1327,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 		writerID, err = pipeline.SanitizeWriterID(cfg.ID)
 	default:
 		from = "CARGOSHIP_WRITER_ID"
-		writerID, err = pipeline.ResolveWriterID("") // env, else ""
+		writerID, err = pipeline.ResolveWriterID("", false) // env, else ""
 	}
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("%w: invalid %s: %w", ErrUsage, from, err)

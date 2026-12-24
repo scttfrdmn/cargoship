@@ -223,7 +223,7 @@ version instead.
 			// prefix so a fleet sharing one bucket never collides. Empty = today's
 			// layout. Folding here makes the whole sync — previous-manifest lookup,
 			// display, upload — writer-scoped, so a writer only ever extends its own chain.
-			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
+			resolvedWriterID, err := pipeline.ResolveWriterID(writerID, cmd.Flags().Changed("writer-id"))
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1331
 			}
