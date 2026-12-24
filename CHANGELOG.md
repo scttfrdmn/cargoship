@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-24
+
 The fixes from audit 7 (#2606) and docs review 7 (#2607). `dataset prune`, `balance` and `delete`
 judge the version chains they act on as a read does (#2614, #2641, #2653), and remove only what is
 the upload's own: another upload's objects are never deleted, and an object in no upload's root
