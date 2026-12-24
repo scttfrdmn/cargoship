@@ -1542,6 +1542,31 @@ cargoship budget reconcile project1 --apply
 cargoship budget reconcile --json
 ```
 
+::: warning Known limits
+Each of these errs high, booking more than is stored or a deletion that didn't
+happen, never low. All three concern an upload under a prefix with an interior
+`//`, which reconcile lists at both spellings: as typed (`x//y`) and
+[cleaned](/reference/glossary#cleaned-prefix) (`x/y`). Each is still open:
+
+- Where a `balance` stored chunks in the upload's root at `x/y`, the files that
+  `x//y`'s listing counts are counted at `x/y` too, once per run, until one of
+  the entries closes
+  ([#2772](https://github.com/scttfrdmn/cargoship/issues/2772)).
+- Where `x//y`'s entry booked an object beside `files/` in the upload's root at
+  `x/y`, and `x/y`'s listing measures that object too, the run cuts `x//y`'s
+  entry by it. The cut is booked as a deletion, with any early-deletion charge,
+  for an object that is still stored and still counted at `x/y`
+  ([#2768](https://github.com/scttfrdmn/cargoship/issues/2768)).
+- Where the upload's entry is placed at `x/y` and a run leaves `x/y`'s listing
+  whole, `--apply` can grow an entry at `x//y` for the upload's files, or
+  `--apply --adopt` open one, while `x/y`'s entry still counts them. A later
+  run then moves the files to the entry at `x//y`, whose minimum storage
+  duration in an IA class starts again from when it was grown or adopted
+  ([#2860](https://github.com/scttfrdmn/cargoship/issues/2860)).
+
+Run without `--apply` first, and read what it would change at both spellings.
+:::
+
 It lists `<prefix>/uploads/` under the location of each open entry, and sums
 each upload's data objects by storage class. An upload stored inside another
 upload's root, at `<prefix>/uploads/<A>/nested` say, whose open entry records

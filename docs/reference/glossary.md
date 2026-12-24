@@ -106,6 +106,18 @@ term that is storage inside a [minimum storage duration](#minimum-storage-durati
 Deleting the data wouldn't save it, since S3 bills the rest of the minimum
 anyway. See [the budget gate](/guides/cost/budgets#the-budget-gate).
 
+<a id="compaction"></a>**Compaction, compacted version** — The manifest
+`dataset prune` writes for a [version](#version) it keeps whose parent it
+removes: the version merged with the versions it builds on, so it stands alone.
+Each merged file stays in the chunk of the upload that stored it, so a
+compacted version names its pruned ancestors' objects in their
+[upload roots](#upload-root), which hold no manifest. Prune first backs the
+version's manifest up to `manifest.json.gz.pre-compact.bak` beside it, and
+records on that backup when its check finds the compaction good. Since v0.55.0
+a compaction also records itself in the manifest's `compaction` field
+([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)). See
+[datasets and versions](/guides/inspecting#datasets-and-versions).
+
 <a id="contract-pricing"></a>**Contract pricing** — Your negotiated AWS prices,
 set under `cost_control.pricing`: [discounts](#discount),
 [price overrides](#price-override) and an [egress waiver](#egress-waiver-gdew).
@@ -211,6 +223,14 @@ backup cycle, `writers/<id>/status.json`: its host, release, config version,
 health, sources and last error. `fleet status` and `fleet monitor` read it. See
 [monitoring](/enterprise/ghost-ship#monitoring).
 
+<a id="held-as-booked"></a>**Held as booked (`manifest_only`)** — `budget
+reconcile`'s code for an upload it can't measure on a run. Its entries are left
+as booked, neither cut nor closed, and a warning and the reason say why. For
+example, a direct upload before v0.31.0 stored its files outside its
+[upload root](#upload-root), or S3 denies the run a listing of a root the
+upload may be in. Such an upload is reconciled once the run can measure it. See
+[reconciling the ledger with S3](/guides/cost/budgets#reconciling-the-ledger-with-s3).
+
 <a id="held-rooted"></a>**Held rooted** — An upload whose manifest records a
 prefix that starts with `/`, such as `/p`, while objects of it are under
 `/p/uploads/<id>/` (or the listing there fails). A release before v0.44.0
@@ -310,6 +330,16 @@ uploaded from another directory makes. Since v0.52.0 `restore` refuses it, and
 `--allow-mixed-roots` restores it anyway
 ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)).
 
+<a id="nested-upload"></a>**Nested upload** — An upload stored inside another
+upload's [root](#upload-root), as one to `<prefix>/uploads/<A>/sub` is. Since
+v0.55.0 `budget reconcile` counts it in its own entry, when that entry records
+its location and the run lists it, and leaves it out of A's
+([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)). The record of a
+`delete`, `dataset prune`, `scuttle` or `balance --execute` books its objects
+to it too ([#2687](https://github.com/scttfrdmn/cargoship/issues/2687)). Run
+`budget reconcile` as a dry run before its first `--apply` where you have one
+([#2729](https://github.com/scttfrdmn/cargoship/issues/2729)).
+
 <a id="net"></a>**Net** — A price or cost after your
 [contract pricing](#contract-pricing). Budgets are enforced on net. Without
 contract pricing, net equals [list](#list-price); the **savings** are list less
@@ -336,6 +366,19 @@ billed, and no restore reads them. Since v0.51.0 `cargoship delete` removes them
 by the upload's URL, keeping any object another upload names. Unfinished
 multipart uploads are a different leftover: see
 [orphaned multipart uploads](/reference/recovery#orphaned-s3-multipart-uploads).
+
+<a id="outside-object"></a>**Outside object, in no upload root** — An object a
+manifest names whose key is in no [upload root](#upload-root), in any spelling
+of the prefix and at any depth under it: its key has no `uploads/<segment>/` in
+it. A direct upload before v0.31.0 stored its files so, at `<prefix>/<path>`,
+and a manifest planted under the prefix can name any object of the bucket.
+Since v0.55.0 `delete` and `dataset prune` refuse to delete one, and
+`lifecycle tag-existing` keeps it untagged, until `--allow-outside-objects`.
+Pass it once you have checked who wrote the manifests
+([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted);
+[#2653](https://github.com/scttfrdmn/cargoship/issues/2653),
+[#2662](https://github.com/scttfrdmn/cargoship/issues/2662),
+[#2770](https://github.com/scttfrdmn/cargoship/issues/2770)).
 
 <a id="parent-snapshot"></a>**Parent snapshot** — What an `--incremental` upload
 saves, beside its local resume state (`<upload-id>.parent`), of the version it
@@ -498,12 +541,22 @@ before its manifest, so such an object shows nothing of how the version was
 stored, and is never taken as evidence of its key. Plain `verify` reports it,
 and below an encrypted version it leaves that version [unchecked](#unchecked).
 
+<a id="terminal-safe-output"></a>**Terminal-safe output** — Since v0.55.0, what
+the CLI prints, its log and the error a command exits with escape the
+characters a terminal acts on: control characters, C1 controls and bidi
+overrides. That holds on stderr always, and on stdout when it is a terminal,
+`--json` included. Piped or redirected stdout is unchanged. So a key or file
+name planted under the prefix can't act on your terminal
+([#2815](https://github.com/scttfrdmn/cargoship/issues/2815)).
+
 **Transporter** — The component that sends chunks to S3 (`--transporter basic`,
 the default, `optimized`, or `none`).
 
 <a id="trusted-key"></a>**Trusted key** — A KMS key a read or a writer is told to
 accept as a [seal key](#seal-key) of its dataset: with `--trust-manifest-key` (a
-key ARN or key ID, not an alias), or, for a fleet agent, in its signed config's
+key ARN or key ID, not an alias; on `dataset prune`, where it is a
+[vouch](#vouch) for a change of key, it also takes an alias exactly as a
+manifest records it, or `none`), or, for a fleet agent, in its signed config's
 `trust_manifest_keys`. A writer's own `--kms-key-id` counts as trusted. A
 [change of key](#change-of-key) is trusted only when both keys are
 ([#2363](https://github.com/scttfrdmn/cargoship/issues/2363), [#2415](https://github.com/scttfrdmn/cargoship/issues/2415), [#2416](https://github.com/scttfrdmn/cargoship/issues/2416)).
@@ -538,12 +591,36 @@ S3, under `…/uploads/<upload-id>/`: the UTC date and 16 random hex digits, e.g
 `20260721-a1b2c3d4`). You pass it, usually inside the `s3://…/uploads/<id>` URL
 that `upload` prints, to inspection and restore commands.
 
+<a id="upload-root"></a>**Upload root** — An upload's own `<prefix>/uploads/<id>/`,
+where CargoShip has stored every object of an upload since v0.31.0: its
+manifests, its chunks and its `files/`. A version `dataset prune`
+[compacted](#compaction) names its pruned ancestors' objects in their roots.
+Since v0.55.0 `delete`, `dataset prune` and `lifecycle tag-existing` take only
+the objects they can show are in the naming upload's roots, and never another
+upload's ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653),
+[#2662](https://github.com/scttfrdmn/cargoship/issues/2662),
+[#2770](https://github.com/scttfrdmn/cargoship/issues/2770)). See also
+[rooted root](#rooted-root) and [outside object](#outside-object).
+
 <a id="version"></a>**Version** — One upload within a [dataset](#dataset), with a 1-based ordinal.
 `restore --dataset-id ID` with `--version N` or `--as-of YYYY-MM-DD` selects one.
 
 <a id="volume-quota"></a>**Volume quota** — A project's, or the
 [global ceiling](#global-ceiling)'s, maximum recorded volume in GB, measured
 before compression. Contrast with [cost budget](#cost-budget).
+
+<a id="vouch"></a>**Vouch** — To tell a command, for one run, that something it
+can't show is genuine. Since v0.55.0 `dataset prune` takes `--trust-manifest-key`
+or `--kms-key-id` as a vouch for a [change of key](#change-of-key) the versions
+it keeps don't show
+([#2657](https://github.com/scttfrdmn/cargoship/issues/2657),
+[#2752](https://github.com/scttfrdmn/cargoship/issues/2752)), and `delete`,
+`dataset prune` and `lifecycle tag-existing` take `--allow-outside-objects` as
+one for [outside objects](#outside-object). A vouch changes nothing the run
+stores, and the next run judges again. Vouch only for what you did: the refusal
+names the version's upload ID, so check with `dataset versions`, or your sync's
+log, that your own sync wrote it. See
+[Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle).
 
 <a id="writer"></a>**Writer** — An identity that writes into a shared bucket under its own
 `writers/<id>/` key segment, set with `--writer-id` (or a fleet config's
