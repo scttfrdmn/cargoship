@@ -272,9 +272,10 @@ func (m *Manager) ReadConfig(configPath string) error {
 // as yes or off, to the boolean decodeBool reads it as (#2616). The commands
 // read and enforce security.require_encryption: yes, and the struct decode
 // refused it, so config --validate, --show and --edit failed on a file every
-// other command took.
+// other command took. #2889: and the magika booleans, which the upload
+// commands read so too (ReadMagika).
 func (m *Manager) readBoolsAsTheCommands() {
-	for _, key := range []string{requireEncryptionKey, sseEncryptionKey} {
+	for _, key := range append([]string{requireEncryptionKey, sseEncryptionKey}, magikaBoolKeys...) {
 		s, ok := m.viper.Get(key).(string)
 		if !ok {
 			continue
