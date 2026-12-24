@@ -3963,20 +3963,35 @@ func newDatasetDiffCmd() *cobra.Command {
 					"from":       fromM.UploadID, "from_version": fromM.VersionOrdinal,
 					"to": toM.UploadID, "to_version": toM.VersionOrdinal,
 					"added": d.Added, "removed": d.Removed, "modified": d.Modified, "unchanged": d.Unchanged,
+					"modified_unverified": d.Unverified, // #2887: of modified, those no checksum compares
 				})
 			}
 			out := cmd.OutOrStdout()
 			_, _ = fmt.Fprintf(out, "Dataset %s: v%d → v%d\n", datasetID, fromM.VersionOrdinal, toM.VersionOrdinal)
-			_, _ = fmt.Fprintf(out, "  +%d added  -%d removed  ~%d modified  =%d unchanged\n",
-				len(d.Added), len(d.Removed), len(d.Modified), d.Unchanged)
+			unverified := ""
+			if n := len(d.Unverified); n > 0 {
+				unverified = fmt.Sprintf(" (%d unverified)", n)
+			}
+			_, _ = fmt.Fprintf(out, "  +%d added  -%d removed  ~%d modified%s  =%d unchanged\n",
+				len(d.Added), len(d.Removed), len(d.Modified), unverified, d.Unchanged)
 			for _, p := range d.Added {
 				_, _ = fmt.Fprintf(out, "  + %s\n", p)
 			}
 			for _, p := range d.Removed {
 				_, _ = fmt.Fprintf(out, "  - %s\n", p)
 			}
+			// #2887: stored again at the same size, where a version records
+			// no checksum, so its bytes may be the same.
+			unverifiedPaths := make(map[string]bool, len(d.Unverified))
+			for _, p := range d.Unverified {
+				unverifiedPaths[p] = true
+			}
 			for _, p := range d.Modified {
-				_, _ = fmt.Fprintf(out, "  ~ %s\n", p)
+				note := ""
+				if unverifiedPaths[p] {
+					note = " (unverified: stored again at the same size, and a version records no checksum to compare)"
+				}
+				_, _ = fmt.Fprintf(out, "  ~ %s%s\n", p, note)
 			}
 			return nil
 		},
