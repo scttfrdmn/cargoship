@@ -72,7 +72,7 @@ func TestIsRestoreTempName(t *testing.T) {
 		{"cargoship-restore-0123456789abcdef01234567.tmp", false}, // no leading dot
 		{"x.cargoship-restore-0123456789abcdef01234567.tmp", false},
 		{".cargoship-restore-member", false},
-		{".cargoship-restore-probe-0123456789abcdef01234567.tmp", false},
+		{".cargoship-restore-probe-0123456789abcdef01234567.tmp", true}, // the short-name probe's (#2888)
 		{".cargoship-restore-.tmp", false},
 		{"sub/.cargoship-restore-0123456789abcdef01234567.tmp", false}, // a base name only
 		{"", false},

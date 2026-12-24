@@ -19,7 +19,7 @@ current release; where earlier releases differ, the page says so.
 | Extended attributes, ACLs, file flags, macOS resource forks and Finder metadata | **No** | Not read. |
 | Sparse files | **At full size** | Holes are read as zeros, stored, and written back as zeros, so a restored sparse file takes its full size on disk. |
 | FIFOs, sockets, device nodes | **No** | Not scanned; a warning names each one. |
-| A stopped restore's temporary files | **No** | Since v0.55.0, a regular file named exactly `.cargoship-restore-`, 24 lower-case hex digits, `.tmp`, the name a restore or download writes each file under before it renames it into place, is not scanned ([#2660](https://github.com/scttfrdmn/cargoship/issues/2660)). A warning names each one, and `--json` counts them in `skipped.restore_temp_files`. Rename a file of yours with such a name to back it up. See [A stopped restore's temporary files](#a-stopped-restore-s-temporary-files). |
+| A stopped restore's temporary files | **No** | Since v0.55.0, a regular file named exactly `.cargoship-restore-`, 24 lower-case hex digits, `.tmp`, the name a restore or download writes each file under before it renames it into place, is not scanned ([#2660](https://github.com/scttfrdmn/cargoship/issues/2660)). Since v0.56.0 neither are the exact names of the empty probe files a restore makes in its destination ([#2888](https://github.com/scttfrdmn/cargoship/issues/2888)). A warning names each one, and `--json` counts them in `skipped.restore_temp_files`. Rename a file of yours with such a name to back it up. See [A stopped restore's temporary files](#a-stopped-restore-s-temporary-files). |
 | Files deleted while the scan runs | **No** | Not scanned: the scan doesn't find them, so the manifest doesn't record them, and the exit code doesn't change. |
 | Files that vanish, are replaced or change while the upload reads them | **Left out, and the upload exits 1** | Since v0.53.0 the upload stores and records every other file and writes its manifest, which doesn't list them. It names each on stderr and in `--json`'s `skipped_files`, and exits 1; the next run stores them as they are then. A sync or fleet cycle's heartbeat shows a warning, not a failure. More than half the files left out (sync's `--max-delete-percent`) still fails the upload. See [Files that change during the upload](#files-that-change-during-the-upload). |
 | Files that can't be read | **The upload fails** | For example, permission denied. It exits 1 and writes no final manifest. |
@@ -214,6 +214,25 @@ no leading dot is any file's and is backed up, as is a directory of that name
 and what is in it. No flag turns the rule off. A file of yours with such a name
 is backed up once you rename it, and only a file of that exact name is left out.
 
+A restore also makes an empty probe file in its destination to learn what the
+file system does with names, and removes it once it has looked. Its name has
+one of three forms:
+
+- `.cargoship-case-probe-`, 12 lower-case hex digits, `-Aa` (does it ignore case?);
+- `.cargoship-norm-probe-`, 12 lower-case hex digits, `-é` (does it ignore
+  Unicode normalization?). The `é` is either the decomposed form the probe
+  makes (`e` and U+0301), or the composed U+00E9 that a file system storing
+  names composed gives back;
+- on Windows, `.cargoship-restore-probe-`, 24 lower-case hex digits, `.tmp`
+  (does it make 8.3 short names?).
+
+A restore stopped between making one and removing it leaves the probe there.
+Before v0.56.0 an `upload` or `sync` of that directory stored it as a source
+file without a word ([#2888](https://github.com/scttfrdmn/cargoship/issues/2888)).
+Since v0.56.0 these exact names are left out as the temporary files are, by
+the same rule and with the same warning. A probe counts in
+`skipped.restore_temp_files` and in the refusal below.
+
 A source that holds nothing but such files, alone or with links and special
 files, is refused as a source of links is: `upload`, `sync` and a fleet cycle
 fail with `nothing to upload: N temporary files of a stopped restore or download
@@ -224,7 +243,8 @@ such files has no changes, exit 0, as for a new link.
 
 A version an earlier release stored may hold such a file. A `sync
 --track-deletes` after v0.55.0 records it deleted, as it records a file an
-exclude pattern now matches. Without `--track-deletes` the dataset keeps it.
+exclude pattern now matches, and after v0.56.0 so for a probe. Without
+`--track-deletes` the dataset keeps it.
 A restore of a version that holds one writes it back under that name. Unless it
 is a file of yours, delete it once no restore or download into that directory is
 running.
