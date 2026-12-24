@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // printMode is how runAsMain wires a command's output.
@@ -132,16 +134,78 @@ func TestDirectPrints_AreTheSameBytesForOrdinaryText(t *testing.T) {
 }
 
 // sameEachRun is out without what differs from one run of a command to the
-// next whatever it prints through: cost estimate --json's estimated_at, the
-// time of the run, and the order of cost pricing's rows, a map's.
+// next whatever it prints through: each time of the run in it (runTimes),
+// and the order of cost pricing's rows, a map's.
 func sameEachRun(out string) string {
-	out = estimatedAt.ReplaceAllString(out, `"estimated_at": "<time>"`)
+	for _, m := range runTimes {
+		out = m.re.ReplaceAllString(out, m.with)
+	}
 	lines := strings.Split(out, "\n")
 	slices.Sort(lines)
 	return strings.Join(lines, "\n")
 }
 
-var estimatedAt = regexp.MustCompile(`"estimated_at": "[^"]*"`)
+// runTimes are the times of the run the commands here print, which two runs
+// a second, a minute or a day apart print differently (#2869). Only the
+// digits are masked: the zone after a time, and a date that isn't the run's,
+// as the built-in pricing table's "verified 2026-12-03", are compared.
+var runTimes = []struct {
+	re   *regexp.Regexp
+	with string
+}{
+	// A date and a time to the second, and any fraction: estimate's
+	// Calculated (2006-01-02 15:04:05 MST), cost pricing's Last Updated
+	// (RFC 3339), context show's Last Used, and cost estimate --json's
+	// estimated_at (RFC 3339 with nanoseconds).
+	{regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?`), "<time>"},
+	// The log's time (time.Kitchen) at the start of each of its lines.
+	{regexp.MustCompile(`(?m)^\d{1,2}:\d{2}(AM|PM) `), "<time> "},
+	// The built-in pricing table's age, in whole days, from time.Now.
+	{regexp.MustCompile(`\b\d+ days old\b`), "<n> days old"},
+}
+
+// TestSameEachRun_MasksOnlyTheTimeOfTheRun pins #2869: two runs of a command
+// a second, a minute or a day apart print the time of the run differently,
+// so TestDirectPrints_AreTheSameBytesForOrdinaryText failed whenever its runs
+// straddled a boundary, as a slow runner's do. Here the two runs are 2 ms
+// apart, across midnight UTC, which crosses all three, and each line is
+// printed as the command prints it. sameEachRun makes each pair the same,
+// and still tells apart what isn't the time of the run: the zone after it,
+// and the pricing table's own date.
+func TestSameEachRun_MasksOnlyTheTimeOfTheRun(t *testing.T) {
+	before := time.Date(2026, 12, 23, 23, 59, 59, 999_000_000, time.UTC)
+	after := before.Add(2 * time.Millisecond)
+	lines := map[string]func(at time.Time) string{
+		"estimate's Calculated": func(at time.Time) string {
+			return "   Calculated: " + at.Format("2006-01-02 15:04:05 MST")
+		},
+		"cost pricing's Last Updated": func(at time.Time) string {
+			return "   Last Updated:     " + at.Format(time.RFC3339)
+		},
+		"context show's Last Used": func(at time.Time) string {
+			return "  Last Used:   " + at.Format("2006-01-02 15:04:05")
+		},
+		"cost estimate --json's estimated_at": func(at time.Time) string {
+			return `  "estimated_at": "` + at.Format(time.RFC3339Nano) + `",`
+		},
+		"the log's time": func(at time.Time) string {
+			return at.Format(time.Kitchen) + " INFO cargoship : First run detected, creating default context"
+		},
+		"the pricing table's age": func(at time.Time) string {
+			return fmt.Sprintf("   Prices: CargoShip's built-in table (verified %s, %d days old)",
+				pricingfallback.VerifiedOn, pricingfallback.AgeDays(at))
+		},
+	}
+	for name, line := range lines {
+		a, b := line(before), line(after)
+		require.NotEqual(t, a, b, "%s: the two runs print it differently", name)
+		assert.Equal(t, sameEachRun(a), sameEachRun(b), "%s: %q and %q", name, a, b)
+	}
+	assert.NotEqual(t, sameEachRun("   Calculated: 2026-12-23 23:59:59 PST"),
+		sameEachRun("   Calculated: 2026-12-23 23:59:59 UTC"), "the zone is compared")
+	assert.NotEqual(t, sameEachRun("(verified 2026-12-03, 20 days old)"),
+		sameEachRun("(verified 2026-12-04, 20 days old)"), "a date that isn't the run's is compared")
+}
 
 // TestDirectPrints_AreTerminalSafe is the other side of
 // TestDirectPrints_AreTheSameBytesForOrdinaryText: a name that could act on
