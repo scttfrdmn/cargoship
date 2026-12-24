@@ -869,7 +869,7 @@ func editConfig() error {
 			return fmt.Errorf("no editor found. Set VISUAL or EDITOR environment variable")
 		}
 		// #nosec G204 -- one of fallbackEditors, a fixed name found on PATH
-		cmd = exec.Command(editor, edit.Path)
+		cmd = exec.Command(editor, edit.Path) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- one of fallbackEditors, a fixed name found on PATH
 	}
 
 	termsafe.Printf("Opening %s with %s...\n", edit.Path, editor)
