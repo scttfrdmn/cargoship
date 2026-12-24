@@ -256,7 +256,13 @@ one that isn't valid is a ⚠️ warning (before v0.55.0, an error, exit `1`). T
 is the ⚠️ check lines above it plus each key listed as set and not read. Before
 v0.52.0 it left those keys out, so a file whose keys were all unread could report
 `Warnings: 0` under the list of them, and it ticked ✅ beside defaults nothing reads
-([#1630](https://github.com/scttfrdmn/cargoship/issues/1630)).
+([#1630](https://github.com/scttfrdmn/cargoship/issues/1630)). Each config file
+the search found and didn't read is a counted warning too, named with why: a
+`./.cargoship.yaml` it skipped, or one in another format. When it skipped the
+file it would have read, the report ends with that, not "Configuration is
+valid!", and exits `0`, as the commands run without the file. In v0.55.0 it
+said `Warnings: 0` and that the configuration is valid
+([#2897](https://github.com/scttfrdmn/cargoship/issues/2897)).
 
 `config` takes one mode at a time: `--generate`, `--validate` (or
 `--validate-detailed`), `--show` or `--edit`. Since v0.53.0 two of them are a

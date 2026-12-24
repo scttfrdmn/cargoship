@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -297,6 +298,35 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// Track validation errors and warnings
 	var errors []string
 	var warnings []string
+
+	// #2897: each config file the search found and didn't read is a counted
+	// warning, named with why. A ./.cargoship.yaml it skipped (#2709) was
+	// said of on stderr alone, and the report said "Warnings: 0" and that the
+	// configuration is valid, though nothing checked the file and none of its
+	// settings apply. The search above found these, so it can't fail here.
+	search, _ := config.LoadConfigSearch(configFile)
+	var skipped []string
+	termsafe.Println("Config File:")
+	for _, p := range search.PassedOver {
+		warnings = append(warnings, p.Warning)
+		if p.Skipped {
+			skipped = append(skipped, p.Path)
+			termsafe.Printf("  ⚠️  Skipped: %s (none of its settings apply)\n", p.Path)
+		} else {
+			termsafe.Printf("  ⚠️  Ignored: %s (none of its settings apply)\n", p.Path)
+		}
+	}
+	read := ""
+	if search.File != nil {
+		read = search.File.Path
+		if abs, err := filepath.Abs(read); err == nil {
+			read = abs
+		}
+		termsafe.Printf("  ℹ️  Read: %s\n", read)
+	} else {
+		termsafe.Println("  ℹ️  None read (the commands use their defaults)")
+	}
+	termsafe.Println()
 
 	// The values shown of keys no command reads. #2616: a value that can't be
 	// decoded keeps its default and is a warning; the keys the commands read
@@ -623,7 +653,24 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		return fmt.Errorf("configuration validation failed with %d error(s)", len(errors))
 	}
 
-	termsafe.Println("✅ Configuration is valid!")
+	// #2897: not "valid" when the file the search would have read was
+	// skipped: nothing checked it. The commands run without it, so this is
+	// a warning, exit 0, not a refusal.
+	switch {
+	case len(skipped) > 0:
+		was, it, its, warning := "was", "it", "its", "warning"
+		if len(skipped) > 1 {
+			was, it, its, warning = "were", "they", "their", "warnings"
+		}
+		in := "no config file is read in its place, so the commands use their defaults"
+		if read != "" {
+			in = "the checks above are of " + read + ", read in its place"
+		}
+		termsafe.Printf("⚠️  %s %s skipped, so %s %s not checked and none of %s settings apply (see the %s above); %s\n",
+			strings.Join(skipped, " and "), was, it, was, its, warning, in)
+	default:
+		termsafe.Println("✅ Configuration is valid!")
+	}
 	if Verbose {
 		slog.Info("Configuration validation completed successfully",
 			"errors", len(errors),
