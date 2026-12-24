@@ -295,6 +295,15 @@ Examples:
 				}
 			}
 
+			// #2894: --force-restart skips the resume detection, so --resume
+			// beside it was dropped: a new upload started, and the interrupted
+			// one's chunks and state stayed, billed, without a word. Their
+			// values, not Changed(): an explicit =false asks for nothing (#2708).
+			if forceRestart && resumeFlag {
+				return fmt.Errorf("%w: --force-restart and --resume ask for opposite things: --force-restart starts a new upload "+
+					"and leaves an interrupted one as it is, and --resume continues the interrupted one; give one", ErrUsage)
+			}
+
 			// #1002: --incremental without a predecessor ran a full upload
 			// labelled incremental, with no parent to chain to.
 			if incrementalMode && prevManifest == "" {
@@ -2070,7 +2079,7 @@ Examples:
 		"and a resume takes a stored file as unchanged on its size and modification time alone)")
 
 	// Issue #119: Resume configuration
-	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "Ignore saved state and start fresh upload (bypasses resume detection)")
+	cmd.Flags().BoolVar(&forceRestart, "force-restart", false, "Ignore saved state and start fresh upload (bypasses resume detection; not with --resume)")
 	cmd.Flags().BoolVar(&resumeFlag, "resume", false, "Resume an interrupted upload of this source→destination without prompting (skips already-uploaded chunks)")
 
 	// Issue #168: Skip confirmation prompts (for automation)
