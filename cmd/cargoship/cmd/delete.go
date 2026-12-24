@@ -73,7 +73,8 @@ The delete command removes an entire upload from S3:
    versions it merged, which hold no manifest now)
 5. Deletes every other object under the upload's own uploads/<id>/ that the
    manifest doesn't name (a partial manifest, chunks of an interrupted run),
-   except one another upload's manifest names: that is kept, and reported
+   except one another upload's manifest names, or one another upload stored
+   inside it holds (below): that is kept, and reported
 6. Deletes the manifest file
 7. Shows summary of deleted objects and the space freed
 
@@ -115,7 +116,8 @@ An interrupted upload whose partial manifest can't be read (it is corrupt, or
 under a KMS key you can't use) is refused, since that manifest says what the
 upload stored. If the upload is abandoned, --allow-unreadable deletes it
 anyway: every object under its uploads/<id>/, the partial manifest last,
-except one another upload's manifest names. Delete takes only the objects
+except one another upload's manifest names, or one another upload stored
+inside it holds (below). Delete takes only the objects
 there from a readable partial manifest too, so nothing is missed. The other
 checks still apply. One whose partial manifest records another upload ID was
 copied or moved here; --allow-relocated deletes only the objects under its
@@ -128,7 +130,27 @@ A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
 uploads/<id>/. Delete finds them by
 listing that prefix, and refuses while anything there was written in the
-last 15 minutes.
+last 15 minutes. It keeps what another upload stored inside it holds (below).
+
+An upload stored inside this one's root, at a prefix such as
+PREFIX/uploads/<id>/inner, has its own root there,
+PREFIX/uploads/<id>/inner/uploads/<other>/: an upload root inside this
+upload's. Delete never deletes, whatever the flags, an object in such a root
+that holds an object named like an upload's manifest (a name that starts
+with manifest. and has json among its dot-separated parts, as
+manifest.json.gz has), whether this upload's manifest names it or not, nor
+one this upload's manifest doesn't name in any such root, which may be an
+upload's that hasn't saved its first manifest yet; nor does it abort a stale
+multipart upload in one. It reads the manifest of each upload stored so, and keeps any
+object that manifest names too, as a direct upload before v0.31.0 stored its
+files outside its root. It lists what it keeps as Not deleted, with each
+root, and the multipart uploads as Not aborted. A manifest there it can't read
+refuses the delete, in a dry run too (exit 1), unless --allow-unreadable,
+which deletes the rest and keeps the objects in that root. A file of this
+upload's own named like a manifest, such as a web app's manifest.json in a
+directory named uploads, is kept with the files beside it, and refuses
+nothing: remove them by hand once checked. A release before v0.56.0 deleted
+such an upload whole (https://github.com/scttfrdmn/cargoship/issues/2877).
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
@@ -351,7 +373,8 @@ Examples:
 					interrupted = &st
 					if st.unreadable != nil { // #1714
 						termsafe.Printf("   No final manifest: upload %s was interrupted, and its partial manifest can't be read (%v); "+
-							"--allow-unreadable is set, so every object under its uploads/%s/ is deleted\n", uploadID, st.unreadable, uploadID)
+							"--allow-unreadable is set, so every object under its uploads/%s/ is deleted, but for another upload's "+
+							"stored inside it (#2877)\n", uploadID, st.unreadable, uploadID)
 						// #2511 review, N4: nor does it say whether it
 						// records "/p", so the rooted root isn't looked at.
 						// #2545: nor whether it was one to s3://b//p/.
@@ -438,6 +461,10 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("unable to check the multipart uploads of upload %s, so nothing was deleted: %w", uploadID, err)
 			}
+			// #2877: nor one in an upload root inside its own, which may be
+			// the run of an upload stored there.
+			mpuOwn := slices.Concat(uploadRoots(prefix, uploadID), mpuRooted)
+			keptNestedOpen := keepNestedOpen(open, mpuOwn)
 
 			// #1023: a copy or a move of an upload records the prefix it was
 			// written under, not the one it was just read from. Its keys are
@@ -729,8 +756,22 @@ Examples:
 			// manifest, unless another upload names one (#1021): that object
 			// is its data, and is kept.
 			// #2141: and under /p/uploads/<id>/, for an upload held rooted.
-			unlisted, kept, keptBy := splitNamedByOthers(unlistedObjectsIn(listed, rooted.sweepRoots(prefix, uploadID), keysToDelete),
-				guard.all, prefix, uploadID)
+			// #2877: but for another upload's stored inside them, in an
+			// upload root there, and what its manifest names, which are
+			// kept, and named, whatever the flags (nestedUploads). The guard
+			// read only the manifests directly under the prefix's uploads/,
+			// so the sweep took such an upload whole, its manifest too. So
+			// is a data object the manifest names in such a root that holds
+			// a manifest.
+			sweepRoots := rooted.sweepRoots(prefix, uploadID)
+			swept := unlistedObjectsIn(listed, sweepRoots, keysToDelete)
+			nested := judgeNested(ctx, s3Client, kmsClient, bucket, sweepRoots, listed, keysToDelete,
+				slices.Concat(dataKeys, swept))
+			dataKeys = nested.leave(dataKeys)
+			for _, k := range nested.keptKeys() {
+				delete(present, k) // not this upload's to count or delete
+			}
+			unlisted, kept, keptBy := splitNamedByOthers(nested.leave(swept), guard.all, prefix, uploadID)
 			// #2472 review, N2: and the objects under the root path.Join
 			// cleaned the prefix to that the manifest doesn't name, which
 			// are kept, are named.
@@ -811,7 +852,7 @@ Examples:
 				// No manifest says what the objects hold.
 			case unreadablePartial:
 				termsafe.Printf("   Partial manifest: can't be read, so what the upload holds isn't known: every object under "+
-					"uploads/%s/ is deleted\n", uploadID)
+					"uploads/%s/ is deleted, but for another upload's stored inside it (#2877)\n", uploadID)
 			case m.IsDirectUpload():
 				termsafe.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
 				// #1310: no compressed size, shards or chunks to report.
@@ -854,7 +895,9 @@ Examples:
 					"aborted with it (S3 bills their parts until they are)\n", n, mpus.where(mpuKeys(open.stale)), orphanQuietPeriod)
 			}
 			printKeptOpen(termsafe.Stdout(), bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
+			printKeptNestedOpen(termsafe.Stdout(), bucket, mpuOwn, keptNestedOpen) // #2877
 			printKept(uploadID, kept, keptBy)
+			nested.print(termsafe.Stdout(), bucket) // #2877
 			printKeptAt(termsafe.Stdout(), bucket, leftRoot, keptLeft, keptLeftBy)
 			printDeleteKeptRooted(termsafe.Stdout(), bucket, keptRooted, cont.rootOf) // #2781
 			printCleanedCopies(termsafe.Stdout(), bucket, copies, dataKeys, printKeptMergedFiles(termsafe.Stdout(), bucket, prefix,
@@ -915,6 +958,10 @@ Examples:
 					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
+				if err := nested.refusal(bucket, uploadID, allowUnreadable); err != nil { // #2877
+					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					refused = true
+				}
 				if refused {
 					return ErrSilent
 				}
@@ -944,6 +991,9 @@ Examples:
 				return err
 			}
 			if err := misbalanced.refusal("delete", misbalancedWhy); err != nil { // #1940
+				return err
+			}
+			if err := nested.refusal(bucket, uploadID, allowUnreadable); err != nil { // #2877
 				return err
 			}
 
@@ -1042,6 +1092,7 @@ Examples:
 					keptNow = append(keptNow, kept...)
 				}
 				keptOpen = keptNow
+				keptNestedOpen = keepNestedOpen(now, mpuOwn) // #2877
 				if err := now.refusal(bucket, uploadID); err != nil {
 					return fmt.Errorf("%w (found re-checking just before the delete)", err)
 				}
@@ -1111,6 +1162,15 @@ Examples:
 			}
 			// #1432: an upload written while it waited may name one of the
 			// objects the manifest doesn't; that one is kept too.
+			// #2877: and an object a manifest stored inside its roots names
+			// now, each read again, which is kept.
+			nestedNow := judgeNested(ctx, s3Client, kmsClient, bucket, sweepRoots, listed, keysToDelete,
+				slices.Concat(dataKeys, unlisted))
+			if err := nestedNow.refusal(bucket, uploadID, allowUnreadable); err != nil {
+				return fmt.Errorf("%w (found re-checking just before the delete)", err)
+			}
+			dataKeys, unlisted = nestedNow.leave(dataKeys), nestedNow.leave(unlisted)
+			nested.add(nestedNow)
 			unlisted, keptNow, keptByNow := splitNamedByOthers(unlisted, again.all, prefix, uploadID)
 			kept, keptBy = append(kept, keptNow...), unionIDs(keptBy, keptByNow)
 			// #2572 review, N1: and of the files under the prefix cleaned its
@@ -1244,7 +1304,9 @@ Examples:
 			strays.saidElsewhere(kept, keptLeft, keptPriors, keptRooted).print(termsafe.Stdout(), bucket, prefix)
 			mpus.notListed(termsafe.Stdout())
 			printKeptOpen(termsafe.Stdout(), bucket, slices.Concat(rooted.cleanedRoots(), mpus.cleaned), keptOpen)
+			printKeptNestedOpen(termsafe.Stdout(), bucket, mpuOwn, keptNestedOpen) // #2877
 			printKept(uploadID, kept, keptBy)
+			nested.print(termsafe.Stdout(), bucket) // #2877
 			printKeptAt(termsafe.Stdout(), bucket, leftRoot, keptLeft, keptLeftBy)
 			printDeleteKeptRooted(termsafe.Stdout(), bucket, keptRooted, cont.rootOf) // #2781
 			printCleanedCopies(termsafe.Stdout(), bucket, copies, nil, printKeptMergedFiles(termsafe.Stdout(), bucket, prefix,
@@ -1273,8 +1335,10 @@ Examples:
 			"(the compaction may still be undone, and the undo then chains that version to a manifest that is gone, #2826)")
 	cmd.Flags().BoolVar(&allowUnreadable, "allow-unreadable", false,
 		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); "+
-			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/; "+
-			"for a version whose chain can't be read, judge its manifest by its own data alone")
+			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/ "+
+			"but another upload's stored inside it; for a version whose chain can't be read, judge its manifest by its own "+
+			"data alone; for an upload stored inside this one's root whose manifest can't be read, keep the objects in its "+
+			"root and delete the rest")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #2653
 	addTrustManifestKeyFlag(cmd, &trustKeys)            // #2653
 	cmd.Flags().BoolVar(&allowOutside, "allow-outside-objects", false,

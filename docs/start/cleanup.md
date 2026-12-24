@@ -31,8 +31,24 @@ manifest of that one upload ID, after a confirmation prompt. It also removes
 everything else under that upload's own `uploads/<id>/` that its manifest doesn't
 name, such as a leftover partial manifest or the chunks of an interrupted run.
 The one exception is an object another upload's manifest names: that object is
-the other upload's data, so `delete` keeps it and lists it as `Kept`. `delete`
-is scoped to one upload: it won't touch other uploads in the same bucket. It refuses, before and
+the other upload's data, so `delete` keeps it and lists it as `Kept`.
+
+Since v0.56.0 it also keeps another upload stored inside the upload's root, at
+a prefix such as `archives/uploads/<id>/inner`, whose own root is
+`archives/uploads/<id>/inner/uploads/<other-id>/`
+([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)). It keeps every
+object in such a root that holds an object named like a manifest
+(`manifest.json.gz`, say), every object in any such root that the deleted
+upload's manifest doesn't name, and whatever that inner upload's manifest names.
+It also leaves a stale multipart upload in such a root open. It lists them as
+`Not deleted` and `Not aborted`, with each root. If it can't read that inner
+manifest, it refuses (exit `1`, in a `--dry-run` too) unless `--allow-unreadable`.
+A file of the upload's own in a directory named `uploads` that also holds a
+file named like a manifest, such as a web app's `manifest.json`, is kept with
+the files beside it. Check those, and remove them by hand. Releases before
+v0.56.0 deleted such an inner upload whole and exited `0`.
+
+`delete` is scoped to one upload: it won't touch other uploads in the same bucket. It refuses, before and
 again after the prompt, when something still needs the upload: a newer version of a
 `sync` dataset that chains through it, another upload that reuses its objects, or a
 manifest under the prefix it can't read (so it can't rule out a dependent). Since
