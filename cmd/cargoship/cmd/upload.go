@@ -388,6 +388,11 @@ Examples:
 				return fmt.Errorf("%w: --direct-upload-threshold-mb must be 0 (no automatic direct upload) or more, got %d",
 					ErrUsage, directThresholdMB)
 			}
+			if err := directTuningRefusal(cmd, directTuning{directUpload: directUpload, forceDirect: forceDirectUpload,
+				noDirect: noDirectUpload, encryptManifest: encryptManifest, incremental: incrementalMode,
+				chunkFlags: chunkFlags}); err != nil { // #2895
+				return err
+			}
 
 			// Validate auto-tier flag (Issue #32)
 			autoTier, _ := cmd.Flags().GetBool("auto-tier")
@@ -4911,6 +4916,84 @@ func directObjectsStored(m *manifest.Manifest, result *pipeline.Result) int64 {
 		return int64(n)
 	}
 	return result.TotalFiles
+}
+
+// directTuning is what directTuningRefusal judges upload's direct-mode
+// tuning flags against: --direct-upload, --force-direct-upload,
+// --direct-upload=false (noDirect), --encrypt-manifest, --incremental, and
+// the chunk flags set (chunkFlagsSet).
+type directTuning struct {
+	directUpload, forceDirect, noDirect, encryptManifest, incremental bool
+	chunkFlags                                                        []string
+}
+
+// directTuningRefusal refuses upload's direct-mode tuning flags where they
+// can't apply (#2895), as a chunk flag is refused in direct mode (#1461):
+// --direct-upload-workers sizes direct mode, and --direct-upload-threshold-mb
+// its automatic choice. Each was accepted and dropped there without a word.
+//
+// Direct mode isn't used under --direct-upload=false or --encrypt-manifest,
+// nor beside a chunk flag on an upload that isn't --incremental: the flag
+// packs the tree into chunks, and a resume of a direct upload refuses it.
+// An --incremental of a dataset whose versions are direct objects keeps
+// direct mode beside a chunk flag (#1798 review round 1), so the workers may
+// be used there. --direct-upload and --force-direct-upload choose direct
+// mode outright, so there is no automatic choice for the threshold to shape;
+// the workers are used.
+//
+// A value of 0 asks for nothing these contradict: workers 0 is the default,
+// and threshold 0 turns only the automatic choice off, which each of them
+// leaves off too (#1243 pins --direct-upload over threshold 0). Where the
+// mode is found only at run time, as an incremental's from its dataset or a
+// resume's from its upload, the flags are left as they were.
+func directTuningRefusal(cmd *cobra.Command, d directTuning) error {
+	workers, _ := cmd.Flags().GetInt("direct-upload-workers")
+	threshold, _ := cmd.Flags().GetInt("direct-upload-threshold-mb")
+	thresholdSet := cmd.Flags().Changed("direct-upload-threshold-mb") && threshold != 0
+	var set []string
+	if cmd.Flags().Changed("direct-upload-workers") && workers != 0 {
+		set = append(set, fmt.Sprintf("--direct-upload-workers %d", workers))
+	}
+	if thresholdSet {
+		set = append(set, fmt.Sprintf("--direct-upload-threshold-mb %d", threshold))
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	var packs string
+	switch {
+	case d.noDirect:
+		packs = "--direct-upload=false packs every file into chunks"
+	case d.encryptManifest:
+		packs = "--encrypt-manifest packs every file into chunks"
+	case len(d.chunkFlags) > 0 && !d.incremental:
+		packs = fmt.Sprintf("%s %s chunks, so every file is packed into chunks",
+			strings.Join(d.chunkFlags, ", "), shapesVerb(d.chunkFlags))
+	}
+	if packs != "" {
+		verb, them := "tunes", "it"
+		if len(set) > 1 {
+			verb, them = "tune", "them"
+		}
+		return fmt.Errorf("%w: %s %s direct mode, and %s, so direct mode isn't used; leave %s off",
+			ErrUsage, strings.Join(set, ", "), verb, packs, them)
+	}
+	if thresholdSet && (d.directUpload || d.forceDirect) {
+		var forced []string
+		if d.directUpload {
+			forced = append(forced, "--direct-upload")
+		}
+		if d.forceDirect {
+			forced = append(forced, "--force-direct-upload")
+		}
+		verb := "chooses"
+		if len(forced) > 1 {
+			verb = "choose"
+		}
+		return fmt.Errorf("%w: --direct-upload-threshold-mb %d is the largest tree direct mode is chosen for automatically, "+
+			"and %s %s it outright, so the threshold isn't used; give one", ErrUsage, threshold, strings.Join(forced, " and "), verb)
+	}
+	return nil
 }
 
 // plannedDirectUpload reports whether the upload cfg configures will store
