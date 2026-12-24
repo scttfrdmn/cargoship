@@ -261,6 +261,183 @@ restore again later. See
   logoff or shutdown usually ends the process without a signal, unless it
   runs as a service.
 
+::: warning Changed in v0.55.0
+Each change below links to its group in [Upgrading](/start/upgrading#v0-55-0),
+whose row says what to do. Before you pass a flag a refusal names, check that
+the data or manifest it names is genuine, as that row says.
+
+**New exit `1`s.** Each of these exited `0` before:
+
+- `restore --dry-run` and `download --dry-run` of a version the real command
+  refuses as not trusted. The plan is still printed
+  ([#2617](https://github.com/scttfrdmn/cargoship/issues/2617);
+  [Restore and the other readers](/start/upgrading#v0-55-0-restore-and-the-other-readers)).
+- `balance --dry-run` of an encrypted upload (a `--kms-key-id` or
+  `--encrypt-manifest` upload), which `--execute` refuses
+  ([#2843](https://github.com/scttfrdmn/cargoship/issues/2843);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)).
+- `upload`, `sync` and a fleet cycle of a source that holds nothing but the
+  temporary files of a stopped restore or download (`nothing to upload: …`).
+  They stored those files as source files
+  ([#2660](https://github.com/scttfrdmn/cargoship/issues/2660);
+  [Uploads](/start/upgrading#v0-55-0-uploads)).
+- An `upload` whose `--dvc-auto` or `--generate-dvc-files` step it skipped
+  because a signal came after the upload completed. The upload is stored, and
+  `upload --json` names the step in `skipped_steps`
+  ([#2710](https://github.com/scttfrdmn/cargoship/issues/2710);
+  [Uploads](/start/upgrading#v0-55-0-uploads)).
+- `lifecycle tag-existing` when it keeps untagged an object that
+  `--allow-outside-objects` would tag and that isn't tagged yet, such as a
+  file of a direct upload before v0.31.0. v0.54.0 tagged such objects. Read
+  `kept_objects` in its `--json`
+  ([#2770](https://github.com/scttfrdmn/cargoship/issues/2770);
+  [Lifecycle tagging](/start/upgrading#v0-55-0-lifecycle-tagging)).
+- `config --edit` of a file in a directory that someone other than you or root
+  can create entries in, or of a file that became a link while you edited it,
+  and `setup` or `config --edit` of a linked `./.cargoship.yaml`
+  ([#2765](https://github.com/scttfrdmn/cargoship/issues/2765),
+  [#2709](https://github.com/scttfrdmn/cargoship/issues/2709);
+  [Configuration and the command line](/start/upgrading#v0-55-0-configuration-and-the-command-line)).
+- `ghostship scuttle` without `iam:GetUser` on the writer's IAM user, and,
+  without `--purge-data`, of a writer ID whose IAM user is another writer's
+  under another case. Nothing is deleted. v0.54.0 deleted that other writer's
+  access keys and user
+  ([#2711](https://github.com/scttfrdmn/cargoship/issues/2711);
+  [Fleet](/start/upgrading#v0-55-0-fleet)).
+
+These refusals exit `1` where the run used to report success with a wrong
+result, or with less checked. Each changes nothing:
+
+- **A version a read wouldn't trust.** `delete`, `dataset prune` and `balance`
+  (`--execute`, `--dry-run` and `--repair`) judge the version chain they act
+  on as a read does, in a dry run too, and refuse one a read refuses. `delete`
+  and `balance` also refuse one whose chain can't be read
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614),
+  [#2653](https://github.com/scttfrdmn/cargoship/issues/2653);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)).
+- **Objects outside the upload's own root.** `delete` and `dataset prune`, in
+  a dry run too, refuse to delete an object a manifest names in no upload's
+  root until you pass `--allow-outside-objects`. A direct upload before v0.31.0
+  stored its files that way. `delete` also refuses when the manifest names an
+  object in the root of another upload whose manifest is stored there, which
+  `--allow-outside-objects` leaves in place, and one in a root with no
+  manifest where something was written within the last 15 minutes
+  ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653),
+  [#2662](https://github.com/scttfrdmn/cargoship/issues/2662);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)).
+- **A change of KMS key, for `dataset prune`.** A prune that would delete data
+  under a KMS key the versions it keeps don't show, or store a compaction
+  under a key nothing vouches for, is refused until you vouch for the key
+  ([#2657](https://github.com/scttfrdmn/cargoship/issues/2657),
+  [#2697](https://github.com/scttfrdmn/cargoship/issues/2697),
+  [#2752](https://github.com/scttfrdmn/cargoship/issues/2752)). So is a prune
+  that would compact over data under more than one KMS key, or that can't
+  tell how to store a compaction, as when S3 refuses its HEAD of the data
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)).
+- **`balance`.** `--execute` refuses a chunk under a KMS key that its new
+  chunks wouldn't be under, and a dry run says so
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)).
+  `--execute` and `--dry-run` refuse a compacted or incremental version, or
+  one that lists another upload's entries, whose manifest names an object
+  whose key names no upload, or where a HEAD of its `.pre-compact.bak` can't
+  tell whether the backup is there ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)).
+  `--repair` refuses when its read of how the data or manifest is stored
+  fails ([#2654](https://github.com/scttfrdmn/cargoship/issues/2654);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)).
+- `delete` of a version that the `.pre-compact.bak` of a compaction a prune
+  hasn't checked builds on, unless you pass `--allow-dependents`
+  ([#2826](https://github.com/scttfrdmn/cargoship/issues/2826);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)).
+- `cargoship scuttle --bucket BUCKET --prefix p` and `ghostship scuttle
+  --purge-data` while they can't list a rooted root of an upload under `p`
+  (`/p/uploads/<id>/`, `/p//uploads/<id>/`), or while one holds an object that
+  no upload's manifest there names. `cargoship scuttle` also refuses while it
+  can't list the upload's root under the prefix cleaned
+  ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656),
+  [#2713](https://github.com/scttfrdmn/cargoship/issues/2713);
+  [Prefixes with doubled slashes or dot segments](/start/upgrading#v0-55-0-prefixes-with-doubled-slashes-or-dot-segments)).
+- A restore, under the default policy or `--skip-existing`, of a file whose
+  name another file took after the restore checked the destination, as on a
+  volume that ignores case. That file fails, and isn't replaced
+  ([#2615](https://github.com/scttfrdmn/cargoship/issues/2615);
+  [Restore and the other readers](/start/upgrading#v0-55-0-restore-and-the-other-readers)).
+- `migrate` of an archive whose extraction would pass 90% of the free space,
+  or on ext2, ext3 and ext4 of the free inodes, at its temp dir, and of any
+  archive when that filesystem reports no bytes free. It extracted with no
+  limit ([#2736](https://github.com/scttfrdmn/cargoship/issues/2736),
+  [#2800](https://github.com/scttfrdmn/cargoship/issues/2800);
+  [Uploads](/start/upgrading#v0-55-0-uploads)).
+
+**Interrupted, `130` or `143`.** These now catch `SIGINT` and `SIGTERM`, clean
+up, and exit as `upload` does (see [Notes](#notes)). The signal killed them,
+which a shell reports as `130` or `143` too, and left temporary files behind:
+
+- `restore` and `download`
+  ([#2619](https://github.com/scttfrdmn/cargoship/issues/2619)), `browse` once
+  its files are chosen, `restore jobs download`, which leaves its job ready,
+  and the archive shell's `get`, `cat` and `head`, which end the shell
+  ([#2661](https://github.com/scttfrdmn/cargoship/issues/2661);
+  [Restore and the other readers](/start/upgrading#v0-55-0-restore-and-the-other-readers)).
+- `balance --dry-run`, from when it plans the moves to its last line
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)).
+
+`fleet monitor --once` stopped by a signal exits `130` or `143` too. It exited
+`1`, the code of an unhealthy fleet
+([#2613](https://github.com/scttfrdmn/cargoship/issues/2613);
+[Fleet](/start/upgrading#v0-55-0-fleet)).
+
+**New exit `2`s.** Each exits `2` before anything runs:
+
+- `config --validate` and `config --show` of exactly the files a command
+  refuses. `--validate` passed some of them, and failed others with exit `1`
+  ([#2616](https://github.com/scttfrdmn/cargoship/issues/2616)), and now also
+  refuses a relative `cost_control.upload_history_location`
+  ([#2618](https://github.com/scttfrdmn/cargoship/issues/2618)).
+- Every command, for a quoted boolean (`"yes"`, `'off'`) in
+  `security.require_encryption`, `storage.sse_encryption` or
+  `cost_control.require_live_pricing`, which v0.54.0 read as a boolean
+  ([#2664](https://github.com/scttfrdmn/cargoship/issues/2664)), and every
+  command but `config`, for an unquoted number or boolean as `aws.region`
+  ([#2708](https://github.com/scttfrdmn/cargoship/issues/2708);
+  [Configuration and the command line](/start/upgrading#v0-55-0-configuration-and-the-command-line)).
+- The new trust flags: `balance --trust-plaintext-manifest` or
+  `--trust-manifest-key` without `--execute`, `--dry-run` or `--repair`
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)),
+  and `cargoship resume` with either for an upload that builds on no version
+  ([#2620](https://github.com/scttfrdmn/cargoship/issues/2620);
+  [Resumes](/start/upgrading#v0-55-0-resumes)).
+
+**Now exit `0`.**
+
+- A `balance` that would move nothing, of a version with a file a
+  v0.31.0–v0.51.1 balance misplaced
+  ([#2658](https://github.com/scttfrdmn/cargoship/issues/2658)), or of a
+  version that records no files, shards or chunks
+  ([#2630](https://github.com/scttfrdmn/cargoship/issues/2630); [Delete,
+  prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)).
+  Each exited `1`.
+- A `restore --file` that names one file more than once, which exited `1`
+  ([#2702](https://github.com/scttfrdmn/cargoship/issues/2702);
+  [Restore and the other readers](/start/upgrading#v0-55-0-restore-and-the-other-readers)).
+- `lifecycle tag-existing` of a direct file under the prefix cleaned, a
+  rooted direct file, or a chunk at its pre-#1637 key, when its root holds a
+  manifest: it keeps the object untagged and lists it in `kept_objects`, where
+  v0.54.0 failed the run, exit `1`. A read it needed to judge the object that
+  failed with an error other than a denial or a not-found, such as a throttle
+  or a 5xx, still exits `1`
+  ([#2770](https://github.com/scttfrdmn/cargoship/issues/2770),
+  [#2864](https://github.com/scttfrdmn/cargoship/issues/2864);
+  [Lifecycle tagging](/start/upgrading#v0-55-0-lifecycle-tagging)).
+- An explicit `=false` of a flag that applies only with another, such as
+  `balance --yes=false` without `--execute`, runs as if the flag weren't
+  given. It exited `2`. `balance`'s new trust flags still exit `2` that way
+  ([#2708](https://github.com/scttfrdmn/cargoship/issues/2708);
+  [Configuration and the command line](/start/upgrading#v0-55-0-configuration-and-the-command-line)).
+:::
+
 ::: warning Changed in v0.54.0
 Each change below links to its group in [Upgrading](/start/upgrading#v0-54-0),
 whose row says what to do.
