@@ -1437,7 +1437,12 @@ s3_config:
   modes, but `dataset prune` refuses the dataset from then on all the same. Since v0.52.0 ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888))
   that cycle warns of it the same way.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
-  `allow_scope_expansion: true`, like a scope widening.
+  `allow_scope_expansion: true`, like a scope widening. So is one that moves `kms_key_id`
+  from a customer managed key to the AWS managed key `alias/aws/s3` (or its alias ARN),
+  since v0.56.0 ([#2884](https://github.com/scttfrdmn/cargoship/issues/2884)): every
+  principal in the account may use that key through S3, so data stored under it can be
+  read with `s3:GetObject` alone. Before, the move was taken as a key rotation.
+  `validate-config --baseline` reports each of these as `WIDENS-SCOPE`.
 - Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with
   weaker encryption than that dataset's newest version, as `cargoship sync` doesn't
   ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). That covers a config

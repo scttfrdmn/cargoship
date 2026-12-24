@@ -1090,13 +1090,6 @@ func reportedSSE(head *s3.HeadObjectOutput) manifest.StoredSSE {
 	return sse
 }
 
-// isAWSManagedS3Key reports whether key names awsManagedS3Key, the AWS
-// managed key S3 stores an object under for SSE-KMS that names no key, by
-// its alias or an alias ARN.
-func isAWSManagedS3Key(key string) bool {
-	return key == awsManagedS3Key || strings.HasSuffix(key, ":"+awsManagedS3Key)
-}
-
 // kmsKeyDescriber resolves a KMS key, an alias to the key it names:
 // kms:DescribeKey (keyResolver).
 type kmsKeyDescriber interface {
@@ -1231,7 +1224,7 @@ func refuseMoveOutOfKMS(ctx context.Context, client balanceChunkReader, keys *ke
 		switch {
 		case def.algorithm != e.sse:
 		case key == "":
-			same = isAWSManagedS3Key(def.key) // S3 reports the AWS managed key with no key ID
+			same = encryption.IsAWSManagedS3Key(def.key) // S3 reports the AWS managed key with no key ID
 		default:
 			if same, err = keys.records(ctx, def.key, key); err != nil {
 				return refuse("chunk s3://%s/%s, which --execute moves files out of, is stored with %s, and the "+
@@ -1346,7 +1339,7 @@ func refuseSplitStorage(ctx context.Context, client balanceChunkReader, keys *ke
 	// The #2641 review, round 10, 3: a store that reports SSE-KMS with no key
 	// ID reports the AWS managed key so, as refuseMoveOutOfKMS takes it.
 	if storedAs.Algorithm == def.algorithm && storedAs.KMS() && storedAs.KMSKeyID == "" &&
-		isAWSManagedS3Key(def.key) {
+		encryption.IsAWSManagedS3Key(def.key) {
 		return nil
 	}
 	if storedAs.Algorithm == def.algorithm && storedAs.KMS() && storedAs.KMSKeyID != "" {

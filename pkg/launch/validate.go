@@ -237,10 +237,22 @@ func WatchScopeWidenings(prev, next *GhostShipConfig) []string {
 	// #990: weakening encryption needs the same explicit authorization. A config
 	// that drops the fleet key stores every later version under the bucket's
 	// default encryption; one that drops encrypt_manifest lists file names in
-	// plaintext. Changing the key (rotation) is not a weakening.
+	// plaintext. Changing the key (rotation) is not a weakening, unless the new
+	// one is the AWS managed key (below).
 	if prev.S3Config.KMSKeyID != "" && next.S3Config.KMSKeyID == "" {
 		w = append(w, fmt.Sprintf("s3_config.kms_key_id removed (was %q): data would be stored under the bucket's default encryption",
 			prev.S3Config.KMSKeyID))
+	}
+	// #2884: so is a move from a customer managed key to the AWS managed key
+	// aws/s3, which was taken as a rotation. S3 lets every principal in the
+	// account use aws/s3, so data stored under it is readable with
+	// s3:GetObject alone. A config with no key, whose data is under the
+	// bucket's default, which this can't see, moves from no key of its own.
+	// The key ARN of aws/s3 can't be told from another key's without KMS.
+	if old, cur := strings.TrimSpace(prev.S3Config.KMSKeyID), strings.TrimSpace(next.S3Config.KMSKeyID); old != "" &&
+		!encryption.IsAWSManagedS3Key(old) && encryption.IsAWSManagedS3Key(cur) {
+		w = append(w, fmt.Sprintf("s3_config.kms_key_id moved from %q to %q, the AWS managed key: every principal in "+
+			"the account may use it through S3, so data stored under it would be readable with s3:GetObject alone", old, cur))
 	}
 	if prev.EncryptManifest && !next.EncryptManifest {
 		w = append(w, "encrypt_manifest turned off: manifests would list file names in plaintext")
