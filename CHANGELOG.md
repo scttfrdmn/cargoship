@@ -36,29 +36,31 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   version after a rotation needs `--kms-key-id NEW`, or `storage.kms_key_id` set to it.
 - **New permissions** (#2614, #2641, #2653, #2656, #2657, #2659, #2689, #2697, #2711). `dataset
   prune` HEADs the data it deletes, and the data a compaction names, which takes `s3:GetObject`:
-  without it, a prune that compacts refuses, whether or not the data is under a KMS key, and so does
-  a prune of a KMS dataset that removes a version below a full version, unless
-  `--trust-manifest-key` vouches for the kept versions' key once you know they are genuine.
-  `s3:ListBucket` on `/PREFIX/uploads/` and `/PREFIX//uploads/` is needed to `delete` a version
-  `dataset prune` compacted, for `budget reconcile` to measure the uploads under `PREFIX`, which it
-  otherwise holds as booked, and for `cargoship scuttle --bucket B --prefix PREFIX` and `ghostship
-  scuttle --purge-data`, which refuse without it: a role scoped to `PREFIX/*` that could scuttle in
-  v0.54.0 now exits 1. Under a prefix such as `x//y` both scuttles also list `/x/y/uploads/`, and
-  `scuttle` lists `x/y/uploads/`. Reading a compacted direct version under `x//y` takes
-  `s3:ListBucket` on `x/y/uploads/` and its other spellings, and `balance`'s HEAD of the
-  `.pre-compact.bak` of a version whose manifest names objects outside every `uploads/<id>/`, and
-  records no other sign of a merge, takes it on the bucket. `balance --execute` of chunks under a
-  KMS key, and a prune that relies on the bucket's default key, need
-  `s3:GetEncryptionConfiguration`, and `kms:DescribeKey` where that default is the AWS managed key
-  (for `balance`, an alias too). `ghostship scuttle` needs `iam:GetUser`, and so does `ghostship
-  init --mint` when a writer's IAM name already exists.
+  without it, a prune that compacts refuses, whether or not the data is under a KMS key (where a
+  trust flag let a version of the chain through on that run, it stores the compaction with SSE-S3
+  instead), and so does a prune of a KMS dataset that removes a version below a full version, unless
+  `--trust-manifest-key` vouches for the kept versions' key once you know they are genuine (by
+  `dataset versions`, as above). `s3:ListBucket` on `/PREFIX/uploads/` and `/PREFIX//uploads/` is
+  needed to `delete` a version `dataset prune` compacted, for `budget reconcile` to measure the
+  uploads under `PREFIX`, which it otherwise holds as booked, and for `cargoship scuttle --bucket B
+  --prefix PREFIX` and `ghostship scuttle --purge-data`, which refuse without it: a role scoped to
+  `PREFIX/*` that could scuttle in v0.54.0 now exits 1. Under a prefix such as `x//y` both scuttles
+  also list `/x/y/uploads/`, and `scuttle` and `budget reconcile` list `x/y/uploads/`. Reading a
+  compacted direct version under `x//y` takes `s3:ListBucket` on `x/y/uploads/` and its other
+  spellings, and `balance`'s HEAD of the `.pre-compact.bak` of a version whose manifest names
+  objects outside every `uploads/<id>/`, and records no other sign of a merge, takes it on the
+  bucket. `balance --execute` of chunks under a KMS key, and a prune that relies on the bucket's
+  default key, need `s3:GetEncryptionConfiguration`, and `kms:DescribeKey` where that default is the
+  AWS managed key (for `balance`, an alias too). `ghostship scuttle` needs `iam:GetUser`, and so
+  does `ghostship init --mint` when a writer's IAM name already exists.
 - **Objects outside an upload's own root** (#2653, #2662, #2769, #2770, #2781). `delete` and
   `dataset prune` refuse, exit 1, to delete an object a manifest names in no upload's root, such as
   a direct upload's file from before v0.31.0, unless `--allow-outside-objects` is passed, and
   `lifecycle tag-existing` keeps it untagged without that flag. No flag deletes or tags another
   upload's object. `lifecycle tag-existing` also needs the flag, once, for an object in an upload
-  root that holds no manifest, such as a compacted version's pruned ancestors' chunks, which
-  v0.54.0 tagged with no flag. Check that the manifests are genuine first.
+  root that holds no manifest, such as a compacted version's pruned ancestors' chunks, which v0.54.0
+  tagged with no flag. Check first that each manifest that names such an object is one your own
+  upload wrote, by the upload ID and time `cargoship info` shows for it.
 - **A `./.cargoship.yaml` is skipped unless it is yours alone** (#2709): owned by you, with no other
   hard link, and writable by no one else but your own private group. The warning says why and what
   to run. `$XDG_CONFIG_HOME/cargoship/` is searched before `~/.config/cargoship/`, and `config
@@ -104,21 +106,24 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   monitor --once`, which exited 1 (#2613).
 - **Other exit codes.** Exit 0 where it was 1: a balance that would move nothing, of a version with
   a misplaced file (#2658) or that records no files, shards or chunks (#2698); `restore --file`
-  naming one file twice (#2702); and `lifecycle tag-existing` of an object it keeps untagged in a
-  root that holds a manifest, such as a direct file under the prefix cleaned (#2770), unless a read
-  it needed to judge the object failed with an error other than a denial or a not-found, such as a
-  throttle or a 5xx, which still exits 1 (#2864). Exit 0 where it was 2: an explicit `=false` of a
-  flag that applies only with another (#2708), except `balance`'s new trust flags, which still exit
-  2 on it. New exit 2s: `config --validate` and `config --show` for exactly the files a command
-  refuses (#2616), and a quoted boolean in the config file, whatever it spells (#2664).
+  naming one file twice (#2702); and `lifecycle tag-existing` of a direct file under the prefix
+  cleaned, a rooted direct file (#2143) or a chunk at its pre-#1637 key, when its root holds a
+  manifest, which it now keeps untagged (#2770), unless a read it needed to judge the object failed
+  with an error other than a denial or a not-found, such as a throttle or a 5xx, which still exits 1
+  (#2864). Exit 0 where it was 2: an explicit `=false` of a flag that applies only with another
+  (#2708), except `balance`'s new trust flags, which still exit 2 on it. New exit 2s: `config
+  --validate` and `config --show` for exactly the files a command refuses (#2616), and a quoted
+  boolean in the config file, whatever it spells (#2664).
 - **Output:** everything the CLI prints, its log and the error a command exits with escape control
   characters, C1 controls and bidi overrides, on stderr always and on stdout when it is a terminal
   (#2827, #2829, #2779, #2815). Piped or redirected stdout isn't escaped, and the CLI's own styling
   (a header's bold, a chart's colors, a progress line's `\r`) is written as it is, with the values
-  in it escaped. `cargoship shell` prints a command's error on stderr (#2827), and a command's own
-  `-v` turns on debug logging (#2708). On a terminal the shell's `cat` and `head` show a file's
+  in it escaped. `cargoship shell` with no archive URL prints a command's error on stderr (#2827),
+  though an error in splitting the line into words still goes to stdout, and a command's own `-v`
+  turns on debug logging (#2708). On a terminal the archive shell's `cat` and `head` show a file's
   control characters as escapes: `cat` shows a CRLF file's lines ending in `\r` (#2815). To see its
-  bytes, pipe the shell's output or `get` the file.
+  bytes, pipe the shell's output to a file or `xxd` (not through `cat` to a terminal), or `get` the
+  file.
 
 ### Security
 - **`dataset prune` judges each chain it keeps as a read does** (#2614). Before it prints its plan
@@ -172,9 +177,12 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   vouches for that key (for the data's key, `--trust-manifest-key` does too). It refuses too, exit
   1, to compact a version with no data of its own under KMS over data under more than one key, and
   one where S3 refuses a HEAD of the data the compaction names, under a KMS key or not, or dates the
-  data that shows its key after its manifest (#2614). The way out of the first, as its refusal says,
-  is a full version (`sync --force`), then a prune with `--trust-manifest-key` naming the full
-  version's key (`none` for one stored outside KMS), which removes the versions before it (#2865).
+  data that shows its key after its manifest (#2614); where a trust flag let a version of the chain
+  through on that run, either of the last two stores the compaction with SSE-S3 instead. The way out
+  of the first is a full version (`sync --force`) under the current key, checked with `verify
+  --deep`, then a prune with a `--keep-last` that keeps it and the versions after it, and
+  `--trust-manifest-key` naming the key you wrote it under (`none` for one stored outside KMS),
+  which removes the versions before it (#2865).
 - **`balance --repair` stores a repair as its data or manifest object is stored** (#2654, #2841),
   not under the key the manifest's content records, which whoever wrote it chose. It HEADs that
   evidence first, and exits 1 with nothing changed where the HEAD fails or the object was stored
@@ -219,7 +227,7 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   can no longer set the bucket, endpoint or KMS key of a command run there. `setup` and `config
   --edit` don't write through a linked one, a config `config --edit` creates is `0600`, and `sudo
   cargoship setup` keeps the file's owner where the file system lets root give a file away (on FAT,
-  exFAT or NFS with `root_squash` it warns with the `sudo chown` that gives it back).
+  exFAT or NFS with `root_squash` it warns that the file is root's now, and names a `sudo chown`).
 - **`config --edit` refuses a file in a directory others can create entries in** (#2765), before
   the editor starts: a link made there while it runs could send its save into another of your
   files. It fails, exit 1, when the file became a link while you edited it (#2709).
