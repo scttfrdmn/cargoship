@@ -80,15 +80,15 @@ func searchDirs() (dirs []string, xdg, dotConfig string) {
 // file in xdg, $XDG_CONFIG_HOME/cargoship, and dotConfig,
 // ~/.config/cargoship, holds one too, which it doesn't read: "" when it
 // holds none, or only the file read, by a link (#2709 review), which the
-// warning told the user to remove.
-func shadowWarning(read, xdg, dotConfig string) string {
+// warning told the user to remove. p is the file it doesn't read.
+func shadowWarning(read, xdg, dotConfig string) (p, warning string) {
 	for _, ext := range yamlExts {
 		if p := filepath.Join(dotConfig, configBaseName+ext); fileExists(p) && !samePath(p, read) {
-			return fmt.Sprintf("ignoring %s: %s is read in its place, as XDG_CONFIG_HOME is %s; move the settings "+
+			return p, fmt.Sprintf("ignoring %s: %s is read in its place, as XDG_CONFIG_HOME is %s; move the settings "+
 				"you want into it, and remove the other (#2709)", p, read, filepath.Dir(xdg))
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // samePath is whether a and b name the same file or directory: as
@@ -175,10 +175,9 @@ func LoadConfigFile(explicit string) (*ConfigFile, string, error) {
 // and the search it is of (#2709 review round 4).
 var pinned struct {
 	sync.Mutex
-	set     bool
-	search  pinnedSearch
-	cf      *ConfigFile
-	warning string
+	set    bool
+	search pinnedSearch
+	found  Search
 }
 
 // pinnedSearch is what the result of a search depends on: the path the
@@ -205,12 +204,12 @@ func searchOf(explicit string) pinnedSearch {
 // after it. A search that fails pins nothing.
 func PinConfigFile(explicit string) (*ConfigFile, string, error) {
 	search := searchOf(explicit)
-	cf, warning, err := findConfigFile(explicit, theCwdSearch(), true)
+	found, err := searchConfigFile(explicit, theCwdSearch(), true)
 	pinned.Lock()
 	defer pinned.Unlock()
 	pinned.set = err == nil
-	pinned.search, pinned.cf, pinned.warning = search, cf, warning
-	return cf, warning, err
+	pinned.search, pinned.found = search, found
+	return found.File, found.warning(), err
 }
 
 // UnpinConfigFile ends PinConfigFile's pin: LoadConfigFile searches again.
@@ -218,19 +217,26 @@ func PinConfigFile(explicit string) (*ConfigFile, string, error) {
 func UnpinConfigFile() {
 	pinned.Lock()
 	defer pinned.Unlock()
-	pinned.set, pinned.cf, pinned.warning = false, nil, ""
+	pinned.set, pinned.found = false, Search{}
 }
 
 // pinnedConfigFile is the pinned config file and its warning, when one is
 // pinned for the search for explicit now (ok).
 func pinnedConfigFile(explicit string) (cf *ConfigFile, warning string, ok bool) {
+	s, ok := pinnedSearchResult(explicit)
+	return s.File, s.warning(), ok
+}
+
+// pinnedSearchResult is the pinned search, when one is pinned for the
+// search for explicit now (ok).
+func pinnedSearchResult(explicit string) (Search, bool) {
 	search := searchOf(explicit)
 	pinned.Lock()
 	defer pinned.Unlock()
 	if !pinned.set || pinned.search != search {
-		return nil, "", false
+		return Search{}, false
 	}
-	return pinned.cf, pinned.warning, true
+	return pinned.found, true
 }
 
 // cwdSearch is how the search opens and checks a config file in the
@@ -280,10 +286,61 @@ func (cf *ConfigFile) ReadInto(v *viper.Viper) error {
 // with read, the one it finds read (LoadConfigFile). The others are opened
 // with os.Open, and only to be read (openCandidate).
 func findConfigFile(explicit string, cwd cwdSearch, read bool) (*ConfigFile, string, error) {
+	s, err := searchConfigFile(explicit, cwd, read)
+	return s.File, s.warning(), err
+}
+
+// Search is what the search for the config file found (#2897): the file it
+// found, and each config file it found and didn't read, with why.
+type Search struct {
+	// File is the config file found, as LoadConfigFile returns it: nil for
+	// none.
+	File *ConfigFile
+	// PassedOver are the config files the search found and didn't read, in
+	// the order it found them, each with its warning.
+	PassedOver []PassedOver
+}
+
+// PassedOver is a config file the search found and didn't read (#2897).
+type PassedOver struct {
+	// Path is the file's path, absolute when it is in the working directory.
+	Path string
+	// Skipped is whether it is a config file in the working directory the
+	// search skipped, as others may have written it (#2709): it would have
+	// been read otherwise. One that isn't is a file of another format than
+	// YAML, or one another file is read in place of.
+	Skipped bool
+	// Warning is what the search says of it.
+	Warning string
+}
+
+// warning is the search's warning: each PassedOver's, joined.
+func (s Search) warning() string {
+	w := make([]string, 0, len(s.PassedOver))
+	for _, p := range s.PassedOver {
+		w = append(w, p.Warning)
+	}
+	return strings.Join(w, "; ")
+}
+
+// LoadConfigSearch is LoadConfigFile, with the config files the search
+// found and didn't read named one by one, each with its warning (#2897):
+// config --validate counts each, where the joined warning was said on
+// stderr alone, and its report said "Warnings: 0".
+func LoadConfigSearch(explicit string) (Search, error) {
+	if s, ok := pinnedSearchResult(explicit); ok {
+		return s, nil
+	}
+	return searchConfigFile(explicit, theCwdSearch(), true)
+}
+
+// searchConfigFile is findConfigFile, with the files it passed over one by
+// one.
+func searchConfigFile(explicit string, cwd cwdSearch, read bool) (Search, error) {
 	if explicit != "" {
 		ext := strings.ToLower(filepath.Ext(explicit))
 		if ext != "" && !isYAMLExt(ext) {
-			return nil, "", fmt.Errorf("%w: %s (CargoShip reads YAML only: .yaml or .yml)", ErrUnsupportedConfigFormat, explicit)
+			return Search{}, fmt.Errorf("%w: %s (CargoShip reads YAML only: .yaml or .yml)", ErrUnsupportedConfigFormat, explicit)
 		}
 		// A path the user names is opened as named, without cwdOpenFlags: a
 		// FIFO, such as a shell's <(...), is read as its writer writes it.
@@ -291,11 +348,11 @@ func findConfigFile(explicit string, cwd cwdSearch, read bool) (*ConfigFile, str
 		if read {
 			cf.Data, cf.Err = readConfig(explicit, os.Open)
 		}
-		return cf, "", nil
+		return Search{File: cf}, nil
 	}
 
 	dirs, xdg, dotConfig := searchDirs()
-	var skipped []string
+	var s Search
 	for _, dir := range dirs {
 		for _, ext := range yamlExts {
 			p := filepath.Join(dir, configBaseName+ext)
@@ -311,40 +368,41 @@ func findConfigFile(explicit string, cwd cwdSearch, read bool) (*ConfigFile, str
 				continue
 			}
 			if reason != "" {
-				skipped = append(skipped, skipWarning(p, reason))
+				s.PassedOver = append(s.PassedOver, PassedOver{Path: absPath(p), Skipped: true, Warning: skipWarning(p, reason)})
 				continue
 			}
 			if dir == xdg {
-				if w := shadowWarning(p, xdg, dotConfig); w != "" {
-					skipped = append(skipped, w)
+				if other, w := shadowWarning(p, xdg, dotConfig); w != "" {
+					s.PassedOver = append(s.PassedOver, PassedOver{Path: other, Warning: w})
 				}
 			}
-			return cf, strings.Join(skipped, "; "), nil
+			s.File = cf
+			return s, nil
 		}
 	}
 	// #2709 review round 6, 4: with a candidate skipped too, as no YAML
 	// config is read. The search returned with the skips, so a
 	// ~/.cargoship.toml was ignored without a word.
-	if w := otherFormatWarning(dirs); w != "" {
-		skipped = append(skipped, w)
+	if other, w := otherFormatWarning(dirs); w != "" {
+		s.PassedOver = append(s.PassedOver, PassedOver{Path: absPath(other), Warning: w})
 	}
-	return nil, strings.Join(skipped, "; "), nil
+	return s, nil
 }
 
 // otherFormatWarning is the warning the search gives when it reads no YAML
 // config and one of dirs holds a .cargoship file of another format, the
-// first it finds: "" for none.
-func otherFormatWarning(dirs []string) string {
+// first it finds, p: "" for none.
+func otherFormatWarning(dirs []string) (p, warning string) {
 	for _, dir := range dirs {
 		for _, ext := range otherExts {
 			p := filepath.Join(dir, configBaseName+ext)
 			if fileExists(p) {
-				return fmt.Sprintf("ignoring %s: CargoShip reads YAML config only; convert it to %s",
+				return p, fmt.Sprintf("ignoring %s: CargoShip reads YAML config only; convert it to %s",
 					p, filepath.Join(dir, configBaseName+".yaml"))
 			}
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // openCandidate looks for p, a config file the search looks for outside the
@@ -580,11 +638,17 @@ func readConfig(p string, open func(string) (*os.File, error)) ([]byte, error) {
 // in the working directory, which it skips for reason (untrustedConfig),
 // with p's absolute path.
 func skipWarning(p, reason string) string {
-	if abs, err := filepath.Abs(p); err == nil {
-		p = abs
-	}
+	p = absPath(p)
 	return fmt.Sprintf("skipping %s: a config file in the working directory is read only when you own it and no one "+
 		"else can write to it, and %s (#2709)", p, reason)
+}
+
+// absPath is p made absolute, or p when it can't be.
+func absPath(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return p
 }
 
 // WriteTarget returns the config file a command that writes the config (setup,

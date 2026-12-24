@@ -332,6 +332,16 @@ refuses, and failed with exit `1`, before its report, on a
 ([#2616](https://github.com/scttfrdmn/cargoship/issues/2616)). Before v0.52.0
 `--validate` and `--show` refused `standard`, which every writer takes.
 
+Its report starts with the file it read, and counts as a warning each config
+file the search found and didn't read: a `./.cargoship.yaml` it
+[skipped](#file-location), naming it and why, or a `.cargoship` file in
+another format. When it skipped the file it would have read, it doesn't say
+the configuration is valid: nothing checked that file, and none of its
+settings apply. The commands run without it, so this is a warning, exit `0`.
+In v0.55.0 the skip was said on stderr alone, and the report said
+`Warnings: 0` and that the configuration is valid
+([#2897](https://github.com/scttfrdmn/cargoship/issues/2897)).
+
 It checks the values of the keys no command reads as well, and reports each
 that isn't valid as a warning: `upload.max_concurrency` is positive (above 100
 is a warning too), `upload.chunk_size` is a size, `metrics.namespace` is set when
