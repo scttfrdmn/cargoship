@@ -3783,7 +3783,15 @@ func datasetHead(members []*manifest.Manifest) *manifest.Manifest {
 // CreatedAt returned a version holding changes made after asOf. A
 // compaction has no ancestors, and counts from the newest CreatedAt of the
 // versions it merged, which it records (manifest.NewestCreatedAt, #2706):
-// once a prune compacted such a version, its own CreatedAt took it again. In a forked
+// once a prune compacted such a version, its own CreatedAt took it again. A
+// full version (sync --force, a fleet cycle's after its cache expired) has no
+// ancestors either, and counts from no earlier than every version numbered
+// below it (#2886): NextFullVersion numbers it after the dataset's highest
+// version, so it was written after that one, and by its own CreatedAt, a
+// writer whose clock was behind (a NAS with a dead RTC) made it, and every
+// version built on it, the version of a date before the one it replaced.
+// Only a version that builds on no member counts so: in a fork, a version
+// built on one branch's owes nothing to another branch's. In a forked
 // dataset the version on HEAD's line wins, as selectOrdinal picks (#1454,
 // #1621): another branch's version is taken only when no version on HEAD's
 // line is old enough, as for versions that record no parent at all.
@@ -3792,15 +3800,55 @@ func selectAsOf(members []*manifest.Manifest, datasetID string, asOf time.Time) 
 	for _, m := range members {
 		byID[m.UploadID] = m
 	}
-	effective := func(m *manifest.Manifest) time.Time {
-		at := m.NewestCreatedAt()
-		seen := map[string]bool{m.UploadID: true}
-		for p := byID[m.PreviousManifestID]; p != nil && !seen[p.UploadID]; p = byID[p.PreviousManifestID] {
-			seen[p.UploadID] = true
-			if pat := p.NewestCreatedAt(); pat.After(at) {
-				at = pat
+	// ords are the version numbers members hold, ascending, and below(i) is
+	// the newest effective time of the members numbered below ords[i]. Both
+	// it and effective are memoized; busy and busyBelow break a cycle of
+	// malformed links.
+	byOrd := map[int][]*manifest.Manifest{}
+	for _, m := range members {
+		byOrd[m.VersionOrdinal] = append(byOrd[m.VersionOrdinal], m)
+	}
+	ords := slices.Sorted(maps.Keys(byOrd))
+	memo := make(map[*manifest.Manifest]time.Time, len(members))
+	busy := map[*manifest.Manifest]bool{}
+	belowMemo, busyBelow := map[int]time.Time{}, map[int]bool{}
+	var effective func(m *manifest.Manifest) time.Time
+	var below func(i int) time.Time
+	below = func(i int) time.Time {
+		if at, ok := belowMemo[i]; ok || i <= 0 || busyBelow[i] {
+			return at
+		}
+		busyBelow[i] = true
+		defer delete(busyBelow, i)
+		at := below(i - 1)
+		for _, o := range byOrd[ords[i-1]] {
+			if oat := effective(o); oat.After(at) {
+				at = oat
 			}
 		}
+		belowMemo[i] = at
+		return at
+	}
+	effective = func(m *manifest.Manifest) time.Time {
+		if at, ok := memo[m]; ok {
+			return at
+		}
+		at := m.NewestCreatedAt()
+		if busy[m] {
+			return at
+		}
+		busy[m] = true
+		defer delete(busy, m)
+		var bound time.Time
+		if p := byID[m.PreviousManifestID]; p != nil {
+			bound = effective(p)
+		} else { // it builds on no member: a full version, or a compaction
+			bound = below(sort.SearchInts(ords, m.VersionOrdinal))
+		}
+		if bound.After(at) {
+			at = bound
+		}
+		memo[m] = at
 		return at
 	}
 	onLine := headLine(members, byID)
