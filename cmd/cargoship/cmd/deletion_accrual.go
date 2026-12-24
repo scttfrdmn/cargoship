@@ -48,6 +48,7 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/dustin/go-humanize"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -1181,7 +1182,7 @@ func (s leftKept) name(errW io.Writer, bucket string, u uploadAt, after map[stri
 				_, _ = fmt.Fprintf(errW, "     ... and %d more\n", len(keys)-i)
 				break
 			}
-			_, _ = fmt.Fprintf(errW, "     - s3://%s/%s\n", bucket, k)
+			_, _ = fmt.Fprintf(errW, "     - s3://%s/%s\n", bucket, termsafe.LineFor(errW, k)) // #2879
 		}
 	}
 	c := s.cleaned[u]

@@ -1651,6 +1651,14 @@ them as escapes you read as text, such as `\x1b`, `\r` and `\u202e`:
   heartbeat, and the errors a listing returns, before they style it. They
   escape its newlines and tabs too (`\n`, `\t`), so a name can't draw a line of
   its own that passes for another file in the restore list, or another row.
+- **Lists of files and keys.** Since v0.56.0
+  ([#2879](https://github.com/scttfrdmn/cargoship/issues/2879)), on a terminal,
+  `list`, `info`, `dataset diff`, the archive `shell`'s `ls`, `find`, `stage`
+  and `stat`, and the plans `delete` and `dataset prune` print before they
+  delete, escape a newline or a tab in each file name or key they show as a
+  row (`\n`, `\t`). A name that holds one can't start a row of its own that
+  passes for another entry. Piped or redirected, stdout keeps the name's
+  bytes, as it keeps all else.
 - **Every command.** This holds for all of a command's output, its tables,
   reports, progress lines and warnings among them.
 - **The archive `shell`'s `cat` and `head`.** A file anyone who may store

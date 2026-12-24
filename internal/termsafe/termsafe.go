@@ -60,6 +60,20 @@ func Line(s string) string {
 	return strings.NewReplacer("\n", `\n`, "\t", `\t`).Replace(s)
 }
 
+// LineFor returns s as Line does when w is one Writer returned, as stdout's
+// is on a terminal and stderr's always is (Filter), and s itself otherwise
+// (https://github.com/scttfrdmn/cargoship/issues/2879). It is for a name or
+// a key printed to w as a row of a list, a table cell or an item of a list
+// the user approves, where a newline the Writer keeps would start a row of
+// the name's own. Piped, stdout is data, and keeps the name's bytes, as it
+// keeps all else.
+func LineFor(w io.Writer, s string) string {
+	if _, ok := w.(*writer); ok {
+		return Line(s)
+	}
+	return s
+}
+
 // Writer returns w with every Write made terminal-safe (String's rule). A
 // Write that ends partway through a character holds those bytes, at most
 // three, and the next Write writes them with the bytes it starts with. So

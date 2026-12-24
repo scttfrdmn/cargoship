@@ -294,6 +294,13 @@ func (sh *archiveShell) writef(format string, a ...any) {
 	_, _ = fmt.Fprintf(sh.out, format, a...)
 }
 
+// row is s, a name or key the manifest records, as the shell's output shows
+// it in a row: on one line, escaped, on a terminal (termsafe.LineFor,
+// #2879), where a newline it holds would start a row of its own.
+func (sh *archiveShell) row(s string) string {
+	return termsafe.LineFor(sh.out, s)
+}
+
 // writeln writes a line to the shell's output.
 func (sh *archiveShell) writeln(s string) {
 	_, _ = fmt.Fprintln(sh.out, s)
@@ -427,7 +434,7 @@ func (sh *archiveShell) cmdLs(args []string) {
 	}
 	for _, e := range entries {
 		if e.IsDir {
-			sh.writef("  %s/\n", e.Name)
+			sh.writef("  %s/\n", sh.row(e.Name))
 		} else {
 			sh.printFileEntry(e.Name, e.File)
 		}
@@ -466,7 +473,7 @@ func (sh *archiveShell) cmdStat(args []string) {
 		}
 		return
 	}
-	sh.writef("  Path:      %s\n", fe.Path)
+	sh.writef("  Path:      %s\n", sh.row(fe.Path))
 	sh.writef("  Size:      %s\n", humanize.Bytes(uint64(fe.Size)))
 	if !fe.ModTime.IsZero() {
 		sh.writef("  Modified:  %s\n", fe.ModTime.Format(time.DateTime))
@@ -474,9 +481,9 @@ func (sh *archiveShell) cmdStat(args []string) {
 	if fe.ContentHash != "" {
 		sh.writef("  Hash:      %s\n", fe.ContentHash)
 	}
-	sh.writef("  Chunk:     %s\n", fe.S3Key)
+	sh.writef("  Chunk:     %s\n", sh.row(fe.S3Key))
 	if fe.DVCMetadata != nil && fe.DVCMetadata.Stage != "" {
-		sh.writef("  DVC stage: %s\n", fe.DVCMetadata.Stage)
+		sh.writef("  DVC stage: %s\n", sh.row(fe.DVCMetadata.Stage))
 	}
 	m := sh.vfs.Manifest()
 	if m.GitMetadata != nil && m.GitMetadata.Commit != "" {
@@ -567,7 +574,7 @@ func (sh *archiveShell) cmdStage(args []string) {
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			sh.writef("  %-24s  %d file(s)\n", n, stages[n])
+			sh.writef("  %-24s  %d file(s)\n", sh.row(n), stages[n])
 		}
 		return
 	}
@@ -798,7 +805,7 @@ func (sh *archiveShell) printFileEntry(displayName string, fe *manifest.FileEntr
 	size := humanize.Bytes(uint64(fe.Size))
 	var meta []string
 	if fe.DVCMetadata != nil && fe.DVCMetadata.Stage != "" {
-		meta = append(meta, "stage:"+fe.DVCMetadata.Stage)
+		meta = append(meta, "stage:"+sh.row(fe.DVCMetadata.Stage))
 	}
 	if h := fe.ContentHash; h != "" {
 		// #1433: a crafted or damaged manifest can record a hash shorter than
@@ -809,8 +816,8 @@ func (sh *archiveShell) printFileEntry(displayName string, fe *manifest.FileEntr
 		meta = append(meta, "hash:"+h)
 	}
 	if len(meta) > 0 {
-		sh.writef("  %-40s  %10s  [%s]\n", displayName, size, strings.Join(meta, "  "))
+		sh.writef("  %-40s  %10s  [%s]\n", sh.row(displayName), size, strings.Join(meta, "  "))
 	} else {
-		sh.writef("  %-40s  %10s\n", displayName, size)
+		sh.writef("  %-40s  %10s\n", sh.row(displayName), size)
 	}
 }
