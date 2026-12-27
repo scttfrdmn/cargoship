@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestFalseBooleans_2893AskForNothing pins #2893: v0.55.0's #2708 had an
@@ -44,4 +46,29 @@ func TestFalseBooleans_2893AskForNothing(t *testing.T) {
 		_, err := runRootAll(t, args...)
 		assert.Equal(t, ExitUsage, ExitCode(err), "%v: %v", args, err)
 	}
+}
+
+// TestAlertsConfigure_AFlagAtItsDefaultAsksForNothing pins #2893's alerts
+// part: a channel flag given to another channel is refused only when it
+// asks for something, a value other than its default. --smtp-use-tls
+// defaults to true, so --smtp-use-tls=true (or the bare flag) on cloudwatch
+// asks for nothing and is taken; it was refused, exit 2. --smtp-use-tls=false
+// asks for plain SMTP, which cloudwatch doesn't send, and is refused still.
+func TestAlertsConfigure_AFlagAtItsDefaultAsksForNothing(t *testing.T) {
+	for _, args := range [][]string{
+		{"cloudwatch", "--smtp-use-tls=true"},
+		{"cloudwatch", "--smtp-use-tls"},
+		{"slack", "--webhook-url", "https://hooks.example.com/x", "--smtp-port", "587"},
+		{"webhook", "--webhook-url", "https://x.example/hook", "--username", "CargoShip Monitor"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			alertsStore(t)
+			out, err := runAlerts(t, append([]string{"configure"}, args...)...)
+			require.NoError(t, err, out)
+		})
+	}
+	alertsStore(t)
+	_, err := runAlerts(t, "configure", "cloudwatch", "--smtp-use-tls=false")
+	require.ErrorIs(t, err, ErrUsage)
+	assert.Contains(t, err.Error(), "--smtp-use-tls applies only to alerts configure email")
 }
