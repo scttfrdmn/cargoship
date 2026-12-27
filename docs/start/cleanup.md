@@ -39,17 +39,21 @@ a prefix such as `archives/uploads/<id>/inner`, whose own root is
 ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)). It keeps every
 object in such a root that holds an object named like a manifest
 (`manifest.json.gz`, say), every object in any such root that the deleted
-upload's manifest doesn't name, and whatever that inner upload's manifest names.
-It also leaves a stale multipart upload in such a root open. It lists them as
-`Not deleted` and `Not aborted`, with each root. If S3, KMS or the network
-refuses its read of that inner manifest, it refuses (exit `1`, in a `--dry-run`
-too) unless `--allow-unreadable`. A file named like a manifest that isn't one,
-such as a web app's or a browser extension's `manifest.json` in a directory
-named `uploads`, refuses nothing, and is kept with the files beside it. Check
-those, and remove them by hand. Just before it deletes, `delete` lists the
-upload's roots again, so an inner upload whose manifest was stored while it
-waited for you is kept too. Releases before v0.56.0 deleted such an inner
-upload whole and exited `0`.
+upload's manifest doesn't name (or names, when it isn't a direct upload), and
+whatever that inner upload's manifest names, whatever upload ID it records.
+It leaves a stale multipart upload in such a root open by the same rule, and
+prints the `aws s3api abort-multipart-upload` command for each, since S3 bills
+its parts until it is aborted. It lists them as `Not deleted` and `Not
+aborted`, with each root. If that inner manifest can't be read, because S3,
+KMS or the network refuses it, a newer cargoship wrote it, or it doesn't
+parse, it refuses (exit `1`, in a `--dry-run` too) unless
+`--allow-unreadable`. A plain `manifest.json` alone in its root that doesn't
+parse as a manifest, such as a web app's in a directory named `uploads`,
+refuses nothing, and is kept with the files beside it. Check those, and
+remove them by hand. Just before it deletes, `delete` lists the upload's roots
+again, so an inner upload whose manifest was stored while it waited for you is
+kept too. Releases before v0.56.0 deleted such an inner upload whole and
+exited `0`.
 
 `delete` is scoped to one upload: it won't touch other uploads in the same bucket. It refuses, before and
 again after the prompt, when something still needs the upload: a newer version of a

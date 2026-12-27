@@ -311,8 +311,11 @@ func TestDelete_KeepsAFileNamedLikeAManifestThatIsNone(t *testing.T) {
 		{name: "fields that clash with a manifest's",
 			body: `{"manifest_version": 3, "name": "cargoship-test 2877 extension", "files": ["a.js"]}`},
 		{name: "a JSON array", body: `["cargoship-test 2877"]`},
-		{name: "a version no release writes",
-			body: `{"manifest_version": 3, "name": "cargoship-test 2877 extension", "version": "3.0"}`},
+		// The #2918 review, round 2, finding 1: one that records a version no
+		// release writes is taken for a newer release's manifest, which
+		// refuses the delete (TestDelete_RefusesOverAManifestInsideItsRootThatItCantParse).
+		{name: "JSON that records no upload ID",
+			body: `{"manifest_version": 3, "name": "cargoship-test 2877 extension", "version": "1.0"}`},
 		{name: "not JSON", body: "cargoship-test 2877 not JSON"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -392,4 +395,186 @@ func TestDelete_ListsAgainTheRootsInsideItsOwnJustBeforeDeleting(t *testing.T) {
 		"by the re-check, must stay:\n%s", out)
 	assert.Contains(t, left, bManifest, out)
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+n.bRoot(), "the summary must name B's root:\n%s", out)
+}
+
+// nameLegacy2918 stores an object at <B's prefix>/legacy.txt, inside A's root
+// and in no upload root there, as a direct upload before v0.31.0 stored its
+// files, and has B's manifest name it. It returns the object's key.
+func (e *uploadEmulator) nameLegacy2918(t *testing.T, n nested2877) (string, *manifest.Manifest) {
+	t.Helper()
+	ctx := context.Background()
+	b, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, n.bPrefix, n.b)
+	require.NoError(t, err)
+	named := n.bPrefix + "/legacy.txt"
+	const body = "cargoship-test 2918 named by B"
+	e.putObject(t, named, body)
+	b.Files = append(b.Files, manifest.FileEntry{Path: "legacy.txt", Size: int64(len(body)), S3Key: named})
+	b.TotalFiles = int64(len(b.Files))
+	require.NoError(t, b.UploadToS3(ctx, e.s3, true))
+	return named, b
+}
+
+// keysIn2918 returns the keys of keys under root.
+func keysIn2918(keys []string, root string) []string {
+	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return !strings.HasPrefix(k, root) })
+}
+
+// TestDelete_RefusesOverAManifestInsideItsRootThatItCantParse pins the #2918
+// review, round 2, finding 1: a manifest stored inside A's root that delete
+// couldn't parse was taken for an object that is no manifest, as a web app's
+// manifest.json is, so nothing refused, and what it names elsewhere under
+// A's root was deleted: a newer release's manifest, one whose gzip is
+// damaged, and a partial one. Only a parse failure of a plain manifest.json
+// is no manifest now; any other refuses the delete, unless
+// --allow-unreadable, which keeps the objects in that root.
+func TestDelete_RefusesOverAManifestInsideItsRootThatItCantParse(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plant func(e *uploadEmulator, t *testing.T, n nested2877, b *manifest.Manifest)
+	}{
+		{name: "a newer format", plant: func(e *uploadEmulator, t *testing.T, n nested2877, b *manifest.Manifest) {
+			b.Version = "3.0"
+			body, err := b.ToJSONCompressed()
+			require.NoError(t, err)
+			e.putObject(t, n.bRoot()+manifest.ManifestFileNameGZ, string(body))
+		}},
+		{name: "a damaged gzip", plant: func(e *uploadEmulator, t *testing.T, n nested2877, _ *manifest.Manifest) {
+			e.putObject(t, n.bRoot()+manifest.ManifestFileNameGZ, "cargoship-test 2918 not gzip")
+		}},
+		{name: "a plain manifest.json of a newer format", plant: func(e *uploadEmulator, t *testing.T, n nested2877,
+			b *manifest.Manifest) {
+			b.Version = "3.0"
+			body, err := b.ToJSON()
+			require.NoError(t, err)
+			e.deleteKeys(t, n.bRoot()+manifest.ManifestFileNameGZ)
+			e.putObject(t, n.bRoot()+manifest.ManifestFileName, string(body))
+		}},
+		{name: "a partial manifest that can't be parsed", plant: func(e *uploadEmulator, t *testing.T, n nested2877,
+			_ *manifest.Manifest) {
+			e.deleteKeys(t, n.bRoot()+manifest.ManifestFileNameGZ)
+			e.putObject(t, n.bRoot()+manifest.PartialManifestFileNameGZ, "cargoship-test 2918 not gzip")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			n := e.nest2877(t, "parse2918", true)
+			_, b := e.nameLegacy2918(t, n)
+			tc.plant(e, t, n, b)
+			before := e.keys(t, n.prefix)
+
+			out, err := runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes")
+			require.Error(t, err, "the delete went on past a manifest inside its root that it couldn't parse:\n%s", out)
+			assert.Equal(t, before, e.keys(t, n.prefix), "a refused delete deletes nothing:\n%s", out)
+			assert.Contains(t, err.Error(), n.bRoot(), "the refusal must name the root")
+			assert.Contains(t, err.Error(), "--allow-unreadable", "the refusal must name the way past it")
+
+			out, err = runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes", "--allow-unreadable")
+			require.NoError(t, err, out)
+			t.Log(out)
+			assert.Equal(t, keysIn2918(before, n.bRoot()), keysIn2918(e.keys(t, n.prefix), n.bRoot()),
+				"the objects in B's root must stay:\n%s", out)
+			assert.Contains(t, out, "Not read:", "the summary must say which manifest it couldn't read:\n%s", out)
+		})
+	}
+}
+
+// TestDelete_KeepsWhatACopiedUploadInsideItsRootNames pins the #2918 review,
+// round 2, finding 2: a manifest inside A's root that records another
+// upload's ID, as one copied or moved there does, was read without
+// AllowRelocated, and its UploadIDMismatchError taken for no manifest, so
+// what it names elsewhere under A's root was deleted. It is read re-rooted
+// now, so the ID it records doesn't matter for what is kept.
+func TestDelete_KeepsWhatACopiedUploadInsideItsRootNames(t *testing.T) {
+	for _, direct := range []bool{true, false} {
+		t.Run(uploadMode(direct), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			n := e.nest2877(t, "copied2918", direct)
+			named, _ := e.nameLegacy2918(t, n)
+			moved := n.bPrefix + "/uploads/20261227-2918c0de2918c0de/" + manifest.ManifestFileNameGZ
+			e.putObject(t, moved, string(e.objectBody(t, n.bRoot()+manifest.ManifestFileNameGZ)))
+			e.deleteKeys(t, n.bRoot()+manifest.ManifestFileNameGZ)
+
+			out, err := runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes")
+			require.NoError(t, err, out)
+			t.Log(out)
+			left := e.keys(t, n.prefix)
+			assert.Contains(t, left, named, "the object the moved manifest names must stay:\n%s", out)
+			assert.Contains(t, left, moved, out)
+			assert.Contains(t, out, n.b, "the plan must name the upload that names the kept object:\n%s", out)
+		})
+	}
+}
+
+// TestDelete_KeepsWhatItsManifestNamesInARootInsideItsOwnThatHoldsNoManifest
+// pins the #2918 review, round 2, finding 3: an object a chunked upload's
+// manifest names, in an upload root inside its own that holds no manifest,
+// was deleted, as one of its own direct files there is: an upload stored
+// there that hasn't saved its first manifest yet lost a chunk mid-run. A
+// chunked upload's keys are never in such a root, so it is kept, and named.
+func TestDelete_KeepsWhatItsManifestNamesInARootInsideItsOwnThatHoldsNoManifest(t *testing.T) {
+	e := newUploadEmulator(t)
+	n := e.nest2877(t, "unheld2918", false)
+	ctx := context.Background()
+	a, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, n.prefix, n.a)
+	require.NoError(t, err)
+	b, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, n.bPrefix, n.b)
+	require.NoError(t, err)
+	target := namedDataKeys2614(b, n.bPrefix)[0]
+	rel, ok := strings.CutPrefix(target, n.prefix+"/")
+	require.True(t, ok)
+	require.NotEmpty(t, a.Chunks)
+	a.Chunks[0].S3Key = rel // A's chunk is named at a chunk of B's
+	require.Equal(t, target, manifest.NewObjectKeys(a, n.prefix).Key(rel))
+	require.NoError(t, a.UploadToS3(ctx, e.s3, true))
+	e.deleteKeys(t, n.bRoot()+manifest.ManifestFileNameGZ)
+
+	out, err := runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes")
+	require.NoError(t, err, out)
+	t.Log(out)
+	assert.Contains(t, e.keys(t, n.prefix), target, "the chunk in B's root, which holds no manifest yet, must stay:\n%s", out)
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+n.bRoot(), "the summary must name B's root:\n%s", out)
+}
+
+// TestDelete_AbortsItsOwnMultipartUploadInARootInsideItsOwn pins the #2918
+// review, round 2, finding 4: every stale multipart upload in an upload root
+// inside A's was left open, so the interrupted run of a direct upload's own
+// file in a directory named uploads was never aborted, and its parts stayed
+// billed once A's manifest was gone. One at a key A's manifest names, in a
+// root that holds no manifest, is aborted with A now, as the object there is
+// deleted; one there it doesn't name is left open, and the summary gives the
+// command that aborts it.
+func TestDelete_AbortsItsOwnMultipartUploadInARootInsideItsOwn(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a complete upload", true: "an interrupted upload"}[interrupted], func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "bigfile2918"
+			src := writeSourceTree(t, map[string]string{
+				"a.txt":                     "cargoship-test 2918 a\n",
+				"site/uploads/2024/big.bin": "cargoship-test 2918 big\n",
+			})
+			out, err := e.upload(t, src, prefix, "--direct-upload")
+			require.NoError(t, err, out)
+			id := uploadIDFromKeys(t, prefix, e.keys(t, prefix))
+			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+			files := prefix + "/uploads/" + id + "/files/"
+			own, other := files+"site/uploads/2024/big.bin", files+"site/uploads/2024/other.bin"
+			if interrupted {
+				e.interruptUpload(t, prefix, id)
+			}
+			e.openMultipart(t, own)
+			e.openMultipart(t, other)
+			staleMultipart(t, false)
+
+			out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+			require.NoError(t, err, out)
+			t.Log(out)
+			open := e.openMultipartKeys(t, prefix)
+			assert.NotContains(t, open, own, "the delete left the upload's own multipart upload open, its parts billed:\n%s", out)
+			assert.Contains(t, open, other, "one at a key the manifest doesn't name may be another upload's:\n%s", out)
+			assert.Contains(t, out, "stay billed", "the summary must say the parts of the one left open stay billed:\n%s", out)
+			assert.Contains(t, out, "aws s3api abort-multipart-upload --bucket "+e.bucket+" --key "+other+" --upload-id ",
+				"the summary must give the command that aborts it:\n%s", out)
+			assert.NotContains(t, e.keys(t, prefix), own, out)
+		})
+	}
 }
