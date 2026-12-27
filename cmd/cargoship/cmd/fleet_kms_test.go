@@ -112,7 +112,7 @@ func TestBuildRunPlan_AppliesS3Config(t *testing.T) {
 	}
 	d := runDefaults{storageClass: "STANDARD", shardCount: 1, shardStrategy: "round-robin"}
 
-	_, src, _, err := buildRunPlan(cfg("GLACIER_IR", key, true), "", d)
+	_, src, _, err := buildRunPlan(cfg("GLACIER_IR", key, true), "", false, d)
 	require.NoError(t, err)
 	require.Len(t, src, 2)
 	assert.Equal(t, "GLACIER_IR", src[0].storageClass, "s3_config.storage_class is the config's default")
@@ -122,20 +122,20 @@ func TestBuildRunPlan_AppliesS3Config(t *testing.T) {
 	}
 
 	// No s3_config values: the flags decide.
-	_, src, _, err = buildRunPlan(cfg("", "", false), "", runDefaults{storageClass: "STANDARD_IA", kmsKeyID: key, encryptManifest: true})
+	_, src, _, err = buildRunPlan(cfg("", "", false), "", false, runDefaults{storageClass: "STANDARD_IA", kmsKeyID: key, encryptManifest: true})
 	require.NoError(t, err)
 	assert.Equal(t, "STANDARD_IA", src[0].storageClass)
 	assert.Equal(t, syncEncryption{kmsKeyID: key, encryptManifest: true}, src[0].enc)
 
 	// The same key twice is fine; two different keys are ambiguous.
-	_, _, _, err = buildRunPlan(cfg("", key, false), "", runDefaults{kmsKeyID: key})
+	_, _, _, err = buildRunPlan(cfg("", key, false), "", false, runDefaults{kmsKeyID: key})
 	require.NoError(t, err)
-	_, _, _, err = buildRunPlan(cfg("", key, false), "", runDefaults{kmsKeyID: "arn:aws:kms:us-east-1:111122223333:key/other"})
+	_, _, _, err = buildRunPlan(cfg("", key, false), "", false, runDefaults{kmsKeyID: "arn:aws:kms:us-east-1:111122223333:key/other"})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrUsage))
 
 	// encrypt_manifest without any key.
-	_, _, _, err = buildRunPlan(cfg("", "", true), "", d)
+	_, _, _, err = buildRunPlan(cfg("", "", true), "", false, d)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "KMS key")
 }

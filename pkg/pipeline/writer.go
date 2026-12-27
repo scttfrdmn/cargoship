@@ -119,14 +119,23 @@ func DeriveWriterID() string {
 // derives a stable opaque id via DeriveWriterID. Any explicit id is validated with
 // SanitizeWriterID and a bad value is an error, never silently rewritten.
 //
-// #2890: a flag given as "" is "", the single-writer layout, as the flag's
-// help says: the variable filled it in, so `upload --writer-id ""` stored
-// under writers/<id>/ with no word. A flagVal that isn't "" is used whether
-// or not set says so.
+// #2890: a flag given as "" while the variable is set is an error naming
+// both: the variable filled it in, so `upload --writer-id ""`, whose help
+// says "empty = single-writer layout", stored under writers/<id>/ with no
+// word. Taking the flag instead would turn `ghostship iam-policy
+// --writer-id "$WID"`, with WID empty, from a policy over writers/<id>/ into
+// one over the whole base, as silently. With the variable unset, a flag
+// given as "" is "", as before. A flagVal that isn't "" is used whether or
+// not set says so.
 func ResolveWriterID(flagVal string, set bool) (string, error) {
 	v := flagVal
-	if v == "" && !set {
-		v = os.Getenv(writerIDEnvVar)
+	if v == "" {
+		env := os.Getenv(writerIDEnvVar)
+		if set && env != "" {
+			return "", fmt.Errorf(`--writer-id "" asks for no writer id, but %s is set to %q: unset %s for the `+
+				`single-writer layout, or drop --writer-id to use %q`, writerIDEnvVar, env, writerIDEnvVar, env)
+		}
+		v = env
 	}
 	if v == "" {
 		return "", nil

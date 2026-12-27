@@ -142,9 +142,11 @@ func TestResolveWriterID(t *testing.T) {
 	if got, _ := ResolveWriterID("flag-writer", true); got != "flag-writer" {
 		t.Errorf("flag should beat env, got %q", got)
 	}
-	// #2890: a flag given as "" beats env too: the single-writer layout.
-	if got, err := ResolveWriterID("", true); err != nil || got != "" {
-		t.Errorf("--writer-id \"\" => %q,%v; want \"\",nil (the env filled it in)", got, err)
+	// #2890: a flag given as "" while the env is set is an error naming
+	// both, not the env's id (nor, silently, the single-writer layout).
+	if got, err := ResolveWriterID("", true); err == nil || !strings.Contains(err.Error(), `--writer-id ""`) ||
+		!strings.Contains(err.Error(), `CARGOSHIP_WRITER_ID is set to "env-writer"`) {
+		t.Errorf("--writer-id \"\" with the env set => %q,%v; want an error naming both", got, err)
 	}
 	// "auto" derives the opaque id.
 	if got, err := ResolveWriterID("auto", true); err != nil || got != DeriveWriterID() {
@@ -153,6 +155,11 @@ func TestResolveWriterID(t *testing.T) {
 	t.Setenv(writerIDEnvVar, "auto")
 	if got, err := ResolveWriterID("", false); err != nil || got != DeriveWriterID() {
 		t.Errorf("env auto => %q,%v; want derived id", got, err)
+	}
+	// With the env unset, a flag given as "" is the single-writer layout.
+	t.Setenv(writerIDEnvVar, "")
+	if got, err := ResolveWriterID("", true); err != nil || got != "" {
+		t.Errorf("--writer-id \"\" with the env unset => %q,%v; want \"\",nil", got, err)
 	}
 	// Invalid explicit id is an error (never silently rewritten).
 	if _, err := ResolveWriterID("bad/id", true); err == nil {

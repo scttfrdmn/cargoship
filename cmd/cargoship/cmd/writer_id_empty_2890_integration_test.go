@@ -13,8 +13,10 @@ import (
 // TestWriterIDFlag_EmptyStoresInTheSingleWriterLayout pins #2890 against the
 // emulator, as the issue reproduced it: with CARGOSHIP_WRITER_ID=w1, `upload
 // SRC s3://b/wid --writer-id ""` stored under wid/writers/w1/, though the
-// flag's help says "empty = single-writer layout". upload and sync store
-// under wid/ itself now, and without the flag still under writers/w1/.
+// flag's help says "empty = single-writer layout". With the variable set,
+// upload and sync refuse that now, exit 2, and store nothing (review round
+// 1); with it unset they store under wid/ itself, and without the flag still
+// under writers/w1/.
 func TestWriterIDFlag_EmptyStoresInTheSingleWriterLayout(t *testing.T) {
 	e := newUploadEmulator(t)
 	t.Setenv("CARGOSHIP_WRITER_ID", "w1")
@@ -33,7 +35,14 @@ func TestWriterIDFlag_EmptyStoresInTheSingleWriterLayout(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := tc.run(tc.name+"-empty", "--writer-id", "")
+			out, err := tc.run(tc.name+"-refused", "--writer-id", "")
+			require.Error(t, err, "--writer-id \"\" with CARGOSHIP_WRITER_ID=w1 ran:\n%s", out)
+			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+			assert.Contains(t, err.Error(), `CARGOSHIP_WRITER_ID is set to "w1"`)
+			assert.Empty(t, e.keys(t, tc.name+"-refused"), "a refused run stores nothing")
+
+			t.Setenv("CARGOSHIP_WRITER_ID", "")
+			out, err = tc.run(tc.name+"-empty", "--writer-id", "")
 			require.NoError(t, err, out)
 			keys := e.keys(t, tc.name+"-empty")
 			require.NotEmpty(t, keys, out)
@@ -42,6 +51,7 @@ func TestWriterIDFlag_EmptyStoresInTheSingleWriterLayout(t *testing.T) {
 					"--writer-id \"\" stored %s under CARGOSHIP_WRITER_ID's writers/<id>/", k)
 			}
 
+			t.Setenv("CARGOSHIP_WRITER_ID", "w1")
 			out, err = tc.run(tc.name + "-env")
 			require.NoError(t, err, out)
 			keys = e.keys(t, tc.name+"-env")

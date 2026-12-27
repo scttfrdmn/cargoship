@@ -17,7 +17,7 @@ import (
 func TestBuildRunPlan_EmptySourceGuard(t *testing.T) {
 	cfg := &launch.GhostShipConfig{ID: "box", S3Config: cargoshipconfig.S3Config{Bucket: "b"},
 		WatchPaths: []launch.WatchPath{{Path: "/data/inbox", AllowEmptySource: true, MaxDeletePercent: 100}, {Path: "/data/a"}}}
-	_, sources, _, err := buildRunPlan(cfg, "", runDefaults{shardCount: 10, shardStrategy: "round-robin"})
+	_, sources, _, err := buildRunPlan(cfg, "", false, runDefaults{shardCount: 10, shardStrategy: "round-robin"})
 	require.NoError(t, err)
 	require.Len(t, sources, 2)
 	assert.True(t, sources[0].allowEmptySource)

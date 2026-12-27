@@ -518,7 +518,7 @@ Examples:
 					return fmt.Errorf("%w: invalid config %s", ErrUsage, configPath) // #1348
 				}
 				var warnings []string
-				writerID, sources, warnings, err = buildRunPlan(cfg, flagWriterID, d)
+				writerID, sources, warnings, err = buildRunPlan(cfg, flagWriterID, cmd.Flags().Changed("writer-id"), d)
 				if err != nil {
 					return err
 				}
@@ -1202,7 +1202,8 @@ Examples:
 		"The shortest cycle --interval or a config's scan_interval may set (for tests)")
 	_ = cmd.Flags().MarkHidden("min-interval")
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single cycle and exit (for cron / testing)")
-	cmd.Flags().StringVar(&flagWriterID, "writer-id", "", "Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config")
+	cmd.Flags().StringVar(&flagWriterID, "writer-id", "", "Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config. "+
+		"Default: CARGOSHIP_WRITER_ID; an empty --writer-id with it set is refused")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD",
 		"Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override); the config file's storage.default_storage_class, when set, replaces this default")
@@ -1307,13 +1308,22 @@ func sourceClasses(sources []syncRunParams) []string {
 
 // buildRunPlan turns a ghostship config into the per-source sync params for the
 // daemon loop (#604), pure and S3-free. Writer-id precedence: flagWriterID >
-// cfg.WriterID > cfg.ID > CARGOSHIP_WRITER_ID env. Each watch path becomes one
+// cfg.WriterID > cfg.ID > CARGOSHIP_WRITER_ID env. flagSet says --writer-id
+// was given: given as "" with the variable set, it is refused, whatever the
+// config names (#2890 review round 1). Each watch path becomes one
 // writer-scoped source under writers/<id>/ at the bucket root. Storage class:
 // per-source storage_class, else s3_config.storage_class, else the run default.
 // Encryption comes from runEncryption (#990). Returns a warning when
 // archival_rules are present (ignored in sync mode). A writer id it can't use
 // is a usage error, as on every other path (#1760): it exited 1.
-func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefaults) (writerID string, sources []syncRunParams, warnings []string, err error) {
+func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, flagSet bool, d runDefaults) (writerID string, sources []syncRunParams, warnings []string, err error) {
+	// #2890 review round 1: the switch below never learned --writer-id ""
+	// was given, so a config with neither writer_id nor id took the variable.
+	if flagSet && flagWriterID == "" {
+		if _, err := pipeline.ResolveWriterID("", true); err != nil {
+			return "", nil, nil, fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
+		}
+	}
 	var from string
 	switch {
 	case flagWriterID != "":
@@ -1327,7 +1337,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 		writerID, err = pipeline.SanitizeWriterID(cfg.ID)
 	default:
 		from = "CARGOSHIP_WRITER_ID"
-		writerID, err = pipeline.ResolveWriterID("", false) // env, else ""
+		writerID, err = pipeline.ResolveWriterID("", flagSet) // env, else ""; "" for a --writer-id "" (checked above)
 	}
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("%w: invalid %s: %w", ErrUsage, from, err)

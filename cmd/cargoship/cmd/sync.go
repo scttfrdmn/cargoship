@@ -978,7 +978,8 @@ version instead.
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Quiet mode (minimal output)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
 	// Issue #520: writer isolation (fleet).
-	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)")
+	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout. "+
+		"Default: CARGOSHIP_WRITER_ID, else empty; an empty --writer-id with it set is refused")
 	// #1784: a ghostship watch path's exclude_patterns, so the full version a
 	// fleet refusal names backs up what the agent's cycles do.
 	cmd.Flags().StringArrayVar(&excludes, "exclude", nil,
