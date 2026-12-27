@@ -59,27 +59,33 @@ prune` that would delete data under a key the versions it keeps don't show, or
 compact under a key nothing vouches for, is refused, exit `1`, with nothing
 changed, until you vouch for the change
 ([#2657](https://github.com/scttfrdmn/cargoship/issues/2657),
-[#2752](https://github.com/scttfrdmn/cargoship/issues/2752)). A version planted
+[#2752](https://github.com/scttfrdmn/cargoship/issues/2752),
+[#2697](https://github.com/scttfrdmn/cargoship/issues/2697)). A version planted
 by someone who may write under the prefix could otherwise make a prune delete
 your data. The refusal names the kept version's upload ID, its key and the flag
 to pass:
 
-- After `sync --force --kms-key-id NEW`: `--trust-manifest-key NEW`, the new
-  key's ARN or ID. After a full version that moves the data out of KMS:
-  `--trust-manifest-key none`.
-- After `sync --kms-key-id NEW` without `--force`, or a move into KMS:
-  `--kms-key-id NEW` or `--trust-manifest-key NEW`, once, unless
-  `storage.kms_key_id` or the bucket's default encryption already names the
-  new key.
+- After `sync --force --kms-key-id NEW`, for a prune that deletes the data
+  under the old key: `--trust-manifest-key NEW`, the new key's ARN or ID.
+  After a full version that moves the data out of KMS:
+  `--trust-manifest-key none`. `--kms-key-id` vouches for none of this
+  ([#2657](https://github.com/scttfrdmn/cargoship/issues/2657)).
+- After `sync --kms-key-id NEW` without `--force`, or a move into KMS, for a
+  prune that compacts: `--kms-key-id NEW` or `--trust-manifest-key NEW`,
+  once, unless `storage.kms_key_id` or the bucket's default encryption
+  already names the new key
+  ([#2752](https://github.com/scttfrdmn/cargoship/issues/2752)).
 - After a rotation (`sync --kms-key-id NEW` while `storage.kms_key_id` names
   the old key), for a version with no data of its own under the new key, as a
   deletion-only sync writes: `--kms-key-id NEW`, or `storage.kms_key_id` set
-  to it.
+  to it ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)).
 
 Vouch only for a change you made. Check with `cargoship dataset versions` (or
 your sync's log) that the upload ID the refusal names is one your own sync
 wrote, at that time. If it isn't, find out who stored that version before you
-prune. A role without `s3:GetObject` on the data needs `--trust-manifest-key`
+prune, by CloudTrail data events
+([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
+A role without `s3:GetObject` on the data needs `--trust-manifest-key`
 with the dataset's key on each prune that removes a version below a full
 version. `dataset prune` doesn't yet prune a dataset with encrypted manifests,
 so this applies to one whose manifests are stored under SSE-KMS but not

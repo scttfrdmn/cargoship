@@ -206,18 +206,30 @@ the version, and what to pass once you know it is genuine:
   dataset that didn't keep its objects under the key, find out where it came
   from ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted))
   before you pass `--trust-plaintext-manifest`.
-- **A change of KMS key.** A prune that would delete data under a key the
-  versions it keeps don't show is refused until you vouch for the key
-  ([#2657](https://github.com/scttfrdmn/cargoship/issues/2657)). The refusal
-  names the kept version's upload ID and key, and the flag:
-  `--trust-manifest-key NEW` (the new key's ARN or ID) after `sync --force
-  --kms-key-id NEW`, `--trust-manifest-key none` after a full version out of
-  KMS, and `--kms-key-id NEW` (or `--trust-manifest-key NEW`) once after `sync
-  --kms-key-id NEW` without `--force`, unless `storage.kms_key_id` or the
-  bucket's default encryption already names the new key.
+- **A change of KMS key.** Two refusals, each naming the kept version's
+  upload ID, the key and the flag that vouches for it:
+  - A prune that would delete data under a key the versions it keeps don't
+    show, as after `sync --force --kms-key-id NEW`, is refused until
+    `--trust-manifest-key NEW` (the new key's ARN or ID), or
+    `--trust-manifest-key none` after a full version out of KMS
+    ([#2657](https://github.com/scttfrdmn/cargoship/issues/2657)).
+    `--kms-key-id` vouches for none of this.
+  - A prune that would store a compaction under a key its chain's base
+    doesn't show, as after `sync --kms-key-id NEW` without `--force`, or a
+    move into KMS, is refused until `--kms-key-id NEW` or
+    `--trust-manifest-key NEW` names it, once
+    ([#2752](https://github.com/scttfrdmn/cargoship/issues/2752)). For a
+    version with no data of its own under the new key, as a deletion-only
+    sync writes, only `--kms-key-id NEW` does
+    ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)). Neither
+    refuses where `storage.kms_key_id` or the bucket's default encryption
+    already names the new key.
+
   Vouch only for a change you made: check with `dataset versions`, or your
   sync's log, that the upload ID it names is one your own sync wrote, at that
-  time. If it isn't, find out who stored that version before you prune.
+  time. If it isn't, find out who stored that version before you prune, by
+  CloudTrail data events
+  ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
 - **Objects outside the versions' roots.** Prune refuses to delete an object a
   manifest names in no upload root until `--allow-outside-objects`, and never
   deletes another upload's objects: it lists them as `Not deleted`

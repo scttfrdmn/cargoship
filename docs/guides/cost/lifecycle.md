@@ -115,8 +115,10 @@ with KMS when it's encrypted. It tags only the chunk and direct-mode objects
 those manifests reference, resolved against the prefix you pass, so it works on
 an archive that has been copied or moved. It never tags a manifest, and it keeps
 any tags an object already has. An object that already carries the tag is
-judged again on every run, as the others are (below), and counted as `already
-tagged`, so running it again is safe. If you keep uploading without
+judged again on every run, as the others are (below): one it can show is the
+naming upload's is counted as `already tagged`, and one it keeps is listed
+under `kept:` (`kept_objects` in `--json`), tag or not. Running it again is
+safe. If you keep uploading without
 `--tag-chunks`, run it again after those uploads to tag their chunks too.
 
 ```

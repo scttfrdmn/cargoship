@@ -1526,15 +1526,19 @@ the full version under the new key first, and let the cycles be refused until it
 manifests, so a fleet with `encrypt_manifest: true` has no prune step here. A fleet without
 it stores plaintext manifests under SSE-KMS, and after a move of `kms_key_id` its cycles
 store incremental versions under the new key. Since v0.55.0 the first `dataset prune` from
-the control machine after the move that compacts is refused, with nothing changed, until
-you vouch for the new key
-([#2657](https://github.com/scttfrdmn/cargoship/issues/2657),
-[#2752](https://github.com/scttfrdmn/cargoship/issues/2752)). Pass `--kms-key-id NEW`
+the control machine after the move that compacts a version stored under the new key is
+refused, with nothing changed, until you vouch for the new key
+([#2752](https://github.com/scttfrdmn/cargoship/issues/2752)): pass `--kms-key-id NEW`
 once, unless the operator's `storage.kms_key_id` or the bucket's default encryption names
-it. After a `sync --force` full version under the new key, pass `--trust-manifest-key NEW`
-instead. Vouch only once `cargoship dataset versions` shows that the upload ID the refusal
-names was stored after you rolled the config out: a version planted under the writer's
-prefix could otherwise make the prune delete its data. See
+it. After a `sync --force` full version under the new key, a prune that deletes the data
+under the old key is refused instead until `--trust-manifest-key NEW`, which
+`--kms-key-id` doesn't stand in for
+([#2657](https://github.com/scttfrdmn/cargoship/issues/2657)). Vouch only once
+`cargoship dataset versions` shows that the upload ID the refusal names was stored after
+you rolled the config out: a version planted under the writer's prefix could otherwise
+have the prune store a compaction under the planter's key, or delete the writer's data.
+If it wasn't, find out who stored it, by CloudTrail data events
+([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)). See
 [After a change of key, then prune](/guides/features/encryption#prune-after-a-change-of-key).
 
 With an alias as `kms_key_id`, re-pointing the alias moves the fleet to a new key without
@@ -1844,10 +1848,12 @@ Since v0.55.0 the operator role also needs:
   ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)).
 
 Prune also refuses, in a dry run too, a version a read refuses, an object a manifest names
-in no upload root, and, after a move of the fleet's KMS key, data under the old key until
-you vouch for the new one ([above](#moving-a-fleet-to-a-new-kms-key)). Find out who wrote
-a version the refusal names before you pass the flag it names: anyone who may write under
-the writer's prefix, the writer included, can store one. See
+in no upload root, and, after a move of the fleet's KMS key, a compaction stored under the
+new key until you vouch for it ([above](#moving-a-fleet-to-a-new-kms-key)). Find out who
+wrote a version the refusal names before you pass the flag it names, by CloudTrail data
+events (a `PutObject` of its manifest by an identity other than the writer's;
+[recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)): anyone
+who may write under the writer's prefix, the writer included, can store one. See
 [Upgrading](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle).
 
 ### What a failed cycle leaves
