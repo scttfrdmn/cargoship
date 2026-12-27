@@ -116,8 +116,8 @@ logging:
 	os.Stdout = w
 
 	// Create a new manager and call showConfig
-	manager := config.NewManager()
-	err = showConfig(manager)
+	// #2896: --show shows the keys the commands read, defaults here.
+	err = showConfig(newShownConfig(&config.FileSettings{}, config.DefaultConfig().Magika))
 
 	// Restore stdout
 	_ = w.Close()
@@ -144,8 +144,8 @@ func TestShowConfigUnsupportedFormat(t *testing.T) {
 	// Set unsupported format
 	configFormat = "xml"
 
-	manager := config.NewManager()
-	err := showConfig(manager)
+	// #2896: --show shows the keys the commands read.
+	err := showConfig(shownConfig{})
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported format: xml")
@@ -290,7 +290,7 @@ func TestShowConfigYAML(t *testing.T) {
 	tempDir := t.TempDir()
 
 	// Create mock config manager with default values
-	manager := config.NewManager()
+	// #2896: --show shows the keys the commands read, defaults here.
 
 	// Capture stdout
 	originalStdout := os.Stdout
@@ -302,7 +302,7 @@ func TestShowConfigYAML(t *testing.T) {
 	_ = os.Setenv("HOME", tempDir)
 	defer func() { _ = os.Setenv("HOME", originalHome) }()
 
-	err := showConfig(manager)
+	err := showConfig(newShownConfig(&config.FileSettings{}, config.DefaultConfig().Magika))
 
 	// Restore stdout
 	_ = w.Close()
@@ -319,7 +319,7 @@ func TestShowConfigYAML(t *testing.T) {
 	assert.Contains(t, output, "aws:")
 	assert.Contains(t, output, "region:")
 	assert.Contains(t, output, "storage:")
-	assert.Contains(t, output, "upload:")
+	assert.Contains(t, output, "cost_control:") // #2896: upload: is read by nothing
 }
 
 func TestShowConfigYMLFormat(t *testing.T) {
@@ -335,14 +335,14 @@ func TestShowConfigYMLFormat(t *testing.T) {
 	_ = os.Setenv("HOME", tempDir)
 	defer func() { _ = os.Setenv("HOME", originalHome) }()
 
-	manager := config.NewManager()
+	// #2896: --show shows the keys the commands read, defaults here.
 
 	// Capture stdout
 	originalStdout := os.Stdout
 	r, w, _ := os.Pipe()
 	os.Stdout = w
 
-	err := showConfig(manager)
+	err := showConfig(newShownConfig(&config.FileSettings{}, config.DefaultConfig().Magika))
 
 	// Restore stdout
 	_ = w.Close()
@@ -832,14 +832,17 @@ func TestShowConfigYAMLIsReadOnly(t *testing.T) {
 	original := "# my comment\naws:\n  region: eu-west-1 # keep\ncost_control:\n  enabled: true\n  max_budget: 10000.0\n"
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 
-	manager := config.NewManager()
-	require.NoError(t, manager.LoadConfig(path))
+	originalFile := configFile
+	t.Cleanup(func() { configFile = originalFile })
+	configFile = path
+	shown, err := readShownConfig(config.NewManager())
+	require.NoError(t, err)
 
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 	stdout := os.Stdout
 	os.Stdout = w
-	showErr := showConfig(manager)
+	showErr := showConfig(shown)
 	_ = w.Close()
 	os.Stdout = stdout
 	require.NoError(t, showErr)
@@ -854,7 +857,10 @@ func TestShowConfigYAMLIsReadOnly(t *testing.T) {
 	// And it must not create one where none existed.
 	require.NoError(t, os.Remove(path))
 	os.Stdout = w // closed pipe: output is irrelevant here
-	_ = showConfig(config.NewManager())
+	configFile = ""
+	if shown, err := readShownConfig(config.NewManager()); err == nil {
+		_ = showConfig(shown)
+	}
 	os.Stdout = stdout
 	_, statErr := os.Stat(path)
 	assert.True(t, os.IsNotExist(statErr), "config --show must not create ~/.cargoship.yaml")

@@ -113,8 +113,9 @@ above) isn't listed as having no effect.
 
 ## Schema
 
-The file has nine top-level sections. Defaults below are the values
-`config --show` reports when a key is omitted.
+The file has nine top-level sections. Defaults below are what the commands
+use when a key is omitted. `config --show` prints the keys marked **Yes**, with
+those defaults for the ones the file doesn't set, and no others.
 
 ### `aws`
 
