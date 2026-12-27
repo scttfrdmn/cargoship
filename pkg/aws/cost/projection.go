@@ -123,12 +123,20 @@ type Projection struct {
 	NewCommitted pricelist.Amount
 	// NewOneTime is the new upload's requests.
 	NewOneTime pricelist.Amount
+	// Reserved is what the uploads other gates let through and their
+	// records don't count yet are projected at, storage and requests, each
+	// at its dearest class in the window (#2880): the budget gate's live
+	// reservations in the projection's scope. Zero but for the gate's
+	// projection.
+	Reserved pricelist.Amount
+	// ReservedUploads is how many uploads Reserved is of.
+	ReservedUploads int
 }
 
-// Total is the projected window total: Accrued, Existing, New and
+// Total is the projected window total: Accrued, Existing, Reserved, New and
 // NewOneTime. The committed sub-terms are in Existing and New already.
 func (p Projection) Total() pricelist.Amount {
-	return p.WithoutUpload().Plus(p.New).Plus(p.NewOneTime)
+	return p.WithoutUpload().Plus(p.Reserved).Plus(p.New).Plus(p.NewOneTime)
 }
 
 // WithoutUpload is what the window comes to with no upload: Accrued and

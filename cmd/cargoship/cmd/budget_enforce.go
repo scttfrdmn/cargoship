@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -280,13 +281,22 @@ const oldSetupPolicyKey = "security.allowed_storage_classes"
 // the agent started was never enforced, and each agent counted only its own
 // spend against a shared ceiling. A store that can't be re-read refuses, as one
 // that can't be loaded does (#1078).
+//
+// #2880: a cost budget's gate reserves what it lets through
+// (cost.Manager.ReserveWindowBudgets), so a gate in another process counts
+// this upload until its record does, and it returns the hold, nil when it
+// reserved nothing. The caller defers releaseBudgetHold at once, which
+// releases it as the command, or the cycle, returns: after the record, and
+// on a failure or a signal too. A load of a resume names its upload
+// (budgetLoad.uploadID), so the reservation of the run it resumes, should
+// that have died, is replaced.
 func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, projectID string, sc cargoconfig.StorageClass, region string,
-	loads ...budgetLoad) error {
+	loads ...budgetLoad) (*cost.BudgetHold, error) {
 	if mgr == nil {
-		return nil
+		return nil, nil
 	}
 	if err := mgr.Reload(); err != nil {
-		return fmt.Errorf("refusing: budgets can't be enforced because the budget store could not be re-read: %w "+
+		return nil, fmt.Errorf("refusing: budgets can't be enforced because the budget store could not be re-read: %w "+
 			"(repair the store, or pass --ignore-budget to skip the budget check)", err)
 	}
 	var sizeGB float64
@@ -297,7 +307,7 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 		}
 	}
 	if err := mgr.CheckProjectVolumeQuota(projectID, sizeGB); err != nil {
-		return refuseUnenforceable(err)
+		return nil, refuseUnenforceable(err)
 	}
 	// #1475 (issuecomment-7506047969): budgets read from the local mirror
 	// refuse while a cost budget in it applies (CheckWindowBudgets), or a
@@ -343,28 +353,54 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 		}
 		return nil
 	}
+	var uploadID string
 	for _, l := range loads {
 		if err := price(l); err != nil {
-			return err
+			return nil, err
 		}
 		if l.stored != nil {
 			if err := price(*l.stored); err != nil {
-				return err
+				return nil, err
 			}
 		}
+		uploadID = cmp.Or(uploadID, l.uploadID)
 	}
 	if len(unpriced) > 0 && mgr.WindowBudgetsApply(projectID) {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: part of this upload couldn't be priced, so the cost budget was checked without it, "+
 			"which errs low: %s\n", strings.Join(unpriced, "; "))
 	}
-	return checkWindowBudgets(mgr, projectID, priced...)
+	return reserveWindowBudgets(mgr, projectID, uploadID, priced...)
 }
 
-// checkWindowBudgets is the cost budgets' gate on loads (CheckWindowBudgets).
-// A cost budget the accrual ledger can't be used for refuses, naming the way
-// through and what it skips.
-func checkWindowBudgets(mgr *cost.Manager, projectID string, loads ...[]cost.NewUpload) error {
-	return refuseUnenforceable(mgr.CheckWindowBudgets(projectID, loads...))
+// reserveWindowBudgets is the cost budgets' gate on loads, reserving what it
+// lets through (ReserveWindowBudgets, #2880). A cost budget the accrual
+// ledger, or the gate's reservations, can't be used for refuses, naming the
+// way through and what it skips.
+func reserveWindowBudgets(mgr *cost.Manager, projectID, uploadID string, loads ...[]cost.NewUpload) (*cost.BudgetHold, error) {
+	hold, err := mgr.ReserveWindowBudgets(projectID, uploadID, loads...)
+	return hold, refuseUnenforceable(err)
+}
+
+// releaseBudgetHold releases hold, enforceBudgetCaps's, once the command or
+// the cycle that gated is done (#2880): its record is made, or it failed or
+// was stopped. A release that fails is warned of on warn: the reservation
+// stays until it expires, and other gates count it until then, which errs
+// high. A nil hold does nothing.
+func releaseBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
+	if err := hold.Release(); err != nil {
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v\n", err)
+	}
+}
+
+// attachBudgetHold names uploadID, once the pipeline made it, as what hold's
+// reservation is for, so a resume of the upload replaces the reservation
+// should this run die (#2880). One that can't be written is warned of on
+// warn: a resume before the reservation expires then counts it too.
+func attachBudgetHold(warn io.Writer, hold *cost.BudgetHold, uploadID string) {
+	if err := hold.Attach(uploadID); err != nil {
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this upload's reservation doesn't name it (%v); a resume of it before %s counts it as well as its own\n",
+			err, hold.Expires().UTC().Format("2006-01-02 15:04 UTC"))
+	}
 }
 
 // refuseUnenforceable is err, a budget check's, naming the way through
@@ -409,6 +445,10 @@ type budgetLoad struct {
 	// upload's first run's start. Zero for data yet to store, or when the
 	// state doesn't say, which projects it from now.
 	since time.Time
+	// uploadID is, for a resume, the upload it resumes (#2880): the gate's
+	// reservation replaces any made for it by a run that died. Empty for a
+	// new upload, whose id the pipeline makes (attachBudgetHold).
+	uploadID string
 	// small is, of a direct upload's objects, a file each, those under
 	// 128 KB, from the scan's sizes (#2198, smallFiles): the gate bills each
 	// at the class's minimum, as S3 does. nil where they aren't known, as
@@ -463,6 +503,9 @@ func (l budgetLoad) pricedBytes() int64 {
 // most (ArchiveMembers.Summed unset), which errs high. With no state, or one
 // that records nothing stored or no start, it is load.
 func resumedLoad(load budgetLoad, state *resume.UploadState) budgetLoad {
+	if state != nil && load.uploadID == "" {
+		load.uploadID = state.UploadID // #2880
+	}
 	if state == nil || state.StartTime.IsZero() || state.CompletedBytes <= 0 || load.stored != nil {
 		return load
 	}
@@ -490,6 +533,7 @@ func resumedLoad(load budgetLoad, state *resume.UploadState) budgetLoad {
 	}
 	stored.since = state.StartTime
 	left.stored = &stored
+	left.uploadID = load.uploadID
 	return left
 }
 

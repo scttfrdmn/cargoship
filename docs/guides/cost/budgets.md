@@ -401,7 +401,9 @@ would be over the budget. The projected total is the sum of:
 - **accrued so far**: what the [accrual ledger](#the-accrual-ledger) accrued
   in the window up to now: storage, requests and early deletions;
 - **existing data**: the data stored now, kept to the window's end;
-- **this upload**: kept to the window's end, with **its requests**.
+- **this upload**: kept to the window's end, with **its requests**;
+- **uploads in flight**: since v0.56.0, what other gates let through that
+  their records don't count yet ([below](#uploads-in-flight)).
 
 A lifetime window has no end, so it keeps the data stored now, and the upload,
 a month ahead or to the end of its storage class's minimum storage duration,
@@ -432,6 +434,65 @@ for a monthly, quarterly or yearly window, the next window starts. A lifetime
 budget's refusal also says what it counts, and how to give it a window
 instead. A fixed window that has ended counts no upload, so each one is
 refused, naming the two ways on: a new window, or `--period lifetime`.
+
+#### Uploads in flight
+
+Since v0.56.0 a cost budget is a cap across every machine and process that
+shares the budget store, not a check that each one makes on its own
+([#2880](https://github.com/scttfrdmn/cargoship/issues/2880)). Before, an
+upload counted only what had been recorded, so two uploads that were checked
+before either one recorded, or two fleet writers' cycles, could each fit the
+budget and together go over it. Now a gate that lets an upload through
+reserves what it projected, and every later gate counts the reservations
+the other gates hold, in each budget they fall in: a project's budget counts
+its project's uploads, and the global budget everyone's. A refusal gives
+them as one more term:
+
+```
+  1 upload in flight that another gate let through, reserved until its record counts it: 1278.63 USD
+```
+
+When the data stored and the uploads in flight reach the budget on their
+own, the refusal says to retry once one of them ends and its record counts
+what it stored, or its reservation expires.
+
+- **The record replaces it.** The upload records what it stored, then
+  removes its reservation, as the command (or the `ghostship run` cycle)
+  returns. It does so on a failure, and when a signal stops it, too.
+- **It expires.** A reservation lasts 15 minutes, and the upload renews it
+  every 5 minutes while it runs, so a long upload keeps it. One whose
+  process ended without removing it, such as one killed with `SIGKILL`, or
+  a second signal after the record, stops being counted once it expires.
+  A renewal that fails is logged as a warning; the reservation then lapses,
+  and a later renewal puts it back.
+- **A resume doesn't count itself.** An `upload`'s, a `sync`'s or a
+  `ghostship run` cycle's reservation names its upload once the upload has
+  an id, and a resume's (`resume`, `upload --resume`, `create upload
+  --resume`) names the upload it resumes. So a resume of an upload whose run
+  died replaces that run's reservation instead of counting it with its own.
+  Each `ghostship run` cycle replaces its writer's last one. A new `create
+  upload`'s reservation (one for all its directories) and a `migrate`'s
+  aren't named, so a resume of one of their uploads counts a dead run's
+  reservation until it expires.
+- **Where they're kept.** An S3 store keeps them in
+  `prefix/accrual/v1/reservations.json`, beside the accrual ledger, which the
+  `accrual/*` permissions the ledger needs already cover; a local store in
+  `budgets.reservations.json` beside `budgets.json`. Each write is a
+  compare-and-swap, so two gates that reserve at once don't overwrite each
+  other: the one that writes second checks again with the first's counted.
+  The file holds only reservations, so when it can't be read (a `corrupt`
+  error names it) it can be deleted once no budget-checked upload is
+  running against the store. A newer cargoship's file is refused, as a newer
+  ledger is.
+- **Machines that aren't updated.** No cargoship before v0.56.0 reads or
+  writes this file, so it neither drops the reservations nor refuses on
+  them, and its uploads keep working. It doesn't reserve its own uploads,
+  though, or count the others', so the cap holds only once every machine
+  that shares the store is on v0.56.0 or later.
+- **Only a cost budget.** A volume quota is still checked by each upload on
+  the records alone.
+- **No cost budget, no reservation.** A command whose upload no cost budget
+  applies to writes nothing to the file.
 
 Where the projection errs:
 
@@ -696,7 +757,8 @@ it removed, and the spend it recorded), merged onto the latest copy of the store
 with a compare-and-swap write, so one process never reverts or deletes another's
 budgets or spend. Two overlapping `budget set` runs on one budget, such as
 `--cost 200` and `--volume 50`, both apply; if both set the same limit, the later
-save wins.
+save wins. Since v0.56.0 uploads that run at once count each other against a
+cost budget too, before either records ([uploads in flight](#uploads-in-flight)).
 
 The store keeps the latest 10,000 spend records. When a save goes over that,
 the oldest records are folded into a carried-forward total for their project

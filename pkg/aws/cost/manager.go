@@ -10,6 +10,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -63,6 +64,11 @@ type Manager struct {
 	// at the last load, wrapping errBudgetsFromMirror; nil when they were
 	// read from the store (#1987 review I2).
 	fromMirror error
+
+	// holder is the id the budget gate's reservations name this Manager by
+	// (budgetReservation.Holder, #2880), made once (holderID).
+	holder     string
+	holderOnce sync.Once
 }
 
 // BudgetsFromMirror is why the budgets this Manager holds were read from the

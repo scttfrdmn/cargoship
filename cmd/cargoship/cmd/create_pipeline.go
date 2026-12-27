@@ -846,9 +846,11 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			// one directory.
 			loads = append(loads, resumedLoad(load, found.gateState(resumed)))
 		}
-		if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), region, loads...); err != nil {
+		hold, err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), region, loads...)
+		if err != nil {
 			return err
 		}
+		defer releaseBudgetHold(cmd.ErrOrStderr(), hold) // #2880: after the records
 	}
 
 	// #1017: one pipeline, and so one upload with its own upload ID and manifest,

@@ -1610,6 +1610,8 @@ Examples:
 				}
 			}
 
+			// #2880: the gate's reservation of what it lets through, if it made one.
+			var budgetHold *cost.BudgetHold
 			// #629: pre-write cap gate — refuse an upload that would exceed the
 			// project's configured volume quota / cost budget, before any bytes move.
 			// No-op when no cap is set; --ignore-budget overrides. #1078: a budget
@@ -1643,9 +1645,13 @@ Examples:
 					// #2199: a resume's record books what the interrupted runs
 					// stored from when the first started, so the gate does.
 					load = resumedLoad(load, resumed)
-					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load); err != nil {
+					hold, err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load)
+					if err != nil {
 						return err
 					}
+					// #2880: released once the run returns, after its record.
+					budgetHold = hold
+					defer releaseBudgetHold(cmd.ErrOrStderr(), hold)
 				}
 			}
 
@@ -1664,7 +1670,8 @@ Examples:
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
 			_, _ = frameWarn.WriteTo(cmd.ErrOrStderr())
-			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
+			jsonRes.UploadID = pipelineConfig.UploadID                               // #1279: a failure can name it
+			attachBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880
 			// #1625: the version this upload builds on, as it is stored now,
 			// so a resume compares it with that. A resumed run keeps the one
 			// its upload saved when it started.

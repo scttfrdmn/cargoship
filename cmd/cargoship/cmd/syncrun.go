@@ -726,6 +726,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// not of its changes', so a busy share with a small delta stays amber.
 	pc.SourceFiles = int64(len(localFiles))
 
+	// #2880: the gate's reservation of what it lets through, if it made one.
+	var budgetHold *cost.BudgetHold
 	// #629: pre-write cap gate — refuse a cycle that would exceed this writer's
 	// configured volume quota / cost budget, before any bytes move. #1294: the
 	// changed files are one object each when the pipeline stores them directly.
@@ -742,13 +744,23 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		// #1987 review: a load the gate couldn't price is the cycle's
 		// CostNote, for the agent to log, or its refusal's.
 		var gateNote strings.Builder
-		gateErr := enforceBudgetCaps(ctx, &gateNote, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load)
+		hold, gateErr := enforceBudgetCaps(ctx, &gateNote, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load)
 		if gateErr != nil {
 			// #2483 review, nit 3: a refused full version says why the
 			// cycle needed one, as the heartbeat of a stored one does.
 			return nil, withNote(gateErr, joinWarnings(noteText(gateNote.String()), prev.fullCause()))
 		}
 		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
+		// #2880: released as the cycle returns, after its record; what a
+		// release or an attach couldn't write is the cycle's CostNote.
+		budgetHold = hold
+		defer func() {
+			var note strings.Builder
+			releaseBudgetHold(&note, hold)
+			if n := noteText(note.String()); n != "" && rres != nil {
+				rres.CostNote = joinWarnings(rres.CostNote, n)
+			}
+		}()
 	}
 
 	// #2206: the pipeline scans sourcePath again. #2273: through root.
@@ -760,6 +772,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	if err != nil {
 		return nil, fmt.Errorf("create pipeline: %w", err)
 	}
+	// #2880: a resume of this cycle replaces the gate's reservation.
+	var attachNote strings.Builder
+	attachBudgetHold(&attachNote, budgetHold, pc.UploadID)
+	builtOnNote = joinWarnings(builtOnNote, noteText(attachNote.String()))
 	// #1773: as `cargoship sync` saves it, so a `cargoship resume` of an
 	// interrupted cycle compares the version it builds on with how the cycle
 	// found it. #1848: a snapshot that couldn't be saved matters only to that

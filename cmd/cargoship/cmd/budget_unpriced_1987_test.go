@@ -47,7 +47,7 @@ func TestGate_AFailedEstimateKeepsThePricedLoads(t *testing.T) {
 			store, _ := gateStore(t)
 			setWindowBudget(t, store, "p", 1, lifetime)
 			var warn bytes.Buffer
-			err := enforceBudgetCaps(ctx, &warn, gateManager(t, store), "p", cargoconfig.StorageClassStandard, "us-east-1", tt.loads...)
+			err := enforceAndRelease(ctx, &warn, gateManager(t, store), "p", cargoconfig.StorageClassStandard, "us-east-1", tt.loads...)
 			requireOver(t, err)
 			warned(t, &warn)
 		})
@@ -58,7 +58,7 @@ func TestGate_AFailedEstimateKeepsThePricedLoads(t *testing.T) {
 		setWindowBudget(t, store, "p", 1, lifetime)
 		storeData(t, store, "p", "old", cargoconfig.StorageClassStandard, 100)
 		var warn bytes.Buffer
-		err := enforceBudgetCaps(ctx, &warn, gateManager(t, store), "p", cargoconfig.StorageClassStandard, "us-east-1", bad)
+		err := enforceAndRelease(ctx, &warn, gateManager(t, store), "p", cargoconfig.StorageClassStandard, "us-east-1", bad)
 		text := requireOver(t, err)
 		assert.Contains(t, text, "existing data alone reaches")
 		warned(t, &warn)
@@ -67,7 +67,7 @@ func TestGate_AFailedEstimateKeepsThePricedLoads(t *testing.T) {
 	t.Run("no cost budget", func(t *testing.T) {
 		store, _ := gateStore(t)
 		var warn bytes.Buffer
-		require.NoError(t, enforceBudgetCaps(ctx, &warn, gateManager(t, store), "p", cargoconfig.StorageClassStandard, "us-east-1", big, bad))
+		require.NoError(t, enforceAndRelease(ctx, &warn, gateManager(t, store), "p", cargoconfig.StorageClassStandard, "us-east-1", big, bad))
 		assert.Empty(t, warn.String())
 	})
 }

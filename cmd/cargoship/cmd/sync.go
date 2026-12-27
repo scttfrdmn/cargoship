@@ -790,7 +790,8 @@ version instead.
 			// pipeline will store them directly (#1294). A budget store that can't
 			// be loaded refuses the sync (#1078); --ignore-budget skips the check.
 			var costMgr *cost.Manager
-			gate := newGateContext(ctx) // #2754 review, round 3
+			var budgetHold *cost.BudgetHold // #2880: the gate's reservation, if it made one
+			gate := newGateContext(ctx)     // #2754 review, round 3
 			defer gate.stop()
 			if !ignoreBudget {
 				if costMgr, err = loadBudgetGate(gate.ctx, cmd.ErrOrStderr(), "sync"); err != nil {
@@ -801,10 +802,13 @@ version instead.
 						objects: gateObjects(ctx, pipelineConfig, absPath, len(changedFiles))}
 					load.small = smallFiles(load.objects, changedFiles)                             // #2198
 					load.members = gateMembers(load.objects, pipelineConfig, absPath, changedFiles) // #1970
-					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass),
-						cargoconfig.ClientBucketRegion(s3Client, bucket), load); err != nil {
+					hold, err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass),
+						cargoconfig.ClientBucketRegion(s3Client, bucket), load)
+					if err != nil {
 						return err
 					}
+					budgetHold = hold
+					defer releaseBudgetHold(cmd.ErrOrStderr(), hold) // #2880: after the record
 				}
 			}
 
@@ -812,7 +816,8 @@ version instead.
 			if err != nil {
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
-			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
+			jsonRes.UploadID = pipelineConfig.UploadID                               // #1279: a failure can name it
+			attachBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880
 			// #1773: the version this sync builds on, as it is stored now, beside
 			// the resume state, as `upload --incremental` saves it (#1625): a
 			// `cargoship resume` of an interrupted sync compares the version with

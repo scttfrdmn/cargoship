@@ -70,6 +70,14 @@ func NewUploadOf(class config.StorageClass, bytes int64, est *CostEstimate) (New
 // which the CLI doesn't use. The store is the one this Manager last read:
 // Reload re-reads it.
 func (m *Manager) CheckWindowBudgets(projectID string, loads ...[]NewUpload) error {
+	return m.checkWindowBudgets(projectID, nil, loads)
+}
+
+// checkWindowBudgets is CheckWindowBudgets with reserved, the live
+// reservations of other gates (#2880), counted in each budget they fall
+// in: a project's budget counts its project's, and the global budget every
+// project's.
+func (m *Manager) checkWindowBudgets(projectID string, reserved []budgetReservation, loads [][]NewUpload) error {
 	project, global := m.windowBudgets(projectID)
 	if !project && !global {
 		return nil
@@ -88,14 +96,14 @@ func (m *Manager) CheckWindowBudgets(projectID string, loads ...[]NewUpload) err
 	if project {
 		w, unsupported := WindowOf(pb.BudgetPeriod, now)
 		g := windowGate{project: projectID, window: w, unsupported: unsupported, budget: pb.MaxBudget, currency: m.config.Pricing.Currency}
-		if err := g.check(b.view, now, loads); err != nil {
+		if err := g.check(b.view, now, loads, reservedIn(reserved, projectID, false)); err != nil {
 			return err
 		}
 	}
 	if global {
 		w, unsupported := WindowOf(b.view.GlobalPeriod, now)
 		g := windowGate{global: true, window: w, unsupported: unsupported, budget: gb.MaxBudget, currency: m.config.Pricing.Currency}
-		return g.check(b.view, now, loads)
+		return g.check(b.view, now, loads, reservedIn(reserved, projectID, true))
 	}
 	return nil
 }
@@ -126,8 +134,10 @@ type windowGate struct {
 	currency    string
 }
 
-// check refuses loads, as CheckWindowBudgets does, against g in l at now.
-func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload) error {
+// check refuses loads, as CheckWindowBudgets does, against g in l at now,
+// with reserved, the loads other gates reserved in g's scope, counted too
+// (#2880), each at its dearest class in the window, as loads are.
+func (g windowGate) check(l AccrualLedger, now time.Time, loads, reserved [][]NewUpload) error {
 	w := g.window
 	if !w.End.IsZero() && !now.Before(w.End) {
 		return &BudgetWindowEndedError{ProjectID: g.project, Window: w}
@@ -140,26 +150,42 @@ func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload) e
 	if err != nil {
 		return fmt.Errorf("budget gate: %w", err)
 	}
-	uploads := make([]NewUpload, 0, len(loads))
-	for _, alts := range loads {
-		var dearest *NewUpload
-		var most float64
-		for i, u := range alts {
-			n, err := u.projected(w, at, end)
-			if err != nil {
-				return fmt.Errorf("budget gate: the upload: %w", err)
+	dearest := func(loads [][]NewUpload, what string) ([]NewUpload, []projectedUpload, error) {
+		uploads := make([]NewUpload, 0, len(loads))
+		projected := make([]projectedUpload, 0, len(loads))
+		for _, alts := range loads {
+			var pick *NewUpload
+			var picked projectedUpload
+			for i, u := range alts {
+				n, err := u.projected(w, at, end)
+				if err != nil {
+					return nil, nil, fmt.Errorf("budget gate: %s: %w", what, err)
+				}
+				if pick == nil || n.cost.Total().NetCost > picked.cost.Total().NetCost {
+					pick, picked = &alts[i], n
+				}
 			}
-			if c := n.cost.Total().NetCost; dearest == nil || c > most {
-				dearest, most = &alts[i], c
+			if pick != nil {
+				uploads, projected = append(uploads, *pick), append(projected, picked)
 			}
 		}
-		if dearest != nil {
-			uploads = append(uploads, *dearest)
-		}
+		return uploads, projected, nil
+	}
+	uploads, _, err := dearest(loads, "the upload")
+	if err != nil {
+		return err
+	}
+	_, held, err := dearest(reserved, "an upload another gate reserved")
+	if err != nil {
+		return err
 	}
 	p, err := l.ProjectWindow(w, g.project, g.global, at, uploads...)
 	if err != nil {
 		return fmt.Errorf("budget gate: %w", err)
+	}
+	for _, n := range held {
+		p.Reserved = p.Reserved.Plus(n.cost.Storage).Plus(n.cost.Requests)
+		p.ReservedUploads++
 	}
 	total := p.Total()
 	if total.NetCost <= g.budget {
@@ -167,7 +193,7 @@ func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload) e
 	}
 	e := &BudgetExceededError{
 		ProjectID: g.project, BudgetType: "project", MaxBudget: g.budget,
-		CurrentSpend: p.WithoutUpload().NetCost, AdditionalCost: p.New.Plus(p.NewOneTime).NetCost,
+		CurrentSpend: p.WithoutUpload().Plus(p.Reserved).NetCost, AdditionalCost: p.New.Plus(p.NewOneTime).NetCost,
 		ProjectedSpend: total.NetCost, Overage: total.NetCost - g.budget, Currency: g.currency,
 		Projection: &p, Unsupported: g.unsupported,
 	}
@@ -388,6 +414,15 @@ func (e *BudgetExceededError) projectionText() string {
 	fmt.Fprintf(&b, "  existing data, %s: %s, of which committed %s\n", existing, money(p.Existing), money(p.ExistingCommitted))
 	fmt.Fprintf(&b, "  this upload, %s: %s, of which committed %s\n", to(p.NewEnd, p.NewEnd.After(p.End)), money(p.New), money(p.NewCommitted))
 	fmt.Fprintf(&b, "  this upload's requests: %s", money(p.NewOneTime))
+	if p.ReservedUploads > 0 {
+		// #2880: what other gates let through and their records don't count
+		// yet, at their dearest class in this window, storage and requests.
+		uploads := "uploads in flight that other gates let through, reserved until their records count them"
+		if p.ReservedUploads == 1 {
+			uploads = "upload in flight that another gate let through, reserved until its record counts it"
+		}
+		fmt.Fprintf(&b, "\n  %d %s: %s", p.ReservedUploads, uploads, money(p.Reserved))
+	}
 
 	if without := p.WithoutUpload(); without.NetCost > e.MaxBudget {
 		by := "by the window's end (" + p.Window.Last().Format(time.DateOnly) + ")"
@@ -401,6 +436,9 @@ func (e *BudgetExceededError) projectionText() string {
 			remedy = "delete data past its minimum storage duration, wait for the next window, from " + p.Window.End.Format(time.DateOnly) + ", or " + raise
 		}
 		fmt.Fprintf(&b, "\nexisting data alone reaches %s %s, so every upload is refused, however small: %s", money(without), by, remedy)
+	} else if held := without.Plus(p.Reserved); p.ReservedUploads > 0 && held.NetCost > e.MaxBudget {
+		fmt.Fprintf(&b, "\nexisting data and the uploads in flight reach %s, so every upload is refused until one of them ends and its record counts "+
+			"what it stored, or its reservation expires; retry then", money(held))
 	}
 	if e.Unsupported != "" {
 		fmt.Fprintf(&b, "\nits stored period isn't one this cargoship supports: %s", e.Unsupported)

@@ -142,10 +142,12 @@ Each state file contains upload progress, configuration, and file hashes.
 					return err
 				}
 				if costMgr != nil {
-					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region,
-						resumeGateLoad(ctx, state)); err != nil {
+					hold, err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region,
+						resumeGateLoad(ctx, state))
+					if err != nil {
 						return err
 					}
+					defer releaseBudgetHold(cmd.ErrOrStderr(), hold) // #2880: after the record
 				}
 			}
 
@@ -1845,6 +1847,7 @@ func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 		return l
 	}
 	load := part(leftBytes, left)
+	load.uploadID = state.UploadID // #2880: it replaces the reservation of the run it resumes
 	if done := max(state.CompletedBytes, 0); done > 0 {
 		stored := part(done, max(state.CompletedFiles, 0))
 		stored.since = state.StartTime

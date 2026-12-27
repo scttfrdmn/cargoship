@@ -207,9 +207,16 @@ Examples:
 					return err
 				}
 				if costMgr != nil {
+					// #2880: the gate's reservation, released as the command
+					// returns, after the record; a gate again replaces it.
+					var hold *cost.BudgetHold
+					defer func() { releaseBudgetHold(cmd.ErrOrStderr(), hold) }()
 					migratorConfig.BeforeUpload = func(ctx context.Context, extractedBytes, objects int64, members pipeline.ArchiveMembers) error {
 						load := budgetLoad{sizeGB: float64(extractedBytes) / (1024 * 1024 * 1024), objects: objects, members: members}
-						return enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), cfg.Region, load)
+						releaseBudgetHold(cmd.ErrOrStderr(), hold)
+						var err error
+						hold, err = enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), cfg.Region, load)
+						return err
 					}
 				}
 			}
