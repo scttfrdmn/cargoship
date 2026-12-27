@@ -1996,7 +1996,7 @@ type keyResolverAPI interface {
 
 // awsManagedS3Key is the alias of the AWS managed key S3 stores an object
 // under for SSE-KMS that names no key.
-const awsManagedS3Key = "alias/aws/s3"
+const awsManagedS3Key = encryption.AWSManagedS3Key
 
 // keyCheckSample is how many of the data objects an upload stored
 // refuseKeyOnlyTheObjectsShow reads, at most (#2403 review round 3).

@@ -12,6 +12,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/launch"
 )
@@ -55,6 +56,9 @@ type adoptedConfig struct {
 	// once their pins were dropped, each to itself (#2731), saved in the
 	// baseline apart from rootLinks.
 	dirPins rootLinks
+	// fallbackKey is the KMS key the writer stores under when the config names
+	// none: --kms-key-id, else the config file's storage.kms_key_id (#2910).
+	fallbackKey string
 }
 
 func (a *adoptedConfig) bound() bool { return a.signature.Bound() }
@@ -267,7 +271,8 @@ func (p *configPuller) planAs(raw []byte, sig fleet.ConfigSignature, what string
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	warnings = append(keyWarnings, warnings...)
-	return &adoptedConfig{cfg: cfg, raw: raw, signature: sig, sources: sources, warnings: warnings}, nil
+	return &adoptedConfig{cfg: cfg, raw: raw, signature: sig, sources: sources, warnings: warnings,
+		fallbackKey: p.defaults.fallbackKMSKey()}, nil
 }
 
 // save persists a as the writer's baseline, unless it is the one already saved,
@@ -411,10 +416,30 @@ func refusePulledConfig(prev *configReference, next *adoptedConfig) error {
 	// #614 slice 3: a signature proves the operator authored the config, but
 	// widening the footprint additionally requires an explicit, signed
 	// allow_scope_expansion.
-	if w := launch.WatchScopeWidenings(prev.cfg, next.cfg); len(w) > 0 && !next.cfg.AllowScopeExpansion {
+	if w := scopeWidenings(prev.cfg, next.cfg, next.fallbackKey); len(w) > 0 && !next.cfg.AllowScopeExpansion {
 		return fmt.Errorf("refusing config: widens scope without allow_scope_expansion (%s)", strings.Join(w, "; "))
 	}
 	return nil
+}
+
+// scopeWidenings is launch.WatchScopeWidenings of prev and next as the writer
+// runs them (#2910 review round 1): a config that names no KMS key stores
+// under fallbackKey (runEncryption), which no signed config shows. Without
+// this, version 3 with no key, run under the file's customer managed key,
+// then version 4 under alias/aws/s3 was a key added over none, adopted with
+// no allow_scope_expansion. A signed key dropped while fallbackKey applies is
+// still the removal launch reports: the signed config no longer pins the key.
+func scopeWidenings(prev, next *launch.GhostShipConfig, fallbackKey string) []string {
+	w := launch.WatchScopeWidenings(prev, next)
+	cur := strings.TrimSpace(next.S3Config.KMSKeyID)
+	if strings.TrimSpace(prev.S3Config.KMSKeyID) == "" && fallbackKey != "" &&
+		!encryption.IsAWSManagedS3Key(fallbackKey) && encryption.IsAWSManagedS3Key(cur) {
+		w = append(w, fmt.Sprintf("s3_config.kms_key_id set to %q, the AWS managed key, where version %d named none, so "+
+			"this writer stored under its own key %q (--kms-key-id or the config file's storage.kms_key_id): every "+
+			"principal in the account may use the AWS managed key through S3, so data stored under it would be "+
+			"readable with s3:GetObject alone", cur, prev.Version, fallbackKey))
+	}
+	return w
 }
 
 // unboundSignatureWarning is logged whenever a writer runs a config signed in

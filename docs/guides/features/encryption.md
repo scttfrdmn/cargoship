@@ -129,7 +129,10 @@ delete any you find.
   version instead.
 - **`ghostship run`** takes `--kms-key-id` and `--encrypt-manifest`, or
   `s3_config.kms_key_id` and `encrypt_manifest: true` in its fleet config. A signed
-  config that drops either is refused unless it sets `allow_scope_expansion: true`.
+  config that drops either is refused unless it sets `allow_scope_expansion: true`,
+  and since v0.56.0 so is one that moves `s3_config.kms_key_id` from a customer managed
+  key to the AWS managed key `alias/aws/s3`, which every principal in the account may
+  use through S3 ([#2884](https://github.com/scttfrdmn/cargoship/issues/2884)).
   Since v0.52.0 a cycle also refuses to write the next version of an encrypted
   dataset with weaker encryption than that dataset's newest version, as `sync`
   does ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). Put the setting back, or, to drop it on
