@@ -49,7 +49,7 @@ cargoship ghostship init S3_URL [flags]
       --profile string       AWS profile to use for --mint, and whose region gives the policy's partition when --region and --kms-key-arn are unset
       --public-key string    Path to the config-signing public key (from 'ghostship config-keygen') to bake into the bundle (required)
   -r, --region string        AWS region for the emitted compose file and --mint calls, and whose partition the policy's ARNs are in (default: the agent uses AWS_REGION, else the bucket's region; the policy's partition is the --kms-key-arn's, else that of AWS_REGION, the profile or the config file's aws.region, else of us-east-1, which is in aws)
-      --writer-id string     Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id
+      --writer-id string     Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id. Default: CARGOSHIP_WRITER_ID; an empty --writer-id with it set is refused
 ```
 
 ### Options inherited from parent commands

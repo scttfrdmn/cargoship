@@ -118,6 +118,24 @@ both. With `--direct-upload` or
 `--force-direct-upload`, or on the resume of a direct-mode upload, those flags
 are a usage error (exit 2).
 
+The reverse is refused too, since v0.56.0
+([#2895](https://github.com/scttfrdmn/cargoship/issues/2895)): a direct-mode
+tuning flag where it can't apply exits 2 before anything is sent. Before, the
+flag was accepted and dropped without a word:
+
+- `--direct-upload-workers` or `--direct-upload-threshold-mb` with
+  `--direct-upload=false` or `--encrypt-manifest`, which pack every file into
+  chunks, or beside a chunk-shaping flag on an upload that isn't
+  `--incremental`. An incremental of a direct dataset keeps direct mode beside
+  a chunk-shaping flag, so there they are accepted.
+- `--direct-upload-threshold-mb` with `--direct-upload` or
+  `--force-direct-upload`. Those choose direct mode outright, so the threshold
+  for the automatic choice isn't used. `--direct-upload-workers` is.
+
+A value of `0` is accepted with any of these. `--direct-upload-workers 0` is
+the default, and `--direct-upload-threshold-mb 0` turns the automatic choice
+off, which each of these leaves off too.
+
 Since v0.52.0 these thresholds choose the mode of a full version only. An
 incremental of `upload`, `sync` or `ghostship run` keeps the mode of the
 dataset it builds on, whatever the tree's size now, so a chunk-only flag on an

@@ -112,15 +112,30 @@ func DeriveWriterID() string {
 	return "w-" + hex.EncodeToString(sum[:])[:8]
 }
 
-// ResolveWriterID resolves the effective writer id for an upload (#520): the flag
-// value, else the CARGOSHIP_WRITER_ID environment variable, else "" (legacy
+// ResolveWriterID resolves the effective writer id for an upload (#520): the
+// --writer-id flag's value, flagVal, when the command line gives the flag
+// (set), else the CARGOSHIP_WRITER_ID environment variable, else "" (legacy
 // single-writer, no isolation segment). The sentinel "auto" (from either source)
 // derives a stable opaque id via DeriveWriterID. Any explicit id is validated with
 // SanitizeWriterID and a bad value is an error, never silently rewritten.
-func ResolveWriterID(flagVal string) (string, error) {
+//
+// #2890: a flag given as "" while the variable is set is an error naming
+// both: the variable filled it in, so `upload --writer-id ""`, whose help
+// says "empty = single-writer layout", stored under writers/<id>/ with no
+// word. Taking the flag instead would turn `ghostship iam-policy
+// --writer-id "$WID"`, with WID empty, from a policy over writers/<id>/ into
+// one over the whole base, as silently. With the variable unset, a flag
+// given as "" is "", as before. A flagVal that isn't "" is used whether or
+// not set says so.
+func ResolveWriterID(flagVal string, set bool) (string, error) {
 	v := flagVal
 	if v == "" {
-		v = os.Getenv(writerIDEnvVar)
+		env := os.Getenv(writerIDEnvVar)
+		if set && env != "" {
+			return "", fmt.Errorf(`--writer-id "" asks for no writer id, but %s is set to %q: unset %s for the `+
+				`single-writer layout, or drop --writer-id to use %q`, writerIDEnvVar, env, writerIDEnvVar, env)
+		}
+		v = env
 	}
 	if v == "" {
 		return "", nil

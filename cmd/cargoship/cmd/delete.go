@@ -872,7 +872,7 @@ Examples:
 				termsafe.Println("🔍 Dry run - would delete:")
 				for i, key := range objectKeys {
 					if i < 10 {
-						termsafe.Printf("   - s3://%s/%s\n", bucket, key)
+						termsafe.Printf("   - s3://%s/%s\n", bucket, termsafe.LineFor(termsafe.Stdout(), key)) // #2879
 					} else if i == 10 {
 						termsafe.Printf("   ... and %d more objects\n", len(objectKeys)-10)
 						break
@@ -1222,7 +1222,7 @@ Examples:
 						termsafe.Printf("   ... and %d more\n", len(failed)-10)
 						break
 					}
-					termsafe.Printf("   - %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
+					termsafe.Printf("   - %s: %s\n", termsafe.LineFor(termsafe.Stdout(), aws.ToString(e.Key)), aws.ToString(e.Message))
 				}
 			}
 			if left == 0 {
@@ -1576,7 +1576,7 @@ func printKeptPriors(w io.Writer, kept []string) {
 			_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(kept)-10)
 			break
 		}
-		_, _ = fmt.Fprintf(w, "     - %s\n", k)
+		_, _ = fmt.Fprintf(w, "     - %s\n", termsafe.LineFor(w, k)) // #2879: a row each
 	}
 }
 
@@ -1610,7 +1610,7 @@ func printCleanedCopies(w io.Writer, bucket string, copies map[string]bool, dele
 				_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(keys)-10)
 				break
 			}
-			_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
+			_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, termsafe.LineFor(w, k))
 		}
 	}
 	// #2147 review, nit: deleting is said before the deletes, and in a dry
@@ -1797,7 +1797,7 @@ func printKept(uploadID string, kept, by []string) {
 			termsafe.Printf("     ... and %d more\n", len(kept)-10)
 			break
 		}
-		termsafe.Printf("     - %s\n", k)
+		termsafe.Printf("     - %s\n", termsafe.LineFor(termsafe.Stdout(), k))
 	}
 }
 
@@ -1821,7 +1821,7 @@ func listObjectURLs(w io.Writer, bucket string, keys []string) {
 			_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(keys)-10)
 			break
 		}
-		_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
+		_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, termsafe.LineFor(w, k)) // #2879: a row each
 	}
 }
 
@@ -2053,7 +2053,7 @@ func printDeleteKeptRooted(w io.Writer, bucket string, kept []string, rootOf fun
 			in = "another key of an object in" // its pre-#1012 twin, say
 		}
 		_, _ = fmt.Fprintf(w, "     - s3://%s/%s: %s s3://%s/%s, which may be an upload root of the dataset at s3://%s/%s\n",
-			bucket, k, in, bucket, root, bucket, base)
+			bucket, termsafe.LineFor(w, k), in, bucket, termsafe.LineFor(w, root), bucket, termsafe.LineFor(w, base))
 	}
 }
 
@@ -2294,7 +2294,7 @@ func (j outsideJudgment) printKept(w io.Writer, bucket string) {
 			_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(j.kept)-10)
 			break
 		}
-		_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, g[0])
+		_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, termsafe.LineFor(w, g[0]))
 	}
 }
 
@@ -2969,7 +2969,7 @@ func warnUnlistedCopies(w io.Writer, bucket, prefix string, roots map[string]str
 				_, _ = fmt.Fprintf(w, "     ... and %d more, each at its file's path under s3://%s/%s\n", len(keys)-i, bucket, root)
 				break
 			}
-			_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
+			_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, termsafe.LineFor(w, k))
 		}
 		_, _ = fmt.Fprintf(w, "   To delete them with %s files, answer no, allow s3:ListBucket on that prefix, and run the %s again. "+
 			"If it goes on, check that `aws s3 ls s3://%s/%s` lists no manifest… object, which would make them another "+
@@ -4025,7 +4025,8 @@ func printOpenUploads(bucket string, us []types.MultipartUpload) {
 			termsafe.Printf("   ... and %d more\n", len(us)-10)
 			break
 		}
-		termsafe.Printf("   - s3://%s/%s (started %s)\n", bucket, aws.ToString(u.Key), aws.ToTime(u.Initiated).Format(time.RFC3339))
+		termsafe.Printf("   - s3://%s/%s (started %s)\n", bucket, termsafe.LineFor(termsafe.Stdout(), aws.ToString(u.Key)),
+			aws.ToTime(u.Initiated).Format(time.RFC3339))
 	}
 }
 
@@ -4053,7 +4054,7 @@ func printAbortFailures(failed []abortFailure) {
 			termsafe.Printf("   ... and %d more\n", len(failed)-10)
 			break
 		}
-		termsafe.Printf("   - %s: %v\n", f.key, f.err)
+		termsafe.Printf("   - %s: %v\n", termsafe.LineFor(termsafe.Stdout(), f.key), f.err)
 	}
 }
 
@@ -4456,7 +4457,7 @@ func printCleanedFiles(w io.Writer, bucket string, at *manifest.ObjectKeys, dele
 				_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(keys)-10)
 				break
 			}
-			_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
+			_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, termsafe.LineFor(w, k))
 		}
 	}
 	if n := len(files); n > 0 {

@@ -272,13 +272,15 @@ func (cf *ConfigFile) Settings() (*FileSettings, error) {
 }
 
 // ReadInto reads cf into v, as YAML, the format each name the search takes
-// has (yamlExts, or none), from its bytes: v never opens the path.
+// has (yamlExts, or none), from its bytes: v never opens the path. A value
+// tagged !!bool is read by its spelling, as the settings read it (viperData,
+// #2940).
 func (cf *ConfigFile) ReadInto(v *viper.Viper) error {
 	if cf.Err != nil {
 		return cf.Err
 	}
 	v.SetConfigType("yaml")
-	return v.ReadConfig(bytes.NewReader(cf.Data))
+	return v.ReadConfig(bytes.NewReader(viperData(cf.Data)))
 }
 
 // findConfigFile is ResolveConfigFile, with each candidate in the working

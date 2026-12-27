@@ -22,8 +22,8 @@ has one.
 
 With --baseline, also checks CONFIG_FILE against the currently-deployed config
 as an agent running it checks a pulled config. It reports how CONFIG_FILE widens
-what a writer reads or deletes (new/broadened watch paths, recursive flips, added
-includes, removed excludes, newly-enabled source deletion), which needs
+what a writer reads (new/broadened watch paths, recursive flips, added
+includes, removed excludes), which needs
 allow_scope_expansion. It fails on what the agent refuses outright: a version
 below the baseline's, a different config under the baseline's version, and a
 signature in the old, unbound format after a bound one. The signature formats
@@ -31,6 +31,10 @@ are compared when both sidecars exist: CONFIG_FILE.sig (or --signature) and
 BASELINE.sig. It warns of a move of s3_config.kms_key_id, with
 encrypt_manifest, that trust_manifest_keys doesn't cover: every cycle would
 refuse the chain sealed under the baseline's key (--strict fails on it).
+A weaker encryption is a widening too: s3_config.kms_key_id removed, or moved
+from a customer managed key to the AWS managed key alias/aws/s3 (or its alias
+ARN), which every principal in the account may use through S3, or
+encrypt_manifest turned off.
 
 Read-only: no AWS calls, no network.
 

@@ -114,7 +114,7 @@ func TestAccrualHand_Validate(t *testing.T) {
 			return c
 		}()), "its note is 501 characters, more than 500"},
 		"a note with a newline": {closed(func() AccrualClose { c := handCloseOf(HandClose, handTime, ""); c.Hand.Note = "a\nb"; return c }()),
-			"its note holds a character that isn't printable"},
+			"its note holds U+000A, a control character, at character 2"},
 		"a hand close naming a continuation": {closed(handCloseOf(HandClose, handTime, "y-x")), "names a continuation"},
 		"a re-attribute's close naming none": {closed(handCloseOf(HandReattribute, handTime, "")), "names no continuation"},
 		"a hand close with a from": {closed(func() AccrualClose { c := handCloseOf(HandClose, handTime, ""); c.Hand.From = handTime; return c }()),
