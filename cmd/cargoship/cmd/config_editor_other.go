@@ -18,8 +18,18 @@ import (
 // an empty one or any other that isn't absolute. The shell looks up the
 // command's name in each, so it would run a program of that name from the
 // working directory, which Go's exec refuses to (exec.ErrDot).
+//
+// #2892 review round 2: so is it while PATH is empty or unset, which has no
+// entries to refuse: the shell, given no PATH, looks in the working
+// directory.
 func editorArgs(editor, path string) (string, []string, error) {
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	if len(dirs) == 0 {
+		return "", nil, fmt.Errorf("%q runs through /bin/sh, which looks up its command in each PATH entry, and "+
+			"PATH is empty or unset, so the shell would look in the current directory and could run a program "+
+			"from it; set PATH to absolute directories", editor)
+	}
+	for _, dir := range dirs {
 		if !filepath.IsAbs(dir) {
 			return "", nil, fmt.Errorf("%q runs through /bin/sh, which looks up its command in each PATH entry, and "+
 				"PATH has the relative entry %q, so it could run a program from the current directory; remove the "+

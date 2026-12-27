@@ -279,9 +279,10 @@ needs quotes when it is given with arguments (`"/path/my editor" -w`). On
 Windows, a value with arguments is split into words as Windows splits a command
 line, and the file is passed after them. An editor found only in the current
 directory, through a `.`, empty or other relative `PATH` entry, isn't run, as Go
-refuses to: `config --edit` exits `1`. Nor, while `PATH` has such an entry, is a
-value run through `/bin/sh`, which would look there too: remove the entry from
-`PATH`, or set the variable to the editor's full path alone, with no arguments.
+refuses to: `config --edit` exits `1`. Nor, while `PATH` has such an entry, or
+is empty or unset, is a value run through `/bin/sh`, which would look there too:
+remove the entry from `PATH` (or set `PATH`), or set the variable to the
+editor's full path alone, with no arguments.
 Before v0.56.0 the value was run as one
 program's name, so an editor with arguments failed with exit `1`, and `$EDITOR`
 was read before `$VISUAL`
