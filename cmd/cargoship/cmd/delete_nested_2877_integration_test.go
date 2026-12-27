@@ -578,3 +578,110 @@ func TestDelete_AbortsItsOwnMultipartUploadInARootInsideItsOwn(t *testing.T) {
 		})
 	}
 }
+
+// TestDelete_AllowUnreadableGoesPastAnyManifestInsideItsRootItCantRead pins
+// the #2918 review, round 3, finding 1: a failure to read a manifest stored
+// inside A's root that nestedReadFailed didn't list, such as a manifest whose
+// unstored_files entry names an object, was the delete's error, which
+// --allow-unreadable couldn't pass, so A could never be deleted. Every
+// failure but a context's end refuses as a manifest delete can't read now,
+// and --allow-unreadable goes past it, keeping the objects in its root.
+func TestDelete_AllowUnreadableGoesPastAnyManifestInsideItsRootItCantRead(t *testing.T) {
+	e := newUploadEmulator(t)
+	n := e.nest2877(t, "unlisted2918", true)
+	b, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, n.bPrefix, n.b)
+	require.NoError(t, err)
+	b.UnstoredFiles = append(b.UnstoredFiles, manifest.FileEntry{Path: "gone.txt", S3Key: n.bRoot() + "files/gone.txt"})
+	body, err := b.ToJSONCompressed()
+	require.NoError(t, err)
+	e.putObject(t, n.bRoot()+manifest.ManifestFileNameGZ, string(body))
+	before := e.keys(t, n.prefix)
+
+	out, err := runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes")
+	require.Error(t, err, out)
+	assert.Equal(t, before, e.keys(t, n.prefix), "a refused delete deletes nothing:\n%s", out)
+	assert.Contains(t, err.Error(), "--allow-unreadable", "the refusal must name the way past it")
+
+	out, err = runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes", "--allow-unreadable")
+	require.NoError(t, err, "--allow-unreadable must go past a manifest inside its root it can't read:\n%s", out)
+	t.Log(out)
+	assert.Equal(t, keysIn2918(before, n.bRoot()), keysIn2918(e.keys(t, n.prefix), n.bRoot()),
+		"the objects in B's root must stay:\n%s", out)
+	assert.Contains(t, out, "Not read:", out)
+}
+
+// TestReadNestedManifest_ReadsARootAtItsOwnLocation pins the #2918 review,
+// round 3, finding 2: the manifest in a root inside the upload's own was read
+// by its prefix, which a read normalizes: one under a root with a leading
+// slash, or with the legacy "//uploads/", was read first where the other
+// spelling puts it, so a manifest there was read in its place, and what the
+// one in the root names was never read. Each root is read at its own
+// location now.
+func TestReadNestedManifest_ReadsARootAtItsOwnLocation(t *testing.T) {
+	const a, b = "20261227-a2918a2918a2918a", "20261227-b2918b2918b2918b"
+	normal := "r2918/uploads/" + a + "/inner/uploads/" + b + "/"
+	for _, tc := range []struct{ name, root, prefix string }{
+		{name: "a rooted root", root: "/" + normal, prefix: "/r2918/uploads/" + a + "/inner"},
+		{name: "a root under the legacy //uploads/", root: "r2918/uploads/" + a + "/inner//uploads/" + b + "/",
+			prefix: "r2918/uploads/" + a + "/inner/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			put := func(root, prefix, file string) {
+				m := &manifest.Manifest{UploadID: b, Prefix: prefix, Bucket: e.bucket, Version: "2.0",
+					Files: []manifest.FileEntry{{Path: file, Size: 1, S3Key: root + "files/" + file}}, TotalFiles: 1}
+				body, err := m.ToJSONCompressed()
+				require.NoError(t, err)
+				e.putObject(t, root+manifest.ManifestFileNameGZ, string(body))
+			}
+			put(normal, "r2918/uploads/"+a+"/inner", "the-other-spelling.txt")
+			put(tc.root, tc.prefix, "this-root.txt")
+
+			m, _, err := readNestedManifest(context.Background(), e.s3, nil, e.bucket, tc.root)
+			require.NoError(t, err)
+			require.Len(t, m.Files, 1)
+			assert.Equal(t, "this-root.txt", m.Files[0].Path, "the manifest read must be the one stored in %s", tc.root)
+		})
+	}
+}
+
+// TestDelete_RecordsNoneOfAnUploadStoredInsideItsRootAsItsOwn pins, for
+// delete, the #2943 review, round 1, finding 4: the budget store's record of
+// the deletion listed A's root before and after, and took the objects of an
+// upload B stored inside it, which delete keeps, for what A left, so A's
+// entry stayed open on B's bytes. They are left out of both listings now, and
+// A's entry closes whole.
+func TestDelete_RecordsNoneOfAnUploadStoredInsideItsRootAsItsOwn(t *testing.T) {
+	e := newUploadEmulator(t)
+	deletionStore(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": strings.Repeat("a", 64<<10), "d/a2.txt": strings.Repeat("d", 32<<10)})
+	const prefix = "accrual2918"
+	id := e.uploadedIDWith(t, src, prefix, "--project", "p", "--direct-upload")
+	require.Len(t, openEntriesOf(t, id), 1)
+	// B is stored by another machine, whose budget store this one's doesn't
+	// share: this store has no entry of B's.
+	bPrefix := prefix + "/uploads/" + id + "/inner"
+	store := os.Getenv("CARGOSHIP_BUDGET_STORE")
+	useBudgetStore(t)
+	out, err := e.upload(t, writeSourceTree(t, map[string]string{"b.txt": strings.Repeat("b", 16<<10)}), bPrefix,
+		"--direct-upload")
+	require.NoError(t, err, out)
+	t.Setenv("CARGOSHIP_BUDGET_STORE", store)
+	bKeys := e.keys(t, bPrefix)
+	require.NotEmpty(t, bKeys)
+	require.Empty(t, accrualEntryOf(t, uploadIDFromKeys(t, bPrefix, bKeys)), "this store doesn't track B")
+
+	out, err = runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--yes", "--region", testRegion)
+	require.NoError(t, err, out)
+	t.Log(out)
+	for _, k := range bKeys {
+		require.Contains(t, e.keys(t, bPrefix), k, "B is kept:\n%s", out)
+	}
+	assert.Empty(t, openEntriesOf(t, id), "A's entry must close whole: nothing of A's is left, B's objects are B's:\n%s", out)
+	for _, en := range accrualEntryOf(t, id) {
+		if assert.NotEmpty(t, en.Closes, "A's %s entry", en.Class) {
+			c := en.Closes[len(en.Closes)-1]
+			assert.Zero(t, c.RemainingObjects, "B's objects aren't what A left:\n%s", out)
+		}
+	}
+}

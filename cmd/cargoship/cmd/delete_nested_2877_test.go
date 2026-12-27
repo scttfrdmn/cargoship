@@ -62,19 +62,23 @@ func TestHeldNestedRoots(t *testing.T) {
 		"p/uploads/A/inner//uploads/D/manifest.partial.json.gz": 1,
 		"p/uploads/A/files/site/manifest.json":                  1, // in no upload root
 	}
-	assert.Equal(t, map[string]bool{"p/uploads/A/inner/uploads/B/": true, "p/uploads/A/inner//uploads/D/": true},
-		heldNestedRoots(own, listed))
+	listed["p/uploads/A/inner/uploads/B/manifest.json.gz.pre-compact.bak"] = 1
+	assert.Equal(t, map[string][]string{
+		"p/uploads/A/inner/uploads/B/":  {"manifest.json.gz", "manifest.json.gz.pre-compact.bak"},
+		"p/uploads/A/inner//uploads/D/": {"manifest.partial.json.gz"},
+	}, heldNestedRoots(own, listed), "each root with the names of the objects named like a manifest in it, sorted")
 }
 
 // TestManifestObjectsNamed pins the test of a root's objects named like a
 // manifest being files the deleted upload's manifest names.
 func TestManifestObjectsNamed(t *testing.T) {
 	const root = "p/uploads/A/files/site/uploads/pwa/"
-	listed := existingSet{root + "manifest.json": 1, root + "icon.png": 1, root + "deeper/manifest.json": 1}
-	assert.True(t, manifestObjectsNamed(root, listed, map[string]bool{root + "manifest.json": true}))
-	assert.False(t, manifestObjectsNamed(root, listed, map[string]bool{}), "an object no manifest names")
-	assert.False(t, manifestObjectsNamed("p/uploads/A/x/uploads/B/", listed, map[string]bool{}),
-		"a root that holds none")
+	names := []string{"manifest.json"}
+	assert.True(t, manifestObjectsNamed(root, names, map[string]bool{root + "manifest.json": true}))
+	assert.False(t, manifestObjectsNamed(root, names, map[string]bool{}), "an object no manifest names")
+	assert.False(t, manifestObjectsNamed(root, []string{"manifest.json", "manifest.json.gz"},
+		map[string]bool{root + "manifest.json": true}), "one of them no manifest names")
+	assert.False(t, manifestObjectsNamed("p/uploads/A/x/uploads/B/", nil, map[string]bool{}), "a root that holds none")
 }
 
 // TestNestedUploadsKeepOpen pins which stale multipart uploads in an upload
@@ -221,18 +225,17 @@ func TestNestedUploadsAddMovesWhatARootHoldsNow(t *testing.T) {
 // review, round 1, finding 1): only a failure to parse a plain manifest.json
 // alone in its root (round 2, finding 1).
 func TestNotAManifest(t *testing.T) {
-	const root = "p/uploads/A/files/ext/uploads/chrome/"
-	plain := existingSet{root + "manifest.json": 1, root + "icon.txt": 1, root + "deeper/manifest.json.gz": 1}
-	sealed := existingSet{root + "manifest.json": 1, root + manifest.EncryptedManifestFileNameGZ: 1}
-	gzipped := existingSet{root + manifest.ManifestFileNameGZ: 1}
-	backup := existingSet{root + "manifest.json": 1, root + "manifest.json.gz.pre-compact.bak": 1}
-	partial := existingSet{root + manifest.PartialManifestFileNameGZ: 1}
+	plain := []string{"manifest.json"}
+	sealed := []string{manifest.EncryptedManifestFileNameGZ, "manifest.json"}
+	gzipped := []string{manifest.ManifestFileNameGZ}
+	backup := []string{"manifest.json", "manifest.json.gz.pre-compact.bak"}
+	partial := []string{manifest.PartialManifestFileNameGZ}
 	parse := json.Unmarshal([]byte("cargoship-test"), &map[string]any{})
 	typed := json.Unmarshal([]byte(`["cargoship-test"]`), &manifest.Manifest{})
 	require.Error(t, typed)
 	tests := []struct {
 		name   string
-		listed existingSet
+		listed []string
 		err    error
 		none   bool
 	}{
@@ -252,12 +255,11 @@ func TestNotAManifest(t *testing.T) {
 		{name: "a gzipped manifest's", listed: gzipped, err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
 		{name: "a parse error beside a backup", listed: backup, err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
 		{name: "a partial manifest's", listed: partial, err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
-		{name: "a root that holds none", listed: existingSet{root + "icon.txt": 1},
-			err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
+		{name: "a root that holds none", err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.none, notAManifest(root, tt.listed, tt.err), "%v", tt.err)
+			assert.Equal(t, tt.none, notAManifest(tt.listed, tt.err), "%v", tt.err)
 		})
 	}
 }
@@ -290,14 +292,35 @@ func TestNestedReadFailed(t *testing.T) {
 		{name: "not JSON", err: fmt.Errorf("parse: %w", json.Unmarshal([]byte("x"), &map[string]any{}))},
 		{name: "another upload's", err: &manifest.UploadIDMismatchError{Requested: "B", Recorded: "C"}},
 		{name: "a planted plaintext one", err: fmt.Errorf("%w: claims encryption", manifest.ErrManifestDowngrade)},
-		{name: "one read outside the upload's root", err: fmt.Errorf("%w: s3://b/k", errNestedManifestOutside)},
 		{name: "the context ended", err: fmt.Errorf("get: %w", context.DeadlineExceeded), failed: true},
 		{name: "the context was canceled", err: fmt.Errorf("get: %w", context.Canceled), failed: true},
-		{name: "an unknown failure", err: errors.New("cargoship-test unknown"), failed: true},
+		// The #2918 review, round 3, finding 1: one nestedReadFailed doesn't
+		// know is a manifest delete can't read, which --allow-unreadable
+		// goes past.
+		{name: "an unknown failure", err: errors.New("cargoship-test unknown")},
+		{name: "a rooted read of a manifest that records another prefix",
+			err: errors.New("the manifest of upload B at s3://b/k records the prefix \"/x\", which no release stored there")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.failed, nestedReadFailed(tt.err), "%v", tt.err)
 		})
 	}
+}
+
+// TestNestedUploadsAddReadsTheRecheck pins the #2918 review, round 3,
+// finding 3: add merged the roots read at the re-check into those read at the
+// plan, and took the re-check's unreadable roots, so a root read at the plan
+// and unreadable at the re-check was said both read and not read.
+func TestNestedUploadsAddReadsTheRecheck(t *testing.T) {
+	n := &nestedUploads{held: map[string]string{"r/B/c": "r/B/"}, roots: map[string]bool{"r/B/": true},
+		read: map[string]bool{"r/B/": true}, unheld: map[string]string{}, named: map[string][]string{}}
+	n.add(&nestedUploads{held: map[string]string{"r/B/c": "r/B/"}, roots: map[string]bool{"r/B/": true},
+		read: map[string]bool{}, unheld: map[string]string{}, named: map[string][]string{},
+		unreadable: []nestedUnreadable{{root: "r/B/", err: errors.New("denied")}}}, nil)
+	assert.False(t, n.read["r/B/"], "the root the re-check couldn't read isn't said read")
+	var w bytes.Buffer
+	n.print(&w, "b")
+	assert.NotContains(t, w.String(), "whose manifest is stored there", "the report must not say it was read")
+	assert.Contains(t, w.String(), "Not read:         the manifest in s3://b/r/B/ can't be read (denied)")
 }

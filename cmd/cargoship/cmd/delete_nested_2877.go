@@ -1,15 +1,12 @@
 package cmd
 
 import (
-	"compress/flate"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"slices"
 	"strings"
 
@@ -17,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/smithy-go"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -63,7 +59,7 @@ import (
 // that the upload's manifest names, a file of its own such as a web app's
 // manifest.json, or a plain manifest.json, alone in its root, that doesn't
 // parse as one (notAManifest), refuses nothing, and names nothing; the
-// objects in its root are kept. A failure of the read that is none of those
+// objects in its root are kept. A read a context's end stopped
 // (nestedReadFailed) is the delete's error. It is checked again just before
 // deleting: the upload's roots are listed again (the #2918 review, round 1,
 // finding 2), so a manifest stored inside them meanwhile is found, the
@@ -125,7 +121,11 @@ type nestedUnreadable struct {
 // upload's that hasn't saved its first manifest yet may be.
 func judgeNested(ctx context.Context, client *s3.Client, kmsClient *kms.Client, bucket string, own []string,
 	listed existingSet, names, candidates []string, direct bool) (*nestedUploads, error) {
-	held := heldNestedRoots(own, listed)
+	inRoot := heldNestedRoots(own, listed)
+	held := make(map[string]bool, len(inRoot))
+	for r := range inRoot {
+		held[r] = true
+	}
 	n := &nestedUploads{held: map[string]string{}, roots: held, read: map[string]bool{}, unheld: map[string]string{},
 		named: map[string][]string{}, isNamed: map[string]bool{}, direct: direct}
 	candidate := map[string]bool{}
@@ -147,7 +147,7 @@ func judgeNested(ctx context.Context, client *s3.Client, kmsClient *kms.Client, 
 		}
 	}
 	for _, root := range slices.Sorted(maps.Keys(held)) {
-		m, prefix, err := readNestedManifest(ctx, client, kmsClient, bucket, own, root)
+		m, prefix, err := readNestedManifest(ctx, client, kmsClient, bucket, root)
 		if err != nil {
 			// A file of this upload's own named like a manifest, such as a
 			// web app's manifest.json, in a directory named uploads, isn't
@@ -158,9 +158,11 @@ func judgeNested(ctx context.Context, client *s3.Client, kmsClient *kms.Client, 
 			// fields clash with a manifest's, refused the delete of an
 			// upload with no manifest. Round 2, finding 1: but any other
 			// failure to parse one, a newer release's, a damaged gzip, a
-			// partial manifest's, refuses it, as a read refused does.
+			// partial manifest's, refuses it, as a read refused does. Round
+			// 3, finding 1: and so does any failure but a context's end,
+			// which --allow-unreadable goes past.
 			switch {
-			case manifestObjectsNamed(root, listed, n.isNamed), notAManifest(root, listed, err):
+			case manifestObjectsNamed(root, inRoot[root], n.isNamed), notAManifest(inRoot[root], err):
 			case nestedReadFailed(err):
 				return nil, fmt.Errorf("unable to read the manifest stored in s3://%s/%s, an upload root inside this "+
 					"upload's, to tell what it names (https://github.com/scttfrdmn/cargoship/issues/2877): %w", bucket, root, err)
@@ -181,24 +183,35 @@ func judgeNested(ctx context.Context, client *s3.Client, kmsClient *kms.Client, 
 	return n, nil
 }
 
-// heldNestedRoots returns, as a set, the upload roots inside own that hold an
-// object named like an upload's manifest directly in them, of those listed
-// holds: an upload's root (manifest.UploadRootsOf of the object's own key),
-// longer than one of own and starting with it.
-func heldNestedRoots(own []string, listed existingSet) map[string]bool {
-	held := map[string]bool{}
+// heldNestedRoots returns the upload roots inside own that hold an object
+// named like an upload's manifest directly in them, of those listed holds,
+// each with the names of those objects, sorted: an upload's root
+// (manifest.UploadRootsOf of the object's own key), longer than one of own
+// and starting with it. The #2918 review, round 3, finding 4: those names
+// are what a root that can't be read is judged by (manifestObjectsNamed,
+// notAManifest), which scanned the whole listing again for each such root.
+func heldNestedRoots(own []string, listed existingSet) map[string][]string {
+	held, isRoot := map[string][]string{}, map[string]bool{}
 	for k := range listed {
 		i := strings.LastIndex(k, "/")
 		if i < 0 {
 			continue
 		}
 		dir, name := k[:i+1], k[i+1:]
-		if !manifest.IsManifestObjectName(name) || held[dir] || !insideOwn(own, dir) {
+		if !manifest.IsManifestObjectName(name) {
 			continue
 		}
-		if slices.Contains(manifest.UploadRootsOf(k), dir) {
-			held[dir] = true
+		root, seen := isRoot[dir]
+		if !seen { // the roots of every key in dir are dir's, as none's name is uploads
+			root = insideOwn(own, dir) && slices.Contains(manifest.UploadRootsOf(k), dir)
+			isRoot[dir] = root
 		}
+		if root {
+			held[dir] = append(held[dir], name)
+		}
+	}
+	for _, names := range held {
+		slices.Sort(names)
 	}
 	return held
 }
@@ -222,46 +235,25 @@ func insideOwn(own []string, root string) bool {
 }
 
 // manifestObjectsNamed reports whether every object named like a manifest
-// directly in root, of those listed holds, is one of named: a file of the
+// directly in root, names (heldNestedRoots), is one of named: a file of the
 // upload deleted, which its manifest names.
-func manifestObjectsNamed(root string, listed existingSet, named map[string]bool) bool {
-	found := false
-	for k := range listed {
-		name, ok := strings.CutPrefix(k, root)
-		if !ok || strings.Contains(name, "/") || !manifest.IsManifestObjectName(name) {
-			continue
-		}
-		if !named[k] {
-			return false
-		}
-		found = true
-	}
-	return found
+func manifestObjectsNamed(root string, names []string, named map[string]bool) bool {
+	return len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool { return !named[root+name] })
 }
 
 // notAManifest reports whether err, the failure to read the manifest stored in
-// root (readNestedManifest), says only that what is there isn't one: the
-// object named like a manifest directly in root, of those listed holds, is a
-// plain manifest.json alone, and err is a failure to parse it
+// a root (readNestedManifest), says only that what is there isn't one: the
+// object named like a manifest directly in the root, names
+// (heldNestedRoots), is a plain manifest.json alone, and err is a failure to
+// parse it
 // (manifestParseFailure), as a web app's or a browser extension's
 // manifest.json is not JSON, or JSON of another shape. The #2918 review,
 // round 2, finding 1: any other object named like a manifest, gzipped,
 // partial, encrypted or a backup, and any other failure, a newer release's
 // format (manifest.ErrNeedsNewerCargoship) among them, is a manifest delete
 // can't read.
-func notAManifest(root string, listed existingSet, err error) bool {
-	found := false
-	for k := range listed {
-		name, ok := strings.CutPrefix(k, root)
-		if !ok || strings.Contains(name, "/") || !manifest.IsManifestObjectName(name) {
-			continue
-		}
-		if name != manifest.ManifestFileName {
-			return false
-		}
-		found = true
-	}
-	return found && manifestParseFailure(err)
+func notAManifest(names []string, err error) bool {
+	return len(names) == 1 && names[0] == manifest.ManifestFileName && manifestParseFailure(err)
 }
 
 // manifestParseFailure reports whether err says the object read isn't JSON a
@@ -276,85 +268,51 @@ func manifestParseFailure(err error) bool {
 
 // nestedReadFailed reports whether err, the failure to read the manifest
 // stored in an upload root inside the upload's own (readNestedManifest), is
-// none of those a delete may go past with --allow-unreadable, which say a
-// manifest is there and can't be read: an answer of S3 or KMS
-// (smithy.APIError), a refused read where a release before v0.44.0 stored
-// one (manifest.RootedReadRefusedError), an SDK operation's failure, the
-// network's, a body cut short, no manifest a reader finds under an object's
-// manifest name, the read of an encrypted manifest, one that a newer release
-// wrote, that isn't gzip or JSON a manifest decodes from, that records an
-// upload ID that isn't its own, a plaintext one that claims to be encrypted,
-// or one read outside the upload's roots. A context's end is the delete's
-// error too, as is any failure unknown (the #2918 review, round 2, finding 1).
+// the delete's error, which --allow-unreadable doesn't go past: a context's
+// end, as the delete is stopped. Any other says a manifest is there that
+// delete can't read, whatever it is: S3's, KMS's or the network's refusal of
+// its read, a newer release's format, one that isn't gzip or JSON a manifest
+// decodes from, or that a reader refuses otherwise (the #2918 review, round
+// 3, finding 1: one this didn't list, as a manifest's field a reader refuses,
+// was the delete's error, and the upload could never be deleted).
 func nestedReadFailed(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var refused *manifest.RootedReadRefusedError
-	var api smithy.APIError
-	var op *smithy.OperationError
-	var netErr net.Error
-	var syntax *json.SyntaxError
-	var typed *json.UnmarshalTypeError
-	var mismatch *manifest.UploadIDMismatchError
-	var corrupt flate.CorruptInputError
-	switch {
-	case errors.As(err, &refused), errors.As(err, &api), errors.As(err, &op), errors.As(err, &netErr),
-		errors.As(err, &syntax), errors.As(err, &typed), errors.As(err, &mismatch), errors.As(err, &corrupt),
-		manifest.IsNotFound(err), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, gzip.ErrHeader),
-		errors.Is(err, gzip.ErrChecksum), errors.Is(err, manifest.ErrEncryptedManifest),
-		errors.Is(err, manifest.ErrNeedsNewerCargoship), errors.Is(err, manifest.ErrManifestDowngrade),
-		errors.Is(err, errNestedManifestOutside):
-		return false
-	}
-	return true
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-// errNestedManifestOutside is the failure to read a manifest of an upload
-// stored inside the upload's own roots there, as a reader looks first, under
-// a root with a leading slash, where the prefix with no slash puts it
-// (readNestedManifest).
-var errNestedManifestOutside = errors.New("the manifest read for it is outside this upload's root")
-
 // readNestedManifest reads the manifest stored in root, an upload root inside
-// own, final or partial, and returns it with the prefix it is read under. A
-// root with no manifest a reader finds, though an object named like one is
-// there, is an error, as is a manifest that records no upload ID, or one read
-// from outside own (errNestedManifestOutside): under a root with a leading
-// slash, a reader looks first where the prefix with no slash puts it.
+// the upload's own, final or partial, at that root only, and returns it with
+// the prefix it is read under. A root with no manifest a reader finds, though
+// an object named like one is there, is an error, as is a manifest that
+// records no upload ID.
 //
 // The #2918 review, round 2, finding 2: one that records another upload's ID,
 // as a copy or a move of an upload does, was an error, which counted as no
 // manifest, so what it names elsewhere under the upload's root was deleted.
 // It is read re-rooted at the upload ID of its root now
 // (manifest.DownloadOptions.AllowRelocated), as delete --allow-relocated
-// reads one: the ID it records doesn't matter for what is kept.
-func readNestedManifest(ctx context.Context, client *s3.Client, kmsClient *kms.Client, bucket string, own []string,
+// reads one: the ID it records doesn't matter for what is kept. Round 3,
+// finding 2: it was read by its prefix, which a read normalizes, so one in a
+// root with a leading slash, or under the legacy "//uploads/", was read
+// where the other spelling puts it first, and a manifest there read in its
+// place; each is read at its own root now (manifest.DownloadManifestUnder,
+// manifest.DownloadRootedPartialManifestUnder, which reads at any base).
+func readNestedManifest(ctx context.Context, client *s3.Client, kmsClient *kms.Client, bucket string,
 	root string) (*manifest.Manifest, string, error) {
 	dir := strings.TrimSuffix(root, "/")
 	id := dir[strings.LastIndex(dir, "/")+1:]
 	base := strings.TrimSuffix(dir, id) // "<prefix>/uploads/", or "<prefix>//uploads/"
 	prefix := strings.TrimSuffix(strings.TrimSuffix(base, "uploads/"), "/")
-	rooted := strings.HasPrefix(root, "/")
-	m, src, err := manifest.DownloadFromS3WithOptions(ctx, client, kmsClient, bucket, prefix, id,
-		manifest.DownloadOptions{RootedLocation: rooted})
+	m, _, err := manifest.DownloadManifestUnder(ctx, client, kmsClient, bucket, prefix, base, id, manifest.DownloadOptions{})
 	// One that records no upload ID is no release's, and stays an error
 	// (manifestParseFailure).
 	if mismatch := (*manifest.UploadIDMismatchError)(nil); errors.As(err, &mismatch) && mismatch.Recorded != "" {
-		m, src, err = manifest.DownloadFromS3WithOptions(ctx, client, kmsClient, bucket, prefix, id,
-			manifest.DownloadOptions{RootedLocation: rooted, AllowRelocated: true})
-	}
-	if err == nil && !slices.ContainsFunc(own, func(o string) bool { return strings.HasPrefix(src.Key, o) }) {
-		return nil, "", fmt.Errorf("%w: s3://%s/%s", errNestedManifestOutside, bucket, src.Key)
+		m, _, err = manifest.DownloadManifestUnder(ctx, client, kmsClient, bucket, prefix, base, id,
+			manifest.DownloadOptions{AllowRelocated: true})
 	}
 	if err == nil || !manifest.IsNotFound(err) {
 		return m, prefix, err
 	}
-	if rooted {
-		m, err = manifest.DownloadRootedPartialManifestUnder(ctx, client, kmsClient, bucket, prefix, base, id)
-	} else {
-		m, err = manifest.DownloadPartialManifestFromS3WithDecryption(ctx, client, kmsClient, bucket, prefix, id)
-	}
+	m, err = manifest.DownloadRootedPartialManifestUnder(ctx, client, kmsClient, bucket, prefix, base, id)
 	switch {
 	case manifest.IsNotFound(err):
 		return nil, "", fmt.Errorf("an object there is named like a manifest, but no manifest of upload %s is read there: %w",
@@ -377,6 +335,21 @@ func (n *nestedUploads) keeps(key string) bool {
 	_, unheld := n.unheld[key]
 	_, named := n.named[key]
 	return held || unheld || named
+}
+
+// others returns whether a key under the upload's own roots, own, is another
+// upload's as n judges it, for the budget store's record of the deletion,
+// which leaves it out (deletionRecord.omitting): one n keeps, or one in a
+// root inside own that holds an object named like a manifest, which an
+// upload stored there may write while the delete runs (the #2943 review,
+// round 1, finding 4, for delete).
+func (n *nestedUploads) others(own []string) func(key string) bool {
+	if n == nil {
+		return nil
+	}
+	return func(key string) bool {
+		return n.keeps(key) || slices.ContainsFunc(nestedRootsOf(own, key), func(r string) bool { return n.roots[r] })
+	}
 }
 
 // leave returns keys without those n keeps.
@@ -410,6 +383,9 @@ func (n *nestedUploads) add(o *nestedUploads, own []string) {
 	maps.Copy(n.held, o.held)
 	maps.Copy(n.roots, o.roots)
 	maps.Copy(n.read, o.read)
+	for _, u := range o.unreadable { // the #2918 review, round 3, finding 3: as the re-check read it
+		delete(n.read, u.root)
+	}
 	maps.Copy(n.unheld, o.unheld)
 	for k := range n.unheld {
 		roots := nestedRootsOf(own, k)

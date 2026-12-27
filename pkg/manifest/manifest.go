@@ -1936,6 +1936,38 @@ func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClie
 	return m, src, nil
 }
 
+// DownloadManifestUnder reads upload uploadID's final manifest under base,
+// one uploads prefix as it is spelled where the manifest is stored
+// ("<p>/uploads/", "<p>//uploads/", or a rooted "/p/uploads/"), there only:
+// an encrypted one first, then a plaintext one, as DownloadFromS3WithOptions
+// reads one, with opts.AllowRelocated and opts.ETag as it takes them, the
+// upload read as one under prefix. A read by prefix looks under each spelling
+// of it in turn, the normalized one first (UploadsPrefixes), so a manifest
+// under another spelling than base's is read in its place. delete reads the
+// manifest stored in each upload root inside the one it deletes so, to judge
+// what that manifest names (#2877, the #2918 review, round 3, finding 2), as
+// DownloadRootedPartialManifestUnder reads a partial one.
+func DownloadManifestUnder(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, base,
+	uploadID string, opts DownloadOptions) (*Manifest, ManifestSource, error) {
+	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, []string{base}, uploadID)
+	if err != nil {
+		return nil, src, err
+	}
+	src.Rooted = strings.HasPrefix(base, "/")
+	if !opts.ETag {
+		src.ETag = ""
+	}
+	if err := checkUploadID(m, uploadID, "s3://"+src.Bucket+"/"+src.Key); err != nil {
+		if !opts.AllowRelocated {
+			return nil, src, err
+		}
+		src.RelocatedFrom = m.UploadID
+		RelocateUploadID(m, uploadID)
+	}
+	markMoved(ctx, s3Client, bucket, prefix, m)
+	return m, src, nil
+}
+
 // downloadRootedManifest reads upload uploadID's final manifest under
 // rootedUploadsPrefixes(prefix), for a read that found none at the current or
 // the legacy location: notFound says so. A release before v0.44.0 stored an

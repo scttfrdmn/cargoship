@@ -1274,8 +1274,11 @@ Examples:
 			// #2688, the #2782 review, round 3: the upload's root under the
 			// prefix cleaned counted whole. Round 4: where the upload may have
 			// stored there, and as v0.54.0 recorded it otherwise.
+			// #2877, the #2943 review, round 1, finding 4: but for another
+			// upload's objects stored inside its roots, which it keeps.
 			rec := listBeforeDeletionRooted(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete,
-				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys, strays.bound(inCleaned, prefix, uploadID), rootedRoots)
+				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys, strays.bound(inCleaned, prefix, uploadID),
+				rootedRoots).omitting(nested.others(sweepRoots))
 			var confirmed []string
 			defer func() { rec.record(ctx, termsafe.Stdout(), cmd.ErrOrStderr(), confirmed) }()
 
