@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -561,6 +562,47 @@ func spelledBool(value string) (bool, error) {
 		return false, fmt.Errorf("must be true or false, not %q", value)
 	}
 	return *b, nil
+}
+
+// viperData is data as viper is to read it (#2940). A value tagged !!bool in
+// a spelling yaml.v3 reads only untagged (yes, on, off, n, ...) is written as
+// the true or false spelledBool reads it as: viper's decode refused it
+// ("cannot decode !!str `off` as a !!bool"), so every command stopped with
+// exit 2 on a file whose settings read the value by its spelling (decodeBool,
+// #2664). Data with no such value, or that doesn't parse, is data itself, so
+// viper reads the bytes read, and refuses what it refused.
+func viperData(data []byte) []byte {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil || !spellTaggedBools(&doc) {
+		return data
+	}
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return data
+	}
+	return out
+}
+
+// spellTaggedBools writes, in n and under it, each value tagged !!bool that
+// yaml.v3 can't read under the tag but spelledBool reads, as true or false,
+// and reports whether it wrote one. An alias isn't followed: the value it
+// names is written where it is anchored, once.
+func spellTaggedBools(n *yaml.Node) bool {
+	wrote := false
+	if n.Kind == yaml.ScalarNode && n.Style&yaml.TaggedStyle != 0 && n.ShortTag() == "!!bool" {
+		var b bool
+		if n.Decode(&b) != nil {
+			if b, err := spelledBool(n.Value); err == nil {
+				n.Value, wrote = strconv.FormatBool(b), true
+			}
+		}
+	}
+	for _, c := range n.Content {
+		if spellTaggedBools(c) {
+			wrote = true
+		}
+	}
+	return wrote
 }
 
 // ParseBool reads s as a boolean key of the config file reads a plain
