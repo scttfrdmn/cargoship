@@ -69,6 +69,10 @@ type syncRunParams struct {
 	dryRun          bool
 	projectID       string        // #629: cost/cap attribution key (ghostship: the writer id)
 	costMgr         *cost.Manager // #629: pre-write cap gate, and the record of each cycle; nil = neither
+	// hold is the cycle's budget reservation, which runOneSync sets once
+	// its gate makes it, for the cycle's records to mark counted (#2880
+	// review); nil for none.
+	hold *cost.BudgetHold
 	// ignoreBudget is --ignore-budget (#2171): costMgr records each cycle,
 	// but doesn't gate it, as `sync --ignore-budget` records but checks
 	// nothing.
@@ -751,14 +755,19 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			return nil, withNote(gateErr, joinWarnings(noteText(gateNote.String()), prev.fullCause()))
 		}
 		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
-		// #2880: released as the cycle returns, after its record; what a
-		// release or an attach couldn't write is the cycle's CostNote.
-		budgetHold = hold
+		// #2880: ended as the cycle returns: released after its record, or
+		// left for a resume (endBudgetHold). What that says is the cycle's
+		// CostNote, or its failure's.
+		budgetHold, p.hold = hold, hold
 		defer func() {
 			var note strings.Builder
-			releaseBudgetHold(&note, hold)
-			if n := noteText(note.String()); n != "" && rres != nil {
+			endBudgetHold(&note, hold)
+			switch n := noteText(note.String()); {
+			case n == "":
+			case rres != nil:
 				rres.CostNote = joinWarnings(rres.CostNote, n)
+			case rerr != nil:
+				rerr = withNote(rerr, n)
 			}
 		}()
 	}
@@ -772,10 +781,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	if err != nil {
 		return nil, fmt.Errorf("create pipeline: %w", err)
 	}
-	// #2880: a resume of this cycle replaces the gate's reservation.
-	var attachNote strings.Builder
-	attachBudgetHold(&attachNote, budgetHold, pc.UploadID)
-	builtOnNote = joinWarnings(builtOnNote, noteText(attachNote.String()))
 	// #1773: as `cargoship sync` saves it, so a `cargoship resume` of an
 	// interrupted cycle compares the version it builds on with how the cycle
 	// found it. #1848: a snapshot that couldn't be saved matters only to that
@@ -787,6 +792,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	dropSnapshot := saveParentSnapshot(&snapNote, pc.UploadID, parent, resume.CycleGhostship)
 	saveNote := noteText(snapNote.String())
 	snapNote.Reset()
+	// #2880 review: from here the reservation stays until the cycle's record
+	// counts what it stored, and names the upload, so a resume replaces it.
+	var writingNote strings.Builder
+	writingBudgetHold(&writingNote, budgetHold, pc.UploadID)
+	builtOnNote = joinWarnings(builtOnNote, noteText(writingNote.String()))
 	result, runErr := pipe.Run(ctx, p.sourcePath)
 	// #1965 review I1: a cycle that completed left nothing to resume, even
 	// when it could neither delete its state nor mark it completed (#1438),
@@ -847,6 +857,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			Location: cost.UploadLocation(p.bucket, p.prefix)}}
 		if err := p.costMgr.RecordCompletedUploadByClass(ctx, result.UploadID, usage, p.region, result.UploadID, p.projectID, nil); err != nil {
 			res.CostNote = joinWarnings(res.CostNote, err.Error())
+		} else {
+			p.hold.Recorded() // #2880 review: the reservation may go
 		}
 	}
 
@@ -2004,6 +2016,8 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 			nil); rerr != nil {
 			counts = fmt.Sprintf(", and the budget doesn't count %s: cost tracking failed: %v", pronoun(len(left)), rerr)
 			counted = false
+		} else {
+			p.hold.Recorded() // #2880 review: what is left is counted, so the reservation may go
 		}
 	}
 	return fmt.Errorf("sync failed: %w. %s%s", changed, heldLeft(p.bucket, root, "this cycle", left, counts),

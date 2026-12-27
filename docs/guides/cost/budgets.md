@@ -458,32 +458,55 @@ what it stored, or its reservation expires.
 
 - **The record replaces it.** The upload records what it stored, then
   removes its reservation, as the command (or the `ghostship run` cycle)
-  returns. It does so on a failure, and when a signal stops it, too.
+  returns. So does a run that stops or fails before it starts storing.
+- **A run that stored data no record counts leaves it.** When a signal
+  stops a run after it started storing, or the run fails, or its record
+  does (or is skipped), what it stored may be counted by no record, so its
+  reservation stays, erring high. The command says so on stderr, and every
+  refusal that counts it names it, with the ways on:
+
+  ```
+      upload 20261227-0761351203073b89 was left at 2026-12-27 14:02 UTC by a run on host-a that stored data no record counts, and is held until 2027-01-03 14:02 UTC: resuming it (`cargoship resume 20261227-0761351203073b89` there) records it and replaces the reservation; once its data is deleted instead, `cargoship budget release 20261227-0761351203073b89` removes it
+  ```
+
+  It is no longer renewed, and lasts 7 days, the time cargoship offers to
+  resume an interrupted upload for. Once it expires, the gate that drops
+  it warns that what that run stored, if it is still in S3, is counted by
+  no record. A failed `ghostship run` cycle leaves one too, and its next
+  cycle stores the change set again under a new upload, so the budget
+  counts it twice until then, or until `budget release` removes it.
 - **It expires.** A reservation lasts 15 minutes, and the upload renews it
   every 5 minutes while it runs, so a long upload keeps it. One whose
-  process ended without removing it, such as one killed with `SIGKILL`, or
-  a second signal after the record, stops being counted once it expires.
-  A renewal that fails is logged as a warning; the reservation then lapses,
-  and a later renewal puts it back.
-- **A resume doesn't count itself.** An `upload`'s, a `sync`'s or a
-  `ghostship run` cycle's reservation names its upload once the upload has
-  an id, and a resume's (`resume`, `upload --resume`, `create upload
-  --resume`) names the upload it resumes. So a resume of an upload whose run
-  died replaces that run's reservation instead of counting it with its own.
-  Each `ghostship run` cycle replaces its writer's last one. A new `create
-  upload`'s reservation (one for all its directories) and a `migrate`'s
-  aren't named, so a resume of one of their uploads counts a dead run's
-  reservation until it expires.
+  process ended without ending it, such as one killed with `SIGKILL`, stops
+  being counted once it expires. A renewal that fails is logged as a
+  warning; the reservation then lapses, and a later renewal puts it back.
+- **A resume doesn't count itself.** A run's reservation names its upload
+  once the upload has an id, and a resume's (`resume`, `upload --resume`,
+  `create upload --resume`) names the upload it resumes. So a resume of an
+  upload whose run died, or left its reservation, replaces that run's
+  reservation instead of counting it with its own. A `ghostship run`
+  writer's next cycle replaces its last one's while that cycle holds it,
+  but not one it left. A `migrate`'s reservation isn't named, so a resume
+  of its upload counts a dead run's reservation until it expires; `budget
+  release` takes the reservation's own id, which the warning gives.
 - **Where they're kept.** An S3 store keeps them in
   `prefix/accrual/v1/reservations.json`, beside the accrual ledger, which the
   `accrual/*` permissions the ledger needs already cover; a local store in
   `budgets.reservations.json` beside `budgets.json`. Each write is a
   compare-and-swap, so two gates that reserve at once don't overwrite each
   other: the one that writes second checks again with the first's counted.
-  The file holds only reservations, so when it can't be read (a `corrupt`
-  error names it) it can be deleted once no budget-checked upload is
-  running against the store. A newer cargoship's file is refused, as a newer
-  ledger is.
+  A newer cargoship's file is refused, as a newer ledger is.
+- **Each reservation is judged on its own.** An expired one isn't counted,
+  whatever it holds, and the next write drops it. One that a later release
+  wrote in a storage class this cargoship doesn't price is counted high, at
+  the highest storage price and the longest minimum storage duration it
+  knows, and the gate says so. Only a reservation that hasn't expired and
+  can't be counted at all (a negative size, a price that isn't a number)
+  refuses, as `corrupt`, naming it; `cargoship budget release ID` removes
+  it. A file that can't be read at all can be deleted once no
+  budget-checked upload is running against the store; the uploads whose
+  runs left reservations in it are then counted by no record until they
+  are resumed.
 - **Machines that aren't updated.** No cargoship before v0.56.0 reads or
   writes this file, so it neither drops the reservations nor refuses on
   them, and its uploads keep working. It doesn't reserve its own uploads,

@@ -200,6 +200,11 @@ Examples:
 				return err
 			}
 			var costMgr *cost.Manager
+			// #2880: the gate's reservation, if it made one, ended as the
+			// command returns: released after the record, or left for a
+			// resume (endBudgetHold).
+			var budgetHold *cost.BudgetHold
+			defer func() { endBudgetHold(cmd.ErrOrStderr(), budgetHold) }()
 			gate := newGateContext(ctx) // #2754 review, round 3
 			defer gate.stop()
 			if !ignoreBudget {
@@ -207,15 +212,15 @@ Examples:
 					return err
 				}
 				if costMgr != nil {
-					// #2880: the gate's reservation, released as the command
-					// returns, after the record; a gate again replaces it.
-					var hold *cost.BudgetHold
-					defer func() { releaseBudgetHold(cmd.ErrOrStderr(), hold) }()
 					migratorConfig.BeforeUpload = func(ctx context.Context, extractedBytes, objects int64, members pipeline.ArchiveMembers) error {
 						load := budgetLoad{sizeGB: float64(extractedBytes) / (1024 * 1024 * 1024), objects: objects, members: members}
-						releaseBudgetHold(cmd.ErrOrStderr(), hold)
+						endBudgetHold(cmd.ErrOrStderr(), budgetHold) // a gate again ends the first
 						var err error
-						hold, err = enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), cfg.Region, load)
+						budgetHold, err = enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), cfg.Region, load)
+						if err == nil {
+							// The upload starts once this returns; its id is the migrator's.
+							writingBudgetHold(cmd.ErrOrStderr(), budgetHold, "") // #2880 review
+						}
 						return err
 					}
 				}
@@ -288,7 +293,7 @@ Examples:
 					uploadID: result.UploadID, bytes: result.BytesUploaded, stored: result.StoredBytes, objects: result.ObjectsStored,
 					usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.BytesUploaded,
 						StoredBytes: result.StoredBytes, Objects: result.ObjectsStored, Small: result.SmallObjects}},
-					location: cost.UploadLocation(destBucket, destPrefix), gate: gate,
+					location: cost.UploadLocation(destBucket, destPrefix), gate: gate, hold: budgetHold,
 				})
 			}
 			// #2710: recorded. #2754 review: a signal caught since the

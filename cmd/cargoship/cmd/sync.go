@@ -808,7 +808,7 @@ version instead.
 						return err
 					}
 					budgetHold = hold
-					defer releaseBudgetHold(cmd.ErrOrStderr(), hold) // #2880: after the record
+					defer endBudgetHold(cmd.ErrOrStderr(), hold) // #2880: released after the record, or left for a resume
 				}
 			}
 
@@ -816,8 +816,7 @@ version instead.
 			if err != nil {
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
-			jsonRes.UploadID = pipelineConfig.UploadID                               // #1279: a failure can name it
-			attachBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880
+			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
 			// #1773: the version this sync builds on, as it is stored now, beside
 			// the resume state, as `upload --incremental` saves it (#1625): a
 			// `cargoship resume` of an interrupted sync compares the version with
@@ -840,6 +839,7 @@ version instead.
 			// exits 130 or 143. Sync caught neither, so a cron timeout or a
 			// shutdown killed it mid-run and saved nothing.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+			writingBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, absPath)
 			// #2710: the handler is held until the run's cost is recorded,
 			// below, or what a refused version leaves is (holdSignals). A
@@ -878,7 +878,8 @@ version instead.
 				if refused := refusedVersion(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors,
 					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
-						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix), gate: gate})); refused != nil {
+						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix), gate: gate,
+						hold: budgetHold})); refused != nil {
 					return refused
 				}
 				return err
@@ -894,7 +895,7 @@ version instead.
 				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
 				usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.TotalBytes,
 					StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects()}},
-				location: cost.UploadLocation(bucket, prefix), gate: gate,
+				location: cost.UploadLocation(bucket, prefix), gate: gate, hold: budgetHold,
 			})
 			// #2710: recorded, so a signal from here on has its default
 			// handling again. #2754 review: one caught since the run stops it
@@ -1341,6 +1342,10 @@ type completedCost struct {
 	// loaded under, which the record bounds (gateContext); nil when the
 	// record loads its own.
 	gate *gateContext
+	// hold is the budget gate's reservation for the run c records (#2880
+	// review): a record that is saved marks it counted, so the command
+	// releases it; nil for none.
+	hold *cost.BudgetHold
 }
 
 // costRecordBound bounds a record of an upload's cost (#2754 review, round
@@ -1484,6 +1489,7 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
 		return costFailed
 	}
+	c.hold.Recorded() // #2880 review: the run's reservation may go
 	return costRecorded
 }
 

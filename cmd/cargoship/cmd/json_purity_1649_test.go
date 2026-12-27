@@ -103,6 +103,7 @@ func TestJSONFlag_StdoutIsOneDocument(t *testing.T) {
 		"cost benchmark-compare":        {args: []string{"--size-gb", "10", "--files", "100"}, ok: true},
 		"cost budget list":              {before: budget, ok: true},
 		"cost budget reconcile":         {before: budget, ok: true},
+		"cost budget release":           {before: budget, args: []string{"up-1"}, usage: true},
 		"cost budget remove":            {before: budget, args: []string{"p1"}, usage: true},
 		"cost budget set":               {args: []string{"p1", "--cost", "5"}, usage: true},
 		"cost budget status":            {before: budget, args: []string{"p1"}, ok: true},
@@ -172,14 +173,15 @@ func TestJSONFlag_StdoutIsOneDocument(t *testing.T) {
 
 // TestJSONFlag_RefusedWhereItCantHold pins #1649's two refusals: `cost
 // benchmark-compare --chart` draws text, so with --json it's a usage error
-// rather than a chart before the document, and `cost budget set` and `remove`,
-// which inherit cost's --json and print no document, refuse it as `budget set
-// --json` does.
+// rather than a chart before the document, and `cost budget set`, `remove`
+// and `release`, which inherit cost's --json and print no document, refuse it
+// as `budget set --json` does.
 func TestJSONFlag_RefusedWhereItCantHold(t *testing.T) {
 	for _, args := range [][]string{
 		{"cost", "benchmark-compare", "--size-gb", "10", "--files", "100", "--chart", "--json"},
 		{"cost", "budget", "set", "p1", "--cost", "5", "--json"},
 		{"cost", "budget", "remove", "p1", "--json"},
+		{"cost", "budget", "release", "up-1", "--json"},
 		{"budget", "set", "p1", "--cost", "5", "--json"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {

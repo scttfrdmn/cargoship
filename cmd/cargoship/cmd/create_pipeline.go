@@ -821,6 +821,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// upload is tiered by its state's selector, so it is priced at the dearest
 	// class that reaches, as upload's is (#1443); it was priced at
 	// --storage-class's.
+	// #2880: the gate's reservation, for all the directories, if it made
+	// one: released once each run's record counts what it stored, or left
+	// for the resume of the one that stopped (endBudgetHold).
+	var budgetHold *cost.BudgetHold
 	if costMgr != nil {
 		loads := make([]budgetLoad, 0, len(sourceDirs))
 		for _, dir := range sourceDirs {
@@ -850,7 +854,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		if err != nil {
 			return err
 		}
-		defer releaseBudgetHold(cmd.ErrOrStderr(), hold) // #2880: after the records
+		budgetHold = hold
+		defer endBudgetHold(cmd.ErrOrStderr(), hold)
 	}
 
 	// #1017: one pipeline, and so one upload with its own upload ID and manifest,
@@ -925,6 +930,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			return notStartedDir(sig, args, i, dirConfig.ResumeUploadID)
 		}
 		running = "upload " + dirConfig.UploadID
+		writingBudgetHold(cmd.ErrOrStderr(), budgetHold, dirConfig.UploadID) // #2880 review
 		result, err := pipe.Run(runCtx, sourceDir)
 		sig := caughtSignal()
 		if interruptedRun(sig, result, err) {
@@ -951,7 +957,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
 				heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID, storageClass: storageClass,
 					region: region, uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
-					tags: pipelineConfig.Tags, resumed: found.resumedRun(resumed, result)})); refused != nil { // #2199
+					tags: pipelineConfig.Tags, resumed: found.resumedRun(resumed, result), hold: budgetHold})); refused != nil { // #2199
 				return refused
 			}
 			// #1622: the final manifest may be stored. Nothing was deleted, and
@@ -1069,6 +1075,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			// #2199: what the interrupted runs stored, booked from when the
 			// first one started.
 			resumed: found.resumedRun(resumed, result),
+			hold:    budgetHold, // #2880 review
 		}, result)
 
 		// Print newline after progress display (if TUI mode was active)

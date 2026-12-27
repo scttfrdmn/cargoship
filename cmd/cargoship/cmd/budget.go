@@ -76,7 +76,7 @@ Examples:
 	// budget-checked commands enforce from.
 	for _, sub := range []*cobra.Command{
 		newBudgetStatusCmd(&store), newBudgetSetCmd(&store), newBudgetListCmd(&store), newBudgetRemoveCmd(&store),
-		newBudgetReconcileCmd(&store),
+		newBudgetReconcileCmd(&store), newBudgetReleaseCmd(&store),
 	} {
 		run := sub.RunE
 		sub.RunE = func(c *cobra.Command, args []string) error {
@@ -328,6 +328,69 @@ Examples:
 	}
 
 	return cmd
+}
+
+// newBudgetReleaseCmd builds `budget release` (#2880 review); store is the
+// parent's --store value.
+func newBudgetReleaseCmd(store *string) *cobra.Command {
+	return &cobra.Command{
+		Use:   "release <upload-id>",
+		Short: "Remove the budget gate's reservation for an upload",
+		Long: `Remove the budget gate's reservation for an upload.
+
+A cost budget's gate reserves what it lets through, so other uploads count it
+until its record does. A run that stopped after it started storing, with no
+record of what it stored (it was interrupted, it failed, or its record did),
+leaves its reservation for 7 days, and a refusal that counts it names it.
+Resuming the upload records it and replaces the reservation. Once its data is
+deleted instead, or counted otherwise, this removes the reservation. It takes
+the upload's ID, or the reservation's own ID for one that names no upload, or
+that can't be counted.
+
+Removing the reservation of an upload that is still running lets other gates
+leave it out until its next renewal puts it back, within 5 minutes.
+
+Examples:
+  # Remove the reservation an interrupted upload left
+  cargoship budget release 20261227-0761351203073b89
+`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseInheritedJSON(cmd); err != nil {
+				return err
+			}
+			return runBudgetRelease(cmd.Context(), cmd.OutOrStdout(), *store, args[0])
+		},
+	}
+}
+
+// runBudgetRelease removes the budget gate's reservations whose upload or
+// own id is id from the store at store, saying on out what it removed. None
+// to remove is an error.
+func runBudgetRelease(ctx context.Context, out io.Writer, store, id string) error {
+	manager, err := loadCostManagerAt(ctx, store)
+	if err != nil {
+		return fmt.Errorf("failed to load cost manager: %w", err)
+	}
+	gone, err := manager.ReleaseReservations(id)
+	if err != nil {
+		return fmt.Errorf("release the budget reservation of %s: %w", termsafe.String(id), err)
+	}
+	if len(gone) == 0 {
+		return fmt.Errorf("no budget reservation names %s: neither an upload's id nor a reservation's", termsafe.String(id))
+	}
+	for _, r := range gone {
+		what := "reservation " + r.ID
+		if r.UploadID != "" {
+			what = "upload " + r.UploadID + "'s reservation"
+		}
+		state := "held by its run, which renews it within 5 minutes if it is still running"
+		if !r.Left.IsZero() {
+			state = "left by its run at " + r.Left.UTC().Format("2006-01-02 15:04 UTC")
+		}
+		_, _ = fmt.Fprintf(out, "✅ Released %s (%s)\n", termsafe.String(what), state)
+	}
+	return nil
 }
 
 // refuseInheritedJSON is a usage error when cmd, a budget command that prints

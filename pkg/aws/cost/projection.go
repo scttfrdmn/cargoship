@@ -131,6 +131,27 @@ type Projection struct {
 	Reserved pricelist.Amount
 	// ReservedUploads is how many uploads Reserved is of.
 	ReservedUploads int
+	// ReservedHigh is how many of them are counted high: a reservation of
+	// a storage class this build doesn't price, or without its prices.
+	ReservedHigh int
+	// ReservedLeft is, of them, those whose runs left them: each stored
+	// data that no record counts yet (#2880 review).
+	ReservedLeft []LeftReservation
+}
+
+// LeftReservation is a reservation the budget gate counts whose run ended
+// having stored data that no record counts (#2880 review): it was stopped,
+// it failed, or its record did. It lasts until a resume of its upload
+// replaces it, `budget release` removes it, or it expires.
+type LeftReservation struct {
+	// UploadID is the upload's, "" when its run didn't name it, and ID
+	// the reservation's own.
+	UploadID, ID string
+	// Project is the project it was checked against ("" for none), and
+	// Host the host whose gate made it.
+	Project, Host string
+	// Left is when its run left it, and Expires when it expires.
+	Left, Expires time.Time
 }
 
 // Total is the projected window total: Accrued, Existing, Reserved, New and

@@ -18,6 +18,14 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
+// storeOf is the budget store the test's commands use (useBudgetStore).
+func storeOf(t *testing.T) string {
+	t.Helper()
+	store := os.Getenv("CARGOSHIP_BUDGET_STORE")
+	require.NotEmpty(t, store)
+	return store
+}
+
 // requireReleased checks that the budget gate reserved what it let through
 // (#2880), so the store's reservations file was written, and that the
 // command released it as it returned, so the file holds none.
@@ -31,8 +39,11 @@ func requireReleased(t *testing.T, what string) {
 
 // TestBudgetGate_EachWriterReleasesItsReservation (#2880): every command the
 // budget gate checks reserves what the gate lets through and releases it as
-// it returns: upload, sync, create upload, migrate, resume, and a ghostship
-// run cycle. A resume that fails after the gate releases it too.
+// it returns, once its record counts what it stored: upload, sync, create
+// upload, migrate, resume, and a ghostship run cycle. A resume that fails
+// before its run stores anything releases it too (#2880 review: one that
+// stops after its run started leaves it, as
+// TestCreateUpload_ASignalLeavesTheBudgetReservationForItsResume shows).
 func TestBudgetGate_EachWriterReleasesItsReservation(t *testing.T) {
 	e := newUploadEmulator(t)
 	useBudget := func(t *testing.T) {
@@ -80,11 +91,11 @@ func TestBudgetGate_EachWriterReleasesItsReservation(t *testing.T) {
 		require.NotNil(t, res.Result)
 		requireReleased(t, "a ghostship run cycle")
 	})
-	t.Run("a resume that fails after the gate", func(t *testing.T) {
+	t.Run("a resume that fails before its run starts", func(t *testing.T) {
 		useBudget(t)
 		id := fmt.Sprintf("20261227-%08x", time.Now().UnixNano()&0xffffffff)
-		// A state whose upload the resume can't finish: its bucket doesn't
-		// exist, which only the upload finds.
+		// A state whose upload the resume can't start: its bucket doesn't
+		// exist, which the pipeline finds before it stores anything.
 		require.NoError(t, resume.SaveState(&resume.UploadState{
 			UploadID: id, StartTime: time.Now(), SourceDir: budgetSource(t), Bucket: "no-such-bucket-2880", Prefix: "resv-resume",
 			Region: testRegion, StorageClass: "STANDARD", TotalFiles: 2, TotalBytes: 2 * 64 << 10,
@@ -98,6 +109,6 @@ func TestBudgetGate_EachWriterReleasesItsReservation(t *testing.T) {
 		root.SetOut(&out)
 		root.SetErr(&out)
 		require.Error(t, root.Execute(), out.String())
-		requireReleased(t, "a resume that failed")
+		requireReleased(t, "a resume that stored nothing")
 	})
 }

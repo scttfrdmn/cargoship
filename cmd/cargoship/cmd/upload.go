@@ -1649,9 +1649,10 @@ Examples:
 					if err != nil {
 						return err
 					}
-					// #2880: released once the run returns, after its record.
+					// #2880: ended once the run returns: released after its
+					// record, or left for its resume (endBudgetHold).
 					budgetHold = hold
-					defer releaseBudgetHold(cmd.ErrOrStderr(), hold)
+					defer endBudgetHold(cmd.ErrOrStderr(), hold)
 				}
 			}
 
@@ -1670,8 +1671,7 @@ Examples:
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
 			_, _ = frameWarn.WriteTo(cmd.ErrOrStderr())
-			jsonRes.UploadID = pipelineConfig.UploadID                               // #1279: a failure can name it
-			attachBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880
+			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
 			// #1625: the version this upload builds on, as it is stored now,
 			// so a resume compares it with that. A resumed run keeps the one
 			// its upload saved when it started.
@@ -1715,6 +1715,7 @@ Examples:
 			// killed it mid-run and saved nothing. Only the run is covered: Ctrl-C
 			// at a prompt still ends the process at once.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+			writingBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, absPath)
 			// #2710: the handler is held until the run's cost is recorded,
 			// below (holdSignals). A run that saw the signal's cancellation
@@ -1781,7 +1782,7 @@ Examples:
 				// upload is below (recordUploadCost).
 				held := completedCost{projectID: dvcProject, storageClass: storageClass, region: region,
 					uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
-					resumed: resumedRunOf(resumed, result)} // #2199
+					resumed: resumedRunOf(resumed, result), hold: budgetHold} // #2199, #2880 review
 				if dvcProject != "" {
 					held.tags = uploadTagMap
 				}
@@ -1842,6 +1843,9 @@ Examples:
 			} else if budgetStoreExists() {
 				recorded = recordUploadCost(runCtx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored,
 					nil, run)
+			}
+			if recorded == costRecorded {
+				budgetHold.Recorded() // #2880 review: the reservation may go
 			}
 			// #1279: the result object --json prints.
 			setJSONResult := func() {

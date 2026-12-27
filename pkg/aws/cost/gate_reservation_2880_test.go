@@ -284,7 +284,7 @@ func TestReserveWindowBudgets_ARetryOrAResumeDoesntCountItself(t *testing.T) {
 		ms := []*Manager{testManager(t, store, &bytes.Buffer{}), testManager(t, store, &bytes.Buffer{}), testManager(t, store, &bytes.Buffer{})}
 		dead, err := ms[0].ReserveWindowBudgets("p", "", bigLoad)
 		require.NoError(t, err)
-		require.NoError(t, dead.Attach("up-1"), "the pipeline made its id")
+		require.NoError(t, dead.Writing("up-1"), "the pipeline made its id")
 		dead.abandon() // the run died
 
 		_, err = ms[1].ReserveWindowBudgets("p", "up-2", bigLoad)
@@ -381,10 +381,11 @@ func TestReservations_AnOlderCargoshipNeitherDropsNorChokesOnThem(t *testing.T) 
 // and writes nothing over them.
 func TestReserveWindowBudgets_FailsClosedOnReservationsItCantRead(t *testing.T) {
 	for name, tc := range map[string]struct{ doc, want string }{
-		"unparseable":         {"{not json", "it can be deleted"},
-		"no format":           {`{"reservations": []}`, `it has no "format"`},
-		"a newer format":      {`{"format": 2}`, "upgrade cargoship to read it"},
-		"an expiry before it": {`{"format": 1, "reservations": [{"id": "r", "holder": "h", "loads": [], "made": "2027-01-02T00:00:00Z", "expires": "2027-01-01T00:00:00Z"}]}`, "not after it was made"},
+		"unparseable":    {"{not json", "it can be deleted"},
+		"no format":      {`{"reservations": []}`, `it has no "format"`},
+		"a newer format": {`{"format": 2}`, "upgrade cargoship to read it"},
+		"an expiry before it": {`{"format": 1, "reservations": [{"id": "r", "holder": "h", "loads": [], "made": "2999-01-02T00:00:00Z", "expires": "2999-01-01T00:00:00Z"}]}`,
+			"reservation r can't be counted: it expires at 2999-01-01T00:00:00Z, not after it was made"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := reservedLifetimeBudget(t, 10)

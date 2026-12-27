@@ -135,9 +135,9 @@ type windowGate struct {
 }
 
 // check refuses loads, as CheckWindowBudgets does, against g in l at now,
-// with reserved, the loads other gates reserved in g's scope, counted too
-// (#2880), each at its dearest class in the window, as loads are.
-func (g windowGate) check(l AccrualLedger, now time.Time, loads, reserved [][]NewUpload) error {
+// with reserved, the reservations other gates hold in g's scope, counted
+// too (#2880), each load at its dearest class in the window, as loads are.
+func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload, reserved []budgetReservation) error {
 	w := g.window
 	if !w.End.IsZero() && !now.Before(w.End) {
 		return &BudgetWindowEndedError{ProjectID: g.project, Window: w}
@@ -175,17 +175,26 @@ func (g windowGate) check(l AccrualLedger, now time.Time, loads, reserved [][]Ne
 	if err != nil {
 		return err
 	}
-	_, held, err := dearest(reserved, "an upload another gate reserved")
-	if err != nil {
-		return err
-	}
 	p, err := l.ProjectWindow(w, g.project, g.global, at, uploads...)
 	if err != nil {
 		return fmt.Errorf("budget gate: %w", err)
 	}
-	for _, n := range held {
-		p.Reserved = p.Reserved.Plus(n.cost.Storage).Plus(n.cost.Requests)
+	for _, r := range reserved {
+		_, held, err := dearest(r.counted, "an upload another gate reserved")
+		if err != nil {
+			return err
+		}
+		for _, n := range held {
+			p.Reserved = p.Reserved.Plus(n.cost.Storage).Plus(n.cost.Requests)
+		}
 		p.ReservedUploads++
+		if r.high {
+			p.ReservedHigh++
+		}
+		if !r.Left.IsZero() {
+			p.ReservedLeft = append(p.ReservedLeft, LeftReservation{UploadID: r.UploadID, ID: r.ID, Project: r.Project, Host: r.Host,
+				Left: r.Left, Expires: r.Expires})
+		}
 	}
 	total := p.Total()
 	if total.NetCost <= g.budget {
@@ -422,6 +431,13 @@ func (e *BudgetExceededError) projectionText() string {
 			uploads = "upload in flight that another gate let through, reserved until its record counts it"
 		}
 		fmt.Fprintf(&b, "\n  %d %s: %s", p.ReservedUploads, uploads, money(p.Reserved))
+		if p.ReservedHigh > 0 {
+			fmt.Fprintf(&b, "\n    %d of them counted high: in a storage class this cargoship doesn't price, or without its prices, "+
+				"at the highest storage price and the longest minimum storage duration it knows", p.ReservedHigh)
+		}
+		for _, r := range p.ReservedLeft {
+			fmt.Fprintf(&b, "\n    %s", leftReservationText(r))
+		}
 	}
 
 	if without := p.WithoutUpload(); without.NetCost > e.MaxBudget {
@@ -453,4 +469,23 @@ func (e *BudgetExceededError) projectionText() string {
 			"To count a window instead (monthly, quarterly, yearly, or fixed with --start and --end):\n  %s", since, budgetSetCommand(e.ProjectID, "--period monthly"))
 	}
 	return b.String()
+}
+
+// leftReservationText is what a refusal says of r, a reservation whose run
+// left it (#2880 review): whose it is, when it expires, and the ways on.
+func leftReservationText(r LeftReservation) string {
+	who := "a run"
+	if r.Host != "" {
+		who += " on " + r.Host
+	}
+	if r.UploadID == "" {
+		return fmt.Sprintf("reservation %s was left at %s by %s that stored data no record counts, and is held until %s: "+
+			"once that data is deleted or counted, `cargoship budget release %s` removes it",
+			r.ID, r.Left.UTC().Format("2006-01-02 15:04 UTC"), who, r.Expires.UTC().Format("2006-01-02 15:04 UTC"), r.ID)
+	}
+	return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: "+
+		"resuming it (`cargoship resume %s` there) records it and replaces the reservation; "+
+		"once its data is deleted instead, `cargoship budget release %s` removes it",
+		r.UploadID, r.Left.UTC().Format("2006-01-02 15:04 UTC"), who, r.Expires.UTC().Format("2006-01-02 15:04 UTC"),
+		shellarg.Quote(r.UploadID), shellarg.Quote(r.UploadID))
 }
