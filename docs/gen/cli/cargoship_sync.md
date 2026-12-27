@@ -142,7 +142,7 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --track-deletes                Track deleted files in manifest
       --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
       --trust-plaintext-manifest     Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
-      --writer-id string             Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)
+      --writer-id string             Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout. Default: CARGOSHIP_WRITER_ID, else empty; an empty --writer-id with it set is refused
 ```
 
 ### Options inherited from parent commands

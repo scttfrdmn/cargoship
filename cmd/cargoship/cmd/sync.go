@@ -223,7 +223,7 @@ version instead.
 			// prefix so a fleet sharing one bucket never collides. Empty = today's
 			// layout. Folding here makes the whole sync — previous-manifest lookup,
 			// display, upload — writer-scoped, so a writer only ever extends its own chain.
-			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
+			resolvedWriterID, err := pipeline.ResolveWriterID(writerID, cmd.Flags().Changed("writer-id"))
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1331
 			}
@@ -978,7 +978,8 @@ version instead.
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Quiet mode (minimal output)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
 	// Issue #520: writer isolation (fleet).
-	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)")
+	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout. "+
+		"Default: CARGOSHIP_WRITER_ID, else empty; an empty --writer-id with it set is refused")
 	// #1784: a ghostship watch path's exclude_patterns, so the full version a
 	// fleet refusal names backs up what the agent's cycles do.
 	cmd.Flags().StringArrayVar(&excludes, "exclude", nil,
@@ -1094,9 +1095,9 @@ func (e syncEncryption) manifestKMS() encryption.KMSClient {
 // refuseEncryptionDowngrade fails a sync that would write the next version of
 // an encrypted dataset with weaker encryption than prev's: under the bucket's
 // default encryption, or with a plaintext manifest listing the changed files
-// (#990). A different key is allowed (rotation). --force starts a new full
-// version instead, which is how to drop encryption deliberately. shown is as
-// for refuseWeakerEncryption.
+// (#990). A different key is allowed (rotation), but not the AWS managed key
+// aws/s3 (#2936). --force starts a new full version instead, which is how to
+// drop encryption deliberately. shown is as for refuseWeakerEncryption.
 func refuseEncryptionDowngrade(prev *manifest.Manifest, kmsKeyID string, encryptManifest bool, shown func() string) error {
 	if prev == nil {
 		return nil
@@ -1109,7 +1110,8 @@ func refuseEncryptionDowngrade(prev *manifest.Manifest, kmsKeyID string, encrypt
 // dataset with weaker encryption than prev's: its data under the bucket's
 // default encryption, or a plaintext manifest listing the changed files
 // (#990; `upload --incremental` too since #1652). A different key is
-// allowed (rotation). version names prev in the usage error, and way says
+// allowed (rotation), but not the AWS managed key aws/s3, when prev's data
+// is under another (#2936). version names prev in the usage error, and way says
 // how past it, given pass, the flag that keeps the encryption, and keep,
 // what it keeps (passOr; #1652 review round 3: a resumed upload can't pass
 // it).
@@ -1134,6 +1136,25 @@ func refuseWeakerEncryption(prev *manifest.Manifest, version string, way func(pa
 			return fmt.Errorf("%w: %s stored its data under KMS key %s; %s", ErrUsage, version, recorded, keep)
 		}
 		return fmt.Errorf("%w: %s records that its data is under a KMS key; %s. %s", ErrUsage, version, keep,
+			unshownKeyAdvice("The key to give is", "its manifest", "nothing this run read shows its data stored under it"))
+	}
+	// #2936: so is a move from a key of the dataset's own to the AWS managed
+	// key aws/s3, which was taken as a rotation. Every principal in the
+	// account may use aws/s3 through S3, so s3:GetObject alone reads data
+	// stored under it. An agent with no saved baseline checks a pulled config
+	// against none (#2884), so this is the check that stops the move there.
+	// The key ARN of aws/s3 can't be told from another key's without KMS, so a
+	// dataset recorded under it by that ARN is refused too.
+	if recorded, k := prev.Encryption.DataKMSKeyID, strings.TrimSpace(kmsKeyID); recorded != "" &&
+		!encryption.IsAWSManagedS3Key(recorded) && encryption.IsAWSManagedS3Key(k) {
+		managed := fmt.Sprintf("this write would store it under %s, the AWS managed key, which every principal in the "+
+			"account may use through S3, so s3:GetObject alone would read it", k)
+		keep := way("--kms-key-id", "with a customer managed key, to keep this dataset's data out of the AWS managed key")
+		if shown != nil && encryption.SameKey(recorded, shown()) {
+			return fmt.Errorf("%w: %s stored its data under KMS key %s, and %s; %s", ErrUsage, version, recorded, managed, keep)
+		}
+		return fmt.Errorf("%w: %s records that its data is under a KMS key other than the AWS managed key, and %s; "+
+			"%s. %s", ErrUsage, version, managed, keep,
 			unshownKeyAdvice("The key to give is", "its manifest", "nothing this run read shows its data stored under it"))
 	}
 	if prev.Encryption.ManifestEncrypted && !encryptManifest {

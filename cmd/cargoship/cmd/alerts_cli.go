@@ -687,11 +687,28 @@ func refuseOtherChannelsFlags(cmd *cobra.Command, channel string) error {
 		if slices.Contains(g.channels, channel) {
 			continue
 		}
-		if err := flagsApplyOnly(cmd, "to alerts configure "+strings.Join(g.channels, " or "), g.flags...); err != nil {
+		if err := flagsApplyOnly(cmd, "to alerts configure "+strings.Join(g.channels, " or "),
+			channelFlagsAsking(cmd, g.flags...)...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// channelFlagsAsking returns those of names set on cmd's command line to a
+// value other than the flag's default (#2893). A flag set to its default
+// asks for nothing, so refuseOtherChannelsFlags takes it: --smtp-use-tls
+// defaults to true, so --smtp-use-tls=true on cloudwatch is no request, and
+// was refused, exit 2, while =false, plain SMTP, is one. askingFlags, which
+// drops a boolean set to false, would have taken =false and refused =true.
+func channelFlagsAsking(cmd *cobra.Command, names ...string) []string {
+	var set []string
+	for _, n := range names {
+		if f := cmd.Flags().Lookup(n); f != nil && f.Changed && f.Value.String() != f.DefValue {
+			set = append(set, n)
+		}
+	}
+	return set
 }
 
 // validateAlertChannel refuses a channel the alerts commands don't have

@@ -1437,7 +1437,15 @@ s3_config:
   modes, but `dataset prune` refuses the dataset from then on all the same. Since v0.52.0 ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888))
   that cycle warns of it the same way.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
-  `allow_scope_expansion: true`, like a scope widening.
+  `allow_scope_expansion: true`, like a scope widening. So is one that moves `kms_key_id`
+  from a customer managed key to the AWS managed key `alias/aws/s3` (or its alias ARN),
+  since v0.56.0 ([#2884](https://github.com/scttfrdmn/cargoship/issues/2884)): every
+  principal in the account may use that key through S3, so data stored under it can be
+  read with `s3:GetObject` alone. Before, the move was taken as a key rotation.
+  `validate-config --baseline` reports each of these as `WIDENS-SCOPE`. The writer also
+  refuses a config that names `alias/aws/s3` after one that named no key, when it stored
+  under its own `--kms-key-id` or the config file's `storage.kms_key_id`; `validate-config`
+  can't see that key, so it doesn't report this one.
 - Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with
   weaker encryption than that dataset's newest version, as `cargoship sync` doesn't
   ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). That covers a config
@@ -1447,7 +1455,13 @@ s3_config:
   re-validated, which continues the same dataset. The cycle fails each interval, with the error in the
   heartbeat, until the setting is back. Before v0.52.0 the cycle wrote a version with a
   plaintext manifest listing the changed files, or its data under the bucket's default
-  encryption.
+  encryption. Since v0.56.0 ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936))
+  a cycle refuses, the same way, a key moved to the AWS managed key `alias/aws/s3` (or its
+  alias ARN) over a version whose data is under another key. Before, it stored the
+  version under `aws/s3`, which every principal in the account may use through S3, even
+  on a first start, with no saved config to check the move against.
+  `ghostship validate-config` warns of `kms_key_id: alias/aws/s3` on its own, and fails on
+  it with `encrypt_manifest: true`, which can't seal a manifest under that key.
 
   To drop the encryption on purpose, set `drop_encryption: true` on the watch path and
   re-sign the config (`--drop-encryption` in flag mode). The next cycle starts a new

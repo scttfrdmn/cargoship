@@ -1,8 +1,11 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/spf13/viper"
 )
 
 // TestReadFileSettings_BooleanSpellingsQuotedAndPlain pins #2664: a boolean
@@ -65,6 +68,34 @@ func TestReadFileSettings_BooleanSpellingsQuotedAndPlain(t *testing.T) {
 					t.Errorf("upload_history_location: %s read as %q, want %q", value, h.UploadHistory, wantHistory)
 				}
 
+				// #2889: and each magika boolean, as the upload commands read
+				// it (ReadMagika), after the check every command makes.
+				for _, key := range magikaBoolKeys {
+					if strings.HasPrefix(f.format, "!!bool") && !coreBool(sp.word) {
+						// viper's YAML parse refuses !!bool yes, of any key,
+						// before a reader sees it.
+						continue
+					}
+					name := strings.TrimPrefix(key, "magika.")
+					m, err := readMagikaText(t, "magika:\n  "+name+": "+value+"\n")
+					if !f.plain {
+						if err == nil {
+							t.Errorf("%s: %s read; a %s value is a string", key, value, f.name)
+						} else if want := key + " must be true or false"; !strings.Contains(err.Error(), want) ||
+							!strings.Contains(err.Error(), f.why) {
+							t.Errorf("%s: %s: error %q doesn't say %q and %q", key, value, err, want, f.why)
+						}
+						continue
+					}
+					if err != nil {
+						t.Errorf("%s: %s refused: %v", key, value, err)
+						continue
+					}
+					if got := magikaBool(m, key); got != sp.want {
+						t.Errorf("%s: %s read as %t, want %t", key, value, got, sp.want)
+					}
+				}
+
 				s, err := ReadFileSettings(writeSettingsFile(t, "security:\n  require_encryption: "+value+"\n"))
 				if f.plain {
 					if err != nil {
@@ -99,6 +130,44 @@ func TestReadFileSettings_BooleanSpellingsQuotedAndPlain(t *testing.T) {
 			})
 		}
 	}
+}
+
+// readMagikaText checks the config file text as every command does
+// (CheckConfigFile), then reads its magika section as the upload commands
+// do (ReadMagika).
+func readMagikaText(t *testing.T, text string) (*MagikaConfig, error) {
+	t.Helper()
+	p := writeSettingsFile(t, text)
+	if err := CheckConfigFile(p); err != nil {
+		return nil, err
+	}
+	cf, _, err := LoadConfigFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := viper.New()
+	if err := cf.ReadInto(v); err != nil {
+		t.Fatal(err)
+	}
+	m, err := ReadMagika(v)
+	if err == nil && m == nil {
+		t.Fatalf("ReadMagika read no magika section in %q", text)
+	}
+	return m, err
+}
+
+// coreBool reports whether word is a YAML 1.2 core boolean, which yaml.v3
+// reads under a !!bool tag.
+func coreBool(word string) bool {
+	return slices.Contains([]string{"true", "True", "TRUE", "false", "False", "FALSE"}, word)
+}
+
+// magikaBool is m's boolean of key, one of magikaBoolKeys.
+func magikaBool(m *MagikaConfig, key string) bool {
+	return map[string]bool{
+		"magika.enabled": m.Enabled, "magika.enable_cache": m.EnableCache,
+		"magika.use_mime_type": m.UseMimeType, "magika.include_scores": m.IncludeScores,
+	}[key]
 }
 
 // TestParseBool pins the spellings ParseBool reads, a boolean key's plain

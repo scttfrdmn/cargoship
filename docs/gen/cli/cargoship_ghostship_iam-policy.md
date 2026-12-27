@@ -62,7 +62,7 @@ cargoship ghostship iam-policy S3_URL [flags]
   -o, --output string        Write the policy JSON to this file instead of stdout
   -r, --region string        AWS region of the bucket, whose partition the policy's ARNs are in (arn:aws-cn:… for cn-*, arn:aws-us-gov:… for us-gov-*) (default: the --kms-key-arn's partition, else that of AWS_REGION, the profile or the config file's aws.region, else of us-east-1, which is in aws)
       --write-only           Emit the strict write-only policy: only PutObject and PutObjectTagging on data, GetObject only on its own manifests, and kms:Decrypt only through S3
-      --writer-id string     Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix
+      --writer-id string     Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix. Default: CARGOSHIP_WRITER_ID, else empty; an empty --writer-id with it set is refused
 ```
 
 ### Options inherited from parent commands

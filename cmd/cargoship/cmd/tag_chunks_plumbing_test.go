@@ -37,7 +37,7 @@ func TestTagChunks_ReachesThePipeline(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := *base
 			c.TagChunks = tc.config
-			_, sources, _, err := buildRunPlan(&c, "", runDefaults{tagChunks: tc.flag})
+			_, sources, _, err := buildRunPlan(&c, "", false, runDefaults{tagChunks: tc.flag})
 			require.NoError(t, err)
 			require.Len(t, sources, 2)
 			for _, s := range sources {

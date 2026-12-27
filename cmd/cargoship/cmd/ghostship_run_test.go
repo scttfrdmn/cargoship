@@ -123,7 +123,7 @@ func TestBuildRunPlan(t *testing.T) {
 	}
 	d := runDefaults{region: "us-west-2", storageClass: "STANDARD", shardCount: 10, shardStrategy: "round-robin"}
 
-	wid, sources, warns, err := buildRunPlan(cfg, "", d)
+	wid, sources, warns, err := buildRunPlan(cfg, "", false, d)
 	if err != nil {
 		t.Fatalf("buildRunPlan: %v", err)
 	}
@@ -150,17 +150,17 @@ func TestBuildRunPlan(t *testing.T) {
 	}
 
 	// --writer-id flag overrides config writer_id.
-	if got, _, _, _ := buildRunPlan(cfg, "override-id", d); got != "override-id" {
+	if got, _, _, _ := buildRunPlan(cfg, "override-id", true, d); got != "override-id" {
 		t.Errorf("flag should override config writer_id, got %q", got)
 	}
 	// Falls back to id when no writer_id.
 	cfg.WriterID = ""
-	if got, _, _, _ := buildRunPlan(cfg, "", d); got != "box-id" {
+	if got, _, _, _ := buildRunPlan(cfg, "", false, d); got != "box-id" {
 		t.Errorf("should fall back to id, got %q", got)
 	}
 	// A bad config writer_id is an error.
 	cfg.WriterID = "bad/id"
-	if _, _, _, err := buildRunPlan(cfg, "", d); err == nil {
+	if _, _, _, err := buildRunPlan(cfg, "", false, d); err == nil {
 		t.Error("bad config writer_id should error")
 	}
 }

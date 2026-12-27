@@ -99,7 +99,7 @@ func TestPlanHand_Refusals(t *testing.T) {
 		"no note":                      {[]AccrualEntry{x}, with(func(r *HandRequest) { r.Note = "" }), nil, "--note: its note is empty"},
 		"a note too long":              {[]AccrualEntry{x}, with(func(r *HandRequest) { r.Note = strings.Repeat("n", 501) }), nil, "--note: its note is 501 characters"},
 		"a note with a control character": {[]AccrualEntry{x}, with(func(r *HandRequest) { r.Note = "a\x1bb" }), nil,
-			"--note: its note holds a character that isn't printable"},
+			"--note: its note holds U+001B, a control character, at character 2"},
 		"no project":            {[]AccrualEntry{x}, with(func(r *HandRequest) { r.Project = "" }), nil, "no project names the entry"},
 		"no upload":             {[]AccrualEntry{x}, with(func(r *HandRequest) { r.UploadID = "" }), nil, "--upload names no upload"},
 		"no class":              {[]AccrualEntry{x}, with(func(r *HandRequest) { r.Class = "" }), nil, "--class names no storage class"},

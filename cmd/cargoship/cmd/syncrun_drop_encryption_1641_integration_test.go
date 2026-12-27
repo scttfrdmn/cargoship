@@ -89,7 +89,7 @@ func TestGhostshipRun_DropEncryptionStartsANewDataset(t *testing.T) {
 				cfg, unknown, err := unmarshalGhostshipConfig([]byte(raw))
 				require.NoError(t, err)
 				require.Empty(t, unknown, "every key is read")
-				_, srcs, _, err := buildRunPlan(cfg, "", runDefaults{region: testRegion, storageClass: "STANDARD",
+				_, srcs, _, err := buildRunPlan(cfg, "", false, runDefaults{region: testRegion, storageClass: "STANDARD",
 					shardCount: 2, shardStrategy: "round-robin"})
 				require.NoError(t, err)
 				require.Len(t, srcs, 1)

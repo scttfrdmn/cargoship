@@ -404,8 +404,9 @@ for what bounds upload concurrency.
 Collect `cargoship --version`, the output of `cargoship config --show`, and logs
 from `--verbose --trace`, then file an issue at
 [GitHub Issues](https://github.com/scttfrdmn/cargoship/issues). `config --show`
-redacts `secret_access_key` and `session_token`; check the logs and the output for
-anything else private before you post them.
+prints only the keys the commands read, and no credential is among them; check
+the logs and the output for anything else private, such as a bucket or KMS key
+name, before you post them.
 
 ## See also
 
