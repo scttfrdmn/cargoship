@@ -47,7 +47,10 @@ Since v0.55.0 ([#2815](https://github.com/scttfrdmn/cargoship/issues/2815)),
 such as `\x1b` and `\r`, so `cat` shows a CRLF file's lines ending in `\r`.
 A file anyone who may store objects under the prefix planted could otherwise
 clear your screen or draw a prompt. Piped or redirected, they write the
-file's bytes as they are. `get` downloads the file as it is.
+file's bytes as they are. `get` downloads the file as it is. Since v0.56.0
+([#2879](https://github.com/scttfrdmn/cargoship/issues/2879)), `ls`, `find`,
+`stage` and `stat` on a terminal show a newline or a tab in a name as `\n` or
+`\t`, so a name can't start a row that passes for another file.
 
 A short session looks like this:
 
