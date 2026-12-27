@@ -59,3 +59,41 @@ func TestWatchScopeWidenings_MoveToTheAWSManagedKey(t *testing.T) {
 		})
 	}
 }
+
+// TestWatchScopeWidenings_KeyOfSpacesIsNoKey pins #2910 review round 1: the
+// removal check compared s3_config.kms_key_id untrimmed, but runEncryption
+// trims it, so a config whose key was only spaces stored under the bucket's
+// default encryption while a move to it from a key was no removal, and a
+// move from one to no key was a false one.
+func TestWatchScopeWidenings_KeyOfSpacesIsNoKey(t *testing.T) {
+	const cmk = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+	enc := func(k string) *GhostShipConfig {
+		c := validConfig()
+		c.S3Config.KMSKeyID = k
+		return c
+	}
+	for _, tc := range []struct {
+		name, prev, next string
+		removed          bool
+	}{
+		{"a key to spaces", cmk, "   ", true},
+		{"a padded key to spaces", " " + cmk + " ", "\t", true},
+		{"spaces to no key", "  ", "", false},
+		{"no key to spaces", "", "  ", false},
+		{"a key kept, padded", cmk, " " + cmk, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := WatchScopeWidenings(enc(tc.prev), enc(tc.next))
+			if !tc.removed {
+				if len(w) != 0 {
+					t.Fatalf("widenings = %q, want none", w)
+				}
+				return
+			}
+			want := "s3_config.kms_key_id removed (was \"" + cmk + "\")"
+			if len(w) != 1 || !strings.Contains(w[0], want) {
+				t.Fatalf("widenings = %q, want one saying %q", w, want)
+			}
+		})
+	}
+}

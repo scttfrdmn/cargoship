@@ -457,7 +457,7 @@ Examples:
 				case pErr == nil:
 					running = next
 					if ref != nil {
-						startupWidenings = launch.WatchScopeWidenings(ref.cfg, next.cfg)
+						startupWidenings = scopeWidenings(ref.cfg, next.cfg, next.fallbackKey)
 					}
 				case lastGood != nil && lastGoodErr == nil:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; running the last config this writer adopted (version %d)\n",
@@ -713,7 +713,7 @@ Examples:
 					if next.cfg.Version != configVersion {
 						logger.Info("adopted new config", "version", next.cfg.Version, "previous_version", configVersion, "sources", len(next.sources))
 					}
-					if widenings := launch.WatchScopeWidenings(running.cfg, next.cfg); len(widenings) > 0 {
+					if widenings := scopeWidenings(running.cfg, next.cfg, next.fallbackKey); len(widenings) > 0 {
 						logger.Warn("adopted config that widens scope (allow_scope_expansion=true)", "widenings", strings.Join(widenings, "; "))
 					}
 					if changed {
@@ -1265,6 +1265,16 @@ type runDefaults struct {
 	// (nil: no file settings, as in tests that build runDefaults directly).
 	fileKMSKeyID string
 	settings     *config.FileSettings
+}
+
+// fallbackKMSKey is the key a config run stores under when the signed config
+// names none (runEncryption): --kms-key-id, else the config file's
+// storage.kms_key_id.
+func (d runDefaults) fallbackKMSKey() string {
+	if k := strings.TrimSpace(d.kmsKeyID); k != "" {
+		return k
+	}
+	return strings.TrimSpace(d.fileKMSKeyID)
 }
 
 // runEncryption resolves a config run's encryption from the signed config and

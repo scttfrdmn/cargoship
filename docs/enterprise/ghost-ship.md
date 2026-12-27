@@ -1442,7 +1442,10 @@ s3_config:
   since v0.56.0 ([#2884](https://github.com/scttfrdmn/cargoship/issues/2884)): every
   principal in the account may use that key through S3, so data stored under it can be
   read with `s3:GetObject` alone. Before, the move was taken as a key rotation.
-  `validate-config --baseline` reports each of these as `WIDENS-SCOPE`.
+  `validate-config --baseline` reports each of these as `WIDENS-SCOPE`. The writer also
+  refuses a config that names `alias/aws/s3` after one that named no key, when it stored
+  under its own `--kms-key-id` or the config file's `storage.kms_key_id`; `validate-config`
+  can't see that key, so it doesn't report this one.
 - Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with
   weaker encryption than that dataset's newest version, as `cargoship sync` doesn't
   ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). That covers a config

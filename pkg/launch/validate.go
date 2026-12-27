@@ -238,10 +238,11 @@ func WatchScopeWidenings(prev, next *GhostShipConfig) []string {
 	// that drops the fleet key stores every later version under the bucket's
 	// default encryption; one that drops encrypt_manifest lists file names in
 	// plaintext. Changing the key (rotation) is not a weakening, unless the new
-	// one is the AWS managed key (below).
-	if prev.S3Config.KMSKeyID != "" && next.S3Config.KMSKeyID == "" {
+	// one is the AWS managed key (below). Both keys are trimmed, as the agent
+	// trims them (runEncryption), so a key of spaces is no key (#2910).
+	if old := strings.TrimSpace(prev.S3Config.KMSKeyID); old != "" && strings.TrimSpace(next.S3Config.KMSKeyID) == "" {
 		w = append(w, fmt.Sprintf("s3_config.kms_key_id removed (was %q): data would be stored under the bucket's default encryption",
-			prev.S3Config.KMSKeyID))
+			old))
 	}
 	// #2884: so is a move from a customer managed key to the AWS managed key
 	// aws/s3, which was taken as a rotation. S3 lets every principal in the

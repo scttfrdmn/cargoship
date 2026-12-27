@@ -69,3 +69,52 @@ func TestRefusePulledConfig_RefusesAMoveToTheAWSManagedKey(t *testing.T) {
 	// A move to another customer managed key is rotation, adopted as before.
 	require.NoError(t, refusePulledConfig(prev, mk(4, "alias/fleet-2", false)))
 }
+
+// TestRefusePulledConfig_MoveFromTheFileKeyToTheAWSManagedKey pins #2910
+// review round 1: a signed config that names no KMS key runs under the
+// config file's storage.kms_key_id (runEncryption), but the check compared
+// only the signed configs' keys, so v3 with none followed by v4 under
+// alias/aws/s3 was taken as a key added over none and adopted with no
+// allow_scope_expansion, although the writer had stored under the file's
+// customer managed key.
+func TestRefusePulledConfig_MoveFromTheFileKeyToTheAWSManagedKey(t *testing.T) {
+	box := func(version int, kms string) string {
+		s := fmt.Sprintf("id: box-1\nversion: %d\ns3_config:\n  bucket: bkt\n", version)
+		if kms != "" {
+			s += "  kms_key_id: " + kms + "\n"
+		}
+		return s + "watch_paths:\n  - path: /data\n"
+	}
+	p := &configPuller{bucket: "bkt", controlPrefix: fleet.ControlPrefix("nas", "box-1"), writerID: "box-1",
+		defaults: runDefaults{storageClass: "STANDARD", shardCount: 10, shardStrategy: "round-robin", fileKMSKeyID: cmk2884}}
+	plan := func(s string) *adoptedConfig {
+		t.Helper()
+		a, err := p.plan([]byte(s), fleet.ConfigSignature{})
+		require.NoError(t, err)
+		return a
+	}
+	prev := plan(box(3, ""))
+	require.Equal(t, cmk2884, prev.sources[0].enc.kmsKeyID, "v3 runs under the file's key")
+
+	err := refusePulledConfig(prev.reference(), plan(box(4, "alias/aws/s3")))
+	require.Error(t, err, "a move from the file's customer managed key to aws/s3 must need allow_scope_expansion")
+	assert.Contains(t, err.Error(), "widens scope without allow_scope_expansion")
+	assert.Contains(t, err.Error(), "AWS managed key")
+	assert.Contains(t, err.Error(), cmk2884)
+
+	require.NoError(t, refusePulledConfig(prev.reference(), plan(box(4, "alias/aws/s3")+"allow_scope_expansion: true\n")))
+	// A customer managed key named over the file's is a rotation, as before.
+	require.NoError(t, refusePulledConfig(prev.reference(), plan(box(4, "alias/fleet-2"))))
+	// So is no key named, where the file's still applies.
+	require.NoError(t, refusePulledConfig(prev.reference(), plan(box(4, ""))))
+	// A signed key dropped is still a removal, though the file's key applies:
+	// the signed config no longer pins the key.
+	err = refusePulledConfig(plan(box(3, "alias/fleet-2")).reference(), plan(box(4, "")))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `s3_config.kms_key_id removed (was "alias/fleet-2")`)
+
+	// With no file key, v3's data is under the bucket's default, which the
+	// writer can't see, so naming aws/s3 over it is no move, as before.
+	p.defaults.fileKMSKeyID = ""
+	require.NoError(t, refusePulledConfig(plan(box(3, "")).reference(), plan(box(4, "alias/aws/s3"))))
+}
