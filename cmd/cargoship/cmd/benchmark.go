@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -57,7 +58,7 @@ Examples:
 		RunE: runBenchmark,
 	}
 
-	cmd.Flags().StringVar(&benchmarkSize, "size", "10MB", "Size of test data to generate (e.g., 1MB, 10MB, 1GB)")
+	cmd.Flags().StringVar(&benchmarkSize, "size", "10MB", "Size of test data to generate, at most 1TB (e.g., 1MB, 10MB, 1GB)")
 	cmd.Flags().StringVar(&benchmarkDataType, "data-type", "mixed", "Type of data to simulate (text, binary, mixed, random)")
 	cmd.Flags().StringVar(&benchmarkFormat, "format", "table", "Output format (table, json)")
 	cmd.Flags().StringVar(&benchmarkFile, "file", "", "Use real file instead of generated data")
@@ -77,9 +78,10 @@ func runBenchmark(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%w: unsupported --data-type %q (want text, binary, mixed or random)", ErrUsage, benchmarkDataType)
 	}
 	if benchmarkFile == "" {
-		// A size that isn't above 0 would panic in make.
-		if n, err := parseBytes(benchmarkSize); err != nil || n <= 0 {
-			return fmt.Errorf("%w: invalid --size %q (e.g. 1MB, 10MB, 1GB)", ErrUsage, benchmarkSize)
+		// A size that isn't above 0 would panic in make, and one that isn't
+		// finite or is over 1TB has no byte count to make (#2948).
+		if _, err := parseBytes(benchmarkSize); err != nil {
+			return fmt.Errorf("%w: invalid --size %q: %v (e.g. 1MB, 10MB, 1GB)", ErrUsage, benchmarkSize, err)
 		}
 	}
 
@@ -325,6 +327,18 @@ func calculateScore(result compression.CompressionResult) float64 {
 	return ratioScore + speedScore
 }
 
+// maxBenchmarkSize is the most --size generates, 1TB (#2948). The data is
+// held in memory, beside each algorithm's output, so no machine runs a larger
+// one, and the bound keeps every size an int64 holds.
+const maxBenchmarkSize = 1 << 40
+
+// parseBytes is --size s, a number and a unit (B, KB, MB, GB or TB, in powers
+// of 1024, any case), in bytes: at least one, and at most maxBenchmarkSize.
+//
+// #2948: the number is checked before it is converted. Sscanf's %f takes Inf
+// and NaN, and converting them, or a size over what an int64 holds, to an
+// int64 is implementation-defined: on arm64 it gave the most an int64 holds,
+// and make panicked or the machine ran out of memory.
 func parseBytes(s string) (int64, error) {
 	s = strings.ToUpper(s)
 	multipliers := map[string]int64{
@@ -340,15 +354,26 @@ func parseBytes(s string) (int64, error) {
 
 	n, err := fmt.Sscanf(s, "%f%s", &value, &unit)
 	if err != nil || n != 2 {
-		return 0, fmt.Errorf("invalid size format: %s", s)
+		return 0, errors.New("not a number and a unit")
 	}
 
 	multiplier, ok := multipliers[unit]
 	if !ok {
-		return 0, fmt.Errorf("unknown unit: %s", unit)
+		return 0, fmt.Errorf("unknown unit %q (want B, KB, MB, GB or TB)", unit)
 	}
 
-	return int64(value * float64(multiplier)), nil
+	size := value * float64(multiplier)
+	switch {
+	case math.IsInf(value, 0) || math.IsNaN(value):
+		return 0, errors.New("not a finite number")
+	case value <= 0:
+		return 0, errors.New("zero or less")
+	case size < 1:
+		return 0, errors.New("less than one byte")
+	case size > maxBenchmarkSize:
+		return 0, errors.New("more than 1TB")
+	}
+	return int64(size), nil
 }
 
 func formatBytes(bytes int64) string {

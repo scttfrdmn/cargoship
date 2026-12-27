@@ -40,7 +40,7 @@ cargoship benchmark [flags]
       --file string        Use real file instead of generated data
       --format string      Output format (table, json) (default "table")
   -h, --help               help for benchmark
-      --size string        Size of test data to generate (e.g., 1MB, 10MB, 1GB) (default "10MB")
+      --size string        Size of test data to generate, at most 1TB (e.g., 1MB, 10MB, 1GB) (default "10MB")
 ```
 
 ### Options inherited from parent commands
