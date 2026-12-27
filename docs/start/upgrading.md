@@ -24,9 +24,10 @@ has the full detail.
     is skipped, with `Warning: skipping …` on stderr, and its settings don't
     apply. A quoted boolean in `security.require_encryption`,
     `storage.sse_encryption` or `cost_control.require_live_pricing` now stops
-    every command with exit `2` (#2709, #2664). Run v0.55.0's
+    every command but `config` with exit `2` (#2709, #2664). Run v0.55.0's
     `cargoship config --validate` in each one, and look for that warning:
-    v0.55.0's report still says the configuration is valid, exit `0`. Before
+    v0.55.0's report still says the configuration is valid, exit `0`, for the
+    file it reads in its place, or for none. Before
     you `chmod` a skipped file as the warning says, check its settings (the
     AWS profile and region, `storage.kms_key_id`, `security.*`,
     `magika.binary_path` and `cost_control.*`): anyone who could write to it
@@ -50,7 +51,9 @@ has the full detail.
   new key, `delete`, `dataset prune` and `balance` refuse a manifest a read
   refuses, `delete` and `dataset prune` of a direct upload from before
   v0.31.0 need `--allow-outside-objects` once you have checked who wrote its
-  manifests, and `restore`, `download` and `fleet monitor --once` exit `130`
+  manifests (CloudTrail data events, against your own record of the upload;
+  [recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)),
+  and `restore`, `download` and `fleet monitor --once` exit `130`
   or `143` on a signal.
 - **v0.54.0: read its [upgrade notes](#v0-54-0) before you upgrade.** Three
   things come first:
@@ -201,8 +204,8 @@ Do these before or right after upgrading to v0.55.0. The
   move the settings you know are yours to `~/.cargoship.yaml`.
 - Remove the quotes from a boolean in `security.require_encryption`,
   `storage.sse_encryption` or `cost_control.require_live_pricing`, and quote
-  an `aws.region` that is a number: either now stops every command with exit
-  `2` ([Configuration and the command
+  an `aws.region` that is a number: either now stops every command but
+  `config` with exit `2`, and `config --validate` reports it ([Configuration and the command
   line](#v0-55-0-configuration-and-the-command-line)).
 
 **Budget stores**

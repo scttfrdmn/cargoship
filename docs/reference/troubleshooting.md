@@ -45,7 +45,7 @@ file readable with the `chmod` the warning names, check its settings (the AWS pr
 region, `storage.kms_key_id`, `security.*`, `magika.binary_path` and `cost_control.*`):
 anyone who could write to it may have changed them. `config --validate` shows the skip only
 in that `Warning: skipping …` line on stderr: v0.55.0's report still says the configuration
-is valid, exit `0`. `setup` and `config --edit`
+is valid, exit `0`, for the file it reads in its place, or for none. `setup` and `config --edit`
 refuse to write a `./.cargoship.yaml` that is a symbolic link; name the file it links to with
 `setup --output` or `config --file`. Nor do they write a new `~/.cargoship.yaml` in place of
 a `./.cargoship.yaml` the search skips: they exit `1`, naming it and why; fix it as that

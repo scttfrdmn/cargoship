@@ -128,7 +128,7 @@ directory; where either exists, the local file is ignored. `cargoship config
 --show` prints the file in use.
 
 A config file sets the KMS key and encryption policy that commands use, the
-AWS profile, the budget store, and the program an upload runs for Magika
+AWS profile and region, the budget store, and the program an upload runs for Magika
 (`magika.binary_path`), so since v0.55.0 a `./.cargoship.yaml` is read only
 when it is safe to, as git
 does a repository's configuration under `safe.directory`
@@ -166,7 +166,8 @@ set your settings that way. Before you make a skipped file readable with the
 `storage.kms_key_id`, `security.*`, `magika.binary_path` and
 `cost_control.*`): anyone who could write to it may have changed them.
 `config --validate` shows the skip only in that warning, on stderr: v0.55.0's
-report still says the configuration is valid, exit `0`. A file that passes but can't be read, such as one
+report still says the configuration is valid, exit `0`, for the file it reads
+in its place, or for none. A file that passes but can't be read, such as one
 of yours with mode `0200`, isn't skipped: like any config file that can't be
 read, it stops every command (see below).
 
