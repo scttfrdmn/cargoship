@@ -833,6 +833,33 @@ func editorCommand(editor, path string) (*exec.Cmd, error) {
 	return exec.Command(name, args...), nil // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches the user's configured editor by design
 }
 
+// cmdExeMeta are the characters cmd.exe reads as its own in a command line:
+// & | < > join or redirect commands, ^ escapes, % and ! expand variables, and
+// " ( ) quote and group.
+const cmdExeMeta = `&|<>^%!"()`
+
+// refuseBatchFileArg reports why the editor prog, the program its command
+// resolves to, isn't run on the config file at path on goos, or nil (#2892
+// review round 3). Windows runs a .cmd or .bat file through cmd.exe, which
+// reads the command line again, and Go's quoting of path is not cmd.exe's:
+// code --wait, which resolves to code.cmd, given C:\Users\R&D\.cargoship.yaml,
+// opened C:\Users\R, and cmd.exe tried to run D\.cargoship.yaml. So a path
+// holding one of cmdExeMeta is refused for such a program.
+func refuseBatchFileArg(goos, prog, path string) error {
+	if goos != "windows" {
+		return nil
+	}
+	name := strings.ToLower(strings.TrimRight(prog, ". "))
+	if !strings.HasSuffix(name, ".cmd") && !strings.HasSuffix(name, ".bat") {
+		return nil
+	}
+	if i := strings.IndexAny(path, cmdExeMeta); i >= 0 {
+		return fmt.Errorf("%s is a batch file, which Windows runs through cmd.exe, and cmd.exe would read the %q in "+
+			"the config file's path %s as its own; set VISUAL or EDITOR to the editor's .exe", prog, path[i:i+1], path)
+	}
+	return nil
+}
+
 // fallbackEditors are the editors config --edit tries, in order, when VISUAL
 // and EDITOR are unset. Windows has notepad, which it always ships, first
 // (#1464): with only the Unix editors, --edit failed on a stock Windows.
@@ -884,6 +911,9 @@ func editConfig() error {
 		}
 		// #nosec G204 -- one of fallbackEditors, a fixed name found on PATH
 		cmd = exec.Command(editor, edit.Path) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- one of fallbackEditors, a fixed name found on PATH
+	}
+	if err := refuseBatchFileArg(runtime.GOOS, cmd.Path, edit.Path); err != nil {
+		return fmt.Errorf("editor not run: %w", err)
 	}
 
 	termsafe.Printf("Opening %s with %s...\n", edit.Path, editor)
