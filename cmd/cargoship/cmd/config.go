@@ -280,21 +280,6 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	termsafe.Println("╚══════════════════════════════════════════════════════════════╝")
 	termsafe.Println()
 
-	// #2616: first, the check every other command makes of the file
-	// (refuseUnreadableConfig): the settings, as ReadFileSettings reads them,
-	// and the magika section, as the upload commands read it.
-	if err := config.CheckConfigFile(configFile); err != nil {
-		termsafe.Printf("❌ %v\n\n", err)
-		printValidationSummary([]string{err.Error()}, nil)
-		return fmt.Errorf("%w: configuration validation failed: %w; every command but config refuses to run with it", ErrUsage, err)
-	}
-	settings, settingsErr := config.LoadFileSettings(configFile)
-	if settingsErr != nil { // CheckConfigFile read it; only a file changed since can fail
-		termsafe.Printf("❌ %v\n\n", settingsErr)
-		printValidationSummary([]string{settingsErr.Error()}, nil)
-		return fmt.Errorf("%w: configuration validation failed: %w", ErrUsage, settingsErr)
-	}
-
 	// Track validation errors and warnings
 	var errors []string
 	var warnings []string
@@ -303,8 +288,11 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// warning, named with why. A ./.cargoship.yaml it skipped (#2709) was
 	// said of on stderr alone, and the report said "Warnings: 0" and that the
 	// configuration is valid, though nothing checked the file and none of its
-	// settings apply. The search above found these, so it can't fail here.
-	search, _ := config.LoadConfigSearch(configFile)
+	// settings apply. Review round 1: before the check below, whose refusal
+	// returned first, so a skip was neither named nor counted when the file
+	// read in its place was refused. A search that fails, or a file it
+	// can't read, is reported by that check.
+	search, searchErr := config.LoadConfigSearch(configFile)
 	var skipped []string
 	termsafe.Println("Config File:")
 	for _, p := range search.PassedOver {
@@ -317,16 +305,33 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		}
 	}
 	read := ""
-	if search.File != nil {
+	switch {
+	case searchErr != nil, search.File != nil && search.File.Err != nil:
+	case search.File != nil:
 		read = search.File.Path
 		if abs, err := filepath.Abs(read); err == nil {
 			read = abs
 		}
 		termsafe.Printf("  ℹ️  Read: %s\n", read)
-	} else {
+	default:
 		termsafe.Println("  ℹ️  None read (the commands use their defaults)")
 	}
 	termsafe.Println()
+
+	// #2616: first, the check every other command makes of the file
+	// (refuseUnreadableConfig): the settings, as ReadFileSettings reads them,
+	// and the magika section, as the upload commands read it.
+	if err := config.CheckConfigFile(configFile); err != nil {
+		termsafe.Printf("❌ %v\n\n", err)
+		printValidationSummary([]string{err.Error()}, warnings)
+		return fmt.Errorf("%w: configuration validation failed: %w; every command but config refuses to run with it", ErrUsage, err)
+	}
+	settings, settingsErr := config.LoadFileSettings(configFile)
+	if settingsErr != nil { // CheckConfigFile read it; only a file changed since can fail
+		termsafe.Printf("❌ %v\n\n", settingsErr)
+		printValidationSummary([]string{settingsErr.Error()}, warnings)
+		return fmt.Errorf("%w: configuration validation failed: %w", ErrUsage, settingsErr)
+	}
 
 	// The values shown of keys no command reads. #2616: a value that can't be
 	// decoded keeps its default and is a warning; the keys the commands read
