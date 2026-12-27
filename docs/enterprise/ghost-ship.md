@@ -1447,7 +1447,13 @@ s3_config:
   re-validated, which continues the same dataset. The cycle fails each interval, with the error in the
   heartbeat, until the setting is back. Before v0.52.0 the cycle wrote a version with a
   plaintext manifest listing the changed files, or its data under the bucket's default
-  encryption.
+  encryption. Since v0.56.0 ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936))
+  a cycle refuses, the same way, a key moved to the AWS managed key `alias/aws/s3` (or its
+  alias ARN) over a version whose data is under another key. Before, it stored the
+  version under `aws/s3`, which every principal in the account may use through S3, even
+  on a first start, with no saved config to check the move against.
+  `ghostship validate-config` warns of `kms_key_id: alias/aws/s3` on its own, and fails on
+  it with `encrypt_manifest: true`, which can't seal a manifest under that key.
 
   To drop the encryption on purpose, set `drop_encryption: true` on the watch path and
   re-sign the config (`--drop-encryption` in flag mode). The next cycle starts a new

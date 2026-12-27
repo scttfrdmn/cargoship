@@ -126,7 +126,11 @@ delete any you find.
   decrypts the previous manifest to compute its delta, so it needs `kms:Decrypt`.
   Once a dataset is encrypted, a sync without the same options is refused rather
   than writing its next version under weaker encryption; `--force` starts a new full
-  version instead.
+  version instead. Since v0.56.0 so is a sync, an `upload --incremental` or an agent
+  cycle with `--kms-key-id alias/aws/s3` (or its alias ARN, or `kms_key_id` so set) over
+  a version whose data is under another key: every principal in the account may use the
+  AWS managed key through S3
+  ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936)).
 - **`ghostship run`** takes `--kms-key-id` and `--encrypt-manifest`, or
   `s3_config.kms_key_id` and `encrypt_manifest: true` in its fleet config. A signed
   config that drops either is refused unless it sets `allow_scope_expansion: true`.

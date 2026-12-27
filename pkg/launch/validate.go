@@ -71,6 +71,22 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 	if c.EncryptManifest && strings.TrimSpace(c.S3Config.KMSKeyID) == "" {
 		add(SeverityError, "encrypt_manifest", "encrypt_manifest requires s3_config.kms_key_id")
 	}
+	// #2936: the AWS managed key aws/s3. Its key policy lets every principal
+	// in the account use it through S3, and no one use it directly. So
+	// s3:GetObject alone reads what a writer stores under it, and
+	// encrypt_manifest, which seals each manifest under the key with a KMS
+	// request of the writer's own, fails every cycle.
+	if k := strings.TrimSpace(c.S3Config.KMSKeyID); encryption.IsAWSManagedS3Key(k) {
+		if c.EncryptManifest {
+			add(SeverityError, "s3_config.kms_key_id", fmt.Sprintf("%q is the AWS managed key, which only S3 may use: "+
+				"encrypt_manifest seals each manifest under s3_config.kms_key_id with a KMS request of the writer's own, "+
+				"which KMS refuses for that key, so every cycle would fail; give a customer managed key", k))
+		} else {
+			add(SeverityWarn, "s3_config.kms_key_id", fmt.Sprintf("%q is the AWS managed key: every principal in the "+
+				"account may use it through S3, so anyone who may s3:GetObject the writer's objects reads them, as "+
+				"under SSE-S3; give a customer managed key, whose key policy decides who may decrypt", k))
+		}
+	}
 	// #2416: a key the guard compares sealed manifests' keys with, so it must
 	// name one key. Anything else would trust no key and say nothing.
 	for i, k := range c.TrustManifestKeys {
