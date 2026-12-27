@@ -3,13 +3,17 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -291,4 +295,101 @@ func TestDelete_DirectFilesUnderADirectoryNamedUploads(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDelete_KeepsAFileNamedLikeAManifestThatIsNone pins the #2918 review,
+// round 1, finding 1: for an upload with no manifest, a file of its own named
+// manifest.json in a directory named uploads, that no reader takes for a
+// manifest, refused the delete as a manifest it couldn't read, unless it
+// parsed as JSON that records no upload ID. A browser extension's
+// manifest.json, whose fields clash with a manifest's or that records a
+// version, made delete exit 1, and only --allow-unreadable, which waives
+// other guards too, got past it. A plaintext object that isn't a manifest
+// refuses nothing now; the files in its root are kept, as before.
+func TestDelete_KeepsAFileNamedLikeAManifestThatIsNone(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{name: "fields that clash with a manifest's",
+			body: `{"manifest_version": 3, "name": "cargoship-test 2877 extension", "files": ["a.js"]}`},
+		{name: "a JSON array", body: `["cargoship-test 2877"]`},
+		{name: "a version no release writes",
+			body: `{"manifest_version": 3, "name": "cargoship-test 2877 extension", "version": "3.0"}`},
+		{name: "not JSON", body: "cargoship-test 2877 not JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "extension2877"
+			src := writeSourceTree(t, map[string]string{
+				"a.txt":                            "cargoship-test 2877 a\n",
+				"ext/uploads/chrome/manifest.json": tc.body,
+				"ext/uploads/chrome/icon.txt":      "cargoship-test 2877 icon\n",
+			})
+			out, err := e.upload(t, src, prefix, "--direct-upload")
+			require.NoError(t, err, out)
+			id := uploadIDFromKeys(t, prefix, e.keys(t, prefix))
+			files := prefix + "/uploads/" + id + "/files/"
+			url := e.orphanUpload(t, prefix, id)
+			staleListing(t, nil)
+
+			out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+			require.NoError(t, err, "a file named like a manifest that is none refuses nothing:\n%s", out)
+			t.Log(out)
+			left := e.keys(t, prefix)
+			assert.NotContains(t, left, files+"a.txt", out)
+			assert.Contains(t, left, files+"ext/uploads/chrome/manifest.json", out)
+			assert.Contains(t, left, files+"ext/uploads/chrome/icon.txt", out)
+			assert.Contains(t, out, "s3://"+e.bucket+"/"+files+"ext/uploads/chrome/ (2 object(s))", out)
+		})
+	}
+}
+
+// TestDelete_ListsAgainTheRootsInsideItsOwnJustBeforeDeleting pins the #2918
+// review, round 1, finding 2: the re-check just before the delete judged the
+// upload roots inside the upload's own from the listing made before the
+// prompt, so an upload whose manifest was first stored in one meanwhile was
+// never read, and its root counted as holding none: an object there that the
+// upload's manifest names was deleted. Here A's manifest names an object of
+// B's, and B's manifest is stored once the plan has listed A's roots, before
+// the re-check. The re-check lists them again now, and keeps it.
+func TestDelete_ListsAgainTheRootsInsideItsOwnJustBeforeDeleting(t *testing.T) {
+	e := newUploadEmulator(t)
+	n := e.nest2877(t, "recheck2877", true)
+	ctx := context.Background()
+	a, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, n.prefix, n.a)
+	require.NoError(t, err)
+	b, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, n.bPrefix, n.b)
+	require.NoError(t, err)
+	target := namedDataKeys2614(b, n.bPrefix)[0]
+	e.plantKey2662(t, n.prefix, a, target) // A's a.txt entry names an object of B's
+	bManifest := n.bRoot() + manifest.ManifestFileNameGZ
+	body := e.objectBody(t, bManifest)
+	e.deleteKeys(t, bManifest)
+
+	var listedA atomic.Bool
+	store := &raceStep{match: func(r *http.Request) bool {
+		q := r.URL.Query()
+		if r.Method == http.MethodGet && q.Get("list-type") == "2" && q.Get("prefix") == n.aRoot() {
+			listedA.Store(true)
+			return false
+		}
+		// The first multipart-upload listing once the plan has listed A's
+		// roots is the re-check's.
+		return listedA.Load() && r.Method == http.MethodGet && q.Has("uploads")
+	}, run: func(*http.Request) {
+		_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(bManifest), Body: bytes.NewReader(body)})
+		if err != nil {
+			t.Errorf("store B's manifest: %v", err)
+		}
+	}}
+	raceProxy(t, store)
+
+	out, err := runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes")
+	require.NoError(t, err, out)
+	t.Log(out)
+	require.True(t, store.fired.Load(), "B's manifest was stored again before the re-check")
+	left := e.keys(t, n.prefix)
+	assert.Contains(t, left, target, "the object of B's that A's manifest names, in B's root, which holds B's manifest "+
+		"by the re-check, must stay:\n%s", out)
+	assert.Contains(t, left, bManifest, out)
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+n.bRoot(), "the summary must name B's root:\n%s", out)
 }

@@ -144,13 +144,16 @@ upload's that hasn't saved its first manifest yet; nor does it abort a stale
 multipart upload in one. It reads the manifest of each upload stored so, and keeps any
 object that manifest names too, as a direct upload before v0.31.0 stored its
 files outside its root. It lists what it keeps as Not deleted, with each
-root, and the multipart uploads as Not aborted. A manifest there it can't read
-refuses the delete, in a dry run too (exit 1), unless --allow-unreadable,
-which deletes the rest and keeps the objects in that root. A file of this
-upload's own named like a manifest, such as a web app's manifest.json in a
-directory named uploads, is kept with the files beside it, and refuses
-nothing: remove them by hand once checked. A release before v0.56.0 deleted
-such an upload whole (https://github.com/scttfrdmn/cargoship/issues/2877).
+root, and the multipart uploads as Not aborted. A manifest there whose read
+S3, KMS or the network refuses refuses the delete, in a dry run too (exit 1),
+unless --allow-unreadable, which deletes the rest and keeps the objects in
+that root. A file named like a manifest that isn't one, such as a web app's
+or a browser extension's manifest.json in a directory named uploads, refuses
+nothing, and is kept with the files beside it: remove them by hand once
+checked. Just before it deletes, delete lists the upload's roots again and
+reads those manifests again, so one stored there meanwhile is kept too. A
+release before v0.56.0 deleted such an upload whole
+(https://github.com/scttfrdmn/cargoship/issues/2877).
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
@@ -1162,15 +1165,24 @@ Examples:
 			}
 			// #1432: an upload written while it waited may name one of the
 			// objects the manifest doesn't; that one is kept too.
-			// #2877: and an object a manifest stored inside its roots names
-			// now, each read again, which is kept.
-			nestedNow := judgeNested(ctx, s3Client, kmsClient, bucket, sweepRoots, listed, keysToDelete,
+			// #2877: and an object in the root of an upload stored inside
+			// its roots, or that such an upload's manifest names, now, each
+			// read again, which is kept. The #2918 review, round 1, finding
+			// 2: from a listing of those roots made now, so a manifest stored
+			// in one while it waited is found. One LIST per 1,000 objects of
+			// the upload's own roots, as the first.
+			_, listedNow, err := existingObjectsIn(ctx, s3Client, bucket, prefix, nil, nil, sweepRoots)
+			if err != nil {
+				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w",
+					named, err)
+			}
+			nestedNow := judgeNested(ctx, s3Client, kmsClient, bucket, sweepRoots, listedNow, keysToDelete,
 				slices.Concat(dataKeys, unlisted))
 			if err := nestedNow.refusal(bucket, uploadID, allowUnreadable); err != nil {
 				return fmt.Errorf("%w (found re-checking just before the delete)", err)
 			}
 			dataKeys, unlisted = nestedNow.leave(dataKeys), nestedNow.leave(unlisted)
-			nested.add(nestedNow)
+			nested.add(nestedNow, sweepRoots)
 			unlisted, keptNow, keptByNow := splitNamedByOthers(unlisted, again.all, prefix, uploadID)
 			kept, keptBy = append(kept, keptNow...), unionIDs(keptBy, keptByNow)
 			// #2572 review, N1: and of the files under the prefix cleaned its

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -51,18 +53,24 @@ import (
 //     to <p>/uploads/<A>/inner stored its files at
 //     <p>/uploads/<A>/inner/<path>, in no upload root inside A's.
 //
-// A manifest that can't be read refuses the delete, unless --allow-unreadable
-// (refusal): what it names can't be told from the upload's own objects. The
-// objects in its root are kept all the same. An object named like a manifest
-// that the upload's manifest names, a file of its own such as a web app's
-// manifest.json, or that is JSON recording no upload ID, which no manifest
-// is, refuses nothing, and names nothing; the objects in its root are kept.
-// It is checked again just before deleting: the manifests are read again, and
-// what they name then is kept too.
+// A manifest whose read S3, KMS or the network refuses refuses the delete,
+// unless --allow-unreadable (refusal): what it names can't be told from the
+// upload's own objects. The objects in its root are kept all the same. An
+// object named like a manifest that the upload's manifest names, a file of
+// its own such as a web app's manifest.json, or a plaintext one no reader
+// takes for a manifest (notAManifest), refuses nothing, and names nothing;
+// the objects in its root are kept. It is checked again just before
+// deleting: the upload's roots are listed again (the #2918 review, round 1,
+// finding 2), so a manifest stored inside them meanwhile is found, the
+// manifests are read again, and what is in their roots, and what they name,
+// is kept too.
 type nestedUploads struct {
 	// held maps each key kept in the root of an upload stored inside the
 	// upload's own, whose manifest is stored there, to that root.
 	held map[string]string
+	// roots is every root holding an object named like a manifest that the
+	// judgment found (heldNestedRoots), with a key kept in it or not.
+	roots map[string]bool
 	// read is the roots of held whose manifests were read: the others hold
 	// an object named like one that can't be read as one.
 	read map[string]bool
@@ -92,9 +100,9 @@ type nestedUnreadable struct {
 // final or partial.
 func judgeNested(ctx context.Context, client *s3.Client, kmsClient *kms.Client, bucket string, own []string,
 	listed existingSet, names, candidates []string) *nestedUploads {
-	n := &nestedUploads{held: map[string]string{}, read: map[string]bool{}, unheld: map[string]string{},
-		named: map[string][]string{}}
 	held := heldNestedRoots(own, listed)
+	n := &nestedUploads{held: map[string]string{}, roots: held, read: map[string]bool{}, unheld: map[string]string{},
+		named: map[string][]string{}}
 	isNamed, candidate := map[string]bool{}, map[string]bool{}
 	for _, k := range names {
 		isNamed[k] = true
@@ -118,10 +126,14 @@ func judgeNested(ctx context.Context, client *s3.Client, kmsClient *kms.Client, 
 		if err != nil {
 			// A file of this upload's own named like a manifest, such as a
 			// web app's manifest.json, in a directory named uploads, isn't
-			// one, nor is JSON that records no upload ID, which no manifest
-			// is: the objects in its root are kept, and it names nothing.
-			var mismatch *manifest.UploadIDMismatchError
-			if !manifestObjectsNamed(root, listed, isNamed) && (!errors.As(err, &mismatch) || mismatch.Recorded != "") {
+			// one, nor is a plaintext object no reader takes for one: the
+			// objects in its root are kept, and it names nothing. The #2918
+			// review, round 1, finding 1: only JSON that records no upload
+			// ID was, so a browser extension's manifest.json, whose fields
+			// clash with a manifest's, refused the delete of an upload with
+			// no manifest. Only a read S3, KMS or the network refused
+			// refuses it now.
+			if !manifestObjectsNamed(root, listed, isNamed) && !notAManifest(root, listed, err) {
 				n.unreadable = append(n.unreadable, nestedUnreadable{root: root, err: err})
 			}
 			continue
@@ -196,6 +208,46 @@ func manifestObjectsNamed(root string, listed existingSet, named map[string]bool
 	return found
 }
 
+// notAManifest reports whether err, the failure to read the manifest stored in
+// root (readNestedManifest), says only that what is there isn't one: every
+// object named like a manifest directly in root, of those listed holds, has a
+// plaintext manifest's name, with no "encrypted" among its dot-separated
+// parts, and err is no refusal of its read (readRefused). Such an object is
+// not JSON, or JSON of another shape, or a format no release writes, as a web
+// app's or a browser extension's manifest.json is, or a name no reader reads.
+func notAManifest(root string, listed existingSet, err error) bool {
+	for k := range listed {
+		name, ok := strings.CutPrefix(k, root)
+		if ok && !strings.Contains(name, "/") && manifest.IsManifestObjectName(name) &&
+			slices.Contains(strings.Split(name, "."), "encrypted") {
+			return false
+		}
+	}
+	return !readRefused(err)
+}
+
+// readRefused reports whether err is a failure to get an object's bytes, not
+// to take them for a manifest: an answer of S3 or KMS (smithy.APIError) but
+// that the object isn't there, a refused read where a release before v0.44.0
+// stored a manifest (manifest.RootedReadRefusedError), an SDK operation's
+// failure, the network's, a body cut short, a context's end, or the read of an
+// encrypted manifest (manifest.ErrEncryptedManifest).
+func readRefused(err error) bool {
+	var refused *manifest.RootedReadRefusedError
+	if errors.As(err, &refused) {
+		return true
+	}
+	if manifest.IsNotFound(err) {
+		return false
+	}
+	var api smithy.APIError
+	var op *smithy.OperationError
+	var netErr net.Error
+	return errors.As(err, &api) || errors.As(err, &op) || errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, manifest.ErrEncryptedManifest)
+}
+
 // readNestedManifest reads the manifest stored in root, an upload root inside
 // own, final or partial, and returns it with the prefix it is read under. A
 // root with no manifest a reader finds, though an object named like one is
@@ -261,11 +313,24 @@ func (n *nestedUploads) keptKeys() []string {
 	return slices.Compact(keys)
 }
 
-// add adds to n what o keeps, as the re-check just before deleting finds it.
-func (n *nestedUploads) add(o *nestedUploads) {
+// add adds to n what o keeps, as the re-check just before deleting finds it,
+// for the upload's own roots, own. A key n kept in a root that held no
+// manifest, which a root it is in holds now, is said kept in that one.
+func (n *nestedUploads) add(o *nestedUploads, own []string) {
+	if n.roots == nil {
+		n.roots = map[string]bool{}
+	}
 	maps.Copy(n.held, o.held)
+	maps.Copy(n.roots, o.roots)
 	maps.Copy(n.read, o.read)
 	maps.Copy(n.unheld, o.unheld)
+	for k := range n.unheld {
+		roots := nestedRootsOf(own, k)
+		if i := slices.IndexFunc(roots, func(r string) bool { return o.roots[r] }); i >= 0 {
+			n.held[k] = roots[i]
+			delete(n.unheld, k)
+		}
+	}
 	for k, by := range o.named {
 		_, inHeld := n.held[k]
 		_, inUnheld := n.unheld[k]

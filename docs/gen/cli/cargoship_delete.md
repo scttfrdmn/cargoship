@@ -88,13 +88,16 @@ upload's that hasn't saved its first manifest yet; nor does it abort a stale
 multipart upload in one. It reads the manifest of each upload stored so, and keeps any
 object that manifest names too, as a direct upload before v0.31.0 stored its
 files outside its root. It lists what it keeps as Not deleted, with each
-root, and the multipart uploads as Not aborted. A manifest there it can't read
-refuses the delete, in a dry run too (exit 1), unless --allow-unreadable,
-which deletes the rest and keeps the objects in that root. A file of this
-upload's own named like a manifest, such as a web app's manifest.json in a
-directory named uploads, is kept with the files beside it, and refuses
-nothing: remove them by hand once checked. A release before v0.56.0 deleted
-such an upload whole (https://github.com/scttfrdmn/cargoship/issues/2877).
+root, and the multipart uploads as Not aborted. A manifest there whose read
+S3, KMS or the network refuses refuses the delete, in a dry run too (exit 1),
+unless --allow-unreadable, which deletes the rest and keeps the objects in
+that root. A file named like a manifest that isn't one, such as a web app's
+or a browser extension's manifest.json in a directory named uploads, refuses
+nothing, and is kept with the files beside it: remove them by hand once
+checked. Just before it deletes, delete lists the upload's roots again and
+reads those manifests again, so one stored there meanwhile is kept too. A
+release before v0.56.0 deleted such an upload whole
+(https://github.com/scttfrdmn/cargoship/issues/2877).
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 

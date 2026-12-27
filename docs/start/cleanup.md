@@ -41,12 +41,15 @@ object in such a root that holds an object named like a manifest
 (`manifest.json.gz`, say), every object in any such root that the deleted
 upload's manifest doesn't name, and whatever that inner upload's manifest names.
 It also leaves a stale multipart upload in such a root open. It lists them as
-`Not deleted` and `Not aborted`, with each root. If it can't read that inner
-manifest, it refuses (exit `1`, in a `--dry-run` too) unless `--allow-unreadable`.
-A file of the upload's own in a directory named `uploads` that also holds a
-file named like a manifest, such as a web app's `manifest.json`, is kept with
-the files beside it. Check those, and remove them by hand. Releases before
-v0.56.0 deleted such an inner upload whole and exited `0`.
+`Not deleted` and `Not aborted`, with each root. If S3, KMS or the network
+refuses its read of that inner manifest, it refuses (exit `1`, in a `--dry-run`
+too) unless `--allow-unreadable`. A file named like a manifest that isn't one,
+such as a web app's or a browser extension's `manifest.json` in a directory
+named `uploads`, refuses nothing, and is kept with the files beside it. Check
+those, and remove them by hand. Just before it deletes, `delete` lists the
+upload's roots again, so an inner upload whose manifest was stored while it
+waited for you is kept too. Releases before v0.56.0 deleted such an inner
+upload whole and exited `0`.
 
 `delete` is scoped to one upload: it won't touch other uploads in the same bucket. It refuses, before and
 again after the prompt, when something still needs the upload: a newer version of a
