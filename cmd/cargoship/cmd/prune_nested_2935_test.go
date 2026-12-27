@@ -1,0 +1,170 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"testing"
+
+	"github.com/aws/smithy-go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// TestPrunedNestedRootsOf pins which upload roots of a key prune takes for
+// those of an upload stored inside a version it removes (#2935): those inside
+// one of the version's roots, the deepest first, in every spelling, and none
+// for the version's own objects.
+func TestPrunedNestedRootsOf(t *testing.T) {
+	own := uploadRoots("p", "A")
+	for _, tc := range []struct {
+		key  string
+		want []string
+	}{
+		{key: "p/uploads/A/shard-0/chunk-0.tar.zst"},
+		{key: "p/uploads/A/files/a.txt"},
+		{key: "p/uploads/A/inner/uploads/B/files/b.txt",
+			want: []string{"p/uploads/A/inner/uploads/B/", "p/uploads/A/inner//uploads/B/"}},
+		{key: "p//uploads/A/x/uploads/C/manifest.json.gz",
+			want: []string{"p//uploads/A/x/uploads/C/", "p//uploads/A/x//uploads/C/"}},
+		{key: "q/uploads/A/inner/uploads/B/b.txt"},
+	} {
+		assert.Equal(t, tc.want, prunedNestedRootsOf(own, tc.key), tc.key)
+	}
+}
+
+// TestPrunedHeldNestedRoots pins which roots inside a pruned version's hold
+// an upload's manifest: an object directly in one with a manifest object's
+// name, not deeper, and not the version's own root.
+func TestPrunedHeldNestedRoots(t *testing.T) {
+	own := uploadRoots("p", "A")
+	listed := map[string]bool{
+		"p/uploads/A/manifest.json.gz":                       true,
+		"p/uploads/A/inner/uploads/B/manifest.json.gz":       true,
+		"p/uploads/A/inner/uploads/B/files/manifest.json.gz": true,
+		"p/uploads/A/files/site/uploads/pwa/manifest.json":   true,
+		"p/uploads/A/files/site/uploads/2024/photo.txt":      true,
+		"p/uploads/A/files/site/uploads/txt/manifest.txt":    true,
+	}
+	assert.Equal(t, map[string]bool{
+		"p/uploads/A/inner/uploads/B/":        true,
+		"p/uploads/A/files/site/uploads/pwa/": true,
+	}, prunedHeldNestedRoots(own, listed))
+}
+
+// TestPrunedManifestObjectsNamed pins that a root's objects named like a
+// manifest are the pruned version's files only when it names every one.
+func TestPrunedManifestObjectsNamed(t *testing.T) {
+	const root = "p/uploads/A/files/site/uploads/pwa/"
+	listed := map[string]bool{root + "manifest.json": true, root + "icon.txt": true}
+	assert.True(t, prunedManifestObjectsNamed(root, listed, map[string]bool{root + "manifest.json": true}))
+	assert.False(t, prunedManifestObjectsNamed(root, listed, map[string]bool{root + "icon.txt": true}))
+	listed[root+"manifest.json.gz"] = true
+	assert.False(t, prunedManifestObjectsNamed(root, listed, map[string]bool{root + "manifest.json": true}),
+		"another object named like a manifest there isn't the version's")
+	assert.False(t, prunedManifestObjectsNamed("p/uploads/A/x/uploads/N/", listed, nil), "a root with none")
+}
+
+// TestPrunedNotAManifest pins which failures to read an object named like a
+// manifest, in a root inside a pruned version's, say it is none, and which
+// refuse the prune.
+func TestPrunedNotAManifest(t *testing.T) {
+	const root = "p/uploads/A/files/ext/uploads/chrome/"
+	plain := map[string]bool{root + "manifest.json": true, root + "icon.txt": true}
+	sealed := map[string]bool{root + "manifest.json": true, root + manifest.EncryptedManifestFileNameGZ: true}
+	parse := json.Unmarshal([]byte("cargoship-test"), &map[string]any{})
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "cargoship-test denied"}
+	for _, tt := range []struct {
+		name   string
+		listed map[string]bool
+		err    error
+		none   bool
+	}{
+		{name: "not JSON", listed: plain, err: fmt.Errorf("failed to unmarshal JSON: %w", parse), none: true},
+		{name: "a format no release writes", listed: plain, err: fmt.Errorf("read: %w", manifest.ErrNeedsNewerCargoship),
+			none: true},
+		{name: "JSON of another upload", listed: plain,
+			err: &manifest.UploadIDMismatchError{Requested: "chrome", Recorded: "other"}, none: true},
+		{name: "a name no reader reads", listed: plain,
+			err: fmt.Errorf("no manifest is read there: %w", &smithy.GenericAPIError{Code: "NoSuchKey"}), none: true},
+		{name: "S3 refused it", listed: plain, err: fmt.Errorf("get: %w", denied)},
+		{name: "an SDK operation failed", listed: plain,
+			err: &smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: errors.New("cargoship-test")}},
+		{name: "the network failed", listed: plain, err: &net.OpError{Op: "read", Err: errors.New("cargoship-test reset")}},
+		{name: "the body was cut short", listed: plain, err: fmt.Errorf("gunzip: %w", io.ErrUnexpectedEOF)},
+		{name: "the context ended", listed: plain, err: fmt.Errorf("get: %w", context.DeadlineExceeded)},
+		{name: "an encrypted manifest's read", listed: plain, err: fmt.Errorf("read: %w", manifest.ErrEncryptedManifest)},
+		{name: "a refused read where a release before v0.44.0 stored one", listed: plain,
+			err: &manifest.RootedReadRefusedError{NotFound: &smithy.GenericAPIError{Code: "NoSuchKey"}, Err: denied}},
+		{name: "a parse error beside an object named like an encrypted manifest", listed: sealed,
+			err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.none, prunedNotAManifest(root, tt.listed, tt.err), "%v", tt.err)
+		})
+	}
+}
+
+// TestPrunedNested pins what a prunedNested keeps, says, warns and refuses,
+// and what the check just before the deletes says again.
+func TestPrunedNested(t *testing.T) {
+	n := &prunedNested{
+		held:   map[string]string{"r/B/m": "r/B/", "r/B/c": "r/B/", "r/U/f": "r/U/", "r/B/gone": "r/B/"},
+		read:   map[string]bool{"r/B/": true},
+		named:  map[string][]string{"r/inner/legacy.txt": {"B"}},
+		stored: map[string]bool{"r/B/m": true, "r/B/c": true, "r/U/f": true, "r/inner/legacy.txt": true},
+	}
+	assert.Equal(t, []string{"a", "z"}, n.leave([]string{"a", "r/B/m", "r/B/gone", "r/inner/legacy.txt", "r/U/f", "z"}))
+	assert.Equal(t, []string{"r/B/c", "r/B/gone", "r/B/m", "r/U/f", "r/inner/legacy.txt"}, n.keptKeys())
+	assert.Equal(t, []string{"r/B/c", "r/B/m", "r/U/f", "r/inner/legacy.txt"}, n.storedKept(), "what S3 stores")
+	require.NoError(t, n.refusal("b", "D", "nothing was changed"))
+
+	var w bytes.Buffer
+	n.print(&w, "b", "")
+	out := w.String()
+	assert.Contains(t, out, "  Not deleted: 2 object(s) the pruned versions' manifests name in the root of an upload "+
+		"stored inside a pruned version's root, whose manifest is stored there")
+	assert.Contains(t, out, "     - s3://b/r/B/ (2 object(s))", "what S3 doesn't store isn't counted")
+	assert.Contains(t, out, "  Not deleted: 1 object(s) the pruned versions' manifests name in an upload root inside a "+
+		"pruned version's root that holds an object named like an upload's manifest, which isn't one")
+	assert.Contains(t, out, "     - s3://b/r/U/ (1 object(s))")
+	assert.Contains(t, out, "that the manifest of an upload stored inside a pruned version's root names (B)")
+	assert.Contains(t, out, "     - s3://b/r/inner/legacy.txt")
+	w.Reset()
+	n.warn(&w, "b", "")
+	assert.Contains(t, w.String(), "Warning: dataset prune: 4 object(s)")
+	assert.Contains(t, w.String(), "the first s3://b/r/B/c.")
+
+	again := &prunedNested{held: map[string]string{"r/B/m": "r/B/", "r/N/x": "r/N/"}, read: map[string]bool{"r/N/": true},
+		named:  map[string][]string{"r/inner/legacy.txt": {"B"}, "r/new": {"C"}},
+		stored: map[string]bool{"r/B/m": true, "r/N/x": true, "r/inner/legacy.txt": true, "r/new": true}}
+	since := again.since(n)
+	assert.Equal(t, []string{"r/N/x", "r/new"}, since.keptKeys(), "what the plan said isn't said again")
+	w.Reset()
+	since.print(&w, "b", " (since the plan)")
+	assert.Contains(t, w.String(), "  Not deleted (since the plan): 1 object(s)")
+	assert.NotContains(t, w.String(), "r/B/")
+
+	n.unreadable = []prunedNestedUnreadable{{root: "r/U/", err: errors.New("denied")}}
+	err := n.refusal("b", "D", "nothing was changed")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "refusing to prune dataset D, so nothing was changed")
+	assert.Contains(t, err.Error(), "s3://b/r/U/: denied")
+	assert.Contains(t, err.Error(), "issues/2935")
+
+	var none *prunedNested
+	assert.False(t, none.keeps("k"))
+	assert.Equal(t, []string{"k"}, none.leave([]string{"k"}))
+	assert.Nil(t, none.keptKeys())
+	assert.Nil(t, none.since(n))
+	assert.NoError(t, none.refusal("b", "D", "nothing was changed"))
+	none.print(&w, "b", "")
+	none.warn(&w, "b", "")
+	assert.Same(t, n, n.since(nil))
+}

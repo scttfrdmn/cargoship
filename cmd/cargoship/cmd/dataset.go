@@ -353,6 +353,23 @@ another upload root, as a balanced chunk's key a release before #1637 read
 it at, under a prefix that ends in /uploads, is in a root of the dataset one
 level up, is kept as one in that root.
 
+Inside the uploads/<id>/ of a version it removes, prune keeps, flag or not,
+each object a pruned version's manifest names in the root of an upload
+stored there, at a prefix such as PREFIX/uploads/<id>/inner, whose root
+PREFIX/uploads/<id>/inner/uploads/<other>/ holds an object named like an
+upload's manifest, and each object such an upload's manifest names. It
+names them as Not deleted, in a dry run too, warns on stderr, and prunes the
+rest (https://github.com/scttfrdmn/cargoship/issues/2935). Only when an
+object it would delete is in such a root, it lists the roots of the versions
+it removes for this, one LIST per 1,000 of their objects, and again just
+before it deletes. A manifest there whose read S3, KMS or the network refuses
+refuses the prune, exit 1, in a dry run too, and no flag goes past it. A
+version's own file in such a root that holds no manifest, as a direct
+upload's in a source directory named uploads is, is deleted with it; one in
+a root that also holds a file named like a manifest, such as a web app's
+manifest.json, is kept, and named: remove it by hand once checked. A release
+before v0.56.0 deleted them.
+
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
 there when it plans, which a dry run and the prompt count, and, listed again
@@ -586,8 +603,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			// here, which keeps it, in a dry run too, or --allow-outside-objects
 			// takes it. A manifest planted over a pruned version had prune
 			// delete any object of the bucket it named.
-			outside, err := judgePrunedOutside(ctx, s3Client, bucket, prefix, datasetID, "nothing was changed", plan,
-				all, allowOutside)
+			outside, err := judgePrunedOutside(ctx, s3Client, kmsClient, bucket, prefix, datasetID, "nothing was changed",
+				plan, all, allowOutside)
 			if err != nil {
 				return err
 			}
@@ -835,7 +852,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			deletionKeys = keysNotNamedBy(deletionKeys, after, plan.Prune, prefix)
 			//    #2662: and no upload has stored its manifest meanwhile in a
 			//    root the plan took for a pruned ancestor's, asked again.
-			again, err := judgePrunedOutside(ctx, s3Client, bucket, prefix, datasetID,
+			again, err := judgePrunedOutside(ctx, s3Client, kmsClient, bucket, prefix, datasetID,
 				"nothing was deleted (the compacted versions are valid)", plan, after, allowOutside)
 			if err != nil {
 				return err
@@ -843,6 +860,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			again.kept = slices.DeleteFunc(again.kept, func(o prunedObject) bool {
 				return slices.ContainsFunc(outside.kept, func(k prunedObject) bool { return k.key == o.key })
 			})
+			again.nested = again.nested.since(outside.nested) // #2935
 			again.print(out, bucket, " (an upload's manifest was stored in their root since the plan)")
 			again.warnKept(cmd.ErrOrStderr(), bucket, " (an upload's manifest was stored in their root since the plan)")
 			deletionKeys = again.leave(prefix, deletionKeys)

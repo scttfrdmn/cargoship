@@ -299,6 +299,23 @@ another upload root, as a balanced chunk's key a release before #1637 read
 it at, under a prefix that ends in /uploads, is in a root of the dataset one
 level up, is kept as one in that root.
 
+Inside the uploads/&lt;id&gt;/ of a version it removes, prune keeps, flag or not,
+each object a pruned version's manifest names in the root of an upload
+stored there, at a prefix such as PREFIX/uploads/&lt;id&gt;/inner, whose root
+PREFIX/uploads/&lt;id&gt;/inner/uploads/&lt;other&gt;/ holds an object named like an
+upload's manifest, and each object such an upload's manifest names. It
+names them as Not deleted, in a dry run too, warns on stderr, and prunes the
+rest (https://github.com/scttfrdmn/cargoship/issues/2935). Only when an
+object it would delete is in such a root, it lists the roots of the versions
+it removes for this, one LIST per 1,000 of their objects, and again just
+before it deletes. A manifest there whose read S3, KMS or the network refuses
+refuses the prune, exit 1, in a dry run too, and no flag goes past it. A
+version's own file in such a root that holds no manifest, as a direct
+upload's in a source directory named uploads is, is deleted with it; one in
+a root that also holds a file named like a manifest, such as a web app's
+manifest.json, is kept, and named: remove it by hand once checked. A release
+before v0.56.0 deleted them.
+
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
 there when it plans, which a dry run and the prompt count, and, listed again
