@@ -1,7 +1,6 @@
 package config
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -69,13 +68,9 @@ func TestReadFileSettings_BooleanSpellingsQuotedAndPlain(t *testing.T) {
 				}
 
 				// #2889: and each magika boolean, as the upload commands read
-				// it (ReadMagika), after the check every command makes.
+				// it (ReadMagika), after the check every command makes, in
+				// every form: viper reads !!bool yes as the settings do (#2940).
 				for _, key := range magikaBoolKeys {
-					if strings.HasPrefix(f.format, "!!bool") && !coreBool(sp.word) {
-						// viper's YAML parse refuses !!bool yes, of any key,
-						// before a reader sees it.
-						continue
-					}
 					name := strings.TrimPrefix(key, "magika.")
 					m, err := readMagikaText(t, "magika:\n  "+name+": "+value+"\n")
 					if !f.plain {
@@ -154,12 +149,6 @@ func readMagikaText(t *testing.T, text string) (*MagikaConfig, error) {
 		t.Fatalf("ReadMagika read no magika section in %q", text)
 	}
 	return m, err
-}
-
-// coreBool reports whether word is a YAML 1.2 core boolean, which yaml.v3
-// reads under a !!bool tag.
-func coreBool(word string) bool {
-	return slices.Contains([]string{"true", "True", "TRUE", "false", "False", "FALSE"}, word)
 }
 
 // magikaBool is m's boolean of key, one of magikaBoolKeys.
