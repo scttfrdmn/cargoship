@@ -298,20 +298,29 @@ the data or manifest it names is genuine, as that row says.
   ([#2765](https://github.com/scttfrdmn/cargoship/issues/2765),
   [#2709](https://github.com/scttfrdmn/cargoship/issues/2709);
   [Configuration and the command line](/start/upgrading#v0-55-0-configuration-and-the-command-line)).
-- `ghostship scuttle` without `iam:GetUser` on the writer's IAM user, and,
-  without `--purge-data`, of a writer ID whose IAM user is another writer's
-  under another case. Nothing is deleted. v0.54.0 deleted that other writer's
-  access keys and user
+- `ghostship scuttle` without `iam:GetUser` on the writer's IAM user, with
+  nothing deleted, and, without `--purge-data`, of a writer ID whose IAM user
+  is another writer's under another case. That refusal revokes nothing of the
+  other writer's; it deletes only a policy of this writer's own name that no
+  principal holds, and names it. v0.54.0 deleted that other writer's access
+  keys and user
   ([#2711](https://github.com/scttfrdmn/cargoship/issues/2711);
   [Fleet](/start/upgrading#v0-55-0-fleet)).
+- A restore, under the default policy or `--skip-existing`, of a file whose
+  name another file took after the restore checked the destination, as on a
+  volume that ignores case. That file fails, and isn't replaced; the restore
+  writes the rest. v0.54.0 wrote it over the other file
+  ([#2615](https://github.com/scttfrdmn/cargoship/issues/2615);
+  [Restore and the other readers](/start/upgrading#v0-55-0-restore-and-the-other-readers)).
 
 These refusals exit `1` where the run used to report success with a wrong
-result, or with less checked. Each changes nothing:
+result, or with less checked. Each deletes nothing, and changes nothing
+unless the item says otherwise:
 
 - **A version a read wouldn't trust.** `delete`, `dataset prune` and `balance`
   (`--execute`, `--dry-run` and `--repair`) judge the version chain they act
-  on as a read does, in a dry run too, and refuse one a read refuses. `delete`
-  and `balance` also refuse one whose chain can't be read
+  on as a read does, in a dry run too, and refuse one a read refuses. All
+  three also refuse one whose chain can't be read
   ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614),
   [#2653](https://github.com/scttfrdmn/cargoship/issues/2653);
   [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)).
@@ -321,7 +330,9 @@ result, or with less checked. Each changes nothing:
   stored its files that way. `delete` also refuses when the manifest names an
   object in the root of another upload whose manifest is stored there, which
   `--allow-outside-objects` leaves in place, and one in a root with no
-  manifest where something was written within the last 15 minutes
+  manifest where something was written within the last 15 minutes, or a
+  chunk is being stored. Prune judges again just before it deletes, and a
+  refusal there comes after any compactions are stored, which stay valid
   ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653),
   [#2662](https://github.com/scttfrdmn/cargoship/issues/2662);
   [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)).
@@ -342,8 +353,11 @@ result, or with less checked. Each changes nothing:
   one that lists another upload's entries, whose manifest names an object
   whose key names no upload, or where a HEAD of its `.pre-compact.bak` can't
   tell whether the backup is there ([#2659](https://github.com/scttfrdmn/cargoship/issues/2659)).
-  `--repair` refuses when its read of how the data or manifest is stored
-  fails ([#2654](https://github.com/scttfrdmn/cargoship/issues/2654);
+  `--repair` refuses when it can't tell how to store the repair: its HEAD of
+  the data or the manifest object fails (S3's refusal included), either was
+  stored again since the run read it, S3 reports no encryption for the
+  manifest object, or the data was stored over
+  ([#2654](https://github.com/scttfrdmn/cargoship/issues/2654);
   [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle)).
 - `delete` of a version that the `.pre-compact.bak` of a compaction a prune
   hasn't checked builds on, unless you pass `--allow-dependents`
@@ -357,13 +371,9 @@ result, or with less checked. Each changes nothing:
   ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656),
   [#2713](https://github.com/scttfrdmn/cargoship/issues/2713);
   [Prefixes with doubled slashes or dot segments](/start/upgrading#v0-55-0-prefixes-with-doubled-slashes-or-dot-segments)).
-- A restore, under the default policy or `--skip-existing`, of a file whose
-  name another file took after the restore checked the destination, as on a
-  volume that ignores case. That file fails, and isn't replaced
-  ([#2615](https://github.com/scttfrdmn/cargoship/issues/2615);
-  [Restore and the other readers](/start/upgrading#v0-55-0-restore-and-the-other-readers)).
-- `migrate` of an archive whose extraction would pass 90% of the free space,
-  or on ext2, ext3 and ext4 of the free inodes, at its temp dir, and of any
+- `migrate` of an archive whose extraction would pass 90% of the free space
+  at its temp dir, or 90% of the free inodes there on ext2, ext3, ext4 and a
+  filesystem type migrate doesn't know that reports some free, and of any
   archive when that filesystem reports no bytes free. It extracted with no
   limit ([#2736](https://github.com/scttfrdmn/cargoship/issues/2736),
   [#2800](https://github.com/scttfrdmn/cargoship/issues/2800);
@@ -395,11 +405,11 @@ which a shell reports as `130` or `143` too, and left temporary files behind:
   ([#2616](https://github.com/scttfrdmn/cargoship/issues/2616)), and now also
   refuses a relative `cost_control.upload_history_location`
   ([#2618](https://github.com/scttfrdmn/cargoship/issues/2618)).
-- Every command, for a quoted boolean (`"yes"`, `'off'`) in
+- Every command but `config`, for a quoted boolean (`"yes"`, `'off'`) in
   `security.require_encryption`, `storage.sse_encryption` or
   `cost_control.require_live_pricing`, which v0.54.0 read as a boolean
-  ([#2664](https://github.com/scttfrdmn/cargoship/issues/2664)), and every
-  command but `config`, for an unquoted number or boolean as `aws.region`
+  ([#2664](https://github.com/scttfrdmn/cargoship/issues/2664)), and for an
+  unquoted number or boolean as `aws.region`
   ([#2708](https://github.com/scttfrdmn/cargoship/issues/2708);
   [Configuration and the command line](/start/upgrading#v0-55-0-configuration-and-the-command-line)).
 - The new trust flags: `balance --trust-plaintext-manifest` or
