@@ -357,18 +357,23 @@ Inside the uploads/<id>/ of a version it removes, prune keeps, flag or not,
 each object a pruned version's manifest names in the root of an upload
 stored there, at a prefix such as PREFIX/uploads/<id>/inner, whose root
 PREFIX/uploads/<id>/inner/uploads/<other>/ holds an object named like an
-upload's manifest, and each object such an upload's manifest names. It
-names them as Not deleted, in a dry run too, warns on stderr, and prunes the
-rest (https://github.com/scttfrdmn/cargoship/issues/2935). Only when an
-object it would delete is in such a root, it lists the roots of the versions
-it removes for this, one LIST per 1,000 of their objects, and again just
-before it deletes. A manifest there whose read S3, KMS or the network refuses
-refuses the prune, exit 1, in a dry run too, and no flag goes past it. A
-version's own file in such a root that holds no manifest, as a direct
-upload's in a source directory named uploads is, is deleted with it; one in
-a root that also holds a file named like a manifest, such as a web app's
-manifest.json, is kept, and named: remove it by hand once checked. A release
-before v0.56.0 deleted them.
+upload's manifest, and each object such an upload's manifest names,
+whatever upload ID it records, as a copy's does. It names them as Not
+deleted, in a dry run too, warns on stderr, and prunes the rest
+(https://github.com/scttfrdmn/cargoship/issues/2935). Only when an object it
+would delete is in such a root, it lists the roots of the versions it removes
+for this, one LIST per 1,000 of their objects, and again just before it
+deletes. A manifest there that can't be read, whether S3, KMS or the network
+refuses its read, a newer cargoship wrote it, or it doesn't parse, refuses
+the prune, exit 1, in a dry run too, and no flag goes past it. A version's
+own file in such a root that holds no manifest, as a direct upload's in a
+source directory named uploads is, is deleted with it; an object there that
+a version that isn't a direct upload names is kept, as an upload's that
+hasn't saved its first manifest yet may be. One in a root that also holds a
+file named like a manifest, such as a web app's manifest.json, is kept, and
+named: remove it by hand once checked; a plain manifest.json alone there
+that doesn't parse as one refuses nothing. A release before v0.56.0 deleted
+them.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those

@@ -76,9 +76,14 @@ func TestPrunedManifestObjectsNamed(t *testing.T) {
 // refuse the prune.
 func TestPrunedNotAManifest(t *testing.T) {
 	const root = "p/uploads/A/files/ext/uploads/chrome/"
-	plain := map[string]bool{root + "manifest.json": true, root + "icon.txt": true}
+	plain := map[string]bool{root + "manifest.json": true, root + "icon.txt": true, root + "deeper/manifest.json.gz": true}
 	sealed := map[string]bool{root + "manifest.json": true, root + manifest.EncryptedManifestFileNameGZ: true}
+	gzipped := map[string]bool{root + manifest.ManifestFileNameGZ: true}
+	backup := map[string]bool{root + "manifest.json": true, root + "manifest.json.gz.pre-compact.bak": true}
+	partial := map[string]bool{root + manifest.PartialManifestFileNameGZ: true}
 	parse := json.Unmarshal([]byte("cargoship-test"), &map[string]any{})
+	typed := json.Unmarshal([]byte(`["cargoship-test"]`), &manifest.Manifest{})
+	require.Error(t, typed)
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "cargoship-test denied"}
 	for _, tt := range []struct {
 		name   string
@@ -87,12 +92,22 @@ func TestPrunedNotAManifest(t *testing.T) {
 		none   bool
 	}{
 		{name: "not JSON", listed: plain, err: fmt.Errorf("failed to unmarshal JSON: %w", parse), none: true},
-		{name: "a format no release writes", listed: plain, err: fmt.Errorf("read: %w", manifest.ErrNeedsNewerCargoship),
-			none: true},
+		{name: "JSON of another shape", listed: plain, err: fmt.Errorf("failed to unmarshal JSON: %w", typed), none: true},
+		{name: "JSON that records no upload ID", listed: plain,
+			err: &manifest.UploadIDMismatchError{Requested: "chrome", Recorded: ""}, none: true},
+		// The #2918 review, round 2, finding 1: these are manifests prune
+		// can't read.
+		{name: "a format no release writes", listed: plain, err: fmt.Errorf("read: %w", manifest.ErrNeedsNewerCargoship)},
 		{name: "JSON of another upload", listed: plain,
-			err: &manifest.UploadIDMismatchError{Requested: "chrome", Recorded: "other"}, none: true},
+			err: &manifest.UploadIDMismatchError{Requested: "chrome", Recorded: "other"}},
 		{name: "a name no reader reads", listed: plain,
-			err: fmt.Errorf("no manifest is read there: %w", &smithy.GenericAPIError{Code: "NoSuchKey"}), none: true},
+			err: fmt.Errorf("no manifest is read there: %w", &smithy.GenericAPIError{Code: "NoSuchKey"})},
+		{name: "an unknown failure", listed: plain, err: errors.New("cargoship-test")},
+		{name: "a gzipped manifest's", listed: gzipped, err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
+		{name: "a parse error beside a backup", listed: backup, err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
+		{name: "a partial manifest's", listed: partial, err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
+		{name: "a root that holds none", listed: map[string]bool{root + "icon.txt": true},
+			err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
 		{name: "S3 refused it", listed: plain, err: fmt.Errorf("get: %w", denied)},
 		{name: "an SDK operation failed", listed: plain,
 			err: &smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: errors.New("cargoship-test")}},
@@ -157,6 +172,22 @@ func TestPrunedNested(t *testing.T) {
 	assert.Contains(t, err.Error(), "refusing to prune dataset D, so nothing was changed")
 	assert.Contains(t, err.Error(), "s3://b/r/U/: denied")
 	assert.Contains(t, err.Error(), "issues/2935")
+
+	// The #2918 review, round 2, finding 3: a key a chunked version names in
+	// a root that holds no manifest.
+	n.unheld = map[string]string{"r/N/c": "r/N/", "r/N/gone": "r/N/"}
+	n.stored["r/N/c"] = true
+	assert.True(t, n.keeps("r/N/c"))
+	assert.Contains(t, n.keptKeys(), "r/N/gone")
+	assert.Contains(t, n.storedKept(), "r/N/c")
+	assert.NotContains(t, n.storedKept(), "r/N/gone")
+	w.Reset()
+	n.print(&w, "b", "")
+	assert.Contains(t, w.String(), "  Not deleted: 1 object(s) the pruned versions' manifests name in an upload root "+
+		"inside a pruned version's root that holds no manifest, though a version that isn't a direct upload names them")
+	assert.Contains(t, w.String(), "     - s3://b/r/N/ (1 object(s))")
+	assert.Equal(t, map[string]string{}, (&prunedNested{unheld: map[string]string{"r/N/c": "r/N/"}}).since(n).unheld,
+		"what the plan said isn't said again")
 
 	var none *prunedNested
 	assert.False(t, none.keeps("k"))

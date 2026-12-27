@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -219,4 +220,146 @@ func TestPrune_DirectFilesUnderADirectoryNamedUploads(t *testing.T) {
 	assert.Contains(t, stdout, "s3://"+e.bucket+"/"+files+"site/uploads/pwa/ (1 object(s))")
 	assert.NotContains(t, left, files+"site/uploads/2024/photo.txt",
 		"a file the pruned version names, in an upload root that holds no manifest, is the version's")
+}
+
+// nameLegacy2935 stores an object at <B's prefix>/uploads/2024/photo.txt, in
+// an upload root inside v1's that holds no manifest, as a direct upload
+// before v0.31.0 stored B's file uploads/2024/photo.txt, has B's manifest
+// name it, and has v1, a direct version, name it too. It returns its key.
+func (e *uploadEmulator) nameLegacy2935(t *testing.T, n nested2935) string {
+	t.Helper()
+	ctx := context.Background()
+	named := n.bPrefix + "/uploads/2024/photo.txt"
+	const body = "cargoship-test 2935 named by B"
+	e.putObject(t, named, body)
+	b, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, n.bPrefix, n.b.UploadID)
+	require.NoError(t, err)
+	b.Files = append(b.Files, manifest.FileEntry{Path: "uploads/2024/photo.txt", Size: int64(len(body)), S3Key: named})
+	b.TotalFiles = int64(len(b.Files))
+	require.NoError(t, b.UploadToS3(ctx, e.s3, true))
+	e.plantKey2662(t, n.prefix, n.v1, named)
+	return named
+}
+
+// TestPrune_RefusesOverAManifestInsideAPrunedVersionsRootThatItCantParse
+// pins, for prune, the #2918 review, round 2, finding 1: a manifest stored
+// inside a pruned version's root that prune couldn't parse was taken for an
+// object that is no manifest, so nothing refused, and what it names in an
+// upload root there that holds none, which a direct version names too, was
+// deleted: a newer release's manifest, one whose gzip is damaged, and a
+// partial one. Only a parse failure of a plain manifest.json is no manifest
+// now; any other refuses the prune.
+func TestPrune_RefusesOverAManifestInsideAPrunedVersionsRootThatItCantParse(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plant func(e *uploadEmulator, t *testing.T, n nested2935, b *manifest.Manifest)
+	}{
+		{name: "a newer format", plant: func(e *uploadEmulator, t *testing.T, n nested2935, b *manifest.Manifest) {
+			b.Version = "3.0"
+			body, err := b.ToJSONCompressed()
+			require.NoError(t, err)
+			e.putObject(t, n.bRoot()+manifest.ManifestFileNameGZ, string(body))
+		}},
+		{name: "a damaged gzip", plant: func(e *uploadEmulator, t *testing.T, n nested2935, _ *manifest.Manifest) {
+			e.putObject(t, n.bRoot()+manifest.ManifestFileNameGZ, "cargoship-test 2935 not gzip")
+		}},
+		{name: "a plain manifest.json of a newer format", plant: func(e *uploadEmulator, t *testing.T, n nested2935,
+			b *manifest.Manifest) {
+			b.Version = "3.0"
+			body, err := b.ToJSON()
+			require.NoError(t, err)
+			e.deleteKeys(t, n.bRoot()+manifest.ManifestFileNameGZ)
+			e.putObject(t, n.bRoot()+manifest.ManifestFileName, string(body))
+		}},
+		{name: "a partial manifest that can't be parsed", plant: func(e *uploadEmulator, t *testing.T, n nested2935,
+			_ *manifest.Manifest) {
+			e.deleteKeys(t, n.bRoot()+manifest.ManifestFileNameGZ)
+			e.putObject(t, n.bRoot()+manifest.PartialManifestFileNameGZ, "cargoship-test 2935 not gzip")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			n := e.nest2935(t, "parse2935", true)
+			e.nameLegacy2935(t, n)
+			b, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, n.bPrefix, n.b.UploadID)
+			require.NoError(t, err)
+			tc.plant(e, t, n, b)
+			before := e.keys(t, n.prefix)
+
+			for _, args := range [][]string{{"--dry-run"}, nil} {
+				stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, args...)
+				t.Logf("%v stdout:\n%s\nstderr:\n%s", args, stdout, stderr)
+				require.Error(t, err, "%v: the prune went on past a manifest it couldn't parse", args)
+				assert.ErrorContains(t, err, "refusing to prune dataset "+n.v2.DatasetID+", so nothing was changed")
+				assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+n.bRoot())
+				assert.Equal(t, before, e.keys(t, n.prefix), "%v: a refused prune changes nothing", args)
+			}
+		})
+	}
+}
+
+// TestPrune_KeepsWhatACopiedUploadInsideAPrunedVersionsRootNames pins, for
+// prune, the #2918 review, round 2, finding 2: a manifest inside a pruned
+// version's root that records another upload's ID, as one copied or moved
+// there does, was read without AllowRelocated, and its UploadIDMismatchError
+// taken for no manifest, so what it names was deleted. It is read re-rooted
+// now.
+func TestPrune_KeepsWhatACopiedUploadInsideAPrunedVersionsRootNames(t *testing.T) {
+	e := newUploadEmulator(t)
+	n := e.nest2935(t, "copied2935", true)
+	named := e.nameLegacy2935(t, n)
+	const copyID = "20261227-2935c0de2935c0de"
+	moved := n.bPrefix + "/uploads/" + copyID + "/" + manifest.ManifestFileNameGZ
+	e.putObject(t, moved, string(e.objectBody(t, n.bRoot()+manifest.ManifestFileNameGZ)))
+	e.deleteKeys(t, n.bRoot()+manifest.ManifestFileNameGZ)
+
+	stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1)
+	t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+	require.NoError(t, err)
+	left := e.keys(t, n.prefix)
+	assert.Contains(t, left, named, "the object the moved manifest names must stay")
+	assert.Contains(t, left, moved)
+	assert.Contains(t, stdout, "("+copyID+")", "the plan names the upload, as stored, whose manifest names it")
+}
+
+// TestPrune_KeepsWhatAChunkedVersionNamesInARootInsideItsOwnThatHoldsNoManifest
+// pins, for prune, the #2918 review, round 2, finding 3: a key a pruned
+// version names, in an upload root inside its own that holds no manifest, was
+// deleted, as a direct version's own file there is: an upload stored there
+// that hasn't saved its first manifest yet lost a chunk. A chunked version's
+// chunks are never there, so a key only such a version names there is kept.
+func TestPrune_KeepsWhatAChunkedVersionNamesInARootInsideItsOwnThatHoldsNoManifest(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "unheld2935"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2935 a\n", "b.txt": "cargoship-test 2935 b\n"})
+	require.NoError(t, e.sync(t, src, prefix, "--shard-count", "4"))
+	touchFile(t, src, "a.txt", "cargoship-test 2935 a, changed\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix))
+	vs := e.versions2662(t, prefix)
+	require.Len(t, vs, 2)
+	v1, v2 := vs[0], vs[1]
+	require.Positive(t, v1.TotalChunks, "v1 packs into chunks")
+	bPrefix := prefix + "/uploads/" + v1.UploadID + "/inner"
+	out, err := e.upload(t, writeSourceTree(t, map[string]string{"b.txt": "cargoship-test 2935 B\n"}), bPrefix,
+		"--direct-upload=false")
+	require.NoError(t, err, out)
+	bs := deletionTestVersions(t, e, bPrefix)
+	require.Len(t, bs, 1)
+	target := namedDataKeys2614(bs[0], bPrefix)[0]
+	e.deleteKeys(t, bPrefix+"/uploads/"+bs[0].UploadID+"/"+manifest.ManifestFileNameGZ) // B hasn't saved it yet
+	rel, ok := strings.CutPrefix(target, prefix+"/")
+	require.True(t, ok)
+	planted := *v1
+	planted.Chunks = append(slices.Clone(v1.Chunks), manifest.ChunkEntry{ID: len(v1.Chunks), S3Key: rel})
+	planted.TotalChunks = len(planted.Chunks)
+	require.Equal(t, target, manifest.NewObjectKeys(&planted, prefix).Key(rel))
+	body, err := planted.ToJSONCompressed()
+	require.NoError(t, err)
+	e.putObject(t, manifest.UploadKey(prefix, v1.UploadID, manifest.ManifestFileNameGZ), string(body))
+
+	stdout, stderr, err := e.pruneSplit(t, prefix, v2.DatasetID, 1)
+	t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+	require.NoError(t, err)
+	assert.Contains(t, e.keys(t, prefix), target, "the chunk in B's root, which holds no manifest yet, must stay")
+	assert.Contains(t, stdout, "s3://"+e.bucket+"/"+bPrefix+"/uploads/"+bs[0].UploadID+"/", "the plan names B's root")
 }

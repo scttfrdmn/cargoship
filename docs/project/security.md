@@ -885,9 +885,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   `<prefix>/uploads/<id>/inner/uploads/<other>/`, had prune delete it
   ([#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). Since v0.56.0
   it keeps such an object when that root holds an upload's manifest, and every
-  object that manifest names. It lists them as Not deleted and warns. It
-  refuses (exit `1`), in a dry run too, when S3, KMS or the network refuses
-  its read of that manifest.
+  object that manifest names, whatever upload ID it records. It lists them as
+  Not deleted and warns. It refuses (exit `1`), in a dry run too, when that
+  manifest can't be read: S3, KMS or the network refuses its read, a newer
+  cargoship wrote it, or it doesn't parse.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against
