@@ -143,7 +143,9 @@ holds objects, scuttle refuses, in a dry run too, and deletes nothing, unless an
 upload's manifest there names every one. It refuses too while it can't list such a
 root. The refusal names the root, the objects there and why. An object there may be
 another upload's or another tool's, so find out whose each one is before you remove
-any. [`scuttle` and rooted roots](/reference/commands/destructive#scuttle-and-rooted-roots)
+any: list the root for a manifest of its own, and, on a bucket with CloudTrail data
+events, look up who stored each object (its `PutObject`).
+[`scuttle` and rooted roots](/reference/commands/destructive#scuttle-and-rooted-roots)
 gives the rules it judges each root by.
 :::
 

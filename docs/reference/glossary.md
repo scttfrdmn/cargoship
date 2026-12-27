@@ -336,7 +336,7 @@ v0.55.0 `budget reconcile` counts it in its own entry, when that entry records
 its location and the run lists it, and leaves it out of A's
 ([#2694](https://github.com/scttfrdmn/cargoship/issues/2694)). The record of a
 `delete`, `dataset prune`, `scuttle` or `balance --execute` books its objects
-to it too ([#2687](https://github.com/scttfrdmn/cargoship/issues/2687)). Run
+to it too, when its entry records that location ([#2687](https://github.com/scttfrdmn/cargoship/issues/2687)). Run
 `budget reconcile` as a dry run before its first `--apply` where you have one
 ([#2729](https://github.com/scttfrdmn/cargoship/issues/2729)).
 
@@ -593,11 +593,13 @@ that `upload` prints, to inspection and restore commands.
 
 <a id="upload-root"></a>**Upload root** — An upload's own `<prefix>/uploads/<id>/`,
 where CargoShip has stored every object of an upload since v0.31.0: its
-manifests, its chunks and its `files/`. A version `dataset prune`
-[compacted](#compaction) names its pruned ancestors' objects in their roots.
-Since v0.55.0 `delete`, `dataset prune` and `lifecycle tag-existing` take only
-the objects they can show are in the naming upload's roots, and never another
-upload's ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653),
+manifests, its chunks and a direct upload's files (at `uploads/<id>/<path>` from
+v0.31.0 to v0.43.x, and under `uploads/<id>/files/` from v0.44.0). A version
+`dataset prune` [compacted](#compaction) names its pruned ancestors' objects in
+their roots. Since v0.55.0 `delete`, `dataset prune` and
+`lifecycle tag-existing` take only the objects they can show are in the naming
+upload's roots, with `--allow-outside-objects` also those in no upload root,
+and never another upload's ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653),
 [#2662](https://github.com/scttfrdmn/cargoship/issues/2662),
 [#2770](https://github.com/scttfrdmn/cargoship/issues/2770)). See also
 [rooted root](#rooted-root) and [outside object](#outside-object).
@@ -610,16 +612,22 @@ upload's ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653),
 before compression. Contrast with [cost budget](#cost-budget).
 
 <a id="vouch"></a>**Vouch** — To tell a command, for one run, that something it
-can't show is genuine. Since v0.55.0 `dataset prune` takes `--trust-manifest-key`
-or `--kms-key-id` as a vouch for a [change of key](#change-of-key) the versions
-it keeps don't show
-([#2657](https://github.com/scttfrdmn/cargoship/issues/2657),
-[#2752](https://github.com/scttfrdmn/cargoship/issues/2752)), and `delete`,
+can't show is genuine. Since v0.55.0 `dataset prune` takes
+`--trust-manifest-key` for a [change of key](#change-of-key) the kept versions
+don't show ([#2657](https://github.com/scttfrdmn/cargoship/issues/2657));
+`--kms-key-id` for the key a compaction is stored under
+([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)), and
+`--trust-manifest-key` too where that key is one the chain's base doesn't show
+([#2752](https://github.com/scttfrdmn/cargoship/issues/2752)). `delete`,
 `dataset prune` and `lifecycle tag-existing` take `--allow-outside-objects` as
 one for [outside objects](#outside-object). A vouch changes nothing the run
-stores, and the next run judges again. Vouch only for what you did: the refusal
-names the version's upload ID, so check with `dataset versions`, or your sync's
-log, that your own sync wrote it. See
+stores, and the next run judges again. Vouch only for what you know: for a
+change of key, the refusal names the version's upload ID, so check with
+`dataset versions`, or your sync's log, that your own sync wrote it; for
+outside objects, find out who wrote the manifests that name them, by
+CloudTrail data events against your own record of the uploads
+([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
+See
 [Delete, prune, balance and scuttle](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle).
 
 <a id="writer"></a>**Writer** — An identity that writes into a shared bucket under its own

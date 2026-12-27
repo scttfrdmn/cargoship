@@ -1542,9 +1542,9 @@ cargoship budget reconcile project1 --apply
 cargoship budget reconcile --json
 ```
 
-::: warning Known limits
-Each of these errs high, booking more than is stored or a deletion that didn't
-happen, never low. All three concern an upload under a prefix with an interior
+::: warning Known open issues
+Each of these errs high, booking more than is stored, a deletion that didn't
+happen, or an early-deletion charge S3 doesn't bill, never low. All three concern an upload under a prefix with an interior
 `//`, which reconcile lists at both spellings: as typed (`x//y`) and
 [cleaned](/reference/glossary#cleaned-prefix) (`x/y`). Each is still open:
 
@@ -1561,7 +1561,8 @@ happen, never low. All three concern an upload under a prefix with an interior
   whole, `--apply` can grow an entry at `x//y` for the upload's files, or
   `--apply --adopt` open one, while `x/y`'s entry still counts them. A later
   run then moves the files to the entry at `x//y`, whose minimum storage
-  duration in an IA class starts again from when it was grown or adopted
+  duration in an IA class starts again from when it was grown or adopted, so a
+  deletion of those files can book an early-deletion charge S3 doesn't bill
   ([#2860](https://github.com/scttfrdmn/cargoship/issues/2860)).
 
 Run without `--apply` first, and read what it would change at both spellings.
