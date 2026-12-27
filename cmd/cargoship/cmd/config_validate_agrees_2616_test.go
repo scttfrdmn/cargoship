@@ -34,6 +34,10 @@ var validateAgreementConfigs = []struct {
 	{"require_encryption: yes", "security:\n  require_encryption: yes\n", false},
 	{"sse_encryption: off", "storage:\n  sse_encryption: off\n", false},
 	{"require_encryption: on, sse_encryption: no", "security:\n  require_encryption: on\nstorage:\n  sse_encryption: no\n", true},
+	// #2940: a tagged YAML 1.1 spelling, which the settings read, stopped
+	// every command through viper's read of the file.
+	{"require_encryption: !!bool on", "security:\n  require_encryption: !!bool on\n", false},
+	{"magika.enabled: !!bool off", "magika:\n  enabled: !!bool off\n", false},
 	// #2616 item 3: a batch_size the detector defaults.
 	{"magika enabled, batch_size 0", "magika:\n  enabled: true\n  batch_size: 0\n", false},
 	{"magika enabled, batch_size 50000", "magika:\n  enabled: true\n  batch_size: 50000\n", false},
