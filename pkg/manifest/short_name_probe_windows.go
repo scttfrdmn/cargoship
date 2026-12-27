@@ -4,7 +4,6 @@ package manifest
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -86,11 +85,11 @@ func extendedPath(abs string) string {
 // counts as a volume that makes them, and assumed is why (#2128 review). A
 // probe it can't remove is said on warn (removeProbe, #2490).
 func makesShortNames(root *os.Root, destDir string, warn io.Writer) (makes bool, assumed error) {
-	var suffix [12]byte
+	var suffix [restoreTempHexDigits / 2]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return true, fmt.Errorf("short-name probe: %w", err)
 	}
-	name := restoreTempPrefix + "probe-" + hex.EncodeToString(suffix[:]) + ".tmp"
+	name := shortNameProbeName(suffix) // #2888: a name IsRestoreTempName knows
 	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return true, fmt.Errorf("short-name probe: %w", err)
