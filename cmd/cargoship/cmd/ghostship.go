@@ -109,7 +109,7 @@ Examples:
 			if err != nil {
 				return fleetURLUsage("S3 URL", err)
 			}
-			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
+			resolvedWriterID, err := pipeline.ResolveWriterID(writerID, cmd.Flags().Changed("writer-id"))
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1651: it exited 1
 			}
@@ -166,7 +166,8 @@ Examples:
 	cmd.Flags().BoolVar(&underBase, "data-under-base", false,
 		"Scope data to PREFIX/writers/<id>/, where 'cargoship sync --writer-id' and 'ghostship run SOURCE_DIR S3_URL' write, "+
 			"instead of the bucket-root writers/<id>/ a --config-url agent writes to")
-	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix")
+	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix. "+
+		"Default: CARGOSHIP_WRITER_ID, else empty; an empty --writer-id with it set is refused")
 	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "", "KMS key ARN for encrypted uploads (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID, not an alias); "+
 		"adds kms:GenerateDataKey and kms:Decrypt (only through S3 with --write-only) scoped to that key")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Write the policy JSON to this file instead of stdout")

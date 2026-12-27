@@ -266,7 +266,8 @@ func (p *configPuller) planAs(raw []byte, sig fleet.ConfigSignature, what string
 	}
 	// Pin the data writer id to the bootstrap id, so the control prefix the
 	// config was pulled from and the writers/<id>/ data prefix always agree.
-	_, sources, warnings, err := buildRunPlan(cfg, p.writerID, p.defaults)
+	// p.writerID is the id the run resolved, never "" (--config-url needs one).
+	_, sources, warnings, err := buildRunPlan(cfg, p.writerID, true, p.defaults)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}

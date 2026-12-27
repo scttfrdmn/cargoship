@@ -71,7 +71,7 @@ Example:
 				return fleetURLUsage("S3 URL", err)
 			}
 			// #1651: usage errors (exit 2); they exited 1.
-			id, err := pipeline.ResolveWriterID(writerID)
+			id, err := pipeline.ResolveWriterID(writerID, cmd.Flags().Changed("writer-id"))
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
 			}
@@ -170,7 +170,8 @@ Example:
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id")
+	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id. "+
+		"Default: CARGOSHIP_WRITER_ID; an empty --writer-id with it set is refused")
 	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "",
 		"Fleet KMS key ARN (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID, not an alias): the config's s3_config.kms_key_id, "+
 			"and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key")

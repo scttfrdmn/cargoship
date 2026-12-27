@@ -223,7 +223,7 @@ version instead.
 			// prefix so a fleet sharing one bucket never collides. Empty = today's
 			// layout. Folding here makes the whole sync — previous-manifest lookup,
 			// display, upload — writer-scoped, so a writer only ever extends its own chain.
-			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
+			resolvedWriterID, err := pipeline.ResolveWriterID(writerID, cmd.Flags().Changed("writer-id"))
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1331
 			}
@@ -978,7 +978,8 @@ version instead.
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Quiet mode (minimal output)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
 	// Issue #520: writer isolation (fleet).
-	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)")
+	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout. "+
+		"Default: CARGOSHIP_WRITER_ID, else empty; an empty --writer-id with it set is refused")
 	// #1784: a ghostship watch path's exclude_patterns, so the full version a
 	// fleet refusal names backs up what the agent's cycles do.
 	cmd.Flags().StringArrayVar(&excludes, "exclude", nil,

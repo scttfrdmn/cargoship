@@ -205,7 +205,7 @@ Examples:
 			// collides. Empty writer id keeps today's exact layout. Fold once here so
 			// every downstream use of prefix (access preflight, resume, config, the
 			// printed paths) is writer-scoped.
-			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
+			resolvedWriterID, err := pipeline.ResolveWriterID(writerID, cmd.Flags().Changed("writer-id"))
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1331
 			}
@@ -2076,7 +2076,8 @@ Examples:
 
 	// Issue #520: writer isolation (fleet). Keys go under writers/<id>/ so agents
 	// sharing one bucket/prefix never collide; empty keeps the single-writer layout.
-	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)")
+	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout. "+
+		"Default: CARGOSHIP_WRITER_ID, else empty; an empty --writer-id with it set is refused")
 
 	// Issue #108: Deduplication flag
 	cmd.Flags().Bool("enable-dedup", false, "Enable cross-shard file deduplication: a file whose content another file in the upload has is stored once")
