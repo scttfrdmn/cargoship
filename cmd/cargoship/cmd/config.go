@@ -879,55 +879,74 @@ func fallbackEditors(goos string) []string {
 	return unix
 }
 
-func editConfig() error {
-	// #982: edit the config in use (or --file), not always ~/.cargoship.yaml,
-	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
-	// #2709 review round 8, 1: in place, as v0.54.0 edited it. A link in the
-	// working directory is refused before the editor runs, and said of,
-	// loudly, if one is there once it exits (config.ConfigEdit).
-	edit, err := config.StartConfigEdit(configFile, config.GenerateExampleConfig())
-	switch {
-	case errors.Is(err, config.ErrUnsupportedConfigFormat):
-		return fmt.Errorf("%w: --file: %w", ErrUsage, err)
-	case err != nil:
-		// A link in the working directory (#2709 review), a directory others
-		// can create entries in (#2765), or a file it can't create.
-		return err
-	}
-	if edit.Created {
-		termsafe.Printf("Creating new configuration file at %s\n", edit.Path)
-	}
-
-	// #2892: VISUAL, else EDITOR, as git, crontab and sudoedit read them,
-	// each a command line (editorCommand). EDITOR was read first.
-	editor := configEditor()
-	var cmd *exec.Cmd
-	var envNote string
+// prepareEditor is the command that opens the config file at path in the
+// editor, the editor's name, and a note for stderr on the PATH it runs with,
+// or "", as on goos, or why the editor isn't run (#2892).
+//
+// #2892: VISUAL, else EDITOR, as git, crontab and sudoedit read them, each a
+// command line (editorCommand). EDITOR was read first.
+func prepareEditor(goos, path string) (cmd *exec.Cmd, editor, note string, err error) {
+	editor = configEditor()
 	if editor != "" {
-		if cmd, envNote, err = editorCommand(editor, edit.Path); err != nil {
-			return fmt.Errorf("editor not run: %w", err)
+		if cmd, note, err = editorCommand(editor, path); err != nil {
+			return nil, "", "", fmt.Errorf("editor not run: %w", err)
 		}
 	} else {
 		// Try common editors
-		for _, e := range fallbackEditors(runtime.GOOS) {
+		for _, e := range fallbackEditors(goos) {
 			if _, err := exec.LookPath(e); err == nil {
 				editor = e
 				break
 			}
 		}
 		if editor == "" {
-			return fmt.Errorf("no editor found. Set VISUAL or EDITOR environment variable")
+			return nil, "", "", fmt.Errorf("no editor found. Set VISUAL or EDITOR environment variable")
 		}
 		var env []string
-		if env, envNote, err = editorEnv(editor, false); err != nil {
-			return fmt.Errorf("editor not run: %w", err)
+		if env, note, err = editorEnv(editor, false); err != nil {
+			return nil, "", "", fmt.Errorf("editor not run: %w", err)
 		}
 		// #nosec G204 -- one of fallbackEditors, a fixed name found on PATH
-		cmd = exec.Command(editor, edit.Path) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- one of fallbackEditors, a fixed name found on PATH
+		cmd = exec.Command(editor, path) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- one of fallbackEditors, a fixed name found on PATH
 		cmd.Env = env
 	}
-	if err := refuseBatchFileArg(runtime.GOOS, cmd.Path, edit.Path); err != nil {
-		return fmt.Errorf("editor not run: %w", err)
+	if err := refuseBatchFileArg(goos, cmd.Path, path); err != nil {
+		return nil, "", "", fmt.Errorf("editor not run: %w", err)
+	}
+	return cmd, editor, note, nil
+}
+
+func editConfig() error { return editConfigOn(runtime.GOOS) }
+
+// editConfigOn is editConfig, run as on goos.
+func editConfigOn(goos string) error {
+	// #982: edit the config in use (or --file), not always ~/.cargoship.yaml,
+	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
+	// #2709 review round 8, 1: in place, as v0.54.0 edited it. A link in the
+	// working directory is refused before the editor runs, and said of,
+	// loudly, if one is there once it exits (config.ConfigEdit).
+	// #2892 review round 5: the editor is found and checked, against the
+	// file it is to open, before the example is created there (prepareEditor).
+	// Each refusal came after, so it left the unedited example in place, for
+	// every later command to read.
+	var cmd *exec.Cmd
+	var editor, envNote string
+	edit, err := config.StartConfigEditWith(configFile, config.GenerateExampleConfig(), func(path string) error {
+		var err error
+		cmd, editor, envNote, err = prepareEditor(goos, path)
+		return err
+	})
+	switch {
+	case errors.Is(err, config.ErrUnsupportedConfigFormat):
+		return fmt.Errorf("%w: --file: %w", ErrUsage, err)
+	case err != nil:
+		// A link in the working directory (#2709 review), a directory others
+		// can create entries in (#2765), a file it can't create, or an
+		// editor not found or refused (prepareEditor).
+		return err
+	}
+	if edit.Created {
+		termsafe.Printf("Creating new configuration file at %s\n", edit.Path)
 	}
 
 	termsafe.Printf("Opening %s with %s...\n", edit.Path, editor)

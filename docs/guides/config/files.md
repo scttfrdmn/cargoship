@@ -293,7 +293,8 @@ Before v0.56.0 the value was run as one
 program's name, so an editor with arguments failed with exit `1`, and `$EDITOR`
 was read before `$VISUAL`
 ([#2892](https://github.com/scttfrdmn/cargoship/issues/2892)). With no config anywhere it creates
-`~/.cargoship.yaml` from the example first, readable by you alone (`0600`, since
+`~/.cargoship.yaml` from the example first, once it has found and checked the
+editor (an editor it refuses, or none, creates nothing), readable by you alone (`0600`, since
 v0.55.0; it was `0644`), as it can hold an SMTP password or a webhook URL. It
 creates the file only where nothing is there yet, not even a link, and
 otherwise exits `1`, leaving what is there unchanged. Without `$VISUAL` or `$EDITOR` it

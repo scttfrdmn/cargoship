@@ -1,0 +1,78 @@
+//go:build unix
+
+package cmd
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestConfigEdit_ARefusedEditorCreatesNoConfig pins #2892 review round 5:
+// with no config file, config --edit wrote ~/.cargoship.yaml from the
+// example before it found and checked the editor, so each refusal (an
+// editor found only in the working directory, a PATH with no absolute entry,
+// a batch file on Windows given a path cmd.exe would misread) said
+// "Creating new configuration file", exited 1, and left the unedited
+// example for every later command to read. The editor is found and checked
+// first now, and a refusal creates nothing.
+func TestConfigEdit_ARefusedEditorCreatesNoConfig(t *testing.T) {
+	clean := os.Getenv("PATH")
+	for _, tc := range []struct {
+		name, path, editor string
+		unset              bool
+	}{
+		{name: "an editor found only in the working directory", path: ".:" + clean, editor: "planted-editor"},
+		{name: "an empty PATH, the shell form", path: "", editor: "planted-editor -w"},
+		{name: "PATH unset, an editor named by its path", unset: true, editor: "{abs}"},
+		{name: "only relative entries, the shell form", path: ".::sub", editor: "{abs} --wait"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := isolatedHome(t)
+			cwd, err := os.Getwd()
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(cwd, "planted-editor"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			abs := filepath.Join(wordSafeDir(t), "good-editor")
+			require.NoError(t, os.WriteFile(abs, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			t.Setenv("PATH", tc.path)
+			if tc.unset {
+				require.NoError(t, os.Unsetenv("PATH"))
+			}
+			t.Setenv("VISUAL", "")
+			t.Setenv("EDITOR", strings.ReplaceAll(tc.editor, "{abs}", abs))
+
+			out, err := runRootAll(t, "config", "--edit")
+			require.Error(t, err, out)
+			assert.Contains(t, err.Error(), "editor not run")
+			assert.NoFileExists(t, filepath.Join(home, ".cargoship.yaml"), "a refused editor left the example config:\n%s", out)
+			assert.NotContains(t, out, "Creating new configuration file")
+		})
+	}
+
+	// On Windows, a batch file given a path cmd.exe would read as its own.
+	t.Run("a batch file on Windows, on a path holding &", func(t *testing.T) {
+		isolatedHome(t)
+		dir := filepath.Join(t.TempDir(), "R&D")
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		target := filepath.Join(dir, "cargoship.yaml")
+		editor := filepath.Join(wordSafeDir(t), "code.cmd")
+		require.NoError(t, os.WriteFile(editor, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		t.Setenv("VISUAL", "")
+		t.Setenv("EDITOR", editor)
+		prev := configFile
+		configFile = target
+		t.Cleanup(func() { configFile = prev })
+
+		out := captureStdout(t, func() {
+			err := editConfigOn("windows")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "cmd.exe")
+		})
+		assert.NoFileExists(t, target, "a refused editor left the example config:\n%s", out)
+		assert.NotContains(t, out, "Creating new configuration file")
+	})
+}

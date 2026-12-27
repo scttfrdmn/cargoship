@@ -406,12 +406,23 @@ const quickReturn = 2 * time.Second
 // SMTP password or a webhook URL, and v0.54.0's 0644 let every user read it
 // (#2709 review round 9, 4).
 func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
-	return startConfigEdit(explicit, initial, createConfigFile)
+	return StartConfigEditWith(explicit, initial, nil)
 }
 
-// startConfigEdit is StartConfigEdit, creating a file not there yet with
+// StartConfigEditWith is StartConfigEdit, calling ready, unless it is nil,
+// with the path of the file to edit once that is checked, and before anything
+// is created. An error from ready is returned as it is, and nothing created
+// (#2892 review round 5): config --edit finds and checks the editor there, so
+// an editor it refuses leaves no unedited example for every later command to
+// read.
+func StartConfigEditWith(explicit, initial string, ready func(path string) error) (*ConfigEdit, error) {
+	return startConfigEdit(explicit, initial, ready, createConfigFile)
+}
+
+// startConfigEdit is StartConfigEditWith, creating a file not there yet with
 // create (createConfigFile).
-func startConfigEdit(explicit, initial string, create func(path string, data []byte) error) (*ConfigEdit, error) {
+func startConfigEdit(explicit, initial string, ready func(path string) error,
+	create func(path string, data []byte) error) (*ConfigEdit, error) {
 	path, cf, err := LoadWriteTarget(explicit)
 	if err != nil {
 		return nil, err
@@ -427,6 +438,11 @@ func startConfigEdit(explicit, initial string, create func(path string, data []b
 		return nil, fmt.Errorf("%w: %s, and %s (https://github.com/scttfrdmn/cargoship/issues/2765). Move the "+
 			"file to a directory only you can write to and edit it there, or open it in your editor yourself",
 			ErrSharedConfigDir, where, why)
+	}
+	if ready != nil {
+		if err := ready(path); err != nil {
+			return nil, err
+		}
 	}
 	e := &ConfigEdit{Path: path, Created: cf == nil}
 	if cf != nil {

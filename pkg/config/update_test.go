@@ -251,7 +251,7 @@ func TestStartConfigEdit_AFileMadeBeforeTheCreate(t *testing.T) {
 	t.Cleanup(UnpinConfigFile)
 	p := filepath.Join(t.TempDir(), "c.yaml")
 	const theirs = "aws:\n  region: eu-west-1\n"
-	_, err := startConfigEdit(p, "# example\n", func(path string, data []byte) error {
+	_, err := startConfigEdit(p, "# example\n", nil, func(path string, data []byte) error {
 		// Another process, between the lookup and the create.
 		require.NoError(t, os.WriteFile(path, []byte(theirs), 0o600))
 		return createConfigFile(path, data)
