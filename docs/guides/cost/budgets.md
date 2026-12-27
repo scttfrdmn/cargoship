@@ -2879,7 +2879,15 @@ The entry is named by its project, `--upload`, `--location` (or
 reports it. `--entry ID`, in full or the 12 characters a report prints, picks
 one where more than one open entry matches: a balance's cohort, or two
 entries of an upload in one class. `--at` is RFC 3339 or a date (midnight
-UTC), and `--note`, at most 500 printable characters, says why. Each is a
+UTC), and `--note`, at most 500 printable characters, says why. A note that
+holds any other character is refused, and the error names that character by
+its code point and position. The refused characters include a no-break space
+(U+00A0), an ideographic space (U+3000) and an emoji's zero-width joiner
+(U+200D): cargoship v0.52.0 to v0.55.0 would find a ledger holding one of
+them corrupt. Type an ordinary space (U+0020) instead. Since v0.56.0, a
+stored note may hold any of those characters and is still read. A note that
+holds a control character, a line or paragraph separator, or a bidirectional
+override or isolate is refused when given and found corrupt when read. Each is a
 dry run unless `--apply` is given: it says what it would write, and each
 project's budget window total before and after, as the budget gate projects
 it, and writes nothing. `--json` gives the same as one document. A change
