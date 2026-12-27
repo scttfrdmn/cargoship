@@ -269,7 +269,9 @@ Examples:
 				if err := flagsApplyOnly(cmd, "to the standard report, not a compliance report", "period"); err != nil {
 					return err
 				}
-			} else if err := flagsApplyOnly(cmd, "to a compliance report (--format compliance)", "text", "grant", "agency"); err != nil {
+			} else if err := flagsApplyOnly(cmd, "to a compliance report (--format compliance)",
+				// #2893: --text=false asks for nothing, so it isn't refused (#2708).
+				append(askingFlags(cmd, "text"), "grant", "agency")...); err != nil {
 				return err
 			}
 

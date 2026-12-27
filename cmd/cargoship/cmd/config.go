@@ -141,8 +141,11 @@ func runConfig(cmd *cobra.Command, args []string) error {
 	// Handle generate flag. #1651: it prints the example and reads no file,
 	// so another mode or --file given with it was dropped without a word.
 	if configGenerate {
+		// #2893: a mode set to false (--show=false) asks for nothing, so it
+		// isn't refused (#2708); it was, exit 2.
+		names := append([]string{"file"}, askingFlags(cmd, "validate", "validate-detailed", "show", "edit")...)
 		var set []string
-		for _, f := range []string{"file", "validate", "validate-detailed", "show", "edit", "format"} {
+		for _, f := range append(names, "format") {
 			if cmd.Flags().Changed(f) {
 				set = append(set, "--"+f)
 			}
