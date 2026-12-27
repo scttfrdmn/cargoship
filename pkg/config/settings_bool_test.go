@@ -23,6 +23,14 @@ func TestReadFileSettings_BooleanKeysRefuseNonBool(t *testing.T) {
 		{"sse zero", "storage:\n  sse_encryption: 0\n", "storage.sse_encryption", `"0"`},
 		{"live pricing", "cost_control:\n  require_live_pricing: sometimes\n", requireLivePricingKey, `"sometimes"`},
 		{"live pricing empty", "cost_control:\n  require_live_pricing: ~\n", requireLivePricingKey, "an empty value"},
+		// #2889: the magika booleans too. A quoted "true" or a 1 turned
+		// detection on, through viper's loose decode.
+		{"magika quoted true", "magika:\n  enabled: \"true\"\n", "magika.enabled", `"true"`},
+		{"magika one", "magika:\n  enabled: 1\n", "magika.enabled", `"1"`},
+		{"magika cache word", "magika:\n  enable_cache: always\n", "magika.enable_cache", `"always"`},
+		{"magika mime empty", "magika:\n  use_mime_type:\n", "magika.use_mime_type", "an empty value"},
+		{"magika scores quoted yes", "magika:\n  include_scores: \"yes\"\n", "magika.include_scores", `"yes"`},
+		{"magika list", "magika:\n  enabled: [true]\n", "magika.enabled", "a list"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeSettingsFile(t, tc.text)

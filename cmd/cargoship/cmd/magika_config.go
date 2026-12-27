@@ -15,13 +15,15 @@ import (
 // PipelineConfig.MagikaConfig. Before this existed, MagikaConfig was never
 // populated, so the scanner's `MagikaConfig != nil && .Enabled` gate never
 // opened and Magika never ran regardless of what the user configured.
+//
+// #2889: its booleans are read as the config file's other boolean keys are
+// (config.ReadMagika). A block that doesn't read is refused before any
+// command runs (refuseUnreadableConfig, by the same reader), so the nil
+// returned for one here is never reached by a run.
 func magikaConfigFromViper() *config.MagikaConfig {
-	if !viper.IsSet("magika") {
+	m, err := config.ReadMagika(viper.GetViper())
+	if err != nil {
 		return nil
 	}
-	m := config.DefaultConfig().Magika
-	if err := viper.UnmarshalKey("magika", &m); err != nil {
-		return nil
-	}
-	return &m
+	return m
 }

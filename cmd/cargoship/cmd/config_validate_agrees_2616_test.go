@@ -27,6 +27,14 @@ var validateAgreementConfigs = []struct {
 	{"magika.timeout 0s", "magika:\n  timeout: 0s\n", true},
 	{"magika enabled, timeout 0s", "magika:\n  enabled: true\n  timeout: 0s\n", true},
 	{"magika.enabled not a boolean", "magika:\n  enabled: [true]\n", true},
+	// #2889: the magika booleans are read as the other boolean keys are. A
+	// quoted "true" or a 1 turned detection on, and yes or off stopped every
+	// command, exit 2.
+	{"magika.enabled quoted true", "magika:\n  enabled: \"true\"\n", true},
+	{"magika.enabled: 1", "magika:\n  enabled: 1\n", true},
+	{"magika.include_scores quoted yes", "magika:\n  include_scores: \"yes\"\n", true},
+	{"magika.enabled: yes", "magika:\n  enabled: yes\n", false},
+	{"magika.enable_cache: off", "magika:\n  enable_cache: off\n", false},
 	{"YAML syntax error", brokenConfig, true},
 	{"quoted require_encryption", "security:\n  require_encryption: \"true\"\n", true},
 	// #2616 item 2: YAML 1.1 booleans, which the commands read and enforce,
