@@ -2088,6 +2088,13 @@ Use it when the source data changed substantially, or when you want a clean
 baseline rather than continuing a stale, partial upload. The old partial upload
 stays in S3 until you delete it.
 
+`--force-restart` and `--resume` ask for opposite things, so since v0.56.0 an
+upload given both is refused with exit `2`, before any request
+([#2894](https://github.com/scttfrdmn/cargoship/issues/2894)). Before, the
+`--resume` was dropped. A new upload started, and the interrupted one's chunks
+and state stayed, still billed. Either flag set to `false` beside the other
+(`--resume=false`) is no conflict.
+
 ## Best practices
 
 ::: tip
