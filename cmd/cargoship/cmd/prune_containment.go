@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -559,7 +560,7 @@ func (j prunedOutsideJudgment) print(w io.Writer, bucket, since string) {
 				_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(lines)-10)
 				break
 			}
-			_, _ = fmt.Fprintf(w, "     - %s\n", l)
+			_, _ = fmt.Fprintf(w, "     - %s\n", termsafe.LineFor(w, l)) // #2879: a row each
 		}
 	}
 	if n := storedCount(j.taken); n > 0 && since == "" {

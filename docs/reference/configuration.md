@@ -269,6 +269,14 @@ AI file-type detection — see [Magika AI file detection](/guides/features/magik
 | `use_mime_type` | **Yes** | bool | `false` | Also record the MIME type Magika reports (`magika_mime`), beside the content label. |
 | `include_scores` | **Yes** | bool | `false` | Include confidence scores. |
 
+The four booleans are read as `security.require_encryption` is: `true` or
+`false`, unquoted, with `yes`/`no` and `on`/`off` read the same. Any other
+value, such as a quoted `"true"`, a `1` or an empty value, stops every command
+with exit `2`, and `config --validate` reports it with exit `2` too. In v0.55.0
+they were decoded loosely: a quoted `"true"` or a `1` turned detection on, and
+`yes`, `on` or `off` stopped every command with exit `2`
+([#2889](https://github.com/scttfrdmn/cargoship/issues/2889)).
+
 ### `cost_control.pricing`
 
 Your contract pricing, applied on top of AWS's list prices (#1391). Every cost

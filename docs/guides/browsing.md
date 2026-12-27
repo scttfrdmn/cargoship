@@ -47,7 +47,10 @@ Since v0.55.0 ([#2815](https://github.com/scttfrdmn/cargoship/issues/2815)),
 such as `\x1b` and `\r`, so `cat` shows a CRLF file's lines ending in `\r`.
 A file anyone who may store objects under the prefix planted could otherwise
 clear your screen or draw a prompt. Piped or redirected, they write the
-file's bytes as they are. `get` downloads the file as it is.
+file's bytes as they are. `get` downloads the file as it is. Since v0.56.0
+([#2879](https://github.com/scttfrdmn/cargoship/issues/2879)), `ls`, `find`,
+`stage` and `stat` on a terminal show a newline or a tab in a name as `\n` or
+`\t`, so a name can't start a row that passes for another file.
 
 A short session looks like this:
 
@@ -104,6 +107,12 @@ it, and the shell exits `130` or `143`. The `cargoship-cat-*` or
 temporary directory, is removed. Before, the signal killed the shell and left
 that directory with the file in it. Elsewhere in the shell, a signal ends it
 at once, as before.
+
+Since v0.56.0 ([#2878](https://github.com/scttfrdmn/cargoship/issues/2878)),
+a `cat` or a `head` whose read or write fails with no signal says so
+(`head: data/a.json: …`), and the shell goes on. Before, it printed nothing.
+`head` shows a line of any length. Before, a first line over 64 KiB, as
+minified JSON or a binary file can hold, printed nothing.
 
 The shell splits a command line into words as a POSIX shell does, so a path
 with a space can be named (since v0.54.0,
