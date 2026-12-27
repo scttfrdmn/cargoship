@@ -10,10 +10,12 @@ import "golang.org/x/sys/windows"
 // into words as Windows splits a command line ("C:\Program Files\Microsoft
 // VS Code\bin\code.cmd" --wait), and path is passed after them, as one
 // argument. One that can't be split is run as one program's name, as before.
-func editorArgs(editor, path string) (string, []string) {
+// exec.Command looks the program up itself, and refuses one found only in
+// the working directory (exec.ErrDot), so there is no shell to check for.
+func editorArgs(editor, path string) (string, []string, error) {
 	words, err := windows.DecomposeCommandLine(editor)
 	if err != nil || len(words) == 0 {
-		return editor, []string{path}
+		return editor, []string{path}, nil
 	}
-	return words[0], append(words[1:], path)
+	return words[0], append(words[1:], path), nil
 }

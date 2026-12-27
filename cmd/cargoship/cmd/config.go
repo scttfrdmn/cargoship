@@ -809,16 +809,28 @@ func configEditor() string {
 // other is run as git runs it (editorArgs), so an editor with arguments,
 // such as code --wait or emacsclient -t, runs: it was run as one program's
 // name, which failed, exit 1.
-func editorCommand(editor, path string) *exec.Cmd {
+//
+// #2892 review round 1: a name found only through a relative PATH entry, "."
+// or an empty one (exec.ErrDot), is refused, as Go's exec and v0.55.0
+// refused it: it was taken for a name not found, and the shell ran it from
+// the working directory, where anyone who can write there could have put
+// one.
+func editorCommand(editor, path string) (*exec.Cmd, error) {
 	name, args := editor, []string{path}
-	if _, err := exec.LookPath(editor); err != nil {
-		name, args = editorArgs(editor, path)
+	_, err := exec.LookPath(editor)
+	switch {
+	case errors.Is(err, exec.ErrDot):
+		return nil, fmt.Errorf("%w; give the editor's full path in VISUAL or EDITOR, or remove the relative entry from PATH", err)
+	case err != nil:
+		if name, args, err = editorArgs(editor, path); err != nil {
+			return nil, err
+		}
 	}
 	// The command is the user's own VISUAL or EDITOR, and the only argument
 	// CargoShip's own config path: the "taint" is the invoking user's
 	// environment, and they could run the editor directly anyway.
 	// #nosec G702,G204 -- launches the user's configured editor by design
-	return exec.Command(name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches the user's configured editor by design
+	return exec.Command(name, args...), nil // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches the user's configured editor by design
 }
 
 // fallbackEditors are the editors config --edit tries, in order, when VISUAL
@@ -856,7 +868,9 @@ func editConfig() error {
 	editor := configEditor()
 	var cmd *exec.Cmd
 	if editor != "" {
-		cmd = editorCommand(editor, edit.Path)
+		if cmd, err = editorCommand(editor, edit.Path); err != nil {
+			return fmt.Errorf("editor not run: %w", err)
+		}
 	} else {
 		// Try common editors
 		for _, e := range fallbackEditors(runtime.GOOS) {
