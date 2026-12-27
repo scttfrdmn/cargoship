@@ -112,11 +112,84 @@ func TestParseSize(t *testing.T) {
 			want:  1024,
 		},
 
-		// Negative values (currently accepted by parseFloat)
+		// The largest size an int64 holds, and a sign that ParseFloat takes.
 		{
-			name:  "negative gigabytes",
-			input: "-100GB",
-			want:  -100 * 1024 * 1024 * 1024,
+			name:  "8388607 TB, under the int64 ceiling",
+			input: "8388607TB",
+			want:  8388607 * 1024 * 1024 * 1024 * 1024,
+		},
+		{
+			name:  "explicit plus sign",
+			input: "+100GB",
+			want:  100 * 1024 * 1024 * 1024,
+		},
+
+		// #2881: ParseFloat takes a sign, NaN and Inf, so a size of zero or
+		// less, NaN or Inf priced as a negative or undefined cost, exit 0.
+		{
+			name:    "negative gigabytes",
+			input:   "-100GB",
+			wantErr: true,
+		},
+		{
+			name:    "negative bytes, no unit",
+			input:   "-1",
+			wantErr: true,
+		},
+		{
+			name:    "zero",
+			input:   "0GB",
+			wantErr: true,
+		},
+		{
+			name:    "negative zero",
+			input:   "-0",
+			wantErr: true,
+		},
+		{
+			name:    "under one byte",
+			input:   "0.5B",
+			wantErr: true,
+		},
+		{
+			name:    "NaN",
+			input:   "NaN",
+			wantErr: true,
+		},
+		{
+			name:    "NaN with a unit",
+			input:   "nanGB",
+			wantErr: true,
+		},
+		{
+			name:    "Inf",
+			input:   "inf",
+			wantErr: true,
+		},
+		{
+			name:    "minus Inf with a unit",
+			input:   "-InfTB",
+			wantErr: true,
+		},
+		{
+			name:    "Infinity spelled out",
+			input:   "+Infinity",
+			wantErr: true,
+		},
+		{
+			name:    "over an int64 of bytes",
+			input:   "8388608TB",
+			wantErr: true,
+		},
+		{
+			name:    "far over an int64 of bytes",
+			input:   "1e300TB",
+			wantErr: true,
+		},
+		{
+			name:    "over a float64",
+			input:   "1e400",
+			wantErr: true,
 		},
 
 		// Error cases
