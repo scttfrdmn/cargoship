@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -13,73 +14,60 @@ import (
 // line from VISUAL or EDITOR that names no program as a whole, on path
 // (#2892): the shell, as git runs an editor, which reads editor's words,
 // quotes and all, and is given path as "$1", which it passes on as it is.
-// editor is $0, which names the shell in its messages.
-//
-// #2892 review round 1: it is refused while PATH has a relative entry, ".",
-// an empty one or any other that isn't absolute. The shell looks up the
-// command's name in each, so it would run a program of that name from the
-// working directory, which Go's exec refuses to (exec.ErrDot).
-//
-// #2892 review round 2: so is it while PATH is empty or unset, which has no
-// entries to refuse: the shell, given no PATH, looks in the working
-// directory.
-//
-// #2892 review round 3: but not when the shell looks nothing up in PATH, a
-// command line that is one command naming its program by path
-// (namesItsProgram), such as /usr/local/bin/code --wait.
-func editorArgs(editor, path string) (string, []string, error) {
-	if err := shellLookupSafe(editor); err != nil {
-		return "", nil, err
-	}
-	return "/bin/sh", []string{"-c", editor + ` "$1"`, editor, path}, nil
+// editor is $0, which names the shell in its messages. The shell is given
+// the PATH editorEnv makes, so it looks nothing up in the working directory.
+func editorArgs(editor, path string) (string, []string) {
+	return "/bin/sh", []string{"-c", editor + ` "$1"`, editor, path}
 }
 
-// shellLookupSafe reports why the shell, running editor, could run a program
-// from the working directory, or nil if it can't: editor names its program
-// by path, or each PATH entry is absolute.
-func shellLookupSafe(editor string) error {
-	if namesItsProgram(editor) {
-		return nil
-	}
-	dirs := filepath.SplitList(os.Getenv("PATH"))
-	if len(dirs) == 0 {
-		return fmt.Errorf("%q runs through /bin/sh, which looks up its command in each PATH entry, and "+
-			"PATH is empty or unset, so the shell would look in the current directory and could run a program "+
-			"from it; set PATH to absolute directories", editor)
-	}
-	for _, dir := range dirs {
-		if !filepath.IsAbs(dir) {
-			return fmt.Errorf("%q runs through /bin/sh, which looks up its command in each PATH entry, and "+
-				"PATH has the relative entry %q, so it could run a program from the current directory; remove the "+
-				"relative entry from PATH", editor, dir)
+// editorEnv is the environment the editor runs in, and a note for stderr on
+// it, or "" (#2892 review round 4): the run's, with PATH rebuilt from its
+// absolute entries alone. A relative entry, ".", an empty one or any other,
+// is dropped, and the note names it, so nothing the editor starts, the
+// shell, env, nice, sudo or a script, can look a name up in the working
+// directory, where anyone who can write to it could have put a program of
+// that name. Go's exec refuses to run one found there (exec.ErrDot). With no
+// absolute entry, an empty or unset PATH included, which the shell and
+// execvp take as the working directory, the editor isn't run; shell says
+// whether it runs through /bin/sh (editorArgs), for the error.
+//
+// Review rounds 1 to 3 refused the shell form while PATH had a relative entry,
+// unless the command line named its program by path; but that program can
+// look a name up in PATH itself, as /usr/bin/env vim does.
+func editorEnv(editor string, shell bool) ([]string, string, error) {
+	var kept, dropped []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		switch {
+		case filepath.IsAbs(dir):
+			kept = append(kept, dir)
+		case !slices.Contains(dropped, dir):
+			dropped = append(dropped, dir)
 		}
 	}
-	return nil
+	if len(kept) == 0 {
+		return nil, "", noAbsolutePATH(editor, shell, dropped)
+	}
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "PATH=") })
+	env = append(env, "PATH="+strings.Join(kept, string(filepath.ListSeparator)))
+	if len(dropped) == 0 {
+		return env, "", nil
+	}
+	return env, fmt.Sprintf("the editor runs with PATH's relative entries %s dropped, so that nothing it starts "+
+		"runs a program from the current directory", quotedList(dropped)), nil
 }
 
-// shellLineMeta are the characters with which the shell could read a command
-// line as more than one command, or run one to make a word: ; & | and a
-// newline end a command, $ and ` substitute one, < > ( ) redirect or group,
-// and \ ' " quote, which hides the others from a check of the characters.
-const shellLineMeta = "\n;&|$`<>()\\'\""
-
-// shellWordMeta are the characters with which the shell could read a command's
-// first word as other than the path it spells: an assignment (=), a pattern
-// (* ? [), a home directory (~), a brace (as bash does) or a comment (#).
-const shellWordMeta = "=*?[~{#"
-
-// namesItsProgram reports whether the shell, running editor, runs one command
-// whose program it is given by path, which it runs without a PATH lookup:
-// editor holds none of shellLineMeta, and its first word, as the shell
-// splits words, at spaces and tabs, holds a "/" and none of shellWordMeta
-// (#2892 review round 3). Anything else is taken to look a name up in PATH.
-func namesItsProgram(editor string) bool {
-	if strings.ContainsAny(editor, shellLineMeta) {
-		return false
+// noAbsolutePATH is why editor isn't run with a PATH of no absolute entry,
+// whose relative entries are dropped (editorEnv).
+func noAbsolutePATH(editor string, shell bool, dropped []string) error {
+	what := "PATH is empty or unset, so the shell would look in the current directory and could run a program from it"
+	if len(dropped) > 0 {
+		what = fmt.Sprintf("PATH has only the relative entries %s, so it could run a program from the current "+
+			"directory", quotedList(dropped))
 	}
-	first := strings.TrimLeft(editor, " \t")
-	if i := strings.IndexAny(first, " \t"); i >= 0 {
-		first = first[:i]
+	if shell {
+		return fmt.Errorf("%q runs through /bin/sh, which looks up its command in each PATH entry, and %s; set PATH "+
+			"to absolute directories", editor, what)
 	}
-	return strings.Contains(first, "/") && !strings.ContainsAny(first, shellWordMeta)
+	return fmt.Errorf("%q would run with no absolute PATH entry to look up the programs it starts, and %s; set "+
+		"PATH to absolute directories", editor, what)
 }

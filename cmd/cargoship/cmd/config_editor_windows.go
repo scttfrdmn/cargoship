@@ -12,10 +12,17 @@ import "golang.org/x/sys/windows"
 // argument. One that can't be split is run as one program's name, as before.
 // exec.Command looks the program up itself, and refuses one found only in
 // the working directory (exec.ErrDot), so there is no shell to check for.
-func editorArgs(editor, path string) (string, []string, error) {
+func editorArgs(editor, path string) (string, []string) {
 	words, err := windows.DecomposeCommandLine(editor)
 	if err != nil || len(words) == 0 {
-		return editor, []string{path}, nil
+		return editor, []string{path}
 	}
-	return words[0], append(words[1:], path), nil
+	return words[0], append(words[1:], path)
 }
+
+// editorEnv is the environment the editor runs in, and a note on it: nil, the
+// run's own, on Windows (#2892 review round 4). Windows looks a program up in
+// the working directory before PATH whatever PATH holds, and exec.Command
+// refuses one found there (exec.ErrDot), so a PATH without its relative
+// entries would keep nothing from it.
+func editorEnv(string, bool) ([]string, string, error) { return nil, "", nil }

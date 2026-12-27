@@ -279,13 +279,12 @@ needs quotes when it is given with arguments (`"/path/my editor" -w`). On
 Windows, a value with arguments is split into words as Windows splits a command
 line, and the file is passed after them. An editor found only in the current
 directory, through a `.`, empty or other relative `PATH` entry, isn't run, as Go
-refuses to: `config --edit` exits `1`. Nor, while `PATH` has such an entry, or
-is empty or unset, is a value run through `/bin/sh`, which would look there too,
-unless the shell looks nothing up: one plain command whose first word is the
-editor's path, spelled out (no `~`, `=`, `*`, `?`, `[`, `{` or `#` in it), such
-as `/usr/local/bin/code --wait`, with no quotes, `$`, backquote, `;`, `&`, `|`,
-`<`, `>`, `(`, `)` or `\` anywhere in it. Otherwise remove the
-entry from `PATH` (or set `PATH`), or give the editor's path that way. On
+refuses to: `config --edit` exits `1`. On Unix the editor, in either form, runs
+with `PATH` rebuilt from its absolute entries alone, so neither `/bin/sh` nor
+anything the editor starts (`env`, `nice`, `sudo`, a script) can find a program
+in the current directory through it; a note on stderr names the entries
+dropped. With no absolute entry left, as when `PATH` is empty, unset or all
+relative, the editor isn't run (exit `1`): set `PATH` to absolute directories. On
 Windows, an editor that is a `.cmd` or `.bat` file (`code` runs `code.cmd`) runs
 through `cmd.exe`, which reads the command line again, so it isn't run on a
 config file whose path holds one of `&`, `|`, `<`, `>`, `^`, `%`, `!`, `"`, `(`

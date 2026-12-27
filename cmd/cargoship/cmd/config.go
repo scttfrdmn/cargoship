@@ -815,22 +815,30 @@ func configEditor() string {
 // refused it: it was taken for a name not found, and the shell ran it from
 // the working directory, where anyone who can write there could have put
 // one.
-func editorCommand(editor, path string) (*exec.Cmd, error) {
-	name, args := editor, []string{path}
-	_, err := exec.LookPath(editor)
+//
+// #2892 review round 4: either form runs in editorEnv's environment, whose
+// PATH has only absolute entries; note is its note for stderr, or "".
+func editorCommand(editor, path string) (cmd *exec.Cmd, note string, err error) {
+	name, args, shell := editor, []string{path}, false
+	_, err = exec.LookPath(editor)
 	switch {
 	case errors.Is(err, exec.ErrDot):
-		return nil, fmt.Errorf("%w; give the editor's full path in VISUAL or EDITOR, or remove the relative entry from PATH", err)
+		return nil, "", fmt.Errorf("%w; give the editor's full path in VISUAL or EDITOR, or remove the relative entry from PATH", err)
 	case err != nil:
-		if name, args, err = editorArgs(editor, path); err != nil {
-			return nil, err
-		}
+		name, args = editorArgs(editor, path)
+		shell = true
+	}
+	env, note, err := editorEnv(editor, shell)
+	if err != nil {
+		return nil, "", err
 	}
 	// The command is the user's own VISUAL or EDITOR, and the only argument
 	// CargoShip's own config path: the "taint" is the invoking user's
 	// environment, and they could run the editor directly anyway.
 	// #nosec G702,G204 -- launches the user's configured editor by design
-	return exec.Command(name, args...), nil // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches the user's configured editor by design
+	cmd = exec.Command(name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches the user's configured editor by design
+	cmd.Env = env
+	return cmd, note, nil
 }
 
 // cmdExeMeta are the characters cmd.exe reads as its own in a command line:
@@ -894,8 +902,9 @@ func editConfig() error {
 	// each a command line (editorCommand). EDITOR was read first.
 	editor := configEditor()
 	var cmd *exec.Cmd
+	var envNote string
 	if editor != "" {
-		if cmd, err = editorCommand(editor, edit.Path); err != nil {
+		if cmd, envNote, err = editorCommand(editor, edit.Path); err != nil {
 			return fmt.Errorf("editor not run: %w", err)
 		}
 	} else {
@@ -909,14 +918,22 @@ func editConfig() error {
 		if editor == "" {
 			return fmt.Errorf("no editor found. Set VISUAL or EDITOR environment variable")
 		}
+		var env []string
+		if env, envNote, err = editorEnv(editor, false); err != nil {
+			return fmt.Errorf("editor not run: %w", err)
+		}
 		// #nosec G204 -- one of fallbackEditors, a fixed name found on PATH
 		cmd = exec.Command(editor, edit.Path) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- one of fallbackEditors, a fixed name found on PATH
+		cmd.Env = env
 	}
 	if err := refuseBatchFileArg(runtime.GOOS, cmd.Path, edit.Path); err != nil {
 		return fmt.Errorf("editor not run: %w", err)
 	}
 
 	termsafe.Printf("Opening %s with %s...\n", edit.Path, editor)
+	if envNote != "" {
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Note: %s\n", envNote)
+	}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

@@ -27,14 +27,13 @@ func TestEditorArgs_SplitsAsWindowsDoes(t *testing.T) {
 		{`notepad++.exe -multiInst -nosession`, "notepad++.exe", []string{"-multiInst", "-nosession", path}},
 		{`subl -w --title "two words"`, "subl", []string{"-w", "--title", "two words", path}},
 	} {
-		name, args, err := editorArgs(tc.editor, path)
-		require.NoError(t, err, tc.editor)
+		name, args := editorArgs(tc.editor, path)
 		assert.Equal(t, tc.name, name, tc.editor)
 		assert.Equal(t, tc.args, args, tc.editor)
 	}
 
 	// A program named as a whole is run as that program, as before.
-	cmd, err := editorCommand("notepad", path)
+	cmd, _, err := editorCommand("notepad", path)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"notepad", path}, cmd.Args)
 }
