@@ -136,6 +136,14 @@ A value of `0` is accepted with any of these. `--direct-upload-workers 0` is
 the default, and `--direct-upload-threshold-mb 0` turns the automatic choice
 off, which each of these leaves off too.
 
+Where only the run can tell, `upload` warns on stderr instead, since v0.56.0
+([#2937](https://github.com/scttfrdmn/cargoship/issues/2937)). An
+`--incremental` keeps the mode of the dataset it builds on, and `--resume` the
+mode of the upload it continues. So `--direct-upload-threshold-mb` isn't used
+there, nor, when the mode kept packs files into chunks,
+`--direct-upload-workers`. The warning names each flag that isn't used and the
+mode kept, and prints under `--quiet` too. The upload goes on.
+
 Since v0.52.0 these thresholds choose the mode of a full version only. An
 incremental of `upload`, `sync` or `ghostship run` keeps the mode of the
 dataset it builds on, whatever the tree's size now, so a chunk-only flag on an
