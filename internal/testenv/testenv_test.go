@@ -184,3 +184,29 @@ func TestIsolateClearsGitRepoRedirects(t *testing.T) {
 		t.Fatalf("child test binary: %v\n%s", err, out)
 	}
 }
+
+// TestIsolateClearsTheEditorVars pins #2892 review round 9: config --edit
+// runs VISUAL, else EDITOR, so a test that set EDITOR alone, on a machine
+// with VISUAL exported, ran the developer's own editor. Isolate clears both
+// for the whole test binary; a test that needs one sets it itself. Isolate
+// runs once per process, so this checks it in a fresh one.
+func TestIsolateClearsTheEditorVars(t *testing.T) {
+	vars := []string{"VISUAL", "EDITOR"}
+	if os.Getenv("TESTENV_EDITOR_CHILD") == "1" {
+		Isolate()
+		for _, name := range vars {
+			if v, ok := os.LookupEnv(name); ok {
+				t.Errorf("%s=%s survived Isolate", name, v)
+			}
+		}
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestIsolateClearsTheEditorVars$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "TESTENV_EDITOR_CHILD=1")
+	for _, name := range vars {
+		cmd.Env = append(cmd.Env, name+"="+filepath.Join(t.TempDir(), "not-an-editor"))
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child test binary: %v\n%s", err, out)
+	}
+}

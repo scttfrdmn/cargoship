@@ -298,12 +298,44 @@ mode. Before, `--validate --show` validated and dropped the show, and
 cargoship config --edit
 ```
 
-Opens the config file in use in your default editor (`$EDITOR`): the one the
-search above finds, or `--file`. With no config anywhere it creates
-`~/.cargoship.yaml` from the example first, readable by you alone (`0600`, since
+Opens the config file in use in your editor, `$VISUAL`, else `$EDITOR`: the
+one the search above finds, or `--file`. The variable is a command line, run as
+git runs it: one with no shell syntax (none of ``|&;<>()$`\"'``, a space, a tab,
+a newline or `*?[#~=%`) is run as the program it names, and any other is run
+through `/bin/sh`, with the file as `"$1"`. So `code --wait`, `subl -w` and
+`emacsclient -t` work, and the shell expands `~/bin/vim` and `$HOME/bin/vim`.
+A value that is, as a whole, the name of a program runs as that program, as
+before v0.56.0, when it is an absolute path or its only shell syntax is spaces
+or tabs. So an unquoted program path with a space in it works, and needs quotes
+only when it is given with arguments (`"/path/my editor" -w`). On
+Windows, a value with arguments is split into words as Windows splits a command
+line, and the file is passed after them. On Unix the editor is looked up, and
+runs, in either form, with `PATH`'s absolute entries, or `/usr/bin:/bin` if it
+has none (when it is empty, unset or all relative), so neither the lookup, nor
+`/bin/sh`, nor anything the editor starts (`env`, `nice`, `sudo`, a script) can
+find a program in the current directory through a `.`, empty or other relative
+entry. A note on stderr names the entries dropped and the `PATH` used. A
+value with no shell syntax found nowhere on that `PATH` isn't run (exit `1`).
+On Windows,
+an editor found only in the current directory isn't run, as Go refuses to
+(exit `1`), and one that is a `.cmd` or `.bat` file (`code` runs `code.cmd`) runs
+through `cmd.exe`, which reads the command line again, so it isn't run on a
+config file whose path holds one of `&`, `|`, `<`, `>`, `^`, `%`, `!`, `"`, `(`
+or `)` (exit `1`): set the variable to the editor's `.exe`.
+Before v0.56.0 the value was run as one
+program's name, so an editor with arguments failed with exit `1`, and `$EDITOR`
+was read before `$VISUAL`
+([#2892](https://github.com/scttfrdmn/cargoship/issues/2892)). With no config anywhere it creates
+`~/.cargoship.yaml` from the example first, once it has found and checked the
+editor (an editor it refuses, or none, creates nothing), readable by you alone (`0600`, since
 v0.55.0; it was `0644`), as it can hold an SMTP password or a webhook URL. It
 creates the file only where nothing is there yet, not even a link, and
-otherwise exits `1`, leaving what is there unchanged. Without `$EDITOR` or `$VISUAL` it
+otherwise exits `1`, leaving what is there unchanged. If the editor then fails
+(exits non-zero, as the shell does with `127` for `code --wait` when `code`
+isn't installed, or can't start), the command exits `1`, and the file it
+created is removed if it still holds the example unchanged, with a note on
+stderr saying so. A file the editor changed, or one that was there before, is
+kept. Without `$VISUAL` or `$EDITOR` it
 tries `nano`, `vim`, `vi` and `emacs`, and on Windows `notepad` first.
 
 When the editor exits, the file is checked as every command reads a config

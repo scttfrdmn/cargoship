@@ -914,8 +914,100 @@ func showConfig(shown shownConfig) error {
 	}
 }
 
-// fallbackEditors are the editors config --edit tries, in order, when EDITOR
-// and VISUAL are unset. Windows has notepad, which it always ships, first
+// configEditor is the editor config --edit runs, as a command line: VISUAL,
+// else EDITOR, or "" for neither (#2892). EDITOR was read first, the reverse
+// of git, crontab and sudoedit.
+func configEditor() string {
+	for _, v := range []string{"VISUAL", "EDITOR"} {
+		if e := strings.TrimSpace(os.Getenv(v)); e != "" {
+			return e
+		}
+	}
+	return ""
+}
+
+// editorCommand is the command that runs editor, a command line from VISUAL
+// or EDITOR, on path (#2892). One that names a program as a whole, a path
+// with a space in it among them, is run as that program, as before
+// (editorWholeProgram). Any other is run as git runs it (editorArgs), so an
+// editor with arguments, such as code --wait or emacsclient -t, runs: it was
+// run as one program's name, which failed, exit 1. #2892 review round 9: on
+// Unix, as git decides, by git's shell syntax (editorShellForm), so
+// ~/bin/vim and $HOME/bin/vim are expanded by the shell.
+//
+// #2892 review round 1: a name found only through a relative PATH entry, "."
+// or an empty one (exec.ErrDot), is refused, as Go's exec and v0.55.0
+// refused it: it was taken for a name not found, and the shell ran it from
+// the working directory, where anyone who can write there could have put
+// one.
+//
+// #2892 review rounds 4 and 7: it is looked up (editorLookPath) in the PATH
+// it runs with, in either form (editorEnv), PATH's absolute entries or
+// /usr/bin:/bin; note is a note for stderr on that PATH, or "". A command
+// line that names a program, not in the shell form, found nowhere there is
+// refused, rather than run through the shell, which would fail to find it
+// too, after the example config is created. command makes the command:
+// exec.Command (commandFunc).
+func editorCommand(editor, path string, command commandFunc) (cmd *exec.Cmd, note string, err error) {
+	env, lookup, note := editorEnv()
+	if !editorWholeProgram(editor) {
+		name, args := editorArgs(editor, path)
+		cmd = command(name, args...)
+		cmd.Env = env
+		return cmd, note, nil
+	}
+	var name string
+	args := []string{path}
+	prog, err := editorLookPath(editor, lookup)
+	switch {
+	case errors.Is(err, exec.ErrDot): // on Windows, which looks in the working directory first
+		return nil, "", fmt.Errorf("%w; give the editor's full path in VISUAL or EDITOR, or remove the relative entry from PATH", err)
+	case err != nil && !editorShellForm(editor):
+		return nil, "", fmt.Errorf("%w (looked up in PATH %s)", err, lookup)
+	case err != nil:
+		name, args = editorArgs(editor, path)
+	default:
+		name = prog
+	}
+	cmd = command(name, args...)
+	cmd.Env = env
+	return cmd, note, nil
+}
+
+// commandFunc makes the command that runs a program, as exec.Command does,
+// which config --edit runs the editor with; a test gives one whose lookup of
+// the program failed (cmd.Err, #2892 review round 6).
+type commandFunc func(name string, arg ...string) *exec.Cmd
+
+// cmdExeMeta are the characters cmd.exe reads as its own in a command line:
+// & | < > join or redirect commands, ^ escapes, % and ! expand variables, and
+// " ( ) quote and group.
+const cmdExeMeta = `&|<>^%!"()`
+
+// refuseBatchFileArg reports why the editor prog, the program its command
+// resolves to, isn't run on the config file at path on goos, or nil (#2892
+// review round 3). Windows runs a .cmd or .bat file through cmd.exe, which
+// reads the command line again, and Go's quoting of path is not cmd.exe's:
+// code --wait, which resolves to code.cmd, given C:\Users\R&D\.cargoship.yaml,
+// opened C:\Users\R, and cmd.exe tried to run D\.cargoship.yaml. So a path
+// holding one of cmdExeMeta is refused for such a program.
+func refuseBatchFileArg(goos, prog, path string) error {
+	if goos != "windows" {
+		return nil
+	}
+	name := strings.ToLower(strings.TrimRight(prog, ". "))
+	if !strings.HasSuffix(name, ".cmd") && !strings.HasSuffix(name, ".bat") {
+		return nil
+	}
+	if i := strings.IndexAny(path, cmdExeMeta); i >= 0 {
+		return fmt.Errorf("%s is a batch file, which Windows runs through cmd.exe, and cmd.exe would read the %q in "+
+			"the config file's path %s as its own; set VISUAL or EDITOR to the editor's .exe", prog, path[i:i+1], path)
+	}
+	return nil
+}
+
+// fallbackEditors are the editors config --edit tries, in order, when VISUAL
+// and EDITOR are unset. Windows has notepad, which it always ships, first
 // (#1464): with only the Unix editors, --edit failed on a stock Windows.
 func fallbackEditors(goos string) []string {
 	unix := []string{"nano", "vim", "vi", "emacs"}
@@ -925,58 +1017,109 @@ func fallbackEditors(goos string) []string {
 	return unix
 }
 
-func editConfig() error {
+// prepareEditor is the command that opens the config file at path in the
+// editor, the editor's name, and a note for stderr on the PATH it runs with,
+// or "", as on goos, or why the editor isn't run (#2892).
+//
+// #2892: VISUAL, else EDITOR, as git, crontab and sudoedit read them, each a
+// command line (editorCommand). EDITOR was read first.
+func prepareEditor(goos, path string, command commandFunc) (cmd *exec.Cmd, editor, note string, err error) {
+	editor = configEditor()
+	if editor != "" {
+		if cmd, note, err = editorCommand(editor, path, command); err != nil {
+			return nil, "", "", fmt.Errorf("editor not run: %w", err)
+		}
+	} else {
+		// Try common editors, as the editor is looked up (editorCommand).
+		env, lookup, envNote := editorEnv()
+		var prog string
+		for _, e := range fallbackEditors(goos) {
+			if p, err := editorLookPath(e, lookup); err == nil {
+				editor, prog = e, p
+				break
+			}
+		}
+		if editor == "" {
+			return nil, "", "", fmt.Errorf("no editor found. Set VISUAL or EDITOR environment variable")
+		}
+		note = envNote
+		cmd = command(prog, path)
+		cmd.Env = env
+	}
+	// #2892 review round 6: exec.Command looks a bare name up itself, and
+	// keeps what went wrong in cmd.Err, which only cmd.Run returned, after
+	// the example was created: on Windows, the first word of a split command
+	// line (code --wait) found only in the working directory (exec.ErrDot),
+	// or nowhere.
+	if cmd.Err != nil {
+		return nil, "", "", fmt.Errorf("editor not run: %w", cmd.Err)
+	}
+	if err := refuseBatchFileArg(goos, cmd.Path, path); err != nil {
+		return nil, "", "", fmt.Errorf("editor not run: %w", err)
+	}
+	return cmd, editor, note, nil
+}
+
+// editConfig opens the config file in use, or --file, in the editor, and
+// checks what it saved.
+//
+// The editor is the user's own VISUAL or EDITOR, or one of fallbackEditors
+// found on PATH, given CargoShip's own config path: the "taint" is the
+// invoking user's environment, and they could run the editor directly anyway.
+func editConfig() error { return editConfigOn(runtime.GOOS, exec.Command) }
+
+// editConfigOn is editConfig, run as on goos, with command making the
+// editor's command (commandFunc).
+func editConfigOn(goos string, command commandFunc) error {
 	// #982: edit the config in use (or --file), not always ~/.cargoship.yaml,
 	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
 	// #2709 review round 8, 1: in place, as v0.54.0 edited it. A link in the
 	// working directory is refused before the editor runs, and said of,
 	// loudly, if one is there once it exits (config.ConfigEdit).
-	edit, err := config.StartConfigEdit(configFile, config.GenerateExampleConfig())
+	// #2892 review round 5: the editor is found and checked, against the
+	// file it is to open, before the example is created there (prepareEditor).
+	// Each refusal came after, so it left the unedited example in place, for
+	// every later command to read.
+	var cmd *exec.Cmd
+	var editor, envNote string
+	edit, err := config.StartConfigEditWith(configFile, config.GenerateExampleConfig(), func(path string) error {
+		var err error
+		cmd, editor, envNote, err = prepareEditor(goos, path, command)
+		return err
+	})
 	switch {
 	case errors.Is(err, config.ErrUnsupportedConfigFormat):
 		return fmt.Errorf("%w: --file: %w", ErrUsage, err)
 	case err != nil:
 		// A link in the working directory (#2709 review), a directory others
-		// can create entries in (#2765), or a file it can't create.
+		// can create entries in (#2765), a file it can't create, or an
+		// editor not found or refused (prepareEditor).
 		return err
 	}
 	if edit.Created {
 		termsafe.Printf("Creating new configuration file at %s\n", edit.Path)
 	}
 
-	// Get editor from environment
-	editor := os.Getenv("EDITOR")
-	if editor == "" {
-		editor = os.Getenv("VISUAL")
-	}
-	if editor == "" {
-		// Try common editors
-		for _, e := range fallbackEditors(runtime.GOOS) {
-			if _, err := exec.LookPath(e); err == nil {
-				editor = e
-				break
-			}
-		}
-	}
-
-	if editor == "" {
-		return fmt.Errorf("no editor found. Set EDITOR or VISUAL environment variable")
-	}
-
 	termsafe.Printf("Opening %s with %s...\n", edit.Path, editor)
-
-	// Execute editor. The command is the user's own $EDITOR/$VISUAL, resolved
-	// via exec.LookPath above, and the only argument is CargoShip's own config
-	// path — the "taint" is the invoking user's environment, and they could run
-	// the editor directly anyway.
-	// #nosec G702,G204 -- launches the user's configured editor by design
-	cmd := exec.Command(editor, edit.Path) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches user-configured  by design
+	if envNote != "" {
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Note: %s\n", envNote)
+	}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
+	// #2892 review round 8: an editor that fails, or can't start, once the
+	// example was created for it leaves no unedited example for every later
+	// command to read (ConfigEdit.RemoveUnedited). One it changed is kept.
 	start := time.Now()
 	if err := cmd.Run(); err != nil {
+		switch removed, rerr := edit.RemoveUnedited(); {
+		case rerr != nil:
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: %v\n", rerr)
+		case removed:
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "Note: removed %s, the example config it created, unchanged, as "+
+				"the editor failed\n", edit.Path)
+		}
 		return fmt.Errorf("editor failed: %w", err)
 	}
 
