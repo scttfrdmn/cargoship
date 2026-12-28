@@ -169,9 +169,7 @@ func (c *HashCache) Save() error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("rename hash cache: %w", err)
 	}
-	if err := c.fsync.SyncDir(filepath.Dir(c.path)); err != nil {
-		return fmt.Errorf("rename hash cache: %w", err)
-	}
+	_ = c.fsync.SyncDir(filepath.Dir(c.path)) // best-effort once the cache is in place (#2960 review round 2)
 
 	c.mu.Lock()
 	c.dirty = false

@@ -157,8 +157,12 @@ func writeAtomic(finalFile, tempFile string, data []byte, modes fileModes, dirEr
 		_ = os.Remove(tempFile)
 		return fmt.Errorf("failed to rename temp state file: %w", err)
 	}
-	if err := modes.fsync.SyncDir(filepath.Dir(finalFile)); err != nil {
-		return fmt.Errorf("failed to rename temp state file: %w", err)
+	// Best-effort once the state is in place (#2960 review round 2): a
+	// warning, and the one of a loose mode below is still given.
+	if err := modes.fsync.SyncDir(filepath.Dir(finalFile)); err != nil && modes.warn != nil {
+		_, _ = fmt.Fprintf(modes.warn, "⚠️  Warning: the resume state of upload %s is saved, but its directory %s "+
+			"couldn't be synced, so a power loss may bring back the state before it: %v\n", modes.upload,
+			filepath.Dir(finalFile), err)
 	}
 
 	modes.warnNotPrivate(notPrivate)

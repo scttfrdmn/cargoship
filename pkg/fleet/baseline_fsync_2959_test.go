@@ -51,8 +51,13 @@ func TestBaselineStore_SaveFsyncsBeforeAndAfterTheRename(t *testing.T) {
 	if _, err := os.Stat(s.Path(b2.Control, b2.WriterID)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a temp file that wasn't synced is renamed into place (stat: %v)", err)
 	}
+	// #2960 review round 2: once the baseline is renamed into place, a
+	// directory sync that fails doesn't fail the save.
 	s.fsync = fsync.Ops{Dir: func(string) error { return boom }}
-	if err := s.Save(b2, pub); !errors.Is(err, boom) {
-		t.Fatalf("Save with a failed directory sync = %v, want it to fail with it", err)
+	if err := s.Save(b2, pub); err != nil {
+		t.Fatalf("Save with a directory sync that fails after the rename = %v, want no error", err)
+	}
+	if got, err := s.Load(b2.Control, b2.WriterID, pub); err != nil || got.Version != b2.Version {
+		t.Errorf("Load = %+v, %v; want the baseline saved", got, err)
 	}
 }

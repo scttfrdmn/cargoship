@@ -80,9 +80,10 @@ func TestStore_WritesFsyncBeforeAndAfterTheRename(t *testing.T) {
 }
 
 // TestStore_AFailedFsyncFailsTheWrite pins #2959's error paths: a temp file
-// that can't be synced isn't renamed into place, nor left behind, and a
-// directory that can't be synced fails the write, so the caller doesn't take
-// the record for one that survives a power loss.
+// that can't be synced isn't renamed into place, nor left behind. #2960
+// review round 2: a directory that can't be synced once the record is
+// renamed into place doesn't fail the write, as it did: the record is there,
+// and v0.55.0 made no directory sync at all.
 func TestStore_AFailedFsyncFailsTheWrite(t *testing.T) {
 	boom := errors.New("injected fsync failure")
 	for _, w := range fsyncWrites2959() {
@@ -99,7 +100,29 @@ func TestStore_AFailedFsyncFailsTheWrite(t *testing.T) {
 		t.Run(w.name+": dir", func(t *testing.T) {
 			s := newTestStore(t)
 			s.fsync = fsync.Ops{Dir: func(string) error { return boom }}
-			require.ErrorIs(t, w.save(s), boom)
+			require.NoError(t, w.save(s), "a directory sync that fails after the rename doesn't fail the write")
+			_, err := os.Stat(w.path(s))
+			assert.NoError(t, err, "the record is in place")
 		})
 	}
+}
+
+// TestAdopt_ADirectorySyncFailureAfterTheRenameStillMoves pins #2960 review
+// round 2, item 3: once the entry was installed under the new key, a
+// directory sync that failed made install return an error, so Adopt returned
+// (false, err) and left the entry under the old key too: two entries for one
+// dataset. The move completes now.
+func TestAdopt_ADirectorySyncFailureAfterTheRenameStillMoves(t *testing.T) {
+	s := newTestStore(t)
+	from, to := keysAsWrittenAndAbsolute()
+	writeRawEntry(t, s, from, func(e *Entry) { e.Chain = []string{e.UploadID} })
+	s.fsync = fsync.Ops{Dir: func(string) error { return errors.New("injected fsync failure") }}
+
+	moved, err := s.Adopt(from, to)
+	assert.NoError(t, err)
+	assert.True(t, moved)
+	_, err = os.Stat(filepath.Join(s.Dir(), from.filename()))
+	assert.ErrorIs(t, err, os.ErrNotExist, "the entry is moved, not left under the old key too")
+	_, err = s.Load(to, 0)
+	assert.NoError(t, err)
 }

@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -38,6 +39,31 @@ func TestWriteAtomic_FsyncsBeforeAndAfterTheRename(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist, "a temp file that wasn't synced isn't renamed into place")
 	_, err = os.Stat(other + ".tmp")
 	assert.ErrorIs(t, err, os.ErrNotExist, "nor left behind")
-	require.ErrorIs(t, writeAtomic(final, final+".tmp", []byte(`{}`),
-		modes(fsync.Ops{Dir: func(string) error { return boom }}), nil), boom)
+	// #2960 review round 2: once the state is renamed into place, a directory
+	// sync that fails doesn't fail the save.
+	require.NoError(t, writeAtomic(final, final+".tmp", []byte(`{"upload_id":"u","n":2}`),
+		modes(fsync.Ops{Dir: func(string) error { return boom }}), nil))
+	got, err := os.ReadFile(final) //nolint:gosec // the test's own temp dir
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"upload_id":"u","n":2}`, string(got))
+}
+
+// TestWriteAtomic_WarnsOfADirectorySyncFailureAndALooseMode pins #2960
+// review round 2, item 4: a directory sync that failed after the rename
+// returned before warnNotPrivate, so the warning that other users may read
+// the state was skipped. Both are warned of now, and the save succeeds.
+func TestWriteAtomic_WarnsOfADirectorySyncFailureAndALooseMode(t *testing.T) {
+	dir := t.TempDir()
+	var warned bytes.Buffer
+	modes := fileModes{
+		chmod: func(string, os.FileMode) error { return errors.New("injected chmod failure") },
+		warn:  &warned, dir: dir, upload: "u", warned: new(bool),
+		fsync: fsync.Ops{Dir: func(string) error { return errors.New("injected fsync failure") }},
+	}
+	final := filepath.Join(dir, "u"+StateFileExtension)
+	assert.NoError(t, writeAtomic(final, final+".tmp", []byte(`{"upload_id":"u"}`), modes, nil))
+	assert.Contains(t, warned.String(), "other users of this machine may be able to read it")
+	assert.Contains(t, warned.String(), "injected chmod failure")
+	assert.Contains(t, warned.String(), "couldn't be synced")
+	assert.Contains(t, warned.String(), "injected fsync failure")
 }

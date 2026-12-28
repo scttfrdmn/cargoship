@@ -40,6 +40,10 @@ func TestWriteLegacyKeys_FsyncsBeforeAndAfterTheRename(t *testing.T) {
 	leftovers, err := filepath.Glob(filepath.Join(dir, "v2959.*.tmp"))
 	require.NoError(t, err)
 	assert.Empty(t, leftovers, "nor left behind")
-	_, _, err = writeLegacyKeysOps(fsync.Ops{Dir: func(string) error { return boom }}, "u2959", kept, nil)
-	require.ErrorIs(t, err, boom)
+	// #2960 review round 2, item 2: once the file is renamed into place, a
+	// directory sync that fails returned "" and an error, so the report left
+	// out the path of a keys file that is there. It returns the file now.
+	file, _, err = writeLegacyKeysOps(fsync.Ops{Dir: func(string) error { return boom }}, "u2959", kept, nil)
+	require.NoError(t, err)
+	assert.Equal(t, path, file)
 }

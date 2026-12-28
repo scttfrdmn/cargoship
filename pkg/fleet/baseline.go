@@ -264,9 +264,8 @@ func (s *BaselineStore) Save(b Baseline, pub ed25519.PublicKey) error {
 		return fmt.Errorf("write fleet config baseline %s: %w", path, err)
 	}
 	// #2959: and the directory, or a power loss can bring back the baseline
-	// before it.
-	if err := s.fsync.SyncDir(s.dir); err != nil {
-		return fmt.Errorf("write fleet config baseline %s: %w", path, err)
-	}
+	// before it; best-effort once the baseline is in place (#2960 review
+	// round 2).
+	_ = s.fsync.SyncDir(s.dir)
 	return nil
 }

@@ -28,6 +28,11 @@ func (o Ops) SyncFile(f *os.File) error {
 // SyncDir flushes dir, so a rename into it is on stable storage. Call it after
 // the rename. It does nothing on Windows, which can't open a directory to
 // sync it, and where NTFS journals the rename.
+//
+// Its error never fails the write, nor undoes what the caller holds in
+// memory (#2960 review round 2): the file is already in place, and a write
+// with no directory sync is what v0.55.0 made. A caller with a channel for
+// warnings warns of it; any other drops it.
 func (o Ops) SyncDir(dir string) error {
 	if o.Dir != nil {
 		return o.Dir(dir)

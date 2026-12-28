@@ -1,7 +1,9 @@
 package cost
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,5 +44,13 @@ func TestAlertCooldowns_WriteFsyncsBeforeAndAfterTheRename(t *testing.T) {
 	leftovers, err := filepath.Glob(filepath.Join(dir, "*.tmp"))
 	require.NoError(t, err)
 	assert.Empty(t, leftovers, "nor left behind")
-	require.ErrorIs(t, cooldowns(path, fsync.Ops{Dir: func(string) error { return boom }}).write(), boom)
+	// #2960 review round 2: once the file is renamed into place, a directory
+	// sync that fails doesn't fail the write; it is logged as a warning.
+	var logs bytes.Buffer
+	c := cooldowns(path, fsync.Ops{Dir: func(string) error { return boom }})
+	c.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	require.NoError(t, c.write())
+	assert.Contains(t, logs.String(), "level=WARN")
+	assert.Contains(t, logs.String(), "couldn't be synced")
+	assert.Contains(t, logs.String(), boom.Error())
 }

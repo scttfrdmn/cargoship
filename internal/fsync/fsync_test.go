@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -27,14 +26,13 @@ func TestOps_ZeroValueSyncsWithTheOS(t *testing.T) {
 	}
 }
 
-func TestOps_SyncDirOfAMissingDirectoryFails(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("SyncDir does nothing on Windows")
-	}
+// TestOps_SyncDirOfADirectoryItCantOpenIsNoError pins #2960 review round
+// 2, item 5: the sync of a directory is best-effort, so a directory that
+// can't be opened, as one that is gone, is no error.
+func TestOps_SyncDirOfADirectoryItCantOpenIsNoError(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "gone")
-	err := Ops{}.SyncDir(missing)
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("SyncDir(%s) = %v, want a not-exist error", missing, err)
+	if err := (Ops{}).SyncDir(missing); err != nil {
+		t.Fatalf("SyncDir(%s) = %v, want no error", missing, err)
 	}
 }
 

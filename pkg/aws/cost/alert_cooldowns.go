@@ -329,8 +329,9 @@ func (c *alertCooldowns) write() error {
 	if fi, err := os.Stat(c.path); err == nil {
 		c.seen = stampOf(fi, looked)
 	}
-	if err := c.fsync.SyncDir(dir); err != nil {
-		return fmt.Errorf("replace %s: %w", c.path, err)
+	if err := c.fsync.SyncDir(dir); err != nil { // best-effort once the file is in place (#2960 review round 2)
+		c.warn("the alert cooldowns are saved, but their directory couldn't be synced, so a power loss may "+
+			"bring back the ones before", err)
 	}
 	return nil
 }

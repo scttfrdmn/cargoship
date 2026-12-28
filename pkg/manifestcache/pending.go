@@ -99,9 +99,7 @@ func (s *Store) SavePending(k Key, p Pending, m *manifest.Manifest) error {
 		_ = os.Remove(name)
 		return fmt.Errorf("manifestcache: install pending %s: %w", path, err)
 	}
-	if err := s.fsync.SyncDir(s.dir); err != nil {
-		return fmt.Errorf("manifestcache: install pending %s: %w", path, err)
-	}
+	_ = s.fsync.SyncDir(s.dir) // best-effort once the record is in place (#2960 review round 2)
 	return nil
 }
 

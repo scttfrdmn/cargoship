@@ -288,9 +288,7 @@ func writeLegacyKeysOps(ops fsync.Ops, id string, free, apart []sweptObject) (fi
 		_ = os.Remove(tmp.Name())
 		return "", 0, fmt.Errorf("write %s: %w", file, err)
 	}
-	if err := ops.SyncDir(dir); err != nil {
-		return "", 0, fmt.Errorf("write %s: %w", file, err)
-	}
+	_ = ops.SyncDir(dir) // best-effort once the file is in place (#2960 review round 2)
 	return file, left, nil
 }
 

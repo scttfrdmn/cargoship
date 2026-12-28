@@ -356,9 +356,7 @@ func atomicWriteFileOps(ops fsync.Ops, path string, data []byte) error {
 	if err := replaceFile(tmpName, path); err != nil {
 		return fmt.Errorf("rename budget store into place: %w", err)
 	}
-	if err := ops.SyncDir(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("rename budget store into place: %w", err)
-	}
+	_ = ops.SyncDir(filepath.Dir(path)) // best-effort once the file is in place (#2960 review round 2)
 	return nil
 }
 

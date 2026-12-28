@@ -41,5 +41,12 @@ func TestHashCache_SaveFsyncsBeforeAndAfterTheRename(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist, "a temp file that wasn't synced isn't renamed into place")
 	_, err = os.Stat(other + ".tmp")
 	assert.ErrorIs(t, err, os.ErrNotExist, "nor left behind")
-	require.ErrorIs(t, cache(path, fsync.Ops{Dir: func(string) error { return boom }}).Save(), boom)
+	// #2960 review round 2: once the cache is renamed into place, a directory
+	// sync that fails doesn't fail the save.
+	c := cache(path, fsync.Ops{Dir: func(string) error { return boom }})
+	c.Set("/data/b.txt", "def456", 3, time.Unix(1700000000, 0))
+	require.NoError(t, c.Save())
+	reloaded, err := NewHashCache(path)
+	require.NoError(t, err)
+	assert.Equal(t, 2, reloaded.Len(), "the cache saved holds both entries")
 }

@@ -37,5 +37,10 @@ func TestUploadHistory_SaveFsyncsBeforeAndAfterTheRename(t *testing.T) {
 	leftovers, err := filepath.Glob(filepath.Join(dir, "*.tmp"))
 	require.NoError(t, err)
 	assert.Empty(t, leftovers, "nor left behind")
-	require.ErrorIs(t, store(path, fsync.Ops{Dir: func(string) error { return boom }}).Append(sampleOutcome("u2", time.Now())), boom)
+	// #2960 review round 2: once the file is renamed into place, a directory
+	// sync that fails doesn't fail the append.
+	require.NoError(t, store(path, fsync.Ops{Dir: func(string) error { return boom }}).Append(sampleOutcome("u2", time.Now())))
+	got, err := store(path, fsync.Ops{}).LoadOutcomes()
+	require.NoError(t, err)
+	require.Len(t, got, 2, "the history holds the outcome appended")
 }

@@ -54,5 +54,11 @@ func TestAtomicWriteFile_FsyncsBeforeAndAfterTheRename(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, leftovers, "nor left behind")
 
-	require.ErrorIs(t, atomicWriteFileOps(fsync.Ops{Dir: func(string) error { return boom }}, path, data), boom)
+	// #2960 review round 2: once the file is renamed into place, a directory
+	// sync that fails doesn't fail the write.
+	newer := []byte(`{"version":2}`)
+	require.NoError(t, atomicWriteFileOps(fsync.Ops{Dir: func(string) error { return boom }}, path, newer))
+	got, err := os.ReadFile(path) //nolint:gosec // the test's own temp dir
+	require.NoError(t, err)
+	assert.Equal(t, newer, got)
 }

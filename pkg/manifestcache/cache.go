@@ -497,9 +497,7 @@ func (s *Store) install(k Key, data []byte) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("manifestcache: install entry: %w", err)
 	}
-	if err := s.fsync.SyncDir(s.dir); err != nil {
-		return fmt.Errorf("manifestcache: install entry: %w", err)
-	}
+	_ = s.fsync.SyncDir(s.dir) // best-effort once the record is in place (#2960 review round 2)
 	return nil
 }
 

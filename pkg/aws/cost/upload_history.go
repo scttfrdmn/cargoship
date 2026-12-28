@@ -250,9 +250,7 @@ func (s *UploadHistoryStore) saveLocked(records []*UploadOutcome) error {
 	if err := os.Rename(tmpName, s.path); err != nil {
 		return fmt.Errorf("rename upload history into place: %w", err)
 	}
-	if err := s.fsync.SyncDir(filepath.Dir(s.path)); err != nil {
-		return fmt.Errorf("rename upload history into place: %w", err)
-	}
+	_ = s.fsync.SyncDir(filepath.Dir(s.path)) // best-effort once the file is in place (#2960 review round 2)
 	return nil
 }
 
