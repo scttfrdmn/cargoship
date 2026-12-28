@@ -238,23 +238,33 @@ func TestDelete_RefusesOverADirectUploadBeforeV031InsideItsRoot(t *testing.T) {
 // takes only what it can't be another upload's, and an object in an upload
 // root below A's there is kept, as it was (#2125 review B1', Kept), so
 // nothing it deletes or aborts is in one, and the rule refuses nothing:
-// neither a file of A's own there, nor an upload stored there.
+// neither a file of A's own there, nor an upload stored there. The #2877
+// review: nor one stored right in it, at x/y/uploads/<A>/uploads/<C>/, whose
+// prefix is that root, which A's own files there are beside, and which
+// refused the delete over them.
 func TestDelete_LeavesAnUploadRootInsideItsRootUnderTheCleanedPrefix(t *testing.T) {
-	for _, own := range []bool{true, false} {
-		t.Run(map[bool]string{true: "a file of its own there", false: "an upload stored there"}[own], func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		nested string // under A's root there
+		own    bool   // a file of A's own tree, not another upload's
+	}{
+		{name: "a file of its own there", nested: "files/site/uploads/pwa/manifest.json", own: true},
+		{name: "an upload stored there", nested: "inner/uploads/20261227-c2877c2877c2877c2/" + manifest.ManifestFileNameGZ},
+		{name: "an upload stored right in it", nested: "uploads/20261227-c2877c2877c2877c2/" + manifest.ManifestFileNameGZ},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			const top = "cleaned2877"
 			prefix := top + "//y"
 			files := map[string]string{"a.txt": "cargoship-test 2877 a\n", "d/b.txt": "cargoship-test 2877 b\n"}
-			if own {
+			if tc.own {
 				files["site/uploads/pwa/manifest.json"] = `{"name": "cargoship-test 2877 web app"}`
 			}
 			id := e.uploadedIDWith(t, writeSourceTree(t, files), prefix, "--force-direct-upload")
 			e.asBeforeTheFix2052(t, prefix, id)
 			cleaned := top + "/y/uploads/" + id + "/"
-			nested := cleaned + "files/site/uploads/pwa/manifest.json"
-			if !own {
-				nested = cleaned + "inner/uploads/20261227-c2877c2877c2877c2/" + manifest.ManifestFileNameGZ
+			nested := cleaned + tc.nested
+			if !tc.own {
 				e.putObject(t, nested, "cargoship-test 2877 an upload under the cleaned prefix")
 			}
 			require.Contains(t, e.keys(t, top), nested)
@@ -267,6 +277,59 @@ func TestDelete_LeavesAnUploadRootInsideItsRootUnderTheCleanedPrefix(t *testing.
 			assert.NotContains(t, out, "Nested uploads:", out)
 		})
 	}
+}
+
+// TestDelete_RefusesOverAnUploadStoredAtASlashedPrefixInsideItsRoot pins
+// the #2877 review for an upload B inside A's root that a release before
+// #1012 stored, which joined the prefix as typed: for
+// <A's root>inner/ it stored B at <A's root>inner//uploads/<B>/
+// (manifest.UploadsPrefixes), which is refused over as B's root is, direct
+// and chunked. The flag deletes it.
+func TestDelete_RefusesOverAnUploadStoredAtASlashedPrefixInsideItsRoot(t *testing.T) {
+	for _, direct := range []bool{true, false} {
+		t.Run(mode2877(direct), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			n := e.nest2877(t, "slashed2877", direct)
+			slashed := n.bPrefix + "//uploads/" + n.b + "/"
+			var moved []string
+			for _, k := range keysUnder2877(e.keys(t, n.prefix), n.bRoot()) {
+				_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
+					CopySource: aws.String(e.bucket + "/" + k), Key: aws.String(slashed + strings.TrimPrefix(k, n.bRoot()))})
+				require.NoError(t, err)
+				moved = append(moved, k)
+			}
+			e.deleteKeys(t, moved...)
+			require.Contains(t, e.keys(t, n.prefix), slashed+manifest.ManifestFileNameGZ)
+			require.Empty(t, keysUnder2877(e.keys(t, n.prefix), n.bRoot()))
+
+			e.refusedOver2877(t, n.url(e.bucket), n.prefix, slashed)
+			deletedWithFlag2877(t, n.url(e.bucket), e.bucket, slashed)
+			assert.Empty(t, keysUnder2877(e.keys(t, n.prefix), n.aRoot()), "the flag deletes as v0.55.0 did")
+		})
+	}
+}
+
+// TestDelete_CountsOnlyWhatIsInAnUploadRootRightInItsOwn pins the #2877
+// review for an upload C stored right in A's root, at <A's root>uploads/<C>/:
+// its prefix is A's root, so every object of A's own was taken as one beside
+// C's root, where a direct upload before v0.31.0 stored its files, and the
+// refusal counted them all. Only what is in C's root counts.
+func TestDelete_CountsOnlyWhatIsInAnUploadRootRightInItsOwn(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "right2877"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2877 a\n", "d/a2.txt": "cargoship-test 2877 a2\n"})
+	a := e.uploadedIDWith(t, src, prefix, "--direct-upload=false")
+	root := prefix + "/uploads/" + a + "/uploads/20261227-c2877c2877c2877c2/"
+	e.putObject(t, root+manifest.ManifestFileNameGZ, "cargoship-test 2877 C's manifest")
+	e.putObject(t, root+"shard-0/chunk-0.tar.zst", "cargoship-test 2877 C's chunk")
+	require.Greater(t, len(e.keys(t, prefix)), 3, "A has objects of its own beside C's root")
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + a
+
+	refusal := e.refusedOver2877(t, url, prefix, root)
+	assert.Contains(t, refusal, ": 2 object(s) or multipart upload(s) it would delete or abort are in, or beside, 1 "+
+		"upload root(s)", "only C's two objects count, not A's own beside them:\n%s", refusal)
+	deletedWithFlag2877(t, url, e.bucket, root)
+	assert.Empty(t, e.keys(t, prefix))
 }
 
 // TestDelete_RefusesOverAnUploadInsideItsRootedRoot pins #2877 for an

@@ -14,6 +14,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // allowNestedUploadsFlag is the flag delete and dataset prune take to delete
@@ -24,32 +25,85 @@ const allowNestedUploadsFlag = "allow-nested-uploads"
 const nestedUploadsIssue = "https://github.com/scttfrdmn/cargoship/issues/2877"
 
 // allowNestedUploadsUsage is that flag's help, what it deletes named by the
-// command's own words for what it removes.
-func allowNestedUploadsUsage(removed string) string {
-	return "Delete " + removed + " though some of what it deletes, or aborts, is in, or beside, an upload root nested " +
-		"in its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (a manifest, a chunk " +
-		"or a multipart upload), which it otherwise refuses: another upload may be stored there. It deletes them as " +
-		"releases before v0.56.0 did and names each such root once it is done. The budget entries of an upload stored " +
-		"there close only in a budget store here that records them at that location; budget reconcile closes the others"
+// command's own words for what it removes; multiparts says whether the
+// command aborts multipart uploads, which then mark a nested root too.
+func allowNestedUploadsUsage(removed string, multiparts bool) string {
+	takes := "deletes"
+	if multiparts {
+		takes = "deletes, or aborts,"
+	}
+	return "Delete " + removed + " though some of what it " + takes + " is in, or beside, an upload root nested in " +
+		"its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (" +
+		nestedMarks(multiparts) + "), which it otherwise refuses: another upload may be stored there. It deletes them " +
+		"as releases before v0.56.0 did and names each such root once it is done. The budget entries of an upload " +
+		"stored there close only in a budget store here that records them at that location; budget reconcile closes " +
+		"the others"
+}
+
+// nestedMarks says what marks a nested root: a manifest or a chunk, and a
+// multipart upload, for a command that aborts them.
+func nestedMarks(multiparts bool) string {
+	if multiparts {
+		return "a manifest, a chunk or a multipart upload"
+	}
+	return "a manifest or a chunk"
+}
+
+// nestedTaken says what a command takes that touches a nested root: the
+// objects it deletes, and the multipart uploads it aborts, for one that does.
+func nestedTaken(multiparts bool) string {
+	if multiparts {
+		return "object(s) or multipart upload(s)"
+	}
+	return "object(s)"
 }
 
 // nestedUploads finds the upload roots, P/uploads/<id>/, nested in a
 // command's own roots that hold what CargoShip writes in an upload's root
 // (#2877, #2935): a manifest-named object directly in it (final, gzipped,
 // encrypted, partial or a backup), a chunk under one of its shard-
-// directories, or a multipart upload under it. Another upload may be stored
-// there, which delete and prune would take with their own objects, and
-// whose manifest no reader of the command's upload reads. It reads no
-// manifest: what decides is where things are and what they are named.
+// directories, or, for delete, which aborts them, a multipart upload under
+// it. Another upload may be stored there, which delete and prune would take
+// with their own objects, and whose manifest no reader of the command's
+// upload reads. It reads no manifest: what decides is where things are and
+// what they are named.
 type nestedUploads struct {
-	own   []string               // the command's own roots
-	roots map[string]*nestedRoot // each nested root that holds one, by its key
+	own        []string               // the command's own roots
+	roots      map[string]*nestedRoot // each nested root that holds one, by its key
+	multiparts bool                   // the multipart uploads under own were looked at (lookMultiparts)
 }
 
-// nestedRoot is what a nested upload root holds that marks it.
+// nestedRoot is what a nested upload root holds that marks it, each once.
 type nestedRoot struct {
 	objects    []string // its manifest-named objects and chunks
 	multiparts []string // the keys of the multipart uploads under it
+	held       map[nestedHeld]bool
+}
+
+// nestedHeld is one of what a nestedRoot holds: an object's key, or a
+// multipart upload's.
+type nestedHeld struct {
+	key       string
+	multipart bool
+}
+
+// hold adds key to what r holds, an object's or, multipart, a multipart
+// upload's, unless r holds it already: a set, as an inner upload of 100,000
+// chunks makes a list scan for each too slow.
+func (r *nestedRoot) hold(key string, multipart bool) {
+	h := nestedHeld{key: key, multipart: multipart}
+	if r.held[h] {
+		return
+	}
+	if r.held == nil {
+		r.held = map[nestedHeld]bool{}
+	}
+	r.held[h] = true
+	if multipart {
+		r.multiparts = append(r.multiparts, key)
+	} else {
+		r.objects = append(r.objects, key)
+	}
 }
 
 // nestedListAPI is the listings nestedUploads makes; *s3.Client satisfies
@@ -87,7 +141,9 @@ func newNestedUploads(prefix string, keys []string, extra ...[]string) *nestedUp
 
 // rootsOf returns the upload roots nested in n's own roots that key is in,
 // outermost first: each key[:j] that ends in an uploads/<id>/ segment below
-// one of them, with more of key after it, that is no own root itself.
+// one of them, with more of key after it, that is no own root itself. The
+// pre-#1012 spelling, <prefix>//uploads/<id>/ (manifest.UploadsPrefixes),
+// is one: its uploads/ follows a slash too.
 func (n *nestedUploads) rootsOf(key string) []string {
 	var out []string
 	for _, o := range n.own {
@@ -106,7 +162,7 @@ func (n *nestedUploads) rootsOf(key string) []string {
 				continue
 			}
 			id, after, ok := strings.Cut(rest[at+len(uploadsSegment):], "/")
-			if !ok || id == "" || after == "" {
+			if !ok || !manifest.IsUploadIDSegment(id) || after == "" {
 				continue
 			}
 			r := o + rest[:at+len(uploadsSegment)+len(id)+1]
@@ -128,7 +184,7 @@ const uploadsSegment = "uploads/"
 func (n *nestedUploads) object(key string) {
 	for _, r := range n.rootsOf(key) {
 		if nestedUploadMarker(key[len(r):]) {
-			n.root(r).objects = appendNew(n.root(r).objects, key)
+			n.root(r).hold(key, false)
 		}
 	}
 }
@@ -152,7 +208,7 @@ func nestedUploadMarker(rel string) bool {
 // marks each nested root it is under.
 func (n *nestedUploads) multipart(key string) {
 	for _, r := range n.rootsOf(key) {
-		n.root(r).multiparts = appendNew(n.root(r).multiparts, key)
+		n.root(r).hold(key, true)
 	}
 }
 
@@ -164,14 +220,6 @@ func (n *nestedUploads) root(r string) *nestedRoot {
 	return n.roots[r]
 }
 
-// appendNew is s with v appended, when s doesn't hold it already.
-func appendNew(s []string, v string) []string {
-	if slices.Contains(s, v) {
-		return s
-	}
-	return append(s, v)
-}
-
 // nestedSeen is what a command listed already of its own roots, for
 // nestedUploads.look: the keys of the objects and multipart uploads it
 // listed, and the roots it listed whole for each.
@@ -180,52 +228,71 @@ type nestedSeen struct {
 	multiparts, multipartRoots []string
 }
 
-// look takes in what seen lists, and lists, in bucket, each of n's own roots
-// that one of objectKeys, the objects the command deletes, is in, for the
-// objects under it, and each that one of those or of multipartKeys, the
-// multipart uploads it aborts, is in, for the multipart uploads under it,
-// unless seen lists the root, or one it is under, whole already. With
-// again, the objects listed are instead those of each nested root one of
-// objectKeys is in, the check just before the deletes: what stored its
-// first manifest or chunk there meanwhile.
+// look is lookObjects, then lookMultiparts: what delete, which aborts the
+// multipart uploads it finds stale, looks at.
 func (n *nestedUploads) look(ctx context.Context, client nestedListAPI, bucket string, objectKeys, multipartKeys []string,
 	seen nestedSeen, again bool) error {
+	if err := n.lookObjects(ctx, client, bucket, objectKeys, seen, again); err != nil {
+		return err
+	}
+	return n.lookMultiparts(ctx, client, bucket, objectKeys, multipartKeys, seen)
+}
+
+// lookObjects takes in the objects seen lists, and lists, in bucket, each of
+// n's own roots that one of objectKeys, the objects the command deletes, is
+// in, unless seen lists the root, or one it is under, whole already. With
+// again, what it lists is instead each nested root one of objectKeys is in,
+// the check just before the deletes: what stored its first manifest or
+// chunk there meanwhile.
+func (n *nestedUploads) lookObjects(ctx context.Context, client s3.ListObjectsV2APIClient, bucket string,
+	objectKeys []string, seen nestedSeen, again bool) error {
 	for _, k := range seen.objects {
 		n.object(k)
 	}
-	for _, k := range seen.multiparts {
-		n.multipart(k)
-	}
-	in := func(keys []string, o string) bool {
-		return slices.ContainsFunc(keys, func(k string) bool { return strings.HasPrefix(k, o) })
-	}
-	var objects, multiparts []string
+	var roots []string
 	for _, o := range n.own {
-		deletes := in(objectKeys, o)
-		if deletes && !again && !underAnyRoot(o, seen.objectRoots) {
-			objects = append(objects, o)
-		}
-		if (deletes || in(multipartKeys, o)) && !underAnyRoot(o, seen.multipartRoots) {
-			multiparts = append(multiparts, o)
+		if !again && hasKeyUnder(objectKeys, o) && !underAnyRoot(o, seen.objectRoots) {
+			roots = append(roots, o)
 		}
 	}
 	if again {
+		listing := map[string]bool{}
 		for _, k := range objectKeys {
 			for _, r := range n.rootsOf(k) {
-				if !underAnyRoot(r, objects) {
-					objects = append(objects, r)
+				if !listing[r] && !underAnyRoot(r, roots) {
+					listing[r] = true
+					roots = append(roots, r)
 				}
 			}
 		}
 	}
-	listed, err := listObjectsUnder(ctx, client, bucket, objects)
+	listed, err := listObjectsUnder(ctx, client, bucket, roots)
 	if err != nil {
 		return err
 	}
 	for k := range listed {
 		n.object(k)
 	}
-	for _, o := range multiparts {
+	return nil
+}
+
+// lookMultiparts takes in the multipart uploads seen lists, and lists, in
+// bucket, those under each of n's own roots that one of objectKeys, or of
+// multipartKeys, the multipart uploads the command aborts, is in, unless
+// seen lists the root, or one it is under, whole already. Only a command
+// that aborts multipart uploads looks: prune aborts none, and a nested root
+// that only a multipart upload marks holds no object it deletes, as a part
+// is no object, and a chunk its upload completed marks the root itself.
+func (n *nestedUploads) lookMultiparts(ctx context.Context, client s3.ListMultipartUploadsAPIClient, bucket string,
+	objectKeys, multipartKeys []string, seen nestedSeen) error {
+	n.multiparts = true
+	for _, k := range seen.multiparts {
+		n.multipart(k)
+	}
+	for _, o := range n.own {
+		if !hasKeyUnder(objectKeys, o) && !hasKeyUnder(multipartKeys, o) || underAnyRoot(o, seen.multipartRoots) {
+			continue
+		}
 		p := s3list.NewListMultipartUploadsPaginator(client, &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket),
 			Prefix: aws.String(o)})
 		for p.HasMorePages() {
@@ -241,6 +308,11 @@ func (n *nestedUploads) look(ctx context.Context, client nestedListAPI, bucket s
 		}
 	}
 	return nil
+}
+
+// hasKeyUnder reports whether one of keys is under root.
+func hasKeyUnder(keys []string, root string) bool {
+	return slices.ContainsFunc(keys, func(k string) bool { return strings.HasPrefix(k, root) })
 }
 
 // underAnyRoot reports whether key is under one of roots.
@@ -264,26 +336,45 @@ type nestedTouch struct {
 // nestedTouched is what of n a command's keys touch: each nested root one
 // of them is in, or beside, under the prefix the upload there was stored
 // under (nestedParent), where a direct upload before v0.31.0 stored its
-// files; and how many of the keys do.
+// files; and how many of the keys do. A root whose upload was stored right
+// in one of the command's own roots, at <own root>uploads/<id>/, is touched
+// only by what is in it: beside it are the command's own objects, which
+// such an upload's files can't be told from.
 type nestedTouched struct {
-	roots []nestedTouch
-	keys  int
+	roots      []nestedTouch
+	keys       int
+	multiparts bool // the command aborts multipart uploads, which mark a root too
 }
 
 // touching returns what of n keys, what a command deletes or aborts, touch.
+// Each key's prefixes are looked up, so it takes the length of the keys,
+// however many roots there are.
 func (n *nestedUploads) touching(keys []string) nestedTouched {
-	var t nestedTouched
-	touches := map[string]bool{}
-	for _, r := range slices.Sorted(maps.Keys(n.roots)) {
-		p, in := nestedParent(r), false
-		for _, k := range keys {
-			if strings.HasPrefix(k, p) {
-				in, touches[k] = true, true
+	t := nestedTouched{multiparts: n.multiparts}
+	at := map[string][]string{} // the prefix a key touches a root under, to the roots
+	for r := range n.roots {
+		p := nestedParent(r)
+		if slices.Contains(n.own, p) {
+			p = r
+		}
+		at[p] = append(at[p], r)
+	}
+	if len(at) == 0 {
+		return t
+	}
+	in, touches := map[string]bool{}, map[string]bool{}
+	for _, k := range keys {
+		for i := range len(k) {
+			if k[i] != '/' {
+				continue
+			}
+			for _, r := range at[k[:i+1]] {
+				in[r], touches[k] = true, true
 			}
 		}
-		if in {
-			t.roots = append(t.roots, nestedTouch{root: r, nestedRoot: *n.roots[r]})
-		}
+	}
+	for _, r := range slices.Sorted(maps.Keys(in)) {
+		t.roots = append(t.roots, nestedTouch{root: r, nestedRoot: *n.roots[r]})
 	}
 	t.keys = len(touches)
 	return t
@@ -317,10 +408,14 @@ func (t nestedTouched) refusal(bucket, refusing, owner string, named func(string
 		return nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: %d object(s) or multipart upload(s) it would delete or abort are in, or beside, %d upload "+
-		"root(s) inside its own, uploads/<id>/ below it, that hold what CargoShip writes in an upload's root (a "+
-		"manifest, a chunk or a multipart upload), so another upload may be stored there, and would go with them "+
-		"(%s):", refusing, t.keys, len(t.roots), nestedUploadsIssue)
+	takes := "delete"
+	if t.multiparts {
+		takes = "delete or abort"
+	}
+	fmt.Fprintf(&b, "%s: %d %s it would %s are in, or beside, %d upload root(s) inside its own, uploads/<id>/ below "+
+		"it, that hold what CargoShip writes in an upload's root (%s), so another upload may be stored there, and "+
+		"would go with them (%s):", refusing, t.keys, nestedTaken(t.multiparts), takes, len(t.roots),
+		nestedMarks(t.multiparts), nestedUploadsIssue)
 	t.list(&b, bucket, "\n  - ", "\n  ")
 	var hints []string
 	for _, r := range t.roots {
@@ -366,8 +461,8 @@ func (t nestedTouched) printTaken(w io.Writer, bucket, indent string) {
 		return
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%sNested uploads:   %d object(s) or multipart upload(s) in, or beside, %d upload root(s) inside "+
-		"its own that hold what CargoShip writes in an upload's root; taken with it (--%s):", indent, t.keys,
+	fmt.Fprintf(&b, "%sNested uploads:   %d %s in, or beside, %d upload root(s) inside its own that hold what "+
+		"CargoShip writes in an upload's root; taken with it (--%s):", indent, t.keys, nestedTaken(t.multiparts),
 		len(t.roots), allowNestedUploadsFlag)
 	t.list(&b, bucket, "\n"+indent+"  - ", "\n"+indent+"  ")
 	_, _ = fmt.Fprintln(w, b.String())

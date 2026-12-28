@@ -39,18 +39,19 @@ when another upload may be stored inside the upload's root, at a prefix such as
 `archives/uploads/<id>/inner/uploads/<other-id>/`
 ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)). It refuses when
 something it would delete, or a multipart upload it would abort, is in such a
-root, or beside it under that prefix, and the root holds what CargoShip writes
-in an upload's root: an object named like a manifest (`manifest.json.gz`, a
-partial manifest or a backup), a chunk under `shard-N/`, or a multipart
-upload. The refusal names each root; `cargoship list` shows whether an upload
-is stored there. A direct upload of a tree that holds such a file itself, as a
-web site's `uploads/x/manifest.json`, is refused too, and the refusal says how
-to check who wrote it (`aws s3api head-object`, or CloudTrail). Once you are
-sure, `--allow-nested-uploads` deletes as releases before v0.56.0 did, which
-took such an inner upload whole and exited `0`, and names each root. The inner
-upload's budget entries close with it only in a budget store here that records
-them at that location; run `cargoship budget reconcile` with any other store
-that tracks it.
+root, or beside it under that prefix (unless that prefix is the upload's own
+root), and the root holds what CargoShip writes in an upload's root: an object
+named like a manifest (`manifest.json.gz`, a partial manifest or a backup), a
+chunk under `shard-N/`, or a multipart upload. The refusal names each root;
+`cargoship list` shows whether an upload is stored there. A direct upload of a
+tree that holds such a file itself, as a web site's `uploads/x/manifest.json`,
+is refused too, and the refusal says how to check who wrote it
+(`aws s3api head-object`, or CloudTrail). Once you are sure,
+`--allow-nested-uploads` deletes as releases before v0.56.0 did, which took such
+an inner upload whole and exited `0`, and names each root. The inner upload's
+budget entries close with it only in a budget store here that records them at
+that location; run `cargoship budget reconcile` with any other store that tracks
+it.
 
 `delete` is scoped to one upload: it won't touch other uploads in the same bucket. It refuses, before and
 again after the prompt, when something still needs the upload: a newer version of a

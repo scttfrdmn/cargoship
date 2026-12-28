@@ -197,7 +197,8 @@ object it would delete, or a multipart upload it would abort, is in an
 upload root nested in its own, uploads/<id>/ below its uploads/<id>/ (or
 below its root under /PREFIX/, for one held rooted), or beside one: under
 the prefix the upload there was stored under, where a direct upload before
-v0.31.0 stored its files. Such a root is marked by what CargoShip writes in
+v0.31.0 stored its files, unless that prefix is this upload's own root.
+Such a root is marked by what CargoShip writes in
 an upload's root: an object directly in it whose name starts with
 "manifest." (a manifest, gzipped, encrypted or partial, or a backup), a
 chunk under one of its shard- directories, or a multipart upload. Another
@@ -1381,7 +1382,7 @@ Examples:
 			"stored it at outside every upload root. Check the manifest is genuine first: a planted "+
 			"one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, "+
 			"nor any object in another upload root, uploads/<id>/, whatever the segment (#2781): those are left in place")
-	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the upload")) // #2877
+	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the upload", true)) // #2877
 	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
 		"Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed")
 	cmd.Flags().BoolVar(&allowDropping, "allow-dropping-files", false,
@@ -3799,6 +3800,7 @@ type openUploads struct {
 	active    time.Time               // the newest part (else start) of one still receiving parts
 	activeKey string                  // that one's key (#2511 review, N1)
 	now       time.Time               // S3's clock at the listing, else the local one
+	keys      []string                // the key of each one listed, stale or active (#2877)
 }
 
 // s3MultipartAPI is the multipart calls delete makes; *s3.Client satisfies
@@ -3858,6 +3860,7 @@ func listOpenUploadsUnder(ctx context.Context, client s3MultipartAPI, bucket str
 				seen[id] = true
 				mpus = append(mpus, u)
 				under = append(under, root)
+				st.keys = append(st.keys, id[0])
 			}
 		}
 	}
@@ -3884,6 +3887,7 @@ func listOpenUploadsUnder(ctx context.Context, client s3MultipartAPI, bucket str
 // under an upload's rooted roots to those under its own uploads/<id>/.
 func (st *openUploads) add(o openUploads) {
 	st.stale = append(st.stale, o.stale...)
+	st.keys = append(st.keys, o.keys...)
 	if o.active.After(st.active) {
 		st.active, st.activeKey = o.active, o.activeKey
 	}
@@ -4084,13 +4088,11 @@ func (p mpuPlaces) grants(keys []string) string {
 	return g
 }
 
-// openKeys returns the keys of the multipart uploads open lists, and kept's.
+// openKeys returns the keys of the multipart uploads open lists, and kept's:
+// each one listed, not only the newest that is receiving parts (activeKey),
+// so a nested root that only another one marks is named too (#2877 review).
 func openKeys(open *openUploads, kept []types.MultipartUpload) []string {
-	keys := slices.Concat(mpuKeys(open.stale), mpuKeys(kept))
-	if open.activeKey != "" {
-		keys = append(keys, open.activeKey)
-	}
-	return keys
+	return slices.Concat(open.keys, mpuKeys(open.stale), mpuKeys(kept))
 }
 
 // mpuKeys returns the keys of the multipart uploads us.

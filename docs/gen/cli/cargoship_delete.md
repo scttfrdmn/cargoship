@@ -139,7 +139,8 @@ object it would delete, or a multipart upload it would abort, is in an
 upload root nested in its own, uploads/&lt;id&gt;/ below its uploads/&lt;id&gt;/ (or
 below its root under /PREFIX/, for one held rooted), or beside one: under
 the prefix the upload there was stored under, where a direct upload before
-v0.31.0 stored its files. Such a root is marked by what CargoShip writes in
+v0.31.0 stored its files, unless that prefix is this upload's own root.
+Such a root is marked by what CargoShip writes in
 an upload's root: an object directly in it whose name starts with
 "manifest." (a manifest, gzipped, encrypted or partial, or a backup), a
 chunk under one of its shard- directories, or a multipart upload. Another
