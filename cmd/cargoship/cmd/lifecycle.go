@@ -778,8 +778,9 @@ including every archive from before v0.44.0.
 It reads every upload's manifest under S3_URL (decrypting it with KMS when it
 is encrypted) and tags only the chunk and direct-mode objects the manifest
 references, resolved against the prefix the manifest was read from. Manifests
-are never tagged. Tags already on an object are kept. Objects that already carry
-the tag are left alone, so running it again is safe.
+are never tagged. Tags already on an object are kept. An object that already
+carries the tag isn't tagged again, but is judged as the others are: one it
+keeps is listed in kept_objects, tag or not. So running it again is safe.
 
 Before it tags anything, in a dry run too, it judges each object it would tag
 outside the roots of the uploads whose manifests name it (each one's
