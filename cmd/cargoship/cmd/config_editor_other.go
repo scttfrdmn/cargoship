@@ -11,8 +11,36 @@ import (
 	"strings"
 )
 
+// shellMeta are the characters that make git run an editor's command line
+// through the shell (prepare_shell_cmd, in run-command.c): with none, the
+// value names a program, which runs as it is; with any, /bin/sh runs it.
+const shellMeta = "|&;<>()$`\\\"' \t\n*?[#~=%"
+
+// shellExpand are shellMeta's characters but the blanks: those the shell
+// reads as more than a break between words.
+const shellExpand = "|&;<>()$`\\\"'\n*?[#~=%"
+
+// editorShellForm says whether editor, a command line from VISUAL or EDITOR
+// found as no program as a whole, runs in the shell form (editorArgs): when
+// it holds any of shellMeta, as git runs one (#2892 review round 9). One
+// with none names a program, and one not found isn't run.
+func editorShellForm(editor string) bool { return strings.ContainsAny(editor, shellMeta) }
+
+// editorWholeProgram says whether editor may run as the program its whole
+// value names, when one is found by that name: when it is an absolute path,
+// or its only shell syntax is blanks, as v0.55.0 ran an unquoted path with a
+// space in it (/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl).
+// #2892 review round 9: any other with shell syntax (~/bin/vim,
+// $HOME/bin/vim) is run through the shell, which expands it, as git runs it.
+// It was looked up as it is, a path relative to the working directory, so it
+// was refused, or a file of that name under a directory named ~ or $HOME
+// there was run. An absolute path is looked up nowhere but where it says.
+func editorWholeProgram(editor string) bool {
+	return filepath.IsAbs(editor) || !strings.ContainsAny(editor, shellExpand)
+}
+
 // editorArgs is the program and the arguments that run editor, a command
-// line from VISUAL or EDITOR that names no program as a whole, on path
+// line from VISUAL or EDITOR in the shell form (editorShellForm), on path
 // (#2892): the shell, as git runs an editor, which reads editor's words,
 // quotes and all, and is given path as "$1", which it passes on as it is.
 // editor is $0, which names the shell in its messages. The shell is given

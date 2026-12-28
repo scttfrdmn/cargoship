@@ -876,10 +876,12 @@ func configEditor() string {
 
 // editorCommand is the command that runs editor, a command line from VISUAL
 // or EDITOR, on path (#2892). One that names a program as a whole, a path
-// with a space in it among them, is run as that program, as before. Any
-// other is run as git runs it (editorArgs), so an editor with arguments,
-// such as code --wait or emacsclient -t, runs: it was run as one program's
-// name, which failed, exit 1.
+// with a space in it among them, is run as that program, as before
+// (editorWholeProgram). Any other is run as git runs it (editorArgs), so an
+// editor with arguments, such as code --wait or emacsclient -t, runs: it was
+// run as one program's name, which failed, exit 1. #2892 review round 9: on
+// Unix, as git decides, by git's shell syntax (editorShellForm), so
+// ~/bin/vim and $HOME/bin/vim are expanded by the shell.
 //
 // #2892 review round 1: a name found only through a relative PATH entry, "."
 // or an empty one (exec.ErrDot), is refused, as Go's exec and v0.55.0
@@ -889,19 +891,26 @@ func configEditor() string {
 //
 // #2892 review rounds 4 and 7: it is looked up (editorLookPath) in the PATH
 // it runs with, in either form (editorEnv), PATH's absolute entries or
-// /usr/bin:/bin; note is a note for stderr on that PATH, or "". A one-word
-// command line found nowhere there is refused, rather than run through the
-// shell, which would fail to find it too, after the example config is
-// created. command makes the command: exec.Command (commandFunc).
+// /usr/bin:/bin; note is a note for stderr on that PATH, or "". A command
+// line that names a program, not in the shell form, found nowhere there is
+// refused, rather than run through the shell, which would fail to find it
+// too, after the example config is created. command makes the command:
+// exec.Command (commandFunc).
 func editorCommand(editor, path string, command commandFunc) (cmd *exec.Cmd, note string, err error) {
 	env, lookup, note := editorEnv()
+	if !editorWholeProgram(editor) {
+		name, args := editorArgs(editor, path)
+		cmd = command(name, args...)
+		cmd.Env = env
+		return cmd, note, nil
+	}
 	var name string
 	args := []string{path}
 	prog, err := editorLookPath(editor, lookup)
 	switch {
 	case errors.Is(err, exec.ErrDot): // on Windows, which looks in the working directory first
 		return nil, "", fmt.Errorf("%w; give the editor's full path in VISUAL or EDITOR, or remove the relative entry from PATH", err)
-	case err != nil && !strings.ContainsAny(editor, " \t\n"):
+	case err != nil && !editorShellForm(editor):
 		return nil, "", fmt.Errorf("%w (looked up in PATH %s)", err, lookup)
 	case err != nil:
 		name, args = editorArgs(editor, path)

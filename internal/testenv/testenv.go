@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,13 @@ var gitRepoVars = []string{
 	"GIT_PREFIX",
 }
 
+// editorVars name the editor a command runs, config --edit's among them:
+// VISUAL, else EDITOR. A test that set EDITOR alone, on a machine with VISUAL
+// exported, ran the developer's own editor (#2892 review round 9). Isolate
+// clears both for the whole test binary; a test that needs one sets it
+// itself.
+var editorVars = []string{"VISUAL", "EDITOR"}
+
 var (
 	once    sync.Once
 	homeDir string
@@ -83,7 +91,8 @@ var (
 // shared config and credentials files at empty files and clears AWS credential
 // variables. It also clears the variables that point git at another
 // repository (gitRepoVars), so a test's git call can't reach the developer's
-// checkout. Go's build and module caches are pinned to their real locations
+// checkout, and those that name an editor (editorVars), so no test runs the
+// developer's own. Go's build and module caches are pinned to their real locations
 // first, so tests that invoke the go tool don't rebuild or re-download. On
 // Unix, TMPDIR is pointed at the temp directory with its symbolic links
 // resolved (resolveTempDir).
@@ -172,7 +181,7 @@ func isolate() (string, error) {
 			return "", fmt.Errorf("set %s: %w", k, err)
 		}
 	}
-	for _, name := range gitRepoVars {
+	for _, name := range append(slices.Clone(gitRepoVars), editorVars...) {
 		if err := os.Unsetenv(name); err != nil {
 			return "", fmt.Errorf("unset %s: %w", name, err)
 		}

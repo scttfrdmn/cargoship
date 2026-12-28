@@ -286,10 +286,14 @@ cargoship config --edit
 
 Opens the config file in use in your editor, `$VISUAL`, else `$EDITOR`: the
 one the search above finds, or `--file`. The variable is a command line, run as
-git runs it: one that names a program as a whole is run as that program, and
-any other is run through `/bin/sh`, with the file as `"$1"`. So `code --wait`,
-`subl -w` and `emacsclient -t` work, and a program path with a space in it
-needs quotes when it is given with arguments (`"/path/my editor" -w`). On
+git runs it: one with no shell syntax (none of ``|&;<>()$`\"'``, a space, a tab,
+a newline or `*?[#~=%`) is run as the program it names, and any other is run
+through `/bin/sh`, with the file as `"$1"`. So `code --wait`, `subl -w` and
+`emacsclient -t` work, and the shell expands `~/bin/vim` and `$HOME/bin/vim`.
+A value that is, as a whole, the name of a program runs as that program, as
+before v0.56.0, when it is an absolute path or its only shell syntax is spaces
+or tabs. So an unquoted program path with a space in it works, and needs quotes
+only when it is given with arguments (`"/path/my editor" -w`). On
 Windows, a value with arguments is split into words as Windows splits a command
 line, and the file is passed after them. On Unix the editor is looked up, and
 runs, in either form, with `PATH`'s absolute entries, or `/usr/bin:/bin` if it
@@ -297,7 +301,8 @@ has none (when it is empty, unset or all relative), so neither the lookup, nor
 `/bin/sh`, nor anything the editor starts (`env`, `nice`, `sudo`, a script) can
 find a program in the current directory through a `.`, empty or other relative
 entry. A note on stderr names the entries dropped and the `PATH` used. A
-one-word value found nowhere on that `PATH` isn't run (exit `1`). On Windows,
+value with no shell syntax found nowhere on that `PATH` isn't run (exit `1`).
+On Windows,
 an editor found only in the current directory isn't run, as Go refuses to
 (exit `1`), and one that is a `.cmd` or `.bat` file (`code` runs `code.cmd`) runs
 through `cmd.exe`, which reads the command line again, so it isn't run on a
