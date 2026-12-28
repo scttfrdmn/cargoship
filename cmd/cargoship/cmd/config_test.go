@@ -242,8 +242,10 @@ func TestEditConfigNoEditor(t *testing.T) {
 	originalPath := os.Getenv("PATH")
 	defer func() { _ = os.Setenv("PATH", originalPath) }()
 
-	// Set empty PATH to ensure no editors are found
-	_ = os.Setenv("PATH", "")
+	// A PATH of one empty directory, so no editor is found. An empty PATH
+	// is no longer one: the editor is looked up in /usr/bin:/bin then
+	// (#2892 review round 7).
+	_ = os.Setenv("PATH", t.TempDir())
 
 	// editConfig creates the example config before it looks for an editor; keep
 	// that out of the HOME every other test in the package shares, where it

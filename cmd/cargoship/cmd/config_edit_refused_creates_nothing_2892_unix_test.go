@@ -16,12 +16,13 @@ import (
 
 // TestConfigEdit_ARefusedEditorCreatesNoConfig pins #2892 review round 5:
 // with no config file, config --edit wrote ~/.cargoship.yaml from the
-// example before it found and checked the editor, so each refusal (an
-// editor found only in the working directory, a PATH with no absolute entry,
-// a batch file on Windows given a path cmd.exe would misread) said
-// "Creating new configuration file", exited 1, and left the unedited
-// example for every later command to read. The editor is found and checked
-// first now, and a refusal creates nothing.
+// example before it found and checked the editor, so each refusal said
+// "Creating new configuration file", exited 1, and left the unedited example
+// for every later command to read. The editor is found and checked first
+// now, and a refusal creates nothing. Since review round 7 those are an
+// editor not found on the PATH it runs with (a one-word one found only in the
+// working directory), a command whose lookup failed (cmd.Err), and a batch
+// file on Windows given a path cmd.exe would misread.
 func TestConfigEdit_ARefusedEditorCreatesNoConfig(t *testing.T) {
 	clean := os.Getenv("PATH")
 	for _, tc := range []struct {
@@ -29,9 +30,10 @@ func TestConfigEdit_ARefusedEditorCreatesNoConfig(t *testing.T) {
 		unset              bool
 	}{
 		{name: "an editor found only in the working directory", path: ".:" + clean, editor: "planted-editor"},
-		{name: "an empty PATH, the shell form", path: "", editor: "planted-editor -w"},
-		{name: "PATH unset, an editor named by its path", unset: true, editor: "{abs}"},
-		{name: "only relative entries, the shell form", path: ".::sub", editor: "{abs} --wait"},
+		{name: "an editor found only there, an empty PATH", path: "", editor: "planted-editor"},
+		{name: "an editor found only there, PATH unset", unset: true, editor: "planted-editor"},
+		{name: "an editor found only there, only relative entries", path: ".::sub", editor: "planted-editor"},
+		{name: "an editor found nowhere, by its path", path: clean, editor: "{abs}-missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := isolatedHome(t)

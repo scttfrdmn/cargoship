@@ -291,15 +291,15 @@ any other is run through `/bin/sh`, with the file as `"$1"`. So `code --wait`,
 `subl -w` and `emacsclient -t` work, and a program path with a space in it
 needs quotes when it is given with arguments (`"/path/my editor" -w`). On
 Windows, a value with arguments is split into words as Windows splits a command
-line, and the file is passed after them. An editor found only in the current
-directory, through a `.`, empty or other relative `PATH` entry, isn't run, as Go
-refuses to: `config --edit` exits `1`. On Unix the editor, in either form, runs
-with `PATH` rebuilt from its absolute entries alone, so neither `/bin/sh` nor
-anything the editor starts (`env`, `nice`, `sudo`, a script) can find a program
-in the current directory through it; a note on stderr names the entries
-dropped. With no absolute entry left, as when `PATH` is empty, unset or all
-relative, the editor isn't run (exit `1`): set `PATH` to absolute directories. On
-Windows, an editor that is a `.cmd` or `.bat` file (`code` runs `code.cmd`) runs
+line, and the file is passed after them. On Unix the editor is looked up, and
+runs, in either form, with `PATH`'s absolute entries, or `/usr/bin:/bin` if it
+has none (when it is empty, unset or all relative), so neither the lookup, nor
+`/bin/sh`, nor anything the editor starts (`env`, `nice`, `sudo`, a script) can
+find a program in the current directory through a `.`, empty or other relative
+entry. A note on stderr names the entries dropped and the `PATH` used. A
+one-word value found nowhere on that `PATH` isn't run (exit `1`). On Windows,
+an editor found only in the current directory isn't run, as Go refuses to
+(exit `1`), and one that is a `.cmd` or `.bat` file (`code` runs `code.cmd`) runs
 through `cmd.exe`, which reads the command line again, so it isn't run on a
 config file whose path holds one of `&`, `|`, `<`, `>`, `^`, `%`, `!`, `"`, `(`
 or `)` (exit `1`): set the variable to the editor's `.exe`.

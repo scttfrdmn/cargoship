@@ -5,6 +5,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,23 +21,31 @@ func editorArgs(editor, path string) (string, []string) {
 	return "/bin/sh", []string{"-c", editor + ` "$1"`, editor, path}
 }
 
-// editorEnv is the environment the editor runs in, and a note for stderr on
-// it, or "" (#2892 review round 4): the run's, with PATH rebuilt from its
-// absolute entries alone. A relative entry, ".", an empty one or any other,
-// is dropped, and the note names it, so nothing the editor starts, the
-// shell, env, nice, sudo or a script, can look a name up in the working
-// directory, where anyone who can write to it could have put a program of
-// that name. Go's exec refuses to run one found there (exec.ErrDot). With no
-// absolute entry, an empty or unset PATH included, which the shell and
-// execvp take as the working directory, the editor isn't run; shell says
-// whether it runs through /bin/sh (editorArgs), for the error.
+// defaultEditorPATH is the PATH the editor is looked up in and runs with
+// when the run's has no absolute entry (#2892 review round 7).
+const defaultEditorPATH = "/usr/bin:/bin"
+
+// editorEnv is the environment the editor runs in, the PATH it is looked up
+// in (editorLookPath) and runs with, and a note for stderr on that PATH, or
+// "" (#2892 review rounds 4 and 7). It is the run's environment, with PATH
+// rebuilt from its absolute entries alone, in order, or defaultEditorPATH if
+// it has none, as when it is empty, unset or all relative. A relative entry,
+// ".", an empty one or any other, is dropped, so nothing the editor starts,
+// the shell, env, nice, sudo or a script, can look a name up in the working
+// directory through PATH, where anyone who can write to it could have put a
+// program of that name. How an empty or unset PATH is searched varies by
+// libc and shell, so the editor is given defaultEditorPATH explicitly. The
+// note names the entries dropped and the PATH used.
 //
 // Review rounds 1 to 3 refused the shell form while PATH had a relative entry,
-// unless the command line named its program by path; but that program can
-// look a name up in PATH itself, as /usr/bin/env vim does.
-func editorEnv(editor string, shell bool) ([]string, string, error) {
+// unless the command line named its program by path, but that program can
+// look a name up in PATH itself, as /usr/bin/env vim does; round 4 refused
+// a PATH with no absolute entry, though an editor named by its full path
+// looks nothing up.
+func editorEnv() (env []string, path, note string) {
+	raw, set := os.LookupEnv("PATH")
 	var kept, dropped []string
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+	for _, dir := range filepath.SplitList(raw) {
 		switch {
 		case filepath.IsAbs(dir):
 			kept = append(kept, dir)
@@ -44,30 +53,42 @@ func editorEnv(editor string, shell bool) ([]string, string, error) {
 			dropped = append(dropped, dir)
 		}
 	}
-	if len(kept) == 0 {
-		return nil, "", noAbsolutePATH(editor, shell, dropped)
+	path = strings.Join(kept, string(filepath.ListSeparator))
+	switch {
+	case len(kept) == 0 && len(dropped) == 0:
+		path = defaultEditorPATH
+		state := "unset"
+		if set {
+			state = "empty"
+		}
+		note = fmt.Sprintf("PATH is %s, so the editor runs with PATH %s", state, path)
+	case len(kept) == 0:
+		path = defaultEditorPATH
+		note = fmt.Sprintf("the editor runs with PATH's relative entries %s dropped, so that nothing it starts runs "+
+			"a program from the current directory, and with PATH %s, as no entry is left", quotedList(dropped), path)
+	case len(dropped) > 0:
+		note = fmt.Sprintf("the editor runs with PATH's relative entries %s dropped, so that nothing it starts runs "+
+			"a program from the current directory: PATH %s", quotedList(dropped), path)
 	}
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "PATH=") })
-	env = append(env, "PATH="+strings.Join(kept, string(filepath.ListSeparator)))
-	if len(dropped) == 0 {
-		return env, "", nil
-	}
-	return env, fmt.Sprintf("the editor runs with PATH's relative entries %s dropped, so that nothing it starts "+
-		"runs a program from the current directory", quotedList(dropped)), nil
+	env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "PATH=") })
+	return append(env, "PATH="+path), path, note
 }
 
-// noAbsolutePATH is why editor isn't run with a PATH of no absolute entry,
-// whose relative entries are dropped (editorEnv).
-func noAbsolutePATH(editor string, shell bool, dropped []string) error {
-	what := "PATH is empty or unset, so the shell would look in the current directory and could run a program from it"
-	if len(dropped) > 0 {
-		what = fmt.Sprintf("PATH has only the relative entries %s, so it could run a program from the current "+
-			"directory", quotedList(dropped))
+// editorLookPath is the program to run for editor, a command line that may
+// name one as a whole, looked up as it is to run (#2892 review round 7): a
+// name with a "/" in it as it is, any other in each directory of path, the
+// PATH editorEnv gives the editor, so the lookup and the run agree, and
+// neither looks in the working directory. exec.LookPath looked in the run's
+// PATH, so with PATH=.:/usr/bin and a stray ./vim, EDITOR=vim was refused
+// (exec.ErrDot) while EDITOR='vim -f' ran /usr/bin/vim.
+func editorLookPath(editor, path string) (string, error) {
+	if strings.Contains(editor, "/") {
+		return exec.LookPath(editor)
 	}
-	if shell {
-		return fmt.Errorf("%q runs through /bin/sh, which looks up its command in each PATH entry, and %s; set PATH "+
-			"to absolute directories", editor, what)
+	for _, dir := range filepath.SplitList(path) {
+		if p, err := exec.LookPath(filepath.Join(dir, editor)); err == nil {
+			return p, nil
+		}
 	}
-	return fmt.Errorf("%q would run with no absolute PATH entry to look up the programs it starts, and %s; set "+
-		"PATH to absolute directories", editor, what)
+	return "", &exec.Error{Name: editor, Err: exec.ErrNotFound}
 }

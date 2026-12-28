@@ -887,22 +887,26 @@ func configEditor() string {
 // the working directory, where anyone who can write there could have put
 // one.
 //
-// #2892 review round 4: either form runs in editorEnv's environment, whose
-// PATH has only absolute entries; note is its note for stderr, or "".
-// command makes the command: exec.Command (commandFunc).
+// #2892 review rounds 4 and 7: it is looked up (editorLookPath) in the PATH
+// it runs with, in either form (editorEnv), PATH's absolute entries or
+// /usr/bin:/bin; note is a note for stderr on that PATH, or "". A one-word
+// command line found nowhere there is refused, rather than run through the
+// shell, which would fail to find it too, after the example config is
+// created. command makes the command: exec.Command (commandFunc).
 func editorCommand(editor, path string, command commandFunc) (cmd *exec.Cmd, note string, err error) {
-	name, args, shell := editor, []string{path}, false
-	_, err = exec.LookPath(editor)
+	env, lookup, note := editorEnv()
+	var name string
+	args := []string{path}
+	prog, err := editorLookPath(editor, lookup)
 	switch {
-	case errors.Is(err, exec.ErrDot):
+	case errors.Is(err, exec.ErrDot): // on Windows, which looks in the working directory first
 		return nil, "", fmt.Errorf("%w; give the editor's full path in VISUAL or EDITOR, or remove the relative entry from PATH", err)
+	case err != nil && !strings.ContainsAny(editor, " \t\n"):
+		return nil, "", fmt.Errorf("%w (looked up in PATH %s)", err, lookup)
 	case err != nil:
 		name, args = editorArgs(editor, path)
-		shell = true
-	}
-	env, note, err := editorEnv(editor, shell)
-	if err != nil {
-		return nil, "", err
+	default:
+		name = prog
 	}
 	cmd = command(name, args...)
 	cmd.Env = env
@@ -965,21 +969,20 @@ func prepareEditor(goos, path string, command commandFunc) (cmd *exec.Cmd, edito
 			return nil, "", "", fmt.Errorf("editor not run: %w", err)
 		}
 	} else {
-		// Try common editors
+		// Try common editors, as the editor is looked up (editorCommand).
+		env, lookup, envNote := editorEnv()
+		var prog string
 		for _, e := range fallbackEditors(goos) {
-			if _, err := exec.LookPath(e); err == nil {
-				editor = e
+			if p, err := editorLookPath(e, lookup); err == nil {
+				editor, prog = e, p
 				break
 			}
 		}
 		if editor == "" {
 			return nil, "", "", fmt.Errorf("no editor found. Set VISUAL or EDITOR environment variable")
 		}
-		var env []string
-		if env, note, err = editorEnv(editor, false); err != nil {
-			return nil, "", "", fmt.Errorf("editor not run: %w", err)
-		}
-		cmd = command(editor, path)
+		note = envNote
+		cmd = command(prog, path)
 		cmd.Env = env
 	}
 	// #2892 review round 6: exec.Command looks a bare name up itself, and
