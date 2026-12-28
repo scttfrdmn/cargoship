@@ -29,16 +29,16 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   (#2877, #2935, #2964): exit 1, deleting nothing, in a dry run too. The refusal names each upload
   root nested in one of the command's own (`PREFIX/uploads/<id>/…/uploads/<other>/`) that holds a
   `manifest.*` object, a chunk under `shard-N/`, a file under `files/` or, for `delete`, a multipart
-  upload, where something the command would delete or abort is in that root or beside it. It gives
-  a `cargoship list` of the first root: run one for each. `list` reads only a final manifest, so a
+  upload, where something the command would delete or abort is in that root or beside it. The
+  refusal gives two checks for each root, the first ten: `cargoship list s3://BUCKET/<root>` and
+  `aws s3 ls --recursive s3://BUCKET/<root>/`. Run both. `list` reads only a final manifest, so a
   root it can't read may still hold an upload: an interrupted one, or a direct upload or a
-  `sync --writer-id` run still storing, which has saved no manifest yet. Check what each root holds
-  and when it was last written (`aws s3 ls --recursive s3://BUCKET/<root>/`, and CloudTrail's
-  `PutObject` events), and if anything there is recent, wait, then run the command again. Pass
-  `--allow-nested-uploads`, which deletes as v0.55.0 did, only once you are sure that nothing
-  stored there is wanted. The inner upload's budget entries then close only in a budget store here
-  that records them at that location: run `cargoship budget reconcile` with any other store that
-  tracks it.
+  `sync --writer-id` run still storing, which has saved no manifest yet. `aws s3 ls` shows what the
+  root holds and when each object was written, and CloudTrail's `PutObject` events who wrote them.
+  If anything there is recent, wait, then check again. Pass `--allow-nested-uploads`, which
+  deletes as v0.55.0 did, only once you are sure that nothing stored there is wanted. The inner
+  upload's budget entries then close only in a budget store here that records them at that
+  location: run `cargoship budget reconcile` with any other store that tracks it.
 - **Some of those refusals are false**, and each says how to tell who wrote the file it names (`aws
   s3api head-object`, or CloudTrail's `PutObject` events): a direct upload or version of a tree
   that itself holds a file named `manifest.*`, or one under a `shard-` directory, in an
