@@ -780,8 +780,9 @@ is encrypted) and tags only the chunk and direct-mode objects the manifest
 references, resolved against the prefix the manifest was read from. Manifests
 are never tagged. Tags already on an object are kept. An object that already
 carries the tag isn't tagged again, but is judged as the others are: one it
-keeps is listed in kept_objects, tag or not, or, for a resume's copy that no
-flag tags (below), in kept_cleaned_copies. So running it again is safe.
+keeps is listed in kept_objects, tag or not, or, for a resume's copy that was
+judged and that no flag tags (below), in kept_cleaned_copies. So running it
+again is safe.
 
 Before it tags anything, in a dry run too, it judges each object it would tag
 outside the roots of the uploads whose manifests name it (each one's
