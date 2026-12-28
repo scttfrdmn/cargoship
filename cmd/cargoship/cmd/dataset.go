@@ -358,11 +358,11 @@ object it would delete is in an upload root nested in the root of a version
 it removes, uploads/<id>/ below its uploads/<id>/ (in any spelling: under
 /PREFIX/, or under the prefix with its // or . or .. collapsed), or beside
 one: under the prefix the upload there was stored under, where a direct
-upload before v0.31.0 stored its files. Such a root is marked by what
-CargoShip writes in an upload's root: an object directly in it whose name
-starts with "manifest." (a manifest, gzipped, encrypted or partial, or a
-backup), a chunk under one of its shard- directories, or a multipart
-upload. Another upload may be stored there, as one whose prefix is inside
+upload before v0.31.0 stored its files, unless that prefix is the version's
+own root. Such a root is marked by what CargoShip writes in an upload's
+root: an object directly in it whose name starts with "manifest." (a
+manifest, gzipped, encrypted or partial, or a backup), or a chunk under one
+of its shard- directories. Another upload may be stored there, as one whose prefix is inside
 the version's root is, and a version planted or rewritten with PutObject
 alone can name its objects; a release before v0.56.0 deleted them
 (https://github.com/scttfrdmn/cargoship/issues/2935). The refusal names
@@ -376,9 +376,9 @@ an upload stored there close with what was deleted only in a budget store
 here that records them at that location; one in another store, such as
 another machine's, stays open until budget reconcile runs with that store.
 To tell, prune lists the roots of the versions it removes, one LIST per
-1,000 of their objects and one of their multipart uploads, and just before
-it deletes, the multipart uploads again, and each such root an object it
-deletes is in.
+1,000 of their objects, and just before it deletes, each such root an
+object it deletes is in. A dry run that can't list them says so and goes
+on; the prune refuses then, unless --allow-nested-uploads.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
@@ -746,7 +746,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			// --allow-nested-uploads: another upload may be stored there,
 			// which a release before v0.56.0 deleted with them (#2877).
 			nested, err := lookForPrunedNested(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, datasetID, plan,
-				deletionKeys, allowNested)
+				deletionKeys, allowNested, dryRun)
 			if err != nil {
 				return err
 			}
@@ -897,9 +897,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			}
 			printCleanedCopies(out, bucket, copies, nil, printKeptMergedFiles(out, bucket, prefix, unsaid(keptNow), mergedFile),
 				"them", "its version's")
-			//    #2935: and nothing stored its first manifest, chunk or
-			//    multipart upload meanwhile in a nested root what it deletes
-			//    is in.
+			//    #2935: and nothing stored its first manifest or chunk
+			//    meanwhile in a nested root what it deletes is in.
 			if err := nested.lookAgain(ctx, cmd.ErrOrStderr(), s3Client, deletionKeys); err != nil {
 				return err
 			}
@@ -1003,7 +1002,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			"has uploads/<segment>/ in it: a direct upload's file under a source directory named uploads, and under "+
 			"the prefix \"uploads\" a balance's chunk. Each may be another dataset's: check who wrote the versions "+
 			"that name one before you remove it by hand")
-	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the versions")) // #2935
+	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the versions", false)) // #2935
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
 			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+

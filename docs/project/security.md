@@ -886,7 +886,7 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   ([#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). Since v0.56.0
   it refuses (exit `1`), in a dry run too, and changes nothing, when an object
   it would delete is in, or beside, such a root that holds a manifest-named
-  object, a chunk or a multipart upload, and names each root.
+  object or a chunk, and names each root.
   `--allow-nested-uploads` prunes as v0.55.0 did.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext

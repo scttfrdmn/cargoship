@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -382,4 +383,99 @@ func TestPrune_LooksAgainInsideAPrunedVersionsRootJustBeforeDeleting(t *testing.
 	left := e.keys(t, prefix)
 	assert.Contains(t, left, target, "nothing was deleted")
 	assert.Contains(t, left, manifest.UploadKey(prefix, v1.UploadID, manifest.ManifestFileNameGZ), "v1 is kept")
+}
+
+// TestPrune_PrunesAVersionWithAnUploadRootRightInItsRoot pins the #2943
+// review for an upload root C right in v1's, at <v1's root>uploads/<C>/: its
+// prefix is v1's root, so each object prune deletes of v1's was taken as one
+// beside C's root, where a direct upload before v0.31.0 stored its files,
+// and the prune was refused. Only what is in C's root touches it: v1 is
+// pruned, and C's objects, which no version names, stay. A v1 that names one
+// of them is refused, and only that one is counted.
+func TestPrune_PrunesAVersionWithAnUploadRootRightInItsRoot(t *testing.T) {
+	for _, planted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "v1's own beside it", true: "v1 names an object in it"}[planted], func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "right2935"
+			v1, v2 := e.datasetOf2662(t, prefix)
+			root := prefix + "/uploads/" + v1.UploadID + "/uploads/20261227-c2935c2935c2935c2/"
+			e.putObject(t, root+manifest.ManifestFileNameGZ, "cargoship-test 2935 C's manifest")
+			e.putObject(t, root+"shard-0/chunk-0.tar.zst", "cargoship-test 2935 C's chunk")
+			if planted {
+				e.plantKey2662(t, prefix, v1, root+manifest.ManifestFileNameGZ)
+				refusal := e.refusedPrune2935(t, prefix, prefix, v2.DatasetID, root)
+				assert.Contains(t, refusal, ": 1 object(s) it would delete are in, or beside, 1 upload root(s)",
+					"only what v1 names in C's root counts, not v1's own beside it:\n%s", refusal)
+				return
+			}
+			stdout, stderr, err := e.pruneSplit(t, prefix, v2.DatasetID, 1)
+			t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+			require.NoError(t, err, "nothing prune deletes is in C's root")
+			assert.NotContains(t, stdout, "Nested uploads:", stdout)
+			_, err = manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, v1.UploadID)
+			assert.True(t, manifest.IsNotFound(err), "v1 is pruned: %v", err)
+			left := e.keys(t, prefix)
+			assert.Contains(t, left, root+manifest.ManifestFileNameGZ, "what no version names stays")
+			assert.Contains(t, left, root+"shard-0/chunk-0.tar.zst", "what no version names stays")
+		})
+	}
+}
+
+// TestPrune_ListsNoMultipartUploadForANestedRoot pins the #2943 review:
+// prune listed the multipart uploads of the pruned versions' roots to find a
+// nested root, so a role without s3:ListBucketMultipartUploads had prune,
+// and its dry run, refused, though prune aborts none. It lists none: a
+// multipart upload alone in a root inside v1's marks no object prune
+// deletes, as a part is no object, and the prune leaves it open.
+func TestPrune_ListsNoMultipartUploadForANestedRoot(t *testing.T) {
+	for _, args := range [][]string{{"--dry-run"}, nil} {
+		t.Run(map[bool]string{true: "a dry run", false: "a prune"}[len(args) > 0], func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "mpu2935"
+			v1, v2 := e.datasetOf2662(t, prefix)
+			key := prefix + "/uploads/" + v1.UploadID + "/inner/uploads/20261227-c2935c2935c2935c2/shard-0/chunk-0.tar.zst"
+			e.openMultipart(t, key)
+			var asked atomic.Int32
+			raceProxy(t, &raceStep{every: true, status: http.StatusForbidden, match: func(r *http.Request) bool {
+				if r.Method == http.MethodGet && r.URL.Query().Has("uploads") {
+					asked.Add(1)
+					return true
+				}
+				return false
+			}})
+
+			stdout, stderr, err := e.pruneSplit(t, prefix, v2.DatasetID, 1, args...)
+			t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+			require.NoError(t, err, "a prune needs no s3:ListBucketMultipartUploads")
+			assert.Zero(t, asked.Load(), "prune lists no multipart upload")
+			assert.NotContains(t, stdout, "Nested uploads:", stdout)
+			assert.Contains(t, e.openMultipartKeys(t, prefix), key, "prune aborts none")
+		})
+	}
+}
+
+// TestPrune_DryRunSaysWhenItCantLookInsideAPrunedVersionsRoot pins the
+// #2943 review: a dry run whose listing of a pruned version's root fails
+// says so and goes on, exit 0, as it says that listing's failure for what a
+// balance stored there (#1981); the prune refuses, as it can't tell whether
+// an upload is stored inside, and changes nothing.
+func TestPrune_DryRunSaysWhenItCantLookInsideAPrunedVersionsRoot(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "unlisted2935"
+	v1, v2 := e.datasetOf2662(t, prefix)
+	raceProxy(t, &raceStep{every: true, status: http.StatusForbidden, match: isListOf(prefix + "/uploads/" + v1.UploadID + "/")})
+	before := e.keys(t, prefix)
+
+	stdout, stderr, err := e.pruneSplit(t, prefix, v2.DatasetID, 1, "--dry-run")
+	t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+	require.NoError(t, err, "a dry run says it, and goes on")
+	assert.Contains(t, stderr, "Unable to look for an upload stored inside the roots of the versions it removes", stderr)
+	assert.Contains(t, stderr, "The prune refuses unless it can, or --"+allowNestedUploadsFlag, stderr)
+
+	stdout, stderr, err = e.pruneSplit(t, prefix, v2.DatasetID, 1)
+	t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+	require.Error(t, err, "the prune can't tell, so it refuses")
+	assert.ErrorContains(t, err, "refusing to prune dataset "+v2.DatasetID+", so nothing was changed: unable to look for "+
+		"an upload stored inside the roots of the versions it removes")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is changed")
 }

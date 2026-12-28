@@ -6,6 +6,8 @@ import (
 	"io"
 	"slices"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -22,12 +24,16 @@ type prunedNested struct {
 
 // lookForPrunedNested looks for what deletionKeys, what a prune of dataset
 // datasetID under prefix in bucket by plan deletes, touch of the upload roots
-// nested in the pruned versions' roots, as nestedUploads.look does: it lists
-// each of those roots an object it deletes is in, and their multipart
-// uploads. A listing that fails refuses the prune, unless allow
-// (--allow-nested-uploads), with which it is said on errW.
-func lookForPrunedNested(ctx context.Context, errW io.Writer, client nestedListAPI, bucket, prefix, datasetID string,
-	plan *manifest.PrunePlan, deletionKeys []string, allow bool) (*prunedNested, error) {
+// nested in the pruned versions' roots, as nestedUploads.lookObjects does:
+// it lists each of those roots an object it deletes is in. Not their
+// multipart uploads: prune aborts none, and one marks no root that holds an
+// object prune deletes of another upload's (lookMultiparts), so prune needs
+// no s3:ListBucketMultipartUploads for it. A listing that fails refuses the
+// prune, unless allow (--allow-nested-uploads), with which it is said on
+// errW; a dry run (dryRun) says it there, as it says a failed listing of a
+// pruned version's root, and goes on.
+func lookForPrunedNested(ctx context.Context, errW io.Writer, client s3.ListObjectsV2APIClient, bucket, prefix,
+	datasetID string, plan *manifest.PrunePlan, deletionKeys []string, allow, dryRun bool) (*prunedNested, error) {
 	p := &prunedNested{nestedUploads: newNestedUploads(prefix, deletionKeys, prunedOwnRoots(prefix, plan)), bucket: bucket,
 		datasetID: datasetID, names: map[string]bool{}, allow: allow}
 	for _, m := range slices.Concat(plan.Prune, plan.Keep) {
@@ -35,24 +41,31 @@ func lookForPrunedNested(ctx context.Context, errW io.Writer, client nestedListA
 			namedKeysOf(m, prefix, func(k string) { p.names[k] = true })
 		}
 	}
-	if err := p.look(ctx, client, bucket, deletionKeys, nil, nestedSeen{}, false); err != nil {
-		if !allow {
+	if err := p.lookObjects(ctx, client, bucket, deletionKeys, nestedSeen{}, false); err != nil {
+		switch {
+		case allow:
+			_, _ = fmt.Fprintf(errW, "⚠️  Unable to look for an upload stored inside the roots of the versions it "+
+				"removes, which --%s prunes with them: %v\n", allowNestedUploadsFlag, err)
+		case dryRun:
+			_, _ = fmt.Fprintf(errW, "⚠️  Unable to look for an upload stored inside the roots of the versions it "+
+				"removes (%s): %v. The prune refuses unless it can, or --%s\n", nestedUploadsIssue, err,
+				allowNestedUploadsFlag)
+		default:
 			return nil, fmt.Errorf("refusing to prune dataset %s, so nothing was changed: unable to look for an upload stored "+
 				"inside the roots of the versions it removes (%s): %w (--%s prunes without looking)", datasetID,
 				nestedUploadsIssue, err, allowNestedUploadsFlag)
 		}
-		_, _ = fmt.Fprintf(errW, "⚠️  Unable to look for an upload stored inside the roots of the versions it removes, "+
-			"which --%s prunes with them: %v\n", allowNestedUploadsFlag, err)
 	}
 	p.touched = p.touching(deletionKeys)
 	return p, nil
 }
 
 // lookAgain looks again, just before the deletes of deletionKeys, in each
-// nested root one of them is in, and at the multipart uploads of the roots
-// they are in, as nestedUploads.look does with again.
-func (p *prunedNested) lookAgain(ctx context.Context, errW io.Writer, client nestedListAPI, deletionKeys []string) error {
-	if err := p.look(ctx, client, p.bucket, deletionKeys, nil, nestedSeen{}, true); err != nil {
+// nested root one of them is in, as nestedUploads.lookObjects does with
+// again.
+func (p *prunedNested) lookAgain(ctx context.Context, errW io.Writer, client s3.ListObjectsV2APIClient,
+	deletionKeys []string) error {
+	if err := p.lookObjects(ctx, client, p.bucket, deletionKeys, nestedSeen{}, true); err != nil {
 		if !p.allow {
 			return fmt.Errorf("refusing to prune dataset %s, so nothing was deleted (the compacted versions are valid): "+
 				"unable to look again for an upload stored inside the roots of the versions it removes (%s): %w (--%s "+
