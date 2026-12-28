@@ -13,9 +13,14 @@ import (
 // TestModeReason_SaysToCheckTheFileFirst pins #2898: the skip warning said
 // to run chmod o-w (or g-w) to have a ./.cargoship.yaml read, or to move its
 // settings, without first saying to check them, though anyone who could
-// write to the file may have changed its bucket, endpoint, KMS key and
-// security.* settings, as docs/start/upgrading.md says. Each reason now says
-// to check them before what it says to run.
+// write to the file may have changed its settings, as docs/start/upgrading.md
+// says. Each reason now says to check them before what it says to run, and
+// names those the commands read that choose where they send data, how they
+// encrypt it, the program an upload runs and the budgets: the AWS profile and
+// region, storage.kms_key_id, security.*, magika.binary_path and
+// cost_control.*, as docs/guides/config/files.md lists them. It named the
+// bucket and the endpoint, which no command reads, and none of the rest but
+// the KMS key and security.* (#2898 review, after #2912).
 func TestModeReason_SaysToCheckTheFileFirst(t *testing.T) {
 	const uid, upg, staff = 1000, 1000, 20
 	own := identity{uid: uid, gid: upg, privateGroup: func(u, g int) string {
@@ -40,7 +45,8 @@ func TestModeReason_SaysToCheckTheFileFirst(t *testing.T) {
 			why := modeReason(".cargoship.yaml", tc.perm, tc.owner, tc.group, own)
 			check := strings.Index(why, "check")
 			then := strings.Index(why, tc.then)
-			assert.Contains(t, why, "bucket, endpoint, KMS key and security.* settings", why)
+			assert.Contains(t, why, "AWS profile and region, storage.kms_key_id, security.*, magika.binary_path and "+
+				"cost_control.* settings", why)
 			assert.True(t, check >= 0 && then > check, "the check comes before %q: %s", tc.then, why)
 		})
 	}

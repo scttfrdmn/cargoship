@@ -557,8 +557,13 @@ func unopenedReason(p string, link os.FileInfo, openErr error) string {
 // checkedSettings are the settings of a skipped config file that the skip
 // warning says to check before the file is made private, or its settings
 // moved (#2898): anyone who could write to it may have changed them, and
-// they choose where the commands send data and how they encrypt it.
-const checkedSettings = "its bucket, endpoint, KMS key and security.* settings"
+// they choose the AWS account and region the commands use, how they encrypt
+// data, the program an upload runs and the budgets, as
+// docs/guides/config/files.md lists them. They named the bucket and the
+// endpoint, which no command reads, and missed all of those but the KMS key
+// and security.* (#2898 review, after #2912).
+const checkedSettings = "its AWS profile and region, storage.kms_key_id, security.*, magika.binary_path and " +
+	"cost_control.* settings"
 
 // ownerCheck ends the reason the search skips a config file someone else
 // owns (#2898).

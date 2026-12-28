@@ -15,6 +15,6 @@ import (
 func TestOwnerAdvice_SaysToCheckTheFileFirst(t *testing.T) {
 	why := ownerAdvice(`owned by BUILTIN\Users, not by you (DESKTOP\alice)`)
 	check, move := strings.Index(why, "check"), strings.Index(why, "move its settings to ~/.cargoship.yaml")
-	assert.Contains(t, why, "bucket, endpoint, KMS key and security.* settings")
+	assert.Contains(t, why, "AWS profile and region, storage.kms_key_id, security.*, magika.binary_path and cost_control.* settings")
 	assert.True(t, check >= 0 && move > check, why)
 }
