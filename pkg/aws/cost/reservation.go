@@ -692,8 +692,10 @@ type HoldRequest struct {
 // as CheckWindowBudgets checks it, with no hold. With no cost budget to
 // check there is no hold either. Reservations that can't be read or
 // written refuse, as a *BudgetUnenforceableError, as a ledger that can't be
-// used does; so does a live reservation that can't be counted at all.
-func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) ([]*BudgetHold, error) {
+// used does; so does a live reservation that can't be counted at all. A
+// gate that refuses or gives up after a write of its that may have landed
+// ends what that write held (endLanded).
+func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds []*BudgetHold, err error) {
 	var loads [][]NewUpload
 	for _, q := range reqs {
 		loads = append(loads, q.Loads...)
@@ -719,10 +721,20 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) ([]*Budg
 		fresh[i] = budgetReservation{ID: newReservationID(), Holder: m.holderID(), Project: projectID, UploadID: q.UploadID,
 			Series: q.Series, Host: host, Loads: reserved}
 	}
+	// #2880 review, round 11: the reservations of the writes that failed
+	// but may have landed, as one whose answer was lost, its retry answered
+	// as a conflict: should the gate then refuse or give up, they are ended.
+	var landed []budgetReservation
+	defer func() {
+		if err != nil && len(landed) > 0 {
+			m.endLanded(rs, ctx, landed)
+		}
+	}()
 	for attempt := 0; ; attempt++ {
 		// #2880 review, round 7: each attempt's from fresh, so what one
 		// took of a reservation it replaced isn't kept by the next, whose
-		// read may not have it.
+		// read may not have it. One that landed is in that read, as mine,
+		// and is replaced, its marks taken in, as any of mine is.
 		mines := slices.Clone(fresh)
 		r, err := rs.loadReservations(ctx)
 		if err != nil {
@@ -790,10 +802,33 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) ([]*Budg
 			}
 			return newHoldGroup(rs, ctx, m.storeNow, m.logger.Warn, reservationRenewEvery, mines, notes, &m.storing), nil
 		}
+		if !deniedWrite(err) {
+			for _, mine := range mines {
+				landed = takeIn(landed, mine)
+			}
+		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
 			return nil, &BudgetUnenforceableError{Err: fmt.Errorf("write the budget gate's reservation: %w", err)}
 		}
 		waitReservation(ctx, attempt)
+	}
+}
+
+// endLanded ends landed, the reservations of a gate's writes that failed
+// but may have landed (#2880 review, round 11), the gate having refused or
+// given up after them: S3 answers the SDK's retry of a PUT that landed, its
+// answer lost, with 412. Each is ended as the hold of a run that stored
+// nothing of its own is (BudgetHold.End): one holding data a run of its
+// upload stored, which it took in from a left reservation it replaced, and
+// whose write may have removed that one, is left, so the data stays
+// counted, erring high; the rest are released. One that can't be ended is
+// warned of, and lapses as the store holds it.
+func (m *Manager) endLanded(rs reservationStore, ctx context.Context, landed []budgetReservation) {
+	for _, h := range newHoldGroup(rs, ctx, m.storeNow, m.logger.Warn, reservationRenewEvery, landed, nil, &m.storing) {
+		if _, err := h.End(); err != nil {
+			m.logger.Warn("budget gate: a reservation its failed write may have made couldn't be ended; it lapses as the store holds it",
+				"reservation", h.ID(), "error", err)
+		}
 	}
 }
 
@@ -1474,6 +1509,11 @@ func (h *BudgetHold) leave() error {
 		h.g.mu.Lock()
 		defer h.g.mu.Unlock()
 		left = h.res
+		// #2880 review, round 11: with what a write of h's that landed,
+		// its answer lost, holds that h doesn't (renew).
+		if i := slices.IndexFunc(rs, func(r budgetReservation) bool { return r.ID == id }); i >= 0 {
+			left = left.inheriting(rs[i])
+		}
 		left.Left, left.Expires = now, now.Add(LeftReservationTTL)
 		left.Stored = earliest(left.Stored, left.Made)
 		return append(slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id }), left)
@@ -1502,13 +1542,19 @@ func (h *BudgetHold) leave() error {
 // and what they take in from a left one once the write may have landed
 // (#2880 review, round 10): one the store refused leaves it there, counting
 // what it holds, and the hold as it was.
+//
+// #2880 review, round 11: and what an attempt took in stays taken in, for
+// the attempts after it and for the holds, as that attempt's write may
+// have landed though it failed. So does what the store's copy of a hold's
+// own reservation holds that the hold doesn't: only the hold writes its
+// id, so that copy is a write of its that landed, whose answer was lost.
 func (g *holdGroup) renew() error {
 	var renewed map[*BudgetHold]time.Time
-	var taken map[*BudgetHold][]budgetReservation
+	taken := map[*BudgetHold][]budgetReservation{}
 	return g.rewrite(func(rs []budgetReservation, now time.Time) []budgetReservation {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		renewed, taken = map[*BudgetHold]time.Time{}, map[*BudgetHold][]budgetReservation{}
+		renewed = map[*BudgetHold]time.Time{}
 		for _, h := range g.holds {
 			if h.ended {
 				continue
@@ -1516,17 +1562,22 @@ func (g *holdGroup) renew() error {
 			id, upload, res := h.id, h.res.UploadID, h.res
 			rs = slices.DeleteFunc(rs, func(r budgetReservation) bool {
 				if r.ID == id {
+					if !res.inheriting(r).sameMarks(res) {
+						taken[h] = takeIn(taken[h], r)
+					}
 					return true
 				}
 				if upload == "" || r.UploadID != upload || r.Left.IsZero() {
 					return false
 				}
 				if t := r.storedFrom(); !t.IsZero() && h.state != holdSettled {
-					res = res.inheriting(r)
-					taken[h] = append(taken[h], r)
+					taken[h] = takeIn(taken[h], r)
 				}
 				return true
 			})
+			for _, r := range taken[h] {
+				res = res.inheriting(r)
+			}
 			res.Expires = now.Add(ReservationTTL)
 			renewed[h] = res.Expires
 			rs = append(rs, res)
@@ -1540,16 +1591,35 @@ func (g *holdGroup) renew() error {
 				h.res.Expires = t
 			}
 		}
-		for h, left := range taken {
-			for _, r := range left {
+		for h, in := range taken {
+			for _, r := range in {
 				h.res = h.res.inheriting(r)
 			}
-			if h.state != holdSettled {
+			if !h.res.Stored.IsZero() && h.state != holdSettled {
 				h.state = holdStoring
 				g.storing.add(h.id)
 			}
 		}
 	})
+}
+
+// takeIn is in with r, by its id: one already in it takes what r holds
+// too.
+func takeIn(in []budgetReservation, r budgetReservation) []budgetReservation {
+	for i := range in {
+		if in[i].ID == r.ID {
+			in[i] = in[i].inheriting(r)
+			return in
+		}
+	}
+	return append(in, r)
+}
+
+// sameMarks reports whether r and other hold the same of what inheriting
+// takes in: when data began to be stored, and how the run ended.
+func (r budgetReservation) sameMarks(other budgetReservation) bool {
+	return r.Stored.Equal(other.Stored) && r.Completed.Equal(other.Completed) && r.Location == other.Location &&
+		r.NoResume == other.NoResume && r.Refused == other.Refused
 }
 
 // callContext is a context for one of g's reads or writes: g's, without its
@@ -1566,18 +1636,28 @@ func (g *holdGroup) callContext() (context.Context, context.CancelFunc) {
 // Every reservation with doesn't change is written back as it was read.
 // Once the store holds what with made, wrote, when not nil, tells g's
 // holds, with landed true, before another of g's writes begins
-// (holdGroup.writing); and so it does, with landed false, of a write that
-// failed but may have landed (#2880 review, round 10), one the store didn't
-// refuse (refusedWrite).
+// (holdGroup.writing); and so it does, with landed false, once a write
+// that failed may have landed (#2880 review, round 10): any that the store
+// didn't deny (deniedWrite), a conflict too (round 11), as S3 answers the
+// SDK's retry of a PUT that landed, its answer lost, with 412. The rewrite
+// then ends with landed false however it ends, as a read that fails after
+// such a write does.
 func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []budgetReservation, wrote func(landed bool)) error {
 	g.writing.Lock()
 	defer g.writing.Unlock()
 	ctx, cancel := g.callContext()
 	defer cancel()
+	mayHave := false // a write of an attempt that failed may have landed
+	failed := func(err error) error {
+		if wrote != nil && mayHave {
+			wrote(false)
+		}
+		return err
+	}
 	for attempt := 0; ; attempt++ {
 		r, err := g.store.loadReservations(ctx)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", g.store.where(), err)
+			return failed(fmt.Errorf("read %s: %w", g.store.where(), err))
 		}
 		now := r.now
 		if now.IsZero() {
@@ -1594,6 +1674,7 @@ func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []b
 		})
 		if !held { // else nothing to write: the store holds it
 			err = g.store.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)
+			mayHave = mayHave || (err != nil && !deniedWrite(err))
 		}
 		if err == nil {
 			if wrote != nil {
@@ -1602,22 +1683,19 @@ func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []b
 			return nil
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
-			if wrote != nil && !refusedWrite(err) {
-				wrote(false)
-			}
-			return fmt.Errorf("write %s: %w", g.store.where(), err)
+			return failed(fmt.Errorf("write %s: %w", g.store.where(), err))
 		}
 		waitReservation(ctx, attempt)
 	}
 }
 
-// refusedWrite reports whether err, a write of the reservations', is the
-// store refusing it, so that nothing of it was written (#2880 review, round
-// 10): a conflict (ErrBudgetStoreConflict), or a denial
-// (errAccrualAccessDenied). Any other failure may have landed, as one whose
-// answer was lost.
-func refusedWrite(err error) bool {
-	return errors.Is(err, ErrBudgetStoreConflict) || errors.Is(err, errAccrualAccessDenied)
+// deniedWrite reports whether err, a write of the reservations', is the
+// store denying it (errAccrualAccessDenied), so that nothing of it was
+// written (#2880 review, round 10). Any other failure may have landed, as
+// one whose answer was lost: a conflict too (round 11), which S3 answers
+// the SDK's retry of a PUT that landed with.
+func deniedWrite(err error) bool {
+	return errors.Is(err, errAccrualAccessDenied)
 }
 
 // lockAfterWrites locks h's group once no write of it is in flight
