@@ -1149,6 +1149,10 @@ type holdGroup struct {
 	logger func(msg string, args ...any)
 	// renewEvery is how often it renews; a test's may be shorter.
 	renewEvery time.Duration
+	// settling, when not nil, runs as a hold's settle has decided to write
+	// its reservation, holding writing, just before it writes: a test's
+	// runs the hold's End there (#2880 review, round 18). nil otherwise.
+	settling func()
 	// storing is its Manager's record of the holds that are storing.
 	storing *storingHolds
 	// writing orders g's writes (rewrite), each with what it tells g's
@@ -1156,7 +1160,8 @@ type holdGroup struct {
 	// Keep and Left are the store's, as g last wrote them, not what a write that
 	// failed would have made them. A hold's End and Unrecorded take it too
 	// (#2880 review, round 10), and its settle (round 17), so they see the
-	// state a write in flight leaves its hold in (renew).
+	// state a write in flight leaves its hold in (renew); and its Release
+	// (round 18). settle holds it through its own write (renewLocked).
 	writing sync.Mutex
 
 	mu      sync.Mutex
@@ -1593,25 +1598,38 @@ func (h *BudgetHold) Cleared() { h.settle(true) }
 // leaves h holding: a renewal begun while h was reserved takes in a left
 // reservation's stored data, and is written kept for it. It is called with
 // neither of the group's locks held.
+//
+// #2880 review, round 18: and it holds writing from that decision until
+// its write is done, and its outcome marked (unsettledInStore), so no End
+// or Release, which take writing first too, ends h between the two: one
+// that did was released, or failed to be, beside the store's kept copy,
+// and the renewal then skipped h, ended, so wrote nothing and failed
+// nothing.
 func (h *BudgetHold) settle(listed bool) {
 	if h == nil {
 		return
 	}
-	h.lockAfterWrites()
+	h.g.writing.Lock()
+	h.g.mu.Lock()
 	was := h.state
 	if !h.ended && (!listed || !h.unanswered) {
 		h.state = holdSettled
 	}
 	write := was != holdSettled && h.state == holdSettled &&
 		(was == holdStoring || !h.res.Stored.IsZero() || !h.res.Keep.IsZero())
-	h.unlockAfterWrites()
+	h.g.mu.Unlock()
 	if !write {
+		h.g.writing.Unlock()
 		return
 	}
-	err := h.g.renew()
+	if h.g.settling != nil {
+		h.g.settling()
+	}
+	err := h.g.renewLocked() // h isn't ended: End and Release wait for writing
 	h.g.mu.Lock()
 	h.unsettledInStore = err != nil
 	h.g.mu.Unlock()
+	h.g.writing.Unlock()
 	if err != nil && h.g.logger != nil {
 		h.g.logger("budget gate: this upload's reservation couldn't be marked as one a record counts; should its release fail "+
 			"too, other gates may count it until \"counted_until\"", "counted_until", h.CountedUntil().UTC().Format(time.RFC3339),
@@ -1680,10 +1698,10 @@ func (h *BudgetHold) Release() error {
 	if h == nil {
 		return nil
 	}
-	h.g.mu.Lock()
+	h.lockAfterWrites() // #2880 review, round 18: not while a settle writes
 	ended := h.ended
 	h.ended = true
-	h.g.mu.Unlock()
+	h.unlockAfterWrites()
 	if ended {
 		return nil
 	}
@@ -1775,9 +1793,18 @@ func (h *BudgetHold) leave() error {
 // own reservation holds that the hold doesn't: only the hold writes its
 // id, so that copy is a write of its that landed, whose answer was lost.
 func (g *holdGroup) renew() error {
+	g.writing.Lock()
+	defer g.writing.Unlock()
+	return g.renewLocked()
+}
+
+// renewLocked is renew, its caller holding g.writing (#2880 review, round
+// 18): settle, which writes a settled hold's reservation before an End or
+// Release can end it.
+func (g *holdGroup) renewLocked() error {
 	var renewed map[*BudgetHold]budgetReservation
 	taken := map[*BudgetHold][]budgetReservation{}
-	return g.rewrite(func(rs []budgetReservation, now time.Time) []budgetReservation {
+	return g.rewriteLocked(func(rs []budgetReservation, now time.Time) []budgetReservation {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		renewed = map[*BudgetHold]budgetReservation{}
@@ -1880,6 +1907,12 @@ func (g *holdGroup) callContext() (context.Context, context.CancelFunc) {
 func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []budgetReservation, wrote func(landed bool)) error {
 	g.writing.Lock()
 	defer g.writing.Unlock()
+	return g.rewriteLocked(with, wrote)
+}
+
+// rewriteLocked is rewrite, its caller holding g.writing (renewLocked).
+func (g *holdGroup) rewriteLocked(with func(rs []budgetReservation, now time.Time) []budgetReservation,
+	wrote func(landed bool)) error {
 	ctx, cancel := g.callContext()
 	defer cancel()
 	mayHave := false // a write of an attempt that failed may have landed
