@@ -33,7 +33,15 @@ func write(t *testing.T, ops fsync.Ops, path, data string, syncFile, renameFirst
 		t.Fatal(err)
 	}
 	if renameFirst {
+		// Windows won't rename an open file, so the file is renamed closed
+		// and synced through a handle opened at its new name.
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.Rename(f.Name(), path); err != nil {
+			t.Fatal(err)
+		}
+		if f, err = os.OpenFile(path, os.O_WRONLY, 0); err != nil { //nolint:gosec // the test's own temp dir
 			t.Fatal(err)
 		}
 	}
