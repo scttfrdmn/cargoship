@@ -3,6 +3,8 @@
 package cmd
 
 import (
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,7 +35,30 @@ func TestEditorArgs_SplitsAsWindowsDoes(t *testing.T) {
 	}
 
 	// A program named as a whole is run as that program, as before.
-	cmd, _, err := editorCommand("notepad", path)
+	cmd, _, err := editorCommand("notepad", path, exec.Command)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"notepad", path}, cmd.Args)
+}
+
+// TestConfigEdit_ASplitEditorNotFoundCreatesNoConfig pins #2892 review round
+// 6 on Windows: an editor with arguments is split into words, and
+// exec.Command looks the first up itself, keeping what went wrong in
+// cmd.Err, which only cmd.Run returned, after the example config was
+// created. So an editor not installed, or found only in the working
+// directory, left the unedited example for every later command to read.
+func TestConfigEdit_ASplitEditorNotFoundCreatesNoConfig(t *testing.T) {
+	isolatedHome(t)
+	target := filepath.Join(t.TempDir(), "cargoship.yaml")
+	t.Setenv("VISUAL", "")
+	t.Setenv("EDITOR", "cargoship-no-such-editor-2892 --wait")
+	prev := configFile
+	configFile = target
+	t.Cleanup(func() { configFile = prev })
+
+	var err error
+	out := captureStdout(t, func() { err = editConfig() })
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "editor not run")
+	assert.ErrorIs(t, err, exec.ErrNotFound)
+	assert.NoFileExists(t, target, "a refused editor left the example config:\n%s", out)
 }

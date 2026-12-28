@@ -889,7 +889,8 @@ func configEditor() string {
 //
 // #2892 review round 4: either form runs in editorEnv's environment, whose
 // PATH has only absolute entries; note is its note for stderr, or "".
-func editorCommand(editor, path string) (cmd *exec.Cmd, note string, err error) {
+// command makes the command: exec.Command (commandFunc).
+func editorCommand(editor, path string, command commandFunc) (cmd *exec.Cmd, note string, err error) {
 	name, args, shell := editor, []string{path}, false
 	_, err = exec.LookPath(editor)
 	switch {
@@ -903,14 +904,15 @@ func editorCommand(editor, path string) (cmd *exec.Cmd, note string, err error) 
 	if err != nil {
 		return nil, "", err
 	}
-	// The command is the user's own VISUAL or EDITOR, and the only argument
-	// CargoShip's own config path: the "taint" is the invoking user's
-	// environment, and they could run the editor directly anyway.
-	// #nosec G702,G204 -- launches the user's configured editor by design
-	cmd = exec.Command(name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches the user's configured editor by design
+	cmd = command(name, args...)
 	cmd.Env = env
 	return cmd, note, nil
 }
+
+// commandFunc makes the command that runs a program, as exec.Command does,
+// which config --edit runs the editor with; a test gives one whose lookup of
+// the program failed (cmd.Err, #2892 review round 6).
+type commandFunc func(name string, arg ...string) *exec.Cmd
 
 // cmdExeMeta are the characters cmd.exe reads as its own in a command line:
 // & | < > join or redirect commands, ^ escapes, % and ! expand variables, and
@@ -956,10 +958,10 @@ func fallbackEditors(goos string) []string {
 //
 // #2892: VISUAL, else EDITOR, as git, crontab and sudoedit read them, each a
 // command line (editorCommand). EDITOR was read first.
-func prepareEditor(goos, path string) (cmd *exec.Cmd, editor, note string, err error) {
+func prepareEditor(goos, path string, command commandFunc) (cmd *exec.Cmd, editor, note string, err error) {
 	editor = configEditor()
 	if editor != "" {
-		if cmd, note, err = editorCommand(editor, path); err != nil {
+		if cmd, note, err = editorCommand(editor, path, command); err != nil {
 			return nil, "", "", fmt.Errorf("editor not run: %w", err)
 		}
 	} else {
@@ -977,9 +979,16 @@ func prepareEditor(goos, path string) (cmd *exec.Cmd, editor, note string, err e
 		if env, note, err = editorEnv(editor, false); err != nil {
 			return nil, "", "", fmt.Errorf("editor not run: %w", err)
 		}
-		// #nosec G204 -- one of fallbackEditors, a fixed name found on PATH
-		cmd = exec.Command(editor, path) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- one of fallbackEditors, a fixed name found on PATH
+		cmd = command(editor, path)
 		cmd.Env = env
+	}
+	// #2892 review round 6: exec.Command looks a bare name up itself, and
+	// keeps what went wrong in cmd.Err, which only cmd.Run returned, after
+	// the example was created: on Windows, the first word of a split command
+	// line (code --wait) found only in the working directory (exec.ErrDot),
+	// or nowhere.
+	if cmd.Err != nil {
+		return nil, "", "", fmt.Errorf("editor not run: %w", cmd.Err)
 	}
 	if err := refuseBatchFileArg(goos, cmd.Path, path); err != nil {
 		return nil, "", "", fmt.Errorf("editor not run: %w", err)
@@ -987,10 +996,17 @@ func prepareEditor(goos, path string) (cmd *exec.Cmd, editor, note string, err e
 	return cmd, editor, note, nil
 }
 
-func editConfig() error { return editConfigOn(runtime.GOOS) }
+// editConfig opens the config file in use, or --file, in the editor, and
+// checks what it saved.
+//
+// The editor is the user's own VISUAL or EDITOR, or one of fallbackEditors
+// found on PATH, given CargoShip's own config path: the "taint" is the
+// invoking user's environment, and they could run the editor directly anyway.
+func editConfig() error { return editConfigOn(runtime.GOOS, exec.Command) }
 
-// editConfigOn is editConfig, run as on goos.
-func editConfigOn(goos string) error {
+// editConfigOn is editConfig, run as on goos, with command making the
+// editor's command (commandFunc).
+func editConfigOn(goos string, command commandFunc) error {
 	// #982: edit the config in use (or --file), not always ~/.cargoship.yaml,
 	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
 	// #2709 review round 8, 1: in place, as v0.54.0 edited it. A link in the
@@ -1004,7 +1020,7 @@ func editConfigOn(goos string) error {
 	var editor, envNote string
 	edit, err := config.StartConfigEditWith(configFile, config.GenerateExampleConfig(), func(path string) error {
 		var err error
-		cmd, editor, envNote, err = prepareEditor(goos, path)
+		cmd, editor, envNote, err = prepareEditor(goos, path, command)
 		return err
 	})
 	switch {

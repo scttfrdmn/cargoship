@@ -4,7 +4,9 @@ package cmd
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -68,11 +70,44 @@ func TestConfigEdit_ARefusedEditorCreatesNoConfig(t *testing.T) {
 		t.Cleanup(func() { configFile = prev })
 
 		out := captureStdout(t, func() {
-			err := editConfigOn("windows")
+			err := editConfigOn("windows", exec.Command)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "cmd.exe")
 		})
 		assert.NoFileExists(t, target, "a refused editor left the example config:\n%s", out)
 		assert.NotContains(t, out, "Creating new configuration file")
 	})
+
+	// #2892 review round 6: exec.Command looks a bare name up itself, and
+	// keeps what went wrong in cmd.Err, which only cmd.Run returned, after
+	// the example was created. On Windows the first word of a split command
+	// line (code --wait) is looked up so, found only in the working
+	// directory (exec.ErrDot) or nowhere; here a command whose lookup failed
+	// stands in for it.
+	for _, lookupErr := range []error{exec.ErrDot, exec.ErrNotFound} {
+		t.Run("an editor whose command's lookup failed: "+lookupErr.Error(), func(t *testing.T) {
+			isolatedHome(t)
+			target := filepath.Join(t.TempDir(), "cargoship.yaml")
+			editor := filepath.Join(wordSafeDir(t), "good-editor")
+			require.NoError(t, os.WriteFile(editor, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			t.Setenv("VISUAL", "")
+			t.Setenv("EDITOR", editor+" --wait")
+			prev := configFile
+			configFile = target
+			t.Cleanup(func() { configFile = prev })
+			lookupFailed := func(name string, arg ...string) *exec.Cmd {
+				c := exec.Command(name, arg...)
+				c.Err = &exec.Error{Name: name, Err: lookupErr}
+				return c
+			}
+
+			var err error
+			out := captureStdout(t, func() { err = editConfigOn(runtime.GOOS, lookupFailed) })
+			require.Error(t, err, out)
+			assert.Contains(t, err.Error(), "editor not run")
+			assert.ErrorIs(t, err, lookupErr)
+			assert.NoFileExists(t, target, "a refused editor left the example config:\n%s", out)
+			assert.NotContains(t, out, "Creating new configuration file")
+		})
+	}
 }
