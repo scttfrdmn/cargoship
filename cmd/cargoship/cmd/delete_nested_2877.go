@@ -55,11 +55,12 @@ import (
 //
 // A manifest that can't be read refuses the delete, unless --allow-unreadable
 // (refusal): what it names can't be told from the upload's own objects. The
-// objects in its root are kept all the same. An object named like a manifest
-// that the upload's manifest names, a file of its own such as a web app's
-// manifest.json, or a plain manifest.json, alone in its root, that doesn't
-// parse as one (notAManifest), refuses nothing, and names nothing; the
-// objects in its root are kept. A read a context's end stopped
+// objects in its root are kept all the same. A plain manifest.json, alone in
+// its root, that doesn't parse as one (notAManifest), such as a web app's,
+// refuses nothing, and names nothing; the objects in its root are kept. The
+// #2943 review, round 1, finding 1, for delete: so did any object named like
+// a manifest that the upload's manifest names, which a planted or rewritten
+// one may, so it refuses as any other now. A read a context's end stopped
 // (nestedReadFailed) is the delete's error. It is checked again just before
 // deleting: the upload's roots are listed again (the #2918 review, round 1,
 // finding 2), so a manifest stored inside them meanwhile is found, the
@@ -149,9 +150,8 @@ func judgeNested(ctx context.Context, client *s3.Client, kmsClient *kms.Client, 
 	for _, root := range slices.Sorted(maps.Keys(held)) {
 		m, prefix, err := readNestedManifest(ctx, client, kmsClient, bucket, root)
 		if err != nil {
-			// A file of this upload's own named like a manifest, such as a
-			// web app's manifest.json, in a directory named uploads, isn't
-			// one, nor is a plain manifest.json that doesn't parse as one:
+			// A plain manifest.json that doesn't parse as one, such as a web
+			// app's in a directory named uploads, isn't one:
 			// the objects in its root are kept, and it names nothing. The
 			// #2918 review, round 1, finding 1: only JSON that records no
 			// upload ID was, so a browser extension's manifest.json, whose
@@ -160,9 +160,11 @@ func judgeNested(ctx context.Context, client *s3.Client, kmsClient *kms.Client, 
 			// failure to parse one, a newer release's, a damaged gzip, a
 			// partial manifest's, refuses it, as a read refused does. Round
 			// 3, finding 1: and so does any failure but a context's end,
-			// which --allow-unreadable goes past.
+			// which --allow-unreadable goes past. The #2943 review, round
+			// 1, finding 1: whoever names the objects there, as a planted
+			// or rewritten manifest of this upload's may.
 			switch {
-			case manifestObjectsNamed(root, inRoot[root], n.isNamed), notAManifest(inRoot[root], err):
+			case notAManifest(inRoot[root], err):
 			case nestedReadFailed(err):
 				return nil, fmt.Errorf("unable to read the manifest stored in s3://%s/%s, an upload root inside this "+
 					"upload's, to tell what it names (https://github.com/scttfrdmn/cargoship/issues/2877): %w", bucket, root, err)
@@ -188,8 +190,8 @@ func judgeNested(ctx context.Context, client *s3.Client, kmsClient *kms.Client, 
 // each with the names of those objects, sorted: an upload's root
 // (manifest.UploadRootsOf of the object's own key), longer than one of own
 // and starting with it. The #2918 review, round 3, finding 4: those names
-// are what a root that can't be read is judged by (manifestObjectsNamed,
-// notAManifest), which scanned the whole listing again for each such root.
+// are what a root that can't be read is judged by (notAManifest), which
+// scanned the whole listing again for each such root.
 func heldNestedRoots(own []string, listed existingSet) map[string][]string {
 	held, isRoot := map[string][]string{}, map[string]bool{}
 	for k := range listed {
@@ -232,13 +234,6 @@ func nestedRootsOf(own []string, key string) []string {
 // starting with it (manifest.InUploadRootBelow).
 func insideOwn(own []string, root string) bool {
 	return slices.ContainsFunc(own, func(o string) bool { return len(root) > len(o) && strings.HasPrefix(root, o) })
-}
-
-// manifestObjectsNamed reports whether every object named like a manifest
-// directly in root, names (heldNestedRoots), is one of named: a file of the
-// upload deleted, which its manifest names.
-func manifestObjectsNamed(root string, names []string, named map[string]bool) bool {
-	return len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool { return !named[root+name] })
 }
 
 // notAManifest reports whether err, the failure to read the manifest stored in

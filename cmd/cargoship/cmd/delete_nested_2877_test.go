@@ -69,18 +69,6 @@ func TestHeldNestedRoots(t *testing.T) {
 	}, heldNestedRoots(own, listed), "each root with the names of the objects named like a manifest in it, sorted")
 }
 
-// TestManifestObjectsNamed pins the test of a root's objects named like a
-// manifest being files the deleted upload's manifest names.
-func TestManifestObjectsNamed(t *testing.T) {
-	const root = "p/uploads/A/files/site/uploads/pwa/"
-	names := []string{"manifest.json"}
-	assert.True(t, manifestObjectsNamed(root, names, map[string]bool{root + "manifest.json": true}))
-	assert.False(t, manifestObjectsNamed(root, names, map[string]bool{}), "an object no manifest names")
-	assert.False(t, manifestObjectsNamed(root, []string{"manifest.json", "manifest.json.gz"},
-		map[string]bool{root + "manifest.json": true}), "one of them no manifest names")
-	assert.False(t, manifestObjectsNamed("p/uploads/A/x/uploads/B/", nil, map[string]bool{}), "a root that holds none")
-}
-
 // TestNestedUploadsKeepOpen pins which stale multipart uploads in an upload
 // root inside its own delete leaves open (#2877), by the rule it keeps an
 // object there by (the #2918 review, round 2, finding 4): one in a root that

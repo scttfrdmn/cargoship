@@ -685,3 +685,46 @@ func TestDelete_RecordsNoneOfAnUploadStoredInsideItsRootAsItsOwn(t *testing.T) {
 		}
 	}
 }
+
+// TestDelete_RefusesOverAnUnreadableManifestItsManifestNames pins, for
+// delete, the #2943 review, round 1, finding 1: a manifest stored inside A's
+// root that delete couldn't read refused nothing when A's manifest named
+// every object named like a manifest in its root, as it names a web app's
+// manifest.json of its own. A planted or rewritten A that names B's
+// manifest.json.gz so switched the refusal off, and what B's manifest, which
+// S3 refused to read, names elsewhere under A's root was deleted. Only a
+// plain manifest.json alone in its root that doesn't parse refuses nothing
+// now, whoever names it.
+func TestDelete_RefusesOverAnUnreadableManifestItsManifestNames(t *testing.T) {
+	e := newUploadEmulator(t)
+	n := e.nest2877(t, "plant2918", true)
+	legacy, _ := e.nameLegacy2918(t, n)
+	ctx := context.Background()
+	a, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, n.prefix, n.a)
+	require.NoError(t, err)
+	target := n.bRoot() + manifest.ManifestFileNameGZ
+	rel, ok := strings.CutPrefix(target, n.prefix+"/")
+	require.True(t, ok)
+	a.Files = append(a.Files, manifest.FileEntry{Path: "planted.txt", Size: 1, S3Key: rel})
+	a.TotalFiles = int64(len(a.Files))
+	require.Equal(t, target, manifest.NewObjectKeys(a, n.prefix).Key(rel), "A names B's manifest")
+	require.NoError(t, a.UploadToS3(ctx, e.s3, true))
+	before := e.keys(t, n.prefix)
+	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Query().Has("list-type") || !strings.Contains(r.URL.Path, n.bRoot()+"manifest.") {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+			`<Message>cargoship-test 2918 denied</Message></Error>`))
+		return true
+	})
+
+	out, err := runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes")
+	require.Error(t, err, "a manifest A names switched off the refusal over it:\n%s", out)
+	assert.Equal(t, before, e.keys(t, n.prefix), "a refused delete deletes nothing:\n%s", out)
+	assert.Contains(t, e.keys(t, n.prefix), legacy, "what B's manifest names must stay:\n%s", out)
+	assert.Contains(t, err.Error(), n.bRoot(), "the refusal must name the root")
+	assert.Contains(t, err.Error(), "--allow-unreadable", "the refusal must name the way past it")
+}
