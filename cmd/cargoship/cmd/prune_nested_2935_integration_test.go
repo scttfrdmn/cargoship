@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"net/http"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -160,16 +162,7 @@ func TestPrune_RefusesWhenTheManifestOfAnUploadInsideAPrunedVersionsRootCantBeRe
 	target := namedDataKeys2614(n.b, n.bPrefix)[0]
 	e.plantKey2662(t, n.prefix, n.v1, target)
 	before := e.keys(t, n.prefix)
-	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Query().Has("list-type") || !strings.Contains(r.URL.Path, n.bRoot()+"manifest.") {
-			return false
-		}
-		w.Header().Set("Content-Type", "application/xml")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
-			`<Message>cargoship-test 2935 denied</Message></Error>`))
-		return true
-	})
+	denyManifest2935(t, n.bRoot())
 
 	for _, args := range [][]string{{"--dry-run"}, nil} {
 		stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, args...)
@@ -362,4 +355,157 @@ func TestPrune_KeepsWhatAChunkedVersionNamesInARootInsideItsOwnThatHoldsNoManife
 	require.NoError(t, err)
 	assert.Contains(t, e.keys(t, prefix), target, "the chunk in B's root, which holds no manifest yet, must stay")
 	assert.Contains(t, stdout, "s3://"+e.bucket+"/"+bPrefix+"/uploads/"+bs[0].UploadID+"/", "the plan names B's root")
+}
+
+// denyManifest2935 has S3 refuse every GET of an object named like a
+// manifest in root, for the rest of the test.
+func denyManifest2935(t *testing.T, root string) {
+	t.Helper()
+	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Query().Has("list-type") || !strings.Contains(r.URL.Path, root+"manifest.") {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+			`<Message>cargoship-test 2935 denied</Message></Error>`))
+		return true
+	})
+}
+
+// plantKeys2935 stores over v1's manifest one that names each of keys, one
+// in each of v1's files' entries, as plantKey2662 names one.
+func (e *uploadEmulator) plantKeys2935(t *testing.T, n nested2935, keys ...string) {
+	t.Helper()
+	planted := *n.v1
+	planted.Files = slices.Clone(n.v1.Files)
+	require.GreaterOrEqual(t, len(planted.Files), len(keys), "v1 has a file for each key")
+	for i, key := range keys {
+		rel, ok := strings.CutPrefix(key, n.prefix+"/")
+		require.True(t, ok, "%s is under %s", key, n.prefix)
+		planted.Files[i].S3Key = rel
+		require.Equal(t, key, manifest.NewObjectKeys(&planted, n.prefix).Key(rel), "the entry names %s", key)
+	}
+	body, err := planted.ToJSONCompressed()
+	require.NoError(t, err)
+	e.putObject(t, manifest.UploadKey(n.prefix, n.v1.UploadID, manifest.ManifestFileNameGZ), string(body))
+}
+
+// TestPrune_RefusesOverAnUnreadableManifestAPrunedVersionNames pins the #2943
+// review, round 1, finding 1: a manifest inside a pruned version's root that
+// prune couldn't read refused nothing when the pruned versions' manifests
+// named every object named like a manifest in its root, as they name a web
+// app's manifest.json of their own. A plant of v1 that names B's
+// manifest.json.gz so switched the refusal off, and what B's manifest, which
+// S3 refused to read, names elsewhere in v1's root was deleted. Only a plain
+// manifest.json alone in its root that doesn't parse refuses nothing now,
+// whoever names it.
+func TestPrune_RefusesOverAnUnreadableManifestAPrunedVersionNames(t *testing.T) {
+	e := newUploadEmulator(t)
+	n := e.nest2935(t, "plant2935", true)
+	named := e.nameLegacy2935(t, n)
+	e.plantKeys2935(t, n, named, n.bRoot()+manifest.ManifestFileNameGZ)
+	before := e.keys(t, n.prefix)
+	denyManifest2935(t, n.bRoot())
+
+	for _, args := range [][]string{{"--dry-run"}, nil} {
+		stdout, stderr, err := e.pruneSplit(t, n.prefix, n.v2.DatasetID, 1, args...)
+		t.Logf("%v stdout:\n%s\nstderr:\n%s", args, stdout, stderr)
+		require.Error(t, err, "%v: a plant naming B's manifest switched off the refusal over it", args)
+		assert.ErrorContains(t, err, "refusing to prune dataset "+n.v2.DatasetID+", so nothing was changed")
+		assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+n.bRoot())
+		assert.Equal(t, before, e.keys(t, n.prefix), "%v: a refused prune changes nothing", args)
+	}
+}
+
+// TestReadPrunedNestedManifest_ReadsARootAtItsOwnLocation pins, for prune,
+// the #2918 review, round 3, finding 2, and the #2943 review, round 1,
+// finding 2: the manifest in a root inside a pruned version's own was read by
+// its prefix, which a read normalizes, so one under a root with a leading
+// slash, or with the legacy "//uploads/", was read first where the other
+// spelling puts it; and a partial manifest's read wasn't checked to be inside
+// the pruned versions' roots at all. Each root is read at its own location
+// now, final or partial.
+func TestReadPrunedNestedManifest_ReadsARootAtItsOwnLocation(t *testing.T) {
+	const a, b = "20261227-a2935a2935a2935a", "20261227-b2935b2935b2935b"
+	normal := "r2935/uploads/" + a + "/inner/uploads/" + b + "/"
+	for _, partial := range []bool{false, true} {
+		for _, tc := range []struct{ name, root, prefix string }{
+			{name: "a rooted root", root: "/" + normal, prefix: "/r2935/uploads/" + a + "/inner"},
+			{name: "a root under the legacy //uploads/", root: "r2935/uploads/" + a + "/inner//uploads/" + b + "/",
+				prefix: "r2935/uploads/" + a + "/inner/"},
+		} {
+			name := tc.name
+			if partial {
+				name += ", partial"
+			}
+			t.Run(name, func(t *testing.T) {
+				e := newUploadEmulator(t)
+				put := func(root, prefix, file string) {
+					m := &manifest.Manifest{UploadID: b, Prefix: prefix, Bucket: e.bucket, Version: "2.0",
+						Files: []manifest.FileEntry{{Path: file, Size: 1, S3Key: root + "files/" + file}}, TotalFiles: 1}
+					body, err := m.ToJSONCompressed()
+					require.NoError(t, err)
+					object := manifest.ManifestFileNameGZ
+					if partial {
+						object = manifest.PartialManifestFileNameGZ
+					}
+					e.putObject(t, root+object, string(body))
+				}
+				put(normal, "r2935/uploads/"+a+"/inner", "the-other-spelling.txt")
+				put(tc.root, tc.prefix, "this-root.txt")
+
+				m, _, err := readPrunedNestedManifest(context.Background(), e.s3, nil, e.bucket, tc.root)
+				require.NoError(t, err)
+				require.Len(t, m.Files, 1)
+				assert.Equal(t, "this-root.txt", m.Files[0].Path, "the manifest read must be the one stored in %s", tc.root)
+			})
+		}
+	}
+}
+
+// TestPrune_RecordsNoneOfAnUploadStoredInsideAPrunedVersionsRootAsItsOwn
+// pins the #2943 review, round 1, finding 4: the budget store's record of the
+// prune listed v1's root before and after the deletion, and took the objects
+// of an upload B stored inside it, which prune keeps, for what v1 left, so
+// v1's entry stayed open on B's bytes. They are left out of both listings
+// now, and v1's entry closes whole.
+func TestPrune_RecordsNoneOfAnUploadStoredInsideAPrunedVersionsRootAsItsOwn(t *testing.T) {
+	e := newUploadEmulator(t)
+	deletionStore(t)
+	const prefix = "accrual2935"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2935 a v1\n", "b.txt": "cargoship-test 2935 b v1\n"})
+	require.NoError(t, e.sync(t, src, prefix, "--project", "p"))
+	touchFile(t, src, "a.txt", "cargoship-test 2935 a v2, longer\n", time.Now().Add(time.Minute))
+	touchFile(t, src, "b.txt", "cargoship-test 2935 b v2, longer\n", time.Now().Add(time.Minute))
+	require.NoError(t, e.sync(t, src, prefix, "--project", "p"))
+	vs := e.versions2662(t, prefix)
+	require.Len(t, vs, 2)
+	v1, v2 := vs[0], vs[1]
+	require.True(t, v1.IsDirectUpload())
+	// B is stored by another machine, whose budget store this one's doesn't
+	// share: this store has no entry of B's.
+	bPrefix := prefix + "/uploads/" + v1.UploadID + "/inner"
+	store := os.Getenv("CARGOSHIP_BUDGET_STORE")
+	useBudgetStore(t)
+	out, err := e.upload(t, writeSourceTree(t, map[string]string{"b.txt": strings.Repeat("b", 16<<10)}), bPrefix,
+		"--direct-upload")
+	require.NoError(t, err, out)
+	t.Setenv("CARGOSHIP_BUDGET_STORE", store)
+	bKeys := e.keys(t, bPrefix)
+	require.NotEmpty(t, bKeys)
+
+	stdout, stderr, err := e.pruneSplit(t, prefix, v2.DatasetID, 1)
+	t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+	require.NoError(t, err)
+	for _, k := range bKeys {
+		require.Contains(t, e.keys(t, bPrefix), k, "B is kept")
+	}
+	assert.Empty(t, openEntriesOf(t, v1.UploadID), "v1's entry must close whole: nothing of v1's is left, B's objects are B's")
+	closes := closesOf(t, v1.UploadID)[cargoconfig.StorageClassStandard]
+	if assert.NotEmpty(t, closes, "v1's entry is closed") {
+		c := closes[len(closes)-1]
+		assert.Zero(t, c.RemainingObjects, "B's objects aren't what v1 left")
+		assert.True(t, c.Whole)
+	}
 }

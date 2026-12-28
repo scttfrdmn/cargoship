@@ -52,15 +52,16 @@ import (
 // manifest that can't be read refuses the prune (refusal), whether S3, KMS
 // or the network refuses its read, a newer release wrote it, or it doesn't
 // parse, and no flag goes past it, as prune is refused over any manifest
-// under the prefix it can't read (#919). An object named like a manifest
-// that a pruned version names, a file of its own such as a web app's
-// manifest.json, or a plain manifest.json alone in its root that doesn't
-// parse as one (prunedNotAManifest), refuses nothing and names nothing; the
-// objects in its root are kept. A manifest there that records another
-// upload's ID, as a copy's does, is read re-rooted at its root's
+// under the prefix it can't read (#919). A plain manifest.json alone in its
+// root that doesn't parse as one (prunedNotAManifest), such as a web app's,
+// refuses nothing and names nothing; the objects in its root are kept. A
+// manifest there that records another upload's ID, as a copy's does, is read
+// re-rooted at its root's, and each is read at its own root
 // (readPrunedNestedManifest). Round 2, findings 1 and 2: a manifest prune
 // couldn't parse, and one a copy recorded another ID in, were taken for no
-// manifest, and what they name deleted.
+// manifest, and what they name deleted. The #2943 review, round 1, finding
+// 1: so was one whose every object named like a manifest a pruned version
+// names, which a plant of it may: it refuses as any other now.
 //
 // This is, for prune, what nestedUploads is for delete (#2918), copied under
 // names of its own while both are open: fold the two once both have landed.
@@ -101,16 +102,7 @@ type prunedNestedUnreadable struct {
 // in an upload root inside those roots; an error when their listing fails.
 func judgePrunedNested(ctx context.Context, client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
 	plan *manifest.PrunePlan) (*prunedNested, error) {
-	var own []string
-	names, byChunked := map[string]bool{}, map[string]bool{}
-	for _, m := range plan.Prune {
-		own = append(own, uploadRoots(prefix, m.UploadID)...)
-		chunked := !m.IsDirectUpload()
-		namedKeysOf(m, m.Prefix, func(k string) {
-			names[k] = true
-			byChunked[k] = byChunked[k] || chunked
-		})
-	}
+	own := prunedOwnRoots(prefix, plan)
 	manifests := map[string]bool{}
 	for _, k := range prunedManifestKeys(prefix, plan) {
 		manifests[k] = true
@@ -127,6 +119,7 @@ func judgePrunedNested(ctx context.Context, client *s3.Client, kmsClient *kms.Cl
 	if !nested {
 		return nil, nil
 	}
+	byChunked := prunedChunkedKeys(prefix, plan) // the #2943 review, round 1, finding 3
 	objects, err := listObjectsUnder(ctx, client, bucket, own)
 	if err != nil {
 		return nil, err
@@ -145,22 +138,23 @@ func judgePrunedNested(ctx context.Context, client *s3.Client, kmsClient *kms.Cl
 		if len(roots) == 0 {
 			continue
 		}
-		if i := slices.IndexFunc(roots, func(r string) bool { return held[r] }); i >= 0 {
+		if i := slices.IndexFunc(roots, func(r string) bool { _, ok := held[r]; return ok }); i >= 0 {
 			n.held[k] = roots[i]
 			continue
 		}
-		if !names[k] || byChunked[k] { // round 2, finding 3
+		if byChunked[k] { // round 2, finding 3
 			n.unheld[k] = roots[0]
 		}
 	}
 	for _, root := range slices.Sorted(maps.Keys(held)) {
-		m, readPrefix, err := readPrunedNestedManifest(ctx, client, kmsClient, bucket, own, root)
+		m, readPrefix, err := readPrunedNestedManifest(ctx, client, kmsClient, bucket, root)
 		if err != nil {
 			// Round 2, finding 1: any failure but a plain manifest.json's
 			// that doesn't parse refuses the prune; no flag goes past it,
 			// so a failure delete would stop on (nestedReadFailed) refuses
-			// it too.
-			if !prunedManifestObjectsNamed(root, listed, names) && !prunedNotAManifest(root, listed, err) {
+			// it too. The #2943 review, round 1, finding 1: whoever names
+			// the objects there, as a plant of a pruned version may.
+			if !prunedNotAManifest(held[root], err) {
 				n.unreadable = append(n.unreadable, prunedNestedUnreadable{root: root, err: err})
 			}
 			continue
@@ -182,24 +176,67 @@ func judgePrunedNested(ctx context.Context, client *s3.Client, kmsClient *kms.Cl
 	return n, nil
 }
 
-// prunedHeldNestedRoots returns, as a set, the upload roots inside own that
-// hold an object named like an upload's manifest directly in them, of those
-// listed holds: an upload's root (manifest.UploadRootsOf of the object's own
-// key), longer than one of own and starting with it.
-func prunedHeldNestedRoots(own []string, listed map[string]bool) map[string]bool {
-	held := map[string]bool{}
+// prunedOwnRoots returns the roots of the versions a prune of plan, read
+// under prefix, removes (uploadRoots).
+func prunedOwnRoots(prefix string, plan *manifest.PrunePlan) []string {
+	var own []string
+	for _, m := range plan.Prune {
+		own = append(own, uploadRoots(prefix, m.UploadID)...)
+	}
+	return own
+}
+
+// prunedChunkedKeys returns, as a set, the keys a prune of plan, read under
+// prefix, deletes for a version that isn't a direct upload: those
+// pruneDeletionKeys returns for a prune of that version alone. The #2943
+// review, round 1, finding 3: they were the keys its manifest names
+// (namedKeysOf), which needn't be the set pruneDeletionKeys builds, with its
+// legacy twins (prunedLegacyTwin) and prior keys (PrunablePriorKeys).
+func prunedChunkedKeys(prefix string, plan *manifest.PrunePlan) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range plan.Prune {
+		if m.IsDirectUpload() {
+			continue
+		}
+		one := *plan
+		one.Prune = []*manifest.Manifest{m}
+		for _, k := range pruneDeletionKeys(prefix, &one) {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// prunedHeldNestedRoots returns the upload roots inside own that hold an
+// object named like an upload's manifest directly in them, of those listed
+// holds, each with the names of those objects, sorted: an upload's root
+// (manifest.UploadRootsOf of the object's own key), longer than one of own
+// and starting with it. The #2918 review, round 3, finding 4, for prune:
+// those names are what a root that can't be read is judged by
+// (prunedNotAManifest), which scanned the whole listing again for each such
+// root. It is delete's heldNestedRoots, copied.
+func prunedHeldNestedRoots(own []string, listed map[string]bool) map[string][]string {
+	held, isRoot := map[string][]string{}, map[string]bool{}
 	for k := range listed {
 		i := strings.LastIndex(k, "/")
 		if i < 0 {
 			continue
 		}
 		dir, name := k[:i+1], k[i+1:]
-		if !manifest.IsManifestObjectName(name) || held[dir] || !prunedInsideOwn(own, dir) {
+		if !manifest.IsManifestObjectName(name) {
 			continue
 		}
-		if slices.Contains(manifest.UploadRootsOf(k), dir) {
-			held[dir] = true
+		root, seen := isRoot[dir]
+		if !seen { // the roots of every key in dir are dir's, as none's name is uploads
+			root = prunedInsideOwn(own, dir) && slices.Contains(manifest.UploadRootsOf(k), dir)
+			isRoot[dir] = root
 		}
+		if root {
+			held[dir] = append(held[dir], name)
+		}
+	}
+	for _, names := range held {
+		slices.Sort(names)
 	}
 	return held
 }
@@ -223,47 +260,19 @@ func prunedInsideOwn(own []string, root string) bool {
 	return slices.ContainsFunc(own, func(o string) bool { return len(root) > len(o) && strings.HasPrefix(root, o) })
 }
 
-// prunedManifestObjectsNamed reports whether every object named like a
-// manifest directly in root, of those listed holds, is one of named: a file of
-// a pruned version's, which its manifest names.
-func prunedManifestObjectsNamed(root string, listed, named map[string]bool) bool {
-	found := false
-	for k := range listed {
-		name, ok := strings.CutPrefix(k, root)
-		if !ok || strings.Contains(name, "/") || !manifest.IsManifestObjectName(name) {
-			continue
-		}
-		if !named[k] {
-			return false
-		}
-		found = true
-	}
-	return found
-}
-
 // prunedNotAManifest reports whether err, the failure to read the manifest
-// stored in root (readPrunedNestedManifest), says only that what is there
-// isn't one: the object named like a manifest directly in root, of those
-// listed holds, is a plain manifest.json alone, and err is a failure to parse
-// it (prunedManifestParseFailure), as a web app's or a browser extension's
-// manifest.json is not JSON, or JSON of another shape. The #2918 review,
-// round 2, finding 1: any other object named like a manifest, gzipped,
-// partial, encrypted or a backup, and any other failure, a newer release's
-// format (manifest.ErrNeedsNewerCargoship) among them, is a manifest prune
-// can't read. It is delete's notAManifest, copied.
-func prunedNotAManifest(root string, listed map[string]bool, err error) bool {
-	found := false
-	for k := range listed {
-		name, ok := strings.CutPrefix(k, root)
-		if !ok || strings.Contains(name, "/") || !manifest.IsManifestObjectName(name) {
-			continue
-		}
-		if name != manifest.ManifestFileName {
-			return false
-		}
-		found = true
-	}
-	return found && prunedManifestParseFailure(err)
+// stored in a root (readPrunedNestedManifest), says only that what is there
+// isn't one: the object named like a manifest directly in the root, names
+// (prunedHeldNestedRoots), is a plain manifest.json alone, and err is a
+// failure to parse it (prunedManifestParseFailure), as a web app's or a
+// browser extension's manifest.json is not JSON, or JSON of another shape.
+// The #2918 review, round 2, finding 1: any other object named like a
+// manifest, gzipped, partial, encrypted or a backup, and any other failure, a
+// newer release's format (manifest.ErrNeedsNewerCargoship) among them, is a
+// manifest prune can't read, whatever names it (the #2943 review, round 1,
+// finding 1). It is delete's notAManifest, copied.
+func prunedNotAManifest(names []string, err error) bool {
+	return len(names) == 1 && names[0] == manifest.ManifestFileName && prunedManifestParseFailure(err)
 }
 
 // prunedManifestParseFailure reports whether err says the object read isn't
@@ -278,31 +287,35 @@ func prunedManifestParseFailure(err error) bool {
 }
 
 // readPrunedNestedManifest reads the manifest stored in root, an upload root
-// inside own, final or partial, and returns it with the prefix it is read
-// under. A root with no manifest a reader finds, though an object named like
-// one is there, is an error, as is a manifest that records no upload ID, or
-// one read from outside own. One that records another upload's ID, as a copy
-// or a move of an upload does, is read re-rooted at its root's
+// inside a pruned version's, final or partial, at that root only, and returns
+// it with the prefix it is read under. A root with no manifest a reader
+// finds, though an object named like one is there, is an error, as is a
+// manifest that records no upload ID. One that records another upload's ID,
+// as a copy or a move of an upload does, is read re-rooted at its root's
 // (manifest.DownloadOptions.AllowRelocated): the #2918 review, round 2,
-// finding 2, for prune. It is delete's readNestedManifest, copied.
-func readPrunedNestedManifest(ctx context.Context, client *s3.Client, kmsClient *kms.Client, bucket string, own []string,
+// finding 2, for prune. The #2918 review, round 3, finding 2, and the #2943
+// review, round 1, finding 2: it was read by its prefix, which a read
+// normalizes, so one in a root with a leading slash, or under the legacy
+// "//uploads/", was read where the other spelling puts it first, and a
+// partial manifest was read with no check that it was inside the pruned
+// versions' roots; each is read at its own root now
+// (manifest.DownloadManifestUnder, manifest.DownloadRootedPartialManifestUnder,
+// which reads at any base). It is delete's readNestedManifest, copied.
+func readPrunedNestedManifest(ctx context.Context, client *s3.Client, kmsClient *kms.Client, bucket string,
 	root string) (*manifest.Manifest, string, error) {
 	dir := strings.TrimSuffix(root, "/")
 	id := dir[strings.LastIndex(dir, "/")+1:]
 	base := strings.TrimSuffix(dir, id) // "<prefix>/uploads/", or "<prefix>//uploads/"
 	prefix := strings.TrimSuffix(strings.TrimSuffix(base, "uploads/"), "/")
-	m, src, err := manifest.DownloadFromS3WithOptions(ctx, client, kmsClient, bucket, prefix, id, manifest.DownloadOptions{})
+	m, _, err := manifest.DownloadManifestUnder(ctx, client, kmsClient, bucket, prefix, base, id, manifest.DownloadOptions{})
 	if mismatch := (*manifest.UploadIDMismatchError)(nil); errors.As(err, &mismatch) && mismatch.Recorded != "" {
-		m, src, err = manifest.DownloadFromS3WithOptions(ctx, client, kmsClient, bucket, prefix, id,
+		m, _, err = manifest.DownloadManifestUnder(ctx, client, kmsClient, bucket, prefix, base, id,
 			manifest.DownloadOptions{AllowRelocated: true})
-	}
-	if err == nil && !slices.ContainsFunc(own, func(o string) bool { return strings.HasPrefix(src.Key, o) }) {
-		return nil, "", fmt.Errorf("the manifest read for it, s3://%s/%s, is outside the pruned version's root", bucket, src.Key)
 	}
 	if err == nil || !manifest.IsNotFound(err) {
 		return m, prefix, err
 	}
-	m, err = manifest.DownloadPartialManifestFromS3WithDecryption(ctx, client, kmsClient, bucket, prefix, id)
+	m, err = manifest.DownloadRootedPartialManifestUnder(ctx, client, kmsClient, bucket, prefix, base, id)
 	switch {
 	case manifest.IsNotFound(err):
 		return nil, "", fmt.Errorf("an object there is named like a manifest, but no manifest of upload %s is read there: %w",
@@ -325,6 +338,34 @@ func (n *prunedNested) keeps(key string) bool {
 	_, unheld := n.unheld[key]
 	_, named := n.named[key]
 	return held || unheld || named
+}
+
+// prunedNestedOthers returns whether a key the budget store's record of a
+// prune lists, rec, is another upload's, for the record to leave it out
+// (deletionRecord.omitting): one judged keeps, at the plan or just before the
+// deletes, or one in an upload root inside the roots of the versions a prune
+// of plan, read under prefix, removes that holds an object named like a
+// manifest, by the record's listing before the deletion. The #2943 review,
+// round 1, finding 4: such an object, listed with the version's root, was
+// what the prune left of that version, whose entry stayed open on another
+// upload's bytes. It is nil, leaving none out, for a nil rec.
+func prunedNestedOthers(rec *deletionRecord, prefix string, plan *manifest.PrunePlan,
+	judged ...*prunedNested) func(key string) bool {
+	if rec == nil {
+		return nil
+	}
+	own := prunedOwnRoots(prefix, plan)
+	listed := make(map[string]bool, len(rec.before))
+	for k := range rec.before {
+		listed[k] = true
+	}
+	held := prunedHeldNestedRoots(own, listed)
+	return func(key string) bool {
+		if slices.ContainsFunc(judged, func(n *prunedNested) bool { return n.keeps(key) }) {
+			return true
+		}
+		return slices.ContainsFunc(prunedNestedRootsOf(own, key), func(r string) bool { _, ok := held[r]; return ok })
+	}
 }
 
 // leave returns keys without those n keeps.

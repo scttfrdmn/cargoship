@@ -45,49 +45,91 @@ func TestPrunedNestedRootsOf(t *testing.T) {
 func TestPrunedHeldNestedRoots(t *testing.T) {
 	own := uploadRoots("p", "A")
 	listed := map[string]bool{
-		"p/uploads/A/manifest.json.gz":                       true,
-		"p/uploads/A/inner/uploads/B/manifest.json.gz":       true,
-		"p/uploads/A/inner/uploads/B/files/manifest.json.gz": true,
-		"p/uploads/A/files/site/uploads/pwa/manifest.json":   true,
-		"p/uploads/A/files/site/uploads/2024/photo.txt":      true,
-		"p/uploads/A/files/site/uploads/txt/manifest.txt":    true,
+		"p/uploads/A/manifest.json.gz":                                 true,
+		"p/uploads/A/inner/uploads/B/manifest.json.gz":                 true,
+		"p/uploads/A/inner/uploads/B/files/manifest.json.gz":           true,
+		"p/uploads/A/files/site/uploads/pwa/manifest.json":             true,
+		"p/uploads/A/files/site/uploads/2024/photo.txt":                true,
+		"p/uploads/A/files/site/uploads/txt/manifest.txt":              true,
+		"p/uploads/A/inner/uploads/B/manifest.json.gz.pre-compact.bak": true,
 	}
-	assert.Equal(t, map[string]bool{
-		"p/uploads/A/inner/uploads/B/":        true,
-		"p/uploads/A/files/site/uploads/pwa/": true,
+	assert.Equal(t, map[string][]string{
+		"p/uploads/A/inner/uploads/B/":        {"manifest.json.gz", "manifest.json.gz.pre-compact.bak"},
+		"p/uploads/A/files/site/uploads/pwa/": {"manifest.json"},
 	}, prunedHeldNestedRoots(own, listed))
 }
 
-// TestPrunedManifestObjectsNamed pins that a root's objects named like a
-// manifest are the pruned version's files only when it names every one.
-func TestPrunedManifestObjectsNamed(t *testing.T) {
-	const root = "p/uploads/A/files/site/uploads/pwa/"
-	listed := map[string]bool{root + "manifest.json": true, root + "icon.txt": true}
-	assert.True(t, prunedManifestObjectsNamed(root, listed, map[string]bool{root + "manifest.json": true}))
-	assert.False(t, prunedManifestObjectsNamed(root, listed, map[string]bool{root + "icon.txt": true}))
-	listed[root+"manifest.json.gz"] = true
-	assert.False(t, prunedManifestObjectsNamed(root, listed, map[string]bool{root + "manifest.json": true}),
-		"another object named like a manifest there isn't the version's")
-	assert.False(t, prunedManifestObjectsNamed("p/uploads/A/x/uploads/N/", listed, nil), "a root with none")
+// TestPrunedChunkedKeys pins, for the #2943 review, round 1, finding 3, that
+// the keys a prune deletes for a version that isn't a direct upload are the
+// keys pruneDeletionKeys returns for it, its legacy twins among them, and
+// none of a direct version's.
+func TestPrunedChunkedKeys(t *testing.T) {
+	const a, d = "20261227-a2935a2935a2935a", "20261227-d2935d2935d2935d"
+	chunked := &manifest.Manifest{Version: "2.2", UploadID: a, Prefix: "p", Bucket: "b", Files: []manifest.FileEntry{{Path: "x"}},
+		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/" + a + "/inner/uploads/B/shard-0/chunk-0.tar.zst"}}}
+	direct := &manifest.Manifest{Version: "2.2", UploadID: d, Prefix: "p", Bucket: "b",
+		Files: []manifest.FileEntry{{Path: "site/uploads/2024/photo.txt", S3Key: "uploads/" + d + "/files/site/uploads/2024/photo.txt"}}}
+	plan := &manifest.PrunePlan{Prune: []*manifest.Manifest{chunked, direct}, KeepObjectKeys: map[string]bool{}}
+	got := prunedChunkedKeys("p", plan)
+	want := map[string]bool{}
+	for _, k := range pruneDeletionKeys("p", &manifest.PrunePlan{Prune: []*manifest.Manifest{chunked},
+		KeepObjectKeys: map[string]bool{}}) {
+		want[k] = true
+	}
+	assert.Equal(t, want, got)
+	assert.True(t, got["p/uploads/"+a+"/inner/uploads/B/shard-0/chunk-0.tar.zst"])
+	assert.True(t, got["p//uploads/"+a+"/inner/uploads/B/shard-0/chunk-0.tar.zst"], "its legacy twin")
+	for _, k := range pruneDeletionKeys("p", plan) {
+		if !want[k] {
+			assert.False(t, got[k], "%s is the direct version's", k)
+		}
+	}
+}
+
+// TestPrunedNestedOthers pins what the budget store's record of a prune
+// leaves out of its listings (the #2943 review, round 1, finding 4): what the
+// judgments keep, and what is in a root inside a pruned version's that holds
+// an object named like a manifest, by the listing before the deletion.
+func TestPrunedNestedOthers(t *testing.T) {
+	plan := &manifest.PrunePlan{Prune: []*manifest.Manifest{{UploadID: "A", Prefix: "p"}}}
+	rec := &deletionRecord{before: map[string]listedObject{
+		"p/uploads/A/files/a.txt":                      {},
+		"p/uploads/A/inner/uploads/B/manifest.json.gz": {},
+		"p/uploads/A/inner/uploads/B/files/b.txt":      {},
+		"p/uploads/A/files/site/uploads/2024/x.txt":    {},
+	}}
+	judged := &prunedNested{named: map[string][]string{"p/uploads/A/inner/legacy.txt": {"B"}}}
+	others := prunedNestedOthers(rec, "p", plan, nil, judged)
+	for key, want := range map[string]bool{
+		"p/uploads/A/files/a.txt":                      false,
+		"p/uploads/A/inner/uploads/B/manifest.json.gz": true,
+		"p/uploads/A/inner/uploads/B/files/b.txt":      true,
+		"p/uploads/A/inner/uploads/B/files/new.txt":    true,
+		"p/uploads/A/inner/legacy.txt":                 true,
+		"p/uploads/A/files/site/uploads/2024/x.txt":    false,
+		"p/uploads/A/inner//uploads/B/files/b.txt":     true, // in B's root, by another spelling
+	} {
+		assert.Equal(t, want, others(key), key)
+	}
+	assert.Nil(t, prunedNestedOthers(nil, "p", plan, judged))
 }
 
 // TestPrunedNotAManifest pins which failures to read an object named like a
 // manifest, in a root inside a pruned version's, say it is none, and which
 // refuse the prune.
 func TestPrunedNotAManifest(t *testing.T) {
-	const root = "p/uploads/A/files/ext/uploads/chrome/"
-	plain := map[string]bool{root + "manifest.json": true, root + "icon.txt": true, root + "deeper/manifest.json.gz": true}
-	sealed := map[string]bool{root + "manifest.json": true, root + manifest.EncryptedManifestFileNameGZ: true}
-	gzipped := map[string]bool{root + manifest.ManifestFileNameGZ: true}
-	backup := map[string]bool{root + "manifest.json": true, root + "manifest.json.gz.pre-compact.bak": true}
-	partial := map[string]bool{root + manifest.PartialManifestFileNameGZ: true}
+	plain := []string{manifest.ManifestFileName}
+	sealed := []string{manifest.EncryptedManifestFileNameGZ, manifest.ManifestFileName}
+	gzipped := []string{manifest.ManifestFileNameGZ}
+	backup := []string{manifest.ManifestFileName, "manifest.json.gz.pre-compact.bak"}
+	partial := []string{manifest.PartialManifestFileNameGZ}
 	parse := json.Unmarshal([]byte("cargoship-test"), &map[string]any{})
 	typed := json.Unmarshal([]byte(`["cargoship-test"]`), &manifest.Manifest{})
 	require.Error(t, typed)
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "cargoship-test denied"}
 	for _, tt := range []struct {
 		name   string
-		listed map[string]bool
+		listed []string
 		err    error
 		none   bool
 	}{
@@ -106,8 +148,7 @@ func TestPrunedNotAManifest(t *testing.T) {
 		{name: "a gzipped manifest's", listed: gzipped, err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
 		{name: "a parse error beside a backup", listed: backup, err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
 		{name: "a partial manifest's", listed: partial, err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
-		{name: "a root that holds none", listed: map[string]bool{root + "icon.txt": true},
-			err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
+		{name: "a root that holds none", err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
 		{name: "S3 refused it", listed: plain, err: fmt.Errorf("get: %w", denied)},
 		{name: "an SDK operation failed", listed: plain,
 			err: &smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: errors.New("cargoship-test")}},
@@ -121,7 +162,7 @@ func TestPrunedNotAManifest(t *testing.T) {
 			err: fmt.Errorf("failed to unmarshal JSON: %w", parse)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.none, prunedNotAManifest(root, tt.listed, tt.err), "%v", tt.err)
+			assert.Equal(t, tt.none, prunedNotAManifest(tt.listed, tt.err), "%v", tt.err)
 		})
 	}
 }

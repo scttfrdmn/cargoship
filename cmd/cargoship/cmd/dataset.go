@@ -893,8 +893,11 @@ held to the same promise; one built on any other records neither, as before.`,
 			// in a root S3 denies it listing too (#2147 review, M1).
 			// #2783, #2832: and the root there of each version that may have
 			// stored there, whole (prunedCleanedLeft.bound).
+			// #2935, the #2943 review, round 1, finding 4: but for another
+			// upload's objects stored inside their roots, which it keeps.
 			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.ClosePrune, pruned, deletionKeys,
 				strays.bound(cleaned, prefix))
+			rec = rec.omitting(prunedNestedOthers(rec, prefix, plan, outside.nested, again.nested))
 			deleted, confirmed, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, deletionKeys)
 			// #2015: and when a delete failed, or its answer didn't confirm
 			// it, it doesn't say the versions are pruned.
