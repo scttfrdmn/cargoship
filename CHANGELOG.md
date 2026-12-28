@@ -30,15 +30,19 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   root nested in one of the command's own (`PREFIX/uploads/<id>/…/uploads/<other>/`) that holds a
   `manifest.*` object, a chunk under `shard-N/`, a file under `files/` or, for `delete`, a multipart
   upload, where something the command would delete or abort is in that root or beside it. The
-  refusal gives two checks for each root, the first ten: `cargoship list s3://BUCKET/<root>` and
-  `aws s3 ls --recursive s3://BUCKET/<root>/`. Run both. `list` reads only a final manifest, so a
-  root it can't read may still hold an upload: an interrupted one, or a direct upload or a
-  `sync --writer-id` run still storing, which has saved no manifest yet. `aws s3 ls` shows what the
-  root holds and when each object was written, and CloudTrail's `PutObject` events who wrote them.
-  If anything there is recent, wait, then check again. Pass `--allow-nested-uploads`, which
-  deletes as v0.55.0 did, only once you are sure that nothing stored there is wanted. The inner
-  upload's budget entries then close only in a budget store here that records them at that
-  location: run `cargoship budget reconcile` with any other store that tracks it.
+  refusal gives three checks for each root, the first ten, each in the spelling the root's keys
+  use: `cargoship list s3://BUCKET/<root>`, `aws s3 ls --recursive s3://BUCKET/<root>/` and
+  `aws s3api list-multipart-uploads --bucket BUCKET --prefix <root>/`. Run all three. `list` reads
+  only a final manifest, so a root it can't read may still hold an upload: an interrupted one, or a
+  direct upload or a `sync --writer-id` run still storing, which has saved no manifest yet.
+  `aws s3 ls` shows what the root holds and when each object was written, but no multipart upload
+  that hasn't completed, as a running upload's chunk or large file is until it is stored:
+  `list-multipart-uploads` lists those, and when each began. CloudTrail's `PutObject` and
+  `CreateMultipartUpload` events say who wrote them. If anything there is recent, an object or a
+  multipart upload, wait, then check again. Pass `--allow-nested-uploads`, which deletes as
+  v0.55.0 did, only once you are sure that nothing stored there is wanted. The inner upload's
+  budget entries then close only in a budget store here that records them at that location: run
+  `cargoship budget reconcile` with any other store that tracks it.
 - **Some of those refusals are false**, and each says how to tell who wrote the file it names (`aws
   s3api head-object`, or CloudTrail's `PutObject` events): a direct upload or version of a tree
   that itself holds a file named `manifest.*`, or one under a `shard-` directory, in an
