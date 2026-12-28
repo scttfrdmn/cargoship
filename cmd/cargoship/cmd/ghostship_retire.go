@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
@@ -86,7 +87,10 @@ type unfinishedUploads struct {
 	warn             func(msg string)
 	chmod            func(name string, mode os.FileMode) error
 	warnedNotPrivate bool
-	Uploads          []unfinishedUpload `json:"uploads"`
+	// fsync makes the file renamed into place survive a power loss (#2959);
+	// a test replaces its calls.
+	fsync   fsync.Ops
+	Uploads []unfinishedUpload `json:"uploads"`
 }
 
 // unfinishedUploadsPath is where the agent keeps writerID's list: beside the
@@ -172,7 +176,7 @@ func (u *unfinishedUploads) save() error {
 	}
 	tmp := f.Name()
 	_, werr := f.Write(data)
-	if serr := f.Sync(); werr == nil {
+	if serr := u.fsync.SyncFile(f); werr == nil {
 		werr = serr
 	}
 	if cerr := f.Close(); werr == nil {
@@ -184,6 +188,11 @@ func (u *unfinishedUploads) save() error {
 	if werr != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("save the list of unfinished uploads to %s: %w", u.path, werr)
+	}
+	// #2959: and the directory, or a power loss can bring back the list
+	// before it.
+	if err := u.fsync.SyncDir(dir); err != nil {
+		return fmt.Errorf("save the list of unfinished uploads to %s: %w", u.path, err)
 	}
 	if notPrivate != nil && !u.warnedNotPrivate {
 		u.warnedNotPrivate = true

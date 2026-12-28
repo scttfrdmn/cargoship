@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 )
 
@@ -86,6 +87,9 @@ type UploadHistoryStore struct {
 	path    string
 	max     int
 	mu      sync.Mutex
+	// fsync makes the file renamed into place survive a power loss (#2959);
+	// a test replaces its calls.
+	fsync fsync.Ops
 }
 
 // NewUploadHistoryStore resolves the opt-in state. Precedence, matching the
@@ -236,10 +240,17 @@ func (s *UploadHistoryStore) saveLocked(records []*UploadOutcome) error {
 		_ = tmp.Close()
 		return fmt.Errorf("chmod temp upload history file: %w", err)
 	}
+	if err := s.fsync.SyncFile(tmp); err != nil { // #2959: synced before the rename, the directory after
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp upload history file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp upload history file: %w", err)
 	}
 	if err := os.Rename(tmpName, s.path); err != nil {
+		return fmt.Errorf("rename upload history into place: %w", err)
+	}
+	if err := s.fsync.SyncDir(filepath.Dir(s.path)); err != nil {
 		return fmt.Errorf("rename upload history into place: %w", err)
 	}
 	return nil

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/internal/fsync"
 )
 
 // alertCooldownsFile is the name of the cooldown file of a Manager on a store
@@ -91,6 +93,9 @@ type alertCooldowns struct {
 	statFailed bool
 	logger     *slog.Logger
 	now        func() time.Time // time.Now outside tests
+	// fsync makes the file renamed into place survive a power loss (#2959);
+	// a test replaces its calls.
+	fsync fsync.Ops
 }
 
 // newAlertCooldowns returns cooldowns kept in memory only.
@@ -310,8 +315,9 @@ func (c *alertCooldowns) write() error {
 		return fmt.Errorf("create a temporary file in %s: %w", dir, err)
 	}
 	_, werr := tmp.Write(b)
+	serr := c.fsync.SyncFile(tmp) // #2959: synced before the rename, the directory after
 	cerr := tmp.Close()
-	if err := errors.Join(werr, cerr); err != nil {
+	if err := errors.Join(werr, serr, cerr); err != nil {
 		_ = os.Remove(tmp.Name())
 		return fmt.Errorf("write %s: %w", tmp.Name(), err)
 	}
@@ -322,6 +328,9 @@ func (c *alertCooldowns) write() error {
 	looked := time.Now()
 	if fi, err := os.Stat(c.path); err == nil {
 		c.seen = stampOf(fi, looked)
+	}
+	if err := c.fsync.SyncDir(dir); err != nil {
+		return fmt.Errorf("replace %s: %w", c.path, err)
 	}
 	return nil
 }
