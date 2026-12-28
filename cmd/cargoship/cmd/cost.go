@@ -269,7 +269,9 @@ Examples:
 				if err := flagsApplyOnly(cmd, "to the standard report, not a compliance report", "period"); err != nil {
 					return err
 				}
-			} else if err := flagsApplyOnly(cmd, "to a compliance report (--format compliance)", "text", "grant", "agency"); err != nil {
+			} else if err := flagsApplyOnly(cmd, "to a compliance report (--format compliance)",
+				// #2893: --text=false asks for nothing, so it isn't refused (#2708).
+				append(askingFlags(cmd, "text"), "grant", "agency")...); err != nil {
 				return err
 			}
 
@@ -478,6 +480,9 @@ Examples:
   # Include current spending
   cargoship cost exhaustion --budget 1000 --spent 400
 
+  # What if nothing were spent yet (--spent 0 is a spend of 0)
+  cargoship cost exhaustion --budget 1000 --spent 0
+
   # Exhaustion prediction as JSON
   cargoship cost exhaustion --budget 1000 --json
 `,
@@ -495,13 +500,16 @@ Examples:
 				return fmt.Errorf("%w: --budget is required and must be > 0, got %v", ErrUsage, budget)
 			}
 			if !(spent >= 0) || math.IsInf(spent, 1) {
-				return fmt.Errorf("%w: --spent must be 0 or more (0: from the cost records), got %v", ErrUsage, spent)
+				return fmt.Errorf("%w: --spent must be 0 or more (not given: from the cost records), got %v", ErrUsage, spent)
 			}
-			return runExhaustion(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, budget, spent, jsonOutput)
+			// #2958: a --spent of 0 is a spend of 0; only one not given is the
+			// cost records' total.
+			return runExhaustion(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, budget, spent,
+				cmd.Flags().Changed("spent"), jsonOutput)
 		},
 	}
 	exhaustionCmd.Flags().Float64("budget", 0, "Total budget amount (required)")
-	exhaustionCmd.Flags().Float64("spent", 0, "Amount already spent (default: calculated from cost records)")
+	exhaustionCmd.Flags().Float64("spent", 0, "Amount already spent; 0 is a spend of 0 (not given: the cost records' total, for PROJECT_ID or, with none, this month)")
 	_ = exhaustionCmd.MarkFlagRequired("budget")
 
 	// Benchmark Compare subcommand (Issue #165)
@@ -952,8 +960,14 @@ func loadAWSConfigForCost(ctx context.Context, region string) (aws.Config, *carg
 	return awsCfg, cargoConfig, nil
 }
 
+// parseSize is sizeStr in bytes: a number and a unit of B, KB, MB, GB or TB,
+// each 1024 of the one before, or no unit for bytes. #2881: a size of zero
+// or less, NaN or Inf was taken, and priced as a negative or undefined cost,
+// exit 0; so was one over what an int64 holds, its conversion undefined.
+// Each is refused, as is a size under one byte.
 func parseSize(sizeStr string) (int64, error) {
-	sizeStr = strings.ToUpper(strings.TrimSpace(sizeStr))
+	given := strings.TrimSpace(sizeStr)
+	sizeStr = strings.ToUpper(given)
 
 	var multiplier int64 = 1
 	var numStr string
@@ -982,7 +996,20 @@ func parseSize(sizeStr string) (int64, error) {
 		return 0, err
 	}
 
-	return int64(num * float64(multiplier)), nil
+	// int64OverflowBytes is 2^63, the first float64 an int64 doesn't hold.
+	const int64OverflowBytes = float64(1 << 63)
+	switch bytes := num * float64(multiplier); {
+	case math.IsNaN(num) || math.IsInf(num, 0):
+		return 0, fmt.Errorf("%q is not a finite number; give a size such as 100GB", given)
+	case num <= 0:
+		return 0, fmt.Errorf("%q is zero or less; give a size above zero, such as 100GB", given)
+	case bytes < 1:
+		return 0, fmt.Errorf("%q is less than one byte", given)
+	case bytes >= int64OverflowBytes:
+		return 0, fmt.Errorf("%q is more than %d bytes, the largest size", given, int64(math.MaxInt64))
+	default:
+		return int64(bytes), nil
+	}
 }
 
 func parseStorageClass(class string) (cargoconfig.StorageClass, error) {
@@ -1639,8 +1666,10 @@ func runBurnrate(ctx context.Context, region, projectID string, days int, jsonOu
 	return nil
 }
 
-// runExhaustion predicts when budget will be exhausted
-func runExhaustion(ctx context.Context, region, projectID string, budget, spent float64, jsonOutput bool) error {
+// runExhaustion predicts when budget will be exhausted, from spent, or the
+// cost records' total when spentGiven is false (#2958: a spent of 0 was taken
+// for none).
+func runExhaustion(ctx context.Context, region, projectID string, budget, spent float64, spentGiven, jsonOutput bool) error {
 	// Load cost manager
 	costMgr, err := loadCostManagerWithRegion(ctx, region)
 	if err != nil {
@@ -1651,7 +1680,7 @@ func runExhaustion(ctx context.Context, region, projectID string, budget, spent 
 	engine := cost.NewForecastEngine(costMgr.GetReporter())
 
 	// If spent not provided, calculate from cost records
-	if spent == 0 {
+	if !spentGiven {
 		if projectID != "" {
 			spent = costMgr.GetReporter().GetProjectCosts(projectID)
 		} else {

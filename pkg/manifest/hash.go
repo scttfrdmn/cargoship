@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
 
@@ -85,6 +87,9 @@ type HashCache struct {
 	entries map[string]hashCacheEntry // key: file path
 	path    string                    // backing JSON file; empty = in-memory only
 	dirty   bool                      // true when entries differ from on-disk state
+	// fsync makes the file renamed into place survive a power loss (#2959);
+	// a test replaces its calls.
+	fsync fsync.Ops
 }
 
 // NewHashCache creates a HashCache backed by the JSON file at path.
@@ -143,13 +148,28 @@ func (c *HashCache) Save() error {
 	}
 
 	tmp := c.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // the cache's own file
+	if err != nil {
 		return fmt.Errorf("write hash cache: %w", err)
+	}
+	// #2959: synced before the rename, and the directory after it, or a
+	// power loss can leave a zero-length cache, which NewHashCache refuses.
+	_, werr := f.Write(data)
+	if serr := c.fsync.SyncFile(f); werr == nil {
+		werr = serr
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write hash cache: %w", werr)
 	}
 	if err := os.Rename(tmp, c.path); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("rename hash cache: %w", err)
 	}
+	_ = c.fsync.SyncDir(filepath.Dir(c.path)) // best-effort once the cache is in place (#2960 review round 2)
 
 	c.mu.Lock()
 	c.dirty = false

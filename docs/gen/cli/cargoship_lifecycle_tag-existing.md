@@ -14,8 +14,11 @@ including every archive from before v0.44.0.
 It reads every upload's manifest under S3_URL (decrypting it with KMS when it
 is encrypted) and tags only the chunk and direct-mode objects the manifest
 references, resolved against the prefix the manifest was read from. Manifests
-are never tagged. Tags already on an object are kept. Objects that already carry
-the tag are left alone, so running it again is safe.
+are never tagged. Tags already on an object are kept. An object that already
+carries the tag isn't tagged again, but is judged as the others are: one it
+keeps is listed in kept_objects, tag or not, or, for a resume's copy that was
+judged and that no flag tags (below), in kept_cleaned_copies. So running it
+again is safe.
 
 Before it tags anything, in a dry run too, it judges each object it would tag
 outside the roots of the uploads whose manifests name it (each one's
@@ -147,10 +150,10 @@ cargoship lifecycle tag-existing S3_URL [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
+      --cpu-profile                  Write a CPU profile of the run to a file in the temp directory, whose path is logged. Not --profile, which names the AWS profile on the commands that have one
       --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
-      --profile                      Enable performance profiling. This will generate profile files in a temp directory
   -t, --trace                        Enable trace messages in output
   -v, --verbose                      Enable verbose output
 ```

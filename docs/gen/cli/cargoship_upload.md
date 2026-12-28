@@ -109,7 +109,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --encrypt-manifest                 Encrypt manifest with KMS envelope encryption (requires --kms-key-id)
       --fail-on string                   With --check-access, abort if the worst finding is at least this severe: none, unknown, warn, critical (warn/critical do NOT trip on checks that couldn't be evaluated — use 'unknown' to also fail when a check was denied) (default "none")
       --force-direct-upload              Force direct upload regardless of thresholds (for benchmarking)
-      --force-restart                    Ignore saved state and start fresh upload (bypasses resume detection)
+      --force-restart                    Ignore saved state and start fresh upload (bypasses resume detection; not with --resume)
       --frame-size string                Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB; at least 64KiB); 0 disables framing (default "16MiB")
       --generate-dvc-files               Generate DVC sidecar .dvc files after upload; if that fails, the upload is kept and it exits 1
       --git-metadata                     Embed Git repository metadata (commit, branch, tag, remote) in the manifest; before anything is uploaded, a source in no git repository with a commit exits 2, and one whose metadata can't be read, or with no git installed, exits 1
@@ -155,7 +155,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --transporter string               S3 transporter type: basic, optimized, none (staging and adaptive are deprecated aliases of basic) (default "basic")
       --trust-manifest-key key-arn       Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
       --trust-plaintext-manifest         Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
-      --writer-id string                 Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)
+      --writer-id string                 Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout. Default: CARGOSHIP_WRITER_ID, else empty; an empty --writer-id with it set is refused
   -y, --yes                              Skip confirmation prompts (auto-accept warnings)
 ```
 
@@ -164,10 +164,10 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
+      --cpu-profile                  Write a CPU profile of the run to a file in the temp directory, whose path is logged. Not --profile, which names the AWS profile on the commands that have one
       --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
-      --profile                      Enable performance profiling. This will generate profile files in a temp directory
   -t, --trace                        Enable trace messages in output
   -v, --verbose                      Enable verbose output
 ```

@@ -148,8 +148,8 @@ func refusedPolicyNote(path string, keys []string) string {
 
 // costControlNote says where budgets are set, for a file with cost_control keys
 // other than the ones that are read (#1330, #1391).
-const costControlNote = "cost_control in the config file is not read, except budget_store_location, require_live_pricing " +
-	"and the contract pricing (pricing.discounts, pricing.price_overrides and pricing.egress_waiver); budgets live in the budget store. " +
+const costControlNote = "cost_control in the config file is not read, except budget_store_location, require_live_pricing, " +
+	"upload_history_location and the contract pricing (pricing.discounts, pricing.price_overrides and pricing.egress_waiver); budgets live in the budget store. " +
 	"Set one with 'cargoship budget set <project> --cost USD --volume GB' (or 'budget set --global'). " +
 	"cost_control.budget_store_location or CARGOSHIP_BUDGET_STORE names the store every budget-checked command enforces from."
 

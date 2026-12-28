@@ -38,7 +38,7 @@ func TestBuildRunPlan_TrustManifestKeys(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg.TrustManifestKeys = tc.cfg
-			_, src, _, err := buildRunPlan(cfg, "", runDefaults{})
+			_, src, _, err := buildRunPlan(cfg, "", false, runDefaults{})
 			require.NoError(t, err)
 			require.Len(t, src, 2)
 			for _, s := range src {

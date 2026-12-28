@@ -126,7 +126,8 @@ is set, worker counts are sized from the first directory. --resume and
 
 	// Cleanup flags (Issue #158)
 	cmd.Flags().Bool("cleanup-on-failure", true, "Automatically delete partial uploads on error")
-	cmd.Flags().Bool("no-cleanup", false, "Disable automatic cleanup on failure (for debugging)")
+	cmd.Flags().Bool("no-cleanup", false, "Disable automatic cleanup on failure (for debugging); not with --cleanup-on-failure")
+	cmd.MarkFlagsMutuallyExclusive("cleanup-on-failure", "no-cleanup") // #2958: --no-cleanup won, silently
 
 	// #1249: the budget options upload has.
 	cmd.Flags().String("project", "",
@@ -300,7 +301,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	cleanupOnFailure, _ := cmd.Flags().GetBool("cleanup-on-failure")
 	noCleanup, _ := cmd.Flags().GetBool("no-cleanup")
 
-	// Handle --no-cleanup flag (overrides --cleanup-on-failure)
+	// Handle --no-cleanup flag (--cleanup-on-failure, which defaults to true,
+	// can't be given with it)
 	if noCleanup {
 		cleanupOnFailure = false
 	}
@@ -2027,7 +2029,7 @@ type keyResolverAPI interface {
 
 // awsManagedS3Key is the alias of the AWS managed key S3 stores an object
 // under for SSE-KMS that names no key.
-const awsManagedS3Key = "alias/aws/s3"
+const awsManagedS3Key = encryption.AWSManagedS3Key
 
 // keyCheckSample is how many of the data objects an upload stored
 // refuseKeyOnlyTheObjectsShow reads, at most (#2403 review round 3).

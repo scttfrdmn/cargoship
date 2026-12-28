@@ -101,7 +101,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --tag-chunks                   Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged); a config's tag_chunks: true also turns it on
       --track-deletes                Record files deleted since the last backup in the manifest
       --trust-manifest-key key-arn   With SOURCE_DIR S3_URL: trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted. A config lists trust_manifest_keys instead
-      --writer-id string             Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config
+      --writer-id string             Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config. Default: CARGOSHIP_WRITER_ID; an empty --writer-id with it set is refused
 ```
 
 ### Options inherited from parent commands
@@ -109,10 +109,10 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
+      --cpu-profile                  Write a CPU profile of the run to a file in the temp directory, whose path is logged. Not --profile, which names the AWS profile on the commands that have one
       --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
-      --profile                      Enable performance profiling. This will generate profile files in a temp directory
   -t, --trace                        Enable trace messages in output
   -v, --verbose                      Enable verbose output
 ```

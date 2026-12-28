@@ -79,7 +79,9 @@ almost always matches or beats a hand-picked number.
 
 `--shard-strategy` controls *which* chunks go to *which* shard. The default,
 `round-robin`, spreads chunks evenly by order; the others suit specific access
-patterns.
+patterns. The name is read in any case (`HASH` is `hash`); before v0.56.0 any
+but lower case was a usage error
+([#2958](https://github.com/scttfrdmn/cargoship/issues/2958)).
 
 | Strategy | Behavior | Use when |
 |----------|----------|----------|

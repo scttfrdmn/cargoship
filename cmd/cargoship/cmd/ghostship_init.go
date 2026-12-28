@@ -71,7 +71,7 @@ Example:
 				return fleetURLUsage("S3 URL", err)
 			}
 			// #1651: usage errors (exit 2); they exited 1.
-			id, err := pipeline.ResolveWriterID(writerID)
+			id, err := pipeline.ResolveWriterID(writerID, cmd.Flags().Changed("writer-id"))
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
 			}
@@ -170,7 +170,8 @@ Example:
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id")
+	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id. "+
+		"Default: CARGOSHIP_WRITER_ID; an empty --writer-id with it set is refused")
 	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "",
 		"Fleet KMS key ARN (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID, not an alias): the config's s3_config.kms_key_id, "+
 			"and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key")
@@ -190,7 +191,7 @@ Example:
 	cmd.Flags().StringVarP(&region, "region", "r", "", "AWS region for the emitted compose file and --mint calls, and whose partition the policy's ARNs "+
 		"are in (default: the agent uses AWS_REGION, else the bucket's region; the policy's partition is the --kms-key-arn's, else "+
 		"that of AWS_REGION, the profile or the config file's aws.region, else of us-east-1, which is in aws)")
-	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile to use for --mint, and whose region gives the policy's partition when --region and --kms-key-arn are unset")
+	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile to use for --mint, and whose region gives the policy's partition when --region and --kms-key-arn are unset"+awsProfileNote)
 	cmd.Flags().BoolVar(&mint, "mint", false, "Provision the IAM identity live (create user + write-only policy + access key) and write credentials into the bundle; requires iam:Create* and iam:GetUser on the caller")
 	_ = cmd.MarkFlagRequired("public-key")
 	return cmd

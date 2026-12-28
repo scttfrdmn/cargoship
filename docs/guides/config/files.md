@@ -43,10 +43,10 @@ read and enforce, and failed on values of keys no command reads. It now also
 checks `cost_control.upload_history_location` as `cost history` does: a relative
 path is an error.
 
-`config --show` and `config --edit` agree with it. `--show` prints a file that
-every command can read, a value of a key no command reads included (one that
-doesn't decode is shown as its default, with a warning on stderr). It refuses a
-file the commands can't read, exit `2`, as `--validate` does. `--edit` opens the
+`config --show` and `config --edit` agree with it. `--show` prints the keys the
+commands read from a file every command can read (a value of a key no command
+reads that doesn't decode is warned of on stderr). It refuses a file the
+commands can't read, exit `2`, as `--validate` does. `--edit` opens the
 editor on any file, one that doesn't load included, and checks the result as the
 commands do. Before v0.55.0 both loaded the file with checks of their own first
 ([#2616](https://github.com/scttfrdmn/cargoship/issues/2616)). `--show` failed,
@@ -127,8 +127,10 @@ on a machine with neither `~/.cargoship.yaml` nor a file in either user config
 directory; where either exists, the local file is ignored. `cargoship config
 --show` prints the file in use.
 
-A config file sets the bucket, the endpoint and the KMS key commands use, so
-since v0.55.0 a `./.cargoship.yaml` is read only when it is safe to, as git
+A config file sets the KMS key and encryption policy that commands use, the
+AWS profile and region, the budget store, and the program an upload runs for Magika
+(`magika.binary_path`), so since v0.55.0 a `./.cargoship.yaml` is read only
+when it is safe to, as git
 does a repository's configuration under `safe.directory`
 ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)). On Linux and
 macOS it must be owned by the user CargoShip runs as, and not writable by
@@ -159,7 +161,16 @@ others write to is read. On
 Windows it must be owned by that user, or by the Administrators group when
 CargoShip runs elevated; its ACL isn't checked. A file that fails is skipped with one warning that names it
 and says why, and the search goes on. A shared project tree, or `/tmp`, can't
-set your settings that way. A file that passes but can't be read, such as one
+set your settings that way. Before you make a skipped file readable with the
+`chmod` its warning names, or move its settings to `~/.cargoship.yaml`, check
+its AWS profile and region, `storage.kms_key_id`, `security.*`,
+`magika.binary_path` and `cost_control.*` settings: anyone who could write to
+it may have changed them. The warning says to check those, in those words,
+before what it says to run; before v0.56.0 it gave only the `chmod`
+([#2898](https://github.com/scttfrdmn/cargoship/issues/2898)).
+`config --validate` shows the skip only in that warning, on stderr: v0.55.0's
+report still says the configuration is valid, exit `0`, for the file it reads
+in its place, or for none. A file that passes but can't be read, such as one
 of yours with mode `0200`, isn't skipped: like any config file that can't be
 read, it stops every command (see below).
 
@@ -226,12 +237,26 @@ cargoship config --show
 cargoship config --show --format json
 ```
 
-Prints the config file merged with the built-in default of every schema key,
-with `secret_access_key` and `session_token` redacted. Default output is YAML;
-`--format json` for machine parsing. It shows the file, not what a command will
-end up using: it doesn't apply flags or environment variables such as
-`AWS_REGION`, and most of the keys it lists are read by no command. To see which
-keys take effect, run `cargoship config --validate`.
+Prints each key the commands read from the config file, in the sections `aws`,
+`storage`, `security`, `magika` and `cost_control`, under the file's own key
+names, with the value the commands take from the file. A key the file doesn't
+set shows its default: `false` for an off switch, `sse_encryption: true`, the
+`magika` defaults, and an empty value where the command chooses: AWS's own
+region and profile, the writers' `STANDARD` storage class, no KMS key, and the
+default budget store. `upload_history_location` is `false`, `true` (the default
+history file) or the history file's path. Default output is YAML; `--format
+json` for machine parsing, with the same key names.
+
+Keys that nothing reads aren't shown, so no credential is: no command reads
+`aws.secret_access_key` or `aws.session_token` from the file. To see which keys
+of the file take no effect, run `cargoship config --validate`. It shows the
+file, not what a command will end up using: it doesn't apply flags or
+environment variables such as `AWS_REGION` or `CARGOSHIP_BUDGET_STORE`.
+
+Before v0.56.0 `--show` printed every key of CargoShip's schema, 27 of which
+nothing reads, left out every `cost_control` key, and with `--format json` used
+Go's field names (`AWS`, `DefaultStorageClass`) instead of the file's
+([#2896](https://github.com/scttfrdmn/cargoship/issues/2896)).
 
 ## Validate before you rely on it
 
@@ -256,7 +281,13 @@ one that isn't valid is a ⚠️ warning (before v0.55.0, an error, exit `1`). T
 is the ⚠️ check lines above it plus each key listed as set and not read. Before
 v0.52.0 it left those keys out, so a file whose keys were all unread could report
 `Warnings: 0` under the list of them, and it ticked ✅ beside defaults nothing reads
-([#1630](https://github.com/scttfrdmn/cargoship/issues/1630)).
+([#1630](https://github.com/scttfrdmn/cargoship/issues/1630)). Each config file
+the search found and didn't read is a counted warning too, named with why: a
+`./.cargoship.yaml` it skipped, or one in another format. When it skipped the
+file it would have read, the report ends with that, not "Configuration is
+valid!", and exits `0`, as the commands run without the file. In v0.55.0 it
+said `Warnings: 0` and that the configuration is valid
+([#2897](https://github.com/scttfrdmn/cargoship/issues/2897)).
 
 `config` takes one mode at a time: `--generate`, `--validate` (or
 `--validate-detailed`), `--show` or `--edit`. Since v0.53.0 two of them are a
@@ -270,12 +301,44 @@ mode. Before, `--validate --show` validated and dropped the show, and
 cargoship config --edit
 ```
 
-Opens the config file in use in your default editor (`$EDITOR`): the one the
-search above finds, or `--file`. With no config anywhere it creates
-`~/.cargoship.yaml` from the example first, readable by you alone (`0600`, since
+Opens the config file in use in your editor, `$VISUAL`, else `$EDITOR`: the
+one the search above finds, or `--file`. The variable is a command line, run as
+git runs it: one with no shell syntax (none of ``|&;<>()$`\"'``, a space, a tab,
+a newline or `*?[#~=%`) is run as the program it names, and any other is run
+through `/bin/sh`, with the file as `"$1"`. So `code --wait`, `subl -w` and
+`emacsclient -t` work, and the shell expands `~/bin/vim` and `$HOME/bin/vim`.
+A value that is, as a whole, the name of a program runs as that program, as
+before v0.56.0, when it is an absolute path or its only shell syntax is spaces
+or tabs. So an unquoted program path with a space in it works, and needs quotes
+only when it is given with arguments (`"/path/my editor" -w`). On
+Windows, a value with arguments is split into words as Windows splits a command
+line, and the file is passed after them. On Unix the editor is looked up, and
+runs, in either form, with `PATH`'s absolute entries, or `/usr/bin:/bin` if it
+has none (when it is empty, unset or all relative), so neither the lookup, nor
+`/bin/sh`, nor anything the editor starts (`env`, `nice`, `sudo`, a script) can
+find a program in the current directory through a `.`, empty or other relative
+entry. A note on stderr names the entries dropped and the `PATH` used. A
+value with no shell syntax found nowhere on that `PATH` isn't run (exit `1`).
+On Windows,
+an editor found only in the current directory isn't run, as Go refuses to
+(exit `1`), and one that is a `.cmd` or `.bat` file (`code` runs `code.cmd`) runs
+through `cmd.exe`, which reads the command line again, so it isn't run on a
+config file whose path holds one of `&`, `|`, `<`, `>`, `^`, `%`, `!`, `"`, `(`
+or `)` (exit `1`): set the variable to the editor's `.exe`.
+Before v0.56.0 the value was run as one
+program's name, so an editor with arguments failed with exit `1`, and `$EDITOR`
+was read before `$VISUAL`
+([#2892](https://github.com/scttfrdmn/cargoship/issues/2892)). With no config anywhere it creates
+`~/.cargoship.yaml` from the example first, once it has found and checked the
+editor (an editor it refuses, or none, creates nothing), readable by you alone (`0600`, since
 v0.55.0; it was `0644`), as it can hold an SMTP password or a webhook URL. It
 creates the file only where nothing is there yet, not even a link, and
-otherwise exits `1`, leaving what is there unchanged. Without `$EDITOR` or `$VISUAL` it
+otherwise exits `1`, leaving what is there unchanged. If the editor then fails
+(exits non-zero, as the shell does with `127` for `code --wait` when `code`
+isn't installed, or can't start), the command exits `1`, and the file it
+created is removed if it still holds the example unchanged, with a note on
+stderr saying so. A file the editor changed, or one that was there before, is
+kept. Without `$VISUAL` or `$EDITOR` it
 tries `nano`, `vim`, `vi` and `emacs`, and on Windows `notepad` first.
 
 When the editor exits, the file is checked as every command reads a config

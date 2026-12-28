@@ -1698,6 +1698,10 @@ It reads the partial manifest, since there is no final one, and says so
 (`Will delete interrupted upload`). It deletes everything under the upload's own
 `uploads/<id>/`, the chunks stored after the last save included, and the partial
 manifest last. An object there that another upload's manifest names is kept.
+Since v0.56.0 it refuses when another upload may be stored inside that root,
+unless `--allow-nested-uploads`, as
+[Clean up](/start/cleanup#delete-one-upload) describes
+([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)).
 
 A direct upload that a release from v0.31.0 to v0.51.1 made to a prefix with
 an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), stored its files
@@ -2087,6 +2091,13 @@ cargoship upload ./my-data s3://my-bucket/archives/ --force-restart
 Use it when the source data changed substantially, or when you want a clean
 baseline rather than continuing a stale, partial upload. The old partial upload
 stays in S3 until you delete it.
+
+`--force-restart` and `--resume` ask for opposite things, so since v0.56.0 an
+upload given both is refused with exit `2`, before any request
+([#2894](https://github.com/scttfrdmn/cargoship/issues/2894)). Before, the
+`--resume` was dropped. A new upload started, and the interrupted one's chunks
+and state stayed, still billed. Either flag set to `false` beside the other
+(`--resume=false`) is no conflict.
 
 ## Best practices
 

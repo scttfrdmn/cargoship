@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -239,8 +240,12 @@ func loadConfig(filename string) (*cargoconfig.AWSConfig, error) {
 	return config, nil
 }
 
+// parseSize is sizeStr in bytes, as the cargoship CLI's parseSize takes it:
+// a size of zero or less, NaN, Inf, under one byte or over what an int64
+// holds is refused (#2881).
 func parseSize(sizeStr string) (int64, error) {
-	sizeStr = strings.ToUpper(strings.TrimSpace(sizeStr))
+	given := strings.TrimSpace(sizeStr)
+	sizeStr = strings.ToUpper(given)
 
 	var multiplier int64 = 1
 	var numStr string
@@ -269,7 +274,20 @@ func parseSize(sizeStr string) (int64, error) {
 		return 0, err
 	}
 
-	return int64(num * float64(multiplier)), nil
+	// int64OverflowBytes is 2^63, the first float64 an int64 doesn't hold.
+	const int64OverflowBytes = float64(1 << 63)
+	switch bytes := num * float64(multiplier); {
+	case math.IsNaN(num) || math.IsInf(num, 0):
+		return 0, fmt.Errorf("%q is not a finite number; give a size such as 100GB", given)
+	case num <= 0:
+		return 0, fmt.Errorf("%q is zero or less; give a size above zero, such as 100GB", given)
+	case bytes < 1:
+		return 0, fmt.Errorf("%q is less than one byte", given)
+	case bytes >= int64OverflowBytes:
+		return 0, fmt.Errorf("%q is more than %d bytes, the largest size", given, int64(math.MaxInt64))
+	default:
+		return int64(bytes), nil
+	}
 }
 
 func parseStorageClass(class string) (cargoconfig.StorageClass, error) {

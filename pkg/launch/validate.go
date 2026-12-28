@@ -71,6 +71,22 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 	if c.EncryptManifest && strings.TrimSpace(c.S3Config.KMSKeyID) == "" {
 		add(SeverityError, "encrypt_manifest", "encrypt_manifest requires s3_config.kms_key_id")
 	}
+	// #2936: the AWS managed key aws/s3. Its key policy lets every principal
+	// in the account use it through S3, and no one use it directly. So
+	// s3:GetObject alone reads what a writer stores under it, and
+	// encrypt_manifest, which seals each manifest under the key with a KMS
+	// request of the writer's own, fails every cycle.
+	if k := strings.TrimSpace(c.S3Config.KMSKeyID); encryption.IsAWSManagedS3Key(k) {
+		if c.EncryptManifest {
+			add(SeverityError, "s3_config.kms_key_id", fmt.Sprintf("%q is the AWS managed key, which only S3 may use: "+
+				"encrypt_manifest seals each manifest under s3_config.kms_key_id with a KMS request of the writer's own, "+
+				"which KMS refuses for that key, so every cycle would fail; give a customer managed key", k))
+		} else {
+			add(SeverityWarn, "s3_config.kms_key_id", fmt.Sprintf("%q is the AWS managed key: every principal in the "+
+				"account may use it through S3, so anyone who may s3:GetObject the writer's objects reads them, as "+
+				"under SSE-S3; give a customer managed key, whose key policy decides who may decrypt", k))
+		}
+	}
 	// #2416: a key the guard compares sealed manifests' keys with, so it must
 	// name one key. Anything else would trust no key and say nothing.
 	for i, k := range c.TrustManifestKeys {
@@ -237,10 +253,23 @@ func WatchScopeWidenings(prev, next *GhostShipConfig) []string {
 	// #990: weakening encryption needs the same explicit authorization. A config
 	// that drops the fleet key stores every later version under the bucket's
 	// default encryption; one that drops encrypt_manifest lists file names in
-	// plaintext. Changing the key (rotation) is not a weakening.
-	if prev.S3Config.KMSKeyID != "" && next.S3Config.KMSKeyID == "" {
+	// plaintext. Changing the key (rotation) is not a weakening, unless the new
+	// one is the AWS managed key (below). Both keys are trimmed, as the agent
+	// trims them (runEncryption), so a key of spaces is no key (#2910).
+	if old := strings.TrimSpace(prev.S3Config.KMSKeyID); old != "" && strings.TrimSpace(next.S3Config.KMSKeyID) == "" {
 		w = append(w, fmt.Sprintf("s3_config.kms_key_id removed (was %q): data would be stored under the bucket's default encryption",
-			prev.S3Config.KMSKeyID))
+			old))
+	}
+	// #2884: so is a move from a customer managed key to the AWS managed key
+	// aws/s3, which was taken as a rotation. S3 lets every principal in the
+	// account use aws/s3, so data stored under it is readable with
+	// s3:GetObject alone. A config with no key, whose data is under the
+	// bucket's default, which this can't see, moves from no key of its own.
+	// The key ARN of aws/s3 can't be told from another key's without KMS.
+	if old, cur := strings.TrimSpace(prev.S3Config.KMSKeyID), strings.TrimSpace(next.S3Config.KMSKeyID); old != "" &&
+		!encryption.IsAWSManagedS3Key(old) && encryption.IsAWSManagedS3Key(cur) {
+		w = append(w, fmt.Sprintf("s3_config.kms_key_id moved from %q to %q, the AWS managed key: every principal in "+
+			"the account may use it through S3, so data stored under it would be readable with s3:GetObject alone", old, cur))
 	}
 	if prev.EncryptManifest && !next.EncryptManifest {
 		w = append(w, "encrypt_manifest turned off: manifests would list file names in plaintext")

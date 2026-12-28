@@ -392,6 +392,12 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 // which errs high. Small objects with an assumed object count aren't known.
 func (pm *PricingManager) estimateArchival(ctx context.Context, sizeGB float64, objects int64, small *pricingfallback.SmallObjects,
 	storageClass config.StorageClass, region string) (*CostEstimate, error) {
+	// #2881: -100 GB was priced at -$2.30 a month, and NaN and Inf as NaN and
+	// Inf, which a budget gate would compare and a record add up. Zero is
+	// an empty upload's size, and is priced.
+	if sizeGB < 0 || math.IsNaN(sizeGB) || math.IsInf(sizeGB, 0) {
+		return nil, fmt.Errorf("size %v GB can't be priced: give a size of 0 or more", sizeGB)
+	}
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 

@@ -69,7 +69,7 @@ func TestProfile_2708StoppedWhenTheCommandFails(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		pprof.StopCPUProfile() // one left running fails every later --profile
-		profile = false
+		profileAlias = false
 	})
 	out, err := runRootAll(t, "--profile", "info", "not-a-url")
 	require.Error(t, err, out)

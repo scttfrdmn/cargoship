@@ -62,7 +62,7 @@ cargoship ghostship iam-policy S3_URL [flags]
   -o, --output string        Write the policy JSON to this file instead of stdout
   -r, --region string        AWS region of the bucket, whose partition the policy's ARNs are in (arn:aws-cn:… for cn-*, arn:aws-us-gov:… for us-gov-*) (default: the --kms-key-arn's partition, else that of AWS_REGION, the profile or the config file's aws.region, else of us-east-1, which is in aws)
       --write-only           Emit the strict write-only policy: only PutObject and PutObjectTagging on data, GetObject only on its own manifests, and kms:Decrypt only through S3
-      --writer-id string     Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix
+      --writer-id string     Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix. Default: CARGOSHIP_WRITER_ID, else empty; an empty --writer-id with it set is refused
 ```
 
 ### Options inherited from parent commands
@@ -70,10 +70,10 @@ cargoship ghostship iam-policy S3_URL [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
+      --cpu-profile                  Write a CPU profile of the run to a file in the temp directory, whose path is logged. Not --profile, which names the AWS profile on the commands that have one
       --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
-      --profile                      Enable performance profiling. This will generate profile files in a temp directory
   -t, --trace                        Enable trace messages in output
   -v, --verbose                      Enable verbose output
 ```

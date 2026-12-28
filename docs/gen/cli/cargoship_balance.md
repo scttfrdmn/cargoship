@@ -246,7 +246,7 @@ cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
       --execute                      Execute rebalancing (modifies data)
   -f, --format string                Output format (table, json); json reports the analysis, or --repair's report, not --dry-run or --execute (default "table")
   -h, --help                         help for balance
-      --profile string               AWS profile to use
+      --profile string               AWS profile to use (not CPU profiling, which is --cpu-profile)
       --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --repair                       Repair the files a balance before v0.52.0 moved that hold another version's bytes, pointing each back at its original chunk (#1940); a dry run unless --execute
       --tag-chunks                   Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
@@ -261,6 +261,7 @@ cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
+      --cpu-profile                  Write a CPU profile of the run to a file in the temp directory, whose path is logged. Not --profile, which names the AWS profile on the commands that have one
       --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")

@@ -344,7 +344,7 @@ type ReconcileRequest struct {
 	// (AccrualLedger.Sightings), or At; the data adoptable, as untracked
 	// data is; and its upload not one MovedAt dates (ErrAttribute).
 	Attribute []ReconcileAttribute
-	// Note is why Attribute is given (validateNote), which each entry it
+	// Note is why Attribute is given (validateNewNote), which each entry it
 	// opens records (AccrualHand). It is given with Attribute, and only
 	// with it.
 	Note string
@@ -863,7 +863,7 @@ func (r ReconcileRequest) validateAttribute() error {
 	case !r.Adopt:
 		return fmt.Errorf("%w attributes data to the run's project, which a run with --adopt does; give --adopt", ErrAttribute)
 	}
-	if err := validateNote(r.Note); err != nil {
+	if err := validateNewNote(r.Note); err != nil {
 		return fmt.Errorf("%w: --note: %v", ErrAttribute, err)
 	}
 	seen := map[[2]string]bool{}

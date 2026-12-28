@@ -118,8 +118,8 @@ JSON output (--json):
 				return err
 			}
 			_, _ = fmt.Fprint(progress, relocatedNote(uploadID, es.relocatedFrom))
-			_, _ = fmt.Fprint(progress, rootedNote(uploadID, es.form))   // #2132
-			_, _ = fmt.Fprint(progress, es.mixedRoots.warning(uploadID)) // #1713
+			_, _ = fmt.Fprint(progress, rootedNote(uploadID, es.form))             // #2132
+			_, _ = fmt.Fprint(progress, es.mixedRoots.warning(progress, uploadID)) // #1713
 			// #2300: list reads no data, so it judges the keys its encrypted
 			// manifests are sealed under only as far as that reads none, and
 			// warns; #2421 review 2: with a HEAD of each plaintext manifest
@@ -129,7 +129,7 @@ JSON output (--json):
 			// #2017 review round 2: a file under two spellings of the root,
 			// and what a restore does with it, said before a restore refuses.
 			copies := manifest.CopiesUnderRootSpellings(m)
-			_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(uploadID, copies))
+			_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(cmd.ErrOrStderr(), uploadID, copies))
 
 			// Create query interface
 			query := manifest.NewManifestQuery(m)
@@ -189,22 +189,23 @@ JSON output (--json):
 				termsafe.Printf("\n📄 Files (%d total):\n\n", len(files))
 			}
 
-			// Display files
+			// Display files. #2879: each name on its row, on a terminal.
+			out := termsafe.Stdout()
 			for i, file := range files {
 				if verbose {
 					// Verbose output with full details
-					termsafe.Printf("[%d] %s\n", i+1, file.Path)
+					termsafe.Printf("[%d] %s\n", i+1, termsafe.LineFor(out, file.Path))
 					termsafe.Printf("    Size: %s\n", humanize.Bytes(uint64(file.Size)))
 					termsafe.Printf("    Modified: %s\n", file.ModTime.Format(time.RFC3339))
 					if !direct {
 						termsafe.Printf("    Chunk: %d, Shard: %d\n", file.ChunkID, file.ShardID)
 					}
-					termsafe.Printf("    S3 Key: %s\n", file.S3Key)
+					termsafe.Printf("    S3 Key: %s\n", termsafe.LineFor(out, file.S3Key))
 					termsafe.Println()
 				} else {
 					// Compact output
 					termsafe.Printf("%-80s %10s  %s\n",
-						truncate(file.Path, 80),
+						truncate(termsafe.LineFor(out, file.Path), 80),
 						humanize.Bytes(uint64(file.Size)),
 						file.ModTime.Format("2006-01-02 15:04"),
 					)

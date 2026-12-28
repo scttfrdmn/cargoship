@@ -46,10 +46,10 @@ cargoship ghostship init S3_URL [flags]
       --kms-key-arn string   Fleet KMS key ARN (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID, not an alias): the config's s3_config.kms_key_id, and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key
       --mint                 Provision the IAM identity live (create user + write-only policy + access key) and write credentials into the bundle; requires iam:Create* and iam:GetUser on the caller
       --out string           Directory to write the bundle into (default ./<writer-id>)
-      --profile string       AWS profile to use for --mint, and whose region gives the policy's partition when --region and --kms-key-arn are unset
+      --profile string       AWS profile to use for --mint, and whose region gives the policy's partition when --region and --kms-key-arn are unset (not CPU profiling, which is --cpu-profile)
       --public-key string    Path to the config-signing public key (from 'ghostship config-keygen') to bake into the bundle (required)
   -r, --region string        AWS region for the emitted compose file and --mint calls, and whose partition the policy's ARNs are in (default: the agent uses AWS_REGION, else the bucket's region; the policy's partition is the --kms-key-arn's, else that of AWS_REGION, the profile or the config file's aws.region, else of us-east-1, which is in aws)
-      --writer-id string     Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id
+      --writer-id string     Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id. Default: CARGOSHIP_WRITER_ID; an empty --writer-id with it set is refused
 ```
 
 ### Options inherited from parent commands
@@ -57,6 +57,7 @@ cargoship ghostship init S3_URL [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
+      --cpu-profile                  Write a CPU profile of the run to a file in the temp directory, whose path is logged. Not --profile, which names the AWS profile on the commands that have one
       --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")

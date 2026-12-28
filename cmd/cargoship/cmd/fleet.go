@@ -166,7 +166,7 @@ Examples:
 		},
 	}
 	cmd.Flags().String("region", "", regionFlagUsage)
-	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
+	cmd.Flags().String("profile", "", "AWS profile for the S3 target"+awsProfileNote)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the fleet status as JSON")
 	cmd.Flags().DurationVar(&threshold, "threshold", fleet.DefaultStaleThreshold,
 		"Age since last check-in after which a writer is stale (HEALTHY NO (stale)), or twice the cycle its heartbeat reports when that is longer, as for fleet monitor")
@@ -715,7 +715,7 @@ Examples:
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single check and exit (for cron / testing)")
 	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "Accept a fleet with no writers yet, instead of failing the check and alerting")
 	cmd.Flags().String("region", "", regionFlagUsage)
-	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
+	cmd.Flags().String("profile", "", "AWS profile for the S3 target"+awsProfileNote)
 	// For tests, which can't wait a minute a pass.
 	cmd.Flags().DurationVar(&minInterval, "min-interval", minMonitorInterval, "The shortest --interval")
 	_ = cmd.Flags().MarkHidden("min-interval")
@@ -829,7 +829,7 @@ Examples:
 		},
 	}
 	cmd.Flags().String("region", "", regionFlagUsage)
-	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
+	cmd.Flags().String("profile", "", "AWS profile for the S3 target"+awsProfileNote)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the posture report as JSON")
 	cmd.Flags().StringVar(&failOn, "fail-on", "critical",
 		"Lowest severity that exits 1: critical, unknown (a check that couldn't complete) or warn")

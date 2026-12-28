@@ -879,7 +879,22 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   manifest names: one S3 stores at a key in another upload root, as a
   balanced chunk's key from before #1637 under a prefix that ends in
   `/uploads` is in a root of the dataset one level up, is kept as one in that
-  root is.
+  root is. Before v0.56.0 prune judged none of the objects inside the
+  `uploads/<id>/` of the versions it removes, so a version that names a key in
+  the root of an upload stored inside one of them, at
+  `<prefix>/uploads/<id>/inner/uploads/<other>/`, had prune delete it
+  ([#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). Since v0.56.0
+  it refuses (exit `1`), in a dry run too, and changes nothing, when an object
+  it would delete is in, or beside, such a root that holds a manifest-named
+  object, a chunk, or a file under `files/` (what a direct upload that
+  hasn't saved its first manifest holds,
+  [#2964](https://github.com/scttfrdmn/cargoship/issues/2964)), and names
+  each root. What names that file doesn't matter, as a planted version can
+  name each one, unless the root is in the own `files/` of a direct version
+  prune removes, where a tree of its own may hold `uploads/<x>/files/`. The root and the prefix beside it are matched with their `//`,
+  `.` or `..` collapsed too, where a direct upload before v0.52.0 to a
+  prefix such as `x//y` stored its files.
+  `--allow-nested-uploads` prunes as v0.55.0 did.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against
@@ -1651,6 +1666,17 @@ them as escapes you read as text, such as `\x1b`, `\r` and `\u202e`:
   heartbeat, and the errors a listing returns, before they style it. They
   escape its newlines and tabs too (`\n`, `\t`), so a name can't draw a line of
   its own that passes for another file in the restore list, or another row.
+- **Lists of files and keys.** Since v0.56.0
+  ([#2879](https://github.com/scttfrdmn/cargoship/issues/2879)), on a terminal,
+  `list`, `info`, `dataset diff`, the archive `shell`'s `ls`, `find`, `stage`
+  and `stat`, and the plans `delete` and `dataset prune` print before they
+  delete, escape a newline or a tab in each file name or key they show as a
+  row (`\n`, `\t`). A name that holds one can't start a row of its own that
+  passes for another entry. So do the warning of files that don't share one
+  source root, the note of files under two spellings of a Windows root, and a
+  restore dry run's list of the copies it leaves out
+  ([#2938](https://github.com/scttfrdmn/cargoship/issues/2938)). Piped or
+  redirected, stdout keeps the name's bytes, as it keeps all else.
 - **Every command.** This holds for all of a command's output, its tables,
   reports, progress lines and warnings among them.
 - **The archive `shell`'s `cat` and `head`.** A file anyone who may store

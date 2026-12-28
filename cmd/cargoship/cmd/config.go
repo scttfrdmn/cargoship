@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"reflect"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -141,8 +141,11 @@ func runConfig(cmd *cobra.Command, args []string) error {
 	// Handle generate flag. #1651: it prints the example and reads no file,
 	// so another mode or --file given with it was dropped without a word.
 	if configGenerate {
+		// #2893: a mode set to false (--show=false) asks for nothing, so it
+		// isn't refused (#2708); it was, exit 2.
+		names := append([]string{"file"}, askingFlags(cmd, "validate", "validate-detailed", "show", "edit")...)
 		var set []string
-		for _, f := range []string{"file", "validate", "validate-detailed", "show", "edit", "format"} {
+		for _, f := range append(names, "format") {
 			if cmd.Flags().Changed(f) {
 				set = append(set, "--"+f)
 			}
@@ -176,10 +179,11 @@ func runConfig(cmd *cobra.Command, args []string) error {
 	// warned of: a logging.level of loud. --edit then never opened the
 	// editor on the file it was run to fix.
 	if configShow {
-		if err := readShownConfig(manager); err != nil {
+		shown, err := readShownConfig(manager)
+		if err != nil {
 			return err
 		}
-		return showConfig(manager)
+		return showConfig(shown)
 	}
 	if configEdit {
 		return editConfig()
@@ -279,24 +283,58 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	termsafe.Println("╚══════════════════════════════════════════════════════════════╝")
 	termsafe.Println()
 
+	// Track validation errors and warnings
+	var errors []string
+	var warnings []string
+
+	// #2897: each config file the search found and didn't read is a counted
+	// warning, named with why. A ./.cargoship.yaml it skipped (#2709) was
+	// said of on stderr alone, and the report said "Warnings: 0" and that the
+	// configuration is valid, though nothing checked the file and none of its
+	// settings apply. Review round 1: before the check below, whose refusal
+	// returned first, so a skip was neither named nor counted when the file
+	// read in its place was refused. A search that fails, or a file it
+	// can't read, is reported by that check.
+	search, searchErr := config.LoadConfigSearch(configFile)
+	var skipped []string
+	termsafe.Println("Config File:")
+	for _, p := range search.PassedOver {
+		warnings = append(warnings, p.Warning)
+		if p.Skipped {
+			skipped = append(skipped, p.Path)
+			termsafe.Printf("  ⚠️  Skipped: %s (none of its settings apply)\n", p.Path)
+		} else {
+			termsafe.Printf("  ⚠️  Ignored: %s (none of its settings apply)\n", p.Path)
+		}
+	}
+	read := ""
+	switch {
+	case searchErr != nil, search.File != nil && search.File.Err != nil:
+	case search.File != nil:
+		read = search.File.Path
+		if abs, err := filepath.Abs(read); err == nil {
+			read = abs
+		}
+		termsafe.Printf("  ℹ️  Read: %s\n", read)
+	default:
+		termsafe.Println("  ℹ️  None read (the commands use their defaults)")
+	}
+	termsafe.Println()
+
 	// #2616: first, the check every other command makes of the file
 	// (refuseUnreadableConfig): the settings, as ReadFileSettings reads them,
 	// and the magika section, as the upload commands read it.
 	if err := config.CheckConfigFile(configFile); err != nil {
 		termsafe.Printf("❌ %v\n\n", err)
-		printValidationSummary([]string{err.Error()}, nil)
-		return fmt.Errorf("%w: configuration validation failed: %w; every command but config refuses to run with it", ErrUsage, err)
+		printValidationSummary([]string{err.Error()}, warnings)
+		return fmt.Errorf("%w: configuration validation failed: %w; every command but config --edit refuses to run with it", ErrUsage, err)
 	}
 	settings, settingsErr := config.LoadFileSettings(configFile)
 	if settingsErr != nil { // CheckConfigFile read it; only a file changed since can fail
 		termsafe.Printf("❌ %v\n\n", settingsErr)
-		printValidationSummary([]string{settingsErr.Error()}, nil)
+		printValidationSummary([]string{settingsErr.Error()}, warnings)
 		return fmt.Errorf("%w: configuration validation failed: %w", ErrUsage, settingsErr)
 	}
-
-	// Track validation errors and warnings
-	var errors []string
-	var warnings []string
 
 	// The values shown of keys no command reads. #2616: a value that can't be
 	// decoded keeps its default and is a warning; the keys the commands read
@@ -623,7 +661,24 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		return fmt.Errorf("configuration validation failed with %d error(s)", len(errors))
 	}
 
-	termsafe.Println("✅ Configuration is valid!")
+	// #2897: not "valid" when the file the search would have read was
+	// skipped: nothing checked it. The commands run without it, so this is
+	// a warning, exit 0, not a refusal.
+	switch {
+	case len(skipped) > 0:
+		was, it, its, warning := "was", "it", "its", "warning"
+		if len(skipped) > 1 {
+			was, it, its, warning = "were", "they", "their", "warnings"
+		}
+		in := "no config file is read in its place, so the commands use their defaults"
+		if read != "" {
+			in = "the checks above are of " + read + ", read in its place"
+		}
+		termsafe.Printf("⚠️  %s %s skipped, so %s %s not checked and none of %s settings apply (see the %s above); %s\n",
+			strings.Join(skipped, " and "), was, it, was, its, warning, in)
+	default:
+		termsafe.Println("✅ Configuration is valid!")
+	}
 	if Verbose {
 		slog.Info("Configuration validation completed successfully",
 			"errors", len(errors),
@@ -700,42 +755,157 @@ func verifyS3BucketAccess(region, profile, bucket string) error {
 	return nil
 }
 
-// readShownConfig reads the file in use (or --file) into manager for --show,
-// as --validate reads it (#2616 review). A file every other command refuses
-// (CheckConfigFile) is refused, exit 2, as --validate refuses it; #1460
-// showed such a file with a warning that the commands refuse it, and
-// LoadConfig failed on some, exit 1. A value of a key no command reads that
-// doesn't decode is a warning on stderr, and shown as its default, as
-// --validate warns of it.
-func readShownConfig(manager *config.Manager) error {
+// readShownConfig reads the file in use (or --file) for --show, as the
+// commands read it (#2896), and as --validate reads it (#2616 review). A file
+// every other command refuses (CheckConfigFile) is refused, exit 2, as
+// --validate refuses it; #1460 showed such a file with a warning that the
+// commands refuse it, and LoadConfig failed on some, exit 1. A value of a key
+// no command reads that doesn't decode is a warning on stderr, as --validate
+// warns of it.
+func readShownConfig(manager *config.Manager) (shownConfig, error) {
 	if err := config.CheckConfigFile(configFile); err != nil {
-		return fmt.Errorf("%w: %w; every command but config refuses to run with it: fix it, and see "+
-			"'cargoship config --validate'", ErrUsage, err)
+		return shownConfig{}, fmt.Errorf("%w: %w; every command but config --edit refuses to run with it: fix it "+
+			"('cargoship config --edit' opens it), and see 'cargoship config --validate'", ErrUsage, err)
+	}
+	settings, err := config.LoadFileSettings(configFile)
+	if err != nil { // CheckConfigFile read it, so this doesn't happen
+		return shownConfig{}, fmt.Errorf("%w: %w", ErrUsage, err)
 	}
 	if err := manager.ReadConfig(configFile); err != nil {
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: %v; no command reads the keys named, so their values have no "+
-			"effect, and their defaults are shown\n", err)
+			"effect\n", err)
 	}
-	return nil
+	return newShownConfig(settings, manager.GetConfig().Magika), nil
 }
 
-// showConfig prints manager's configuration, with its secrets redacted, in
-// --format.
-func showConfig(manager *config.Manager) error {
-	cfg := redactedConfig(manager.GetConfig())
+// shownConfig is what config --show prints (#2896): each key the commands
+// read from the config file (config.ReadKeys), under the file's own key
+// names, with the value they take from it, or its default when the file
+// doesn't set it. It printed the whole of config.Config: no cost_control key,
+// though four are read, 27 keys that nothing reads, and, with --format json,
+// Go's field names (AWS, DefaultStorageClass) for the file's.
+type shownConfig struct {
+	AWS         shownAWS         `yaml:"aws" json:"aws"`
+	Storage     shownStorage     `yaml:"storage" json:"storage"`
+	Security    shownSecurity    `yaml:"security" json:"security"`
+	Magika      shownMagika      `yaml:"magika" json:"magika"`
+	CostControl shownCostControl `yaml:"cost_control" json:"cost_control"`
+}
 
+// shownAWS is config --show's aws section. "" is unset: the commands take
+// the region and the profile from AWS's own chain.
+type shownAWS struct {
+	Region  string `yaml:"region" json:"region"`
+	Profile string `yaml:"profile" json:"profile"`
+}
+
+// shownStorage is config --show's storage section. A default_storage_class
+// of "" is unset: the writers' --storage-class default, STANDARD, applies.
+type shownStorage struct {
+	DefaultStorageClass string `yaml:"default_storage_class" json:"default_storage_class"`
+	KMSKeyID            string `yaml:"kms_key_id" json:"kms_key_id"`
+	SSEEncryption       bool   `yaml:"sse_encryption" json:"sse_encryption"`
+}
+
+// shownSecurity is config --show's security section.
+type shownSecurity struct {
+	RequireEncryption bool `yaml:"require_encryption" json:"require_encryption"`
+}
+
+// shownMagika is config --show's magika section: config.MagikaConfig, field
+// for field, so a field added there and not here doesn't build
+// (newShownConfig converts one to the other).
+type shownMagika struct {
+	Enabled       bool   `yaml:"enabled" json:"enabled"`
+	BinaryPath    string `yaml:"binary_path" json:"binary_path"`
+	BatchSize     int    `yaml:"batch_size" json:"batch_size"`
+	Timeout       string `yaml:"timeout" json:"timeout"`
+	EnableCache   bool   `yaml:"enable_cache" json:"enable_cache"`
+	UseMimeType   bool   `yaml:"use_mime_type" json:"use_mime_type"`
+	IncludeScores bool   `yaml:"include_scores" json:"include_scores"`
+}
+
+// shownCostControl is config --show's cost_control section: the keys of it
+// that are read. UploadHistoryLocation is false, true (the default history
+// file) or the history file's path, as the key takes them.
+type shownCostControl struct {
+	BudgetStoreLocation   string       `yaml:"budget_store_location" json:"budget_store_location"`
+	RequireLivePricing    bool         `yaml:"require_live_pricing" json:"require_live_pricing"`
+	UploadHistoryLocation any          `yaml:"upload_history_location" json:"upload_history_location"`
+	Pricing               shownPricing `yaml:"pricing" json:"pricing"`
+}
+
+// shownPricing is config --show's cost_control.pricing section, the
+// contract pricing. A nil egress_waiver is none.
+type shownPricing struct {
+	Discounts      []cargoconfig.Discount                                 `yaml:"discounts" json:"discounts"`
+	PriceOverrides map[cargoconfig.StorageClass]cargoconfig.PriceOverride `yaml:"price_overrides" json:"price_overrides"`
+	EgressWaiver   *cargoconfig.EgressWaiver                              `yaml:"egress_waiver" json:"egress_waiver"`
+}
+
+// newShownConfig is config --show's view of s, the file's settings as the
+// commands read them, and m, its magika section as the upload commands read
+// it.
+func newShownConfig(s *config.FileSettings, m config.MagikaConfig) shownConfig {
+	var history any = s.UploadHistory
+	switch s.UploadHistory {
+	case "":
+		history = false
+	case "1", "true": // uploadHistoryLocation's default file
+		history = true
+	}
+	pricing := shownPricing{
+		Discounts:      s.Pricing.Discounts,
+		PriceOverrides: s.Pricing.PriceOverrides,
+		EgressWaiver:   s.Pricing.EgressWaiver,
+	}
+	if pricing.Discounts == nil {
+		pricing.Discounts = []cargoconfig.Discount{}
+	}
+	if pricing.PriceOverrides == nil {
+		pricing.PriceOverrides = map[cargoconfig.StorageClass]cargoconfig.PriceOverride{}
+	}
+	// The class as the writers take it (writerStorageClass): standard-ia is
+	// STANDARD_IA. One they refuse is shown as the file gives it.
+	class := s.StorageClass
+	if c, err := validateStorageClassFlag(class); class != "" && err == nil {
+		class = c
+	}
+	return shownConfig{
+		AWS: shownAWS{Region: s.Region, Profile: s.Profile},
+		Storage: shownStorage{
+			DefaultStorageClass: class,
+			KMSKeyID:            s.KMSKeyID,
+			SSEEncryption:       !s.SSEDisabled,
+		},
+		Security: shownSecurity{RequireEncryption: s.RequireEncryption},
+		Magika:   shownMagika(m),
+		CostControl: shownCostControl{
+			BudgetStoreLocation:   s.BudgetStore,
+			RequireLivePricing:    s.RequireLivePricing,
+			UploadHistoryLocation: history,
+			Pricing:               pricing,
+		},
+	}
+}
+
+// showConfig prints shown in --format. #2896: no key a command reads from
+// the file is a credential, so none is redacted (#1042 redacted
+// aws.secret_access_key and aws.session_token, which nothing reads, and
+// which --show no longer prints).
+func showConfig(shown shownConfig) error {
 	switch configFormat {
 	case "json":
 		encoder := json.NewEncoder(termsafe.Stdout())
 		encoder.SetIndent("", "  ")
-		return encoder.Encode(cfg)
+		return encoder.Encode(shown)
 	case "yaml", "yml":
 		// #891: print, never write. This used to SaveConfig over the user's
 		// file and read it back, deleting comments and every key the struct
 		// doesn't model (including cost_control budgets).
 		enc := yaml.NewEncoder(termsafe.Stdout())
 		enc.SetIndent(4)
-		if err := enc.Encode(cfg); err != nil {
+		if err := enc.Encode(shown); err != nil {
 			return fmt.Errorf("failed to format config as YAML: %w", err)
 		}
 		return enc.Close()
@@ -744,55 +914,100 @@ func showConfig(manager *config.Manager) error {
 	}
 }
 
-// redactedValue replaces a secret in config --show output.
-const redactedValue = "[redacted]"
-
-// secretKeyWords mark a config key whose value is a credential.
-var secretKeyWords = []string{"secret", "token", "password", "passwd", "private_key", "api_key", "credential"}
-
-// redactedConfig returns a copy of cfg for printing, with the value of every
-// secret-like key replaced (#1042). config --show printed
-// aws.secret_access_key and aws.session_token verbatim, into terminals, logs
-// and support tickets.
-func redactedConfig(cfg *config.Config) *config.Config {
-	out := *cfg
-	redactSecrets(reflect.ValueOf(&out).Elem())
-	return &out
-}
-
-// redactSecrets replaces the non-empty string fields of struct v, and of the
-// structs it holds by value, whose key looks like a credential. v must be
-// addressable. Pointers are not followed, so the original is never changed.
-func redactSecrets(v reflect.Value) {
-	t := v.Type()
-	for i := range v.NumField() {
-		f := v.Field(i)
-		switch f.Kind() {
-		case reflect.Struct:
-			redactSecrets(f)
-		case reflect.String:
-			if f.String() != "" && f.CanSet() && isSecretKey(t.Field(i)) {
-				f.SetString(redactedValue)
-			}
+// configEditor is the editor config --edit runs, as a command line: VISUAL,
+// else EDITOR, or "" for neither (#2892). EDITOR was read first, the reverse
+// of git, crontab and sudoedit.
+func configEditor() string {
+	for _, v := range []string{"VISUAL", "EDITOR"} {
+		if e := strings.TrimSpace(os.Getenv(v)); e != "" {
+			return e
 		}
 	}
+	return ""
 }
 
-// isSecretKey reports whether a config field's key (its yaml name, or its Go
-// name) looks like a credential.
-func isSecretKey(f reflect.StructField) bool {
-	name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
-	name = strings.ToLower(name + " " + f.Name)
-	for _, w := range secretKeyWords {
-		if strings.Contains(name, w) || strings.Contains(name, strings.ReplaceAll(w, "_", "")) {
-			return true
-		}
+// editorCommand is the command that runs editor, a command line from VISUAL
+// or EDITOR, on path (#2892). One that names a program as a whole, a path
+// with a space in it among them, is run as that program, as before
+// (editorWholeProgram). Any other is run as git runs it (editorArgs), so an
+// editor with arguments, such as code --wait or emacsclient -t, runs: it was
+// run as one program's name, which failed, exit 1. #2892 review round 9: on
+// Unix, as git decides, by git's shell syntax (editorShellForm), so
+// ~/bin/vim and $HOME/bin/vim are expanded by the shell.
+//
+// #2892 review round 1: a name found only through a relative PATH entry, "."
+// or an empty one (exec.ErrDot), is refused, as Go's exec and v0.55.0
+// refused it: it was taken for a name not found, and the shell ran it from
+// the working directory, where anyone who can write there could have put
+// one.
+//
+// #2892 review rounds 4 and 7: it is looked up (editorLookPath) in the PATH
+// it runs with, in either form (editorEnv), PATH's absolute entries or
+// /usr/bin:/bin; note is a note for stderr on that PATH, or "". A command
+// line that names a program, not in the shell form, found nowhere there is
+// refused, rather than run through the shell, which would fail to find it
+// too, after the example config is created. command makes the command:
+// exec.Command (commandFunc).
+func editorCommand(editor, path string, command commandFunc) (cmd *exec.Cmd, note string, err error) {
+	env, lookup, note := editorEnv()
+	if !editorWholeProgram(editor) {
+		name, args := editorArgs(editor, path)
+		cmd = command(name, args...)
+		cmd.Env = env
+		return cmd, note, nil
 	}
-	return false
+	var name string
+	args := []string{path}
+	prog, err := editorLookPath(editor, lookup)
+	switch {
+	case errors.Is(err, exec.ErrDot): // on Windows, which looks in the working directory first
+		return nil, "", fmt.Errorf("%w; give the editor's full path in VISUAL or EDITOR, or remove the relative entry from PATH", err)
+	case err != nil && !editorShellForm(editor):
+		return nil, "", fmt.Errorf("%w (looked up in PATH %s)", err, lookup)
+	case err != nil:
+		name, args = editorArgs(editor, path)
+	default:
+		name = prog
+	}
+	cmd = command(name, args...)
+	cmd.Env = env
+	return cmd, note, nil
 }
 
-// fallbackEditors are the editors config --edit tries, in order, when EDITOR
-// and VISUAL are unset. Windows has notepad, which it always ships, first
+// commandFunc makes the command that runs a program, as exec.Command does,
+// which config --edit runs the editor with; a test gives one whose lookup of
+// the program failed (cmd.Err, #2892 review round 6).
+type commandFunc func(name string, arg ...string) *exec.Cmd
+
+// cmdExeMeta are the characters cmd.exe reads as its own in a command line:
+// & | < > join or redirect commands, ^ escapes, % and ! expand variables, and
+// " ( ) quote and group.
+const cmdExeMeta = `&|<>^%!"()`
+
+// refuseBatchFileArg reports why the editor prog, the program its command
+// resolves to, isn't run on the config file at path on goos, or nil (#2892
+// review round 3). Windows runs a .cmd or .bat file through cmd.exe, which
+// reads the command line again, and Go's quoting of path is not cmd.exe's:
+// code --wait, which resolves to code.cmd, given C:\Users\R&D\.cargoship.yaml,
+// opened C:\Users\R, and cmd.exe tried to run D\.cargoship.yaml. So a path
+// holding one of cmdExeMeta is refused for such a program.
+func refuseBatchFileArg(goos, prog, path string) error {
+	if goos != "windows" {
+		return nil
+	}
+	name := strings.ToLower(strings.TrimRight(prog, ". "))
+	if !strings.HasSuffix(name, ".cmd") && !strings.HasSuffix(name, ".bat") {
+		return nil
+	}
+	if i := strings.IndexAny(path, cmdExeMeta); i >= 0 {
+		return fmt.Errorf("%s is a batch file, which Windows runs through cmd.exe, and cmd.exe would read the %q in "+
+			"the config file's path %s as its own; set VISUAL or EDITOR to the editor's .exe", prog, path[i:i+1], path)
+	}
+	return nil
+}
+
+// fallbackEditors are the editors config --edit tries, in order, when VISUAL
+// and EDITOR are unset. Windows has notepad, which it always ships, first
 // (#1464): with only the Unix editors, --edit failed on a stock Windows.
 func fallbackEditors(goos string) []string {
 	unix := []string{"nano", "vim", "vi", "emacs"}
@@ -802,58 +1017,109 @@ func fallbackEditors(goos string) []string {
 	return unix
 }
 
-func editConfig() error {
+// prepareEditor is the command that opens the config file at path in the
+// editor, the editor's name, and a note for stderr on the PATH it runs with,
+// or "", as on goos, or why the editor isn't run (#2892).
+//
+// #2892: VISUAL, else EDITOR, as git, crontab and sudoedit read them, each a
+// command line (editorCommand). EDITOR was read first.
+func prepareEditor(goos, path string, command commandFunc) (cmd *exec.Cmd, editor, note string, err error) {
+	editor = configEditor()
+	if editor != "" {
+		if cmd, note, err = editorCommand(editor, path, command); err != nil {
+			return nil, "", "", fmt.Errorf("editor not run: %w", err)
+		}
+	} else {
+		// Try common editors, as the editor is looked up (editorCommand).
+		env, lookup, envNote := editorEnv()
+		var prog string
+		for _, e := range fallbackEditors(goos) {
+			if p, err := editorLookPath(e, lookup); err == nil {
+				editor, prog = e, p
+				break
+			}
+		}
+		if editor == "" {
+			return nil, "", "", fmt.Errorf("no editor found. Set VISUAL or EDITOR environment variable")
+		}
+		note = envNote
+		cmd = command(prog, path)
+		cmd.Env = env
+	}
+	// #2892 review round 6: exec.Command looks a bare name up itself, and
+	// keeps what went wrong in cmd.Err, which only cmd.Run returned, after
+	// the example was created: on Windows, the first word of a split command
+	// line (code --wait) found only in the working directory (exec.ErrDot),
+	// or nowhere.
+	if cmd.Err != nil {
+		return nil, "", "", fmt.Errorf("editor not run: %w", cmd.Err)
+	}
+	if err := refuseBatchFileArg(goos, cmd.Path, path); err != nil {
+		return nil, "", "", fmt.Errorf("editor not run: %w", err)
+	}
+	return cmd, editor, note, nil
+}
+
+// editConfig opens the config file in use, or --file, in the editor, and
+// checks what it saved.
+//
+// The editor is the user's own VISUAL or EDITOR, or one of fallbackEditors
+// found on PATH, given CargoShip's own config path: the "taint" is the
+// invoking user's environment, and they could run the editor directly anyway.
+func editConfig() error { return editConfigOn(runtime.GOOS, exec.Command) }
+
+// editConfigOn is editConfig, run as on goos, with command making the
+// editor's command (commandFunc).
+func editConfigOn(goos string, command commandFunc) error {
 	// #982: edit the config in use (or --file), not always ~/.cargoship.yaml,
 	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
 	// #2709 review round 8, 1: in place, as v0.54.0 edited it. A link in the
 	// working directory is refused before the editor runs, and said of,
 	// loudly, if one is there once it exits (config.ConfigEdit).
-	edit, err := config.StartConfigEdit(configFile, config.GenerateExampleConfig())
+	// #2892 review round 5: the editor is found and checked, against the
+	// file it is to open, before the example is created there (prepareEditor).
+	// Each refusal came after, so it left the unedited example in place, for
+	// every later command to read.
+	var cmd *exec.Cmd
+	var editor, envNote string
+	edit, err := config.StartConfigEditWith(configFile, config.GenerateExampleConfig(), func(path string) error {
+		var err error
+		cmd, editor, envNote, err = prepareEditor(goos, path, command)
+		return err
+	})
 	switch {
 	case errors.Is(err, config.ErrUnsupportedConfigFormat):
 		return fmt.Errorf("%w: --file: %w", ErrUsage, err)
 	case err != nil:
 		// A link in the working directory (#2709 review), a directory others
-		// can create entries in (#2765), or a file it can't create.
+		// can create entries in (#2765), a file it can't create, or an
+		// editor not found or refused (prepareEditor).
 		return err
 	}
 	if edit.Created {
 		termsafe.Printf("Creating new configuration file at %s\n", edit.Path)
 	}
 
-	// Get editor from environment
-	editor := os.Getenv("EDITOR")
-	if editor == "" {
-		editor = os.Getenv("VISUAL")
-	}
-	if editor == "" {
-		// Try common editors
-		for _, e := range fallbackEditors(runtime.GOOS) {
-			if _, err := exec.LookPath(e); err == nil {
-				editor = e
-				break
-			}
-		}
-	}
-
-	if editor == "" {
-		return fmt.Errorf("no editor found. Set EDITOR or VISUAL environment variable")
-	}
-
 	termsafe.Printf("Opening %s with %s...\n", edit.Path, editor)
-
-	// Execute editor. The command is the user's own $EDITOR/$VISUAL, resolved
-	// via exec.LookPath above, and the only argument is CargoShip's own config
-	// path — the "taint" is the invoking user's environment, and they could run
-	// the editor directly anyway.
-	// #nosec G702,G204 -- launches the user's configured editor by design
-	cmd := exec.Command(editor, edit.Path) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- launches user-configured  by design
+	if envNote != "" {
+		_, _ = fmt.Fprintf(termsafe.Stderr(), "Note: %s\n", envNote)
+	}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
+	// #2892 review round 8: an editor that fails, or can't start, once the
+	// example was created for it leaves no unedited example for every later
+	// command to read (ConfigEdit.RemoveUnedited). One it changed is kept.
 	start := time.Now()
 	if err := cmd.Run(); err != nil {
+		switch removed, rerr := edit.RemoveUnedited(); {
+		case rerr != nil:
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: %v\n", rerr)
+		case removed:
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "Note: removed %s, the example config it created, unchanged, as "+
+				"the editor failed\n", edit.Path)
+		}
 		return fmt.Errorf("editor failed: %w", err)
 	}
 

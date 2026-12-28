@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -278,18 +280,54 @@ func CheckConfigFile(explicit string) error {
 }
 
 // checkMagika checks the magika: section as the upload commands read it
-// (cmd/magika_config.go). A value that didn't unmarshal used to turn
-// detection off with no word, and a timeout that isn't a duration made each
-// batch time out at once (#1464).
+// (ReadMagika). A value that didn't unmarshal used to turn detection off
+// with no word, and a timeout that isn't a duration made each batch time out
+// at once (#1464).
 func checkMagika(v *viper.Viper) error {
-	if !v.IsSet("magika") {
-		return nil
-	}
-	m := DefaultConfig().Magika
-	if err := v.UnmarshalKey("magika", &m); err != nil {
-		return fmt.Errorf("magika: %w", err)
+	m, err := ReadMagika(v)
+	if err != nil || m == nil {
+		return err
 	}
 	return m.check()
+}
+
+// magikaBoolKeys are the magika section's boolean keys.
+var magikaBoolKeys = []string{"magika.enabled", "magika.enable_cache", "magika.use_mime_type", "magika.include_scores"}
+
+// ReadMagika reads the magika: section of the config file read into v as
+// the upload commands use it: nil when the file sets none, else the defaults
+// with the file's keys over them. Its booleans are read by their spelling,
+// as the file's other boolean keys are (#2889): yes, on, off and the rest,
+// which viper's own decode refused, and nothing but a boolean or one of
+// those spellings. ParseFileSettings, which every command runs first
+// (CheckConfigFile), refuses what viper can't tell from a plain spelling: a
+// quoted value, one tagged !!str, and an empty one.
+func ReadMagika(v *viper.Viper) (*MagikaConfig, error) {
+	if !v.IsSet("magika") {
+		return nil, nil
+	}
+	m := DefaultConfig().Magika
+	if err := v.UnmarshalKey("magika", &m, viper.DecodeHook(spelledBoolHook)); err != nil {
+		return nil, fmt.Errorf("magika: %w", err)
+	}
+	return &m, nil
+}
+
+// spelledBoolHook is a decode hook that reads a value decoded into a
+// boolean as the config file's boolean keys read a plain value
+// (spelledBool), and refuses any but a boolean or a string (#2889): viper's
+// loose decode read a 1 as true, and refused yes.
+func spelledBoolHook(_, to reflect.Type, data any) (any, error) {
+	if to.Kind() != reflect.Bool {
+		return data, nil
+	}
+	switch d := data.(type) {
+	case bool:
+		return d, nil
+	case string:
+		return spelledBool(d)
+	}
+	return nil, fmt.Errorf("must be true or false, not %v", data)
 }
 
 // check refuses what the upload commands can't use of m (#1464). A
@@ -391,14 +429,23 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 	// quoted require_encryption: "true" disabled enforcement while config
 	// --show printed true, and a bad require_live_pricing enforced budgets on
 	// the prices the user said not to trust.
-	for _, b := range []struct {
+	//
+	// #2889: the magika booleans too, which the upload commands read through
+	// viper (ReadMagika). Its loose decode read a quoted "true" and a 1 as
+	// true, and refused yes and off, which the keys here take.
+	type boolKey struct {
 		key string
-		dst *bool
-	}{
-		{requireLivePricingKey, &s.RequireLivePricing},
-		{requireEncryptionKey, &s.RequireEncryption},
-		{sseEncryptionKey, nil},
-	} {
+		set func(bool) // nil for a key only checked here
+	}
+	bools := []boolKey{
+		{requireLivePricingKey, func(v bool) { s.RequireLivePricing = v }},
+		{requireEncryptionKey, func(v bool) { s.RequireEncryption = v }},
+		{sseEncryptionKey, func(v bool) { s.SSEDisabled = !v }},
+	}
+	for _, key := range magikaBoolKeys {
+		bools = append(bools, boolKey{key: key})
+	}
+	for _, b := range bools {
 		n, ok := leaves[b.key]
 		if !ok {
 			if m := lv.maps[b.key]; m != nil { // #1644: flattened, it read as unset
@@ -410,10 +457,8 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 		if err != nil {
 			return s, fmt.Errorf("%s: %s %w", path, b.key, err)
 		}
-		if b.dst != nil {
-			*b.dst = v
-		} else {
-			s.SSEDisabled = !v
+		if b.set != nil {
+			b.set(v)
 		}
 	}
 	// Contract pricing (#1391): a value it can't use is refused like a file
@@ -517,6 +562,47 @@ func spelledBool(value string) (bool, error) {
 		return false, fmt.Errorf("must be true or false, not %q", value)
 	}
 	return *b, nil
+}
+
+// viperData is data as viper is to read it (#2940). A value tagged !!bool in
+// a spelling yaml.v3 reads only untagged (yes, on, off, n, ...) is written as
+// the true or false spelledBool reads it as: viper's decode refused it
+// ("cannot decode !!str `off` as a !!bool"), so every command stopped with
+// exit 2 on a file whose settings read the value by its spelling (decodeBool,
+// #2664). Data with no such value, or that doesn't parse, is data itself, so
+// viper reads the bytes read, and refuses what it refused.
+func viperData(data []byte) []byte {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil || !spellTaggedBools(&doc) {
+		return data
+	}
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return data
+	}
+	return out
+}
+
+// spellTaggedBools writes, in n and under it, each value tagged !!bool that
+// yaml.v3 can't read under the tag but spelledBool reads, as true or false,
+// and reports whether it wrote one. An alias isn't followed: the value it
+// names is written where it is anchored, once.
+func spellTaggedBools(n *yaml.Node) bool {
+	wrote := false
+	if n.Kind == yaml.ScalarNode && n.Style&yaml.TaggedStyle != 0 && n.ShortTag() == "!!bool" {
+		var b bool
+		if n.Decode(&b) != nil {
+			if b, err := spelledBool(n.Value); err == nil {
+				n.Value, wrote = strconv.FormatBool(b), true
+			}
+		}
+	}
+	for _, c := range n.Content {
+		if spellTaggedBools(c) {
+			wrote = true
+		}
+	}
+	return wrote
 }
 
 // ParseBool reads s as a boolean key of the config file reads a plain

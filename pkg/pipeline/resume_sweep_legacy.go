@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 
+	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -235,6 +236,12 @@ func legacyBytes(k LegacyKept) string {
 // writes a file beside it and renames that onto it (#2312 review round 3),
 // so a link at the file's name is replaced, not followed.
 func writeLegacyKeys(id string, free, apart []sweptObject) (file string, left int, err error) {
+	return writeLegacyKeysOps(fsync.Ops{}, id, free, apart)
+}
+
+// writeLegacyKeysOps is writeLegacyKeys with the fsyncs it makes, so the
+// file survives a power loss whole (#2959); a test replaces them.
+func writeLegacyKeysOps(ops fsync.Ops, id string, free, apart []sweptObject) (file string, left int, err error) {
 	dir, err := legacyKeysDir()
 	if err != nil {
 		return "", 0, err
@@ -268,6 +275,9 @@ func writeLegacyKeys(id string, free, apart []sweptObject) (file string, left in
 		return "", 0, fmt.Errorf("write %s: %w", file, err)
 	}
 	_, err = tmp.WriteString(sb.String())
+	if serr := ops.SyncFile(tmp); err == nil { // #2959: synced before the rename, the directory after
+		err = serr
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -278,6 +288,7 @@ func writeLegacyKeys(id string, free, apart []sweptObject) (file string, left in
 		_ = os.Remove(tmp.Name())
 		return "", 0, fmt.Errorf("write %s: %w", file, err)
 	}
+	_ = ops.SyncDir(dir) // best-effort once the file is in place (#2960 review round 2)
 	return file, left, nil
 }
 

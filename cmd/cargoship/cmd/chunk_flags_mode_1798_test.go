@@ -94,7 +94,7 @@ func TestBuildRunPlan_CarriesChunkFlags(t *testing.T) {
 	}
 	d := runDefaults{region: "us-west-2", storageClass: "STANDARD", shardCount: 4, shardStrategy: "round-robin",
 		chunkFlags: []string{"--shard-count"}}
-	_, sources, _, err := buildRunPlan(cfg, "", d)
+	_, sources, _, err := buildRunPlan(cfg, "", false, d)
 	require.NoError(t, err)
 	require.Len(t, sources, 2)
 	for _, s := range sources {

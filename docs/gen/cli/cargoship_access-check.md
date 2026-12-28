@@ -62,7 +62,7 @@ cargoship access-check [s3://bucket/prefix ...] [flags]
   -h, --help                help for access-check
       --kms-key-id string   KMS key ID/ARN/alias to inspect, for every bucket given (default: each bucket's SSE-KMS key)
   -p, --prefix string       S3 prefix (for context; checks are bucket-level)
-      --profile string      AWS profile
+      --profile string      AWS profile (not CPU profiling, which is --cpu-profile)
   -r, --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
 ```
 
@@ -71,6 +71,7 @@ cargoship access-check [s3://bucket/prefix ...] [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
+      --cpu-profile                  Write a CPU profile of the run to a file in the temp directory, whose path is logged. Not --profile, which names the AWS profile on the commands that have one
       --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")

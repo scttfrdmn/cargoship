@@ -406,12 +406,23 @@ const quickReturn = 2 * time.Second
 // SMTP password or a webhook URL, and v0.54.0's 0644 let every user read it
 // (#2709 review round 9, 4).
 func StartConfigEdit(explicit, initial string) (*ConfigEdit, error) {
-	return startConfigEdit(explicit, initial, createConfigFile)
+	return StartConfigEditWith(explicit, initial, nil)
 }
 
-// startConfigEdit is StartConfigEdit, creating a file not there yet with
+// StartConfigEditWith is StartConfigEdit, calling ready, unless it is nil,
+// with the path of the file to edit once that is checked, and before anything
+// is created. An error from ready is returned as it is, and nothing created
+// (#2892 review round 5): config --edit finds and checks the editor there, so
+// an editor it refuses leaves no unedited example for every later command to
+// read.
+func StartConfigEditWith(explicit, initial string, ready func(path string) error) (*ConfigEdit, error) {
+	return startConfigEdit(explicit, initial, ready, createConfigFile)
+}
+
+// startConfigEdit is StartConfigEditWith, creating a file not there yet with
 // create (createConfigFile).
-func startConfigEdit(explicit, initial string, create func(path string, data []byte) error) (*ConfigEdit, error) {
+func startConfigEdit(explicit, initial string, ready func(path string) error,
+	create func(path string, data []byte) error) (*ConfigEdit, error) {
 	path, cf, err := LoadWriteTarget(explicit)
 	if err != nil {
 		return nil, err
@@ -427,6 +438,11 @@ func startConfigEdit(explicit, initial string, create func(path string, data []b
 		return nil, fmt.Errorf("%w: %s, and %s (https://github.com/scttfrdmn/cargoship/issues/2765). Move the "+
 			"file to a directory only you can write to and edit it there, or open it in your editor yourself",
 			ErrSharedConfigDir, where, why)
+	}
+	if ready != nil {
+		if err := ready(path); err != nil {
+			return nil, err
+		}
 	}
 	e := &ConfigEdit{Path: path, Created: cf == nil}
 	if cf != nil {
@@ -508,6 +524,46 @@ func (e *ConfigEdit) Finish(took time.Duration) (note string, err error) {
 	return fmt.Sprintf("the editor returned %s after it started, with %s unchanged: if it runs on after it "+
 		"returns, what you save isn't checked, so run cargoship config --validate once you have saved",
 		took.Round(time.Millisecond), e.Path), nil
+}
+
+// RemoveUnedited removes Path, once the editor failed, when the edit created
+// it and it still holds, byte for byte, the example it was created with, and
+// says whether it did (#2892 review round 8). config --edit created the
+// example before it ran the editor, so an editor that then failed (one not
+// installed, run through the shell, which exits 127; one that exits
+// non-zero; one that can't start) left the unedited example for every later
+// command to read. A file the edit didn't create is kept, as are one changed
+// since and anything at Path that isn't a regular file. It returns an error
+// when it can't tell or can't remove it, so that's said, not left unsaid.
+func (e *ConfigEdit) RemoveUnedited() (bool, error) {
+	if !e.Created {
+		return false, nil
+	}
+	li, err := os.Lstat(e.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("couldn't check whether %s, the example config this edit created, is unchanged, so "+
+			"it was kept: %w", e.Path, err)
+	case !li.Mode().IsRegular():
+		return false, nil
+	}
+	now, err := os.ReadFile(e.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("couldn't check whether %s, the example config this edit created, is unchanged, so "+
+			"it was kept: %w", e.Path, err)
+	case !bytes.Equal(now, e.data):
+		return false, nil
+	}
+	if err := os.Remove(e.Path); err != nil {
+		return false, fmt.Errorf("%s, the example config this edit created, is unchanged, but couldn't be removed: "+
+			"%w; remove it, or every command will read it", e.Path, err)
+	}
+	return true, nil
 }
 
 // skipped says why commands run in the working directory would skip Path,

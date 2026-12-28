@@ -131,6 +131,18 @@ that version uploaded, not the whole dataset. In `dataset list` they are the
 whole dataset, every version merged (since v0.47.0; they used to be the newest
 version's own counts).
 
+`dataset diff` compares a file both versions hold by its SHA-256 when both record
+one, and otherwise by its size, then by its MD5 when both record that. Since
+v0.56.0 ([#2887](https://github.com/scttfrdmn/cargoship/issues/2887)), when the
+two can't be compared by either hash, as when a version comes from
+`sync --no-file-checksums` or from before v0.38.0, a file of the same size is
+modified, unverified, when the versions
+name another stored object for it or another modification time. It was stored
+again, and its bytes may differ: the line reads
+`~ PATH (unverified: stored again at the same size, …)`, the summary counts it
+(`~2 modified (1 unverified)`), and `--json` lists it in `modified` and in
+`modified_unverified`. Before, it counted as unchanged.
+
 Since v0.52.0, `dataset versions` has a `MANIFEST` column, and its `--json` the
 `manifest_encrypted` and `readable` fields
 ([#1937](https://github.com/scttfrdmn/cargoship/issues/1937)). They say which
@@ -194,6 +206,56 @@ cargoship dataset prune s3://my-bucket/archives --dataset-id 20261203-9f3a6c2e1b
 
 `prune` refuses to compact a chain that mixes direct and chunked versions, and
 datasets with encrypted manifests; see [Incremental sync](/guides/sync#tracking-deletions).
+
+Since v0.55.0 prune refuses, in a dry run too and with nothing changed, what
+someone who may write under the prefix could have planted. Each refusal names
+the version, and what to pass once you know it is genuine:
+
+- **A version a read refuses.** Prune judges each version it keeps, and the
+  versions each builds on, as `restore` does, before it plans
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). For a
+  plaintext manifest stored outside its data's KMS key, as after a copy of the
+  dataset that didn't keep its objects under the key, find out where it came
+  from ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted))
+  before you pass `--trust-plaintext-manifest`.
+- **A change of KMS key.** Two refusals, each naming the kept version's
+  upload ID, the key and the flag that vouches for it:
+  - A prune that would delete data under a key the versions it keeps don't
+    show, as after `sync --force --kms-key-id NEW`, is refused until
+    `--trust-manifest-key NEW` (the new key's ARN or ID), or
+    `--trust-manifest-key none` after a full version out of KMS
+    ([#2657](https://github.com/scttfrdmn/cargoship/issues/2657)).
+    `--kms-key-id` vouches for none of this.
+  - A prune that would store a compaction under a key its chain's base
+    doesn't show, as after `sync --kms-key-id NEW` without `--force`, or a
+    move into KMS, is refused until `--kms-key-id NEW` or
+    `--trust-manifest-key NEW` names it, once
+    ([#2752](https://github.com/scttfrdmn/cargoship/issues/2752)). For a
+    version with no data of its own under the new key, as a deletion-only
+    sync writes, only `--kms-key-id NEW` does
+    ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)). Neither
+    refuses where `storage.kms_key_id` or the bucket's default encryption
+    already names the new key.
+
+  Vouch only for a change you made: check with `dataset versions`, or your
+  sync's log, that the upload ID it names is one your own sync wrote, at that
+  time. If it isn't, find out who stored that version before you prune, by
+  CloudTrail data events
+  ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
+- **Objects outside the versions' roots.** Prune refuses to delete an object a
+  manifest names in no upload root until `--allow-outside-objects`, and never
+  deletes another upload's objects: it lists them as `Not deleted`
+  ([#2662](https://github.com/scttfrdmn/cargoship/issues/2662)). A direct
+  upload before v0.31.0 stored its files that way. Pass the flag once you have
+  checked who wrote the manifests of the versions it removes, by CloudTrail data
+  events against your own record of the uploads
+  ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
+
+A prune that compacts also HEADs the data the compaction names, to store the
+compaction as that data is stored, so its role needs `s3:GetObject` on the
+data, not only on the manifests. See
+[Upgrading](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle) for
+every case.
 
 Since v0.52.0, the compaction reads the version and the versions it builds on
 again, and stores the self-contained manifest only if the version's manifest is
@@ -554,6 +616,24 @@ origin, with no permission beyond `s3:PutObject`: see
 [`rebalanced_from` and `rebalance_check`](/reference/format/manifest#rebalanced-from-and-rebalance-check-since-v0-52-0).
 `balance` also supports `--format json` for scripting.
 :::
+
+Since v0.55.0 `--execute`, `--dry-run` and `--repair` judge the upload's
+version chain as `restore` does, before they plan or write anything, and
+refuse one a read refuses, exit `1`
+([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). They take
+`--trust-plaintext-manifest` and `--trust-manifest-key` (a key ARN or ID) for
+a manifest you know is genuine: find out where it came from first
+([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
+No flag gets past a chain that can't be read, as when the version it builds on
+was deleted. `--execute` also refuses a chunk under a KMS key that its new
+chunks, written under the bucket's default encryption, wouldn't be under, and a
+dry run says it would. To balance such chunks, make that key the bucket's
+default encryption first. The run reads the default with
+`s3:GetEncryptionConfiguration`, and resolves it with `kms:DescribeKey` when it
+names its key by an alias or names none. A dry run of an encrypted upload says
+`--execute` would refuse it, and exits `1`
+([#2843](https://github.com/scttfrdmn/cargoship/issues/2843)). See
+[Upgrading](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle).
 
 Since v0.54.0 an `--execute` that moves nothing, as of an upload already
 balanced at its `--threshold`, stores nothing. It ends with

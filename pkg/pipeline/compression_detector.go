@@ -132,7 +132,8 @@ func NewCompressionDetector() *CompressionDetector {
 // archiver's opens it through openContainedSourceFile, as the archive does.
 // ShouldCompress opened path itself, by name, following links and blocking
 // on a FIFO, and read up to 1 MiB of whatever the name held, an excluded file
-// included. A file open can't open is judged compressible.
+// included. A file open can't open is judged compressible, and, since it
+// shows nothing of its content, decides nothing for its extension (#2957).
 func (d *CompressionDetector) ShouldCompress(path string, open func() (*os.File, error)) (bool, string) {
 	ext := strings.ToLower(filepath.Ext(path))
 
@@ -155,13 +156,17 @@ func (d *CompressionDetector) ShouldCompress(path string, open func() (*os.File,
 		shouldCompress = false
 		reason = "already_compressed_extension:" + ext
 	} else if d.shouldCheckMagicBytes(ext) {
-		read = true
 		f, err := open()
 		if err != nil {
-			f = nil
-		} else {
-			defer func() { _ = f.Close() }()
+			// #2957: a file that can't be opened shows nothing of its
+			// content, so it decides nothing for its extension: it counts
+			// toward no sample and turns no probe off (unprobed), as an
+			// incompressible probe verdict doesn't. It set both, and every
+			// later large incompressible file of the extension was framed.
+			return true, "compressible"
 		}
+		defer func() { _ = f.Close() }()
+		read = true
 		_, unprobed := d.unprobed.Load(ext)
 		// For ambiguous files, check magic bytes
 		if compressed, desc := d.checkMagicBytes(f); compressed {

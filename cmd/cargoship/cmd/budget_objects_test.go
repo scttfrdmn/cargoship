@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -54,6 +56,15 @@ func TestBudgetGate_CountsDirectUploadObjects(t *testing.T) {
 	assert.Zero(t, gateObjects(ctx, chunked, root, n), "a chunked upload is priced by the 100 MB model")
 
 	mgr := gateTestManager(t)
+	// #2980: the gate dates each projection by the manager's clock. The
+	// window's projection keeps an upload to the window's end (#1475), so
+	// two projections made at different instants differ, by more the nearer
+	// the month's end. The clock steps an hour between the two gate calls
+	// below, more than a slow runner's moves, so a comparison across them
+	// fails on any date, and each projection is compared at its own instant.
+	var now atomic.Int64
+	now.Store(time.Now().UTC().UnixNano())
+	mgr.SetAccrualClock(func() time.Time { return time.Unix(0, now.Load()).UTC() })
 	require.NoError(t, mgr.SetProjectBudget("p", 0.005, 0, 0.8, 0.8))
 	err := enforceAndRelease(ctx, io.Discard, mgr, "p", ia, "us-east-1", budgetLoad{sizeGB: sizeGB, objects: gateObjects(ctx, cfg, root, n)})
 	var over *cost.BudgetExceededError
@@ -75,12 +86,14 @@ func TestBudgetGate_CountsDirectUploadObjects(t *testing.T) {
 	// away the small one's per-object minimums.
 	require.NoError(t, mgr.SetProjectBudget("p", 1e6, 0, 0.8, 0.8))
 	require.NoError(t, mgr.SetProjectBudget("q", 0.0001, 0, 0.8, 0.8))
+	now.Add(int64(time.Hour))
 	err = enforceAndRelease(ctx, io.Discard, mgr, "q", ia, "us-east-1",
 		budgetLoad{sizeGB: sizeGB, objects: n}, budgetLoad{sizeGB: 1})
 	require.True(t, errors.As(err, &over), "got %v", err)
 	both := projectedLoads(t, mgr, ia, *over.Projection, "q", budgetLoad{sizeGB: sizeGB, objects: n}, budgetLoad{sizeGB: 1})
 	assert.InDelta(t, both.New.Plus(both.NewOneTime).NetCost, over.AdditionalCost, 1e-12)
-	small := projectedLoads(t, mgr, ia, *over.Projection, "q", budgetLoad{sizeGB: sizeGB, objects: n})
+	// #2980: priced at p's instant, as p was, not at the later call's.
+	small := projectedLoads(t, mgr, ia, *p, "q", budgetLoad{sizeGB: sizeGB, objects: n})
 	assert.InDelta(t, p.New.NetCost, small.New.NetCost, 1e-6*p.New.NetCost, "the small upload's minimums count in full beside the large one")
 
 	// The recorder prices what the upload stored.

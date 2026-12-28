@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
@@ -86,7 +87,10 @@ type unfinishedUploads struct {
 	warn             func(msg string)
 	chmod            func(name string, mode os.FileMode) error
 	warnedNotPrivate bool
-	Uploads          []unfinishedUpload `json:"uploads"`
+	// fsync makes the file renamed into place survive a power loss (#2959);
+	// a test replaces its calls.
+	fsync   fsync.Ops
+	Uploads []unfinishedUpload `json:"uploads"`
 }
 
 // unfinishedUploadsPath is where the agent keeps writerID's list: beside the
@@ -172,7 +176,9 @@ func (u *unfinishedUploads) save() error {
 	}
 	tmp := f.Name()
 	_, werr := f.Write(data)
-	if serr := f.Sync(); werr == nil {
+	// Strict, as v0.55.0 synced it: a filesystem that can't sync the list
+	// fails the save (#2959).
+	if serr := u.fsync.SyncFileStrict(f); werr == nil {
 		werr = serr
 	}
 	if cerr := f.Close(); werr == nil {
@@ -185,17 +191,29 @@ func (u *unfinishedUploads) save() error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("save the list of unfinished uploads to %s: %w", u.path, werr)
 	}
+	// #2959: and the directory, or a power loss can bring back the list
+	// before it. Best-effort once the list is in place (#2960 review round
+	// 2): a warning, and the one of a loose mode is still given.
+	dirErr := u.fsync.SyncDir(dir)
 	if notPrivate != nil && !u.warnedNotPrivate {
 		u.warnedNotPrivate = true
-		msg := fmt.Sprintf("the list of unfinished uploads %s is saved, but other users of this machine may be able to "+
-			"read it, with each upload's bucket, prefix and source: %v. Make %s yours alone, mode 0700", u.path, notPrivate, dir)
-		if u.warn != nil {
-			u.warn(msg)
-		} else {
-			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: %s\n", msg)
-		}
+		u.warning(fmt.Sprintf("the list of unfinished uploads %s is saved, but other users of this machine may be able to "+
+			"read it, with each upload's bucket, prefix and source: %v. Make %s yours alone, mode 0700", u.path, notPrivate, dir))
+	}
+	if dirErr != nil {
+		u.warning(fmt.Sprintf("the list of unfinished uploads %s is saved, but its directory couldn't be synced, so a "+
+			"power loss may bring back the list before it: %v", u.path, dirErr))
 	}
 	return nil
+}
+
+// warning gives msg to u.warn, or to stderr when it is nil.
+func (u *unfinishedUploads) warning(msg string) {
+	if u.warn != nil {
+		u.warn(msg)
+		return
+	}
+	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: %s\n", msg)
 }
 
 // add records retired uploads, once each, and saves the list. On an error

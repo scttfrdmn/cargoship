@@ -306,7 +306,7 @@ func loadManifestFromS3URL(ctx context.Context, s3URL, region string, keys []str
 	if err := keysRefusal(warn, "reading the manifest", notes, kerr); err != nil {
 		return nil, mixedRoots{}, err
 	}
-	_, _ = fmt.Fprint(warn, es.mixedRoots.warning(uploadID))
+	_, _ = fmt.Fprint(warn, es.mixedRoots.warning(warn, uploadID))
 	return m, es.mixedRoots, nil
 }
 
