@@ -52,8 +52,15 @@ the root is in the upload's own `files/`, where a tree of its own may hold
 `uploads/<x>/files/` and its manifest names what is there. The root and the
 prefix beside it are matched with their `//`, `.` or `..` collapsed too, since a
 direct upload before v0.52.0 to a prefix such as `x//y` stored its files under
-`x/y`. The refusal names each root;
-`cargoship list` shows whether an upload is stored there. A direct upload of a
+`x/y`. The refusal names each root, the first ten, with the commands that check
+what it holds ([#2982](https://github.com/scttfrdmn/cargoship/issues/2982)).
+`cargoship list` reads only a final manifest, so it fails, as with `NoSuchKey`,
+on an upload that is still running or was interrupted: one with only its files
+under `files/`, or only a partial manifest. A root it can't read may still hold
+such an upload. `aws s3 ls --recursive s3://<bucket>/<root>` lists what the root
+holds and when each object was written, and CloudTrail's `PutObject` events say
+who wrote them. If anything there is recent, an upload may still be storing
+there: wait, and check again before you pass `--allow-nested-uploads`. A direct upload of a
 tree that holds such a file itself, as a web site's `uploads/x/manifest.json`,
 is refused too, and the refusal says how to check who wrote it
 (`aws s3api head-object`, or CloudTrail). So is an interrupted direct upload of

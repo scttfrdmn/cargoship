@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -554,6 +555,47 @@ func TestDelete_RefusesOverAnUploadThatSavedNoManifestYetInItsFilesWhenItNamesNo
 			assert.Contains(t, refusal, "files/b.txt", refusal)
 			deletedWithFlag2877(t, n.url(e.bucket), e.bucket, n.bRoot(), tc.args...)
 			assert.Empty(t, keysUnder2877(e.keys(t, prefix), n.aRoot()), "the flag deletes as v0.55.0 did")
+		})
+	}
+}
+
+// TestDelete_RefusalSaysHowToCheckARootListCantRead pins #2982: the refusal
+// said cargoship list lists the upload stored in a root, if one is, and gave
+// the command for its first root alone. list reads only a final manifest, so
+// it fails on the roots #2964 marks: a direct upload B still storing, which
+// holds only its files, and a chunked B interrupted, which holds only a
+// partial manifest. One who took that failure for "nothing stored" passed the
+// flag and deleted B. The refusal gives each root's checks, says a root list
+// can't read may still hold an upload, and to wait if anything is recent.
+func TestDelete_RefusalSaysHowToCheckARootListCantRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		direct bool
+		shape  func(e *uploadEmulator, t *testing.T, n nested2877)
+	}{
+		{name: "a direct upload that saved no manifest yet", direct: true, shape: func(e *uploadEmulator, t *testing.T,
+			n nested2877) {
+			e.removeManifest(t, n.bPrefix, n.b)
+		}},
+		{name: "a chunked upload with a partial manifest only", shape: func(e *uploadEmulator, t *testing.T, n nested2877) {
+			e.interruptUpload(t, n.bPrefix, n.b)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			n := e.nest2877(t, "check2982", tc.direct)
+			tc.shape(e, t, n)
+			bURL := "s3://" + e.bucket + "/" + strings.TrimSuffix(n.bRoot(), "/")
+			out, err := runOut(t, NewListCmd(), bURL, "--region", testRegion)
+			require.Error(t, err, "list reads only a final manifest, which B hasn't saved:\n%s", out)
+
+			refusal := e.refusedOver2877(t, n.url(e.bucket), n.prefix, n.bRoot())
+			assert.Contains(t, refusal, "\n  cargoship list "+shellarg.Quote(bURL)+"\n  aws s3 ls --recursive "+
+				shellarg.Quote(bURL+"/"), refusal)
+			assert.Contains(t, refusal, "a root it can't read may still hold an upload that is still running, or was "+
+				"interrupted", refusal)
+			assert.Contains(t, refusal, "If anything there is recent, an upload may still be storing there: wait, and "+
+				"check again", refusal)
 		})
 	}
 }

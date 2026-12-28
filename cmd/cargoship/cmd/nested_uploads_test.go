@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list/s3listtest"
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -180,11 +181,54 @@ func TestNestedTouched_Refusal(t *testing.T) {
 	assert.Contains(t, msg, "\n  - s3://b/p/uploads/A/s/uploads/B09/", msg)
 	assert.NotContains(t, msg, "B10/", "only the first ten are named")
 	assert.Contains(t, msg, "\n  ... and 2 more", msg)
-	assert.Contains(t, msg, "cargoship list s3://b/p/uploads/A/s/uploads/B00.", msg)
+	assert.Contains(t, msg, "\n  cargoship list s3://b/p/uploads/A/s/uploads/B00\n", msg)
 	assert.Contains(t, msg, "s3://b/p/uploads/A/s/uploads/B01/manifest.json.gz may be upload A's own file", msg)
 	assert.Contains(t, msg, "head-object --bucket b --key p/uploads/A/s/uploads/B01/manifest.json.gz", msg)
 	assert.Contains(t, msg, "--"+allowNestedUploadsFlag, msg)
 	assert.Equal(t, 1, strings.Count(msg, "may be upload A's own file"), "only a file it names gets the hint")
+}
+
+// TestNestedTouched_RefusalSaysHowToCheckEachRoot pins #2982: the refusal
+// gave the cargoship list command for its first root alone, and said list
+// lists the upload stored there, if one is. list reads only a final
+// manifest, so a root it can't read may still hold an upload that is
+// running or was interrupted, and one who took its failure for "nothing
+// there" passed the flag and deleted it. It gives the checks for each root,
+// the first ten, and says what a failed list means and to wait if anything
+// there is recent, before the flag.
+func TestNestedTouched_RefusalSaysHowToCheckEachRoot(t *testing.T) {
+	n := newNestedUploads("p", nil, []string{"p/uploads/A/"})
+	for i := range 12 {
+		n.object(fmt.Sprintf("p/uploads/A/s/uploads/B%02d/files/b.txt", i))
+	}
+	n.object("p/uploads/A/my dir/uploads/C/manifest.partial.json.gz")
+	touched := n.touching([]string{"p/uploads/A/s/x", "p/uploads/A/my dir/x"})
+	require.Len(t, touched.roots, 13)
+	err := touched.refusal("b", "refusing to delete upload A, so nothing was deleted", "upload A's", nil)
+	require.Error(t, err)
+	msg := err.Error()
+	check := func(root string) string {
+		return "\n  cargoship list " + shellarg.Quote("s3://b/"+strings.TrimSuffix(root, "/")) +
+			"\n  aws s3 ls --recursive " + shellarg.Quote("s3://b/"+root)
+	}
+	assert.Contains(t, msg, check("p/uploads/A/my dir/uploads/C/"), "a root's checks are quoted for the shell")
+	for i := range 9 {
+		assert.Contains(t, msg, check(fmt.Sprintf("p/uploads/A/s/uploads/B%02d/", i)), "each root's checks, the first ten")
+	}
+	assert.NotContains(t, msg, "cargoship list s3://b/p/uploads/A/s/uploads/B09", "only the first ten")
+	assert.Contains(t, msg, "\n  ... and 3 more root(s), each checked the same way", msg)
+	for _, want := range []string{
+		"cargoship list lists an upload only once it has saved its final manifest",
+		"a root it can't read may still hold an upload that is still running, or was interrupted",
+		"aws s3 ls --recursive lists what a root holds, and when each object was written",
+		"CloudTrail's PutObject events say who wrote them",
+		"If anything there is recent, an upload may still be storing there: wait, and check again",
+	} {
+		assert.Contains(t, msg, want, msg)
+	}
+	assert.NotContains(t, msg, "which lists the upload stored there, if one is", msg)
+	before, flag := strings.Index(msg, "check each root"), strings.Index(msg, "--"+allowNestedUploadsFlag+" deletes them")
+	assert.True(t, before >= 0 && before < flag, "the checks come before the flag:\n%s", msg)
 }
 
 // TestNestedTouched_Print pins what a command with --allow-nested-uploads

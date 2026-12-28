@@ -561,7 +561,9 @@ func (t nestedTouch) holding() string {
 // refusal is the error of a command that would delete, or abort, t's keys
 // in bucket, nil when they touch no nested root: refusing says what it
 // refuses and that it changed nothing. Each root is named, the first ten,
-// with a way to check whether an upload is stored there. A manifest-named
+// with the commands that check what it holds (checks), and what a list that
+// can't read it means: an upload there may still be running, or was
+// interrupted (#2982). A manifest-named
 // object, or a chunk, that named reports the command's own manifest names
 // may be the file of a direct upload of a tree that holds uploads/<id>/
 // itself, of owner ("upload X"), and the error says how to tell.
@@ -609,13 +611,37 @@ func (t nestedTouched) refusal(bucket, refusing, owner string, named func(string
 	if len(hints) > 3 {
 		hints = append(hints[:3], fmt.Sprintf("\n  ... and %d more such", len(hints)-3))
 	}
-	fmt.Fprintf(&b, "\nCheck each with cargoship list, which lists the upload stored there, if one is: cargoship list "+
-		"s3://%s/%s.", bucket, strings.TrimSuffix(t.roots[0].root, "/"))
+	// #2982: list reads only a final manifest, so it fails on an upload
+	// still running or interrupted, which a root may hold, and a failure
+	// isn't "nothing there": each root's checks, and what they mean.
+	fmt.Fprintf(&b, "\nBefore you pass --%s, check each root. cargoship list lists an upload only once it has saved "+
+		"its final manifest, and fails, as with NoSuchKey, on one that holds only its files, under files/, or only a "+
+		"partial manifest: a root it can't read may still hold an upload that is still running, or was interrupted. "+
+		"aws s3 ls --recursive lists what a root holds, and when each object was written; CloudTrail's PutObject "+
+		"events say who wrote them. If anything there is recent, an upload may still be storing there: wait, and "+
+		"check again.", allowNestedUploadsFlag)
+	t.checks(&b, bucket)
 	b.WriteString(strings.Join(hints, ""))
 	fmt.Fprintf(&b, "\nOnce you are sure no other upload is stored there, --%s deletes them as releases before "+
 		"v0.56.0 did. An upload stored there keeps its budget entries open in a budget store other than this one, "+
 		"such as another machine's; cargoship budget reconcile, run with that store, closes them.", allowNestedUploadsFlag)
 	return errors.New(b.String())
+}
+
+// checks writes the commands that check what each of t's roots in bucket
+// holds, the first ten (#2982): cargoship list, which reads its upload's
+// final manifest, and aws s3 ls --recursive, which lists every object there
+// with when it was written, a running or interrupted upload's too.
+func (t nestedTouched) checks(b *strings.Builder, bucket string) {
+	for i, r := range t.roots {
+		if i == 10 {
+			fmt.Fprintf(b, "\n  ... and %d more root(s), each checked the same way", len(t.roots)-10)
+			break
+		}
+		url := "s3://" + bucket + "/" + r.root
+		fmt.Fprintf(b, "\n  cargoship list %s\n  aws s3 ls --recursive %s", shellarg.Quote(strings.TrimSuffix(url, "/")),
+			shellarg.Quote(url))
+	}
 }
 
 // list writes each of t's roots in bucket, the first ten, each after item,
