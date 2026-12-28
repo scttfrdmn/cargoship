@@ -948,6 +948,9 @@ type BudgetHold struct {
 	// notes are what the gate said of the reservations it counted (Notes),
 	// the same for each hold of a gate.
 	notes []string
+	// id, series and project are res's, which never change, read without
+	// g.mu (#2880 review, round 10): a renewal writes res under it.
+	id, series, project string
 
 	// The rest is guarded by g.mu.
 	res   budgetReservation
@@ -976,7 +979,9 @@ type holdGroup struct {
 	// writing orders g's writes (rewrite), each with what it tells g's
 	// holds once it is written (#2880 review, round 6): a hold's Expires
 	// and Left are the store's, as g last wrote them, not what a write that
-	// failed would have made them.
+	// failed would have made them. A hold's End and Unrecorded take it too
+	// (#2880 review, round 10), so they see the state a write in flight
+	// leaves its hold in (renew).
 	writing sync.Mutex
 
 	mu      sync.Mutex
@@ -1027,7 +1032,7 @@ func newHoldGroup(store reservationStore, ctx context.Context, now func() time.T
 	renewEvery time.Duration, res []budgetReservation, notes []string, storing *storingHolds) []*BudgetHold {
 	g := &holdGroup{store: store, ctx: ctx, now: now, logger: logger, renewEvery: renewEvery, storing: storing}
 	for _, r := range res {
-		h := &BudgetHold{g: g, notes: notes, res: r, state: holdReserved}
+		h := &BudgetHold{g: g, notes: notes, id: r.ID, series: r.Series, project: r.Project, res: r, state: holdReserved}
 		if !r.Stored.IsZero() {
 			h.state = holdStoring
 		}
@@ -1118,7 +1123,7 @@ func (h *BudgetHold) ID() string {
 	if h == nil {
 		return ""
 	}
-	return h.res.ID
+	return h.id
 }
 
 // UploadID is the upload h's reservation names; "" for none, or a nil h.
@@ -1137,7 +1142,7 @@ func (h *BudgetHold) Series() string {
 	if h == nil {
 		return ""
 	}
-	return h.res.Series
+	return h.series
 }
 
 // Name names h's reservation for uploadID, the upload the pipeline made,
@@ -1182,7 +1187,7 @@ func (h *BudgetHold) Stored() error {
 	h.state = holdStoring
 	h.res.Stored = earliest(h.res.Stored, h.res.Made)
 	h.g.mu.Unlock()
-	h.g.storing.add(h.res.ID)
+	h.g.storing.add(h.id)
 	if was == holdStoring {
 		return nil // its gate wrote it storing
 	}
@@ -1207,16 +1212,16 @@ func (h *BudgetHold) Unrecorded(location string) error {
 	if h == nil {
 		return nil
 	}
-	h.g.mu.Lock()
+	h.lockAfterWrites()
 	if h.ended || h.state != holdStoring {
-		h.g.mu.Unlock()
+		h.unlockAfterWrites()
 		return nil
 	}
 	h.res.Stored = earliest(h.res.Stored, h.res.Made)
 	h.res.Completed = earliest(h.res.Completed, h.g.now())
 	h.res.Location = cmp.Or(location, h.res.Location)
-	h.g.mu.Unlock()
-	h.g.storing.add(h.res.ID)
+	h.unlockAfterWrites()
+	h.g.storing.add(h.id)
 	if err := h.g.renew(); err != nil {
 		return fmt.Errorf("mark this upload's budget reservation as a completed upload's that no record counts: %w", err)
 	}
@@ -1337,7 +1342,7 @@ func (h *BudgetHold) Project() string {
 	if h == nil {
 		return ""
 	}
-	return h.res.Project
+	return h.project
 }
 
 // Recorded marks that a record counts what h's upload stored: h then ends
@@ -1411,10 +1416,10 @@ func (h *BudgetHold) End() (left bool, err error) {
 	if h == nil {
 		return false, nil
 	}
-	h.g.mu.Lock()
+	h.lockAfterWrites()
 	ended, storing := h.ended, h.state == holdStoring
 	h.ended = true
-	h.g.mu.Unlock()
+	h.unlockAfterWrites()
 	if ended {
 		return false, nil
 	}
@@ -1446,7 +1451,7 @@ func (h *BudgetHold) Release() error {
 
 // release removes h's reservation, which h has ended.
 func (h *BudgetHold) release() error {
-	id := h.res.ID
+	id := h.id
 	err := h.g.rewrite(func(rs []budgetReservation, _ time.Time) []budgetReservation {
 		return slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id })
 	}, nil)
@@ -1463,7 +1468,7 @@ func (h *BudgetHold) release() error {
 // the store holds it as a running upload's, which lapses ReservationTTL
 // after its last renewal, and a leave that fails says so.
 func (h *BudgetHold) leave() error {
-	id := h.res.ID
+	id := h.id
 	var left budgetReservation
 	err := h.g.rewrite(func(rs []budgetReservation, now time.Time) []budgetReservation {
 		h.g.mu.Lock()
@@ -1472,7 +1477,10 @@ func (h *BudgetHold) leave() error {
 		left.Left, left.Expires = now, now.Add(LeftReservationTTL)
 		left.Stored = earliest(left.Stored, left.Made)
 		return append(slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id }), left)
-	}, func() {
+	}, func(landed bool) {
+		if !landed {
+			return
+		}
 		h.g.mu.Lock()
 		defer h.g.mu.Unlock()
 		h.res.Left, h.res.Expires, h.res.Stored = left.Left, left.Expires, left.Stored
@@ -1490,18 +1498,22 @@ func (h *BudgetHold) leave() error {
 // that came too late, is put back: the upload is running, so a later gate
 // must count it. A left reservation of a held hold's upload, which its run
 // resumes, is replaced, and what it holds for is the hold's to count. The
-// holds take their new expiry once it is written (#2880 review, round 6).
+// holds take their new expiry once it is written (#2880 review, round 6),
+// and what they take in from a left one once the write may have landed
+// (#2880 review, round 10): one the store refused leaves it there, counting
+// what it holds, and the hold as it was.
 func (g *holdGroup) renew() error {
 	var renewed map[*BudgetHold]time.Time
+	var taken map[*BudgetHold][]budgetReservation
 	return g.rewrite(func(rs []budgetReservation, now time.Time) []budgetReservation {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		renewed = map[*BudgetHold]time.Time{}
+		renewed, taken = map[*BudgetHold]time.Time{}, map[*BudgetHold][]budgetReservation{}
 		for _, h := range g.holds {
 			if h.ended {
 				continue
 			}
-			id, upload := h.res.ID, h.res.UploadID
+			id, upload, res := h.id, h.res.UploadID, h.res
 			rs = slices.DeleteFunc(rs, func(r budgetReservation) bool {
 				if r.ID == id {
 					return true
@@ -1510,22 +1522,32 @@ func (g *holdGroup) renew() error {
 					return false
 				}
 				if t := r.storedFrom(); !t.IsZero() && h.state != holdSettled {
-					h.state, h.res = holdStoring, h.res.inheriting(r)
-					g.storing.add(h.res.ID)
+					res = res.inheriting(r)
+					taken[h] = append(taken[h], r)
 				}
 				return true
 			})
-			res := h.res
 			res.Expires = now.Add(ReservationTTL)
 			renewed[h] = res.Expires
 			rs = append(rs, res)
 		}
 		return rs
-	}, func() {
+	}, func(landed bool) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		for h, t := range renewed {
-			h.res.Expires = t
+		if landed {
+			for h, t := range renewed {
+				h.res.Expires = t
+			}
+		}
+		for h, left := range taken {
+			for _, r := range left {
+				h.res = h.res.inheriting(r)
+			}
+			if h.state != holdSettled {
+				h.state = holdStoring
+				g.storing.add(h.id)
+			}
 		}
 	})
 }
@@ -1543,8 +1565,11 @@ func (g *holdGroup) callContext() (context.Context, context.CancelFunc) {
 // says so (judgeReservations), and so is one with no expiry it can read.
 // Every reservation with doesn't change is written back as it was read.
 // Once the store holds what with made, wrote, when not nil, tells g's
-// holds, before another of g's writes begins (holdGroup.writing).
-func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []budgetReservation, wrote func()) error {
+// holds, with landed true, before another of g's writes begins
+// (holdGroup.writing); and so it does, with landed false, of a write that
+// failed but may have landed (#2880 review, round 10), one the store didn't
+// refuse (refusedWrite).
+func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []budgetReservation, wrote func(landed bool)) error {
 	g.writing.Lock()
 	defer g.writing.Unlock()
 	ctx, cancel := g.callContext()
@@ -1572,15 +1597,41 @@ func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []b
 		}
 		if err == nil {
 			if wrote != nil {
-				wrote()
+				wrote(true)
 			}
 			return nil
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
+			if wrote != nil && !refusedWrite(err) {
+				wrote(false)
+			}
 			return fmt.Errorf("write %s: %w", g.store.where(), err)
 		}
 		waitReservation(ctx, attempt)
 	}
+}
+
+// refusedWrite reports whether err, a write of the reservations', is the
+// store refusing it, so that nothing of it was written (#2880 review, round
+// 10): a conflict (ErrBudgetStoreConflict), or a denial
+// (errAccrualAccessDenied). Any other failure may have landed, as one whose
+// answer was lost.
+func refusedWrite(err error) bool {
+	return errors.Is(err, ErrBudgetStoreConflict) || errors.Is(err, errAccrualAccessDenied)
+}
+
+// lockAfterWrites locks h's group once no write of it is in flight
+// (holdGroup.writing), so h's state is what the last write left it in
+// (renew). unlockAfterWrites undoes it.
+func (h *BudgetHold) lockAfterWrites() {
+	h.g.writing.Lock()
+	h.g.mu.Lock()
+}
+
+// unlockAfterWrites undoes lockAfterWrites.
+func (h *BudgetHold) unlockAfterWrites() {
+	h.g.mu.Unlock()
+	h.g.writing.Unlock()
 }
 
 // ReleasedReservation is a reservation ReleaseReservations removed.
