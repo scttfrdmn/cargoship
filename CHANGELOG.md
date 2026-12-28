@@ -7,20 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The fixes from audit 8 (#2875) and docs review 8 (#2876). `delete` and `dataset prune` refuse, exit
-1, to delete over an upload stored inside the roots they delete from, unless the new
-`--allow-nested-uploads` (#2877, #2935, #2964). `sync`, `upload --incremental` and a fleet cycle
-refuse to store a customer-key dataset's next version under the AWS managed key `aws/s3`, and a
-pulled fleet config that moves to it needs `allow_scope_expansion` (#2884, #2936). `config --edit`
-runs `$VISUAL` or `$EDITOR` with its arguments, as git does, and on Unix with only the absolute
-entries of `PATH` (#2892). The local state files v0.55.0 replaced by a rename without a sync, the
-manifest cache and the budget store among them, are synced first, so a power loss leaves them whole
-(#2959). On a terminal, a newline or tab in a listed name or key stays on its row (#2879, #2938).
-CPU profiling is the new `--cpu-profile`, and the global `--profile` a deprecated alias for it
-(#2722). Flags and config values that were dropped or misread are refused as usage errors, or read
-as documented (#2881, #2889, #2890, #2891, #2893, #2894, #2895, #2940, #2948, #2958). The manifest
-format stays 2.3, and the budget store keeps its formats: this release reads a stored budget note
-that v0.55.0 found corrupt, and writes only notes v0.55.0 reads (#2941).
+The fixes from audit 8 (#2875) and docs review 8 (#2876). A cost budget is a cap across every
+process and machine that shares its budget store: each gate reserves what it lets through, so
+uploads in flight count, and the new `cargoship budget release` removes a reservation a stopped run
+left (#2880). `delete` and `dataset prune` refuse, exit 1, to delete over an upload stored inside
+the roots they delete from, unless the new `--allow-nested-uploads` (#2877, #2935, #2964). `sync`,
+`upload --incremental` and a fleet cycle refuse to store a customer-key dataset's next version
+under the AWS managed key `aws/s3`, and a pulled fleet config that moves to it needs
+`allow_scope_expansion` (#2884, #2936). `config --edit` runs `$VISUAL` or `$EDITOR` with its
+arguments, as git does, and on Unix with only the absolute entries of `PATH` (#2892). The local
+state files v0.55.0 replaced by a rename without a sync, the manifest cache and the budget store
+among them, are synced first, so a power loss leaves them whole (#2959). On a terminal, a newline or
+tab in a listed name or key stays on its row (#2879, #2938). CPU profiling is the new
+`--cpu-profile`, and the global `--profile` a deprecated alias for it (#2722). Flags and config
+values that were dropped or misread are refused as usage errors, or read as documented (#2881,
+#2889, #2890, #2891, #2893, #2894, #2895, #2940, #2948, #2958). The manifest format stays 2.3, and
+the budget store keeps its formats, with a new reservations file beside its ledger that releases
+before v0.56.0 neither read nor write (#2880); this release reads a stored budget note that v0.55.0
+found corrupt, and writes only notes v0.55.0 reads (#2941).
 
 ### Upgrade notes
 What to do for each change is on the upgrading page (`docs/start/upgrading.md`), in its Next release
@@ -30,8 +34,8 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   root nested in one of the command's own (`PREFIX/uploads/<id>/…/uploads/<other>/`) that holds a
   `manifest.*` object, a chunk under `shard-N/`, a file under `files/` or, for `delete`, a multipart
   upload, where something the command would delete or abort is in that root or beside it. The
-  refusal gives three checks for each root, the first ten, each in the spelling the root's keys
-  use: `cargoship list s3://BUCKET/<root>`, `aws s3 ls --recursive s3://BUCKET/<root>/` and
+  refusal gives three checks for each root (#2982), the first ten, each in the spelling the root's
+  keys use: `cargoship list s3://BUCKET/<root>`, `aws s3 ls --recursive s3://BUCKET/<root>/` and
   `aws s3api list-multipart-uploads --bucket BUCKET --prefix <root>/`. Run all three. `list` reads
   only a final manifest, so a root it can't read may still hold an upload: an interrupted one, or a
   direct upload or a `sync --writer-id` run still storing, which has saved no manifest yet.
@@ -52,6 +56,17 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   partial manifest can't be read (`--allow-unreadable`); and a direct upload or version from
   v0.31.0 to v0.43.x whose tree holds `uploads/<x>/files/`. Pass `--allow-nested-uploads` only
   once that check shows your own upload wrote the file.
+- **A cost budget counts the uploads in flight** (#2880): an upload, sync or ghostship cycle gated
+  while another is in flight counts that one, and may be refused where v0.55.0 let both through.
+  Update every machine that shares a budget store: v0.55.0 neither reserves its uploads nor counts
+  others', though it keeps working. The reservations are a new file, `accrual/v1/reservations.json`
+  on an S3 store, under the `accrual/*` permissions it already needs, or `budgets.reservations.json`
+  beside a local store. A run that stops after it stored data that no record counts leaves its
+  reservation for 7 days, and says so on stderr with the way on: resume the upload, which records
+  it; for a completed upload whose record failed, `budget reconcile --adopt --apply`, then
+  `cargoship budget release <upload-id>`; where no resume can finish it, delete what it stored,
+  then `budget release`. A failed ghostship cycle's objects stay in S3, so the writer's later
+  cycles keep its reservation counted: delete them, then `budget release` it.
 - **CPU profiling is the global `--cpu-profile`** (#2722). The global `--profile` still turns it
   on, hidden from the help, and prints on stderr `Flag --profile has been deprecated, use
   --cpu-profile; for an AWS profile, set AWS_PROFILE or use the command's own --profile`; it is to
@@ -113,8 +128,10 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   checksum, stored again at the same size, as modified, unverified, in `--json`'s `modified` too,
   and the summary line adds their count, `~N modified (M unverified)` (#2887). `upload` warns on
   stderr, under `--quiet` too, of a tuning flag the mode it keeps leaves unused (#2937). A refused
-  budget `--note` names its character by code point (#2941). A script that matches these texts
-  should match the new ones.
+  budget `--note` names its character by code point (#2941). A budget refusal counts the uploads in
+  flight as a term of its own and names each reservation a stopped run left, and `budget status`
+  lists the reservations under a new `Reserved:` line, and in `--json`'s `reservations` (#2880). A
+  script that matches these texts should match the new ones.
 
 ### Security
 - **`delete` refuses over an upload stored inside its root** (#2877, #2964). Where an object it
@@ -231,6 +248,28 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   whose first line is over 64 KiB showed no lines.
 
 ### Fixed: budgets and cost
+- **A cost budget's gate counts the uploads other gates let through** (#2880). Each gate, for
+  `upload`, `sync`, `resume`, `create upload`, `migrate` and a ghostship cycle, reserves what it
+  lets through in the budget store, and checks with the other gates' live reservations counted: a
+  project's budget counts its project's, and the global budget every project's. Of two gates that
+  race, the second counts the first. In v0.55.0 each gate checked only its own read of the store,
+  and an upload records its spend only once its data is stored, so two uploads, or two fleet
+  writers, gating against one budget at once both passed, and together went over it.
+  - A reservation is held while its run goes on, renewed every 5 minutes, and lapses 15 minutes
+    after its last renewal. It goes once a record counts what the run stored, or once the run
+    stored nothing, or its cleanup confirmed deleting all it stored.
+  - A run that stops with stored data no record counts (a signal, a failure, or a cost record that
+    failed or was skipped) leaves its reservation for 7 days, as long as a resume is offered, named
+    by its upload; a resume replaces it and records the upload. A run killed outright leaves its
+    reservation to lapse, unless it already held stored data no record counts, as a resume's does:
+    that one is kept 7 days too.
+  - A failed ghostship cycle's reservation stays counted while the writer cycles the same watch
+    path, plus 7 days, since its objects stay in S3. `create upload` reserves each source directory
+    on its own. An upload no cost budget applies to reserves nothing.
+  - A refusal names each reservation a stopped run left, with the way on, and the gate that drops
+    an expired one warns that its data, if still stored, is counted by no record. A reservation
+    that can't be counted at all makes every gate refuse until it expires or `budget release`
+    removes it.
 - **`cost estimate --size` refuses a size that is no size** (#2881), exit 2, saying why: zero or
   less, `NaN`, `Inf`, under one byte, or 2^63 bytes (8388608 TB) or more. v0.55.0 priced a negative
   size as a negative cost and exited 0, and priced `NaN`, `Inf` or an oversized value from an
@@ -238,8 +277,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
 - **`cost exhaustion --spent 0` is a spend of 0** (#2958). v0.55.0 took it for no `--spent`, and
   used the cost records' total; leave `--spent` out for that.
 - **`cost budget --json` and `cost budget entry --json` are usage errors** (#2958), exit 2, as
-  `cost budget set --json` and `cost budget remove --json` are; `cost budget status` and
-  `cost budget list` take `--json`. v0.55.0 printed the group's help, exit 0.
+  `cost budget set --json`, `cost budget remove --json` and the new `cost budget release --json`
+  are; `cost budget status` and `cost budget list` take `--json`. v0.55.0 printed the group's
+  help, exit 0.
 - **A stored budget note is read by a wider rule, and a refused `--note` names its character**
   (#2941). The accrual ledger reads a note that holds a space other than U+0020, a format
   character, or a private-use or unassigned character, such as a no-break space or an emoji's
@@ -303,6 +343,11 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   which then panicked or ran out of memory, and a size over `1TB` tried to allocate that much.
 
 ### Changed
+- **The budget store gains a reservations file** (#2880): `accrual/v1/reservations.json` under an
+  S3 store's prefix, which the `accrual/*` permissions the ledger needs cover, or
+  `budgets.reservations.json` beside a local store. It is format 1; the ledger and the store's other
+  documents keep their formats. A cargoship before v0.56.0 neither reads nor writes it, so it
+  neither reserves its uploads nor counts others'.
 - **The global `--profile` is a deprecated alias of `--cpu-profile`** (#2722), hidden from the
   help, with a notice on stderr when it is given. The nine commands with an AWS `--profile` of their
   own keep it, and their help says it isn't CPU profiling. The profiler's errors name
@@ -322,12 +367,29 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   - `pipeline.ResolveWriterID` takes whether the flag was given, and refuses an empty one while
     `CARGOSHIP_WRITER_ID` is set (#2890).
   - `cost.PricingManager.EstimateArchivalCost` refuses a negative, NaN or infinite size (#2881).
+  - `pkg/aws/cost` gains the budget gate's reservations (#2880): `Manager.ReserveUploads` and
+    `ReserveWindowBudgets`, which return a `BudgetHold`; `Manager.ReleaseReservations` and
+    `ReleaseUnreadableReservations`, which return `ReleasedReservation`s;
+    `Manager.GateReservations`; and `GateReservation`, which the new `BudgetStatus.Reservations` and
+    `Projection.ReservedLeft` list. `Projection` gains `Reserved`, `ReservedUploads` and
+    `ReservedHigh`. `pipeline.Result` gains `StoredData` and `Cleaned`, and
+    `migration.MigratorConfig` gains `UploadStarting` and `UploadRan`.
 
 ### Added
 - **`--allow-nested-uploads`** on `delete` (#2877) and `dataset prune` (#2935).
 - **`--cpu-profile`**, the global flag for CPU profiling (#2722).
 - **`dataset diff --json`'s `modified_unverified`** (#2887).
 - **`config --validate`'s `Config File:` section** (#2897).
+- **`cargoship budget release <upload-id>`**, and `cost budget release` (#2880), which removes the
+  budget gate's reservation of an upload once its data is deleted or counted otherwise, or one by
+  the reservation's own ID; `--unreadable` removes every reservation that can't be counted at all.
+  It keeps one a run still holds, as a running resume's, says so, and names that one's ID, which
+  removes it. A usage error exits 2; an ID that names no reservation, or only ones a run holds,
+  exits 1.
+- **`budget status`'s reservations** (#2880): the reservations each cost budget counts, in flight
+  and left, with how each ends, and in `--json` a `reservations` array, each with `upload_id`,
+  `id`, `project`, `host`, `made`, `left`, `expires`, `keep`, `stopped`, `series`, `completed`,
+  `location`, `no_resume`, `refused`, `state_removed` and `unreadable` where they apply.
 
 ### Documentation
 - **Docs review 8** (#2876): Check once rows for five v0.55.0 fixes that leave earlier data in
