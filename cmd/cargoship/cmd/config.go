@@ -1047,8 +1047,18 @@ func editConfigOn(goos string, command commandFunc) error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
+	// #2892 review round 8: an editor that fails, or can't start, once the
+	// example was created for it leaves no unedited example for every later
+	// command to read (ConfigEdit.RemoveUnedited). One it changed is kept.
 	start := time.Now()
 	if err := cmd.Run(); err != nil {
+		switch removed, rerr := edit.RemoveUnedited(); {
+		case rerr != nil:
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "Warning: %v\n", rerr)
+		case removed:
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "Note: removed %s, the example config it created, unchanged, as "+
+				"the editor failed\n", edit.Path)
+		}
 		return fmt.Errorf("editor failed: %w", err)
 	}
 

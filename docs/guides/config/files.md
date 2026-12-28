@@ -311,7 +311,12 @@ was read before `$VISUAL`
 editor (an editor it refuses, or none, creates nothing), readable by you alone (`0600`, since
 v0.55.0; it was `0644`), as it can hold an SMTP password or a webhook URL. It
 creates the file only where nothing is there yet, not even a link, and
-otherwise exits `1`, leaving what is there unchanged. Without `$VISUAL` or `$EDITOR` it
+otherwise exits `1`, leaving what is there unchanged. If the editor then fails
+(exits non-zero, as the shell does with `127` for `code --wait` when `code`
+isn't installed, or can't start), the command exits `1`, and the file it
+created is removed if it still holds the example unchanged, with a note on
+stderr saying so. A file the editor changed, or one that was there before, is
+kept. Without `$VISUAL` or `$EDITOR` it
 tries `nano`, `vim`, `vi` and `emacs`, and on Windows `notepad` first.
 
 When the editor exits, the file is checked as every command reads a config

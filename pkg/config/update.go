@@ -526,6 +526,46 @@ func (e *ConfigEdit) Finish(took time.Duration) (note string, err error) {
 		took.Round(time.Millisecond), e.Path), nil
 }
 
+// RemoveUnedited removes Path, once the editor failed, when the edit created
+// it and it still holds, byte for byte, the example it was created with, and
+// says whether it did (#2892 review round 8). config --edit created the
+// example before it ran the editor, so an editor that then failed (one not
+// installed, run through the shell, which exits 127; one that exits
+// non-zero; one that can't start) left the unedited example for every later
+// command to read. A file the edit didn't create is kept, as are one changed
+// since and anything at Path that isn't a regular file. It returns an error
+// when it can't tell or can't remove it, so that's said, not left unsaid.
+func (e *ConfigEdit) RemoveUnedited() (bool, error) {
+	if !e.Created {
+		return false, nil
+	}
+	li, err := os.Lstat(e.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("couldn't check whether %s, the example config this edit created, is unchanged, so "+
+			"it was kept: %w", e.Path, err)
+	case !li.Mode().IsRegular():
+		return false, nil
+	}
+	now, err := os.ReadFile(e.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("couldn't check whether %s, the example config this edit created, is unchanged, so "+
+			"it was kept: %w", e.Path, err)
+	case !bytes.Equal(now, e.data):
+		return false, nil
+	}
+	if err := os.Remove(e.Path); err != nil {
+		return false, fmt.Errorf("%s, the example config this edit created, is unchanged, but couldn't be removed: "+
+			"%w; remove it, or every command will read it", e.Path, err)
+	}
+	return true, nil
+}
+
 // skipped says why commands run in the working directory would skip Path,
 // a config file there, as the search would (cwdSearch.candidate), or as a
 // run without sudo would once the editor, run with sudo, left it root's
