@@ -293,7 +293,7 @@ Examples:
 
 	cmd.Flags().StringVarP(&balanceFormat, "format", "f", "table", "Output format (table, json); json reports the analysis, or --repair's report, not --dry-run or --execute")
 	cmd.Flags().Float64Var(&balanceThreshold, "threshold", 2.0, "Imbalance threshold: the largest shard over the average (max/avg ratio), 1 or more")
-	cmd.Flags().StringVar(&balanceProfile, "profile", "", "AWS profile to use")
+	cmd.Flags().StringVar(&balanceProfile, "profile", "", "AWS profile to use"+awsProfileNote)
 	cmd.Flags().StringVar(&balanceRegion, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&balanceExecute, "execute", false, "Execute rebalancing (modifies data)")
 	cmd.Flags().BoolVar(&balanceDryRun, "dry-run", false, "Show rebalancing plan without executing")

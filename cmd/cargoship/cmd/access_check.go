@@ -161,7 +161,7 @@ Exit Codes:
 	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name")
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix (for context; checks are bucket-level)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile")
+	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile"+awsProfileNote)
 	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "",
 		"KMS key ID/ARN/alias to inspect, for every bucket given (default: each bucket's SSE-KMS key)")
 	cmd.Flags().StringVar(&format, "format", "table",

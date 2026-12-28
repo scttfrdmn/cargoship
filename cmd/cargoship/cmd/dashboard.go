@@ -64,7 +64,7 @@ Navigation:
 	// #1533: the cost views use the budget gates' credentials and region.
 	cmd.Flags().String("region", "", "AWS region of the S3 target's views (Inventory, Analyze, Fleet); "+
 		"default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region")
-	cmd.Flags().String("profile", "", "AWS profile for the S3 target's views (Inventory, Analyze, Fleet)")
+	cmd.Flags().String("profile", "", "AWS profile for the S3 target's views (Inventory, Analyze, Fleet)"+awsProfileNote)
 
 	return cmd
 }

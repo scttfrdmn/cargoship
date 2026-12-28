@@ -39,15 +39,26 @@ var (
 	trace   bool
 
 	// Profiling data
-	profile        bool
+	// cpuProfile is --cpu-profile, and profileAlias the root's --profile,
+	// which it replaces (#2722): either turns on CPU profiling.
+	cpuProfile     bool
+	profileAlias   bool
 	runtimeProfile bool
-	// cpufile is the --profile CPU profile's file while it is written, and
+	// cpufile is the --cpu-profile CPU profile's file while it is written, and
 	// cpufileMu guards it: stopCPUProfile runs after every command's
 	// Execute (#2708).
 	cpufile   *os.File
 	cpufileMu sync.Mutex
 	logger    *slog.Logger
 )
+
+// profileDeprecation is what the root's deprecated --profile says, after
+// "Flag --profile has been deprecated, ", on stderr (#2722).
+const profileDeprecation = "use --cpu-profile; for an AWS profile, set AWS_PROFILE or use the command's own --profile"
+
+// awsProfileNote ends the help of each command's AWS --profile, which isn't
+// the root's deprecated --profile, CPU profiling (#2722).
+const awsProfileNote = " (not CPU profiling, which is --cpu-profile)"
 
 // NewRootCmd represents the base command when called without any subcommands
 func NewRootCmd(lo io.Writer) *cobra.Command {
@@ -128,7 +139,12 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 	// cmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.suitcase.yaml)")
 	cmd.PersistentFlags().BoolVarP(&Verbose, "verbose", "v", false, "Enable verbose output")
 	cmd.PersistentFlags().BoolVarP(&trace, "trace", "t", false, "Enable trace messages in output")
-	cmd.PersistentFlags().BoolVar(&profile, "profile", false, "Enable performance profiling. This will generate profile files in a temp directory")
+	cmd.PersistentFlags().BoolVar(&cpuProfile, "cpu-profile", false, "Write a CPU profile of the run to a file in the temp directory, whose path is logged. Not --profile, which names the AWS profile on the commands that have one")
+	// #2722: the root's --profile was CPU profiling, and nine commands have
+	// an AWS --profile of their own, which shadows it there. It stays for one
+	// release, hidden, as --cpu-profile, and says to use that instead.
+	cmd.PersistentFlags().BoolVar(&profileAlias, "profile", false, "Deprecated: use --cpu-profile")
+	_ = cmd.PersistentFlags().MarkDeprecated("profile", profileDeprecation)
 	cmd.PersistentFlags().BoolVar(&runtimeProfile, "pprof", false, "Enable runtime profiling HTTP endpoint at localhost:6060")
 	cmd.PersistentFlags().String("pprof-addr", "localhost:6060", "Address for runtime profiling HTTP endpoint")
 	cmd.PersistentFlags().Bool("allow-public-observability", false, "Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network")
@@ -423,7 +439,7 @@ func refuseIdleObservabilityFlags(cmd *cobra.Command) error {
 }
 
 // globalPersistentPreRun sets up what every command runs with: the logger,
-// context awareness, --memory-limit, --pprof and --profile. A flag it can't
+// context awareness, --memory-limit, --pprof and --cpu-profile. A flag it can't
 // take is a usage error, exit 2, returned (#2320 review): it called checkErr,
 // which exited the process itself, so `upload --json` and `sync --json`
 // printed no error object (reportJSONUsageErrors) and no deferred cleanup ran.
@@ -479,15 +495,15 @@ func globalPersistentPreRun(cmd *cobra.Command, _ []string) error {
 		debug.SetMemoryLimit(memLimitInt64)
 		slog.Info("overriding memory handling with limit", "mem-limit", memLimit, "mem-limit-bytes", memLimitInt64)
 	}
-	if profile {
+	if cpuProfile || profileAlias {
 		slog.Info("enabling cpu profiling")
 		f, err := os.CreateTemp("", "cpuprofile")
 		if err != nil {
-			return fmt.Errorf("--profile: create the CPU profile file: %w", err)
+			return fmt.Errorf("--cpu-profile: create the CPU profile file: %w", err)
 		}
 		if err = pprof.StartCPUProfile(f); err != nil {
 			_ = f.Close()
-			return fmt.Errorf("--profile: start the CPU profile: %w", err)
+			return fmt.Errorf("--cpu-profile: start the CPU profile: %w", err)
 		}
 		cpufileMu.Lock()
 		cpufile = f
@@ -496,7 +512,7 @@ func globalPersistentPreRun(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// stopCPUProfile stops the --profile CPU profile, if one is being written,
+// stopCPUProfile stops the --cpu-profile CPU profile, if one is being written,
 // and closes its file (#2708). It runs after every command's Execute, as a
 // cobra finalizer, whether the command succeeded or failed.
 func stopCPUProfile() {

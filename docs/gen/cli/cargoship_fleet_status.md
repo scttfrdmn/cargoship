@@ -90,7 +90,7 @@ cargoship fleet status S3_URL [flags]
 ```
   -h, --help                 help for status
       --json                 Emit the fleet status as JSON
-      --profile string       AWS profile for the S3 target
+      --profile string       AWS profile for the S3 target (not CPU profiling, which is --cpu-profile)
       --region string        AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --threshold duration   Age since last check-in after which a writer is stale (HEALTHY NO (stale)), or twice the cycle its heartbeat reports when that is longer, as for fleet monitor (default 2h0m0s)
 ```
@@ -100,6 +100,7 @@ cargoship fleet status S3_URL [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
+      --cpu-profile                  Write a CPU profile of the run to a file in the temp directory, whose path is logged. Not --profile, which names the AWS profile on the commands that have one
       --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
