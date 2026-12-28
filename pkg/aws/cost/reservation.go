@@ -693,8 +693,8 @@ type HoldRequest struct {
 // check there is no hold either. Reservations that can't be read or
 // written refuse, as a *BudgetUnenforceableError, as a ledger that can't be
 // used does; so does a live reservation that can't be counted at all. A
-// gate that refuses or gives up after a write of its that may have landed
-// ends what that write held (endLanded).
+// gate that returns no holds after a write of its that may have landed
+// ends what the store holds of that write (endLanded).
 func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds []*BudgetHold, err error) {
 	var loads [][]NewUpload
 	for _, q := range reqs {
@@ -724,9 +724,11 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 	// #2880 review, round 11: the reservations of the writes that failed
 	// but may have landed, as one whose answer was lost, its retry answered
 	// as a conflict: should the gate then refuse or give up, they are ended.
+	// Round 12: or return no holds and no error, as once its budgets are
+	// removed: every return without holds.
 	var landed []budgetReservation
 	defer func() {
-		if err != nil && len(landed) > 0 {
+		if holds == nil && len(landed) > 0 {
 			m.endLanded(rs, ctx, landed)
 		}
 	}()
@@ -814,21 +816,42 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 	}
 }
 
-// endLanded ends landed, the reservations of a gate's writes that failed
-// but may have landed (#2880 review, round 11), the gate having refused or
-// given up after them: S3 answers the SDK's retry of a PUT that landed, its
-// answer lost, with 412. Each is ended as the hold of a run that stored
-// nothing of its own is (BudgetHold.End): one holding data a run of its
-// upload stored, which it took in from a left reservation it replaced, and
-// whose write may have removed that one, is left, so the data stays
-// counted, erring high; the rest are released. One that can't be ended is
-// warned of, and lapses as the store holds it.
+// endLanded ends what the store holds of landed, the reservations of a
+// gate's writes that failed but may have landed (#2880 review, round 11),
+// the gate having returned no holds after them: S3 answers the SDK's retry
+// of a PUT that landed, its answer lost, with 412. Only a reservation the
+// store has is ended (round 12): only its gate writes its id, so one the
+// store doesn't have was never written, and what its write would have
+// replaced is still there. One holding data a run of its upload stored,
+// which it took in from a left reservation it replaced, is left, lasting
+// LeftReservationTTL from the store's time, so the data stays counted,
+// erring high; the rest are removed. A write that fails is warned of, and
+// what the store holds then lapses as it does.
 func (m *Manager) endLanded(rs reservationStore, ctx context.Context, landed []budgetReservation) {
-	for _, h := range newHoldGroup(rs, ctx, m.storeNow, m.logger.Warn, reservationRenewEvery, landed, nil, &m.storing) {
-		if _, err := h.End(); err != nil {
-			m.logger.Warn("budget gate: a reservation its failed write may have made couldn't be ended; it lapses as the store holds it",
-				"reservation", h.ID(), "error", err)
+	ids := make(map[string]bool, len(landed))
+	for _, r := range landed {
+		ids[r.ID] = true
+	}
+	g := &holdGroup{store: rs, ctx: ctx, now: m.storeNow}
+	err := g.rewrite(func(in []budgetReservation, now time.Time) []budgetReservation {
+		var out []budgetReservation
+		for _, r := range in {
+			switch {
+			case !ids[r.ID]:
+				out = append(out, r)
+			case !r.Stored.IsZero():
+				// The gate's own, written by this process, so nothing of it
+				// is another release's to keep (raw).
+				r.raw = nil
+				r.Left, r.Expires = now, now.Add(LeftReservationTTL)
+				out = append(out, r)
+			}
 		}
+		return out
+	}, nil)
+	if err != nil {
+		m.logger.Warn("budget gate: the reservations its failed write may have made couldn't be ended; they lapse as the store holds them",
+			"error", err)
 	}
 }
 
