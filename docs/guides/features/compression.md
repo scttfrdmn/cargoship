@@ -31,7 +31,16 @@ Rather than apply one blunt level to everything, CargoShip picks a level for eac
 
 1. **Compress or not.** If more than half of the chunk's files (by count) are
    already-compressed formats, judged by file extension (`.jpg`, `.mp4`, `.zip`,
-   `.gz`, …), the chunk is stored as a plain, uncompressed `.tar`.
+   `.gz`, …), the chunk is stored as a plain, uncompressed `.tar`. An extension
+   that says nothing of the format (`.dat`, `.bin`, `.tmp`, or one CargoShip
+   doesn't know) is judged by content. Since v0.55.0, each of the first 8 files
+   of such an extension is judged on its own first bytes, and the majority of
+   those 8 decides for the rest of that extension's files, a tie counting as
+   compressible ([#2812](https://github.com/scttfrdmn/cargoship/issues/2812)).
+   Before, the first such file alone decided. A file with no extension is
+   judged on its first bytes each time. A file of 8 MiB or more whose first
+   bytes name no format can also be probed by compressing a sample of it
+   ([#511](https://github.com/scttfrdmn/cargoship/issues/511)).
 2. **Which level.** Otherwise the chunk's predominant content type, by bytes,
    picks the zstd level:
 

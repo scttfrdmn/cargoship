@@ -138,7 +138,9 @@ Add these only if you use the matching features:
   on your key. `kms:DescribeKey` resolves an alias for the check above, so grant
   it on the AWS managed `aws/s3` key too if the bucket's default encryption is
   SSE-KMS with no key named, as the check, and `balance --execute`, resolve
-  that key the same way.
+  that key the same way. So, since v0.55.0, does a `dataset prune` that relies
+  on the bucket's default key to vouch for the key it stores a compaction
+  under ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)).
   Since v0.54.0 every read and writer also resolves with it an alias that a
   version's manifest records (`--kms-key-id alias/…`), below an encrypted
   version ([#2575](https://github.com/scttfrdmn/cargoship/issues/2575)). A
@@ -174,6 +176,15 @@ failed `sync` can't delete the objects it had stored: it reports
 `cleanup incomplete` with the keys it left, and you remove them later with
 `cargoship delete` and a role that can. A resume that re-uploads a changed chunk
 can't delete the chunk it replaced either, and warns with its key instead.
+
+Keep `s3:GetObject` on the data, not only on the manifests, for a role that
+runs `dataset prune`. Since v0.55.0 a prune that compacts HEADs the data the
+compaction names, to store the compaction as that data is stored, and is
+refused, with nothing changed, where S3 refuses that HEAD
+([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)). Without it, a
+prune of a KMS dataset that removes a version below a full version also needs
+`--trust-manifest-key` with the dataset's key on each run
+([#2657](https://github.com/scttfrdmn/cargoship/issues/2657)).
 
 Keep `s3:ListBucket` on the prefix. Besides listing uploads, a new upload uses it
 to check that no upload already has its ID before it writes; without it that

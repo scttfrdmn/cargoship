@@ -83,6 +83,19 @@ A file counts as "already compressed" when its estimated compression benefit is
 low — images, video, audio, and archives fall below the threshold, so a chunk
 made mostly of those ships uncompressed.
 
+That is judged by extension, except for one that says nothing of the format:
+`.dat`, `.bin`, `.tmp`, or one CargoShip doesn't know. Since v0.55.0, each of
+the first 8 files of such an extension is judged on its first bytes (a known
+compressed format's signature), and the majority of those 8, a tie counting as
+compressible, decides for the rest of that extension's files
+([#2812](https://github.com/scttfrdmn/cargoship/issues/2812)). Before, the
+first such file alone decided for every file with its extension. A file with no
+extension is judged on its first bytes each time. A file of 8 MiB or more whose
+first bytes name no format can also be probed by compressing a sample of it
+([#511](https://github.com/scttfrdmn/cargoship/issues/511)). The same data can
+therefore be stored as `.tar.zst` by one release and as `.tar` by another; a
+reader goes by the object's name and metadata either way (below).
+
 ## What the manifest and metadata report
 
 The manifest's top-level compression fields summarize the upload. They don't
