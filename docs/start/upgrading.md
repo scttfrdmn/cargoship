@@ -593,7 +593,7 @@ changed from v0.55.0, the last release.
 
 ### Budgets and the accrual ledger {#unreleased-budgets}
 
-<!-- Rows for #2947, #2956 and #2965 go in this table once each merges. -->
+<!-- A row for #2956 goes in this table once it merges. -->
 
 | Change | What to do |
 |--------|------------|
