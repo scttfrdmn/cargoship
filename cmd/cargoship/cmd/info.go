@@ -124,14 +124,14 @@ Examples:
 				// #1827: as info and list --json say it (#1713). A chain that
 				// can't be resolved doesn't fail --json, which prints the
 				// version's own manifest, as before.
-				_, _ = fmt.Fprint(termsafe.Stderr(), es.mixedRoots.warning(uploadID))
+				_, _ = fmt.Fprint(termsafe.Stderr(), es.mixedRoots.warning(termsafe.Stderr(), uploadID))
 				if chainErr != nil {
 					_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  %v, so whether its versions share one source root isn't checked\n", chainErr)
 				}
 			} else {
 				termsafe.Print(note)
 				// #1713: a chain of two source roots, as list and restore say.
-				termsafe.Print(es.mixedRoots.warning(uploadID))
+				termsafe.Print(es.mixedRoots.warning(termsafe.Stdout(), uploadID))
 			}
 
 			// JSON output for scripting

@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -51,7 +52,8 @@ func planCopies(se *manifest.SelectiveExtractor, targets []string) (copiesPlan, 
 }
 
 // print says on w what a dry run found its restore would do with the
-// copies: refuse, or write one copy of each file and leave the others out.
+// copies: refuse, or write one copy of each file and leave the others out,
+// each on one line where w is terminal-safe (#2938, termsafe.LineFor).
 func (p copiesPlan) print(w io.Writer) {
 	if p.refusal != nil {
 		_, _ = fmt.Fprintf(w, "⚠️  Would refuse: %s\n", p.refusalReason())
@@ -67,7 +69,7 @@ func (p copiesPlan) print(w io.Writer) {
 			_, _ = fmt.Fprintf(w, "     and %d more\n", len(p.leftOut)-i)
 			break
 		}
-		_, _ = fmt.Fprintf(w, "     %s\n", c)
+		_, _ = fmt.Fprintf(w, "     %s\n", termsafe.LineFor(w, c))
 	}
 }
 
@@ -99,8 +101,9 @@ func (p copiesPlan) addTo(out map[string]any) {
 // source root (#2017 review round 2), as #1713's warning names its roots:
 // each file, its copies, and whether a restore writes one or refuses it
 // unless --keep-copy names one; "" when there are none. It changes no exit
-// code.
-func spelledCopiesNote(uploadID string, copies []manifest.SpelledCopies) string {
+// code. w is where it is printed: each file's line is one line where w is
+// terminal-safe (#2938, termsafe.LineFor).
+func spelledCopiesNote(w io.Writer, uploadID string, copies []manifest.SpelledCopies) string {
 	if len(copies) == 0 {
 		return ""
 	}
@@ -112,7 +115,7 @@ func spelledCopiesNote(uploadID string, copies []manifest.SpelledCopies) string 
 			_, _ = fmt.Fprintf(&b, "     and %d more\n", len(copies)-i)
 			break
 		}
-		_, _ = fmt.Fprintf(&b, "     %s\n", c.Note())
+		_, _ = fmt.Fprintf(&b, "     %s\n", termsafe.LineFor(w, c.Note()))
 	}
 	return b.String()
 }

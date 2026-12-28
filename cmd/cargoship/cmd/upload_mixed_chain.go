@@ -87,7 +87,7 @@ func refuseMixedChain(w io.Writer, prev *manifest.Manifest, chain []*manifest.Ma
 			"and a restore refuses its chain without --allow-mixed-roots (#1827). %s", ErrUsage, mr.buildsOn(prev.UploadID),
 			way.mixedRootsWay())
 	}
-	_, _ = fmt.Fprint(w, mr.warning(prev.UploadID))
+	_, _ = fmt.Fprint(w, mr.warning(w, prev.UploadID))
 	why := "--allow-mixed-roots"
 	if rule.unrecorded != "" {
 		why = rule.unrecorded

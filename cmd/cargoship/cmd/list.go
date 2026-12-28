@@ -118,8 +118,8 @@ JSON output (--json):
 				return err
 			}
 			_, _ = fmt.Fprint(progress, relocatedNote(uploadID, es.relocatedFrom))
-			_, _ = fmt.Fprint(progress, rootedNote(uploadID, es.form))   // #2132
-			_, _ = fmt.Fprint(progress, es.mixedRoots.warning(uploadID)) // #1713
+			_, _ = fmt.Fprint(progress, rootedNote(uploadID, es.form))             // #2132
+			_, _ = fmt.Fprint(progress, es.mixedRoots.warning(progress, uploadID)) // #1713
 			// #2300: list reads no data, so it judges the keys its encrypted
 			// manifests are sealed under only as far as that reads none, and
 			// warns; #2421 review 2: with a HEAD of each plaintext manifest
@@ -129,7 +129,7 @@ JSON output (--json):
 			// #2017 review round 2: a file under two spellings of the root,
 			// and what a restore does with it, said before a restore refuses.
 			copies := manifest.CopiesUnderRootSpellings(m)
-			_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(uploadID, copies))
+			_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(cmd.ErrOrStderr(), uploadID, copies))
 
 			// Create query interface
 			query := manifest.NewManifestQuery(m)
