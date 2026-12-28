@@ -2,12 +2,16 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/s3list/s3listtest"
 )
 
 // TestNestedUploadMarker pins what marks an upload root (#2877): a
@@ -225,4 +229,72 @@ func TestNestedUploads_HoldsEachOnce(t *testing.T) {
 	require.Len(t, got.roots, 1)
 	assert.Equal(t, fmt.Sprintf("shard-0/chunk-0.tar.zst, shard-1/chunk-1.tar.zst, shard-2/chunk-2.tar.zst and %d more",
 		chunks-2), got.roots[0].holding())
+}
+
+// TestNestedUploads_Look pins what the look lists: the objects of each own
+// root an object the command deletes is in, and, for delete, which aborts
+// them, the multipart uploads of each one it deletes or aborts in (look);
+// none a seen listing holds whole; with again, only the nested roots the
+// objects it deletes are in. Prune's look lists no multipart upload
+// (lookObjects), and its texts don't name one.
+func TestNestedUploads_Look(t *testing.T) {
+	const a, q = "p/uploads/A/", "p/uploads/Q/"
+	b, c, d := a+"inner/uploads/B/", a+"x/uploads/C/", a+"y/uploads/D/"
+	srv := s3listtest.NewServer(t, s3listtest.Keys(a+"manifest.json.gz", b+"manifest.json.gz", c+"files/c.txt",
+		q+"inner/uploads/E/manifest.json.gz"), []s3listtest.Upload{{Key: d + "shard-0/chunk-0.tar.zst", UploadID: "up-d"}})
+	ctx := context.Background()
+	lists := func(from int) (objects, multiparts []string) {
+		for _, r := range srv.Requests()[from:] {
+			if r.Has("uploads") {
+				multiparts = append(multiparts, r.Get("prefix"))
+			} else {
+				objects = append(objects, r.Get("prefix"))
+			}
+		}
+		return objects, multiparts
+	}
+	roots := func(n *nestedUploads) []string {
+		var out []string
+		for r := range n.roots {
+			out = append(out, r)
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	n := newNestedUploads("p", nil, []string{a, q})
+	require.NoError(t, n.look(ctx, srv.Client(), "b", []string{a + "manifest.json.gz"}, nil, nestedSeen{}, false))
+	objects, multiparts := lists(0)
+	assert.Equal(t, []string{a}, objects, "only the own root it deletes from is listed")
+	assert.Equal(t, []string{a}, multiparts)
+	assert.Equal(t, []string{b, d}, roots(n), "C's holds nothing that marks it")
+	assert.True(t, n.touching([]string{d + "x"}).multiparts)
+
+	from := len(srv.Requests())
+	n = newNestedUploads("p", nil, []string{a})
+	require.NoError(t, n.look(ctx, srv.Client(), "b", []string{a + "manifest.json.gz"}, nil, nestedSeen{
+		objects: []string{b + "manifest.json.gz"}, objectRoots: []string{a},
+		multiparts: []string{d + "shard-0/chunk-0.tar.zst"}, multipartRoots: []string{a}}, false))
+	objects, multiparts = lists(from)
+	assert.Empty(t, objects, "what was listed whole isn't again")
+	assert.Empty(t, multiparts)
+	assert.Equal(t, []string{b, d}, roots(n), "what was listed is taken in")
+
+	from = len(srv.Requests())
+	n = newNestedUploads("p", nil, []string{a})
+	require.NoError(t, n.look(ctx, srv.Client(), "b", []string{b + "files/b.txt", a + "manifest.json.gz"}, nil,
+		nestedSeen{multipartRoots: []string{a}}, true))
+	objects, multiparts = lists(from)
+	assert.Equal(t, []string{b}, objects, "again, only the nested roots what it deletes is in")
+	assert.Empty(t, multiparts)
+	assert.Equal(t, []string{b}, roots(n))
+
+	from = len(srv.Requests())
+	n = newNestedUploads("p", nil, []string{a})
+	require.NoError(t, n.lookObjects(ctx, srv.Client(), "b", []string{b + "files/b.txt"}, nestedSeen{}, false))
+	objects, multiparts = lists(from)
+	assert.Equal(t, []string{a}, objects)
+	assert.Empty(t, multiparts, "prune lists no multipart upload")
+	assert.Equal(t, []string{b}, roots(n))
+	assert.False(t, n.touching([]string{b + "x"}).multiparts, "nor do its texts name one")
 }
