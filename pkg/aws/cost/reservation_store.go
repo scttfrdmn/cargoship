@@ -147,31 +147,50 @@ func (s *s3ReservationStore) get(ctx context.Context) (*s3.GetObjectOutput, erro
 // doesn't cover it, not 404 (#2880 review, round 6): as an s3:prefix
 // condition can leave it out. The object is created, empty, with a
 // conditional PUT (If-None-Match: *), and read as that: none, at its ETag,
-// at the response's time. A 412 says it exists, and it is read again. A
-// read still denied, and a create S3 refuses, are errAccrualAccessDenied,
-// naming s3:ListBucket with the rest.
+// at the response's time. A 412 says it exists, and it is read again. So
+// does a 409 ConditionalRequestConflict (#2880 review, round 9), another
+// gate's create in progress; while that read is still denied, as before the
+// other create lands, the create is tried again, up to reservationAttempts
+// times. A read still denied, and a create S3 refuses, are
+// errAccrualAccessDenied, naming s3:ListBucket with the rest.
 func (s *s3ReservationStore) createDenied(ctx context.Context, denied error) (reservationRead, error) {
 	data, err := encodeReservationDoc(reservationDoc{})
 	if err != nil {
 		return reservationRead{}, fmt.Errorf("encode budget gate reservations: %w", err)
 	}
-	put, err := s.client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(s.key()),
-		Body: bytes.NewReader(data), IfNoneMatch: aws.String("*")})
-	switch {
-	case err == nil:
-		return reservationRead{token: Token(aws.ToString(put.ETag)), now: responseDate(put.ResultMetadata)}, nil
-	case isPreconditionFailed(err):
+	for attempt := 0; ; attempt++ {
+		put, err := s.client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(s.key()),
+			Body: bytes.NewReader(data), IfNoneMatch: aws.String("*")})
+		if err == nil {
+			return reservationRead{token: Token(aws.ToString(put.ETag)), now: responseDate(put.ResultMetadata)}, nil
+		}
+		if !isWriteConflict(err) {
+			return reservationRead{}, s.createError(denied, err)
+		}
 		out, gerr := s.get(ctx)
-		if isAccessDenied(gerr) {
+		if !isAccessDenied(gerr) {
+			return s.read(out, gerr)
+		}
+		if !isRequestConflict(err) {
 			return reservationRead{}, s.accessError("s3:GetObject", fmt.Errorf("%w; they exist: the conditional PUT that "+
 				"would create them got 412", gerr))
 		}
-		return s.read(out, gerr)
-	case isAccessDenied(err):
-		return reservationRead{}, s.accessError("s3:GetObject", fmt.Errorf("%w; and s3:PutObject of them, the conditional PUT "+
+		if attempt+1 >= reservationAttempts || ctx.Err() != nil {
+			return reservationRead{}, s.accessError("s3:GetObject", fmt.Errorf("%w; another gate is creating them: the "+
+				"conditional PUT that would create them got 409 ConditionalRequestConflict, %d times", gerr, attempt+1))
+		}
+		waitReservation(ctx, attempt)
+	}
+}
+
+// createError is createDenied's error for a create S3 answered with err,
+// not a conflict, the read having been denied.
+func (s *s3ReservationStore) createError(denied, err error) error {
+	if isAccessDenied(err) {
+		return s.accessError("s3:GetObject", fmt.Errorf("%w; and s3:PutObject of them, the conditional PUT "+
 			"that creates them should they not exist, was refused too: %w", denied, err))
 	}
-	return reservationRead{}, s.accessError("s3:GetObject", fmt.Errorf("%w; and the conditional PUT that creates them, "+
+	return s.accessError("s3:GetObject", fmt.Errorf("%w; and the conditional PUT that creates them, "+
 		"should they not exist, failed: %w", denied, err))
 }
 
@@ -208,7 +227,9 @@ func (s *s3ReservationStore) read(out *s3.GetObjectOutput, err error) (reservati
 
 // saveReservations writes d if the object is still at tok's ETag
 // (If-Match), or still absent for the absent token (If-None-Match: *). A
-// 412 is ErrBudgetStoreConflict.
+// 412, or a 409 ConditionalRequestConflict (isWriteConflict, #2880 review,
+// round 9), is ErrBudgetStoreConflict, so the caller reads the reservations
+// again and retries.
 func (s *s3ReservationStore) saveReservations(ctx context.Context, d reservationDoc, tok Token) error {
 	data, err := encodeReservationDoc(d)
 	if err != nil {
@@ -224,7 +245,7 @@ func (s *s3ReservationStore) saveReservations(ctx context.Context, d reservation
 	switch {
 	case err == nil:
 		return nil
-	case isPreconditionFailed(err):
+	case isWriteConflict(err):
 		return fmt.Errorf("conditional put %s: %w (%w)", s.where(), ErrBudgetStoreConflict, err)
 	case isAccessDenied(err):
 		return s.accessError("s3:PutObject", err)

@@ -519,8 +519,8 @@ func (s *s3AccrualStore) getObject(key string) accrualObject {
 
 // saveAccrual writes each object of l that changed since the read tok came
 // from, meta.json first, each with a conditional PUT: If-Match its ETag at
-// that read, or If-None-Match for one the read found absent. A 412 is
-// ErrBudgetStoreConflict; objects already written stay written, which is safe, as the caller re-reads and applies the
+// that read, or If-None-Match for one the read found absent. A 412, or a 409
+// (isWriteConflict), is ErrBudgetStoreConflict; objects already written stay written, which is safe, as the caller re-reads and applies the
 // same changes again. A shard with nothing in it isn't created. The mirror is
 // then written, best effort.
 func (s *s3AccrualStore) saveAccrual(l AccrualLedger, tok Token) error {
@@ -567,7 +567,8 @@ func (s *s3AccrualStore) saveAccrual(l AccrualLedger, tok Token) error {
 }
 
 // put writes data to key if it is still at known (If-Match), or still absent
-// when known is empty (If-None-Match: *).
+// when known is empty (If-None-Match: *). A 412, or a 409 ConditionalRequestConflict
+// (isWriteConflict), is ErrBudgetStoreConflict.
 func (s *s3AccrualStore) put(key string, data []byte, known string) error {
 	in := &s3.PutObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key), Body: bytes.NewReader(data)}
 	if known == "" {
@@ -579,7 +580,7 @@ func (s *s3AccrualStore) put(key string, data []byte, known string) error {
 	switch {
 	case err == nil:
 		return nil
-	case isPreconditionFailed(err):
+	case isWriteConflict(err):
 		return fmt.Errorf("conditional put %s: %w (%w)", key, ErrBudgetStoreConflict, err)
 	case isAccessDenied(err):
 		return s.accessError(key, "s3:PutObject", err)
