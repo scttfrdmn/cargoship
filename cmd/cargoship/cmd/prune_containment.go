@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -225,9 +224,6 @@ type prunedOutsideJudgment struct {
 	// kept are another upload's, which the flag never deletes: in the root
 	// of an upload whose manifest is stored there, or its manifest object.
 	kept []prunedObject
-	// nested is what it keeps inside the pruned versions' own roots, as an
-	// upload's stored there, flag or not (#2935); nil for nothing.
-	nested *prunedNested
 }
 
 // judgePrunedOutside judges the data objects a prune of dataset datasetID,
@@ -252,24 +248,9 @@ type prunedOutsideJudgment struct {
 // first one (#1691), whose objects nothing here tells apart from a pruned
 // ancestor's. Prune takes them as v0.54.0 did, as it takes the window from
 // its checks to its deletes (relistUnchanged).
-//
-// #2935: and inside the pruned versions' own roots, the objects in the root
-// of an upload stored there, and what its manifest names, are kept, read with
-// kmsClient (prunedNested). A manifest there whose read is refused, or a
-// listing of those roots that fails, refuses the prune.
-func judgePrunedOutside(ctx context.Context, client *s3.Client, kmsClient *kms.Client, bucket, prefix, datasetID,
-	changed string, plan *manifest.PrunePlan, all []*manifest.Manifest, allowOutside bool) (prunedOutsideJudgment, error) {
+func judgePrunedOutside(ctx context.Context, client *s3.Client, bucket, prefix, datasetID, changed string,
+	plan *manifest.PrunePlan, all []*manifest.Manifest, allowOutside bool) (prunedOutsideJudgment, error) {
 	var j prunedOutsideJudgment
-	nested, err := judgePrunedNested(ctx, client, kmsClient, bucket, prefix, plan)
-	if err != nil {
-		return j, fmt.Errorf("refusing to prune dataset %s, so %s: unable to list the objects of the versions it removes, "+
-			"to tell whether an upload is stored inside their roots (https://github.com/scttfrdmn/cargoship/issues/2935): %w",
-			datasetID, changed, err)
-	}
-	if err := nested.refusal(bucket, datasetID, changed); err != nil {
-		return j, err
-	}
-	j.nested = nested
 	outside := prunedOutside(prefix, plan)
 	if len(outside) == 0 {
 		return j, nil
@@ -545,10 +526,8 @@ func uploadRootIn(key string) string {
 // leave returns keys, what a prune under prefix deletes, less j.kept at
 // every key a prune deletes them at (prunedObject.keys), their legacy
 // slashed twin (manifest.LegacySlashedKey) and the copy a resume kept under
-// the prefix cleaned (manifest.CleanedCopyKey) among them, and less what
-// j.nested keeps (#2935).
+// the prefix cleaned (manifest.CleanedCopyKey) among them.
 func (j prunedOutsideJudgment) leave(prefix string, keys []string) []string {
-	keys = j.nested.leave(keys)
 	if len(j.kept) == 0 {
 		return keys
 	}
@@ -609,7 +588,6 @@ func (j prunedOutsideJudgment) print(w io.Writer, bucket, since string) {
 			"it by hand:\n", since, n, in, balance)
 		list(j.kept)
 	}
-	j.nested.print(w, bucket, since) // #2935
 }
 
 // warnKept says on w, stderr, what print lists as Not deleted, j.kept, in
@@ -620,7 +598,6 @@ func (j prunedOutsideJudgment) print(w io.Writer, bucket, since string) {
 // object, and is written so it can't act on the terminal (terminalSafe):
 // the keys are what a manifest names.
 func (j prunedOutsideJudgment) warnKept(w io.Writer, bucket, since string) {
-	j.nested.warn(w, bucket, since) // #2935
 	n := storedCount(j.kept)
 	if n == 0 {
 		return

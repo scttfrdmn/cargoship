@@ -30,7 +30,7 @@ func pruneOutcome2735(t *testing.T, e *uploadEmulator, prefix string, m *manifes
 	if !slices.ContainsFunc(prunedOutside(prefix, plan), func(o prunedObject) bool { return o.key == key }) {
 		return "own"
 	}
-	j, err := judgePrunedOutside(context.Background(), e.s3, nil, e.bucket, prefix, "ds", "nothing was changed", plan,
+	j, err := judgePrunedOutside(context.Background(), e.s3, e.bucket, prefix, "ds", "nothing was changed", plan,
 		[]*manifest.Manifest{m}, allow)
 	if err != nil {
 		assert.ErrorContains(t, err, "refusing to prune dataset ds, so nothing was changed")

@@ -219,13 +219,17 @@ func TestPrune_KeepsWhatIsntABalancesChunkUnderAPrunedVersion(t *testing.T) {
 // TestPrune_SaysWhenItCantListAPrunedVersion pins the warnings of a listing
 // of a pruned version's root that fails, before the plan and once the
 // deletes are done: a balance's chunks there, if any, are left in place.
+// #2935: before the plan, the same listing tells whether an upload is stored
+// inside that root, so the dry run is refused without
+// --allow-nested-uploads, as the prune was already, at its listing of what
+// it deletes (existingObjects).
 func TestPrune_SaysWhenItCantListAPrunedVersion(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		args []string
 		once bool // deny only the listing once the deletes are done
 	}{
-		{name: "before the plan, in a dry run", args: []string{"--dry-run"}},
+		{name: "before the plan, in a dry run", args: []string{"--dry-run", "--" + allowNestedUploadsFlag}},
 		{name: "once the deletes are done", args: []string{"--force"}, once: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -243,6 +247,12 @@ func TestPrune_SaysWhenItCantListAPrunedVersion(t *testing.T) {
 				return list(r) && (!tc.once || deleted.Load())
 			}}
 			raceProxy(t, deny)
+			if !tc.once {
+				out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix, "--dataset-id", dataset,
+					"--keep-last", "1", "--region", testRegion, "--dry-run")
+				require.Error(t, err, out)
+				assert.ErrorContains(t, err, "unable to look for an upload stored inside the roots of the versions it removes")
+			}
 			out, err := runOut(t, NewDatasetCmd(), append([]string{"prune", "s3://" + e.bucket + "/" + prefix, "--dataset-id",
 				dataset, "--keep-last", "1", "--region", testRegion}, tc.args...)...)
 			deny.off.Store(true)
