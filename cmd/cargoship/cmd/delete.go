@@ -198,10 +198,14 @@ upload root nested in its own, uploads/<id>/ below its uploads/<id>/ (or
 below its root under /PREFIX/, for one held rooted), or beside one: under
 the prefix the upload there was stored under, where a direct upload before
 v0.31.0 stored its files, unless that prefix is this upload's own root.
-Such a root is marked by what CargoShip writes in
-an upload's root: an object directly in it whose name starts with
-"manifest." (a manifest, gzipped, encrypted or partial, or a backup), a
-chunk under one of its shard- directories, or a multipart upload. Another
+The root and that prefix are matched with their // or . or .. collapsed
+too, as a direct upload before v0.52.0 stored its files there. Such a root
+is marked by what CargoShip writes in an upload's root: an object directly
+in it whose name starts with "manifest." (a manifest, gzipped, encrypted or
+partial, or a backup), a chunk under one of its shard- directories, a file
+under its files/, as a direct upload stores before it saves its first
+manifest (unless the root is in this upload's own files/ and its manifest,
+final or partial, names the file), or a multipart upload. Another
 upload may be stored there, as one whose prefix is inside this upload's
 root is, and a release before v0.56.0 deleted it with this one, its
 manifest too (https://github.com/scttfrdmn/cargoship/issues/2877). The
@@ -209,7 +213,11 @@ refusal names each such root, the first 10; cargoship list shows whether
 an upload is stored there. A direct upload of a tree that holds such a file
 itself, as a web site's uploads/x/manifest.json, is refused too: the
 refusal names each such file its manifest names, and says how to tell
-whether this upload wrote it (aws s3api head-object, or CloudTrail).
+whether this upload wrote it (aws s3api head-object, or CloudTrail). So is
+an interrupted direct upload of a tree that holds uploads/x/files/, when it
+stored a file there after its last partial manifest, which doesn't name it:
+nothing tells that file from another upload's, and the refusal says it may
+be this upload's own, and how to tell.
 --allow-nested-uploads deletes them as v0.55.0 did, and names each such
 root once it is done. The budget entries of an upload stored there close
 with what was deleted only in a budget store here that records them at
@@ -537,6 +545,18 @@ Examples:
 				manifestKeys = append(manifestKeys, partialManifestKeys(prefix, uploadID)...)
 			}
 			keysToDelete := append(append([]string(nil), dataKeys...), manifestKeys...)
+			// #2964 review, round 2, 1: what the upload's manifest, final or
+			// partial, names, for a file in a nested root in its files/
+			// (nestedUploads.named): none for one with no manifest, or whose
+			// partial manifest can't be read, whatever its sweep lists, as
+			// the keys it deletes grow by.
+			namesOwn := map[string]bool{}
+			if orphan == nil && (interrupted == nil || interrupted.unreadable == nil) {
+				for _, k := range dataKeys {
+					namesOwn[k] = true
+				}
+				namedKeysOf(m, prefix, func(k string) { namesOwn[k] = true })
+			}
 
 			// #592/#919/#1022: refuse a delete that would strand another upload.
 			// The same check runs again just before deleting (#1025). It is
@@ -789,6 +809,17 @@ Examples:
 			// of its roots that hold what it takes are listed.
 			nested := newNestedUploads(prefix, nil, rooted.sweepRoots(prefix, uploadID), rooted.listed(),
 				cleanedUploadRoots(prefix, uploadID, rooted), mpuRooted, mpus.cleaned)
+			// #2964: a file under a nested root's files/ that this upload's
+			// manifest, final or partial, doesn't name marks the root: a
+			// direct upload stored there that saved no manifest yet. One
+			// with no manifest names nothing.
+			nested.named = func(k string) bool { return namesOwn[k] }
+			// #2964 review, round 1: the name counts only in its own files/,
+			// where its tree is, unless it is chunked, as a planted manifest
+			// can name each file of a B that saved none.
+			if filesTree(m) {
+				nested.addTrees(nested.own...)
+			}
 			nestedMPURoots := slices.Concat(uploadRoots(prefix, uploadID), mpuRooted, mpus.cleaned)
 			nestedSaw := nestedSeen{
 				objects:        slices.Collect(maps.Keys(listed)),
@@ -809,16 +840,12 @@ Examples:
 					"%s, which --%s deletes with it: %v\n", named, allowNestedUploadsFlag, err)
 			}
 			touched := nested.touching(slices.Concat(objectKeys, mpuKeys(open.stale)))
-			namesOwn := make(map[string]bool, len(keysToDelete))
-			for _, k := range keysToDelete {
-				namesOwn[k] = true
-			}
 			nestedRefusal := func() error {
 				if allowNested {
 					return nil
 				}
 				return touched.refusal(bucket, fmt.Sprintf("refusing to delete upload %s, so nothing was deleted", uploadID),
-					"upload "+uploadID+"'s", func(k string) bool { return namesOwn[k] })
+					"upload "+uploadID+"'s", nested.named)
 			}
 
 			// #1891: and the files it takes out of its dataset. Nothing

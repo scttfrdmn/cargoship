@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -40,13 +41,16 @@ func allowNestedUploadsUsage(removed string, multiparts bool) string {
 		"the others"
 }
 
-// nestedMarks says what marks a nested root: a manifest or a chunk, and a
-// multipart upload, for a command that aborts them.
+// nestedMarks says what marks a nested root: a manifest, a chunk or a file
+// under its files/ (#2964), but one a manifest the command read names in
+// its own files/ (filesMark), and a multipart upload, for a command that
+// aborts them.
 func nestedMarks(multiparts bool) string {
 	if multiparts {
-		return "a manifest, a chunk or a multipart upload"
+		return "a manifest, a chunk, a file under files/ (unless a manifest it read names it, in its own files/), " +
+			"or a multipart upload"
 	}
-	return "a manifest or a chunk"
+	return "a manifest, a chunk or a file under files/ (unless a manifest it read names it, in its own files/)"
 }
 
 // nestedTaken says what a command takes that touches a nested root: the
@@ -62,15 +66,63 @@ func nestedTaken(multiparts bool) string {
 // command's own roots that hold what CargoShip writes in an upload's root
 // (#2877, #2935): a manifest-named object directly in it (final, gzipped,
 // encrypted, partial or a backup), a chunk under one of its shard-
-// directories, or, for delete, which aborts them, a multipart upload under
+// directories, a file under its files/ (#2964), unless the root is in the
+// files/ of one of the command's own roots and a manifest the command read
+// names the file, or, for delete, which aborts them, a multipart upload under
 // it. Another upload may be stored there, which delete and prune would take
 // with their own objects, and whose manifest no reader of the command's
-// upload reads. It reads no manifest: what decides is where things are and
-// what they are named.
+// upload reads. It reads no manifest: what decides is where things are, what
+// they are named, and whether the command's own manifests name them.
 type nestedUploads struct {
 	own        []string               // the command's own roots
 	roots      map[string]*nestedRoot // each nested root that holds one, by its key
 	multiparts bool                   // the multipart uploads under own were looked at (lookMultiparts)
+	// named reports whether a manifest the command read names key: delete's
+	// upload's, final or partial, and prune's dataset's versions. nil names
+	// nothing, as for an upload with no manifest, so every file under a
+	// nested root's files/ marks it.
+	named func(key string) bool
+	// trees holds the files/ of each of the command's own roots whose upload
+	// may store its tree there (filesTree): a nested root under one may be a
+	// directory of that tree, uploads/<x>/ of a web site's, so a file in its
+	// files/ that named names marks nothing (#2964 review, round 1). A file
+	// under any other nested root's files/ marks it whatever names it: a
+	// planted manifest can name each file of an upload that saved none.
+	trees map[string]bool
+	// looks counts the looks it made, each of which counts anew the files
+	// under the nested roots it lists (nestedRoot.files).
+	looks int
+}
+
+// addTrees takes the files/ of each of roots, roots of the command's own
+// whose upload may store its tree there, into n.trees.
+func (n *nestedUploads) addTrees(roots ...string) {
+	if n.trees == nil {
+		n.trees = map[string]bool{}
+	}
+	for _, r := range roots {
+		if strings.HasSuffix(r, "/") {
+			n.trees[r+nestedFilesDir] = true
+		}
+	}
+}
+
+// inTree reports whether r, a nested root, is in one of n.trees.
+func (n *nestedUploads) inTree(r string) bool {
+	for i := range len(r) {
+		if r[i] == '/' && n.trees[r[:i+1]] {
+			return true
+		}
+	}
+	return false
+}
+
+// filesTree reports whether the upload whose manifest is m may store its
+// tree under files/ in its roots, as a direct upload since v0.44.0 does: one
+// whose manifest records no chunk, or wasn't read (nil). A chunked upload
+// stores no tree there, so nothing under its files/ is its own.
+func filesTree(m *manifest.Manifest) bool {
+	return m == nil || len(m.Chunks) == 0 && m.TotalChunks == 0
 }
 
 // nestedRoot is what a nested upload root holds that marks it, each once.
@@ -78,6 +130,31 @@ type nestedRoot struct {
 	objects    []string // its manifest-named objects and chunks
 	multiparts []string // the keys of the multipart uploads under it
 	held       map[nestedHeld]bool
+	// unnamed is the first file under its files/ that marks it, in one of the
+	// command's own trees, that no manifest the command read names: the
+	// command's own upload may have stored it, as an interrupted one stores
+	// each file before its partial manifest names it (#2964 review, round 1).
+	unnamed string
+	// file is the first, by key, of the files under its files/ that mark it,
+	// and files how many the latest look that listed it found (filesLook):
+	// holding each, as objects holds the rest, kept every key of an upload
+	// of half a million files in memory, and listed each (#2964 review, round
+	// 2, 3). namedFile is the first of them a manifest the command read
+	// names, for the refusal.
+	file, namedFile  string
+	files, filesLook int
+}
+
+// markFile takes in key, a file under r's files/ that marks it, found by
+// look: r holds the first such, by key, and counts each once a look.
+func (r *nestedRoot) markFile(key string, look int) {
+	if r.file == "" || key < r.file {
+		r.file = key
+	}
+	if r.filesLook != look {
+		r.filesLook, r.files = look, 0
+	}
+	r.files++
 }
 
 // nestedHeld is one of what a nestedRoot holds: an object's key, or a
@@ -179,22 +256,58 @@ func (n *nestedUploads) rootsOf(key string) []string {
 const uploadsSegment = "uploads/"
 
 // object takes in key, an object listed under n's own roots: a manifest-named
-// object directly in a nested root, or one under a shard- directory of it,
-// marks that root.
+// object directly in a nested root, one under a shard- directory of it, or
+// one under its files/ (filesMark), marks that root.
 func (n *nestedUploads) object(key string) {
 	for _, r := range n.rootsOf(key) {
-		if nestedUploadMarker(key[len(r):]) {
+		rel := key[len(r):]
+		if nestedUploadMarker(rel) {
 			n.root(r).hold(key, false)
+			continue
+		}
+		if marks, own := n.filesMark(key, r, rel); marks {
+			nr := n.root(r)
+			nr.markFile(key, n.looks)
+			switch {
+			case own && (nr.unnamed == "" || key < nr.unnamed):
+				nr.unnamed = key
+			case !own && n.named != nil && n.named(key) && (nr.namedFile == "" || key < nr.namedFile):
+				nr.namedFile = key
+			}
 		}
 	}
 }
+
+// filesMark reports whether key, at rel in nested root r, is a file under
+// r's files/ that marks r (#2964), and whether r is in one of n.trees. Until
+// its first manifest is saved, a direct upload's root holds only its files:
+// a run between its first file and its first partial manifest, and a sync
+// with --writer-id, which saves none, for all of its run. Delete took them,
+// and the upload's manifest then named files that were gone. A tree the
+// command's own upload stored that holds uploads/<x>/files/ itself, as a web
+// site's may, is in its files/ and named by its manifest, so it marks
+// nothing there; anywhere else a file there marks r whatever names it.
+func (n *nestedUploads) filesMark(key, r, rel string) (marks, own bool) {
+	if len(rel) <= len(nestedFilesDir) || !strings.HasPrefix(rel, nestedFilesDir) {
+		return false, false
+	}
+	if !n.inTree(r) {
+		return true, false
+	}
+	return n.named == nil || !n.named(key), true
+}
+
+// nestedFilesDir is the directory of an upload root a direct upload stores
+// its files under.
+const nestedFilesDir = "files/"
 
 // nestedUploadMarker reports whether rel, an object's key relative to an
 // upload root, is one CargoShip writes there: a name directly in it that
 // starts with "manifest.", as each manifest object's does, its backups' too,
 // or a key under a shard- directory, as each chunk's is. It is the shape
 // manifest's ownObjectShaped takes an upload's own object by. A direct
-// upload's files are under files/, which marks nothing, so a tree uploaded
+// upload's files are under files/, which marks a root only as filesMark
+// says, so a tree uploaded
 // with a directory named uploads doesn't make one of its subdirectories a
 // nested root.
 func nestedUploadMarker(rel string) bool {
@@ -246,6 +359,7 @@ func (n *nestedUploads) look(ctx context.Context, client nestedListAPI, bucket s
 // chunk there meanwhile.
 func (n *nestedUploads) lookObjects(ctx context.Context, client s3.ListObjectsV2APIClient, bucket string,
 	objectKeys []string, seen nestedSeen, again bool) error {
+	n.looks++
 	for _, k := range seen.objects {
 		n.object(k)
 	}
@@ -327,6 +441,17 @@ func nestedParent(r string) string {
 	return strings.TrimSuffix(p[:strings.LastIndex(p, "/")+1], uploadsSegment)
 }
 
+// cleanedPrefix is p, a prefix that ends in a slash, as path.Join cleans it:
+// its // collapsed and its . and .. segments resolved, a leading slash kept
+// (#2964). It is "" for one that cleans to nothing, or to the bucket root.
+func cleanedPrefix(p string) string {
+	c := path.Clean(p)
+	if c == "." || c == "/" || strings.HasPrefix(c, "../") || c == ".." {
+		return ""
+	}
+	return c + "/"
+}
+
 // nestedTouch is a nested upload root that a command's keys touch.
 type nestedTouch struct {
 	root string
@@ -340,6 +465,14 @@ type nestedTouch struct {
 // in one of the command's own roots, at <own root>uploads/<id>/, is touched
 // only by what is in it: beside it are the command's own objects, which
 // such an upload's files can't be told from.
+//
+// #2964: keys and roots are matched as they are, and once cleaned as
+// path.Join cleans them (cleanedPrefix), as a direct upload's files were
+// keyed. One before v0.31.0 stored its files at path.Join(prefix, path),
+// beside a manifest it stored at the prefix as given: for p// at p/<path>
+// beside p//uploads/<id>/, and for x//y at x/y/<path>. One from v0.31.0 to
+// v0.51.x stored them under x/y/uploads/<id>/ beside x//y/uploads/<id>/
+// (#2052).
 type nestedTouched struct {
 	roots      []nestedTouch
 	keys       int
@@ -351,26 +484,46 @@ type nestedTouched struct {
 // however many roots there are.
 func (n *nestedUploads) touching(keys []string) nestedTouched {
 	t := nestedTouched{multiparts: n.multiparts}
-	at := map[string][]string{} // the prefix a key touches a root under, to the roots
+	own := map[string]bool{}
+	for _, o := range n.own {
+		own[o] = true
+		if c := cleanedPrefix(o); c != "" {
+			own[c] = true
+		}
+	}
+	// The prefix a key touches a root under, to the roots: as they are
+	// (at), and cleaned (cleaned), for a key cleaned.
+	at, cleaned := map[string][]string{}, map[string][]string{}
 	for r := range n.roots {
 		p := nestedParent(r)
-		if slices.Contains(n.own, p) {
+		if own[p] || own[cleanedPrefix(p)] {
 			p = r
 		}
 		at[p] = append(at[p], r)
+		if c := cleanedPrefix(p); c != "" && c != p {
+			cleaned[c] = append(cleaned[c], r)
+		}
 	}
 	if len(at) == 0 {
 		return t
 	}
+	// Each key is counted once, by its spelling cleaned: prune's keys hold
+	// each object's other spellings too, as its pre-#1012 one, p//uploads/.
 	in, touches := map[string]bool{}, map[string]bool{}
-	for _, k := range keys {
-		for i := range len(k) {
-			if k[i] != '/' {
+	touch := func(k, as string, at map[string][]string) {
+		for i := range len(as) {
+			if as[i] != '/' {
 				continue
 			}
-			for _, r := range at[k[:i+1]] {
-				in[r], touches[k] = true, true
+			for _, r := range at[as[:i+1]] {
+				in[r], touches[path.Clean(k)] = true, true
 			}
+		}
+	}
+	for _, k := range keys {
+		touch(k, k, at)
+		if len(cleaned) > 0 {
+			touch(k, path.Clean(k), cleaned)
 		}
 	}
 	for _, r := range slices.Sorted(maps.Keys(in)) {
@@ -387,11 +540,20 @@ func (t nestedTouch) holding() string {
 	for _, k := range t.objects {
 		what = append(what, strings.TrimPrefix(k, t.root))
 	}
+	more := 0
+	if t.file != "" {
+		what = append(what, strings.TrimPrefix(t.file, t.root))
+		more = t.files - 1
+	}
 	for _, k := range t.multiparts {
 		what = append(what, "a multipart upload at "+strings.TrimPrefix(k, t.root))
 	}
 	if len(what) > 3 {
-		return strings.Join(what[:3], ", ") + fmt.Sprintf(" and %d more", len(what)-3)
+		more += len(what) - 3
+		what = what[:3]
+	}
+	if more > 0 {
+		return strings.Join(what, ", ") + fmt.Sprintf(" and %d more", more)
 	}
 	return strings.Join(what, ", ")
 }
@@ -418,16 +580,30 @@ func (t nestedTouched) refusal(bucket, refusing, owner string, named func(string
 		nestedMarks(t.multiparts), nestedUploadsIssue)
 	t.list(&b, bucket, "\n  - ", "\n  ")
 	var hints []string
+	check := func(k string) string {
+		return fmt.Sprintf("%s shows when it was written, with %s other objects if it stored it, and CloudTrail's "+
+			"PutObject events say who wrote it.", "aws s3api head-object --bucket "+shellarg.Quote(bucket)+" --key "+
+			shellarg.Quote(k), owner)
+	}
 	for _, r := range t.roots {
-		if named == nil {
-			break
+		if named != nil {
+			k := r.namedFile
+			if i := slices.IndexFunc(r.objects, named); i >= 0 {
+				k = r.objects[i]
+			}
+			if k != "" {
+				hints = append(hints, fmt.Sprintf("\n  s3://%s/%s may be %s own file: its manifest names it, as it "+
+					"names the files of a tree it uploaded that holds uploads/<id>/ itself. %s", bucket, k, owner,
+					check(k)))
+				continue
+			}
 		}
-		if i := slices.IndexFunc(r.objects, named); i >= 0 {
-			k := r.objects[i]
-			hints = append(hints, fmt.Sprintf("\n  s3://%s/%s may be %s own file: its manifest names it, as it names "+
-				"the files of a tree it uploaded that holds uploads/<id>/ itself. %s shows when it was written, with %s "+
-				"other objects if it stored it, and CloudTrail's PutObject events say who wrote it.", bucket, k, owner,
-				"aws s3api head-object --bucket "+shellarg.Quote(bucket)+" --key "+shellarg.Quote(k), owner))
+		// #2964 review, round 1: and one its own may have stored that no
+		// manifest names yet, which nothing tells from another upload's.
+		if k := r.unnamed; k != "" {
+			hints = append(hints, fmt.Sprintf("\n  s3://%s/%s may be %s own file, though no manifest it read names "+
+				"it: it is under %s files/, where an interrupted run stores each file before its partial manifest "+
+				"names it. %s", bucket, k, owner, owner, check(k)))
 		}
 	}
 	if len(hints) > 3 {

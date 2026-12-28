@@ -157,8 +157,9 @@ func TestDelete_RefusesOverAnUploadStoredInsideItsRoot(t *testing.T) {
 // inside A's: a manifest backup (as prune leaves beside a compaction), a
 // partial manifest, the chunks of a run that hasn't saved its first
 // manifest, and a stale multipart upload, which delete would abort. Each
-// refuses the delete. A file under files/, or an object of another name
-// there, marks no upload root, and refuses nothing.
+// refuses the delete. #2964: so does a file under files/ there that A's
+// manifest doesn't name, a direct upload's that saved no manifest yet. An
+// object of another name there marks no upload root, and refuses nothing.
 func TestDelete_RefusesOverWhatAnUploadWritesInARootInsideItsOwn(t *testing.T) {
 	const c = "20261227-c2877c2877c2877c2"
 	for _, tc := range []struct {
@@ -172,7 +173,7 @@ func TestDelete_RefusesOverWhatAnUploadWritesInARootInsideItsOwn(t *testing.T) {
 		{name: "a partial manifest", key: manifest.PartialManifestFileNameGZ, refused: true},
 		{name: "a running upload's chunk", key: "shard-0/chunk-0.tar.zst", refused: true},
 		{name: "a stale multipart upload", key: "shard-0/chunk-1.tar.zst", mpu: true, refused: true},
-		{name: "a direct file", key: "files/notes.txt"},
+		{name: "a direct upload's file, which A's manifest doesn't name", key: "files/notes.txt", refused: true},
 		{name: "an object of another name", key: "notes.txt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -365,7 +366,8 @@ func TestDelete_RefusesOverAnUploadInsideItsRootedRoot(t *testing.T) {
 // it from a planted upload's. The refusal says the manifest names that file
 // and how to tell who wrote it, and the flag deletes it. A planted A that
 // names B's manifest gets the same refusal, and so turns nothing off. A tree
-// whose uploads/<id>/ holds no manifest-named file refuses nothing.
+// whose uploads/<id>/ holds no manifest-named file refuses nothing, nor does
+// one whose uploads/<id>/ holds files/ (#2964), as A's manifest names them.
 func TestDelete_SaysAFileItsManifestNamesMayBeItsOwn(t *testing.T) {
 	t.Run("a web site", func(t *testing.T) {
 		e := newUploadEmulator(t)
@@ -408,13 +410,170 @@ func TestDelete_SaysAFileItsManifestNamesMayBeItsOwn(t *testing.T) {
 		require.NoError(t, err, out)
 		assert.Empty(t, e.keys(t, prefix), out)
 	})
+	t.Run("a tree that holds uploads/<id>/files/ itself", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "webfiles2964"
+		src := writeSourceTree(t, map[string]string{
+			"a.txt":                           "cargoship-test 2964 a\n",
+			"site/uploads/pwa/files/app.js":   "cargoship-test 2964 app\n",
+			"site/uploads/pwa/files/a/b.css":  "cargoship-test 2964 css\n",
+			"site/uploads/pwa/files/icon.txt": "cargoship-test 2964 icon\n",
+		})
+		id := e.uploadedIDWith(t, src, prefix, "--direct-upload")
+		require.Contains(t, e.keys(t, prefix), prefix+"/uploads/"+id+"/files/site/uploads/pwa/files/app.js")
+		for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
+			out, err := runOut(t, NewDeleteCmd(), append([]string{"s3://" + e.bucket + "/" + prefix + "/uploads/" + id,
+				"--region", testRegion}, args...)...)
+			require.NoError(t, err, "%v: A's manifest names the files under uploads/pwa/files/:\n%s", args, out)
+			assert.NotContains(t, out, "REFUSED", out)
+		}
+		assert.Empty(t, e.keys(t, prefix))
+	})
+	// #2964 review, round 1: a file in such a tree that no manifest the delete
+	// read names, as an interrupted upload stores before its partial manifest
+	// names it, is refused as an upload's that saved no manifest yet, which
+	// nothing tells it from: the refusal says it may be the upload's own.
+	t.Run("a file of such a tree that its manifest doesn't name", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "webunnamed2964"
+		src := writeSourceTree(t, map[string]string{
+			"a.txt":                         "cargoship-test 2964 a\n",
+			"site/uploads/pwa/files/app.js": "cargoship-test 2964 app\n",
+		})
+		id := e.uploadedIDWith(t, src, prefix, "--direct-upload")
+		root := prefix + "/uploads/" + id + "/files/site/uploads/pwa/"
+		e.putObject(t, root+"files/late.js", "cargoship-test 2964 stored after the last partial manifest\n")
+		url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+
+		refusal := e.refusedOver2877(t, url, prefix, root)
+		assert.Contains(t, refusal, "s3://"+e.bucket+"/"+root+"files/late.js may be upload "+id+"'s own file, though "+
+			"no manifest it read names it", refusal)
+		assert.Contains(t, refusal, "interrupted", refusal)
+		assert.Contains(t, refusal, "aws s3api head-object", refusal)
+		deletedWithFlag2877(t, url, e.bucket, root)
+		assert.Empty(t, e.keys(t, prefix), "the flag deletes the upload whole")
+	})
+}
+
+// TestDelete_RefusesOverADirectUploadThatSavedNoManifestYetInsideItsRoot
+// pins #2964: until it saves its first manifest, a direct upload B holds only
+// its files, under files/ in its root: a run between its first file and its
+// first partial manifest, and a sync with --writer-id, which saves none,
+// for all of its run, and as either leaves it once it stops. Nothing marked
+// B's root, so delete of A took B's files with exit 0, and B's manifest, once
+// written, named files that were gone. A file there marks B's root now, so
+// the delete is refused, under a direct and a chunked A; --allow-nested-uploads
+// deletes as v0.55.0 did. Round 1: B's root isn't in A's files/, where a tree
+// of A's own may hold uploads/<x>/files/, so a file there marks it though A's
+// manifest names it, as a planted one may: B's only file, and each of two.
+func TestDelete_RefusesOverADirectUploadThatSavedNoManifestYetInsideItsRoot(t *testing.T) {
+	one := map[string]string{"b.txt": "cargoship-test 2964 b\n"}
+	two := map[string]string{"b.txt": "cargoship-test 2964 b\n", "sub/b2.txt": "cargoship-test 2964 b2\n"}
+	for _, tc := range []struct {
+		name   string
+		direct bool              // A is a direct upload
+		srcB   map[string]string // B's tree
+		plant  bool              // A's manifest is planted to name each of B's files
+	}{
+		{name: "A " + mode2877(true), direct: true, srcB: two},
+		{name: "A " + mode2877(false), srcB: two},
+		{name: "B's only file, which a planted A names", direct: true, srcB: one, plant: true},
+		{name: "both of B's files, which a planted A names", direct: true, srcB: two, plant: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "unsaved2964"
+			srcA := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2964 a\n", "d/a2.txt": "cargoship-test 2964 a2\n"})
+			a := e.uploadedIDWith(t, srcA, prefix, mode2877(tc.direct))
+			n := nested2877{prefix: prefix, a: a}
+			n.bPrefix = n.aRoot() + "inner"
+			n.b = e.uploadedIDWith(t, writeSourceTree(t, tc.srcB), n.bPrefix, "--direct-upload")
+			e.removeManifest(t, n.bPrefix, n.b)
+			left := keysUnder2877(e.keys(t, prefix), n.bRoot())
+			var want []string
+			for rel := range tc.srcB {
+				want = append(want, n.bRoot()+"files/"+rel)
+			}
+			require.ElementsMatch(t, want, left, "B holds only its files, as before its first manifest")
+			if tc.plant {
+				m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, a)
+				require.NoError(t, err)
+				e.plantKeys2964(t, prefix, m, left)
+			}
+
+			refusal := e.refusedOver2877(t, n.url(e.bucket), prefix, n.bRoot())
+			assert.Contains(t, refusal, "files/b.txt", "the refusal says what marks B's root:\n%s", refusal)
+			deletedWithFlag2877(t, n.url(e.bucket), e.bucket, n.bRoot())
+			assert.Empty(t, keysUnder2877(e.keys(t, prefix), n.aRoot()), "the flag deletes as v0.55.0 did")
+		})
+	}
+}
+
+// TestDelete_RefusesOverAnUploadThatSavedNoManifestYetInItsFilesWhenItNamesNone
+// pins #2964 review, round 2, 1: a manifest-less direct upload B stored
+// inside A's files/, where a tree of A's own may hold uploads/<x>/files/, is
+// told from A's own files there only by what A's manifests name. An A with
+// no manifest, or whose partial manifest can't be read (--allow-unreadable),
+// names nothing, so B's root is marked and the delete refused, as one whose
+// partial manifest names only its own saved files is. The names were taken
+// from every key the delete removes, which an orphan's and an unreadable
+// partial's sweep lists, so B was deleted with exit 0.
+func TestDelete_RefusesOverAnUploadThatSavedNoManifestYetInItsFilesWhenItNamesNone(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		shape func(e *uploadEmulator, t *testing.T, n nested2877)
+		args  []string
+	}{
+		{name: "an upload with no manifest", shape: func(e *uploadEmulator, t *testing.T, n nested2877) {
+			e.orphanUpload(t, n.prefix, n.a)
+		}},
+		{name: "an interrupted upload whose partial manifest can't be read", shape: func(e *uploadEmulator, t *testing.T,
+			n nested2877) {
+			e.interruptUpload(t, n.prefix, n.a)
+			e.putObject(t, n.aRoot()+manifest.PartialManifestFileNameGZ, "cargoship-test 2964 not a manifest")
+		}, args: []string{"--allow-unreadable"}},
+		{name: "an interrupted upload", shape: func(e *uploadEmulator, t *testing.T, n nested2877) {
+			e.interruptUpload(t, n.prefix, n.a)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "infiles2964"
+			srcA := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2964 a\n"})
+			n := nested2877{prefix: prefix, a: e.uploadedIDWith(t, srcA, prefix, "--direct-upload")}
+			n.bPrefix = n.aRoot() + "files/site"
+			srcB := writeSourceTree(t, map[string]string{"b.txt": "cargoship-test 2964 b\n", "sub/b2.txt": "cargoship-test 2964 b2\n"})
+			n.b = e.uploadedIDWith(t, srcB, n.bPrefix, "--direct-upload")
+			e.removeManifest(t, n.bPrefix, n.b)
+			require.ElementsMatch(t, []string{n.bRoot() + "files/b.txt", n.bRoot() + "files/sub/b2.txt"},
+				keysUnder2877(e.keys(t, prefix), n.bRoot()), "B holds only its files, inside A's files/")
+			tc.shape(e, t, n)
+			staleListing(t, nil)
+
+			refusal := e.refusedOver2877(t, n.url(e.bucket), prefix, n.bRoot(), tc.args...)
+			assert.Contains(t, refusal, "files/b.txt", refusal)
+			deletedWithFlag2877(t, n.url(e.bucket), e.bucket, n.bRoot(), tc.args...)
+			assert.Empty(t, keysUnder2877(e.keys(t, prefix), n.aRoot()), "the flag deletes as v0.55.0 did")
+		})
+	}
 }
 
 // TestDelete_LooksAgainInsideItsRootJustBeforeDeleting pins #2877's check
 // just before the delete: an upload that stores its first manifest in a
 // root inside A's while the delete waits, a root that holds an object A
-// deletes, refuses the delete then, and nothing is deleted.
+// deletes, refuses the delete then, and nothing is deleted. #2964: so does
+// a direct upload that stores its first file there, before any manifest.
 func TestDelete_LooksAgainInsideItsRootJustBeforeDeleting(t *testing.T) {
+	for _, name := range []string{manifest.ManifestFileNameGZ, "files/g.txt"} {
+		t.Run(name, func(t *testing.T) { lookAgain2877(t, name) })
+	}
+}
+
+// lookAgain2877 is TestDelete_LooksAgainInsideItsRootJustBeforeDeleting with
+// name stored, while the delete waits, in a root inside A's that holds a
+// file A deletes.
+func lookAgain2877(t *testing.T, name string) {
+	t.Helper()
 	e := newUploadEmulator(t)
 	const prefix = "recheck2877"
 	src := writeSourceTree(t, map[string]string{
@@ -424,7 +583,7 @@ func TestDelete_LooksAgainInsideItsRootJustBeforeDeleting(t *testing.T) {
 	id := e.uploadedIDWith(t, src, prefix, "--direct-upload")
 	aRoot := prefix + "/uploads/" + id + "/"
 	root := aRoot + "files/in/uploads/late/"
-	late := root + manifest.ManifestFileNameGZ
+	late := root + name
 	before := e.keys(t, prefix)
 
 	var listedA atomic.Bool
