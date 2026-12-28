@@ -37,6 +37,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -273,6 +274,9 @@ func KeepCachedAt() SaveOption {
 // Store is a directory of cache entries.
 type Store struct {
 	dir string
+	// fsync makes each record renamed into place survive a power loss
+	// (#2959); a test replaces its calls.
+	fsync fsync.Ops
 }
 
 // DefaultDir is the default cache location, alongside the resume state in
@@ -472,13 +476,28 @@ func (s *Store) install(k Key, data []byte) error {
 	tmp := final + ".tmp"
 	// 0600: a manifest enumerates every path and size under the source tree, which is
 	// more than other local users need to know about the data being archived.
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // the store's own dir
+	if err != nil {
 		return fmt.Errorf("manifestcache: write temp entry: %w", err)
+	}
+	// #2959: synced before the rename, and the directory after it, or a power
+	// loss can leave a zero-length entry, which forks a fleet writer's dataset.
+	_, werr := f.Write(data)
+	if serr := s.fsync.SyncFile(f); werr == nil {
+		werr = serr
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("manifestcache: write temp entry: %w", werr)
 	}
 	if err := os.Rename(tmp, final); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("manifestcache: install entry: %w", err)
 	}
+	_ = s.fsync.SyncDir(s.dir) // best-effort once the record is in place (#2960 review round 2)
 	return nil
 }
 

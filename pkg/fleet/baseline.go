@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/internal/fsync"
 )
 
 // Baseline is the last signed config a writer adopted from its control prefix
@@ -83,6 +85,9 @@ type BaselineStore struct {
 	// its lock, with the lock file's path: a test's way to change the file
 	// there (#1769 review).
 	beforeLock func(path string)
+	// fsync makes the file renamed into place survive a power loss (#2959);
+	// a test replaces its calls.
+	fsync fsync.Ops
 }
 
 // DefaultBaselineDir is ~/.cargoship/fleet-baseline, next to the manifest cache,
@@ -247,7 +252,7 @@ func (s *BaselineStore) Save(b Baseline, pub ed25519.PublicKey) error {
 		_ = tmp.Close()
 		return fmt.Errorf("write fleet config baseline: %w", err)
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := s.fsync.SyncFile(tmp); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write fleet config baseline: %w", err)
 	}
@@ -258,5 +263,9 @@ func (s *BaselineStore) Save(b Baseline, pub ed25519.PublicKey) error {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("write fleet config baseline %s: %w", path, err)
 	}
+	// #2959: and the directory, or a power loss can bring back the baseline
+	// before it; best-effort once the baseline is in place (#2960 review
+	// round 2).
+	_ = s.fsync.SyncDir(s.dir)
 	return nil
 }

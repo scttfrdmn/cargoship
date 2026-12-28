@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
@@ -96,6 +97,9 @@ type fileModes struct {
 	dir    string
 	upload string
 	warned *bool
+	// fsync makes the file renamed into place survive a power loss (#2959);
+	// a test replaces its calls.
+	fsync fsync.Ops
 }
 
 // osModes are the fileModes of SaveState and SaveParentSnapshot.
@@ -123,10 +127,25 @@ func (m fileModes) warnNotPrivate(err error) {
 // dirErr is the error of the state directory's chmod: the save warns of it,
 // or else of the temp file's, once finalFile is written.
 func writeAtomic(finalFile, tempFile string, data []byte, modes fileModes, dirErr error) error {
-	if err := os.WriteFile(tempFile, data, 0o600); err != nil {
+	f, err := os.OpenFile(tempFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // the state directory's own file
+	if err != nil {
 		return fmt.Errorf("failed to write temp state file: %w", err)
 	}
-	// WriteFile keeps the mode of a temp file a crashed save left behind.
+	// #2959: synced before the rename, and the directory after it, or a
+	// power loss, the very case resume is for, can leave the state
+	// zero-length or stale.
+	_, werr := f.Write(data)
+	if serr := modes.fsync.SyncFile(f); werr == nil {
+		werr = serr
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tempFile)
+		return fmt.Errorf("failed to write temp state file: %w", werr)
+	}
+	// The open keeps the mode of a temp file a crashed save left behind.
 	notPrivate := dirErr
 	if err := modes.chmod(tempFile, 0o600); err != nil && notPrivate == nil {
 		notPrivate = err
@@ -137,6 +156,13 @@ func writeAtomic(finalFile, tempFile string, data []byte, modes fileModes, dirEr
 		// Clean up temp file on failure
 		_ = os.Remove(tempFile)
 		return fmt.Errorf("failed to rename temp state file: %w", err)
+	}
+	// Best-effort once the state is in place (#2960 review round 2): a
+	// warning, and the one of a loose mode below is still given.
+	if err := modes.fsync.SyncDir(filepath.Dir(finalFile)); err != nil && modes.warn != nil {
+		_, _ = fmt.Fprintf(modes.warn, "⚠️  Warning: the resume state of upload %s is saved, but its directory %s "+
+			"couldn't be synced, so a power loss may bring back the state before it: %v\n", modes.upload,
+			filepath.Dir(finalFile), err)
 	}
 
 	modes.warnNotPrivate(notPrivate)

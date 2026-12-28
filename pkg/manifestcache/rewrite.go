@@ -175,6 +175,9 @@ func (s *Store) SaveRewrites(k Key, rs []Rewrite) error {
 	}
 	name := tmp.Name()
 	_, werr := tmp.Write(data)
+	if serr := s.fsync.SyncFile(tmp); werr == nil { // #2959, as Save does
+		werr = serr
+	}
 	if cerr := tmp.Close(); werr == nil {
 		werr = cerr
 	}
@@ -186,5 +189,6 @@ func (s *Store) SaveRewrites(k Key, rs []Rewrite) error {
 		_ = os.Remove(name)
 		return fmt.Errorf("manifestcache: install rewrites %s: %w", path, err)
 	}
+	_ = s.fsync.SyncDir(s.dir) // best-effort once the record is in place (#2960 review round 2)
 	return nil
 }
