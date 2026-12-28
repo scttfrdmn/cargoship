@@ -886,10 +886,12 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   ([#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). Since v0.56.0
   it refuses (exit `1`), in a dry run too, and changes nothing, when an object
   it would delete is in, or beside, such a root that holds a manifest-named
-  object, a chunk, or a file under `files/` that no manifest prune read
-  names (what a direct upload that hasn't saved its first manifest holds,
+  object, a chunk, or a file under `files/` (what a direct upload that
+  hasn't saved its first manifest holds,
   [#2964](https://github.com/scttfrdmn/cargoship/issues/2964)), and names
-  each root. The root and the prefix beside it are matched with their `//`,
+  each root. What names that file doesn't matter, as a planted version can
+  name each one, unless the root is in the own `files/` of a direct version
+  prune removes, where a tree of its own may hold `uploads/<x>/files/`. The root and the prefix beside it are matched with their `//`,
   `.` or `..` collapsed too, where a direct upload before v0.52.0 to a
   prefix such as `x//y` stored its files.
   `--allow-nested-uploads` prunes as v0.55.0 did.

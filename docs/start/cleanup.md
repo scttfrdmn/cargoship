@@ -42,18 +42,25 @@ something it would delete, or a multipart upload it would abort, is in such a
 root, or beside it under that prefix (unless that prefix is the upload's own
 root), and the root holds what CargoShip writes in an upload's root: an object
 named like a manifest (`manifest.json.gz`, a partial manifest or a backup), a
-chunk under `shard-N/`, a file under `files/` that no manifest `delete` read
-names, or a multipart upload. A direct upload stores its files under `files/`
-before it saves its first manifest, and a `sync --writer-id` run saves none
-until it is done, so such a file is the only mark of one still running
-([#2964](https://github.com/scttfrdmn/cargoship/issues/2964)). The root and the
+chunk under `shard-N/`, a file under `files/`, or a multipart upload. A direct
+upload stores its files under `files/` before it saves its first manifest, and
+a `sync --writer-id` run saves none until it is done, so such a file is the only
+mark of one still running
+([#2964](https://github.com/scttfrdmn/cargoship/issues/2964)). It doesn't
+matter what names that file, as a planted manifest can name each one, unless
+the root is in the upload's own `files/`, where a tree of its own may hold
+`uploads/<x>/files/` and its manifest names what is there. The root and the
 prefix beside it are matched with their `//`, `.` or `..` collapsed too, since a
 direct upload before v0.52.0 to a prefix such as `x//y` stored its files under
 `x/y`. The refusal names each root;
 `cargoship list` shows whether an upload is stored there. A direct upload of a
 tree that holds such a file itself, as a web site's `uploads/x/manifest.json`,
 is refused too, and the refusal says how to check who wrote it
-(`aws s3api head-object`, or CloudTrail). Once you are sure,
+(`aws s3api head-object`, or CloudTrail). So is an interrupted direct upload of
+a tree that holds `uploads/<x>/files/`, if it stored a file there after its last
+partial manifest: nothing tells that file from another upload's that saved no
+manifest yet, and the refusal says it may be the upload's own, and how to check.
+Once you are sure,
 `--allow-nested-uploads` deletes as releases before v0.56.0 did, which took such
 an inner upload whole and exited `0`, and names each root. The inner upload's
 budget entries close with it only in a budget store here that records them at

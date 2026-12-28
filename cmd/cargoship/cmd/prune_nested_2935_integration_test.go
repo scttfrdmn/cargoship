@@ -3,10 +3,13 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -48,11 +51,17 @@ func mode2935(direct bool) string {
 // then uploads B inside v1's root, direct or chunked by direct.
 func (e *uploadEmulator) nest2935(t *testing.T, prefix string, direct bool) nested2935 {
 	t.Helper()
+	return e.nestFiles2935(t, prefix, direct, map[string]string{"b.txt": "cargoship-test 2935 b\n",
+		"sub/b2.txt": "cargoship-test 2935 b2\n"})
+}
+
+// nestFiles2935 is nest2935 with B's tree files.
+func (e *uploadEmulator) nestFiles2935(t *testing.T, prefix string, direct bool, files map[string]string) nested2935 {
+	t.Helper()
 	n := nested2935{prefix: prefix}
 	n.v1, n.v2 = e.datasetOf2662(t, prefix)
 	n.bPrefix = n.v1Root() + "inner"
-	src := writeSourceTree(t, map[string]string{"b.txt": "cargoship-test 2935 b\n", "sub/b2.txt": "cargoship-test 2935 b2\n"})
-	out, err := e.upload(t, src, n.bPrefix, mode2935(direct))
+	out, err := e.upload(t, writeSourceTree(t, files), n.bPrefix, mode2935(direct))
 	require.NoError(t, err, out)
 	n.bKeys = e.keys(t, n.bPrefix)
 	bs := deletionTestVersions(t, e, n.bPrefix)
@@ -273,6 +282,35 @@ func TestPrune_SaysAFileAPrunedVersionNamesMayBeItsOwn(t *testing.T) {
 	}
 }
 
+// TestPrune_PrunesATreeThatHoldsUploadsFilesItself pins the guard of #2964
+// review, round 1, under prune: a direct version of a tree that holds
+// uploads/<x>/files/ itself, as a web site's may, stores it in its own
+// files/, where the dataset's versions name what is there, so prune refuses
+// nothing over it and deletes the pruned version's file there.
+func TestPrune_PrunesATreeThatHoldsUploadsFilesItself(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "webfiles2964"
+	src := writeSourceTree(t, map[string]string{
+		"a.txt":                           "cargoship-test 2964 a\n",
+		"site/uploads/pwa/files/icon.txt": "cargoship-test 2964 icon\n",
+		"site/uploads/pwa/files/app.js":   "cargoship-test 2964 app\n",
+	})
+	require.NoError(t, e.sync(t, src, prefix)) // a small tree: direct
+	touchFile(t, src, "site/uploads/pwa/files/icon.txt", "cargoship-test 2964 icon, changed\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix))
+	vs := e.versions2662(t, prefix)
+	require.Len(t, vs, 2)
+	icon := prefix + "/uploads/" + vs[0].UploadID + "/files/site/uploads/pwa/files/icon.txt"
+	require.Contains(t, e.keys(t, prefix), icon)
+	for _, args := range [][]string{{"--dry-run"}, nil} {
+		stdout, stderr, err := e.pruneSplit(t, prefix, vs[1].DatasetID, 1, args...)
+		require.NoError(t, err, "%v: the versions name the files under uploads/pwa/files/:\nstdout:\n%s\nstderr:\n%s", args,
+			stdout, stderr)
+		assert.NotContains(t, stdout+stderr, "Nested uploads:", "%v", args)
+	}
+	assert.NotContains(t, e.keys(t, prefix), icon, "the pruned version's file goes")
+}
+
 // TestPrune_RefusesBesideAnUploadRootUnderThePrefixCleaned pins #2935 for
 // the root a direct upload before #2052 stored its files in, under its
 // prefix with the // collapsed (x/y/uploads/<v1>/ for x//y), which prune
@@ -352,12 +390,16 @@ func TestPrune_WithTheFlagSaysWhichBudgetEntriesStayOpen(t *testing.T) {
 // TestPrune_LooksAgainInsideAPrunedVersionsRootJustBeforeDeleting pins
 // #2935's check just before the deletes: an upload that stores its first
 // manifest, while prune compacts, in a root inside v1's that holds an object
-// prune deletes refuses the prune then, and nothing is deleted.
+// prune deletes refuses the prune then, and nothing is deleted. The root is
+// in v1's own files/, where its tree is, so the file there v1 names marks
+// nothing until then; anywhere else in v1's root it marks the root at once
+// (#2964 review, round 1).
 func TestPrune_LooksAgainInsideAPrunedVersionsRootJustBeforeDeleting(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "recheck2935"
 	v1, v2 := e.datasetOf2662(t, prefix)
-	root := prefix + "/uploads/" + v1.UploadID + "/inner/uploads/20261227-l2935l2935l2935l2/"
+	require.True(t, v1.IsDirectUpload(), "v1 stores its tree under files/")
+	root := prefix + "/uploads/" + v1.UploadID + "/files/inner/uploads/20261227-l2935l2935l2935l2/"
 	target := root + "files/f.txt" // marks nothing until a manifest is stored beside it
 	e.putObject(t, target, "cargoship-test 2935 a file there")
 	e.plantKey2662(t, prefix, v1, target)
@@ -509,16 +551,19 @@ func (e *uploadEmulator) moveRoot2964(t *testing.T, top, from, to string) {
 // prefix cleaned, x/y/uploads/<B>/, at <path> (to v0.43.x) and at
 // files/<path> (#2052). The root B's manifest is in was matched as it is
 // only, so a planted v1 that names such a file had prune delete it, exit 0.
-// Each is refused now, keys and roots matched once cleaned too.
+// Each is refused now, keys and roots matched once cleaned too. Round 1: the
+// root under the prefix cleaned, which holds the file under its files/, is
+// marked by it too, as it isn't in v1's files/, so that refusal names both.
 func TestPrune_RefusesBesideAnUploadRootAtThePrefixAsTyped(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		root, file string // under v1's root
+		roots      int    // how many roots the refusal names
 	}{
-		{name: "p// before v0.31.0", root: "inner//uploads/", file: "inner/legacy.txt"},
-		{name: "x//y before v0.31.0", root: "x//y/uploads/", file: "x/y/legacy.txt"},
-		{name: "x//y from v0.31.0 to v0.43.x", root: "x//y/uploads/", file: "x/y/uploads/<B>/legacy.txt"},
-		{name: "x//y from v0.44.0 to v0.51.x", root: "x//y/uploads/", file: "x/y/uploads/<B>/files/legacy.txt"},
+		{name: "p// before v0.31.0", root: "inner//uploads/", file: "inner/legacy.txt", roots: 1},
+		{name: "x//y before v0.31.0", root: "x//y/uploads/", file: "x/y/legacy.txt", roots: 1},
+		{name: "x//y from v0.31.0 to v0.43.x", root: "x//y/uploads/", file: "x/y/uploads/<B>/legacy.txt", roots: 1},
+		{name: "x//y from v0.44.0 to v0.51.x", root: "x//y/uploads/", file: "x/y/uploads/<B>/files/legacy.txt", roots: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -530,7 +575,8 @@ func TestPrune_RefusesBesideAnUploadRootAtThePrefixAsTyped(t *testing.T) {
 			e.plantKey2662(t, n.prefix, n.v1, file)
 
 			refusal := e.refusedPrune2935(t, n.prefix, n.prefix, n.v2.DatasetID, root)
-			assert.Contains(t, refusal, ": 1 object(s) it would delete are in, or beside, 1 upload root(s)", refusal)
+			assert.Contains(t, refusal, fmt.Sprintf(": 1 object(s) it would delete are in, or beside, %d upload root(s)",
+				tc.roots), refusal)
 			assert.Contains(t, e.keys(t, n.prefix), file, "a refused prune keeps B's file")
 			e.prunedWithFlag2935(t, n.prefix, n.v2.DatasetID, root)
 			assert.NotContains(t, e.keys(t, n.prefix), file, "the flag prunes as v0.55.0 did")
@@ -541,24 +587,78 @@ func TestPrune_RefusesBesideAnUploadRootAtThePrefixAsTyped(t *testing.T) {
 // TestPrune_RefusesOverADirectUploadThatSavedNoManifestYetInsideAPrunedVersionsRoot
 // pins #2964 under prune: a direct upload B inside v1's root that saved no
 // manifest yet holds only its files, and a planted v1 that names one of them
-// had prune delete it, exit 0, as nothing marked B's root. B's other file,
-// which no version of the dataset names, marks it now, so the prune is
-// refused; the flag prunes as v0.55.0 did.
+// had prune delete it, exit 0, as nothing marked B's root. A file there marks
+// it now, so the prune is refused; the flag prunes as v0.55.0 did. Round 1:
+// B's root isn't in v1's files/, where a tree of v1's own may hold
+// uploads/<x>/files/, so a file there marks it though v1 names it: B's only
+// file, and each of two, as well as one of two.
 func TestPrune_RefusesOverADirectUploadThatSavedNoManifestYetInsideAPrunedVersionsRoot(t *testing.T) {
-	e := newUploadEmulator(t)
-	n := e.nest2935(t, "unsaved2964", true)
-	target := namedDataKeys2614(n.b, n.bPrefix)[0]
-	e.removeManifest(t, n.bPrefix, n.b.UploadID)
-	for _, k := range e.keys(t, n.prefix) {
-		if strings.HasPrefix(k, n.bRoot()) {
-			require.True(t, strings.HasPrefix(k, n.bRoot()+"files/"), "B holds only its files: %s", k)
-		}
-	}
-	e.plantKey2662(t, n.prefix, n.v1, target)
+	one := map[string]string{"b.txt": "cargoship-test 2964 b\n"}
+	two := map[string]string{"b.txt": "cargoship-test 2964 b\n", "sub/b2.txt": "cargoship-test 2964 b2\n"}
+	for _, tc := range []struct {
+		name  string
+		srcB  map[string]string // B's tree
+		named int               // how many of B's files the planted v1 names
+	}{
+		{name: "v1 names one of B's two files", srcB: two, named: 1},
+		{name: "v1 names B's only file", srcB: one, named: 1},
+		{name: "v1 names both of B's files", srcB: two, named: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			n := e.nestFiles2935(t, "unsaved2964", true, tc.srcB)
+			e.removeManifest(t, n.bPrefix, n.b.UploadID)
+			var files []string
+			for _, k := range e.keys(t, n.prefix) {
+				if strings.HasPrefix(k, n.bRoot()) {
+					require.True(t, strings.HasPrefix(k, n.bRoot()+"files/"), "B holds only its files: %s", k)
+					files = append(files, k)
+				}
+			}
+			require.Len(t, files, len(tc.srcB))
+			e.plantKeys2964(t, n.prefix, n.v1, files[:tc.named])
 
-	refusal := e.refusedPrune2935(t, n.prefix, n.prefix, n.v2.DatasetID, n.bRoot())
-	assert.Contains(t, refusal, n.bRoot(), refusal)
-	assert.Contains(t, e.keys(t, n.prefix), target, "a refused prune keeps B's file")
-	e.prunedWithFlag2935(t, n.prefix, n.v2.DatasetID, n.bRoot())
-	assert.NotContains(t, e.keys(t, n.prefix), target, "the flag prunes as v0.55.0 did")
+			refusal := e.refusedPrune2935(t, n.prefix, n.prefix, n.v2.DatasetID, n.bRoot())
+			assert.Contains(t, refusal, n.bRoot(), refusal)
+			assert.Subset(t, e.keys(t, n.prefix), files, "a refused prune keeps B's files")
+			e.prunedWithFlag2935(t, n.prefix, n.v2.DatasetID, n.bRoot())
+			// The flag prunes as v0.55.0 did: what the planted v1 names goes,
+			// unless a kept version, compacted, names it.
+			kept := map[string]bool{}
+			for _, m := range deletionTestVersions(t, e, n.prefix) {
+				for _, k := range namedDataKeys2614(m, n.prefix) {
+					kept[k] = true
+				}
+			}
+			left, gone := e.keys(t, n.prefix), 0
+			for _, k := range files[:tc.named] {
+				if !kept[k] {
+					assert.NotContains(t, left, k, "the flag prunes as v0.55.0 did")
+					gone++
+				}
+			}
+			assert.Positive(t, gone, "the flag deletes what only the planted v1 names")
+		})
+	}
+}
+
+// plantKeys2964 stores m's manifest again under prefix with one of its file
+// entries naming each object at keys instead, as plantKey2662 does with one,
+// as anyone who may PutObject under the prefix can.
+func (e *uploadEmulator) plantKeys2964(t *testing.T, prefix string, m *manifest.Manifest, keys []string) {
+	t.Helper()
+	planted := *m
+	planted.Files = slices.Clone(m.Files)
+	require.GreaterOrEqual(t, len(planted.Files), len(keys), "%s records a file entry for each key", m.UploadID)
+	for i, key := range keys {
+		rel, ok := strings.CutPrefix(key, prefix+"/")
+		require.True(t, ok, "%s is under %s", key, prefix)
+		planted.Files[i].S3Key = rel
+		require.Equal(t, key, manifest.NewObjectKeys(&planted, prefix).Key(rel), "the entry names %s", key)
+	}
+	body, err := planted.ToJSONCompressed()
+	require.NoError(t, err)
+	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, m.UploadID, manifest.ManifestFileNameGZ)), Body: bytes.NewReader(body)})
+	require.NoError(t, err)
 }

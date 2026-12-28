@@ -365,8 +365,9 @@ collapsed too, as a direct upload before v0.52.0 stored its files there.
 Such a root is marked by what CargoShip writes in an upload's root: an
 object directly in it whose name starts with "manifest." (a manifest,
 gzipped, encrypted or partial, or a backup), a chunk under one of its
-shard- directories, or a file under its files/ that no manifest prune read
-names, as a direct upload stores before it saves its first manifest.
+shard- directories, or a file under its files/, as a direct upload stores
+before it saves its first manifest (unless the root is in the own files/
+of a direct version it removes, and a version's manifest names the file).
 Another upload may be stored there, as one whose prefix is inside
 the version's root is, and a version planted or rewritten with PutObject
 alone can name its objects; a release before v0.56.0 deleted them

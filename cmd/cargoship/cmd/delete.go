@@ -203,8 +203,9 @@ too, as a direct upload before v0.52.0 stored its files there. Such a root
 is marked by what CargoShip writes in an upload's root: an object directly
 in it whose name starts with "manifest." (a manifest, gzipped, encrypted or
 partial, or a backup), a chunk under one of its shard- directories, a file
-under its files/ that no manifest delete read names, as a direct upload
-stores before it saves its first manifest, or a multipart upload. Another
+under its files/, as a direct upload stores before it saves its first
+manifest (unless the root is in this upload's own files/ and its manifest,
+final or partial, names the file), or a multipart upload. Another
 upload may be stored there, as one whose prefix is inside this upload's
 root is, and a release before v0.56.0 deleted it with this one, its
 manifest too (https://github.com/scttfrdmn/cargoship/issues/2877). The
@@ -212,7 +213,11 @@ refusal names each such root, the first 10; cargoship list shows whether
 an upload is stored there. A direct upload of a tree that holds such a file
 itself, as a web site's uploads/x/manifest.json, is refused too: the
 refusal names each such file its manifest names, and says how to tell
-whether this upload wrote it (aws s3api head-object, or CloudTrail).
+whether this upload wrote it (aws s3api head-object, or CloudTrail). So is
+an interrupted direct upload of a tree that holds uploads/x/files/, when it
+stored a file there after its last partial manifest, which doesn't name it:
+nothing tells that file from another upload's, and the refusal says it may
+be this upload's own, and how to tell.
 --allow-nested-uploads deletes them as v0.55.0 did, and names each such
 root once it is done. The budget entries of an upload stored there close
 with what was deleted only in a budget store here that records them at
@@ -801,6 +806,12 @@ Examples:
 				namesOwn[k] = true
 			}
 			nested.named = func(k string) bool { return namesOwn[k] }
+			// #2964 review, round 1: the name counts only in its own files/,
+			// where its tree is, unless it is chunked, as a planted manifest
+			// can name each file of a B that saved none.
+			if filesTree(m) {
+				nested.addTrees(nested.own...)
+			}
 			nestedMPURoots := slices.Concat(uploadRoots(prefix, uploadID), mpuRooted, mpus.cleaned)
 			nestedSaw := nestedSeen{
 				objects:        slices.Collect(maps.Keys(listed)),

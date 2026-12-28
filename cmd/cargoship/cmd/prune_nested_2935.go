@@ -42,8 +42,14 @@ func lookForPrunedNested(ctx context.Context, errW io.Writer, client s3.ListObje
 		}
 	}
 	// #2964: a file under a nested root's files/ that none of the dataset's
-	// versions names marks the root.
+	// versions names marks the root. Round 1: whatever names it, unless the
+	// root is in a pruned direct version's files/, where its tree is.
 	p.named = func(k string) bool { return p.names[k] }
+	for _, m := range plan.Prune {
+		if m != nil && filesTree(m) {
+			p.addTrees(prunedVersionRoots(prefix, m)...)
+		}
+	}
 	if err := p.lookObjects(ctx, client, bucket, deletionKeys, nestedSeen{}, false); err != nil {
 		switch {
 		case allow:
@@ -98,14 +104,19 @@ func (p *prunedNested) refusal(changed string) error {
 func prunedOwnRoots(prefix string, plan *manifest.PrunePlan) []string {
 	var roots []string
 	for _, m := range plan.Prune {
-		if m == nil {
-			continue
+		if m != nil {
+			roots = append(roots, prunedVersionRoots(prefix, m)...)
 		}
-		roots = append(roots, uploadRoots(prefix, m.UploadID)...)
-		if c := cleanedUploadRoot(prefix, m.UploadID); c != "" {
-			roots = append(roots, c)
-		}
-		roots = append(roots, manifest.RootedUploadRoots(m)...)
 	}
 	return roots
+}
+
+// prunedVersionRoots returns the roots prune takes as m's, a version it
+// removes, read under prefix (prunedOwnRoots).
+func prunedVersionRoots(prefix string, m *manifest.Manifest) []string {
+	roots := uploadRoots(prefix, m.UploadID)
+	if c := cleanedUploadRoot(prefix, m.UploadID); c != "" {
+		roots = append(roots, c)
+	}
+	return append(roots, manifest.RootedUploadRoots(m)...)
 }
