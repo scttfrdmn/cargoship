@@ -879,7 +879,15 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   manifest names: one S3 stores at a key in another upload root, as a
   balanced chunk's key from before #1637 under a prefix that ends in
   `/uploads` is in a root of the dataset one level up, is kept as one in that
-  root is.
+  root is. Before v0.56.0 prune judged none of the objects inside the
+  `uploads/<id>/` of the versions it removes, so a version that names a key in
+  the root of an upload stored inside one of them, at
+  `<prefix>/uploads/<id>/inner/uploads/<other>/`, had prune delete it
+  ([#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). Since v0.56.0
+  it refuses (exit `1`), in a dry run too, and changes nothing, when an object
+  it would delete is in, or beside, such a root that holds a manifest-named
+  object or a chunk, and names each root.
+  `--allow-nested-uploads` prunes as v0.55.0 did.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
   version that builds on a version whose manifest is encrypted is judged against

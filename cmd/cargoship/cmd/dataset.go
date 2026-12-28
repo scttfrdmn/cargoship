@@ -54,7 +54,7 @@ func newDatasetPruneCmd() *cobra.Command {
 	var region, datasetID string
 	var kmsKeyIDs []string
 	var keepLast int
-	var dryRun, force, allowMixed, allowDropping, acceptUnresolved, trustPlaintext, allowOutside bool
+	var dryRun, force, allowMixed, allowDropping, acceptUnresolved, trustPlaintext, allowOutside, allowNested bool
 	var trustKeys pruneDataKeys // #2657
 	cmd := &cobra.Command{
 		Use:   "prune S3_URL --dataset-id ID --keep-last N",
@@ -353,6 +353,33 @@ is judged at every key prune would delete it at: one S3 stores at a key in
 another upload root, as a balanced chunk's key a release before #1637 read
 it at, under a prefix that ends in /uploads, is in a root of the dataset one
 level up, is kept as one in that root.
+
+Prune refuses too (exit 1, in a dry run too, and changes nothing) when an
+object it would delete is in an upload root nested in the root of a version
+it removes, uploads/<id>/ below its uploads/<id>/ (in any spelling: under
+/PREFIX/, or under the prefix with its // or . or .. collapsed), or beside
+one: under the prefix the upload there was stored under, where a direct
+upload before v0.31.0 stored its files, unless that prefix is the version's
+own root. Such a root is marked by what CargoShip writes in an upload's
+root: an object directly in it whose name starts with "manifest." (a
+manifest, gzipped, encrypted or partial, or a backup), or a chunk under one
+of its shard- directories. Another upload may be stored there, as one whose prefix is inside
+the version's root is, and a version planted or rewritten with PutObject
+alone can name its objects; a release before v0.56.0 deleted them
+(https://github.com/scttfrdmn/cargoship/issues/2935). The refusal names
+each such root, the first 10; cargoship list shows whether an upload is
+stored there. A version of a tree that holds such a file itself, as a web
+site's uploads/x/manifest.json, is refused too: the refusal names each such
+file a pruned version's manifest names, and says how to tell who wrote it
+(aws s3api head-object, or CloudTrail). --allow-nested-uploads prunes as
+v0.55.0 did, and names each such root once it is done. The budget entries of
+an upload stored there close with what was deleted only in a budget store
+here that records them at that location; one in another store, such as
+another machine's, stays open until budget reconcile runs with that store.
+To tell, prune lists the roots of the versions it removes, one LIST per
+1,000 of their objects, and just before it deletes, each such root an
+object it deletes is in. A dry run that can't list them says so and goes
+on; the prune refuses then, unless --allow-nested-uploads.
 
 Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
@@ -714,6 +741,22 @@ held to the same promise; one built on any other records neither, as before.`,
 			for _, o := range outside.kept {
 				saidKept = append(saidKept, o.keys...)
 			}
+			// #2935: and nothing it deletes is in, or beside, an upload root
+			// nested in a root of a version it removes that holds what
+			// CargoShip writes in an upload's root, in a dry run too, unless
+			// --allow-nested-uploads: another upload may be stored there,
+			// which a release before v0.56.0 deleted with them (#2877).
+			nested, err := lookForPrunedNested(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, datasetID, plan,
+				deletionKeys, allowNested, dryRun)
+			if err != nil {
+				return err
+			}
+			if err := nested.refusal("nothing was changed"); err != nil {
+				return err
+			}
+			if allowNested {
+				nested.touched.printTaken(out, bucket, "  ")
+			}
 
 			if dryRun {
 				strays.print(out, bucket, prefix, saidKept)
@@ -855,6 +898,14 @@ held to the same promise; one built on any other records neither, as before.`,
 			}
 			printCleanedCopies(out, bucket, copies, nil, printKeptMergedFiles(out, bucket, prefix, unsaid(keptNow), mergedFile),
 				"them", "its version's")
+			//    #2935: and nothing stored its first manifest or chunk
+			//    meanwhile in a nested root what it deletes is in.
+			if err := nested.lookAgain(ctx, cmd.ErrOrStderr(), s3Client, deletionKeys); err != nil {
+				return err
+			}
+			if err := nested.refusal("nothing was deleted (the compacted versions are valid)"); err != nil {
+				return fmt.Errorf("%w (found re-checking just before the deletes)", err)
+			}
 			// #1473: what S3 confirms deleted closes the pruned versions'
 			// accrual entries, from listings of their roots made just before
 			// and after the deletion. A version some of whose data a kept
@@ -901,6 +952,9 @@ held to the same promise; one built on any other records neither, as before.`,
 			// What S3 confirmed deleted is recorded however the prune ends:
 			// a failed delete, or a version a backup keeps, undoes none of it.
 			rec.record(ctx, out, cmd.ErrOrStderr(), confirmed)
+			if allowNested {
+				nested.touched.printDeleted(out, bucket, "  ") // #2935
+			}
 			if err != nil {
 				return err
 			}
@@ -949,6 +1003,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			"has uploads/<segment>/ in it: a direct upload's file under a source directory named uploads, and under "+
 			"the prefix \"uploads\" a balance's chunk. Each may be another dataset's: check who wrote the versions "+
 			"that name one before you remove it by hand")
+	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the versions", false)) // #2935
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be "+
 			"told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, "+
