@@ -462,7 +462,10 @@ what it stored, or its reservation expires.
   (nothing to upload, a stage that didn't start, a signal before its first
   chunk), one whose failure's cleanup confirmed the delete of everything
   it stored, its partial manifest included, and a refused run that deleted
-  what it stored. A record that fails is tried once more first.
+  what it stored. A cleanup counts as that only when S3 answered every PUT
+  the run sent as stored: one that failed, or whose response was lost, may
+  be stored after the cleanup's listing and delete, so its run leaves the
+  reservation. A record that fails is tried once more first.
 - **A run that stored data no record counts leaves it.** When a signal
   stops a run after it stored data, or the run fails, or its record does
   (or is skipped), what it stored may be counted by no record, so its
@@ -524,12 +527,19 @@ what it stored, or its reservation expires.
   every 5 minutes while it runs, so a long upload keeps it. One whose
   process ended without ending it, such as one killed with `SIGKILL`, stops
   being counted once it expires. A renewal that fails is logged as a
-  warning; the reservation then lapses, and a later renewal puts it back.
+  warning, with the expiry the store still holds; the reservation then
+  lapses, and a later renewal puts it back. A run that can't write the
+  7-day reservation it leaves says so, with the time its last renewal
+  holds it until, at most 15 minutes on.
 - **A resume doesn't count itself.** A run's reservation names its upload
   once the upload has an id, and a resume's (`resume`, `upload --resume`,
   `create upload --resume`) names the upload it resumes. So a resume of an
-  upload whose run died, or left its reservation, replaces that run's
-  reservation instead of counting it with its own. A `migrate`'s
+  upload whose run left its reservation replaces that run's reservation
+  instead of counting it with its own. One a run still holds, as a run of
+  the same upload on another host does, is counted until it expires: that
+  run may be storing still. So a resume within 15 minutes of a run that
+  died (`SIGKILL`, a crash) counts both until the dead run's expires,
+  which errs high, and only until then. A `migrate`'s
   reservation names the upload the migrator stores its cargo under, so a
   `cargoship resume` of it from the files `--keep-temp` kept replaces it,
   and a gate the migrator runs again releases the one before it unless
@@ -538,7 +548,12 @@ what it stored, or its reservation expires.
   own, so each one's record releases only its own.
 - **Where they're kept.** An S3 store keeps them in
   `prefix/accrual/v1/reservations.json`, beside the accrual ledger, which the
-  `accrual/*` permissions the ledger needs already cover; a local store in
+  `accrual/*` permissions the ledger needs already cover, with the
+  `s3:ListBucket` the store needs: without it, S3 answers the read of an
+  object that doesn't exist yet with `403`, not `404`. A gate whose read
+  S3 denies creates the file, if it doesn't exist, with a conditional PUT,
+  and refuses, naming `s3:ListBucket` with the rest, when it can't;
+  `budget status` only reads it, and creates nothing. A local store keeps them in
   `budgets.reservations.json` beside `budgets.json`. Each write is a
   compare-and-swap, so two gates that reserve at once don't overwrite each
   other: the one that writes second checks again with the first's counted.
@@ -608,7 +623,10 @@ the upload is refused, with exit `1`, and the error names why:
 
 - **Denied**: the credentials may not read the store's `accrual/` objects. The
   error names the object, the permission, and the `accrual/*` resource the
-  policy needs ([The accrual ledger](#the-accrual-ledger)).
+  policy needs ([The accrual ledger](#the-accrual-ledger)), and
+  `s3:ListBucket` on the bucket: S3 answers the read of one of them that
+  doesn't exist yet, such as a shard with no project in it, with `403` to
+  credentials without it.
 - **Newer**: a newer cargoship wrote the ledger. Upgrade to read it. v0.52.0
   through v0.53.0 say so of a ledger to which v0.54.0 wrote a resumed
   upload's entry, or the small objects of a `STANDARD_IA`, `ONEZONE_IA` or

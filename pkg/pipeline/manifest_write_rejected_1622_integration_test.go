@@ -107,14 +107,16 @@ func TestUpload_RejectedManifestWriteIsCleanedUp(t *testing.T) {
 		name   string
 		status int
 		code   string
+		direct bool
 	}{
-		{"AccessDenied", http.StatusForbidden, "AccessDenied"},
-		{"a disabled KMS key", http.StatusBadRequest, "KMS.DisabledException"},
-		{"EntityTooLarge", http.StatusBadRequest, "EntityTooLarge"},
+		{"AccessDenied", http.StatusForbidden, "AccessDenied", false},
+		{"a disabled KMS key", http.StatusBadRequest, "KMS.DisabledException", false},
+		{"EntityTooLarge", http.StatusBadRequest, "EntityTooLarge", false},
+		{"AccessDenied, a direct upload", http.StatusForbidden, "AccessDenied", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newLostManifestFixture(t, false)
-			u := newLostManifestUpload(t, "rejected", false)
+			u := newLostManifestUpload(t, "rejected", c.direct)
 			hook := &manifestKeyHook{next: http.DefaultTransport, key: f.manifestKey(u),
 				put: func(_ int, r *http.Request) (*http.Response, error) {
 					return s3ErrorResponse(r, c.status, c.code), nil
@@ -135,6 +137,9 @@ func TestUpload_RejectedManifestWriteIsCleanedUp(t *testing.T) {
 			assert.Equal(t, 1, strings.Count(errorsText(r), "failed to upload manifest"), "the cause is wrapped once: %s", errorsText(r))
 			assert.Zero(t, reads, "a write S3 refused is not read back")
 			assert.Empty(t, f.keys(t, u.prefix), "the failed upload deletes what it stored")
+			// #2880 review, round 6: S3 answered each PUT of the run's data
+			// as stored, and each delete is confirmed: S3 holds nothing of it.
+			assert.True(t, r.Cleaned, "the cleanup deleted all the run stored")
 		})
 	}
 }

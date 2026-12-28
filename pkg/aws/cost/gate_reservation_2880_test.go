@@ -280,7 +280,9 @@ func TestBudgetHold_RenewsOnItsOwn(t *testing.T) {
 // TestReserveWindowBudgets_ARetryOrAResumeDoesntCountItself: a gate
 // replaces an earlier reservation of its own Manager's (a ghostship cycle
 // after one whose release failed), and one made for the upload it resumes
-// (a run that died), instead of counting it with its own.
+// (a run that died) once it lapses, instead of counting it with its own.
+// Until then it counts it (#2880 review, round 6): the run it was made for
+// may be running still, on another host.
 func TestReserveWindowBudgets_ARetryOrAResumeDoesntCountItself(t *testing.T) {
 	t.Run("the same manager", func(t *testing.T) {
 		store := reservedLifetimeBudget(t, 10)
@@ -295,7 +297,8 @@ func TestReserveWindowBudgets_ARetryOrAResumeDoesntCountItself(t *testing.T) {
 	})
 	t.Run("a resume of the upload", func(t *testing.T) {
 		store := reservedLifetimeBudget(t, 10)
-		ms := []*Manager{testManager(t, store, &bytes.Buffer{}), testManager(t, store, &bytes.Buffer{}), testManager(t, store, &bytes.Buffer{})}
+		clock := &pinnedClock{at: time.Now().UTC().Truncate(time.Second)}
+		ms := clockedManagers(t, store, clock, 3)
 		dead, err := ms[0].ReserveWindowBudgets("p", "", bigLoad)
 		require.NoError(t, err)
 		require.NoError(t, dead.Name("up-1"), "the pipeline made its id")
@@ -303,8 +306,11 @@ func TestReserveWindowBudgets_ARetryOrAResumeDoesntCountItself(t *testing.T) {
 
 		_, err = ms[1].ReserveWindowBudgets("p", "up-2", bigLoad)
 		require.Error(t, err, "another upload counts it")
+		_, err = ms[2].ReserveWindowBudgets("p", "up-1", bigLoad)
+		require.Error(t, err, "its resume counts it while it may be running still")
+		clock.add(ReservationTTL + time.Second)
 		resumed, err := ms[2].ReserveWindowBudgets("p", "up-1", bigLoad)
-		require.NoError(t, err, "its resume replaces it")
+		require.NoError(t, err, "once it lapses, its resume replaces it")
 		assert.Equal(t, []string{resumed.res.ID}, reservationsIn(t, store))
 		require.NoError(t, resumed.Release())
 	})

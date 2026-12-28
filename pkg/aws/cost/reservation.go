@@ -573,6 +573,15 @@ type reservationStore interface {
 	where() string
 }
 
+// reservationViewer is a reservationStore whose load may write: an S3
+// store's creates its reservations when S3 denies their read, as it does
+// for an object that doesn't exist to credentials whose s3:ListBucket
+// doesn't cover it (#2880 review, round 6). viewReservations reads them
+// without writing, for a command that only reads them.
+type reservationViewer interface {
+	viewReservations(ctx context.Context) (reservationRead, error)
+}
+
 // reservationStorer is a BudgetStore that keeps the gate's reservations.
 type reservationStorer interface {
 	reservationStore() reservationStore
@@ -653,8 +662,11 @@ type HoldRequest struct {
 // the holds renew their reservations, together. An earlier reservation of
 // m's that its run holds, and that stored nothing as far as the store and
 // this process know, is replaced, and so are the reservations of the
-// uploads the requests name (HoldRequest.UploadID). The left reservations
-// of a request's series are counted, and extended (HoldRequest.Series).
+// uploads the requests name (HoldRequest.UploadID) that their runs left,
+// or that m made. One another Manager holds for such an upload is counted
+// until it lapses (#2880 review, round 6): its run may still be storing.
+// The left reservations of a request's series are counted, and extended
+// (HoldRequest.Series).
 //
 // It re-reads the store after it reads the reservations, so a run whose
 // record it doesn't see still has its reservation counted: a run records,
@@ -782,8 +794,9 @@ const (
 	// replacedNot: it doesn't; the gate counts the other.
 	replacedNot replacement = iota
 	// replacedSame: the other holds for the same data, its upload's, which
-	// the new one's run stores, or resumes storing: the new one counts what
-	// the other's run stored as its own.
+	// the new one's run stores, or resumes storing, and its run left it or
+	// was its Manager's: the new one counts what the other's run stored as
+	// its own.
 	replacedSame
 	// replacedHeld: the other is an earlier one of its Manager's, which its
 	// run holds and which stored nothing as far as the store says, as a
@@ -794,14 +807,19 @@ const (
 )
 
 // replaces is how mine, a gate's new reservation, replaces r: one of its
-// upload's, whose run died or left it; or an earlier one of its holder's
-// that its run still holds and that stored nothing as far as the store
-// says. A held one that stored data is left to expire, erring high. One of
-// mine's series that a run left isn't replaced (#2880 review, round 3): it
-// holds for a failed cycle's own upload, which stays in S3 (keepsCounted).
+// upload's that its run left, or that its holder's Manager made; or an
+// earlier one of its holder's that its run still holds and that stored
+// nothing as far as the store says. A held one that stored data is left to
+// expire, erring high. So is a held one of its upload's that another
+// Manager made (#2880 review, round 6): its run may still be storing, on
+// another host, and was left uncounted until its next renewal. A resume
+// soon after its run died counts both until the dead run's lapses, within
+// ReservationTTL, erring high. One of mine's series that a run left isn't
+// replaced (#2880 review, round 3): it holds for a failed cycle's own
+// upload, which stays in S3 (keepsCounted).
 func (mine budgetReservation) replaces(r budgetReservation) replacement {
 	switch {
-	case mine.UploadID != "" && r.UploadID == mine.UploadID:
+	case mine.UploadID != "" && r.UploadID == mine.UploadID && (!r.Left.IsZero() || r.Holder == mine.Holder):
 		return replacedSame
 	case r.Holder == mine.Holder && r.Left.IsZero() && r.Stored.IsZero():
 		return replacedHeld
@@ -927,6 +945,11 @@ type holdGroup struct {
 	renewEvery time.Duration
 	// storing is its Manager's record of the holds that are storing.
 	storing *storingHolds
+	// writing orders g's writes (rewrite), each with what it tells g's
+	// holds once it is written (#2880 review, round 6): a hold's Expires
+	// and Left are the store's, as g last wrote them, not what a write that
+	// failed would have made them.
+	writing sync.Mutex
 
 	mu      sync.Mutex
 	holds   []*BudgetHold
@@ -1049,7 +1072,9 @@ func (h *BudgetHold) Notes() []string {
 	return h.notes
 }
 
-// Expires is when h's reservation lapses unless renewed; zero for a nil h.
+// Expires is when h's reservation lapses unless renewed, as the store holds
+// it: a renewal or a leave whose write failed leaves it as it was (#2880
+// review, round 6). Zero for a nil h.
 func (h *BudgetHold) Expires() time.Time {
 	if h == nil {
 		return time.Time{}
@@ -1089,9 +1114,9 @@ func (h *BudgetHold) Series() string {
 
 // Name names h's reservation for uploadID, the upload the pipeline made,
 // just before its run starts, and writes it at once, so a resume of the
-// upload, should the run die or stop, replaces it. A left reservation of
-// the upload is replaced, and what its run stored is h's to count. "" and
-// a nil h do nothing.
+// upload, should the run stop, replaces it; should the run die, the resume
+// counts it until it lapses. A left reservation of the upload is replaced,
+// and what its run stored is h's to count. "" and a nil h do nothing.
 func (h *BudgetHold) Name(uploadID string) error {
 	if h == nil || uploadID == "" {
 		return nil
@@ -1283,7 +1308,9 @@ func (h *BudgetHold) settle() {
 // or its record did, leaves it (#2880 review), erring high: it is no longer
 // renewed, and lasts LeftReservationTTL, unless a gate for its upload, or
 // of its series, replaces it or `budget release` removes it; End returns
-// true. A nil h, and an ended one, do nothing.
+// true. A leave whose write fails is the error, and the reservation then
+// lapses as its last renewal holds it (Expires). A nil h, and an ended one,
+// do nothing.
 func (h *BudgetHold) End() (left bool, err error) {
 	if h == nil {
 		return false, nil
@@ -1326,7 +1353,7 @@ func (h *BudgetHold) release() error {
 	id := h.res.ID
 	err := h.g.rewrite(func(rs []budgetReservation, _ time.Time) []budgetReservation {
 		return slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id })
-	})
+	}, nil)
 	if err != nil {
 		return fmt.Errorf("release this upload's budget reservation (it expires by %s, and until then other gates count it): %w",
 			h.Expires().UTC().Format(time.RFC3339), err)
@@ -1335,15 +1362,24 @@ func (h *BudgetHold) release() error {
 }
 
 // leave leaves h's reservation, which h has ended: marked left at the
-// store's time and expiring LeftReservationTTL after it (End).
+// store's time and expiring LeftReservationTTL after it (End). h takes the
+// left one's expiry once it is written (#2880 review, round 6): until then
+// the store holds it as a running upload's, which lapses ReservationTTL
+// after its last renewal, and a leave that fails says so.
 func (h *BudgetHold) leave() error {
 	id := h.res.ID
+	var left budgetReservation
 	err := h.g.rewrite(func(rs []budgetReservation, now time.Time) []budgetReservation {
 		h.g.mu.Lock()
 		defer h.g.mu.Unlock()
-		h.res.Left, h.res.Expires = now, now.Add(LeftReservationTTL)
-		h.res.Stored = earliest(h.res.Stored, h.res.Made)
-		return append(slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id }), h.res)
+		left = h.res
+		left.Left, left.Expires = now, now.Add(LeftReservationTTL)
+		left.Stored = earliest(left.Stored, left.Made)
+		return append(slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id }), left)
+	}, func() {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		h.res.Left, h.res.Expires, h.res.Stored = left.Left, left.Expires, left.Stored
 	})
 	if err != nil {
 		return fmt.Errorf("leave this upload's budget reservation for its resume (it expires by %s instead, and other gates count it until then): %w",
@@ -1357,11 +1393,14 @@ func (h *BudgetHold) leave() error {
 // of runs that held them. One another gate dropped as expired, a renewal
 // that came too late, is put back: the upload is running, so a later gate
 // must count it. A left reservation of a held hold's upload, which its run
-// resumes, is replaced, and what it holds for is the hold's to count.
+// resumes, is replaced, and what it holds for is the hold's to count. The
+// holds take their new expiry once it is written (#2880 review, round 6).
 func (g *holdGroup) renew() error {
+	var renewed map[*BudgetHold]time.Time
 	return g.rewrite(func(rs []budgetReservation, now time.Time) []budgetReservation {
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		renewed = map[*BudgetHold]time.Time{}
 		for _, h := range g.holds {
 			if h.ended {
 				continue
@@ -1380,10 +1419,18 @@ func (g *holdGroup) renew() error {
 				}
 				return true
 			})
-			h.res.Expires = now.Add(ReservationTTL)
-			rs = append(rs, h.res)
+			res := h.res
+			res.Expires = now.Add(ReservationTTL)
+			renewed[h] = res.Expires
+			rs = append(rs, res)
 		}
 		return rs
+	}, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for h, t := range renewed {
+			h.res.Expires = t
+		}
 	})
 }
 
@@ -1399,7 +1446,11 @@ func (g *holdGroup) callContext() (context.Context, context.CancelFunc) {
 // first. A left reservation that expired is left for a gate to drop, which
 // says so (judgeReservations), and so is one with no expiry it can read.
 // Every reservation with doesn't change is written back as it was read.
-func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []budgetReservation) error {
+// Once the store holds what with made, wrote, when not nil, tells g's
+// holds, before another of g's writes begins (holdGroup.writing).
+func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []budgetReservation, wrote func()) error {
+	g.writing.Lock()
+	defer g.writing.Unlock()
 	ctx, cancel := g.callContext()
 	defer cancel()
 	for attempt := 0; ; attempt++ {
@@ -1415,15 +1466,18 @@ func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []b
 			return !res.Expires.IsZero() && !res.live(now) && res.Left.IsZero()
 		})
 		keep = with(keep, now)
-		if slices.EqualFunc(keep, r.doc.Reservations, func(a, b budgetReservation) bool {
+		held := slices.EqualFunc(keep, r.doc.Reservations, func(a, b budgetReservation) bool {
 			return a.ID == b.ID && a.Expires.Equal(b.Expires) && a.UploadID == b.UploadID && a.Left.Equal(b.Left) && a.Stored.Equal(b.Stored) &&
 				a.Completed.Equal(b.Completed) && a.Location == b.Location && a.NoResume == b.NoResume &&
 				a.Refused == b.Refused
-		}) {
-			return nil // nothing to write
+		})
+		if !held { // else nothing to write: the store holds it
+			err = g.store.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)
 		}
-		err = g.store.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)
 		if err == nil {
+			if wrote != nil {
+				wrote()
+			}
 			return nil
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
@@ -1516,7 +1570,7 @@ func (m *Manager) releaseWhere(gone func(budgetReservation) bool) ([]ReleasedRes
 // review), oldest first. One that can't be counted at all is listed
 // whatever its project, by what of it can be read, with why (Unreadable):
 // every gate refuses while it is live. A store that keeps no reservations
-// has none.
+// has none. It writes nothing (reservationViewer).
 func (m *Manager) GateReservations(projectID string, global bool) ([]GateReservation, error) {
 	rs := reservationStoreFor(m.store)
 	if rs == nil {
@@ -1524,7 +1578,11 @@ func (m *Manager) GateReservations(projectID string, global bool) ([]GateReserva
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.storeContext()), reservationCallBound)
 	defer cancel()
-	r, err := rs.loadReservations(ctx)
+	load := rs.loadReservations
+	if v, ok := rs.(reservationViewer); ok {
+		load = v.viewReservations // it only reads them
+	}
+	r, err := load(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", rs.where(), err)
 	}

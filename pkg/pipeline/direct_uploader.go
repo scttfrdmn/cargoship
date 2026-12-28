@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -263,6 +264,9 @@ type DirectUploaderStage struct {
 	// upload's cleanup can delete them (#1338).
 	sentMu sync.Mutex
 	sent   []string
+	// stored is the keys of sent that S3 answered as stored (#2880 review,
+	// round 6). sentMu guards it.
+	stored map[string]bool
 
 	// Atomic counters
 	jobsProcessed  atomic.Int64
@@ -566,6 +570,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 			lastErr = err
 			continue
 		}
+		s.noteStored(s3Key)
 
 		// Record what was sent in the manifest: the key, the checksum of the
 		// bytes sent (when enabled), and their size and modification time (#1015).
@@ -934,6 +939,27 @@ func (s *DirectUploaderStage) SentKeys() []string {
 	s.sentMu.Lock()
 	defer s.sentMu.Unlock()
 	return append([]string(nil), s.sent...)
+}
+
+// noteStored records that S3 answered a PUT of key, which noteSent noted,
+// as stored (#2880 review, round 6).
+func (s *DirectUploaderStage) noteStored(key string) {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	if s.stored == nil {
+		s.stored = map[string]bool{}
+	}
+	s.stored[key] = true
+}
+
+// unconfirmed reports whether this run sent a PUT for a file that S3 never
+// answered as stored (#2880 review, round 6): one that failed, or whose
+// response was lost, which S3 may store after a failed run's cleanup listed
+// and deleted the key (#1628).
+func (s *DirectUploaderStage) unconfirmed() bool {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	return slices.ContainsFunc(s.sent, func(k string) bool { return !s.stored[k] })
 }
 
 // GetUploadedBytes returns total bytes uploaded

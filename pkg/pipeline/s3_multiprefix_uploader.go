@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,6 +79,9 @@ type S3MultiPrefixUploaderStage struct {
 	// stored or not (#1628). sentMu guards it.
 	sentMu sync.Mutex
 	sent   []string
+	// stored is the keys of sent that S3 answered as stored (#2880 review,
+	// round 6). sentMu guards it.
+	stored map[string]bool
 }
 
 // PrefixStats tracks statistics for a specific S3 prefix
@@ -242,6 +246,27 @@ func (s *S3MultiPrefixUploaderStage) SentKeys() []string {
 	return append([]string(nil), s.sent...)
 }
 
+// noteStored records that S3 answered a PUT of key, which noteSent noted,
+// as stored (#2880 review, round 6).
+func (s *S3MultiPrefixUploaderStage) noteStored(key string) {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	if s.stored == nil {
+		s.stored = map[string]bool{}
+	}
+	s.stored[key] = true
+}
+
+// unconfirmed reports whether this run sent a PUT for a chunk that S3 never
+// answered as stored (#2880 review, round 6): one that failed, or whose
+// response was lost, which S3 may store after a failed run's cleanup listed
+// and deleted the key (#1628).
+func (s *S3MultiPrefixUploaderStage) unconfirmed() bool {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	return slices.ContainsFunc(s.sent, func(k string) bool { return !s.stored[k] })
+}
+
 // prefixWorker processes jobs for a specific S3 prefix
 func (s *S3MultiPrefixUploaderStage) prefixWorker(ctx context.Context, prefix string, input <-chan *Job) {
 	defer s.wg.Done()
@@ -395,6 +420,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 		}
 
 		// Success - update statistics
+		s.noteStored(job.S3Key)
 		job.EndTime = time.Now()
 		job.addSent(job.chunkClass(s.config)) // #1497, #1702
 		s.jobsProcessed.Add(1)

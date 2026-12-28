@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,7 +100,29 @@ func TestWriters_ARunThatLeavesNothingInS3ReleasesItsReservation(t *testing.T) {
 		require.Error(t, err)
 		requireReleased(t, "an upload that stored nothing")
 	})
-	t.Run("one chunk stored, then the cleanup deleted it", func(t *testing.T) {
+	t.Run("every chunk stored, then the cleanup deleted them", func(t *testing.T) {
+		useBudgetStore(t)
+		runBudgetCmd(t, "set", "resv", "--cost", "1000")
+		var chunks atomic.Int32
+		useEndpoint(t, refusingProxy(t, func(r *http.Request) bool {
+			if isChunkWrite(r) {
+				chunks.Add(1)
+			}
+			return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/"+manifest.ManifestFileNameGZ)
+		}))
+		prefix := stamp("resv-cleaned")
+		out, err := e.createUpload(t, randomSource(t, 12, 1<<20), "--prefix", prefix, "--project", "resv", "--chunk-size-mb", "5")
+		require.Error(t, err, out)
+		require.Positive(t, chunks.Load(), "chunks were stored")
+		_, objects := e.storedUnder(t, prefix)
+		require.Zero(t, objects, "and the cleanup deleted them")
+		requireReleased(t, "an upload whose cleanup deleted what it stored")
+	})
+	// #2880 review, round 6: a PUT that failed, or whose response was lost,
+	// may be stored after the cleanup's listing and delete, so the run that
+	// sent it leaves its reservation, erring high, though the cleanup
+	// deleted all it found.
+	t.Run("one chunk stored, the others refused, then the cleanup deleted it", func(t *testing.T) {
 		useBudgetStore(t)
 		runBudgetCmd(t, "set", "resv", "--cost", "1000")
 		var mu sync.Mutex
@@ -115,13 +138,14 @@ func TestWriters_ARunThatLeavesNothingInS3ReleasesItsReservation(t *testing.T) {
 			}
 			return r.URL.Path != first
 		}))
-		prefix := stamp("resv-cleaned")
+		prefix := stamp("resv-unanswered")
 		out, err := e.createUpload(t, randomSource(t, 12, 1<<20), "--prefix", prefix, "--project", "resv", "--chunk-size-mb", "5")
 		require.Error(t, err, out)
 		require.NotEmpty(t, first, "a chunk was stored")
 		_, objects := e.storedUnder(t, prefix)
 		require.Zero(t, objects, "and the cleanup deleted it")
-		requireReleased(t, "an upload whose cleanup deleted what it stored")
+		assert.Len(t, heldUploads(t, storeOf(t)), 1, "a PUT never answered as stored leaves the reservation")
+		assert.Contains(t, out, "stored data that no record counts, so its budget reservation stays")
 	})
 }
 

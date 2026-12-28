@@ -3028,11 +3028,22 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		termsafe.Printf("✅ Cleanup complete: %d objects deleted\n", incomplete.Deleted)
 		// #2880 review: every delete confirmed, so S3 holds nothing a fresh
 		// run stored. A resumed run's kept what its manifest records.
-		p.cleanedStored = !resumed
+		// #2880 review, round 6: unless a PUT the run sent was never
+		// answered as stored, which S3 may store after the listing and the
+		// delete (#1628, above): the data is then counted, erring high.
+		p.cleanedStored = !resumed && !p.sentUnconfirmed()
 		return nil
 	}
 	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Cleanup incomplete: %s\n", incomplete.summary())
 	return incomplete
+}
+
+// sentUnconfirmed reports whether an uploader of this run sent a PUT that S3
+// never answered as stored (#2880 review, round 6).
+func (p *Pipeline) sentUnconfirmed() bool {
+	return (p.multiPrefixUploader != nil && p.multiPrefixUploader.unconfirmed()) ||
+		(p.s3Uploader != nil && p.s3Uploader.unconfirmed()) ||
+		(p.directUploader != nil && p.directUploader.unconfirmed())
 }
 
 // heldKeys reports whether S3 holds a key under the upload's own

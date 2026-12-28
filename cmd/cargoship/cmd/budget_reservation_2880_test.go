@@ -8,7 +8,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,31 +85,56 @@ func TestEnforceBudgetCaps_TheSecondConcurrentUploadIsRefused(t *testing.T) {
 }
 
 // TestEnforceBudgetCaps_AResumeReplacesTheReservationOfTheRunItResumes: a run
-// that died holding a reservation, and named its upload (nameBudgetHold),
-// doesn't count against its own resume, which names the same upload
-// (budgetLoad.uploadID). A different upload still counts it.
+// that stopped with data stored left its reservation, named by its upload
+// (nameBudgetHold), which doesn't count against its own resume, which names
+// the same upload (budgetLoad.uploadID). A run that holds its reservation
+// still, as one running on another host, or one that died within its
+// expiry, is counted by its resume until the reservation lapses (#2880
+// review, round 6), which errs high, for at most cost.ReservationTTL. A
+// different upload counts either.
 func TestEnforceBudgetCaps_AResumeReplacesTheReservationOfTheRunItResumes(t *testing.T) {
 	store, load := sharedCeiling(t)
 	ctx := context.Background()
+	var at atomic.Int64 // the managers' clock, as one host's
+	at.Store(time.Now().UnixNano())
+	clocked := func() *cost.Manager {
+		m := gateManager(t, store)
+		m.SetAccrualClock(func() time.Time { return time.Unix(0, at.Load()).UTC() })
+		return m
+	}
 
-	died, err := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
+	held, err := enforceBudgetCaps(ctx, io.Discard, clocked(), "a", "STANDARD", "us-east-1", load)
 	require.NoError(t, err)
-	nameBudgetHold(io.Discard, died, "upload-1")
+	nameBudgetHold(io.Discard, held, "upload-1")
+	ranBudgetHold(io.Discard, held, storedRun) // it is storing
 	require.Equal(t, []string{"upload-1"}, heldUploads(t, store))
-	// The run dies: its hold isn't released while the test runs. The release
-	// at the end only stops its renewals, which a dead process's don't run.
-	t.Cleanup(func() { _ = died.Release() })
+	// The run goes on, or dies: its hold isn't ended while the test runs. The
+	// release at the end only stops its renewals, which a dead process's
+	// don't run.
+	t.Cleanup(func() { _ = held.Release() })
 
-	_, err = enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
+	_, err = enforceBudgetCaps(ctx, io.Discard, clocked(), "a", "STANDARD", "us-east-1", load)
 	var be *cost.BudgetExceededError
-	require.ErrorAs(t, err, &be, "another upload counts the dead run's reservation until it expires")
-
+	require.ErrorAs(t, err, &be, "another upload counts the run's reservation")
 	resumed := load
 	resumed.uploadID = "upload-1"
-	hold, err := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", resumed)
-	require.NoError(t, err, "the resume of upload-1 doesn't count upload-1's reservation as well as its own")
+	_, err = enforceBudgetCaps(ctx, io.Discard, clocked(), "a", "STANDARD", "us-east-1", resumed)
+	require.ErrorAs(t, err, &be, "the resume of upload-1 counts the reservation of a run of it that may be running still")
+	assert.Equal(t, []string{"upload-1"}, heldUploads(t, store), "and leaves it")
+
+	at.Add(int64(cost.ReservationTTL + time.Second)) // the run died: its reservation lapses
+	hold, err := enforceBudgetCaps(ctx, io.Discard, clocked(), "a", "STANDARD", "us-east-1", resumed)
+	require.NoError(t, err, "once it lapses, the resume of upload-1 doesn't count it as well as its own")
 	assert.Equal(t, []string{"upload-1"}, heldUploads(t, store), "the resume's reservation replaced the dead run's")
-	endBudgetHold(io.Discard, hold)
+	ranBudgetHold(io.Discard, hold, storedRun)
+	endBudgetHold(io.Discard, hold) // the resume stopped, with data stored: it leaves its reservation
+	require.Equal(t, []string{"upload-1"}, heldUploads(t, store))
+
+	again, err := enforceBudgetCaps(ctx, io.Discard, clocked(), "a", "STANDARD", "us-east-1", resumed)
+	require.NoError(t, err, "a resume replaces a reservation its run left")
+	assert.Equal(t, []string{"upload-1"}, heldUploads(t, store))
+	again.Recorded()
+	endBudgetHold(io.Discard, again)
 	assert.Empty(t, heldUploads(t, store))
 }
 

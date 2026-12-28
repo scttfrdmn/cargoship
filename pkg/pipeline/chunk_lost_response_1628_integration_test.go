@@ -84,4 +84,8 @@ func TestCleanupOnFailure_DeletesAChunkWhoseResponseWasLost(t *testing.T) {
 	assert.False(t, r.Interrupted)
 	assert.Nil(t, r.CleanupError())
 	assert.Empty(t, f.keys(t, u.prefix), "the failed upload's cleanup must delete the chunk S3 stored too (%s)", victim)
+	// #2880 review, round 6: a PUT whose response was lost can be stored
+	// after the cleanup's listing and delete, so the run isn't counted as
+	// cleaned, and its budget reservation stays.
+	assert.False(t, r.Cleaned, "a PUT S3 never answered may land after the cleanup")
 }

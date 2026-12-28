@@ -128,9 +128,63 @@ func (s *s3ReservationStore) accessError(action string, err error) error {
 }
 
 // loadReservations reads the object: an absent one is none, with the
-// absent token. The time is the response's Date.
+// absent token. The time is the response's Date. A read S3 denies may be of
+// an object that doesn't exist (createDenied).
 func (s *s3ReservationStore) loadReservations(ctx context.Context) (reservationRead, error) {
-	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(s.key())})
+	out, err := s.get(ctx)
+	if isAccessDenied(err) {
+		return s.createDenied(ctx, err)
+	}
+	return s.read(out, err)
+}
+
+func (s *s3ReservationStore) get(ctx context.Context) (*s3.GetObjectOutput, error) {
+	return s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(s.key())})
+}
+
+// createDenied answers denied, S3's 403 to the reservations' read, which it
+// gives for an object that doesn't exist to credentials whose s3:ListBucket
+// doesn't cover it, not 404 (#2880 review, round 6): as an s3:prefix
+// condition can leave it out. The object is created, empty, with a
+// conditional PUT (If-None-Match: *), and read as that: none, at its ETag,
+// at the response's time. A 412 says it exists, and it is read again. A
+// read still denied, and a create S3 refuses, are errAccrualAccessDenied,
+// naming s3:ListBucket with the rest.
+func (s *s3ReservationStore) createDenied(ctx context.Context, denied error) (reservationRead, error) {
+	data, err := encodeReservationDoc(reservationDoc{})
+	if err != nil {
+		return reservationRead{}, fmt.Errorf("encode budget gate reservations: %w", err)
+	}
+	put, err := s.client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(s.key()),
+		Body: bytes.NewReader(data), IfNoneMatch: aws.String("*")})
+	switch {
+	case err == nil:
+		return reservationRead{token: Token(aws.ToString(put.ETag)), now: responseDate(put.ResultMetadata)}, nil
+	case isPreconditionFailed(err):
+		out, gerr := s.get(ctx)
+		if isAccessDenied(gerr) {
+			return reservationRead{}, s.accessError("s3:GetObject", fmt.Errorf("%w; they exist: the conditional PUT that "+
+				"would create them got 412", gerr))
+		}
+		return s.read(out, gerr)
+	case isAccessDenied(err):
+		return reservationRead{}, s.accessError("s3:GetObject", fmt.Errorf("%w; and s3:PutObject of them, the conditional PUT "+
+			"that creates them should they not exist, was refused too: %w", denied, err))
+	}
+	return reservationRead{}, s.accessError("s3:GetObject", fmt.Errorf("%w; and the conditional PUT that creates them, "+
+		"should they not exist, failed: %w", denied, err))
+}
+
+// viewReservations reads the object as loadReservations does, but never
+// creates it: a command that only reads the reservations (GateReservations,
+// `budget status`) writes nothing. A read S3 denies is the error.
+func (s *s3ReservationStore) viewReservations(ctx context.Context) (reservationRead, error) {
+	out, err := s.get(ctx)
+	return s.read(out, err)
+}
+
+// read is the reservations as get got them, out or err.
+func (s *s3ReservationStore) read(out *s3.GetObjectOutput, err error) (reservationRead, error) {
 	if err != nil {
 		switch {
 		case isNotFound(err):
