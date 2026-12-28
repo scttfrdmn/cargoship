@@ -404,8 +404,9 @@ func TestBudgetHold_ARenewalReplacesAStoppedReservationOfItsUpload(t *testing.T)
 	assert.True(t, left)
 }
 
-// A settled hold's renewal keeps its reservation as long as it was kept,
-// not longer: a record counts what it holds.
+// A settled hold's renewal doesn't keep its reservation longer: a record
+// counts what it holds. Round 16: nor as long as it was kept; settling
+// writes it with no Keep at once, and a renewal after keeps it so.
 func TestBudgetHold_ASettledHoldsRenewalDoesntKeepItLonger(t *testing.T) {
 	base := reservedLifetimeBudget(t, 10)
 	clock := &pinnedClock{at: time.Now().UTC().Truncate(time.Second)}
@@ -417,10 +418,11 @@ func TestBudgetHold_ASettledHoldsRenewalDoesntKeepItLonger(t *testing.T) {
 	kept := storedReservations(t, base)[0].Keep
 	require.True(t, kept.Equal(clock.now().Add(LeftReservationTTL)), "a storing one's renewal keeps it on")
 	h.Recorded()
+	assert.True(t, storedReservations(t, base)[0].Keep.IsZero(), "settling writes it with no Keep, at once")
 	clock.add(time.Hour)
 	require.NoError(t, h.renew())
 	rs := storedReservations(t, base)
-	assert.True(t, rs[0].Keep.Equal(kept), "a settled one's doesn't")
+	assert.True(t, rs[0].Keep.IsZero(), "a settled one's renewal doesn't keep it: was %s, now %s", kept, rs[0].Keep)
 	assert.True(t, rs[0].Expires.Equal(clock.now().Add(ReservationTTL)), "but is renewed")
 	left, err := h.End()
 	require.NoError(t, err)

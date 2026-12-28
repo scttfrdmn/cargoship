@@ -1550,7 +1550,8 @@ func (h *BudgetHold) Project() string {
 }
 
 // Recorded marks that a record counts what h's upload stored: h then ends
-// by releasing its reservation. A nil h does nothing.
+// by releasing its reservation. Its reservation is written at once as one
+// that holds no data no record counts (settle). A nil h does nothing.
 func (h *BudgetHold) Recorded() { h.settle(false) }
 
 // RecordedListed marks that a record counts what a listing found of h's
@@ -1570,14 +1571,37 @@ func (h *BudgetHold) Cleared() { h.settle(true) }
 // settle marks h settled (Recorded, RecordedListed, Cleared); listed is
 // whether by what a listing found, which a write h's run sent that S3
 // never answered may be stored after.
+//
+// #2880 review, round 16: a hold that settles holds no stored data that no
+// record counts, so its reservation, should it hold stored data or a Keep,
+// is written at once without either (renew): should its process die before
+// End, or End's release fail, it lapses at its expiry, as one that stored
+// nothing does, and isn't kept, and counted beside the record, as one with
+// data no record counts. Each place a hold settles counts, or found gone,
+// all of what its upload stored: a resume's record counts the whole upload,
+// its earlier runs' data that the hold took in included (#1438, #2199), and
+// a listing lists the whole upload. A hold whose record failed doesn't
+// settle (Unrecorded). A write that fails is warned of: the store then
+// holds the reservation as it last wrote it, which release's error says.
 func (h *BudgetHold) settle(listed bool) {
 	if h == nil {
 		return
 	}
 	h.g.mu.Lock()
-	defer h.g.mu.Unlock()
+	was := h.state
 	if !h.ended && (!listed || !h.unanswered) {
 		h.state = holdSettled
+	}
+	write := was != holdSettled && h.state == holdSettled &&
+		(was == holdStoring || !h.res.Stored.IsZero() || !h.res.Keep.IsZero())
+	h.g.mu.Unlock()
+	if !write {
+		return
+	}
+	if err := h.g.renew(); err != nil && h.g.logger != nil {
+		h.g.logger("budget gate: this upload's reservation couldn't be marked as one a record counts; should its release fail "+
+			"too, other gates may count it until \"counted_until\"", "counted_until", h.CountedUntil().UTC().Format(time.RFC3339),
+			"error", err)
 	}
 }
 
@@ -1660,8 +1684,18 @@ func (h *BudgetHold) release() error {
 		return slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id })
 	}, nil)
 	if err != nil {
+		h.g.mu.Lock()
+		settled, expires, until := h.state == holdSettled, h.res.Expires, h.res.until()
+		h.g.mu.Unlock()
+		if settled && until.After(expires) {
+			// #2880 review, round 16: its settle's write failed too, so the
+			// store may still hold it as kept for data no record counts.
+			return fmt.Errorf("release this upload's budget reservation (a record counts what its run stored, but the store may "+
+				"still hold the reservation as kept for that data, so other gates may count it until %s; `%s` removes it): %w",
+				until.UTC().Format(time.RFC3339), ReleaseCommand(h.id), err)
+		}
 		return fmt.Errorf("release this upload's budget reservation (other gates count it until %s): %w",
-			h.CountedUntil().UTC().Format(time.RFC3339), err)
+			until.UTC().Format(time.RFC3339), err)
 	}
 	return nil
 }
@@ -1712,7 +1746,9 @@ func (h *BudgetHold) leave() error {
 // (#2880 review, round 15), as a dead run's that a resume began beside is.
 // A held hold's reservation that holds stored data, and isn't settled, is
 // kept for it LeftReservationTTL from the store's time (Keep, round 15),
-// so it lasts as long as a left one would, should its run die. The holds
+// so it lasts as long as a left one would, should its run die. A settled
+// one's is written with neither stored data nor Keep (round 16): a record
+// counts what it held, so it lapses at its expiry. The holds
 // take their new expiry and Keep once they are written (#2880 review, round 6),
 // and what they take in from a left one once the write may have landed
 // (#2880 review, round 10): one the store refused leaves it there, counting
@@ -1754,7 +1790,9 @@ func (g *holdGroup) renew() error {
 				res = res.inheriting(r)
 			}
 			res.Expires = now.Add(ReservationTTL)
-			if h.state != holdSettled {
+			if h.state == holdSettled {
+				res.Stored, res.Keep = time.Time{}, time.Time{} // round 16
+			} else {
 				res = res.keptFor(now)
 			}
 			renewed[h] = res
@@ -1764,11 +1802,6 @@ func (g *holdGroup) renew() error {
 	}, func(landed bool) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		if landed {
-			for h, res := range renewed {
-				h.res.Expires, h.res.Keep = res.Expires, res.Keep
-			}
-		}
 		for h, in := range taken {
 			for _, r := range in {
 				h.res = h.res.inheriting(r)
@@ -1776,6 +1809,13 @@ func (g *holdGroup) renew() error {
 			if !h.res.Stored.IsZero() && h.state != holdSettled {
 				h.state = holdStoring
 				g.storing.add(h.id)
+			}
+		}
+		// After what was taken in (round 16): a settled hold's Keep is the
+		// none it was written with, not one its own copy held.
+		if landed {
+			for h, res := range renewed {
+				h.res.Expires, h.res.Keep = res.Expires, res.Keep
 			}
 		}
 	})

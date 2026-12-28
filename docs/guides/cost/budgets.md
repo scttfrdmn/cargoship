@@ -565,7 +565,11 @@ what it stored, or its reservation expires.
   counted, for 7 days from its last renewal, as long as a left one is, so
   a run that dies doesn't drop what an earlier run stored.
   `budget status` and the refusals say its run stopped renewing it, with
-  the same ways on as a left one's, and `budget release ID` removes it. A
+  the same ways on as a left one's, and `budget release ID` removes it.
+  Once a record counts that data, or a listing finds none of it left, the
+  run writes its reservation at once as holding none, so should the run
+  then die, or its release fail, the reservation lapses at its expiry,
+  not 7 days on. A
   renewal that fails is logged as a warning, with the expiry the store
   still holds and how long it is counted; the reservation then lapses, or
   is kept, and a later renewal puts it back. A run that can't write the
