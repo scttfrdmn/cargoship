@@ -86,9 +86,10 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   `ghostship run` (#2890); `cost estimate --size` of zero or less, `NaN`, `Inf`, under one byte or
   of 2^63 bytes or more (#2881), and a `benchmark --size` that isn't finite or is over `1TB`
   (#2948); `cost budget --json`, `cost budget entry --json` and `create upload --cleanup-on-failure
-  --no-cleanup` (#2958); a quoted value, a number or an empty value for a `magika` boolean in the
-  config file, on every command (#2889); and `sync` or `upload --incremental` that would store a
-  customer-key dataset's next version under `aws/s3`, which a ghostship cycle refuses too (#2936).
+  --no-cleanup` (#2958); a quoted value, a number, an empty value, or `t`, `T`, `f` or `F`, for a
+  `magika` boolean in the config file, on every command (#2889); and `sync` or
+  `upload --incremental` that would store a customer-key dataset's next version under `aws/s3`,
+  which a ghostship cycle refuses too (#2936).
 - **New exit 1s:** `delete` and `dataset prune` over a nested upload (above); `ghostship
   validate-config` and `sign-config` of a config that names `aws/s3` with `encrypt_manifest`, and
   `validate-config --strict` of one that names it or moves to it (#2884, #2936); and, on Windows,
@@ -280,7 +281,8 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
 - **The `magika` booleans are read as the other boolean keys are** (#2889): `yes`, `no`, `on` and
   `off` (and `y` and `n`) are read, where v0.55.0 stopped every command, exit 2, and a quoted value,
   a number or an empty value stops every command, exit 2, where v0.55.0 turned detection on for
-  `"true"` or `1`.
+  `"true"` or `1`. `t`, `T`, `f`, `F`, `1` and `0`, quoted or not, which v0.55.0 read as booleans
+  there, now exit 2, as they do for every other boolean key: write `true` or `false`.
 - **A config value tagged `!!bool` in a YAML 1.1 spelling is read as that boolean** (#2940), in any
   key: `!!bool off`, `!!bool 'yes'`, `!!bool N`. v0.55.0 stopped every command on it, exit 2. A
   value tagged `!!bool` that is no boolean is still refused.
