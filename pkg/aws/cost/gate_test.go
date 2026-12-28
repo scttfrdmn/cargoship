@@ -199,7 +199,7 @@ func TestCheckWindowBudgets_ALifetimeWindowCountsExistingMinimums(t *testing.T) 
 			for d := range 10 {
 				at := projectedAt.AddDate(0, 0, d)
 				u := gatedUpload(tt.class, tt.bytes, 1)
-				err := g.check(l, at, [][]NewUpload{{u}})
+				err := g.check(l, at, [][]NewUpload{{u}}, nil)
 				if err != nil {
 					var over *BudgetExceededError
 					require.True(t, errors.As(err, &over), "day %d: %v", d, err)
@@ -227,7 +227,7 @@ func TestCheckWindowBudgets_ALifetimeWindowCountsExistingMinimums(t *testing.T) 
 	t.Run("existing data alone", func(t *testing.T) {
 		g := windowGate{project: "p", window: Window{Type: WindowLifetime}, budget: 1, currency: "USD"}
 		l := AccrualLedger{Entries: []AccrualEntry{minEntry("deep", "p", config.StorageClassDeepArchive, 1024*gib, 1, day(2027, 1, 5))}}
-		err := g.check(l, projectedAt, nil)
+		err := g.check(l, projectedAt, nil, nil)
 		var over *BudgetExceededError
 		require.True(t, errors.As(err, &over), "got %v", err)
 		assert.Contains(t, err.Error(), "existing data alone reaches ")
@@ -480,7 +480,7 @@ func TestCheckWindowBudgets_TheCommandsItNamesAreQuoted(t *testing.T) {
 	// Existing data alone over the budget names the command that raises it.
 	g := windowGate{project: "=p", window: Window{Type: WindowLifetime}, budget: 1, currency: "USD"}
 	l := AccrualLedger{Entries: []AccrualEntry{minEntry("deep", "=p", config.StorageClassDeepArchive, 1024*gib, 1, day(2027, 1, 5))}}
-	err = g.check(l, projectedAt, nil)
+	err = g.check(l, projectedAt, nil, nil)
 	require.True(t, errors.As(err, &over), "got %v", err)
 	assert.Contains(t, err.Error(), "or raise the budget:\n  cargoship budget set --cost USD -- "+eqP+"\n",
 		"a leading = is quoted for zsh, and taken as it is by PowerShell")

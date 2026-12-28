@@ -1,0 +1,66 @@
+## cargoship cost budget release
+
+Remove the budget gate's reservation for an upload
+
+### Synopsis
+
+Remove the budget gate's reservation for an upload.
+
+A cost budget's gate reserves what it lets through, so other uploads count it
+until its record does. A run that stopped after it stored data, with no record
+of it (it was interrupted, it failed, or its record did), leaves its
+reservation for 7 days, and a refusal that counts it names it, with the way on.
+Resuming the upload records it and replaces the reservation. A completed
+upload whose record failed is recorded by budget reconcile --adopt. A failed
+ghostship cycle's data stays in S3, and the writer's later cycles keep its
+reservation counted. Once the data is deleted instead, or counted otherwise,
+this removes the reservation. It takes the upload's ID, or the reservation's
+own ID for one that names no upload.
+
+--unreadable removes every reservation that can't be counted at all, whatever
+names it: one a gate refuses for, as damaged, that names neither an id nor an
+upload.
+
+An upload's ID doesn't remove a reservation of it that a run still holds, as
+a running resume's: that one counts what the upload stored, so release keeps
+it and says so, with its own ID. Giving that ID removes it all the same, and
+other gates then leave the upload out until its next renewal puts it back,
+within 5 minutes. One whose run stopped renewing it without leaving it, as a
+killed run does, is no longer held once it expires: it is kept 7 days for
+the data that run stored, and the upload's ID removes it.
+
+Examples:
+  # Remove the reservation an interrupted upload left
+  cargoship budget release 20261227-0761351203073b89
+
+  # Remove the reservations that can't be read
+  cargoship budget release --unreadable
+
+
+```
+cargoship cost budget release [upload-id] [flags]
+```
+
+### Options
+
+```
+  -h, --help         help for release
+      --unreadable   Remove every reservation that can't be counted at all, whatever names it
+```
+
+### Options inherited from parent commands
+
+```
+      --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
+      --context string               Override execution context (local, repl)
+      --cpu-profile                  Write a CPU profile of the run to a file in the temp directory, whose path is logged. Not --profile, which names the AWS profile on the commands that have one
+      --json                         Output as JSON
+      --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
+      --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
+      --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
+  -r, --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1; cost upload: else the bucket's region); not for cost budget or cost history, which read no prices
+      --store string                 Budget store location: a local file path, or s3://bucket/prefix for a shared, durable store (default: $CARGOSHIP_BUDGET_STORE, else the config file's cost_control.budget_store_location, else the local default file). upload, sync and the other budget-checked commands enforce from that default, not from --store
+  -t, --trace                        Enable trace messages in output
+  -v, --verbose                      Enable verbose output
+```
+

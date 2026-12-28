@@ -15,12 +15,14 @@ package cost
 // records', as before (#1702, P6).
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
@@ -70,6 +72,14 @@ func NewUploadOf(class config.StorageClass, bytes int64, est *CostEstimate) (New
 // which the CLI doesn't use. The store is the one this Manager last read:
 // Reload re-reads it.
 func (m *Manager) CheckWindowBudgets(projectID string, loads ...[]NewUpload) error {
+	return m.checkWindowBudgets(projectID, nil, loads)
+}
+
+// checkWindowBudgets is CheckWindowBudgets with reserved, the live
+// reservations of other gates (#2880), counted in each budget they fall
+// in: a project's budget counts its project's, and the global budget every
+// project's.
+func (m *Manager) checkWindowBudgets(projectID string, reserved []budgetReservation, loads [][]NewUpload) error {
 	project, global := m.windowBudgets(projectID)
 	if !project && !global {
 		return nil
@@ -88,14 +98,14 @@ func (m *Manager) CheckWindowBudgets(projectID string, loads ...[]NewUpload) err
 	if project {
 		w, unsupported := WindowOf(pb.BudgetPeriod, now)
 		g := windowGate{project: projectID, window: w, unsupported: unsupported, budget: pb.MaxBudget, currency: m.config.Pricing.Currency}
-		if err := g.check(b.view, now, loads); err != nil {
+		if err := g.check(b.view, now, loads, reservedIn(reserved, projectID, false)); err != nil {
 			return err
 		}
 	}
 	if global {
 		w, unsupported := WindowOf(b.view.GlobalPeriod, now)
 		g := windowGate{global: true, window: w, unsupported: unsupported, budget: gb.MaxBudget, currency: m.config.Pricing.Currency}
-		return g.check(b.view, now, loads)
+		return g.check(b.view, now, loads, reservedIn(reserved, projectID, true))
 	}
 	return nil
 }
@@ -126,8 +136,10 @@ type windowGate struct {
 	currency    string
 }
 
-// check refuses loads, as CheckWindowBudgets does, against g in l at now.
-func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload) error {
+// check refuses loads, as CheckWindowBudgets does, against g in l at now,
+// with reserved, the reservations other gates hold in g's scope, counted
+// too (#2880), each load at its dearest class in the window, as loads are.
+func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload, reserved []budgetReservation) error {
 	w := g.window
 	if !w.End.IsZero() && !now.Before(w.End) {
 		return &BudgetWindowEndedError{ProjectID: g.project, Window: w}
@@ -140,26 +152,50 @@ func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload) e
 	if err != nil {
 		return fmt.Errorf("budget gate: %w", err)
 	}
-	uploads := make([]NewUpload, 0, len(loads))
-	for _, alts := range loads {
-		var dearest *NewUpload
-		var most float64
-		for i, u := range alts {
-			n, err := u.projected(w, at, end)
-			if err != nil {
-				return fmt.Errorf("budget gate: the upload: %w", err)
+	dearest := func(loads [][]NewUpload, what string) ([]NewUpload, []projectedUpload, error) {
+		uploads := make([]NewUpload, 0, len(loads))
+		projected := make([]projectedUpload, 0, len(loads))
+		for _, alts := range loads {
+			var pick *NewUpload
+			var picked projectedUpload
+			for i, u := range alts {
+				n, err := u.projected(w, at, end)
+				if err != nil {
+					return nil, nil, fmt.Errorf("budget gate: %s: %w", what, err)
+				}
+				if pick == nil || n.cost.Total().NetCost > picked.cost.Total().NetCost {
+					pick, picked = &alts[i], n
+				}
 			}
-			if c := n.cost.Total().NetCost; dearest == nil || c > most {
-				dearest, most = &alts[i], c
+			if pick != nil {
+				uploads, projected = append(uploads, *pick), append(projected, picked)
 			}
 		}
-		if dearest != nil {
-			uploads = append(uploads, *dearest)
-		}
+		return uploads, projected, nil
+	}
+	uploads, _, err := dearest(loads, "the upload")
+	if err != nil {
+		return err
 	}
 	p, err := l.ProjectWindow(w, g.project, g.global, at, uploads...)
 	if err != nil {
 		return fmt.Errorf("budget gate: %w", err)
+	}
+	for _, r := range reserved {
+		_, held, err := dearest(r.counted, "an upload another gate reserved")
+		if err != nil {
+			return err
+		}
+		for _, n := range held {
+			p.Reserved = p.Reserved.Plus(n.cost.Storage).Plus(n.cost.Requests)
+		}
+		p.ReservedUploads++
+		if r.high {
+			p.ReservedHigh++
+		}
+		if !r.Left.IsZero() || r.stopped {
+			p.ReservedLeft = append(p.ReservedLeft, gateReservationOf(r))
+		}
 	}
 	total := p.Total()
 	if total.NetCost <= g.budget {
@@ -167,7 +203,7 @@ func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload) e
 	}
 	e := &BudgetExceededError{
 		ProjectID: g.project, BudgetType: "project", MaxBudget: g.budget,
-		CurrentSpend: p.WithoutUpload().NetCost, AdditionalCost: p.New.Plus(p.NewOneTime).NetCost,
+		CurrentSpend: p.WithoutUpload().Plus(p.Reserved).NetCost, AdditionalCost: p.New.Plus(p.NewOneTime).NetCost,
 		ProjectedSpend: total.NetCost, Overage: total.NetCost - g.budget, Currency: g.currency,
 		Projection: &p, Unsupported: g.unsupported,
 	}
@@ -388,6 +424,22 @@ func (e *BudgetExceededError) projectionText() string {
 	fmt.Fprintf(&b, "  existing data, %s: %s, of which committed %s\n", existing, money(p.Existing), money(p.ExistingCommitted))
 	fmt.Fprintf(&b, "  this upload, %s: %s, of which committed %s\n", to(p.NewEnd, p.NewEnd.After(p.End)), money(p.New), money(p.NewCommitted))
 	fmt.Fprintf(&b, "  this upload's requests: %s", money(p.NewOneTime))
+	if p.ReservedUploads > 0 {
+		// #2880: what other gates let through and their records don't count
+		// yet, at their dearest class in this window, storage and requests.
+		uploads := "uploads in flight that other gates let through, reserved until their records count them"
+		if p.ReservedUploads == 1 {
+			uploads = "upload in flight that another gate let through, reserved until its record counts it"
+		}
+		fmt.Fprintf(&b, "\n  %d %s: %s", p.ReservedUploads, uploads, money(p.Reserved))
+		if p.ReservedHigh > 0 {
+			fmt.Fprintf(&b, "\n    %d of them counted high: in a storage class this cargoship doesn't price, or without its prices, "+
+				"at the highest storage price and the longest minimum storage duration it knows", p.ReservedHigh)
+		}
+		for _, r := range p.ReservedLeft {
+			fmt.Fprintf(&b, "\n    %s", leftReservationText(r))
+		}
+	}
 
 	if without := p.WithoutUpload(); without.NetCost > e.MaxBudget {
 		by := "by the window's end (" + p.Window.Last().Format(time.DateOnly) + ")"
@@ -401,6 +453,9 @@ func (e *BudgetExceededError) projectionText() string {
 			remedy = "delete data past its minimum storage duration, wait for the next window, from " + p.Window.End.Format(time.DateOnly) + ", or " + raise
 		}
 		fmt.Fprintf(&b, "\nexisting data alone reaches %s %s, so every upload is refused, however small: %s", money(without), by, remedy)
+	} else if held := without.Plus(p.Reserved); p.ReservedUploads > 0 && held.NetCost > e.MaxBudget {
+		fmt.Fprintf(&b, "\nexisting data and the uploads in flight reach %s, so every upload is refused until one of them ends and its record counts "+
+			"what it stored, or its reservation expires; retry then", money(held))
 	}
 	if e.Unsupported != "" {
 		fmt.Fprintf(&b, "\nits stored period isn't one this cargoship supports: %s", e.Unsupported)
@@ -415,4 +470,104 @@ func (e *BudgetExceededError) projectionText() string {
 			"To count a window instead (monthly, quarterly, yearly, or fixed with --start and --end):\n  %s", since, budgetSetCommand(e.ProjectID, "--period monthly"))
 	}
 	return b.String()
+}
+
+// leftReservationText is what a refusal says of r, a reservation whose run
+// left it (#2880 review), or stopped renewing it (StoppedReservationText,
+// round 15): whose it is, when it expires, and the ways on. Its upload and
+// host are another writer's, from the shared store, so each is shown as
+// one line of a terminal can show it (termsafe.Line).
+func leftReservationText(r GateReservation) string {
+	if r.Stopped {
+		return StoppedReservationText(r)
+	}
+	who := "a run"
+	if r.Host != "" {
+		who += " on " + termsafe.Line(r.Host)
+	}
+	left, until := r.Left.UTC().Format("2006-01-02 15:04 UTC"), r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC")
+	switch {
+	case r.UploadID == "":
+		return fmt.Sprintf("reservation %s was left at %s by %s that stored data no record counts, and is held until %s: "+
+			"once that data is deleted or counted, `%s` removes it", termsafe.Line(r.ID), left, who, until, ReleaseCommand(r.ID))
+	case !r.Completed.IsZero():
+		return fmt.Sprintf("upload %s was completed at %s by %s, but its cost record failed, so no record counts it, and it is held "+
+			"until %s: `%s` records it, and then `%s` removes the reservation", termsafe.Line(r.UploadID),
+			r.Completed.UTC().Format("2006-01-02 15:04 UTC"), who, until, ReconcileCommand(r.Project, r.Location), ReleaseCommand(r.UploadID))
+	case r.Series:
+		return fmt.Sprintf("upload %s, a ghostship cycle that failed, was left at %s by %s, and is held until %s: what it stored is "+
+			"still in S3, an upload of its own that no record counts and the writer can't delete, so the writer's later cycles "+
+			"keep it counted; once its data is deleted, `%s` removes it", termsafe.Line(r.UploadID), left, who, until,
+			ReleaseCommand(r.UploadID))
+	case r.Refused:
+		// #2880 review, round 4: its resume state is marked refused, or gone.
+		return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: a check "+
+			"refused its version, so no resume may complete it; once what it stored is deleted (`%s`), `%s` removes it",
+			termsafe.Line(r.UploadID), left, who, until, DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.UploadID))
+	case r.StateRemoved:
+		// #2880 review, round 6: its failure's cleanup removed its resume
+		// state, and a PUT its run sent may be stored after the cleanup.
+		return fmt.Sprintf("upload %s was left at %s by %s that failed and may have stored data no record counts, and is held "+
+			"until %s: its cleanup removed its resume state, so no resume can finish it. `%s` lists what S3 still holds of it; "+
+			"delete that if it isn't wanted (`%s`), and once nothing is stored, `%s` removes the reservation",
+			termsafe.Line(r.UploadID), left, who, until, CheckUploadCommand(r.Location, r.UploadID),
+			DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.UploadID))
+	case r.NoResume:
+		return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: its source "+
+			"is gone, so it can't be resumed; once what it stored is deleted (`%s`), `%s` removes it", termsafe.Line(r.UploadID),
+			left, who, until, DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.UploadID))
+	}
+	return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: "+
+		"resuming it (`cargoship resume %s` there) records it and replaces the reservation; "+
+		"once its data is deleted instead, `%s` removes it",
+		termsafe.Line(r.UploadID), left, who, until, termsafe.Line(shellarg.Quote(r.UploadID)), ReleaseCommand(r.UploadID))
+}
+
+// StoppedReservationText is what a refusal, and `budget status`, say of r,
+// a reservation whose run stopped renewing it, holding data that run
+// stored that no record counts (GateReservation.Stopped, #2880 review,
+// round 15): whose it is, when it expired, until when it is counted, and
+// the ways on, as for a left one (leftReservationText). Its upload and
+// host are another writer's, from the shared store, so each is shown as
+// one line of a terminal can show it (termsafe.Line).
+func StoppedReservationText(r GateReservation) string {
+	name, on := "reservation "+termsafe.Line(r.ID), ""
+	if r.UploadID != "" {
+		name = "upload " + termsafe.Line(r.UploadID) + "'s reservation"
+	}
+	if r.Host != "" {
+		on = " on " + termsafe.Line(r.Host)
+	}
+	release := ReleaseCommand(cmp.Or(r.UploadID, r.ID))
+	text := fmt.Sprintf("%s, made by a run%s that stored data no record counts, was last renewed until %s: the run "+
+		"stopped renewing it, as one that died or couldn't write to the budget store does, without leaving it. It is "+
+		"counted, as a left reservation is, until %s: ", name, on, r.Expires.UTC().Format("2006-01-02 15:04 UTC"),
+		r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC"))
+	switch {
+	case r.UploadID == "":
+		return text + fmt.Sprintf("once that data is deleted or counted, `%s` removes it", release)
+	case !r.Completed.IsZero():
+		return text + fmt.Sprintf("its upload was completed at %s, but its cost record failed: `%s` records it, and then `%s` "+
+			"removes the reservation", r.Completed.UTC().Format("2006-01-02 15:04 UTC"), ReconcileCommand(r.Project, r.Location), release)
+	case r.Series:
+		return text + fmt.Sprintf("it is a ghostship cycle's, and what it stored is still in S3, an upload of its own that no "+
+			"record counts and the writer can't delete, so the writer's later cycles keep it counted; once its data is "+
+			"deleted, `%s` removes it", release)
+	case r.Refused:
+		return text + fmt.Sprintf("a check refused its version, so no resume may complete it; once what it stored is deleted "+
+			"(`%s`), `%s` removes it", DeleteUploadCommand(r.Location, r.UploadID), release)
+	case r.StateRemoved:
+		return text + fmt.Sprintf("its failure's cleanup removed its resume state, so no resume can finish it: `%s` lists what "+
+			"S3 still holds of it; delete that if it isn't wanted (`%s`), and once nothing is stored, `%s` removes the "+
+			"reservation", CheckUploadCommand(r.Location, r.UploadID), DeleteUploadCommand(r.Location, r.UploadID), release)
+	case r.NoResume:
+		return text + fmt.Sprintf("its source is gone, so it can't be resumed; once what it stored is deleted (`%s`), `%s` "+
+			"removes it", DeleteUploadCommand(r.Location, r.UploadID), release)
+	}
+	there := ""
+	if r.Host != "" {
+		there = " there"
+	}
+	return text + fmt.Sprintf("once that run is gone, resuming the upload (`cargoship resume %s`%s) records it and replaces "+
+		"the reservation; once its data is deleted instead, `%s` removes it", termsafe.Line(shellarg.Quote(r.UploadID)), there, release)
 }

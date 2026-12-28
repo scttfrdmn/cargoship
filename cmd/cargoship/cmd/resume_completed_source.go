@@ -190,8 +190,11 @@ func settleCompleted(ctx context.Context, out, warn io.Writer, store syncManifes
 // run's manager, nil to load one; a run's is read again first (#1951
 // review). Best-effort, as every record is: a failure is a warning on warn,
 // and so is a state that can't be read.
+//
+// #2880 review, round 5: it reports whether a record counts the upload
+// once it returns: the ledger's entry of it, or the record it made.
 func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager, id string,
-	stored func() (*manifest.Manifest, error), c completedCost) {
+	stored func() (*manifest.Manifest, error), c completedCost) bool {
 	state, err := resume.LoadState(id)
 	switch {
 	case err == nil:
@@ -204,24 +207,24 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 			c.projectID, c.tags = s.ProjectID, maps.Clone(s.Tags)
 		}
 	case !resume.StateExists(id):
-		return // none on this machine: another host's to record
+		return false // none on this machine: another host's to record
 	case c.projectID != "" || budgetStoreExists():
 		// #1951 review: it returned with no word, as for no state.
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: upload %s is stored, and may be recorded nowhere, but its "+
 			"local resume state, which records the class and project it was stored with, can't be read: %v. If nothing "+
 			"recorded it, `cargoship budget reconcile %s --location %s --adopt --apply` records it\n",
 			id, err, shellArg(reconcileProject(c.projectID)), shellArg(c.location))
-		return
+		return false
 	default:
-		return
+		return false
 	}
 	if c.projectID == "" && !budgetStoreExists() {
-		return
+		return false
 	}
 	if mgr == nil {
 		if mgr, err = loadCostManager(ctx); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
-			return
+			return false
 		}
 	} else if err := mgr.Reload(); err != nil {
 		// #1951 review: a ghostship agent keeps one manager for every cycle
@@ -231,19 +234,17 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 		// the next cycle recorded it again.
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: upload %s is stored, and may be recorded nowhere, but the "+
 			"budget store can't be read again to tell: %v\n", id, err)
-		return
+		return false
 	}
-	for _, en := range mgr.AccrualLedger().Entries {
-		if en.UploadID == id {
-			return
-		}
+	if ledgerHasUpload(mgr, id) {
+		return true
 	}
 	m, err := stored()
 	if err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: nothing recorded the cost of upload %s, which is stored, and "+
 			"its final manifest can't be read to record it: %v. `cargoship budget reconcile %s --location %s --adopt "+
 			"--apply` records it\n", id, err, shellArg(reconcileProject(c.projectID)), shellArg(c.location))
-		return
+		return false
 	}
 	c.uploadID, c.usage = id, nil
 	if state.StorageClass != "" {
@@ -262,7 +263,34 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 		c.resumed = &resumedRun{since: state.StartTime, state: state, whole: true}
 	}
 	c.location = foundLocation(c.location, m)
-	recordCompletedCost(ctx, warn, mgr, c)
+	return recordCompletedCost(ctx, warn, mgr, c) == costRecorded
+}
+
+// ledgerHasUpload reports whether mgr's budget ledger, as it last read it,
+// has an entry of upload id.
+func ledgerHasUpload(mgr *cost.Manager, id string) bool {
+	for _, en := range mgr.AccrualLedger().Entries {
+		if en.UploadID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ledgerRecords reports whether the budget ledger mgr reads, read again,
+// has an entry of upload id, which another run completed, and recorded, as
+// this one ran (#2880 review, round 5). A ledger that can't be read again
+// is warned of on warn, and counts nothing. A nil mgr counts nothing.
+func ledgerRecords(warn io.Writer, mgr *cost.Manager, id string) bool {
+	if mgr == nil {
+		return false
+	}
+	if err := mgr.Reload(); err != nil {
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: whether a record counts upload %s can't be told, as the budget "+
+			"store can't be read again: %v\n", id, err)
+		return false
+	}
+	return ledgerHasUpload(mgr, id)
 }
 
 // foundLocation is location, where a run found upload m stored, as the

@@ -156,6 +156,10 @@ func NewPipelineTransporter(config TransporterConfig) (s3transport.BasicTranspor
 	if config.S3Client == nil {
 		return nil, fmt.Errorf("S3Client is required")
 	}
+	// #2880 review, round 7: the transporter's writes report how S3
+	// answered each attempt, to the uploader's writeAnswers on their
+	// context (withWriteAnswers).
+	config.S3Client = answeringClient(config.S3Client)
 
 	// Set default logger if not provided
 	logger := config.Logger

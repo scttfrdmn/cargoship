@@ -47,7 +47,8 @@ const (
 // The BudgetStore interface stays whole-document (Load returns the full
 // LedgerState); the per-object layout and CAS live entirely inside this type.
 // The opaque Token carries a serialized map of per-object ETags (s3Token). A
-// conditional write that fails with 412 is reported as ErrBudgetStoreConflict;
+// conditional write that fails with 412, or with 409 ConditionalRequestConflict
+// (isWriteConflict), is reported as ErrBudgetStoreConflict;
 // the caller re-loads and re-applies its own changes (saveMerged, #1031), so
 // this type never merges on its own.
 type s3Store struct {
@@ -603,7 +604,7 @@ func (s *s3Store) loadOnce() (storeRead, error) {
 // Save splits the whole LedgerState into per-object docs and writes each one
 // that changed with a conditional PUT (CAS) against the ETag in token. state is
 // the complete document: a nil GlobalBudget or AlertConfig is written as unset.
-// A 412 on any object returns ErrBudgetStoreConflict; objects already written
+// A 412 or a 409 (isWriteConflict) on any object returns ErrBudgetStoreConflict; objects already written
 // in this call stay written, which is safe because the caller re-loads and
 // re-applies the same change set (saveMerged), and the re-load reads once
 // (reread).
@@ -683,7 +684,8 @@ func (s *s3Store) saveObject(key, knownETag string, doc any) error {
 
 // putConditional writes data to key only if the object is still at knownETag
 // (If-Match), or still absent when knownETag is empty (If-None-Match: *). A 412
-// PreconditionFailed is returned wrapping ErrBudgetStoreConflict.
+// PreconditionFailed, or a 409 ConditionalRequestConflict (isWriteConflict),
+// is returned wrapping ErrBudgetStoreConflict.
 func (s *s3Store) putConditional(key string, data []byte, knownETag string) error {
 	in := &s3.PutObjectInput{
 		Bucket: aws.String(s.bucket),
@@ -696,7 +698,7 @@ func (s *s3Store) putConditional(key string, data []byte, knownETag string) erro
 		in.IfMatch = aws.String(knownETag) // update: fail if changed under us
 	}
 	if _, err := s.client.PutObject(s.ctx, in); err != nil {
-		if isPreconditionFailed(err) {
+		if isWriteConflict(err) {
 			return fmt.Errorf("conditional put %s: %w (%w)", key, ErrBudgetStoreConflict, err)
 		}
 		return fmt.Errorf("conditional put %s: %w", key, err)
@@ -839,12 +841,32 @@ func hasKey(list []string, want string) bool {
 	return false
 }
 
-// isPreconditionFailed reports whether err is an S3 412 PreconditionFailed. This
-// status is NOT a modeled SDK error type, so detect it via the generic smithy
-// APIError code.
-func isPreconditionFailed(err error) bool {
+// isWriteConflict reports whether err is S3 refusing a conditional write
+// because another write got there first: 412 PreconditionFailed, the object
+// isn't at the ETag the write names (or exists, for If-None-Match: *), or
+// 409 ConditionalRequestConflict, another conditional write to the key is
+// in progress (#2880 review, round 9), which S3 answers a racing one with.
+// Either way the writer reads the object again and retries, as
+// pkg/manifest's conditional writes do. Neither is a modeled SDK error type,
+// so it is detected by the generic smithy APIError code.
+func isWriteConflict(err error) bool {
 	var apiErr smithy.APIError
-	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "PreconditionFailed"
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.ErrorCode() {
+	case "PreconditionFailed", "ConditionalRequestConflict":
+		return true
+	}
+	return false
+}
+
+// isRequestConflict reports whether err is S3's 409
+// ConditionalRequestConflict: another conditional write to the key is in
+// progress, so the object may not exist yet (isWriteConflict).
+func isRequestConflict(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "ConditionalRequestConflict"
 }
 
 // isNotFound reports whether err is a NoSuchKey (modeled) or a generic 404.

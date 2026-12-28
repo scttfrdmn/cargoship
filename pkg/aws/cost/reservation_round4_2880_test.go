@@ -1,0 +1,54 @@
+package cost
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// #2880 review, round 4: a run whose version a check refused left its
+// reservation with a resume as the way on, though its local resume state
+// was marked refused, or removed, so the resume refused too.
+
+func TestBudgetHold_ARefusedRunsReservationNamesNoResume(t *testing.T) {
+	store := reservedLifetimeBudget(t, 10)
+	clock := &pinnedClock{at: time.Now().UTC().Truncate(time.Second)}
+	ms := clockedManagers(t, store, clock, 2)
+	h, err := ms[0].ReserveWindowBudgets("p", "", bigLoad)
+	require.NoError(t, err)
+	storing(t, h, "up-1")
+	h.Refused("s3://b/p")
+	assert.True(t, h.VersionRefused())
+	assert.False(t, h.Resumable())
+	assert.Equal(t, "s3://b/p", h.Location())
+	left, err := h.End()
+	require.NoError(t, err)
+	require.True(t, left, "what it stored no record counts")
+	rs := storedReservations(t, store)
+	require.Len(t, rs, 1)
+	assert.True(t, rs[0].Refused && rs[0].NoResume, "written with its end")
+	text := leftReservationText(gateReservationOf(rs[0]))
+	assert.Contains(t, text, "a check refused its version, so no resume may complete it; once what it stored is deleted "+
+		"(`cargoship delete s3://b/p/uploads/up-1`), `cargoship budget release up-1` removes it")
+	assert.NotContains(t, text, "cargoship resume")
+
+	// A resume of it, refused again before it writes anything, replaces it,
+	// and its reservation is left refused too.
+	clock.add(time.Hour)
+	resumed, err := ms[1].ReserveWindowBudgets("p", "up-1", bigLoad)
+	require.NoError(t, err, "the resume replaces it")
+	assert.True(t, resumed.VersionRefused(), "the resume's hold is the refused run's")
+	assert.Equal(t, "s3://b/p", resumed.Location())
+	left, err = resumed.End()
+	require.NoError(t, err)
+	assert.True(t, left)
+	rs = storedReservations(t, store)
+	require.Len(t, rs, 1)
+	assert.True(t, rs[0].Refused, "still refused")
+
+	var nilHold *BudgetHold
+	nilHold.Refused("s3://b/p")
+	assert.False(t, nilHold.VersionRefused())
+}

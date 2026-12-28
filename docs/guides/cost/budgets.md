@@ -401,7 +401,9 @@ would be over the budget. The projected total is the sum of:
 - **accrued so far**: what the [accrual ledger](#the-accrual-ledger) accrued
   in the window up to now: storage, requests and early deletions;
 - **existing data**: the data stored now, kept to the window's end;
-- **this upload**: kept to the window's end, with **its requests**.
+- **this upload**: kept to the window's end, with **its requests**;
+- **uploads in flight**: since v0.56.0, what other gates let through that
+  their records don't count yet ([below](#uploads-in-flight)).
 
 A lifetime window has no end, so it keeps the data stored now, and the upload,
 a month ahead or to the end of its storage class's minimum storage duration,
@@ -432,6 +434,220 @@ for a monthly, quarterly or yearly window, the next window starts. A lifetime
 budget's refusal also says what it counts, and how to give it a window
 instead. A fixed window that has ended counts no upload, so each one is
 refused, naming the two ways on: a new window, or `--period lifetime`.
+
+#### Uploads in flight
+
+Since v0.56.0 a cost budget is a cap across every machine and process that
+shares the budget store, not a check that each one makes on its own
+([#2880](https://github.com/scttfrdmn/cargoship/issues/2880)). Before, an
+upload counted only what had been recorded, so two uploads that were checked
+before either one recorded, or two fleet writers' cycles, could each fit the
+budget and together go over it. Now a gate that lets an upload through
+reserves what it projected, and every later gate counts the reservations
+the other gates hold, in each budget they fall in: a project's budget counts
+its project's uploads, and the global budget everyone's. A refusal gives
+them as one more term:
+
+```
+  1 upload in flight that another gate let through, reserved until its record counts it: 1278.63 USD
+```
+
+When the data stored and the uploads in flight reach the budget on their
+own, the refusal says to retry once one of them ends and its record counts
+what it stored, or its reservation expires.
+
+- **The record replaces it.** The upload records what it stored, then
+  removes its reservation, as the command (or the `ghostship run` cycle)
+  returns. So does a run that stops or fails before it stores anything
+  (nothing to upload, a stage that didn't start, a signal before its first
+  chunk), one whose failure's cleanup confirmed the delete of everything
+  it stored, its partial manifest included, and a refused run that deleted
+  what it stored. A cleanup, or a refused run's delete, counts as that
+  only when S3 answered each attempt of each PUT the run sent: as stored,
+  or with an error, which says it stored nothing, as an `AccessDenied`
+  does. A PUT that never went out stored nothing either: one whose
+  credentials couldn't be had (an expired SSO session), one whose
+  connection was never made (a refused dial, a name that didn't resolve),
+  and one the run never sent (a file that grew past what one PUT can
+  write). So a run whose every PUT S3 denied, as under a policy without
+  `s3:PutObject`, or that sent none, releases its reservation, and a chunk
+  whose every file the run left out (each vanished or changed while it was
+  read) counts as nothing stored. A PUT whose answer was lost, that timed
+  out, or that S3 answered with a 5xx, may be stored after the listing and
+  the delete, and so may one S3 refused, or stored, only on a retry after
+  an attempt whose answer was lost; its run leaves the reservation, a
+  refused run that recorded what a listing found of it too. That holds for
+  a run that, as far as it knows, stored nothing, as when its only PUT went
+  unanswered: S3 may have stored it, so the run leaves the reservation,
+  erring high. A record that fails is tried once more first.
+- **A run that stored data no record counts leaves it.** When a signal
+  stops a run after it stored data, or sent a PUT that S3 may have stored
+  (its answer lost, a timeout, a 5xx), or the run fails, or its record does
+  (or is skipped), what it
+  stored may be counted by no record, so its reservation stays, erring
+  high. The command says so on stderr, and every
+  refusal that counts it names it, with the ways on:
+
+  ```
+      upload 20261227-0761351203073b89 was left at 2026-12-27 14:02 UTC by a run on host-a that stored data no record counts, and is held until 2027-01-03 14:02 UTC: resuming it (`cargoship resume 20261227-0761351203073b89` there) records it and replaces the reservation; once its data is deleted instead, `cargoship budget release 20261227-0761351203073b89` removes it
+  ```
+
+  It is no longer renewed, and lasts 7 days, the time cargoship offers to
+  resume an interrupted upload for. Once it expires, the gate that drops
+  it warns that what that run stored, if it is still in S3, is counted by
+  no record. It is priced from when its run stored the data, not from the
+  gate that counts it, so the storage it accrues while it waits counts in
+  the window. The run marks its reservation as holding stored data as soon
+  as it returns, before the command ends, so a reservation whose end then
+  fails isn't taken for one that stored nothing.
+
+  The way on depends on how the run ended:
+
+  - **A completed upload whose record failed** (twice) has nothing to
+    resume. `cargoship budget reconcile PROJECT --location
+    s3://bucket/prefix --adopt --apply` records it, and then `budget
+    release` removes the reservation; the warning and the refusals give
+    both commands.
+  - **A resume that finds its upload already completed**, by another run
+    or on another host, has nothing to resume either. Its reservation
+    goes once a record counts the upload, as the run that completed it
+    records it. If none does yet, and it counts data the upload's earlier
+    runs stored, it is left as a completed upload's, with the same two
+    commands; one that counts none is released, since the run that
+    completed the upload counts what it stored.
+  - **A failed run that wasn't a resume** has its failure's cleanup
+    delete what it stored, its partial manifest included, and remove its
+    local resume state, so `cargoship resume ID` has nothing to finish it
+    from. Its reservation stays when S3 may still hold some of it: a
+    delete wasn't confirmed, or a PUT the run sent was never answered and
+    may be stored after the cleanup. First see what S3 holds of it:
+    `cargoship delete s3://bucket/prefix/uploads/ID --dry-run` lists it,
+    or says nothing is stored under the ID, with no manifest to go by
+    (`cargoship list` needs one). Delete that if it isn't wanted
+    (`cargoship delete s3://bucket/prefix/uploads/ID`), and once nothing
+    is stored, `budget release` it. Running the same command again stores
+    it afresh, as a new upload. The warning and the refusals give the
+    three commands, and `budget status --json` marks it
+    `"state_removed": true`.
+  - **A `migrate` without `--keep-temp`** removes the extracted files it
+    uploads from, so its upload can't be resumed: delete what it stored
+    (`cargoship delete s3://bucket/prefix/uploads/ID`), then `budget
+    release` it. Running the same migration again stores the archive
+    afresh, as a new upload. With `--keep-temp`, `cargoship resume ID`
+    finishes it from the kept files.
+  - **A run whose version a check refused** (the version it builds on
+    changed while it ran, or another upload took its version number)
+    deletes what it stored. When that delete fails, as under a policy
+    without `s3:DeleteObject`, the budget records what is left; when it
+    can't list or record that either, the reservation is left. The
+    upload's local resume state is marked refused, or removed, so no
+    resume completes it: delete what it stored (`cargoship delete
+    s3://bucket/prefix/uploads/ID`), then `budget release` it. Running the
+    upload or sync again stores a new version, on the dataset as it is
+    now.
+  - **A failed `ghostship run` cycle** leaves one too. The writer can't
+    delete what the cycle stored, so it stays in S3, billed, an upload of
+    its own; the writer's next cycle of the same watch path stores that
+    change set again as a new upload. Each later cycle's gate counts the
+    failed cycle's reservation and extends it to 7 days from then, so the
+    budget counts those objects for as long as the writer runs. Failed
+    cycles add up: a refusal names each one by its upload ID, as objects
+    still in S3. Once they're deleted, `budget release ID` removes each.
+    The failed cycle's error, which the agent logs, says its reservation
+    stays and gives that command.
+- **It expires.** A reservation lasts 15 minutes, and the upload renews it
+  every 5 minutes while it runs, so a long upload keeps it. One whose
+  process ended without ending it, such as one killed with `SIGKILL`, stops
+  being counted once it expires, unless it holds data stored that no
+  record counts: a resume's, which counts what the upload's earlier runs
+  stored, one that replaced a left reservation and took in its data, or
+  one whose run marked it as holding stored data. That one is kept, and
+  counted, for 7 days from its last renewal, as long as a left one is, so
+  a run that dies doesn't drop what an earlier run stored.
+  `budget status` and the refusals say its run stopped renewing it, with
+  the same ways on as a left one's, and `budget release ID` removes it.
+  Once a record counts that data, or a listing finds none of it left, the
+  run writes its reservation at once as holding none, so should the run
+  then die, or its release fail, the reservation lapses at its expiry,
+  not 7 days on. Should that write fail too, a failed release says how
+  long other gates may still count the reservation, and gives the
+  `budget release ID` command that removes it. A
+  renewal that fails is logged as a warning, with the expiry the store
+  still holds and how long it is counted; the reservation then lapses, or
+  is kept, and a later renewal puts it back. A run that can't write the
+  7-day reservation it leaves says so, with the time the store counts it
+  until: at most 15 minutes on, or, once the store has it marked as
+  holding stored data, 7 days from its last write.
+- **A resume doesn't count itself.** A run's reservation names its upload
+  once the upload has an id, and a resume's (`resume`, `upload --resume`,
+  `create upload --resume`) names the upload it resumes. So a resume of an
+  upload whose run left its reservation replaces that run's reservation
+  instead of counting it with its own. One a run still holds, as a run of
+  the same upload on another host does, is counted until it expires: that
+  run may be storing still. So a resume within 15 minutes of a run that
+  died (`SIGKILL`, a crash) counts both until the dead run's expires,
+  which errs high, and only until then: once it has, the resume's next
+  renewal replaces it, within 5 minutes, and counts what it held. A
+  resume after that replaces it at its gate, as it does a left one. A
+  `migrate`'s reservation names the upload the migrator stores its cargo
+  under, so a `cargoship resume` of it from the files `--keep-temp` kept replaces it,
+  and a gate the migrator runs again releases the one before it unless
+  that one stored data. `create upload`
+  with several source directories reserves each directory's upload on its
+  own, so each one's record releases only its own.
+- **Where they're kept.** An S3 store keeps them in
+  `prefix/accrual/v1/reservations.json`, beside the accrual ledger, which the
+  `accrual/*` permissions the ledger needs already cover, with the
+  `s3:ListBucket` the store needs: without it, S3 answers the read of an
+  object that doesn't exist yet with `403`, not `404`. A gate whose read
+  S3 denies creates the file, if it doesn't exist, with a conditional PUT,
+  and refuses, naming `s3:ListBucket` with the rest, when it can't;
+  `budget status` only reads it, and creates nothing. A local store keeps them in
+  `budgets.reservations.json` beside `budgets.json`. Each write is a
+  compare-and-swap, so two gates that reserve at once don't overwrite each
+  other: the one that writes second checks again with the first's counted.
+  A newer cargoship's file is refused, as a newer ledger is.
+- **Each reservation is judged on its own.** An expired one isn't counted,
+  whatever it holds, and the next write drops it, unless it is kept for
+  data stored that no record counts, as above, until that has passed too:
+  the gate that drops it then says so. One that a later release
+  wrote in a storage class this cargoship doesn't price is counted high, at
+  the highest storage price and the longest minimum storage duration it
+  knows, and the gate says so. Only a reservation that is still counted and
+  can't be counted at all (a negative size, a price that isn't a number)
+  refuses, as `corrupt`, naming it; `cargoship budget release ID`, with
+  the reservation's own ID, which the refusal names, removes it, and
+  `cargoship budget release --unreadable` removes every such
+  reservation, including one that names no id, which the refusal says. One
+  with no expiry this cargoship can read is taken as expired, and the gate
+  says so. A file that can't be read at all can be deleted once no
+  budget-checked upload is running against the store; the uploads whose
+  runs left reservations in it are then counted by no record until they
+  are resumed.
+- **`budget status` lists them.** A cost budget's status lists the
+  reservations it counts: each upload in flight, with its host and when
+  its renewal ends, each left one, with when it was left, when it
+  expires and the way on, and each one whose run stopped renewing it with
+  data stored, with when it was last renewed, until when it is counted,
+  and the way on. `--json` gives them as `reservations`, a stopped one
+  marked `"stopped": true` with its `"keep"`.
+- **`budget release` keeps a running upload's.** Given an upload's ID, it
+  removes the reservations its runs left, but not one a run still holds,
+  as a running resume's is, which counts what the upload stored. It says
+  so on stderr, with that reservation's own ID, and exits 1 if it removed
+  nothing. Giving that ID removes it all the same; other gates then leave
+  the upload out until its next renewal puts it back, within 5 minutes.
+  One whose run stopped renewing it without leaving it, as a killed run
+  does, is no longer held once it expires, and the upload's ID removes it.
+- **Machines that aren't updated.** No cargoship before v0.56.0 reads or
+  writes this file, so it neither drops the reservations nor refuses on
+  them, and its uploads keep working. It doesn't reserve its own uploads,
+  though, or count the others', so the cap holds only once every machine
+  that shares the store is on v0.56.0 or later.
+- **Only a cost budget.** A volume quota is still checked by each upload on
+  the records alone.
+- **No cost budget, no reservation.** A command whose upload no cost budget
+  applies to writes nothing to the file.
 
 Where the projection errs:
 
@@ -470,7 +686,10 @@ the upload is refused, with exit `1`, and the error names why:
 
 - **Denied**: the credentials may not read the store's `accrual/` objects. The
   error names the object, the permission, and the `accrual/*` resource the
-  policy needs ([The accrual ledger](#the-accrual-ledger)).
+  policy needs ([The accrual ledger](#the-accrual-ledger)), and
+  `s3:ListBucket` on the bucket: S3 answers the read of one of them that
+  doesn't exist yet, such as a shard with no project in it, with `403` to
+  credentials without it.
 - **Newer**: a newer cargoship wrote the ledger. Upgrade to read it. v0.52.0
   through v0.53.0 say so of a ledger to which v0.54.0 wrote a resumed
   upload's entry, or the small objects of a `STANDARD_IA`, `ONEZONE_IA` or
@@ -696,7 +915,8 @@ it removed, and the spend it recorded), merged onto the latest copy of the store
 with a compare-and-swap write, so one process never reverts or deletes another's
 budgets or spend. Two overlapping `budget set` runs on one budget, such as
 `--cost 200` and `--volume 50`, both apply; if both set the same limit, the later
-save wins.
+save wins. Since v0.56.0 uploads that run at once count each other against a
+cost budget too, before either records ([uploads in flight](#uploads-in-flight)).
 
 The store keeps the latest 10,000 spend records. When a save goes over that,
 the oldest records are folded into a carried-forward total for their project

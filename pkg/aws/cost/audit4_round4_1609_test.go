@@ -59,7 +59,7 @@ type moveAfterConflictS3 struct {
 
 func (m *moveAfterConflictS3) PutObject(ctx context.Context, in *s3.PutObjectInput, opts ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
 	out, err := m.fakeS3.PutObject(ctx, in, opts...)
-	if isPreconditionFailed(err) {
+	if isWriteConflict(err) {
 		m.hideNext = true
 	}
 	return out, err

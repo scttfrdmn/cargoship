@@ -77,6 +77,12 @@ func TestCleanupOnFailure_DirectUploadDeletesItsObjects(t *testing.T) {
 	require.False(t, r.Success)
 	require.Positive(t, deny.denied.Load(), "the sixth file's PUT must have been refused")
 	assert.Empty(t, f.keys(t, prefix), "a failed direct upload must leave nothing under uploads/%s/", uploadID)
+	// #2880 review, round 7: S3 refused the sixth file's PUT, with a 403 to
+	// each attempt, so it stored nothing of it, and the cleanup confirmed
+	// the delete of the rest: S3 holds nothing of the run.
+	assert.True(t, r.Cleaned, "a PUT S3 refused stored nothing")
+	assert.False(t, r.SentUnanswered, "the refused PUT was answered: refused")
+	assert.True(t, r.ResumeStateRemoved, "a fresh run's cleanup removes its resume state")
 }
 
 // interruptDirectAfter runs a direct upload of src under base until it has
@@ -167,6 +173,7 @@ func TestCleanupOnFailure_ResumedDirectUploadKeepsRecordedFiles(t *testing.T) {
 
 	pm, err := manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, prefix, uploadID)
 	require.NoError(t, err, "a failed resume must keep the partial manifest")
+	assert.False(t, r.ResumeStateRemoved, "and its resume state: a resume can finish it (#2880 review, round 6)")
 	recorded := storedDirectFiles(pm)
 	assert.Len(t, recorded, files-1, "every file but the refused one is recorded")
 	for path, key := range first {
