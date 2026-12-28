@@ -54,6 +54,8 @@ func NewDeleteCmd() *cobra.Command {
 		trustKeys      manifestKeys
 		// allowOutside is --allow-outside-objects (#2653).
 		allowOutside bool
+		// allowNested is --allow-nested-uploads (#2877).
+		allowNested bool
 	)
 
 	cmd := &cobra.Command{
@@ -189,6 +191,32 @@ upload's names it, delete leaves it in place, lists it as Not deleted, and
 deletes the rest. One no other manifest names refuses the delete, and
 --allow-outside-objects leaves it in place. These checks run again just
 before deleting.
+
+It refuses too (exit 1, in a dry run too, and deletes nothing) when an
+object it would delete, or a multipart upload it would abort, is in an
+upload root nested in its own, uploads/<id>/ below its uploads/<id>/ (or
+below its root under /PREFIX/, for one held rooted), or beside one: under
+the prefix the upload there was stored under, where a direct upload before
+v0.31.0 stored its files, unless that prefix is this upload's own root.
+Such a root is marked by what CargoShip writes in
+an upload's root: an object directly in it whose name starts with
+"manifest." (a manifest, gzipped, encrypted or partial, or a backup), a
+chunk under one of its shard- directories, or a multipart upload. Another
+upload may be stored there, as one whose prefix is inside this upload's
+root is, and a release before v0.56.0 deleted it with this one, its
+manifest too (https://github.com/scttfrdmn/cargoship/issues/2877). The
+refusal names each such root, the first 10; cargoship list shows whether
+an upload is stored there. A direct upload of a tree that holds such a file
+itself, as a web site's uploads/x/manifest.json, is refused too: the
+refusal names each such file its manifest names, and says how to tell
+whether this upload wrote it (aws s3api head-object, or CloudTrail).
+--allow-nested-uploads deletes them as v0.55.0 did, and names each such
+root once it is done. The budget entries of an upload stored there close
+with what was deleted only in a budget store here that records them at
+that location; one in another store, such as another machine's, stays open
+until budget reconcile runs with that store. It looks again just before
+deleting, in each such root an object it deletes is in, and at the
+multipart uploads it aborts.
 
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
@@ -751,6 +779,47 @@ Examples:
 			// copies and this listing say (cleanedLeft.stored).
 			inCleaned := withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m)
 			strays := listCleanedLeft(ctx, s3Client, bucket, prefix, uploadID, objectKeys, inCleaned)
+			// #2877: and nothing it deletes, or aborts, is in, or beside, an
+			// upload root nested in its own that holds what CargoShip writes
+			// in an upload's root, in a dry run too, unless
+			// --allow-nested-uploads: another upload may be stored there,
+			// which a release before v0.56.0 deleted with it. What it listed
+			// whole is looked at as listed, the root under the prefix
+			// cleaned too (strays, which it only says and counts); the rest
+			// of its roots that hold what it takes are listed.
+			nested := newNestedUploads(prefix, nil, rooted.sweepRoots(prefix, uploadID), rooted.listed(),
+				cleanedUploadRoots(prefix, uploadID, rooted), mpuRooted, mpus.cleaned)
+			nestedMPURoots := slices.Concat(uploadRoots(prefix, uploadID), mpuRooted, mpus.cleaned)
+			nestedSaw := nestedSeen{
+				objects:        slices.Collect(maps.Keys(listed)),
+				objectRoots:    slices.Concat(uploadRoots(prefix, uploadID), whole),
+				multiparts:     openKeys(open, keptOpen),
+				multipartRoots: nestedMPURoots,
+			}
+			if strays.root != "" && strays.failed == nil {
+				nestedSaw.objects = append(nestedSaw.objects, slices.Collect(maps.Keys(strays.objects))...)
+				nestedSaw.objectRoots = append(nestedSaw.objectRoots, strays.root)
+			}
+			if err := nested.look(ctx, s3Client, bucket, objectKeys, mpuKeys(open.stale), nestedSaw, false); err != nil {
+				if !allowNested {
+					return fmt.Errorf("unable to look for an upload stored inside the roots of upload %s, so nothing was "+
+						"deleted: %w (--%s deletes it without looking)", named, err, allowNestedUploadsFlag)
+				}
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Unable to look for an upload stored inside the roots of upload "+
+					"%s, which --%s deletes with it: %v\n", named, allowNestedUploadsFlag, err)
+			}
+			touched := nested.touching(slices.Concat(objectKeys, mpuKeys(open.stale)))
+			namesOwn := make(map[string]bool, len(keysToDelete))
+			for _, k := range keysToDelete {
+				namesOwn[k] = true
+			}
+			nestedRefusal := func() error {
+				if allowNested {
+					return nil
+				}
+				return touched.refusal(bucket, fmt.Sprintf("refusing to delete upload %s, so nothing was deleted", uploadID),
+					"upload "+uploadID+"'s", func(k string) bool { return namesOwn[k] })
+			}
 
 			// #1891: and the files it takes out of its dataset. Nothing
 			// depends on a version that a later full version replaced, so the
@@ -860,6 +929,9 @@ Examples:
 			printCleanedCopies(termsafe.Stdout(), bucket, copies, dataKeys, printKeptMergedFiles(termsafe.Stdout(), bucket, prefix,
 				printKeptUnderCleanedRoots(termsafe.Stdout(), bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
 				"it", "this upload's")
+			if allowNested {
+				touched.printTaken(termsafe.Stdout(), bucket, "   ") // #2877
+			}
 			if !m.CreatedAt.IsZero() { // an unreadable partial manifest records none (#1714)
 				termsafe.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
 					m.CreatedAt.Format(time.RFC3339),
@@ -915,6 +987,10 @@ Examples:
 					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
+				if err := nestedRefusal(); err != nil { // #2877
+					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					refused = true
+				}
 				if refused {
 					return ErrSilent
 				}
@@ -944,6 +1020,9 @@ Examples:
 				return err
 			}
 			if err := misbalanced.refusal("delete", misbalancedWhy); err != nil { // #1940
+				return err
+			}
+			if err := nestedRefusal(); err != nil { // #2877
 				return err
 			}
 
@@ -1144,6 +1223,23 @@ Examples:
 					return err
 				}
 			}
+			// #2877: and nothing stored its first manifest, chunk or
+			// multipart upload meanwhile in a nested root what it takes is
+			// in, as the multipart uploads it aborts are listed again.
+			if err := nested.look(ctx, s3Client, bucket, objectKeys, mpuKeys(open.stale), nestedSeen{
+				multiparts: openKeys(open, keptOpen), multipartRoots: nestedMPURoots}, true); err != nil {
+				if !allowNested {
+					return fmt.Errorf("unable to re-check for an upload stored inside the roots of upload %s just before "+
+						"the delete, so nothing was deleted: %w (--%s deletes it without looking)", named, err,
+						allowNestedUploadsFlag)
+				}
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Unable to look again for an upload stored inside the roots of "+
+					"upload %s, which --%s deletes with it: %v\n", named, allowNestedUploadsFlag, err)
+			}
+			touched = nested.touching(slices.Concat(objectKeys, mpuKeys(open.stale)))
+			if err := nestedRefusal(); err != nil {
+				return fmt.Errorf("%w (found re-checking just before the delete)", err)
+			}
 
 			// #1616: first the multipart uploads a run left open. One S3
 			// refuses to abort (a role without s3:AbortMultipartUpload)
@@ -1250,6 +1346,9 @@ Examples:
 			printCleanedCopies(termsafe.Stdout(), bucket, copies, nil, printKeptMergedFiles(termsafe.Stdout(), bucket, prefix,
 				printKeptUnderCleanedRoots(termsafe.Stdout(), bucket, cleanedRoots, keptPriors, ownObjects, allCopies), mergedFile),
 				"it", "this upload's")
+			if allowNested {
+				touched.printDeleted(termsafe.Stdout(), bucket, "   ") // #2877
+			}
 
 			if left > 0 {
 				termsafe.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
@@ -1283,6 +1382,7 @@ Examples:
 			"stored it at outside every upload root. Check the manifest is genuine first: a planted "+
 			"one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, "+
 			"nor any object in another upload root, uploads/<id>/, whatever the segment (#2781): those are left in place")
+	cmd.Flags().BoolVar(&allowNested, allowNestedUploadsFlag, false, allowNestedUploadsUsage("the upload", true)) // #2877
 	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
 		"Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed")
 	cmd.Flags().BoolVar(&allowDropping, "allow-dropping-files", false,
@@ -3700,6 +3800,7 @@ type openUploads struct {
 	active    time.Time               // the newest part (else start) of one still receiving parts
 	activeKey string                  // that one's key (#2511 review, N1)
 	now       time.Time               // S3's clock at the listing, else the local one
+	keys      []string                // the key of each one listed, stale or active (#2877)
 }
 
 // s3MultipartAPI is the multipart calls delete makes; *s3.Client satisfies
@@ -3759,6 +3860,7 @@ func listOpenUploadsUnder(ctx context.Context, client s3MultipartAPI, bucket str
 				seen[id] = true
 				mpus = append(mpus, u)
 				under = append(under, root)
+				st.keys = append(st.keys, id[0])
 			}
 		}
 	}
@@ -3785,6 +3887,7 @@ func listOpenUploadsUnder(ctx context.Context, client s3MultipartAPI, bucket str
 // under an upload's rooted roots to those under its own uploads/<id>/.
 func (st *openUploads) add(o openUploads) {
 	st.stale = append(st.stale, o.stale...)
+	st.keys = append(st.keys, o.keys...)
 	if o.active.After(st.active) {
 		st.active, st.activeKey = o.active, o.activeKey
 	}
@@ -3983,6 +4086,13 @@ func (p mpuPlaces) grants(keys []string) string {
 			p.bucket, np)
 	}
 	return g
+}
+
+// openKeys returns the keys of the multipart uploads open lists, and kept's:
+// each one listed, not only the newest that is receiving parts (activeKey),
+// so a nested root that only another one marks is named too (#2877 review).
+func openKeys(open *openUploads, kept []types.MultipartUpload) []string {
+	return slices.Concat(open.keys, mpuKeys(open.stale), mpuKeys(kept))
 }
 
 // mpuKeys returns the keys of the multipart uploads us.

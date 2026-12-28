@@ -1698,6 +1698,10 @@ It reads the partial manifest, since there is no final one, and says so
 (`Will delete interrupted upload`). It deletes everything under the upload's own
 `uploads/<id>/`, the chunks stored after the last save included, and the partial
 manifest last. An object there that another upload's manifest names is kept.
+Since v0.56.0 it refuses when another upload may be stored inside that root,
+unless `--allow-nested-uploads`, as
+[Clean up](/start/cleanup#delete-one-upload) describes
+([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)).
 
 A direct upload that a release from v0.31.0 to v0.51.1 made to a prefix with
 an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), stored its files
