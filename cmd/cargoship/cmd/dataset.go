@@ -372,8 +372,14 @@ Another upload may be stored there, as one whose prefix is inside
 the version's root is, and a version planted or rewritten with PutObject
 alone can name its objects; a release before v0.56.0 deleted them
 (https://github.com/scttfrdmn/cargoship/issues/2935). The refusal names
-each such root, the first 10; cargoship list shows whether an upload is
-stored there. A version of a tree that holds such a file itself, as a web
+each such root, the first 10, with the commands that check what it holds.
+cargoship list reads only a final manifest, so a root it can't read may
+still hold an upload that is still running, or was interrupted; aws s3 ls
+--recursive lists the objects there and when each was written, but no
+multipart upload that hasn't completed, which aws s3api
+list-multipart-uploads lists. If anything is recent, wait before
+--allow-nested-uploads, and check again. A version of
+a tree that holds such a file itself, as a web
 site's uploads/x/manifest.json, is refused too: the refusal names each such
 file a pruned version's manifest names, and says how to tell who wrote it
 (aws s3api head-object, or CloudTrail). --allow-nested-uploads prunes as
