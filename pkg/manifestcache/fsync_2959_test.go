@@ -1,0 +1,105 @@
+package manifestcache
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/fsync"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// fsyncWrites2959 are the store's temp-and-rename writes, each with the path
+// it renames into place.
+func fsyncWrites2959() []struct {
+	name string
+	save func(s *Store) error
+	path func(s *Store) string
+} {
+	k := testKey()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	return []struct {
+		name string
+		save func(s *Store) error
+		path func(s *Store) string
+	}{
+		{"entry", func(s *Store) error { return s.Save(k, testManifest(), "0.56.0") },
+			func(s *Store) string { return filepath.Join(s.Dir(), k.filename()) }},
+		{"pending", func(s *Store) error {
+			sent := manifest.ObjectStamp{Key: "base/writers/w/uploads/v2/manifest.json.gz", Size: 512, ETag: `"0123"`}
+			return s.SavePending(k, Pending{Base: "v1", Sent: sent}, testManifest())
+		}, func(s *Store) string { return s.PendingPath(k) }},
+		{"last scan", func(s *Store) error {
+			return s.SaveLastScan(LastScan{Key: k, Files: 10, At: at, Anchor: 12, AnchorAt: at})
+		}, func(s *Store) string { return s.LastScanPath(k) }},
+		{"rewrites", func(s *Store) error {
+			return s.SaveRewrites(k, []Rewrite{{UploadID: "v1", At: at, Objects: []string{"p/uploads/v1/a"}}})
+		}, func(s *Store) string { return s.RewritesPath(k) }},
+	}
+}
+
+// TestStore_WritesFsyncBeforeAndAfterTheRename pins #2959: each record was
+// renamed into place with no fsync, so after a power loss inside the
+// filesystem's writeback window it could come back zero-length. Load then
+// refused the entry, and a write-only fleet writer uploaded its whole source
+// again as a new dataset. Each write now syncs the temp file, written in
+// full, before the rename, and the directory after it.
+func TestStore_WritesFsyncBeforeAndAfterTheRename(t *testing.T) {
+	for _, w := range fsyncWrites2959() {
+		t.Run(w.name, func(t *testing.T) {
+			s := newTestStore(t)
+			final := w.path(s)
+			var calls []string
+			s.fsync = fsync.Ops{
+				File: func(f *os.File) error {
+					calls = append(calls, "file")
+					fi, err := f.Stat()
+					require.NoError(t, err)
+					assert.Positive(t, fi.Size(), "the temp file is synced after it is written")
+					assert.Equal(t, s.Dir(), filepath.Dir(f.Name()), "the temp file is beside the record")
+					_, err = os.Stat(final)
+					assert.ErrorIs(t, err, os.ErrNotExist, "the temp file is synced before the rename")
+					return f.Sync()
+				},
+				Dir: func(dir string) error {
+					calls = append(calls, "dir "+dir)
+					_, err := os.Stat(final)
+					assert.NoError(t, err, "the directory is synced after the rename")
+					return nil
+				},
+			}
+			require.NoError(t, w.save(s))
+			assert.Equal(t, []string{"file", "dir " + s.Dir()}, calls)
+		})
+	}
+}
+
+// TestStore_AFailedFsyncFailsTheWrite pins #2959's error paths: a temp file
+// that can't be synced isn't renamed into place, nor left behind, and a
+// directory that can't be synced fails the write, so the caller doesn't take
+// the record for one that survives a power loss.
+func TestStore_AFailedFsyncFailsTheWrite(t *testing.T) {
+	boom := errors.New("injected fsync failure")
+	for _, w := range fsyncWrites2959() {
+		t.Run(w.name+": file", func(t *testing.T) {
+			s := newTestStore(t)
+			s.fsync = fsync.Ops{File: func(*os.File) error { return boom }}
+			require.ErrorIs(t, w.save(s), boom)
+			_, err := os.Stat(w.path(s))
+			assert.ErrorIs(t, err, os.ErrNotExist, "a temp file that wasn't synced isn't renamed into place")
+			leftovers, err := filepath.Glob(filepath.Join(s.Dir(), "*.tmp"))
+			require.NoError(t, err)
+			assert.Empty(t, leftovers, "nor left behind")
+		})
+		t.Run(w.name+": dir", func(t *testing.T) {
+			s := newTestStore(t)
+			s.fsync = fsync.Ops{Dir: func(string) error { return boom }}
+			require.ErrorIs(t, w.save(s), boom)
+		})
+	}
+}

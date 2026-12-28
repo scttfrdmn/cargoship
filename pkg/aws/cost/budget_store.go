@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
@@ -320,6 +321,12 @@ func decodeLedgerState(data []byte) (LedgerState, error) {
 // atomicWriteFile writes data to path via a temp file in the same directory
 // followed by a rename, creating the parent dir 0700 and the file 0600.
 func atomicWriteFile(path string, data []byte) error {
+	return atomicWriteFileOps(fsync.Ops{}, path, data)
+}
+
+// atomicWriteFileOps is atomicWriteFile with the fsyncs it makes, so the file
+// survives a power loss whole (#2959); a test replaces them.
+func atomicWriteFileOps(ops fsync.Ops, path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("create budget store dir: %w", err)
 	}
@@ -337,12 +344,19 @@ func atomicWriteFile(path string, data []byte) error {
 		_ = tmp.Close()
 		return fmt.Errorf("chmod temp budget file: %w", err)
 	}
+	if err := ops.SyncFile(tmp); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp budget file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp budget file: %w", err)
 	}
 	// On Windows a reader's open handle refuses the replace for a moment;
 	// replaceFile waits it out instead of dropping the save (#1031).
 	if err := replaceFile(tmpName, path); err != nil {
+		return fmt.Errorf("rename budget store into place: %w", err)
+	}
+	if err := ops.SyncDir(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("rename budget store into place: %w", err)
 	}
 	return nil
