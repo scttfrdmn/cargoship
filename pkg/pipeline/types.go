@@ -403,6 +403,10 @@ type Pipeline struct {
 	uploadedKeys   []string     // All uploaded S3 keys for cleanup on failure
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
 	uploadIDTaken  bool         // #1436: the final manifest's key was taken by another upload; set and read on Run's goroutine
+	// cleanedStored is set when a fresh run's cleanup confirmed every
+	// delete of what it stored (cleanupPartialUpload, Result.Cleaned); set
+	// and read on Run's goroutine.
+	cleanedStored bool
 	// #1440: stored chunks a resume uploaded again, left out of the final
 	// manifest and deleted once it is stored. #1959: and those holding only
 	// files the source no longer has, and the direct files' entries it left
@@ -783,6 +787,13 @@ type Result struct {
 	// holds anything of it (#2627). A run stopped before its first store
 	// holds nothing there; its open multipart uploads are aborted.
 	StoredData bool
+	// Cleaned is set when the run's failure cleanup deleted every object
+	// the run stored, its partial manifest with them, each delete
+	// confirmed: a fresh run's, with CleanupOnFailure. S3 then holds
+	// nothing of it, though StoredData is set, so the budget gate's
+	// reservation for it can go (#2880 review). A resumed run's cleanup
+	// keeps what its manifest records, so it is never set for one.
+	Cleaned bool
 	// StoredByClass is what the run stored in each storage class, counting what
 	// a resume found already stored (#1497). With --auto-tier the chunks, or the
 	// direct objects, land in different classes, and the budget ledger records

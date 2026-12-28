@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
@@ -283,17 +284,41 @@ const oldSetupPolicyKey = "security.allowed_storage_classes"
 // that can't be loaded does (#1078).
 //
 // #2880: a cost budget's gate reserves what it lets through
-// (cost.Manager.ReserveWindowBudgets), so a gate in another process counts
-// this upload until its record does, and it returns the hold, nil when it
-// reserved nothing. The caller defers endBudgetHold at once, marks each run
-// as it starts storing (writingBudgetHold), and gives the hold to each
-// record (completedCost.hold): the reservation goes as the command, or the
-// cycle, returns once the records count what the runs stored, and is left
-// for the upload's resume otherwise. A load of a resume names its upload
-// (budgetLoad.uploadID), so the reservation of the run it resumes, which
-// died or left it, is replaced.
+// (cost.Manager.ReserveUploads), so a gate in another process counts this
+// upload until its record does, and it returns the hold, nil when it
+// reserved nothing. The caller defers endBudgetHold at once, names the hold
+// for its upload just before the run (nameBudgetHold), marks it by what the
+// run stored as soon as the run returns (ranBudgetHold), and gives the hold
+// to the record (completedCost.hold): the reservation goes as the command,
+// or the cycle, returns once the record counts what the run stored, or
+// nothing of it is left, and is left for the upload's resume otherwise. A
+// load of a resume names its upload (budgetLoad.uploadID), so the
+// reservation of the run it resumes, which died or left it, is replaced; a
+// ghostship cycle's names its series (budgetLoad.series), so the
+// reservation a failed cycle of it left is.
 func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, projectID string, sc cargoconfig.StorageClass, region string,
 	loads ...budgetLoad) (*cost.BudgetHold, error) {
+	holds, err := gateBudgetCaps(ctx, warn, mgr, projectID, sc, region, false, loads...)
+	if len(holds) == 0 {
+		return nil, err
+	}
+	return holds[0], err
+}
+
+// enforceBudgetCapsEach is enforceBudgetCaps for uploads of their own, one
+// for each of loads, as create upload's directories are: the gate checks
+// them together, as one, and reserves for each on its own, so each hold
+// ends by what its own upload stored and recorded (#2880 review). It
+// returns a hold for each load, in order, or none.
+func enforceBudgetCapsEach(ctx context.Context, warn io.Writer, mgr *cost.Manager, projectID string, sc cargoconfig.StorageClass,
+	region string, loads ...budgetLoad) ([]*cost.BudgetHold, error) {
+	return gateBudgetCaps(ctx, warn, mgr, projectID, sc, region, true, loads...)
+}
+
+// gateBudgetCaps is enforceBudgetCaps, with a hold for each of loads when
+// each is set, or one for them all.
+func gateBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, projectID string, sc cargoconfig.StorageClass, region string,
+	each bool, loads ...budgetLoad) ([]*cost.BudgetHold, error) {
 	if mgr == nil {
 		return nil, nil
 	}
@@ -321,19 +346,18 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v; no cost budget or volume quota in it applies to this upload, so it goes ahead, "+
 			"but a budget or quota set in the store since %s isn't enforced on this run\n", fromMirror, fromMirror.Since())
 	}
-	priced := make([][]cost.NewUpload, 0, len(loads))
 	var unpriced []string
 	// price is l in each class its objects can land in (#1443): the gate
 	// prices it at the dearest in the window. #1970: on its raw bytes and
 	// the archive's allowance. #2199: what a resume's interrupted runs
 	// stored is priced from when the first run started (since).
-	price := func(l budgetLoad) error {
+	price := func(l budgetLoad) ([]cost.NewUpload, error) {
 		bytes := l.pricedBytes()
 		var alts []cost.NewUpload
 		for _, class := range l.storageClasses(sc) {
 			est, err := mgr.EstimateOperationCost(ctx, "upload", float64(bytes)/(1<<30), l.objects, class, region)
 			if lerr := mgr.CheckLivePricing(projectID, est, err); lerr != nil {
-				return fmt.Errorf("%w; allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check", lerr)
+				return nil, fmt.Errorf("%w; allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check", lerr)
 			}
 			if err == nil && est == nil {
 				err = errors.New("no estimate")
@@ -350,51 +374,49 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 			u.StoredSince = l.since
 			alts = append(alts, u)
 		}
-		if len(alts) > 0 {
-			priced = append(priced, alts)
-		}
-		return nil
+		return alts, nil
 	}
-	var uploadID string
+	var reqs []cost.HoldRequest
 	for _, l := range loads {
-		if err := price(l); err != nil {
-			return nil, err
+		if len(reqs) == 0 || each {
+			reqs = append(reqs, cost.HoldRequest{})
 		}
-		if l.stored != nil {
-			if err := price(*l.stored); err != nil {
+		q := &reqs[len(reqs)-1]
+		q.UploadID, q.Series = cmp.Or(q.UploadID, l.uploadID), cmp.Or(q.Series, l.series)
+		for _, part := range []*budgetLoad{&l, l.stored} {
+			if part == nil {
+				continue
+			}
+			alts, err := price(*part)
+			if err != nil {
 				return nil, err
 			}
+			if len(alts) > 0 {
+				q.Loads = append(q.Loads, alts)
+			}
 		}
-		uploadID = cmp.Or(uploadID, l.uploadID)
 	}
 	if len(unpriced) > 0 && mgr.WindowBudgetsApply(projectID) {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: part of this upload couldn't be priced, so the cost budget was checked without it, "+
 			"which errs low: %s\n", strings.Join(unpriced, "; "))
 	}
-	return reserveWindowBudgets(warn, mgr, projectID, uploadID, priced...)
-}
-
-// reserveWindowBudgets is the cost budgets' gate on loads, reserving what it
-// lets through (ReserveWindowBudgets, #2880), and saying on warn what it
-// counted that it says something of (BudgetHold.Notes). A cost budget the
-// accrual ledger, or the gate's reservations, can't be used for refuses,
-// naming the way through and what it skips.
-func reserveWindowBudgets(warn io.Writer, mgr *cost.Manager, projectID, uploadID string, loads ...[]cost.NewUpload) (*cost.BudgetHold, error) {
-	hold, err := mgr.ReserveWindowBudgets(projectID, uploadID, loads...)
-	for _, note := range hold.Notes() {
-		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %s\n", note)
+	holds, err := mgr.ReserveUploads(projectID, reqs...)
+	if len(holds) > 0 {
+		for _, note := range holds[0].Notes() {
+			_, _ = fmt.Fprintf(warn, "⚠️  budget check: %s\n", note)
+		}
 	}
-	return hold, refuseUnenforceable(err)
+	return holds, refuseUnenforceable(err)
 }
 
 // endBudgetHold ends hold, enforceBudgetCaps's, as the command or the cycle
-// that gated returns (#2880). The reservation goes once nothing a run
-// stored is left uncounted: no run started storing (writingBudgetHold), or
-// a record counts what each stored (completedCost.hold). Otherwise, as when
-// a signal stopped the run, it failed, or its record did, the reservation
-// is left for the upload's resume, erring high, and warn is told so, with
-// the ways on (#2880 review). One that couldn't be released or left is
-// warned of on warn. A nil hold does nothing.
+// that gated returns (#2880). The reservation goes once nothing its upload
+// stored is left uncounted: the run stored nothing (ranBudgetHold), a
+// record counts what it stored (completedCost.hold), or none of it is left.
+// Otherwise, as when a signal stopped the run after it stored data, it
+// failed, or its record did, the reservation is left, erring high, and warn
+// is told so, with the ways on (#2880 review). One that couldn't be
+// released or left is warned of on warn. A nil hold does nothing.
 func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 	left, err := hold.End()
 	if err != nil {
@@ -403,30 +425,50 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 	if !left {
 		return
 	}
-	if id := hold.UploadID(); id != "" {
-		held := shellArg(id)
+	until := hold.Expires().UTC().Format("2006-01-02 15:04 UTC")
+	id := hold.UploadID()
+	switch {
+	case id == "":
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this run stored data that no record counts, so its budget reservation stays, "+
+			"and other gates count it, until %s; once that data is deleted or counted, `%s` removes it\n",
+			until, cost.ReleaseCommand(hold.ID()))
+	case hold.Series() != "":
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
+			"and other gates count it, until %s. This writer's next cycle of the watch path uploads that change again and replaces "+
+			"the reservation; once its data is deleted instead, `%s` removes it\n", termsafe.Line(id), until, cost.ReleaseCommand(id))
+	default:
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
 			"and other gates count it, until %s. Resuming the upload records it and replaces the reservation (`cargoship resume %s`); "+
-			"once its data is deleted instead, `cargoship budget release %s` removes it\n",
-			id, hold.Expires().UTC().Format("2006-01-02 15:04 UTC"), held, held)
-		return
+			"once its data is deleted instead, `%s` removes it\n",
+			termsafe.Line(id), until, termsafe.Line(shellArg(id)), cost.ReleaseCommand(id))
 	}
-	_, _ = fmt.Fprintf(warn, "⚠️  budget check: this run stored data that no record counts, so its budget reservation stays, "+
-		"and other gates count it, until %s; once that data is deleted or counted, `cargoship budget release %s` removes it\n",
-		hold.Expires().UTC().Format("2006-01-02 15:04 UTC"), hold.ID())
 }
 
-// writingBudgetHold marks hold's run of uploadID, which the pipeline made,
-// as about to store data (BudgetHold.Writing), just before it starts: from
-// then on the reservation stays until a record counts what the run stored
-// (#2880 review), and it names uploadID, so a resume of the upload
-// replaces it. A name that can't be written is warned of on warn: a resume
-// of the upload before it expires then counts it as well as its own.
-func writingBudgetHold(warn io.Writer, hold *cost.BudgetHold, uploadID string) {
-	if err := hold.Writing(uploadID); err != nil {
+// nameBudgetHold names hold for uploadID, the upload the pipeline made,
+// just before its run starts (BudgetHold.Name, #2880 review), so a resume
+// of the upload replaces its reservation, should the run stop with data
+// stored. A name that can't be written is warned of on warn: a resume of
+// the upload before the reservation expires then counts it as well as its
+// own.
+func nameBudgetHold(warn io.Writer, hold *cost.BudgetHold, uploadID string) {
+	if err := hold.Name(uploadID); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this upload's reservation doesn't name it (%v); a resume of it before %s counts it as well as its own\n",
 			err, hold.Expires().UTC().Format("2006-01-02 15:04 UTC"))
 	}
+}
+
+// ranBudgetHold marks hold by what its upload's run, which returned result
+// (nil for none), left in S3, as soon as the run returns (#2880 review): it
+// is storing once the run stored data (pipeline.Result.StoredData), unless
+// its failure's cleanup deleted every object of it (Result.Cleaned). A run
+// that stopped before it stored anything, failed to start, or found nothing
+// to upload, leaves the hold as it was: its reservation goes as the command
+// returns, unless the upload held data before the run, as a resume's does.
+func ranBudgetHold(hold *cost.BudgetHold, result *pipeline.Result) {
+	if result == nil || !result.StoredData || result.Cleaned {
+		return
+	}
+	hold.Stored()
 }
 
 // refuseUnenforceable is err, a budget check's, naming the way through
@@ -472,9 +514,14 @@ type budgetLoad struct {
 	// state doesn't say, which projects it from now.
 	since time.Time
 	// uploadID is, for a resume, the upload it resumes (#2880): the gate's
-	// reservation replaces any made for it by a run that died. Empty for a
-	// new upload, whose id the pipeline makes (writingBudgetHold).
+	// reservation replaces any made for it by a run that died or left it.
+	// Empty for a new upload, whose id the pipeline makes (nameBudgetHold).
 	uploadID string
+	// series is, for a ghostship cycle, the writer's cycles of its watch
+	// path (cycleSeries): the gate's reservation replaces one a failed
+	// cycle of it left, whose change set this cycle uploads again (#2880
+	// review). Empty for any other load.
+	series string
 	// small is, of a direct upload's objects, a file each, those under
 	// 128 KB, from the scan's sizes (#2198, smallFiles): the gate bills each
 	// at the class's minimum, as S3 does. nil where they aren't known, as

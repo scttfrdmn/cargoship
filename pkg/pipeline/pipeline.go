@@ -591,6 +591,7 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 				result.Errors = append(result.Errors, err)
 				return result, errors.Join(scannerErr, err)
 			}
+			result.Cleaned = p.cleanedStored // #2880 review
 		}
 
 		return result, scannerErr
@@ -602,6 +603,7 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 		if err := p.cleanupPartialUpload(ctx); err != nil {
 			result.Errors = append(result.Errors, err)
 		}
+		result.Cleaned = p.cleanedStored // #2880 review
 	}
 
 	// Record final span status (Issue #155)
@@ -2942,6 +2944,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	}
 
 	if len(keys) == 0 {
+		p.cleanedStored = !resumed // #2880 review: nothing it stored is held
 		return nil
 	}
 
@@ -3021,6 +3024,9 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 
 	if len(incomplete.Failed) == 0 {
 		termsafe.Printf("✅ Cleanup complete: %d objects deleted\n", incomplete.Deleted)
+		// #2880 review: every delete confirmed, so S3 holds nothing a fresh
+		// run stored. A resumed run's kept what its manifest records.
+		p.cleanedStored = !resumed
 		return nil
 	}
 	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Cleanup incomplete: %s\n", incomplete.summary())

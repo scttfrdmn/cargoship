@@ -1644,6 +1644,10 @@ Examples:
 					load.members = gateMembers(load.objects, pipelineConfig, absPath, sf) // #1970
 					// #2199: a resume's record books what the interrupted runs
 					// stored from when the first started, so the gate does.
+					// #2880 review: a resume names its upload even with no
+					// local state, so the gate replaces the reservation its
+					// stopped run left rather than counting it too.
+					load.uploadID = resumeUploadID
 					load = resumedLoad(load, resumed)
 					hold, err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load)
 					if err != nil {
@@ -1715,8 +1719,9 @@ Examples:
 			// killed it mid-run and saved nothing. Only the run is covered: Ctrl-C
 			// at a prompt still ends the process at once.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
-			writingBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
+			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, absPath)
+			ranBudgetHold(budgetHold, result) // #2880 review: by what the run stored
 			// #2710: the handler is held until the run's cost is recorded,
 			// below (holdSignals). A run that saw the signal's cancellation
 			// finds it caught now: the handler records it first.
@@ -3477,6 +3482,7 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/%s, and nothing names them: %w%s",
 			refused, bucket, manifest.UploadsPrefix(prefix), uploadID, said, err, markRefused(uploadID, changed, counted))
 	}
+	nothingLeft(record) // #2880 review
 	// #1625: nothing is left to resume, so the local resume state goes too. A
 	// resumed run keeps it on failure, and it named an upload that was gone.
 	if err := resume.DeleteState(uploadID); err != nil {

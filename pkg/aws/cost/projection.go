@@ -136,22 +136,42 @@ type Projection struct {
 	ReservedHigh int
 	// ReservedLeft is, of them, those whose runs left them: each stored
 	// data that no record counts yet (#2880 review).
-	ReservedLeft []LeftReservation
+	ReservedLeft []GateReservation
 }
 
-// LeftReservation is a reservation the budget gate counts whose run ended
-// having stored data that no record counts (#2880 review): it was stopped,
-// it failed, or its record did. It lasts until a resume of its upload
-// replaces it, `budget release` removes it, or it expires.
-type LeftReservation struct {
+// GateReservation is a reservation the budget gate counts (#2880): one an
+// upload in flight holds, or, once Left is set, one whose run ended having
+// stored data that no record counts (#2880 review): it was stopped, it
+// failed, or its record did. A left one lasts until a resume of its upload,
+// or the next run of its series, replaces it, `budget release` removes it,
+// or it expires.
+type GateReservation struct {
 	// UploadID is the upload's, "" when its run didn't name it, and ID
 	// the reservation's own.
-	UploadID, ID string
+	UploadID string `json:"upload_id,omitempty"`
+	ID       string `json:"id,omitempty"`
 	// Project is the project it was checked against ("" for none), and
 	// Host the host whose gate made it.
-	Project, Host string
-	// Left is when its run left it, and Expires when it expires.
-	Left, Expires time.Time
+	Project string `json:"project,omitempty"`
+	Host    string `json:"host,omitempty"`
+	// Made is when its gate made it, Left when its run left it (zero
+	// while its run holds it), and Expires when it expires unless renewed.
+	Made    time.Time `json:"made,omitzero"`
+	Left    time.Time `json:"left,omitzero"`
+	Expires time.Time `json:"expires,omitzero"`
+	// Series is set when it is one of a series of runs, a ghostship
+	// writer's cycles of one watch path, the next of which stores its data
+	// again and replaces it (#2880 review).
+	Series bool `json:"series,omitempty"`
+	// Unreadable says why it can't be counted at all, "" for one that can:
+	// while it is live, every gate refuses (Manager.GateReservations).
+	Unreadable string `json:"unreadable,omitempty"`
+}
+
+// gateReservationOf is r as GateReservation shows it.
+func gateReservationOf(r budgetReservation) GateReservation {
+	return GateReservation{UploadID: r.UploadID, ID: r.ID, Project: r.Project, Host: r.Host, Made: r.Made, Left: r.Left,
+		Expires: r.Expires, Series: r.Series != ""}
 }
 
 // Total is the projected window total: Accrued, Existing, Reserved, New and

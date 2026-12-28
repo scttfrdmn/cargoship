@@ -166,13 +166,13 @@ func TestBudgetHold_EndLeavesWhatNoRecordCounts(t *testing.T) {
 	ms := clockedManagers(t, store, clock, 3)
 	h, err := ms[0].ReserveWindowBudgets("p", "", bigLoad)
 	require.NoError(t, err)
-	require.NoError(t, h.Writing("up-1"))
+	storing(t, h, "up-1")
 	clock.add(time.Minute)
 	left, err := h.End() // stopped: no record counts what it stored
 	require.NoError(t, err)
 	assert.True(t, left, "what the run stored isn't counted, so its reservation stays")
 	select {
-	case <-h.done:
+	case <-h.g.done:
 	default:
 		t.Fatal("a left reservation isn't renewed")
 	}
@@ -197,7 +197,7 @@ func TestBudgetHold_EndLeavesWhatNoRecordCounts(t *testing.T) {
 	resumed, err := ms[2].ReserveWindowBudgets("p", "up-1", bigLoad)
 	require.NoError(t, err, "a resume of the upload replaces it")
 	assert.Equal(t, []string{resumed.res.ID}, reservationsIn(t, store))
-	require.NoError(t, resumed.Writing("up-1"))
+	storing(t, resumed, "up-1")
 	resumed.Recorded()
 	left, err = resumed.End()
 	require.NoError(t, err)
@@ -207,25 +207,21 @@ func TestBudgetHold_EndLeavesWhatNoRecordCounts(t *testing.T) {
 
 func TestBudgetHold_EndReleasesOnceNothingIsLeftUncounted(t *testing.T) {
 	for name, tc := range map[string]struct {
-		writing, recorded int
-		left              bool
+		marks func(h *BudgetHold)
+		left  bool
 	}{
-		"no run stored anything": {0, 0, false},
-		"its record counts it":   {1, 1, false},
-		"every run's record":     {2, 2, false},
-		"one of two unrecorded":  {2, 1, true},
-		"its record failed":      {1, 0, true},
+		"its run stored nothing":           {func(h *BudgetHold) {}, false},
+		"named, and stored nothing":        {func(h *BudgetHold) { require.NoError(t, h.Name("up-1")) }, false},
+		"its record counts what it stored": {func(h *BudgetHold) { h.Stored(); h.Recorded() }, false},
+		"what it stored was deleted":       {func(h *BudgetHold) { h.Stored(); h.Cleared() }, false},
+		"a record before it stored":        {func(h *BudgetHold) { h.Recorded(); h.Stored() }, false},
+		"stored, and no record":            {func(h *BudgetHold) { h.Stored() }, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := reservedLifetimeBudget(t, 10)
 			h, err := testManager(t, store, &bytes.Buffer{}).ReserveWindowBudgets("p", "", smallLoad)
 			require.NoError(t, err)
-			for range tc.writing {
-				require.NoError(t, h.Writing(""))
-			}
-			for range tc.recorded {
-				h.Recorded()
-			}
+			tc.marks(h)
 			left, err := h.End()
 			require.NoError(t, err)
 			assert.Equal(t, tc.left, left)
@@ -246,7 +242,7 @@ func TestBudgetHold_ALeftReservationThatExpiresIsSaidToBeUncounted(t *testing.T)
 	ms := clockedManagers(t, store, clock, 2)
 	h, err := ms[0].ReserveWindowBudgets("p", "", bigLoad)
 	require.NoError(t, err)
-	require.NoError(t, h.Writing("up-1"))
+	storing(t, h, "up-1")
 	left, err := h.End()
 	require.NoError(t, err)
 	require.True(t, left)
@@ -267,7 +263,7 @@ func TestBudgetHold_ARenewalLeavesALeftReservationForTheGateToDrop(t *testing.T)
 	ms := clockedManagers(t, store, clock, 2)
 	h, err := ms[0].ReserveWindowBudgets("p", "", smallLoad)
 	require.NoError(t, err)
-	require.NoError(t, h.Writing("up-1"))
+	storing(t, h, "up-1")
 	_, err = h.End()
 	require.NoError(t, err)
 	running, err := ms[1].ReserveWindowBudgets("p", "", smallLoad)
@@ -283,7 +279,7 @@ func TestBudgetHold_AResumedRunReplacesTheLeftReservationOfItsUpload(t *testing.
 	ms := []*Manager{testManager(t, store, &bytes.Buffer{}), testManager(t, store, &bytes.Buffer{})}
 	h, err := ms[0].ReserveWindowBudgets("p", "", smallLoad)
 	require.NoError(t, err)
-	require.NoError(t, h.Writing("up-1"))
+	storing(t, h, "up-1")
 	_, err = h.End()
 	require.NoError(t, err)
 
@@ -292,7 +288,7 @@ func TestBudgetHold_AResumedRunReplacesTheLeftReservationOfItsUpload(t *testing.
 	again, err := ms[1].ReserveWindowBudgets("p", "", smallLoad)
 	require.NoError(t, err)
 	require.Len(t, reservationsIn(t, store), 2)
-	require.NoError(t, again.Writing("up-1"))
+	storing(t, again, "up-1")
 	assert.Equal(t, []string{again.res.ID}, reservationsIn(t, store), "it replaces the left one")
 	again.Recorded()
 	_, err = again.End()
@@ -304,7 +300,7 @@ func TestManager_ReleaseReservations(t *testing.T) {
 	ms := []*Manager{testManager(t, store, &bytes.Buffer{}), testManager(t, store, &bytes.Buffer{})}
 	h, err := ms[0].ReserveWindowBudgets("p", "", bigLoad)
 	require.NoError(t, err)
-	require.NoError(t, h.Writing("up-1"))
+	storing(t, h, "up-1")
 	_, err = h.End()
 	require.NoError(t, err)
 	unnamed, err := ms[1].ReserveWindowBudgets("q-less", "", smallLoad)

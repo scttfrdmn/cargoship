@@ -93,6 +93,12 @@ type BudgetStatus struct {
 	// list prices and net; nil when the ledger can't be used
 	// (Window.Unavailable says why).
 	WindowAccrued *pricelist.Amount `json:"window_accrued,omitempty"`
+
+	// Reservations are the budget gate's reservations this budget counts
+	// (#2880 review): uploads in flight, and the runs that stopped with
+	// data no record counts, which last up to LeftReservationTTL. `budget
+	// status` sets them (Manager.GateReservations); none here otherwise.
+	Reservations []GateReservation `json:"reservations,omitempty"`
 }
 
 // BudgetExceededError represents an error when budget would be exceeded.

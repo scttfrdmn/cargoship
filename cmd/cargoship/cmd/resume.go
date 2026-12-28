@@ -240,8 +240,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			// it keeps what it stored and saves the partial manifest. It ran on a
 			// context nothing cancelled, so a signal killed it mid-run.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
-			writingBudgetHold(cmd.ErrOrStderr(), budgetHold, state.UploadID) // #2880 review
+			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, state.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, state.SourceDir)
+			ranBudgetHold(budgetHold, result) // #2880 review: by what the run stored
 			// #2710: the handler is held until the run's cost is recorded,
 			// below (holdSignals), as upload's is.
 			sig := caughtSignal()

@@ -54,11 +54,28 @@ func reservationsIn(t *testing.T, store localStore) []string {
 
 // abandon stops h's renewals without releasing it: a run that died.
 func (h *BudgetHold) abandon() {
-	h.mu.Lock()
-	h.released = true
-	h.mu.Unlock()
-	close(h.stop)
-	<-h.done
+	h.g.mu.Lock()
+	h.ended = true
+	h.g.mu.Unlock()
+	h.g.stopRenewing()
+}
+
+// renew renews h's reservation, with its gate's others, now.
+func (h *BudgetHold) renew() error { return h.g.renew() }
+
+// renewingEvery starts h's renewals again, every d.
+func (h *BudgetHold) renewingEvery(d time.Duration) {
+	close(h.g.stop)
+	<-h.g.done
+	h.g.renewEvery = d
+	h.g.start()
+}
+
+// storing names h for uploadID and marks it storing: its run stored data.
+func storing(t *testing.T, h *BudgetHold, uploadID string) {
+	t.Helper()
+	require.NoError(t, h.Name(uploadID))
+	h.Stored()
 }
 
 // pinnedClock is a clock tests move by hand, shared by the managers of one
@@ -246,18 +263,15 @@ func TestBudgetHold_RenewsOnItsOwn(t *testing.T) {
 	h, err := clockedManagers(t, store, clock, 1)[0].ReserveWindowBudgets("p", "", bigLoad)
 	require.NoError(t, err)
 	// Its first renewal is minutes away: start its renewals again, sooner.
-	close(h.stop)
-	<-h.done
-	h.renewEvery = 5 * time.Millisecond
 	first := h.Expires()
 	clock.add(time.Minute)
-	h.start()
+	h.renewingEvery(5 * time.Millisecond)
 	require.Eventually(t, func() bool { return h.Expires().Equal(first.Add(time.Minute)) }, 10*time.Second, 5*time.Millisecond,
 		"a renewal moves the expiry on")
 	require.NoError(t, h.Release())
 	assert.Empty(t, reservationsIn(t, store))
 	select {
-	case <-h.done:
+	case <-h.g.done:
 	default:
 		t.Fatal("a released hold's renewals have stopped")
 	}
@@ -284,7 +298,7 @@ func TestReserveWindowBudgets_ARetryOrAResumeDoesntCountItself(t *testing.T) {
 		ms := []*Manager{testManager(t, store, &bytes.Buffer{}), testManager(t, store, &bytes.Buffer{}), testManager(t, store, &bytes.Buffer{})}
 		dead, err := ms[0].ReserveWindowBudgets("p", "", bigLoad)
 		require.NoError(t, err)
-		require.NoError(t, dead.Writing("up-1"), "the pipeline made its id")
+		require.NoError(t, dead.Name("up-1"), "the pipeline made its id")
 		dead.abandon() // the run died
 
 		_, err = ms[1].ReserveWindowBudgets("p", "up-2", bigLoad)

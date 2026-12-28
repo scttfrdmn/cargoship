@@ -7,13 +7,17 @@ Remove the budget gate's reservation for an upload
 Remove the budget gate's reservation for an upload.
 
 A cost budget's gate reserves what it lets through, so other uploads count it
-until its record does. A run that stopped after it started storing, with no
-record of what it stored (it was interrupted, it failed, or its record did),
-leaves its reservation for 7 days, and a refusal that counts it names it.
-Resuming the upload records it and replaces the reservation. Once its data is
-deleted instead, or counted otherwise, this removes the reservation. It takes
-the upload's ID, or the reservation's own ID for one that names no upload, or
-that can't be counted.
+until its record does. A run that stopped after it stored data, with no record
+of it (it was interrupted, it failed, or its record did), leaves its
+reservation for 7 days, and a refusal that counts it names it. Resuming the
+upload records it and replaces the reservation; a ghostship writer's next cycle
+of the watch path replaces its failed cycle's. Once the data is deleted
+instead, or counted otherwise, this removes the reservation. It takes the
+upload's ID, or the reservation's own ID for one that names no upload.
+
+--unreadable removes every reservation that can't be counted at all, whatever
+names it: one a gate refuses for, as damaged, that names neither an id nor an
+upload.
 
 Removing the reservation of an upload that is still running lets other gates
 leave it out until its next renewal puts it back, within 5 minutes.
@@ -22,15 +26,19 @@ Examples:
   # Remove the reservation an interrupted upload left
   cargoship budget release 20261227-0761351203073b89
 
+  # Remove the reservations that can't be read
+  cargoship budget release --unreadable
+
 
 ```
-cargoship budget release <upload-id> [flags]
+cargoship budget release [upload-id] [flags]
 ```
 
 ### Options
 
 ```
-  -h, --help   help for release
+  -h, --help         help for release
+      --unreadable   Remove every reservation that can't be counted at all, whatever names it
 ```
 
 ### Options inherited from parent commands

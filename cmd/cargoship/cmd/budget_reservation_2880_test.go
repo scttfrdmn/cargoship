@@ -14,7 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
+
+// storedRun is the result of a run that stored data, and left it stored.
+var storedRun = &pipeline.Result{StoredData: true}
 
 // heldUploads is the upload IDs (or "" for one not yet named) of the gate's
 // reservations in the local budget store at store (#2880).
@@ -79,7 +83,7 @@ func TestEnforceBudgetCaps_TheSecondConcurrentUploadIsRefused(t *testing.T) {
 }
 
 // TestEnforceBudgetCaps_AResumeReplacesTheReservationOfTheRunItResumes: a run
-// that died holding a reservation, and named its upload (writingBudgetHold),
+// that died holding a reservation, and named its upload (nameBudgetHold),
 // doesn't count against its own resume, which names the same upload
 // (budgetLoad.uploadID). A different upload still counts it.
 func TestEnforceBudgetCaps_AResumeReplacesTheReservationOfTheRunItResumes(t *testing.T) {
@@ -88,7 +92,7 @@ func TestEnforceBudgetCaps_AResumeReplacesTheReservationOfTheRunItResumes(t *tes
 
 	died, err := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 	require.NoError(t, err)
-	writingBudgetHold(io.Discard, died, "upload-1")
+	nameBudgetHold(io.Discard, died, "upload-1")
 	require.Equal(t, []string{"upload-1"}, heldUploads(t, store))
 	// The run dies: its hold isn't released while the test runs. The release
 	// at the end only stops its renewals, which a dead process's don't run.
@@ -118,7 +122,8 @@ func TestEndBudgetHold_LeavesWhatNoRecordCounts(t *testing.T) {
 	ctx := context.Background()
 	hold, err := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 	require.NoError(t, err)
-	writingBudgetHold(io.Discard, hold, "upload-7")
+	nameBudgetHold(io.Discard, hold, "upload-7")
+	ranBudgetHold(hold, storedRun) // it stored data
 	var warn bytes.Buffer
 	endBudgetHold(&warn, hold) // the run stopped: nothing recorded it
 	assert.Equal(t, []string{"upload-7"}, heldUploads(t, store), "the reservation stays, named by its upload")
@@ -159,7 +164,8 @@ func TestRecordCompletedCost_CountsTheHoldOnlyWhenItRecords(t *testing.T) {
 			mgr := gateManager(t, store)
 			hold, err := enforceBudgetCaps(ctx, io.Discard, mgr, "a", "STANDARD", "us-east-1", load)
 			require.NoError(t, err)
-			writingBudgetHold(io.Discard, hold, "upload-8")
+			nameBudgetHold(io.Discard, hold, "upload-8")
+			ranBudgetHold(hold, storedRun)
 			if tc.broken {
 				require.NoError(t, os.WriteFile(store, []byte("{not json"), 0o600))
 			}

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
@@ -192,8 +193,7 @@ func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload, r
 			p.ReservedHigh++
 		}
 		if !r.Left.IsZero() {
-			p.ReservedLeft = append(p.ReservedLeft, LeftReservation{UploadID: r.UploadID, ID: r.ID, Project: r.Project, Host: r.Host,
-				Left: r.Left, Expires: r.Expires})
+			p.ReservedLeft = append(p.ReservedLeft, gateReservationOf(r))
 		}
 	}
 	total := p.Total()
@@ -473,19 +473,25 @@ func (e *BudgetExceededError) projectionText() string {
 
 // leftReservationText is what a refusal says of r, a reservation whose run
 // left it (#2880 review): whose it is, when it expires, and the ways on.
-func leftReservationText(r LeftReservation) string {
+// Its upload and host are another writer's, from the shared store, so each
+// is shown as one line of a terminal can show it (termsafe.Line).
+func leftReservationText(r GateReservation) string {
 	who := "a run"
 	if r.Host != "" {
-		who += " on " + r.Host
+		who += " on " + termsafe.Line(r.Host)
 	}
-	if r.UploadID == "" {
+	left, until := r.Left.UTC().Format("2006-01-02 15:04 UTC"), r.Expires.UTC().Format("2006-01-02 15:04 UTC")
+	switch {
+	case r.UploadID == "":
 		return fmt.Sprintf("reservation %s was left at %s by %s that stored data no record counts, and is held until %s: "+
-			"once that data is deleted or counted, `cargoship budget release %s` removes it",
-			r.ID, r.Left.UTC().Format("2006-01-02 15:04 UTC"), who, r.Expires.UTC().Format("2006-01-02 15:04 UTC"), r.ID)
+			"once that data is deleted or counted, `%s` removes it", termsafe.Line(r.ID), left, who, until, ReleaseCommand(r.ID))
+	case r.Series:
+		return fmt.Sprintf("upload %s, a ghostship cycle, was left at %s by %s that stored data no record counts, and is held until %s: "+
+			"the writer's next cycle of its watch path uploads that change again and replaces the reservation; "+
+			"once its data is deleted instead, `%s` removes it", termsafe.Line(r.UploadID), left, who, until, ReleaseCommand(r.UploadID))
 	}
 	return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: "+
 		"resuming it (`cargoship resume %s` there) records it and replaces the reservation; "+
-		"once its data is deleted instead, `cargoship budget release %s` removes it",
-		r.UploadID, r.Left.UTC().Format("2006-01-02 15:04 UTC"), who, r.Expires.UTC().Format("2006-01-02 15:04 UTC"),
-		shellarg.Quote(r.UploadID), shellarg.Quote(r.UploadID))
+		"once its data is deleted instead, `%s` removes it",
+		termsafe.Line(r.UploadID), left, who, until, termsafe.Line(shellarg.Quote(r.UploadID)), ReleaseCommand(r.UploadID))
 }

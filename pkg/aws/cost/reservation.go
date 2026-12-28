@@ -45,9 +45,12 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
@@ -105,10 +108,16 @@ type budgetReservation struct {
 	// none. The global budget counts every project's.
 	Project string `json:"project,omitempty"`
 	// UploadID is the upload's, once known: given at the gate by a resume,
-	// and set once the run starts storing (BudgetHold.Writing) otherwise. A
+	// and set just before the run starts (BudgetHold.Name) otherwise. A
 	// gate for the same upload, a resume of a run that died or left it,
 	// replaces it.
 	UploadID string `json:"upload_id,omitempty"`
+	// Series names the runs it is one of that each store again what an
+	// earlier one left with no record counting it: a ghostship writer's
+	// cycles of one watch path, each of which uploads the change set a
+	// failed one stored. A gate of the series replaces a reservation of it
+	// that a run left (#2880 review). "" for none.
+	Series string `json:"series,omitempty"`
 	// Host is the host that made it, to tell a stuck one by.
 	Host string `json:"host,omitempty"`
 	// Loads are the uploads it let through: each in each class it can land
@@ -122,6 +131,13 @@ type budgetReservation struct {
 	// (BudgetHold.End), zero while its run holds it. A left reservation
 	// isn't renewed, and expires LeftReservationTTL after Left.
 	Left time.Time `json:"left,omitzero"`
+	// Stored is when the data it holds for began to be stored, as early
+	// as is known: when it was made, for what its own run stored, or
+	// earlier, for what a resume's earlier runs, or the run of a left
+	// reservation it replaced, stored. Zero while nothing is stored. The
+	// gate projects its loads from then, or from Made, so what they have
+	// cost since is counted too (#2880 review).
+	Stored time.Time `json:"stored,omitzero"`
 
 	// raw is the reservation as it was read, which a write puts back as it
 	// was, so another release's fields aren't dropped; nil for one this
@@ -145,15 +161,65 @@ func (r budgetReservation) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields(r))
 }
 
-// name is how r is named in a message: its upload's id, or its own.
+// name is how r is named in a message: its upload's id, or its own, each
+// as it can be shown on one line of a terminal (termsafe.Line): the store is
+// shared, so another writer wrote what it holds (#2880 review).
 func (r budgetReservation) name() string {
 	if r.UploadID != "" {
-		return fmt.Sprintf("upload %s's reservation", r.UploadID)
+		return fmt.Sprintf("upload %s's reservation", termsafe.Line(r.UploadID))
 	}
 	if r.ID != "" {
-		return fmt.Sprintf("reservation %s", r.ID)
+		return fmt.Sprintf("reservation %s", termsafe.Line(r.ID))
 	}
 	return "a reservation with no id"
+}
+
+// releaseCommand is the command that removes r (Manager.ReleaseReservations):
+// by its upload's id, or its own, quoted for a shell, or, for one with
+// neither, every reservation that can't be counted
+// (Manager.ReleaseUnreadableReservations).
+func (r budgetReservation) releaseCommand() string {
+	if id := cmp.Or(r.UploadID, r.ID); id != "" {
+		return ReleaseCommand(id)
+	}
+	return "cargoship budget release --unreadable"
+}
+
+// ReleaseCommand is the command that removes the budget gate's reservation
+// named id, an upload's id or a reservation's own (Manager.ReleaseReservations):
+// id quoted for a shell, after "--" when it starts with "-", which would read
+// as a flag, and as it can be shown on one line of a terminal.
+func ReleaseCommand(id string) string {
+	sep := " "
+	if strings.HasPrefix(id, "-") {
+		sep = " -- "
+	}
+	return "cargoship budget release" + sep + termsafe.Line(shellarg.Quote(id))
+}
+
+// storedFrom is when what r holds for began to be stored, as far as the
+// store says: Stored, or Made for a left reservation, which only a run that
+// stored data leaves; zero for one whose run, as far as is known, has
+// stored nothing.
+func (r budgetReservation) storedFrom() time.Time {
+	if !r.Stored.IsZero() {
+		return r.Stored
+	}
+	if !r.Left.IsZero() {
+		return r.Made
+	}
+	return time.Time{}
+}
+
+// earliest is the earlier of a and b, each zero for none.
+func earliest(a, b time.Time) time.Time {
+	switch {
+	case a.IsZero():
+		return b
+	case b.IsZero() || a.Before(b):
+		return a
+	}
+	return b
 }
 
 // reservedUpload is a NewUpload as a reservation stores it.
@@ -250,18 +316,29 @@ func (r budgetReservation) validate() error {
 }
 
 // judgeReservations is, of rs at now, the store's time, those the gate
-// counts, each with its loads as the gate counts them, and the notes the
-// gate gives of them: a left reservation that expired, which counts no
-// longer, and a reservation counted high. Each is judged on its own: an
+// counts, each with its loads as the gate counts them (judged), and the
+// notes the gate gives of them: a left reservation that expired, which
+// counts no longer; one with no expiry that can be read, which is left out
+// too; and a reservation counted high. Each is judged on its own: an
 // expired one is left out, whatever it holds, and so is dropped by the
-// write that follows. A live one that can't be counted at all is an
-// error naming it.
+// write that follows. A live one that can't be counted at all is an error
+// naming it, with the command that removes it.
+//
+// #2880 review: one with no expiry this cargoship can read is taken as
+// expired. Every release writes format 1's expiry as RFC 3339, so one
+// without it is damaged, not a later release's, and nothing could tell
+// when it lapses: counted, it blocked every gate for good.
 func judgeReservations(rs []budgetReservation, now time.Time) ([]budgetReservation, []string, error) {
 	var live []budgetReservation
 	var notes []string
 	seen := map[string]bool{}
 	for _, r := range rs {
-		if !r.Expires.IsZero() && !r.live(now) {
+		switch {
+		case r.Expires.IsZero():
+			notes = append(notes, fmt.Sprintf("%s has no expiry this cargoship can read, so it is taken as expired: "+
+				"the cost budget doesn't count it, and this gate's write drops it", r.name()))
+			continue
+		case !r.live(now):
 			if r.bad == nil && !r.Left.IsZero() {
 				notes = append(notes, fmt.Sprintf("%s, left at %s by a run that stored data no record counts, expired at %s, "+
 					"so the cost budget no longer counts it: what that run stored, if it is still in S3, is counted by no record",
@@ -269,39 +346,13 @@ func judgeReservations(rs []budgetReservation, now time.Time) ([]budgetReservati
 			}
 			continue
 		}
-		err := r.bad
+		r, err := r.judged()
 		if err == nil && seen[r.ID] {
 			err = errors.New("its id is another reservation's too")
 		}
-		if err == nil {
-			r.counted = make([][]NewUpload, 0, len(r.Loads))
-			for i, alts := range r.Loads {
-				if len(alts) == 0 {
-					err = fmt.Errorf("its load %d is in no class", i)
-					break
-				}
-				us := make([]NewUpload, 0, len(alts))
-				for _, u := range alts {
-					n, high, cerr := u.countable(r.Made)
-					if cerr != nil {
-						err = fmt.Errorf("its load %d in %s: %w", i, u.Class, cerr)
-						break
-					}
-					us, r.high = append(us, n), r.high || high
-				}
-				if err != nil {
-					break
-				}
-				r.counted = append(r.counted, us)
-			}
-		}
 		if err != nil {
-			until := "it has no expiry this cargoship can read"
-			if !r.Expires.IsZero() {
-				until = "it doesn't expire until " + r.Expires.UTC().Format(time.RFC3339)
-			}
-			return nil, nil, fmt.Errorf("%s can't be counted: %w; %s, so the gate can't leave it out. "+
-				"`cargoship budget release %s` removes it", r.name(), err, until, cmp.Or(r.UploadID, r.ID, "<id>"))
+			return nil, nil, fmt.Errorf("%s can't be counted: %w; it doesn't expire until %s, so the gate can't leave it out. "+
+				"`%s` removes it", r.name(), err, r.Expires.UTC().Format(time.RFC3339), r.releaseCommand())
 		}
 		seen[r.ID] = true
 		if r.high {
@@ -311,6 +362,38 @@ func judgeReservations(rs []budgetReservation, now time.Time) ([]budgetReservati
 		live = append(live, r)
 	}
 	return live, notes, nil
+}
+
+// judged is r with its loads as the gate counts them (countable), each
+// projected from when it was stored: its own StoredSince, or, when that is
+// later or unset, when r's data began to be stored (storedFrom), or when r
+// was made, whichever is earliest (#2880 review). A reservation's run
+// stores from the gate on, and a left one's data stays stored, so a
+// projection from now left out what it has cost since, which erred low.
+// An error says why r can't be counted at all: it can't be read or
+// validated (bad), or a load of it can't be counted.
+func (r budgetReservation) judged() (budgetReservation, error) {
+	if r.bad != nil {
+		return r, r.bad
+	}
+	from := earliest(r.storedFrom(), r.Made)
+	r.counted = make([][]NewUpload, 0, len(r.Loads))
+	for i, alts := range r.Loads {
+		if len(alts) == 0 {
+			return r, fmt.Errorf("its load %d is in no class", i)
+		}
+		us := make([]NewUpload, 0, len(alts))
+		for _, u := range alts {
+			n, high, err := u.countable(r.Made)
+			if err != nil {
+				return r, fmt.Errorf("its load %d in %s: %w", i, termsafe.Line(string(u.Class)), err)
+			}
+			n.StoredSince = earliest(n.StoredSince, from)
+			us, r.high = append(us, n), r.high || high
+		}
+		r.counted = append(r.counted, us)
+	}
+	return r, nil
 }
 
 // reservedIn is, of reserved, those a budget counts: the global budget,
@@ -471,14 +554,49 @@ func (m *Manager) storeNow() time.Time {
 }
 
 // ReserveWindowBudgets is the budget gate CheckWindowBudgets is, made a cap
-// across processes (#2880). It checks loads for projectID with the live
-// reservations other gates hold counted, and, when they pass and a cost
-// budget applies, reserves them, returning the hold. The caller ends the
-// hold (BudgetHold.End) as its command returns; until then the hold renews
-// its reservation. uploadID is the upload's when the gate knows it, as a
-// resume does: a reservation another gate made for the same upload, by a
-// run that died or left it, is replaced, not counted. An earlier
-// reservation of m's that its run still holds is replaced too.
+// across processes (#2880), for one upload: ReserveUploads with one
+// request. uploadID is the upload's when the gate knows it, as a resume
+// does.
+func (m *Manager) ReserveWindowBudgets(projectID, uploadID string, loads ...[]NewUpload) (*BudgetHold, error) {
+	holds, err := m.ReserveUploads(projectID, HoldRequest{UploadID: uploadID, Loads: loads})
+	if len(holds) == 0 {
+		return nil, err
+	}
+	return holds[0], err
+}
+
+// HoldRequest is one upload a gate reserves for (ReserveUploads): what
+// names it, and its loads.
+type HoldRequest struct {
+	// UploadID is the upload's when the gate knows it, as a resume does:
+	// a reservation another gate made for the same upload, by a run that
+	// died or left it, is replaced, not counted, and what that run stored
+	// is this hold's to count. "" for an upload the pipeline names
+	// (BudgetHold.Name).
+	UploadID string
+	// Series names the runs the upload is one of that each store again
+	// what an earlier one of them left, as a ghostship writer's cycles of
+	// one watch path do: a reservation of the series that a run left is
+	// replaced, not counted, and what it holds for is this hold's to
+	// count (#2880 review). "" for none.
+	Series string
+	// Loads are the upload's: each in each class it can land in, as
+	// CheckWindowBudgets takes them. A load with a StoredSince is data
+	// stored before the gate (a resume's earlier runs'): the hold counts
+	// it as stored from the start.
+	Loads [][]NewUpload
+}
+
+// ReserveUploads is the budget gate CheckWindowBudgets is, made a cap
+// across processes (#2880). It checks the loads of every request together
+// for projectID, with the live reservations other gates hold counted, and,
+// when they pass and a cost budget applies, reserves them: a reservation,
+// and a hold on it, for each request, in the order given. The caller ends
+// each hold (BudgetHold.End) as its upload's command returns; until then
+// the holds renew their reservations, together. An earlier reservation of
+// m's that its run holds, and that stored nothing as far as the store
+// says, is replaced, and so are the reservations a request names
+// (HoldRequest).
 //
 // It re-reads the store after it reads the reservations, so a run whose
 // record it doesn't see still has its reservation counted: a run records,
@@ -487,24 +605,32 @@ func (m *Manager) storeNow() time.Time {
 // check there is no hold either. Reservations that can't be read or
 // written refuse, as a *BudgetUnenforceableError, as a ledger that can't be
 // used does; so does a live reservation that can't be counted at all.
-func (m *Manager) ReserveWindowBudgets(projectID, uploadID string, loads ...[]NewUpload) (*BudgetHold, error) {
+func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) ([]*BudgetHold, error) {
+	var loads [][]NewUpload
+	for _, q := range reqs {
+		loads = append(loads, q.Loads...)
+	}
 	rs := reservationStoreFor(m.store)
-	if rs == nil || !m.WindowBudgetsApply(projectID) {
+	if rs == nil || len(reqs) == 0 || !m.WindowBudgetsApply(projectID) {
 		return nil, m.CheckWindowBudgets(projectID, loads...)
 	}
 	ctx := m.storeContext()
-	reserved := make([][]reservedUpload, 0, len(loads))
-	for _, alts := range loads {
-		rl := make([]reservedUpload, 0, len(alts))
-		for _, u := range alts {
-			rl = append(rl, reservedOf(u))
-		}
-		if len(rl) > 0 {
-			reserved = append(reserved, rl)
-		}
-	}
 	host, _ := os.Hostname()
-	mine := budgetReservation{ID: newReservationID(), Holder: m.holderID(), Project: projectID, UploadID: uploadID, Host: host, Loads: reserved}
+	mines := make([]budgetReservation, len(reqs))
+	for i, q := range reqs {
+		reserved := make([][]reservedUpload, 0, len(q.Loads))
+		for _, alts := range q.Loads {
+			rl := make([]reservedUpload, 0, len(alts))
+			for _, u := range alts {
+				rl = append(rl, reservedOf(u))
+			}
+			if len(rl) > 0 {
+				reserved = append(reserved, rl)
+			}
+		}
+		mines[i] = budgetReservation{ID: newReservationID(), Holder: m.holderID(), Project: projectID, UploadID: q.UploadID,
+			Series: q.Series, Host: host, Loads: reserved}
+	}
 	for attempt := 0; ; attempt++ {
 		r, err := rs.loadReservations(ctx)
 		if err != nil {
@@ -532,17 +658,32 @@ func (m *Manager) ReserveWindowBudgets(projectID, uploadID string, loads ...[]Ne
 		if err != nil {
 			return nil, &BudgetUnenforceableError{Err: reservationsDocError(rs.where(), err)}
 		}
-		keep := slices.DeleteFunc(live, func(r budgetReservation) bool { return mine.replaces(r) })
+		// What each of mine replaces, it counts: from when that was stored.
+		stored := make([]time.Time, len(mines))
+		keep := slices.DeleteFunc(live, func(r budgetReservation) bool {
+			replaced := false
+			for i, mine := range mines {
+				switch mine.replaces(r) {
+				case replacedNot:
+				case replacedSame:
+					stored[i] = earliest(stored[i], r.storedFrom())
+					replaced = true
+				default:
+					replaced = true
+				}
+			}
+			return replaced
+		})
 		if err := m.checkWindowBudgets(projectID, keep, loads); err != nil {
 			return nil, err
 		}
-		mine.Made, mine.Expires = now, now.Add(ReservationTTL)
-		err = rs.saveReservations(ctx, reservationDoc{Reservations: append(keep, mine)}, r.token)
+		for i := range mines {
+			mines[i].Made, mines[i].Expires = now, now.Add(ReservationTTL)
+			mines[i].Stored = earliest(stored[i], storedSince(reqs[i].Loads))
+		}
+		err = rs.saveReservations(ctx, reservationDoc{Reservations: append(keep, mines...)}, r.token)
 		if err == nil {
-			h := &BudgetHold{store: rs, ctx: ctx, now: m.storeNow, logger: m.logger.Warn, res: mine, renewEvery: reservationRenewEvery,
-				notes: notes}
-			h.start()
-			return h, nil
+			return newHoldGroup(rs, ctx, m.storeNow, m.logger.Warn, reservationRenewEvery, mines, notes), nil
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
 			return nil, &BudgetUnenforceableError{Err: fmt.Errorf("write the budget gate's reservation: %w", err)}
@@ -551,11 +692,50 @@ func (m *Manager) ReserveWindowBudgets(projectID, uploadID string, loads ...[]Ne
 	}
 }
 
-// replaces reports whether mine, a gate's new reservation, replaces r: an
-// earlier one of its holder's that its run still holds, or one of its
-// upload's, whose run died or left it.
-func (mine budgetReservation) replaces(r budgetReservation) bool {
-	return r.Holder == mine.Holder && r.Left.IsZero() || mine.UploadID != "" && r.UploadID == mine.UploadID
+// storedSince is the earliest StoredSince of loads: when data they hold,
+// stored before the gate, was first stored; zero for none.
+func storedSince(loads [][]NewUpload) time.Time {
+	var t time.Time
+	for _, alts := range loads {
+		for _, u := range alts {
+			t = earliest(t, u.StoredSince)
+		}
+	}
+	return t
+}
+
+// replacement is how a gate's new reservation replaces another (replaces).
+type replacement int
+
+const (
+	// replacedNot: it doesn't; the gate counts the other.
+	replacedNot replacement = iota
+	// replacedSame: the other holds for the same data, its upload's or its
+	// series', which the new one's run stores, or resumes storing: the new
+	// one counts what the other's run stored as its own.
+	replacedSame
+	// replacedHeld: the other is an earlier one of its Manager's, which its
+	// run holds and which stored nothing as far as the store says, as a
+	// ghostship cycle's after one whose release failed.
+	replacedHeld
+)
+
+// replaces is how mine, a gate's new reservation, replaces r: one of its
+// upload's, whose run died or left it; one of its series' that a run left,
+// whose data the series' next run stores again (#2880 review); or an
+// earlier one of its holder's that its run still holds and that stored
+// nothing as far as the store says. A held one that stored data is left to
+// expire, erring high.
+func (mine budgetReservation) replaces(r budgetReservation) replacement {
+	switch {
+	case mine.UploadID != "" && r.UploadID == mine.UploadID:
+		return replacedSame
+	case mine.Series != "" && r.Series == mine.Series && !r.Left.IsZero():
+		return replacedSame
+	case r.Holder == mine.Holder && r.Left.IsZero() && r.Stored.IsZero():
+		return replacedHeld
+	}
+	return replacedNot
 }
 
 // waitReservation backs off before attempt+1, as a merged save does, cut
@@ -578,12 +758,45 @@ func (m *Manager) storeContext() context.Context {
 	return context.Background()
 }
 
-// BudgetHold is a gate's reservation of what it let through (#2880), from
-// ReserveWindowBudgets. It renews the reservation until it ends (End). A
-// nil hold, a gate that reserved nothing, ends as a no-op.
+// holdState is where a hold is in its lifecycle (#2880 review). A hold
+// starts reserved, or storing when its upload holds data stored before the
+// gate; it is storing once its run stored data (Stored), and settled once a
+// record counts that data or none of it is left (Recorded, Cleared). It
+// ends (End) released, unless it is storing: then its reservation is left.
+type holdState int
+
+const (
+	// holdReserved: the gate let the upload through, and S3 holds nothing
+	// of it, as far as is known.
+	holdReserved holdState = iota
+	// holdStoring: S3 holds data of the upload that no record counts.
+	holdStoring
+	// holdSettled: a record counts what the upload stored, or none of it
+	// is left.
+	holdSettled
+)
+
+// BudgetHold is a gate's reservation of what it let through for one upload
+// (#2880), from ReserveUploads or ReserveWindowBudgets. It renews the
+// reservation, with the others its gate made, until it ends (End). A nil
+// hold, a gate that reserved nothing, ends as a no-op.
 type BudgetHold struct {
+	g *holdGroup
+	// notes are what the gate said of the reservations it counted (Notes),
+	// the same for each hold of a gate.
+	notes []string
+
+	// The rest is guarded by g.mu.
+	res   budgetReservation
+	state holdState
+	ended bool
+}
+
+// holdGroup is the holds one gate made, which renew their reservations
+// together, in one write, so they don't race each other's.
+type holdGroup struct {
 	store reservationStore
-	// ctx is the store's context: the renewals and the release run under
+	// ctx is the store's context: the renewals and the releases run under
 	// it, without its cancellation, each bounded by reservationCallBound.
 	ctx context.Context
 	// now is the store's time where a read gives none.
@@ -592,43 +805,87 @@ type BudgetHold struct {
 	logger func(msg string, args ...any)
 	// renewEvery is how often it renews; a test's may be shorter.
 	renewEvery time.Duration
-	// notes are what the gate says of the reservations it counted (Notes).
-	notes []string
 
-	mu  sync.Mutex
-	res budgetReservation
-	// writing is how many runs it reserves for started storing (Writing)
-	// with no record yet counting what they stored (Recorded).
-	writing  int
-	released bool
-	stop     chan struct{}
-	done     chan struct{}
+	mu      sync.Mutex
+	holds   []*BudgetHold
+	stopped bool
+	stop    chan struct{}
+	done    chan struct{}
 }
 
-// start renews h every renewEvery until it ends.
-func (h *BudgetHold) start() {
-	h.stop, h.done = make(chan struct{}), make(chan struct{})
+// newHoldGroup is the holds of res, a gate's reservations as it wrote them,
+// renewing every renewEvery from now on. A reservation with data stored
+// before the gate (Stored) starts storing.
+func newHoldGroup(store reservationStore, ctx context.Context, now func() time.Time, logger func(string, ...any),
+	renewEvery time.Duration, res []budgetReservation, notes []string) []*BudgetHold {
+	g := &holdGroup{store: store, ctx: ctx, now: now, logger: logger, renewEvery: renewEvery}
+	for _, r := range res {
+		h := &BudgetHold{g: g, notes: notes, res: r, state: holdReserved}
+		if !r.Stored.IsZero() {
+			h.state = holdStoring
+		}
+		g.holds = append(g.holds, h)
+	}
+	g.start()
+	return slices.Clone(g.holds)
+}
+
+// start renews g's holds every renewEvery until each has ended.
+func (g *holdGroup) start() {
+	g.stop, g.done = make(chan struct{}), make(chan struct{})
 	go func() {
-		defer close(h.done)
-		t := time.NewTicker(h.renewEvery)
+		defer close(g.done)
+		t := time.NewTicker(g.renewEvery)
 		defer t.Stop()
 		for {
 			select {
-			case <-h.stop:
+			case <-g.stop:
 				return
 			case <-t.C:
-				if err := h.renew(); err != nil {
-					h.logger("budget gate: this upload's reservation couldn't be renewed; once it expires another gate doesn't count it",
-						"expires", h.Expires().UTC().Format(time.RFC3339), "error", err)
+				if err := g.renew(); err != nil {
+					g.logger("budget gate: this upload's reservation couldn't be renewed; once it expires another gate doesn't count it",
+						"expires", g.expires().UTC().Format(time.RFC3339), "error", err)
 				}
 			}
 		}
 	}()
 }
 
+// expires is when the first of g's held reservations lapses unless renewed.
+func (g *holdGroup) expires() time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var t time.Time
+	for _, h := range g.holds {
+		if !h.ended {
+			t = earliest(t, h.res.Expires)
+		}
+	}
+	return t
+}
+
+// stopRenewing stops g's renewals once none of its holds is held, waiting
+// for one in flight.
+func (g *holdGroup) stopRenewing() {
+	g.mu.Lock()
+	for _, h := range g.holds {
+		if !h.ended {
+			g.mu.Unlock()
+			return
+		}
+	}
+	first := !g.stopped
+	g.stopped = true
+	g.mu.Unlock()
+	if first {
+		close(g.stop)
+		<-g.done
+	}
+}
+
 // Notes is what the gate said of the reservations it counted, for its
-// output: a left reservation that expired, and one counted high. nil for a
-// nil h.
+// output: a left reservation that expired, one with no expiry it could
+// read, and one counted high. nil for a nil h.
 func (h *BudgetHold) Notes() []string {
 	if h == nil {
 		return nil
@@ -641,8 +898,8 @@ func (h *BudgetHold) Expires() time.Time {
 	if h == nil {
 		return time.Time{}
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
 	return h.res.Expires
 }
 
@@ -660,100 +917,146 @@ func (h *BudgetHold) UploadID() string {
 	if h == nil {
 		return ""
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
 	return h.res.UploadID
 }
 
-// Writing marks a run of the upload uploadID, which the pipeline made, as
-// about to store data: from now on h ends by leaving its reservation (End)
-// unless a record counts what the run stored (Recorded). It names the
-// reservation for uploadID ("" keeps the name it has) and writes it at
-// once, so a resume of the upload, should this run die or stop, replaces
-// it, as does a resume's gate. A nil h does nothing.
-func (h *BudgetHold) Writing(uploadID string) error {
+// Series is the series h's reservation is of (HoldRequest.Series); "" for
+// none, or a nil h.
+func (h *BudgetHold) Series() string {
 	if h == nil {
-		return nil
+		return ""
 	}
-	h.mu.Lock()
-	h.writing++
-	named := uploadID != "" && uploadID != h.res.UploadID
-	if named {
-		h.res.UploadID = uploadID
-	}
-	h.mu.Unlock()
-	if !named {
-		return nil
-	}
-	return h.renew()
+	return h.res.Series
 }
 
-// Recorded marks that a record counts what one run h's Writing started
-// stored. A nil h does nothing.
-func (h *BudgetHold) Recorded() {
+// Name names h's reservation for uploadID, the upload the pipeline made,
+// just before its run starts, and writes it at once, so a resume of the
+// upload, should the run die or stop, replaces it. A left reservation of
+// the upload is replaced, and what its run stored is h's to count. "" and
+// a nil h do nothing.
+func (h *BudgetHold) Name(uploadID string) error {
+	if h == nil || uploadID == "" {
+		return nil
+	}
+	h.g.mu.Lock()
+	if h.ended || h.res.UploadID == uploadID {
+		h.g.mu.Unlock()
+		return nil
+	}
+	h.res.UploadID = uploadID
+	h.g.mu.Unlock()
+	return h.g.renew()
+}
+
+// Stored marks that h's run stored data in S3 (the pipeline's result says
+// so, pipeline.Result.StoredData): from now on h ends by leaving its
+// reservation (End) unless a record counts that data (Recorded) or none of
+// it is left (Cleared). Its data is taken as stored from when the gate let
+// it through, which errs early. A nil h, and a settled or ended one, do
+// nothing.
+func (h *BudgetHold) Stored() {
 	if h == nil {
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.writing = max(h.writing-1, 0)
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	if h.ended || h.state == holdSettled {
+		return
+	}
+	h.state = holdStoring
+	h.res.Stored = earliest(h.res.Stored, h.res.Made)
 }
 
-// End ends h as the command, or the cycle, that gated returns. When no run
-// started storing (Writing), or a record counts what each stored
-// (Recorded), the reservation goes (Release). Otherwise a run stored data
-// that no record counts, whether it was stopped, failed, or its record
-// did: the reservation is left (#2880 review), erring high. It is no
-// longer renewed, and lasts LeftReservationTTL, unless a resume of its
-// upload replaces it or `budget release` removes it; End returns true.
+// Recorded marks that a record counts what h's upload stored: h then ends
+// by releasing its reservation. A nil h does nothing.
+func (h *BudgetHold) Recorded() { h.settle() }
+
+// Cleared marks that none of what h's upload stored is left in S3: it was
+// all deleted, so h ends by releasing its reservation, as after a record.
 // A nil h does nothing.
+func (h *BudgetHold) Cleared() { h.settle() }
+
+// settle marks h settled (Recorded, Cleared).
+func (h *BudgetHold) settle() {
+	if h == nil {
+		return
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	if !h.ended {
+		h.state = holdSettled
+	}
+}
+
+// End ends h as the command, or the cycle, that gated returns. A hold whose
+// upload S3 holds nothing of, or whose data a record counts or is gone,
+// releases its reservation. One that is storing, its run stopped, failed,
+// or its record did, leaves it (#2880 review), erring high: it is no longer
+// renewed, and lasts LeftReservationTTL, unless a gate for its upload, or
+// of its series, replaces it or `budget release` removes it; End returns
+// true. A nil h, and an ended one, do nothing.
 func (h *BudgetHold) End() (left bool, err error) {
 	if h == nil {
 		return false, nil
 	}
-	h.mu.Lock()
-	writing, ended := h.writing, h.released
-	h.mu.Unlock()
-	switch {
-	case ended:
+	h.g.mu.Lock()
+	ended, storing := h.ended, h.state == holdStoring
+	h.ended = true
+	h.g.mu.Unlock()
+	if ended {
 		return false, nil
-	case writing == 0:
-		return false, h.Release()
+	}
+	h.g.stopRenewing()
+	if !storing {
+		return false, h.release()
 	}
 	return true, h.leave()
 }
 
-// renew writes h's reservation again, expiring ReservationTTL from the
-// store's time, and drops the expired reservations of runs that held
-// them. One another gate dropped as expired, a renewal that came too late,
-// is put back: the upload is running, so a later gate must count it. A
-// left reservation of h's upload, which h's run resumes, is replaced.
-func (h *BudgetHold) renew() error {
-	return h.rewrite(func(keep []budgetReservation, now time.Time) []budgetReservation {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if h.released {
-			return keep
-		}
-		if id := h.res.UploadID; id != "" {
-			keep = slices.DeleteFunc(keep, func(r budgetReservation) bool { return r.UploadID == id && !r.Left.IsZero() })
-		}
-		h.res.Expires = now.Add(ReservationTTL)
-		return append(keep, h.res)
-	})
-}
-
-// leave stops h's renewals and leaves its reservation, marked left at the
-// store's time and expiring LeftReservationTTL after it (End).
-func (h *BudgetHold) leave() error {
-	if !h.stopRenewing() {
+// Release removes h's reservation and ends h, whatever its upload stored:
+// End releases it only once nothing is left uncounted. It is safe to call
+// more than once, and on a nil h. When it fails, the reservation stays
+// until it expires (Expires), and the error says so.
+func (h *BudgetHold) Release() error {
+	if h == nil {
 		return nil
 	}
-	err := h.rewrite(func(keep []budgetReservation, now time.Time) []budgetReservation {
-		h.mu.Lock()
-		defer h.mu.Unlock()
+	h.g.mu.Lock()
+	ended := h.ended
+	h.ended = true
+	h.g.mu.Unlock()
+	if ended {
+		return nil
+	}
+	h.g.stopRenewing()
+	return h.release()
+}
+
+// release removes h's reservation, which h has ended.
+func (h *BudgetHold) release() error {
+	id := h.res.ID
+	err := h.g.rewrite(func(rs []budgetReservation, _ time.Time) []budgetReservation {
+		return slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id })
+	})
+	if err != nil {
+		return fmt.Errorf("release this upload's budget reservation (it expires by %s, and until then other gates count it): %w",
+			h.Expires().UTC().Format(time.RFC3339), err)
+	}
+	return nil
+}
+
+// leave leaves h's reservation, which h has ended: marked left at the
+// store's time and expiring LeftReservationTTL after it (End).
+func (h *BudgetHold) leave() error {
+	id := h.res.ID
+	err := h.g.rewrite(func(rs []budgetReservation, now time.Time) []budgetReservation {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
 		h.res.Left, h.res.Expires = now, now.Add(LeftReservationTTL)
-		return append(keep, h.res)
+		h.res.Stored = earliest(h.res.Stored, h.res.Made)
+		return append(slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id }), h.res)
 	})
 	if err != nil {
 		return fmt.Errorf("leave this upload's budget reservation for its resume (it expires by %s instead, and other gates count it until then): %w",
@@ -762,83 +1065,79 @@ func (h *BudgetHold) leave() error {
 	return nil
 }
 
-// stopRenewing marks h ended and stops its renewals, reporting whether it
-// was the first to.
-func (h *BudgetHold) stopRenewing() bool {
-	h.mu.Lock()
-	if h.released {
-		h.mu.Unlock()
-		return false
-	}
-	h.released = true
-	h.mu.Unlock()
-	close(h.stop)
-	<-h.done
-	return true
+// renew writes the reservations of g's held holds again, each expiring
+// ReservationTTL from the store's time, and drops the expired reservations
+// of runs that held them. One another gate dropped as expired, a renewal
+// that came too late, is put back: the upload is running, so a later gate
+// must count it. A left reservation of a held hold's upload, which its run
+// resumes, is replaced, and what it holds for is the hold's to count.
+func (g *holdGroup) renew() error {
+	return g.rewrite(func(rs []budgetReservation, now time.Time) []budgetReservation {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for _, h := range g.holds {
+			if h.ended {
+				continue
+			}
+			id, upload := h.res.ID, h.res.UploadID
+			rs = slices.DeleteFunc(rs, func(r budgetReservation) bool {
+				if r.ID == id {
+					return true
+				}
+				if upload == "" || r.UploadID != upload || r.Left.IsZero() {
+					return false
+				}
+				if t := r.storedFrom(); !t.IsZero() && h.state != holdSettled {
+					h.state, h.res.Stored = holdStoring, earliest(h.res.Stored, t)
+				}
+				return true
+			})
+			h.res.Expires = now.Add(ReservationTTL)
+			rs = append(rs, h.res)
+		}
+		return rs
+	})
 }
 
-// callContext is a context for one of h's reads or writes: h's, without its
+// callContext is a context for one of g's reads or writes: g's, without its
 // cancellation, bounded by reservationCallBound.
-func (h *BudgetHold) callContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(h.ctx), reservationCallBound)
+func (g *holdGroup) callContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(g.ctx), reservationCallBound)
 }
 
-// Release removes h's reservation and stops its renewals, whatever its runs
-// stored: End releases it only once nothing is left uncounted. It is safe
-// to call more than once, and on a nil h. When it fails, the reservation
-// stays until it expires (Expires), and the error says so.
-func (h *BudgetHold) Release() error {
-	if h == nil || !h.stopRenewing() {
-		return nil
-	}
-	err := h.rewrite(func(keep []budgetReservation, _ time.Time) []budgetReservation { return keep })
-	if err != nil {
-		return fmt.Errorf("release this upload's budget reservation (it expires by %s, and until then other gates count it): %w",
-			h.Expires().UTC().Format(time.RFC3339), err)
-	}
-	return nil
-}
-
-// rewrite writes the reservations without h's, and without the expired
-// ones of runs that held them, with what with adds, against the read it
+// rewrite writes the reservations as with makes them of the store's,
+// without the expired ones of runs that held them, against the read it
 // made them from, again from a fresh read when another writer got in
 // first. A left reservation that expired is left for a gate to drop, which
-// says so (judgeReservations). Every other reservation is written back as
-// it was read.
-func (h *BudgetHold) rewrite(with func(keep []budgetReservation, now time.Time) []budgetReservation) error {
-	ctx, cancel := h.callContext()
+// says so (judgeReservations), and so is one with no expiry it can read.
+// Every reservation with doesn't change is written back as it was read.
+func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []budgetReservation) error {
+	ctx, cancel := g.callContext()
 	defer cancel()
-	h.mu.Lock()
-	id := h.res.ID
-	h.mu.Unlock()
 	for attempt := 0; ; attempt++ {
-		r, err := h.store.loadReservations(ctx)
+		r, err := g.store.loadReservations(ctx)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", h.store.where(), err)
+			return fmt.Errorf("read %s: %w", g.store.where(), err)
 		}
 		now := r.now
 		if now.IsZero() {
-			now = h.now()
+			now = g.now()
 		}
-		var keep []budgetReservation
-		for _, res := range r.doc.Reservations {
-			if res.ID == id || !res.Expires.IsZero() && !res.live(now) && res.Left.IsZero() {
-				continue
-			}
-			keep = append(keep, res)
-		}
+		keep := slices.DeleteFunc(slices.Clone(r.doc.Reservations), func(res budgetReservation) bool {
+			return !res.Expires.IsZero() && !res.live(now) && res.Left.IsZero()
+		})
 		keep = with(keep, now)
 		if slices.EqualFunc(keep, r.doc.Reservations, func(a, b budgetReservation) bool {
-			return a.ID == b.ID && a.Expires.Equal(b.Expires) && a.UploadID == b.UploadID && a.Left.Equal(b.Left)
+			return a.ID == b.ID && a.Expires.Equal(b.Expires) && a.UploadID == b.UploadID && a.Left.Equal(b.Left) && a.Stored.Equal(b.Stored)
 		}) {
 			return nil // nothing to write
 		}
-		err = h.store.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)
+		err = g.store.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)
 		if err == nil {
 			return nil
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
-			return fmt.Errorf("write %s: %w", h.store.where(), err)
+			return fmt.Errorf("write %s: %w", g.store.where(), err)
 		}
 		waitReservation(ctx, attempt)
 	}
@@ -864,8 +1163,30 @@ type ReleasedReservation struct {
 // its next renewal puts it back. A store that keeps no reservations has
 // none to remove.
 func (m *Manager) ReleaseReservations(id string) ([]ReleasedReservation, error) {
+	if id == "" {
+		return nil, nil
+	}
+	return m.releaseWhere(func(r budgetReservation) bool { return r.ID == id || r.UploadID == id })
+}
+
+// ReleaseUnreadableReservations removes, from the budget gate's
+// reservations, each one that can't be counted at all (#2880 review): one
+// that can't be read, or holds a load that can't be counted, whatever it
+// is named by, or whether it is named at all. A gate refuses while one is
+// live, and one that names neither an id nor an upload can't be removed by
+// ReleaseReservations.
+func (m *Manager) ReleaseUnreadableReservations() ([]ReleasedReservation, error) {
+	return m.releaseWhere(func(r budgetReservation) bool {
+		_, err := r.judged()
+		return err != nil
+	})
+}
+
+// releaseWhere removes, from the budget gate's reservations, those gone
+// reports, and returns them.
+func (m *Manager) releaseWhere(gone func(budgetReservation) bool) ([]ReleasedReservation, error) {
 	rs := reservationStoreFor(m.store)
-	if rs == nil || id == "" {
+	if rs == nil {
 		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.storeContext()), reservationCallBound)
@@ -876,25 +1197,66 @@ func (m *Manager) ReleaseReservations(id string) ([]ReleasedReservation, error) 
 			return nil, fmt.Errorf("read %s: %w", rs.where(), err)
 		}
 		var keep []budgetReservation
-		var gone []ReleasedReservation
+		var released []ReleasedReservation
 		for _, res := range r.doc.Reservations {
-			if res.ID == id || res.UploadID == id {
-				gone = append(gone, ReleasedReservation{ID: res.ID, UploadID: res.UploadID, Project: res.Project, Host: res.Host,
+			if gone(res) {
+				released = append(released, ReleasedReservation{ID: res.ID, UploadID: res.UploadID, Project: res.Project, Host: res.Host,
 					Left: res.Left, Expires: res.Expires})
 				continue
 			}
 			keep = append(keep, res)
 		}
-		if len(gone) == 0 {
+		if len(released) == 0 {
 			return nil, nil
 		}
 		err = rs.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)
 		if err == nil {
-			return gone, nil
+			return released, nil
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
 			return nil, fmt.Errorf("write %s: %w", rs.where(), err)
 		}
 		waitReservation(ctx, attempt)
 	}
+}
+
+// GateReservations is the budget gate's live reservations that projectID's
+// cost budget counts, or, with global, the global budget's: those uploads in
+// flight hold, and those runs left with data no record counts (#2880
+// review), oldest first. One that can't be counted at all is listed
+// whatever its project, by what of it can be read, with why (Unreadable):
+// every gate refuses while it is live. A store that keeps no reservations
+// has none.
+func (m *Manager) GateReservations(projectID string, global bool) ([]GateReservation, error) {
+	rs := reservationStoreFor(m.store)
+	if rs == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.storeContext()), reservationCallBound)
+	defer cancel()
+	r, err := rs.loadReservations(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", rs.where(), err)
+	}
+	now := r.now
+	if now.IsZero() {
+		now = m.storeNow()
+	}
+	var out []GateReservation
+	for _, res := range r.doc.Reservations {
+		if res.Expires.IsZero() || !res.live(now) {
+			continue
+		}
+		_, jerr := res.judged()
+		if jerr == nil && !global && res.Project != projectID {
+			continue
+		}
+		g := gateReservationOf(res)
+		if jerr != nil {
+			g.Unreadable = jerr.Error()
+		}
+		out = append(out, g)
+	}
+	slices.SortStableFunc(out, func(a, b GateReservation) int { return a.Made.Compare(b.Made) })
+	return out, nil
 }

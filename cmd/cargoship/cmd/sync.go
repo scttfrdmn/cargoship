@@ -839,8 +839,9 @@ version instead.
 			// exits 130 or 143. Sync caught neither, so a cron timeout or a
 			// shutdown killed it mid-run and saved nothing.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
-			writingBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
+			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, absPath)
+			ranBudgetHold(budgetHold, result) // #2880 review: by what the run stored
 			// #2710: the handler is held until the run's cost is recorded,
 			// below, or what a refused version leaves is (holdSignals). A
 			// run that saw the signal's cancellation finds it caught now:
@@ -2998,7 +2999,18 @@ func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uplo
 		return fmt.Errorf("sync failed: %w. The objects this sync stored are left under s3://%s/%s%s/%s, and nothing names them: %v",
 			changed, bucket, manifest.UploadsPrefix(prefix), uploadID, said, err)
 	}
+	nothingLeft(record) // #2880 review
 	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted", changed)
+}
+
+// nothingLeft tells record, a refused version's (heldRecorder), that none
+// of what its upload stored is left, so its budget reservation can go
+// (#2880 review): the delete removed it all, or a listing found nothing. A
+// nil record does nothing.
+func nothingLeft(record func([]rootObject) bool) {
+	if record != nil {
+		record(nil)
+	}
 }
 
 // leftCounted is what a sync's failure says of what upload uploadID left
@@ -3017,6 +3029,7 @@ func leftCounted(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, u
 	case err != nil:
 		return fmt.Sprintf(" (they couldn't be listed again, so the budget doesn't count them: %v)", err), false
 	case len(left) == 0:
+		nothingLeft(record) // #2880 review
 		return "", false
 	case !record(left):
 		return fmt.Sprintf(" (%d, %s, which the budget doesn't count, as the warning above says)", len(left),
@@ -3029,12 +3042,20 @@ func leftCounted(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, u
 // it leaves under its own uploads/<id>/ (#2039): it records them as c, with
 // heldUsage's usage, and reports whether it did (recordCompletedCost, which
 // warns on warn of a record that failed). It is nil when no budget records
-// them: c names no project, and no budget store exists.
+// them: c names no project, and no budget store exists. Given none, as
+// nothing is left (nothingLeft), it records nothing and marks c's hold
+// cleared, so the run's reservation goes (#2880 review).
 func heldRecorder(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) func([]rootObject) bool {
 	if c.projectID == "" && !budgetStoreExists() {
 		return nil
 	}
 	return func(left []rootObject) bool {
+		if len(left) == 0 {
+			// #2880 review: nothing is left for a record to count, so the
+			// run's reservation goes (nothingLeft).
+			c.hold.Cleared()
+			return true
+		}
 		c.usage = heldUsage(left, c.storageClass, c.location)
 		return recordCompletedCost(ctx, warn, mgr, c) == costRecorded
 	}

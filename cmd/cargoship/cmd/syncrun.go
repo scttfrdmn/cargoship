@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -745,6 +747,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			objects: gateObjects(ctx, pc, p.sourcePath, len(includeFiles))}
 		load.small = smallFiles(load.objects, delta.GetChangedFiles())                      // #2198
 		load.members = gateMembers(load.objects, pc, p.sourcePath, delta.GetChangedFiles()) // #1970
+		load.series = cycleSeries(p)                                                        // #2880 review
 		// #1987 review: a load the gate couldn't price is the cycle's
 		// CostNote, for the agent to log, or its refusal's.
 		var gateNote strings.Builder
@@ -792,12 +795,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	dropSnapshot := saveParentSnapshot(&snapNote, pc.UploadID, parent, resume.CycleGhostship)
 	saveNote := noteText(snapNote.String())
 	snapNote.Reset()
-	// #2880 review: from here the reservation stays until the cycle's record
-	// counts what it stored, and names the upload, so a resume replaces it.
+	// #2880 review: the reservation names the upload, so a resume replaces
+	// it; once the run stored data, it stays until the cycle's record
+	// counts it, or the writer's next cycle of this watch path replaces it.
 	var writingNote strings.Builder
-	writingBudgetHold(&writingNote, budgetHold, pc.UploadID)
+	nameBudgetHold(&writingNote, budgetHold, pc.UploadID)
 	builtOnNote = joinWarnings(builtOnNote, noteText(writingNote.String()))
 	result, runErr := pipe.Run(ctx, p.sourcePath)
+	ranBudgetHold(budgetHold, result) // #2880 review: by what the run stored
 	// #1965 review I1: a cycle that completed left nothing to resume, even
 	// when it could neither delete its state nor mark it completed (#1438),
 	// as when Windows AV holds the file, or it is immutable.
@@ -1972,6 +1977,16 @@ func (e *cycleInterruptedError) Unwrap() []error { return []error{e.cause, conte
 // refusedShown is how many of a refused cycle's objects its failure names.
 const refusedShown = 20
 
+// cycleSeries is the series a ghostship cycle's budget reservation is of
+// (budgetLoad.series, #2880 review): this writer's cycles of this watch path
+// into this destination, each of which uploads again the change set a
+// failed one stored, since no version records it. It is a digest, so the
+// shared store names no path.
+func cycleSeries(p syncRunParams) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{"ghostship", p.writerID, p.bucket, p.prefix, p.sourcePath}, "\x00")))
+	return "ghostship:" + hex.EncodeToString(sum[:12])
+}
+
 // refusedCycleVersion is refusedVersion for a ghostship cycle (#2039). A
 // fleet writer's role is delete-free by design (fleet.WriterIAMPolicy), so
 // the DeleteObjects refusedVersion sends was refused: what the cycle stored
@@ -2006,6 +2021,7 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 			changed, root, err, markRefused(uploadID, changed, false))
 	}
 	if len(left) == 0 {
+		p.hold.Cleared() // #2880 review: nothing it stored is left
 		return fmt.Errorf("sync failed: %w%s", changed, markRefused(uploadID, changed, false))
 	}
 	counts, counted := "", false
@@ -2084,6 +2100,7 @@ func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 			refused, root, err, kept, markRefused(uploadID, changed, false))
 	}
 	if len(left) == 0 {
+		nothingLeft(record) // #2880 review: nothing it stored is left
 		return fmt.Errorf("%w. Nothing was deleted. %s%s", refused, kept, markRefused(uploadID, changed, false))
 	}
 	counts, counted := "", false

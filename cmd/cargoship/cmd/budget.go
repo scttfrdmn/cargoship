@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -333,19 +335,24 @@ Examples:
 // newBudgetReleaseCmd builds `budget release` (#2880 review); store is the
 // parent's --store value.
 func newBudgetReleaseCmd(store *string) *cobra.Command {
-	return &cobra.Command{
-		Use:   "release <upload-id>",
+	var unreadable bool
+	cmd := &cobra.Command{
+		Use:   "release [upload-id]",
 		Short: "Remove the budget gate's reservation for an upload",
 		Long: `Remove the budget gate's reservation for an upload.
 
 A cost budget's gate reserves what it lets through, so other uploads count it
-until its record does. A run that stopped after it started storing, with no
-record of what it stored (it was interrupted, it failed, or its record did),
-leaves its reservation for 7 days, and a refusal that counts it names it.
-Resuming the upload records it and replaces the reservation. Once its data is
-deleted instead, or counted otherwise, this removes the reservation. It takes
-the upload's ID, or the reservation's own ID for one that names no upload, or
-that can't be counted.
+until its record does. A run that stopped after it stored data, with no record
+of it (it was interrupted, it failed, or its record did), leaves its
+reservation for 7 days, and a refusal that counts it names it. Resuming the
+upload records it and replaces the reservation; a ghostship writer's next cycle
+of the watch path replaces its failed cycle's. Once the data is deleted
+instead, or counted otherwise, this removes the reservation. It takes the
+upload's ID, or the reservation's own ID for one that names no upload.
+
+--unreadable removes every reservation that can't be counted at all, whatever
+names it: one a gate refuses for, as damaged, that names neither an id nor an
+upload.
 
 Removing the reservation of an upload that is still running lets other gates
 leave it out until its next renewal puts it back, within 5 minutes.
@@ -353,15 +360,29 @@ leave it out until its next renewal puts it back, within 5 minutes.
 Examples:
   # Remove the reservation an interrupted upload left
   cargoship budget release 20261227-0761351203073b89
+
+  # Remove the reservations that can't be read
+  cargoship budget release --unreadable
 `,
-		Args: cobra.ExactArgs(1),
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case unreadable && len(args) > 0:
+				return fmt.Errorf("%w: --unreadable removes every reservation that can't be counted, so it takes no id", ErrUsage)
+			case !unreadable && len(args) == 0:
+				return fmt.Errorf("%w: give the upload's id, or the reservation's, or --unreadable", ErrUsage)
+			}
 			if err := refuseInheritedJSON(cmd); err != nil {
 				return err
+			}
+			if unreadable {
+				return runBudgetReleaseUnreadable(cmd.Context(), cmd.OutOrStdout(), *store)
 			}
 			return runBudgetRelease(cmd.Context(), cmd.OutOrStdout(), *store, args[0])
 		},
 	}
+	cmd.Flags().BoolVar(&unreadable, "unreadable", false, "Remove every reservation that can't be counted at all, whatever names it")
+	return cmd
 }
 
 // runBudgetRelease removes the budget gate's reservations whose upload or
@@ -374,23 +395,52 @@ func runBudgetRelease(ctx context.Context, out io.Writer, store, id string) erro
 	}
 	gone, err := manager.ReleaseReservations(id)
 	if err != nil {
-		return fmt.Errorf("release the budget reservation of %s: %w", termsafe.String(id), err)
+		return fmt.Errorf("release the budget reservation of %s: %w", termsafe.Line(id), err)
 	}
 	if len(gone) == 0 {
-		return fmt.Errorf("no budget reservation names %s: neither an upload's id nor a reservation's", termsafe.String(id))
+		return fmt.Errorf("no budget reservation names %s: neither an upload's id nor a reservation's", termsafe.Line(id))
 	}
+	printReleased(out, gone)
+	return nil
+}
+
+// runBudgetReleaseUnreadable removes the budget gate's reservations that
+// can't be counted at all from the store at store, saying on out what it
+// removed. None to remove is an error.
+func runBudgetReleaseUnreadable(ctx context.Context, out io.Writer, store string) error {
+	manager, err := loadCostManagerAt(ctx, store)
+	if err != nil {
+		return fmt.Errorf("failed to load cost manager: %w", err)
+	}
+	gone, err := manager.ReleaseUnreadableReservations()
+	if err != nil {
+		return fmt.Errorf("release the budget reservations that can't be counted: %w", err)
+	}
+	if len(gone) == 0 {
+		return errors.New("no budget reservation is unreadable: each can be counted")
+	}
+	printReleased(out, gone)
+	return nil
+}
+
+// printReleased says on out what each of gone, the reservations a release
+// removed, was. Their names are another writer's, from the shared store, so
+// each is shown as one line of a terminal can show it.
+func printReleased(out io.Writer, gone []cost.ReleasedReservation) {
 	for _, r := range gone {
-		what := "reservation " + r.ID
-		if r.UploadID != "" {
-			what = "upload " + r.UploadID + "'s reservation"
+		what := "a reservation with no id"
+		switch {
+		case r.UploadID != "":
+			what = "upload " + termsafe.Line(r.UploadID) + "'s reservation"
+		case r.ID != "":
+			what = "reservation " + termsafe.Line(r.ID)
 		}
 		state := "held by its run, which renews it within 5 minutes if it is still running"
 		if !r.Left.IsZero() {
 			state = "left by its run at " + r.Left.UTC().Format("2006-01-02 15:04 UTC")
 		}
-		_, _ = fmt.Fprintf(out, "✅ Released %s (%s)\n", termsafe.String(what), state)
+		_, _ = fmt.Fprintf(out, "✅ Released %s (%s)\n", what, state)
 	}
-	return nil
 }
 
 // refuseInheritedJSON is a usage error when cmd, a budget command that prints
@@ -421,6 +471,7 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 	if err != nil {
 		return fmt.Errorf("failed to get project budget status: %w", err)
 	}
+	status.Reservations = gateReservations(warn, manager, projectID, false) // #2880 review
 
 	if jsonOutput {
 		data, err := json.MarshalIndent(status, "", "  ")
@@ -473,6 +524,7 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 	} else {
 		termsafe.Println("  No cost budget set (unlimited)")
 	}
+	printGateReservations(status.Reservations)
 
 	termsafe.Println()
 
@@ -629,6 +681,7 @@ func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, js
 	noteBudgetsFromMirror(warn, manager)
 
 	status := manager.GetGlobalTeamBudgetStatus()
+	status.Reservations = gateReservations(warn, manager, "", true) // #2880 review
 	if jsonOutput {
 		data, err := json.MarshalIndent(status, "", "  ")
 		if err != nil {
@@ -654,6 +707,7 @@ func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, js
 	} else {
 		termsafe.Println("  No global cost budget set (unlimited)")
 	}
+	printGateReservations(status.Reservations)
 
 	// #1211: the volume ceiling, which the gate enforces and the JSON reports
 	// (#1079), was missing from the text.
@@ -669,6 +723,61 @@ func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, js
 		termsafe.Println("  No global volume ceiling set (unlimited)")
 	}
 	return nil
+}
+
+// gateReservations is the budget gate's live reservations that the budget
+// of projectID, or with global the global one, counts (#2880 review). One
+// that can't be read warns on warn, and none are listed.
+func gateReservations(warn io.Writer, manager *cost.Manager, projectID string, global bool) []cost.GateReservation {
+	held, err := manager.GateReservations(projectID, global)
+	if err != nil {
+		_, _ = fmt.Fprintf(warn, "⚠️  budget status: the budget gate's reservations couldn't be read, so none are listed: %v\n", err)
+	}
+	return held
+}
+
+// printGateReservations prints the cost budget section's lines for held,
+// the budget gate's reservations it counts (#2880 review): each upload in
+// flight, and each run that stopped with data no record counts, which a
+// refusal names too, with the way on. Nothing for none.
+func printGateReservations(held []cost.GateReservation) {
+	if len(held) == 0 {
+		return
+	}
+	termsafe.Printf("  Reserved:          %d by the budget gate, counted until their records count them\n", len(held))
+	for _, r := range held {
+		name := "reservation " + termsafe.Line(r.ID)
+		if r.UploadID != "" {
+			name = "upload " + termsafe.Line(r.UploadID)
+		}
+		host := ""
+		if r.Host != "" {
+			host = " on " + termsafe.Line(r.Host)
+		}
+		until := r.Expires.UTC().Format("2006-01-02 15:04 UTC")
+		release := cost.ReleaseCommand(cmp.Or(r.UploadID, r.ID))
+		switch {
+		case r.Unreadable != "":
+			if r.UploadID == "" && r.ID == "" {
+				name, release = "a reservation with no id", "cargoship budget release --unreadable"
+			}
+			termsafe.Printf("    ⚠️  %s can't be counted, so every gate refuses until %s: %s; `%s` removes it\n",
+				name, until, termsafe.Line(r.Unreadable), release)
+		case r.Left.IsZero():
+			termsafe.Printf("    %s: in flight%s since %s, renewed until %s\n", name, host, r.Made.UTC().Format("2006-01-02 15:04 UTC"), until)
+		case r.UploadID == "":
+			termsafe.Printf("    ⚠️  %s: a run%s stopped at %s with data no record counts; held until %s; once that data is deleted "+
+				"or counted, `%s` removes it\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, release)
+		case r.Series:
+			termsafe.Printf("    ⚠️  %s: a ghostship cycle%s stopped at %s with data no record counts; held until %s, or until the "+
+				"writer's next cycle of its watch path replaces it; once its data is deleted, `%s` removes it\n",
+				name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, release)
+		default:
+			termsafe.Printf("    ⚠️  %s: stopped%s at %s with data no record counts; held until %s. Resuming it records it "+
+				"(`cargoship resume %s`); once its data is deleted, `%s` removes it\n",
+				name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, termsafe.Line(shellArg(r.UploadID)), release)
+		}
+	}
 }
 
 // ceilingStatus is the Status line of a global ceiling section.
