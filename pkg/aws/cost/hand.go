@@ -24,22 +24,104 @@ import (
 // MaxHandNote is the longest note a change by hand records, in characters.
 const MaxHandNote = 500
 
-// validateNote reports why note can't be a change by hand's: empty (or only
-// spaces), longer than MaxHandNote characters, not UTF-8, or holding a
-// character that isn't printable (a newline, a tab, a control character),
-// which a report would print as it is.
+// validateNote reports why note can't be a stored change by hand's: empty
+// (only spaces and format characters, which say nothing), not UTF-8, longer
+// than MaxHandNote characters, or holding a character that would act on a
+// terminal or reorder the line it is printed in (noteRefuses), named by its
+// code point. It is the rule each ledger read checks a note by, so it takes
+// any other character: a note in any script, with any space separator and
+// any format character, such as an emoji's zero-width joiner (#2882). A new
+// note is checked by validateNewNote, which takes less.
 func validateNote(note string) error {
 	switch n := utf8.RuneCountInString(note); {
-	case strings.TrimSpace(note) == "":
+	case strings.TrimFunc(note, isBlankInNote) == "":
 		return errors.New("its note is empty: say why the change was made")
 	case !utf8.ValidString(note):
 		return errors.New("its note isn't UTF-8")
 	case n > MaxHandNote:
 		return fmt.Errorf("its note is %d characters, more than %d", n, MaxHandNote)
-	case strings.IndexFunc(note, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0:
-		return errors.New("its note holds a character that isn't printable (a newline, a tab or a control character)")
+	}
+	if i, r, why := firstInNote(note, noteRefuses); why != "" {
+		return fmt.Errorf("its note holds %U, %s, at character %d: a note is a line of text, "+
+			"with no control character, line or paragraph separator, or bidirectional override or isolate", r, why, i)
 	}
 	return nil
+}
+
+// validateNewNote reports why note can't be given for a change by hand now:
+// validateNote's reasons, or a character unicode.IsPrint doesn't take, a
+// space other than U+0020, a format character, a private-use or an
+// unassigned one. v0.52.0 to v0.55.0 refuse a note that holds one, and so
+// find a ledger that holds it corrupt, and enforce no budget from it, so it
+// isn't written until those releases are no longer in use (#2882).
+func validateNewNote(note string) error {
+	if err := validateNote(note); err != nil {
+		return err
+	}
+	if i, r, why := firstInNote(note, notPrintedByOlderReleases); why != "" {
+		return fmt.Errorf("its note holds %U, %s, at character %d, and a cargoship before v0.56.0 would find the budget store's ledger corrupt "+
+			"with it: type U+0020 for a space, and leave the other characters out", r, why, i)
+	}
+	return nil
+}
+
+// isBlankInNote reports whether r says nothing in a note: a space, or a
+// format character, which prints as nothing.
+func isBlankInNote(r rune) bool {
+	return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
+}
+
+// firstInNote returns the first character of note that refuses names, as
+// its place (from 1), itself and what refuses says it is, or a why of ""
+// when there is none.
+func firstInNote(note string, refuses func(rune) string) (int, rune, string) {
+	i := 0
+	for _, r := range note {
+		i++
+		if why := refuses(r); why != "" {
+			return i, r, why
+		}
+	}
+	return 0, 0, ""
+}
+
+// noteRefuses says what r is when no note may hold it, and "" otherwise: a
+// C0 or C1 control or DEL, which a terminal acts on; a line or paragraph
+// separator, which breaks the line; or a bidirectional embedding, override
+// or isolate, which reorders the text after it (U+202A to U+202E, U+2066 to
+// U+2069).
+func noteRefuses(r rune) string {
+	switch {
+	case unicode.Is(unicode.Cc, r):
+		return "a control character"
+	case r == '\u2028':
+		return "a line separator"
+	case r == '\u2029':
+		return "a paragraph separator"
+	case r >= '\u202a' && r <= '\u202e':
+		return "a bidirectional embedding or override"
+	case r >= '\u2066' && r <= '\u2069':
+		return "a bidirectional isolate"
+	}
+	return ""
+}
+
+// notPrintedByOlderReleases says what r is when unicode.IsPrint doesn't
+// take it, as v0.52.0 to v0.55.0 refuse a note by, and "" otherwise.
+func notPrintedByOlderReleases(r rune) string {
+	switch {
+	case unicode.IsPrint(r):
+		return ""
+	case unicode.Is(unicode.Zs, r):
+		return "a space other than U+0020"
+	case unicode.Is(unicode.Cf, r):
+		return "a format character"
+	case unicode.Is(unicode.Co, r):
+		return "a private-use character"
+	case noteRefuses(r) != "":
+		return noteRefuses(r)
+	}
+	return "a character Unicode doesn't assign"
 }
 
 // validate reports why h can't be a change by hand: no time it was made, or
@@ -217,7 +299,7 @@ type HandRequest struct {
 	Entry string
 	// At is when the change takes effect, no later than now.
 	At time.Time
-	// Note is why it is made (validateNote).
+	// Note is why it is made (validateNewNote).
 	Note string
 }
 
@@ -558,7 +640,7 @@ func (r HandRequest) validate(now time.Time) error {
 	case r.At.After(now):
 		return refuseHand("--at %s is after now (%s, the budget store's time)", r.At.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
 	}
-	if err := validateNote(r.Note); err != nil {
+	if err := validateNewNote(r.Note); err != nil {
 		return refuseHand("--note: %v", err)
 	}
 	if !r.NoLocation {

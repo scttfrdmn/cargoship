@@ -1457,7 +1457,17 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
 - `--kms-key-id` stores every data object and manifest with SSE-KMS under the key.
   It defaults to the config file's `storage.kms_key_id`. With neither, objects get the
   bucket's default encryption, and a config file with `security.require_encryption:
-  true` refuses the sync.
+  true` refuses the sync. After a sync that changes the key, or moves the data into or
+  out of KMS, the next `dataset prune` is refused until you vouch for the change,
+  since v0.55.0. After `sync --force --kms-key-id NEW`, a prune that removes the
+  older versions needs `--trust-manifest-key NEW`
+  ([#2657](https://github.com/scttfrdmn/cargoship/issues/2657)). After `sync
+  --kms-key-id NEW` without `--force`, a prune that compacts needs `--kms-key-id NEW`
+  once, unless `storage.kms_key_id` or the bucket's default encryption names the new
+  key ([#2752](https://github.com/scttfrdmn/cargoship/issues/2752)). Vouch only once `dataset versions`,
+  or your sync's log, shows that the upload ID the refusal names is one your own sync
+  wrote. See [After a change of key, then prune](/guides/features/encryption#prune-after-a-change-of-key)
+  for every case.
 - `--encrypt-manifest` (needs `--kms-key-id`) also envelope-encrypts each manifest and
   packs every file into chunks. The next sync decrypts the previous manifest to compute
   its delta, so the caller needs `kms:Decrypt` on the key. `dataset prune` refuses a

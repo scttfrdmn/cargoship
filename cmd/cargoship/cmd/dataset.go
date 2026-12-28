@@ -25,6 +25,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -1154,7 +1155,7 @@ func sweepPrunedRoots(ctx context.Context, out, errOut io.Writer, client *s3.Cli
 		}) {
 			urls := make([]string, len(left))
 			for i, k := range left {
-				urls[i] = "s3://" + bucket + "/" + k
+				urls[i] = "s3://" + bucket + "/" + termsafe.LineFor(errOut, k) // #2879: a row each
 			}
 			_, _ = fmt.Fprintf(errOut, "Warning: the manifest of pruned version %s is still stored once this prune's "+
 				"deletes are done, so the %d chunk(s) a balance of it stored while this prune ran are left with it, "+
@@ -3783,7 +3784,20 @@ func datasetHead(members []*manifest.Manifest) *manifest.Manifest {
 // CreatedAt returned a version holding changes made after asOf. A
 // compaction has no ancestors, and counts from the newest CreatedAt of the
 // versions it merged, which it records (manifest.NewestCreatedAt, #2706):
-// once a prune compacted such a version, its own CreatedAt took it again. In a forked
+// once a prune compacted such a version, its own CreatedAt took it again. A
+// full version (sync --force, a fleet cycle's after its cache expired) has no
+// ancestors either, and counts from no earlier than the version it records
+// it replaced (ReplacesManifestID, #2886): by its own CreatedAt alone, a
+// writer whose clock was behind (a NAS with a dead RTC) made it, and every
+// version built on it, the version of a date before the one it replaced. A
+// version counts from only the versions it continues, and only those members
+// hold (#2906 review round 1): a writer on a lagging branch numbers a version
+// after its parent whenever it writes it, so the versions numbered below a
+// version may include one written after it, on another branch. So a full
+// version that records no version it replaced (one of a forked dataset, or
+// written before v0.52.0) counts from its own time, as in v0.55.0. The cost:
+// a version recorded with a clock ahead dates every version that continues
+// it, a full version that records it replaced included. In a forked
 // dataset the version on HEAD's line wins, as selectOrdinal picks (#1454,
 // #1621): another branch's version is taken only when no version on HEAD's
 // line is old enough, as for versions that record no parent at all.
@@ -3792,15 +3806,33 @@ func selectAsOf(members []*manifest.Manifest, datasetID string, asOf time.Time) 
 	for _, m := range members {
 		byID[m.UploadID] = m
 	}
-	effective := func(m *manifest.Manifest) time.Time {
+	// effective is memoized, and busy breaks a cycle of malformed links.
+	memo := make(map[*manifest.Manifest]time.Time, len(members))
+	busy := map[*manifest.Manifest]bool{}
+	var effective func(m *manifest.Manifest) time.Time
+	effective = func(m *manifest.Manifest) time.Time {
+		if at, ok := memo[m]; ok {
+			return at
+		}
 		at := m.NewestCreatedAt()
-		seen := map[string]bool{m.UploadID: true}
-		for p := byID[m.PreviousManifestID]; p != nil && !seen[p.UploadID]; p = byID[p.PreviousManifestID] {
-			seen[p.UploadID] = true
-			if pat := p.NewestCreatedAt(); pat.After(at) {
+		if busy[m] {
+			return at
+		}
+		busy[m] = true
+		defer delete(busy, m)
+		// The version it continues: its parent, or, for a full version or
+		// a compaction, the version it records it replaced. One that
+		// members don't hold dates it no further.
+		continues := m.PreviousManifestID
+		if continues == "" {
+			continues = m.ReplacesManifestID
+		}
+		if p := byID[continues]; p != nil {
+			if pat := effective(p); pat.After(at) {
 				at = pat
 			}
 		}
+		memo[m] = at
 		return at
 	}
 	onLine := headLine(members, byID)
@@ -3963,20 +3995,36 @@ func newDatasetDiffCmd() *cobra.Command {
 					"from":       fromM.UploadID, "from_version": fromM.VersionOrdinal,
 					"to": toM.UploadID, "to_version": toM.VersionOrdinal,
 					"added": d.Added, "removed": d.Removed, "modified": d.Modified, "unchanged": d.Unchanged,
+					"modified_unverified": d.Unverified, // #2887: of modified, those no checksum compares
 				})
 			}
 			out := cmd.OutOrStdout()
 			_, _ = fmt.Fprintf(out, "Dataset %s: v%d → v%d\n", datasetID, fromM.VersionOrdinal, toM.VersionOrdinal)
-			_, _ = fmt.Fprintf(out, "  +%d added  -%d removed  ~%d modified  =%d unchanged\n",
-				len(d.Added), len(d.Removed), len(d.Modified), d.Unchanged)
+			unverified := ""
+			if n := len(d.Unverified); n > 0 {
+				unverified = fmt.Sprintf(" (%d unverified)", n)
+			}
+			_, _ = fmt.Fprintf(out, "  +%d added  -%d removed  ~%d modified%s  =%d unchanged\n",
+				len(d.Added), len(d.Removed), len(d.Modified), unverified, d.Unchanged)
+			// #2879: each path on its row, on a terminal.
 			for _, p := range d.Added {
-				_, _ = fmt.Fprintf(out, "  + %s\n", p)
+				_, _ = fmt.Fprintf(out, "  + %s\n", termsafe.LineFor(out, p))
 			}
 			for _, p := range d.Removed {
-				_, _ = fmt.Fprintf(out, "  - %s\n", p)
+				_, _ = fmt.Fprintf(out, "  - %s\n", termsafe.LineFor(out, p))
+			}
+			// #2887: stored again at the same size, where a version records
+			// no checksum, so its bytes may be the same.
+			unverifiedPaths := make(map[string]bool, len(d.Unverified))
+			for _, p := range d.Unverified {
+				unverifiedPaths[p] = true
 			}
 			for _, p := range d.Modified {
-				_, _ = fmt.Fprintf(out, "  ~ %s\n", p)
+				note := ""
+				if unverifiedPaths[p] {
+					note = " (unverified: stored again at the same size, and a version records no checksum to compare)"
+				}
+				_, _ = fmt.Fprintf(out, "  ~ %s%s\n", termsafe.LineFor(out, p), note)
 			}
 			return nil
 		},

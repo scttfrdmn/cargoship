@@ -128,11 +128,29 @@ stepped back, isn't taken for a day before its parent's. Since v0.55.0 that
 holds after `dataset prune` compacts such a version, too: the compaction records
 the newest time of the versions it merged, and counts from it
 ([#2706](https://github.com/scttfrdmn/cargoship/issues/2706)). A compaction an
-earlier release stored counts from its own time. In a forked dataset
-(two syncs built on one version), `--as-of` takes the version on the branch the
-latest version continues, as `--version` does. `browse --as-of` and
-`dataset diff` with a date select the same way. Before v0.52.0 they took the
-newest version recorded on or before the day, whatever it built on.
+earlier release stored counts from its own time. Since v0.56.0 a full version
+(`sync --force`, or a fleet cycle's after its cache expired), which builds on no
+version, counts as made no earlier than the version it records it replaced: a
+full version a writer with its clock behind (a NAS with a dead clock battery)
+recorded before the version it replaced, and every version built on it, isn't
+taken for a day before that version's
+([#2886](https://github.com/scttfrdmn/cargoship/issues/2886)). A full version
+records the version it replaced since v0.52.0, when that is known. One that
+records none, in a forked dataset or from an earlier release, counts from its own
+time: a version numbered below it may be another branch's, written after it. In
+a forked dataset (two syncs built on one version), `--as-of` takes the version
+on the branch the latest version continues, as `--version` does.
+`browse --as-of` and `dataset diff` with a date select the same way. Before
+v0.52.0 they took the newest version recorded on or before the day, whatever it
+built on.
+
+The other side of this is a writer whose clock was ahead. A version recorded
+with a time in the future counts every version that continues it as made no
+earlier than that time, a full version that records it replaced included, so
+`--as-of` an earlier day can't reach them. To find one, list the versions with
+`cargoship dataset versions S3_URL --dataset-id ID --json` and look for a
+`created_at` later than that of the versions numbered above it. Restore the
+versions after it with `--version N`.
 
 Two names from different versions can differ only in case or Unicode
 normalization (`Data.csv` in version 1, `data.csv` in version 2). Since v0.55.0,

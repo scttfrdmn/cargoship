@@ -1437,7 +1437,15 @@ s3_config:
   modes, but `dataset prune` refuses the dataset from then on all the same. Since v0.52.0 ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888))
   that cycle warns of it the same way.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
-  `allow_scope_expansion: true`, like a scope widening.
+  `allow_scope_expansion: true`, like a scope widening. So is one that moves `kms_key_id`
+  from a customer managed key to the AWS managed key `alias/aws/s3` (or its alias ARN),
+  since v0.56.0 ([#2884](https://github.com/scttfrdmn/cargoship/issues/2884)): every
+  principal in the account may use that key through S3, so data stored under it can be
+  read with `s3:GetObject` alone. Before, the move was taken as a key rotation.
+  `validate-config --baseline` reports each of these as `WIDENS-SCOPE`. The writer also
+  refuses a config that names `alias/aws/s3` after one that named no key, when it stored
+  under its own `--kms-key-id` or the config file's `storage.kms_key_id`; `validate-config`
+  can't see that key, so it doesn't report this one.
 - Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with
   weaker encryption than that dataset's newest version, as `cargoship sync` doesn't
   ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). That covers a config
@@ -1447,7 +1455,13 @@ s3_config:
   re-validated, which continues the same dataset. The cycle fails each interval, with the error in the
   heartbeat, until the setting is back. Before v0.52.0 the cycle wrote a version with a
   plaintext manifest listing the changed files, or its data under the bucket's default
-  encryption.
+  encryption. Since v0.56.0 ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936))
+  a cycle refuses, the same way, a key moved to the AWS managed key `alias/aws/s3` (or its
+  alias ARN) over a version whose data is under another key. Before, it stored the
+  version under `aws/s3`, which every principal in the account may use through S3, even
+  on a first start, with no saved config to check the move against.
+  `ghostship validate-config` warns of `kms_key_id: alias/aws/s3` on its own, and fails on
+  it with `encrypt_manifest: true`, which can't seal a manifest under that key.
 
   To drop the encryption on purpose, set `drop_encryption: true` on the watch path and
   re-sign the config (`--drop-encryption` in flag mode). The next cycle starts a new
@@ -1521,6 +1535,25 @@ A move to another key before that full version exists leaves versions sealed und
 older keys in the chain, so list both until it does. If the old key may be compromised,
 don't list it: whoever holds it could seal a version that the cycles then build on. Store
 the full version under the new key first, and let the cycles be refused until it exists.
+
+**Then the operator's prune.** `dataset prune` doesn't yet prune a dataset with encrypted
+manifests, so a fleet with `encrypt_manifest: true` has no prune step here. A fleet without
+it stores plaintext manifests under SSE-KMS, and after a move of `kms_key_id` its cycles
+store incremental versions under the new key. Since v0.55.0 the first `dataset prune` from
+the control machine after the move that compacts a version stored under the new key is
+refused, with nothing changed, until you vouch for the new key
+([#2752](https://github.com/scttfrdmn/cargoship/issues/2752)): pass `--kms-key-id NEW`
+once, unless the operator's `storage.kms_key_id` or the bucket's default encryption names
+it. After a `sync --force` full version under the new key, a prune that deletes the data
+under the old key is refused instead until `--trust-manifest-key NEW`, which
+`--kms-key-id` doesn't stand in for
+([#2657](https://github.com/scttfrdmn/cargoship/issues/2657)). Vouch only once
+`cargoship dataset versions` shows that the upload ID the refusal names was stored after
+you rolled the config out: a version planted under the writer's prefix could otherwise
+have the prune store a compaction under the planter's key, or delete the writer's data.
+If it wasn't, find out who stored it, by CloudTrail data events
+([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)). See
+[After a change of key, then prune](/guides/features/encryption#prune-after-a-change-of-key).
 
 With an alias as `kms_key_id`, re-pointing the alias moves the fleet to a new key without
 a new config. Before you re-point it, sign a config that lists the alias's current target
@@ -1817,6 +1850,25 @@ cargoship dataset prune s3://my-bucket/writers/lab-nas-1 --dataset-id <id> --kee
 `dataset prune` needs `s3:DeleteObject` — exactly the permission the agent withholds — so it
 belongs to an operator role, not the fleet. (It does not yet support encrypted-manifest
 datasets; those are retained until that lands.)
+
+Since v0.55.0 the operator role also needs:
+
+- `s3:GetObject` on the writers' data, not only their manifests, for a prune that
+  compacts. It HEADs the data the compaction names to tell how to store it, and is
+  refused where S3 refuses that HEAD
+  ([#2614](https://github.com/scttfrdmn/cargoship/issues/2614)).
+- `s3:GetEncryptionConfiguration` on the bucket for a prune that relies on the bucket's
+  default key, with `kms:DescribeKey` on `aws/s3` when that default is the AWS managed key
+  ([#2697](https://github.com/scttfrdmn/cargoship/issues/2697)).
+
+Prune also refuses, in a dry run too, a version a read refuses, an object a manifest names
+in no upload root, and, after a move of the fleet's KMS key, a compaction stored under the
+new key until you vouch for it ([above](#moving-a-fleet-to-a-new-kms-key)). Find out who
+wrote a version the refusal names before you pass the flag it names, by CloudTrail data
+events (a `PutObject` of its manifest by an identity other than the writer's;
+[recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)): anyone
+who may write under the writer's prefix, the writer included, can store one. See
+[Upgrading](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle).
 
 ### What a failed cycle leaves
 

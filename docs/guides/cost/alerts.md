@@ -52,7 +52,11 @@ Each channel takes only its own flags:
 Since v0.54.0, another channel's flag is a usage error (exit `2`), and nothing
 is saved. Before, it was accepted and dropped: `alerts configure cloudwatch
 --smtp-host …` exited `0`
-([#2316](https://github.com/scttfrdmn/cargoship/issues/2316)).
+([#2316](https://github.com/scttfrdmn/cargoship/issues/2316)). A flag given its
+default asks for nothing, so it is taken: `alerts configure cloudwatch
+--smtp-use-tls` (the default is `true`) runs, and `--smtp-use-tls=false`, which
+asks for plain SMTP, exits `2`. Before v0.56.0 both exited `2`
+([#2893](https://github.com/scttfrdmn/cargoship/issues/2893)).
 
 ::: danger Secrets aren't saved: set them in the environment
 `--smtp-password` and `--webhook-url` are used only by the command you type them

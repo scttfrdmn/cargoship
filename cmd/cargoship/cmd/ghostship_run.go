@@ -356,7 +356,7 @@ Examples:
 				if perr != nil {
 					return fleetURLUsage("--config-url", perr)
 				}
-				writerID, err = pipeline.ResolveWriterID(flagWriterID)
+				writerID, err = pipeline.ResolveWriterID(flagWriterID, cmd.Flags().Changed("writer-id"))
 				if err != nil {
 					return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
 				}
@@ -457,7 +457,7 @@ Examples:
 				case pErr == nil:
 					running = next
 					if ref != nil {
-						startupWidenings = launch.WatchScopeWidenings(ref.cfg, next.cfg)
+						startupWidenings = scopeWidenings(ref.cfg, next.cfg, next.fallbackKey)
 					}
 				case lastGood != nil && lastGoodErr == nil:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; running the last config this writer adopted (version %d)\n",
@@ -518,7 +518,7 @@ Examples:
 					return fmt.Errorf("%w: invalid config %s", ErrUsage, configPath) // #1348
 				}
 				var warnings []string
-				writerID, sources, warnings, err = buildRunPlan(cfg, flagWriterID, d)
+				writerID, sources, warnings, err = buildRunPlan(cfg, flagWriterID, cmd.Flags().Changed("writer-id"), d)
 				if err != nil {
 					return err
 				}
@@ -545,7 +545,7 @@ Examples:
 				if perr != nil {
 					return fleetURLUsage("S3 URL", perr) // #1309
 				}
-				writerID, err = pipeline.ResolveWriterID(flagWriterID)
+				writerID, err = pipeline.ResolveWriterID(flagWriterID, cmd.Flags().Changed("writer-id"))
 				if err != nil {
 					return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
 				}
@@ -713,7 +713,7 @@ Examples:
 					if next.cfg.Version != configVersion {
 						logger.Info("adopted new config", "version", next.cfg.Version, "previous_version", configVersion, "sources", len(next.sources))
 					}
-					if widenings := launch.WatchScopeWidenings(running.cfg, next.cfg); len(widenings) > 0 {
+					if widenings := scopeWidenings(running.cfg, next.cfg, next.fallbackKey); len(widenings) > 0 {
 						logger.Warn("adopted config that widens scope (allow_scope_expansion=true)", "widenings", strings.Join(widenings, "; "))
 					}
 					if changed {
@@ -1202,7 +1202,8 @@ Examples:
 		"The shortest cycle --interval or a config's scan_interval may set (for tests)")
 	_ = cmd.Flags().MarkHidden("min-interval")
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single cycle and exit (for cron / testing)")
-	cmd.Flags().StringVar(&flagWriterID, "writer-id", "", "Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config")
+	cmd.Flags().StringVar(&flagWriterID, "writer-id", "", "Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config. "+
+		"Default: CARGOSHIP_WRITER_ID; an empty --writer-id with it set is refused")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD",
 		"Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override); the config file's storage.default_storage_class, when set, replaces this default")
@@ -1267,6 +1268,16 @@ type runDefaults struct {
 	settings     *config.FileSettings
 }
 
+// fallbackKMSKey is the key a config run stores under when the signed config
+// names none (runEncryption): --kms-key-id, else the config file's
+// storage.kms_key_id.
+func (d runDefaults) fallbackKMSKey() string {
+	if k := strings.TrimSpace(d.kmsKeyID); k != "" {
+		return k
+	}
+	return strings.TrimSpace(d.fileKMSKeyID)
+}
+
 // runEncryption resolves a config run's encryption from the signed config and
 // the flags (#990). The config's s3_config.kms_key_id used to be validated and
 // never applied, so fleet data was stored under the bucket's default
@@ -1307,18 +1318,27 @@ func sourceClasses(sources []syncRunParams) []string {
 
 // buildRunPlan turns a ghostship config into the per-source sync params for the
 // daemon loop (#604), pure and S3-free. Writer-id precedence: flagWriterID >
-// cfg.WriterID > cfg.ID > CARGOSHIP_WRITER_ID env. Each watch path becomes one
+// cfg.WriterID > cfg.ID > CARGOSHIP_WRITER_ID env. flagSet says --writer-id
+// was given: given as "" with the variable set, it is refused, whatever the
+// config names (#2890 review round 1). Each watch path becomes one
 // writer-scoped source under writers/<id>/ at the bucket root. Storage class:
 // per-source storage_class, else s3_config.storage_class, else the run default.
 // Encryption comes from runEncryption (#990). Returns a warning when
 // archival_rules are present (ignored in sync mode). A writer id it can't use
 // is a usage error, as on every other path (#1760): it exited 1.
-func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefaults) (writerID string, sources []syncRunParams, warnings []string, err error) {
+func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, flagSet bool, d runDefaults) (writerID string, sources []syncRunParams, warnings []string, err error) {
+	// #2890 review round 1: the switch below never learned --writer-id ""
+	// was given, so a config with neither writer_id nor id took the variable.
+	if flagSet && flagWriterID == "" {
+		if _, err := pipeline.ResolveWriterID("", true); err != nil {
+			return "", nil, nil, fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
+		}
+	}
 	var from string
 	switch {
 	case flagWriterID != "":
 		from = "--writer-id"
-		writerID, err = pipeline.ResolveWriterID(flagWriterID)
+		writerID, err = pipeline.ResolveWriterID(flagWriterID, true)
 	case cfg.WriterID != "":
 		from = "the config's writer_id"
 		writerID, err = pipeline.SanitizeWriterID(cfg.WriterID)
@@ -1327,7 +1347,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 		writerID, err = pipeline.SanitizeWriterID(cfg.ID)
 	default:
 		from = "CARGOSHIP_WRITER_ID"
-		writerID, err = pipeline.ResolveWriterID("") // env, else ""
+		writerID, err = pipeline.ResolveWriterID("", flagSet) // env, else ""; "" for a --writer-id "" (checked above)
 	}
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("%w: invalid %s: %w", ErrUsage, from, err)

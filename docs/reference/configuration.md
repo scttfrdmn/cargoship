@@ -70,7 +70,7 @@ Only these keys change what a command does; a command-line flag wins over each:
 | `aws.profile` | The AWS profile when `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none, and, on the few commands with an AWS `--profile NAME` flag (such as `analyze` and `balance`), when that isn't given. The global `--profile` flag is CPU profiling, not an AWS profile. |
 | `storage.default_storage_class` | The default `--storage-class` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, a ghostship config's `s3_config.storage_class` or a watch path's `storage_class` wins over it). A class S3 doesn't have stops each of them with exit `2`, and the error names the key and the file. So does `GLACIER_IR` beside the six-class `security.allowed_storage_classes` an older setup wrote (see [`security`](#security)). Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, its `--kms-key-id` or a ghostship config's `s3_config.kms_key_id` wins over it). Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
-| `security.require_encryption` | When `true`, `upload`, `sync`, `create upload`, `migrate` and `ghostship run` refuse to run without a KMS key (exit `2`), and `resume` refuses an upload that was started without one. The key can come from `--kms-key-id` or `storage.kms_key_id`, and for `ghostship run` also from its config's `s3_config.kms_key_id`. Before v0.51.0, `create upload`, `migrate`, `resume` and `ghostship run` ignored it. `true` or `false`, unquoted (`yes`/`no` and `on`/`off` read the same): any other value (a quoted `"true"`, `1`, an empty value) stops every other command with exit `2`, and `config --validate` reports it with exit `2` too. Before v0.55.0 `config --validate` exited `1` on it, and also on `yes` or `on`, which the commands read and enforce. Since v0.55.0 a quoted `"yes"`, `"on"` or `"off"`, or one tagged `!!str`, is refused like a quoted `"true"` ([#2664](https://github.com/scttfrdmn/cargoship/issues/2664)); before, it was read as a boolean. A value tagged `!!bool` is read by its spelling, quoted or not: `!!bool "true"` is `true` and `!!bool off` is `false` (before v0.55.0 only `true` and `false` were read under the tag). |
+| `security.require_encryption` | When `true`, `upload`, `sync`, `create upload`, `migrate` and `ghostship run` refuse to run without a KMS key (exit `2`), and `resume` refuses an upload that was started without one. The key can come from `--kms-key-id` or `storage.kms_key_id`, and for `ghostship run` also from its config's `s3_config.kms_key_id`. Before v0.51.0, `create upload`, `migrate`, `resume` and `ghostship run` ignored it. `true` or `false`, unquoted (`yes`/`no` and `on`/`off` read the same): any other value (a quoted `"true"`, `1`, an empty value) stops every other command with exit `2`, and `config --validate` reports it with exit `2` too. Before v0.55.0 `config --validate` exited `1` on it, and also on `yes` or `on`, which the commands read and enforce. Since v0.55.0 a quoted `"yes"`, `"on"` or `"off"`, or one tagged `!!str`, is refused like a quoted `"true"` ([#2664](https://github.com/scttfrdmn/cargoship/issues/2664)); before, it was read as a boolean. A value tagged `!!bool` is read by its spelling, quoted or not, in this key and in every other: `!!bool "true"` is `true` and `!!bool off` is `false`. Before v0.56.0 only `true` and `false` (`True`, `FALSE`, …) were read under the tag, and `!!bool off`, `!!bool yes` or another YAML 1.1 spelling under it stopped every command with exit `2` ([#2940](https://github.com/scttfrdmn/cargoship/issues/2940)). |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses (exit `2`), and `config --validate` reports the pair as an error, exit `2`. `true` or `false`, unquoted (`yes`/`no` and `on`/`off` read the same); any other value, a quoted one included, stops every other command with exit `2`, and `config --validate` reports it with exit `2` too. Before v0.55.0 a quoted `"no"` or `"off"` was read as `false`. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)): `enabled`, `binary_path`, `batch_size`, `timeout`, `enable_cache`, `use_mime_type` and `include_scores`, in any case (`Magika:` / `Enabled:` is read; before v0.52.0 it was applied but listed as unread). Any other key under `magika:` is unread. A value of the wrong type, or a `timeout` that isn't a duration above zero, stops every command with exit `2`, whether or not `enabled` is set, and `config --validate` reports it with exit `2` too. Before v0.55.0 `config --validate` passed a `timeout` of `0s`, or one that isn't a duration when `enabled` was off, and refused a `batch_size` below 1, which the detector takes as the default. |
 | `cost_control.upload_history_location` | Turns on the per-upload outcome history (`cargoship cost history`) and says where it's kept, when `CARGOSHIP_UPLOAD_HISTORY` is unset: `true` for the default file, `false` for none, or an absolute or `~/` path. A boolean is read in any spelling the boolean keys take (`True`, `yes`, `on`); before v0.55.0 only `true` was, and `True` was read as a relative path. A quoted value is a path, unless it is tagged `!!bool` (`!!bool "false"` turns the history off; before v0.55.0 it was the path `false`). A relative path stops `cost history` with exit `2`, and `upload` records no history and warns; `config --validate` reports it as an error, exit `2`, or as a warning when `CARGOSHIP_UPLOAD_HISTORY` is set (before v0.55.0 it didn't check it). Before v0.51.0 the key was documented but not read. |
@@ -113,8 +113,9 @@ above) isn't listed as having no effect.
 
 ## Schema
 
-The file has nine top-level sections. Defaults below are the values
-`config --show` reports when a key is omitted.
+The file has nine top-level sections. Defaults below are what the commands
+use when a key is omitted. `config --show` prints the keys marked **Yes**, with
+those defaults for the ones the file doesn't set, and no others.
 
 ### `aws`
 
@@ -269,6 +270,14 @@ AI file-type detection — see [Magika AI file detection](/guides/features/magik
 | `use_mime_type` | **Yes** | bool | `false` | Also record the MIME type Magika reports (`magika_mime`), beside the content label. |
 | `include_scores` | **Yes** | bool | `false` | Include confidence scores. |
 
+The four booleans are read as `security.require_encryption` is: `true` or
+`false`, unquoted, with `yes`/`no` and `on`/`off` read the same. Any other
+value, such as a quoted `"true"`, a `1` or an empty value, stops every command
+with exit `2`, and `config --validate` reports it with exit `2` too. In v0.55.0
+they were decoded loosely: a quoted `"true"` or a `1` turned detection on, and
+`yes`, `on` or `off` stopped every command with exit `2`
+([#2889](https://github.com/scttfrdmn/cargoship/issues/2889)).
+
 ### `cost_control.pricing`
 
 Your contract pricing, applied on top of AWS's list prices (#1391). Every cost
@@ -331,6 +340,16 @@ refuses, and failed with exit `1`, before its report, on a
 `security.require_encryption: yes` the commands read and enforce
 ([#2616](https://github.com/scttfrdmn/cargoship/issues/2616)). Before v0.52.0
 `--validate` and `--show` refused `standard`, which every writer takes.
+
+Its report starts with the file it read, and counts as a warning each config
+file the search found and didn't read: a `./.cargoship.yaml` it
+[skipped](#file-location), naming it and why, or a `.cargoship` file in
+another format. When it skipped the file it would have read, it doesn't say
+the configuration is valid: nothing checked that file, and none of its
+settings apply. The commands run without it, so this is a warning, exit `0`.
+In v0.55.0 the skip was said on stderr alone, and the report said
+`Warnings: 0` and that the configuration is valid
+([#2897](https://github.com/scttfrdmn/cargoship/issues/2897)).
 
 It checks the values of the keys no command reads as well, and reports each
 that isn't valid as a warning: `upload.max_concurrency` is positive (above 100

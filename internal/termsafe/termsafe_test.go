@@ -69,6 +69,20 @@ func TestLine_WritesANameAsOneLine(t *testing.T) {
 	}
 }
 
+// TestLineFor_WritesANameAsOneLineOnATerminal pins LineFor (#2879): Line's
+// rule for a Writer, which is what a terminal is written through, and the
+// name as it is for any other writer, as piped stdout is.
+func TestLineFor_WritesANameAsOneLineOnATerminal(t *testing.T) {
+	const name = "a.txt\n  - s3://b/evil\tx\x1b[2J"
+	var buf bytes.Buffer
+	w := Writer(&buf)
+	assert.Equal(t, Line(name), LineFor(w, name), "a Writer")
+	assert.Equal(t, `a.txt\n  - s3://b/evil\tx\x1b[2J`, LineFor(w, name))
+	assert.Equal(t, name, LineFor(&buf, name), "another writer")
+	assert.Equal(t, name, LineFor(Raw(w), name), "the writer under a Writer")
+	assert.Equal(t, "plain", LineFor(w, "plain"))
+}
+
 // TestWriter_WritesWhatStringReturns checks that the Writer writes what
 // String returns for all the bytes it was given, however they were split:
 // a character a Write ends partway through is held, written whole once the

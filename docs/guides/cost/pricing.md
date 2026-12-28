@@ -289,7 +289,10 @@ To plan an upload of a directory, use `estimate`. `cost estimate --size` prices 
 size you give it instead, uncompressed: compression isn't modelled. Give it the
 number of objects the upload stores with `--objects` (one per file for a direct
 upload, one per chunk otherwise); without it, it assumes one per 100 MiB and
-says so (`objects_assumed` in `--json`).
+says so (`objects_assumed` in `--json`). The size must be at least one byte
+and less than 8388608 TB (2^63 bytes). A size of zero or less, `NaN`, `Inf` or
+one outside that range is a usage error, exit 2. Before v0.56.0 a negative size was priced as a
+negative cost, and exited 0.
 
 `cost estimate` gives what the data costs each month apart from what its upload
 costs once. **Monthly Cost** is the storage and INTELLIGENT_TIERING's monitoring
