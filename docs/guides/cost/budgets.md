@@ -489,6 +489,11 @@ what it stored, or its reservation expires.
     s3://bucket/prefix --adopt --apply` records it, and then `budget
     release` removes the reservation; the warning and the refusals give
     both commands.
+  - **A resume that finds its upload already completed**, by another run
+    or on another host, has nothing to resume either. Its reservation
+    goes once a record counts the upload, as the run that completed it
+    records it. If none does yet, it is left as a completed upload's,
+    with the same two commands.
   - **A `migrate` without `--keep-temp`** removes the extracted files it
     uploads from, so its upload can't be resumed: delete what it stored
     (`cargoship delete s3://bucket/prefix/uploads/ID`), then `budget
@@ -513,6 +518,8 @@ what it stored, or its reservation expires.
     budget counts those objects for as long as the writer runs. Failed
     cycles add up: a refusal names each one by its upload ID, as objects
     still in S3. Once they're deleted, `budget release ID` removes each.
+    The failed cycle's error, which the agent logs, says its reservation
+    stays and gives that command.
 - **It expires.** A reservation lasts 15 minutes, and the upload renews it
   every 5 minutes while it runs, so a long upload keeps it. One whose
   process ended without ending it, such as one killed with `SIGKILL`, stops

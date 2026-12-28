@@ -509,6 +509,24 @@ func unrecordedBudgetHold(warn io.Writer, hold *cost.BudgetHold, location string
 	}
 }
 
+// completedBudgetHold settles hold, of a run that found its upload
+// completed once its gate had reserved it (#2880 review, round 5): the
+// upload was complete before this run stored anything of it, so nothing is
+// left to resume. Its hold is storing, as the stored part of its earlier
+// runs, or the reservation one of them left, makes it, and it left a 7-day
+// reservation that counted the upload a second time and said to resume it.
+// counted is whether a record counts the upload: then the reservation goes.
+// Otherwise it is left as a completed upload's that no record counts
+// (unrecordedBudgetHold), with `budget reconcile --adopt` and `budget
+// release` as the ways on. location is where the upload is stored.
+func completedBudgetHold(warn io.Writer, hold *cost.BudgetHold, counted bool, location string) {
+	if counted {
+		hold.Recorded()
+		return
+	}
+	unrecordedBudgetHold(warn, hold, location)
+}
+
 // refuseUnenforceable is err, a budget check's, naming the way through
 // when it is a *cost.BudgetUnenforceableError: a cost budget or volume quota
 // that can't be enforced. Any other err is returned as it is.

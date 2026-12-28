@@ -205,10 +205,12 @@ Each state file contains upload progress, configuration, and file hashes.
 				// nothing recorded it, as the resume records it below.
 				if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err); done != nil {
 					store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix}
-					recordFoundCompleted(ctx, cmd.ErrOrStderr(), costMgr, done.UploadID,
+					counted := recordFoundCompleted(ctx, cmd.ErrOrStderr(), costMgr, done.UploadID,
 						func() (*manifest.Manifest, error) { return storedFinal(ctx, store, done) },
 						completedCost{projectID: projectID, storageClass: state.StorageClass, region: state.Region, tags: tags,
 							location: cost.UploadLocation(state.Bucket, state.Prefix)})
+					// #2880 review, round 5: nothing is left to resume.
+					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, counted, cost.UploadLocation(state.Bucket, state.Prefix))
 					return nil
 				}
 				// #2880 review, round 4: a state marked refused (#2055) is
@@ -236,8 +238,12 @@ Each state file contains upload progress, configuration, and file hashes.
 			termsafe.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
 			pipe, err := newResumePipeline(cfg)
 			if err != nil {
-				if completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err) != nil {
-					return nil // completed since the check above
+				if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err); done != nil {
+					// Completed since the check above. #2880 review, round 5:
+					// by the run that completed it, which records it.
+					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, ledgerRecords(cmd.ErrOrStderr(), costMgr, done.UploadID),
+						cost.UploadLocation(state.Bucket, state.Prefix))
+					return nil
 				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}

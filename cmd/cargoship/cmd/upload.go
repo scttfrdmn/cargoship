@@ -1610,8 +1610,10 @@ Examples:
 				}
 			}
 
-			// #2880: the gate's reservation of what it lets through, if it made one.
+			// #2880: the gate's reservation of what it lets through, if it made
+			// one, and the manager that made it.
 			var budgetHold *cost.BudgetHold
+			var gateMgr *cost.Manager
 			// #629: pre-write cap gate — refuse an upload that would exceed the
 			// project's configured volume quota / cost budget, before any bytes move.
 			// No-op when no cap is set; --ignore-budget overrides. #1078: a budget
@@ -1655,7 +1657,7 @@ Examples:
 					}
 					// #2880: ended once the run returns: released after its
 					// record, or left for its resume (endBudgetHold).
-					budgetHold = hold
+					budgetHold, gateMgr = hold, mgr
 					defer endBudgetHold(cmd.ErrOrStderr(), hold)
 				}
 			}
@@ -1665,6 +1667,10 @@ Examples:
 			if err != nil {
 				// Completed since the check above (#1786 review round 3).
 				if done := (*pipeline.CompletedUploadError)(nil); errors.As(err, &done) {
+					// #2880 review, round 5: by the run that completed it,
+					// which records it, so nothing is left to resume.
+					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, ledgerRecords(cmd.ErrOrStderr(), gateMgr, done.UploadID),
+						cost.UploadLocation(bucket, prefix))
 					store := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
 					if err := completedSinceCheck(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), store, done, resumed, absPath); err != nil {
 						return err

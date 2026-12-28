@@ -389,15 +389,17 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			storageClass: p.storageClass, region: p.region, location: cost.UploadLocation(p.bucket, p.prefix)})
 		builtOnNote = noteText(note.String())
 	}
-	if builtOnNote != "" {
-		// #1951 review: a failed cycle returns no result to carry the note on,
-		// and the agent logs only its error, so the error carries it.
-		defer func() {
-			if rerr != nil {
-				rerr = withNote(rerr, builtOnNote)
-			}
-		}()
-	}
+	// #1951 review: a failed cycle returns no result to carry the note on,
+	// and the agent logs only its error, so the error carries it. #2880
+	// review, round 5: whatever it holds as the cycle returns, so the gate's
+	// note, and what naming and marking the cycle's budget hold said, added
+	// below, reach a failure too, as one that returns a result with its
+	// Errors does; they were registered only when the note was set here.
+	defer func() {
+		if rerr != nil {
+			rerr = withNote(rerr, builtOnNote)
+		}
+	}()
 
 	// #2206: the watch path was checked before the S3 round trips above.
 	// #2273: the scan reads the directory root holds, not the path.
@@ -759,18 +761,21 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}
 		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
 		// #2880: ended as the cycle returns: released after its record, or
-		// left for a resume (endBudgetHold). What that says is the cycle's
-		// CostNote, or its failure's.
+		// left for a resume (endBudgetHold). What that says is its failure's,
+		// or, for a cycle that succeeded, its CostNote. #2880 review, round
+		// 5: a failure, with a result or without, is all the agent logs of
+		// a failed cycle (recordCycleFailure), so it went unseen in the
+		// CostNote of a cycle whose pipeline returned its failure in Errors.
 		budgetHold, p.hold = hold, hold
 		defer func() {
 			var note strings.Builder
 			endBudgetHold(&note, hold)
 			switch n := noteText(note.String()); {
 			case n == "":
-			case rres != nil:
-				rres.CostNote = joinWarnings(rres.CostNote, n)
 			case rerr != nil:
 				rerr = withNote(rerr, n)
+			case rres != nil:
+				rres.CostNote = joinWarnings(rres.CostNote, n)
 			}
 		}()
 	}
