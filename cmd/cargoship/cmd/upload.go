@@ -1534,6 +1534,9 @@ Examples:
 				// so the pipeline doesn't list again and find another mode.
 				pipeline.KeepListedTransferMode(pipelineConfig, resumeUploadID, listedMode)
 			}
+			// #2937: a tuning flag given that the mode kept above leaves unused.
+			_, _ = fmt.Fprint(warn, droppedTuningNotice(cmd, keptMode{resumed: resumeMode, listed: listedMode, uploadID: resumeUploadID,
+				dataset: parentMode, modeChosen: noDirectUpload || directThresholdMB == 0 || forceDirectUpload || directUpload}))
 
 			// Issue #183: DVC budget integration
 			pipelineConfig.ProjectID = dvcProject
