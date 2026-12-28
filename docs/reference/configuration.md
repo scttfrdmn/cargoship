@@ -253,7 +253,7 @@ instead. The commands' own defaults are adaptive shards for `upload` (10 for
 |-----|------|------|---------|-------|
 | `enable` | No | bool | `true` | |
 | `shard_count` | No | int | `10` | Shards (1–100). |
-| `shard_strategy` | No | string | `hash` | One of `round-robin`, `hash`, `size`, `type`, `directory`. |
+| `shard_strategy` | No | string | `hash` | One of `round-robin`, `hash`, `size`, `type`, `directory`, in any case (since v0.56.0, [#2958](https://github.com/scttfrdmn/cargoship/issues/2958)). |
 | `compression_level` | No | int | `3` | Zstandard level (1–22). |
 
 ### `magika`

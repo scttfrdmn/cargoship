@@ -480,6 +480,9 @@ Examples:
   # Include current spending
   cargoship cost exhaustion --budget 1000 --spent 400
 
+  # What if nothing were spent yet (--spent 0 is a spend of 0)
+  cargoship cost exhaustion --budget 1000 --spent 0
+
   # Exhaustion prediction as JSON
   cargoship cost exhaustion --budget 1000 --json
 `,
@@ -497,13 +500,16 @@ Examples:
 				return fmt.Errorf("%w: --budget is required and must be > 0, got %v", ErrUsage, budget)
 			}
 			if !(spent >= 0) || math.IsInf(spent, 1) {
-				return fmt.Errorf("%w: --spent must be 0 or more (0: from the cost records), got %v", ErrUsage, spent)
+				return fmt.Errorf("%w: --spent must be 0 or more (not given: from the cost records), got %v", ErrUsage, spent)
 			}
-			return runExhaustion(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, budget, spent, jsonOutput)
+			// #2958: a --spent of 0 is a spend of 0; only one not given is the
+			// cost records' total.
+			return runExhaustion(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, budget, spent,
+				cmd.Flags().Changed("spent"), jsonOutput)
 		},
 	}
 	exhaustionCmd.Flags().Float64("budget", 0, "Total budget amount (required)")
-	exhaustionCmd.Flags().Float64("spent", 0, "Amount already spent (default: calculated from cost records)")
+	exhaustionCmd.Flags().Float64("spent", 0, "Amount already spent; 0 is a spend of 0 (not given: the cost records' total, for PROJECT_ID or, with none, this month)")
 	_ = exhaustionCmd.MarkFlagRequired("budget")
 
 	// Benchmark Compare subcommand (Issue #165)
@@ -1660,8 +1666,10 @@ func runBurnrate(ctx context.Context, region, projectID string, days int, jsonOu
 	return nil
 }
 
-// runExhaustion predicts when budget will be exhausted
-func runExhaustion(ctx context.Context, region, projectID string, budget, spent float64, jsonOutput bool) error {
+// runExhaustion predicts when budget will be exhausted, from spent, or the
+// cost records' total when spentGiven is false (#2958: a spent of 0 was taken
+// for none).
+func runExhaustion(ctx context.Context, region, projectID string, budget, spent float64, spentGiven, jsonOutput bool) error {
 	// Load cost manager
 	costMgr, err := loadCostManagerWithRegion(ctx, region)
 	if err != nil {
@@ -1672,7 +1680,7 @@ func runExhaustion(ctx context.Context, region, projectID string, budget, spent 
 	engine := cost.NewForecastEngine(costMgr.GetReporter())
 
 	// If spent not provided, calculate from cost records
-	if spent == 0 {
+	if !spentGiven {
 		if projectID != "" {
 			spent = costMgr.GetReporter().GetProjectCosts(projectID)
 		} else {

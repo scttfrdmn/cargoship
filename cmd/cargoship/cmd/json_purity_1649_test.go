@@ -87,19 +87,18 @@ func TestJSONFlag_StdoutIsOneDocument(t *testing.T) {
 		args   []string
 		ok     bool // the command succeeds offline, so stdout holds its document
 		usage  bool // --json is refused: exit 2, nothing on stdout
-		help   bool // a group: it prints its help, as it does without --json
 	}
 	cases := map[string]jsonCase{
 		"alerts config":                 {ok: true},
 		"budget entry close":            {before: budget, args: entry},
 		"budget entry reattribute":      {before: budget, args: reattribute},
-		"cost budget entry":             {help: true},
+		"cost budget entry":             {usage: true}, // #2958: a group; it printed its help, exit 0
 		"cost budget entry close":       {before: budget, args: entry},
 		"cost budget entry reattribute": {before: budget, args: reattribute},
 		"budget list":                   {before: budget, ok: true},
 		"budget reconcile":              {before: budget, ok: true},
 		"budget status":                 {before: budget, args: []string{"p1"}, ok: true},
-		"cost budget":                   {help: true},
+		"cost budget":                   {usage: true}, // #2958: a group; it printed its help, exit 0
 		"cost benchmark-compare":        {args: []string{"--size-gb", "10", "--files", "100"}, ok: true},
 		"cost budget list":              {before: budget, ok: true},
 		"cost budget reconcile":         {before: budget, ok: true},
@@ -147,10 +146,6 @@ func TestJSONFlag_StdoutIsOneDocument(t *testing.T) {
 			args := append(strings.Fields(path), tc.args...)
 			stdout, stderr, err := runSplit(t, append(args, "--json")...)
 			switch {
-			case tc.help:
-				require.NoError(t, err, stderr)
-				assert.Contains(t, stdout, "Available Commands:")
-				return
 			case tc.usage:
 				require.Error(t, err, "--json was accepted:\n%s", stdout)
 				assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)

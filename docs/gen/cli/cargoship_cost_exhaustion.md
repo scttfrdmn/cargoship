@@ -32,6 +32,9 @@ Examples:
   # Include current spending
   cargoship cost exhaustion --budget 1000 --spent 400
 
+  # What if nothing were spent yet (--spent 0 is a spend of 0)
+  cargoship cost exhaustion --budget 1000 --spent 0
+
   # Exhaustion prediction as JSON
   cargoship cost exhaustion --budget 1000 --json
 
@@ -45,7 +48,7 @@ cargoship cost exhaustion [PROJECT_ID] --budget AMOUNT [flags]
 ```
       --budget float   Total budget amount (required)
   -h, --help           help for exhaustion
-      --spent float    Amount already spent (default: calculated from cost records)
+      --spent float    Amount already spent; 0 is a spend of 0 (not given: the cost records' total, for PROJECT_ID or, with none, this month)
 ```
 
 ### Options inherited from parent commands

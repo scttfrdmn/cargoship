@@ -208,7 +208,7 @@ Examples:
 			if err := credentialsPreflight(); err != nil {
 				return err
 			}
-			if err := validateShardStrategy(shardStrategy); err != nil { // #1348: exit 2
+			if err := validateShardStrategy(&shardStrategy); err != nil { // #1348: exit 2
 				return err
 			}
 			// #1651: sync's and migrate's check. 99 ran every cycle.

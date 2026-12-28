@@ -90,7 +90,12 @@ Examples:
     --location s3://my-bucket/backups --class STANDARD --at 2026-11-30 \
     --note "project2 took the dataset over" --apply
 `,
-		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseInheritedJSON(cmd); err != nil { // #2958
+				return err
+			}
+			return cmd.Help()
+		},
 	}
 	for _, sub := range []*cobra.Command{newBudgetEntryChangeCmd(store, cost.HandClose), newBudgetEntryChangeCmd(store, cost.HandReattribute)} {
 		run := sub.RunE

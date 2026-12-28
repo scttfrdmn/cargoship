@@ -225,6 +225,11 @@ cargoship cost exhaustion --budget 1000 --spent 450
 cargoship cost exhaustion genomics-2026 --budget 500
 ```
 
+Without `--spent`, the spend is the cost records' total: the project's, or this
+month's when no project is named. `--spent 0` is a spend of 0, for a what-if or
+a project that has spent nothing; before v0.56.0 it was taken for no `--spent`
+([#2958](https://github.com/scttfrdmn/cargoship/issues/2958)).
+
 Returns the exhaustion date, the days remaining, and the probability that the
 budget has run out by that date. It uses a 90-day `linear` forecast. The date is
 the first day the forecast spend reaches the budget, so on that date the

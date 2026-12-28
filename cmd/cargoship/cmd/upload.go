@@ -219,7 +219,7 @@ Examples:
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 
 			// Validate shard strategy (#316: the pipeline owns the valid set)
-			if err := validateShardStrategy(shardStrategy); err != nil { // #1348: exit 2
+			if err := validateShardStrategy(&shardStrategy); err != nil { // #1348: exit 2
 				return err
 			}
 
