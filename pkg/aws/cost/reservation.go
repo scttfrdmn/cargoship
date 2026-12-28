@@ -767,9 +767,24 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 		// What each of mine replaces of its upload's, it counts as its own:
 		// from when that was stored, and how its run ended.
 		same := make([]budgetReservation, len(mines))
+		// #2880 review, round 13: and so is what a write of mine that
+		// landed, its answer lost, holds, by its id, as read, expired or
+		// not: judging drops it once it expires, as an attempt after it
+		// may run past ReservationTTL, and the left one it replaced is gone.
+		for _, r := range r.doc.Reservations {
+			for i, mine := range mines {
+				if r.ID == mine.ID {
+					same[i] = same[i].inheriting(r)
+				}
+			}
+		}
 		keep := slices.DeleteFunc(live, func(r budgetReservation) bool {
 			replaced := false
 			for i, mine := range mines {
+				if r.ID == mine.ID {
+					replaced = true // mine, landed, taken in above
+					continue
+				}
 				switch mine.replaces(r) {
 				case replacedSame:
 					same[i] = same[i].inheriting(r)
@@ -825,14 +840,16 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 // replaced is still there. One holding data a run of its upload stored,
 // which it took in from a left reservation it replaced, is left, lasting
 // LeftReservationTTL from the store's time, so the data stays counted,
-// erring high; the rest are removed. A write that fails is warned of, and
+// erring high; the rest are removed. That is so of one that expired too
+// (round 13): the gate's later attempts may run past ReservationTTL, and
+// the left one it replaced is gone. A write that fails is warned of, and
 // what the store holds then lapses as it does.
 func (m *Manager) endLanded(rs reservationStore, ctx context.Context, landed []budgetReservation) {
 	ids := make(map[string]bool, len(landed))
 	for _, r := range landed {
 		ids[r.ID] = true
 	}
-	g := &holdGroup{store: rs, ctx: ctx, now: m.storeNow}
+	g := &holdGroup{store: rs, ctx: ctx, now: m.storeNow, spared: ids}
 	err := g.rewrite(func(in []budgetReservation, now time.Time) []budgetReservation {
 		var out []budgetReservation
 		for _, r := range in {
@@ -1034,6 +1051,9 @@ type holdGroup struct {
 	renewEvery time.Duration
 	// storing is its Manager's record of the holds that are storing.
 	storing *storingHolds
+	// spared are the ids of the reservations g's writes keep once they
+	// expire, as endLanded's do (#2880 review, round 13); nil for none.
+	spared map[string]bool
 	// writing orders g's writes (rewrite), each with what it tells g's
 	// holds once it is written (#2880 review, round 6): a hold's Expires
 	// and Left are the store's, as g last wrote them, not what a write that
@@ -1687,7 +1707,7 @@ func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []b
 			now = g.now()
 		}
 		keep := slices.DeleteFunc(slices.Clone(r.doc.Reservations), func(res budgetReservation) bool {
-			return !res.Expires.IsZero() && !res.live(now) && res.Left.IsZero()
+			return !g.spared[res.ID] && !res.Expires.IsZero() && !res.live(now) && res.Left.IsZero()
 		})
 		keep = with(keep, now)
 		held := slices.EqualFunc(keep, r.doc.Reservations, func(a, b budgetReservation) bool {
