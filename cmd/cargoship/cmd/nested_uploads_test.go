@@ -330,10 +330,11 @@ func TestNestedUploads_UnnamedFile(t *testing.T) {
 		key     string
 		want    []string
 		unnamed string
+		ownHint bool // the refusal says the command's manifest names it, and it may be its own
 	}{
 		{name: "another upload's file", named: namesW, tree: true, key: b + "files/b.txt", want: []string{b}},
 		{name: "another upload's file A's manifest names", named: func(k string) bool { return k == b+"files/b.txt" },
-			tree: true, key: b + "files/b.txt", want: []string{b}},
+			tree: true, key: b + "files/b.txt", want: []string{b}, ownHint: true},
 		{name: "a file deeper in files/", named: func(string) bool { return false }, tree: true, key: b + "files/sub/b2.txt",
 			want: []string{b}},
 		{name: "the command's own tree's", named: namesW, tree: true, key: w + "files/app.js"},
@@ -342,7 +343,7 @@ func TestNestedUploads_UnnamedFile(t *testing.T) {
 		{name: "a chunked upload's", named: namesW, key: w + "files/app.js", want: []string{w}},
 		{name: "a tree stored right in its root, as before v0.44.0", named: func(k string) bool {
 			return k == a+"site/uploads/pwa/files/app.js"
-		}, tree: true, key: a + "site/uploads/pwa/files/app.js", want: []string{a + "site/uploads/pwa/"}},
+		}, tree: true, key: a + "site/uploads/pwa/files/app.js", want: []string{a + "site/uploads/pwa/"}, ownHint: true},
 		{name: "files/ alone", named: func(string) bool { return false }, tree: true, key: b + "files/"},
 		{name: "no manifest read", tree: true, key: w + "files/app.js", want: []string{w}, unnamed: w + "files/app.js"},
 	} {
@@ -369,8 +370,43 @@ func TestNestedUploads_UnnamedFile(t *testing.T) {
 			} else if err != nil {
 				assert.NotContains(t, err.Error(), "though no manifest it read names it", err.Error())
 			}
+			if tc.ownHint {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "s3://bk/"+tc.key+" may be upload A's own file: its manifest names it",
+					err.Error())
+			}
 		})
 	}
+}
+
+// TestNestedUploads_HoldsOneFileARootsFilesMarkItBy pins #2964 review,
+// round 2, 3: each file under a nested root's files/ marks it, so holding
+// each kept every key of a manifest-less upload in memory, half a million
+// for one of half a million files, and listed each in the refusal. The root
+// holds the first, and counts the rest, once each, though a look again lists
+// the root a second time.
+func TestNestedUploads_HoldsOneFileARootsFilesMarkItBy(t *testing.T) {
+	const a, files = "p/uploads/A/", 1000
+	b := a + "inner/uploads/B/"
+	var keys []string
+	for i := range files {
+		keys = append(keys, fmt.Sprintf("%sfiles/f%04d.txt", b, i))
+	}
+	srv := s3listtest.NewServer(t, s3listtest.Keys(append([]string{a + "a.txt"}, keys...)...), nil)
+	n := newNestedUploads("p", nil, []string{a})
+	n.named = func(string) bool { return false }
+	ctx := context.Background()
+	require.NoError(t, n.lookObjects(ctx, srv.Client(), "b", []string{a + "a.txt"}, nestedSeen{}, false))
+	require.NoError(t, n.lookObjects(ctx, srv.Client(), "b", []string{keys[0]}, nestedSeen{}, true))
+	require.Contains(t, n.roots, b)
+	assert.LessOrEqual(t, len(n.roots[b].objects), 1, "a root holds one of the files that mark it")
+	got := n.touching([]string{keys[0]})
+	require.Len(t, got.roots, 1)
+	assert.Equal(t, fmt.Sprintf("files/f0000.txt and %d more", files-1), got.roots[0].holding(),
+		"counted once each, though listed twice")
+	err := got.refusal("bk", "refusing", "upload A's", n.named)
+	require.Error(t, err)
+	assert.Less(t, len(err.Error()), 4000, "the refusal lists no file but the first")
 }
 
 // TestFilesTree pins which uploads may store a tree under files/ in their

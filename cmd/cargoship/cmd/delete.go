@@ -545,6 +545,18 @@ Examples:
 				manifestKeys = append(manifestKeys, partialManifestKeys(prefix, uploadID)...)
 			}
 			keysToDelete := append(append([]string(nil), dataKeys...), manifestKeys...)
+			// #2964 review, round 2, 1: what the upload's manifest, final or
+			// partial, names, for a file in a nested root in its files/
+			// (nestedUploads.named): none for one with no manifest, or whose
+			// partial manifest can't be read, whatever its sweep lists, as
+			// the keys it deletes grow by.
+			namesOwn := map[string]bool{}
+			if orphan == nil && (interrupted == nil || interrupted.unreadable == nil) {
+				for _, k := range dataKeys {
+					namesOwn[k] = true
+				}
+				namedKeysOf(m, prefix, func(k string) { namesOwn[k] = true })
+			}
 
 			// #592/#919/#1022: refuse a delete that would strand another upload.
 			// The same check runs again just before deleting (#1025). It is
@@ -801,10 +813,6 @@ Examples:
 			// manifest, final or partial, doesn't name marks the root: a
 			// direct upload stored there that saved no manifest yet. One
 			// with no manifest names nothing.
-			namesOwn := make(map[string]bool, len(keysToDelete))
-			for _, k := range keysToDelete {
-				namesOwn[k] = true
-			}
 			nested.named = func(k string) bool { return namesOwn[k] }
 			// #2964 review, round 1: the name counts only in its own files/,
 			// where its tree is, unless it is chunked, as a planted manifest

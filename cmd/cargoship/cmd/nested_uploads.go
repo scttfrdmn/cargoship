@@ -89,6 +89,9 @@ type nestedUploads struct {
 	// under any other nested root's files/ marks it whatever names it: a
 	// planted manifest can name each file of an upload that saved none.
 	trees map[string]bool
+	// looks counts the looks it made, each of which counts anew the files
+	// under the nested roots it lists (nestedRoot.files).
+	looks int
 }
 
 // addTrees takes the files/ of each of roots, roots of the command's own
@@ -132,6 +135,26 @@ type nestedRoot struct {
 	// command's own upload may have stored it, as an interrupted one stores
 	// each file before its partial manifest names it (#2964 review, round 1).
 	unnamed string
+	// file is the first, by key, of the files under its files/ that mark it,
+	// and files how many the latest look that listed it found (filesLook):
+	// holding each, as objects holds the rest, kept every key of an upload
+	// of half a million files in memory, and listed each (#2964 review, round
+	// 2, 3). namedFile is the first of them a manifest the command read
+	// names, for the refusal.
+	file, namedFile  string
+	files, filesLook int
+}
+
+// markFile takes in key, a file under r's files/ that marks it, found by
+// look: r holds the first such, by key, and counts each once a look.
+func (r *nestedRoot) markFile(key string, look int) {
+	if r.file == "" || key < r.file {
+		r.file = key
+	}
+	if r.filesLook != look {
+		r.filesLook, r.files = look, 0
+	}
+	r.files++
 }
 
 // nestedHeld is one of what a nestedRoot holds: an object's key, or a
@@ -244,9 +267,12 @@ func (n *nestedUploads) object(key string) {
 		}
 		if marks, own := n.filesMark(key, r, rel); marks {
 			nr := n.root(r)
-			nr.hold(key, false)
-			if own && nr.unnamed == "" {
+			nr.markFile(key, n.looks)
+			switch {
+			case own && (nr.unnamed == "" || key < nr.unnamed):
 				nr.unnamed = key
+			case !own && n.named != nil && n.named(key) && (nr.namedFile == "" || key < nr.namedFile):
+				nr.namedFile = key
 			}
 		}
 	}
@@ -333,6 +359,7 @@ func (n *nestedUploads) look(ctx context.Context, client nestedListAPI, bucket s
 // chunk there meanwhile.
 func (n *nestedUploads) lookObjects(ctx context.Context, client s3.ListObjectsV2APIClient, bucket string,
 	objectKeys []string, seen nestedSeen, again bool) error {
+	n.looks++
 	for _, k := range seen.objects {
 		n.object(k)
 	}
@@ -513,11 +540,20 @@ func (t nestedTouch) holding() string {
 	for _, k := range t.objects {
 		what = append(what, strings.TrimPrefix(k, t.root))
 	}
+	more := 0
+	if t.file != "" {
+		what = append(what, strings.TrimPrefix(t.file, t.root))
+		more = t.files - 1
+	}
 	for _, k := range t.multiparts {
 		what = append(what, "a multipart upload at "+strings.TrimPrefix(k, t.root))
 	}
 	if len(what) > 3 {
-		return strings.Join(what[:3], ", ") + fmt.Sprintf(" and %d more", len(what)-3)
+		more += len(what) - 3
+		what = what[:3]
+	}
+	if more > 0 {
+		return strings.Join(what, ", ") + fmt.Sprintf(" and %d more", more)
 	}
 	return strings.Join(what, ", ")
 }
@@ -551,8 +587,11 @@ func (t nestedTouched) refusal(bucket, refusing, owner string, named func(string
 	}
 	for _, r := range t.roots {
 		if named != nil {
+			k := r.namedFile
 			if i := slices.IndexFunc(r.objects, named); i >= 0 {
-				k := r.objects[i]
+				k = r.objects[i]
+			}
+			if k != "" {
 				hints = append(hints, fmt.Sprintf("\n  s3://%s/%s may be %s own file: its manifest names it, as it "+
 					"names the files of a tree it uploaded that holds uploads/<id>/ itself. %s", bucket, k, owner,
 					check(k)))

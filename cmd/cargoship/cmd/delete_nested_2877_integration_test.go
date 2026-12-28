@@ -509,6 +509,55 @@ func TestDelete_RefusesOverADirectUploadThatSavedNoManifestYetInsideItsRoot(t *t
 	}
 }
 
+// TestDelete_RefusesOverAnUploadThatSavedNoManifestYetInItsFilesWhenItNamesNone
+// pins #2964 review, round 2, 1: a manifest-less direct upload B stored
+// inside A's files/, where a tree of A's own may hold uploads/<x>/files/, is
+// told from A's own files there only by what A's manifests name. An A with
+// no manifest, or whose partial manifest can't be read (--allow-unreadable),
+// names nothing, so B's root is marked and the delete refused, as one whose
+// partial manifest names only its own saved files is. The names were taken
+// from every key the delete removes, which an orphan's and an unreadable
+// partial's sweep lists, so B was deleted with exit 0.
+func TestDelete_RefusesOverAnUploadThatSavedNoManifestYetInItsFilesWhenItNamesNone(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		shape func(e *uploadEmulator, t *testing.T, n nested2877)
+		args  []string
+	}{
+		{name: "an upload with no manifest", shape: func(e *uploadEmulator, t *testing.T, n nested2877) {
+			e.orphanUpload(t, n.prefix, n.a)
+		}},
+		{name: "an interrupted upload whose partial manifest can't be read", shape: func(e *uploadEmulator, t *testing.T,
+			n nested2877) {
+			e.interruptUpload(t, n.prefix, n.a)
+			e.putObject(t, n.aRoot()+manifest.PartialManifestFileNameGZ, "cargoship-test 2964 not a manifest")
+		}, args: []string{"--allow-unreadable"}},
+		{name: "an interrupted upload", shape: func(e *uploadEmulator, t *testing.T, n nested2877) {
+			e.interruptUpload(t, n.prefix, n.a)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "infiles2964"
+			srcA := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2964 a\n"})
+			n := nested2877{prefix: prefix, a: e.uploadedIDWith(t, srcA, prefix, "--direct-upload")}
+			n.bPrefix = n.aRoot() + "files/site"
+			srcB := writeSourceTree(t, map[string]string{"b.txt": "cargoship-test 2964 b\n", "sub/b2.txt": "cargoship-test 2964 b2\n"})
+			n.b = e.uploadedIDWith(t, srcB, n.bPrefix, "--direct-upload")
+			e.removeManifest(t, n.bPrefix, n.b)
+			require.ElementsMatch(t, []string{n.bRoot() + "files/b.txt", n.bRoot() + "files/sub/b2.txt"},
+				keysUnder2877(e.keys(t, prefix), n.bRoot()), "B holds only its files, inside A's files/")
+			tc.shape(e, t, n)
+			staleListing(t, nil)
+
+			refusal := e.refusedOver2877(t, n.url(e.bucket), prefix, n.bRoot(), tc.args...)
+			assert.Contains(t, refusal, "files/b.txt", refusal)
+			deletedWithFlag2877(t, n.url(e.bucket), e.bucket, n.bRoot(), tc.args...)
+			assert.Empty(t, keysUnder2877(e.keys(t, prefix), n.aRoot()), "the flag deletes as v0.55.0 did")
+		})
+	}
+}
+
 // TestDelete_LooksAgainInsideItsRootJustBeforeDeleting pins #2877's check
 // just before the delete: an upload that stores its first manifest in a
 // root inside A's while the delete waits, a root that holds an object A
