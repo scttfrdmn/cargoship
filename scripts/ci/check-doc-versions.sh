@@ -249,7 +249,24 @@ if [ -f "$install_doc" ]; then
   fi
 fi
 
+# --- Check 8: the exit-codes page has a box for the current release ------------
+#
+# The definition of done (CONTRIBUTING.md) puts each exit-code change of a
+# release in its "Changed in vX.Y.Z" box on the exit-codes page. v0.55.0 reached
+# its release without one, and nothing noticed (docs review 8, P1-2). The
+# release-prep pull request bumps version.txt, so this fails it until the box is
+# there. A release that changes no exit code says so with an HTML comment, which
+# renders nothing: <!-- No exit code changed in vX.Y.Z -->.
+exit_doc="docs/reference/exit-codes.md"
+if [ -f "$exit_doc" ] && [ -n "${vver:-}" ]; then
+  if ! grep -qE "^::: [a-z]+ Changed in ${vver//./\\.}\$" "$exit_doc" \
+    && ! grep -qF "<!-- No exit code changed in ${vver} -->" "$exit_doc"; then
+    echo "::error file=$exit_doc::no \"::: warning Changed in ${vver}\" box for the current release ($version_file = $ver); add one listing each exit-code change, or \"<!-- No exit code changed in ${vver} -->\" if there is none"
+    fail=1
+  fi
+fi
+
 if [ "$fail" -eq 0 ]; then
-  echo "✅ doc-consistency: version declarations match ${version_file:+$(tr -d '[:space:]' < "$version_file")}; no denylisted tokens; local links resolve; verification-report table covers all releases; SECURITY.md supported line current; manifest format version ${mfver:-?} consistent across docs; install.md download pins current."
+  echo "✅ doc-consistency: version declarations match ${version_file:+$(tr -d '[:space:]' < "$version_file")}; no denylisted tokens; local links resolve; verification-report table covers all releases; SECURITY.md supported line current; manifest format version ${mfver:-?} consistent across docs; install.md download pins current; exit-codes page has a box for ${vver:-?}."
 fi
 exit $fail

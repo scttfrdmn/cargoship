@@ -346,6 +346,28 @@ verification-report row is likewise filled via a follow-up PR; the live
 verification-reports page is built from `main`, so it shows the row once that
 PR merges (#717).
 
+Two release-prep checks keep the framing from missing a release's changes:
+
+- **The "Check your existing data once" rows.** A fix that leaves earlier
+  damage in place says so in its upgrading row, in its What-to-do or in a
+  sentence about the release before. Grep the new release's section for those
+  sentences, with the release being cut as `NEW` and the one before as `PREV`:
+
+  ```bash
+  NEW=0.56.0 PREV=0.55.0
+  awk -v h="## v$NEW" 'index($0, h) == 1 {f = 1; next} /^## v/ {f = 0} f {print NR ": " $0}' \
+    docs/start/upgrading.md |
+    grep -E "v${PREV//./\\.} deleted|left .* billed|stayed billed|If you .* with v${PREV//./\\.} or earlier"
+  ```
+
+  Each hit needs a Check once row, or a note in the release-prep pull request
+  on why it needs none (#2899).
+- **The exit-codes box.** `docs/reference/exit-codes.md` needs the release's
+  `::: warning Changed in vX.Y.Z` box, or, for a release that changes no exit
+  code, the line `<!-- No exit code changed in vX.Y.Z -->`.
+  `scripts/ci/check-doc-versions.sh` fails a tree whose `version.txt` names a
+  release without one.
+
 The real-AWS workflow has two jobs. **Real-AWS integration** fails only when
 verification fails. **Attach report to release** uploads the report, passed or
 failed, once the release is published, and fails only when that upload fails.
