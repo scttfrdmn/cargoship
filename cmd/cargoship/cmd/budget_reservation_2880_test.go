@@ -106,7 +106,7 @@ func TestEnforceBudgetCaps_AResumeReplacesTheReservationOfTheRunItResumes(t *tes
 	held, err := enforceBudgetCaps(ctx, io.Discard, clocked(), "a", "STANDARD", "us-east-1", load)
 	require.NoError(t, err)
 	nameBudgetHold(io.Discard, held, "upload-1")
-	ranBudgetHold(io.Discard, held, storedRun) // it is storing
+	ranBudgetHold(io.Discard, held, storedRun, "") // it is storing
 	require.Equal(t, []string{"upload-1"}, heldUploads(t, store))
 	// The run goes on, or dies: its hold isn't ended while the test runs. The
 	// release at the end only stops its renewals, which a dead process's
@@ -126,7 +126,7 @@ func TestEnforceBudgetCaps_AResumeReplacesTheReservationOfTheRunItResumes(t *tes
 	hold, err := enforceBudgetCaps(ctx, io.Discard, clocked(), "a", "STANDARD", "us-east-1", resumed)
 	require.NoError(t, err, "once it lapses, the resume of upload-1 doesn't count it as well as its own")
 	assert.Equal(t, []string{"upload-1"}, heldUploads(t, store), "the resume's reservation replaced the dead run's")
-	ranBudgetHold(io.Discard, hold, storedRun)
+	ranBudgetHold(io.Discard, hold, storedRun, "")
 	endBudgetHold(io.Discard, hold) // the resume stopped, with data stored: it leaves its reservation
 	require.Equal(t, []string{"upload-1"}, heldUploads(t, store))
 
@@ -150,7 +150,7 @@ func TestEndBudgetHold_LeavesWhatNoRecordCounts(t *testing.T) {
 	hold, err := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 	require.NoError(t, err)
 	nameBudgetHold(io.Discard, hold, "upload-7")
-	ranBudgetHold(io.Discard, hold, storedRun) // it stored data
+	ranBudgetHold(io.Discard, hold, storedRun, "") // it stored data
 	var warn bytes.Buffer
 	endBudgetHold(&warn, hold) // the run stopped: nothing recorded it
 	assert.Equal(t, []string{"upload-7"}, heldUploads(t, store), "the reservation stays, named by its upload")
@@ -192,7 +192,7 @@ func TestRecordCompletedCost_CountsTheHoldOnlyWhenItRecords(t *testing.T) {
 			hold, err := enforceBudgetCaps(ctx, io.Discard, mgr, "a", "STANDARD", "us-east-1", load)
 			require.NoError(t, err)
 			nameBudgetHold(io.Discard, hold, "upload-8")
-			ranBudgetHold(io.Discard, hold, storedRun)
+			ranBudgetHold(io.Discard, hold, storedRun, "")
 			if tc.broken {
 				require.NoError(t, os.WriteFile(store, []byte("{not json"), 0o600))
 			}

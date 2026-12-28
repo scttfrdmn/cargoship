@@ -729,7 +729,7 @@ func (b *migrateBudget) hook(cfg *migration.MigratorConfig) {
 		}
 		nameBudgetHold(b.warn, b.hold, uploadID)
 	}
-	cfg.UploadRan = func(result *pipeline.Result) { ranBudgetHold(b.warn, b.hold, result) }
+	cfg.UploadRan = func(result *pipeline.Result) { ranBudgetHold(b.warn, b.hold, result, b.location) }
 }
 
 // beforeUpload is the gate on the extracted archive (MigratorConfig.BeforeUpload).

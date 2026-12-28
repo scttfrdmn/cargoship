@@ -450,6 +450,17 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 			"stored (`%s`), and then `%s` removes the reservation; running the command that started the upload again "+
 			"stores a new version\n",
 			termsafe.Line(id), until, cost.DeleteUploadCommand(hold.Location(), id), cost.ReleaseCommand(id))
+	case hold.StateRemoved():
+		// #2880 review, round 6: its failure's cleanup removed its resume
+		// state, so the resume the default names fails, and a PUT it sent
+		// may be stored after the cleanup: see what is stored before the
+		// release.
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s may have stored data that no record counts, so its budget "+
+			"reservation stays, and other gates count it, until %s. Its failure's cleanup removed its resume state, so no "+
+			"resume can finish it: `%s` lists what S3 still holds of it; delete that if it isn't wanted (`%s`), and once "+
+			"nothing is stored, `%s` removes the reservation. Running the same command again stores it afresh\n",
+			termsafe.Line(id), until, cost.CheckUploadCommand(hold.Location(), id), cost.DeleteUploadCommand(hold.Location(), id),
+			cost.ReleaseCommand(id))
 	case !hold.Resumable():
 		// #2880 review, round 3: its source is gone (a migration's
 		// extracted files, without --keep-temp), so no resume can finish it.
@@ -480,17 +491,26 @@ func nameBudgetHold(warn io.Writer, hold *cost.BudgetHold, uploadID string) {
 
 // ranBudgetHold marks hold by what its upload's run, which returned result
 // (nil for none), left in S3, as soon as the run returns (#2880 review): it
-// is storing once the run stored data (pipeline.Result.StoredData), unless
-// its failure's cleanup deleted every object of it (Result.Cleaned). A run
-// that stopped before it stored anything, failed to start, or found nothing
-// to upload, leaves the hold as it was: its reservation goes as the command
-// returns, unless the upload held data before the run, as a resume's does.
+// is storing once the run stored data (pipeline.Result.StoredData), or sent
+// a PUT that S3 never answered as stored (Result.SentUnanswered, #2880
+// review, round 6), which it may have stored, unless its failure's cleanup
+// deleted every object of it (Result.Cleaned). A run that stopped before it
+// sent anything, failed to start, or found nothing to upload, leaves the
+// hold as it was: its reservation goes as the command returns, unless the
+// upload held data before the run, as a resume's does. When the run's
+// failure cleanup removed the upload's local resume state
+// (Result.ResumeStateRemoved), the hold is marked so, with location, where
+// the upload is stored, s3://bucket/prefix, so the ways on its reservation
+// gives are to see what is stored, delete it and release it, not a resume.
 // A mark the store didn't take is warned of on warn (#2880 review, round 3):
 // the hold is storing all the same, and leaves its reservation as the
 // command returns.
-func ranBudgetHold(warn io.Writer, hold *cost.BudgetHold, result *pipeline.Result) {
-	if result == nil || !result.StoredData || result.Cleaned {
+func ranBudgetHold(warn io.Writer, hold *cost.BudgetHold, result *pipeline.Result, location string) {
+	if result == nil || !result.StoredData && !result.SentUnanswered || result.Cleaned {
 		return
+	}
+	if result.ResumeStateRemoved {
+		hold.ResumeStateRemoved(location)
 	}
 	if err := hold.Stored(); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v\n", err)

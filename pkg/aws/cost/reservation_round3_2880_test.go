@@ -254,6 +254,13 @@ func TestGateReservation_SaysHowEachLeftOneEnds(t *testing.T) {
 				"once what it stored is deleted (`cargoship delete s3://b/p/uploads/up-1`), `cargoship budget release up-1` removes it"},
 			not: "cargoship resume",
 		},
+		"a fresh run whose cleanup removed its resume state (#2880 review, round 6)": {
+			edit: func(r *GateReservation) { r.NoResume, r.StateRemoved, r.Location = true, true, "s3://b/p" },
+			says: []string{"its cleanup removed its resume state, so no resume can finish it",
+				"`cargoship delete s3://b/p/uploads/up-1 --dry-run` lists what S3 still holds of it",
+				"once nothing is stored, `cargoship budget release up-1` removes the reservation"},
+			not: "cargoship resume",
+		},
 		"a failed cycle": {
 			edit: func(r *GateReservation) { r.Series = true },
 			says: []string{"a ghostship cycle that failed", "the writer's later cycles keep it counted"},

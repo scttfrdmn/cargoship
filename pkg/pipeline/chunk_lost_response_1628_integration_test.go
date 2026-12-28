@@ -88,4 +88,8 @@ func TestCleanupOnFailure_DeletesAChunkWhoseResponseWasLost(t *testing.T) {
 	// after the cleanup's listing and delete, so the run isn't counted as
 	// cleaned, and its budget reservation stays.
 	assert.False(t, r.Cleaned, "a PUT S3 never answered may land after the cleanup")
+	// Round 6 follow-up: so the run may have stored data, though as far as
+	// it knows it stored none, and its cleanup removed its resume state.
+	assert.True(t, r.SentUnanswered, "the chunk's PUT was never answered as stored")
+	assert.True(t, r.ResumeStateRemoved, "a fresh run's cleanup removes its resume state")
 }

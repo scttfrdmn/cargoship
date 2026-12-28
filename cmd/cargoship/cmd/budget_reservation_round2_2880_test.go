@@ -61,7 +61,7 @@ func TestRanBudgetHold_StoringOnlyOnceTheRunStoredData(t *testing.T) {
 			hold, err := enforceBudgetCaps(context.Background(), io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 			require.NoError(t, err)
 			nameBudgetHold(io.Discard, hold, "upload-9")
-			ranBudgetHold(io.Discard, hold, tc.result)
+			ranBudgetHold(io.Discard, hold, tc.result, "")
 			var warn bytes.Buffer
 			endBudgetHold(&warn, hold)
 			if tc.left {
@@ -83,7 +83,7 @@ func TestRefusedRuns_NothingLeftReleasesTheReservation(t *testing.T) {
 		hold, err := enforceBudgetCaps(context.Background(), io.Discard, mgr, "a", "STANDARD", "us-east-1", load)
 		require.NoError(t, err)
 		nameBudgetHold(io.Discard, hold, "upload-10")
-		ranBudgetHold(io.Discard, hold, storedRun)
+		ranBudgetHold(io.Discard, hold, storedRun, "")
 		return store, mgr, hold
 	}
 	recorder := func(mgr *cost.Manager, hold *cost.BudgetHold) func([]rootObject) bool {
@@ -159,11 +159,11 @@ func TestEnforceBudgetCapsEach_GivesEachUploadItsOwnReservation(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, holds, 2)
 	nameBudgetHold(io.Discard, holds[0], "dir-1")
-	ranBudgetHold(io.Discard, holds[0], storedRun)
+	ranBudgetHold(io.Discard, holds[0], storedRun, "")
 	holds[0].Recorded()
 	endBudgetHold(io.Discard, holds[0])
 	nameBudgetHold(io.Discard, holds[1], "dir-2")
-	ranBudgetHold(io.Discard, holds[1], storedRun)
+	ranBudgetHold(io.Discard, holds[1], storedRun, "")
 	endBudgetHold(io.Discard, holds[1])
 	assert.Equal(t, map[string]int{"dir-2": 1}, heldLoads(t, store), "the stopped directory's reservation holds its own load alone")
 }
@@ -187,7 +187,7 @@ func TestCycleSeries_IsAWritersCyclesOfOneWatchPath(t *testing.T) {
 	hold, err := enforceBudgetCaps(context.Background(), io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 	require.NoError(t, err)
 	nameBudgetHold(io.Discard, hold, "cycle-1")
-	ranBudgetHold(io.Discard, hold, storedRun)
+	ranBudgetHold(io.Discard, hold, storedRun, "")
 	var warn bytes.Buffer
 	endBudgetHold(&warn, hold)
 	assert.Contains(t, warn.String(), "its later cycles of the watch path keep the reservation counted")
@@ -249,7 +249,7 @@ func TestBudgetStatus_ListsTheGateReservations(t *testing.T) {
 	stopped, err := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", small)
 	require.NoError(t, err)
 	nameBudgetHold(io.Discard, stopped, "upload-left")
-	ranBudgetHold(io.Discard, stopped, storedRun)
+	ranBudgetHold(io.Discard, stopped, storedRun, "")
 	endBudgetHold(io.Discard, stopped)
 
 	stdout, stderr, err := runSplit(t, "budget", "status", "a", "--store", store)

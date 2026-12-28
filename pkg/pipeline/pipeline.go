@@ -568,8 +568,9 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	result.UploadedKeys = append([]string(nil), p.uploadedKeys...)
 	result.UploadID = p.config.UploadID
 	p.uploadedKeysMu.Unlock()
-	result.DirectUpload = p.UsedDirectUpload() // #1294
-	result.StoredData = p.storedData()         // #2627
+	result.DirectUpload = p.UsedDirectUpload()  // #1294
+	result.StoredData = p.storedData()          // #2627
+	result.SentUnanswered = p.sentUnconfirmed() // #2880 review, round 6
 
 	// #1439: a run cancelled once its outcome was known is interrupted too, and
 	// nothing is cleaned up on a cancelled context: every delete would fail,
@@ -587,7 +588,9 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	if scannerErr := p.scanner.Error(); scannerErr != nil {
 		// Issue #158: Cleanup partial upload on failure
 		if !result.Interrupted {
-			if err := p.cleanupPartialUpload(ctx); err != nil {
+			err := p.cleanupPartialUpload(ctx)
+			result.ResumeStateRemoved = p.resumeStateRemoved // #2880 review, round 6
+			if err != nil {
 				result.Errors = append(result.Errors, err)
 				return result, errors.Join(scannerErr, err)
 			}
@@ -603,7 +606,8 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 		if err := p.cleanupPartialUpload(ctx); err != nil {
 			result.Errors = append(result.Errors, err)
 		}
-		result.Cleaned = p.cleanedStored // #2880 review
+		result.Cleaned = p.cleanedStored                 // #2880 review
+		result.ResumeStateRemoved = p.resumeStateRemoved // #2880 review, round 6
 	}
 
 	// Record final span status (Issue #155)
@@ -2894,8 +2898,12 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	} else {
 		// #1244: a fresh run's cleanup deletes its chunks and its partial
 		// manifest, so the local state, saved since the first chunk, would offer
-		// to resume an upload with nothing left to resume.
-		defer p.deleteLocalState()
+		// to resume an upload with nothing left to resume. #2880 review, round
+		// 6: so no `cargoship resume` continues it (Result.ResumeStateRemoved).
+		defer func() {
+			p.deleteLocalState()
+			p.resumeStateRemoved = true
+		}()
 	}
 	keys := make([]string, 0, len(tracked)+1)
 	kept := 0

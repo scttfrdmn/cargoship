@@ -84,7 +84,7 @@ func leaveReservation(t *testing.T, project, id string) {
 		budgetLoad{sizeGB: 0.001, objects: 1})
 	require.NoError(t, err)
 	nameBudgetHold(io.Discard, hold, id)
-	ranBudgetHold(io.Discard, hold, storedRun)
+	ranBudgetHold(io.Discard, hold, storedRun, "")
 	endBudgetHold(io.Discard, hold)
 	require.Contains(t, heldUploads(t, storeOf(t)), id)
 }
@@ -92,13 +92,16 @@ func leaveReservation(t *testing.T, project, id string) {
 func TestWriters_ARunThatLeavesNothingInS3ReleasesItsReservation(t *testing.T) {
 	e := newUploadEmulator(t)
 	stamp := func(name string) string { return fmt.Sprintf("%s-%d", name, time.Now().UnixNano()) }
-	t.Run("every chunk write refused: the run stored nothing", func(t *testing.T) {
+	// #2880 review, round 6 follow-up: a run that, as far as it knows,
+	// stored nothing, but sent PUTs S3 never answered as stored, may hold
+	// data in S3 too, so it leaves its reservation, erring high.
+	t.Run("every chunk write refused: no PUT answered as stored", func(t *testing.T) {
 		useBudgetStore(t)
 		runBudgetCmd(t, "set", "resv", "--cost", "1000")
 		useEndpoint(t, refusingProxy(t, isChunkWrite))
 		err := e.gatedUploadOf(t, budgetSource(t), stamp("resv-none"), "--project", "resv", "--direct-upload=false")
 		require.Error(t, err)
-		requireReleased(t, "an upload that stored nothing")
+		assert.Len(t, heldUploads(t, storeOf(t)), 1, "a PUT never answered as stored leaves the reservation")
 	})
 	t.Run("every chunk stored, then the cleanup deleted them", func(t *testing.T) {
 		useBudgetStore(t)

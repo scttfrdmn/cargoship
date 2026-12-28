@@ -140,6 +140,8 @@ func TestUpload_RejectedManifestWriteIsCleanedUp(t *testing.T) {
 			// #2880 review, round 6: S3 answered each PUT of the run's data
 			// as stored, and each delete is confirmed: S3 holds nothing of it.
 			assert.True(t, r.Cleaned, "the cleanup deleted all the run stored")
+			assert.False(t, r.SentUnanswered, "S3 answered each PUT of its data")
+			assert.True(t, r.ResumeStateRemoved, "a fresh run's cleanup removes its resume state")
 		})
 	}
 }

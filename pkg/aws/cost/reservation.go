@@ -163,6 +163,13 @@ type budgetReservation struct {
 	// round 4). Its local resume state is marked refused, or removed, so no
 	// resume completes it.
 	Refused bool `json:"refused,omitempty"`
+	// StateRemoved is set when its run failed and its failure's cleanup
+	// removed the upload's local resume state (BudgetHold.ResumeStateRemoved,
+	// #2880 review, round 6): no resume continues it, as with NoResume, and
+	// S3 may still hold some of what the run sent, as a PUT whose answer was
+	// lost may be stored after the cleanup. A reservation that replaces it
+	// doesn't inherit it (inheriting).
+	StateRemoved bool `json:"state_removed,omitempty"`
 
 	// raw is the reservation as it was read, which a write puts back as it
 	// was, so another release's fields aren't dropped; nil for one this
@@ -240,6 +247,15 @@ func ReconcileCommand(project, location string) string {
 		return termsafe.Line("cargoship budget reconcile" + flags + " -- " + shellarg.Quote(project))
 	}
 	return termsafe.Line("cargoship budget reconcile " + shellarg.Quote(project) + flags)
+}
+
+// CheckUploadCommand is the command that lists what S3 holds of upload
+// uploadID, stored under location, s3://bucket/prefix, without deleting it
+// (#2880 review, round 6): delete's dry run, which lists the upload's
+// prefix where no manifest names its objects. It is quoted for a shell, as
+// DeleteUploadCommand is.
+func CheckUploadCommand(location, uploadID string) string {
+	return DeleteUploadCommand(location, uploadID) + " --dry-run"
 }
 
 // DeleteUploadCommand is the command that deletes upload uploadID, stored
@@ -840,7 +856,10 @@ func (mine budgetReservation) keepsCounted(r budgetReservation) bool {
 // inheriting is r with what of other, a reservation of its upload that it
 // replaces, its run's: when its data began to be stored, and how its run
 // ended, completed with no record (Completed, Location), with no source
-// to resume from (NoResume), or refused (Refused).
+// to resume from (NoResume), or refused (Refused). Not StateRemoved
+// (#2880 review, round 6): r's run resumes other's upload, from what S3
+// holds of it, so that a resume can, and what r's own run's cleanup
+// removes says whether one still can.
 func (r budgetReservation) inheriting(other budgetReservation) budgetReservation {
 	r.Stored = earliest(r.Stored, other.storedFrom())
 	r.Completed = earliest(r.Completed, other.Completed)
@@ -1229,6 +1248,36 @@ func (h *BudgetHold) Refused(location string) {
 	h.res.Location = cmp.Or(location, h.res.Location)
 }
 
+// ResumeStateRemoved marks that h's run failed and its failure's cleanup
+// removed the upload's local resume state (#2880 review, round 6), as a fresh
+// run's does (pipeline.Result.ResumeStateRemoved): no resume continues the
+// upload, and S3 may still hold some of what the run sent. The ways on its
+// reservation gives, once left, are to see what is stored
+// (CheckUploadCommand), delete it if it isn't wanted, and then release it,
+// never a resume. location is where the upload is stored,
+// s3://bucket/prefix. The mark is written with the reservation's next
+// write. A nil h does nothing.
+func (h *BudgetHold) ResumeStateRemoved(location string) {
+	if h == nil {
+		return
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	h.res.StateRemoved = true
+	h.res.Location = cmp.Or(location, h.res.Location)
+}
+
+// StateRemoved reports whether h's run's failure cleanup removed its
+// upload's local resume state (ResumeStateRemoved); false for a nil h.
+func (h *BudgetHold) StateRemoved() bool {
+	if h == nil {
+		return false
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.res.StateRemoved
+}
+
 // Completed reports whether h's run completed with no record counting it
 // (Unrecorded); false for a nil h.
 func (h *BudgetHold) Completed() bool {
@@ -1241,14 +1290,14 @@ func (h *BudgetHold) Completed() bool {
 }
 
 // Resumable reports whether h's upload can be resumed, as far as h knows
-// (Unresumable, Refused); true for a nil h.
+// (Unresumable, Refused, ResumeStateRemoved); true for a nil h.
 func (h *BudgetHold) Resumable() bool {
 	if h == nil {
 		return true
 	}
 	h.g.mu.Lock()
 	defer h.g.mu.Unlock()
-	return !h.res.NoResume
+	return !h.res.NoResume && !h.res.StateRemoved
 }
 
 // VersionRefused reports whether a check refused h's upload's version
@@ -1469,7 +1518,7 @@ func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []b
 		held := slices.EqualFunc(keep, r.doc.Reservations, func(a, b budgetReservation) bool {
 			return a.ID == b.ID && a.Expires.Equal(b.Expires) && a.UploadID == b.UploadID && a.Left.Equal(b.Left) && a.Stored.Equal(b.Stored) &&
 				a.Completed.Equal(b.Completed) && a.Location == b.Location && a.NoResume == b.NoResume &&
-				a.Refused == b.Refused
+				a.Refused == b.Refused && a.StateRemoved == b.StateRemoved
 		})
 		if !held { // else nothing to write: the store holds it
 			err = g.store.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)

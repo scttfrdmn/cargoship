@@ -499,6 +499,14 @@ func leftReservationText(r GateReservation) string {
 		return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: a check "+
 			"refused its version, so no resume may complete it; once what it stored is deleted (`%s`), `%s` removes it",
 			termsafe.Line(r.UploadID), left, who, until, DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.UploadID))
+	case r.StateRemoved:
+		// #2880 review, round 6: its failure's cleanup removed its resume
+		// state, and a PUT its run sent may be stored after the cleanup.
+		return fmt.Sprintf("upload %s was left at %s by %s that failed and may have stored data no record counts, and is held "+
+			"until %s: its cleanup removed its resume state, so no resume can finish it. `%s` lists what S3 still holds of it; "+
+			"delete that if it isn't wanted (`%s`), and once nothing is stored, `%s` removes the reservation",
+			termsafe.Line(r.UploadID), left, who, until, CheckUploadCommand(r.Location, r.UploadID),
+			DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.UploadID))
 	case r.NoResume:
 		return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: its source "+
 			"is gone, so it can't be resumed; once what it stored is deleted (`%s`), `%s` removes it", termsafe.Line(r.UploadID),

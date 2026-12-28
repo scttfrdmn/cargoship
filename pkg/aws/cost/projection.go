@@ -174,6 +174,10 @@ type GateReservation struct {
 	// review, round 4).
 	NoResume bool `json:"no_resume,omitempty"`
 	Refused  bool `json:"refused,omitempty"`
+	// StateRemoved is set, with NoResume, when its run failed and its
+	// failure's cleanup removed the upload's local resume state (#2880
+	// review, round 6).
+	StateRemoved bool `json:"state_removed,omitempty"`
 	// Unreadable says why it can't be counted at all, "" for one that can:
 	// while it is live, every gate refuses (Manager.GateReservations).
 	Unreadable string `json:"unreadable,omitempty"`
@@ -182,8 +186,8 @@ type GateReservation struct {
 // gateReservationOf is r as GateReservation shows it.
 func gateReservationOf(r budgetReservation) GateReservation {
 	return GateReservation{UploadID: r.UploadID, ID: r.ID, Project: r.Project, Host: r.Host, Made: r.Made, Left: r.Left,
-		Expires: r.Expires, Series: r.Series != "", Completed: r.Completed, Location: r.Location, NoResume: r.NoResume,
-		Refused: r.Refused}
+		Expires: r.Expires, Series: r.Series != "", Completed: r.Completed, Location: r.Location,
+		NoResume: r.NoResume || r.StateRemoved, Refused: r.Refused, StateRemoved: r.StateRemoved}
 }
 
 // Total is the projected window total: Accrued, Existing, Reserved, New and

@@ -1727,7 +1727,7 @@ Examples:
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, absPath)
-			ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result) // #2880 review: by what the run stored
+			ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result, cost.UploadLocation(bucket, prefix)) // #2880 review: by what the run stored
 			// #2710: the handler is held until the run's cost is recorded,
 			// below (holdSignals). A run that saw the signal's cancellation
 			// finds it caught now: the handler records it first.

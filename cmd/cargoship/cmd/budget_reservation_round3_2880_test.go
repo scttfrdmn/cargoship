@@ -38,7 +38,7 @@ func TestRecordCompletedCost_ACompletedRunNoRecordCountsIsLeftForReconcile(t *te
 			hold, err := enforceBudgetCaps(ctx, io.Discard, mgr, "a", "STANDARD", "us-east-1", load)
 			require.NoError(t, err)
 			nameBudgetHold(io.Discard, hold, "upload-8")
-			ranBudgetHold(io.Discard, hold, storedRun)
+			ranBudgetHold(io.Discard, hold, storedRun, "")
 			require.NoError(t, os.WriteFile(store, []byte("{not json"), 0o600)) // the record fails, retried too
 			got := recordCompletedCost(ctx, io.Discard, mgr, completedCost{projectID: "a", storageClass: "STANDARD",
 				region: "us-east-1", uploadID: "upload-8", bytes: 1 << 20, stored: 1 << 20, objects: 1, location: "s3://b/p",

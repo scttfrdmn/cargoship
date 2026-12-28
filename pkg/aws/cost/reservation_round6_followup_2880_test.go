@@ -1,0 +1,65 @@
+package cost
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// #2880 review, round 6 follow-up: a fresh run's failure cleanup removes
+// the upload's local resume state, and its left reservation still gave a
+// resume as the way on, which fails with no state to load.
+
+func TestBudgetHold_AReservationWhoseResumeStateWasRemovedNamesNoResume(t *testing.T) {
+	store := reservedLifetimeBudget(t, 10)
+	clock := &pinnedClock{at: time.Now().UTC().Truncate(time.Second)}
+	ms := clockedManagers(t, store, clock, 2)
+	h, err := ms[0].ReserveWindowBudgets("p", "", bigLoad)
+	require.NoError(t, err)
+	require.NoError(t, h.Name("up-1"))
+	h.ResumeStateRemoved("s3://b/p")
+	require.NoError(t, h.Stored(), "the mark is written with the reservation's next write")
+	assert.True(t, h.StateRemoved())
+	assert.False(t, h.Resumable())
+	assert.False(t, h.VersionRefused())
+	assert.Equal(t, "s3://b/p", h.Location())
+	rs := storedReservations(t, store)
+	require.Len(t, rs, 1)
+	assert.True(t, rs[0].StateRemoved, "written with the hold's storing mark")
+	left, err := h.End()
+	require.NoError(t, err)
+	require.True(t, left, "S3 may hold what it sent")
+	rs = storedReservations(t, store)
+	require.Len(t, rs, 1)
+	gr := gateReservationOf(rs[0])
+	assert.True(t, gr.StateRemoved)
+	assert.True(t, gr.NoResume, "its upload can't be resumed")
+	text := leftReservationText(gr)
+	assert.Contains(t, text, "its cleanup removed its resume state, so no resume can finish it. "+
+		"`cargoship delete s3://b/p/uploads/up-1 --dry-run` lists what S3 still holds of it; delete that if it isn't wanted "+
+		"(`cargoship delete s3://b/p/uploads/up-1`), and once nothing is stored, `cargoship budget release up-1` removes the reservation")
+	assert.NotContains(t, text, "cargoship resume")
+
+	// A resume of it (create upload --resume --upload-id, from what S3 holds
+	// of it) replaces it, and ends by what its own run's cleanup does.
+	clock.add(time.Hour)
+	resumed, err := ms[1].ReserveWindowBudgets("p", "up-1", bigLoad)
+	require.NoError(t, err, "the resume replaces it")
+	assert.False(t, resumed.StateRemoved(), "a resume ran, so the mark isn't inherited")
+	assert.True(t, resumed.Resumable())
+	assert.Equal(t, "s3://b/p", resumed.Location())
+	left, err = resumed.End()
+	require.NoError(t, err)
+	assert.True(t, left, "what the first run stored is still counted")
+	rs = storedReservations(t, store)
+	require.Len(t, rs, 1)
+	assert.False(t, rs[0].StateRemoved)
+
+	var nilHold *BudgetHold
+	nilHold.ResumeStateRemoved("s3://b/p")
+	assert.False(t, nilHold.StateRemoved())
+	assert.Equal(t, "cargoship delete s3://b/uploads/up-1 --dry-run", CheckUploadCommand("s3://b/", "up-1"))
+	assert.Equal(t, "cargoship delete s3://BUCKET/PREFIX/uploads/up-1 --dry-run", CheckUploadCommand("", "up-1"))
+}

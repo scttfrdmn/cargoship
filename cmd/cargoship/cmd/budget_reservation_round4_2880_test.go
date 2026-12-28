@@ -109,7 +109,7 @@ func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 			hold, err := enforceBudgetCaps(ctx, io.Discard, mgr, "a", "STANDARD", "us-east-1", load)
 			require.NoError(t, err)
 			nameBudgetHold(io.Discard, hold, "upload-11")
-			ranBudgetHold(io.Discard, hold, storedRun)
+			ranBudgetHold(io.Discard, hold, storedRun, "")
 			budgets, err := os.ReadFile(store)
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(store, []byte("{not json"), 0o600)) // the record fails, retried too

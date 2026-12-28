@@ -809,7 +809,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	builtOnNote = joinWarnings(builtOnNote, noteText(writingNote.String()))
 	result, runErr := pipe.Run(ctx, p.sourcePath)
 	writingNote.Reset()
-	ranBudgetHold(&writingNote, budgetHold, result) // #2880 review: by what the run stored
+	ranBudgetHold(&writingNote, budgetHold, result, cost.UploadLocation(p.bucket, p.prefix)) // #2880 review: by what the run stored
 	builtOnNote = joinWarnings(builtOnNote, noteText(writingNote.String()))
 	// #1965 review I1: a cycle that completed left nothing to resume, even
 	// when it could neither delete its state nor mark it completed (#1438),

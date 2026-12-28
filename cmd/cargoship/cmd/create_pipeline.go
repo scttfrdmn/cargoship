@@ -948,7 +948,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		running = "upload " + dirConfig.UploadID
 		nameBudgetHold(cmd.ErrOrStderr(), budgetHold, dirConfig.UploadID) // #2880 review
 		result, err := pipe.Run(runCtx, sourceDir)
-		ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result) // #2880 review: by what the run stored
+		ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result, cost.UploadLocation(bucket, prefix)) // #2880 review: by what the run stored
 		sig := caughtSignal()
 		if interruptedRun(sig, result, err) {
 			// #2392: saved, or stopped before it saved one.

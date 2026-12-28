@@ -407,6 +407,10 @@ type Pipeline struct {
 	// delete of what it stored (cleanupPartialUpload, Result.Cleaned); set
 	// and read on Run's goroutine.
 	cleanedStored bool
+	// resumeStateRemoved is set when a fresh run's cleanup removed its local
+	// resume state (Result.ResumeStateRemoved); set and read on Run's
+	// goroutine.
+	resumeStateRemoved bool
 	// #1440: stored chunks a resume uploaded again, left out of the final
 	// manifest and deleted once it is stored. #1959: and those holding only
 	// files the source no longer has, and the direct files' entries it left
@@ -795,6 +799,17 @@ type Result struct {
 	// keeps what its manifest records, so it is never set for one; nor for
 	// a cleanup that found no key to delete (#2880 review, round 3).
 	Cleaned bool
+	// SentUnanswered is set when the run sent a PUT that S3 never answered
+	// as stored (#2880 review, round 6): one that failed, or whose response
+	// was lost, which S3 may have stored, or may store after the run's
+	// cleanup. The run may then hold data in S3 though StoredData is unset,
+	// and Cleaned is never set with it.
+	SentUnanswered bool
+	// ResumeStateRemoved is set when the run's failure cleanup removed the
+	// upload's local resume state, as a fresh run's does (#1244), so no
+	// `cargoship resume` can continue the upload (#2880 review, round 6). A
+	// resumed run's cleanup keeps it.
+	ResumeStateRemoved bool
 	// StoredByClass is what the run stored in each storage class, counting what
 	// a resume found already stored (#1497). With --auto-tier the chunks, or the
 	// direct objects, land in different classes, and the budget ledger records

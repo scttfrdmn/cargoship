@@ -465,11 +465,15 @@ what it stored, or its reservation expires.
   what it stored. A cleanup counts as that only when S3 answered every PUT
   the run sent as stored: one that failed, or whose response was lost, may
   be stored after the cleanup's listing and delete, so its run leaves the
-  reservation. A record that fails is tried once more first.
+  reservation. That holds for a run that, as far as it knows, stored
+  nothing, as when its only PUT went unanswered: S3 may have stored it, so
+  the run leaves the reservation, erring high. A record that fails is
+  tried once more first.
 - **A run that stored data no record counts leaves it.** When a signal
-  stops a run after it stored data, or the run fails, or its record does
-  (or is skipped), what it stored may be counted by no record, so its
-  reservation stays, erring high. The command says so on stderr, and every
+  stops a run after it stored data, or sent a PUT that S3 never answered
+  as stored, or the run fails, or its record does (or is skipped), what it
+  stored may be counted by no record, so its reservation stays, erring
+  high. The command says so on stderr, and every
   refusal that counts it names it, with the ways on:
 
   ```
@@ -497,6 +501,20 @@ what it stored, or its reservation expires.
     goes once a record counts the upload, as the run that completed it
     records it. If none does yet, it is left as a completed upload's,
     with the same two commands.
+  - **A failed run that wasn't a resume** has its failure's cleanup
+    delete what it stored, its partial manifest included, and remove its
+    local resume state, so `cargoship resume ID` has nothing to finish it
+    from. Its reservation stays when S3 may still hold some of it: a
+    delete wasn't confirmed, or a PUT the run sent was never answered and
+    may be stored after the cleanup. First see what S3 holds of it:
+    `cargoship delete s3://bucket/prefix/uploads/ID --dry-run` lists it,
+    or says nothing is stored under the ID, with no manifest to go by
+    (`cargoship list` needs one). Delete that if it isn't wanted
+    (`cargoship delete s3://bucket/prefix/uploads/ID`), and once nothing
+    is stored, `budget release` it. Running the same command again stores
+    it afresh, as a new upload. The warning and the refusals give the
+    three commands, and `budget status --json` marks it
+    `"state_removed": true`.
   - **A `migrate` without `--keep-temp`** removes the extracted files it
     uploads from, so its upload can't be resumed: delete what it stored
     (`cargoship delete s3://bucket/prefix/uploads/ID`), then `budget
