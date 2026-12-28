@@ -1353,6 +1353,12 @@ type completedCost struct {
 	// is `budget reconcile --adopt`, not a resume. A refused version's
 	// leftovers aren't a completed run's.
 	completed bool
+	// listed is set when c records what a listing found of the upload, a
+	// refused version's leftovers (heldRecorder): a write its run sent that
+	// S3 never answered may be stored after that listing, so the record
+	// doesn't release hold then (BudgetHold.RecordedListed, #2880 review,
+	// round 8).
+	listed bool
 }
 
 // costRecordBound bounds a record of an upload's cost (#2754 review, round
@@ -1499,7 +1505,11 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		c.unrecorded(warn)
 		return costFailed
 	}
-	c.hold.Recorded() // #2880 review: the run's reservation may go
+	if c.listed {
+		c.hold.RecordedListed() // #2880 review, round 8: unless a write it sent may land after the listing
+	} else {
+		c.hold.Recorded() // #2880 review: the run's reservation may go
+	}
 	return costRecorded
 }
 
@@ -3023,7 +3033,18 @@ func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uplo
 			changed, bucket, manifest.UploadsPrefix(prefix), uploadID, said, err)
 	}
 	nothingLeft(record) // #2880 review
-	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted", changed)
+	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted%s", changed, unansweredLeft(hold))
+}
+
+// unansweredLeft is what a refused run's failure adds once its delete
+// removed what a listing found (#2880 review, round 8): when the run sent a
+// write S3 never answered as stored (BudgetHold.Unanswered), S3 may store
+// it after that, so the run's budget reservation stays; "" otherwise.
+func unansweredLeft(hold *cost.BudgetHold) string {
+	if !hold.Unanswered() {
+		return ""
+	}
+	return ", but S3 never answered a write it sent, which it may store after the delete, so its budget reservation stays"
 }
 
 // nothingLeft tells record, a refused version's (heldRecorder), that none
@@ -3067,7 +3088,10 @@ func leftCounted(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, u
 // warns on warn of a record that failed). It is nil when no budget records
 // them: c names no project, and no budget store exists. Given none, as
 // nothing is left (nothingLeft), it records nothing and marks c's hold
-// cleared, so the run's reservation goes (#2880 review).
+// cleared, so the run's reservation goes (#2880 review). #2880 review,
+// round 8: neither a record of what is left nor nothing left releases it
+// when the run sent a write S3 never answered as stored, which S3 may
+// store after the listing (BudgetHold.SentUnanswered).
 func heldRecorder(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) func([]rootObject) bool {
 	if c.projectID == "" && !budgetStoreExists() {
 		return nil
@@ -3080,6 +3104,7 @@ func heldRecorder(ctx context.Context, warn io.Writer, mgr *cost.Manager, c comp
 			return true
 		}
 		c.usage = heldUsage(left, c.storageClass, c.location)
+		c.listed = true
 		return recordCompletedCost(ctx, warn, mgr, c) == costRecorded
 	}
 }

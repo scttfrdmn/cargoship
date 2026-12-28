@@ -698,7 +698,9 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		input.SSEKMSKeyId = aws.String(s.config.SSEKMSKeyID)
 	}
 	// #2880 review, round 7: each attempt reports how S3 answered it, to
-	// the writeAnswers on ctx.
+	// the writeAnswers on ctx. Round 8: a putFile that failed before this
+	// sent nothing.
+	writeAnswersOf(ctx).call()
 	out, putErr := s.config.S3Client.PutObject(ctx, input, recordWriteAnswers)
 	// #1766: a refused PUT stored nothing; any other may have stored the
 	// bytes it sent.
@@ -961,12 +963,19 @@ func (s *DirectUploaderStage) noteStored(key string) {
 // unconfirmed reports whether this run sent a PUT for a file that S3 never
 // answered as stored (#2880 review, round 6): one that failed, or whose
 // response was lost, which S3 may store after a failed run's cleanup listed
-// and deleted the key (#1628). Not one S3 refused, with an error answer to
-// every attempt of each PUT of it (writeAnswers.refused, round 7).
+// and deleted the key (#1628). Not one of which S3 holds nothing the run
+// sent (writeAnswers.storesNothing): S3 refused each attempt of each write
+// of it, with an error answer (round 7), or none went out (round 8). And
+// one answered as stored after an attempt of it whose answer was lost
+// (writeAnswers.lostAny, round 8), which S3 may store after the listing
+// and delete too.
 func (s *DirectUploaderStage) unconfirmed() bool {
 	s.sentMu.Lock()
 	defer s.sentMu.Unlock()
-	return slices.ContainsFunc(s.sent, func(k string) bool { return !s.stored[k] && !s.answers[k].refused() })
+	return slices.ContainsFunc(s.sent, func(k string) bool {
+		a := s.answers[k]
+		return !a.storesNothing() && (!s.stored[k] || a.lostAny())
+	})
 }
 
 // answersOf is how S3 answered the PUTs of key, which noteSent noted, made

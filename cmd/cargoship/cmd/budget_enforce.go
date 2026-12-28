@@ -504,7 +504,10 @@ func nameBudgetHold(warn io.Writer, hold *cost.BudgetHold, uploadID string) {
 // gives are to see what is stored, delete it and release it, not a resume.
 // A mark the store didn't take is warned of on warn (#2880 review, round 3):
 // the hold is storing all the same, and leaves its reservation as the
-// command returns.
+// command returns. A run that sent a PUT S3 never answered as stored marks
+// the hold so too (BudgetHold.SentUnanswered, round 8): S3 may store it
+// after a listing, so a refused run's delete of what a listing found, or
+// its record of it, doesn't release the reservation.
 func ranBudgetHold(warn io.Writer, hold *cost.BudgetHold, result *pipeline.Result, location string) {
 	if result == nil || !result.StoredData && !result.SentUnanswered || result.Cleaned {
 		return
@@ -514,6 +517,9 @@ func ranBudgetHold(warn io.Writer, hold *cost.BudgetHold, result *pipeline.Resul
 	}
 	if err := hold.Stored(); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v\n", err)
+	}
+	if result.SentUnanswered {
+		hold.SentUnanswered() // #2880 review, round 8: a listing then shows not all S3 may hold
 	}
 }
 

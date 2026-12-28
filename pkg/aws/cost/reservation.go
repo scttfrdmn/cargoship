@@ -953,6 +953,9 @@ type BudgetHold struct {
 	res   budgetReservation
 	state holdState
 	ended bool
+	// unanswered is set once h's run sent a write it never got an answer
+	// to (SentUnanswered).
+	unanswered bool
 }
 
 // holdGroup is the holds one gate made, which renew their reservations
@@ -1339,23 +1342,60 @@ func (h *BudgetHold) Project() string {
 
 // Recorded marks that a record counts what h's upload stored: h then ends
 // by releasing its reservation. A nil h does nothing.
-func (h *BudgetHold) Recorded() { h.settle() }
+func (h *BudgetHold) Recorded() { h.settle(false) }
 
-// Cleared marks that none of what h's upload stored is left in S3: it was
-// all deleted, so h ends by releasing its reservation, as after a record.
-// A nil h does nothing.
-func (h *BudgetHold) Cleared() { h.settle() }
+// RecordedListed marks that a record counts what a listing found of h's
+// upload in S3: h then ends by releasing its reservation, as after
+// Recorded, unless its run sent a write S3 never answered as stored
+// (SentUnanswered), which S3 may store after the listing (#2880 review,
+// round 8): h is then left as it is. A nil h does nothing.
+func (h *BudgetHold) RecordedListed() { h.settle(true) }
 
-// settle marks h settled (Recorded, Cleared).
-func (h *BudgetHold) settle() {
+// Cleared marks that a listing found none of what h's upload stored left in
+// S3: it was all deleted, so h ends by releasing its reservation, as after
+// a record. Not when its run sent a write S3 never answered as stored
+// (SentUnanswered), which S3 may store after the listing and the delete
+// (#2880 review, round 8): h is then left as it is. A nil h does nothing.
+func (h *BudgetHold) Cleared() { h.settle(true) }
+
+// settle marks h settled (Recorded, RecordedListed, Cleared); listed is
+// whether by what a listing found, which a write h's run sent that S3
+// never answered may be stored after.
+func (h *BudgetHold) settle(listed bool) {
 	if h == nil {
 		return
 	}
 	h.g.mu.Lock()
 	defer h.g.mu.Unlock()
-	if !h.ended {
+	if !h.ended && (!listed || !h.unanswered) {
 		h.state = holdSettled
 	}
+}
+
+// SentUnanswered marks that h's run sent a write of its upload that S3
+// never answered as stored (#2880 review, round 8), as one whose answer was
+// lost, or that timed out or was cancelled. S3 may store such a write after
+// any listing of what the upload stored, so neither Cleared nor
+// RecordedListed then releases h's reservation. Its run marks h storing
+// (Stored) too, as S3 may hold data of it. A nil h does nothing.
+func (h *BudgetHold) SentUnanswered() {
+	if h == nil {
+		return
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	h.unanswered = true
+}
+
+// Unanswered reports whether h's run sent a write S3 never answered as
+// stored (SentUnanswered); false for a nil h.
+func (h *BudgetHold) Unanswered() bool {
+	if h == nil {
+		return false
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.unanswered
 }
 
 // End ends h as the command, or the cycle, that gated returns. A hold whose

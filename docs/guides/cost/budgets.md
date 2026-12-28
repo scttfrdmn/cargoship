@@ -462,19 +462,24 @@ what it stored, or its reservation expires.
   (nothing to upload, a stage that didn't start, a signal before its first
   chunk), one whose failure's cleanup confirmed the delete of everything
   it stored, its partial manifest included, and a refused run that deleted
-  what it stored. A cleanup counts as that only when S3 answered each PUT
-  the run sent: as stored, or with an error to every attempt of it, which
-  says it stored nothing, as an `AccessDenied` does. So a run whose every
-  PUT S3 denied, as under a policy without `s3:PutObject`, releases its
-  reservation, and a chunk whose every file the run left out (each
-  vanished or changed while it was read) counts as nothing stored. A PUT
-  whose answer was lost, that timed out, or that S3 answered with a 5xx,
-  may be stored after the cleanup's listing and delete, and so may one S3
-  refused only on a retry, after an attempt whose answer was lost; its run
-  leaves the reservation. That holds for a run that, as far as it knows,
-  stored nothing, as when its only PUT went unanswered: S3 may have stored
-  it, so the run leaves the reservation, erring high. A record that fails
-  is tried once more first.
+  what it stored. A cleanup, or a refused run's delete, counts as that
+  only when S3 answered each attempt of each PUT the run sent: as stored,
+  or with an error, which says it stored nothing, as an `AccessDenied`
+  does. A PUT that never went out stored nothing either: one whose
+  credentials couldn't be had (an expired SSO session), one whose
+  connection was never made (a refused dial, a name that didn't resolve),
+  and one the run never sent (a file that grew past what one PUT can
+  write). So a run whose every PUT S3 denied, as under a policy without
+  `s3:PutObject`, or that sent none, releases its reservation, and a chunk
+  whose every file the run left out (each vanished or changed while it was
+  read) counts as nothing stored. A PUT whose answer was lost, that timed
+  out, or that S3 answered with a 5xx, may be stored after the listing and
+  the delete, and so may one S3 refused, or stored, only on a retry after
+  an attempt whose answer was lost; its run leaves the reservation, a
+  refused run that recorded what a listing found of it too. That holds for
+  a run that, as far as it knows, stored nothing, as when its only PUT went
+  unanswered: S3 may have stored it, so the run leaves the reservation,
+  erring high. A record that fails is tried once more first.
 - **A run that stored data no record counts leaves it.** When a signal
   stops a run after it stored data, or sent a PUT that S3 may have stored
   (its answer lost, a timeout, a 5xx), or the run fails, or its record does

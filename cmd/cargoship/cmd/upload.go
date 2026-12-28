@@ -3511,7 +3511,7 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 	if err := resume.DeleteState(uploadID); err != nil {
 		return fmt.Errorf("%w. The objects this upload stored were deleted, but not its local resume state: %w", refused, err)
 	}
-	return fmt.Errorf("%w. The objects this upload stored were deleted", refused)
+	return fmt.Errorf("%w. The objects this upload stored were deleted%s", refused, unansweredLeft(hold))
 }
 
 // incrementalParentError is changed, the parent check sync shares (#1506),

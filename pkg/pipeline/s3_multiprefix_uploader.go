@@ -266,12 +266,19 @@ func (s *S3MultiPrefixUploaderStage) noteStored(key string) {
 // unconfirmed reports whether this run sent a PUT for a chunk that S3 never
 // answered as stored (#2880 review, round 6): one that failed, or whose
 // response was lost, which S3 may store after a failed run's cleanup listed
-// and deleted the key (#1628). Not one S3 refused, with an error answer to
-// every attempt of each write of it (writeAnswers.refused, round 7).
+// and deleted the key (#1628). Not one of which S3 holds nothing the run
+// sent (writeAnswers.storesNothing): S3 refused each attempt of each write
+// of it, with an error answer (round 7), or none went out (round 8). And
+// one answered as stored after an attempt of it whose answer was lost
+// (writeAnswers.lostAny, round 8), which S3 may store after the listing
+// and delete too.
 func (s *S3MultiPrefixUploaderStage) unconfirmed() bool {
 	s.sentMu.Lock()
 	defer s.sentMu.Unlock()
-	return slices.ContainsFunc(s.sent, func(k string) bool { return !s.stored[k] && !s.answers[k].refused() })
+	return slices.ContainsFunc(s.sent, func(k string) bool {
+		a := s.answers[k]
+		return !a.storesNothing() && (!s.stored[k] || a.lostAny())
+	})
 }
 
 // noteNothing records that the run stored nothing of key, which noteSent
@@ -428,6 +435,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 			}
 		}
 
+		answers.call() // #2880 review, round 8: until this, nothing of it was sent
 		if err := s.uploadToS3(withWriteAnswers(retryCtx, answers), job); err != nil {
 			// #1766: the archiver left every file of the chunk out and ended
 			// its archive, so nothing was stored, and a retry would read the
