@@ -506,6 +506,11 @@ changed from v0.55.0, the last release.
     `cost estimate --size` or `benchmark --size` out of range
     ([#2881](https://github.com/scttfrdmn/cargoship/issues/2881),
     [#2948](https://github.com/scttfrdmn/cargoship/issues/2948)).
+  - Every command exits `2` on a config file whose `magika.enabled`,
+    `enable_cache`, `use_mime_type` or `include_scores` is a quoted value, a
+    number, an empty value, or `t`, `T`, `f` or `F`
+    ([#2889](https://github.com/scttfrdmn/cargoship/issues/2889); see
+    above).
   - `sync`, `upload --incremental` and a fleet cycle refuse to store the next
     version of a customer-key dataset under `alias/aws/s3`
     ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936)).
