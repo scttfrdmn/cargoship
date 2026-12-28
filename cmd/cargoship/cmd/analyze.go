@@ -79,7 +79,7 @@ Examples:
 
 	cmd.Flags().StringVarP(&analyzeFormat, "format", "f", "table", "Output format (table, json)")
 	cmd.Flags().StringVar(&analyzeRegion, "region", "", regionFlagUsage)
-	cmd.Flags().StringVar(&analyzeProfile, "profile", "", "AWS profile to use")
+	cmd.Flags().StringVar(&analyzeProfile, "profile", "", "AWS profile to use"+awsProfileNote)
 	cmd.Flags().BoolVar(&showSavings, "show-savings", true, "Show the estimated savings from migrating to CargoShip")
 	cmd.Flags().IntVar(&analyzeSampleSize, "sample-size", 10000, "Sample size for quick estimates (when --sampling enabled)")
 	cmd.Flags().BoolVar(&analyzeEnableSampling, "sampling", false, "Use sampling mode for quick estimates on large buckets")

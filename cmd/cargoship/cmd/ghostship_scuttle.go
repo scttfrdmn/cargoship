@@ -241,7 +241,7 @@ Examples:
 		},
 	}
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile to use")
+	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile to use"+awsProfileNote)
 	cmd.Flags().StringVar(&purgeData, "purge-data", "", "Also delete this writer's S3 data + config under s3://BUCKET/BASE (irreversible; needs --yes)")
 	cmd.Flags().BoolVar(&yes, "yes", false, "Confirm the irreversible --purge-data deletion")
 	return cmd

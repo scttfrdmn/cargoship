@@ -26,9 +26,11 @@ CargoShip resolves credentials in the usual order:
 
 A few commands (`analyze`, `balance`, `access-check`, `dashboard`, the `fleet`
 commands, `ghostship init` and `ghostship scuttle`) also take `--profile NAME`.
-On every other command, the global `--profile` flag is unrelated: it switches on
-CPU and memory profiling and takes no value. Use `AWS_PROFILE` to pick a profile
-there.
+Use `AWS_PROFILE` to pick a profile on every other command. CPU profiling is the
+global `--cpu-profile`, which takes no value. Before v0.56.0 it was the global
+`--profile`, which still turns it on in v0.56.0, with a warning that it is
+deprecated, on every command but those nine
+([#2722](https://github.com/scttfrdmn/cargoship/issues/2722)).
 
 The quickest way to get set up locally:
 
