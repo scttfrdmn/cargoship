@@ -54,9 +54,12 @@ func parseUploadTags(tags []string) (map[string]string, error) {
 }
 
 // validateShardStrategy is pipeline.ValidateShardStrategy for a command's
-// --shard-strategy: an unknown strategy is a usage error (#1348).
-func validateShardStrategy(name string) error {
-	if err := pipeline.ValidateShardStrategy(name); err != nil {
+// --shard-strategy, *name: an unknown strategy is a usage error (#1348). It
+// lower-cases *name first, as --storage-class is read in any case (#2958: HASH
+// was a usage error).
+func validateShardStrategy(name *string) error {
+	*name = strings.ToLower(*name)
+	if err := pipeline.ValidateShardStrategy(*name); err != nil {
 		return fmt.Errorf("%w: --shard-strategy: %w", ErrUsage, err)
 	}
 	return nil

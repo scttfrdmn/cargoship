@@ -260,8 +260,11 @@ func (m *Manager) ReadConfig(configPath string) error {
 	}
 	m.readBoolsAsTheCommands()
 
-	// Unmarshal into struct
-	if err := m.viper.Unmarshal(m.config); err != nil {
+	// Unmarshal into struct. #2958: cargohold.shard_strategy in any case, as
+	// --shard-strategy, whatever else fails to decode.
+	err = m.viper.Unmarshal(m.config)
+	m.config.CargoHold.ShardStrategy = strings.ToLower(m.config.CargoHold.ShardStrategy)
+	if err != nil {
 		return fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 	return nil

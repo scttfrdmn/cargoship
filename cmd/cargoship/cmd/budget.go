@@ -54,7 +54,11 @@ Examples:
   cargoship budget remove project1
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// If no subcommand, show help
+			// If no subcommand, show help. #2958: not with cost's --json, which
+			// asked for a document.
+			if err := refuseInheritedJSON(cmd); err != nil {
+				return err
+			}
 			return cmd.Help()
 		},
 	}
