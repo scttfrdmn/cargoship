@@ -1130,6 +1130,10 @@ type BudgetHold struct {
 	// unanswered is set once h's run sent a write it never got an answer
 	// to (SentUnanswered).
 	unanswered bool
+	// unsettledInStore is set once settle's write of h's reservation
+	// failed (#2880 review, round 17): the store may then still hold it as
+	// kept for stored data, which release's error says.
+	unsettledInStore bool
 }
 
 // holdGroup is the holds one gate made, which renew their reservations
@@ -1151,8 +1155,8 @@ type holdGroup struct {
 	// holds once it is written (#2880 review, round 6): a hold's Expires,
 	// Keep and Left are the store's, as g last wrote them, not what a write that
 	// failed would have made them. A hold's End and Unrecorded take it too
-	// (#2880 review, round 10), so they see the state a write in flight
-	// leaves its hold in (renew).
+	// (#2880 review, round 10), and its settle (round 17), so they see the
+	// state a write in flight leaves its hold in (renew).
 	writing sync.Mutex
 
 	mu      sync.Mutex
@@ -1583,22 +1587,32 @@ func (h *BudgetHold) Cleared() { h.settle(true) }
 // a listing lists the whole upload. A hold whose record failed doesn't
 // settle (Unrecorded). A write that fails is warned of: the store then
 // holds the reservation as it last wrote it, which release's error says.
+//
+// #2880 review, round 17: settle decides whether to write once no write of
+// h's group is in flight (lockAfterWrites), so it sees what such a write
+// leaves h holding: a renewal begun while h was reserved takes in a left
+// reservation's stored data, and is written kept for it. It is called with
+// neither of the group's locks held.
 func (h *BudgetHold) settle(listed bool) {
 	if h == nil {
 		return
 	}
-	h.g.mu.Lock()
+	h.lockAfterWrites()
 	was := h.state
 	if !h.ended && (!listed || !h.unanswered) {
 		h.state = holdSettled
 	}
 	write := was != holdSettled && h.state == holdSettled &&
 		(was == holdStoring || !h.res.Stored.IsZero() || !h.res.Keep.IsZero())
-	h.g.mu.Unlock()
+	h.unlockAfterWrites()
 	if !write {
 		return
 	}
-	if err := h.g.renew(); err != nil && h.g.logger != nil {
+	err := h.g.renew()
+	h.g.mu.Lock()
+	h.unsettledInStore = err != nil
+	h.g.mu.Unlock()
+	if err != nil && h.g.logger != nil {
 		h.g.logger("budget gate: this upload's reservation couldn't be marked as one a record counts; should its release fail "+
 			"too, other gates may count it until \"counted_until\"", "counted_until", h.CountedUntil().UTC().Format(time.RFC3339),
 			"error", err)
@@ -1685,11 +1699,12 @@ func (h *BudgetHold) release() error {
 	}, nil)
 	if err != nil {
 		h.g.mu.Lock()
-		settled, expires, until := h.state == holdSettled, h.res.Expires, h.res.until()
+		unsettled, expires, until := h.state == holdSettled && h.unsettledInStore, h.res.Expires, h.res.until()
 		h.g.mu.Unlock()
-		if settled && until.After(expires) {
+		if unsettled && until.After(expires) {
 			// #2880 review, round 16: its settle's write failed too, so the
-			// store may still hold it as kept for data no record counts.
+			// store may still hold it as kept for data no record counts;
+			// only once settle tried that write (round 17).
 			return fmt.Errorf("release this upload's budget reservation (a record counts what its run stored, but the store may "+
 				"still hold the reservation as kept for that data, so other gates may count it until %s; `%s` removes it): %w",
 				until.UTC().Format(time.RFC3339), ReleaseCommand(h.id), err)

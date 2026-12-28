@@ -569,7 +569,9 @@ what it stored, or its reservation expires.
   Once a record counts that data, or a listing finds none of it left, the
   run writes its reservation at once as holding none, so should the run
   then die, or its release fail, the reservation lapses at its expiry,
-  not 7 days on. A
+  not 7 days on. Should that write fail too, a failed release says how
+  long other gates may still count the reservation, and gives the
+  `budget release ID` command that removes it. A
   renewal that fails is logged as a warning, with the expiry the store
   still holds and how long it is counted; the reservation then lapses, or
   is kept, and a later renewal puts it back. A run that can't write the
