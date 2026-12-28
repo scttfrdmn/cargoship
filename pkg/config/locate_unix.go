@@ -386,19 +386,20 @@ func ownedBy(owner int, id identity) string {
 // the user's own, and what to run.
 func modeReason(name string, perm os.FileMode, owner, group int, id identity) string {
 	if !id.owns(owner) {
-		return "it is " + ownedBy(owner, id) + ": move its settings to ~/.cargoship.yaml if you trust them"
+		return "it is " + ownedBy(owner, id) + ": " + ownerCheck
 	}
 	if perm&0o002 != 0 {
 		return fmt.Sprintf("others can write to it (mode %04o), as every file on a FAT, exFAT or SMB mount shows: "+
-			"none of its settings apply; run chmod o-w ./%s to have it read, or move its settings to "+
-			"~/.cargoship.yaml", perm, name)
+			"none of its settings apply; anyone who can write to it may have changed them, so check "+checkedSettings+
+			", then run chmod o-w ./%s to have it read, or move its settings to ~/.cargoship.yaml", perm, name)
 	}
 	if perm&0o020 == 0 {
 		return ""
 	}
 	if why := id.groupReason(owner, group); why != "" {
 		return fmt.Sprintf("its group, gid %d, can write to it (mode %04o), and %s: none of its settings apply; "+
-			"run chmod g-w ./%s to have it read", group, perm, why, name)
+			"anyone in the group may have changed them, so check "+checkedSettings+", then run chmod g-w ./%s to "+
+			"have it read", group, perm, why, name)
 	}
 	return ""
 }
