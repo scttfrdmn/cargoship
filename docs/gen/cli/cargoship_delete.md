@@ -140,10 +140,13 @@ upload root nested in its own, uploads/&lt;id&gt;/ below its uploads/&lt;id&gt;/
 below its root under /PREFIX/, for one held rooted), or beside one: under
 the prefix the upload there was stored under, where a direct upload before
 v0.31.0 stored its files, unless that prefix is this upload's own root.
-Such a root is marked by what CargoShip writes in
-an upload's root: an object directly in it whose name starts with
-"manifest." (a manifest, gzipped, encrypted or partial, or a backup), a
-chunk under one of its shard- directories, or a multipart upload. Another
+The root and that prefix are matched with their // or . or .. collapsed
+too, as a direct upload before v0.52.0 stored its files there. Such a root
+is marked by what CargoShip writes in an upload's root: an object directly
+in it whose name starts with "manifest." (a manifest, gzipped, encrypted or
+partial, or a backup), a chunk under one of its shard- directories, a file
+under its files/ that no manifest delete read names, as a direct upload
+stores before it saves its first manifest, or a multipart upload. Another
 upload may be stored there, as one whose prefix is inside this upload's
 root is, and a release before v0.56.0 deleted it with this one, its
 manifest too (https://github.com/scttfrdmn/cargoship/issues/2877). The
@@ -285,7 +288,7 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
       --accept-unresolved            Delete though the version holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does
       --allow-dependents             Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, and keep none of its files: when the dataset's syncs don't track deletes, a delete that drops files no other version holds also needs --allow-dropping-files), or the backup a prune left beside a version it compacted builds on it (the compaction may still be undone, and the undo then chains that version to a manifest that is gone, #2826)
       --allow-dropping-files         Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, so the files leave the backup with it
-      --allow-nested-uploads         Delete the upload though some of what it deletes, or aborts, is in, or beside, an upload root nested in its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (a manifest, a chunk or a multipart upload), which it otherwise refuses: another upload may be stored there. It deletes them as releases before v0.56.0 did and names each such root once it is done. The budget entries of an upload stored there close only in a budget store here that records them at that location; budget reconcile closes the others
+      --allow-nested-uploads         Delete the upload though some of what it deletes, or aborts, is in, or beside, an upload root nested in its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (a manifest, a chunk, a file under files/ that no manifest it read names, or a multipart upload), which it otherwise refuses: another upload may be stored there. It deletes them as releases before v0.56.0 did and names each such root once it is done. The budget entries of an upload stored there close only in a budget store here that records them at that location; budget reconcile closes the others
       --allow-outside-objects        Also delete the objects the manifest names outside the upload's own uploads/<id>/, which delete otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and a chunk at the key a balance before #1637 stored it at outside every upload root. Check the manifest is genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, nor any object in another upload root, uploads/<id>/, whatever the segment (#2781): those are left in place
       --allow-relocated              Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
       --allow-unreadable             Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/; for a version whose chain can't be read, judge its manifest by its own data alone

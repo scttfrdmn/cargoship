@@ -198,10 +198,13 @@ upload root nested in its own, uploads/<id>/ below its uploads/<id>/ (or
 below its root under /PREFIX/, for one held rooted), or beside one: under
 the prefix the upload there was stored under, where a direct upload before
 v0.31.0 stored its files, unless that prefix is this upload's own root.
-Such a root is marked by what CargoShip writes in
-an upload's root: an object directly in it whose name starts with
-"manifest." (a manifest, gzipped, encrypted or partial, or a backup), a
-chunk under one of its shard- directories, or a multipart upload. Another
+The root and that prefix are matched with their // or . or .. collapsed
+too, as a direct upload before v0.52.0 stored its files there. Such a root
+is marked by what CargoShip writes in an upload's root: an object directly
+in it whose name starts with "manifest." (a manifest, gzipped, encrypted or
+partial, or a backup), a chunk under one of its shard- directories, a file
+under its files/ that no manifest delete read names, as a direct upload
+stores before it saves its first manifest, or a multipart upload. Another
 upload may be stored there, as one whose prefix is inside this upload's
 root is, and a release before v0.56.0 deleted it with this one, its
 manifest too (https://github.com/scttfrdmn/cargoship/issues/2877). The
@@ -789,6 +792,15 @@ Examples:
 			// of its roots that hold what it takes are listed.
 			nested := newNestedUploads(prefix, nil, rooted.sweepRoots(prefix, uploadID), rooted.listed(),
 				cleanedUploadRoots(prefix, uploadID, rooted), mpuRooted, mpus.cleaned)
+			// #2964: a file under a nested root's files/ that this upload's
+			// manifest, final or partial, doesn't name marks the root: a
+			// direct upload stored there that saved no manifest yet. One
+			// with no manifest names nothing.
+			namesOwn := make(map[string]bool, len(keysToDelete))
+			for _, k := range keysToDelete {
+				namesOwn[k] = true
+			}
+			nested.named = func(k string) bool { return namesOwn[k] }
 			nestedMPURoots := slices.Concat(uploadRoots(prefix, uploadID), mpuRooted, mpus.cleaned)
 			nestedSaw := nestedSeen{
 				objects:        slices.Collect(maps.Keys(listed)),
@@ -809,16 +821,12 @@ Examples:
 					"%s, which --%s deletes with it: %v\n", named, allowNestedUploadsFlag, err)
 			}
 			touched := nested.touching(slices.Concat(objectKeys, mpuKeys(open.stale)))
-			namesOwn := make(map[string]bool, len(keysToDelete))
-			for _, k := range keysToDelete {
-				namesOwn[k] = true
-			}
 			nestedRefusal := func() error {
 				if allowNested {
 					return nil
 				}
 				return touched.refusal(bucket, fmt.Sprintf("refusing to delete upload %s, so nothing was deleted", uploadID),
-					"upload "+uploadID+"'s", func(k string) bool { return namesOwn[k] })
+					"upload "+uploadID+"'s", nested.named)
 			}
 
 			// #1891: and the files it takes out of its dataset. Nothing

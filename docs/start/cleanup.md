@@ -42,7 +42,14 @@ something it would delete, or a multipart upload it would abort, is in such a
 root, or beside it under that prefix (unless that prefix is the upload's own
 root), and the root holds what CargoShip writes in an upload's root: an object
 named like a manifest (`manifest.json.gz`, a partial manifest or a backup), a
-chunk under `shard-N/`, or a multipart upload. The refusal names each root;
+chunk under `shard-N/`, a file under `files/` that no manifest `delete` read
+names, or a multipart upload. A direct upload stores its files under `files/`
+before it saves its first manifest, and a `sync --writer-id` run saves none
+until it is done, so such a file is the only mark of one still running
+([#2964](https://github.com/scttfrdmn/cargoship/issues/2964)). The root and the
+prefix beside it are matched with their `//`, `.` or `..` collapsed too, since a
+direct upload before v0.52.0 to a prefix such as `x//y` stored its files under
+`x/y`. The refusal names each root;
 `cargoship list` shows whether an upload is stored there. A direct upload of a
 tree that holds such a file itself, as a web site's `uploads/x/manifest.json`,
 is refused too, and the refusal says how to check who wrote it

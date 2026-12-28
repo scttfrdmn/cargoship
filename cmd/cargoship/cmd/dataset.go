@@ -360,10 +360,14 @@ it removes, uploads/<id>/ below its uploads/<id>/ (in any spelling: under
 /PREFIX/, or under the prefix with its // or . or .. collapsed), or beside
 one: under the prefix the upload there was stored under, where a direct
 upload before v0.31.0 stored its files, unless that prefix is the version's
-own root. Such a root is marked by what CargoShip writes in an upload's
-root: an object directly in it whose name starts with "manifest." (a
-manifest, gzipped, encrypted or partial, or a backup), or a chunk under one
-of its shard- directories. Another upload may be stored there, as one whose prefix is inside
+own root. The root and that prefix are matched with their // or . or ..
+collapsed too, as a direct upload before v0.52.0 stored its files there.
+Such a root is marked by what CargoShip writes in an upload's root: an
+object directly in it whose name starts with "manifest." (a manifest,
+gzipped, encrypted or partial, or a backup), a chunk under one of its
+shard- directories, or a file under its files/ that no manifest prune read
+names, as a direct upload stores before it saves its first manifest.
+Another upload may be stored there, as one whose prefix is inside
 the version's root is, and a version planted or rewritten with PutObject
 alone can name its objects; a release before v0.56.0 deleted them
 (https://github.com/scttfrdmn/cargoship/issues/2935). The refusal names

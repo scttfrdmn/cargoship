@@ -305,10 +305,14 @@ it removes, uploads/&lt;id&gt;/ below its uploads/&lt;id&gt;/ (in any spelling: 
 /PREFIX/, or under the prefix with its // or . or .. collapsed), or beside
 one: under the prefix the upload there was stored under, where a direct
 upload before v0.31.0 stored its files, unless that prefix is the version's
-own root. Such a root is marked by what CargoShip writes in an upload's
-root: an object directly in it whose name starts with "manifest." (a
-manifest, gzipped, encrypted or partial, or a backup), or a chunk under one
-of its shard- directories. Another upload may be stored there, as one whose prefix is inside
+own root. The root and that prefix are matched with their // or . or ..
+collapsed too, as a direct upload before v0.52.0 stored its files there.
+Such a root is marked by what CargoShip writes in an upload's root: an
+object directly in it whose name starts with "manifest." (a manifest,
+gzipped, encrypted or partial, or a backup), a chunk under one of its
+shard- directories, or a file under its files/ that no manifest prune read
+names, as a direct upload stores before it saves its first manifest.
+Another upload may be stored there, as one whose prefix is inside
 the version's root is, and a version planted or rewritten with PutObject
 alone can name its objects; a release before v0.56.0 deleted them
 (https://github.com/scttfrdmn/cargoship/issues/2935). The refusal names
@@ -419,7 +423,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
       --accept-unresolved                       Prune though a version it removes or compacts holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are: a compaction that merges them records them as unresolved, and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which balance --repair refuses; balance --repair repairs or accepts them in any other version
       --allow-dropping-files                    Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
       --allow-mixed-roots                       Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
-      --allow-nested-uploads                    Delete the versions though some of what it deletes is in, or beside, an upload root nested in its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (a manifest or a chunk), which it otherwise refuses: another upload may be stored there. It deletes them as releases before v0.56.0 did and names each such root once it is done. The budget entries of an upload stored there close only in a budget store here that records them at that location; budget reconcile closes the others
+      --allow-nested-uploads                    Delete the versions though some of what it deletes is in, or beside, an upload root nested in its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (a manifest, a chunk or a file under files/ that no manifest it read names), which it otherwise refuses: another upload may be stored there. It deletes them as releases before v0.56.0 did and names each such root once it is done. The budget entries of an upload stored there close only in a budget store here that records them at that location; budget reconcile closes the others
       --allow-outside-objects                   Also delete the objects the pruned versions' manifests name outside their own uploads/<id>/, at their keys or at the keys a release before #1637 read their chunks at, which prune otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and the chunks a balance --execute from v0.42.0 to v0.51.1 made in a bucket named "uploads". Check the manifests are genuine first: a planted one can name any object of the bucket. Never deletes one in any upload's root, <base>/uploads/<id>/ in any spelling and at any depth, nor an upload's manifest: those are left in place and listed as Not deleted, with their roots, with or without it, and refuse no prune, as is any whose key has uploads/<segment>/ in it: a direct upload's file under a source directory named uploads, and under the prefix "uploads" a balance's chunk. Each may be another dataset's: check who wrote the versions that name one before you remove it by hand
       --dataset-id string                       Dataset ID to prune (from 'cargoship dataset list')
       --dry-run                                 Preview what would be pruned without deleting

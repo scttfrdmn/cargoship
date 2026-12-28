@@ -479,3 +479,86 @@ func TestPrune_DryRunSaysWhenItCantLookInsideAPrunedVersionsRoot(t *testing.T) {
 		"an upload stored inside the roots of the versions it removes")
 	assert.Equal(t, before, e.keys(t, prefix), "nothing is changed")
 }
+
+// moveRoot2964 moves every object under from to the same key under to, as a
+// release that stored the upload there would have.
+func (e *uploadEmulator) moveRoot2964(t *testing.T, top, from, to string) {
+	t.Helper()
+	var moved []string
+	for _, k := range e.keys(t, top) {
+		rest, ok := strings.CutPrefix(k, from)
+		if !ok {
+			continue
+		}
+		_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
+			CopySource: aws.String(e.bucket + "/" + k), Key: aws.String(to + rest)})
+		require.NoError(t, err)
+		moved = append(moved, k)
+	}
+	require.NotEmpty(t, moved, "nothing under %s", from)
+	e.deleteKeys(t, moved...)
+}
+
+// TestPrune_RefusesBesideAnUploadRootAtThePrefixAsTyped pins #2964 for an
+// upload B inside v1's root that a direct upload before v0.52.0 stored at a
+// prefix path.Join cleans: it keyed B's files with path.Join, which cleaned
+// the prefix, but stored B's manifest at the prefix as given. Before v0.31.0
+// that put a file at <B's prefix, cleaned>/<path>: p/legacy.txt beside
+// p//uploads/<B>/ (for p// typed), and x/y/legacy.txt beside
+// x//y/uploads/<B>/. From v0.31.0 to v0.51.x it put it in B's root under the
+// prefix cleaned, x/y/uploads/<B>/, at <path> (to v0.43.x) and at
+// files/<path> (#2052). The root B's manifest is in was matched as it is
+// only, so a planted v1 that names such a file had prune delete it, exit 0.
+// Each is refused now, keys and roots matched once cleaned too.
+func TestPrune_RefusesBesideAnUploadRootAtThePrefixAsTyped(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		root, file string // under v1's root
+	}{
+		{name: "p// before v0.31.0", root: "inner//uploads/", file: "inner/legacy.txt"},
+		{name: "x//y before v0.31.0", root: "x//y/uploads/", file: "x/y/legacy.txt"},
+		{name: "x//y from v0.31.0 to v0.43.x", root: "x//y/uploads/", file: "x/y/uploads/<B>/legacy.txt"},
+		{name: "x//y from v0.44.0 to v0.51.x", root: "x//y/uploads/", file: "x/y/uploads/<B>/files/legacy.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			n := e.nest2935(t, "typed2964", true)
+			root := n.v1Root() + tc.root + n.b.UploadID + "/"
+			e.moveRoot2964(t, n.prefix, n.bRoot(), root)
+			file := n.v1Root() + strings.ReplaceAll(tc.file, "<B>", n.b.UploadID)
+			e.putObject(t, file, "cargoship-test 2964 B's file, keyed with the prefix cleaned")
+			e.plantKey2662(t, n.prefix, n.v1, file)
+
+			refusal := e.refusedPrune2935(t, n.prefix, n.prefix, n.v2.DatasetID, root)
+			assert.Contains(t, refusal, ": 1 object(s) it would delete are in, or beside, 1 upload root(s)", refusal)
+			assert.Contains(t, e.keys(t, n.prefix), file, "a refused prune keeps B's file")
+			e.prunedWithFlag2935(t, n.prefix, n.v2.DatasetID, root)
+			assert.NotContains(t, e.keys(t, n.prefix), file, "the flag prunes as v0.55.0 did")
+		})
+	}
+}
+
+// TestPrune_RefusesOverADirectUploadThatSavedNoManifestYetInsideAPrunedVersionsRoot
+// pins #2964 under prune: a direct upload B inside v1's root that saved no
+// manifest yet holds only its files, and a planted v1 that names one of them
+// had prune delete it, exit 0, as nothing marked B's root. B's other file,
+// which no version of the dataset names, marks it now, so the prune is
+// refused; the flag prunes as v0.55.0 did.
+func TestPrune_RefusesOverADirectUploadThatSavedNoManifestYetInsideAPrunedVersionsRoot(t *testing.T) {
+	e := newUploadEmulator(t)
+	n := e.nest2935(t, "unsaved2964", true)
+	target := namedDataKeys2614(n.b, n.bPrefix)[0]
+	e.removeManifest(t, n.bPrefix, n.b.UploadID)
+	for _, k := range e.keys(t, n.prefix) {
+		if strings.HasPrefix(k, n.bRoot()) {
+			require.True(t, strings.HasPrefix(k, n.bRoot()+"files/"), "B holds only its files: %s", k)
+		}
+	}
+	e.plantKey2662(t, n.prefix, n.v1, target)
+
+	refusal := e.refusedPrune2935(t, n.prefix, n.prefix, n.v2.DatasetID, n.bRoot())
+	assert.Contains(t, refusal, n.bRoot(), refusal)
+	assert.Contains(t, e.keys(t, n.prefix), target, "a refused prune keeps B's file")
+	e.prunedWithFlag2935(t, n.prefix, n.v2.DatasetID, n.bRoot())
+	assert.NotContains(t, e.keys(t, n.prefix), target, "the flag prunes as v0.55.0 did")
+}

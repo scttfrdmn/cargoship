@@ -41,6 +41,9 @@ func lookForPrunedNested(ctx context.Context, errW io.Writer, client s3.ListObje
 			namedKeysOf(m, prefix, func(k string) { p.names[k] = true })
 		}
 	}
+	// #2964: a file under a nested root's files/ that none of the dataset's
+	// versions names marks the root.
+	p.named = func(k string) bool { return p.names[k] }
 	if err := p.lookObjects(ctx, client, bucket, deletionKeys, nestedSeen{}, false); err != nil {
 		switch {
 		case allow:
@@ -85,7 +88,7 @@ func (p *prunedNested) refusal(changed string) error {
 		return nil
 	}
 	return p.touched.refusal(p.bucket, fmt.Sprintf("refusing to prune dataset %s, so %s", p.datasetID, changed),
-		"dataset "+p.datasetID+"'s", func(k string) bool { return p.names[k] })
+		"dataset "+p.datasetID+"'s", p.named)
 }
 
 // prunedOwnRoots returns the roots of the versions plan prunes, read under
