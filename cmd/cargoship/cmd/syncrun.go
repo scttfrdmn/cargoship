@@ -2012,11 +2012,15 @@ func cycleSeries(p syncRunParams) string {
 // version the cycle builds on, a resume couldn't see that version change,
 // completed the upload on it as it is now, and recorded it whole, beside what
 // this records.
+//
+// #2880 review, round 4: the cycle's budget hold is marked refused
+// (BudgetHold.Refused), as any refused run's is.
 func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, errs []error) error {
 	changed := refusedChange(errs)
 	if changed == nil {
 		return nil
 	}
+	p.hold.Refused(cost.UploadLocation(p.bucket, p.prefix))
 	if uploadID == "" {
 		return fmt.Errorf("sync failed: %w", changed)
 	}

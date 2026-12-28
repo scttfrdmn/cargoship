@@ -970,7 +970,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
 				heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID, storageClass: storageClass,
 					region: region, uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
-					tags: pipelineConfig.Tags, resumed: found.resumedRun(resumed, result), hold: budgetHold})); refused != nil { // #2199
+					tags: pipelineConfig.Tags, resumed: found.resumedRun(resumed, result), hold: budgetHold}), budgetHold); refused != nil { // #2199
 				return refused
 			}
 			// #1622: the final manifest may be stored. Nothing was deleted, and

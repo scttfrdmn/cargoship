@@ -494,6 +494,11 @@ func leftReservationText(r GateReservation) string {
 			"still in S3, an upload of its own that no record counts and the writer can't delete, so the writer's later cycles "+
 			"keep it counted; once its data is deleted, `%s` removes it", termsafe.Line(r.UploadID), left, who, until,
 			ReleaseCommand(r.UploadID))
+	case r.Refused:
+		// #2880 review, round 4: its resume state is marked refused, or gone.
+		return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: a check "+
+			"refused its version, so no resume may complete it; once what it stored is deleted (`%s`), `%s` removes it",
+			termsafe.Line(r.UploadID), left, who, until, DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.UploadID))
 	case r.NoResume:
 		return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: its source "+
 			"is gone, so it can't be resumed; once what it stored is deleted (`%s`), `%s` removes it", termsafe.Line(r.UploadID),

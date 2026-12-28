@@ -495,6 +495,16 @@ what it stored, or its reservation expires.
     release` it. Running the same migration again stores the archive
     afresh, as a new upload. With `--keep-temp`, `cargoship resume ID`
     finishes it from the kept files.
+  - **A run whose version a check refused** (the version it builds on
+    changed while it ran, or another upload took its version number)
+    deletes what it stored. When that delete fails, as under a policy
+    without `s3:DeleteObject`, the budget records what is left; when it
+    can't list or record that either, the reservation is left. The
+    upload's local resume state is marked refused, or removed, so no
+    resume completes it: delete what it stored (`cargoship delete
+    s3://bucket/prefix/uploads/ID`), then `budget release` it. Running the
+    upload or sync again stores a new version, on the dataset as it is
+    now.
   - **A failed `ghostship run` cycle** leaves one too. The writer can't
     delete what the cycle stored, so it stays in S3, billed, an upload of
     its own; the writer's next cycle of the same watch path stores that

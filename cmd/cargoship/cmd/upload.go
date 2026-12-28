@@ -1792,7 +1792,7 @@ Examples:
 					held.tags = uploadTagMap
 				}
 				if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
-					heldRecorder(runCtx, cmd.ErrOrStderr(), nil, held)); refused != nil {
+					heldRecorder(runCtx, cmd.ErrOrStderr(), nil, held), budgetHold); refused != nil {
 					return refused
 				}
 				// #1622, #1651: the final manifest may be stored. Nothing was
@@ -3424,15 +3424,22 @@ func (n *numberCheck) isManifest(key string) bool {
 // refused run leaves under its own uploads/<id>/: a resume of a ghostship
 // cycle, which deletes nothing, or one whose delete failed (heldRecorder;
 // nil when no budget records it).
+//
+// #2880 review, round 4: hold is the run's budget hold (nil for none). A
+// refusal that leaves no resume the way on, as each does but one whose check
+// couldn't run, marks it refused (BudgetHold.Refused), so a reservation it
+// leaves says to delete what the upload stored and release it, not to resume
+// it.
 func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
-	role parentRole, state *resume.UploadState, record func([]rootObject) bool) error {
-	if refused := refusedIncremental(ctx, client, bucket, prefix, uploadID, errs, role, record); refused != nil {
+	role parentRole, state *resume.UploadState, record func([]rootObject) bool, hold *cost.BudgetHold) error {
+	if refused := refusedIncremental(ctx, client, bucket, prefix, uploadID, errs, role, record, hold); refused != nil {
 		return refused
 	}
 	if state == nil {
 		return nil
 	}
 	if taken := numberTaken(errs); taken != nil {
+		hold.Refused(cost.UploadLocation(bucket, prefix)) // #2880 review, round 4: its state is removed
 		return abandonResume(taken, state)
 	}
 	return numberUnchecked(errs)
@@ -3462,8 +3469,14 @@ func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID
 // cycle's is: a later resume of it with no snapshot of the version it builds
 // on completed the upload, and the budget counted what this run left twice.
 // Only there: a delete that worked removes the state.
+//
+// #2880 review, round 4: past a check that couldn't run, which leaves the
+// upload to a resume, hold is marked refused (BudgetHold.Refused): its state
+// is marked refused, or removed, so a reservation it leaves, as when the
+// delete fails and what is left can't be listed or recorded, names delete
+// and release as the ways on, not the resume that refuses.
 func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
-	role parentRole, record func([]rootObject) bool) error {
+	role parentRole, record func([]rootObject) bool, hold *cost.BudgetHold) error {
 	var changed *parentChangedError
 	for _, err := range errs {
 		if errors.As(err, &changed) {
@@ -3477,6 +3490,7 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 	if changed.err != nil && role.resumed != "" {
 		return refused
 	}
+	hold.Refused(cost.UploadLocation(bucket, prefix))
 	if role.cycle == resume.CycleGhostship {
 		return refusedCycleResume(ctx, client, bucket, prefix, uploadID, changed, refused, record)
 	}

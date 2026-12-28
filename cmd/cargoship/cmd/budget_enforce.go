@@ -442,6 +442,14 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 			"and other gates count it, until %s. What it stored stays in S3, an upload of its own, which this writer can't "+
 			"delete, so its later cycles of the watch path keep the reservation counted; once its data is deleted, `%s` "+
 			"removes it\n", termsafe.Line(id), until, cost.ReleaseCommand(id))
+	case hold.VersionRefused():
+		// #2880 review, round 4: its local resume state is marked refused,
+		// or removed, so the resume the default names refuses too.
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
+			"and other gates count it, until %s. A check refused its version, so no resume may complete it: delete what it "+
+			"stored (`%s`), and then `%s` removes the reservation; running the command that started the upload again "+
+			"stores a new version\n",
+			termsafe.Line(id), until, cost.DeleteUploadCommand(hold.Location(), id), cost.ReleaseCommand(id))
 	case !hold.Resumable():
 		// #2880 review, round 3: its source is gone (a migration's
 		// extracted files, without --keep-temp), so no resume can finish it.

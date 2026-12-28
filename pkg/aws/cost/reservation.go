@@ -154,8 +154,15 @@ type budgetReservation struct {
 	Location string `json:"location,omitempty"`
 	// NoResume is set when its upload can't be resumed: its source is gone,
 	// as a migration's extracted files are without --keep-temp
-	// (BudgetHold.Unresumable, #2880 review, round 3).
+	// (BudgetHold.Unresumable, #2880 review, round 3), or a check refused
+	// its version (Refused).
 	NoResume bool `json:"no_resume,omitempty"`
+	// Refused is set, with NoResume, when a check refused its upload's
+	// version: the version it builds on changed while it ran, or another
+	// upload took its version number (BudgetHold.Refused, #2880 review,
+	// round 4). Its local resume state is marked refused, or removed, so no
+	// resume completes it.
+	Refused bool `json:"refused,omitempty"`
 
 	// raw is the reservation as it was read, which a write puts back as it
 	// was, so another release's fields aren't dropped; nil for one this
@@ -814,13 +821,14 @@ func (mine budgetReservation) keepsCounted(r budgetReservation) bool {
 
 // inheriting is r with what of other, a reservation of its upload that it
 // replaces, its run's: when its data began to be stored, and how its run
-// ended, completed with no record (Completed, Location) or with no source
-// to resume from (NoResume).
+// ended, completed with no record (Completed, Location), with no source
+// to resume from (NoResume), or refused (Refused).
 func (r budgetReservation) inheriting(other budgetReservation) budgetReservation {
 	r.Stored = earliest(r.Stored, other.storedFrom())
 	r.Completed = earliest(r.Completed, other.Completed)
 	r.Location = cmp.Or(r.Location, other.Location)
 	r.NoResume = r.NoResume || other.NoResume
+	r.Refused = r.Refused || other.Refused
 	return r
 }
 
@@ -1178,6 +1186,24 @@ func (h *BudgetHold) Unresumable(location string) {
 	h.res.Location = cmp.Or(location, h.res.Location)
 }
 
+// Refused marks that a check refused h's upload's version, should its run
+// have stored data (#2880 review, round 4): the version it builds on changed
+// while it ran, or another upload took its version number. Its local resume
+// state is marked refused, or removed, so no resume completes the upload,
+// and the ways on its reservation gives, once left, are those of one that
+// can't be resumed (Unresumable): delete what it stored under location,
+// s3://bucket/prefix, and release it. The mark is written with the
+// reservation's next write. A nil h does nothing.
+func (h *BudgetHold) Refused(location string) {
+	if h == nil {
+		return
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	h.res.NoResume, h.res.Refused = true, true
+	h.res.Location = cmp.Or(location, h.res.Location)
+}
+
 // Completed reports whether h's run completed with no record counting it
 // (Unrecorded); false for a nil h.
 func (h *BudgetHold) Completed() bool {
@@ -1190,7 +1216,7 @@ func (h *BudgetHold) Completed() bool {
 }
 
 // Resumable reports whether h's upload can be resumed, as far as h knows
-// (Unresumable); true for a nil h.
+// (Unresumable, Refused); true for a nil h.
 func (h *BudgetHold) Resumable() bool {
 	if h == nil {
 		return true
@@ -1200,8 +1226,19 @@ func (h *BudgetHold) Resumable() bool {
 	return !h.res.NoResume
 }
 
+// VersionRefused reports whether a check refused h's upload's version
+// (Refused); false for a nil h.
+func (h *BudgetHold) VersionRefused() bool {
+	if h == nil {
+		return false
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.res.Refused
+}
+
 // Location is where h's upload is stored, as its run gave it (Unrecorded,
-// Unresumable); "" for none, or a nil h.
+// Unresumable, Refused); "" for none, or a nil h.
 func (h *BudgetHold) Location() string {
 	if h == nil {
 		return ""
@@ -1380,7 +1417,8 @@ func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []b
 		keep = with(keep, now)
 		if slices.EqualFunc(keep, r.doc.Reservations, func(a, b budgetReservation) bool {
 			return a.ID == b.ID && a.Expires.Equal(b.Expires) && a.UploadID == b.UploadID && a.Left.Equal(b.Left) && a.Stored.Equal(b.Stored) &&
-				a.Completed.Equal(b.Completed) && a.Location == b.Location && a.NoResume == b.NoResume
+				a.Completed.Equal(b.Completed) && a.Location == b.Location && a.NoResume == b.NoResume &&
+				a.Refused == b.Refused
 		}) {
 			return nil // nothing to write
 		}

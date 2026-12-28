@@ -673,7 +673,7 @@ version instead.
 				})
 				if err != nil {
 					// It stores nothing but its manifest, so nothing is left to delete.
-					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}, nil); refused != nil {
+					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}, nil, nil); refused != nil {
 						return refused
 					}
 					if !errors.As(err, new(*pipeline.ManifestUnconfirmedError)) {
@@ -880,7 +880,7 @@ version instead.
 					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
 						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix), gate: gate,
-						hold: budgetHold})); refused != nil {
+						hold: budgetHold}), budgetHold); refused != nil {
 					return refused
 				}
 				return err
@@ -3002,12 +3002,18 @@ func refusedChange(errs []error) *parentChangedError {
 // counts it, so it is listed again and given to record, which records it in
 // the budget ledger and reports whether it did (heldRecorder). record is nil
 // when no budget records it.
+//
+// #2880 review, round 4: hold, the sync's budget hold (nil for none), is
+// marked refused (BudgetHold.Refused), so a reservation it leaves, as when
+// the delete fails and what is left can't be listed or recorded, names delete
+// and release as the ways on, not a resume.
 func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
-	record func([]rootObject) bool) error {
+	record func([]rootObject) bool, hold *cost.BudgetHold) error {
 	changed := refusedChange(errs)
 	if changed == nil {
 		return nil
 	}
+	hold.Refused(cost.UploadLocation(bucket, prefix))
 	if uploadID == "" {
 		return fmt.Errorf("sync failed: %w", changed)
 	}

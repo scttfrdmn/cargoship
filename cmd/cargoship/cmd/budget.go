@@ -779,6 +779,11 @@ func printGateReservations(held []cost.GateReservation) {
 			termsafe.Printf("    ⚠️  %s: a ghostship cycle%s that failed at %s; what it stored is still in S3, an upload of its "+
 				"own that no record counts, and the writer's later cycles keep it counted, until %s at the earliest; once its "+
 				"data is deleted, `%s` removes it\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, release)
+		case r.Refused:
+			// #2880 review, round 4: its resume state is marked refused, or gone.
+			termsafe.Printf("    ⚠️  %s: refused%s at %s with data no record counts; held until %s. A check refused its "+
+				"version, so no resume may complete it: once what it stored is deleted (`%s`), `%s` removes it\n", name, host,
+				r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, cost.DeleteUploadCommand(r.Location, r.UploadID), release)
 		case r.NoResume:
 			termsafe.Printf("    ⚠️  %s: stopped%s at %s with data no record counts; held until %s. Its source is gone, so it "+
 				"can't be resumed: once what it stored is deleted (`%s`), `%s` removes it\n", name, host,

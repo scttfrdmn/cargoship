@@ -211,6 +211,12 @@ Each state file contains upload progress, configuration, and file hashes.
 							location: cost.UploadLocation(state.Bucket, state.Prefix)})
 					return nil
 				}
+				// #2880 review, round 4: a state marked refused (#2055) is
+				// refused again, so the reservation, which a run of the upload
+				// that stored data left for this resume, names no resume either.
+				if errors.As(err, new(*refusedStateError)) {
+					budgetHold.Refused(cost.UploadLocation(state.Bucket, state.Prefix))
+				}
 				return err
 			}
 
@@ -277,7 +283,7 @@ Each state file contains upload progress, configuration, and file hashes.
 					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: state.StorageClass, region: state.Region, uploadID: state.UploadID, tags: tags,
 						location: cost.UploadLocation(state.Bucket, state.Prefix),
-						resumed:  resumedRunOf(state, result), gate: gate, hold: budgetHold})); refused != nil { // #2199
+						resumed:  resumedRunOf(state, result), gate: gate, hold: budgetHold}), budgetHold); refused != nil { // #2199
 					return refused
 				}
 				// #1622: the pipeline doesn't print an unconfirmed manifest's

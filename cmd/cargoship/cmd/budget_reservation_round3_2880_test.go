@@ -29,7 +29,7 @@ func TestRecordCompletedCost_ACompletedRunNoRecordCountsIsLeftForReconcile(t *te
 		"a completed run": {completed: true, says: []string{"upload upload-8 is complete, but no record counts it",
 			"`cargoship budget reconcile a --location s3://b/p --adopt --apply` records it, and then " +
 				"`cargoship budget release upload-8` removes the reservation"}, not: "cargoship resume"},
-		"a refused version's leftovers": {says: []string{"`cargoship resume upload-8`"}, not: "budget reconcile"},
+		"a run that didn't complete": {says: []string{"`cargoship resume upload-8`"}, not: "budget reconcile"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, load := sharedCeiling(t)

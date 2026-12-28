@@ -248,6 +248,12 @@ func TestGateReservation_SaysHowEachLeftOneEnds(t *testing.T) {
 				"once what it stored is deleted (`cargoship delete s3://b/p/uploads/up-1`), `cargoship budget release up-1` removes it"},
 			not: "cargoship resume",
 		},
+		"a refused run (#2880 review, round 4)": {
+			edit: func(r *GateReservation) { r.NoResume, r.Refused, r.Location = true, true, "s3://b/p" },
+			says: []string{"a check refused its version, so no resume may complete it",
+				"once what it stored is deleted (`cargoship delete s3://b/p/uploads/up-1`), `cargoship budget release up-1` removes it"},
+			not: "cargoship resume",
+		},
 		"a failed cycle": {
 			edit: func(r *GateReservation) { r.Series = true },
 			says: []string{"a ghostship cycle that failed", "the writer's later cycles keep it counted"},
