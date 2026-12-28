@@ -759,26 +759,29 @@ func filesCount(n int) string {
 
 // warning is what a reader says of upload uploadID when its files don't
 // share one root, naming each root and the versions that record it, or the
-// root its manifest records and a file outside it; "" when they do.
-func (mr mixedRoots) warning(uploadID string) string {
+// root its manifest records and a file outside it; "" when they do. w is
+// where it is printed: each name is on one line where w is terminal-safe
+// (#2938, termsafe.LineFor).
+func (mr mixedRoots) warning(w io.Writer, uploadID string) string {
+	line := func(s string) string { return termsafe.LineFor(w, s) }
 	var b strings.Builder
 	switch {
 	case len(mr.roots) > 0:
 		_, _ = fmt.Fprintf(&b, "⚠️  Upload %s's version chain records %d source roots, so its versions' files don't share one "+
 			"root (#1713):\n", uploadID, len(mr.roots))
 		for _, r := range mr.roots {
-			_, _ = fmt.Fprintf(&b, "     %s: %s\n", r.SourcePath, strings.Join(r.UploadIDs, ", "))
+			_, _ = fmt.Fprintf(&b, "     %s: %s\n", line(r.SourcePath), strings.Join(r.UploadIDs, ", "))
 		}
 		_, _ = fmt.Fprintf(&b, "   Files are matched by their whole path, so a file a newer version replaced under another root "+
 			"is still in the dataset, and a restore writes the files of every root but %s under their whole path.\n",
-			mr.roots[0].SourcePath)
+			line(mr.roots[0].SourcePath))
 	case mr.outside.Files > 0:
 		_, _ = fmt.Fprintf(&b, "⚠️  Some of upload %s's files aren't under the source root it records, %s: %s outside it, "+
 			"such as %s (#1713). Its versions were uploaded from different directories and merged into one manifest, as a "+
-			"prune that compacts them does.\n", uploadID, mr.outside.SourcePath, filesCount(mr.outside.Files), mr.outside.First)
+			"prune that compacts them does.\n", uploadID, line(mr.outside.SourcePath), filesCount(mr.outside.Files), line(mr.outside.First))
 		_, _ = fmt.Fprintf(&b, "   Files are matched by their whole path, so a file a newer version replaced under another root "+
 			"is still in the dataset, and a restore writes the files outside %s under their whole path.\n",
-			mr.outside.SourcePath)
+			line(mr.outside.SourcePath))
 	}
 	return b.String()
 }
@@ -941,7 +944,7 @@ func loadEffectiveManifestTo(ctx context.Context, w io.Writer, s3Client *s3.Clie
 	}
 	_, _ = fmt.Fprint(w, relocatedNote(uploadID, es.relocatedFrom))
 	_, _ = fmt.Fprint(w, rootedNote(uploadID, es.form))
-	_, _ = fmt.Fprint(w, es.mixedRoots.warning(uploadID))
+	_, _ = fmt.Fprint(w, es.mixedRoots.warning(w, uploadID))
 	if es.chained {
 		_, _ = fmt.Fprintf(w, "🔗 Resolved incremental version chain: %d files across the full dataset\n\n", m.TotalFiles)
 	} else if m.IsDirectUpload() {

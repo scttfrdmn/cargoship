@@ -1657,8 +1657,11 @@ them as escapes you read as text, such as `\x1b`, `\r` and `\u202e`:
   and `stat`, and the plans `delete` and `dataset prune` print before they
   delete, escape a newline or a tab in each file name or key they show as a
   row (`\n`, `\t`). A name that holds one can't start a row of its own that
-  passes for another entry. Piped or redirected, stdout keeps the name's
-  bytes, as it keeps all else.
+  passes for another entry. So do the warning of files that don't share one
+  source root, the note of files under two spellings of a Windows root, and a
+  restore dry run's list of the copies it leaves out
+  ([#2938](https://github.com/scttfrdmn/cargoship/issues/2938)). Piped or
+  redirected, stdout keeps the name's bytes, as it keeps all else.
 - **Every command.** This holds for all of a command's output, its tables,
   reports, progress lines and warnings among them.
 - **The archive `shell`'s `cat` and `head`.** A file anyone who may store

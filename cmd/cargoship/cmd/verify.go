@@ -233,9 +233,9 @@ Exit Codes:
 				if deep && rootErr != nil {
 					return fmt.Errorf("verification failed: %w", rootErr)
 				}
-				termsafe.Print(mixedRootsOf(chain, eff).warning(uploadID))
+				termsafe.Print(mixedRootsOf(chain, eff).warning(termsafe.Stdout(), uploadID))
 				// #2017 review round 2: as list says it, on stderr.
-				_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(uploadID, manifest.CopiesUnderRootSpellings(eff)))
+				_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(cmd.ErrOrStderr(), uploadID, manifest.CopiesUnderRootSpellings(eff)))
 				readChain := manifest.NewReadChain(prefix, chain, srcs)
 				var missing []string
 				if !deep {

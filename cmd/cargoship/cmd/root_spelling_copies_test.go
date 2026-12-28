@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -100,12 +101,12 @@ func TestPlanCopies(t *testing.T) {
 // 2's M3): one line for each file, capped as #1713's warning is shaped, and
 // nothing when there are none; and list --json's root_spelling_copies.
 func TestSpelledCopiesNote(t *testing.T) {
-	assert.Empty(t, spelledCopiesNote("u1", nil))
+	assert.Empty(t, spelledCopiesNote(io.Discard, "u1", nil))
 
 	copies := manifest.CopiesUnderRootSpellings(copies2017(true))
 	require.Len(t, copies, 1)
 	assert.Equal(t, "⚠️  Upload u1 records 1 file under two spellings of its source root, as a v0.51.1 dataset prune of a chain "+
-		"whose root changed case writes a version (#1972):\n     "+copies[0].Note()+"\n", spelledCopiesNote("u1", copies))
+		"whose root changed case writes a version (#1972):\n     "+copies[0].Note()+"\n", spelledCopiesNote(io.Discard, "u1", copies))
 	assert.Equal(t, []spelledCopiesJSON{{Path: "x.txt", Copies: []string{`C:\Data\x.txt`, `c:\data\x.txt`}, RestoreRefused: true}},
 		spelledCopiesAsJSON(copies))
 
@@ -115,7 +116,7 @@ func TestSpelledCopiesNote(t *testing.T) {
 	assert.Nil(t, spelledCopiesAsJSON(nil), "left out of list --json")
 
 	many := make([]manifest.SpelledCopies, maxListedCopies+2)
-	note := spelledCopiesNote("u1", many)
+	note := spelledCopiesNote(io.Discard, "u1", many)
 	assert.Contains(t, note, "records 22 files under")
 	assert.True(t, strings.HasSuffix(note, "     and 2 more\n"))
 	assert.Equal(t, maxListedCopies+2, strings.Count(note, "\n"))
