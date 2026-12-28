@@ -573,23 +573,28 @@ Examples:
 				sources[0].dropEncryption = true
 			}
 
-			// #629: per-writer cap gate. Build the cost manager once; nil = no
-			// budget to check or record into. #1078: a budget store that exists
-			// but can't be loaded refuses the run: skipping the gate silently left
-			// every budget unenforced. #2171: --ignore-budget skips the check, as
-			// sync's does, not the record of each cycle.
+			// #629: per-writer cap gate. Build the cost manager once, and again
+			// only once the bound of a cycle's record ended its context
+			// (#2956); nil = no budget to check or record into. #1078: a budget
+			// store that exists but can't be loaded refuses the run: skipping
+			// the gate silently left every budget unenforced. #2171:
+			// --ignore-budget skips the check, as sync's does, not the record
+			// of each cycle.
 			if err := refuseFilePolicies(userSettings(), "run", sourceClasses(sources)...); err != nil { // #2318: --ignore-budget too
 				return err
 			}
-			var costMgr *cost.Manager
+			// #2956: under a context of the agent's, which each cycle's record
+			// bounds, and the signal doesn't end (agentBudget).
+			budget := newAgentBudget(cmd.Context())
+			defer budget.stop()
 			if !ignoreBudget {
-				mgr, mErr := loadBudgetGate(cmd.Context(), cmd.ErrOrStderr(), "run")
+				mgr, mErr := loadBudgetGate(budget.ctx, cmd.ErrOrStderr(), "run")
 				if mErr != nil {
 					return mErr
 				}
-				costMgr = mgr
+				budget.mgr = mgr
 			} else {
-				costMgr = ignoredBudgetManager(cmd.Context(), cmd.ErrOrStderr())
+				budget.mgr = ignoredBudgetManager(budget.ctx, cmd.ErrOrStderr())
 			}
 			// P1: one manifest-cache store shared by every source; the per-source key keeps
 			// their entries distinct. On by default -- a write-only writer cannot read its own
@@ -610,7 +615,7 @@ Examples:
 						srcs[i].region = cargoconfig.ClientBucketRegion(s3Client, srcs[i].bucket)
 					}
 					srcs[i].s3Client = s3Client
-					srcs[i].costMgr = costMgr
+					srcs[i].budget = budget             // #2956: the cycle loop sets costMgr from it
 					srcs[i].ignoreBudget = ignoreBudget // #2171
 					srcs[i].manifestCache = mcStore
 					// #990: encrypts this source's manifests and decrypts an encrypted
@@ -1010,9 +1015,16 @@ Examples:
 					srcLog := logger.With("source", p.sourcePath,
 						"dest", fmt.Sprintf("s3://%s/%s", p.bucket, p.prefix))
 					ss := statusBySource[p.sourcePath]
-					// #1359: a symlinked watch path is refused, or, with
-					// follow_root_symlink, followed to the directory it is pinned to.
-					run, rerr := followRoot(p)
+					// #2956: the agent's manager, loaded again once the bound
+					// of a record ended the context it was loaded under.
+					var run syncRunParams
+					var rerr error
+					p.costMgr, rerr = p.budget.cycleManager(ctx, p, srcLog)
+					if rerr == nil {
+						// #1359: a symlinked watch path is refused, or, with
+						// follow_root_symlink, followed to the directory it is pinned to.
+						run, rerr = followRoot(p)
+					}
 					var res *syncRunResult
 					if rerr == nil {
 						if run.sourcePath != p.sourcePath {
