@@ -117,8 +117,10 @@ an archive that has been copied or moved. It never tags a manifest, and it keeps
 any tags an object already has. An object that already carries the tag is
 judged again on every run, as the others are (below): one it can show is the
 naming upload's is counted as `already tagged`, and one it keeps is listed
-under `kept:` (`kept_objects` in `--json`), tag or not. Running it again is
-safe. If you keep uploading without
+under `kept:` (`kept_objects` in `--json`), tag or not. A resume's copy that was
+judged and that no flag tags is listed under `kept copies:`
+(`kept_cleaned_copies`) instead ([below](#kept-copies)); one a read failed to
+judge stays in `kept_objects`, and fails the run. Running it again is safe. If you keep uploading without
 `--tag-chunks`, run it again after those uploads to tag their chunks too.
 
 ```
@@ -170,7 +172,7 @@ report as JSON. The identity needs `s3:ListBucket`, `s3:GetObject`,
 `s3:GetObjectTagging` and `s3:PutObjectTagging` (plus `kms:Decrypt` for
 encrypted manifests); `--dry-run` needs no write access.
 
-A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
+<a id="kept-copies"></a>A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
 `..` segment, such as `s3://my-bucket/x//y`, stored its files under the prefix
 with those collapsed, `x/y/uploads/<id>/files/`. A resume by v0.52.0 stores
 each file again under `x//y/`, and keeps the stopped run's copy (see

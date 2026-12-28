@@ -1865,9 +1865,12 @@ Prune also refuses, in a dry run too, a version a read refuses, an object a mani
 in no upload root, and, after a move of the fleet's KMS key, a compaction stored under the
 new key until you vouch for it ([above](#moving-a-fleet-to-a-new-kms-key)). Find out who
 wrote a version the refusal names before you pass the flag it names, by CloudTrail data
-events (a `PutObject` of its manifest by an identity other than the writer's;
-[recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)): anyone
-who may write under the writer's prefix, the writer included, can store one. See
+events: look for a `PutObject` of its manifest by an identity other than the writer's, or
+by the writer's own at a time that doesn't fit your rollout, such as, after a move of key,
+before you rolled the new config out
+([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)). Anyone
+who may write under the writer's prefix, the writer included, can store one, so a
+`PutObject` by the writer's identity doesn't prove the version genuine. See
 [Upgrading](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle).
 
 ### What a failed cycle leaves
