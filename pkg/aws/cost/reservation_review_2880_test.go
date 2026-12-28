@@ -90,7 +90,9 @@ func TestJudgeReservations_ALiveOneThatCantBeCountedRefusesNamingIt(t *testing.T
 	require.ErrorAs(t, err, &ue)
 	assert.ErrorIs(t, err, ErrBudgetStoreCorrupt)
 	assert.Contains(t, err.Error(), "upload up-9's reservation can't be counted: its load 0 in STANDARD: a negative size: -1 bytes")
-	assert.Contains(t, err.Error(), "`cargoship budget release up-9` removes it")
+	// #2880 review, round 7: by its own id, which removes it alone, not
+	// the upload's, which removes every reservation of the upload.
+	assert.Contains(t, err.Error(), "`cargoship budget release "+dead.res.ID+"` removes it")
 	assert.Equal(t, before, reservationFile(t, store), "nothing is written over it")
 }
 
@@ -307,10 +309,10 @@ func TestManager_ReleaseReservations(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, unnamed, "no budget for that project")
 
-	gone, err := ms[1].ReleaseReservations("nope")
+	gone, _, err := ms[1].ReleaseReservations("nope")
 	require.NoError(t, err)
 	assert.Empty(t, gone, "none names it")
-	gone, err = ms[1].ReleaseReservations("up-1")
+	gone, _, err = ms[1].ReleaseReservations("up-1")
 	require.NoError(t, err)
 	require.Len(t, gone, 1)
 	assert.Equal(t, "up-1", gone[0].UploadID)
@@ -325,7 +327,7 @@ func TestManager_ReleaseReservations(t *testing.T) {
 	editReservations(t, store, func(e map[string]any) { firstLoad(e)["bytes"] = -1 })
 	_, err = ms[1].ReserveWindowBudgets("p", "", smallLoad)
 	require.True(t, errors.Is(err, ErrBudgetStoreCorrupt), "%v", err)
-	gone, err = ms[1].ReleaseReservations(bad.res.ID)
+	gone, _, err = ms[1].ReleaseReservations(bad.res.ID)
 	require.NoError(t, err)
 	require.Len(t, gone, 1)
 	h2, err := ms[1].ReserveWindowBudgets("p", "", smallLoad)

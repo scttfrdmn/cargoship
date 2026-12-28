@@ -92,16 +92,15 @@ func leaveReservation(t *testing.T, project, id string) {
 func TestWriters_ARunThatLeavesNothingInS3ReleasesItsReservation(t *testing.T) {
 	e := newUploadEmulator(t)
 	stamp := func(name string) string { return fmt.Sprintf("%s-%d", name, time.Now().UnixNano()) }
-	// #2880 review, round 6 follow-up: a run that, as far as it knows,
-	// stored nothing, but sent PUTs S3 never answered as stored, may hold
-	// data in S3 too, so it leaves its reservation, erring high.
-	t.Run("every chunk write refused: no PUT answered as stored", func(t *testing.T) {
+	// #2880 review, round 7: S3 refused each chunk write, with a 403 to
+	// every attempt, so it stored nothing of them.
+	t.Run("every chunk write refused: the run stored nothing", func(t *testing.T) {
 		useBudgetStore(t)
 		runBudgetCmd(t, "set", "resv", "--cost", "1000")
 		useEndpoint(t, refusingProxy(t, isChunkWrite))
 		err := e.gatedUploadOf(t, budgetSource(t), stamp("resv-none"), "--project", "resv", "--direct-upload=false")
 		require.Error(t, err)
-		assert.Len(t, heldUploads(t, storeOf(t)), 1, "a PUT never answered as stored leaves the reservation")
+		requireReleased(t, "an upload whose every chunk write S3 refused")
 	})
 	t.Run("every chunk stored, then the cleanup deleted them", func(t *testing.T) {
 		useBudgetStore(t)
@@ -121,10 +120,10 @@ func TestWriters_ARunThatLeavesNothingInS3ReleasesItsReservation(t *testing.T) {
 		require.Zero(t, objects, "and the cleanup deleted them")
 		requireReleased(t, "an upload whose cleanup deleted what it stored")
 	})
-	// #2880 review, round 6: a PUT that failed, or whose response was lost,
-	// may be stored after the cleanup's listing and delete, so the run that
-	// sent it leaves its reservation, erring high, though the cleanup
-	// deleted all it found.
+	// #2880 review, round 7: a PUT S3 refused stored nothing, so a run
+	// whose only stored chunk its cleanup deleted leaves nothing in S3. One
+	// whose answer was lost leaves its reservation (round 6), which
+	// TestARunWhoseOnlyPutWentUnanswered_LeavesItsReservation pins.
 	t.Run("one chunk stored, the others refused, then the cleanup deleted it", func(t *testing.T) {
 		useBudgetStore(t)
 		runBudgetCmd(t, "set", "resv", "--cost", "1000")
@@ -147,8 +146,8 @@ func TestWriters_ARunThatLeavesNothingInS3ReleasesItsReservation(t *testing.T) {
 		require.NotEmpty(t, first, "a chunk was stored")
 		_, objects := e.storedUnder(t, prefix)
 		require.Zero(t, objects, "and the cleanup deleted it")
-		assert.Len(t, heldUploads(t, storeOf(t)), 1, "a PUT never answered as stored leaves the reservation")
-		assert.Contains(t, out, "stored data that no record counts, so its budget reservation stays")
+		requireReleased(t, "an upload whose cleanup deleted what it stored, the rest refused")
+		assert.NotContains(t, out, "budget reservation stays")
 	})
 }
 

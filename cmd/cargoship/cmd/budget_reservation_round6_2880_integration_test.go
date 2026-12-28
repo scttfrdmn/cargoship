@@ -75,23 +75,14 @@ func TestFreshRunsWhoseCleanupRemovedTheirState_AreNotToldToResume(t *testing.T)
 	e := newUploadEmulator(t)
 	useBudgetStore(t)
 	runBudgetCmd(t, "set", "resv", "--cost", "1000")
-	var mu sync.Mutex
-	first := ""
-	useEndpoint(t, refusingProxy(t, func(r *http.Request) bool {
-		if !isChunkWrite(r) {
-			return false
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if first == "" {
-			first = r.URL.Path
-		}
-		return r.URL.Path != first
-	}))
+	// #2880 review, round 7: each write's answer lost, which S3 may have
+	// stored; one S3 refused stored nothing, and releases.
+	lp := newLosingProxy(t, false)
+	useEndpoint(t, lp.url)
 	prefix := fmt.Sprintf("resv-nostate-%d", time.Now().UnixNano())
 	out, err := e.createUpload(t, randomSource(t, 12, 1<<20), "--prefix", prefix, "--project", "resv", "--chunk-size-mb", "5")
 	require.Error(t, err, out)
-	require.NotEmpty(t, first, "a chunk was stored")
+	require.Positive(t, lp.storedCount(), "S3 stored a write whose answer was lost")
 	held := heldUploads(t, storeOf(t))
 	require.Len(t, held, 1, "a PUT never answered as stored leaves the reservation")
 	id := held[0]
@@ -105,7 +96,8 @@ func TestFreshRunsWhoseCleanupRemovedTheirState_AreNotToldToResume(t *testing.T)
 // losingProxy is a proxy to the emulator that loses the answer to each PUT
 // of an upload's data: it forwards the first PUT of a key, so S3 stores
 // it, then closes the connection before the answer; each retry's it closes
-// without forwarding.
+// without forwarding, or, with refuseRetries, answers with S3's 403
+// AccessDenied (#2880 review, round 7).
 type losingProxy struct {
 	url string
 
@@ -114,7 +106,20 @@ type losingProxy struct {
 	stored map[string]bool
 }
 
-func newLosingProxy(t *testing.T) *losingProxy {
+// storedCount is how many of the keys lp forwarded a PUT of S3 stored.
+func (lp *losingProxy) storedCount() int {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	n := 0
+	for _, ok := range lp.stored {
+		if ok {
+			n++
+		}
+	}
+	return n
+}
+
+func newLosingProxy(t *testing.T, refuseRetries bool) *losingProxy {
 	t.Helper()
 	target, err := url.Parse(substrateURL)
 	require.NoError(t, err)
@@ -130,6 +135,9 @@ func newLosingProxy(t *testing.T) *losingProxy {
 		first := lp.puts[r.URL.Path] == 1
 		lp.mu.Unlock()
 		if first {
+			// No 100 Continue, which the recorder would take for the
+			// answer's status.
+			r.Header.Del("Expect")
 			rec := httptest.NewRecorder()
 			proxy.ServeHTTP(rec, r)
 			lp.mu.Lock()
@@ -137,6 +145,13 @@ func newLosingProxy(t *testing.T) *losingProxy {
 			lp.mu.Unlock()
 		} else {
 			_, _ = io.Copy(io.Discard, r.Body)
+			if refuseRetries {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+					`<Message>cargoship-test 2880: refused on the retry</Message></Error>`))
+				return
+			}
 		}
 		closeConn(t, w)
 	}))
@@ -149,7 +164,7 @@ func TestARunWhoseOnlyPutWentUnanswered_LeavesItsReservation(t *testing.T) {
 	e := newUploadEmulator(t)
 	useBudgetStore(t)
 	runBudgetCmd(t, "set", "resv", "--cost", "1000")
-	lp := newLosingProxy(t)
+	lp := newLosingProxy(t, false)
 	useEndpoint(t, lp.url)
 	src := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(src, "only.dat"), []byte("cargoship-test 2880: one PUT\n"), 0o600))
@@ -158,15 +173,10 @@ func TestARunWhoseOnlyPutWentUnanswered_LeavesItsReservation(t *testing.T) {
 	out, err := gatedUpload(t, e, src, prefix, "--project", "resv")
 	require.Error(t, err, out)
 	lp.mu.Lock()
-	puts, stored := len(lp.puts), 0
-	for _, ok := range lp.stored {
-		if ok {
-			stored++
-		}
-	}
+	puts := len(lp.puts)
 	lp.mu.Unlock()
 	require.Equal(t, 1, puts, "the run sent one object's PUT: %s", out)
-	require.Equal(t, 1, stored, "and S3 stored it, though no answer reached the run")
+	require.Equal(t, 1, lp.storedCount(), "and S3 stored it, though no answer reached the run")
 
 	held := heldUploads(t, storeOf(t))
 	require.Len(t, held, 1, "a run whose only PUT went unanswered may hold data in S3, so it leaves its reservation: %s", out)

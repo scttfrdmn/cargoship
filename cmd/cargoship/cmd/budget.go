@@ -356,8 +356,11 @@ own ID for one that names no upload.
 names it: one a gate refuses for, as damaged, that names neither an id nor an
 upload.
 
-Removing the reservation of an upload that is still running lets other gates
-leave it out until its next renewal puts it back, within 5 minutes.
+An upload's ID doesn't remove a reservation of it that a run still holds, as
+a running resume's: that one counts what the upload stored, so release keeps
+it and says so, with its own ID. Giving that ID removes it all the same, and
+other gates then leave the upload out until its next renewal puts it back,
+within 5 minutes.
 
 Examples:
   # Remove the reservation an interrupted upload left
@@ -380,7 +383,7 @@ Examples:
 			if unreadable {
 				return runBudgetReleaseUnreadable(cmd.Context(), cmd.OutOrStdout(), *store)
 			}
-			return runBudgetRelease(cmd.Context(), cmd.OutOrStdout(), *store, args[0])
+			return runBudgetRelease(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), *store, args[0])
 		},
 	}
 	cmd.Flags().BoolVar(&unreadable, "unreadable", false, "Remove every reservation that can't be counted at all, whatever names it")
@@ -388,16 +391,30 @@ Examples:
 }
 
 // runBudgetRelease removes the budget gate's reservations whose upload or
-// own id is id from the store at store, saying on out what it removed. None
-// to remove is an error.
-func runBudgetRelease(ctx context.Context, out io.Writer, store, id string) error {
+// own id is id from the store at store, saying on out what it removed, and
+// on warn what of upload id it kept as a run's that still holds it (#2880
+// review, round 7). None removed is an error.
+func runBudgetRelease(ctx context.Context, out, warn io.Writer, store, id string) error {
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
-	gone, err := manager.ReleaseReservations(id)
+	gone, held, err := manager.ReleaseReservations(id)
 	if err != nil {
 		return fmt.Errorf("release the budget reservation of %s: %w", termsafe.Line(id), err)
+	}
+	for _, r := range held {
+		host := ""
+		if r.Host != "" {
+			host = " on " + termsafe.Line(r.Host)
+		}
+		_, _ = fmt.Fprintf(warn, "⚠️  Kept upload %s's reservation %s: a run%s holds it, in flight since %s and renewed until %s, "+
+			"and it counts what the upload stored. `%s` removes it all the same; other gates then leave the upload out "+
+			"until its next renewal puts it back, within 5 minutes\n", termsafe.Line(r.UploadID), termsafe.Line(r.ID), host,
+			r.Made.UTC().Format("2006-01-02 15:04 UTC"), r.Expires.UTC().Format("2006-01-02 15:04 UTC"), cost.ReleaseCommand(r.ID))
+	}
+	if len(gone) == 0 && len(held) > 0 {
+		return fmt.Errorf("released no budget reservation of upload %s: a run still holds each one", termsafe.Line(id))
 	}
 	if len(gone) == 0 {
 		return fmt.Errorf("no budget reservation names %s: neither an upload's id nor a reservation's", termsafe.Line(id))
@@ -760,8 +777,13 @@ func printGateReservations(held []cost.GateReservation) {
 		release := cost.ReleaseCommand(cmp.Or(r.UploadID, r.ID))
 		switch {
 		case r.Unreadable != "":
+			// #2880 review, round 7: by its own id, which removes it alone.
+			release = cost.ReleaseCommand(r.ID)
+			if r.ID == "" {
+				release = "cargoship budget release --unreadable"
+			}
 			if r.UploadID == "" && r.ID == "" {
-				name, release = "a reservation with no id", "cargoship budget release --unreadable"
+				name = "a reservation with no id"
 			}
 			termsafe.Printf("    ⚠️  %s can't be counted, so every gate refuses until %s: %s; `%s` removes it\n",
 				name, until, termsafe.Line(r.Unreadable), release)

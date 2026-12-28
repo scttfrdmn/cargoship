@@ -77,10 +77,11 @@ func TestCleanupOnFailure_DirectUploadDeletesItsObjects(t *testing.T) {
 	require.False(t, r.Success)
 	require.Positive(t, deny.denied.Load(), "the sixth file's PUT must have been refused")
 	assert.Empty(t, f.keys(t, prefix), "a failed direct upload must leave nothing under uploads/%s/", uploadID)
-	// #2880 review, round 6: a PUT that failed isn't one S3 answered as
-	// stored, so the run isn't counted as cleaned, erring high.
-	assert.False(t, r.Cleaned, "a PUT S3 never answered as stored")
-	assert.True(t, r.SentUnanswered, "the refused PUT was never answered as stored")
+	// #2880 review, round 7: S3 refused the sixth file's PUT, with a 403 to
+	// each attempt, so it stored nothing of it, and the cleanup confirmed
+	// the delete of the rest: S3 holds nothing of the run.
+	assert.True(t, r.Cleaned, "a PUT S3 refused stored nothing")
+	assert.False(t, r.SentUnanswered, "the refused PUT was answered: refused")
 	assert.True(t, r.ResumeStateRemoved, "a fresh run's cleanup removes its resume state")
 }
 

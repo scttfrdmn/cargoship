@@ -462,16 +462,23 @@ what it stored, or its reservation expires.
   (nothing to upload, a stage that didn't start, a signal before its first
   chunk), one whose failure's cleanup confirmed the delete of everything
   it stored, its partial manifest included, and a refused run that deleted
-  what it stored. A cleanup counts as that only when S3 answered every PUT
-  the run sent as stored: one that failed, or whose response was lost, may
-  be stored after the cleanup's listing and delete, so its run leaves the
-  reservation. That holds for a run that, as far as it knows, stored
-  nothing, as when its only PUT went unanswered: S3 may have stored it, so
-  the run leaves the reservation, erring high. A record that fails is
-  tried once more first.
+  what it stored. A cleanup counts as that only when S3 answered each PUT
+  the run sent: as stored, or with an error to every attempt of it, which
+  says it stored nothing, as an `AccessDenied` does. So a run whose every
+  PUT S3 denied, as under a policy without `s3:PutObject`, releases its
+  reservation, and a chunk whose every file the run left out (each
+  vanished or changed while it was read) counts as nothing stored. A PUT
+  whose answer was lost, that timed out, or that S3 answered with a 5xx,
+  may be stored after the cleanup's listing and delete, and so may one S3
+  refused only on a retry, after an attempt whose answer was lost; its run
+  leaves the reservation. That holds for a run that, as far as it knows,
+  stored nothing, as when its only PUT went unanswered: S3 may have stored
+  it, so the run leaves the reservation, erring high. A record that fails
+  is tried once more first.
 - **A run that stored data no record counts leaves it.** When a signal
-  stops a run after it stored data, or sent a PUT that S3 never answered
-  as stored, or the run fails, or its record does (or is skipped), what it
+  stops a run after it stored data, or sent a PUT that S3 may have stored
+  (its answer lost, a timeout, a 5xx), or the run fails, or its record does
+  (or is skipped), what it
   stored may be counted by no record, so its reservation stays, erring
   high. The command says so on stderr, and every
   refusal that counts it names it, with the ways on:
@@ -499,8 +506,10 @@ what it stored, or its reservation expires.
   - **A resume that finds its upload already completed**, by another run
     or on another host, has nothing to resume either. Its reservation
     goes once a record counts the upload, as the run that completed it
-    records it. If none does yet, it is left as a completed upload's,
-    with the same two commands.
+    records it. If none does yet, and it counts data the upload's earlier
+    runs stored, it is left as a completed upload's, with the same two
+    commands; one that counts none is released, since the run that
+    completed the upload counts what it stored.
   - **A failed run that wasn't a resume** has its failure's cleanup
     delete what it stored, its partial manifest included, and remove its
     local resume state, so `cargoship resume ID` has nothing to finish it
@@ -582,8 +591,9 @@ what it stored, or its reservation expires.
   the highest storage price and the longest minimum storage duration it
   knows, and the gate says so. Only a reservation that hasn't expired and
   can't be counted at all (a negative size, a price that isn't a number)
-  refuses, as `corrupt`, naming it; `cargoship budget release ID` removes
-  it, and `cargoship budget release --unreadable` removes every such
+  refuses, as `corrupt`, naming it; `cargoship budget release ID`, with
+  the reservation's own ID, which the refusal names, removes it, and
+  `cargoship budget release --unreadable` removes every such
   reservation, including one that names no id, which the refusal says. One
   with no expiry this cargoship can read is taken as expired, and the gate
   says so. A file that can't be read at all can be deleted once no
@@ -594,6 +604,12 @@ what it stored, or its reservation expires.
   reservations it counts: each upload in flight, with its host and when
   its renewal ends, and each left one, with when it was left, when it
   expires and the way on. `--json` gives them as `reservations`.
+- **`budget release` keeps a running upload's.** Given an upload's ID, it
+  removes the reservations its runs left, but not one a run still holds,
+  as a running resume's is, which counts what the upload stored. It says
+  so on stderr, with that reservation's own ID, and exits 1 if it removed
+  nothing. Giving that ID removes it all the same; other gates then leave
+  the upload out until its next renewal puts it back, within 5 minutes.
 - **Machines that aren't updated.** No cargoship before v0.56.0 reads or
   writes this file, so it neither drops the reservations nor refuses on
   them, and its uploads keep working. It doesn't reserve its own uploads,

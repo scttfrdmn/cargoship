@@ -128,6 +128,7 @@ func TestReserveUploads_ACompletedCycleWhoseRecordFailedIsNeverReplaced(t *testi
 	h, err := m.ReserveUploads("p", cycle)
 	require.NoError(t, err)
 	require.NoError(t, h[0].Name("cycle-0"))
+	require.NoError(t, h[0].Stored(), "the cycle stored its upload") // #2880 review, round 7: as ranBudgetHold marks it
 	require.NoError(t, h[0].Unrecorded("s3://b/writers/w1"))
 	left, err := h[0].End()
 	require.NoError(t, err)
@@ -296,6 +297,7 @@ func TestBudgetHold_UnrecordedIsWrittenAtOnce(t *testing.T) {
 	h, err := m.ReserveWindowBudgets("p", "up-1", smallLoad)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = h.Release() })
+	require.NoError(t, h.Stored(), "the run stored its upload") // #2880 review, round 7: as ranBudgetHold marks it
 	require.NoError(t, h.Unrecorded("s3://b/p"))
 	rs := storedReservations(t, store)
 	require.Len(t, rs, 1)

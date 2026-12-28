@@ -164,12 +164,12 @@ func TestEndBudgetHold_LeavesWhatNoRecordCounts(t *testing.T) {
 	assert.Contains(t, err.Error(), "upload upload-7 was left at")
 
 	var out bytes.Buffer
-	require.NoError(t, runBudgetRelease(ctx, &out, store, "upload-7"))
+	require.NoError(t, runBudgetRelease(ctx, &out, io.Discard, store, "upload-7"))
 	assert.Contains(t, out.String(), "✅ Released upload upload-7's reservation (left by its run at ")
 	assert.Empty(t, heldUploads(t, store))
 	require.NoError(t, enforceAndRelease(ctx, io.Discard, gateManager(t, store), "b", "STANDARD", "us-east-1", load),
 		"released, it no longer counts")
-	assert.ErrorContains(t, runBudgetRelease(ctx, io.Discard, store, "upload-7"), "no budget reservation names upload-7")
+	assert.ErrorContains(t, runBudgetRelease(ctx, io.Discard, io.Discard, store, "upload-7"), "no budget reservation names upload-7")
 }
 
 // TestRecordCompletedCost_CountsTheHoldOnlyWhenItRecords (#2880 review):

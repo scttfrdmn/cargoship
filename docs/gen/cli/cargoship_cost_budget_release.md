@@ -21,8 +21,11 @@ own ID for one that names no upload.
 names it: one a gate refuses for, as damaged, that names neither an id nor an
 upload.
 
-Removing the reservation of an upload that is still running lets other gates
-leave it out until its next renewal puts it back, within 5 minutes.
+An upload's ID doesn't remove a reservation of it that a run still holds, as
+a running resume's: that one counts what the upload stored, so release keeps
+it and says so, with its own ID. Giving that ID removes it all the same, and
+other gates then leave the upload out until its next renewal puts it back,
+within 5 minutes.
 
 Examples:
   # Remove the reservation an interrupted upload left
