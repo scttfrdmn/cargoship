@@ -568,27 +568,6 @@ type deletionRecord struct {
 	// (listBeforeDeletionRooted, #2141), which roots holds: what is under
 	// them is the upload's (uploadOwners.withRooted, accrualDeletionAt).
 	rooted map[uploadAt]heldRooted
-	// omit reports a key the listings leave out, before the deletion and
-	// after it (omitting); nil leaves none out.
-	omit func(key string) bool
-}
-
-// omitting has r leave out of its listings, before the deletion and after
-// it, each key omit reports, and returns r: an object of another upload's
-// stored inside the root of one a delete or a prune removes, which it keeps
-// (#2877, #2935). Listed with the upload's root, such an object was what
-// the deletion left of that upload, the outermost a key may be an object of
-// that the budget store tracks, unless the inner upload's own entry records
-// its location (#2687): the upload's entry stayed open on the inner upload's
-// bytes, and they were billed twice when that upload was tracked elsewhere
-// (the #2943 review, round 1, finding 4). A nil r is nil.
-func (r *deletionRecord) omitting(omit func(key string) bool) *deletionRecord {
-	if r == nil || omit == nil {
-		return r
-	}
-	r.omit = omit
-	maps.DeleteFunc(r.before, func(k string, _ listedObject) bool { return omit(k) })
-	return r
 }
 
 // listBeforeDeletion lists the roots of uploads in bucket, and of every other
@@ -964,9 +943,6 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 	}
 	tracked := uploadsWithOpenEntries(mgr.AccrualLedger())
 	r.listOutside(ctx, errW, after, tracked) // #2216
-	if r.omit != nil {
-		maps.DeleteFunc(after, func(k string, _ listedObject) bool { return r.omit(k) })
-	}
 	// The #2804 review, round 3; #2782. Round 5, 3: a delete's listing
 	// before the deletion counts too, as it lists the root it binds whole
 	// (listCleaned), and so does a prune's (#2783). A sweep's is its

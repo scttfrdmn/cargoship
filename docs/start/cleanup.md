@@ -33,27 +33,24 @@ name, such as a leftover partial manifest or the chunks of an interrupted run.
 The one exception is an object another upload's manifest names: that object is
 the other upload's data, so `delete` keeps it and lists it as `Kept`.
 
-Since v0.56.0 it also keeps another upload stored inside the upload's root, at
-a prefix such as `archives/uploads/<id>/inner`, whose own root is
+Since v0.56.0 it refuses (exit `1`, in a `--dry-run` too) and deletes nothing
+when another upload may be stored inside the upload's root, at a prefix such as
+`archives/uploads/<id>/inner`, whose own root is
 `archives/uploads/<id>/inner/uploads/<other-id>/`
-([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)). It keeps every
-object in such a root that holds an object named like a manifest
-(`manifest.json.gz`, say), every object in any such root that the deleted
-upload's manifest doesn't name (or names, when it isn't a direct upload), and
-whatever that inner upload's manifest names, whatever upload ID it records.
-It leaves a stale multipart upload in such a root open by the same rule, and
-prints the `aws s3api abort-multipart-upload` command for each, since S3 bills
-its parts until it is aborted. It lists them as `Not deleted` and `Not
-aborted`, with each root. If that inner manifest can't be read, because S3,
-KMS or the network refuses it, a newer cargoship wrote it, or it doesn't
-parse, it refuses (exit `1`, in a `--dry-run` too) unless
-`--allow-unreadable`. A plain `manifest.json` alone in its root that doesn't
-parse as a manifest, such as a web app's in a directory named `uploads`,
-refuses nothing, and is kept with the files beside it. Check those, and
-remove them by hand. Just before it deletes, `delete` lists the upload's roots
-again, so an inner upload whose manifest was stored while it waited for you is
-kept too. Releases before v0.56.0 deleted such an inner upload whole and
-exited `0`.
+([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)). It refuses when
+something it would delete, or a multipart upload it would abort, is in such a
+root, or beside it under that prefix, and the root holds what CargoShip writes
+in an upload's root: an object named like a manifest (`manifest.json.gz`, a
+partial manifest or a backup), a chunk under `shard-N/`, or a multipart
+upload. The refusal names each root; `cargoship list` shows whether an upload
+is stored there. A direct upload of a tree that holds such a file itself, as a
+web site's `uploads/x/manifest.json`, is refused too, and the refusal says how
+to check who wrote it (`aws s3api head-object`, or CloudTrail). Once you are
+sure, `--allow-nested-uploads` deletes as releases before v0.56.0 did, which
+took such an inner upload whole and exited `0`, and names each root. The inner
+upload's budget entries close with it only in a budget store here that records
+them at that location; run `cargoship budget reconcile` with any other store
+that tracks it.
 
 `delete` is scoped to one upload: it won't touch other uploads in the same bucket. It refuses, before and
 again after the prompt, when something still needs the upload: a newer version of a

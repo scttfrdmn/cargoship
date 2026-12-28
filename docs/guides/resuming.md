@@ -1697,8 +1697,9 @@ cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718
 It reads the partial manifest, since there is no final one, and says so
 (`Will delete interrupted upload`). It deletes everything under the upload's own
 `uploads/<id>/`, the chunks stored after the last save included, and the partial
-manifest last. An object there that another upload's manifest names is kept,
-and so, since v0.56.0, is another upload stored inside that root, as
+manifest last. An object there that another upload's manifest names is kept.
+Since v0.56.0 it refuses when another upload may be stored inside that root,
+unless `--allow-nested-uploads`, as
 [Clean up](/start/cleanup#delete-one-upload) describes
 ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)).
 

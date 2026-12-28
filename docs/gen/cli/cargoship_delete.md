@@ -17,8 +17,7 @@ The delete command removes an entire upload from S3:
    versions it merged, which hold no manifest now)
 5. Deletes every other object under the upload's own uploads/&lt;id&gt;/ that the
    manifest doesn't name (a partial manifest, chunks of an interrupted run),
-   except one another upload's manifest names, or one another upload stored
-   inside it holds (below): that is kept, and reported
+   except one another upload's manifest names: that is kept, and reported
 6. Deletes the manifest file
 7. Shows summary of deleted objects and the space freed
 
@@ -60,8 +59,7 @@ An interrupted upload whose partial manifest can't be read (it is corrupt, or
 under a KMS key you can't use) is refused, since that manifest says what the
 upload stored. If the upload is abandoned, --allow-unreadable deletes it
 anyway: every object under its uploads/&lt;id&gt;/, the partial manifest last,
-except one another upload's manifest names, or one another upload stored
-inside it holds (below). Delete takes only the objects
+except one another upload's manifest names. Delete takes only the objects
 there from a readable partial manifest too, so nothing is missed. The other
 checks still apply. One whose partial manifest records another upload ID was
 copied or moved here; --allow-relocated deletes only the objects under its
@@ -74,34 +72,7 @@ A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
 uploads/&lt;id&gt;/. Delete finds them by
 listing that prefix, and refuses while anything there was written in the
-last 15 minutes. It keeps what another upload stored inside it holds (below).
-
-An upload stored inside this one's root, at a prefix such as
-PREFIX/uploads/&lt;id&gt;/inner, has its own root there,
-PREFIX/uploads/&lt;id&gt;/inner/uploads/&lt;other&gt;/: an upload root inside this
-upload's. Delete never deletes, whatever the flags, an object in such a root
-that holds an object named like an upload's manifest (a name that starts
-with manifest. and has json among its dot-separated parts, as
-manifest.json.gz has), whether this upload's manifest names it or not, nor
-one in any such root that this upload's manifest doesn't name, or that it
-names and it is not a direct upload, which may be an upload's that hasn't
-saved its first manifest yet. A stale multipart upload in one is left open
-by the same rule, and named with the command that aborts it, as S3 bills its
-parts until one does. It reads the manifest of each upload stored so, as
-the upload it is stored as whatever upload ID it records, as a copy's
-does, and keeps any object that manifest names too, as a direct upload
-before v0.31.0 stored its files outside its root. It lists what it keeps as
-Not deleted, with each root, and the multipart uploads as Not aborted. A
-manifest there that can't be read, whether S3, KMS or the network refuses
-its read, or a newer cargoship wrote it, or it doesn't parse, refuses the
-delete, in a dry run too (exit 1), unless --allow-unreadable, which deletes
-the rest and keeps the objects in that root. A plain manifest.json alone in
-its root that doesn't parse as a manifest, such as a web app's in a
-directory named uploads, refuses nothing, and is kept with the files beside
-it: remove them by hand once checked. Just before it deletes, delete lists
-the upload's roots again and reads those manifests again, so one stored
-there meanwhile is kept too. A release before v0.56.0 deleted such an
-upload whole (https://github.com/scttfrdmn/cargoship/issues/2877).
+last 15 minutes.
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
@@ -162,6 +133,31 @@ upload's names it, delete leaves it in place, lists it as Not deleted, and
 deletes the rest. One no other manifest names refuses the delete, and
 --allow-outside-objects leaves it in place. These checks run again just
 before deleting.
+
+It refuses too (exit 1, in a dry run too, and deletes nothing) when an
+object it would delete, or a multipart upload it would abort, is in an
+upload root nested in its own, uploads/&lt;id&gt;/ below its uploads/&lt;id&gt;/ (or
+below its root under /PREFIX/, for one held rooted), or beside one: under
+the prefix the upload there was stored under, where a direct upload before
+v0.31.0 stored its files. Such a root is marked by what CargoShip writes in
+an upload's root: an object directly in it whose name starts with
+"manifest." (a manifest, gzipped, encrypted or partial, or a backup), a
+chunk under one of its shard- directories, or a multipart upload. Another
+upload may be stored there, as one whose prefix is inside this upload's
+root is, and a release before v0.56.0 deleted it with this one, its
+manifest too (https://github.com/scttfrdmn/cargoship/issues/2877). The
+refusal names each such root, the first 10; cargoship list shows whether
+an upload is stored there. A direct upload of a tree that holds such a file
+itself, as a web site's uploads/x/manifest.json, is refused too: the
+refusal names each such file its manifest names, and says how to tell
+whether this upload wrote it (aws s3api head-object, or CloudTrail).
+--allow-nested-uploads deletes them as v0.55.0 did, and names each such
+root once it is done. The budget entries of an upload stored there close
+with what was deleted only in a budget store here that records them at
+that location; one in another store, such as another machine's, stays open
+until budget reconcile runs with that store. It looks again just before
+deleting, in each such root an object it deletes is in, and at the
+multipart uploads it aborts.
 
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
@@ -288,9 +284,10 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
       --accept-unresolved            Delete though the version holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), accepting them as they are. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does
       --allow-dependents             Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, and keep none of its files: when the dataset's syncs don't track deletes, a delete that drops files no other version holds also needs --allow-dropping-files), or the backup a prune left beside a version it compacted builds on it (the compaction may still be undone, and the undo then chains that version to a manifest that is gone, #2826)
       --allow-dropping-files         Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, so the files leave the backup with it
+      --allow-nested-uploads         Delete the upload though some of what it deletes, or aborts, is in, or beside, an upload root nested in its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (a manifest, a chunk or a multipart upload), which it otherwise refuses: another upload may be stored there. It deletes them as releases before v0.56.0 did and names each such root once it is done. The budget entries of an upload stored there close only in a budget store here that records them at that location; budget reconcile closes the others
       --allow-outside-objects        Also delete the objects the manifest names outside the upload's own uploads/<id>/, which delete otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and a chunk at the key a balance before #1637 stored it at outside every upload root. Check the manifest is genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, nor any object in another upload root, uploads/<id>/, whatever the segment (#2781): those are left in place
       --allow-relocated              Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
-      --allow-unreadable             Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/ but another upload's stored inside it; for a version whose chain can't be read, judge its manifest by its own data alone; for an upload stored inside this one's root whose manifest can't be read, keep the objects in its root and delete the rest
+      --allow-unreadable             Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/; for a version whose chain can't be read, judge its manifest by its own data alone
   -b, --bucket string                S3 bucket name (or provide S3 URL as argument)
       --dry-run                      Show what would be deleted without actually deleting
   -h, --help                         help for delete
