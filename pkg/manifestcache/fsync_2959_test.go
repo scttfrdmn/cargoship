@@ -2,8 +2,10 @@ package manifestcache
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -125,4 +127,34 @@ func TestAdopt_ADirectorySyncFailureAfterTheRenameStillMoves(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist, "the entry is moved, not left under the old key too")
 	_, err = s.Load(to, 0)
 	assert.NoError(t, err)
+}
+
+// TestStore_AnUnsupportedFileSyncIsNoFailure pins #2960 review round 2 for
+// the store: on a filesystem that can't fsync a file at all, each write
+// failed, where v0.55.0's, with no sync, went ahead. Such an answer is
+// success now, and the record is in place; an EIO still fails the write and
+// leaves no temp file.
+func TestStore_AnUnsupportedFileSyncIsNoFailure(t *testing.T) {
+	for _, w := range fsyncWrites2959() {
+		for _, errno := range []syscall.Errno{syscall.EINVAL, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS} {
+			t.Run(fmt.Sprintf("%s: %v", w.name, errno), func(t *testing.T) {
+				s := newTestStore(t)
+				s.fsync = fsync.Ops{File: func(*os.File) error { return errno }}
+				require.NoError(t, w.save(s))
+				fi, err := os.Stat(w.path(s))
+				require.NoError(t, err, "the record is in place")
+				assert.Positive(t, fi.Size())
+			})
+		}
+		t.Run(w.name+": EIO", func(t *testing.T) {
+			s := newTestStore(t)
+			s.fsync = fsync.Ops{File: func(*os.File) error { return syscall.EIO }}
+			require.ErrorIs(t, w.save(s), syscall.EIO)
+			_, err := os.Stat(w.path(s))
+			assert.ErrorIs(t, err, os.ErrNotExist)
+			leftovers, err := filepath.Glob(filepath.Join(s.Dir(), "*.tmp"))
+			require.NoError(t, err)
+			assert.Empty(t, leftovers)
+		})
+	}
 }

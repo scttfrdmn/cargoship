@@ -5,7 +5,11 @@
 // the rename, then its directory after it, so the new name is on disk too.
 package fsync
 
-import "os"
+import (
+	"errors"
+	"os"
+	"syscall"
+)
 
 // Ops are the two fsyncs of a temp-and-rename write. The zero value uses the
 // operating system; a test sets File or Dir to watch or fail the calls.
@@ -17,12 +21,19 @@ type Ops struct {
 }
 
 // SyncFile flushes f, the temp file, to stable storage. Call it after the
-// last write and before closing and renaming f.
+// last write and before closing and renaming f; its error fails the write.
+// A filesystem that can't sync a file at all has nothing to flush, so that
+// is success (unsupported, #2960 review round 2): v0.55.0 made no sync, and
+// a write it let through must not fail now.
 func (o Ops) SyncFile(f *os.File) error {
+	sync := f.Sync
 	if o.File != nil {
-		return o.File(f)
+		sync = func() error { return o.File(f) }
 	}
-	return f.Sync()
+	if err := sync(); err != nil && !unsupported(err) {
+		return err
+	}
+	return nil
 }
 
 // SyncDir flushes dir, so a rename into it is on stable storage. Call it after
@@ -38,4 +49,13 @@ func (o Ops) SyncDir(dir string) error {
 		return o.Dir(dir)
 	}
 	return syncDir(dir)
+}
+
+// unsupported reports whether err is a filesystem's answer that it can't
+// sync, as some network and FUSE filesystems answer. On darwin EOPNOTSUPP
+// (102) is not ENOTSUP (45), and SMB and FUSE mounts answer either, or ENOSYS.
+// Windows has the four as invented values its calls don't return.
+func unsupported(err error) bool {
+	return errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS)
 }

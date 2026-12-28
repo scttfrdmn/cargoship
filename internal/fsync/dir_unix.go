@@ -3,10 +3,8 @@
 package fsync
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"syscall"
 )
 
 // syncDir fsyncs dir. A filesystem that can't sync a directory has nothing
@@ -26,12 +24,4 @@ func syncDir(dir string) error {
 		return fmt.Errorf("sync directory %s: %w", dir, err)
 	}
 	return nil
-}
-
-// unsupported reports whether err is a filesystem's answer that it can't
-// sync, as some network and FUSE filesystems answer. On darwin EOPNOTSUPP
-// (102) is not ENOTSUP (45), and SMB and FUSE mounts answer either, or ENOSYS.
-func unsupported(err error) bool {
-	return errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) ||
-		errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS)
 }

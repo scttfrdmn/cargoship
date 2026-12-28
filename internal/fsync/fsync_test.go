@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -55,5 +56,38 @@ func TestOps_SetFieldsReplaceTheSyncs(t *testing.T) {
 	}
 	if err := o.SyncDir(dir); !errors.Is(err, boom) || gotDir != dir {
 		t.Errorf("SyncDir = %v on %q, want boom on %q", err, gotDir, dir)
+	}
+}
+
+// TestOps_SyncFileTakesAnUnsupportedAnswerAsSynced pins #2960 review round
+// 2: a filesystem that can't fsync a file at all (EINVAL, ENOTSUP,
+// EOPNOTSUPP or ENOSYS) failed every write at the sites that made no sync in
+// v0.55.0, where the write went ahead. It has nothing to flush, so that is
+// success; any other answer, EIO say, still fails.
+func TestOps_SyncFileTakesAnUnsupportedAnswerAsSynced(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "x.tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	for _, tc := range []struct {
+		err    error
+		synced bool
+	}{
+		{syscall.EINVAL, true},
+		{syscall.ENOTSUP, true},
+		{syscall.EOPNOTSUPP, true},
+		{syscall.ENOSYS, true},
+		{&os.PathError{Op: "sync", Path: f.Name(), Err: syscall.EOPNOTSUPP}, true},
+		{syscall.EIO, false},
+		{syscall.ENOSPC, false},
+	} {
+		got := Ops{File: func(*os.File) error { return tc.err }}.SyncFile(f)
+		if tc.synced && got != nil {
+			t.Errorf("SyncFile answered %v = %v, want success: the filesystem can't sync", tc.err, got)
+		}
+		if !tc.synced && !errors.Is(got, tc.err) {
+			t.Errorf("SyncFile answered %v = %v, want it", tc.err, got)
+		}
 	}
 }

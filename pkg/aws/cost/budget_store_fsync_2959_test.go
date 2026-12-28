@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -61,4 +62,37 @@ func TestAtomicWriteFile_FsyncsBeforeAndAfterTheRename(t *testing.T) {
 	got, err := os.ReadFile(path) //nolint:gosec // the test's own temp dir
 	require.NoError(t, err)
 	assert.Equal(t, newer, got)
+}
+
+// TestAtomicWriteFile_AnUnsupportedFileSyncIsNoFailure pins #2960 review
+// round 2 for the local budget store: on a filesystem that can't fsync a
+// file at all, every budget store write failed, where v0.55.0's, with no
+// sync, went ahead. Such an answer is success now, with the new content in
+// place; an EIO still fails the write, leaves the old content, and removes
+// the temp file.
+func TestAtomicWriteFile_AnUnsupportedFileSyncIsNoFailure(t *testing.T) {
+	for _, errno := range []syscall.Errno{syscall.EINVAL, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS} {
+		t.Run(errno.Error(), func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "budgets.json")
+			require.NoError(t, os.WriteFile(path, []byte(`{"version":1}`), 0o600))
+			data := []byte(`{"version":2}`)
+			require.NoError(t, atomicWriteFileOps(fsync.Ops{File: func(*os.File) error { return errno }}, path, data))
+			got, err := os.ReadFile(path) //nolint:gosec // the test's own temp dir
+			require.NoError(t, err)
+			assert.Equal(t, data, got, "the new content is in place")
+		})
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "budgets.json")
+	old := []byte(`{"version":1}`)
+	require.NoError(t, os.WriteFile(path, old, 0o600))
+	require.ErrorIs(t, atomicWriteFileOps(fsync.Ops{File: func(*os.File) error { return syscall.EIO }}, path,
+		[]byte(`{"version":2}`)), syscall.EIO)
+	got, err := os.ReadFile(path) //nolint:gosec // the test's own temp dir
+	require.NoError(t, err)
+	assert.Equal(t, old, got, "an EIO leaves the file as it was")
+	leftovers, err := filepath.Glob(filepath.Join(dir, "*.tmp"))
+	require.NoError(t, err)
+	assert.Empty(t, leftovers, "and no temp file")
 }
