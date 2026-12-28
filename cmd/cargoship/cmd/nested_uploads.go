@@ -614,12 +614,16 @@ func (t nestedTouched) refusal(bucket, refusing, owner string, named func(string
 	// #2982: list reads only a final manifest, so it fails on an upload
 	// still running or interrupted, which a root may hold, and a failure
 	// isn't "nothing there": each root's checks, and what they mean.
+	// Review round 1: nor does aws s3 ls show a multipart upload that hasn't
+	// completed, all a root may hold of a running upload.
 	fmt.Fprintf(&b, "\nBefore you pass --%s, check each root. cargoship list lists an upload only once it has saved "+
 		"its final manifest, and fails, as with NoSuchKey, on one that holds only its files, under files/, or only a "+
 		"partial manifest: a root it can't read may still hold an upload that is still running, or was interrupted. "+
-		"aws s3 ls --recursive lists what a root holds, and when each object was written; CloudTrail's PutObject "+
-		"events say who wrote them. If anything there is recent, an upload may still be storing there: wait, and "+
-		"check again.", allowNestedUploadsFlag)
+		"aws s3 ls --recursive lists the objects a root holds, and when each was written, but no multipart upload "+
+		"that hasn't completed, as a running upload's chunk or large file is until it is stored: aws s3api "+
+		"list-multipart-uploads lists those, and when each began. CloudTrail's PutObject and CreateMultipartUpload "+
+		"events say who wrote them. If anything there is recent, an object or a multipart upload, an upload may "+
+		"still be storing there: wait, and check again.", allowNestedUploadsFlag)
 	t.checks(&b, bucket)
 	b.WriteString(strings.Join(hints, ""))
 	fmt.Fprintf(&b, "\nOnce you are sure no other upload is stored there, --%s deletes them as releases before "+
@@ -630,8 +634,12 @@ func (t nestedTouched) refusal(bucket, refusing, owner string, named func(string
 
 // checks writes the commands that check what each of t's roots in bucket
 // holds, the first ten (#2982): cargoship list, which reads its upload's
-// final manifest, and aws s3 ls --recursive, which lists every object there
-// with when it was written, a running or interrupted upload's too.
+// final manifest; aws s3 ls --recursive, which lists every object there with
+// when it was written, a running or interrupted upload's too; and aws s3api
+// list-multipart-uploads, which lists the multipart uploads there that
+// haven't completed, which aws s3 ls doesn't (review round 1). Each is at
+// the root as the keys that mark it spell it, which rootsOf takes from
+// them: a root matched collapsed is one of its own, with its own checks.
 func (t nestedTouched) checks(b *strings.Builder, bucket string) {
 	for i, r := range t.roots {
 		if i == 10 {
@@ -639,8 +647,9 @@ func (t nestedTouched) checks(b *strings.Builder, bucket string) {
 			break
 		}
 		url := "s3://" + bucket + "/" + r.root
-		fmt.Fprintf(b, "\n  cargoship list %s\n  aws s3 ls --recursive %s", shellarg.Quote(strings.TrimSuffix(url, "/")),
-			shellarg.Quote(url))
+		fmt.Fprintf(b, "\n  cargoship list %s\n  aws s3 ls --recursive %s\n  aws s3api list-multipart-uploads --bucket %s "+
+			"--prefix %s", shellarg.Quote(strings.TrimSuffix(url, "/")), shellarg.Quote(url), shellarg.Quote(bucket),
+			shellarg.Quote(r.root))
 	}
 }
 

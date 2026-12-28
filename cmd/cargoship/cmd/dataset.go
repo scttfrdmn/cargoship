@@ -375,8 +375,10 @@ alone can name its objects; a release before v0.56.0 deleted them
 each such root, the first 10, with the commands that check what it holds.
 cargoship list reads only a final manifest, so a root it can't read may
 still hold an upload that is still running, or was interrupted; aws s3 ls
---recursive lists what is there and when it was written. If anything is
-recent, wait before --allow-nested-uploads, and check again. A version of
+--recursive lists the objects there and when each was written, but no
+multipart upload that hasn't completed, which aws s3api
+list-multipart-uploads lists. If anything is recent, wait before
+--allow-nested-uploads, and check again. A version of
 a tree that holds such a file itself, as a web
 site's uploads/x/manifest.json, is refused too: the refusal names each such
 file a pruned version's manifest names, and says how to tell who wrote it

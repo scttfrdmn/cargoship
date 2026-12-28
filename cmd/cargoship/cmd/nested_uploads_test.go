@@ -195,7 +195,9 @@ func TestNestedTouched_Refusal(t *testing.T) {
 // running or was interrupted, and one who took its failure for "nothing
 // there" passed the flag and deleted it. It gives the checks for each root,
 // the first ten, and says what a failed list means and to wait if anything
-// there is recent, before the flag.
+// there is recent, before the flag. Review round 1: aws s3 ls shows no
+// multipart upload that hasn't completed, all a root may hold of a running
+// upload, so each root's checks list those too.
 func TestNestedTouched_RefusalSaysHowToCheckEachRoot(t *testing.T) {
 	n := newNestedUploads("p", nil, []string{"p/uploads/A/"})
 	for i := range 12 {
@@ -209,7 +211,8 @@ func TestNestedTouched_RefusalSaysHowToCheckEachRoot(t *testing.T) {
 	msg := err.Error()
 	check := func(root string) string {
 		return "\n  cargoship list " + shellarg.Quote("s3://b/"+strings.TrimSuffix(root, "/")) +
-			"\n  aws s3 ls --recursive " + shellarg.Quote("s3://b/"+root)
+			"\n  aws s3 ls --recursive " + shellarg.Quote("s3://b/"+root) +
+			"\n  aws s3api list-multipart-uploads --bucket b --prefix " + shellarg.Quote(root)
 	}
 	assert.Contains(t, msg, check("p/uploads/A/my dir/uploads/C/"), "a root's checks are quoted for the shell")
 	for i := range 9 {
@@ -220,9 +223,12 @@ func TestNestedTouched_RefusalSaysHowToCheckEachRoot(t *testing.T) {
 	for _, want := range []string{
 		"cargoship list lists an upload only once it has saved its final manifest",
 		"a root it can't read may still hold an upload that is still running, or was interrupted",
-		"aws s3 ls --recursive lists what a root holds, and when each object was written",
-		"CloudTrail's PutObject events say who wrote them",
-		"If anything there is recent, an upload may still be storing there: wait, and check again",
+		"aws s3 ls --recursive lists the objects a root holds, and when each was written, but no multipart upload " +
+			"that hasn't completed",
+		"aws s3api list-multipart-uploads lists those, and when each began",
+		"CloudTrail's PutObject and CreateMultipartUpload events say who wrote them",
+		"If anything there is recent, an object or a multipart upload, an upload may still be storing there: wait, " +
+			"and check again",
 	} {
 		assert.Contains(t, msg, want, msg)
 	}

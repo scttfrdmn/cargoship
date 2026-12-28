@@ -898,8 +898,9 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   ([#2982](https://github.com/scttfrdmn/cargoship/issues/2982)):
   `cargoship list` reads only a final manifest, so a root it can't read may
   still hold an upload that is still running, or was interrupted, and
-  `aws s3 ls --recursive` lists what is there and when it was written. Wait
-  if anything is recent.
+  `aws s3 ls --recursive` lists the objects there and when each was
+  written, but no multipart upload that hasn't completed, which
+  `aws s3api list-multipart-uploads` lists. Wait if anything is recent.
   `--allow-nested-uploads` prunes as v0.55.0 did.
 - **A plaintext version over an encrypted one.** Since
   [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
