@@ -135,17 +135,21 @@ Each state file contains upload progress, configuration, and file hashes.
 				projectID, tags = state.Settings.ProjectID, state.Settings.Tags
 			}
 			var costMgr *cost.Manager
-			gate := newGateContext(ctx) // #2754 review, round 3
+			var budgetHold *cost.BudgetHold // #2880: the gate's reservation, if it made one
+			gate := newGateContext(ctx)     // #2754 review, round 3
 			defer gate.stop()
 			if !ignoreBudget {
 				if costMgr, err = loadBudgetGate(gate.ctx, cmd.ErrOrStderr(), "resume"); err != nil {
 					return err
 				}
 				if costMgr != nil {
-					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region,
-						resumeGateLoad(ctx, state)); err != nil {
+					hold, err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region,
+						resumeGateLoad(ctx, state))
+					if err != nil {
 						return err
 					}
+					budgetHold = hold
+					defer endBudgetHold(cmd.ErrOrStderr(), hold) // #2880: released after the record, or left for a resume
 				}
 			}
 
@@ -201,11 +205,19 @@ Each state file contains upload progress, configuration, and file hashes.
 				// nothing recorded it, as the resume records it below.
 				if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err); done != nil {
 					store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix}
-					recordFoundCompleted(ctx, cmd.ErrOrStderr(), costMgr, done.UploadID,
+					counted := recordFoundCompleted(ctx, cmd.ErrOrStderr(), costMgr, done.UploadID,
 						func() (*manifest.Manifest, error) { return storedFinal(ctx, store, done) },
 						completedCost{projectID: projectID, storageClass: state.StorageClass, region: state.Region, tags: tags,
 							location: cost.UploadLocation(state.Bucket, state.Prefix)})
+					// #2880 review, round 5: nothing is left to resume.
+					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, counted, cost.UploadLocation(state.Bucket, state.Prefix))
 					return nil
+				}
+				// #2880 review, round 4: a state marked refused (#2055) is
+				// refused again, so the reservation, which a run of the upload
+				// that stored data left for this resume, names no resume either.
+				if errors.As(err, new(*refusedStateError)) {
+					budgetHold.Refused(cost.UploadLocation(state.Bucket, state.Prefix))
 				}
 				return err
 			}
@@ -226,8 +238,12 @@ Each state file contains upload progress, configuration, and file hashes.
 			termsafe.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
 			pipe, err := newResumePipeline(cfg)
 			if err != nil {
-				if completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err) != nil {
-					return nil // completed since the check above
+				if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err); done != nil {
+					// Completed since the check above. #2880 review, round 5:
+					// by the run that completed it, which records it.
+					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, ledgerRecords(cmd.ErrOrStderr(), costMgr, done.UploadID),
+						cost.UploadLocation(state.Bucket, state.Prefix))
+					return nil
 				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
@@ -236,7 +252,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			// it keeps what it stored and saves the partial manifest. It ran on a
 			// context nothing cancelled, so a signal killed it mid-run.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, state.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, state.SourceDir)
+			ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result, cost.UploadLocation(state.Bucket, state.Prefix)) // #2880 review: by what the run stored
 			// #2710: the handler is held until the run's cost is recorded,
 			// below (holdSignals), as upload's is.
 			sig := caughtSignal()
@@ -271,7 +289,7 @@ Each state file contains upload progress, configuration, and file hashes.
 					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: state.StorageClass, region: state.Region, uploadID: state.UploadID, tags: tags,
 						location: cost.UploadLocation(state.Bucket, state.Prefix),
-						resumed:  resumedRunOf(state, result), gate: gate})); refused != nil { // #2199
+						resumed:  resumedRunOf(state, result), gate: gate, hold: budgetHold}), budgetHold); refused != nil { // #2199
 					return refused
 				}
 				// #1622: the pipeline doesn't print an unconfirmed manifest's
@@ -298,6 +316,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes, stored: stored,
 				usage: uploadClassUsage(state.StorageClass, result, bytes, stored), tags: tags,
 				location: cost.UploadLocation(state.Bucket, state.Prefix), resumed: resumedRunOf(state, result), gate: gate,
+				hold: budgetHold, completed: true,
 			}, result)
 			// #2710: recorded. #2754 review: a signal caught since the run
 			// stops it here, as upload's does, said once.
@@ -1845,6 +1864,7 @@ func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 		return l
 	}
 	load := part(leftBytes, left)
+	load.uploadID = state.UploadID // #2880: it replaces the reservation of the run it resumes
 	if done := max(state.CompletedBytes, 0); done > 0 {
 		stored := part(done, max(state.CompletedFiles, 0))
 		stored.since = state.StartTime

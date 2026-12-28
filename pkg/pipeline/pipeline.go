@@ -568,8 +568,9 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	result.UploadedKeys = append([]string(nil), p.uploadedKeys...)
 	result.UploadID = p.config.UploadID
 	p.uploadedKeysMu.Unlock()
-	result.DirectUpload = p.UsedDirectUpload() // #1294
-	result.StoredData = p.storedData()         // #2627
+	result.DirectUpload = p.UsedDirectUpload()  // #1294
+	result.StoredData = p.storedData()          // #2627
+	result.SentUnanswered = p.sentUnconfirmed() // #2880 review, round 6
 
 	// #1439: a run cancelled once its outcome was known is interrupted too, and
 	// nothing is cleaned up on a cancelled context: every delete would fail,
@@ -587,10 +588,13 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	if scannerErr := p.scanner.Error(); scannerErr != nil {
 		// Issue #158: Cleanup partial upload on failure
 		if !result.Interrupted {
-			if err := p.cleanupPartialUpload(ctx); err != nil {
+			err := p.cleanupPartialUpload(ctx)
+			result.ResumeStateRemoved = p.resumeStateRemoved // #2880 review, round 6
+			if err != nil {
 				result.Errors = append(result.Errors, err)
 				return result, errors.Join(scannerErr, err)
 			}
+			result.Cleaned = p.cleanedStored // #2880 review
 		}
 
 		return result, scannerErr
@@ -602,6 +606,8 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 		if err := p.cleanupPartialUpload(ctx); err != nil {
 			result.Errors = append(result.Errors, err)
 		}
+		result.Cleaned = p.cleanedStored                 // #2880 review
+		result.ResumeStateRemoved = p.resumeStateRemoved // #2880 review, round 6
 	}
 
 	// Record final span status (Issue #155)
@@ -2892,8 +2898,12 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	} else {
 		// #1244: a fresh run's cleanup deletes its chunks and its partial
 		// manifest, so the local state, saved since the first chunk, would offer
-		// to resume an upload with nothing left to resume.
-		defer p.deleteLocalState()
+		// to resume an upload with nothing left to resume. #2880 review, round
+		// 6: so no `cargoship resume` continues it (Result.ResumeStateRemoved).
+		defer func() {
+			p.deleteLocalState()
+			p.resumeStateRemoved = true
+		}()
 	}
 	keys := make([]string, 0, len(tracked)+1)
 	kept := 0
@@ -2941,6 +2951,9 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		termsafe.Printf("\nKeeping the %d files this resumed run stored: the partial manifest records them for the next --resume\n", keptFiles)
 	}
 
+	// #2880 review, round 3: no key to delete isn't a cleanup confirmed:
+	// a run that stored data whose keys it didn't track, and its partial
+	// manifest, may have left them, so Cleaned stays unset.
 	if len(keys) == 0 {
 		return nil
 	}
@@ -3021,10 +3034,24 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 
 	if len(incomplete.Failed) == 0 {
 		termsafe.Printf("✅ Cleanup complete: %d objects deleted\n", incomplete.Deleted)
+		// #2880 review: every delete confirmed, so S3 holds nothing a fresh
+		// run stored. A resumed run's kept what its manifest records.
+		// #2880 review, round 6: unless a PUT the run sent was never
+		// answered as stored, which S3 may store after the listing and the
+		// delete (#1628, above): the data is then counted, erring high.
+		p.cleanedStored = !resumed && !p.sentUnconfirmed()
 		return nil
 	}
 	_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Cleanup incomplete: %s\n", incomplete.summary())
 	return incomplete
+}
+
+// sentUnconfirmed reports whether an uploader of this run sent a PUT that S3
+// never answered as stored (#2880 review, round 6).
+func (p *Pipeline) sentUnconfirmed() bool {
+	return (p.multiPrefixUploader != nil && p.multiPrefixUploader.unconfirmed()) ||
+		(p.s3Uploader != nil && p.s3Uploader.unconfirmed()) ||
+		(p.directUploader != nil && p.directUploader.unconfirmed())
 }
 
 // heldKeys reports whether S3 holds a key under the upload's own

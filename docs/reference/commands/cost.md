@@ -67,6 +67,8 @@ near the top of [Cost management](/guides/cost/management), and
 
 <!-- @include: ../../gen/cli/cargoship_budget_remove.md -->
 
+<!-- @include: ../../gen/cli/cargoship_budget_release.md -->
+
 <!-- @include: ../../gen/cli/cargoship_budget_reconcile.md -->
 
 <!-- @include: ../../gen/cli/cargoship_budget_entry.md -->

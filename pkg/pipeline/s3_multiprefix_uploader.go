@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,6 +79,13 @@ type S3MultiPrefixUploaderStage struct {
 	// stored or not (#1628). sentMu guards it.
 	sentMu sync.Mutex
 	sent   []string
+	// stored is the keys of sent that S3 answered as stored (#2880 review,
+	// round 6), or that the run stored nothing of (noteNothing, round 7).
+	// sentMu guards it.
+	stored map[string]bool
+	// answers is how S3 answered the writes of each key of sent (#2880
+	// review, round 7). sentMu guards it.
+	answers map[string]*writeAnswers
 }
 
 // PrefixStats tracks statistics for a specific S3 prefix
@@ -138,7 +146,9 @@ func NewS3MultiPrefixUploaderStage(
 	// Create AWS S3 uploader with optimized settings (#384: transfermanager, which
 	// aborts a failed multipart upload by default and manages its own buffers;
 	// #1437: on a fresh context, so an interrupted upload's abort reaches S3).
-	uploader := s3transport.NewTransferClient(config.S3Client, func(o *transfermanager.Options) {
+	// #2880 review, round 7: its writes report how S3 answered each attempt
+	// (answersOf).
+	uploader := s3transport.NewTransferClient(answeringClient(config.S3Client), func(o *transfermanager.Options) {
 		o.PartSizeBytes = config.PartSize
 		o.Concurrency = 4 // Internal concurrency per upload
 		// #522: skip the SDK's default per-upload CRC32 (redundant with our SHA-256).
@@ -240,6 +250,58 @@ func (s *S3MultiPrefixUploaderStage) SentKeys() []string {
 	s.sentMu.Lock()
 	defer s.sentMu.Unlock()
 	return append([]string(nil), s.sent...)
+}
+
+// noteStored records that S3 answered a PUT of key, which noteSent noted,
+// as stored (#2880 review, round 6).
+func (s *S3MultiPrefixUploaderStage) noteStored(key string) {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	if s.stored == nil {
+		s.stored = map[string]bool{}
+	}
+	s.stored[key] = true
+}
+
+// unconfirmed reports whether this run sent a PUT for a chunk that S3 never
+// answered as stored (#2880 review, round 6): one that failed, or whose
+// response was lost, which S3 may store after a failed run's cleanup listed
+// and deleted the key (#1628). Not one of which S3 holds nothing the run
+// sent (writeAnswers.storesNothing): S3 refused each attempt of each write
+// of it, with an error answer (round 7), or none went out (round 8). And
+// one answered as stored after an attempt of it whose answer was lost
+// (writeAnswers.lostAny, round 8), which S3 may store after the listing
+// and delete too.
+func (s *S3MultiPrefixUploaderStage) unconfirmed() bool {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	return slices.ContainsFunc(s.sent, func(k string) bool {
+		a := s.answers[k]
+		return !a.storesNothing() && (!s.stored[k] || a.lostAny())
+	})
+}
+
+// noteNothing records that the run stored nothing of key, which noteSent
+// noted: the archiver left every file of its chunk out (#1766), so its
+// upload failed before S3 stored any of it (#2880 review, round 7).
+func (s *S3MultiPrefixUploaderStage) noteNothing(key string) {
+	s.noteStored(key)
+}
+
+// answersOf is how S3 answered the writes of key, which noteSent noted, made
+// at once (#2880 review, round 7).
+func (s *S3MultiPrefixUploaderStage) answersOf(key string) *writeAnswers {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	if s.answers == nil {
+		s.answers = map[string]*writeAnswers{}
+	}
+	a := s.answers[key]
+	if a == nil {
+		a = &writeAnswers{}
+		s.answers[key] = a
+	}
+	return a
 }
 
 // prefixWorker processes jobs for a specific S3 prefix
@@ -349,6 +411,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 	// lost. The key used to be tracked only once a PUT succeeded, so a failed
 	// run's cleanup left that chunk in S3, billed, with no manifest.
 	s.noteSent(job.S3Key)
+	answers := s.answersOf(job.S3Key) // #2880 review, round 7
 
 	// Upload with retries
 	var lastErr error
@@ -372,11 +435,18 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 			}
 		}
 
-		if err := s.uploadToS3(retryCtx, job); err != nil {
+		answers.call() // #2880 review, round 8: until this, nothing of it was sent
+		if err := s.uploadToS3(withWriteAnswers(retryCtx, answers), job); err != nil {
 			// #1766: the archiver left every file of the chunk out and ended
 			// its archive, so nothing was stored, and a retry would read the
 			// same end. The run counts the chunk as none (waitForCompletion).
 			if job.storedNothing() {
+				// #2880 review, round 7: so it is no PUT left unanswered
+				// (unconfirmed). On a first attempt only: S3 may hold an
+				// earlier attempt's.
+				if attempt == 0 {
+					s.noteNothing(job.S3Key)
+				}
 				job.EndTime = time.Now()
 				return nil
 			}
@@ -395,6 +465,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 		}
 
 		// Success - update statistics
+		s.noteStored(job.S3Key)
 		job.EndTime = time.Now()
 		job.addSent(job.chunkClass(s.config)) // #1497, #1702
 		s.jobsProcessed.Add(1)

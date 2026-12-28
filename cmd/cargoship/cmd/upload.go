@@ -1627,6 +1627,10 @@ Examples:
 				}
 			}
 
+			// #2880: the gate's reservation of what it lets through, if it made
+			// one, and the manager that made it.
+			var budgetHold *cost.BudgetHold
+			var gateMgr *cost.Manager
 			// #629: pre-write cap gate — refuse an upload that would exceed the
 			// project's configured volume quota / cost budget, before any bytes move.
 			// No-op when no cap is set; --ignore-budget overrides. #1078: a budget
@@ -1659,10 +1663,19 @@ Examples:
 					load.members = gateMembers(load.objects, pipelineConfig, absPath, sf) // #1970
 					// #2199: a resume's record books what the interrupted runs
 					// stored from when the first started, so the gate does.
+					// #2880 review: a resume names its upload even with no
+					// local state, so the gate replaces the reservation its
+					// stopped run left rather than counting it too.
+					load.uploadID = resumeUploadID
 					load = resumedLoad(load, resumed)
-					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load); err != nil {
+					hold, err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load)
+					if err != nil {
 						return err
 					}
+					// #2880: ended once the run returns: released after its
+					// record, or left for its resume (endBudgetHold).
+					budgetHold, gateMgr = hold, mgr
+					defer endBudgetHold(cmd.ErrOrStderr(), hold)
 				}
 			}
 
@@ -1671,6 +1684,10 @@ Examples:
 			if err != nil {
 				// Completed since the check above (#1786 review round 3).
 				if done := (*pipeline.CompletedUploadError)(nil); errors.As(err, &done) {
+					// #2880 review, round 5: by the run that completed it,
+					// which records it, so nothing is left to resume.
+					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, ledgerRecords(cmd.ErrOrStderr(), gateMgr, done.UploadID),
+						cost.UploadLocation(bucket, prefix))
 					store := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
 					if err := completedSinceCheck(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), store, done, resumed, absPath); err != nil {
 						return err
@@ -1725,7 +1742,9 @@ Examples:
 			// killed it mid-run and saved nothing. Only the run is covered: Ctrl-C
 			// at a prompt still ends the process at once.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, absPath)
+			ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result, cost.UploadLocation(bucket, prefix)) // #2880 review: by what the run stored
 			// #2710: the handler is held until the run's cost is recorded,
 			// below (holdSignals). A run that saw the signal's cancellation
 			// finds it caught now: the handler records it first.
@@ -1791,12 +1810,12 @@ Examples:
 				// upload is below (recordUploadCost).
 				held := completedCost{projectID: dvcProject, storageClass: storageClass, region: region,
 					uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
-					resumed: resumedRunOf(resumed, result)} // #2199
+					resumed: resumedRunOf(resumed, result), hold: budgetHold} // #2199, #2880 review
 				if dvcProject != "" {
 					held.tags = uploadTagMap
 				}
 				if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
-					heldRecorder(runCtx, cmd.ErrOrStderr(), nil, held)); refused != nil {
+					heldRecorder(runCtx, cmd.ErrOrStderr(), nil, held), budgetHold); refused != nil {
 					return refused
 				}
 				// #1622, #1651: the final manifest may be stored. Nothing was
@@ -1852,6 +1871,12 @@ Examples:
 			} else if budgetStoreExists() {
 				recorded = recordUploadCost(runCtx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored,
 					nil, run)
+			}
+			if recorded == costRecorded {
+				budgetHold.Recorded() // #2880 review: the reservation may go
+			} else {
+				// #2880 review, round 3: complete, and no record counts it.
+				unrecordedBudgetHold(cmd.ErrOrStderr(), budgetHold, location)
 			}
 			// #1279: the result object --json prints.
 			setJSONResult := func() {
@@ -3423,15 +3448,22 @@ func (n *numberCheck) isManifest(key string) bool {
 // refused run leaves under its own uploads/<id>/: a resume of a ghostship
 // cycle, which deletes nothing, or one whose delete failed (heldRecorder;
 // nil when no budget records it).
+//
+// #2880 review, round 4: hold is the run's budget hold (nil for none). A
+// refusal that leaves no resume the way on, as each does but one whose check
+// couldn't run, marks it refused (BudgetHold.Refused), so a reservation it
+// leaves says to delete what the upload stored and release it, not to resume
+// it.
 func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
-	role parentRole, state *resume.UploadState, record func([]rootObject) bool) error {
-	if refused := refusedIncremental(ctx, client, bucket, prefix, uploadID, errs, role, record); refused != nil {
+	role parentRole, state *resume.UploadState, record func([]rootObject) bool, hold *cost.BudgetHold) error {
+	if refused := refusedIncremental(ctx, client, bucket, prefix, uploadID, errs, role, record, hold); refused != nil {
 		return refused
 	}
 	if state == nil {
 		return nil
 	}
 	if taken := numberTaken(errs); taken != nil {
+		hold.Refused(cost.UploadLocation(bucket, prefix)) // #2880 review, round 4: its state is removed
 		return abandonResume(taken, state)
 	}
 	return numberUnchecked(errs)
@@ -3461,8 +3493,14 @@ func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID
 // cycle's is: a later resume of it with no snapshot of the version it builds
 // on completed the upload, and the budget counted what this run left twice.
 // Only there: a delete that worked removes the state.
+//
+// #2880 review, round 4: past a check that couldn't run, which leaves the
+// upload to a resume, hold is marked refused (BudgetHold.Refused): its state
+// is marked refused, or removed, so a reservation it leaves, as when the
+// delete fails and what is left can't be listed or recorded, names delete
+// and release as the ways on, not the resume that refuses.
 func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
-	role parentRole, record func([]rootObject) bool) error {
+	role parentRole, record func([]rootObject) bool, hold *cost.BudgetHold) error {
 	var changed *parentChangedError
 	for _, err := range errs {
 		if errors.As(err, &changed) {
@@ -3476,6 +3514,7 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 	if changed.err != nil && role.resumed != "" {
 		return refused
 	}
+	hold.Refused(cost.UploadLocation(bucket, prefix))
 	if role.cycle == resume.CycleGhostship {
 		return refusedCycleResume(ctx, client, bucket, prefix, uploadID, changed, refused, record)
 	}
@@ -3484,12 +3523,13 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/%s, and nothing names them: %w%s",
 			refused, bucket, manifest.UploadsPrefix(prefix), uploadID, said, err, markRefused(uploadID, changed, counted))
 	}
+	nothingLeft(record) // #2880 review
 	// #1625: nothing is left to resume, so the local resume state goes too. A
 	// resumed run keeps it on failure, and it named an upload that was gone.
 	if err := resume.DeleteState(uploadID); err != nil {
 		return fmt.Errorf("%w. The objects this upload stored were deleted, but not its local resume state: %w", refused, err)
 	}
-	return fmt.Errorf("%w. The objects this upload stored were deleted", refused)
+	return fmt.Errorf("%w. The objects this upload stored were deleted%s", refused, unansweredLeft(hold))
 }
 
 // incrementalParentError is changed, the parent check sync shares (#1506),

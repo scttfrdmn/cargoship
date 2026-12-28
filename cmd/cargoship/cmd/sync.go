@@ -673,7 +673,7 @@ version instead.
 				})
 				if err != nil {
 					// It stores nothing but its manifest, so nothing is left to delete.
-					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}, nil); refused != nil {
+					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}, nil, nil); refused != nil {
 						return refused
 					}
 					if !errors.As(err, new(*pipeline.ManifestUnconfirmedError)) {
@@ -790,7 +790,8 @@ version instead.
 			// pipeline will store them directly (#1294). A budget store that can't
 			// be loaded refuses the sync (#1078); --ignore-budget skips the check.
 			var costMgr *cost.Manager
-			gate := newGateContext(ctx) // #2754 review, round 3
+			var budgetHold *cost.BudgetHold // #2880: the gate's reservation, if it made one
+			gate := newGateContext(ctx)     // #2754 review, round 3
 			defer gate.stop()
 			if !ignoreBudget {
 				if costMgr, err = loadBudgetGate(gate.ctx, cmd.ErrOrStderr(), "sync"); err != nil {
@@ -801,10 +802,13 @@ version instead.
 						objects: gateObjects(ctx, pipelineConfig, absPath, len(changedFiles))}
 					load.small = smallFiles(load.objects, changedFiles)                             // #2198
 					load.members = gateMembers(load.objects, pipelineConfig, absPath, changedFiles) // #1970
-					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass),
-						cargoconfig.ClientBucketRegion(s3Client, bucket), load); err != nil {
+					hold, err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass),
+						cargoconfig.ClientBucketRegion(s3Client, bucket), load)
+					if err != nil {
 						return err
 					}
+					budgetHold = hold
+					defer endBudgetHold(cmd.ErrOrStderr(), hold) // #2880: released after the record, or left for a resume
 				}
 			}
 
@@ -835,7 +839,9 @@ version instead.
 			// exits 130 or 143. Sync caught neither, so a cron timeout or a
 			// shutdown killed it mid-run and saved nothing.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, absPath)
+			ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result, cost.UploadLocation(bucket, prefix)) // #2880 review: by what the run stored
 			// #2710: the handler is held until the run's cost is recorded,
 			// below, or what a refused version leaves is (holdSignals). A
 			// run that saw the signal's cancellation finds it caught now:
@@ -873,7 +879,8 @@ version instead.
 				if refused := refusedVersion(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors,
 					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
-						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix), gate: gate})); refused != nil {
+						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix), gate: gate,
+						hold: budgetHold}), budgetHold); refused != nil {
 					return refused
 				}
 				return err
@@ -889,7 +896,7 @@ version instead.
 				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
 				usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.TotalBytes,
 					StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects()}},
-				location: cost.UploadLocation(bucket, prefix), gate: gate,
+				location: cost.UploadLocation(bucket, prefix), gate: gate, hold: budgetHold, completed: true,
 			})
 			// #2710: recorded, so a signal from here on has its default
 			// handling again. #2754 review: one caught since the run stops it
@@ -1357,6 +1364,22 @@ type completedCost struct {
 	// loaded under, which the record bounds (gateContext); nil when the
 	// record loads its own.
 	gate *gateContext
+	// hold is the budget gate's reservation for the run c records (#2880
+	// review): a record that is saved marks it counted, so the command
+	// releases it; nil for none.
+	hold *cost.BudgetHold
+	// completed is set when c records a run that completed (#2880 review,
+	// round 3): a record that fails, retried, marks hold as a completed
+	// upload's that no record counts (unrecordedBudgetHold), whose way on
+	// is `budget reconcile --adopt`, not a resume. A refused version's
+	// leftovers aren't a completed run's.
+	completed bool
+	// listed is set when c records what a listing found of the upload, a
+	// refused version's leftovers (heldRecorder): a write its run sent that
+	// S3 never answered may be stored after that listing, so the record
+	// doesn't release hold then (BudgetHold.RecordedListed, #2880 review,
+	// round 8).
+	listed bool
 }
 
 // costRecordBound bounds a record of an upload's cost (#2754 review, round
@@ -1473,6 +1496,7 @@ func (o costOutcome) said() string {
 // saved it.
 func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) costOutcome {
 	if c.projectID == "" && !budgetStoreExists() {
+		c.unrecorded(warn)
 		return costUntracked
 	}
 	// #2754 review, round 2: bounded, and priced from the table once ctx
@@ -1483,6 +1507,7 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		var err error
 		if mgr, err = loadCostManager(store); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
+			c.unrecorded(warn)
 			return costFailed
 		}
 	} else {
@@ -1498,9 +1523,23 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	// signal and the prices' bound don't end.
 	if err := mgr.RecordCompletedUploadPriced(store, price, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
+		c.unrecorded(warn)
 		return costFailed
 	}
+	if c.listed {
+		c.hold.RecordedListed() // #2880 review, round 8: unless a write it sent may land after the listing
+	} else {
+		c.hold.Recorded() // #2880 review: the run's reservation may go
+	}
 	return costRecorded
+}
+
+// unrecorded marks c's hold, when c records a run that completed, as one
+// whose upload no record counts (#2880 review, round 3).
+func (c completedCost) unrecorded(warn io.Writer) {
+	if c.completed {
+		unrecordedBudgetHold(warn, c.hold, c.location)
+	}
 }
 
 // locatedUsage is a copy of usage with each class's Location set to
@@ -2994,12 +3033,18 @@ func refusedChange(errs []error) *parentChangedError {
 // counts it, so it is listed again and given to record, which records it in
 // the budget ledger and reports whether it did (heldRecorder). record is nil
 // when no budget records it.
+//
+// #2880 review, round 4: hold, the sync's budget hold (nil for none), is
+// marked refused (BudgetHold.Refused), so a reservation it leaves, as when
+// the delete fails and what is left can't be listed or recorded, names delete
+// and release as the ways on, not a resume.
 func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
-	record func([]rootObject) bool) error {
+	record func([]rootObject) bool, hold *cost.BudgetHold) error {
 	changed := refusedChange(errs)
 	if changed == nil {
 		return nil
 	}
+	hold.Refused(cost.UploadLocation(bucket, prefix))
 	if uploadID == "" {
 		return fmt.Errorf("sync failed: %w", changed)
 	}
@@ -3008,7 +3053,29 @@ func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uplo
 		return fmt.Errorf("sync failed: %w. The objects this sync stored are left under s3://%s/%s%s/%s, and nothing names them: %v",
 			changed, bucket, manifest.UploadsPrefix(prefix), uploadID, said, err)
 	}
-	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted", changed)
+	nothingLeft(record) // #2880 review
+	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted%s", changed, unansweredLeft(hold))
+}
+
+// unansweredLeft is what a refused run's failure adds once its delete
+// removed what a listing found (#2880 review, round 8): when the run sent a
+// write S3 never answered as stored (BudgetHold.Unanswered), S3 may store
+// it after that, so the run's budget reservation stays; "" otherwise.
+func unansweredLeft(hold *cost.BudgetHold) string {
+	if !hold.Unanswered() {
+		return ""
+	}
+	return ", but S3 never answered a write it sent, which it may store after the delete, so its budget reservation stays"
+}
+
+// nothingLeft tells record, a refused version's (heldRecorder), that none
+// of what its upload stored is left, so its budget reservation can go
+// (#2880 review): the delete removed it all, or a listing found nothing. A
+// nil record does nothing.
+func nothingLeft(record func([]rootObject) bool) {
+	if record != nil {
+		record(nil)
+	}
 }
 
 // leftCounted is what a sync's failure says of what upload uploadID left
@@ -3027,6 +3094,7 @@ func leftCounted(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, u
 	case err != nil:
 		return fmt.Sprintf(" (they couldn't be listed again, so the budget doesn't count them: %v)", err), false
 	case len(left) == 0:
+		nothingLeft(record) // #2880 review
 		return "", false
 	case !record(left):
 		return fmt.Sprintf(" (%d, %s, which the budget doesn't count, as the warning above says)", len(left),
@@ -3039,13 +3107,25 @@ func leftCounted(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, u
 // it leaves under its own uploads/<id>/ (#2039): it records them as c, with
 // heldUsage's usage, and reports whether it did (recordCompletedCost, which
 // warns on warn of a record that failed). It is nil when no budget records
-// them: c names no project, and no budget store exists.
+// them: c names no project, and no budget store exists. Given none, as
+// nothing is left (nothingLeft), it records nothing and marks c's hold
+// cleared, so the run's reservation goes (#2880 review). #2880 review,
+// round 8: neither a record of what is left nor nothing left releases it
+// when the run sent a write S3 never answered as stored, which S3 may
+// store after the listing (BudgetHold.SentUnanswered).
 func heldRecorder(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) func([]rootObject) bool {
 	if c.projectID == "" && !budgetStoreExists() {
 		return nil
 	}
 	return func(left []rootObject) bool {
+		if len(left) == 0 {
+			// #2880 review: nothing is left for a record to count, so the
+			// run's reservation goes (nothingLeft).
+			c.hold.Cleared()
+			return true
+		}
 		c.usage = heldUsage(left, c.storageClass, c.location)
+		c.listed = true
 		return recordCompletedCost(ctx, warn, mgr, c) == costRecorded
 	}
 }

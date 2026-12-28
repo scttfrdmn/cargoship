@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -200,9 +201,14 @@ func TestDelete_RefusesOverWhatAnUploadWritesInARootInsideItsOwn(t *testing.T) {
 				assert.Empty(t, keysUnder2877(e.keys(t, prefix), aRoot), out)
 				return
 			}
-			e.refusedOver2877(t, url, prefix, root)
+			refusal := e.refusedOver2877(t, url, prefix, root)
 			if tc.mpu {
 				assert.Contains(t, e.openMultipartKeys(t, prefix), root+tc.key, "a refused delete aborts nothing")
+				// #2982 review, round 1: aws s3 ls shows none of what this root
+				// holds, so its checks list the multipart uploads there.
+				assert.Contains(t, refusal, "\n  aws s3api list-multipart-uploads --bucket "+shellarg.Quote(e.bucket)+
+					" --prefix "+shellarg.Quote(root), refusal)
+				assert.Contains(t, refusal, "but no multipart upload that hasn't completed", refusal)
 			}
 			deletedWithFlag2877(t, url, e.bucket, root)
 			assert.Empty(t, keysUnder2877(e.keys(t, prefix), aRoot))
@@ -555,6 +561,103 @@ func TestDelete_RefusesOverAnUploadThatSavedNoManifestYetInItsFilesWhenItNamesNo
 			deletedWithFlag2877(t, n.url(e.bucket), e.bucket, n.bRoot(), tc.args...)
 			assert.Empty(t, keysUnder2877(e.keys(t, prefix), n.aRoot()), "the flag deletes as v0.55.0 did")
 		})
+	}
+}
+
+// TestDelete_RefusalSaysHowToCheckARootListCantRead pins #2982: the refusal
+// said cargoship list lists the upload stored in a root, if one is, and gave
+// the command for its first root alone. list reads only a final manifest, so
+// it fails on the roots #2964 marks: a direct upload B still storing, which
+// holds only its files, and a chunked B interrupted, which holds only a
+// partial manifest. One who took that failure for "nothing stored" passed the
+// flag and deleted B. The refusal gives each root's checks, says a root list
+// can't read may still hold an upload, and to wait if anything is recent.
+func TestDelete_RefusalSaysHowToCheckARootListCantRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		direct bool
+		shape  func(e *uploadEmulator, t *testing.T, n nested2877)
+	}{
+		{name: "a direct upload that saved no manifest yet", direct: true, shape: func(e *uploadEmulator, t *testing.T,
+			n nested2877) {
+			e.removeManifest(t, n.bPrefix, n.b)
+		}},
+		{name: "a chunked upload with a partial manifest only", shape: func(e *uploadEmulator, t *testing.T, n nested2877) {
+			e.interruptUpload(t, n.bPrefix, n.b)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			n := e.nest2877(t, "check2982", tc.direct)
+			tc.shape(e, t, n)
+			bURL := "s3://" + e.bucket + "/" + strings.TrimSuffix(n.bRoot(), "/")
+			out, err := runOut(t, NewListCmd(), bURL, "--region", testRegion)
+			require.Error(t, err, "list reads only a final manifest, which B hasn't saved:\n%s", out)
+
+			refusal := e.refusedOver2877(t, n.url(e.bucket), n.prefix, n.bRoot())
+			assert.Contains(t, refusal, "\n  cargoship list "+shellarg.Quote(bURL)+"\n  aws s3 ls --recursive "+
+				shellarg.Quote(bURL+"/"), refusal)
+			assert.Contains(t, refusal, "a root it can't read may still hold an upload that is still running, or was "+
+				"interrupted", refusal)
+			assert.Contains(t, refusal, "If anything there is recent, an object or a multipart upload, an upload may "+
+				"still be storing there: wait, and check again", refusal)
+		})
+	}
+}
+
+// TestDelete_RefusalChecksEachRootAtTheSpellingItsKeysUse pins #2982 review,
+// round 1, for an upload B stored inside A's root at a prefix with //, which
+// roots are matched by collapsed too: each root's checks are printed at the
+// spelling of the keys that mark it, so aws s3 ls and the multipart listing
+// find them. One before v0.52.0 stored its files under the prefix collapsed,
+// x/y/uploads/<B>/, beside its manifest at x//y/uploads/<B>/: each of the
+// two gets its own checks, and every key of B's is under one of them.
+func TestDelete_RefusalChecksEachRootAtTheSpellingItsKeysUse(t *testing.T) {
+	for _, collapsed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "as typed", true: "its files under the prefix collapsed, before v0.52.0"}[collapsed],
+			func(t *testing.T) {
+				e := newUploadEmulator(t)
+				const prefix = "spell2982"
+				srcA := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2982 a\n"})
+				n := nested2877{prefix: prefix, a: e.uploadedIDWith(t, srcA, prefix, "--direct-upload")}
+				n.bPrefix = n.aRoot() + "x//y"
+				srcB := writeSourceTree(t, map[string]string{"b.txt": "cargoship-test 2982 b\n"})
+				n.b = e.uploadedIDWith(t, srcB, n.bPrefix, "--direct-upload")
+				if collapsed {
+					e.moveRoot2964(t, prefix, n.bRoot()+"files/", n.aRoot()+"x/y/uploads/"+n.b+"/files/")
+				}
+				var bKeys []string
+				for _, k := range e.keys(t, prefix) {
+					if strings.Contains(k, "/uploads/"+n.b+"/") {
+						bKeys = append(bKeys, k)
+					}
+				}
+				require.NotEmpty(t, bKeys)
+
+				refusal := e.refusedOver2877(t, n.url(e.bucket), prefix, n.bRoot())
+				var listed, mpus []string
+				for _, line := range strings.Split(refusal, "\n") {
+					if p, ok := strings.CutPrefix(line, "  aws s3 ls --recursive "); ok {
+						listed = append(listed, strings.TrimPrefix(p, "s3://"+e.bucket+"/"))
+					}
+					if p, ok := strings.CutPrefix(line, "  aws s3api list-multipart-uploads --bucket "+e.bucket+" --prefix "); ok {
+						mpus = append(mpus, p)
+					}
+				}
+				require.NotEmpty(t, listed, refusal)
+				assert.Equal(t, listed, mpus, "both listings look under the same prefixes")
+				for _, k := range bKeys {
+					assert.True(t, slices.ContainsFunc(listed, func(p string) bool { return strings.HasPrefix(k, p) }),
+						"%s is under none of the prefixes the refusal says to list, %v:\n%s", k, listed, refusal)
+				}
+				for _, p := range listed {
+					assert.True(t, slices.ContainsFunc(bKeys, func(k string) bool { return strings.HasPrefix(k, p) }),
+						"no key of B's is under %s:\n%s", p, refusal)
+				}
+				if collapsed {
+					assert.Len(t, listed, 2, "a check for each spelling B's keys use")
+				}
+			})
 	}
 }
 

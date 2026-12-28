@@ -823,6 +823,12 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// upload is tiered by its state's selector, so it is priced at the dearest
 	// class that reaches, as upload's is (#1443); it was priced at
 	// --storage-class's.
+	// #2880: the gate's reservations, if it made them: one for each
+	// directory's upload (#2880 review), checked together. Each is released
+	// once its record counts what its run stored, or the run stored nothing,
+	// and left for the resume of a run that stopped with data stored
+	// (endBudgetHold).
+	var budgetHolds []*cost.BudgetHold
 	if costMgr != nil {
 		loads := make([]budgetLoad, 0, len(sourceDirs))
 		for _, dir := range sourceDirs {
@@ -845,11 +851,19 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			load.members = gateMembers(load.objects, &dirConfig, dir, files) // #1970
 			// #2199: a resume's record books what the interrupted runs stored
 			// from when the first started, so the gate does. --resume takes
-			// one directory.
+			// one directory. #2880 review: and it names its upload, with or
+			// without a local state, so the gate replaces the reservation its
+			// stopped run left rather than counting it too.
+			load.uploadID = pipelineConfig.ResumeUploadID
 			loads = append(loads, resumedLoad(load, found.gateState(resumed)))
 		}
-		if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), region, loads...); err != nil {
+		holds, err := enforceBudgetCapsEach(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), region, loads...)
+		if err != nil {
 			return err
+		}
+		budgetHolds = holds
+		for _, hold := range holds {
+			defer endBudgetHold(cmd.ErrOrStderr(), hold)
 		}
 	}
 
@@ -885,6 +899,11 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		}
 	}()
 	for i, sourceDir := range sourceDirs {
+		// #2880 review: this directory's reservation, nil for none.
+		var budgetHold *cost.BudgetHold
+		if i < len(budgetHolds) {
+			budgetHold = budgetHolds[i]
+		}
 		// #2038 review round 2: the previous directory's upload completed, so
 		// a failure before this one's run names neither.
 		running = "create upload"
@@ -899,6 +918,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			// says to run the command again (completedSinceCheck), as for
 			// `upload --resume`. Round 3 started a new upload here, with the
 			// resume's settings and checks.
+			// #2880 review, round 5: by the run that completed it, which
+			// records it, so nothing is left to resume.
+			completedBudgetHold(cmd.ErrOrStderr(), budgetHold, ledgerRecords(cmd.ErrOrStderr(), costMgr, done.UploadID),
+				cost.UploadLocation(bucket, prefix))
 			var state *resume.UploadState
 			if st, lerr := resume.LoadState(done.UploadID); lerr == nil {
 				state = st // for its exclude patterns
@@ -925,7 +948,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			return notStartedDir(sig, args, i, dirConfig.ResumeUploadID)
 		}
 		running = "upload " + dirConfig.UploadID
+		nameBudgetHold(cmd.ErrOrStderr(), budgetHold, dirConfig.UploadID) // #2880 review
 		result, err := pipe.Run(runCtx, sourceDir)
+		ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result, cost.UploadLocation(bucket, prefix)) // #2880 review: by what the run stored
 		sig := caughtSignal()
 		if interruptedRun(sig, result, err) {
 			// #2392: saved, or stopped before it saved one.
@@ -951,7 +976,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
 				heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID, storageClass: storageClass,
 					region: region, uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
-					tags: pipelineConfig.Tags, resumed: found.resumedRun(resumed, result)})); refused != nil { // #2199
+					tags: pipelineConfig.Tags, resumed: found.resumedRun(resumed, result), hold: budgetHold}), budgetHold); refused != nil { // #2199
 				return refused
 			}
 			// #1622: the final manifest may be stored. Nothing was deleted, and
@@ -1068,8 +1093,14 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			tags: pipelineConfig.Tags,
 			// #2199: what the interrupted runs stored, booked from when the
 			// first one started.
-			resumed: found.resumedRun(resumed, result),
+			resumed:   found.resumedRun(resumed, result),
+			hold:      budgetHold, // #2880 review
+			completed: true,
 		}, result)
+		// #2880 review: this directory's reservation goes now, once its
+		// record counts it, rather than counting it beside the record until
+		// the last directory's run returns.
+		endBudgetHold(cmd.ErrOrStderr(), budgetHold)
 
 		// Print newline after progress display (if TUI mode was active)
 		if !quiet && progressFormat == "tui" && term.IsTerminal(int(os.Stdout.Fd())) {
@@ -1397,7 +1428,7 @@ func (f *createResumeFound) gateState(state *resume.UploadState) *resume.UploadS
 		st.StartTime = f.partial.CreatedAt
 		return &st
 	}
-	st := &resume.UploadState{StartTime: f.partial.CreatedAt}
+	st := &resume.UploadState{UploadID: f.id, StartTime: f.partial.CreatedAt} // #2880 review: named, for the gate
 	for _, e := range f.partial.Files {
 		if e.S3Key != "" {
 			st.CompletedFiles++

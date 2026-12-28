@@ -26,14 +26,21 @@ type Ops struct {
 // is success (unsupported, #2960 review round 2): v0.55.0 made no sync, and
 // a write it let through must not fail now.
 func (o Ops) SyncFile(f *os.File) error {
-	sync := f.Sync
-	if o.File != nil {
-		sync = func() error { return o.File(f) }
-	}
-	if err := sync(); err != nil && !unsupported(err) {
+	if err := o.SyncFileStrict(f); err != nil && !unsupported(err) {
 		return err
 	}
 	return nil
+}
+
+// SyncFileStrict is SyncFile with no answer taken as success: any error
+// syncing f fails the write. It is for the files v0.55.0 already synced
+// that way, the fleet's config baseline and its list of unfinished uploads,
+// so a filesystem that can't sync them still fails their write, as it did.
+func (o Ops) SyncFileStrict(f *os.File) error {
+	if o.File != nil {
+		return o.File(f)
+	}
+	return f.Sync()
 }
 
 // SyncDir flushes dir, so a rename into it is on stable storage. Call it after

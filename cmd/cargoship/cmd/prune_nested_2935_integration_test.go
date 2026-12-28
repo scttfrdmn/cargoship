@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -620,6 +621,11 @@ func TestPrune_RefusesOverADirectUploadThatSavedNoManifestYetInsideAPrunedVersio
 
 			refusal := e.refusedPrune2935(t, n.prefix, n.prefix, n.v2.DatasetID, n.bRoot())
 			assert.Contains(t, refusal, n.bRoot(), refusal)
+			// #2982: with the checks for B's root, which list can't read.
+			assert.Contains(t, refusal, "\n  aws s3 ls --recursive "+shellarg.Quote("s3://"+e.bucket+"/"+n.bRoot())+
+				"\n  aws s3api list-multipart-uploads --bucket "+shellarg.Quote(e.bucket)+" --prefix "+shellarg.Quote(n.bRoot()),
+				refusal)
+			assert.Contains(t, refusal, "a root it can't read may still hold an upload", refusal)
 			assert.Subset(t, e.keys(t, n.prefix), files, "a refused prune keeps B's files")
 			e.prunedWithFlag2935(t, n.prefix, n.v2.DatasetID, n.bRoot())
 			// The flag prunes as v0.55.0 did: what the planted v1 names goes,

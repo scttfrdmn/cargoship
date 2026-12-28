@@ -200,6 +200,12 @@ Examples:
 				return err
 			}
 			var costMgr *cost.Manager
+			// #2880: the gate's reservation, if it made one, ended as the
+			// command returns: released after the record, or left for a
+			// resume (endBudgetHold).
+			budget := &migrateBudget{warn: cmd.ErrOrStderr(), storageClass: cargoconfig.StorageClass(storageClass), region: cfg.Region,
+				projectID: projectID, keepTemp: keepTemp, location: cost.UploadLocation(destBucket, destPrefix)}
+			defer budget.end()
 			gate := newGateContext(ctx) // #2754 review, round 3
 			defer gate.stop()
 			if !ignoreBudget {
@@ -207,10 +213,8 @@ Examples:
 					return err
 				}
 				if costMgr != nil {
-					migratorConfig.BeforeUpload = func(ctx context.Context, extractedBytes, objects int64, members pipeline.ArchiveMembers) error {
-						load := budgetLoad{sizeGB: float64(extractedBytes) / (1024 * 1024 * 1024), objects: objects, members: members}
-						return enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), cfg.Region, load)
-					}
+					budget.mgr = costMgr
+					budget.hook(migratorConfig)
 				}
 			}
 
@@ -281,7 +285,7 @@ Examples:
 					uploadID: result.UploadID, bytes: result.BytesUploaded, stored: result.StoredBytes, objects: result.ObjectsStored,
 					usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.BytesUploaded,
 						StoredBytes: result.StoredBytes, Objects: result.ObjectsStored, Small: result.SmallObjects}},
-					location: cost.UploadLocation(destBucket, destPrefix), gate: gate,
+					location: cost.UploadLocation(destBucket, destPrefix), gate: gate, hold: budget.hold, completed: true,
 				})
 			}
 			// #2710: recorded. #2754 review: a signal caught since the
@@ -690,3 +694,54 @@ func migrateFailure(result *migration.MigrateResult, sourceArchive, destination 
 	}
 	return fmt.Errorf("migration completed with errors")
 }
+
+// migrateBudget is migrate's pre-write budget gate (#1249) and its
+// reservation (#2880), through the migrator's hooks (hook): the gate once
+// the archive is extracted, the reservation named for the upload the
+// migrator makes, and marked by what its run stored (#2880 review).
+type migrateBudget struct {
+	warn         io.Writer
+	mgr          *cost.Manager
+	projectID    string
+	storageClass cargoconfig.StorageClass
+	region       string
+	// keepTemp is --keep-temp's: the extracted files are kept, so a
+	// `cargoship resume` of the upload can finish it from them. Without it
+	// they are removed as migrate returns, so its upload can't be resumed
+	// (#2880 review, round 3). location is where the upload is stored.
+	keepTemp bool
+	location string
+	// hold is the gate's reservation, nil for none.
+	hold *cost.BudgetHold
+}
+
+// hook sets cfg's hooks to b's: BeforeUpload gates, UploadStarting names the
+// reservation for the migrator's upload, so a `cargoship resume` of it from
+// the files --keep-temp kept replaces it, and UploadRan marks it by what the
+// upload's run stored. Without --keep-temp the reservation is marked as one
+// no resume can settle (BudgetHold.Unresumable), so its ways on are to
+// delete what it stored and release it.
+func (b *migrateBudget) hook(cfg *migration.MigratorConfig) {
+	cfg.BeforeUpload = b.beforeUpload
+	cfg.UploadStarting = func(uploadID string) {
+		if !b.keepTemp {
+			b.hold.Unresumable(b.location)
+		}
+		nameBudgetHold(b.warn, b.hold, uploadID)
+	}
+	cfg.UploadRan = func(result *pipeline.Result) { ranBudgetHold(b.warn, b.hold, result, b.location) }
+}
+
+// beforeUpload is the gate on the extracted archive (MigratorConfig.BeforeUpload).
+// A gate again ends the first, whose upload hasn't run: it stored nothing,
+// so its reservation is released, not left.
+func (b *migrateBudget) beforeUpload(ctx context.Context, extractedBytes, objects int64, members pipeline.ArchiveMembers) error {
+	load := budgetLoad{sizeGB: float64(extractedBytes) / (1024 * 1024 * 1024), objects: objects, members: members}
+	b.end()
+	var err error
+	b.hold, err = enforceBudgetCaps(ctx, b.warn, b.mgr, b.projectID, b.storageClass, b.region, load)
+	return err
+}
+
+// end ends b's reservation (endBudgetHold), as migrate returns.
+func (b *migrateBudget) end() { endBudgetHold(b.warn, b.hold) }

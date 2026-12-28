@@ -62,6 +62,15 @@ type MigratorConfig struct {
 	// (#1970), at the frame size the upload cuts.
 	BeforeUpload func(ctx context.Context, extractedBytes, objects int64, members pipeline.ArchiveMembers) error
 
+	// UploadStarting, if set, is called with the upload's ID once its
+	// pipeline is made, just before it runs, and UploadRan with the run's
+	// result (nil when it returned none) as soon as it returns, before
+	// Migrate goes on. The CLI's budget gate names its reservation for the
+	// upload with the first, and learns from the second whether S3 holds
+	// anything the upload stored (#2880 review).
+	UploadStarting func(uploadID string)
+	UploadRan      func(result *pipeline.Result)
+
 	// Pricer prices EstimateMigration's costs (#1443). nil is the fallback
 	// table at list prices. The CLI's is a costs.Calculator: live from the
 	// Price List where it can be, else the table, saying so, and net of the
@@ -584,12 +593,19 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		"shards", req.ShardCount)
 
 	// Create and run pipeline
-	pipe, err := pipeline.NewPipeline(m.pipelineConfig(req, dest, sourcePath))
+	cfg := m.pipelineConfig(req, dest, sourcePath)
+	pipe, err := pipeline.NewPipeline(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create pipeline: %w", err)
 	}
 
+	if m.config != nil && m.config.UploadStarting != nil {
+		m.config.UploadStarting(cfg.UploadID) // #2880 review
+	}
 	result, err := pipe.Run(ctx, sourcePath)
+	if m.config != nil && m.config.UploadRan != nil {
+		m.config.UploadRan(result) // #2880 review
+	}
 	if stopped := interruptedUpload(ctx, result, err); stopped != nil {
 		return nil, stopped // #2314
 	}

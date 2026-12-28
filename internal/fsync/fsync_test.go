@@ -91,3 +91,22 @@ func TestOps_SyncFileTakesAnUnsupportedAnswerAsSynced(t *testing.T) {
 		}
 	}
 }
+
+// TestOps_SyncFileStrictTakesNoAnswerAsSynced pins the strict file sync of
+// the files v0.55.0 synced (#2959): unlike SyncFile, it returns every error,
+// a filesystem's that can't sync too.
+func TestOps_SyncFileStrictTakesNoAnswerAsSynced(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "x.tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	for _, want := range []error{syscall.EINVAL, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS, syscall.EIO} {
+		if got := (Ops{File: func(*os.File) error { return want }}).SyncFileStrict(f); !errors.Is(got, want) {
+			t.Errorf("SyncFileStrict answered %v = %v, want it", want, got)
+		}
+	}
+	if err := (Ops{}).SyncFileStrict(f); err != nil {
+		t.Errorf("SyncFileStrict of a regular file = %v", err)
+	}
+}
