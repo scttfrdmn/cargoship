@@ -20,7 +20,11 @@ cargoship benchmark --size 1GB --format json
 ## Options
 
 - `--size` — size of generated test data, e.g. `1MB`, `10MB`, `1GB` (default
-  `10MB`). Ignored when `--file` is set.
+  `10MB`): a number and a unit (`B`, `KB`, `MB`, `GB` or `TB`, in powers of
+  1024), from one byte to `1TB`. The data is held in memory. Since v0.56.0 a
+  size that isn't a finite number (`infMB`, `nanGB`) or is over `1TB` is a usage
+  error, exit 2 ([#2948](https://github.com/scttfrdmn/cargoship/issues/2948)).
+  Ignored when `--file` is set.
 - `--data-type` — shape of generated data: `text`, `binary`, `mixed` (default), or
   `random`. Text is highly compressible; random is not, which brackets the range
   you'll see in practice.
