@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -69,6 +71,10 @@ type syncRunParams struct {
 	dryRun          bool
 	projectID       string        // #629: cost/cap attribution key (ghostship: the writer id)
 	costMgr         *cost.Manager // #629: pre-write cap gate, and the record of each cycle; nil = neither
+	// hold is the cycle's budget reservation, which runOneSync sets once
+	// its gate makes it, for the cycle's records to mark counted (#2880
+	// review); nil for none.
+	hold *cost.BudgetHold
 	// ignoreBudget is --ignore-budget (#2171): costMgr records each cycle,
 	// but doesn't gate it, as `sync --ignore-budget` records but checks
 	// nothing.
@@ -383,15 +389,17 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			storageClass: p.storageClass, region: p.region, location: cost.UploadLocation(p.bucket, p.prefix)})
 		builtOnNote = noteText(note.String())
 	}
-	if builtOnNote != "" {
-		// #1951 review: a failed cycle returns no result to carry the note on,
-		// and the agent logs only its error, so the error carries it.
-		defer func() {
-			if rerr != nil {
-				rerr = withNote(rerr, builtOnNote)
-			}
-		}()
-	}
+	// #1951 review: a failed cycle returns no result to carry the note on,
+	// and the agent logs only its error, so the error carries it. #2880
+	// review, round 5: whatever it holds as the cycle returns, so the gate's
+	// note, and what naming and marking the cycle's budget hold said, added
+	// below, reach a failure too, as one that returns a result with its
+	// Errors does; they were registered only when the note was set here.
+	defer func() {
+		if rerr != nil {
+			rerr = withNote(rerr, builtOnNote)
+		}
+	}()
 
 	// #2206: the watch path was checked before the S3 round trips above.
 	// #2273: the scan reads the directory root holds, not the path.
@@ -726,6 +734,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// not of its changes', so a busy share with a small delta stays amber.
 	pc.SourceFiles = int64(len(localFiles))
 
+	// #2880: the gate's reservation of what it lets through, if it made one.
+	var budgetHold *cost.BudgetHold
 	// #629: pre-write cap gate — refuse a cycle that would exceed this writer's
 	// configured volume quota / cost budget, before any bytes move. #1294: the
 	// changed files are one object each when the pipeline stores them directly.
@@ -739,16 +749,35 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			objects: gateObjects(ctx, pc, p.sourcePath, len(includeFiles))}
 		load.small = smallFiles(load.objects, delta.GetChangedFiles())                      // #2198
 		load.members = gateMembers(load.objects, pc, p.sourcePath, delta.GetChangedFiles()) // #1970
+		load.series = cycleSeries(p)                                                        // #2880 review
 		// #1987 review: a load the gate couldn't price is the cycle's
 		// CostNote, for the agent to log, or its refusal's.
 		var gateNote strings.Builder
-		gateErr := enforceBudgetCaps(ctx, &gateNote, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load)
+		hold, gateErr := enforceBudgetCaps(ctx, &gateNote, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load)
 		if gateErr != nil {
 			// #2483 review, nit 3: a refused full version says why the
 			// cycle needed one, as the heartbeat of a stored one does.
 			return nil, withNote(gateErr, joinWarnings(noteText(gateNote.String()), prev.fullCause()))
 		}
 		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
+		// #2880: ended as the cycle returns: released after its record, or
+		// left for a resume (endBudgetHold). What that says is its failure's,
+		// or, for a cycle that succeeded, its CostNote. #2880 review, round
+		// 5: a failure, with a result or without, is all the agent logs of
+		// a failed cycle (recordCycleFailure), so it went unseen in the
+		// CostNote of a cycle whose pipeline returned its failure in Errors.
+		budgetHold, p.hold = hold, hold
+		defer func() {
+			var note strings.Builder
+			endBudgetHold(&note, hold)
+			switch n := noteText(note.String()); {
+			case n == "":
+			case rerr != nil:
+				rerr = withNote(rerr, n)
+			case rres != nil:
+				rres.CostNote = joinWarnings(rres.CostNote, n)
+			}
+		}()
 	}
 
 	// #2206: the pipeline scans sourcePath again. #2273: through root.
@@ -771,7 +800,17 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	dropSnapshot := saveParentSnapshot(&snapNote, pc.UploadID, parent, resume.CycleGhostship)
 	saveNote := noteText(snapNote.String())
 	snapNote.Reset()
+	// #2880 review: the reservation names the upload, so a resume replaces
+	// it; once the run stored data, it stays until the cycle's record
+	// counts it. The writer's later cycles of this watch path keep it
+	// counted (round 3): what it stored stays in S3, an upload of its own.
+	var writingNote strings.Builder
+	nameBudgetHold(&writingNote, budgetHold, pc.UploadID)
+	builtOnNote = joinWarnings(builtOnNote, noteText(writingNote.String()))
 	result, runErr := pipe.Run(ctx, p.sourcePath)
+	writingNote.Reset()
+	ranBudgetHold(&writingNote, budgetHold, result, cost.UploadLocation(p.bucket, p.prefix)) // #2880 review: by what the run stored
+	builtOnNote = joinWarnings(builtOnNote, noteText(writingNote.String()))
 	// #1965 review I1: a cycle that completed left nothing to resume, even
 	// when it could neither delete its state nor mark it completed (#1438),
 	// as when Windows AV holds the file, or it is immutable.
@@ -831,6 +870,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			Location: cost.UploadLocation(p.bucket, p.prefix)}}
 		if err := p.costMgr.RecordCompletedUploadByClass(ctx, result.UploadID, usage, p.region, result.UploadID, p.projectID, nil); err != nil {
 			res.CostNote = joinWarnings(res.CostNote, err.Error())
+			// #2880 review, round 3: a completed cycle no record counts.
+			var note strings.Builder
+			unrecordedBudgetHold(&note, p.hold, cost.UploadLocation(p.bucket, p.prefix))
+			res.CostNote = joinWarnings(res.CostNote, noteText(note.String()))
+		} else {
+			p.hold.Recorded() // #2880 review: the reservation may go
 		}
 	}
 
@@ -1944,6 +1989,16 @@ func (e *cycleInterruptedError) Unwrap() []error { return []error{e.cause, conte
 // refusedShown is how many of a refused cycle's objects its failure names.
 const refusedShown = 20
 
+// cycleSeries is the series a ghostship cycle's budget reservation is of
+// (budgetLoad.series, #2880 review): this writer's cycles of this watch path
+// into this destination, each of which uploads again the change set a
+// failed one stored, since no version records it. It is a digest, so the
+// shared store names no path.
+func cycleSeries(p syncRunParams) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{"ghostship", p.writerID, p.bucket, p.prefix, p.sourcePath}, "\x00")))
+	return "ghostship:" + hex.EncodeToString(sum[:12])
+}
+
 // refusedCycleVersion is refusedVersion for a ghostship cycle (#2039). A
 // fleet writer's role is delete-free by design (fleet.WriterIAMPolicy), so
 // the DeleteObjects refusedVersion sends was refused: what the cycle stored
@@ -1962,11 +2017,15 @@ const refusedShown = 20
 // version the cycle builds on, a resume couldn't see that version change,
 // completed the upload on it as it is now, and recorded it whole, beside what
 // this records.
+//
+// #2880 review, round 4: the cycle's budget hold is marked refused
+// (BudgetHold.Refused), as any refused run's is.
 func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, errs []error) error {
 	changed := refusedChange(errs)
 	if changed == nil {
 		return nil
 	}
+	p.hold.Refused(cost.UploadLocation(p.bucket, p.prefix))
 	if uploadID == "" {
 		return fmt.Errorf("sync failed: %w", changed)
 	}
@@ -1978,6 +2037,7 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 			changed, root, err, markRefused(uploadID, changed, false))
 	}
 	if len(left) == 0 {
+		p.hold.Cleared() // #2880 review: nothing it stored is left
 		return fmt.Errorf("sync failed: %w%s", changed, markRefused(uploadID, changed, false))
 	}
 	counts, counted := "", false
@@ -1988,6 +2048,8 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 			nil); rerr != nil {
 			counts = fmt.Sprintf(", and the budget doesn't count %s: cost tracking failed: %v", pronoun(len(left)), rerr)
 			counted = false
+		} else {
+			p.hold.RecordedListed() // #2880 review: what is left is counted, so the reservation may go (round 8: unless a write may land after)
 		}
 	}
 	return fmt.Errorf("sync failed: %w. %s%s", changed, heldLeft(p.bucket, root, "this cycle", left, counts),
@@ -2054,6 +2116,7 @@ func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 			refused, root, err, kept, markRefused(uploadID, changed, false))
 	}
 	if len(left) == 0 {
+		nothingLeft(record) // #2880 review: nothing it stored is left
 		return fmt.Errorf("%w. Nothing was deleted. %s%s", refused, kept, markRefused(uploadID, changed, false))
 	}
 	counts, counted := "", false

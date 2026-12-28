@@ -151,8 +151,13 @@ final or partial, names the file), or a multipart upload. Another
 upload may be stored there, as one whose prefix is inside this upload's
 root is, and a release before v0.56.0 deleted it with this one, its
 manifest too (https://github.com/scttfrdmn/cargoship/issues/2877). The
-refusal names each such root, the first 10; cargoship list shows whether
-an upload is stored there. A direct upload of a tree that holds such a file
+refusal names each such root, the first 10, with the commands that check
+what it holds. cargoship list reads only a final manifest, so a root it
+can't read may still hold an upload that is still running, or was
+interrupted; aws s3 ls --recursive lists the objects there and when each
+was written, but no multipart upload that hasn't completed, which aws s3api
+list-multipart-uploads lists. If anything is recent, wait before
+--allow-nested-uploads, and check again. A direct upload of a tree that holds such a file
 itself, as a web site's uploads/x/manifest.json, is refused too: the
 refusal names each such file its manifest names, and says how to tell
 whether this upload wrote it (aws s3api head-object, or CloudTrail). So is

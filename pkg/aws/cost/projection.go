@@ -123,12 +123,96 @@ type Projection struct {
 	NewCommitted pricelist.Amount
 	// NewOneTime is the new upload's requests.
 	NewOneTime pricelist.Amount
+	// Reserved is what the uploads other gates let through and their
+	// records don't count yet are projected at, storage and requests, each
+	// at its dearest class in the window (#2880): the budget gate's live
+	// reservations in the projection's scope. Zero but for the gate's
+	// projection.
+	Reserved pricelist.Amount
+	// ReservedUploads is how many uploads Reserved is of.
+	ReservedUploads int
+	// ReservedHigh is how many of them are counted high: a reservation of
+	// a storage class this build doesn't price, or without its prices.
+	ReservedHigh int
+	// ReservedLeft is, of them, those whose runs left them, or stopped
+	// renewing them (GateReservation.Stopped, round 15): each stored data
+	// that no record counts yet (#2880 review).
+	ReservedLeft []GateReservation
 }
 
-// Total is the projected window total: Accrued, Existing, New and
+// GateReservation is a reservation the budget gate counts (#2880): one an
+// upload in flight holds, or, once Left is set, one whose run ended having
+// stored data that no record counts (#2880 review): it was stopped, it
+// failed, or its record did. A left one lasts until a resume of its upload,
+// or the next run of its series, replaces it, `budget release` removes it,
+// or it expires. So does one whose run stopped renewing it with such data
+// stored (Stopped, round 15), until Keep.
+type GateReservation struct {
+	// UploadID is the upload's, "" when its run didn't name it, and ID
+	// the reservation's own.
+	UploadID string `json:"upload_id,omitempty"`
+	ID       string `json:"id,omitempty"`
+	// Project is the project it was checked against ("" for none), and
+	// Host the host whose gate made it.
+	Project string `json:"project,omitempty"`
+	Host    string `json:"host,omitempty"`
+	// Made is when its gate made it, Left when its run left it (zero
+	// while its run holds it), and Expires when it expires unless renewed.
+	Made    time.Time `json:"made,omitzero"`
+	Left    time.Time `json:"left,omitzero"`
+	Expires time.Time `json:"expires,omitzero"`
+	// Keep is how long it is kept, and counted, past Expires, for data its
+	// run stored that no record counts, should the run stop renewing it
+	// (#2880 review, round 15): LeftReservationTTL after its last write.
+	// Zero for one that holds no such data.
+	Keep time.Time `json:"keep,omitzero"`
+	// Stopped is set when its run holds it, not having left it, but
+	// stopped renewing it: it expired, and is kept, and counted, until
+	// Keep, as a left one is. Its run died, or can't reach the budget
+	// store; a resume of its upload replaces it, and `budget release`
+	// removes it.
+	Stopped bool `json:"stopped,omitempty"`
+	// Series is set when it is one of a series of runs, a ghostship
+	// writer's cycles of one watch path (#2880 review): one a failed cycle
+	// left holds for objects still in S3, which the writer's later cycles
+	// keep counted.
+	Series bool `json:"series,omitempty"`
+	// Completed is when its run completed with no record counting it (its
+	// record failed), zero for none; Location is where its upload is
+	// stored, "" when its run didn't say (#2880 review, round 3).
+	Completed time.Time `json:"completed,omitzero"`
+	Location  string    `json:"location,omitempty"`
+	// NoResume is set when its upload can't be resumed: its source is gone,
+	// or a check refused its version, when Refused is set too (#2880
+	// review, round 4).
+	NoResume bool `json:"no_resume,omitempty"`
+	Refused  bool `json:"refused,omitempty"`
+	// StateRemoved is set, with NoResume, when its run failed and its
+	// failure's cleanup removed the upload's local resume state (#2880
+	// review, round 6).
+	StateRemoved bool `json:"state_removed,omitempty"`
+	// Unreadable says why it can't be counted at all, "" for one that can:
+	// while it is counted, every gate refuses (Manager.GateReservations).
+	Unreadable string `json:"unreadable,omitempty"`
+}
+
+// CountedUntil is when the budget gate stops counting r, should it not be
+// written again: when it expires, or, while it is kept for the stored data
+// it holds, when it no longer is (Keep, #2880 review, round 15), whichever
+// is later.
+func (r GateReservation) CountedUntil() time.Time { return latest(r.Expires, r.Keep) }
+
+// gateReservationOf is r as GateReservation shows it.
+func gateReservationOf(r budgetReservation) GateReservation {
+	return GateReservation{UploadID: r.UploadID, ID: r.ID, Project: r.Project, Host: r.Host, Made: r.Made, Left: r.Left,
+		Expires: r.Expires, Keep: r.Keep, Stopped: r.stopped, Series: r.Series != "", Completed: r.Completed, Location: r.Location,
+		NoResume: r.NoResume || r.StateRemoved, Refused: r.Refused, StateRemoved: r.StateRemoved}
+}
+
+// Total is the projected window total: Accrued, Existing, Reserved, New and
 // NewOneTime. The committed sub-terms are in Existing and New already.
 func (p Projection) Total() pricelist.Amount {
-	return p.WithoutUpload().Plus(p.New).Plus(p.NewOneTime)
+	return p.WithoutUpload().Plus(p.Reserved).Plus(p.New).Plus(p.NewOneTime)
 }
 
 // WithoutUpload is what the window comes to with no upload: Accrued and

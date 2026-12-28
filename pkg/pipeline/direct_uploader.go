@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -263,6 +264,12 @@ type DirectUploaderStage struct {
 	// upload's cleanup can delete them (#1338).
 	sentMu sync.Mutex
 	sent   []string
+	// stored is the keys of sent that S3 answered as stored (#2880 review,
+	// round 6). sentMu guards it.
+	stored map[string]bool
+	// answers is how S3 answered the PUTs of each key of sent (#2880
+	// review, round 7). sentMu guards it.
+	answers map[string]*writeAnswers
 
 	// Atomic counters
 	jobsProcessed  atomic.Int64
@@ -543,6 +550,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 	// #1338: noted before the PUT, so cleanup also deletes an object S3 stored
 	// for a PUT this run then counted as failed.
 	s.noteSent(s3Key)
+	answers := s.answersOf(s3Key) // #2880 review, round 7
 
 	// Upload with retries
 	var lastErr error
@@ -558,7 +566,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 			}
 		}
 
-		sent, stored, err := s.putFile(ctx, f, file, s3Key, class)
+		sent, stored, err := s.putFile(withWriteAnswers(ctx, answers), f, file, s3Key, class)
 		if stored != nil {
 			left = stored
 		}
@@ -566,6 +574,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 			lastErr = err
 			continue
 		}
+		s.noteStored(s3Key)
 
 		// Record what was sent in the manifest: the key, the checksum of the
 		// bytes sent (when enabled), and their size and modification time (#1015).
@@ -689,7 +698,11 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		input.ServerSideEncryption = types.ServerSideEncryptionAwsKms
 		input.SSEKMSKeyId = aws.String(s.config.SSEKMSKeyID)
 	}
-	out, putErr := s.config.S3Client.PutObject(ctx, input)
+	// #2880 review, round 7: each attempt reports how S3 answered it, to
+	// the writeAnswers on ctx. Round 8: a putFile that failed before this
+	// sent nothing.
+	writeAnswersOf(ctx).call()
+	out, putErr := s.config.S3Client.PutObject(ctx, input, recordWriteAnswers)
 	// #1766: a refused PUT stored nothing; any other may have stored the
 	// bytes it sent.
 	var left *skippedObject
@@ -935,6 +948,51 @@ func (s *DirectUploaderStage) SentKeys() []string {
 	s.sentMu.Lock()
 	defer s.sentMu.Unlock()
 	return append([]string(nil), s.sent...)
+}
+
+// noteStored records that S3 answered a PUT of key, which noteSent noted,
+// as stored (#2880 review, round 6).
+func (s *DirectUploaderStage) noteStored(key string) {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	if s.stored == nil {
+		s.stored = map[string]bool{}
+	}
+	s.stored[key] = true
+}
+
+// unconfirmed reports whether this run sent a PUT for a file that S3 never
+// answered as stored (#2880 review, round 6): one that failed, or whose
+// response was lost, which S3 may store after a failed run's cleanup listed
+// and deleted the key (#1628). Not one of which S3 holds nothing the run
+// sent (writeAnswers.storesNothing): S3 refused each attempt of each write
+// of it, with an error answer (round 7), or none went out (round 8). And
+// one answered as stored after an attempt of it whose answer was lost
+// (writeAnswers.lostAny, round 8), which S3 may store after the listing
+// and delete too.
+func (s *DirectUploaderStage) unconfirmed() bool {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	return slices.ContainsFunc(s.sent, func(k string) bool {
+		a := s.answers[k]
+		return !a.storesNothing() && (!s.stored[k] || a.lostAny())
+	})
+}
+
+// answersOf is how S3 answered the PUTs of key, which noteSent noted, made
+// at once (#2880 review, round 7).
+func (s *DirectUploaderStage) answersOf(key string) *writeAnswers {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	if s.answers == nil {
+		s.answers = map[string]*writeAnswers{}
+	}
+	a := s.answers[key]
+	if a == nil {
+		a = &writeAnswers{}
+		s.answers[key] = a
+	}
+	return a
 }
 
 // GetUploadedBytes returns total bytes uploaded

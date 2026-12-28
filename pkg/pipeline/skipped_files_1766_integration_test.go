@@ -289,6 +289,13 @@ func TestUpload_LeavesOutFilesThatChangeOrVanishAndRecordsTheRest(t *testing.T) 
 
 			result := upload1766(t, client, bucket, region, prefix, src, set, visited, read)
 			require.True(t, result.Success, "a run that leaves files out stores the rest: %v", result.Errors)
+			// #2880 review, round 7: a chunk of only files left out stored
+			// nothing, and is no PUT left unanswered. A torn file's PUT S3
+			// stored is one the run doesn't count as stored, so it is, erring
+			// high.
+			if !tc.answered {
+				assert.False(t, result.SentUnanswered, "each PUT the run sent was answered")
+			}
 			wantLeft := map[string]SkipReason{}
 			if tc.tree.torn != "" {
 				wantLeft[tc.tree.torn] = SkipChanged

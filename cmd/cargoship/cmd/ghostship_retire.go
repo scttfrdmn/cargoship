@@ -176,7 +176,9 @@ func (u *unfinishedUploads) save() error {
 	}
 	tmp := f.Name()
 	_, werr := f.Write(data)
-	if serr := u.fsync.SyncFile(f); werr == nil {
+	// Strict, as v0.55.0 synced it: a filesystem that can't sync the list
+	// fails the save (#2959).
+	if serr := u.fsync.SyncFileStrict(f); werr == nil {
 		werr = serr
 	}
 	if cerr := f.Close(); werr == nil {

@@ -519,8 +519,8 @@ func (s *s3AccrualStore) getObject(key string) accrualObject {
 
 // saveAccrual writes each object of l that changed since the read tok came
 // from, meta.json first, each with a conditional PUT: If-Match its ETag at
-// that read, or If-None-Match for one the read found absent. A 412 is
-// ErrBudgetStoreConflict; objects already written stay written, which is safe, as the caller re-reads and applies the
+// that read, or If-None-Match for one the read found absent. A 412, or a 409
+// (isWriteConflict), is ErrBudgetStoreConflict; objects already written stay written, which is safe, as the caller re-reads and applies the
 // same changes again. A shard with nothing in it isn't created. The mirror is
 // then written, best effort.
 func (s *s3AccrualStore) saveAccrual(l AccrualLedger, tok Token) error {
@@ -567,7 +567,8 @@ func (s *s3AccrualStore) saveAccrual(l AccrualLedger, tok Token) error {
 }
 
 // put writes data to key if it is still at known (If-Match), or still absent
-// when known is empty (If-None-Match: *).
+// when known is empty (If-None-Match: *). A 412, or a 409 ConditionalRequestConflict
+// (isWriteConflict), is ErrBudgetStoreConflict.
 func (s *s3AccrualStore) put(key string, data []byte, known string) error {
 	in := &s3.PutObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key), Body: bytes.NewReader(data)}
 	if known == "" {
@@ -579,7 +580,7 @@ func (s *s3AccrualStore) put(key string, data []byte, known string) error {
 	switch {
 	case err == nil:
 		return nil
-	case isPreconditionFailed(err):
+	case isWriteConflict(err):
 		return fmt.Errorf("conditional put %s: %w (%w)", key, ErrBudgetStoreConflict, err)
 	case isAccessDenied(err):
 		return s.accessError(key, "s3:PutObject", err)
@@ -588,10 +589,13 @@ func (s *s3AccrualStore) put(key string, data []byte, known string) error {
 }
 
 // accessError is errAccrualAccessDenied for action on key, with the policy
-// the store needs.
+// the store needs. It names s3:ListBucket too (#2880 review, round 6): S3
+// answers the read of an object that doesn't exist, as a shard with no
+// project in it, or the budget gate's reservations before the first gate,
+// with 403 to credentials whose s3:ListBucket doesn't cover it.
 func (s *s3AccrualStore) accessError(key, action string, err error) error {
-	return fmt.Errorf("%w: %s on s3://%s/%s was refused: %v. Since v0.52.0 cargoship keeps an accrual ledger under %saccrual/, beside global.json and projects/, and every machine that shares the store needs s3:GetObject and s3:PutObject on arn:aws:s3:::%s/%saccrual/* (see \"The accrual ledger\" in the budgets guide)",
-		errAccrualAccessDenied, action, s.bucket, key, err, s.prefix, s.bucket, s.prefix)
+	return fmt.Errorf("%w: %s on s3://%s/%s was refused: %v. Since v0.52.0 cargoship keeps an accrual ledger under %saccrual/, beside global.json and projects/, and every machine that shares the store needs s3:GetObject and s3:PutObject on arn:aws:s3:::%s/%saccrual/*, and s3:ListBucket on arn:aws:s3:::%s with no condition that leaves %saccrual/ out: S3 answers the read of one of these objects that doesn't exist yet with 403, not 404, to credentials without it (see \"The accrual ledger\" in the budgets guide)",
+		errAccrualAccessDenied, action, s.bucket, key, err, s.prefix, s.bucket, s.prefix, s.bucket, s.prefix)
 }
 
 // isAccessDenied reports whether err is S3 refusing the credentials access:
