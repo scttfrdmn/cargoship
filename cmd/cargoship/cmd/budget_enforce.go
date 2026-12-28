@@ -425,7 +425,9 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 	if !left {
 		return
 	}
-	until := hold.Expires().UTC().Format("2006-01-02 15:04 UTC")
+	// #2880 review, round 15: as long as other gates count it, which, for
+	// one holding stored data whose leave failed, is past its expiry.
+	until := hold.CountedUntil().UTC().Format("2006-01-02 15:04 UTC")
 	id := hold.UploadID()
 	switch {
 	case id == "":

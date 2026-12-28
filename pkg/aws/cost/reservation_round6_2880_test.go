@@ -40,17 +40,23 @@ func TestBudgetHold_AFailedWriteSaysTheExpiryTheStoreHolds(t *testing.T) {
 	t.Run("a leave", func(t *testing.T) {
 		base, fail, clock, h := setUp(t)
 		held := h.Expires()
+		// Round 15: the store holds it kept for its stored data, from the
+		// write of its mark, and the leave would have moved that on.
+		kept := h.CountedUntil()
+		require.True(t, kept.Equal(clock.now().Add(LeftReservationTTL)), "kept as long as a left one is (Keep)")
+		clock.add(time.Minute)
 		fail.Store(true)
 		left, err := h.End()
 		fail.Store(false)
 		assert.True(t, left)
 		require.Error(t, err)
 		assert.True(t, h.Expires().Equal(held), "the store still holds it held: %s, not %s", h.Expires(), held)
-		assert.Contains(t, err.Error(), "it expires by "+held.UTC().Format(time.RFC3339))
+		assert.True(t, h.CountedUntil().Equal(kept), "and kept as its mark's write left it")
+		assert.Contains(t, err.Error(), "other gates count it until "+kept.UTC().Format(time.RFC3339))
 		assert.NotContains(t, err.Error(), clock.now().Add(LeftReservationTTL).UTC().Format(time.RFC3339))
 		rs := storedReservations(t, base)
 		require.Len(t, rs, 1)
-		assert.True(t, rs[0].Left.IsZero() && rs[0].Expires.Equal(held), "as the store says")
+		assert.True(t, rs[0].Left.IsZero() && rs[0].Expires.Equal(held) && rs[0].Keep.Equal(kept), "as the store says")
 	})
 	t.Run("a leave that is written", func(t *testing.T) {
 		_, _, clock, h := setUp(t)

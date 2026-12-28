@@ -134,8 +134,9 @@ type Projection struct {
 	// ReservedHigh is how many of them are counted high: a reservation of
 	// a storage class this build doesn't price, or without its prices.
 	ReservedHigh int
-	// ReservedLeft is, of them, those whose runs left them: each stored
-	// data that no record counts yet (#2880 review).
+	// ReservedLeft is, of them, those whose runs left them, or stopped
+	// renewing them (GateReservation.Stopped, round 15): each stored data
+	// that no record counts yet (#2880 review).
 	ReservedLeft []GateReservation
 }
 
@@ -144,7 +145,8 @@ type Projection struct {
 // stored data that no record counts (#2880 review): it was stopped, it
 // failed, or its record did. A left one lasts until a resume of its upload,
 // or the next run of its series, replaces it, `budget release` removes it,
-// or it expires.
+// or it expires. So does one whose run stopped renewing it with such data
+// stored (Stopped, round 15), until Keep.
 type GateReservation struct {
 	// UploadID is the upload's, "" when its run didn't name it, and ID
 	// the reservation's own.
@@ -159,6 +161,17 @@ type GateReservation struct {
 	Made    time.Time `json:"made,omitzero"`
 	Left    time.Time `json:"left,omitzero"`
 	Expires time.Time `json:"expires,omitzero"`
+	// Keep is how long it is kept, and counted, past Expires, for data its
+	// run stored that no record counts, should the run stop renewing it
+	// (#2880 review, round 15): LeftReservationTTL after its last write.
+	// Zero for one that holds no such data.
+	Keep time.Time `json:"keep,omitzero"`
+	// Stopped is set when its run holds it, not having left it, but
+	// stopped renewing it: it expired, and is kept, and counted, until
+	// Keep, as a left one is. Its run died, or can't reach the budget
+	// store; a resume of its upload replaces it, and `budget release`
+	// removes it.
+	Stopped bool `json:"stopped,omitempty"`
 	// Series is set when it is one of a series of runs, a ghostship
 	// writer's cycles of one watch path (#2880 review): one a failed cycle
 	// left holds for objects still in S3, which the writer's later cycles
@@ -179,14 +192,20 @@ type GateReservation struct {
 	// review, round 6).
 	StateRemoved bool `json:"state_removed,omitempty"`
 	// Unreadable says why it can't be counted at all, "" for one that can:
-	// while it is live, every gate refuses (Manager.GateReservations).
+	// while it is counted, every gate refuses (Manager.GateReservations).
 	Unreadable string `json:"unreadable,omitempty"`
 }
+
+// CountedUntil is when the budget gate stops counting r, should it not be
+// written again: when it expires, or, while it is kept for the stored data
+// it holds, when it no longer is (Keep, #2880 review, round 15), whichever
+// is later.
+func (r GateReservation) CountedUntil() time.Time { return latest(r.Expires, r.Keep) }
 
 // gateReservationOf is r as GateReservation shows it.
 func gateReservationOf(r budgetReservation) GateReservation {
 	return GateReservation{UploadID: r.UploadID, ID: r.ID, Project: r.Project, Host: r.Host, Made: r.Made, Left: r.Left,
-		Expires: r.Expires, Series: r.Series != "", Completed: r.Completed, Location: r.Location,
+		Expires: r.Expires, Keep: r.Keep, Stopped: r.stopped, Series: r.Series != "", Completed: r.Completed, Location: r.Location,
 		NoResume: r.NoResume || r.StateRemoved, Refused: r.Refused, StateRemoved: r.StateRemoved}
 }
 

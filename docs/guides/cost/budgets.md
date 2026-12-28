@@ -558,11 +558,20 @@ what it stored, or its reservation expires.
 - **It expires.** A reservation lasts 15 minutes, and the upload renews it
   every 5 minutes while it runs, so a long upload keeps it. One whose
   process ended without ending it, such as one killed with `SIGKILL`, stops
-  being counted once it expires. A renewal that fails is logged as a
-  warning, with the expiry the store still holds; the reservation then
-  lapses, and a later renewal puts it back. A run that can't write the
-  7-day reservation it leaves says so, with the time its last renewal
-  holds it until, at most 15 minutes on.
+  being counted once it expires, unless it holds data stored that no
+  record counts: a resume's, which counts what the upload's earlier runs
+  stored, one that replaced a left reservation and took in its data, or
+  one whose run marked it as holding stored data. That one is kept, and
+  counted, for 7 days from its last renewal, as long as a left one is, so
+  a run that dies doesn't drop what an earlier run stored.
+  `budget status` and the refusals say its run stopped renewing it, with
+  the same ways on as a left one's, and `budget release ID` removes it. A
+  renewal that fails is logged as a warning, with the expiry the store
+  still holds and how long it is counted; the reservation then lapses, or
+  is kept, and a later renewal puts it back. A run that can't write the
+  7-day reservation it leaves says so, with the time the store counts it
+  until: at most 15 minutes on, or, once the store has it marked as
+  holding stored data, 7 days from its last write.
 - **A resume doesn't count itself.** A run's reservation names its upload
   once the upload has an id, and a resume's (`resume`, `upload --resume`,
   `create upload --resume`) names the upload it resumes. So a resume of an
@@ -571,9 +580,11 @@ what it stored, or its reservation expires.
   the same upload on another host does, is counted until it expires: that
   run may be storing still. So a resume within 15 minutes of a run that
   died (`SIGKILL`, a crash) counts both until the dead run's expires,
-  which errs high, and only until then. A `migrate`'s
-  reservation names the upload the migrator stores its cargo under, so a
-  `cargoship resume` of it from the files `--keep-temp` kept replaces it,
+  which errs high, and only until then: once it has, the resume's next
+  renewal replaces it, within 5 minutes, and counts what it held. A
+  resume after that replaces it at its gate, as it does a left one. A
+  `migrate`'s reservation names the upload the migrator stores its cargo
+  under, so a `cargoship resume` of it from the files `--keep-temp` kept replaces it,
   and a gate the migrator runs again releases the one before it unless
   that one stored data. `create upload`
   with several source directories reserves each directory's upload on its
@@ -591,10 +602,12 @@ what it stored, or its reservation expires.
   other: the one that writes second checks again with the first's counted.
   A newer cargoship's file is refused, as a newer ledger is.
 - **Each reservation is judged on its own.** An expired one isn't counted,
-  whatever it holds, and the next write drops it. One that a later release
+  whatever it holds, and the next write drops it, unless it is kept for
+  data stored that no record counts, as above, until that has passed too:
+  the gate that drops it then says so. One that a later release
   wrote in a storage class this cargoship doesn't price is counted high, at
   the highest storage price and the longest minimum storage duration it
-  knows, and the gate says so. Only a reservation that hasn't expired and
+  knows, and the gate says so. Only a reservation that is still counted and
   can't be counted at all (a negative size, a price that isn't a number)
   refuses, as `corrupt`, naming it; `cargoship budget release ID`, with
   the reservation's own ID, which the refusal names, removes it, and
@@ -607,14 +620,19 @@ what it stored, or its reservation expires.
   are resumed.
 - **`budget status` lists them.** A cost budget's status lists the
   reservations it counts: each upload in flight, with its host and when
-  its renewal ends, and each left one, with when it was left, when it
-  expires and the way on. `--json` gives them as `reservations`.
+  its renewal ends, each left one, with when it was left, when it
+  expires and the way on, and each one whose run stopped renewing it with
+  data stored, with when it was last renewed, until when it is counted,
+  and the way on. `--json` gives them as `reservations`, a stopped one
+  marked `"stopped": true` with its `"keep"`.
 - **`budget release` keeps a running upload's.** Given an upload's ID, it
   removes the reservations its runs left, but not one a run still holds,
   as a running resume's is, which counts what the upload stored. It says
   so on stderr, with that reservation's own ID, and exits 1 if it removed
   nothing. Giving that ID removes it all the same; other gates then leave
   the upload out until its next renewal puts it back, within 5 minutes.
+  One whose run stopped renewing it without leaving it, as a killed run
+  does, is no longer held once it expires, and the upload's ID removes it.
 - **Machines that aren't updated.** No cargoship before v0.56.0 reads or
   writes this file, so it neither drops the reservations nor refuses on
   them, and its uploads keep working. It doesn't reserve its own uploads,

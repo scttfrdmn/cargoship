@@ -364,7 +364,9 @@ An upload's ID doesn't remove a reservation of it that a run still holds, as
 a running resume's: that one counts what the upload stored, so release keeps
 it and says so, with its own ID. Giving that ID removes it all the same, and
 other gates then leave the upload out until its next renewal puts it back,
-within 5 minutes.
+within 5 minutes. One whose run stopped renewing it without leaving it, as a
+killed run does, is no longer held once it expires: it is kept 7 days for
+the data that run stored, and the upload's ID removes it.
 
 Examples:
   # Remove the reservation an interrupted upload left
@@ -761,7 +763,8 @@ func gateReservations(warn io.Writer, manager *cost.Manager, projectID string, g
 
 // printGateReservations prints the cost budget section's lines for held,
 // the budget gate's reservations it counts (#2880 review): each upload in
-// flight, and each run that stopped with data no record counts, which a
+// flight, each run that stopped with data no record counts, and each that
+// stopped renewing its reservation holding such data (round 15), which a
 // refusal names too, with the way on. Nothing for none.
 func printGateReservations(held []cost.GateReservation) {
 	if len(held) == 0 {
@@ -777,7 +780,7 @@ func printGateReservations(held []cost.GateReservation) {
 		if r.Host != "" {
 			host = " on " + termsafe.Line(r.Host)
 		}
-		until := r.Expires.UTC().Format("2006-01-02 15:04 UTC")
+		until := r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC") // round 15
 		release := cost.ReleaseCommand(cmp.Or(r.UploadID, r.ID))
 		switch {
 		case r.Unreadable != "":
@@ -791,8 +794,13 @@ func printGateReservations(held []cost.GateReservation) {
 			}
 			termsafe.Printf("    ⚠️  %s can't be counted, so every gate refuses until %s: %s; `%s` removes it\n",
 				name, until, termsafe.Line(r.Unreadable), release)
+		case r.Stopped:
+			// #2880 review, round 15: kept for the data its run stored, its
+			// run having stopped renewing it.
+			termsafe.Printf("    ⚠️  %s\n", cost.StoppedReservationText(r))
 		case r.Left.IsZero():
-			termsafe.Printf("    %s: in flight%s since %s, renewed until %s\n", name, host, r.Made.UTC().Format("2006-01-02 15:04 UTC"), until)
+			termsafe.Printf("    %s: in flight%s since %s, renewed until %s\n", name, host, r.Made.UTC().Format("2006-01-02 15:04 UTC"),
+				r.Expires.UTC().Format("2006-01-02 15:04 UTC"))
 		case r.UploadID == "":
 			termsafe.Printf("    ⚠️  %s: a run%s stopped at %s with data no record counts; held until %s; once that data is deleted "+
 				"or counted, `%s` removes it\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, release)

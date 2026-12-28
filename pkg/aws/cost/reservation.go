@@ -129,9 +129,20 @@ type budgetReservation struct {
 	// in, as the gate priced it (CheckWindowBudgets' loads).
 	Loads [][]reservedUpload `json:"loads"`
 	// Made is when it was first written, and Expires when it lapses unless
-	// renewed, both in the store's time.
+	// renewed, both in the store's time. Expires says whether its run still
+	// holds it (live); Keep, whether a writer may drop it.
 	Made    time.Time `json:"made"`
 	Expires time.Time `json:"expires"`
+	// Keep is how long it is kept, and counted, once it has expired, for
+	// the stored data no record counts that it holds (Stored), however its
+	// run stopped renewing it (#2880 review, round 15): no writer drops it,
+	// as a dead run's, until both Expires and Keep have passed. Each write
+	// of a held one that holds such data sets it LeftReservationTTL from
+	// the store's time, or later, as what it took in holds; a leave sets it
+	// to the left one's expiry. So a reservation that holds stored data
+	// lasts no shorter than a left one would, had its run left it at its
+	// last write. Zero for one that holds none.
+	Keep time.Time `json:"keep,omitzero"`
 	// Left is when its run ended having stored data no record counts
 	// (BudgetHold.End), zero while its run holds it. A left reservation
 	// isn't renewed, and expires LeftReservationTTL after Left.
@@ -181,6 +192,9 @@ type budgetReservation struct {
 	counted [][]NewUpload
 	// high is set when a load of it is counted high (countable).
 	high bool
+	// stopped is set when, as judged, its run holds it but stopped
+	// renewing it, and it is kept for the stored data it holds (stoppedAt).
+	stopped bool
 }
 
 // MarshalJSON writes r as it was read, when it was, so a field a later
@@ -370,8 +384,48 @@ func longestMinimumClass() config.StorageClass {
 	return best
 }
 
-// live reports whether r still holds at now, the store's time.
+// live reports whether r's run still holds it at now, the store's time: it
+// was renewed, or left, within its expiry.
 func (r budgetReservation) live(now time.Time) bool { return now.Before(r.Expires) }
+
+// until is when r stops being counted unless it is written again: when it
+// expires, or, for one that holds stored data, when it is no longer kept
+// (Keep), whichever is later.
+func (r budgetReservation) until() time.Time { return latest(r.Expires, r.Keep) }
+
+// kept reports whether r is still counted at now, the store's time: live,
+// or kept for the stored data it holds (#2880 review, round 15). A writer
+// drops only one that isn't.
+func (r budgetReservation) kept(now time.Time) bool { return now.Before(r.until()) }
+
+// stoppedAt reports whether, at now, r's run holds it, not having left it,
+// but stopped renewing it, and it is kept for the stored data it holds: its
+// run died, or can't reach the store. It is counted, and replaced, as a
+// left one is (#2880 review, round 15).
+func (r budgetReservation) stoppedAt(now time.Time) bool {
+	return r.Left.IsZero() && !r.live(now) && r.kept(now)
+}
+
+// keptUntil is how long what r holds stays counted, its run having
+// stopped: a left one's until, a held one's Keep; zero for a held one that
+// holds no stored data. A reservation that takes r in keeps it as long
+// (inheriting).
+func (r budgetReservation) keptUntil() time.Time {
+	if !r.Left.IsZero() {
+		return r.until()
+	}
+	return r.Keep
+}
+
+// keptFor is r, written at now holding stored data no record counts,
+// kept for it LeftReservationTTL from now, or as long as it already was.
+// One that holds none is r.
+func (r budgetReservation) keptFor(now time.Time) budgetReservation {
+	if !r.Stored.IsZero() {
+		r.Keep = latest(r.Keep, now.Add(LeftReservationTTL))
+	}
+	return r
+}
 
 // validate reports why r can't be counted, its loads aside (countable): no
 // id or holder, or an expiry not after it was made, or before it was left.
@@ -392,11 +446,14 @@ func (r budgetReservation) validate() error {
 // judgeReservations is, of rs at now, the store's time, those the gate
 // counts, each with its loads as the gate counts them (judged), and the
 // notes the gate gives of them: a left reservation that expired, which
-// counts no longer; one with no expiry that can be read, which is left out
-// too; and a reservation counted high. Each is judged on its own: an
-// expired one is left out, whatever it holds, and so is dropped by the
-// write that follows. A live one that can't be counted at all is an error
-// naming it, with the command that removes it.
+// counts no longer, and so of a held one that was kept for its stored data
+// (Keep); one with no expiry that can be read, which is left out too; and
+// a reservation counted high. Each is judged on its own: one neither live
+// nor kept is left out, whatever it holds, and so is dropped by the write
+// that follows. One whose run stopped renewing it, which is kept, is
+// counted, and marked stopped (#2880 review, round 15). A kept one that
+// can't be counted at all is an error naming it, with the command that
+// removes it.
 //
 // #2880 review: one with no expiry this cargoship can read is taken as
 // expired. Every release writes format 1's expiry as RFC 3339, so one
@@ -412,21 +469,30 @@ func judgeReservations(rs []budgetReservation, now time.Time) ([]budgetReservati
 			notes = append(notes, fmt.Sprintf("%s has no expiry this cargoship can read, so it is taken as expired: "+
 				"the cost budget doesn't count it, and this gate's write drops it", r.name()))
 			continue
-		case !r.live(now):
-			if r.bad == nil && !r.Left.IsZero() {
+		case !r.kept(now):
+			switch {
+			case r.bad != nil:
+			case !r.Left.IsZero():
 				notes = append(notes, fmt.Sprintf("%s, left at %s by a run that stored data no record counts, expired at %s, "+
 					"so the cost budget no longer counts it: what that run stored, if it is still in S3, is counted by no record",
-					r.name(), r.Left.UTC().Format(time.RFC3339), r.Expires.UTC().Format(time.RFC3339)))
+					r.name(), r.Left.UTC().Format(time.RFC3339), r.until().UTC().Format(time.RFC3339)))
+			case !r.Keep.IsZero():
+				// #2880 review, round 15: kept for its data as a left one is,
+				// and dropped as one is.
+				notes = append(notes, fmt.Sprintf("%s, whose run stored data no record counts and stopped renewing it at %s, "+
+					"was kept for that data until %s, so the cost budget no longer counts it: what that run stored, if it is "+
+					"still in S3, is counted by no record", r.name(), r.Expires.UTC().Format(time.RFC3339), r.until().UTC().Format(time.RFC3339)))
 			}
 			continue
 		}
+		r.stopped = r.stoppedAt(now)
 		r, err := r.judged()
 		if err == nil && seen[r.ID] {
 			err = errors.New("its id is another reservation's too")
 		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s can't be counted: %w; it doesn't expire until %s, so the gate can't leave it out. "+
-				"`%s` removes it", r.name(), err, r.Expires.UTC().Format(time.RFC3339), r.releaseCommand())
+				"`%s` removes it", r.name(), err, r.until().UTC().Format(time.RFC3339), r.releaseCommand())
 		}
 		seen[r.ID] = true
 		if r.high {
@@ -533,8 +599,9 @@ func decodeReservationDoc(data []byte) (reservationDoc, error) {
 }
 
 // decodeReservation is one reservation of a document, as read: one that
-// can't be read or validated says why (bad), with what of its id, upload
-// and expiry can be read, to name it by and to tell whether it expired.
+// can't be read or validated says why (bad), with what of its id, upload,
+// expiry and Keep can be read, to name it by and to tell whether it
+// expired.
 func decodeReservation(entry json.RawMessage) budgetReservation {
 	var r budgetReservation
 	if err := json.Unmarshal(entry, &r); err != nil {
@@ -542,11 +609,15 @@ func decodeReservation(entry json.RawMessage) budgetReservation {
 			ID       string `json:"id"`
 			UploadID string `json:"upload_id"`
 			Expires  string `json:"expires"`
+			Keep     string `json:"keep"`
 		}
 		_ = json.Unmarshal(entry, &named) // what of it can be read
 		r = budgetReservation{ID: named.ID, UploadID: named.UploadID, bad: err}
 		if t, terr := time.Parse(time.RFC3339Nano, named.Expires); terr == nil {
 			r.Expires = t
+		}
+		if t, terr := time.Parse(time.RFC3339Nano, named.Keep); terr == nil {
+			r.Keep = t
 		}
 	} else if err := r.validate(); err != nil {
 		r.bad = err
@@ -673,7 +744,7 @@ type HoldRequest struct {
 
 // ReserveUploads is the budget gate CheckWindowBudgets is, made a cap
 // across processes (#2880). It checks the loads of every request together
-// for projectID, with the live reservations other gates hold counted, and,
+// for projectID, with the reservations other gates hold counted, and,
 // when they pass and a cost budget applies, reserves them: a reservation,
 // and a hold on it, for each request, in the order given. The caller ends
 // each hold (BudgetHold.End) as its upload's command returns; until then
@@ -681,10 +752,14 @@ type HoldRequest struct {
 // m's that its run holds, and that stored nothing as far as the store and
 // this process know, is replaced, and so are the reservations of the
 // uploads the requests name (HoldRequest.UploadID) that their runs left,
-// or that m made. One another Manager holds for such an upload is counted
-// until it lapses (#2880 review, round 6): its run may still be storing.
-// The left reservations of a request's series are counted, and extended
-// (HoldRequest.Series).
+// or stopped renewing (#2880 review, round 15), or that m made. One
+// another Manager holds for such an upload is counted until it expires
+// (#2880 review, round 6): its run may still be storing. The left
+// reservations of a request's series, and those whose runs stopped
+// renewing them, are counted, and extended (HoldRequest.Series). A
+// reservation that holds stored data no record counts is counted, and
+// kept, as long as a left one would be, its run's renewals stopping
+// (budgetReservation.Keep, round 15).
 //
 // It re-reads the store after it reads the reservations, so a run whose
 // record it doesn't see still has its reservation counted: a run records,
@@ -692,7 +767,7 @@ type HoldRequest struct {
 // as CheckWindowBudgets checks it, with no hold. With no cost budget to
 // check there is no hold either. Reservations that can't be read or
 // written refuse, as a *BudgetUnenforceableError, as a ledger that can't be
-// used does; so does a live reservation that can't be counted at all. A
+// used does; so does a kept reservation that can't be counted at all. A
 // gate that returns no holds after a write of its that may have landed
 // ends what the store holds of that write (endLanded).
 func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds []*BudgetHold, err error) {
@@ -721,23 +796,28 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 		fresh[i] = budgetReservation{ID: newReservationID(), Holder: m.holderID(), Project: projectID, UploadID: q.UploadID,
 			Series: q.Series, Host: host, Loads: reserved}
 	}
-	// #2880 review, round 11: the reservations of the writes that failed
-	// but may have landed, as one whose answer was lost, its retry answered
-	// as a conflict: should the gate then refuse or give up, they are ended.
-	// Round 12: or return no holds and no error, as once its budgets are
-	// removed: every return without holds.
-	var landed []landedWrite
+	// #2880 review, round 11: the ids of the reservations of the writes
+	// that failed but may have landed, as one whose answer was lost, its
+	// retry answered as a conflict: should the gate then refuse or give up,
+	// they are ended. Round 12: or return no holds and no error, as once
+	// its budgets are removed: every return without holds.
+	landed := map[string]bool{}
 	defer func() {
 		if holds == nil && len(landed) > 0 {
 			m.endLanded(rs, ctx, landed)
 		}
 	}()
+	ids := make(map[string]bool, len(fresh))
+	for _, mine := range fresh {
+		ids[mine.ID] = true
+	}
 	for attempt := 0; ; attempt++ {
 		// #2880 review, round 7: each attempt's from fresh, so what one
 		// took of a reservation it replaced isn't kept by the next, whose
 		// read may not have it. One that landed is in that read, as mine,
-		// and is replaced, its marks taken in, as any of mine is; and
-		// what one whose write may have landed held is kept (round 14).
+		// and is replaced, its marks taken in (round 13). No writer drops
+		// it while it holds stored data (Keep, round 15), so what it took
+		// in from a left one, gone with its write, stays counted.
 		mines := slices.Clone(fresh)
 		r, err := rs.loadReservations(ctx)
 		if err != nil {
@@ -761,54 +841,34 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 		if now.IsZero() {
 			now = m.storeNow()
 		}
-		live, notes, err := judgeReservations(r.doc.Reservations, now)
-		if err != nil {
-			return nil, &BudgetUnenforceableError{Err: reservationsDocError(rs.where(), err)}
-		}
 		// What each of mine replaces of its upload's, it counts as its own:
-		// from when that was stored, and how its run ended. took is the
-		// ids of the reservations whose data it so counts.
+		// from when that was stored, how its run ended, and for how long it
+		// is kept. So it does what a write of mine that landed holds, by its
+		// id, as read (#2880 review, round 13): the gate's own, which it
+		// neither judges nor counts.
 		same := make([]budgetReservation, len(mines))
-		took := make([][]string, len(mines))
-		// #2880 review, round 13: and so is what a write of mine that
-		// landed, its answer lost, holds, by its id, as read, expired or
-		// not: judging drops it once it expires, as an attempt after it
-		// may run past ReservationTTL, and the left one it replaced is gone.
+		var others []budgetReservation
 		for _, r := range r.doc.Reservations {
+			if !ids[r.ID] {
+				others = append(others, r)
+				continue
+			}
 			for i, mine := range mines {
 				if r.ID == mine.ID {
 					same[i] = same[i].inheriting(r)
 				}
 			}
 		}
-		// #2880 review, round 14: and so is what an earlier attempt's write
-		// that may have landed held, as this process knows it, once that
-		// write's reservation has expired: another writer then drops it as
-		// a dead run's, and the left one it replaced is gone too. One still
-		// live that the read doesn't have was never written (round 7): no
-		// other writer drops a live one that its run holds. Taken in twice,
-		// it counts once (inheriting).
-		for _, w := range landed {
-			for i, mine := range mines {
-				if w.res.ID == mine.ID && !w.res.live(now) {
-					same[i] = same[i].inheriting(w.res)
-					took[i] = append(took[i], w.took...)
-				}
-			}
+		live, notes, err := judgeReservations(others, now)
+		if err != nil {
+			return nil, &BudgetUnenforceableError{Err: reservationsDocError(rs.where(), err)}
 		}
 		keep := slices.DeleteFunc(live, func(r budgetReservation) bool {
 			replaced := false
 			for i, mine := range mines {
-				if r.ID == mine.ID {
-					replaced = true // mine, landed, taken in above
-					continue
-				}
 				switch mine.replaces(r) {
 				case replacedSame:
 					same[i] = same[i].inheriting(r)
-					if !r.storedFrom().IsZero() {
-						took[i] = append(took[i], r.ID)
-					}
 					replaced = true
 				case replacedHeld:
 					// #2880 review, round 3: not one this process knows
@@ -830,6 +890,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			mines[i].Made, mines[i].Expires = now, now.Add(ReservationTTL)
 			mines[i] = mines[i].inheriting(same[i])
 			mines[i].Stored = earliest(mines[i].Stored, storedSince(reqs[i].Loads))
+			mines[i] = mines[i].keptFor(now) // round 15
 		}
 		err = rs.saveReservations(ctx, reservationDoc{Reservations: append(keep, mines...)}, r.token)
 		if err == nil {
@@ -841,8 +902,8 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			return newHoldGroup(rs, ctx, m.storeNow, m.logger.Warn, reservationRenewEvery, mines, notes, &m.storing), nil
 		}
 		if !deniedWrite(err) {
-			for i, mine := range mines {
-				landed = landedIn(landed, landedWrite{res: mine, took: took[i]})
+			for _, mine := range mines {
+				landed[mine.ID] = true
 			}
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
@@ -852,85 +913,39 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 	}
 }
 
-// landedWrite is a reservation of a gate's write that failed but may have
-// landed (#2880 review, round 11), as the gate made it, with took, the ids
-// of the reservations whose stored data it took in (round 14). Its expiry
-// is its first such write's: the earliest at which another writer may
-// drop it.
-type landedWrite struct {
-	res  budgetReservation
-	took []string
-}
-
-// landedIn is in with w, by its reservation's id: one already in it takes
-// what w holds too.
-func landedIn(in []landedWrite, w landedWrite) []landedWrite {
-	for i := range in {
-		if in[i].res.ID == w.res.ID {
-			in[i].res = in[i].res.inheriting(w.res)
-			for _, id := range w.took {
-				if !slices.Contains(in[i].took, id) {
-					in[i].took = append(in[i].took, id)
-				}
-			}
-			return in
-		}
-	}
-	return append(in, landedWrite{res: w.res, took: slices.Clone(w.took)})
-}
-
-// endLanded ends what the store holds of landed, the reservations of a
-// gate's writes that failed but may have landed (#2880 review, round 11),
-// the gate having returned no holds after them: S3 answers the SDK's retry
-// of a PUT that landed, its answer lost, with 412. A reservation the store
-// has is ended (round 12): one holding data a run of its upload stored,
-// which it took in from a left reservation it replaced, is left, lasting
-// LeftReservationTTL from the store's time, so the data stays counted,
-// erring high, and the rest are removed. That is so of one that expired too
-// (round 13): the gate's later attempts may run past ReservationTTL.
-//
-// One the store doesn't have was never written, and what its write would
-// have replaced is still there (round 12); or it was written, and another
-// writer dropped it once it expired, with what it replaced gone (round
-// 14). Only the second is written again, left, from what the gate made
-// it: one that has expired, as no other writer drops a live one its run
-// holds, whose write took in stored data, none of whose reservations that
-// data came from is still in the store, as a write that landed removed
-// them. One still live isn't, nor one that took in nothing stored, nor one
-// whose left reservations are still there. Where they went another way,
-// released or replaced, it errs high. A write that fails is warned of, and what the
-// store holds then lapses as it does.
-func (m *Manager) endLanded(rs reservationStore, ctx context.Context, landed []landedWrite) {
-	ids := make(map[string]bool, len(landed))
-	for _, w := range landed {
-		ids[w.res.ID] = true
-	}
-	g := &holdGroup{store: rs, ctx: ctx, now: m.storeNow, spared: ids}
+// endLanded ends what the store holds of landed, the ids of the
+// reservations of a gate's writes that failed but may have landed (#2880
+// review, round 11), the gate having returned no holds after them: S3
+// answers the SDK's retry of a PUT that landed, its answer lost, with 412.
+// A reservation the store has is ended (round 12): one holding stored data
+// no record counts, a run of its upload's, which it took in from a left
+// reservation it replaced or its loads hold from before the gate, is left,
+// lasting LeftReservationTTL from the store's time, so the data stays
+// counted, erring high, and the rest are removed. One the store doesn't
+// have was never written, and what its write would have replaced is still
+// there: no writer drops one that holds stored data as a dead run's before
+// it is left (Keep, round 15), however long the gate's attempts ran, or
+// whatever another writer's clock says, short of LeftReservationTTL. One
+// that went another way, released (`budget release`) or replaced by a
+// resume of its upload, which counts what it held, errs high, if at all. A
+// write that fails is warned of, and what the store holds then lapses as
+// it does.
+func (m *Manager) endLanded(rs reservationStore, ctx context.Context, landed map[string]bool) {
+	g := &holdGroup{store: rs, ctx: ctx, now: m.storeNow}
 	err := g.rewrite(func(in []budgetReservation, now time.Time) []budgetReservation {
 		var out []budgetReservation
-		has := make(map[string]bool, len(in))
 		for _, r := range in {
-			has[r.ID] = true
 			switch {
-			case !ids[r.ID]:
+			case !landed[r.ID]:
 				out = append(out, r)
 			case !r.Stored.IsZero():
 				// The gate's own, written by this process, so nothing of it
 				// is another release's to keep (raw).
 				r.raw = nil
 				r.Left, r.Expires = now, now.Add(LeftReservationTTL)
+				r.Keep = latest(r.Keep, r.Expires)
 				out = append(out, r)
 			}
-		}
-		for _, w := range landed {
-			if has[w.res.ID] || w.res.live(now) || w.res.Stored.IsZero() || len(w.took) == 0 ||
-				slices.ContainsFunc(w.took, func(id string) bool { return has[id] }) {
-				continue
-			}
-			left := w.res
-			left.raw = nil
-			left.Left, left.Expires = now, now.Add(LeftReservationTTL)
-			out = append(out, left)
 		}
 		return out
 	}, nil)
@@ -971,20 +986,22 @@ const (
 	replacedHeld
 )
 
-// replaces is how mine, a gate's new reservation, replaces r: one of its
-// upload's that its run left, or that its holder's Manager made; or an
+// replaces is how mine, a gate's new reservation, replaces r, as judged:
+// one of its upload's that its run left, or stopped renewing (stopped,
+// #2880 review, round 15), or that its holder's Manager made; or an
 // earlier one of its holder's that its run still holds and that stored
 // nothing as far as the store says. A held one that stored data is left to
 // expire, erring high. So is a held one of its upload's that another
 // Manager made (#2880 review, round 6): its run may still be storing, on
 // another host, and was left uncounted until its next renewal. A resume
-// soon after its run died counts both until the dead run's lapses, within
-// ReservationTTL, erring high. One of mine's series that a run left isn't
-// replaced (#2880 review, round 3): it holds for a failed cycle's own
-// upload, which stays in S3 (keepsCounted).
+// soon after its run died counts both until the dead run's expires, within
+// ReservationTTL, erring high; once it has, and is kept for the data it
+// holds, the resume's next renewal replaces it (renew). One of mine's
+// series that a run left isn't replaced (#2880 review, round 3): it holds
+// for a failed cycle's own upload, which stays in S3 (keepsCounted).
 func (mine budgetReservation) replaces(r budgetReservation) replacement {
 	switch {
-	case mine.UploadID != "" && r.UploadID == mine.UploadID && (!r.Left.IsZero() || r.Holder == mine.Holder):
+	case mine.UploadID != "" && r.UploadID == mine.UploadID && (!r.Left.IsZero() || r.stopped || r.Holder == mine.Holder):
 		return replacedSame
 	case r.Holder == mine.Holder && r.Left.IsZero() && r.Stored.IsZero():
 		return replacedHeld
@@ -992,14 +1009,15 @@ func (mine budgetReservation) replaces(r budgetReservation) replacement {
 	return replacedNot
 }
 
-// keepsCounted reports whether r is a reservation of mine's series that a
-// run left (#2880 review, round 3): a failed cycle's, or one whose run
+// keepsCounted reports whether r, as judged, is a reservation of mine's
+// series that a run left (#2880 review, round 3), or stopped renewing with
+// data stored (stopped, round 15): a failed cycle's, or one whose run
 // completed with no record counting it. What its run stored is still in
 // S3, an upload of its own, which the series' later cycles don't store
 // again under it and its writer can't delete, so the gate counts it and
 // extends it (extended), erring high, for as long as the series runs.
 func (mine budgetReservation) keepsCounted(r budgetReservation) bool {
-	return mine.Series != "" && r.Series == mine.Series && !r.Left.IsZero()
+	return mine.Series != "" && r.Series == mine.Series && (!r.Left.IsZero() || r.stopped)
 }
 
 // inheriting is r with what of other, a reservation of its upload that it
@@ -1008,9 +1026,12 @@ func (mine budgetReservation) keepsCounted(r budgetReservation) bool {
 // to resume from (NoResume), or refused (Refused). Not StateRemoved
 // (#2880 review, round 6): r's run resumes other's upload, from what S3
 // holds of it, so that a resume can, and what r's own run's cleanup
-// removes says whether one still can.
+// removes says whether one still can. And for how long what other holds is
+// kept (keptUntil, #2880 review, round 15): r keeps it as long, should its
+// own run stop.
 func (r budgetReservation) inheriting(other budgetReservation) budgetReservation {
 	r.Stored = earliest(r.Stored, other.storedFrom())
+	r.Keep = latest(r.Keep, other.keptUntil())
 	r.Completed = earliest(r.Completed, other.Completed)
 	r.Location = cmp.Or(r.Location, other.Location)
 	r.NoResume = r.NoResume || other.NoResume
@@ -1018,24 +1039,31 @@ func (r budgetReservation) inheriting(other budgetReservation) budgetReservation
 	return r
 }
 
-// extended is r expiring at until, when that is later than it does. One as
-// read is written back as read, with its expiry changed, so a field a
-// later release added stays.
+// extended is r counted until until, when that is later than it is: a
+// left one expires then, and a held one, whose run stopped renewing it
+// (stopped, #2880 review, round 15), is kept until then, its expiry, which
+// says its run no longer renews it, as it was. One as read is written back
+// as read, with that field changed, so a field a later release added
+// stays.
 func (r budgetReservation) extended(until time.Time) budgetReservation {
-	if !until.After(r.Expires) {
+	field, at := "expires", &r.Expires
+	if r.Left.IsZero() {
+		field, at = "keep", &r.Keep
+	}
+	if !until.After(*at) {
 		return r
 	}
-	r.Expires = until
+	*at = until
 	if r.raw == nil {
 		return r
 	}
 	var fields map[string]json.RawMessage
-	at, err := json.Marshal(until)
+	v, err := json.Marshal(until)
 	if err != nil || json.Unmarshal(r.raw, &fields) != nil {
 		r.raw = nil
 		return r
 	}
-	fields["expires"] = at
+	fields[field] = v
 	if raw, err := json.Marshal(fields); err == nil {
 		r.raw = raw
 	} else {
@@ -1119,12 +1147,9 @@ type holdGroup struct {
 	renewEvery time.Duration
 	// storing is its Manager's record of the holds that are storing.
 	storing *storingHolds
-	// spared are the ids of the reservations g's writes keep once they
-	// expire, as endLanded's do (#2880 review, round 13); nil for none.
-	spared map[string]bool
 	// writing orders g's writes (rewrite), each with what it tells g's
-	// holds once it is written (#2880 review, round 6): a hold's Expires
-	// and Left are the store's, as g last wrote them, not what a write that
+	// holds once it is written (#2880 review, round 6): a hold's Expires,
+	// Keep and Left are the store's, as g last wrote them, not what a write that
 	// failed would have made them. A hold's End and Unrecorded take it too
 	// (#2880 review, round 10), so they see the state a write in flight
 	// leaves its hold in (renew).
@@ -1201,15 +1226,18 @@ func (g *holdGroup) start() {
 				return
 			case <-t.C:
 				if err := g.renew(); err != nil {
-					g.logger("budget gate: this upload's reservation couldn't be renewed; once it expires another gate doesn't count it",
-						"expires", g.expires().UTC().Format(time.RFC3339), "error", err)
+					expires, until := g.expires(), g.countedUntil()
+					g.logger("budget gate: this upload's reservation couldn't be renewed; other gates count it until it expires, "+
+						"or, while it holds data stored that no record counts, until it is no longer kept for that data",
+						"expires", expires.UTC().Format(time.RFC3339), "counted_until", until.UTC().Format(time.RFC3339), "error", err)
 				}
 			}
 		}
 	}()
 }
 
-// expires is when the first of g's held reservations lapses unless renewed.
+// expires is when the first of g's held reservations lapses unless
+// renewed.
 func (g *holdGroup) expires() time.Time {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1217,6 +1245,21 @@ func (g *holdGroup) expires() time.Time {
 	for _, h := range g.holds {
 		if !h.ended {
 			t = earliest(t, h.res.Expires)
+		}
+	}
+	return t
+}
+
+// countedUntil is until when the first of g's held reservations is
+// counted unless renewed: its expiry, or later, while it is kept for the
+// stored data it holds (budgetReservation.until, #2880 review, round 15).
+func (g *holdGroup) countedUntil() time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var t time.Time
+	for _, h := range g.holds {
+		if !h.ended {
+			t = earliest(t, h.res.until())
 		}
 	}
 	return t
@@ -1263,6 +1306,20 @@ func (h *BudgetHold) Expires() time.Time {
 	return h.res.Expires
 }
 
+// CountedUntil is when other gates stop counting h's reservation, as the
+// store holds it, should it not be written again: when it expires, or,
+// while it holds data stored that no record counts, when it is no longer
+// kept for that data, LeftReservationTTL after its last write (#2880
+// review, round 15). Zero for a nil h.
+func (h *BudgetHold) CountedUntil() time.Time {
+	if h == nil {
+		return time.Time{}
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.res.until()
+}
+
 // ID is h's reservation's own id, which `budget release` takes; "" for a
 // nil h.
 func (h *BudgetHold) ID() string {
@@ -1294,7 +1351,8 @@ func (h *BudgetHold) Series() string {
 // Name names h's reservation for uploadID, the upload the pipeline made,
 // just before its run starts, and writes it at once, so a resume of the
 // upload, should the run stop, replaces it; should the run die, the resume
-// counts it until it lapses. A left reservation of the upload is replaced,
+// counts it until it expires, and then replaces it, once it is kept for
+// data stored (#2880 review, round 15). A left reservation of the upload is replaced,
 // and what its run stored is h's to count. "" and a nil h do nothing.
 func (h *BudgetHold) Name(uploadID string) error {
 	if h == nil || uploadID == "" {
@@ -1602,8 +1660,8 @@ func (h *BudgetHold) release() error {
 		return slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id })
 	}, nil)
 	if err != nil {
-		return fmt.Errorf("release this upload's budget reservation (it expires by %s, and until then other gates count it): %w",
-			h.Expires().UTC().Format(time.RFC3339), err)
+		return fmt.Errorf("release this upload's budget reservation (other gates count it until %s): %w",
+			h.CountedUntil().UTC().Format(time.RFC3339), err)
 	}
 	return nil
 }
@@ -1626,6 +1684,7 @@ func (h *BudgetHold) leave() error {
 			left = left.inheriting(rs[i])
 		}
 		left.Left, left.Expires = now, now.Add(LeftReservationTTL)
+		left.Keep = latest(left.Keep, left.Expires) // round 15
 		left.Stored = earliest(left.Stored, left.Made)
 		return append(slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id }), left)
 	}, func(landed bool) {
@@ -1634,11 +1693,11 @@ func (h *BudgetHold) leave() error {
 		}
 		h.g.mu.Lock()
 		defer h.g.mu.Unlock()
-		h.res.Left, h.res.Expires, h.res.Stored = left.Left, left.Expires, left.Stored
+		h.res.Left, h.res.Expires, h.res.Keep, h.res.Stored = left.Left, left.Expires, left.Keep, left.Stored
 	})
 	if err != nil {
-		return fmt.Errorf("leave this upload's budget reservation for its resume (it expires by %s instead, and other gates count it until then): %w",
-			h.Expires().UTC().Format(time.RFC3339), err)
+		return fmt.Errorf("leave this upload's budget reservation for its resume (other gates count it until %s instead): %w",
+			h.CountedUntil().UTC().Format(time.RFC3339), err)
 	}
 	return nil
 }
@@ -1648,8 +1707,13 @@ func (h *BudgetHold) leave() error {
 // of runs that held them. One another gate dropped as expired, a renewal
 // that came too late, is put back: the upload is running, so a later gate
 // must count it. A left reservation of a held hold's upload, which its run
-// resumes, is replaced, and what it holds for is the hold's to count. The
-// holds take their new expiry once it is written (#2880 review, round 6),
+// resumes, is replaced, and what it holds for is the hold's to count; so
+// is a held one whose run stopped renewing it, kept for the data it holds
+// (#2880 review, round 15), as a dead run's that a resume began beside is.
+// A held hold's reservation that holds stored data, and isn't settled, is
+// kept for it LeftReservationTTL from the store's time (Keep, round 15),
+// so it lasts as long as a left one would, should its run die. The holds
+// take their new expiry and Keep once they are written (#2880 review, round 6),
 // and what they take in from a left one once the write may have landed
 // (#2880 review, round 10): one the store refused leaves it there, counting
 // what it holds, and the hold as it was.
@@ -1660,12 +1724,12 @@ func (h *BudgetHold) leave() error {
 // own reservation holds that the hold doesn't: only the hold writes its
 // id, so that copy is a write of its that landed, whose answer was lost.
 func (g *holdGroup) renew() error {
-	var renewed map[*BudgetHold]time.Time
+	var renewed map[*BudgetHold]budgetReservation
 	taken := map[*BudgetHold][]budgetReservation{}
 	return g.rewrite(func(rs []budgetReservation, now time.Time) []budgetReservation {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		renewed = map[*BudgetHold]time.Time{}
+		renewed = map[*BudgetHold]budgetReservation{}
 		for _, h := range g.holds {
 			if h.ended {
 				continue
@@ -1678,7 +1742,7 @@ func (g *holdGroup) renew() error {
 					}
 					return true
 				}
-				if upload == "" || r.UploadID != upload || r.Left.IsZero() {
+				if upload == "" || r.UploadID != upload || (r.Left.IsZero() && !r.stoppedAt(now)) {
 					return false
 				}
 				if t := r.storedFrom(); !t.IsZero() && h.state != holdSettled {
@@ -1690,7 +1754,10 @@ func (g *holdGroup) renew() error {
 				res = res.inheriting(r)
 			}
 			res.Expires = now.Add(ReservationTTL)
-			renewed[h] = res.Expires
+			if h.state != holdSettled {
+				res = res.keptFor(now)
+			}
+			renewed[h] = res
 			rs = append(rs, res)
 		}
 		return rs
@@ -1698,8 +1765,8 @@ func (g *holdGroup) renew() error {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if landed {
-			for h, t := range renewed {
-				h.res.Expires = t
+			for h, res := range renewed {
+				h.res.Expires, h.res.Keep = res.Expires, res.Keep
 			}
 		}
 		for h, in := range taken {
@@ -1740,10 +1807,12 @@ func (g *holdGroup) callContext() (context.Context, context.CancelFunc) {
 }
 
 // rewrite writes the reservations as with makes them of the store's,
-// without the expired ones of runs that held them, against the read it
-// made them from, again from a fresh read when another writer got in
-// first. A left reservation that expired is left for a gate to drop, which
-// says so (judgeReservations), and so is one with no expiry it can read.
+// without the expired ones of runs that held them that hold no stored data
+// (Keep, #2880 review, round 15), against the read it made them from,
+// again from a fresh read when another writer got in first. A left
+// reservation that expired is left for a gate to drop, which says so
+// (judgeReservations), and so is a held one kept for its stored data once
+// that has passed, and one with no expiry it can read.
 // Every reservation with doesn't change is written back as it was read.
 // Once the store holds what with made, wrote, when not nil, tells g's
 // holds, with landed true, before another of g's writes begins
@@ -1775,11 +1844,12 @@ func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []b
 			now = g.now()
 		}
 		keep := slices.DeleteFunc(slices.Clone(r.doc.Reservations), func(res budgetReservation) bool {
-			return !g.spared[res.ID] && !res.Expires.IsZero() && !res.live(now) && res.Left.IsZero()
+			return !res.Expires.IsZero() && !res.live(now) && res.Left.IsZero() && res.Keep.IsZero()
 		})
 		keep = with(keep, now)
 		held := slices.EqualFunc(keep, r.doc.Reservations, func(a, b budgetReservation) bool {
-			return a.ID == b.ID && a.Expires.Equal(b.Expires) && a.UploadID == b.UploadID && a.Left.Equal(b.Left) && a.Stored.Equal(b.Stored) &&
+			return a.ID == b.ID && a.Expires.Equal(b.Expires) && a.Keep.Equal(b.Keep) && a.UploadID == b.UploadID && a.Left.Equal(b.Left) &&
+				a.Stored.Equal(b.Stored) &&
 				a.Completed.Equal(b.Completed) && a.Location == b.Location && a.NoResume == b.NoResume &&
 				a.Refused == b.Refused && a.StateRemoved == b.StateRemoved
 		})
@@ -1857,8 +1927,8 @@ func (m *Manager) ReleaseReservations(id string) (released, held []ReleasedReser
 // reservations, each one that can't be counted at all (#2880 review): one
 // that can't be read, or holds a load that can't be counted, whatever it
 // is named by, or whether it is named at all. A gate refuses while one is
-// live, and one that names neither an id nor an upload can't be removed by
-// ReleaseReservations.
+// counted (live, or kept), and one that names neither an id nor an upload
+// can't be removed by ReleaseReservations.
 func (m *Manager) ReleaseUnreadableReservations() ([]ReleasedReservation, error) {
 	released, _, err := m.releaseWhere(func(r budgetReservation) bool {
 		_, err := r.judged()
@@ -1917,13 +1987,15 @@ func (m *Manager) releaseWhere(gone func(budgetReservation) bool, spare func(bud
 	}
 }
 
-// GateReservations is the budget gate's live reservations that projectID's
-// cost budget counts, or, with global, the global budget's: those uploads in
-// flight hold, and those runs left with data no record counts (#2880
-// review), oldest first. One that can't be counted at all is listed
-// whatever its project, by what of it can be read, with why (Unreadable):
-// every gate refuses while it is live. A store that keeps no reservations
-// has none. It writes nothing (reservationViewer).
+// GateReservations is the budget gate's reservations that projectID's cost
+// budget counts, or, with global, the global budget's: those uploads in
+// flight hold, those runs left with data no record counts (#2880 review),
+// and those whose runs stopped renewing them, kept for such data
+// (GateReservation.Stopped, round 15), oldest first. One that can't be
+// counted at all is listed whatever its project, by what of it can be
+// read, with why (Unreadable): every gate refuses while it is counted. A
+// store that keeps no reservations has none. It writes nothing
+// (reservationViewer).
 func (m *Manager) GateReservations(projectID string, global bool) ([]GateReservation, error) {
 	rs := reservationStoreFor(m.store)
 	if rs == nil {
@@ -1945,9 +2017,10 @@ func (m *Manager) GateReservations(projectID string, global bool) ([]GateReserva
 	}
 	var out []GateReservation
 	for _, res := range r.doc.Reservations {
-		if res.Expires.IsZero() || !res.live(now) {
+		if res.Expires.IsZero() || !res.kept(now) {
 			continue
 		}
+		res.stopped = res.stoppedAt(now)
 		_, jerr := res.judged()
 		if jerr == nil && !global && res.Project != projectID {
 			continue

@@ -25,14 +25,18 @@ func TestReserveUploads_AWriteThatLandedIsKeptOnceAnotherWriterDropsIt(t *testin
 		clock := &pinnedClock{at: time.Now().UTC().Truncate(time.Second)}
 		r := &raced{armed: true, landed: true, then: func() {
 			clock.add(ReservationTTL + time.Minute)
-			// Another upload's gate, on the same clock, drops the expired
-			// copy as a dead run's.
+			// Another upload's gate, on the same clock, dropped the expired
+			// copy as a dead run's. Round 15: it keeps it, as it holds the
+			// left one's stored data (Keep).
 			other := testManager(t, base, &bytes.Buffer{})
 			other.SetAccrualClock(clock.now)
 			h, err := other.ReserveWindowBudgets("p", "", smallLoad)
 			require.NoError(t, err)
 			require.NoError(t, h.Release())
-			require.Empty(t, storedReservations(t, base), "neither the left one nor the landed copy is left")
+			rs := storedReservations(t, base)
+			require.Len(t, rs, 1, "the left one is gone, replaced by the landed copy, which is kept")
+			assert.True(t, rs[0].Left.IsZero() && !rs[0].live(clock.now()) && !rs[0].Stored.IsZero(),
+				"the landed copy, expired, holding the left one's data")
 			if then != nil {
 				then(base)
 			}

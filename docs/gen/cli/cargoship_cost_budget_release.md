@@ -25,7 +25,9 @@ An upload's ID doesn't remove a reservation of it that a run still holds, as
 a running resume's: that one counts what the upload stored, so release keeps
 it and says so, with its own ID. Giving that ID removes it all the same, and
 other gates then leave the upload out until its next renewal puts it back,
-within 5 minutes.
+within 5 minutes. One whose run stopped renewing it without leaving it, as a
+killed run does, is no longer held once it expires: it is kept 7 days for
+the data that run stored, and the upload's ID removes it.
 
 Examples:
   # Remove the reservation an interrupted upload left

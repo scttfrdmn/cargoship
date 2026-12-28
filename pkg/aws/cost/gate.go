@@ -15,6 +15,7 @@ package cost
 // records', as before (#1702, P6).
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
@@ -192,7 +193,7 @@ func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload, r
 		if r.high {
 			p.ReservedHigh++
 		}
-		if !r.Left.IsZero() {
+		if !r.Left.IsZero() || r.stopped {
 			p.ReservedLeft = append(p.ReservedLeft, gateReservationOf(r))
 		}
 	}
@@ -472,15 +473,19 @@ func (e *BudgetExceededError) projectionText() string {
 }
 
 // leftReservationText is what a refusal says of r, a reservation whose run
-// left it (#2880 review): whose it is, when it expires, and the ways on.
-// Its upload and host are another writer's, from the shared store, so each
-// is shown as one line of a terminal can show it (termsafe.Line).
+// left it (#2880 review), or stopped renewing it (StoppedReservationText,
+// round 15): whose it is, when it expires, and the ways on. Its upload and
+// host are another writer's, from the shared store, so each is shown as
+// one line of a terminal can show it (termsafe.Line).
 func leftReservationText(r GateReservation) string {
+	if r.Stopped {
+		return StoppedReservationText(r)
+	}
 	who := "a run"
 	if r.Host != "" {
 		who += " on " + termsafe.Line(r.Host)
 	}
-	left, until := r.Left.UTC().Format("2006-01-02 15:04 UTC"), r.Expires.UTC().Format("2006-01-02 15:04 UTC")
+	left, until := r.Left.UTC().Format("2006-01-02 15:04 UTC"), r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC")
 	switch {
 	case r.UploadID == "":
 		return fmt.Sprintf("reservation %s was left at %s by %s that stored data no record counts, and is held until %s: "+
@@ -516,4 +521,53 @@ func leftReservationText(r GateReservation) string {
 		"resuming it (`cargoship resume %s` there) records it and replaces the reservation; "+
 		"once its data is deleted instead, `%s` removes it",
 		termsafe.Line(r.UploadID), left, who, until, termsafe.Line(shellarg.Quote(r.UploadID)), ReleaseCommand(r.UploadID))
+}
+
+// StoppedReservationText is what a refusal, and `budget status`, say of r,
+// a reservation whose run stopped renewing it, holding data that run
+// stored that no record counts (GateReservation.Stopped, #2880 review,
+// round 15): whose it is, when it expired, until when it is counted, and
+// the ways on, as for a left one (leftReservationText). Its upload and
+// host are another writer's, from the shared store, so each is shown as
+// one line of a terminal can show it (termsafe.Line).
+func StoppedReservationText(r GateReservation) string {
+	name, on := "reservation "+termsafe.Line(r.ID), ""
+	if r.UploadID != "" {
+		name = "upload " + termsafe.Line(r.UploadID) + "'s reservation"
+	}
+	if r.Host != "" {
+		on = " on " + termsafe.Line(r.Host)
+	}
+	release := ReleaseCommand(cmp.Or(r.UploadID, r.ID))
+	text := fmt.Sprintf("%s, made by a run%s that stored data no record counts, was last renewed until %s: the run "+
+		"stopped renewing it, as one that died or couldn't write to the budget store does, without leaving it. It is "+
+		"counted, as a left reservation is, until %s: ", name, on, r.Expires.UTC().Format("2006-01-02 15:04 UTC"),
+		r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC"))
+	switch {
+	case r.UploadID == "":
+		return text + fmt.Sprintf("once that data is deleted or counted, `%s` removes it", release)
+	case !r.Completed.IsZero():
+		return text + fmt.Sprintf("its upload was completed at %s, but its cost record failed: `%s` records it, and then `%s` "+
+			"removes the reservation", r.Completed.UTC().Format("2006-01-02 15:04 UTC"), ReconcileCommand(r.Project, r.Location), release)
+	case r.Series:
+		return text + fmt.Sprintf("it is a ghostship cycle's, and what it stored is still in S3, an upload of its own that no "+
+			"record counts and the writer can't delete, so the writer's later cycles keep it counted; once its data is "+
+			"deleted, `%s` removes it", release)
+	case r.Refused:
+		return text + fmt.Sprintf("a check refused its version, so no resume may complete it; once what it stored is deleted "+
+			"(`%s`), `%s` removes it", DeleteUploadCommand(r.Location, r.UploadID), release)
+	case r.StateRemoved:
+		return text + fmt.Sprintf("its failure's cleanup removed its resume state, so no resume can finish it: `%s` lists what "+
+			"S3 still holds of it; delete that if it isn't wanted (`%s`), and once nothing is stored, `%s` removes the "+
+			"reservation", CheckUploadCommand(r.Location, r.UploadID), DeleteUploadCommand(r.Location, r.UploadID), release)
+	case r.NoResume:
+		return text + fmt.Sprintf("its source is gone, so it can't be resumed; once what it stored is deleted (`%s`), `%s` "+
+			"removes it", DeleteUploadCommand(r.Location, r.UploadID), release)
+	}
+	there := ""
+	if r.Host != "" {
+		there = " there"
+	}
+	return text + fmt.Sprintf("once that run is gone, resuming the upload (`cargoship resume %s`%s) records it and replaces "+
+		"the reservation; once its data is deleted instead, `%s` removes it", termsafe.Line(shellarg.Quote(r.UploadID)), there, release)
 }
