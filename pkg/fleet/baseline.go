@@ -252,7 +252,10 @@ func (s *BaselineStore) Save(b Baseline, pub ed25519.PublicKey) error {
 		_ = tmp.Close()
 		return fmt.Errorf("write fleet config baseline: %w", err)
 	}
-	if err := s.fsync.SyncFile(tmp); err != nil {
+	// Strict, as v0.55.0 synced it: the baseline is the reference for scope
+	// widenings and rollbacks, so a filesystem that can't sync it fails the
+	// save (#2959).
+	if err := s.fsync.SyncFileStrict(tmp); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write fleet config baseline: %w", err)
 	}
