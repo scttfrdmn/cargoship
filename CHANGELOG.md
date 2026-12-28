@@ -261,7 +261,7 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   budget store blocked every gated run. A failed sync of the temp file fails the write; a
   filesystem that can't sync, or a directory sync that fails once the file is in place, is no
   error. A fleet writer's config baseline and its list of unfinished uploads already synced before
-  the rename in v0.55.0, and now also sync their directory.
+  the rename in v0.55.0, and now also sync their directory (#2983).
 
 ### Fixed: the CLI
 - **`config --edit` runs `$VISUAL` or `$EDITOR` as git does** (#2892): `VISUAL` first, and a value
@@ -352,6 +352,8 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   directory after (#2959).
 - **CI:** `scripts/ci/check-doc-versions.sh` fails a tree whose `version.txt` names a release with
   no `Changed in` box on the exit-codes page and no line saying none changed (#2951).
+- **Flaky test fixed** (#2980, #2981): a budget gate test compares its two projections at one
+  instant, on a pinned clock, so it no longer fails near the end of a month.
 
 ### Dependencies
 - Docker: the `golang:1.27.5-alpine` (#2930) and `alpine` 3.25 (#2931) digests.
