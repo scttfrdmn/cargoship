@@ -242,7 +242,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, state.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, state.SourceDir)
-			ranBudgetHold(budgetHold, result) // #2880 review: by what the run stored
+			ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result) // #2880 review: by what the run stored
 			// #2710: the handler is held until the run's cost is recorded,
 			// below (holdSignals), as upload's is.
 			sig := caughtSignal()
@@ -304,7 +304,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes, stored: stored,
 				usage: uploadClassUsage(state.StorageClass, result, bytes, stored), tags: tags,
 				location: cost.UploadLocation(state.Bucket, state.Prefix), resumed: resumedRunOf(state, result), gate: gate,
-				hold: budgetHold,
+				hold: budgetHold, completed: true,
 			}, result)
 			// #2710: recorded. #2754 review: a signal caught since the run
 			// stops it here, as upload's does, said once.

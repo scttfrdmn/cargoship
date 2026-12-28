@@ -3,7 +3,6 @@ package cost
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -55,34 +54,6 @@ func TestReserveUploads_EachUploadHoldsItsOwnReservation(t *testing.T) {
 	assert.Equal(t, "dir-2", rs[0].UploadID)
 	require.Len(t, rs[0].Loads, 1, "only its own load")
 	assert.Equal(t, int64(300*gib), rs[0].Loads[0][0].Bytes)
-}
-
-func TestReserveUploads_ASeriesReplacesWhatItsFailedRunLeft(t *testing.T) {
-	store := reservedLifetimeBudget(t, 10)
-	ms := []*Manager{testManager(t, store, &bytes.Buffer{}), testManager(t, store, &bytes.Buffer{})}
-	cycle := HoldRequest{Series: "ghostship:writer-1", Loads: [][]NewUpload{bigLoad}}
-	for i := range 3 { // a writer's cycles, each failing once it stored data
-		holds, err := ms[0].ReserveUploads("p", cycle)
-		require.NoError(t, err, "cycle %d: the reservation its failed cycle left is replaced, not counted", i)
-		storing(t, holds[0], fmt.Sprintf("cycle-%d", i))
-		left, err := holds[0].End()
-		require.NoError(t, err)
-		require.True(t, left)
-		require.Len(t, storedReservations(t, store), 1, "cycle %d: they don't pile up", i)
-	}
-	other := cycle
-	other.Series = "ghostship:writer-2"
-	_, err := ms[1].ReserveUploads("p", other)
-	var over *BudgetExceededError
-	require.ErrorAs(t, err, &over, "another series counts it")
-	assert.Contains(t, err.Error(), "upload cycle-2, a ghostship cycle, was left at")
-	assert.Contains(t, err.Error(), "the writer's next cycle of its watch path uploads that change again")
-
-	holds, err := ms[0].ReserveUploads("p", cycle)
-	require.NoError(t, err)
-	left, err := holds[0].End()
-	require.NoError(t, err)
-	assert.True(t, left, "a cycle that stored nothing still holds what the failed one stored")
 }
 
 func TestReserveUploads_AResumeCountsWhatItsLeftRunStored(t *testing.T) {

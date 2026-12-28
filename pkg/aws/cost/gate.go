@@ -485,10 +485,19 @@ func leftReservationText(r GateReservation) string {
 	case r.UploadID == "":
 		return fmt.Sprintf("reservation %s was left at %s by %s that stored data no record counts, and is held until %s: "+
 			"once that data is deleted or counted, `%s` removes it", termsafe.Line(r.ID), left, who, until, ReleaseCommand(r.ID))
+	case !r.Completed.IsZero():
+		return fmt.Sprintf("upload %s was completed at %s by %s, but its cost record failed, so no record counts it, and it is held "+
+			"until %s: `%s` records it, and then `%s` removes the reservation", termsafe.Line(r.UploadID),
+			r.Completed.UTC().Format("2006-01-02 15:04 UTC"), who, until, ReconcileCommand(r.Project, r.Location), ReleaseCommand(r.UploadID))
 	case r.Series:
-		return fmt.Sprintf("upload %s, a ghostship cycle, was left at %s by %s that stored data no record counts, and is held until %s: "+
-			"the writer's next cycle of its watch path uploads that change again and replaces the reservation; "+
-			"once its data is deleted instead, `%s` removes it", termsafe.Line(r.UploadID), left, who, until, ReleaseCommand(r.UploadID))
+		return fmt.Sprintf("upload %s, a ghostship cycle that failed, was left at %s by %s, and is held until %s: what it stored is "+
+			"still in S3, an upload of its own that no record counts and the writer can't delete, so the writer's later cycles "+
+			"keep it counted; once its data is deleted, `%s` removes it", termsafe.Line(r.UploadID), left, who, until,
+			ReleaseCommand(r.UploadID))
+	case r.NoResume:
+		return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: its source "+
+			"is gone, so it can't be resumed; once what it stored is deleted (`%s`), `%s` removes it", termsafe.Line(r.UploadID),
+			left, who, until, DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.UploadID))
 	}
 	return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: "+
 		"resuming it (`cargoship resume %s` there) records it and replaces the reservation; "+

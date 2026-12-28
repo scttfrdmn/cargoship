@@ -160,9 +160,17 @@ type GateReservation struct {
 	Left    time.Time `json:"left,omitzero"`
 	Expires time.Time `json:"expires,omitzero"`
 	// Series is set when it is one of a series of runs, a ghostship
-	// writer's cycles of one watch path, the next of which stores its data
-	// again and replaces it (#2880 review).
+	// writer's cycles of one watch path (#2880 review): one a failed cycle
+	// left holds for objects still in S3, which the writer's later cycles
+	// keep counted.
 	Series bool `json:"series,omitempty"`
+	// Completed is when its run completed with no record counting it (its
+	// record failed), zero for none; Location is where its upload is
+	// stored, "" when its run didn't say (#2880 review, round 3).
+	Completed time.Time `json:"completed,omitzero"`
+	Location  string    `json:"location,omitempty"`
+	// NoResume is set when its upload can't be resumed: its source is gone.
+	NoResume bool `json:"no_resume,omitempty"`
 	// Unreadable says why it can't be counted at all, "" for one that can:
 	// while it is live, every gate refuses (Manager.GateReservations).
 	Unreadable string `json:"unreadable,omitempty"`
@@ -171,7 +179,7 @@ type GateReservation struct {
 // gateReservationOf is r as GateReservation shows it.
 func gateReservationOf(r budgetReservation) GateReservation {
 	return GateReservation{UploadID: r.UploadID, ID: r.ID, Project: r.Project, Host: r.Host, Made: r.Made, Left: r.Left,
-		Expires: r.Expires, Series: r.Series != ""}
+		Expires: r.Expires, Series: r.Series != "", Completed: r.Completed, Location: r.Location, NoResume: r.NoResume}
 }
 
 // Total is the projected window total: Accrued, Existing, Reserved, New and

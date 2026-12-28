@@ -61,7 +61,7 @@ func TestRanBudgetHold_StoringOnlyOnceTheRunStoredData(t *testing.T) {
 			hold, err := enforceBudgetCaps(context.Background(), io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 			require.NoError(t, err)
 			nameBudgetHold(io.Discard, hold, "upload-9")
-			ranBudgetHold(hold, tc.result)
+			ranBudgetHold(io.Discard, hold, tc.result)
 			var warn bytes.Buffer
 			endBudgetHold(&warn, hold)
 			if tc.left {
@@ -83,7 +83,7 @@ func TestRefusedRuns_NothingLeftReleasesTheReservation(t *testing.T) {
 		hold, err := enforceBudgetCaps(context.Background(), io.Discard, mgr, "a", "STANDARD", "us-east-1", load)
 		require.NoError(t, err)
 		nameBudgetHold(io.Discard, hold, "upload-10")
-		ranBudgetHold(hold, storedRun)
+		ranBudgetHold(io.Discard, hold, storedRun)
 		return store, mgr, hold
 	}
 	recorder := func(mgr *cost.Manager, hold *cost.BudgetHold) func([]rootObject) bool {
@@ -124,7 +124,9 @@ func TestRefusedRuns_NothingLeftReleasesTheReservation(t *testing.T) {
 
 func TestMigrateBudget_NamesItsUploadAndReleasesAGateItSupersedes(t *testing.T) {
 	store, load := sharedCeiling(t)
-	b := &migrateBudget{warn: io.Discard, mgr: gateManager(t, store), projectID: "a", storageClass: "STANDARD", region: "us-east-1"}
+	// --keep-temp kept the extracted files, so `cargoship resume` can finish it.
+	b := &migrateBudget{warn: io.Discard, mgr: gateManager(t, store), projectID: "a", storageClass: "STANDARD", region: "us-east-1",
+		keepTemp: true}
 	var cfg migration.MigratorConfig
 	b.hook(&cfg)
 	extracted := int64(load.sizeGB * (1 << 30))
@@ -157,11 +159,11 @@ func TestEnforceBudgetCapsEach_GivesEachUploadItsOwnReservation(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, holds, 2)
 	nameBudgetHold(io.Discard, holds[0], "dir-1")
-	ranBudgetHold(holds[0], storedRun)
+	ranBudgetHold(io.Discard, holds[0], storedRun)
 	holds[0].Recorded()
 	endBudgetHold(io.Discard, holds[0])
 	nameBudgetHold(io.Discard, holds[1], "dir-2")
-	ranBudgetHold(holds[1], storedRun)
+	ranBudgetHold(io.Discard, holds[1], storedRun)
 	endBudgetHold(io.Discard, holds[1])
 	assert.Equal(t, map[string]int{"dir-2": 1}, heldLoads(t, store), "the stopped directory's reservation holds its own load alone")
 }
@@ -178,17 +180,21 @@ func TestCycleSeries_IsAWritersCyclesOfOneWatchPath(t *testing.T) {
 	}
 	assert.NotContains(t, cycleSeries(p), "/data/a", "the shared store names no path")
 
+	// #2880 review, round 3: a failed cycle's data stays in S3, an upload of
+	// its own, so the writer's next cycle counts its reservation.
 	store, load := sharedCeiling(t)
 	load.series = cycleSeries(p)
-	for range 3 { // three cycles, each failing once it stored data
-		hold, err := enforceBudgetCaps(context.Background(), io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
-		require.NoError(t, err, "the reservation a failed cycle left is replaced, not counted")
-		ranBudgetHold(hold, storedRun)
-		var warn bytes.Buffer
-		endBudgetHold(&warn, hold)
-		assert.Contains(t, warn.String(), "this run stored data that no record counts")
-	}
-	assert.Len(t, heldUploads(t, store), 1, "they don't pile up")
+	hold, err := enforceBudgetCaps(context.Background(), io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
+	require.NoError(t, err)
+	nameBudgetHold(io.Discard, hold, "cycle-1")
+	ranBudgetHold(io.Discard, hold, storedRun)
+	var warn bytes.Buffer
+	endBudgetHold(&warn, hold)
+	assert.Contains(t, warn.String(), "its later cycles of the watch path keep the reservation counted")
+	_, err = enforceBudgetCaps(context.Background(), io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
+	require.Error(t, err, "the next cycle counts what the failed one stored")
+	assert.Contains(t, err.Error(), "upload cycle-1, a ghostship cycle that failed")
+	assert.Len(t, heldUploads(t, store), 1)
 }
 
 func TestBudgetRelease_Unreadable(t *testing.T) {
@@ -243,7 +249,7 @@ func TestBudgetStatus_ListsTheGateReservations(t *testing.T) {
 	stopped, err := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", small)
 	require.NoError(t, err)
 	nameBudgetHold(io.Discard, stopped, "upload-left")
-	ranBudgetHold(stopped, storedRun)
+	ranBudgetHold(io.Discard, stopped, storedRun)
 	endBudgetHold(io.Discard, stopped)
 
 	stdout, stderr, err := runSplit(t, "budget", "status", "a", "--store", store)

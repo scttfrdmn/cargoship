@@ -2943,8 +2943,10 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		termsafe.Printf("\nKeeping the %d files this resumed run stored: the partial manifest records them for the next --resume\n", keptFiles)
 	}
 
+	// #2880 review, round 3: no key to delete isn't a cleanup confirmed:
+	// a run that stored data whose keys it didn't track, and its partial
+	// manifest, may have left them, so Cleaned stays unset.
 	if len(keys) == 0 {
-		p.cleanedStored = !resumed // #2880 review: nothing it stored is held
 		return nil
 	}
 

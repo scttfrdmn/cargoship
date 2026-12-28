@@ -344,11 +344,13 @@ func newBudgetReleaseCmd(store *string) *cobra.Command {
 A cost budget's gate reserves what it lets through, so other uploads count it
 until its record does. A run that stopped after it stored data, with no record
 of it (it was interrupted, it failed, or its record did), leaves its
-reservation for 7 days, and a refusal that counts it names it. Resuming the
-upload records it and replaces the reservation; a ghostship writer's next cycle
-of the watch path replaces its failed cycle's. Once the data is deleted
-instead, or counted otherwise, this removes the reservation. It takes the
-upload's ID, or the reservation's own ID for one that names no upload.
+reservation for 7 days, and a refusal that counts it names it, with the way on.
+Resuming the upload records it and replaces the reservation. A completed
+upload whose record failed is recorded by budget reconcile --adopt. A failed
+ghostship cycle's data stays in S3, and the writer's later cycles keep its
+reservation counted. Once the data is deleted instead, or counted otherwise,
+this removes the reservation. It takes the upload's ID, or the reservation's
+own ID for one that names no upload.
 
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an
@@ -768,10 +770,19 @@ func printGateReservations(held []cost.GateReservation) {
 		case r.UploadID == "":
 			termsafe.Printf("    ⚠️  %s: a run%s stopped at %s with data no record counts; held until %s; once that data is deleted "+
 				"or counted, `%s` removes it\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, release)
+		case !r.Completed.IsZero():
+			// #2880 review, round 3: complete, so no resume settles it.
+			termsafe.Printf("    ⚠️  %s: completed%s at %s, but no record counts it (its cost record failed); held until %s. "+
+				"`%s` records it, and then `%s` removes the reservation\n", name, host,
+				r.Completed.UTC().Format("2006-01-02 15:04 UTC"), until, cost.ReconcileCommand(r.Project, r.Location), release)
 		case r.Series:
-			termsafe.Printf("    ⚠️  %s: a ghostship cycle%s stopped at %s with data no record counts; held until %s, or until the "+
-				"writer's next cycle of its watch path replaces it; once its data is deleted, `%s` removes it\n",
-				name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, release)
+			termsafe.Printf("    ⚠️  %s: a ghostship cycle%s that failed at %s; what it stored is still in S3, an upload of its "+
+				"own that no record counts, and the writer's later cycles keep it counted, until %s at the earliest; once its "+
+				"data is deleted, `%s` removes it\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, release)
+		case r.NoResume:
+			termsafe.Printf("    ⚠️  %s: stopped%s at %s with data no record counts; held until %s. Its source is gone, so it "+
+				"can't be resumed: once what it stored is deleted (`%s`), `%s` removes it\n", name, host,
+				r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, cost.DeleteUploadCommand(r.Location, r.UploadID), release)
 		default:
 			termsafe.Printf("    ⚠️  %s: stopped%s at %s with data no record counts; held until %s. Resuming it records it "+
 				"(`cargoship resume %s`); once its data is deleted, `%s` removes it\n",

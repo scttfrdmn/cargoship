@@ -83,7 +83,7 @@ func leaveReservation(t *testing.T, project, id string) {
 		budgetLoad{sizeGB: 0.001, objects: 1})
 	require.NoError(t, err)
 	nameBudgetHold(io.Discard, hold, id)
-	ranBudgetHold(hold, storedRun)
+	ranBudgetHold(io.Discard, hold, storedRun)
 	endBudgetHold(io.Discard, hold)
 	require.Contains(t, heldUploads(t, storeOf(t)), id)
 }
@@ -144,7 +144,12 @@ func TestCreateUploadResume_WithNoLocalStateReplacesItsOwnLeftReservation(t *tes
 	assert.NotContains(t, err.Error(), "upload in flight", "and counts no other")
 }
 
-func TestGhostshipCycles_AFailedCycleIsReplacedByTheNext(t *testing.T) {
+// TestGhostshipCycles_AFailedCyclesDataStaysCounted pins #2880 review,
+// round 3: a writer's failed cycles' chunks stay in S3, each an upload of
+// its own that the writer can't delete, so the later cycles keep each
+// failed cycle's reservation counted, where round 2 replaced it and left
+// its data counted by no record.
+func TestGhostshipCycles_AFailedCyclesDataStaysCounted(t *testing.T) {
 	e := newUploadEmulator(t)
 	useBudgetStore(t)
 	runBudgetCmd(t, "set", "resv", "--cost", "1000")
@@ -160,16 +165,21 @@ func TestGhostshipCycles_AFailedCycleIsReplacedByTheNext(t *testing.T) {
 	p := syncRunParams{s3Client: refused, bucket: e.bucket, prefix: "writers/resv", sourcePath: abs, region: testRegion,
 		writerID: "resv", projectID: "resv", storageClass: "STANDARD", shardCount: 2, shardStrategy: "round-robin",
 		costMgr: mgr}
+	var failed []string
 	for i := range 3 {
 		_, err := runOneSync(context.Background(), p)
 		require.Error(t, err, "cycle %d", i)
-		require.Len(t, heldUploads(t, storeOf(t)), 1, "cycle %d: the failed cycle's reservation stays, and the next replaces it", i)
+		held := heldUploads(t, storeOf(t))
+		require.Len(t, held, i+1, "cycle %d: each failed cycle's reservation stays counted", i)
+		require.Subset(t, held, failed, "cycle %d: the later cycles don't replace the failed ones'", i)
+		failed = held
 	}
 	p.s3Client = e.s3
 	res, err := runOneSync(context.Background(), p)
 	require.NoError(t, err)
 	require.NotNil(t, res.Result)
-	requireReleased(t, "the cycle that stored the change set, and recorded it")
+	assert.ElementsMatch(t, failed, heldUploads(t, storeOf(t)),
+		"the cycle that recorded its upload released its own, and the failed cycles' data is still in S3, still counted")
 }
 
 func TestCreateUpload_EachDirectoryLeavesOnlyItsOwnReservation(t *testing.T) {

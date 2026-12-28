@@ -1721,7 +1721,7 @@ Examples:
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, absPath)
-			ranBudgetHold(budgetHold, result) // #2880 review: by what the run stored
+			ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result) // #2880 review: by what the run stored
 			// #2710: the handler is held until the run's cost is recorded,
 			// below (holdSignals). A run that saw the signal's cancellation
 			// finds it caught now: the handler records it first.
@@ -1851,6 +1851,9 @@ Examples:
 			}
 			if recorded == costRecorded {
 				budgetHold.Recorded() // #2880 review: the reservation may go
+			} else {
+				// #2880 review, round 3: complete, and no record counts it.
+				unrecordedBudgetHold(cmd.ErrOrStderr(), budgetHold, location)
 			}
 			// #1279: the result object --json prints.
 			setJSONResult := func() {

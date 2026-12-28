@@ -944,7 +944,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		running = "upload " + dirConfig.UploadID
 		nameBudgetHold(cmd.ErrOrStderr(), budgetHold, dirConfig.UploadID) // #2880 review
 		result, err := pipe.Run(runCtx, sourceDir)
-		ranBudgetHold(budgetHold, result) // #2880 review: by what the run stored
+		ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result) // #2880 review: by what the run stored
 		sig := caughtSignal()
 		if interruptedRun(sig, result, err) {
 			// #2392: saved, or stopped before it saved one.
@@ -1087,8 +1087,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			tags: pipelineConfig.Tags,
 			// #2199: what the interrupted runs stored, booked from when the
 			// first one started.
-			resumed: found.resumedRun(resumed, result),
-			hold:    budgetHold, // #2880 review
+			resumed:   found.resumedRun(resumed, result),
+			hold:      budgetHold, // #2880 review
+			completed: true,
 		}, result)
 		// #2880 review: this directory's reservation goes now, once its
 		// record counts it, rather than counting it beside the record until

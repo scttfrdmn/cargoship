@@ -75,7 +75,7 @@ func (h *BudgetHold) renewingEvery(d time.Duration) {
 func storing(t *testing.T, h *BudgetHold, uploadID string) {
 	t.Helper()
 	require.NoError(t, h.Name(uploadID))
-	h.Stored()
+	require.NoError(t, h.Stored())
 }
 
 // pinnedClock is a clock tests move by hand, shared by the managers of one

@@ -69,6 +69,9 @@ type Manager struct {
 	// (budgetReservation.Holder, #2880), made once (holderID).
 	holder     string
 	holderOnce sync.Once
+	// storing is the reservations of this Manager's holds that are storing,
+	// as this process knows it (#2880 review, round 3).
+	storing storingHolds
 }
 
 // BudgetsFromMirror is why the budgets this Manager holds were read from the
@@ -848,14 +851,27 @@ func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName str
 // failed the email, Slack or webhook alert, and a budget the upload crossed
 // wasn't notified. The budget store is written under the context it was
 // loaded with.
+//
+// #2880 review, round 3: a record that fails is tried once more, as is a
+// save that fails, since the upload's budget reservation then stays until
+// `budget reconcile --adopt` records it. A record that failed added
+// nothing, so it is made again; a save that failed left the records made,
+// so only the save is.
 func (m *Manager) RecordCompletedUploadPriced(ctx, price context.Context, fileName string, usage []ClassUsage, region, jobID,
 	projectID string, tags map[string]string) error {
 	priced, err := m.reporter.recordArchivalCosts(price, fileName, usage, region, jobID, projectID, tags)
 	if err != nil {
-		return fmt.Errorf("failed to record cost: %w", err)
+		m.logger.Warn("budget store: an upload's cost record failed; trying it once more", "job_id", jobID, "error", err)
+		if priced, err = m.reporter.recordArchivalCosts(price, fileName, usage, region, jobID, projectID, tags); err != nil {
+			return fmt.Errorf("failed to record cost: %w", err)
+		}
 	}
 	m.recordAccrual(priced)
 	saveErr := m.saveRecorded(price)
+	if saveErr != nil {
+		m.logger.Warn("budget store: an upload's cost record wasn't saved; saving it once more", "job_id", jobID, "error", saveErr)
+		saveErr = m.saveRecorded(price)
+	}
 	if err := m.checkAndSendBudgetAlerts(ctx, projectID); err != nil {
 		m.logger.Error("Failed to check budget alerts", "error", err)
 	}

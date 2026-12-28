@@ -432,10 +432,23 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this run stored data that no record counts, so its budget reservation stays, "+
 			"and other gates count it, until %s; once that data is deleted or counted, `%s` removes it\n",
 			until, cost.ReleaseCommand(hold.ID()))
+	case hold.Completed():
+		// #2880 review, round 3: a completed upload has nothing to resume.
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s is complete, but no record counts it, so its budget reservation "+
+			"stays, and other gates count it, until %s. `%s` records it, and then `%s` removes the reservation\n",
+			termsafe.Line(id), until, cost.ReconcileCommand(hold.Project(), hold.Location()), cost.ReleaseCommand(id))
 	case hold.Series() != "":
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
-			"and other gates count it, until %s. This writer's next cycle of the watch path uploads that change again and replaces "+
-			"the reservation; once its data is deleted instead, `%s` removes it\n", termsafe.Line(id), until, cost.ReleaseCommand(id))
+			"and other gates count it, until %s. What it stored stays in S3, an upload of its own, which this writer can't "+
+			"delete, so its later cycles of the watch path keep the reservation counted; once its data is deleted, `%s` "+
+			"removes it\n", termsafe.Line(id), until, cost.ReleaseCommand(id))
+	case !hold.Resumable():
+		// #2880 review, round 3: its source is gone (a migration's
+		// extracted files, without --keep-temp), so no resume can finish it.
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
+			"and other gates count it, until %s. It can't be resumed, since its source is gone: delete what it stored "+
+			"(`%s`), and then `%s` removes the reservation; running the same command again stores it afresh\n",
+			termsafe.Line(id), until, cost.DeleteUploadCommand(hold.Location(), id), cost.ReleaseCommand(id))
 	default:
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
 			"and other gates count it, until %s. Resuming the upload records it and replaces the reservation (`cargoship resume %s`); "+
@@ -464,11 +477,28 @@ func nameBudgetHold(warn io.Writer, hold *cost.BudgetHold, uploadID string) {
 // that stopped before it stored anything, failed to start, or found nothing
 // to upload, leaves the hold as it was: its reservation goes as the command
 // returns, unless the upload held data before the run, as a resume's does.
-func ranBudgetHold(hold *cost.BudgetHold, result *pipeline.Result) {
+// A mark the store didn't take is warned of on warn (#2880 review, round 3):
+// the hold is storing all the same, and leaves its reservation as the
+// command returns.
+func ranBudgetHold(warn io.Writer, hold *cost.BudgetHold, result *pipeline.Result) {
 	if result == nil || !result.StoredData || result.Cleaned {
 		return
 	}
-	hold.Stored()
+	if err := hold.Stored(); err != nil {
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v\n", err)
+	}
+}
+
+// unrecordedBudgetHold marks hold, of a run that completed, whose cost
+// record (retried) failed, as one whose upload no record counts (#2880
+// review, round 3): it is left as the command returns, with `budget
+// reconcile --adopt` and `budget release` as the ways on, not a resume,
+// which has nothing to do. location is where the upload is stored. A mark
+// the store didn't take is warned of on warn.
+func unrecordedBudgetHold(warn io.Writer, hold *cost.BudgetHold, location string) {
+	if err := hold.Unrecorded(location); err != nil {
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v\n", err)
+	}
 }
 
 // refuseUnenforceable is err, a budget check's, naming the way through

@@ -460,8 +460,9 @@ what it stored, or its reservation expires.
   removes its reservation, as the command (or the `ghostship run` cycle)
   returns. So does a run that stops or fails before it stores anything
   (nothing to upload, a stage that didn't start, a signal before its first
-  chunk), one whose failure's cleanup deleted everything it stored, and a
-  refused run that deleted what it stored.
+  chunk), one whose failure's cleanup confirmed the delete of everything
+  it stored, its partial manifest included, and a refused run that deleted
+  what it stored. A record that fails is tried once more first.
 - **A run that stored data no record counts leaves it.** When a signal
   stops a run after it stored data, or the run fails, or its record does
   (or is skipped), what it stored may be counted by no record, so its
@@ -477,11 +478,31 @@ what it stored, or its reservation expires.
   it warns that what that run stored, if it is still in S3, is counted by
   no record. It is priced from when its run stored the data, not from the
   gate that counts it, so the storage it accrues while it waits counts in
-  the window. A failed `ghostship run` cycle leaves one too; the writer's
-  next cycle of the same watch path stores that change set again under a
-  new upload, so its gate replaces the failed cycle's reservation instead
-  of counting both. What the failed cycle stored, if it is still in S3, is
-  then counted by no record.
+  the window. The run marks its reservation as holding stored data as soon
+  as it returns, before the command ends, so a reservation whose end then
+  fails isn't taken for one that stored nothing.
+
+  The way on depends on how the run ended:
+
+  - **A completed upload whose record failed** (twice) has nothing to
+    resume. `cargoship budget reconcile PROJECT --location
+    s3://bucket/prefix --adopt --apply` records it, and then `budget
+    release` removes the reservation; the warning and the refusals give
+    both commands.
+  - **A `migrate` without `--keep-temp`** removes the extracted files it
+    uploads from, so its upload can't be resumed: delete what it stored
+    (`cargoship delete s3://bucket/prefix/uploads/ID`), then `budget
+    release` it. Running the same migration again stores the archive
+    afresh, as a new upload. With `--keep-temp`, `cargoship resume ID`
+    finishes it from the kept files.
+  - **A failed `ghostship run` cycle** leaves one too. The writer can't
+    delete what the cycle stored, so it stays in S3, billed, an upload of
+    its own; the writer's next cycle of the same watch path stores that
+    change set again as a new upload. Each later cycle's gate counts the
+    failed cycle's reservation and extends it to 7 days from then, so the
+    budget counts those objects for as long as the writer runs. Failed
+    cycles add up: a refusal names each one by its upload ID, as objects
+    still in S3. Once they're deleted, `budget release ID` removes each.
 - **It expires.** A reservation lasts 15 minutes, and the upload renews it
   every 5 minutes while it runs, so a long upload keeps it. One whose
   process ended without ending it, such as one killed with `SIGKILL`, stops
@@ -493,8 +514,9 @@ what it stored, or its reservation expires.
   upload whose run died, or left its reservation, replaces that run's
   reservation instead of counting it with its own. A `migrate`'s
   reservation names the upload the migrator stores its cargo under, so a
-  resumed migration replaces it, and a gate the migrator runs again
-  releases the one before it unless that one stored data. `create upload`
+  `cargoship resume` of it from the files `--keep-temp` kept replaces it,
+  and a gate the migrator runs again releases the one before it unless
+  that one stored data. `create upload`
   with several source directories reserves each directory's upload on its
   own, so each one's record releases only its own.
 - **Where they're kept.** An S3 store keeps them in

@@ -792,7 +792,8 @@ type Result struct {
 	// confirmed: a fresh run's, with CleanupOnFailure. S3 then holds
 	// nothing of it, though StoredData is set, so the budget gate's
 	// reservation for it can go (#2880 review). A resumed run's cleanup
-	// keeps what its manifest records, so it is never set for one.
+	// keeps what its manifest records, so it is never set for one; nor for
+	// a cleanup that found no key to delete (#2880 review, round 3).
 	Cleaned bool
 	// StoredByClass is what the run stored in each storage class, counting what
 	// a resume found already stored (#1497). With --auto-tier the chunks, or the

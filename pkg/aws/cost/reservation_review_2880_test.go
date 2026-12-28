@@ -207,21 +207,21 @@ func TestBudgetHold_EndLeavesWhatNoRecordCounts(t *testing.T) {
 
 func TestBudgetHold_EndReleasesOnceNothingIsLeftUncounted(t *testing.T) {
 	for name, tc := range map[string]struct {
-		marks func(h *BudgetHold)
+		marks func(t *testing.T, h *BudgetHold)
 		left  bool
 	}{
-		"its run stored nothing":           {func(h *BudgetHold) {}, false},
-		"named, and stored nothing":        {func(h *BudgetHold) { require.NoError(t, h.Name("up-1")) }, false},
-		"its record counts what it stored": {func(h *BudgetHold) { h.Stored(); h.Recorded() }, false},
-		"what it stored was deleted":       {func(h *BudgetHold) { h.Stored(); h.Cleared() }, false},
-		"a record before it stored":        {func(h *BudgetHold) { h.Recorded(); h.Stored() }, false},
-		"stored, and no record":            {func(h *BudgetHold) { h.Stored() }, true},
+		"its run stored nothing":           {func(*testing.T, *BudgetHold) {}, false},
+		"named, and stored nothing":        {func(t *testing.T, h *BudgetHold) { require.NoError(t, h.Name("up-1")) }, false},
+		"its record counts what it stored": {func(t *testing.T, h *BudgetHold) { require.NoError(t, h.Stored()); h.Recorded() }, false},
+		"what it stored was deleted":       {func(t *testing.T, h *BudgetHold) { require.NoError(t, h.Stored()); h.Cleared() }, false},
+		"a record before it stored":        {func(t *testing.T, h *BudgetHold) { h.Recorded(); require.NoError(t, h.Stored()) }, false},
+		"stored, and no record":            {func(t *testing.T, h *BudgetHold) { require.NoError(t, h.Stored()) }, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := reservedLifetimeBudget(t, 10)
 			h, err := testManager(t, store, &bytes.Buffer{}).ReserveWindowBudgets("p", "", smallLoad)
 			require.NoError(t, err)
-			tc.marks(h)
+			tc.marks(t, h)
 			left, err := h.End()
 			require.NoError(t, err)
 			assert.Equal(t, tc.left, left)

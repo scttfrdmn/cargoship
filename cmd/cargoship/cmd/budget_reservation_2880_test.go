@@ -123,7 +123,7 @@ func TestEndBudgetHold_LeavesWhatNoRecordCounts(t *testing.T) {
 	hold, err := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 	require.NoError(t, err)
 	nameBudgetHold(io.Discard, hold, "upload-7")
-	ranBudgetHold(hold, storedRun) // it stored data
+	ranBudgetHold(io.Discard, hold, storedRun) // it stored data
 	var warn bytes.Buffer
 	endBudgetHold(&warn, hold) // the run stopped: nothing recorded it
 	assert.Equal(t, []string{"upload-7"}, heldUploads(t, store), "the reservation stays, named by its upload")
@@ -165,7 +165,7 @@ func TestRecordCompletedCost_CountsTheHoldOnlyWhenItRecords(t *testing.T) {
 			hold, err := enforceBudgetCaps(ctx, io.Discard, mgr, "a", "STANDARD", "us-east-1", load)
 			require.NoError(t, err)
 			nameBudgetHold(io.Discard, hold, "upload-8")
-			ranBudgetHold(hold, storedRun)
+			ranBudgetHold(io.Discard, hold, storedRun)
 			if tc.broken {
 				require.NoError(t, os.WriteFile(store, []byte("{not json"), 0o600))
 			}

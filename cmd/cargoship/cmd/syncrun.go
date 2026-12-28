@@ -797,12 +797,15 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	snapNote.Reset()
 	// #2880 review: the reservation names the upload, so a resume replaces
 	// it; once the run stored data, it stays until the cycle's record
-	// counts it, or the writer's next cycle of this watch path replaces it.
+	// counts it. The writer's later cycles of this watch path keep it
+	// counted (round 3): what it stored stays in S3, an upload of its own.
 	var writingNote strings.Builder
 	nameBudgetHold(&writingNote, budgetHold, pc.UploadID)
 	builtOnNote = joinWarnings(builtOnNote, noteText(writingNote.String()))
 	result, runErr := pipe.Run(ctx, p.sourcePath)
-	ranBudgetHold(budgetHold, result) // #2880 review: by what the run stored
+	writingNote.Reset()
+	ranBudgetHold(&writingNote, budgetHold, result) // #2880 review: by what the run stored
+	builtOnNote = joinWarnings(builtOnNote, noteText(writingNote.String()))
 	// #1965 review I1: a cycle that completed left nothing to resume, even
 	// when it could neither delete its state nor mark it completed (#1438),
 	// as when Windows AV holds the file, or it is immutable.
@@ -862,6 +865,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			Location: cost.UploadLocation(p.bucket, p.prefix)}}
 		if err := p.costMgr.RecordCompletedUploadByClass(ctx, result.UploadID, usage, p.region, result.UploadID, p.projectID, nil); err != nil {
 			res.CostNote = joinWarnings(res.CostNote, err.Error())
+			// #2880 review, round 3: a completed cycle no record counts.
+			var note strings.Builder
+			unrecordedBudgetHold(&note, p.hold, cost.UploadLocation(p.bucket, p.prefix))
+			res.CostNote = joinWarnings(res.CostNote, noteText(note.String()))
 		} else {
 			p.hold.Recorded() // #2880 review: the reservation may go
 		}

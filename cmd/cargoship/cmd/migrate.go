@@ -204,7 +204,7 @@ Examples:
 			// command returns: released after the record, or left for a
 			// resume (endBudgetHold).
 			budget := &migrateBudget{warn: cmd.ErrOrStderr(), storageClass: cargoconfig.StorageClass(storageClass), region: cfg.Region,
-				projectID: projectID}
+				projectID: projectID, keepTemp: keepTemp, location: cost.UploadLocation(destBucket, destPrefix)}
 			defer budget.end()
 			gate := newGateContext(ctx) // #2754 review, round 3
 			defer gate.stop()
@@ -285,7 +285,7 @@ Examples:
 					uploadID: result.UploadID, bytes: result.BytesUploaded, stored: result.StoredBytes, objects: result.ObjectsStored,
 					usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.BytesUploaded,
 						StoredBytes: result.StoredBytes, Objects: result.ObjectsStored, Small: result.SmallObjects}},
-					location: cost.UploadLocation(destBucket, destPrefix), gate: gate, hold: budget.hold,
+					location: cost.UploadLocation(destBucket, destPrefix), gate: gate, hold: budget.hold, completed: true,
 				})
 			}
 			// #2710: recorded. #2754 review: a signal caught since the
@@ -705,17 +705,31 @@ type migrateBudget struct {
 	projectID    string
 	storageClass cargoconfig.StorageClass
 	region       string
+	// keepTemp is --keep-temp's: the extracted files are kept, so a
+	// `cargoship resume` of the upload can finish it from them. Without it
+	// they are removed as migrate returns, so its upload can't be resumed
+	// (#2880 review, round 3). location is where the upload is stored.
+	keepTemp bool
+	location string
 	// hold is the gate's reservation, nil for none.
 	hold *cost.BudgetHold
 }
 
 // hook sets cfg's hooks to b's: BeforeUpload gates, UploadStarting names the
-// reservation for the migrator's upload, so a `cargoship resume` of it
-// replaces it, and UploadRan marks it by what the upload's run stored.
+// reservation for the migrator's upload, so a `cargoship resume` of it from
+// the files --keep-temp kept replaces it, and UploadRan marks it by what the
+// upload's run stored. Without --keep-temp the reservation is marked as one
+// no resume can settle (BudgetHold.Unresumable), so its ways on are to
+// delete what it stored and release it.
 func (b *migrateBudget) hook(cfg *migration.MigratorConfig) {
 	cfg.BeforeUpload = b.beforeUpload
-	cfg.UploadStarting = func(uploadID string) { nameBudgetHold(b.warn, b.hold, uploadID) }
-	cfg.UploadRan = func(result *pipeline.Result) { ranBudgetHold(b.hold, result) }
+	cfg.UploadStarting = func(uploadID string) {
+		if !b.keepTemp {
+			b.hold.Unresumable(b.location)
+		}
+		nameBudgetHold(b.warn, b.hold, uploadID)
+	}
+	cfg.UploadRan = func(result *pipeline.Result) { ranBudgetHold(b.warn, b.hold, result) }
 }
 
 // beforeUpload is the gate on the extracted archive (MigratorConfig.BeforeUpload).

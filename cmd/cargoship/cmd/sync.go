@@ -841,7 +841,7 @@ version instead.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, absPath)
-			ranBudgetHold(budgetHold, result) // #2880 review: by what the run stored
+			ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result) // #2880 review: by what the run stored
 			// #2710: the handler is held until the run's cost is recorded,
 			// below, or what a refused version leaves is (holdSignals). A
 			// run that saw the signal's cancellation finds it caught now:
@@ -896,7 +896,7 @@ version instead.
 				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
 				usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.TotalBytes,
 					StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects()}},
-				location: cost.UploadLocation(bucket, prefix), gate: gate, hold: budgetHold,
+				location: cost.UploadLocation(bucket, prefix), gate: gate, hold: budgetHold, completed: true,
 			})
 			// #2710: recorded, so a signal from here on has its default
 			// handling again. #2754 review: one caught since the run stops it
@@ -1347,6 +1347,12 @@ type completedCost struct {
 	// review): a record that is saved marks it counted, so the command
 	// releases it; nil for none.
 	hold *cost.BudgetHold
+	// completed is set when c records a run that completed (#2880 review,
+	// round 3): a record that fails, retried, marks hold as a completed
+	// upload's that no record counts (unrecordedBudgetHold), whose way on
+	// is `budget reconcile --adopt`, not a resume. A refused version's
+	// leftovers aren't a completed run's.
+	completed bool
 }
 
 // costRecordBound bounds a record of an upload's cost (#2754 review, round
@@ -1463,6 +1469,7 @@ func (o costOutcome) said() string {
 // saved it.
 func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) costOutcome {
 	if c.projectID == "" && !budgetStoreExists() {
+		c.unrecorded(warn)
 		return costUntracked
 	}
 	// #2754 review, round 2: bounded, and priced from the table once ctx
@@ -1473,6 +1480,7 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		var err error
 		if mgr, err = loadCostManager(store); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
+			c.unrecorded(warn)
 			return costFailed
 		}
 	} else {
@@ -1488,10 +1496,19 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	// signal and the prices' bound don't end.
 	if err := mgr.RecordCompletedUploadPriced(store, price, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
+		c.unrecorded(warn)
 		return costFailed
 	}
 	c.hold.Recorded() // #2880 review: the run's reservation may go
 	return costRecorded
+}
+
+// unrecorded marks c's hold, when c records a run that completed, as one
+// whose upload no record counts (#2880 review, round 3).
+func (c completedCost) unrecorded(warn io.Writer) {
+	if c.completed {
+		unrecordedBudgetHold(warn, c.hold, c.location)
+	}
 }
 
 // locatedUsage is a copy of usage with each class's Location set to
