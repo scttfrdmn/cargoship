@@ -726,7 +726,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 	// as a conflict: should the gate then refuse or give up, they are ended.
 	// Round 12: or return no holds and no error, as once its budgets are
 	// removed: every return without holds.
-	var landed []budgetReservation
+	var landed []landedWrite
 	defer func() {
 		if holds == nil && len(landed) > 0 {
 			m.endLanded(rs, ctx, landed)
@@ -736,7 +736,8 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 		// #2880 review, round 7: each attempt's from fresh, so what one
 		// took of a reservation it replaced isn't kept by the next, whose
 		// read may not have it. One that landed is in that read, as mine,
-		// and is replaced, its marks taken in, as any of mine is.
+		// and is replaced, its marks taken in, as any of mine is; and
+		// what one whose write may have landed held is kept (round 14).
 		mines := slices.Clone(fresh)
 		r, err := rs.loadReservations(ctx)
 		if err != nil {
@@ -765,8 +766,10 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			return nil, &BudgetUnenforceableError{Err: reservationsDocError(rs.where(), err)}
 		}
 		// What each of mine replaces of its upload's, it counts as its own:
-		// from when that was stored, and how its run ended.
+		// from when that was stored, and how its run ended. took is the
+		// ids of the reservations whose data it so counts.
 		same := make([]budgetReservation, len(mines))
+		took := make([][]string, len(mines))
 		// #2880 review, round 13: and so is what a write of mine that
 		// landed, its answer lost, holds, by its id, as read, expired or
 		// not: judging drops it once it expires, as an attempt after it
@@ -775,6 +778,21 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			for i, mine := range mines {
 				if r.ID == mine.ID {
 					same[i] = same[i].inheriting(r)
+				}
+			}
+		}
+		// #2880 review, round 14: and so is what an earlier attempt's write
+		// that may have landed held, as this process knows it, once that
+		// write's reservation has expired: another writer then drops it as
+		// a dead run's, and the left one it replaced is gone too. One still
+		// live that the read doesn't have was never written (round 7): no
+		// other writer drops a live one that its run holds. Taken in twice,
+		// it counts once (inheriting).
+		for _, w := range landed {
+			for i, mine := range mines {
+				if w.res.ID == mine.ID && !w.res.live(now) {
+					same[i] = same[i].inheriting(w.res)
+					took[i] = append(took[i], w.took...)
 				}
 			}
 		}
@@ -788,6 +806,9 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 				switch mine.replaces(r) {
 				case replacedSame:
 					same[i] = same[i].inheriting(r)
+					if !r.storedFrom().IsZero() {
+						took[i] = append(took[i], r.ID)
+					}
 					replaced = true
 				case replacedHeld:
 					// #2880 review, round 3: not one this process knows
@@ -820,8 +841,8 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			return newHoldGroup(rs, ctx, m.storeNow, m.logger.Warn, reservationRenewEvery, mines, notes, &m.storing), nil
 		}
 		if !deniedWrite(err) {
-			for _, mine := range mines {
-				landed = takeIn(landed, mine)
+			for i, mine := range mines {
+				landed = landedIn(landed, landedWrite{res: mine, took: took[i]})
 			}
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
@@ -831,28 +852,65 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 	}
 }
 
+// landedWrite is a reservation of a gate's write that failed but may have
+// landed (#2880 review, round 11), as the gate made it, with took, the ids
+// of the reservations whose stored data it took in (round 14). Its expiry
+// is its first such write's: the earliest at which another writer may
+// drop it.
+type landedWrite struct {
+	res  budgetReservation
+	took []string
+}
+
+// landedIn is in with w, by its reservation's id: one already in it takes
+// what w holds too.
+func landedIn(in []landedWrite, w landedWrite) []landedWrite {
+	for i := range in {
+		if in[i].res.ID == w.res.ID {
+			in[i].res = in[i].res.inheriting(w.res)
+			for _, id := range w.took {
+				if !slices.Contains(in[i].took, id) {
+					in[i].took = append(in[i].took, id)
+				}
+			}
+			return in
+		}
+	}
+	return append(in, landedWrite{res: w.res, took: slices.Clone(w.took)})
+}
+
 // endLanded ends what the store holds of landed, the reservations of a
 // gate's writes that failed but may have landed (#2880 review, round 11),
 // the gate having returned no holds after them: S3 answers the SDK's retry
-// of a PUT that landed, its answer lost, with 412. Only a reservation the
-// store has is ended (round 12): only its gate writes its id, so one the
-// store doesn't have was never written, and what its write would have
-// replaced is still there. One holding data a run of its upload stored,
+// of a PUT that landed, its answer lost, with 412. A reservation the store
+// has is ended (round 12): one holding data a run of its upload stored,
 // which it took in from a left reservation it replaced, is left, lasting
 // LeftReservationTTL from the store's time, so the data stays counted,
-// erring high; the rest are removed. That is so of one that expired too
-// (round 13): the gate's later attempts may run past ReservationTTL, and
-// the left one it replaced is gone. A write that fails is warned of, and
-// what the store holds then lapses as it does.
-func (m *Manager) endLanded(rs reservationStore, ctx context.Context, landed []budgetReservation) {
+// erring high, and the rest are removed. That is so of one that expired too
+// (round 13): the gate's later attempts may run past ReservationTTL.
+//
+// One the store doesn't have was never written, and what its write would
+// have replaced is still there (round 12); or it was written, and another
+// writer dropped it once it expired, with what it replaced gone (round
+// 14). Only the second is written again, left, from what the gate made
+// it: one that has expired, as no other writer drops a live one its run
+// holds, whose write took in stored data, none of whose reservations that
+// data came from is still in the store, as a write that landed removed
+// them. One still live isn't, nor one that took in nothing stored, nor one
+// whose left reservations are still there. Where they went another way,
+// released or replaced, it errs high. A write that fails is warned of, and what the
+// store holds then lapses as it does.
+func (m *Manager) endLanded(rs reservationStore, ctx context.Context, landed []landedWrite) {
 	ids := make(map[string]bool, len(landed))
-	for _, r := range landed {
-		ids[r.ID] = true
+	for _, w := range landed {
+		ids[w.res.ID] = true
 	}
 	g := &holdGroup{store: rs, ctx: ctx, now: m.storeNow, spared: ids}
 	err := g.rewrite(func(in []budgetReservation, now time.Time) []budgetReservation {
 		var out []budgetReservation
+		has := make(map[string]bool, len(in))
 		for _, r := range in {
+			has[r.ID] = true
 			switch {
 			case !ids[r.ID]:
 				out = append(out, r)
@@ -863,6 +921,16 @@ func (m *Manager) endLanded(rs reservationStore, ctx context.Context, landed []b
 				r.Left, r.Expires = now, now.Add(LeftReservationTTL)
 				out = append(out, r)
 			}
+		}
+		for _, w := range landed {
+			if has[w.res.ID] || w.res.live(now) || w.res.Stored.IsZero() || len(w.took) == 0 ||
+				slices.ContainsFunc(w.took, func(id string) bool { return has[id] }) {
+				continue
+			}
+			left := w.res
+			left.raw = nil
+			left.Left, left.Expires = now, now.Add(LeftReservationTTL)
+			out = append(out, left)
 		}
 		return out
 	}, nil)
