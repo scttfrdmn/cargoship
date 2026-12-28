@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -99,14 +100,17 @@ func TestReservations_AConditionalRequestConflictIsReadAgainAndRetried(t *testin
 		require.NoError(t, h.Release())
 	})
 	t.Run("a renewal", func(t *testing.T) {
-		f, c, _, h := gated(t, 0)
+		f, c, m, h := gated(t, 0)
 		before := stored(t, f)[0].Expires
+		// A renewal in the reservation's clock tick, as Windows' clock
+		// can make it, has nothing to write.
+		m.SetAccrualClock(func() time.Time { return time.Now().Add(reservationRenewEvery) })
 		c.arm(1, isReservations)
 		require.NoError(t, h.renew(), "a renewal reads them again and retries")
-		require.Zero(t, c.armed())
+		require.Zero(t, c.armed(), "the renewal's write got the 409")
 		rs := stored(t, f)
 		require.Len(t, rs, 1)
-		assert.False(t, rs[0].Expires.Before(before), "renewed")
+		assert.True(t, rs[0].Expires.After(before), "renewed")
 		assert.Equal(t, rs[0].Expires, h.Expires())
 		require.NoError(t, h.Release())
 	})
