@@ -100,6 +100,12 @@ type BudgetStatus struct {
 	// data no record counts, which last up to LeftReservationTTL. `budget
 	// status` sets them (Manager.GateReservations); none here otherwise.
 	Reservations []GateReservation `json:"reservations,omitempty"`
+	// ReservationsUnreadable is why the budget gate's reservations can't
+	// be read at all, "" when they can (#3025). `budget status` sets it,
+	// with none listed: the budget can't be judged then, and every upload
+	// a cost budget or volume quota applies to is refused until they can
+	// be read.
+	ReservationsUnreadable string `json:"reservations_unreadable,omitempty"`
 }
 
 // BudgetExceededError represents an error when budget would be exceeded.

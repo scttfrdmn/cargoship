@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -125,7 +126,14 @@ project since its first upload, and never resets. So do the spending figures
 below the Window line, which are what each upload recorded. Since v0.57.0 the
 gate also counts the uploads in flight against the quota, beside the volume
 recorded, until their records count them: the volume section's Reserved line
-gives their volume.
+gives their volume. The reservations are listed under the limit that counts
+them: the cost budget, else the volume quota, else a section of their own.
+
+When the gate's reservations can't be read, the budget can't be judged, and
+every upload a cost budget or volume quota applies to is refused: the status
+says so first, each limit's status is UNKNOWN, --json gives why as
+reservations_unreadable, and the command exits 1. One reservation that can't
+be counted is listed, with why, and makes each status UNKNOWN too.
 
 Shows:
 - Maximum cost budget and current spending
@@ -545,7 +553,7 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 	if err != nil {
 		return fmt.Errorf("failed to get project budget status: %w", err)
 	}
-	status.Reservations = gateReservations(warn, manager, projectID, false) // #2880 review
+	unread := gateReservations(status, manager, projectID, false) // #2880 review, #3025
 
 	if jsonOutput {
 		data, err := json.MarshalIndent(status, "", "  ")
@@ -553,7 +561,7 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 			return fmt.Errorf("failed to marshal JSON: %w", err)
 		}
 		termsafe.Println(string(data))
-		return nil
+		return unread
 	}
 
 	// Format output
@@ -575,6 +583,8 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 		termsafe.Println(windowStatusLine(status, projectMonthHint(projectID)))
 	}
 	termsafe.Println()
+	printReservationsUnreadable(status) // #3025
+	unjudged := unjudgedBy(status)
 
 	// Cost budget section
 	termsafe.Println("=== Cost Budget ===")
@@ -585,20 +595,12 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 		termsafe.Printf("  Usage:             %.1f%%\n", status.BudgetUsed*100)
 		termsafe.Printf("  Daily Burn Rate:   $%.2f/day\n", status.DailyBurnRate)
 		termsafe.Printf("  Projected in %dd:  $%.2f\n", status.ProjectionDays, status.ProjectedEOPSpend)
-
-		if status.OverBudget {
-			termsafe.Println("  Status:            ⚠️  OVER BUDGET")
-		} else if status.AlertTriggered {
-			termsafe.Println("  Status:            ⚠️  ALERT TRIGGERED")
-		} else if status.WillExceedBudget {
-			termsafe.Println("  Status:            ⚠️  WILL EXCEED")
-		} else {
-			termsafe.Println("  Status:            ✅ OK")
-		}
+		termsafe.Println("  Status:            " + limitStatus(unjudged, status.OverBudget, "OVER BUDGET",
+			status.AlertTriggered, status.WillExceedBudget))
+		printGateReservations(status.Reservations)
 	} else {
 		termsafe.Println("  No cost budget set (unlimited)")
 	}
-	printGateReservations(status.Reservations)
 
 	termsafe.Println()
 
@@ -612,21 +614,19 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 		termsafe.Printf("  Usage:             %.1f%%\n", status.VolumeUsed*100)
 		termsafe.Printf("  Daily Rate:        %.2f GB/day\n", status.DailyVolumeBurnRate)
 		termsafe.Printf("  Projected in %dd:  %.2f GB\n", status.ProjectionDays, status.ProjectedEOPVolume)
-
-		if status.OverVolume {
-			termsafe.Println("  Status:            ⚠️  OVER QUOTA")
-		} else if status.VolumeAlertTriggered {
-			termsafe.Println("  Status:            ⚠️  ALERT TRIGGERED")
-		} else if status.WillExceedVolume {
-			termsafe.Println("  Status:            ⚠️  WILL EXCEED")
-		} else {
-			termsafe.Println("  Status:            ✅ OK")
+		termsafe.Println("  Status:            " + limitStatus(unjudged, status.OverVolume, "OVER QUOTA",
+			status.VolumeAlertTriggered, status.WillExceedVolume))
+		if status.MaxBudget <= 0 {
+			printReservationList(status.Reservations) // #3014: the quota counts them
 		}
 	} else {
 		termsafe.Println("  No volume quota set (unlimited)")
 	}
+	if status.MaxBudget <= 0 && status.MaxVolumeGB <= 0 {
+		printUncountedReservations(status.Reservations, projectUncounted(manager, projectID)) // #3014
+	}
 
-	return nil
+	return unread
 }
 
 // passedBudgetLimits is the update a `budget set` asks for: the limits whose
@@ -756,14 +756,14 @@ func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, js
 	noteBudgetsFromMirror(warn, manager)
 
 	status := manager.GetGlobalTeamBudgetStatus()
-	status.Reservations = gateReservations(warn, manager, "", true) // #2880 review
+	unread := gateReservations(status, manager, "", true) // #2880 review, #3025
 	if jsonOutput {
 		data, err := json.MarshalIndent(status, "", "  ")
 		if err != nil {
 			return fmt.Errorf("failed to marshal status: %w", err)
 		}
 		termsafe.Println(string(data))
-		return nil
+		return unread
 	}
 
 	termsafe.Printf("📊 Global (org/team-wide) Budget Status\n\n")
@@ -772,17 +772,19 @@ func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, js
 		termsafe.Println(windowStatusLine(status, globalMonthHint))
 		termsafe.Println()
 	}
+	printReservationsUnreadable(status) // #3025
+	unjudged := unjudgedBy(status)
 	termsafe.Println("=== Cost Budget ===")
 	if status.MaxBudget > 0 {
 		termsafe.Printf("  Maximum Budget:    $%.2f\n", status.MaxBudget)
 		termsafe.Printf("  Current Spending:  $%.2f%s\n", status.CurrentSpend, newListNetView(contractConfigured(), 2, status.CurrentSpendListNet).note(status.CurrentSpendListNet))
 		termsafe.Printf("  Remaining:         $%.2f\n", status.BudgetRemaining)
 		termsafe.Printf("  Usage:             %.1f%%\n", status.BudgetUsed*100)
-		termsafe.Println("  Status:            " + ceilingStatus(status.OverBudget, status.AlertTriggered, "OVER BUDGET"))
+		termsafe.Println("  Status:            " + limitStatus(unjudged, status.OverBudget, "OVER BUDGET", status.AlertTriggered))
+		printGateReservations(status.Reservations)
 	} else {
 		termsafe.Println("  No global cost budget set (unlimited)")
 	}
-	printGateReservations(status.Reservations)
 
 	// #1211: the volume ceiling, which the gate enforces and the JSON reports
 	// (#1079), was missing from the text.
@@ -794,29 +796,125 @@ func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, js
 		printReservedVolume(status.Reservations)
 		termsafe.Printf("  Remaining:         %.2f GB\n", status.VolumeRemaining)
 		termsafe.Printf("  Usage:             %.1f%%\n", status.VolumeUsed*100)
-		termsafe.Println("  Status:            " + ceilingStatus(status.OverVolume, status.VolumeAlertTriggered, "OVER CEILING"))
+		termsafe.Println("  Status:            " + limitStatus(unjudged, status.OverVolume, "OVER CEILING", status.VolumeAlertTriggered))
+		if status.MaxBudget <= 0 {
+			printReservationList(status.Reservations) // #3014: the ceiling counts them
+		}
 	} else {
 		termsafe.Println("  No global volume ceiling set (unlimited)")
 	}
-	return nil
+	if status.MaxBudget <= 0 && status.MaxVolumeGB <= 0 {
+		printUncountedReservations(status.Reservations, "which no global limit counts, having none: each is counted by its own "+
+			"project's cost budget or volume quota, where it has one, until its record does (`cargoship budget status PROJECT`)") // #3014
+	}
+	return unread
 }
 
-// gateReservations is the budget gate's live reservations that the budget
-// of projectID, or with global the global one, counts (#2880 review). One
-// that can't be read warns on warn, and none are listed.
-func gateReservations(warn io.Writer, manager *cost.Manager, projectID string, global bool) []cost.GateReservation {
+// gateReservations sets status's Reservations to the budget gate's live
+// reservations that the budget of projectID, or with global the global
+// one, counts (#2880 review). When they can't be read, none are listed:
+// it sets status's ReservationsUnreadable to why, and returns the command's
+// error, as the budget can't be judged (#3025). It warned, and the status
+// said OK, and exited 0, while every gate refused.
+func gateReservations(status *cost.BudgetStatus, manager *cost.Manager, projectID string, global bool) error {
 	held, err := manager.GateReservations(projectID, global)
-	if err != nil {
-		_, _ = fmt.Fprintf(warn, "⚠️  budget status: the budget gate's reservations couldn't be read, so none are listed: %v\n", err)
+	status.Reservations = held
+	if err == nil {
+		return nil
 	}
-	return held
+	status.ReservationsUnreadable = err.Error()
+	return fmt.Errorf("budget status: the budget gate's reservations can't be read, so the budget can't be judged, and every "+
+		"upload a cost budget or volume quota applies to is refused until they can be: %w", err)
+}
+
+// printReservationsUnreadable prints, at the head of status's sections,
+// that the budget gate's reservations can't be read, and why (#3025): the
+// budget can't be judged, and every gate it applies to refuses. Nothing
+// when they can be read.
+func printReservationsUnreadable(status *cost.BudgetStatus) {
+	if status.ReservationsUnreadable == "" {
+		return
+	}
+	termsafe.Printf("⚠️  RESERVATIONS UNREADABLE: the budget gate's reservations can't be read, so this budget can't be judged, "+
+		"and every upload a cost budget or volume quota applies to is refused until they can be: %s\n\n",
+		termsafe.Line(status.ReservationsUnreadable))
+}
+
+// unjudgedBy is why status's budget can't be judged, "" when it can be
+// (#3025): the budget gate's reservations can't be read, or one of them,
+// which every gate refuses for, can't be counted.
+func unjudgedBy(status *cost.BudgetStatus) string {
+	if status.ReservationsUnreadable != "" {
+		return "the budget gate's reservations can't be read"
+	}
+	for _, r := range status.Reservations {
+		if r.Unreadable != "" {
+			return "one of the budget gate's reservations can't be counted, so every upload it applies to is refused (below)"
+		}
+	}
+	return ""
+}
+
+// limitStatus is a budget section's Status: over the limit, by overLabel;
+// else, when unjudged says why the budget can't be judged (#3025),
+// UNKNOWN, with why; else ALERT TRIGGERED, then WILL EXCEED, when set; else
+// OK. What the reservations hold only adds to what a limit counts, so over
+// it is over it, judged or not.
+func limitStatus(unjudged string, over bool, overLabel string, alert bool, willExceed ...bool) string {
+	switch {
+	case over:
+		return "⚠️  " + overLabel
+	case unjudged != "":
+		return "⚠️  UNKNOWN: " + unjudged
+	case alert:
+		return "⚠️  ALERT TRIGGERED"
+	case slices.Contains(willExceed, true):
+		return "⚠️  WILL EXCEED"
+	}
+	return "✅ OK"
+}
+
+// projectUncounted is what printUncountedReservations says counts the
+// budget gate's reservations of projectID, which has neither a cost budget
+// nor a volume quota (#3014): the global limits the gate counts them in,
+// or none.
+func projectUncounted(manager *cost.Manager, projectID string) string {
+	// The project has no limit, so these are the global ones.
+	var global string
+	switch costs, volume := manager.WindowBudgetsApply(projectID), manager.VolumeQuotasApply(projectID); {
+	case costs && volume:
+		global = "the global cost budget and volume ceiling count"
+	case costs:
+		global = "the global cost budget counts"
+	case volume:
+		global = "the global volume ceiling counts"
+	default:
+		return "which no budget counts: neither this project's nor the global one has a limit"
+	}
+	return "which no limit of this project's counts, having none: " + global + " them until their records do " +
+		"(`cargoship budget status --global`)"
+}
+
+// printUncountedReservations prints, for a status with neither a cost
+// budget nor a volume limit, a section of its own for held, the budget
+// gate's reservations (#3014): how many, what counts them, which counted
+// says, and each. They were listed in its cost budget section, as counted
+// by it. Nothing for none.
+func printUncountedReservations(held []cost.GateReservation, counted string) {
+	if len(held) == 0 {
+		return
+	}
+	termsafe.Println()
+	termsafe.Println("=== Budget Gate Reservations ===")
+	termsafe.Printf("  Reserved:          %d by the budget gate, %s\n", len(held), counted)
+	printReservationList(held)
 }
 
 // printReservedVolume prints the volume quota section's line for held, the
-// budget gate's reservations, listed in the cost budget section (#2947):
-// the volume of the uploads in flight, which the gate counts beside the
-// volume recorded, against the quota, until their records count them.
-// Nothing for none.
+// budget gate's reservations, which the cost budget section lists, or, with
+// no cost budget, the volume section (#2947, #3014): the volume of the
+// uploads in flight, which the gate counts beside the volume recorded,
+// against the quota, until their records count them. Nothing for none.
 func printReservedVolume(held []cost.GateReservation) {
 	var gb float64
 	n := 0
@@ -833,15 +931,22 @@ func printReservedVolume(held []cost.GateReservation) {
 }
 
 // printGateReservations prints the cost budget section's lines for held,
-// the budget gate's reservations it counts (#2880 review): each upload in
-// flight, each run that stopped with data no record counts, and each that
-// stopped renewing its reservation holding such data (round 15), which a
-// refusal names too, with the way on. Nothing for none.
+// the budget gate's reservations it counts (#2880 review): how many, and
+// each (printReservationList). Nothing for none.
 func printGateReservations(held []cost.GateReservation) {
 	if len(held) == 0 {
 		return
 	}
 	termsafe.Printf("  Reserved:          %d by the budget gate, counted until their records count them\n", len(held))
+	printReservationList(held)
+}
+
+// printReservationList prints a line for each of held, the budget gate's
+// reservations (#2880 review): each upload in flight, each run that
+// stopped with data no record counts, and each that stopped renewing its
+// reservation holding such data (round 15), which a refusal names too,
+// with the way on.
+func printReservationList(held []cost.GateReservation) {
 	for _, r := range held {
 		name := "reservation " + termsafe.Line(r.ID)
 		if r.UploadID != "" {
@@ -930,18 +1035,6 @@ func printGateReservations(held []cost.GateReservation) {
 				"(`cargoship resume %s`). %s\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until,
 				termsafe.Line(shellArg(r.UploadID)), cost.DeleteWaysText(r, true))
 		}
-	}
-}
-
-// ceilingStatus is the Status line of a global ceiling section.
-func ceilingStatus(over, alert bool, overLabel string) string {
-	switch {
-	case over:
-		return "⚠️  " + overLabel
-	case alert:
-		return "⚠️  ALERT TRIGGERED"
-	default:
-		return "✅ OK"
 	}
 }
 

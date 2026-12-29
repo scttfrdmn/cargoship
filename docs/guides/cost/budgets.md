@@ -749,7 +749,25 @@ upload is refused until one of them ends.
   counted, and the way on. Its volume section's `Reserved:` line gives
   their volume (since v0.57.0). `--json` gives them as `reservations`, a
   stopped one marked `"stopped": true` with its `"keep"`, each with its
-  `"volume_gb"`.
+  `"volume_gb"`. Since v0.57.0
+  ([#3014](https://github.com/scttfrdmn/cargoship/issues/3014)) they are
+  listed under the limit that counts them: the cost budget's section, or,
+  with no cost budget, the volume quota's. A budget with neither lists them
+  in a `Budget Gate Reservations` section that says what counts them: the
+  global budget, a project's own, or none. They were listed under the cost
+  budget, which may have had no limit.
+- **`budget status` says when it can't read them.** Since v0.57.0
+  ([#3025](https://github.com/scttfrdmn/cargoship/issues/3025)), when the
+  reservations file can't be read, the status starts with `⚠️  RESERVATIONS
+  UNREADABLE: …` and why, each limit's status reads `⚠️  UNKNOWN: the budget
+  gate's reservations can't be read`, `--json` gives why as
+  `reservations_unreadable`, and the command exits 1. Every upload a cost
+  budget or volume quota applies to is refused until the file can be read:
+  see the file that can't be read at all, above. One reservation that can't
+  be counted makes the status `UNKNOWN` too, as every gate refuses while it
+  is counted; it is listed, with why, and the command exits 0. Before, the
+  status read `OK`, exited 0, and only stderr said the file couldn't be
+  read.
 - **`budget release` keeps a running upload's.** Given an upload's ID, it
   removes the reservations its runs left, but not one a run still holds,
   as a running resume's is, which counts what the upload stored. It says
@@ -917,7 +935,11 @@ calendar days of the project's history, from its first record through today.
 **Projected in 30d** carries that rate 30 days forward, so you're warned when
 the *trajectory* will pass a limit even if today's usage is fine. A status can
 read `WILL EXCEED` (the 30-day projection is over the limit), `ALERT TRIGGERED`
-(past the alert threshold), or `OVER BUDGET` (already over).
+(past the alert threshold), or `OVER BUDGET` (already over). It reads `UNKNOWN`
+when the budget gate's reservations can't be read, or one of them can't be
+counted, as every upload the limit applies to is refused then (since v0.57.0,
+[#3025](https://github.com/scttfrdmn/cargoship/issues/3025); see
+[uploads in flight](#uploads-in-flight)).
 
 Add `--json` for programmatic use:
 
