@@ -28,8 +28,14 @@ func shortBound(t *testing.T, d time.Duration) {
 }
 
 // loadedAgain is what a cycle's error, or its log line, says of when a load
-// again that failed is tried next (reloadError).
+// again that failed is tried next under --ignore-budget (reloadError).
 const loadedAgain = "; it is loaded again at the agent's first cycle that starts at or after "
+
+// nextCycle is what a gated agent's cycle's error says of when a load again
+// that failed is tried next, after n in a row (reloadError).
+func nextCycle(n int) string {
+	return fmt.Sprintf("; the agent's next cycle loads the budget store again (%d failed in a row)", n)
+}
 
 // unrecorded is the end of the log line of a cycle that runs unrecorded, of
 // writer w, after n loads again failed in a row (agentBudget.reload).
@@ -173,9 +179,9 @@ func TestAgentBudget_TheLoadAgainIsBounded(t *testing.T) {
 		_, err := b.manager(context.Background(), &said, false)
 		assert.Less(t, time.Since(start), 5*time.Second)
 		require.ErrorContains(t, err, "the budget store didn't answer within 100ms as it was loaded again, after a "+
-			"cost record that didn't finish within that bound either"+loadedAgain, "it names what didn't answer")
+			"cost record that didn't finish within that bound either"+nextCycle(1), "it names what didn't answer")
 		assert.Empty(t, said.String(), "not what the load said of the bound's end")
-		clock.cycle(b, reloadBackoffBase) // the wait ends
+		clock.cycle(b, time.Second) // gated: no wait (#2986 review, round 6, 2)
 		_, err = b.manager(context.Background(), io.Discard, false)
 		require.Error(t, err, "the next cycle loads again")
 		assert.Equal(t, 2, loads)
@@ -218,7 +224,7 @@ func TestAgentBudget_CycleManager(t *testing.T) {
 		mgr, err := b.cycleManager(context.Background(), p, slog.New(slog.DiscardHandler))
 		assert.Nil(t, mgr)
 		require.ErrorContains(t, err, "loading the budget store again, after a cost record that didn't finish within "+
-			"1s: cargoship-test: unreadable"+loadedAgain)
+			"1s: cargoship-test: unreadable"+nextCycle(1))
 	})
 	t.Run("--ignore-budget", func(t *testing.T) {
 		b, _ := expiredBudget(t, context.Background())
@@ -424,19 +430,20 @@ func reportedRetry(t *testing.T, said string) time.Time {
 }
 
 // TestAgentBudget_AFailedReloadIsTriedOncePerCycleAndBackedOff pins the
-// #2986 review, rounds 4 and 5. Each source of each of the agent's cycles
-// loaded the budget store again while it failed: one that didn't answer
-// delayed each cycle by its bound for each source, and one that failed at
-// once was read by each, at each cycle. A load that fails covers the rest
-// of its cycle's sources, and the next is made at the first cycle that
-// starts at or after the time it gives: the failed one's cycle start, plus
-// a minute after the first failure in a row, doubled at each after it, to
-// an hour. The wait is wall time (round 5, 2 and 3): counted in cycles, it
-// ran on past the hour when cycles ran longer than the interval, and the
-// time it gave passed with no load. Each source that runs meanwhile says
-// why, and when; one that is gated is refused with that, and one under
-// --ignore-budget runs unrecorded, with the command that records it. A
-// store that doesn't answer waits as one that fails at once does.
+// #2986 review, rounds 4 to 6, under --ignore-budget. Each source of each
+// of the agent's cycles loaded the budget store again while it failed: one
+// that didn't answer delayed each cycle by its bound for each source, and
+// one that failed at once was read by each, at each cycle. A load that
+// fails covers the rest of its cycle's sources, and the next is made at the
+// first cycle that starts at or after the time it gives: the failed one's
+// cycle start, plus a minute after the first failure in a row, doubled at
+// each after it, to an hour. The wait is wall time (round 5, 2 and 3):
+// counted in cycles, it ran on past the hour when cycles ran longer than
+// the interval, and the time it gave passed with no load. Each source that
+// runs meanwhile runs unrecorded, and says why, when, and the command that
+// records it. A store that doesn't answer waits as one that fails at once
+// does. A gated agent doesn't wait (round 6, 2:
+// TestAgentBudget_AGatedAgentLoadsAgainEachCycle).
 func TestAgentBudget_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T) {
 	const bound = 100 * time.Millisecond
 	const sources = 3
@@ -451,15 +458,14 @@ func TestAgentBudget_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T) 
 		starts = append(starts, starts[11]+time.Duration(c)*7*time.Minute)
 	}
 	for _, tc := range []struct {
-		name   string
-		ignore bool
-		load   func(ctx context.Context, _ io.Writer, _ bool) (*cost.Manager, error)
+		name string
+		load func(ctx context.Context, _ io.Writer, _ bool) (*cost.Manager, error)
 	}{
-		{"--ignore-budget, a store that doesn't answer", true, func(ctx context.Context, _ io.Writer, _ bool) (*cost.Manager, error) {
+		{"a store that doesn't answer", func(ctx context.Context, _ io.Writer, _ bool) (*cost.Manager, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}},
-		{"gated, a store that fails at once", false, func(context.Context, io.Writer, bool) (*cost.Manager, error) {
+		{"a store that fails at once", func(context.Context, io.Writer, bool) (*cost.Manager, error) {
 			return nil, errors.New("cargoship-test: refused")
 		}},
 	} {
@@ -473,7 +479,7 @@ func TestAgentBudget_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T) 
 				loads++
 				return tc.load(ctx, warn, ignore)
 			}
-			p := syncRunParams{bucket: "b", prefix: "writers/w", projectID: "w", ignoreBudget: tc.ignore}
+			p := syncRunParams{bucket: "b", prefix: "writers/w", projectID: "w", ignoreBudget: true}
 			began := time.Now()
 			var (
 				failed  int
@@ -503,20 +509,12 @@ func TestAgentBudget_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T) 
 					var log bytes.Buffer
 					mgr, err := b.cycleManager(context.Background(), p, slog.New(slog.NewTextHandler(&log, nil)))
 					require.Nil(t, mgr)
+					require.NoError(t, err, "cycle %d, source %d runs", c, s)
 					said := log.String()
-					if tc.ignore {
-						require.NoError(t, err)
-					} else {
-						require.Error(t, err, "cycle %d, source %d is refused", c, s)
-						said = err.Error()
-						assert.ErrorContains(t, err, "cargoship-test: refused", "with the same reason, at each")
-					}
 					assert.Contains(t, said, fmt.Sprintf("(%d failed in a row;", failed), "cycle %d, source %d", c, s)
 					assert.Equal(t, retry, reportedRetry(t, said), "cycle %d, source %d gives the time of the next load",
 						c, s)
-					if tc.ignore {
-						assert.Contains(t, said, unrecorded(failed), "cycle %d, source %d", c, s)
-					}
+					assert.Contains(t, said, unrecorded(failed), "cycle %d, source %d", c, s)
 				}
 				want := 0
 				if due {
@@ -530,6 +528,134 @@ func TestAgentBudget_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T) 
 				"a store that didn't answer delayed the cycles by its bound once in each load, not once for each source")
 		})
 	}
+}
+
+// TestAgentBudget_AGatedAgentLoadsAgainEachCycle pins the #2986 review,
+// round 6, 2. A gated agent waited to load its budget store again after a
+// load that failed, as one under --ignore-budget does, so each source of
+// each cycle was refused, with no load, for as long as an hour after the
+// store recovered, where a restarted agent runs at once. A gated cycle is
+// refused while the store is down, so the wait saved nothing: each cycle
+// loads again, once for its sources. One that fails refuses each of them,
+// with why, and the first cycle after the store recovers loads it, and
+// runs gated. A store that doesn't answer delays each cycle by its bound
+// once, not once for each source.
+func TestAgentBudget_AGatedAgentLoadsAgainEachCycle(t *testing.T) {
+	const bound = 100 * time.Millisecond
+	const sources, failing = 3, 5 // under the round-5 code, the store recovers inside a wait
+	for _, tc := range []struct {
+		name, why string
+		fail      func(ctx context.Context) (*cost.Manager, error)
+	}{
+		{"a store that fails at once", "loading the budget store again, after a cost record that didn't finish " +
+			"within 100ms: cargoship-test: refused", func(context.Context) (*cost.Manager, error) {
+			return nil, errors.New("cargoship-test: refused")
+		}},
+		{"a store that doesn't answer", "the budget store didn't answer within 100ms as it was loaded again",
+			func(ctx context.Context) (*cost.Manager, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shortBound(t, bound)
+			b, _ := expiredBudget(t, context.Background())
+			clock := useTestClock(b)
+			later := &cost.Manager{}
+			down := true
+			var loads int
+			b.load = func(ctx context.Context, _ io.Writer, _ bool) (*cost.Manager, error) {
+				loads++
+				if down {
+					return tc.fail(ctx)
+				}
+				return later, nil
+			}
+			p := syncRunParams{bucket: "b", prefix: "writers/w", projectID: "w"}
+			began := time.Now()
+			for c := 1; c <= failing; c++ {
+				clock.cycle(b, 30*time.Second) // shorter than any wait under --ignore-budget
+				before := loads
+				for s := 1; s <= sources; s++ {
+					mgr, err := b.cycleManager(context.Background(), p, slog.New(slog.DiscardHandler))
+					assert.Nil(t, mgr)
+					require.Error(t, err, "cycle %d, source %d is refused", c, s)
+					assert.ErrorContains(t, err, tc.why, "cycle %d, source %d says why", c, s)
+					assert.ErrorContains(t, err, nextCycle(c), "cycle %d, source %d", c, s)
+				}
+				assert.Equal(t, 1, loads-before, "cycle %d loads again, once for its %d sources", c, sources)
+			}
+			assert.Less(t, time.Since(began), time.Duration(failing+3)*bound,
+				"a store that didn't answer delayed each cycle by its bound once, not once for each source")
+
+			down = false
+			clock.cycle(b, 30*time.Second)
+			for s := 1; s <= sources; s++ {
+				mgr, err := b.cycleManager(context.Background(), p, slog.New(slog.DiscardHandler))
+				require.NoError(t, err, "the first cycle after the store recovers runs: source %d", s)
+				assert.Same(t, later, mgr, "gated: source %d", s)
+			}
+			assert.Equal(t, failing+1, loads, "it loads the store once, and keeps its manager")
+		})
+	}
+}
+
+// TestAgentBudget_AClockThatStepsBackDoesntStretchTheWait pins the #2986
+// review, round 6, 1, under --ignore-budget. The time a load again waits
+// for was rounded to the second by Truncate, which drops the monotonic
+// reading, so the wait was a comparison of wall clocks: a clock that
+// steps back, as NTP steps a box that booted a day fast, held each cycle,
+// unrecorded, for that day. The time compared keeps the monotonic reading,
+// which no step moves, and a cycle that starts before the failed load's,
+// as only a clock with no monotonic reading can, ends the wait.
+func TestAgentBudget_AClockThatStepsBackDoesntStretchTheWait(t *testing.T) {
+	shortBound(t, time.Second)
+	p := syncRunParams{bucket: "b", prefix: "writers/w", projectID: "w", ignoreBudget: true}
+	cycle := func(t *testing.T, b *agentBudget) string {
+		t.Helper()
+		var log bytes.Buffer
+		mgr, err := b.cycleManager(context.Background(), p, slog.New(slog.NewTextHandler(&log, nil)))
+		require.NoError(t, err)
+		assert.Nil(t, mgr)
+		return log.String()
+	}
+	t.Run("the wall clock steps back a day", func(t *testing.T) {
+		b, _ := expiredBudget(t, context.Background())
+		clock := useTestClock(b)
+		var loads int
+		b.load = func(context.Context, io.Writer, bool) (*cost.Manager, error) {
+			loads++
+			return nil, errors.New("cargoship-test: refused")
+		}
+		clock.cycle(b, 0)
+		cycle(t, b) // fails: the next a minute on
+		require.Equal(t, 1, loads)
+		clock.cycle(b, -24*time.Hour+30*time.Second) // NTP steps the clock back a day
+		said := cycle(t, b)
+		assert.Equal(t, 2, loads, "the first cycle after the step loads again, not one a day on")
+		assert.Contains(t, said, "(2 failed in a row;", said)
+		assert.Equal(t, clock.t.Add(2*reloadBackoffBase), reportedRetry(t, said), "the wait from the cycle that loaded")
+		clock.cycle(b, reloadBackoffBase)
+		cycle(t, b)
+		assert.Equal(t, 2, loads, "which it waits")
+		clock.cycle(b, reloadBackoffBase)
+		cycle(t, b)
+		assert.Equal(t, 3, loads, "and ends")
+	})
+	t.Run("the time compared keeps the monotonic reading", func(t *testing.T) {
+		b, _ := expiredBudget(t, context.Background()) // time.Now's clock
+		b.load = func(context.Context, io.Writer, bool) (*cost.Manager, error) {
+			return nil, errors.New("cargoship-test: refused")
+		}
+		b.beginCycle()
+		said := cycle(t, b)
+		assert.Contains(t, b.retryAt.String(), " m=", "no step of the wall clock moves when the next load is made")
+		assert.True(t, b.retryAt.Equal(reportedRetry(t, said)), "the time given, %v, is the one compared, %v",
+			reportedRetry(t, said), b.retryAt)
+		wait := b.retryAt.Sub(b.started)
+		assert.True(t, wait >= reloadBackoffBase && wait < reloadBackoffBase+time.Second,
+			"a minute, to the second the error names: %v", wait)
+	})
 }
 
 // TestAgentBudget_ALoadAfterTheBackoffEndsIt: a store that recovers is

@@ -27,8 +27,9 @@ import (
 // ended can't reach its store, so it is loaded again before it is used
 // again (manager), as the agent loaded it when it started, and loaded again
 // until a load returns one: once in a cycle of the agent's sources at most,
-// waiting longer after each that fails (backOff). A nil agentBudget is a
-// cycle's run with no agent's, as a test's is: it bounds nothing.
+// and, under --ignore-budget, waiting longer after each that fails
+// (backOff). A nil agentBudget is a cycle's run with no agent's, as a
+// test's is: it bounds nothing.
 type agentBudget struct {
 	parent context.Context // the command's, whose values each manager's context has
 	mgr    *cost.Manager   // nil for none, as loadAgentManager returns
@@ -41,19 +42,24 @@ type agentBudget struct {
 	// now is the clock, time.Now, which a test replaces; started is when
 	// the agent's latest cycle began (beginCycle); and, of the loads again
 	// since the last that returned a manager, failed is how many failed in
-	// a row, why why the last did, and retryAt when the next may be made:
-	// at the first cycle that starts then or after (backOff).
-	now     func() time.Time
-	started time.Time
-	failed  int
-	why     error
-	retryAt time.Time
+	// a row, why why the last did, failedAt when the cycle that made it
+	// began, and, under --ignore-budget, retryAt when the next may be made:
+	// at the first cycle that starts then or after (backOff). Each time
+	// keeps time.Now's monotonic reading, which no step of the wall clock
+	// moves.
+	now      func() time.Time
+	started  time.Time
+	failed   int
+	why      error
+	failedAt time.Time
+	retryAt  time.Time
 }
 
-// reloadBackoffBase is how long a `ghostship run` agent waits to load its
-// budget store again after a load that failed (#2986 review, round 4, 2):
-// the wait doubles at each failure in a row, to reloadBackoffCap. It is a
-// var so a test can shorten it.
+// reloadBackoffBase is how long a `ghostship run --ignore-budget` agent
+// waits to load its budget store again after a load that failed (#2986
+// review, round 4, 2): the wait doubles at each failure in a row, to
+// reloadBackoffCap. A gated agent doesn't wait (round 6, 2). It is a var so
+// a test can shorten it.
 var reloadBackoffBase = time.Minute
 
 // reloadBackoffCap is the longest wait for a load again (reloadBackoffBase).
@@ -178,9 +184,10 @@ func (b *agentBudget) record() (end func() (expired bool)) {
 // returned none was kept under a live context, so a quick failure of one
 // load under --ignore-budget stopped each later cycle's record for the
 // agent's life, with no word, where a restarted agent records. A load that
-// failed, or that its bound ended, is the error of each cycle until the
-// next is due (backOff), which loads nothing; one the signal ended, or that
-// returned no manager, sets no wait.
+// failed, or that its bound ended, is the error of the rest of its cycle,
+// and, under --ignore-budget, of each cycle until the next is due (backOff),
+// which loads nothing; one the signal ended, or that returned no manager,
+// sets no wait.
 func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget bool) (*cost.Manager, error) {
 	if b.ctx.Err() == nil {
 		return b.mgr, nil
@@ -188,7 +195,7 @@ func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget 
 	if ctx.Err() != nil {
 		return nil, b.stopping(ctx)
 	}
-	if b.cycleStart().Before(b.retryAt) {
+	if b.waits() {
 		return nil, b.waiting()
 	}
 	lctx, cancel := context.WithCancel(context.WithoutCancel(b.parent))
@@ -205,15 +212,15 @@ func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget 
 	case lctx.Err() != nil:
 		cancel()
 		return nil, b.backOff(fmt.Errorf("the budget store didn't answer within %v as it was loaded again, after "+
-			"a cost record that didn't finish within that bound either", costRecordBound))
+			"a cost record that didn't finish within that bound either", costRecordBound), ignoreBudget)
 	}
 	_, _ = io.WriteString(warn, said.String())
 	if err != nil {
 		cancel()
 		return nil, b.backOff(fmt.Errorf("loading the budget store again, after a cost record that didn't finish "+
-			"within %v: %w", costRecordBound, err))
+			"within %v: %w", costRecordBound, err), ignoreBudget)
 	}
-	b.failed, b.why, b.retryAt = 0, nil, time.Time{} // the load returned: the wait ends
+	b.failed, b.why, b.failedAt, b.retryAt = 0, nil, time.Time{}, time.Time{} // the load returned: the wait ends
 	if mgr == nil {
 		// #2986 review, round 5, 1: no store, which isn't a failure, so no
 		// wait. One left a gated agent's cycles unchecked, and unrecorded,
@@ -226,22 +233,46 @@ func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget 
 	return mgr, nil
 }
 
+// waits reports whether the cycle that loads waits on a load again that
+// failed (backOff), and so loads nothing. The failed load's own cycle does,
+// so its other sources wait on it; under --ignore-budget, so does each that
+// starts before retryAt; and no cycle that starts before the failed load's
+// does, as only a wall clock with no monotonic reading, which a step moves,
+// can (#2986 review, round 6, 1).
+func (b *agentBudget) waits() bool {
+	start := b.cycleStart()
+	switch {
+	case b.failed == 0, start.Before(b.failedAt):
+		return false
+	case start.Equal(b.failedAt):
+		return true
+	}
+	return start.Before(b.retryAt)
+}
+
 // backOff notes a load again that failed with err, or that its bound
-// ended, and returns the error of the cycle that made it, which says when
-// the next is tried (#2986 review, rounds 4 and 5). The next is made at the
-// first cycle that starts at or after retryAt (waiting until then): the
-// start of the cycle that made the load, plus reloadBackoffBase after the
-// first failure in a row, doubled at each after it, to reloadBackoffCap,
-// rounded up to the second the error names. The cycle that made it starts
-// before then, so its other sources wait on it. The wait is wall time, so a
-// cycle longer than the agent's interval, or a scan_interval it adopts,
+// ended, and returns the error of the cycle that made it (#2986 review,
+// rounds 4 to 6). The cycle's other sources wait on it (waits), and are
+// refused with it, or, under --ignore-budget, run unrecorded. A gated
+// agent's next cycle loads again: it refuses its cycles while the store
+// can't be loaded, so a wait spares it nothing, and delays the first cycle
+// it can run, after the store recovers, where a restarted agent runs at
+// once. Under --ignore-budget, the cycles run, and a load each would delay
+// each by a bound when the store doesn't answer: the next load is made at
+// the first cycle that starts at or after retryAt, the start of the cycle
+// that made the load, plus reloadBackoffBase after the first failure in a
+// row, doubled at each after it, to reloadBackoffCap. That is wall time, so
+// a cycle longer than the agent's interval, or a scan_interval it adopts,
 // moves neither when the next load is made, nor what the error says of it.
-// Each source of each cycle loaded again: a store that didn't answer
-// delayed each cycle by its bound for each source, and one that failed at
-// once was listed by each, at each cycle, where a restarted agent runs at
-// once.
-func (b *agentBudget) backOff(err error) error {
+// retryAt is moved on, by Add, which keeps the monotonic reading Truncate
+// drops, to the second the error names: compared on wall clocks, a clock
+// that stepped back a day held the load a day (round 6, 1).
+func (b *agentBudget) backOff(err error, ignoreBudget bool) error {
 	b.failed++
+	b.why, b.failedAt, b.retryAt = err, b.cycleStart(), time.Time{}
+	if !ignoreBudget {
+		return b.waiting()
+	}
 	wait := reloadBackoffBase
 	for i := 1; i < b.failed && wait < reloadBackoffCap; i++ {
 		wait *= 2
@@ -249,11 +280,11 @@ func (b *agentBudget) backOff(err error) error {
 	if wait > reloadBackoffCap {
 		wait = reloadBackoffCap
 	}
-	at := b.cycleStart().Add(wait)
-	if r := at.Truncate(time.Second); !r.Equal(at) {
-		at = r.Add(time.Second)
+	at := b.failedAt.Add(wait)
+	if part := at.Sub(at.Truncate(time.Second)); part > 0 { // of a second, on the wall clock
+		at = at.Add(time.Second - part)
 	}
-	b.why, b.retryAt = err, at
+	b.retryAt = at
 	return b.waiting()
 }
 
@@ -268,11 +299,17 @@ func (b *agentBudget) waiting() error {
 type reloadError struct {
 	err    error     // the last failed load's
 	failed int       // loads that failed in a row
-	at     time.Time // the next is made at the first cycle that starts then or after
+	at     time.Time // the next is made at the first cycle that starts then or after; zero: the next cycle
 }
 
-// Error says why the last load failed, and when the next is tried.
+// Error says why the last load failed, and when the next is tried: a gated
+// agent's next cycle, or, under --ignore-budget, its first that starts at
+// or after a time.
 func (e *reloadError) Error() string {
+	if e.at.IsZero() {
+		return fmt.Sprintf("%v; the agent's next cycle loads the budget store again (%d failed in a row)", e.err,
+			e.failed)
+	}
 	return fmt.Sprintf("%v; it is loaded again at the agent's first cycle that starts at or after %s (%d failed in "+
 		"a row; the wait doubles at each, from %v to %v)", e.err, e.at.UTC().Format(time.RFC3339), e.failed,
 		reloadBackoffBase, reloadBackoffCap)
