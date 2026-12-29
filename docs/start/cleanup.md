@@ -78,7 +78,8 @@ budget entries close with it only in a budget store here that records them at
 that location; run `cargoship budget reconcile` with any other store that tracks
 it.
 
-`delete` is scoped to one upload: it won't touch other uploads in the same bucket. It refuses, before and
+`delete` is scoped to one upload: it won't touch other uploads in the same bucket, unless you pass
+`--allow-nested-uploads`, which deletes an upload stored inside the deleted one's root (above). It refuses, before and
 again after the prompt, when something still needs the upload: a newer version of a
 `sync` dataset that chains through it, another upload that reuses its objects, or a
 manifest under the prefix it can't read (so it can't rule out a dependent). Since
@@ -97,10 +98,11 @@ in the bucket ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). In 
   `--trust-manifest-key`;
 - a manifest that names objects outside the upload's own `uploads/<id>/` and in
   no upload root, as a direct upload before v0.31.0 stored its files, until
-  `--allow-outside-objects`. It never deletes another upload's objects, flag or
-  not: one in another upload's root that only this manifest names refuses the
-  delete too, until `--allow-outside-objects`, which leaves it in place and
-  deletes the rest.
+  `--allow-outside-objects`. With this flag or without it, it never deletes
+  another upload's objects (only `--allow-nested-uploads` does, for an upload
+  stored inside this one's root, above): one in another upload's root that
+  only this manifest names refuses the delete too, until
+  `--allow-outside-objects`, which leaves it in place and deletes the rest.
 
 The error names each object. Before you pass a flag, find out who wrote the
 manifest: check CloudTrail's data events against your own record of the upload
