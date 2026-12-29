@@ -31,6 +31,12 @@ import (
 // write reaches the endpoint. The handler arms the endpoint as the run's
 // end looks for a signal, the first time its caught is called, as
 // stalledPricing's does. It returns how many writes the endpoint held.
+//
+// It doesn't hold the budget gate's reservations' writes
+// (accrual/v1/reservations.json), which the record doesn't make: since
+// #2947 a volume quota's gate reserves, as a cost budget's has since
+// v0.56.0 (#2880), and each of those writes is bounded on its own, by the
+// reservation call bound (30 s), not by costRecordBound.
 func stalledStoreSaves(t *testing.T, storePrefix string, sig os.Signal) (held *atomic.Int64, release func()) {
 	t.Helper()
 	target, err := url.Parse(substrateURL)
@@ -47,7 +53,8 @@ func stalledStoreSaves(t *testing.T, storePrefix string, sig os.Signal) (held *a
 	done := make(chan struct{})
 	release = func() { once.Do(func() { close(done) }) }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if armed.Load() && r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/"+storePrefix+"/") {
+		if armed.Load() && r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/"+storePrefix+"/") &&
+			!strings.HasSuffix(r.URL.Path, "/accrual/v1/reservations.json") {
 			held.Add(1)
 			if sent.CompareAndSwap(false, true) {
 				mu.Lock()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -173,28 +174,112 @@ type VolumeQuotaExceededError struct {
 	QuotaType       string // "global" or "project"
 	MaxVolumeGB     float64
 	CurrentVolumeGB float64
+	// ReservedGB is the volume of the uploads in flight that other gates
+	// let through and whose records don't count them yet (#2947): the
+	// budget gate's reservations in the quota's scope, which
+	// ProjectedVolume counts too. ReservedUploads is how many uploads it
+	// is of, and ReservedLeft, of them, those whose runs left them, or
+	// stopped renewing them, with data stored that no record counts.
+	ReservedGB      float64
+	ReservedUploads int
+	ReservedLeft    []GateReservation
 	AdditionalGB    float64
 	ProjectedVolume float64
 	Overage         float64
 }
 
 // Error names the quota and its volumes, formatted as BudgetExceededError's
-// amounts are (smallAmount).
+// amounts are (smallAmount), and the uploads in flight it counted.
 func (e *VolumeQuotaExceededError) Error() string {
+	reserved := ""
+	if e.ReservedUploads > 0 {
+		reserved = ", reserved_volume=" + smallAmount(e.ReservedGB) + " GB"
+	}
 	if e.ProjectID != "" {
 		return fmt.Sprintf(
-			"project volume quota exceeded: project=%s, max_volume=%s GB, current_volume=%s GB, "+
+			"project volume quota exceeded: project=%s, max_volume=%s GB, current_volume=%s GB%s, "+
 				"additional_volume=%s GB, projected_volume=%s GB, overage=%s GB",
-			e.ProjectID, smallAmount(e.MaxVolumeGB), smallAmount(e.CurrentVolumeGB),
+			e.ProjectID, smallAmount(e.MaxVolumeGB), smallAmount(e.CurrentVolumeGB), reserved,
 			smallAmount(e.AdditionalGB), smallAmount(e.ProjectedVolume), smallAmount(e.Overage),
-		)
+		) + e.inFlightText()
 	}
 	return fmt.Sprintf(
-		"global volume quota exceeded: max_volume=%s GB, current_volume=%s GB, "+
+		"global volume quota exceeded: max_volume=%s GB, current_volume=%s GB%s, "+
 			"additional_volume=%s GB, projected_volume=%s GB, overage=%s GB",
-		smallAmount(e.MaxVolumeGB), smallAmount(e.CurrentVolumeGB),
+		smallAmount(e.MaxVolumeGB), smallAmount(e.CurrentVolumeGB), reserved,
 		smallAmount(e.AdditionalGB), smallAmount(e.ProjectedVolume), smallAmount(e.Overage),
-	)
+	) + e.inFlightText()
+}
+
+// inFlightText is what a refusal says of the uploads in flight it counted
+// (#2947), as a cost budget's does: how many, each left one's way on, and,
+// when the volume recorded is under the quota but it and they alone are
+// over it, that every upload is refused until one of them ends. "" for
+// none.
+func (e *VolumeQuotaExceededError) inFlightText() string {
+	if e.ReservedUploads == 0 {
+		return ""
+	}
+	uploads := "uploads in flight that other gates let through, reserved until their records count them"
+	if e.ReservedUploads == 1 {
+		uploads = "upload in flight that another gate let through, reserved until its record counts it"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n  reserved_volume is %d %s", e.ReservedUploads, uploads)
+	for _, r := range e.ReservedLeft {
+		fmt.Fprintf(&b, "\n    %s", leftReservationText(r))
+	}
+	if held := e.CurrentVolumeGB + e.ReservedGB; e.CurrentVolumeGB <= e.MaxVolumeGB && held > e.MaxVolumeGB {
+		fmt.Fprintf(&b, "\nthe volume recorded and the uploads in flight reach %s GB, so every upload is refused until one of them "+
+			"ends and its record counts what it stored, or its reservation expires; retry then", smallAmount(held))
+	}
+	return b.String()
+}
+
+// volumeInFlight is what a volume quota counts of the uploads in flight
+// (#2947): the volume of the budget gate's reservations in its scope, how
+// many uploads they are, and those whose runs left them, or stopped
+// renewing them.
+type volumeInFlight struct {
+	gb      float64
+	uploads int
+	left    []GateReservation
+}
+
+// volumeInFlightOf is what a volume quota counts of rs, the gate's judged
+// reservations in its scope.
+func volumeInFlightOf(rs []budgetReservation) volumeInFlight {
+	var in volumeInFlight
+	for _, r := range rs {
+		in.gb += r.volumeGB()
+		in.uploads++
+		if !r.Left.IsZero() || r.stopped {
+			in.left = append(in.left, gateReservationOf(r))
+		}
+	}
+	return in
+}
+
+// exceeded is the refusal of additionalGB against a quota of maxGB with
+// currentGB recorded and in, the uploads in flight, counted; nil when they
+// fit it.
+func (in volumeInFlight) exceeded(projectID, quotaType string, maxGB, currentGB, additionalGB float64) error {
+	projected := currentGB + in.gb + additionalGB
+	if projected <= maxGB {
+		return nil
+	}
+	return &VolumeQuotaExceededError{
+		ProjectID:       projectID,
+		QuotaType:       quotaType,
+		MaxVolumeGB:     maxGB,
+		CurrentVolumeGB: currentGB,
+		ReservedGB:      in.gb,
+		ReservedUploads: in.uploads,
+		ReservedLeft:    in.left,
+		AdditionalGB:    additionalGB,
+		ProjectedVolume: projected,
+		Overage:         projected - maxGB,
+	}
 }
 
 // CheckProjectBudget checks if a project would exceed its cost budget, then the
@@ -239,58 +324,58 @@ func (m *Manager) CheckProjectBudget(projectID string, additionalCost float64) e
 // be enforced, and it refuses with a *BudgetUnenforceableError (#1987
 // review, round 3, M1).
 func (m *Manager) CheckProjectVolumeQuota(projectID string, additionalGB float64) error {
+	return m.checkVolumeQuotas(projectID, nil, additionalGB)
+}
+
+// checkVolumeQuotas is CheckProjectVolumeQuota with reserved, the
+// reservations of other gates the budget gate counts (#2947), each counted
+// in each quota whose scope it falls in: a project's quota counts its
+// project's, and the global volume ceiling and the active budget period's
+// quota every project's, as a cost budget counts them (reservedIn).
+func (m *Manager) checkVolumeQuotas(projectID string, reserved []budgetReservation, additionalGB float64) error {
 	if err := m.volumeQuotaFromMirror(projectID); err != nil {
 		return err
 	}
+	global := volumeInFlightOf(reserved)
 	// Check if project has a specific volume quota configured
 	projectBudget, hasProjectBudget := m.config.ProjectBudgets[projectID]
 
 	if !hasProjectBudget || projectBudget.MaxVolumeGB == 0 {
 		// No project-specific volume quota, check against global quota
-		return m.checkGlobalVolumeQuota(additionalGB)
+		return m.checkGlobalVolumeQuota(global, additionalGB)
 	}
 
-	// Get current project volume usage
-	currentVolume := m.reporter.GetProjectVolume(projectID)
-	projectedVolume := currentVolume + additionalGB
-
-	// Check if projected volume would exceed project quota
-	if projectedVolume > projectBudget.MaxVolumeGB {
-		overage := projectedVolume - projectBudget.MaxVolumeGB
-		return &VolumeQuotaExceededError{
-			ProjectID:       projectID,
-			QuotaType:       "project",
-			MaxVolumeGB:     projectBudget.MaxVolumeGB,
-			CurrentVolumeGB: currentVolume,
-			AdditionalGB:    additionalGB,
-			ProjectedVolume: projectedVolume,
-			Overage:         overage,
-		}
+	in := volumeInFlightOf(reservedIn(reserved, projectID, false))
+	if err := in.exceeded(projectID, "project", projectBudget.MaxVolumeGB, m.reporter.GetProjectVolume(projectID), additionalGB); err != nil {
+		return err
 	}
 
 	// Project quota check passed, also check global quota
-	return m.checkGlobalVolumeQuota(additionalGB)
+	return m.checkGlobalVolumeQuota(global, additionalGB)
 }
 
-// checkGlobalVolumeQuota checks if an operation would exceed the global volume quota
-func (m *Manager) checkGlobalVolumeQuota(additionalGB float64) error {
+// checkGlobalVolumeQuota checks if an operation would exceed the global
+// volume quota, with in, the uploads in flight, counted (#2947).
+func (m *Manager) checkGlobalVolumeQuota(in volumeInFlight, additionalGB float64) error {
 	// Persisted global/team volume ceiling across all projects (#246 PR2),
 	// enforced in addition to any budget-period quota.
-	if err := m.checkGlobalVolumeCeiling(additionalGB); err != nil {
+	if err := m.checkGlobalVolumeCeiling(in, additionalGB); err != nil {
 		return err
 	}
 
 	// Check if budget periods are configured (new system)
 	if len(m.config.BudgetPeriods) > 0 {
-		return m.checkBudgetPeriodVolume(additionalGB)
+		return m.checkBudgetPeriodVolume(in, additionalGB)
 	}
 
 	// No global volume quota configured (legacy system has no volume quotas)
 	return nil
 }
 
-// checkBudgetPeriodVolume checks against the active budget period's volume quota
-func (m *Manager) checkBudgetPeriodVolume(additionalGB float64) error {
+// checkBudgetPeriodVolume checks against the active budget period's volume
+// quota, with in, the uploads in flight, counted (#2947): their records
+// fall in the period they end in.
+func (m *Manager) checkBudgetPeriodVolume(in volumeInFlight, additionalGB float64) error {
 	activeIndex := m.config.ActiveBudgetPeriodIndex
 	if activeIndex < 0 || activeIndex >= len(m.config.BudgetPeriods) {
 		activeIndex = 0
@@ -311,22 +396,7 @@ func (m *Manager) checkBudgetPeriodVolume(additionalGB float64) error {
 		return nil // Don't block on error
 	}
 
-	currentVolume := m.reporter.GetCurrentPeriodVolume(start, end)
-	projectedVolume := currentVolume + additionalGB
-
-	if projectedVolume > budgetPeriod.MaxVolumeGB {
-		overage := projectedVolume - budgetPeriod.MaxVolumeGB
-		return &VolumeQuotaExceededError{
-			QuotaType:       "global",
-			MaxVolumeGB:     budgetPeriod.MaxVolumeGB,
-			CurrentVolumeGB: currentVolume,
-			AdditionalGB:    additionalGB,
-			ProjectedVolume: projectedVolume,
-			Overage:         overage,
-		}
-	}
-
-	return nil
+	return in.exceeded("", "global", budgetPeriod.MaxVolumeGB, m.reporter.GetCurrentPeriodVolume(start, end), additionalGB)
 }
 
 // checkGlobalBudget checks if an operation would exceed the global budget
@@ -1042,23 +1112,12 @@ func (m *Manager) checkGlobalBudgetCeiling(additionalCost float64) error {
 }
 
 // checkGlobalVolumeCeiling enforces the persisted GlobalBudget volume ceiling
-// across all projects (#246 PR2).
-func (m *Manager) checkGlobalVolumeCeiling(additionalGB float64) error {
+// across all projects (#246 PR2), with in, the uploads in flight, counted
+// (#2947).
+func (m *Manager) checkGlobalVolumeCeiling(in volumeInFlight, additionalGB float64) error {
 	gb := m.config.GlobalBudget
 	if gb == nil || gb.MaxVolumeGB <= 0 {
 		return nil // no global volume ceiling set
 	}
-	current := m.totalVolumeGB()
-	projected := current + additionalGB
-	if projected > gb.MaxVolumeGB {
-		return &VolumeQuotaExceededError{
-			QuotaType:       "global",
-			MaxVolumeGB:     gb.MaxVolumeGB,
-			CurrentVolumeGB: current,
-			AdditionalGB:    additionalGB,
-			ProjectedVolume: projected,
-			Overage:         projected - gb.MaxVolumeGB,
-		}
-	}
-	return nil
+	return in.exceeded("", "global", gb.MaxVolumeGB, m.totalVolumeGB(), additionalGB)
 }

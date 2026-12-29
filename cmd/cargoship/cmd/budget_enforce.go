@@ -333,6 +333,9 @@ func gateBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, proj
 			sizeGB += l.stored.sizeGB // #2199: the resume's record counts it
 		}
 	}
+	// On the records, before the loads are priced; the gate checks the
+	// volume quotas again with the uploads in flight counted
+	// (cost.Manager.ReserveUploads, #2947).
 	if err := mgr.CheckProjectVolumeQuota(projectID, sizeGB); err != nil {
 		return nil, refuseUnenforceable(err)
 	}
@@ -387,6 +390,10 @@ func gateBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, proj
 			if part == nil {
 				continue
 			}
+			// #2947: its size, as the volume quota counts it, whether or not
+			// it can be priced: one that can't has no load to reserve for a
+			// cost budget, and is reserved for the volume quotas alone.
+			q.VolumeBytes += part.volumeBytes()
 			alts, err := price(*part)
 			if err != nil {
 				return nil, err
@@ -645,8 +652,14 @@ func smallFiles(objects int64, files []manifest.FileInfo) *pricingfallback.Small
 // credit for compression, which isn't known until the upload runs. The
 // volume quota counts sizeGB.
 func (l budgetLoad) pricedBytes() int64 {
-	raw := int64(math.Round(l.sizeGB * (1 << 30)))
+	raw := l.volumeBytes()
 	return raw + l.members.Allowance(raw)
+}
+
+// volumeBytes is l's size as a volume quota counts it, and records it: its
+// files' size before compression, with no archive allowance (#2947).
+func (l budgetLoad) volumeBytes() int64 {
+	return int64(math.Round(l.sizeGB * (1 << 30)))
 }
 
 // resumedLoad is load, the gate's load of the whole source of an upload a
