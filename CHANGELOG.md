@@ -260,7 +260,31 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   whose first line is over 64 KiB showed no lines.
 
 ### Fixed: budgets and cost
-<!-- An entry for #2956 goes in this group once it merges. -->
+- **A ghostship cycle's cost record is bounded, signal or none** (#2956), as a `sync`'s already
+  was. In v0.55.0 the agent saved each cycle's record to an `s3://` budget store with no time
+  limit, under a context its SIGTERM doesn't cancel, so a store that took the save and never
+  answered held the agent until a second signal or a supervisor's SIGKILL, which lost the record.
+  A record now gives up 2 minutes after it starts, logged as `cost tracking failed` with
+  `(the budget store didn't answer within 2m0s, the bound of a cycle's cost record)`. A SIGTERM
+  during it cuts its live price lookups short, and the dated built-in table's prices are used, with
+  the usual warning. A cycle's budget alerts are sent after a SIGTERM, which in v0.55.0 dropped
+  them. A failed record's log names the `cargoship budget reconcile ... --adopt --apply` command
+  that records the cycle and, where its gate reserved it, the `cargoship budget release` command to
+  run after it. Reading the manifest of the version a cycle builds on, to record it (#1934), has no
+  time limit, as in v0.55.0.
+  - After a record gives up, the agent loads the budget store again, by the rules it starts with,
+    before it next gates or records: one load at most in a cycle, shared by its sources.
+  - Without `--ignore-budget`, a cycle is refused where a starting agent would refuse to start, and
+    so is one whose load doesn't answer within 2 minutes. The agent loads again at every cycle,
+    with no backoff, so the first cycle after the store recovers runs gated.
+  - With `--ignore-budget`, a load that fails refuses nothing. The next is made at the first cycle
+    that starts 1 minute or more after the failed load's cycle began, the wait doubling at each
+    failure in a row up to 1 hour, and ending when either the wall or the monotonic clock reaches
+    it. The cycles in between run unrecorded, each logging `cost tracking skipped:` with the
+    reconcile command that records it.
+  - A load that finds no budget store runs the cycle with its check skipped, as a starting agent
+    does, and the next cycle loads again. A SIGTERM or SIGINT during a load stops the agent before
+    the cycle starts, and a `--once` run exits 143 or 130.
 - **A cost budget's gate counts the uploads other gates let through** (#2880). Each gate, for
   `upload`, `sync`, `resume`, `create upload`, `migrate` and a ghostship cycle, reserves what it
   lets through in the budget store, and checks with the other gates' live reservations counted: a
