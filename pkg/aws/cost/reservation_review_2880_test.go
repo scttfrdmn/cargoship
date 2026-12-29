@@ -255,7 +255,7 @@ func TestBudgetHold_ALeftReservationThatExpiresIsSaidToBeUncounted(t *testing.T)
 	defer func() { require.NoError(t, hb.Release()) }()
 	require.Len(t, hb.Notes(), 1)
 	assert.Contains(t, hb.Notes()[0], "upload up-1's reservation, left at")
-	assert.Contains(t, hb.Notes()[0], "so the cost budget no longer counts it: what that run stored, if it is still in S3, is counted by no record")
+	assert.Contains(t, hb.Notes()[0], "so the budget gate no longer counts it: what that run stored, if it is still in S3, is counted by no record")
 	assert.Equal(t, []string{hb.res.ID}, reservationsIn(t, store), "the gate that says so drops it")
 }
 

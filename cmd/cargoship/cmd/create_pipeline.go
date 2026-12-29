@@ -883,6 +883,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// upload completed, and the run uploaded the rest and exited 0; one
 	// between them had none.
 	runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+	boundBudgetHolds(runCtx, budgetHolds...) // #2991: each directory's end, after a signal
 	// lastID is the upload of the last directory the run finished, and warned
 	// whether a signal was said to arrive after it (#1977 review round 3).
 	// running is the upload the run was at, as a warning names it.
