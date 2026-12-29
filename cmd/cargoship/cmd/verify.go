@@ -548,11 +548,11 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, storage 
 			case manifest.ChunkVerifyMismatch:
 				termsafe.Printf("   ✗ chunk %d CORRUPTED: expected %s, got %s\n", c.ChunkID, c.Expected, c.Actual)
 			case manifest.ChunkVerifyMissing:
-				termsafe.Printf("   ✗ chunk %d MISSING: %s (%s)\n", c.ChunkID, termsafe.LineFor(w, c.S3Key), c.Err)
+				termsafe.Printf("   ✗ chunk %d MISSING: %s (%s)\n", c.ChunkID, termsafe.LineFor(w, c.S3Key), termsafe.LineFor(w, c.Err))
 			case manifest.ChunkVerifyUnverifiable:
 				termsafe.Printf("   ⚠ chunk %d UNVERIFIABLE: no checksum recorded\n", c.ChunkID)
 			case manifest.ChunkVerifyArchived:
-				termsafe.Printf("   ⏸ chunk %d ARCHIVED: %s\n", c.ChunkID, c.Err)
+				termsafe.Printf("   ⏸ chunk %d ARCHIVED: %s\n", c.ChunkID, termsafe.LineFor(w, c.Err))
 			}
 		}
 		termsafe.Println()

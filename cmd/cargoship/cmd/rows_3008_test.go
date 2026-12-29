@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"os"
 	"strings"
@@ -112,15 +114,42 @@ func TestPrinters_ANewlineInANameStaysInItsRow(t *testing.T) {
 
 	t.Run("verify --deep's rows", func(t *testing.T) {
 		mod := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+		gone, frozen := "uploads/u/"+fakeRow2879+".tar.zst", "uploads/u/frozen-"+fakeRow2879+".tar.zst"
+		sum := sha256.Sum256([]byte("x"))
 		m := &manifest.Manifest{UploadID: "u", Bucket: "b", ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256,
-			Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: "uploads/u/" + fakeRow2879 + ".tar.zst", Checksum: "00"}},
+			Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: gone, Checksum: "00"}, {ID: 1, S3Key: frozen, Checksum: "00"}},
 			Files: []manifest.FileEntry{
-				{Path: name, S3Key: "uploads/u/" + fakeRow2879 + ".tar.zst", Size: 1, ModTime: mod},
+				{Path: name, S3Key: gone, Size: 1, ModTime: mod},
+				{Path: name + "-frozen", S3Key: frozen, ChunkID: 1, Size: 1, ModTime: mod},
 				{Path: name + "-direct", S3Key: "uploads/u/direct", Size: 1, Checksum: strings.Repeat("0", 64), ModTime: mod},
+				{Path: name + "-ok", S3Key: "uploads/u/ok", Size: 1, Checksum: hex.EncodeToString(sum[:]), ModTime: mod},
 			}}
-		dl := objects3008{"uploads/u/direct": []byte("x")}
+		dl := frozen3008{objects3008{"uploads/u/direct": []byte("x"), "uploads/u/ok": []byte("x")}, frozen}
 		out := terminalStdout3008(t, func() { _ = runDeepVerify(context.Background(), dl, nil, m, "b", "", true) })
 		assertOneRow2879(t, out, escaped2879, "verify --deep's rows")
-		assert.GreaterOrEqual(t, strings.Count(out, escaped2879), 3, "the chunk's key, and both files")
+		for _, row := range []string{
+			"✗ chunk 0 MISSING: uploads/u/" + escaped2879,
+			"✗ /src/" + escaped2879 + " MISSING: chunk uploads/u/" + escaped2879,
+			"⏸ /src/" + escaped2879 + "-frozen ARCHIVED: ",
+			"✗ /src/" + escaped2879 + "-direct CORRUPTED: ",
+			"✓ /src/" + escaped2879 + "-ok\n",
+			"frozen-" + escaped2879 + ".tar.zst", // in the chunk ARCHIVED row, as its error names it
+		} {
+			assert.Contains(t, out, row)
+		}
 	})
+}
+
+// frozen3008 answers a GetObject of its key as S3 does for an unrestored
+// GLACIER object, and serves the others from objects3008.
+type frozen3008 struct {
+	objects3008
+	key string
+}
+
+func (f frozen3008) GetObject(ctx context.Context, in *s3.GetObjectInput, opts ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	if aws.ToString(in.Key) == f.key {
+		return glacierDownloader{}.GetObject(ctx, in, opts...)
+	}
+	return f.objects3008.GetObject(ctx, in, opts...)
 }
