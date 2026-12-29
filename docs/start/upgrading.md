@@ -19,31 +19,36 @@ has the full detail.
   aren't found by older releases (see [v0.44.0](#v0-44-0)).
 - **v0.56.0: read its [upgrade notes](#v0-56-0) before you upgrade.** Two
   things come first:
-  - **Upgrade every machine that shares a budget store together.** A cost
-    budget is now a cap across them: each gate reserves what it lets through,
-    and counts the reservations of the uploads other gates let through that
-    are still in flight (#2880). A v0.55.0 machine keeps working, but it
-    neither reserves its uploads nor counts the others', so while any machine
-    still runs v0.55.0, uploads in flight can still take a budget over its cap
-    together, as in v0.55.0. The reservations are kept under the store's
-    `accrual/*` keys, so no new permission is needed.
   - **Check the `magika` booleans in each config file.** `t`, `T`, `f`, `F`,
     `1`, `0`, a quoted value or an empty value in `magika.enabled`,
-    `enable_cache`, `use_mime_type` or `include_scores` now stops every
-    command with exit `2` (#2889). Write `true` or `false`, and run v0.56.0's
-    `cargoship config --validate` in each directory you run CargoShip from,
-    or `config --validate --file PATH`: it names each such key.
+    `enable_cache`, `use_mime_type` or `include_scores` stops every command
+    with exit `2` as soon as the machine runs v0.56.0 (#2889). Write `true` or
+    `false`, and run v0.56.0's `cargoship config --validate` in each directory
+    you run CargoShip from, or `config --validate --file PATH`: it names the
+    first such key, so run it again after each fix until it names none.
+  - **Upgrade every machine that shares a budget store together.** A cost
+    budget's cap holds across them only once all of them run v0.56.0 (#2880).
+    Each gate now reserves what it lets through, and counts the reservations
+    of the uploads other gates let through that are still in flight, or that
+    stopped runs left. A v0.55.0 machine keeps working, but it neither
+    reserves its uploads nor counts the others', so while any machine still
+    runs v0.55.0, uploads in flight can still take a budget over its cap
+    together, as in v0.55.0. The reservations are kept under the store's
+    `accrual/*` keys, so no new permission is needed.
 
   The rest can follow the upgrade, but check scripts and agents against the
   [checklist](#from-v0-55-x): `delete` and `dataset prune` refuse, exit `1`,
-  over an upload stored inside their roots until you have run the three
-  checks the refusal gives and pass `--allow-nested-uploads`; a role scoped
-  to `PREFIX/*` needs `s3:GetObject` on `arn:aws:s3:::BUCKET//PREFIX/uploads/*`
-  and `s3:ListBucket` on `/PREFIX/uploads/` to `delete` an interrupted upload,
-  or one with no manifest, that a release before v0.51.0 may have begun;
+  over an upload stored inside their roots, and you pass
+  `--allow-nested-uploads` only once the three checks the refusal gives show
+  that nothing there is wanted; a role scoped to `PREFIX/*` needs the read and
+  list grants on `/PREFIX/uploads/` and `/PREFIX//uploads/` that [From
+  v0.55.x](#from-v0-55-x) lists to `delete` an interrupted upload, or one
+  with no manifest, that a release before v0.51.0 may have begun, and then a
+  dry run first, where `Will delete upload:` means the upload completed;
   `sync`, `upload --incremental` and a fleet cycle refuse to store a
-  customer-key dataset's next version under `alias/aws/s3`; a cycle near its
-  cost budget may be refused while another is in flight, and a run that stops
+  customer-key dataset's next version under `alias/aws/s3`; an `upload`,
+  `sync`, `resume`, `create upload`, `migrate` or fleet cycle near its cost
+  budget may be refused while another is in flight, and a run that stops
   after it stored data no record counts leaves its reservation counted for 7
   days; `--profile` is deprecated for `--cpu-profile`; and more flag mistakes
   exit `2`. If you already run v0.55.0, check the five v0.55.0 rows of [check
@@ -247,9 +252,9 @@ Do these before or right after upgrading to v0.56.0. The
   `1`, `0`, quoted value or empty value in `magika.enabled`, `enable_cache`,
   `use_mime_type` or `include_scores`: each now stops every command with exit
   `2`. Run v0.56.0's `cargoship config --validate` in each directory you run
-  CargoShip from, or `config --validate --file PATH`: it names each such key
-  ([Configuration and the command
-  line](#v0-56-0-configuration-and-the-command-line)).
+  CargoShip from, or `config --validate --file PATH`: it names the first such
+  key, so run it again after each fix until it names none ([Configuration and
+  the command line](#v0-56-0-configuration-and-the-command-line)).
 
 **KMS keys**
 
@@ -315,6 +320,15 @@ Do these before or right after upgrading to v0.56.0. The
 - A script that reads `config --show --format json` must use the file's key
   names (`aws`, `storage`, `default_storage_class`, `kms_key_id`): it now
   names keys as the file does, and shows only the keys the commands read.
+- A script that reads what `delete` and `dataset prune` print must not find
+  their `Not listed:`, `Not looked at:`, `Not deleted:` and `Not aborted:`
+  lines, or a `Kept:` line of what may be the upload's own, by three leading
+  spaces: each now starts with `⚠️ `. Where `delete` goes on past a listing
+  of `/PREFIX/uploads/<id>/` that S3 refused, v0.55.0's warning that the
+  upload has no manifest and S3 refused the listing is now a `Rooted roots:`
+  note. The row in [Delete, prune, balance and
+  scuttle](#v0-56-0-delete-prune-balance-and-scuttle) that marks these lines
+  lists them all, and says what to match.
 - Check the commands they run against the new exit `1`s and `2`s in the
   [v0.56.0](#v0-56-0) groups.
 
