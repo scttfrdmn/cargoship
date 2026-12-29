@@ -264,7 +264,7 @@ AI file-type detection — see [Magika AI file detection](/guides/features/magik
 |-----|------|------|---------|-------|
 | `enabled` | **Yes** | bool | `false` | Opt-in; requires `pip install magika`. |
 | `binary_path` | **Yes** | string | — | Auto-discovered on `PATH` if empty. |
-| `batch_size` | **Yes** | int | `100` | Files per Magika run: the scanner's batches, of up to 1,000 files, are split into runs of this many. Below 1, the default. |
+| `batch_size` | **Yes** | int | `100` | Files per Magika run: the scanner's batches, of up to 1,000 files, are split into runs of this many. Below 1, the default, which `config --show` shows (before v0.57.0 it showed the value set, such as `0`). A whole number, unquoted: a fraction, a quoted number or a boolean stops every command with exit `2`; before v0.57.0, `1.5` was read as 1, `"100"` as 100 and `true` as 1 ([#3027](https://github.com/scttfrdmn/cargoship/issues/3027)). |
 | `timeout` | **Yes** | duration | `30s` | Per-batch timeout, above zero. Any other value stops every command with exit `2`. |
 | `enable_cache` | **Yes** | bool | `true` | Cache detection results. |
 | `use_mime_type` | **Yes** | bool | `false` | Also record the MIME type Magika reports (`magika_mime`), beside the content label. |
