@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +24,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // stalledCycleRecord puts an endpoint in front of the emulator that holds
@@ -248,4 +253,223 @@ func TestGhostshipRun_ACyclesBudgetAlertOutlivesTheSignal(t *testing.T) {
 	assert.Less(t, took, costPricingBound, "the signal didn't cut the record's live prices short")
 	assert.NotContains(t, out, "cost tracking failed", "the record is made: %s", out)
 	assert.Positive(t, alerts.Load(), "the volume alert the cycle's record calls for wasn't sent:\n%s", out)
+}
+
+// stallingStore is an endpoint in front of the emulator, for each client
+// loaded after it (useEndpoint), that stalls the s3:// budget store under a
+// prefix as a `ghostship run` agent uses it: once the agent has written
+// anything else, as a cycle stores its data, it holds each write to the
+// store, as the cycle's cost record makes it, until the record's bound ends
+// it. From then until recover, it holds each request of the store, as the
+// agent's loads again make them, each until the load's bound or the signal
+// ends it, and none is stored. It notes the agent's heartbeats meanwhile.
+type stallingStore struct {
+	phase   atomic.Int32 // 0: as the emulator; 1: holds the record's writes; 2: holds all; 3: recovered
+	reloads atomic.Int64 // the loads again it held in phase 2
+	onLoad  func()       // called as the first is held, when not nil
+	mu      sync.Mutex
+	beats   []time.Time // the heartbeats written in phase 2
+	done    chan struct{}
+}
+
+// newStallingStore starts a stallingStore of the budget store under
+// storePrefix.
+func newStallingStore(t *testing.T, storePrefix string, onLoad func()) *stallingStore {
+	t.Helper()
+	target, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	st := &stallingStore{onLoad: onLoad, done: make(chan struct{})}
+	var first sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inStore := strings.Contains(r.URL.Path+"?"+r.URL.RawQuery, storePrefix)
+		phase := st.phase.Load()
+		switch {
+		case !inStore && r.Method == http.MethodPut:
+			if phase == 0 {
+				st.phase.CompareAndSwap(0, 1)
+			}
+			if phase == 2 && strings.HasSuffix(r.URL.Path, "/status.json") {
+				st.mu.Lock()
+				st.beats = append(st.beats, time.Now())
+				st.mu.Unlock()
+			}
+		case inStore && phase == 1 && r.Method == http.MethodPut:
+			// Read, so the server sees the client go (r.Context).
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case <-r.Context().Done(): // the record's bound
+				st.phase.CompareAndSwap(1, 2)
+			case <-st.done:
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		case inStore && phase == 2:
+			_, _ = io.Copy(io.Discard, r.Body)
+			if strings.HasSuffix(r.URL.Path, "/accrual/v1/meta.json") {
+				st.reloads.Add(1) // read once in each load, beside the ledger's shards
+			}
+			if st.onLoad != nil {
+				first.Do(st.onLoad)
+			}
+			select {
+			case <-r.Context().Done():
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			case <-st.done:
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(st.recover) // first: the held requests end, so Close returns
+	useEndpoint(t, srv.URL)
+	return st
+}
+
+// recover ends the stall: the store answers again.
+func (st *stallingStore) recover() {
+	if st.phase.Swap(3) != 3 {
+		close(st.done)
+	}
+}
+
+// heartbeats returns the times of the heartbeats written in phase 2.
+func (st *stallingStore) heartbeats() []time.Time {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return slices.Clone(st.beats)
+}
+
+// agentSources writes n source trees and a config of them for writer,
+// which backs them up to bucket, and returns the config's path and the
+// trees.
+func agentSources(t *testing.T, bucket, writer string, n int) (cfg string, srcs []string) {
+	t.Helper()
+	body := "id: box-2986\nwriter_id: " + writer + "\nversion: 1\ns3_config:\n  bucket: " + bucket + "\nwatch_paths:\n"
+	for i := range n {
+		src := writeSourceTree(t, map[string]string{"a.txt": fmt.Sprintf("cargoship-test source %d\n", i+1)})
+		srcs = append(srcs, src)
+		body += "  - path: " + src + "\n"
+	}
+	cfg = filepath.Join(t.TempDir(), "box.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte(body), 0o600))
+	return cfg, srcs
+}
+
+// TestGhostshipRun_ASignalDuringAReloadStartsNoCycle pins the #2986 review,
+// round 4, 1. Under --ignore-budget, a SIGTERM during a source's load again
+// of the budget store, after the first source's record outran its bound,
+// was a "cost tracking skipped" warning, and the source's cycle ran under
+// the context the signal ended, so a --once run exited as whatever that
+// cycle happened to return. The source's cycle doesn't start: its error
+// says the agent is stopping, and the run exits 143.
+func TestGhostshipRun_ASignalDuringAReloadStartsNoCycle(t *testing.T) {
+	e := newUploadEmulator(t)
+	storePrefix := fmt.Sprintf("budgets-2986-signal-%d", time.Now().UnixNano())
+	t.Setenv("CARGOSHIP_BUDGET_STORE", "s3://"+e.bucket+"/"+storePrefix)
+	writer := fmt.Sprintf("w-2986-signal-%d", time.Now().UnixNano()%100000)
+	runBudgetCmd(t, "set", writer, "--volume", "1")
+	shortRecordBound(t, 2*time.Second)
+	keep := make(chan os.Signal, 1) // without it, a signal nothing else handles ends the test binary
+	signal.Notify(keep, syscall.SIGTERM)
+	t.Cleanup(func() { signal.Stop(keep) })
+	st := newStallingStore(t, storePrefix, func() { _ = syscall.Kill(syscall.Getpid(), syscall.SIGTERM) })
+	cfg, _ := agentSources(t, e.bucket, writer, 2)
+
+	out, took, err := boundedRun(t, 60*time.Second, st.recover, func() (string, error) {
+		return runGhostship(t, "run", "--config", cfg, "--once", "--ignore-budget", "--region", testRegion,
+			"--manifest-cache-dir", t.TempDir())
+	})
+	t.Logf("the run took %v; the store held %d loads:\n%s", took, st.reloads.Load(), out)
+	require.Positive(t, st.reloads.Load(), "the second source loaded the store again: %s", out)
+	select {
+	case <-keep:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the SIGTERM never reached the process")
+	}
+	require.Error(t, err, out)
+	assert.Equal(t, ExitTerminated, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "wasn't loaded again, as the agent is stopping", "the second source's cycle didn't start")
+	assert.NotContains(t, out, "cost tracking skipped", "not a cycle that ran unrecorded")
+	assert.Len(t, syncUploadIDs(t, e, pipeline.WriterPrefix("", writer)), 1, "the first source's alone")
+}
+
+// TestGhostshipRun_AFailedReloadIsTriedOncePerCycleAndBackedOff pins the
+// #2986 review, round 4, 2, with three sources under --ignore-budget, once
+// the first one's record outran its bound. Each source of each cycle loaded
+// the budget store again while it didn't answer, so each cycle took the
+// bound once for each source. A load that fails covers the rest of its
+// cycle, and the next waits a cycle, then two, then four: the agent keeps
+// its interval, delayed by one bound in a cycle that loads. Once the store
+// answers, the next load returns a manager, and the cycles record again.
+func TestGhostshipRun_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T) {
+	e := newUploadEmulator(t)
+	t.Setenv("CARGOSHIP_TEST_SHORT_INTERVALS", "1")
+	storePrefix := fmt.Sprintf("budgets-2986-backoff-%d", time.Now().UnixNano())
+	t.Setenv("CARGOSHIP_BUDGET_STORE", "s3://"+e.bucket+"/"+storePrefix)
+	writer := fmt.Sprintf("w-2986-backoff-%d", time.Now().UnixNano()%100000)
+	runBudgetCmd(t, "set", writer, "--volume", "1")
+	const bound = 2 * time.Second
+	shortRecordBound(t, bound)
+	st := newStallingStore(t, storePrefix, nil)
+	cfg, srcs := agentSources(t, e.bucket, writer, 3)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	log := &lockedBuffer{}
+	c := NewGhostshipCmd()
+	c.SetOut(log)
+	c.SetErr(log)
+	c.SetArgs([]string{"run", "--config", cfg, "--ignore-budget", "--region", testRegion,
+		"--manifest-cache-dir", t.TempDir(), "--interval", "300ms", "--min-interval", "100ms"})
+	done := make(chan error, 1)
+	go func() { done <- c.ExecuteContext(ctx) }()
+	var stopped sync.Once
+	stop := func() {
+		stopped.Do(func() {
+			st.recover()
+			cancel()
+			select {
+			case err := <-done:
+				assert.NoError(t, err, log.String())
+			case <-time.After(60 * time.Second):
+				t.Errorf("the agent did not stop:\n%s", log.String())
+			}
+		})
+	}
+	t.Cleanup(stop)
+
+	require.Eventually(t, func() bool { return st.phase.Load() == 2 }, 60*time.Second, 20*time.Millisecond,
+		"the first source's record must outrun its bound:\n%s", log.String())
+	hung := time.Now()
+	for len(st.heartbeats()) < 7 && time.Since(hung) < 30*time.Second {
+		time.Sleep(50 * time.Millisecond)
+	}
+	beats, loads := st.heartbeats(), st.reloads.Load()
+	t.Logf("in %v the agent ran %d cycles and loaded the store %d times", time.Since(hung), len(beats), loads)
+	require.GreaterOrEqual(t, len(beats), 4, "the agent kept its cycles:\n%s", log.String())
+	assert.LessOrEqual(t, loads, int64(len(beats)+1), "one load at most in a cycle, not one for each source")
+	assert.LessOrEqual(t, 2*loads, int64(len(beats)+3), "and fewer as they fail: they back off")
+	for i := 1; i < len(beats); i++ {
+		assert.Less(t, beats[i].Sub(beats[i-1]), 2*bound, "cycle %d took the bound once, not once for each source", i)
+	}
+	assert.Contains(t, log.String(), "it is loaded again at the agent's first cycle from about ",
+		"each cycle meanwhile says when the store is loaded again")
+
+	st.recover()
+	touchFile(t, srcs[0], "a.txt", "cargoship-test source 1, changed after the store answers again\n",
+		time.Now().Add(-time.Hour))
+	require.Eventually(t, func() bool {
+		mgr, err := loadCostManager(context.Background())
+		if err != nil {
+			return false
+		}
+		for _, en := range mgr.AccrualLedger().Entries {
+			if en.Project == writer {
+				return true
+			}
+		}
+		return false
+	}, 60*time.Second, 100*time.Millisecond, "the store answers, and a cycle records again:\n%s", log.String())
+	stop()
 }

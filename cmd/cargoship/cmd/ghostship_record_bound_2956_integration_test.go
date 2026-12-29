@@ -74,6 +74,7 @@ func agentBudgetCycles(t *testing.T, e *uploadEmulator, src, prefix string) func
 		p := syncRunParams{s3Client: client, bucket: e.bucket, prefix: prefix, sourcePath: abs, region: testRegion,
 			writerID: "w-lost", projectID: "p", storageClass: "STANDARD", shardCount: 2, shardStrategy: "round-robin",
 			budget: b}
+		b.beginCycle(time.Hour)
 		mgr, err := b.cycleManager(ctx, p, slog.New(slog.DiscardHandler))
 		if err != nil {
 			return err
@@ -209,6 +210,7 @@ func TestAgentCycles_AReloadThatFailsIsTriedAgain(t *testing.T) {
 		t.Helper()
 		touchFile(t, src, "sub/b.txt", fmt.Sprintf("cargoship-test b, cycle %d\n", i), time.Now().Add(-time.Hour))
 		var log bytes.Buffer
+		b.beginCycle(time.Hour) // an interval of the backoff's cap: the next cycle loads again
 		mgr, err := b.cycleManager(ctx, p, slog.New(slog.NewTextHandler(&log, nil)))
 		refuse(false) // the store recovers
 		require.NoError(t, err, "cycle %d", i)
@@ -226,7 +228,8 @@ func TestAgentCycles_AReloadThatFailsIsTriedAgain(t *testing.T) {
 	first, said := cycle(1)
 	require.Positive(t, refused.Load(), "the store refused the load again")
 	assert.Contains(t, said, "cost tracking skipped", "the cycle it didn't record says so")
-	assert.Contains(t, said, "so this cycle's cost isn't recorded, and the next cycle loads the budget store again; `"+
+	assert.Contains(t, said, "it is loaded again at the agent's first cycle from about ", "and when it is loaded again")
+	assert.Contains(t, said, "so this cycle's cost isn't recorded; `"+
 		cost.ReconcileCommand("p", cost.UploadLocation(e.bucket, prefix))+"` records it",
 		"with the command that records it")
 	assert.Empty(t, ledgerEntriesOf(t, first), "the cycle ran unrecorded")
