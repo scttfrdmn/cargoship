@@ -307,7 +307,8 @@ func uploadURL(location, uploadID string) string {
 
 // DeleteWaysText is how to delete what r's upload stored that no record
 // counts, and then remove r (#2988): delete's dry run first, the delete,
-// and the release only once a second dry run says nothing is stored. With
+// and the release only once a second dry run of the URL a first listed
+// objects under says nothing is stored (deleteRest). With
 // shared, r was read from the shared budget store, as a refusal and
 // `budget status` read it, which any machine using the store can write, a
 // fleet writer's included, and delete removes a completed upload as
@@ -350,12 +351,27 @@ func deleteSteps(r GateReservation) string {
 // one that may still be storing (#2988 review, round 2), and the release
 // once a dry run says nothing is stored, as it says it, and nothing it
 // can't tell.
+//
+// #2988 review, round 3: a warning in the dry run stops it, as one says it
+// couldn't look at all of the upload, or found something to check first.
+// The release takes a first dry run of the URL that listed objects of the
+// upload, and a second of that same URL, after the delete, that says
+// nothing else is stored: delete says that, word for word, of a wrong
+// bucket or prefix too, and the URL is built from the bucket and prefix
+// the user gives when r records no location, so a mistyped prefix said it
+// on the first dry run, and the release left the upload's data stored and
+// uncounted.
 func deleteRest(r GateReservation) string {
 	return fmt.Sprintf("(`%s`). If the dry run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in "+
 		"the last few minutes, as a run still storing it may be, so wait, and run the dry run again; any other refusal says "+
-		"why. Once a dry run, run again, says `nothing else is stored under its uploads/%s/; check the upload ID and the "+
-		"prefix`, `%s` removes the reservation", DeleteUploadCommand(r.Location, r.UploadID), termsafe.Line(r.UploadID),
-		ReleaseCommand(cmp.Or(r.UploadID, r.ID)))
+		"why. If it prints a warning (⚠️) other than its `Will delete` line, stop, and don't delete: it couldn't look at all "+
+		"of the upload, or found something to check first, and the warning says what. Release the reservation only once a "+
+		"dry run of that URL listed objects of the upload, and then, after the delete, a second dry run of that same URL "+
+		"says `nothing else is stored under its uploads/%s/; check the upload ID and the prefix`: then `%s` removes the "+
+		"reservation. If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored "+
+		"elsewhere: don't release; find where it is stored (`cargoship budget status` shows its location when the "+
+		"reservation records one; otherwise the run's own warning or its log names it), and run the dry run there",
+		DeleteUploadCommand(r.Location, r.UploadID), termsafe.Line(r.UploadID), ReleaseCommand(cmp.Or(r.UploadID, r.ID)))
 }
 
 // CycleWaysText is the ways on of r, a reservation a failed ghostship

@@ -367,8 +367,15 @@ delete interrupted upload: ID' or 'Will delete upload with no manifest: ID' is
 of one that didn't complete; a dry run that fails can't tell, so find out why
 first, with the uploader's key or credentials. A delete refuses one written to
 in the last few minutes, as a run still storing it may be: wait, and run it
-again. Release once a second dry run says nothing else is stored under its
-uploads/ID/. A release while the data is still stored leaves it counted by no
+again. A warning in the dry run, other than its 'Will delete' line, means
+stop: it couldn't look at all of the upload, or found something to check
+first. Release only once a dry run listed objects of the upload, and a second
+of that same URL, after the delete, says nothing else is stored under its
+uploads/ID/. Delete says that of a wrong bucket or prefix too: if the first
+dry run already says it, the URL is wrong or the upload is stored elsewhere,
+so don't release; budget status shows the upload's location when the
+reservation records one, and otherwise the run's own warning or its log
+names it. A release while the data is still stored leaves it counted by no
 record, until its upload is resumed or budget reconcile --adopt records it.
 
 --unreadable removes every reservation that can't be counted at all, whatever

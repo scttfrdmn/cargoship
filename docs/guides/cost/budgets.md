@@ -489,7 +489,7 @@ what it stored, or its reservation expires.
   refusal that counts it names it, with the ways on:
 
   ```
-      upload 20261227-0761351203073b89 was left at 2026-12-27 14:02 UTC by a run on host-a that stored data no record counts, and is held until 2027-01-03 14:02 UTC: resuming it (`cargoship resume 20261227-0761351203073b89` there) records it and replaces the reservation. To delete what it stored, first check that it is your stopped run's: that run's own warning named the upload, or `cargoship budget status` shows that run's host and when it stopped. Then `cargoship delete s3://BUCKET/PREFIX/uploads/20261227-0761351203073b89 --dry-run` reads it as the delete would, and deletes nothing. If it says `Will delete upload: 20261227-0761351203073b89`, it read the upload's final manifest, so the upload completed: don't delete it; ask whoever stored it, or record it (`cargoship budget reconcile research --location s3://BUCKET/PREFIX --adopt`, a dry run, and then with --apply), and then `cargoship budget release 20261227-0761351203073b89` removes the reservation. Only `Will delete interrupted upload: 20261227-0761351203073b89` or `Will delete upload with no manifest: 20261227-0761351203073b89` is of one that didn't complete, and a dry run that fails can't tell (an encrypted manifest read without its key, a denied read, a network failure): stop, and find out why with the uploader's key or credentials. For one that didn't complete, delete what it lists (`cargoship delete s3://BUCKET/PREFIX/uploads/20261227-0761351203073b89`). If the dry run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in the last few minutes, as a run still storing it may be, so wait, and run the dry run again; any other refusal says why. Once a dry run, run again, says `nothing else is stored under its uploads/20261227-0761351203073b89/; check the upload ID and the prefix`, `cargoship budget release 20261227-0761351203073b89` removes the reservation
+      upload 20261227-0761351203073b89 was left at 2026-12-27 14:02 UTC by a run on host-a that stored data no record counts, and is held until 2027-01-03 14:02 UTC: resuming it (`cargoship resume 20261227-0761351203073b89` there) records it and replaces the reservation. To delete what it stored, first check that it is your stopped run's: that run's own warning named the upload, or `cargoship budget status` shows that run's host and when it stopped. Then `cargoship delete s3://BUCKET/PREFIX/uploads/20261227-0761351203073b89 --dry-run` reads it as the delete would, and deletes nothing. If it says `Will delete upload: 20261227-0761351203073b89`, it read the upload's final manifest, so the upload completed: don't delete it; ask whoever stored it, or record it (`cargoship budget reconcile research --location s3://BUCKET/PREFIX --adopt`, a dry run, and then with --apply), and then `cargoship budget release 20261227-0761351203073b89` removes the reservation. Only `Will delete interrupted upload: 20261227-0761351203073b89` or `Will delete upload with no manifest: 20261227-0761351203073b89` is of one that didn't complete, and a dry run that fails can't tell (an encrypted manifest read without its key, a denied read, a network failure): stop, and find out why with the uploader's key or credentials. For one that didn't complete, delete what it lists (`cargoship delete s3://BUCKET/PREFIX/uploads/20261227-0761351203073b89`). If the dry run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in the last few minutes, as a run still storing it may be, so wait, and run the dry run again; any other refusal says why. If it prints a warning (⚠️) other than its `Will delete` line, stop, and don't delete: it couldn't look at all of the upload, or found something to check first, and the warning says what. Release the reservation only once a dry run of that URL listed objects of the upload, and then, after the delete, a second dry run of that same URL says `nothing else is stored under its uploads/20261227-0761351203073b89/; check the upload ID and the prefix`: then `cargoship budget release 20261227-0761351203073b89` removes the reservation. If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored elsewhere: don't release; find where it is stored (`cargoship budget status` shows its location when the reservation records one; otherwise the run's own warning or its log names it), and run the dry run there
   ```
 
   It is no longer renewed, and lasts 7 days, the time cargoship offers to
@@ -520,10 +520,18 @@ what it stored, or its reservation expires.
   and find out why with the uploader's key or credentials. A delete
   refuses one written to in the last few minutes (`⛔ This delete would
   be REFUSED`), as a run still storing it may be: wait, and run the dry
-  run again. Then the delete, and `budget release` only once a second dry
-  run says `nothing else is stored under its uploads/ID/; check the upload
-  ID and the prefix`. A run's own warning, which names its own upload,
-  gives the dry runs only.
+  run again. A warning in the dry run (`⚠️`) other than its `Will delete`
+  line means stop: it couldn't look at all of the upload, or found
+  something to check first. Then the delete, and `budget release` only
+  once the first dry run listed objects of the upload and a second, of
+  that same URL, says `nothing else is stored under its uploads/ID/; check
+  the upload ID and the prefix`. Delete says that of a wrong bucket or
+  prefix too, and the URL is yours to fill in when the reservation records
+  no location: if the first dry run already says it, the URL is wrong or
+  the upload is stored elsewhere, so don't release. `budget status` shows
+  the upload's location when the reservation records one; otherwise the
+  run's own warning or its log names it. A run's own warning, which names
+  its own upload, gives the dry runs only.
 
   The way on depends on how the run ended:
 
@@ -549,7 +557,8 @@ what it stored, or its reservation expires.
     or says nothing is stored under the ID, with no manifest to go by
     (`cargoship list` needs one). Delete that if it isn't wanted
     (`cargoship delete s3://bucket/prefix/uploads/ID`), and once a second
-    dry run says nothing else is stored under its `uploads/ID/`, `budget
+    dry run of that same URL says nothing else is stored under its
+    `uploads/ID/`, after a first that listed objects of it, `budget
     release` it. Running the same
     command again stores it afresh, as a new upload. The warning and the
     refusals give the
@@ -558,8 +567,9 @@ what it stored, or its reservation expires.
   - **A `migrate` without `--keep-temp`** removes the extracted files it
     uploads from, so its upload can't be resumed: delete what it stored
     (`cargoship delete s3://bucket/prefix/uploads/ID`, after its dry run),
-    then `budget release` it once a second dry run says nothing else is
-    stored under its `uploads/ID/`.
+    then `budget release` it once a second dry run of that same URL says
+    nothing else is stored under its `uploads/ID/`, after a first that
+    listed objects of it.
     Running the same migration again stores the archive
     afresh, as a new upload. With `--keep-temp`, `cargoship resume ID`
     finishes it from the kept files.
@@ -571,8 +581,9 @@ what it stored, or its reservation expires.
     upload's local resume state is marked refused, or removed, so no
     resume completes it: delete what it stored (`cargoship delete
     s3://bucket/prefix/uploads/ID`, after its dry run), then `budget
-    release` it once a second dry run says nothing else is stored under
-    its `uploads/ID/`. Running the
+    release` it once a second dry run of that same URL says nothing else
+    is stored under its `uploads/ID/`, after a first that listed objects
+    of it. Running the
     upload or sync again stores a new version, on the dataset as it is
     now.
   - **A failed `ghostship run` cycle** leaves one too. The writer can't
@@ -591,7 +602,8 @@ what it stored, or its reservation expires.
     upload among that writer's `unfinished_uploads`: check that it is
     there, then delete it, after its dry run, with credentials that can
     delete, which the writer's can't, and `budget release ID` once a
-    second dry run says nothing else is stored under its `uploads/ID/`. A
+    second dry run of that same URL says nothing else is stored under its
+    `uploads/ID/`, after a first that listed objects of it. A
     cycle whose version a check
     refused can't be resumed, and is deleted the same way, after the
     checks above. The failed cycle's error, which the agent logs, says its

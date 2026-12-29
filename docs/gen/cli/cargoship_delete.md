@@ -265,7 +265,15 @@ delete, and deletes nothing. If S3 refuses the listing of the objects, or of
 the multipart uploads, under /PREFIX/uploads/&lt;id&gt;/ of an upload with no
 manifest, the delete is refused when a version under PREFIX/uploads/ records
 such a prefix or format, and warns otherwise; any other failure of that
-listing refuses it.
+listing refuses it. An interrupted upload, or one with no manifest, is
+refused when S3 refuses delete's read of its final manifest under
+/PREFIX/uploads/&lt;id&gt;/, as it refuses a key outside the caller's policy and a
+missing key without s3:ListBucket, unless the listing there shows none: a
+release before v0.44.0 stored a completed upload's manifest there, and a
+resume of it since may have left objects under PREFIX/uploads/&lt;id&gt;/. Allow
+s3:GetObject on arn:aws:s3:::BUCKET//PREFIX/uploads/* and s3:ListBucket on
+the prefix /PREFIX/uploads/&lt;id&gt;/, and run delete again; no flag overrides it
+(https://github.com/scttfrdmn/cargoship/issues/2988).
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none

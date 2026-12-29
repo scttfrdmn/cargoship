@@ -24,12 +24,20 @@ import (
 // deleteRestFor is what the delete advice of upload id's reservation says
 // after its dry run, of url, the upload's: the delete, the refusal of one
 // that may still be storing, and the release once a dry run says nothing
-// is stored, as delete says it.
+// is stored, as delete says it. #2988 review, round 3: a warning in the dry
+// run stops it, and the release takes a first dry run of that URL that
+// listed objects of the upload.
 func deleteRestFor(url, id string) string {
 	return "(`cargoship delete " + url + "`). If the dry run says `⛔ This delete would be REFUSED`, don't delete: it refuses one " +
 		"written to in the last few minutes, as a run still storing it may be, so wait, and run the dry run again; any other " +
-		"refusal says why. Once a dry run, run again, says `nothing else is stored under its uploads/" + id + "/; check the " +
-		"upload ID and the prefix`, `cargoship budget release " + id + "` removes the reservation"
+		"refusal says why. If it prints a warning (⚠️) other than its `Will delete` line, stop, and don't delete: it couldn't " +
+		"look at all of the upload, or found something to check first, and the warning says what. Release the reservation " +
+		"only once a dry run of that URL listed objects of the upload, and then, after the delete, a second dry run of that " +
+		"same URL says `nothing else is stored under its uploads/" + id + "/; check the upload ID and the prefix`: then " +
+		"`cargoship budget release " + id + "` removes the reservation. If the first dry run already says nothing is stored, that URL is " +
+		"wrong, or the upload is stored elsewhere: don't release; find where it is stored (`cargoship budget status` shows " +
+		"its location when the reservation records one; otherwise the run's own warning or its log names it), and run the " +
+		"dry run there"
 }
 
 func TestPrintGateReservations_SaysWhatAnIDsReleaseTakes(t *testing.T) {

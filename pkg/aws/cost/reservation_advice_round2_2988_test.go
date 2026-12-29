@@ -233,9 +233,10 @@ func TestReserveWindowBudgets_ReservationsThatCantBeReadOrWrittenAreNoLedgerFaul
 
 // releasedOnceNothingIsStored is the release of adviceBase's reservation
 // once delete's dry run says nothing of its upload is stored, as it says it
-// (cmd's TestDeleteDryRun_SaysWhatTheReservationAdviceQuotes).
-const releasedOnceNothingIsStored = "Once a dry run, run again, says `nothing else is stored under its uploads/up-1/; check " +
-	"the upload ID and the prefix`, `cargoship budget release up-1` removes the reservation"
+// (cmd's TestDeleteDryRun_SaysWhatTheReservationAdviceQuotes), and, #2988
+// review, round 3, only after a first dry run of that URL listed objects of
+// it (releasedAfterAListingDryRun).
+const releasedOnceNothingIsStored = releasedAfterAListingDryRun
 
 // TestDeleteWaysText_TellsACompletedUploadByWhatDeleteReads: only delete's
 // dry run naming an upload interrupted or with no manifest is of one that

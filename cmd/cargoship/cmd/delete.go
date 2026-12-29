@@ -323,7 +323,15 @@ delete, and deletes nothing. If S3 refuses the listing of the objects, or of
 the multipart uploads, under /PREFIX/uploads/<id>/ of an upload with no
 manifest, the delete is refused when a version under PREFIX/uploads/ records
 such a prefix or format, and warns otherwise; any other failure of that
-listing refuses it.
+listing refuses it. An interrupted upload, or one with no manifest, is
+refused when S3 refuses delete's read of its final manifest under
+/PREFIX/uploads/<id>/, as it refuses a key outside the caller's policy and a
+missing key without s3:ListBucket, unless the listing there shows none: a
+release before v0.44.0 stored a completed upload's manifest there, and a
+resume of it since may have left objects under PREFIX/uploads/<id>/. Allow
+s3:GetObject on arn:aws:s3:::BUCKET//PREFIX/uploads/* and s3:ListBucket on
+the prefix /PREFIX/uploads/<id>/, and run delete again; no flag overrides it
+(https://github.com/scttfrdmn/cargoship/issues/2988).
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
@@ -387,8 +395,12 @@ Examples:
 			var unreadRooted string // #2511 review 2, N-d: said again beside the result
 			if manifest.IsNotFound(err) {
 				var st uploadManifestState
-				if st, m, err = loadInterruptedUpload(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated,
-					allowUnreadable, err); err == nil {
+				st, m, err = loadInterruptedUpload(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated,
+					allowUnreadable, err)
+				if err == nil { // #2988 review, round 3: unless its final manifest may be under the rooted root
+					err = refuseUnseenRootedManifest(ctx, s3Client, bucket, prefix, uploadID, read)
+				}
+				if err == nil {
 					interrupted = &st
 					if st.unreadable != nil { // #1714
 						termsafe.Printf("   No final manifest: upload %s was interrupted, and its partial manifest can't be read (%v); "+
@@ -415,7 +427,11 @@ Examples:
 			var orphan *orphanState
 			var looked orphanState // #2484: what the listing found, for notStoredError too
 			if manifest.IsNotFound(err) {
-				if looked, m, err = loadOrphanUpload(ctx, s3Client, bucket, prefix, uploadID, err); err == nil {
+				looked, m, err = loadOrphanUpload(ctx, s3Client, bucket, prefix, uploadID, err)
+				if err == nil { // #2988 review, round 3: unless its final manifest may be under the rooted root
+					err = refuseUnseenRootedManifest(ctx, s3Client, bucket, prefix, uploadID, read)
+				}
+				if err == nil {
 					orphan = &looked
 				}
 			}
