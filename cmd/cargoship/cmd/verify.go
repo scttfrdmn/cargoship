@@ -532,21 +532,23 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, storage 
 		return err
 	}
 
+	// #3008: each key and path on its row.
+	w := termsafe.Stdout()
 	if verbose || !result.Passed() || result.StructureOnly > 0 {
 		for _, c := range result.Chunks {
 			switch c.Status {
 			case manifest.ChunkVerifyOK:
 				if verbose {
-					termsafe.Printf("   ✓ chunk %d (%s)\n", c.ChunkID, c.S3Key)
+					termsafe.Printf("   ✓ chunk %d (%s)\n", c.ChunkID, termsafe.LineFor(w, c.S3Key))
 				}
 			case manifest.ChunkVerifyStructureOnly:
 				// #1334: this used to print "✓": only the frame structure was
 				// checked, against no checksum.
-				termsafe.Printf("   ⚠ chunk %d STRUCTURE ONLY: %s (%s)\n", c.ChunkID, c.Detail, c.S3Key)
+				termsafe.Printf("   ⚠ chunk %d STRUCTURE ONLY: %s (%s)\n", c.ChunkID, termsafe.LineFor(w, c.Detail), termsafe.LineFor(w, c.S3Key))
 			case manifest.ChunkVerifyMismatch:
 				termsafe.Printf("   ✗ chunk %d CORRUPTED: expected %s, got %s\n", c.ChunkID, c.Expected, c.Actual)
 			case manifest.ChunkVerifyMissing:
-				termsafe.Printf("   ✗ chunk %d MISSING: %s (%s)\n", c.ChunkID, c.S3Key, c.Err)
+				termsafe.Printf("   ✗ chunk %d MISSING: %s (%s)\n", c.ChunkID, termsafe.LineFor(w, c.S3Key), c.Err)
 			case manifest.ChunkVerifyUnverifiable:
 				termsafe.Printf("   ⚠ chunk %d UNVERIFIABLE: no checksum recorded\n", c.ChunkID)
 			case manifest.ChunkVerifyArchived:
@@ -590,34 +592,34 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, storage 
 			switch f.Status {
 			case manifest.ChunkVerifyMismatch:
 				if f.Detail != "" {
-					termsafe.Printf("   ✗ %s CORRUPTED: %s\n", f.Path, f.Detail)
+					termsafe.Printf("   ✗ %s CORRUPTED: %s\n", termsafe.LineFor(w, f.Path), termsafe.LineFor(w, f.Detail))
 				} else {
-					termsafe.Printf("   ✗ %s CORRUPTED: expected %s, got %s\n", f.Path, f.Expected, f.Actual)
+					termsafe.Printf("   ✗ %s CORRUPTED: expected %s, got %s\n", termsafe.LineFor(w, f.Path), f.Expected, f.Actual)
 				}
 			case manifest.ChunkVerifyMissing:
 				// #724: say WHICH kind of absence. "MISSING from its chunk" was printed
 				// for direct-mode files that were present all along, because verify
 				// resolved them only through chunks.
 				if f.Detail != "" {
-					termsafe.Printf("   ✗ %s MISSING: %s\n", f.Path, f.Detail)
+					termsafe.Printf("   ✗ %s MISSING: %s\n", termsafe.LineFor(w, f.Path), termsafe.LineFor(w, f.Detail))
 				} else {
-					termsafe.Printf("   ✗ %s MISSING from its chunk\n", f.Path)
+					termsafe.Printf("   ✗ %s MISSING from its chunk\n", termsafe.LineFor(w, f.Path))
 				}
 			case manifest.ChunkVerifyUnverifiable:
 				if f.Detail != "" {
-					termsafe.Printf("   ⚠ %s UNVERIFIABLE: %s\n", f.Path, f.Detail)
+					termsafe.Printf("   ⚠ %s UNVERIFIABLE: %s\n", termsafe.LineFor(w, f.Path), termsafe.LineFor(w, f.Detail))
 				} else {
-					termsafe.Printf("   ⚠ %s UNVERIFIABLE: no per-file checksum, and its chunk's bytes could not be proven either\n", f.Path)
+					termsafe.Printf("   ⚠ %s UNVERIFIABLE: no per-file checksum, and its chunk's bytes could not be proven either\n", termsafe.LineFor(w, f.Path))
 				}
 			case manifest.ChunkVerifyArchived:
-				termsafe.Printf("   ⏸ %s ARCHIVED: %s\n", f.Path, f.Detail)
+				termsafe.Printf("   ⏸ %s ARCHIVED: %s\n", termsafe.LineFor(w, f.Path), termsafe.LineFor(w, f.Detail))
 			case manifest.ChunkVerifyCoveredByChunk:
 				if verbose {
-					termsafe.Printf("   ✓ %s (via chunk %d digest)\n", f.Path, f.ChunkID)
+					termsafe.Printf("   ✓ %s (via chunk %d digest)\n", termsafe.LineFor(w, f.Path), f.ChunkID)
 				}
 			case manifest.ChunkVerifyOK:
 				if verbose {
-					termsafe.Printf("   ✓ %s\n", f.Path)
+					termsafe.Printf("   ✓ %s\n", termsafe.LineFor(w, f.Path))
 				}
 			}
 		}
@@ -1091,7 +1093,8 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 	}
 	missing := storage.Missing()
 	for _, k := range missing {
-		_, _ = fmt.Fprintf(w, "❌ Data object missing: s3://%s/%s: S3 has no object there, nor at any other key a read looks for it at\n", bucket, k)
+		_, _ = fmt.Fprintf(w, "❌ Data object missing: s3://%s/%s: S3 has no object there, nor at any other key a read looks for it at\n",
+			bucket, termsafe.LineFor(w, k)) // #3008
 	}
 	printStorageCheck(w, err)
 	return missing
@@ -1335,13 +1338,14 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 	}
 	termsafe.Printf("\n🔎 Files a balance before v0.52.0 moved (#1940): %d\n", moved)
 	var unknown, repair, accept []string
+	w := termsafe.Stdout() // #3008: each name on its row
 	for _, r := range results {
 		// #2432: the files a version's mark accepted as unresolved, by
 		// balance --repair --accept-unresolved or a prune's compaction, as
 		// verify --deep found them before the mark.
 		if len(r.Accepted) > 0 {
 			termsafe.Printf("   %s: marked checked by %s; accepted as unresolved, as they are: %s\n", r.UploadID,
-				r.CheckedBy, strings.Join(r.Accepted, ", "))
+				r.CheckedBy, linesFor(w, r.Accepted))
 		}
 		if r.Unrecorded == 0 {
 			continue
@@ -1354,20 +1358,9 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 		}
 		termsafe.Printf("   %s: %d cleared by when they were balanced, %d by their chunk's mark, %d by their content\n",
 			r.UploadID, r.ByOrder, r.ByMark, r.ByContent)
-		for _, f := range r.Misbalanced {
-			termsafe.Printf("   ✗ %s MISBALANCED: %s (%s%s)\n", f.Path, f.Why, f.Key, originOf(f))
-		}
-		for _, f := range r.Unresolved {
-			termsafe.Printf("   ✗ %s UNRESOLVED: %s (%s)\n", f.Path, f.Why, f.Key)
-		}
+		printMovedRows(w, r, verbose)
 		for _, f := range r.OrderUnknown {
 			unknown = append(unknown, f.Path)
-			if verbose {
-				termsafe.Printf("   ⚠ %s ORDER UNKNOWN: %s (%s)\n", f.Path, f.Why, f.Key)
-			}
-		}
-		for _, a := range r.ArchivedBackups {
-			termsafe.Printf("   ⚠ %s\n", a)
 		}
 		if r.Failed() {
 			failed = true
@@ -1397,7 +1390,7 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 		termsafe.Printf("⚠️  accepted as unresolved: %d moved files: %s. No check could vouch for or repair them, and "+
 			"they were accepted as they are, so their bytes may be another version's (#1930). If the source still "+
 			"holds them, `cargoship sync --force` stores a full version with their own bytes (#2432).\n",
-			len(accepted), strings.Join(accepted, ", "))
+			len(accepted), linesFor(w, accepted))
 	}
 	if len(unknown) > 0 {
 		termsafe.Printf("⚠️  order unknown: %d moved files: %s. When the balance ran against the version's compaction can't "+
@@ -1407,12 +1400,34 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 			"from before the balance names the original chunks (#1940). Once you accept them, `cargoship balance "+
 			"--repair --execute --accept-unresolved` marks the version checked, with them recorded as unresolved, "+
 			"so they aren't checked again.\n",
-			len(unknown), strings.Join(unknown, ", "))
+			len(unknown), linesFor(w, unknown))
 		for _, url := range accept {
 			termsafe.Printf("   cargoship balance %s --repair --execute --accept-unresolved\n", shellArg(url))
 		}
 	}
 	return failed
+}
+
+// printMovedRows prints to w the rows verify --deep gives of r, the check of
+// the files a balance moved in one version: each MISBALANCED and UNRESOLVED
+// file, each whose order is unknown when verbose, and each archived backup.
+// Each path and key is on its row (#3008).
+func printMovedRows(w io.Writer, r *manifest.RebalanceCheckResult, verbose bool) {
+	for _, f := range r.Misbalanced {
+		_, _ = fmt.Fprintf(w, "   ✗ %s MISBALANCED: %s (%s%s)\n", termsafe.LineFor(w, f.Path), f.Why, termsafe.LineFor(w, f.Key),
+			termsafe.LineFor(w, originOf(f)))
+	}
+	for _, f := range r.Unresolved {
+		_, _ = fmt.Fprintf(w, "   ✗ %s UNRESOLVED: %s (%s)\n", termsafe.LineFor(w, f.Path), f.Why, termsafe.LineFor(w, f.Key))
+	}
+	if verbose {
+		for _, f := range r.OrderUnknown {
+			_, _ = fmt.Fprintf(w, "   ⚠ %s ORDER UNKNOWN: %s (%s)\n", termsafe.LineFor(w, f.Path), f.Why, termsafe.LineFor(w, f.Key))
+		}
+	}
+	for _, a := range r.ArchivedBackups {
+		_, _ = fmt.Fprintf(w, "   ⚠ %s\n", termsafe.LineFor(w, a))
+	}
 }
 
 // originOf names the chunk a moved file was compared with, if any.

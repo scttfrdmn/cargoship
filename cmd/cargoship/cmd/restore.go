@@ -606,13 +606,15 @@ func parseVersionFlags(datasetID string, version int, asOfStr string) (time.Time
 // with the file, as "Restored" or "Would restore".
 func printSlashed(w io.Writer, did string, slashed []string) {
 	for _, s := range slashed {
-		_, _ = fmt.Fprintf(w, "⚠️  %s %s: no file is named so as written, so its \\ was read as a separator\n", did, s)
+		_, _ = fmt.Fprintf(w, "⚠️  %s %s: no file is named so as written, so its \\ was read as a separator\n", did,
+			termsafe.LineFor(w, s)) // #3008
 	}
 }
 
 // printCopies says, on w, which copies a restore left out of files that one
 // version records under two spellings of its source root, and which copy of
-// each it wrote instead (#1972). stats.Copies names a capped number of them.
+// each it wrote instead (#1972). stats.Copies names a capped number of them,
+// each on its row (#3008), as the dry run's copiesPlan prints them (#2938).
 func printCopies(w io.Writer, stats *manifest.RestoreStats) {
 	if stats.CopiesLeftOut == 0 {
 		return
@@ -620,27 +622,43 @@ func printCopies(w io.Writer, stats *manifest.RestoreStats) {
 	_, _ = fmt.Fprintf(w, "⚠️  Left out %d copy(ies) of files a version records under two spellings of its source root, "+
 		"writing one copy of each:\n", stats.CopiesLeftOut)
 	for _, c := range stats.Copies {
-		_, _ = fmt.Fprintf(w, "     %s\n", c)
+		_, _ = fmt.Fprintf(w, "     %s\n", termsafe.LineFor(w, c))
 	}
 	if more := stats.CopiesLeftOut - int64(len(stats.Copies)); more > 0 {
 		_, _ = fmt.Fprintf(w, "     and %d more\n", more)
 	}
 }
 
-// printSuperseded reports files a restore didn't write because a newer
-// version's file took their path (#1043). Since #1433 that happens only with
-// --newest-name-wins; without it the restore is refused. #2069 review (a44ff):
-// it gives the refusal's reason, manifest.SupersededDifference, which on
-// Windows includes trailing dots and spaces (#1621 item 1).
+// printSuperseded reports, on stdout, files a restore didn't write because
+// a newer version's file took their path (#1043). Since #1433 that happens
+// only with --newest-name-wins; without it the restore is refused. #2069
+// review (a44ff): it gives the refusal's reason,
+// manifest.SupersededDifference, which on Windows includes trailing dots and
+// spaces (#1621 item 1).
 func printSuperseded(stats *manifest.RestoreStats) {
+	printSupersededTo(termsafe.Stdout(), stats)
+}
+
+// printSupersededTo is printSuperseded on w, each path on its row (#3008).
+func printSupersededTo(w io.Writer, stats *manifest.RestoreStats) {
 	if stats.Superseded == 0 {
 		return
 	}
-	termsafe.Printf("   Older names kept out: %d (--newest-name-wins: each differs from a newer version's name only in %s, "+
+	_, _ = fmt.Fprintf(w, "   Older names kept out: %d (--newest-name-wins: each differs from a newer version's name only in %s, "+
 		"which this destination can't tell apart; a rename, or two files)\n", stats.Superseded, manifest.SupersededDifference)
 	for _, p := range stats.SupersededPaths {
-		termsafe.Printf("     %s\n", p)
+		_, _ = fmt.Fprintf(w, "     %s\n", termsafe.LineFor(w, p))
 	}
+}
+
+// linesFor joins names with ", ", each as termsafe.LineFor writes it to w,
+// so a list of names printed on one line stays on it (#3008).
+func linesFor(w io.Writer, names []string) string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = termsafe.LineFor(w, n)
+	}
+	return strings.Join(out, ", ")
 }
 
 // allFilePaths returns every file path recorded in the manifest (the stored paths
