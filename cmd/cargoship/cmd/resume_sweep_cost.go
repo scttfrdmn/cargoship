@@ -55,6 +55,7 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 		var err error
 		if mgr, err = loadCostManager(store); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
+			c.outOfTime(store) // #2991
 			return costFailed
 		}
 	}

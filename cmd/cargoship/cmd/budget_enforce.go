@@ -498,6 +498,35 @@ func nameBudgetHold(warn io.Writer, hold *cost.BudgetHold, uploadID string) {
 	}
 }
 
+// boundBudgetHolds bounds holds' final writes once a stop signal cancels
+// run, the run's context from signalHandler (#2991): the mark a record, or
+// its failure, makes on each, and its release or leave, then end within
+// costRecordBound of the signal, as the record does. Each waited for the
+// store on its own bound (30 s), so a store that stopped answering held a
+// stopped run past the record's bound, and past a supervisor's stop
+// timeout. A write cut short leaves the reservation as the store last held
+// it, never released, which the warning says (cost.BudgetHold.EndBy). run
+// ended without a signal, as the handler's stop ends it, bounds nothing.
+// Nil holds are skipped. It returns what undoes it, for a run whose context
+// outlives its holds, as a ghostship agent's outlives each cycle's; a
+// command's ends as its handler stops, which undoes it.
+func boundBudgetHolds(run context.Context, holds ...*cost.BudgetHold) (undo func()) {
+	holds = slices.DeleteFunc(slices.Clone(holds), func(h *cost.BudgetHold) bool { return h == nil })
+	if run == nil || len(holds) == 0 {
+		return func() {}
+	}
+	stop := context.AfterFunc(run, func() {
+		if stopSignalOf(run) == nil {
+			return
+		}
+		by := time.Now().Add(costRecordBound)
+		for _, h := range holds {
+			h.EndBy(by)
+		}
+	})
+	return func() { stop() }
+}
+
 // ranBudgetHold marks hold by what its upload's run, which returned result
 // (nil for none), left in S3, as soon as the run returns (#2880 review): it
 // is storing once the run stored data (pipeline.Result.StoredData), or sent

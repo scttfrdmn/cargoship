@@ -839,6 +839,7 @@ version instead.
 			// exits 130 or 143. Sync caught neither, so a cron timeout or a
 			// shutdown killed it mid-run and saved nothing.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+			boundBudgetHolds(runCtx, budgetHold)                                   // #2991: its end, after a signal
 			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, absPath)
 			ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result, cost.UploadLocation(bucket, prefix)) // #2880 review: by what the run stored
@@ -1507,6 +1508,7 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		var err error
 		if mgr, err = loadCostManager(store); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
+			c.outOfTime(store)
 			c.unrecorded(warn)
 			return costFailed
 		}
@@ -1523,6 +1525,7 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	// signal and the prices' bound don't end.
 	if err := mgr.RecordCompletedUploadPriced(store, price, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
+		c.outOfTime(store)
 		c.unrecorded(warn)
 		return costFailed
 	}
@@ -1532,6 +1535,21 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		c.hold.Recorded() // #2880 review: the run's reservation may go
 	}
 	return costRecorded
+}
+
+// outOfTime bounds c's hold's final writes by the deadline of store, the
+// context a record of c that failed ran under (costRecordContexts), once
+// the record ran out of it (#2991): the hold's unrecorded mark, and its
+// leave, are then cut short at once (cost.BudgetHold.EndBy), as the store
+// that held the record to its bound would hold each for its own 30 s. A
+// record that failed in time bounds nothing.
+func (c completedCost) outOfTime(store context.Context) {
+	if store.Err() == nil {
+		return
+	}
+	if deadline, ok := store.Deadline(); ok {
+		c.hold.EndBy(deadline)
+	}
 }
 
 // unrecorded marks c's hold, when c records a run that completed, as one

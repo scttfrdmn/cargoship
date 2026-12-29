@@ -95,6 +95,11 @@ const (
 	reservationCallBound = 30 * time.Second
 )
 
+// errEndBound is the cause of a read or write of a hold's group that the
+// hold's EndBy deadline cut short (#2991), which the error it fails with
+// wraps.
+var errEndBound = errors.New("past the run's time to end")
+
 // budgetReservation is one gate's hold on the cost budgets and volume
 // quotas it checked (#2947): the loads it let through, as the gate priced
 // them, and their size, until the upload's record counts them.
@@ -1017,7 +1022,7 @@ func (m *Manager) reservationsApply(projectID string) bool {
 // it does.
 func (m *Manager) endLanded(rs reservationStore, ctx context.Context, landed map[string]bool) {
 	g := &holdGroup{store: rs, ctx: ctx, now: m.storeNow}
-	err := g.rewrite(func(in []budgetReservation, now time.Time) []budgetReservation {
+	err := g.rewrite(nil, func(in []budgetReservation, now time.Time) []budgetReservation {
 		var out []budgetReservation
 		for _, r := range in {
 			switch {
@@ -1219,6 +1224,12 @@ type BudgetHold struct {
 	// failed (#2880 review, round 17): the store may then still hold it as
 	// kept for stored data, which release's error says.
 	unsettledInStore bool
+	// endBy, when not zero, is when h's final writes must end by (EndBy,
+	// #2991).
+	endBy time.Time
+	// waiting is how many of h's calls wait for a write of its group in
+	// flight to end (holdGroup.lockWrites).
+	waiting int
 }
 
 // holdGroup is the holds one gate made, which renew their reservations
@@ -1254,6 +1265,15 @@ type holdGroup struct {
 	stopped bool
 	stop    chan struct{}
 	done    chan struct{}
+	// inflight cuts the read or write in flight short (callContext, #2991);
+	// nil while none is. final is the hold whose final write it is, which
+	// that hold's EndBy deadline cuts short; marking is set while it is a
+	// hold's Stored or Name mark, which no deadline cuts (EndBy). A write
+	// that is neither, a renewal, is cut short for a hold that waits for it
+	// past its deadline.
+	inflight context.CancelCauseFunc
+	final    *BudgetHold
+	marking  bool
 }
 
 // storingHolds is the reservations of a Manager's holds that are storing,
@@ -1459,7 +1479,7 @@ func (h *BudgetHold) Name(uploadID string) error {
 	}
 	h.res.UploadID = uploadID
 	h.g.mu.Unlock()
-	return h.g.renew()
+	return h.g.mark()
 }
 
 // Stored marks that h's run stored data in S3 (the pipeline's result says
@@ -1489,7 +1509,7 @@ func (h *BudgetHold) Stored() error {
 	if was == holdStoring {
 		return nil // its gate wrote it storing
 	}
-	if err := h.g.renew(); err != nil {
+	if err := h.g.mark(); err != nil {
 		return fmt.Errorf("mark this upload's budget reservation as holding stored data (this process counts it so, and leaves "+
 			"it as the command returns): %w", err)
 	}
@@ -1520,8 +1540,12 @@ func (h *BudgetHold) Unrecorded(location string) error {
 	h.res.Location = cmp.Or(location, h.res.Location)
 	h.unlockAfterWrites()
 	h.g.storing.add(h.id)
-	if err := h.g.renew(); err != nil {
-		return fmt.Errorf("mark this upload's budget reservation as a completed upload's that no record counts: %w", err)
+	if err := h.g.renewFor(h); err != nil {
+		const what = "mark this upload's budget reservation as a completed upload's that no record counts"
+		if errors.Is(err, errEndBound) {
+			return h.cutShort(what, true, err)
+		}
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	return nil
 }
@@ -1694,7 +1718,7 @@ func (h *BudgetHold) settle(listed bool) {
 	if h == nil {
 		return
 	}
-	h.g.writing.Lock()
+	h.g.lockWrites(h, false) // #2991: a final write, which h's EndBy bounds
 	h.g.mu.Lock()
 	was := h.state
 	if !h.ended && (!listed || !h.unanswered) {
@@ -1704,7 +1728,7 @@ func (h *BudgetHold) settle(listed bool) {
 		(was == holdStoring || !h.res.Stored.IsZero() || !h.res.Keep.IsZero())
 	h.g.mu.Unlock()
 	if !write {
-		h.g.writing.Unlock()
+		h.g.unlockWrites()
 		return
 	}
 	if h.g.settling != nil {
@@ -1714,7 +1738,7 @@ func (h *BudgetHold) settle(listed bool) {
 	h.g.mu.Lock()
 	h.unsettledInStore = err != nil
 	h.g.mu.Unlock()
-	h.g.writing.Unlock()
+	h.g.unlockWrites()
 	if err != nil && h.g.logger != nil {
 		h.g.logger("budget gate: this upload's reservation couldn't be marked as one a record counts; should its release fail "+
 			"too, other gates may count it until \"counted_until\"", "counted_until", h.CountedUntil().UTC().Format(time.RFC3339),
@@ -1797,9 +1821,12 @@ func (h *BudgetHold) Release() error {
 // release removes h's reservation, which h has ended.
 func (h *BudgetHold) release() error {
 	id := h.id
-	err := h.g.rewrite(func(rs []budgetReservation, _ time.Time) []budgetReservation {
+	err := h.g.rewrite(h, func(rs []budgetReservation, _ time.Time) []budgetReservation {
 		return slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id })
 	}, nil)
+	if errors.Is(err, errEndBound) {
+		return h.cutShort("release this upload's budget reservation", false, err)
+	}
 	if err != nil {
 		h.g.mu.Lock()
 		unsettled, expires, until := h.state == holdSettled && h.unsettledInStore, h.res.Expires, h.res.until()
@@ -1826,7 +1853,7 @@ func (h *BudgetHold) release() error {
 func (h *BudgetHold) leave() error {
 	id := h.id
 	var left budgetReservation
-	err := h.g.rewrite(func(rs []budgetReservation, now time.Time) []budgetReservation {
+	err := h.g.rewrite(h, func(rs []budgetReservation, now time.Time) []budgetReservation {
 		h.g.mu.Lock()
 		defer h.g.mu.Unlock()
 		left = h.res
@@ -1847,11 +1874,65 @@ func (h *BudgetHold) leave() error {
 		defer h.g.mu.Unlock()
 		h.res.Left, h.res.Expires, h.res.Keep, h.res.Stored = left.Left, left.Expires, left.Keep, left.Stored
 	})
+	if errors.Is(err, errEndBound) {
+		return h.cutShort("leave this upload's budget reservation for its resume", true, err)
+	}
 	if err != nil {
 		return fmt.Errorf("leave this upload's budget reservation for its resume (other gates count it until %s instead): %w",
 			h.CountedUntil().UTC().Format(time.RFC3339), err)
 	}
 	return nil
+}
+
+// EndBy bounds h's final writes by deadline (#2991): the mark a record
+// makes (Recorded, RecordedListed, Cleared) or its failure does
+// (Unrecorded), and End's or Release's release or leave, with any renewal
+// of h's group that one of them waits for. A write still in flight at
+// deadline is cut short, and one begun after it is cut at once, so a run
+// stopped by a signal, or whose cost record ran out of its bound, ends
+// within the bound, where each write waited reservationCallBound for a
+// store that didn't answer. A cut write errs high: End releases or leaves
+// by what h knows, never by the cut, so a cut leave is never a release,
+// and the store holds the reservation as it last wrote it, counted until
+// CountedUntil, which the write's error says, with the `budget release`
+// that removes it. Stored's and Name's marks aren't cut: a cut Stored would
+// leave the store holding the reservation as one that stored nothing, which
+// lapses at its expiry while S3 holds the run's data, erring low. The
+// earliest deadline given stands. A nil h, and a zero deadline, do nothing.
+func (h *BudgetHold) EndBy(deadline time.Time) {
+	if h == nil || deadline.IsZero() {
+		return
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	if !h.endBy.IsZero() && !deadline.Before(h.endBy) {
+		return
+	}
+	h.endBy = deadline
+	h.g.cutLocked()
+	time.AfterFunc(time.Until(deadline), h.g.cut)
+}
+
+// due reports whether h's EndBy deadline has passed; its caller holds g.mu.
+func (h *BudgetHold) due() bool {
+	return !h.endBy.IsZero() && !time.Now().Before(h.endBy)
+}
+
+// cutShort is err, the failure of what, a final write of h's reservation,
+// when h's EndBy deadline cut it short (#2991). It says that the store may
+// still hold the reservation as it last wrote it, never released, until
+// when other gates count it, and that `budget release`, with the
+// reservation's own id, removes it: by its upload's id, one the store still
+// holds as a running upload's is kept. uncounted is set when h holds data
+// stored that no record counts, which is to be counted or deleted first.
+func (h *BudgetHold) cutShort(what string, uncounted bool, err error) error {
+	then := "`" + ReleaseCommand(h.id) + "` removes it"
+	if uncounted {
+		then = "once what its run stored is counted, or deleted, " + then
+	}
+	return fmt.Errorf("%s was cut short, as the run ran out of time to end (after a stop signal, or a cost record that ran "+
+		"out of its own): the store may still hold this upload's budget reservation as it last wrote it, never released, "+
+		"and other gates count it until %s; %s: %w", what, h.CountedUntil().UTC().Format(time.RFC3339), then, err)
 }
 
 // renew writes the reservations of g's held holds again, each expiring
@@ -1877,16 +1958,36 @@ func (h *BudgetHold) leave() error {
 // have landed though it failed. So does what the store's copy of a hold's
 // own reservation holds that the hold doesn't: only the hold writes its
 // id, so that copy is a write of its that landed, whose answer was lost.
-func (g *holdGroup) renew() error {
-	g.writing.Lock()
-	defer g.writing.Unlock()
+func (g *holdGroup) renew() error { return g.renewAs(nil, false) }
+
+// mark is renew for a hold's Stored or Name mark, which no hold's EndBy
+// deadline cuts short (#2991).
+func (g *holdGroup) mark() error { return g.renewAs(nil, true) }
+
+// renewFor is renew for h's final write, Unrecorded's mark, which h's EndBy
+// deadline bounds (#2991).
+func (g *holdGroup) renewFor(h *BudgetHold) error { return g.renewAs(h, false) }
+
+// renewAs is renew as a write for final, a hold whose final write it is,
+// or, with mark, a hold's mark (lockWrites).
+func (g *holdGroup) renewAs(final *BudgetHold, mark bool) error {
+	g.lockWrites(final, mark)
+	defer g.unlockWrites()
 	return g.renewLocked()
 }
 
 // renewLocked is renew, its caller holding g.writing (#2880 review, round
 // 18): settle, which writes a settled hold's reservation before an End or
-// Release can end it.
+// Release can end it. With every hold of g ended there is nothing to renew,
+// and it reads nothing (#2991): a renewal that began as End ended the last
+// of them waited on the store, and End's stopRenewing waits for it.
 func (g *holdGroup) renewLocked() error {
+	g.mu.Lock()
+	held := slices.ContainsFunc(g.holds, func(h *BudgetHold) bool { return !h.ended })
+	g.mu.Unlock()
+	if !held {
+		return nil
+	}
 	var renewed map[*BudgetHold]budgetReservation
 	taken := map[*BudgetHold][]budgetReservation{}
 	return g.rewriteLocked(func(rs []budgetReservation, now time.Time) []budgetReservation {
@@ -1968,9 +2069,77 @@ func (r budgetReservation) sameMarks(other budgetReservation) bool {
 }
 
 // callContext is a context for one of g's reads or writes: g's, without its
-// cancellation, bounded by reservationCallBound.
+// cancellation, bounded by reservationCallBound. Its caller holds g.writing.
+// #2991: and cut short, with errEndBound as its cause, at the EndBy deadline
+// of the hold whose final write it is, or of one that waits for it, a
+// renewal (cut); at once, when that has passed.
 func (g *holdGroup) callContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(g.ctx), reservationCallBound)
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(g.ctx), reservationCallBound)
+	ctx, cut := context.WithCancelCause(bounded)
+	g.mu.Lock()
+	g.inflight = cut
+	g.cutLocked()
+	g.mu.Unlock()
+	return ctx, func() {
+		g.mu.Lock()
+		g.inflight = nil
+		g.mu.Unlock()
+		cut(nil)
+		cancel()
+	}
+}
+
+// cut cuts the read or write of g's in flight short, when a hold's EndBy
+// deadline calls for it (cutLocked).
+func (g *holdGroup) cut() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.cutLocked()
+}
+
+// cutLocked cuts the read or write of g's in flight short, with errEndBound,
+// once the deadline of the hold whose final write it is has passed, or, for
+// a renewal, that of a hold that waits for it: a hold's mark isn't cut
+// (EndBy). Its caller holds g.mu.
+func (g *holdGroup) cutLocked() {
+	switch {
+	case g.inflight == nil || g.marking:
+	case g.final != nil:
+		if g.final.due() {
+			g.inflight(errEndBound)
+		}
+	case slices.ContainsFunc(g.holds, func(h *BudgetHold) bool { return h.waiting > 0 && h.due() }):
+		g.inflight(errEndBound)
+	}
+}
+
+// lockWrites takes g.writing for a write for final, the hold whose final
+// write it is, which its EndBy deadline bounds (#2991), or, with mark, for
+// a hold's mark, or else for a renewal: unlockWrites undoes it. While final
+// waits for the write in flight, that write, a renewal's, is cut short
+// once final's deadline has passed (cutLocked).
+func (g *holdGroup) lockWrites(final *BudgetHold, mark bool) {
+	if final != nil {
+		g.mu.Lock()
+		final.waiting++
+		g.cutLocked()
+		g.mu.Unlock()
+	}
+	g.writing.Lock()
+	g.mu.Lock()
+	if final != nil {
+		final.waiting--
+	}
+	g.final, g.marking = final, mark
+	g.mu.Unlock()
+}
+
+// unlockWrites undoes lockWrites.
+func (g *holdGroup) unlockWrites() {
+	g.mu.Lock()
+	g.final, g.marking = nil, false
+	g.mu.Unlock()
+	g.writing.Unlock()
 }
 
 // rewrite writes the reservations as with makes them of the store's,
@@ -1989,9 +2158,13 @@ func (g *holdGroup) callContext() (context.Context, context.CancelFunc) {
 // SDK's retry of a PUT that landed, its answer lost, with 412. The rewrite
 // then ends with landed false however it ends, as a read that fails after
 // such a write does.
-func (g *holdGroup) rewrite(with func(rs []budgetReservation, now time.Time) []budgetReservation, wrote func(landed bool)) error {
-	g.writing.Lock()
-	defer g.writing.Unlock()
+//
+// final is the hold whose final write it is, which its EndBy deadline
+// bounds (#2991), nil for none.
+func (g *holdGroup) rewrite(final *BudgetHold, with func(rs []budgetReservation, now time.Time) []budgetReservation,
+	wrote func(landed bool)) error {
+	g.lockWrites(final, false)
+	defer g.unlockWrites()
 	return g.rewriteLocked(with, wrote)
 }
 
@@ -2004,6 +2177,9 @@ func (g *holdGroup) rewriteLocked(with func(rs []budgetReservation, now time.Tim
 	failed := func(err error) error {
 		if wrote != nil && mayHave {
 			wrote(false)
+		}
+		if errors.Is(context.Cause(ctx), errEndBound) {
+			return fmt.Errorf("%w: %w", errEndBound, err) // #2991
 		}
 		return err
 	}
@@ -2054,16 +2230,17 @@ func deniedWrite(err error) bool {
 
 // lockAfterWrites locks h's group once no write of it is in flight
 // (holdGroup.writing), so h's state is what the last write left it in
-// (renew). unlockAfterWrites undoes it.
+// (renew). It waits as for h's final write (holdGroup.lockWrites, #2991):
+// End's, Release's and Unrecorded's. unlockAfterWrites undoes it.
 func (h *BudgetHold) lockAfterWrites() {
-	h.g.writing.Lock()
+	h.g.lockWrites(h, false)
 	h.g.mu.Lock()
 }
 
 // unlockAfterWrites undoes lockAfterWrites.
 func (h *BudgetHold) unlockAfterWrites() {
 	h.g.mu.Unlock()
-	h.g.writing.Unlock()
+	h.g.unlockWrites()
 }
 
 // ReleasedReservation is a reservation ReleaseReservations removed.
