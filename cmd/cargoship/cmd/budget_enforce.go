@@ -480,7 +480,7 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 			"again stores it afresh\n", termsafe.Line(id), until, cost.DeleteWaysText(r, false))
 	default:
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
-			"and other gates count it, until %s. Resuming the upload records it and replaces the reservation (`cargoship resume %s`). "+
+			"and other gates count it, until %s. Resuming the upload records it, which settles the reservation (`cargoship resume %s`). "+
 			"%s\n", termsafe.Line(id), until, termsafe.Line(shellArg(id)), cost.DeleteWaysText(r, false))
 	}
 }

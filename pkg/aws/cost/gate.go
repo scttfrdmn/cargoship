@@ -536,7 +536,7 @@ func leftReservationText(r GateReservation) string {
 			"is gone, so it can't be resumed. %s", termsafe.Line(r.UploadID), left, who, until, DeleteWaysText(r, true))
 	}
 	return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: "+
-		"resuming it (`cargoship resume %s` there) records it and replaces the reservation. %s",
+		"resuming it (`cargoship resume %s` there) records it, which settles the reservation. %s",
 		termsafe.Line(r.UploadID), left, who, until, termsafe.Line(shellarg.Quote(r.UploadID)), DeleteWaysText(r, true))
 }
 
@@ -580,6 +580,6 @@ func StoppedReservationText(r GateReservation) string {
 	if r.Host != "" {
 		there = " there"
 	}
-	return text + fmt.Sprintf("once that run is gone, resuming the upload (`cargoship resume %s`%s) records it and replaces "+
-		"the reservation. %s", termsafe.Line(shellarg.Quote(r.UploadID)), there, DeleteWaysText(r, true))
+	return text + fmt.Sprintf("once that run is gone, resuming the upload (`cargoship resume %s`%s) records it, which "+
+		"settles the reservation. %s", termsafe.Line(shellarg.Quote(r.UploadID)), there, DeleteWaysText(r, true))
 }

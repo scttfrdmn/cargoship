@@ -14,8 +14,9 @@ package cost
 // the upload's record counts what it stored, or the upload stored nothing
 // (BudgetHold.End). A run that stops after it stored data, and records
 // nothing, leaves its reservation, which then errs high: it isn't renewed,
-// and lasts LeftReservationTTL, unless a resume of its upload replaces it
-// or `budget release` removes it. A ghostship writer's later cycles keep its
+// and lasts LeftReservationTTL, unless a resume of its upload replaces it,
+// a later record of its upload settles it (settledBy, #3012), or `budget
+// release` removes it. A ghostship writer's later cycles keep its
 // failed cycles' left reservations counted, since what those stored stays
 // in S3. A run that dies without ending its hold leaves its reservation to
 // expire, ReservationTTL after its last renewal.
@@ -536,6 +537,70 @@ func (r budgetReservation) stoppedAt(now time.Time) bool {
 	return r.Left.IsZero() && !r.live(now) && r.kept(now)
 }
 
+// lastWritten is when r's run last wrote it, as far as r says: when it left
+// it, or, for one it holds, ReservationTTL before its expiry, which each of
+// its run's writes sets.
+func (r budgetReservation) lastWritten() time.Time {
+	if !r.Left.IsZero() {
+		return r.Left
+	}
+	return r.Expires.Add(-ReservationTTL)
+}
+
+// settledBy is when the record of r's upload that counts what r holds was
+// made (#3012), of records, the ledger's latest record of each upload
+// (Manager.uploadRecords); zero for none. Only a reservation whose run
+// stopped writing it, left (Left) or stopped renewing it (stopped), is
+// settled so: one its run holds may still be storing. A record counts all
+// of what its upload stored (settle), so one made after r's run last wrote
+// r counts what r holds, whichever run made it: an --ignore-budget resume's,
+// which holds nothing to settle, or a resume's that recorded the upload
+// while the reservation of an earlier resume of it, killed, was still
+// live. Or, for a completed upload's (Completed), one made after r was
+// made (#2965): the upload was all stored by then, as a resume that found
+// it completed by a run that hadn't recorded it yet leaves r, so that run's
+// record counts it, however late r was left. A record made before r's run
+// last wrote r settles nothing, erring high: that run may have gone on
+// storing, beside the run that recorded it. A record's time is its host's
+// clock, and r's the store's, so a host's clock far behind the store's
+// errs high too.
+func (r budgetReservation) settledBy(records map[string]time.Time) time.Time {
+	if r.UploadID == "" || (r.Left.IsZero() && !r.stopped) {
+		return time.Time{}
+	}
+	at, ok := records[r.UploadID]
+	from := r.lastWritten()
+	if !r.Completed.IsZero() {
+		from = r.Made
+	}
+	if !ok || !at.After(from) {
+		return time.Time{}
+	}
+	return at
+}
+
+// uploadRecords is, by upload id, when the ledger m last read last records
+// each upload: the latest record time (recordedAt) of its entries that
+// stand for a record (AccrualFromRecord, AccrualAdopted), which the gate
+// settles the upload's reservations by (settledBy, #3012). A ledger that
+// couldn't be read holds none, and settles nothing.
+func (m *Manager) uploadRecords() map[string]time.Time {
+	b := m.accrualBook()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	records := map[string]time.Time{}
+	for i := range b.view.Entries {
+		e := &b.view.Entries[i]
+		if e.UploadID == "" || (e.Origin != AccrualFromRecord && e.Origin != AccrualAdopted) {
+			continue
+		}
+		if at := e.recordedAt(); at.After(records[e.UploadID]) {
+			records[e.UploadID] = at
+		}
+	}
+	return records
+}
+
 // keptUntil is how long what r holds stays counted, its run having
 // stopped: a left one's until, a held one's Keep; zero for a held one that
 // holds no stored data. A reservation that takes r in keeps it as long
@@ -598,7 +663,10 @@ var errSharedReservationID = errors.New("its id is another reservation's too")
 // expired. Every release writes format 1's expiry as RFC 3339, so one
 // without it is damaged, not a later release's, and nothing could tell
 // when it lapses: counted, it blocked every gate for good.
-func judgeReservations(rs []budgetReservation, now time.Time, cost bool) ([]budgetReservation, []string, error) {
+//
+// #3012: one a record of its upload settles, of records (settledBy), is
+// left out too, with a note, and dropped by the write that follows.
+func judgeReservations(rs []budgetReservation, now time.Time, cost bool, records map[string]time.Time) ([]budgetReservation, []string, error) {
 	var live []budgetReservation
 	var notes []string
 	seen := map[string]bool{}
@@ -625,6 +693,12 @@ func judgeReservations(rs []budgetReservation, now time.Time, cost bool) ([]budg
 			continue
 		}
 		r.stopped = r.stoppedAt(now)
+		if at := r.settledBy(records); !at.IsZero() && r.bad == nil {
+			notes = append(notes, fmt.Sprintf("%s, whose run stopped writing it at %s, is settled: a record of the upload made "+
+				"since counts what it holds (at %s), so the budget gate no longer counts it, and this gate's write drops it",
+				r.name(), r.lastWritten().UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339)))
+			continue
+		}
 		r, err := r.judged()
 		if err == nil && seen[r.ID] {
 			// #2988 review, round 2: its release removes its twin too.
@@ -1178,7 +1252,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 				}
 			}
 		}
-		live, notes, err := judgeReservations(others, now, m.WindowBudgetsApply(projectID))
+		live, notes, err := judgeReservations(others, now, m.WindowBudgetsApply(projectID), m.uploadRecords()) // #3012: the ledger just read
 		if err != nil {
 			// #2988: a refusal on the ledger, or without the reservations
 			// counted, first, as for reservations that can't be read; so
@@ -2074,11 +2148,25 @@ func (h *BudgetHold) Release() error {
 	return h.release()
 }
 
-// release removes h's reservation, which h has ended.
+// release removes h's reservation, which h has ended. #3012: and, once a
+// record counts h's upload, or a listing found none of it left (settled),
+// each reservation of the upload whose run left it or stopped renewing it,
+// as h's settle's renewal drops them (renewLocked): what they hold is
+// counted, or gone. One that turned so since that renewal, as a killed
+// resume's that was still live when h's run recorded the upload, was kept,
+// and counted beside the record, for 7 days.
 func (h *BudgetHold) release() error {
 	id := h.id
-	err := h.g.rewrite(h, func(rs []budgetReservation, _ time.Time) []budgetReservation {
-		return slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id })
+	h.g.mu.Lock()
+	upload := ""
+	if h.state == holdSettled {
+		upload = h.res.UploadID
+	}
+	h.g.mu.Unlock()
+	err := h.g.rewrite(h, func(rs []budgetReservation, now time.Time) []budgetReservation {
+		return slices.DeleteFunc(rs, func(r budgetReservation) bool {
+			return r.ID == id || (upload != "" && r.UploadID == upload && (!r.Left.IsZero() || r.stoppedAt(now)))
+		})
 	}, nil)
 	if errors.Is(err, errEndBound) {
 		return h.cutShort("release this upload's budget reservation", false, err)
@@ -2731,11 +2819,15 @@ func (m *Manager) GateReservations(projectID string, global bool) ([]GateReserva
 	}
 	var out []GateReservation
 	seen := map[string]bool{} // as judgeReservations sees them
+	records := m.uploadRecords()
 	for _, res := range r.doc.Reservations {
 		if res.Expires.IsZero() || !res.kept(now) {
 			continue
 		}
 		res.stopped = res.stoppedAt(now)
+		if res.bad == nil && !res.settledBy(records).IsZero() {
+			continue // #3012: a record counts what it holds, and the gate doesn't
+		}
 		_, jerr := res.judged()
 		shared := jerr == nil && seen[res.ID] // #2988 review, round 2
 		if jerr == nil && !shared {
