@@ -338,7 +338,15 @@ its location and the run lists it, and leaves it out of A's
 `delete`, `dataset prune`, `scuttle` or `balance --execute` books its objects
 to it too, when its entry records that location ([#2687](https://github.com/scttfrdmn/cargoship/issues/2687)). Run
 `budget reconcile` as a dry run before its first `--apply` where you have one
-([#2729](https://github.com/scttfrdmn/cargoship/issues/2729)).
+([#2729](https://github.com/scttfrdmn/cargoship/issues/2729)). Since v0.56.0
+`delete` and `dataset prune` refuse (exit `1`, in a dry run too) when what
+they would delete is in, or beside, such a root and the root holds an object
+an upload writes there, such as a manifest, a chunk or a file under `files/`
+([#2877](https://github.com/scttfrdmn/cargoship/issues/2877),
+[#2935](https://github.com/scttfrdmn/cargoship/issues/2935),
+[#2964](https://github.com/scttfrdmn/cargoship/issues/2964)). Once the checks
+in [Clean up](/start/cleanup#delete-one-upload) show that nothing there is
+wanted, `--allow-nested-uploads` deletes it with the outer upload.
 
 <a id="net"></a>**Net** — A price or cost after your
 [contract pricing](#contract-pricing). Budgets are enforced on net. Without
