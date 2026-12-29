@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -573,23 +572,22 @@ Examples:
 				sources[0].dropEncryption = true
 			}
 
-			// #629: per-writer cap gate. Build the cost manager once; nil = no
-			// budget to check or record into. #1078: a budget store that exists
-			// but can't be loaded refuses the run: skipping the gate silently left
-			// every budget unenforced. #2171: --ignore-budget skips the check, as
-			// sync's does, not the record of each cycle.
+			// #629: per-writer cap gate. Build the cost manager once, and again
+			// only once the bound of a cycle's record ended its context
+			// (#2956); nil = no budget to check or record into. #1078: a budget
+			// store that exists but can't be loaded refuses the run: skipping
+			// the gate silently left every budget unenforced. #2171:
+			// --ignore-budget skips the check, as sync's does, not the record
+			// of each cycle.
 			if err := refuseFilePolicies(userSettings(), "run", sourceClasses(sources)...); err != nil { // #2318: --ignore-budget too
 				return err
 			}
-			var costMgr *cost.Manager
-			if !ignoreBudget {
-				mgr, mErr := loadBudgetGate(cmd.Context(), cmd.ErrOrStderr(), "run")
-				if mErr != nil {
-					return mErr
-				}
-				costMgr = mgr
-			} else {
-				costMgr = ignoredBudgetManager(cmd.Context(), cmd.ErrOrStderr())
+			// #2956: under a context of the agent's, which each cycle's record
+			// bounds, and the signal doesn't end (agentBudget).
+			budget := newAgentBudget(cmd.Context())
+			defer budget.stop()
+			if err := budget.start(cmd.ErrOrStderr(), ignoreBudget); err != nil {
+				return err
 			}
 			// P1: one manifest-cache store shared by every source; the per-source key keeps
 			// their entries distinct. On by default -- a write-only writer cannot read its own
@@ -610,7 +608,7 @@ Examples:
 						srcs[i].region = cargoconfig.ClientBucketRegion(s3Client, srcs[i].bucket)
 					}
 					srcs[i].s3Client = s3Client
-					srcs[i].costMgr = costMgr
+					srcs[i].budget = budget             // #2956: the cycle loop sets costMgr from it
 					srcs[i].ignoreBudget = ignoreBudget // #2171
 					srcs[i].manifestCache = mcStore
 					// #990: encrypts this source's manifests and decrypts an encrypted
@@ -979,6 +977,9 @@ Examples:
 			}
 
 			cycle := func(ctx context.Context) error {
+				// #2986 review, round 4: its sources' loads again of the
+				// budget store wait on the agent's cycles (agentBudget).
+				budget.beginCycle()
 				// Re-pull the config before backing up (pull mode), except on the very
 				// first cycle, which uses the config already pulled + verified at startup.
 				if refreshConfig != nil && !firstCycle {
@@ -1010,9 +1011,16 @@ Examples:
 					srcLog := logger.With("source", p.sourcePath,
 						"dest", fmt.Sprintf("s3://%s/%s", p.bucket, p.prefix))
 					ss := statusBySource[p.sourcePath]
-					// #1359: a symlinked watch path is refused, or, with
-					// follow_root_symlink, followed to the directory it is pinned to.
-					run, rerr := followRoot(p)
+					// #2956: the agent's manager, loaded again once the bound
+					// of a record ended the context it was loaded under.
+					var run syncRunParams
+					var rerr error
+					p.costMgr, rerr = p.budget.cycleManager(ctx, p, srcLog)
+					if rerr == nil {
+						// #1359: a symlinked watch path is refused, or, with
+						// follow_root_symlink, followed to the directory it is pinned to.
+						run, rerr = followRoot(p)
+					}
 					var res *syncRunResult
 					if rerr == nil {
 						if run.sourcePath != p.sourcePath {
@@ -1720,24 +1728,26 @@ func watchPathProblem(p string) string {
 	return ""
 }
 
-// ignoredBudgetManager is the cost manager a `ghostship run --ignore-budget`
+// ignoredBudgetLoad loads the cost manager a `ghostship run --ignore-budget`
 // records each cycle's cost with (#2171). The flag skips the budget check,
 // as `sync --ignore-budget` does, not the record: without a manager no cycle
 // was recorded, so with a budget store the ledger opened no entry for what
 // the agent stored. A cycle still records only into a store that exists
-// (runOneSync). A manager that can't be loaded, as from a store that can't
-// be read, isn't a refusal under the flag: it returns nil, and says on warn,
-// when a store exists, that no cycle's cost is recorded.
-func ignoredBudgetManager(ctx context.Context, warn io.Writer) *cost.Manager {
+// (runOneSync). With no store it returns no manager and no error: there is
+// nothing to record into. A manager that can't be loaded from a store that
+// exists, as one that can't be read, is the error, which isn't a refusal
+// under the flag: the agent's start warns of it and runs, recording no
+// cycle's cost, and a reload logs it for its cycle, which runs unrecorded,
+// and loads again at the next (agentBudget.start, agentBudget.reload).
+func ignoredBudgetLoad(ctx context.Context) (*cost.Manager, error) {
 	mgr, err := loadCostManager(ctx)
-	if err != nil {
-		if budgetStoreExists() {
-			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: the budget store could not be loaded, so no cycle's "+
-				"cost is recorded: %v\n", err)
-		}
-		return nil
+	if err == nil {
+		return mgr, nil
 	}
-	return mgr
+	if budgetStoreExists() {
+		return nil, err
+	}
+	return nil, nil
 }
 
 // recordCycleFailure updates ss, a source's heartbeat entry, after a cycle of
