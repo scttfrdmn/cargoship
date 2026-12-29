@@ -55,7 +55,7 @@ func TestBudgetStatus_ListsAReservationWhoseRunStoppedRenewingIt(t *testing.T) {
 	assert.Contains(t, stdout, "upload upload-dead's reservation, made by a run on ")
 	assert.Contains(t, stdout, ": the run stopped renewing it")
 	assert.Contains(t, stdout, "(`cargoship resume upload-dead` there)")
-	assert.Contains(t, stdout, "`cargoship budget release upload-dead` removes it")
+	assert.Contains(t, stdout, "`cargoship budget release upload-dead` removes the reservation")
 	assert.NotContains(t, stdout, "in flight", "its run no longer renews it")
 
 	stdout, stderr, err = runSplit(t, "budget", "status", "a", "--store", store, "--json")

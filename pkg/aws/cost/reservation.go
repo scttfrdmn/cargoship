@@ -252,7 +252,21 @@ func ReleaseCommand(id string) string {
 // with no location, the entries' own are listed. Each value is quoted for
 // a shell, as it can be shown on one line of a terminal.
 func ReconcileCommand(project, location string) string {
-	flags := " --adopt --apply"
+	return reconcileCommand(project, location, " --adopt --apply")
+}
+
+// ReconcileDryRunCommand is ReconcileCommand's dry run, without --apply,
+// which says what it would record and writes nothing (#2988). With no
+// location it names one to give, as a left upload's ways on need one: a
+// listing of the entries' own locations finds no upload that none of them
+// stands for.
+func ReconcileDryRunCommand(project, location string) string {
+	return reconcileCommand(project, cmp.Or(location, "s3://BUCKET/PREFIX"), " --adopt")
+}
+
+// reconcileCommand is `budget reconcile` of project with flags, after
+// --location location when there is one.
+func reconcileCommand(project, location, flags string) string {
 	if location != "" {
 		flags = " --location " + shellarg.Quote(location) + flags
 	}
@@ -279,10 +293,113 @@ func CheckUploadCommand(location, uploadID string) string {
 // shell, as it can be shown on one line of a terminal. With no location it
 // names the bucket and prefix to give.
 func DeleteUploadCommand(location, uploadID string) string {
+	return termsafe.Line("cargoship delete " + uploadURL(location, uploadID))
+}
+
+// uploadURL is upload uploadID's URL under location, s3://bucket/prefix,
+// quoted for a shell; with no location, under the bucket and prefix to give.
+func uploadURL(location, uploadID string) string {
 	if location == "" {
-		return termsafe.Line("cargoship delete s3://BUCKET/PREFIX/uploads/" + shellarg.Quote(uploadID))
+		return "s3://BUCKET/PREFIX/uploads/" + shellarg.Quote(uploadID)
 	}
-	return termsafe.Line("cargoship delete " + shellarg.Quote(strings.TrimRight(location, "/")+"/uploads/"+uploadID))
+	return shellarg.Quote(strings.TrimRight(location, "/") + "/uploads/" + uploadID)
+}
+
+// DeleteWaysText is how to delete what r's upload stored that no record
+// counts, and then remove r (#2988): delete's dry run first, the delete,
+// and the release only once a second dry run of the URL a first listed
+// objects under says nothing is stored (deleteRest). With
+// shared, r was read from the shared budget store, as a refusal and
+// `budget status` read it, which any machine using the store can write, a
+// fleet writer's included, and delete removes a completed upload as
+// readily as a stopped one; so it first says how to tell that the upload
+// is the stopped run's, and, round 2, how delete's dry run tells one that
+// completed: by what it says it read. Only its naming the upload
+// interrupted, or with no manifest, is of one that didn't; one that fails
+// says nothing of it, as `cargoship list`'s failure didn't, which the text
+// took for one that didn't. A run's own warning of its own upload needs
+// neither. It is for a reservation that names its upload, each command
+// quoted for a shell, as it can be shown on one line of a terminal. For
+// one whose run stopped renewing it (Stopped), the delete waits until that
+// run is gone, as its resume does.
+func DeleteWaysText(r GateReservation, shared bool) string {
+	if !shared {
+		return "To delete what it stored: " + deleteSteps(r)
+	}
+	gone := ""
+	if r.Stopped { // its run may still be storing (StoppedReservationText)
+		gone = " once that run is gone,"
+	}
+	id := termsafe.Line(r.UploadID)
+	return fmt.Sprintf("To delete what it stored,%s first check that it is your stopped run's: that run's own warning named "+
+		"the upload, or `cargoship budget status` shows that run's host and when it stopped. Then `%s` reads it as the delete "+
+		"would, and deletes nothing. If it says `Will delete upload: %s`, it read the upload's final manifest, so the upload "+
+		"completed: don't delete it; ask whoever stored it, or record it (`%s`, a dry run, and then with --apply), and then "+
+		"`%s` removes the reservation. Only `Will delete interrupted upload: %s` or `Will delete upload with no manifest: %s` "+
+		"is of one that didn't complete, and a dry run that fails can't tell (an encrypted manifest read without its key, a "+
+		"denied read, a network failure): stop, and find out why with the uploader's key or credentials. For one that didn't "+
+		"complete, delete what it lists %s", gone, CheckUploadCommand(r.Location, r.UploadID), id,
+		ReconcileDryRunCommand(r.Project, r.Location), ReleaseCommand(cmp.Or(r.UploadID, r.ID)), id, id, deleteRest(r))
+}
+
+// deleteSteps is the dry run, the delete and the release of DeleteWaysText.
+func deleteSteps(r GateReservation) string {
+	return fmt.Sprintf("`%s` lists what S3 holds of it; delete that %s", CheckUploadCommand(r.Location, r.UploadID), deleteRest(r))
+}
+
+// deleteRest is the delete of what a dry run listed, after the refusal of
+// one that may still be storing (#2988 review, round 2), and the release
+// once a dry run says nothing is stored, as it says it, and nothing it
+// can't tell.
+//
+// #2988 review, round 3: a warning in the dry run stops it, as one says it
+// couldn't look at all of the upload, or found something to check first.
+// Round 4: any line it marks ⚠️ but its header, each line that says what it
+// leaves unlisted, unlooked at, undeleted or open among them (`Not listed:`,
+// `Not looked at:`, `Not deleted:`, `Not aborted:`), which it didn't mark.
+// The release takes a first dry run of the URL that listed objects of the
+// upload, and a second of that same URL, after the delete, that says
+// nothing else is stored: delete says that, word for word, of a wrong
+// bucket or prefix too, and the URL is built from the bucket and prefix
+// the user gives when r records no location, so a mistyped prefix said it
+// on the first dry run, and the release left the upload's data stored and
+// uncounted.
+func deleteRest(r GateReservation) string {
+	return fmt.Sprintf("(`%s`). If the dry run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in "+
+		"the last few minutes, as a run still storing it may be, so wait, and run the dry run again; any other refusal says "+
+		"why. If it prints any line marked ⚠️ but its `Will delete` line, such as `⚠️ Not looked at:`, `⚠️ Not listed:` or "+
+		"`⚠️ Kept:`, stop, and don't delete: something of the upload may be where it didn't look, or stay stored or open "+
+		"after the delete, or there is something to check first, and the line says what. A `Kept:` line it doesn't mark "+
+		"keeps what other uploads name, which their records count. Release the reservation only once a "+
+		"dry run of that URL listed objects of the upload, and then, after the delete, a second dry run of that same URL "+
+		"says `nothing else is stored under its uploads/%s/; check the upload ID and the prefix`: then `%s` removes the "+
+		"reservation. If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored "+
+		"elsewhere: don't release; find where it is stored (`cargoship budget status` shows its location when the "+
+		"reservation records one; otherwise the run's own warning or its log names it), and run the dry run there",
+		DeleteUploadCommand(r.Location, r.UploadID), termsafe.Line(r.UploadID), ReleaseCommand(cmp.Or(r.UploadID, r.ID)))
+}
+
+// CycleWaysText is the ways on of r, a reservation a failed ghostship
+// cycle left, or stopped renewing (GateReservation.Series, #2988): its
+// writer can't delete what the cycle stored. While the writer holds the
+// cycle's resume state, which `fleet status` counts under HELD, `cargoship
+// resume` finishes it there, and replaces r (resumeGateLoad names the
+// upload); once the agent retires the state, `fleet status --json` names
+// the upload among the writer's unfinished_uploads, which is the check
+// before the delete, made with credentials that can. One whose version a
+// check refused, or whose resume state is gone, no resume can finish: it
+// is deleted as DeleteWaysText says, with shared as there.
+func CycleWaysText(r GateReservation, shared bool) string {
+	if r.NoResume || r.Refused || r.StateRemoved {
+		return "No resume can finish it, since a check refused its version, or its resume state is gone, and the writer's " +
+			"credentials can't delete, so use credentials that can. " + DeleteWaysText(r, shared)
+	}
+	return fmt.Sprintf("While the writer holds the cycle's resume state (`cargoship fleet status` counts those under HELD, "+
+		"and `cargoship resume list` on the writer names them), `cargoship resume %s` there, with the agent stopped, finishes "+
+		"the cycle, records it and replaces the reservation. Once the agent retires the state, as it does when a later cycle "+
+		"of the watch path completes or more than a few have failed in a row, `cargoship fleet status --json` names the "+
+		"upload among the writer's `unfinished_uploads`: check that it is there, and then, with credentials that can delete, "+
+		"which the writer's can't, %s", termsafe.Line(shellarg.Quote(r.UploadID)), deleteSteps(r))
 }
 
 // storedFrom is when what r holds for began to be stored, as far as the
@@ -443,6 +560,10 @@ func (r budgetReservation) validate() error {
 	return nil
 }
 
+// errSharedReservationID is why a reservation whose id is another's that
+// the gate counts can't be counted (judgeReservations, GateReservations).
+var errSharedReservationID = errors.New("its id is another reservation's too")
+
 // judgeReservations is, of rs at now, the store's time, those the gate
 // counts, each with its loads as the gate counts them (judged), and the
 // notes the gate gives of them: a left reservation that expired, which
@@ -453,7 +574,9 @@ func (r budgetReservation) validate() error {
 // that follows. One whose run stopped renewing it, which is kept, is
 // counted, and marked stopped (#2880 review, round 15). A kept one that
 // can't be counted at all is an error naming it, with the command that
-// removes it.
+// removes it; and so is one whose id is that of another it counts, with
+// the command that removes both (#2988 review, round 2), and the renewal
+// that replaces both.
 //
 // #2880 review: one with no expiry this cargoship can read is taken as
 // expired. Every release writes format 1's expiry as RFC 3339, so one
@@ -488,11 +611,30 @@ func judgeReservations(rs []budgetReservation, now time.Time) ([]budgetReservati
 		r.stopped = r.stoppedAt(now)
 		r, err := r.judged()
 		if err == nil && seen[r.ID] {
-			err = errors.New("its id is another reservation's too")
+			// #2988 review, round 2: its release removes its twin too.
+			return nil, nil, fmt.Errorf("%s can't be counted: %w; it doesn't expire until %s, so the gate can't leave it "+
+				"out. A run in flight that holds that id writes its own in place of every reservation with it at its next "+
+				"renewal, within 5 minutes, and the gate goes on; if the gate still refuses then, `%s` removes every reservation "+
+				"with that id, not only this one. Either way, what the others' runs stored, if anything, is then counted by "+
+				"no record, so check `cargoship budget status --global` first, which shows the runs that made them, and "+
+				"whether they left them holding data they stored: once they are gone, resume their uploads, or record what "+
+				"they stored (`%s`, a dry run, and then with --apply)", r.name(), errSharedReservationID,
+				r.until().UTC().Format(time.RFC3339), r.releaseCommand(), ReconcileDryRunCommand("", ""))
 		}
 		if err != nil {
+			// #2988: what the release costs, and what to look at first.
+			// Round 2: by its id, it removes those with it that can't be
+			// counted, and no other (Manager.ReleaseReservations).
+			what := "it, and any other with its id that can't be counted either, keeping each that can be"
+			if r.ID == "" {
+				what = "it, and every other that can't be counted"
+			}
 			return nil, nil, fmt.Errorf("%s can't be counted: %w; it doesn't expire until %s, so the gate can't leave it out. "+
-				"`%s` removes it", r.name(), err, r.until().UTC().Format(time.RFC3339), r.releaseCommand())
+				"`%s` removes %s; but if its run stored data, a record then counts none of that, so check "+
+				"`cargoship budget status` first, which shows the run that made it, and whether that run left it holding data "+
+				"it stored: once it is released, resume its upload, if it names one, or record what it stored (`%s`, a dry "+
+				"run, and then with --apply)", r.name(), err, r.until().UTC().Format(time.RFC3339), r.releaseCommand(), what,
+				ReconcileDryRunCommand(r.Project, r.Location))
 		}
 		seen[r.ID] = true
 		if r.high {
@@ -558,14 +700,104 @@ type reservationDoc struct {
 // can't be used: a newer format's, or else one matching ErrBudgetStoreCorrupt,
 // which says what deleting it costs.
 func reservationsDocError(where string, err error) error {
-	if errors.Is(err, errAccrualNewerFormat) {
-		return fmt.Errorf("budget gate reservations %s: %w", where, err)
-	}
-	return fmt.Errorf("%w: budget gate reservations %s: %v (cargoship will not overwrite it. It holds only the reservations of "+
-		"uploads in flight, and of those whose runs stopped before a record counted what they stored, so once no budget-checked "+
-		"upload is running against the store it can be deleted; those stopped uploads are then counted by no record until they are resumed)",
-		ErrBudgetStoreCorrupt, where, err)
+	return &reservationsError{where: where, err: err, kind: reservationsDoc}
 }
+
+// reservationEntryError is the error for a reservation in the document at
+// where that can't be counted, err, which names it and the release that
+// removes it (judgeReservations, #2988): it matches ErrBudgetStoreCorrupt,
+// but says nothing of deleting the document.
+func reservationEntryError(where string, err error) error {
+	return &reservationsError{where: where, err: err, kind: reservationsEntry}
+}
+
+// reservationsIOError is the error of a gate's read of the reservations at
+// where, or, with write, of its write of its own there, that failed, err
+// (#2988 review, round 2): S3's or the file system's failure, or S3's
+// refusal, which matches errAccrualAccessDenied. One that is already a
+// reservationsError, as a document read that can't be used is, is err.
+func reservationsIOError(where string, write bool, err error) error {
+	if errors.As(err, new(*reservationsError)) {
+		return err
+	}
+	kind := reservationsRead
+	if write {
+		kind = reservationsWrite
+	}
+	return &reservationsError{where: where, err: err, kind: kind}
+}
+
+// reservationsKind is what of the budget gate's reservations failed.
+type reservationsKind int
+
+const (
+	// reservationsDoc is their document, which can't be used.
+	reservationsDoc reservationsKind = iota
+	// reservationsEntry is one reservation in it, which can't be counted.
+	reservationsEntry
+	// reservationsRead is their read, which failed.
+	reservationsRead
+	// reservationsWrite is a gate's write of its own, which failed.
+	reservationsWrite
+)
+
+// reservationsError is an error of the budget gate's reservations, at
+// where (#2988), of kind: their document can't be used, err says why, or
+// one reservation in it can't be counted; or, round 2, their read failed,
+// or a gate's write of its own did. A document or a reservation that can't
+// be used matches ErrBudgetStoreCorrupt, as the gate refuses on it as on a
+// store that can't be read, but for a newer format's document, which
+// matches errAccrualNewerFormat; a read or a write that failed matches what
+// err does. It is no error of the accrual ledger's, which a refusal says
+// (BudgetUnenforceableError): it named the ledger corrupt, or one that
+// can't be used, whose remedy, moving it aside, loses its records.
+type reservationsError struct {
+	where string
+	err   error
+	kind  reservationsKind
+}
+
+// Error names the reservations, and, for a document that can't be read,
+// what deleting it costs.
+func (e *reservationsError) Error() string {
+	switch {
+	case e.kind == reservationsRead:
+		return "read the budget gate's reservations: " + e.err.Error()
+	case e.kind == reservationsWrite:
+		return "write the budget gate's reservation: " + e.err.Error()
+	case e.kind == reservationsEntry || errors.Is(e.err, errAccrualNewerFormat):
+		return "budget gate reservations " + e.where + ": " + e.err.Error()
+	}
+	return fmt.Sprintf("budget gate reservations %s: %v (cargoship will not overwrite it. It holds only the budget gate's "+
+		"reservations, none of the accrual ledger's records: those of uploads in flight, and of those whose runs stopped "+
+		"before a record counted what they stored. Once no budget-checked upload is running against the store, it can be "+
+		"deleted, and the next gate starts it afresh; but what each of those stopped runs stored is then counted by no "+
+		"record, until its upload is resumed, or `%s`, a dry run, and then with --apply, records it. So copy it aside first: "+
+		"it names those uploads)", e.where, e.err, ReconcileDryRunCommand("", ""))
+}
+
+// Is reports whether target is ErrBudgetStoreCorrupt, which e matches for
+// a document, unless it is a newer format's, or a reservation, that can't
+// be used.
+func (e *reservationsError) Is(target error) bool {
+	return target == ErrBudgetStoreCorrupt && (e.kind == reservationsDoc || e.kind == reservationsEntry) &&
+		!errors.Is(e.err, errAccrualNewerFormat)
+}
+
+// Unwrap is why: a newer format's matches errAccrualNewerFormat.
+func (e *reservationsError) Unwrap() error { return e.err }
+
+// newerReservationsError is a reservations document of format, which a
+// newer cargoship wrote. It matches errAccrualNewerFormat, as the gate
+// refuses on it as on a newer ledger, but names the reservations (#2988).
+type newerReservationsError struct{ format int }
+
+func (e newerReservationsError) Error() string {
+	return fmt.Sprintf("a newer cargoship wrote them: format %d, and this cargoship reads format %d", e.format, reservationFormat)
+}
+
+// Is reports whether target is errAccrualNewerFormat.
+func (e newerReservationsError) Is(target error) bool { return target == errAccrualNewerFormat }
 
 // decodeReservationDoc parses a reservations document, of format 1 to
 // reservationFormat. A reservation that can't be read or validated is kept,
@@ -582,7 +814,7 @@ func decodeReservationDoc(data []byte) (reservationDoc, error) {
 	case probe.Format == nil || *probe.Format < 1:
 		return reservationDoc{}, errors.New(`it has no "format"`)
 	case *probe.Format > reservationFormat:
-		return reservationDoc{}, fmt.Errorf("%w: format %d, and this cargoship reads format %d", errAccrualNewerFormat, *probe.Format, reservationFormat)
+		return reservationDoc{}, newerReservationsError{format: *probe.Format}
 	}
 	var raw struct {
 		Format       int               `json:"format"`
@@ -827,7 +1059,10 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			if cerr := m.CheckWindowBudgets(projectID, loads...); cerr != nil {
 				return nil, cerr
 			}
-			return nil, &BudgetUnenforceableError{Err: fmt.Errorf("read the budget gate's reservations: %w", err)}
+			// #2988: which names them. Round 2: every read that failed, not
+			// only one of a document that can't be used, which a refusal
+			// called the accrual ledger's.
+			return nil, &BudgetUnenforceableError{Err: reservationsIOError(rs.where(), false, err)}
 		}
 		// After the reservations: a run records, then releases, so a run
 		// whose reservation this read missed has its record in the next.
@@ -861,7 +1096,13 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 		}
 		live, notes, err := judgeReservations(others, now)
 		if err != nil {
-			return nil, &BudgetUnenforceableError{Err: reservationsDocError(rs.where(), err)}
+			// #2988: a refusal on the ledger, or without the reservations
+			// counted, first, as for reservations that can't be read; so
+			// this one's saying the ledger is fine is so.
+			if cerr := m.CheckWindowBudgets(projectID, loads...); cerr != nil {
+				return nil, cerr
+			}
+			return nil, &BudgetUnenforceableError{Err: reservationEntryError(rs.where(), err)}
 		}
 		keep := slices.DeleteFunc(live, func(r budgetReservation) bool {
 			replaced := false
@@ -907,7 +1148,8 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			}
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
-			return nil, &BudgetUnenforceableError{Err: fmt.Errorf("write the budget gate's reservation: %w", err)}
+			// #2988 review, round 2: the ledger was read, and checked, above.
+			return nil, &BudgetUnenforceableError{Err: reservationsIOError(rs.where(), true, err)}
 		}
 		waitReservation(ctx, attempt)
 	}
@@ -1991,24 +2233,59 @@ type ReleasedReservation struct {
 	// Made is when it was made, Left when its run left it (zero while a
 	// run held it), and Expires when it would have expired.
 	Made, Left, Expires time.Time
+	// Countable is set on one a release kept because, though it has the
+	// own id given, as one the release removed that can't be counted
+	// does, it can be (#2988 review, round 2): a running upload's, it may
+	// be, and a gate counts it as before.
+	Countable bool
 }
 
 // ReleaseReservations removes, from the budget gate's reservations, those
-// whose upload or own id is id (#2880 review): the reservation a run left
-// when it stopped before a record counted what it stored, once that data
-// is deleted or counted otherwise, or one that can't be counted. It
-// returns them, and, as held, those of upload id that a run still holds,
-// which it keeps (#2880 review, round 7): live, and not left, as a running
-// resume's is, which counts what the upload stored. Naming one's own id
-// removes it all the same, and other gates then leave that upload out
-// until its next renewal puts it back. A store that keeps no reservations
-// has none to remove.
-func (m *Manager) ReleaseReservations(id string) (released, held []ReleasedReservation, err error) {
+// that id names (#2880 review): the reservation a run left when it stopped
+// before a record counted what it stored, once that data is deleted or
+// counted otherwise, or one that can't be counted. It returns them, and,
+// as kept, those it names that it keeps. An id that is a reservation's own
+// names those with that own id, and no other, though its upload's id be id
+// too (#2988 review, round 2): of them, when one that is counted can't be,
+// those that can't be, and it keeps each that can be (Countable), as a
+// running upload's twin may be; otherwise every one, which no gate can
+// tell apart. Naming a held one's own id removes it all the same, and
+// other gates then leave that upload out until its next renewal puts it
+// back. Any other id is an upload's: it names that upload's reservations,
+// and keeps those a run still holds (round 7): live, and not left, as a
+// running resume's is, which counts what the upload stored. A store that
+// keeps no reservations has none to remove.
+func (m *Manager) ReleaseReservations(id string) (released, kept []ReleasedReservation, err error) {
 	if id == "" {
 		return nil, nil, nil
 	}
-	return m.releaseWhere(func(r budgetReservation) bool { return r.ID == id || r.UploadID == id },
-		func(r budgetReservation, now time.Time) bool { return r.ID != id && r.Left.IsZero() && r.live(now) })
+	return m.releaseWhere(func(rs []budgetReservation, now time.Time) func(budgetReservation) releaseChoice {
+		own, refused := false, false
+		for _, r := range rs {
+			if r.ID == id {
+				own = true
+				// As judgeReservations refuses for it.
+				_, err := r.judged()
+				refused = refused || (err != nil && !r.Expires.IsZero() && r.kept(now))
+			}
+		}
+		return func(r budgetReservation) releaseChoice {
+			switch {
+			case own && r.ID != id, !own && r.UploadID != id:
+				return releaseNot
+			case own && refused:
+				if _, err := r.judged(); err != nil {
+					return releaseGone
+				}
+				return releaseCountable
+			case own:
+				return releaseGone
+			case r.Left.IsZero() && r.live(now):
+				return releaseHeld
+			}
+			return releaseGone
+		}
+	})
 }
 
 // ReleaseUnreadableReservations removes, from the budget gate's
@@ -2018,18 +2295,37 @@ func (m *Manager) ReleaseReservations(id string) (released, held []ReleasedReser
 // counted (live, or kept), and one that names neither an id nor an upload
 // can't be removed by ReleaseReservations.
 func (m *Manager) ReleaseUnreadableReservations() ([]ReleasedReservation, error) {
-	released, _, err := m.releaseWhere(func(r budgetReservation) bool {
-		_, err := r.judged()
-		return err != nil
-	}, nil)
+	released, _, err := m.releaseWhere(func([]budgetReservation, time.Time) func(budgetReservation) releaseChoice {
+		return func(r budgetReservation) releaseChoice {
+			if _, err := r.judged(); err != nil {
+				return releaseGone
+			}
+			return releaseNot
+		}
+	})
 	return released, err
 }
 
-// releaseWhere removes, from the budget gate's reservations, those gone
-// reports, but those spare, if not nil, reports at the store's time, which
-// it keeps. It returns those it removed, and those it spared.
-func (m *Manager) releaseWhere(gone func(budgetReservation) bool, spare func(budgetReservation, time.Time) bool) (
-	released, spared []ReleasedReservation, err error) {
+// releaseChoice is what a release does with a reservation it read.
+type releaseChoice int
+
+const (
+	// releaseNot is one it doesn't name: kept, and not returned.
+	releaseNot releaseChoice = iota
+	// releaseGone is one it removes.
+	releaseGone
+	// releaseHeld is one of the upload it names that a run holds: kept.
+	releaseHeld
+	// releaseCountable is one with the own id it names that can be
+	// counted, where another with that id can't be: kept.
+	releaseCountable
+)
+
+// releaseWhere removes, from the budget gate's reservations, those that
+// choose, given all of them as read and the store's time, says go. It
+// returns those it removed, and those it named but kept.
+func (m *Manager) releaseWhere(choose func(rs []budgetReservation, now time.Time) func(budgetReservation) releaseChoice) (
+	released, kept []ReleasedReservation, err error) {
 	rs := reservationStoreFor(m.store)
 	if rs == nil {
 		return nil, nil, nil
@@ -2045,28 +2341,30 @@ func (m *Manager) releaseWhere(gone func(budgetReservation) bool, spare func(bud
 		if now.IsZero() {
 			now = m.storeNow()
 		}
+		choice := choose(r.doc.Reservations, now)
 		var keep []budgetReservation
-		released, spared = nil, nil
+		released, kept = nil, nil
 		for _, res := range r.doc.Reservations {
-			if !gone(res) {
+			c := choice(res)
+			if c == releaseNot {
 				keep = append(keep, res)
 				continue
 			}
 			it := ReleasedReservation{ID: res.ID, UploadID: res.UploadID, Project: res.Project, Host: res.Host,
-				Made: res.Made, Left: res.Left, Expires: res.Expires}
-			if spare != nil && spare(res, now) {
+				Made: res.Made, Left: res.Left, Expires: res.Expires, Countable: c == releaseCountable}
+			if c != releaseGone {
 				keep = append(keep, res)
-				spared = append(spared, it)
+				kept = append(kept, it)
 				continue
 			}
 			released = append(released, it)
 		}
 		if len(released) == 0 {
-			return nil, spared, nil
+			return nil, kept, nil
 		}
 		err = rs.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)
 		if err == nil {
-			return released, spared, nil
+			return released, kept, nil
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
 			return nil, nil, fmt.Errorf("write %s: %w", rs.where(), err)
@@ -2081,9 +2379,10 @@ func (m *Manager) releaseWhere(gone func(budgetReservation) bool, spare func(bud
 // and those whose runs stopped renewing them, kept for such data
 // (GateReservation.Stopped, round 15), oldest first. One that can't be
 // counted at all is listed whatever its project, by what of it can be
-// read, with why (Unreadable): every gate refuses while it is counted. A
-// store that keeps no reservations has none. It writes nothing
-// (reservationViewer).
+// read, with why (Unreadable): every gate refuses while it is counted; so
+// is one whose id is that of one before it that is counted (SharedID,
+// #2988 review, round 2). A store that keeps no reservations has none. It
+// writes nothing (reservationViewer).
 func (m *Manager) GateReservations(projectID string, global bool) ([]GateReservation, error) {
 	rs := reservationStoreFor(m.store)
 	if rs == nil {
@@ -2104,17 +2403,25 @@ func (m *Manager) GateReservations(projectID string, global bool) ([]GateReserva
 		now = m.storeNow()
 	}
 	var out []GateReservation
+	seen := map[string]bool{} // as judgeReservations sees them
 	for _, res := range r.doc.Reservations {
 		if res.Expires.IsZero() || !res.kept(now) {
 			continue
 		}
 		res.stopped = res.stoppedAt(now)
 		_, jerr := res.judged()
-		if jerr == nil && !global && res.Project != projectID {
+		shared := jerr == nil && seen[res.ID] // #2988 review, round 2
+		if jerr == nil && !shared {
+			seen[res.ID] = true
+		}
+		if jerr == nil && !shared && !global && res.Project != projectID {
 			continue
 		}
 		g := gateReservationOf(res)
-		if jerr != nil {
+		switch {
+		case shared:
+			g.Unreadable, g.SharedID = errSharedReservationID.Error(), true
+		case jerr != nil:
 			g.Unreadable = jerr.Error()
 		}
 		out = append(out, g)

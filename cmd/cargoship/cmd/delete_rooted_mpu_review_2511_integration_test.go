@@ -396,16 +396,25 @@ func TestDelete_ARecheckThatDisagreesWithTheFirstLookRefuses(t *testing.T) {
 // review: the warning that S3 refused the listing under /x/uploads/<id>/ of
 // an upload with no manifest went to stderr before the summary, and nothing
 // beside "Deletion complete!" said a multipart upload may be left open, or
-// objects left, there.
+// objects left, there. #2988 review, round 4: as a release since v0.51.0
+// made the upload's ID, and none stores or opens anything of an upload
+// there, what it says there is a note.
 func TestDelete_SaysBesideTheResultWhatItCouldntLookAt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		deny deny2511
-		want string
+		want func(root string) string
 	}{
-		{"the objects' listing refused", deny2511{objects: true}, "S3 refused the listing of the objects there"},
-		{"the multipart uploads' listing refused", deny2511{uploads: true},
-			"S3 refused the listing of the multipart uploads there, so one open there isn't aborted"},
+		{"the objects' listing refused", deny2511{objects: true}, func(root string) string {
+			return "Rooted roots:     " + root + " isn't listed, as S3 refused it; nothing of the upload is there, as " +
+				"its ID has the shape each release since v0.51.0 makes, unless it was put there by hand, or the ID was given " +
+				"by hand to a release before v0.51.0"
+		}},
+		{"the multipart uploads' listing refused", deny2511{uploads: true}, func(root string) string {
+			return "Rooted roots:     the multipart uploads open under " + root + " aren't listed, as S3 refused it; " +
+				"none of the upload is open there, as its ID has the shape each release since v0.51.0 makes, unless one " +
+				"was opened by hand, or the ID was given by hand to a release before v0.51.0"
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
@@ -420,7 +429,7 @@ func TestDelete_SaysBesideTheResultWhatItCouldntLookAt(t *testing.T) {
 			t.Log(out)
 			require.NoError(t, err, out)
 			result := out[strings.Index(out, "Deletion complete!"):]
-			assert.Contains(t, result, "Not looked at:    s3://"+e.bucket+"//x/uploads/"+id+"/: "+tc.want)
+			assert.Contains(t, result, tc.want("s3://"+e.bucket+"//x/uploads/"+id+"/"))
 		})
 	}
 }

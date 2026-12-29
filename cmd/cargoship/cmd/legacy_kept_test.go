@@ -38,13 +38,13 @@ func TestLegacyKept(t *testing.T) {
 
 	var line bytes.Buffer
 	printLegacyKept(&line, k)
-	assert.Equal(t, "   Kept, pre-v0.44.0: 3 objects (GLACIER_IR 1.0 KiB, STANDARD 2.0 KiB) no manifest names, not "+
+	assert.Equal(t, "⚠️ Kept, pre-v0.44.0: 3 objects (GLACIER_IR 1.0 KiB, STANDARD 2.0 KiB) no manifest names, not "+
 		"removed; keys in /h/.cargoship/legacy-copies/u.txt\n", line.String())
 
 	k.KeysFile, k.Objects = "", 1
 	line.Reset()
 	printLegacyKept(&line, k)
-	assert.Contains(t, line.String(), "   Kept, pre-v0.44.0: 1 object (")
+	assert.Contains(t, line.String(), "⚠️ Kept, pre-v0.44.0: 1 object (")
 	assert.Contains(t, line.String(), "; their keys couldn't be listed in a file\n")
 
 	data, err = json.Marshal(uploadResult{})
