@@ -74,7 +74,7 @@ func agentBudgetCycles(t *testing.T, e *uploadEmulator, src, prefix string) func
 		p := syncRunParams{s3Client: client, bucket: e.bucket, prefix: prefix, sourcePath: abs, region: testRegion,
 			writerID: "w-lost", projectID: "p", storageClass: "STANDARD", shardCount: 2, shardStrategy: "round-robin",
 			budget: b}
-		b.beginCycle(time.Hour)
+		b.beginCycle()
 		mgr, err := b.cycleManager(ctx, p, slog.New(slog.DiscardHandler))
 		if err != nil {
 			return err
@@ -206,11 +206,12 @@ func TestAgentCycles_AReloadThatFailsIsTriedAgain(t *testing.T) {
 	p := syncRunParams{s3Client: e.s3, bucket: e.bucket, prefix: prefix, sourcePath: abs, region: testRegion,
 		writerID: "w-reload", projectID: "p", storageClass: "STANDARD", shardCount: 2, shardStrategy: "round-robin",
 		budget: b, ignoreBudget: true}
+	clock := useTestClock(b)
 	cycle := func(i int) (id, said string) {
 		t.Helper()
 		touchFile(t, src, "sub/b.txt", fmt.Sprintf("cargoship-test b, cycle %d\n", i), time.Now().Add(-time.Hour))
 		var log bytes.Buffer
-		b.beginCycle(time.Hour) // an interval of the backoff's cap: the next cycle loads again
+		clock.cycle(b, reloadBackoffCap) // past the wait: the next cycle loads again
 		mgr, err := b.cycleManager(ctx, p, slog.New(slog.NewTextHandler(&log, nil)))
 		refuse(false) // the store recovers
 		require.NoError(t, err, "cycle %d", i)
@@ -228,7 +229,8 @@ func TestAgentCycles_AReloadThatFailsIsTriedAgain(t *testing.T) {
 	first, said := cycle(1)
 	require.Positive(t, refused.Load(), "the store refused the load again")
 	assert.Contains(t, said, "cost tracking skipped", "the cycle it didn't record says so")
-	assert.Contains(t, said, "it is loaded again at the agent's first cycle from about ", "and when it is loaded again")
+	assert.Contains(t, said, "it is loaded again at the agent's first cycle that starts at or after ",
+		"and when it is loaded again")
 	assert.Contains(t, said, "so this cycle's cost isn't recorded; `"+
 		cost.ReconcileCommand("p", cost.UploadLocation(e.bucket, prefix))+"` records it",
 		"with the command that records it")
@@ -236,4 +238,76 @@ func TestAgentCycles_AReloadThatFailsIsTriedAgain(t *testing.T) {
 
 	second, _ := cycle(2)
 	assert.Len(t, ledgerEntriesOf(t, second), 1, "the next cycle loaded the store again, and recorded")
+}
+
+// TestAgentCycles_AStoreMadeAgainGatesTheNextCycle pins the #2986 review,
+// round 5, 1. A gated agent's load again, after a record's bound, that
+// found no budget store, as of a local store removed, waited as a load that
+// failed does, and each cycle meanwhile ran with its check skipped: a store
+// made again, and the budget set in it, gated and recorded no cycle until
+// the wait ended, as late as an hour of cycles on. No store isn't a
+// failure, so it sets no wait: the first cycle after the store is made
+// again loads it, and is gated, and recorded.
+func TestAgentCycles_AStoreMadeAgainGatesTheNextCycle(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	store := os.Getenv("CARGOSHIP_BUDGET_STORE")
+	runBudgetCmd(t, "set", "p", "--cost", "1000")
+	src := writeSourceTree(t, lostCostFiles)
+	abs, err := filepath.Abs(src)
+	require.NoError(t, err)
+	prefix := fmt.Sprintf("made-again-2986-%d", time.Now().UnixNano())
+
+	ctx := context.Background()
+	b := newAgentBudget(ctx)
+	t.Cleanup(b.stop)
+	require.NoError(t, b.start(io.Discard, false))
+	require.NotNil(t, b.mgr, "the agent starts with the store's manager")
+	p := syncRunParams{s3Client: e.s3, bucket: e.bucket, prefix: prefix, sourcePath: abs, region: testRegion,
+		writerID: "w-made-again", projectID: "p", storageClass: "STANDARD", shardCount: 2,
+		shardStrategy: "round-robin", budget: b}
+	cycle := func(i int) (mgr *cost.Manager, id, said string) {
+		t.Helper()
+		touchFile(t, src, "sub/b.txt", fmt.Sprintf("cargoship-test b, cycle %d\n", i), time.Now().Add(-time.Hour))
+		var log bytes.Buffer
+		mgr, err := b.cycleManager(ctx, p, slog.New(slog.NewTextHandler(&log, nil)))
+		require.NoError(t, err, "cycle %d runs: %s", i, log.String())
+		c := p
+		c.costMgr = mgr
+		res, err := runOneSync(ctx, c)
+		require.NoError(t, err, "cycle %d", i)
+		require.NotNil(t, res.Result, "cycle %d stores its change", i)
+		return mgr, res.Result.UploadID, log.String()
+	}
+
+	b.cancel() // as a record's bound does
+	// The store goes, and no manager can be built without it, as a start
+	// then runs with its check skipped.
+	require.NoError(t, os.RemoveAll(filepath.Dir(store)))
+	require.NoError(t, os.MkdirAll(filepath.Dir(store), 0o700))
+	aws := map[string]string{}
+	for _, k := range []string{"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_PROFILE"} {
+		if v, ok := os.LookupEnv(k); ok {
+			aws[k] = v
+		}
+	}
+	unbuildableAWSConfig(t)
+	mgr, _, said := cycle(1)
+	assert.Nil(t, mgr)
+	assert.Contains(t, said, "budget check skipped: there is no budget store", "as a start skips it")
+
+	// The operator makes the store again, with the budget.
+	for _, k := range []string{"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_PROFILE"} {
+		if v, ok := aws[k]; ok {
+			t.Setenv(k, v)
+		} else {
+			require.NoError(t, os.Unsetenv(k))
+		}
+	}
+	cargoconfig.ClearGlobalCache()
+	runBudgetCmd(t, "set", "p", "--cost", "1000")
+	mgr, second, said := cycle(2)
+	require.NotNil(t, mgr, "the first cycle after the store is made again loads it, and is gated: %s", said)
+	assert.NotContains(t, said, "budget check skipped")
+	assert.Len(t, ledgerEntriesOf(t, second), 1, "and recorded")
 }

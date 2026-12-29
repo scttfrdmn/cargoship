@@ -412,6 +412,9 @@ func TestGhostshipRun_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T)
 	runBudgetCmd(t, "set", writer, "--volume", "1")
 	const bound = 2 * time.Second
 	shortRecordBound(t, bound)
+	prev := reloadBackoffBase
+	reloadBackoffBase = 300 * time.Millisecond // the interval's: the waits are 1, 2, 4 ... cycles
+	t.Cleanup(func() { reloadBackoffBase = prev })
 	st := newStallingStore(t, storePrefix, nil)
 	cfg, srcs := agentSources(t, e.bucket, writer, 3)
 
@@ -453,13 +456,24 @@ func TestGhostshipRun_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T)
 	for i := 1; i < len(beats); i++ {
 		assert.Less(t, beats[i].Sub(beats[i-1]), 2*bound, "cycle %d took the bound once, not once for each source", i)
 	}
-	assert.Contains(t, log.String(), "it is loaded again at the agent's first cycle from about ",
+	assert.Contains(t, log.String(), "it is loaded again at the agent's first cycle that starts at or after ",
 		"each cycle meanwhile says when the store is loaded again")
 
 	st.recover()
-	touchFile(t, srcs[0], "a.txt", "cargoship-test source 1, changed after the store answers again\n",
-		time.Now().Add(-time.Hour))
-	require.Eventually(t, func() bool {
+	// The file changes at each poll: one change the agent uploads while it
+	// still waits to load the store is, rightly, not recorded, and a cycle
+	// with no change records nothing.
+	// It runs on the goroutine Eventually starts, so it asserts, and never
+	// requires.
+	changes, file := 0, filepath.Join(srcs[0], "a.txt")
+	recorded := func() bool {
+		changes++
+		body := fmt.Sprintf("cargoship-test source 1, change %d after the store answers\n", changes)
+		mtime := time.Now().Add(-time.Hour)
+		if !assert.NoError(t, os.WriteFile(file, []byte(body), 0o600)) ||
+			!assert.NoError(t, os.Chtimes(file, mtime, mtime)) {
+			return false
+		}
 		mgr, err := loadCostManager(context.Background())
 		if err != nil {
 			return false
@@ -470,6 +484,9 @@ func TestGhostshipRun_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T)
 			}
 		}
 		return false
-	}, 60*time.Second, 100*time.Millisecond, "the store answers, and a cycle records again:\n%s", log.String())
+	}
+	if !assert.Eventually(t, recorded, 60*time.Second, 250*time.Millisecond) {
+		t.Fatalf("the store answers, and a cycle records again:\n%s", log.String()) // the log as it gave up
+	}
 	stop()
 }

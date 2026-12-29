@@ -979,7 +979,7 @@ Examples:
 			cycle := func(ctx context.Context) error {
 				// #2986 review, round 4: its sources' loads again of the
 				// budget store wait on the agent's cycles (agentBudget).
-				budget.beginCycle(effInterval)
+				budget.beginCycle()
 				// Re-pull the config before backing up (pull mode), except on the very
 				// first cycle, which uses the config already pulled + verified at startup.
 				if refreshConfig != nil && !firstCycle {
