@@ -52,11 +52,14 @@ func newRestoreJobsListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// #3006: a job file it can't read is listed, and fails the
+			// list. It was dropped without a word, with exit 0.
 			jobs, err := store.List()
-			if err != nil {
+			var unreadable *restore.UnreadableJobsError
+			if err != nil && !errors.As(err, &unreadable) {
 				return err
 			}
-			if len(jobs) == 0 {
+			if len(jobs) == 0 && unreadable == nil {
 				termsafe.Println("No restore jobs found.")
 				return nil
 			}
@@ -82,7 +85,13 @@ func newRestoreJobsListCmd() *cobra.Command {
 						j.FilesRestored, humanize.Bytes(uint64(j.BytesWritten)))
 				}
 			}
-			return nil
+			if unreadable == nil {
+				return nil
+			}
+			for _, f := range unreadable.Files {
+				termsafe.Printf("%-18s  %-16s  %-10s  %s\n", f.ID, "unreadable", "-", f.Path)
+			}
+			return unreadable
 		},
 	}
 }
@@ -154,6 +163,9 @@ or its download would be refused.`,
 			}
 
 			var jobs []*restore.Job
+			// #3006: a job file it can't read may be a pending job's, so
+			// it is a check that failed. It was dropped without a word.
+			var unreadable *restore.UnreadableJobsError
 			if jobID != "" {
 				j, err := store.Load(jobID)
 				if err != nil {
@@ -167,7 +179,7 @@ or its download would be refused.`,
 				jobs = []*restore.Job{j}
 			} else {
 				jobs, err = store.List()
-				if err != nil {
+				if err != nil && !errors.As(err, &unreadable) {
 					return err
 				}
 			}
@@ -179,12 +191,14 @@ or its download would be refused.`,
 				}
 			}
 
-			if len(pending) == 0 {
+			if len(pending) == 0 && unreadable == nil {
 				termsafe.Println("No pending Glacier restore jobs.")
 				return nil
 			}
 
-			termsafe.Printf("Checking %d pending job(s)…\n", len(pending))
+			if len(pending) > 0 {
+				termsafe.Printf("Checking %d pending job(s)…\n", len(pending))
+			}
 
 			var failed, stillPending int
 			for _, j := range pending {
@@ -240,7 +254,14 @@ or its download would be refused.`,
 					stillPending++
 				}
 			}
-			return restoreJobsCheckOutcome(len(pending), failed, stillPending)
+			if unreadable == nil {
+				return restoreJobsCheckOutcome(len(pending), failed, stillPending)
+			}
+			for _, f := range unreadable.Files {
+				termsafe.Printf("  [%s] ⚠️  can't be read, so it isn't checked: %s\n", f.ID, f.Path)
+			}
+			n := len(unreadable.Files)
+			return fmt.Errorf("%w: %w", restoreJobsCheckOutcome(len(pending)+n, failed+n, stillPending), unreadable)
 		},
 	}
 
@@ -1297,14 +1318,20 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// #3006: a job file it can't read is left, and fails the clean.
 			removed, err := store.CleanCompleted(age)
-			if err != nil {
+			var unreadable *restore.UnreadableJobsError
+			if err != nil && !errors.As(err, &unreadable) {
 				return err
 			}
 			if removed == 0 {
 				termsafe.Println("No jobs to clean.")
 			} else {
 				termsafe.Printf("Removed %d job(s).\n", removed)
+			}
+			if unreadable != nil {
+				termsafe.Printf("Left %d job file(s) that can't be read, as each may be a pending job's.\n", len(unreadable.Files))
+				return unreadable
 			}
 			return nil
 		},

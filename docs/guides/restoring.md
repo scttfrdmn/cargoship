@@ -1125,10 +1125,22 @@ cargoship restore jobs download JOB_ID
 cargoship restore jobs clean --older-than 72h
 ```
 
+Since v0.57.0 each save writes the job to a temp file, syncs it and renames it
+into place, so a crash or a power loss leaves the job as it was or as saved
+([#3006](https://github.com/scttfrdmn/cargoship/issues/3006)). A release before
+that wrote the job file in place, which could tear it, and then `restore jobs
+list`, `check` and `clean` left the job out without a word, with exit 0. Now
+each names a job file it can't read and its path, does what it does for the
+other jobs, and exits 1: `list` lists it as `unreadable`, `check` counts it as a
+check that failed, and `clean` leaves it. The Glacier retrieval such a job
+tracks may have been requested, and billed. Run the same restore again, which
+saves a new job and requests the retrieval only of the objects S3 has neither
+restored nor under way, then remove the file.
+
 `restore jobs check` accepts an optional job ID to poll just one job. It exits 0
 when every job it checked is ready (or none is pending), 75 while a job still
-waits on its retrieval, as `restore` exits, and 1 when a job couldn't be checked,
-or its download would be refused (see
+waits on its retrieval, as `restore` exits, and 1 when a job couldn't be checked
+or read, or its download would be refused (see
 [Refused before any retrieval](#refused-before-any-retrieval)).
 Before v0.51.0 it exited 0 in every case.
 `restore jobs download` takes `--output` to restore somewhere other than the
