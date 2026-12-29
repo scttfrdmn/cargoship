@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -51,6 +52,16 @@ func TestRestoreJobs_AJobFileItCantReadIsNamed(t *testing.T) {
 		assert.Contains(t, runErr.Error(), tornPath)
 		assert.Contains(t, out, torn.ID)
 		assert.NotContains(t, out, "No pending Glacier restore jobs")
+	})
+	t.Run("check and download of its ID", func(t *testing.T) {
+		for _, cmd := range []*cobra.Command{newRestoreJobsCheckCmd(), newRestoreJobsDownloadCmd()} {
+			var runErr error
+			captureStdout(t, func() { runErr = cmd.RunE(cmd, []string{torn.ID}) })
+			require.Error(t, runErr, cmd.Name())
+			assert.Equal(t, ExitError, ExitCode(runErr), cmd.Name())
+			assert.Contains(t, runErr.Error(), tornPath, cmd.Name())
+			assert.Contains(t, runErr.Error(), "restore again", cmd.Name())
+		}
 	})
 	t.Run("clean", func(t *testing.T) {
 		cmd := newRestoreJobsCleanCmd()

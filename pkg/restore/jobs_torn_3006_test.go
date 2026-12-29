@@ -117,6 +117,38 @@ func TestSave_AFailedSaveLeavesTheJobAsItWas(t *testing.T) {
 	assert.Len(t, jobs, 1)
 }
 
+// TestLoad_NamesAJobItCantRead: `restore jobs check ID` and `restore jobs
+// download ID` read one job with Load, whose error for a torn file names it
+// and says what to do, as List's does (#3006). A job that isn't there is
+// still "no restore job".
+func TestLoad_NamesAJobItCantRead(t *testing.T) {
+	s := newTestStore(t)
+	torn := tornJob3006(t, s, "s3://b/p/uploads/torn", 12)
+
+	_, err := s.Load(torn.ID)
+	var bad *UnreadableJobsError
+	require.ErrorAs(t, err, &bad)
+	require.Len(t, bad.Files, 1)
+	assert.Equal(t, s.jobPath(torn.ID), bad.Files[0].Path)
+	assert.Contains(t, err.Error(), "restore job "+torn.ID+" can't be read from "+s.jobPath(torn.ID))
+	assert.Contains(t, err.Error(), "restore again")
+
+	_, err = s.Load("0123456789abcdef")
+	require.Error(t, err)
+	assert.False(t, errors.As(err, &bad), "a job that isn't there isn't a file it can't read: %v", err)
+	assert.Contains(t, err.Error(), "no restore job with ID")
+}
+
+// TestSave_AStoreItCantWriteInIsAnError: a save whose temp file can't be
+// made fails, and names the job (#3006).
+func TestSave_AStoreItCantWriteInIsAnError(t *testing.T) {
+	s := newTestStore(t)
+	require.NoError(t, os.RemoveAll(s.dir))
+	err := s.Save(&Job{ID: "0123456789abcdef", S3URL: "s3://b/p/uploads/u", CreatedAt: time.Now()})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "write job 0123456789abcdef")
+}
+
 // TestNewJob_SavesTheJobFilledIn: restore.go saved a job with NewJob, then
 // filled in the upload it resolved and its policies, and saved it again, so
 // a second save that failed left a job listed that would download another
