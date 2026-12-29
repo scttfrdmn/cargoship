@@ -360,11 +360,16 @@ Any machine that shares the budget store can write a reservation, and delete
 removes a completed upload as readily as a stopped one. So before you delete
 what a reservation names, check that it is your stopped run's, as the refusal
 and budget status say: its run's warning named it, or its host and when it
-stopped are that run's; and an upload whose final manifest 'cargoship list'
-reads is complete, to be recorded, not deleted. Run delete with --dry-run
-first, and release once a second dry run finds nothing stored. A release while
-the data is still stored leaves it counted by no record, until its upload is
-resumed or budget reconcile --adopt records it.
+stopped are that run's. Then run delete with --dry-run, which reads the upload
+as the delete would. 'Will delete upload: ID' means it read the final
+manifest: the upload is complete, to be recorded, not deleted. Only 'Will
+delete interrupted upload: ID' or 'Will delete upload with no manifest: ID' is
+of one that didn't complete; a dry run that fails can't tell, so find out why
+first, with the uploader's key or credentials. A delete refuses one written to
+in the last few minutes, as a run still storing it may be: wait, and run it
+again. Release once a second dry run says nothing else is stored under its
+uploads/ID/. A release while the data is still stored leaves it counted by no
+record, until its upload is resumed or budget reconcile --adopt records it.
 
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an
@@ -377,6 +382,12 @@ other gates then leave the upload out until its next renewal puts it back,
 within 5 minutes. One whose run stopped renewing it without leaving it, as a
 killed run does, is no longer held once it expires: it is kept 7 days for
 the data that run stored, and the upload's ID removes it.
+
+An ID that is a reservation's own names the reservations with that ID, and no
+upload's, whatever its ID. When one of them can't be counted, only those that
+can't be go: one that shares the ID and can be counted is kept, and said, and
+giving the ID again removes it. Otherwise every one with that ID goes, as no
+gate can tell them apart.
 
 Examples:
   # Remove the reservation an interrupted upload left
@@ -406,20 +417,35 @@ Examples:
 	return cmd
 }
 
-// runBudgetRelease removes the budget gate's reservations whose upload or
-// own id is id from the store at store, saying on out what it removed, and
-// on warn what of upload id it kept as a run's that still holds it (#2880
-// review, round 7). None removed is an error.
+// runBudgetRelease removes the budget gate's reservations that id names
+// (cost.Manager.ReleaseReservations) from the store at store, saying on out
+// what it removed, and on warn what it kept: of upload id, one a run still
+// holds (#2880 review, round 7); of a reservation's own id, one with it that
+// can be counted, where another with it couldn't be (#2988 review, round
+// 2). None removed is an error.
 func runBudgetRelease(ctx context.Context, out, warn io.Writer, store, id string) error {
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
-	gone, held, err := manager.ReleaseReservations(id)
+	gone, kept, err := manager.ReleaseReservations(id)
 	if err != nil {
 		return fmt.Errorf("release the budget reservation of %s: %w", termsafe.Line(id), err)
 	}
-	for _, r := range held {
+	var held []cost.ReleasedReservation
+	for _, r := range kept {
+		if r.Countable {
+			// #2988 review, round 2: the twin of one released that can't
+			// be counted, which a running upload's may be.
+			what := "reservation " + termsafe.Line(r.ID)
+			if r.UploadID != "" {
+				what = "upload " + termsafe.Line(r.UploadID) + "'s reservation " + termsafe.Line(r.ID)
+			}
+			_, _ = fmt.Fprintf(warn, "⚠️  Kept %s: it has the id of the one released, which couldn't be counted, but it can be, "+
+				"so gates count it as before. `%s` again removes it\n", what, cost.ReleaseCommand(r.ID))
+			continue
+		}
+		held = append(held, r)
 		host := ""
 		if r.Host != "" {
 			host = " on " + termsafe.Line(r.Host)
@@ -794,10 +820,12 @@ func printGateReservations(held []cost.GateReservation) {
 		release := cost.ReleaseCommand(cmp.Or(r.UploadID, r.ID))
 		switch {
 		case r.Unreadable != "":
-			// #2880 review, round 7: by its own id, which removes it alone.
-			release, only := cost.ReleaseCommand(r.ID), "only it"
+			// #2880 review, round 7: by its own id. #2988 review, round 2:
+			// which removes those with it that can't be counted, or, for one
+			// whose id another has, both.
+			release, what := cost.ReleaseCommand(r.ID), "it, and any other with its id that can't be counted either, keeping each that can be"
 			if r.ID == "" {
-				release, only = "cargoship budget release --unreadable", "every other that can't be counted"
+				release, what = "cargoship budget release --unreadable", "it, and every other that can't be counted"
 			}
 			if r.UploadID == "" && r.ID == "" {
 				name = "a reservation with no id"
@@ -808,13 +836,25 @@ func printGateReservations(held []cost.GateReservation) {
 			if !r.Made.IsZero() {
 				made = " at " + r.Made.UTC().Format("2006-01-02 15:04 UTC")
 			}
-			if !r.Left.IsZero() {
+			switch {
+			case !r.Left.IsZero():
 				left = ", which left it at " + r.Left.UTC().Format("2006-01-02 15:04 UTC") + ", holding data it stored"
+			case r.SharedID && !r.Stopped: // its run's renewal replaces both
+				left = ", which holds it, renewed until " + r.Expires.UTC().Format("2006-01-02 15:04 UTC")
+			}
+			if r.SharedID {
+				termsafe.Printf("    ⚠️  %s can't be counted, so every gate refuses until %s: %s. It was made%s by a run%s%s. A run "+
+					"in flight that holds that id writes its own in place of every reservation with it at its next renewal, "+
+					"within 5 minutes; if the gate still refuses then, `%s` removes every reservation with that id, not only "+
+					"this one. Either way, what the others' runs stored, if anything, is then counted by no record, so once they "+
+					"are gone, resume their uploads, or record what they stored (`%s`, a dry run, and then with --apply)\n", name,
+					until, termsafe.Line(r.Unreadable), made, host, left, release, cost.ReconcileDryRunCommand("", ""))
+				continue
 			}
 			termsafe.Printf("    ⚠️  %s can't be counted, so every gate refuses until %s: %s. It was made%s by a run%s%s. `%s` "+
-				"removes it, and %s; but if its run stored data, a record then counts none of that, so once it is released, "+
+				"removes %s; but if its run stored data, a record then counts none of that, so once it is released, "+
 				"resume its upload, or record what it stored (`%s`, a dry run, and then with --apply)\n", name, until,
-				termsafe.Line(r.Unreadable), made, host, left, release, only, cost.ReconcileDryRunCommand(r.Project, r.Location))
+				termsafe.Line(r.Unreadable), made, host, left, release, what, cost.ReconcileDryRunCommand(r.Project, r.Location))
 		case r.Stopped:
 			// #2880 review, round 15: kept for the data its run stored, its
 			// run having stopped renewing it.

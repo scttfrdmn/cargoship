@@ -322,9 +322,17 @@ func (e *BudgetUnenforceableError) Error() string {
 		// #2988: the reservations, not the ledger, which the gate checked
 		// first: moving the ledger aside, as for one that is corrupt,
 		// loses its records.
-		lead = "the budget gate's reservations can't be used, but the accrual ledger itself is fine: "
-		if reservations.entry {
+		// Round 2: and so for a read or a write of them that failed,
+		// which was called the ledger's.
+		switch reservations.kind {
+		case reservationsEntry:
 			lead = "one of the budget gate's reservations can't be counted, but the accrual ledger itself is fine: "
+		case reservationsRead:
+			lead = "the budget gate's reservations can't be read, but the accrual ledger itself is fine: "
+		case reservationsWrite:
+			lead = "the budget gate's reservation can't be written, but the accrual ledger itself is fine: "
+		default:
+			lead = "the budget gate's reservations can't be used, but the accrual ledger itself is fine: "
 		}
 		if errors.Is(e.Err, errAccrualNewerFormat) {
 			advice = "; upgrade cargoship to read them"

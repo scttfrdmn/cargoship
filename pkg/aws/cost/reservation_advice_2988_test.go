@@ -34,12 +34,16 @@ func adviceBase() GateReservation {
 // sharedDeleteWays is what a refusal, and `budget status`, say before and
 // around a delete of what adviceBase's upload stored.
 const sharedDeleteWays = "To delete what it stored, first check that it is your stopped run's: that run's own warning named the " +
-	"upload, or `cargoship budget status` shows that run's host and when it stopped. If `cargoship list s3://b/p/uploads/up-1` " +
-	"reads a final manifest, the upload completed, so don't delete it: ask whoever stored it, or record it (`cargoship budget " +
-	"reconcile p --location s3://b/p --adopt`, a dry run, and then with --apply), and then `cargoship budget release up-1` removes " +
-	"the reservation. Otherwise, `cargoship delete s3://b/p/uploads/up-1 --dry-run` lists what S3 holds of it; delete that " +
-	"(`cargoship delete s3://b/p/uploads/up-1`), and once the dry run, run again, finds nothing stored, `cargoship budget release " +
-	"up-1` removes the reservation"
+	"upload, or `cargoship budget status` shows that run's host and when it stopped. Then `cargoship delete " +
+	"s3://b/p/uploads/up-1 --dry-run` reads it as the delete would, and deletes nothing. If it says `Will delete upload: up-1`, " +
+	"it read the upload's final manifest, so the upload completed: don't delete it; ask whoever stored it, or record it " +
+	"(`cargoship budget reconcile p --location s3://b/p --adopt`, a dry run, and then with --apply), and then `cargoship budget " +
+	"release up-1` removes the reservation. Only `Will delete interrupted upload: up-1` or `Will delete upload with no " +
+	"manifest: up-1` is of one that didn't complete, and a dry run that fails can't tell (an encrypted manifest read without " +
+	"its key, a denied read, a network failure): stop, and find out why with the uploader's key or credentials. For one that " +
+	"didn't complete, delete what it lists (`cargoship delete s3://b/p/uploads/up-1`). If the dry run says `⛔ This delete " +
+	"would be REFUSED`, don't delete: it refuses one written to in the last few minutes, as a run still storing it may be, so " +
+	"wait, and run the dry run again; any other refusal says why. " + releasedOnceNothingIsStored
 
 // assertInOrder asserts that each of parts is in text, after the one before.
 func assertInOrder(t *testing.T, text string, parts ...string) {
@@ -80,12 +84,13 @@ func TestLeftReservationText_ChecksBeforeItsDelete(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				text := leftReservationText(r)
 				assert.Contains(t, text, tc.lead+ways)
-				// No delete before its checks and its dry run.
+				// No delete before its checks, and its dry run's.
 				first := strings.Index(text, "cargoship delete")
 				assert.Greater(t, first, strings.Index(text, "your stopped run's"), text)
-				assert.Greater(t, first, strings.Index(text, "cargoship list"), text)
-				assertInOrder(t, text, "`cargoship delete s3://b/p/uploads/up-1 --dry-run`",
-					"(`cargoship delete s3://b/p/uploads/up-1`)", "run again, finds nothing stored", "`cargoship budget release up-1`")
+				assert.True(t, strings.HasPrefix(text[first:], "cargoship delete s3://b/p/uploads/up-1 --dry-run`"), text)
+				assertInOrder(t, text, "`cargoship delete s3://b/p/uploads/up-1 --dry-run`", "`Will delete upload: up-1`",
+					"(`cargoship delete s3://b/p/uploads/up-1`)", "`⛔ This delete would be REFUSED`",
+					"`nothing else is stored under its uploads/up-1/;", "`cargoship budget release up-1`")
 			})
 		}
 	}
@@ -106,8 +111,10 @@ func TestLeftReservationText_AFailedCyclesWaysOn(t *testing.T) {
 				"does when a later cycle of the watch path completes or more than a few have failed in a row, `cargoship fleet "+
 				"status --json` names the upload among the writer's `unfinished_uploads`: check that it is there, and then, with "+
 				"credentials that can delete, which the writer's can't, `cargoship delete s3://BUCKET/PREFIX/uploads/up-1 "+
-				"--dry-run` lists what S3 holds of it; delete that (`cargoship delete s3://BUCKET/PREFIX/uploads/up-1`), and "+
-				"once the dry run, run again, finds nothing stored, `cargoship budget release up-1` removes the reservation")
+				"--dry-run` lists what S3 holds of it; delete that (`cargoship delete s3://BUCKET/PREFIX/uploads/up-1`). If the dry "+
+				"run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in the last few minutes, as a "+
+				"run still storing it may be, so wait, and run the dry run again; any other refusal says why. "+
+				releasedOnceNothingIsStored)
 			assert.Less(t, strings.Index(text, "unfinished_uploads"), strings.Index(text, "cargoship delete"), "its check first")
 		}
 	})
@@ -169,7 +176,8 @@ func TestJudgeReservations_OneThatCantBeCountedIsNoCorruptLedger(t *testing.T) {
 	assert.NotContains(t, text, "accrual ledger is corrupt")
 	assert.NotContains(t, text, "can be deleted", "one bad entry is no reason to delete the file")
 	assert.Contains(t, text, "upload up-9's reservation can't be counted: its load 0 in STANDARD: a negative size: -1 bytes")
-	assert.Contains(t, text, "`cargoship budget release "+dead.res.ID+"` removes it, and only it; but if its run stored data, a "+
+	assert.Contains(t, text, "`cargoship budget release "+dead.res.ID+"` removes it, and any other with its id that can't be "+
+		"counted either, keeping each that can be; but if its run stored data, a "+
 		"record then counts none of that, so check `cargoship budget status` first, which shows the run that made it, and "+
 		"whether that run left it holding data it stored: once it is released, resume its upload, if it names one, or record "+
 		"what it stored (`cargoship budget reconcile p --location s3://BUCKET/PREFIX --adopt`, a dry run, and then with --apply)")
@@ -242,7 +250,8 @@ func TestReservationCommands_AreQuotedAndTerminalSafe(t *testing.T) {
 	text := leftReservationText(r)
 	assert.NotContains(t, text, "\x1b", "nothing from the shared store reaches the terminal raw")
 	safe := func(s string) string { return termsafe.Line(shellarg.Quote(s)) }
-	for _, cmd := range []string{"`cargoship list " + safe("s3://b/my data/uploads/-up 1;\x1b[2J") + "`",
+	for _, cmd := range []string{"`Will delete upload: " + termsafe.Line("-up 1;\x1b[2J") + "`",
+		"`nothing else is stored under its uploads/" + termsafe.Line("-up 1;\x1b[2J") + "/;",
 		"`cargoship delete " + safe("s3://b/my data/uploads/-up 1;\x1b[2J") + " --dry-run`",
 		"`cargoship budget reconcile p --location " + safe("s3://b/my data") + " --adopt`",
 		"`cargoship budget release -- " + safe("-up 1;\x1b[2J") + "`"} {

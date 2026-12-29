@@ -431,7 +431,7 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 	id := hold.UploadID()
 	// #2988: the ways on of its own upload, which this run names, so with
 	// no check that it is the run's: a delete's dry run first, and the
-	// release once a second finds nothing stored.
+	// release once a second says nothing is stored.
 	r := cost.GateReservation{UploadID: id, ID: hold.ID(), Project: hold.Project(), Location: hold.Location(),
 		Refused: hold.VersionRefused(), StateRemoved: hold.StateRemoved(), NoResume: !hold.Resumable()}
 	switch {

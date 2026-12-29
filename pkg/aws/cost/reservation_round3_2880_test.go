@@ -247,22 +247,22 @@ func TestGateReservation_SaysHowEachLeftOneEnds(t *testing.T) {
 		"a migration with no source to resume from": {
 			edit: func(r *GateReservation) { r.NoResume, r.Location = true, "s3://b/p" },
 			says: []string{"its source is gone, so it can't be resumed",
-				"delete that (`cargoship delete s3://b/p/uploads/up-1`), and once the dry run, run again, finds nothing stored, " +
-					"`cargoship budget release up-1` removes the reservation"},
+				"delete what it lists (`cargoship delete s3://b/p/uploads/up-1`). If the dry run says `⛔ This delete would be " +
+					"REFUSED`, don't delete", releasedOnceNothingIsStored},
 			not: "cargoship resume",
 		},
 		"a refused run (#2880 review, round 4)": {
 			edit: func(r *GateReservation) { r.NoResume, r.Refused, r.Location = true, true, "s3://b/p" },
 			says: []string{"a check refused its version, so no resume may complete it",
-				"delete that (`cargoship delete s3://b/p/uploads/up-1`), and once the dry run, run again, finds nothing stored, " +
-					"`cargoship budget release up-1` removes the reservation"},
+				"delete what it lists (`cargoship delete s3://b/p/uploads/up-1`). If the dry run says `⛔ This delete would be " +
+					"REFUSED`, don't delete", releasedOnceNothingIsStored},
 			not: "cargoship resume",
 		},
 		"a fresh run whose cleanup removed its resume state (#2880 review, round 6)": {
 			edit: func(r *GateReservation) { r.NoResume, r.StateRemoved, r.Location = true, true, "s3://b/p" },
 			says: []string{"its cleanup removed its resume state, so no resume can finish it",
-				"`cargoship delete s3://b/p/uploads/up-1 --dry-run` lists what S3 holds of it",
-				"once the dry run, run again, finds nothing stored, `cargoship budget release up-1` removes the reservation"},
+				"Then `cargoship delete s3://b/p/uploads/up-1 --dry-run` reads it as the delete would",
+				releasedOnceNothingIsStored},
 			not: "cargoship resume",
 		},
 		"a failed cycle": {

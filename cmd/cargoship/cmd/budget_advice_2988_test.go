@@ -45,10 +45,12 @@ func TestPrintGateReservations_ChecksBeforeEachDelete(t *testing.T) {
 			tc.mod(&r)
 			out := captureStdout(t, func() { printGateReservations([]cost.GateReservation{r}) })
 			assert.Contains(t, out, tc.lead+"To delete what it stored, first check that it is your stopped run's: that run's "+
-				"own warning named the upload, or `cargoship budget status` shows that run's host and when it stopped. If "+
-				"`cargoship list s3://b/p/uploads/up-1` reads a final manifest, the upload completed, so don't delete it")
+				"own warning named the upload, or `cargoship budget status` shows that run's host and when it stopped. Then "+
+				"`cargoship delete s3://b/p/uploads/up-1 --dry-run` reads it as the delete would, and deletes nothing. If it says "+
+				"`Will delete upload: up-1`, it read the upload's final manifest, so the upload completed: don't delete it")
 			assert.Contains(t, out, cost.DeleteWaysText(r, true)+"\n", "status says what a refusal does")
-			assert.Less(t, strings.Index(out, "cargoship list"), strings.Index(out, "cargoship delete"), out)
+			first := strings.Index(out, "cargoship delete")
+			assert.True(t, strings.HasPrefix(out[first:], "cargoship delete s3://b/p/uploads/up-1 --dry-run`"), out)
 		})
 	}
 	t.Run("a failed cycle", func(t *testing.T) {
@@ -70,7 +72,8 @@ func TestPrintGateReservations_OneThatCantBeCountedSaysWhatItsReleaseCosts(t *te
 	out := captureStdout(t, func() { printGateReservations([]cost.GateReservation{r}) })
 	assert.Contains(t, out, "⚠️  upload up-9 can't be counted, so every gate refuses until 2027-01-04 10:00 UTC: its load 0 in "+
 		"STANDARD: a negative size: -1 bytes. It was made at 2026-12-28 10:00 UTC by a run on host-a, which left it at "+
-		"2026-12-28 11:00 UTC, holding data it stored. `cargoship budget release r9` removes it, and only it; but if its run "+
+		"2026-12-28 11:00 UTC, holding data it stored. `cargoship budget release r9` removes it, and any other with its id "+
+		"that can't be counted either, keeping each that can be; but if its run "+
 		"stored data, a record then counts none of that, so once it is released, resume its upload, or record what it "+
 		"stored (`cargoship budget reconcile p --location s3://b/p --adopt`, a dry run, and then with --apply)\n")
 
@@ -84,8 +87,7 @@ func TestPrintGateReservations_OneThatCantBeCountedSaysWhatItsReleaseCosts(t *te
 func TestEndBudgetHold_GivesEachDeleteItsDryRunFirst(t *testing.T) {
 	steps := func(url string) string {
 		return "To delete what it stored: `cargoship delete " + url + " --dry-run` lists what S3 holds of it; delete that " +
-			"(`cargoship delete " + url + "`), and once the dry run, run again, finds nothing stored, `cargoship budget " +
-			"release upload-9` removes the reservation"
+			deleteRestFor(url, "upload-9")
 	}
 	for name, tc := range map[string]struct {
 		mark   func(h *cost.BudgetHold)

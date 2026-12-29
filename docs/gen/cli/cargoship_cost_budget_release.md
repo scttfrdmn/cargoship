@@ -21,11 +21,16 @@ Any machine that shares the budget store can write a reservation, and delete
 removes a completed upload as readily as a stopped one. So before you delete
 what a reservation names, check that it is your stopped run's, as the refusal
 and budget status say: its run's warning named it, or its host and when it
-stopped are that run's; and an upload whose final manifest 'cargoship list'
-reads is complete, to be recorded, not deleted. Run delete with --dry-run
-first, and release once a second dry run finds nothing stored. A release while
-the data is still stored leaves it counted by no record, until its upload is
-resumed or budget reconcile --adopt records it.
+stopped are that run's. Then run delete with --dry-run, which reads the upload
+as the delete would. 'Will delete upload: ID' means it read the final
+manifest: the upload is complete, to be recorded, not deleted. Only 'Will
+delete interrupted upload: ID' or 'Will delete upload with no manifest: ID' is
+of one that didn't complete; a dry run that fails can't tell, so find out why
+first, with the uploader's key or credentials. A delete refuses one written to
+in the last few minutes, as a run still storing it may be: wait, and run it
+again. Release once a second dry run says nothing else is stored under its
+uploads/ID/. A release while the data is still stored leaves it counted by no
+record, until its upload is resumed or budget reconcile --adopt records it.
 
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an
@@ -38,6 +43,12 @@ other gates then leave the upload out until its next renewal puts it back,
 within 5 minutes. One whose run stopped renewing it without leaving it, as a
 killed run does, is no longer held once it expires: it is kept 7 days for
 the data that run stored, and the upload's ID removes it.
+
+An ID that is a reservation's own names the reservations with that ID, and no
+upload's, whatever its ID. When one of them can't be counted, only those that
+can't be go: one that shares the ID and can be counted is kept, and said, and
+giving the ID again removes it. Otherwise every one with that ID goes, as no
+gate can tell them apart.
 
 Examples:
   # Remove the reservation an interrupted upload left

@@ -38,9 +38,10 @@ func TestBudgetHold_AReservationWhoseResumeStateWasRemovedNamesNoResume(t *testi
 	assert.True(t, gr.NoResume, "its upload can't be resumed")
 	text := leftReservationText(gr)
 	assert.Contains(t, text, "its cleanup removed its resume state, so no resume can finish it. To delete what it stored, first check")
-	assert.Contains(t, text, "`cargoship delete s3://b/p/uploads/up-1 --dry-run` lists what S3 holds of it; delete that "+
-		"(`cargoship delete s3://b/p/uploads/up-1`), and once the dry run, run again, finds nothing stored, `cargoship budget "+
-		"release up-1` removes the reservation")
+	assert.Contains(t, text, "Then `cargoship delete s3://b/p/uploads/up-1 --dry-run` reads it as the delete would, and deletes "+
+		"nothing.")
+	assert.Contains(t, text, "For one that didn't complete, delete what it lists (`cargoship delete s3://b/p/uploads/up-1`).")
+	assert.Contains(t, text, releasedOnceNothingIsStored)
 	assert.NotContains(t, text, "cargoship resume")
 
 	// A resume of it (create upload --resume --upload-id, from what S3 holds

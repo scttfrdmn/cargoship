@@ -20,10 +20,9 @@ import (
 // its resume state gives no resume as the way on.
 
 func TestRanBudgetHold_ARunThatMayHaveStoredData(t *testing.T) {
-	const noState = "Its failure's cleanup removed its resume state, so no resume can finish it. To delete what it stored: " +
+	noState := "Its failure's cleanup removed its resume state, so no resume can finish it. To delete what it stored: " +
 		"`cargoship delete s3://b/p/uploads/upload-9 --dry-run` lists what S3 holds of it; delete that " +
-		"(`cargoship delete s3://b/p/uploads/upload-9`), and once the dry run, run again, finds nothing stored, " +
-		"`cargoship budget release upload-9` removes the reservation"
+		deleteRestFor("s3://b/p/uploads/upload-9", "upload-9")
 	for name, tc := range map[string]struct {
 		result *pipeline.Result
 		left   bool
@@ -78,9 +77,9 @@ func TestBudgetStatus_SaysHowAReservationWithNoResumeStateEnds(t *testing.T) {
 	assert.Contains(t, stdout, "upload upload-9: failed on ")
 	assert.Contains(t, stdout, "Its cleanup removed its resume state, so no resume can finish it. To delete what it stored, "+
 		"first check that it is your stopped run's")
-	assert.Contains(t, stdout, "`cargoship delete s3://b/p/uploads/upload-9 --dry-run` lists what S3 holds of it; delete that "+
-		"(`cargoship delete s3://b/p/uploads/upload-9`), and once the dry run, run again, finds nothing stored, "+
-		"`cargoship budget release upload-9` removes the reservation")
+	assert.Contains(t, stdout, "Then `cargoship delete s3://b/p/uploads/upload-9 --dry-run` reads it as the delete would")
+	assert.Contains(t, stdout, "For one that didn't complete, delete what it lists "+
+		deleteRestFor("s3://b/p/uploads/upload-9", "upload-9"))
 	assert.NotContains(t, stdout, "cargoship resume")
 
 	stdout, stderr, err = runSplit(t, "budget", "status", "a", "--store", store, "--json")
