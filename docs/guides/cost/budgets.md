@@ -590,7 +590,14 @@ upload is refused until one of them ends.
     command again stores it afresh, as a new upload. The warning and the
     refusals give the
     three commands, and `budget status --json` marks it
-    `"state_removed": true`.
+    `"state_removed": true`. So does a resume that found no partial
+    manifest in S3 and fell back to a fresh run under its upload's ID,
+    whose cleanup removed the state: its reservation stays for what the
+    earlier runs stored, with its location (since v0.57.0,
+    [#3004](https://github.com/scttfrdmn/cargoship/issues/3004)). And
+    `cargoship resume clean`, which removes an unfinished upload's state
+    after 24 hours by default, marks the reservation a run on the same
+    machine left for it so too.
   - **A `migrate` without `--keep-temp`** removes the extracted files it
     uploads from, so its upload can't be resumed: delete what it stored
     (`cargoship delete s3://bucket/prefix/uploads/ID`, after its dry run),

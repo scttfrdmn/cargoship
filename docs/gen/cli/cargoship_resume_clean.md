@@ -13,6 +13,12 @@ Give an upload ID to remove that upload's state alone, whatever its age, as
 a refused resume says to. It removes a state file that can't be read too,
 which the other forms skip, and warns that it couldn't be read.
 
+A run that stopped after it stored data leaves a budget reservation, which
+says to resume its upload. Removing an unfinished upload's state marks the
+reservation a run on this machine left for it as one no resume can finish,
+and says so: the refusals and budget status then say to check what it
+stored, delete it, and release the reservation.
+
 Examples:
   # Clean states older than 24 hours (default)
   cargoship resume clean

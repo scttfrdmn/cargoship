@@ -1667,6 +1667,16 @@ Give one of the three. Since v0.51.0, `--completed` with `--older-than` is
 refused (exit `2`); `--older-than` used to be ignored with it. An upload ID
 with either is refused too.
 
+A run that stopped after it stored data leaves a budget reservation for 7
+days, saying to resume the upload, and the default clean removes its state
+after 24 hours. Without the state that resume fails. Since v0.57.0, a clean
+that removes the state of an unfinished upload marks the reservation a run on
+this machine left for it as one no resume can finish. It says so on stderr,
+and the refusals and `budget status` then give the ways on of such an upload:
+check what it stored, delete it, and then release the reservation
+([#3004](https://github.com/scttfrdmn/cargoship/issues/3004)). A clean that
+can't reach the budget store warns that the reservation still says to resume.
+
 Since v0.52.0 both also remove an `--incremental` upload's parent snapshot
 (`<upload-id>.parent`) whose state is gone, as when the upload was killed before
 its first save. `--older-than` removes one older than its threshold, and

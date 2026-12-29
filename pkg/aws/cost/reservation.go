@@ -2700,6 +2700,86 @@ func (m *Manager) releaseWhere(choose func(rs []budgetReservation, now time.Time
 	}
 }
 
+// MarkResumeStatesRemoved marks, among the budget gate's reservations, those
+// of uploads whose local resume states `cargoship resume clean` on host
+// removed (#3004) as reservations whose upload's resume state is gone
+// (StateRemoved): their ways on are then to see what is stored, delete it,
+// and release them, never a resume, which fails with no state to load. It
+// marks only those it can tell were left by a run on host (or that name no
+// host): another host may still hold a state of the upload, which resumes
+// it there. And only those a run left, or stopped renewing, that hold an
+// upload a resume could finish: not a completed upload's, nor one already
+// marked as no resume finishes (NoResume, StateRemoved), nor one a run
+// still holds, which its next write puts back as it holds it. Each is
+// written back as read, with the mark, so a field a later release added
+// stays. It returns the upload ids of those it marked. A store that keeps
+// no reservations has none to mark.
+func (m *Manager) MarkResumeStatesRemoved(host string, uploadIDs ...string) ([]string, error) {
+	rs := reservationStoreFor(m.store)
+	if rs == nil || len(uploadIDs) == 0 {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.storeContext()), reservationCallBound)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		r, err := rs.loadReservations(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", rs.where(), err)
+		}
+		now := r.now
+		if now.IsZero() {
+			now = m.storeNow()
+		}
+		var marked []string
+		keep := slices.Clone(r.doc.Reservations)
+		for i, res := range keep {
+			if res.bad != nil || !slices.Contains(uploadIDs, res.UploadID) || (res.Host != host && res.Host != "") ||
+				(res.Left.IsZero() && !res.stoppedAt(now)) || !res.Completed.IsZero() || res.NoResume || res.StateRemoved {
+				continue
+			}
+			keep[i] = res.withField("state_removed", true)
+			keep[i].StateRemoved = true
+			if !slices.Contains(marked, res.UploadID) {
+				marked = append(marked, res.UploadID)
+			}
+		}
+		if len(marked) == 0 {
+			return nil, nil
+		}
+		err = rs.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)
+		if err == nil {
+			return marked, nil
+		}
+		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
+			return nil, fmt.Errorf("write %s: %w", rs.where(), err)
+		}
+		waitReservation(ctx, attempt)
+	}
+}
+
+// withField is r, as read, with its JSON field set to v, so a write puts
+// back what a later release added; one this process made, or whose raw
+// can't be patched, is written from its fields, which the caller sets too.
+func (r budgetReservation) withField(field string, v any) budgetReservation {
+	if r.raw == nil {
+		return r
+	}
+	var fields map[string]json.RawMessage
+	value, err := json.Marshal(v)
+	if err != nil || json.Unmarshal(r.raw, &fields) != nil {
+		r.raw = nil
+		return r
+	}
+	fields[field] = value
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		r.raw = nil
+		return r
+	}
+	r.raw = raw
+	return r
+}
+
 // GateReservations is the budget gate's reservations that projectID's cost
 // budget and volume quota count, or, with global, the global budget's and
 // volume ceiling's (#2947): those uploads in flight hold, those runs left
