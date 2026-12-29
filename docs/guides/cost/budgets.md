@@ -558,7 +558,35 @@ upload is refused until one of them ends.
   the upload is stored elsewhere, so don't release. `budget status` shows
   the upload's location when the reservation records one; otherwise the
   run's own warning or its log names it. A run's own warning, which names
-  its own upload, gives the dry runs only.
+  its own upload, gives the dry runs, the delete and the release, without
+  the check that the upload is the run's.
+
+  <a id="a-run-stopped-in-its-first-chunk"></a>**A run stopped in its first
+  chunk** may leave nothing in S3: the chunk in flight is aborted, yet the
+  run leaves its reservation as one that stored data, and records no
+  location in it
+  ([#3018](https://github.com/scttfrdmn/cargoship/issues/3018)). So its
+  warning and `budget status` print `s3://BUCKET/PREFIX` for the URL, and
+  the first dry run there says nothing is stored. To tell that from a
+  wrong URL, and release it:
+
+  1. Check that the URL is the run's own: the `Destination:` that
+     `cargoship resume list` shows for the upload, or, with no resume state
+     saved, the destination you gave the command.
+  2. Wait 15 minutes from the stop, so that nothing the run sent is still
+     arriving.
+  3. Run `cargoship delete s3://bucket/prefix/uploads/ID --dry-run` there.
+     It must say `no manifest is stored for upload ID under
+     s3://bucket/prefix, and nothing else is stored under its uploads/ID/;
+     check the upload ID and the prefix`, with no `can't be told`. And
+     `aws s3api list-multipart-uploads --bucket bucket --prefix
+     prefix/uploads/ID/` must list no upload. Then the run stored nothing
+     that stayed.
+  4. If you won't resume it, `cargoship resume clean ID` removes its resume
+     state, if it has one. Then `cargoship budget release ID`.
+
+  A dry run that lists objects, fails, or says it can't tell, or an open
+  multipart upload, is not this case: follow the checks above.
 
   The way on depends on how the run ended:
 

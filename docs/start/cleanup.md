@@ -131,6 +131,11 @@ running. So is a run that left objects and
 no manifest at all, unless something under it was written in the last 15
 minutes. See
 [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
+Under a cost budget or volume quota, the interrupted run's budget reservation
+stays after the delete, counted for 7 days: once a second `--dry-run` of the
+same URL says `nothing else is stored under its uploads/<id>/`, after a first
+that listed the upload's objects, `cargoship budget release <id>` removes it
+([Uploads in flight](/guides/cost/budgets#uploads-in-flight)).
 
 Since v0.52.0 `delete` also aborts the multipart uploads a stopped run left open
 under the upload's `uploads/<id>/`, whose parts S3 bills until then, and counts

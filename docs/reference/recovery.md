@@ -110,6 +110,17 @@ resumes one without retyping the source and destination. See
   object another upload names, and refuses while the partial manifest is less
   than 5 minutes old, since the upload may still be running. See
   [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
+- **Under a cost budget, the interrupted run leaves its reservation** (since
+  v0.56.0; under a volume quota too, since v0.57.0). Every upload that shares
+  the budget store counts what the run stored for 7 days, or until a resume
+  records it and replaces the reservation. Neither `resume clean` nor
+  `delete` removes it. After you delete the upload instead, `cargoship
+  budget release <upload-id>` does, once a second dry run of the same URL
+  says `nothing else is stored under its uploads/<upload-id>/`, after a first
+  that listed its objects. A run stopped in its first chunk may have stored
+  nothing, so its first dry run says that already: see
+  [A run stopped in its first chunk](/guides/cost/budgets#a-run-stopped-in-its-first-chunk),
+  and [Uploads in flight](/guides/cost/budgets#uploads-in-flight) for the rest.
 
 ### A resume is refused
 
@@ -1664,7 +1675,7 @@ exceeded` or `global volume quota exceeded`, with the limit, the current figure,
 what this run adds, and the overage. With contract pricing set, the spend
 figures are net.
 
-- **Waiting helps only a calendar window.** A monthly, quarterly or yearly cost
+- **Waiting helps only a calendar window** (and uploads in flight, below). A monthly, quarterly or yearly cost
   budget starts again in the next window; a fixed or lifetime one doesn't, and
   the volume quota is cumulative and never resets. Deleting data past its
   minimum storage duration lowers a cost budget's projection, not the volume
@@ -1674,6 +1685,20 @@ figures are net.
   flags you pass change.
 - **Or go ahead once** with `--ignore-budget`. The run is still recorded, so it
   counts toward the next check.
+- **Uploads in flight count too** (since v0.56.0 for a cost budget, v0.57.0
+  for a volume quota). A refusal with the line `N uploads in flight that
+  other gates let through, …` (or `reserved_volume is N uploads in flight
+  …`) counts the other runs that share the budget store, on any machine,
+  until their records count them. Retry once one of them ends: when the data
+  recorded and those uploads reach the limit on their own, the refusal says
+  every upload is refused until then.
+- **A left reservation** (`upload … was left at … by a run on … that stored
+  data no record counts`, under that line) is a stopped run's, counted for 7
+  days. Resume that upload where it ran (`cargoship resume <upload-id>`),
+  which records it and replaces the reservation. Or, once the checks the
+  refusal gives show that it is your stopped run's and didn't complete,
+  delete what it stored, and then `cargoship budget release <upload-id>`, as
+  the refusal says. See [Uploads in flight](/guides/cost/budgets#uploads-in-flight).
 
 `cargoship budget status P` (or `--global`) shows where the project stands. See
 [Budgets & volume quotas](/guides/cost/budgets).
