@@ -73,20 +73,25 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   multipart uploads there S3 won't list is refused on the same terms. Allow `s3:GetObject` on
   `arn:aws:s3:::BUCKET//PREFIX/uploads/*` (and `arn:aws:s3:::BUCKET//PREFIX//uploads/*` when the
   refusal names `/PREFIX//uploads/<id>/`), and `s3:ListBucket` on the prefix the refusal names
-  (`s3:ListBucketMultipartUploads` on the bucket, for the multipart uploads), and run delete again:
-  no flag overrides it. An upload a release since v0.51.0 began, in a dataset only such releases
-  wrote, deletes as in v0.55.0. The ID can't tell an upload a release before v0.51.0 began under an
-  ID given by hand in the shape since (`create upload --resume --upload-id` with no saved progress,
-  or a program that set its ID): for one you began so under `/PREFIX`, check `/PREFIX/uploads/<id>/`
-  yourself before you delete it.
-- **A cost budget counts the uploads in flight** (#2880): an upload, sync or ghostship cycle gated
-  while another is in flight counts that one, and may be refused where v0.55.0 let both through.
-  Update every machine that shares a budget store: v0.55.0 neither reserves its uploads nor counts
-  others', though it keeps working. The reservations are a new file, `accrual/v1/reservations.json`
-  on an S3 store, under the `accrual/*` permissions it already needs, or `budgets.reservations.json`
-  beside a local store. A run that stops after it stored data that no record counts leaves its
-  reservation for 7 days, and says so on stderr with the way on. Resume the upload, which records
-  it. For a completed upload whose record failed, run
+  (`s3:ListBucketMultipartUploads` on the bucket, for the multipart uploads); no flag overrides it.
+  Then run delete again, as a dry run first. If it says `Will delete upload: <id>`, it read the
+  upload's final manifest under `/PREFIX/uploads/<id>/`: the upload is complete, and a version built
+  on it may be there too, so don't delete it unless you mean to remove that completed upload. Only
+  `Will delete interrupted upload:` or `Will delete upload with no manifest:` is of one that didn't
+  complete. A role that may list there but not read there is refused with `its manifest is at …`.
+  An upload a release since v0.51.0 began, in a dataset only such releases wrote, deletes as in
+  v0.55.0. The ID can't tell an upload a release before v0.51.0 began under an ID given by hand in
+  the shape since (`create upload --resume --upload-id` with no saved progress, or a program that
+  set its ID): for one you began so under `/PREFIX`, check `/PREFIX/uploads/<id>/` yourself before
+  you delete it.
+- **A cost budget counts the uploads in flight** (#2880): an upload, sync, resume, `create upload`,
+  `migrate` or ghostship cycle gated while another is in flight counts that one, and may be refused
+  where v0.55.0 let both through. Update every machine that shares a budget store: v0.55.0 neither
+  reserves its uploads nor counts others', though it keeps working. The reservations are a new file,
+  `accrual/v1/reservations.json` on an S3 store, under the `accrual/*` permissions it already needs,
+  or `budgets.reservations.json` beside a local store. A run that stops after it stored data that no
+  record counts leaves its reservation for 7 days, and says so on stderr with the way on. Resume the
+  upload, which records it. For a completed upload whose record failed, run
   `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --adopt` as a dry run, check
   that it reports the upload `adopted` and nothing you don't expect, run it again with `--apply`,
   then `cargoship budget release <upload-id>`. To delete what it stored instead, or where no resume
@@ -102,13 +107,14 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   written to in the last few minutes, wait, and run it again. Stop at any line it marks ⚠️ but
   its `Will delete` line. Run `budget release` only once that dry run listed the upload's objects
   and, after the delete, a second one of the same URL says
-  `nothing else is stored under its uploads/<upload-id>/`. If the first already says so, the URL is
-  wrong or the upload is stored elsewhere: don't release. A failed ghostship cycle's objects stay in
-  S3, and the writer's later cycles keep its reservation counted. While the writer holds the cycle's
-  resume state, which `cargoship fleet status` counts under HELD, `cargoship resume <upload-id>`
-  there, with the agent stopped, finishes and records it. Once the agent retires the state,
-  `fleet status --json` names the upload among the writer's `unfinished_uploads`: check that it is
-  there, then delete it as above, with credentials that can, as the writer's can't.
+  `nothing else is stored under its uploads/<upload-id>/; check the upload ID and the prefix`. If
+  the first already says so, the URL is wrong or the upload is stored elsewhere: don't release. A
+  failed ghostship cycle's objects stay in S3, and the writer's later cycles keep its reservation
+  counted. While the writer holds the cycle's resume state, which `cargoship fleet status` counts
+  under HELD, `cargoship resume <upload-id>` there, with the agent stopped, finishes and records it.
+  Once the agent retires the state, `fleet status --json` names the upload among the writer's
+  `unfinished_uploads`: check that it is there, then delete it as above, with credentials that can,
+  as the writer's can't.
 - **CPU profiling is the global `--cpu-profile`** (#2722). The global `--profile` still turns it
   on, hidden from the help, and prints on stderr `Flag --profile has been deprecated, use
   --cpu-profile; for an AWS profile, set AWS_PROFILE or use the command's own --profile`; it is to
@@ -295,7 +301,8 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   What says so is an ID not in the shape each release since makes, a date and 16 hex digits (each
   before made 8), or a version under `PREFIX/uploads/`, or the upload's own partial manifest, that
   records the prefix `/PREFIX` or a manifest format before 2.3. The refusal names the grants that
-  let delete look there, and no flag overrides it.
+  let delete look there, and no flag overrides it. With them, delete reads that manifest and plans
+  the completed upload's delete, `Will delete upload: <id>`, so run it as a dry run first.
   - An upload with no manifest whose objects or multipart uploads under `/PREFIX/uploads/<id>/` S3
     won't list is refused on the same evidence. v0.54.0 and v0.55.0 refused it only on the version
     evidence, and otherwise warned and deleted it.
@@ -364,8 +371,11 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   and an upload records its spend only once its data is stored, so two uploads, or two fleet
   writers, gating against one budget at once both passed, and together went over it.
   - A reservation is held while its run goes on, renewed every 5 minutes, and lapses 15 minutes
-    after its last renewal. It goes once a record counts what the run stored, or once the run
-    stored nothing, or its cleanup confirmed deleting all it stored.
+    after its last renewal. It goes once a record counts what the run stored, or once the run stored
+    nothing, or once its cleanup confirmed deleting all it stored and S3 had answered every PUT it
+    sent. A cleanup doesn't yet release it where one of the run's multipart uploads was aborted
+    after some of its parts were answered, or a file changed during a PUT that S3 answered: the
+    reservation is kept 7 days, erring high, and #2985 tracks it.
   - A run that stops with stored data no record counts (a signal, a failure, or a cost record that
     failed or was skipped) leaves its reservation for 7 days, as long as a resume is offered, named
     by its upload; a resume replaces it and records the upload. A run killed outright leaves its
@@ -379,16 +389,22 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
     if still stored, is counted by no record. A reservation that can't be counted at all, or whose
     ID a counted one has too, makes every gate refuse until it expires or `budget release` removes
     it; a gate also refuses when it can't read the reservations file, use it (as one a newer
-    cargoship wrote), or write its own reservation to it. A run that holds a shared ID replaces each
-    reservation with it at its next renewal, within 5 minutes. Each such refusal names the
-    reservations, and says the accrual ledger itself is fine, which the gate checks first: don't
-    move the ledger aside. Releasing a reservation that can't be counted leaves any data its run
-    stored counted by no record, so check `budget status` first, which shows the run that made it
-    and whether that run left it holding data it stored; once it is released, resume its upload, or
-    record what it stored with `budget reconcile --adopt`, dry run first. cargoship doesn't
-    overwrite a reservations file it can't parse. Once no budget-checked upload is running against
-    the store, the file can be deleted, and the next gate starts it afresh, but copy it aside first:
-    it names the uploads whose stored data no record counts.
+    cargoship wrote), or write its own reservation to it. Each such refusal names the reservations,
+    and says the accrual ledger itself is fine, which the gate checks first: don't move the ledger
+    aside. Of two that share an ID, a run in flight that holds it writes its own in place of both at
+    its next renewal, within 5 minutes, so wait that long first. If the gate still refuses,
+    `budget release` of that ID removes every reservation with it, a live run's included, and
+    `--unreadable` removes neither, so check `cargoship budget status --global` first (`shared_id`
+    in `--json`). Releasing a reservation leaves any data its run stored counted by no record, so
+    check `budget status` first, which shows the run that made it and whether that run left it
+    holding data it stored. Once it is released, resume its upload. `budget reconcile --adopt`
+    records only an upload that completed, which its dry run reports `adopted`; one with no final
+    manifest it reports untracked (`no_final_manifest`), though the refusal and `budget status`
+    offer it for either, which #2993 tracks. Otherwise delete what the run stored, with the checks
+    the upgrade note gives. cargoship doesn't overwrite a reservations file it can't parse. Once no
+    budget-checked upload is running against the store, the file can be deleted, and the next gate
+    starts it afresh, but copy it aside first: it names the uploads whose stored data no record
+    counts.
 - **`cost estimate --size` refuses a size that is no size** (#2881), exit 2, saying why: zero or
   less, `NaN`, `Inf`, under one byte, or 2^63 bytes (8388608 TB) or more. v0.55.0 priced a negative
   size as a negative cost and exited 0, and priced `NaN`, `Inf` or an oversized value from an
@@ -488,15 +504,15 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   - `cost.PricingManager.EstimateArchivalCost` refuses a negative, NaN or infinite size (#2881).
   - `pkg/aws/cost` gains the budget gate's reservations (#2880): `Manager.ReserveUploads` and
     `ReserveWindowBudgets`, which return a `BudgetHold`; `Manager.ReleaseReservations` and
-    `ReleaseUnreadableReservations`, which return `ReleasedReservation`s;
-    `Manager.GateReservations`; and `GateReservation`, which the new `BudgetStatus.Reservations` and
-    `Projection.ReservedLeft` list. `Projection` gains `Reserved`, `ReservedUploads` and
-    `ReservedHigh`. `pipeline.Result` gains `StoredData` and `Cleaned`, and
-    `migration.MigratorConfig` gains `UploadStarting` and `UploadRan`.
+    `ReleaseUnreadableReservations`, which return `ReleasedReservation`s, with `Countable` set on
+    one a release kept as it can be counted (#2988); `Manager.GateReservations`; and
+    `GateReservation`, with `SharedID` set on one whose ID another has (#2988), which the new
+    `BudgetStatus.Reservations` and `Projection.ReservedLeft` list. `Projection` gains `Reserved`,
+    `ReservedUploads` and `ReservedHigh`. `pipeline.Result` gains `Cleaned`, `SentUnanswered` and
+    `ResumeStateRemoved`, and `migration.MigratorConfig` gains `UploadStarting` and `UploadRan`.
   - `pkg/aws/cost` gains the commands and texts of a reservation's ways on (#2880, #2988):
     `ReleaseCommand`, `ReconcileCommand`, `ReconcileDryRunCommand`, `CheckUploadCommand`,
     `DeleteUploadCommand`, `StoppedReservationText`, `DeleteWaysText` and `CycleWaysText`.
-    `GateReservation` gains `SharedID`, and `ReleasedReservation` gains `Countable` (#2988).
   - `manifest.MayPredateV051UploadID` reports whether a release before v0.51.0 may have made an
     upload ID (#2988).
 
@@ -511,7 +527,8 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   reservation that can't be counted at all. By the upload's ID, it keeps one a run still holds, as a
   running resume's, says so, and names that one's own ID, which removes it. Where one of the
   reservations an own ID names can't be counted, it removes only those that can't, and keeps one
-  that can, saying so; the same ID again removes it (#2988). Its help gives the checks to make
+  that can, saying so; the same ID again removes it. Otherwise an own ID removes every reservation
+  with it, a live run's included, as of two that share it (#2988). Its help gives the checks to make
   before you delete what a reservation names (#2988). A usage error exits 2; an ID that names no
   reservation, or only ones a run holds, exits 1.
 - **`budget status`'s reservations** (#2880): the reservations each cost budget counts, in flight
