@@ -37,6 +37,18 @@ bucket, so a role that balances such a version needs s3:ListBucket. Every
 entry of an upload, or of a full version a sync stored, is its own, whatever
 its key.
 
+Since v0.57.0 --execute and --dry-run refuse, before they plan anything, a
+chunk the manifest names as the upload's own that isn't: one outside the
+upload's own uploads/&lt;id&gt;/, or one in the root of another upload stored inside
+it whose manifest is there. To tell, they list each root a chunk is in for a
+manifest (s3:ListBucket), and refuse when they can't (#3010). A manifest
+rewritten by anyone who may write under the prefix can name another dataset's
+chunk, which a balance moved into the upload and deleted, exit 0. No flag gets
+past it.
+Just before --execute deletes the chunks it vacated, it lists the upload's
+root, and leaves any in, or beside, an upload root nested in it that holds
+what CargoShip writes in an upload's root, naming each (#2877).
+
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
 in GLACIER, DEEP_ARCHIVE or an INTELLIGENT_TIERING archive tier (restore them

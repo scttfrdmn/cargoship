@@ -1137,6 +1137,29 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   KMS and the rest under a key, as a resume before v0.51.0 that added the key
   left one (#1527), had the rest rewritten outside the key, and the originals
   deleted.
+- **Chunks that aren't the upload's.** A manifest rewritten with
+  `s3:PutObject` alone, as the #1505 gap lets a plaintext one through the
+  guard, can name as the upload's own a chunk of another dataset: one at a
+  deeper prefix, or one in the root of an upload stored inside this upload's
+  root. Before v0.57.0 `balance --execute` moved that chunk's files into the
+  upload and deleted it once it was vacated, exit `0`, and the other dataset
+  could no longer be restored
+  ([#3010](https://github.com/scttfrdmn/cargoship/issues/3010)). Since
+  v0.57.0, before it plans, it places each chunk the manifest names as the
+  upload's own as `delete` and `dataset prune` place what they remove (#2653,
+  #2662), and refuses, exit `1`, nothing read or written, one outside the
+  upload's own `uploads/<id>/` (in either spelling, or the rooted one a release
+  before v0.44.0 stored it in), or in it but in the root of another upload
+  whose manifest is stored there, which it lists the roots for. Its dry run
+  says `--execute` would refuse, and exits `1`. A listing that fails refuses
+  too. The refusal names each chunk and the root it is in, and says how to
+  tell whether the manifest is genuine. No flag gets past it: no upload needs
+  a balance. And just before it deletes the chunks it vacated, it lists the
+  upload's root, and leaves any in, or beside, an upload root nested in it that
+  holds what CargoShip writes in an upload's root, as `delete` and `dataset
+  prune` do (#2877): an upload still storing its first chunks there has no
+  manifest yet. It names each, with the root and the commands that check what
+  the root holds, before any is removed by hand.
 - **Data stored over since its manifest.** A version is judged by the first of
   its data objects found (of up to three it samples). One outside KMS shows no
   key. So someone who can write

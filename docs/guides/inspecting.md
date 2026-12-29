@@ -545,7 +545,14 @@ it out of there.
 `uploads/<id>/`. Only a compacted version, which lists the entries of the
 versions it merged, and an incremental version, which can list a file in its
 ancestor's chunk, list another upload's entries. So every entry of an upload,
-or of a full version a sync stored, is its own, whatever its key. Since
+or of a full version a sync stored, is its own, whatever its key. But no
+release stores a chunk outside its upload's `uploads/<id>/`, so since v0.57.0
+`balance --execute` and its dry run refuse, before they plan, a chunk the
+manifest takes as its own that is outside it, or in the root of another upload
+stored inside it whose manifest is there, naming each: a rewritten manifest can
+name another dataset's chunk so, which a balance deleted once it vacated it
+([#3010](https://github.com/scttfrdmn/cargoship/issues/3010),
+[destructive commands](/reference/commands/destructive)). Since
 v0.55.0 `balance` refuses, before reading a chunk or writing anything, as
 `--execute` and as a dry run, a compacted or an incremental version, or any manifest that
 lists another upload's entries, that names an object whose key names no
