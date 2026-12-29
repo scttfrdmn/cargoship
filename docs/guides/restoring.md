@@ -41,6 +41,13 @@ Pick **one** selection mode:
 Give exactly one mode (`--file` can repeat). Since v0.47.0 a restore with two
 modes is refused (exit 2). It used to apply only the first of `--all`, `--hash`,
 `--dvc-stage`, `--git-commit` and `--file`, in that order, and ignore the rest.
+Since v0.57.0 a mode given empty (`--file ""`, `--hash ""`, `--git-commit ""`
+or `--dvc-stage ""`) is refused too (exit 2), before the output directory is
+created, as `download --files ""` is
+([#3027](https://github.com/scttfrdmn/cargoship/issues/3027)). An empty
+`--file` was taken for a path, matched no file, and exited 1, after it had
+created the directory. An empty value of one of the others was read as none
+given, so beside another mode it was ignored without a word.
 
 ```bash
 # Everything, into an empty directory

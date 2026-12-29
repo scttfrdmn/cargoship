@@ -67,6 +67,9 @@ Restoration modes (pick exactly one; --file can repeat):
   --dvc-stage   : Restore all files produced by a DVC pipeline stage
   --all         : Restore every file in the upload (disaster recovery)
 
+A mode given empty (--file "", --hash "", --git-commit "" or --dvc-stage "")
+is a usage error, and nothing is restored or created.
+
 Glacier/Deep Archive support:
   --tier        : Retrieval tier. GLACIER: expedited (1-5 min), standard (3-5 h),
                   bulk (5-12 h). Deep Archive: standard (within 12 h), bulk
@@ -153,6 +156,9 @@ Examples:
 				return err
 			}
 			if err := checkCacheGB(cmd, cacheGB); err != nil {
+				return err
+			}
+			if err := checkEmptyRestoreModes(cmd, filePaths); err != nil { // #3027
 				return err
 			}
 
@@ -1897,6 +1903,26 @@ const outcomeReasons = 5
 
 // errNoRestoreMode is restore's error when no mode is given.
 var errNoRestoreMode = fmt.Errorf("%w: specify one of --all, --hash, --file, --git-commit or --dvc-stage", ErrUsage)
+
+// checkEmptyRestoreModes refuses a restore mode that was given and selects
+// by nothing (#3027, as #2891 refused download's). `--file ""` was taken for
+// a path, so the restore created its output directory, matched no file, and
+// exited 1. An empty --hash, --git-commit or --dvc-stage was read as none
+// given, so beside another mode it was ignored without a word.
+func checkEmptyRestoreModes(cmd *cobra.Command, filePaths []string) error {
+	for _, p := range filePaths {
+		if p == "" {
+			return fmt.Errorf("%w: --file is empty; give the path of a file to restore: the recorded path, a unique "+
+				"path suffix, or a unique file name", ErrUsage)
+		}
+	}
+	for _, name := range []string{"hash", "git-commit", "dvc-stage"} {
+		if f := cmd.Flags().Lookup(name); f != nil && f.Changed && f.Value.String() == "" {
+			return fmt.Errorf("%w: --%s is empty; give its value, or leave --%s off", ErrUsage, name, name)
+		}
+	}
+	return nil
+}
 
 // oneRestoreMode accepts exactly one restore mode: --all, --hash, --file
 // (repeatable), --git-commit or --dvc-stage (#1254). The run takes the first
