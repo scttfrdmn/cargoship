@@ -570,19 +570,25 @@ upload is refused until one of them ends.
   the first dry run there says nothing is stored. To tell that from a
   wrong URL, and release it:
 
-  1. Check that the URL is the run's own: the `Destination:` that
+  1. Check that the reservation is your stopped run's. With a shared
+     store it may be another machine's, whose run may still be storing.
+     Your run's own warning must have named the upload, or `budget status`
+     must show it with your run's host and the time it stopped
+     (`upload ID: stopped on HOST at TIME …`). If neither holds, don't
+     release it. One shown `in flight` is a run that still renews it.
+  2. Check that the URL is the run's own: the `Destination:` that
      `cargoship resume list` shows for the upload, or, with no resume state
      saved, the destination you gave the command.
-  2. Wait 15 minutes from the stop, so that nothing the run sent is still
+  3. Wait 15 minutes from the stop, so that nothing the run sent is still
      arriving.
-  3. Run `cargoship delete s3://bucket/prefix/uploads/ID --dry-run` there.
+  4. Run `cargoship delete s3://bucket/prefix/uploads/ID --dry-run` there.
      It must say `no manifest is stored for upload ID under
      s3://bucket/prefix, and nothing else is stored under its uploads/ID/;
      check the upload ID and the prefix`, with no `can't be told`. And
      `aws s3api list-multipart-uploads --bucket bucket --prefix
      prefix/uploads/ID/` must list no upload. Then the run stored nothing
      that stayed.
-  4. If you won't resume it, `cargoship resume clean ID` removes its resume
+  5. If you won't resume it, `cargoship resume clean ID` removes its resume
      state, if it has one. Then `cargoship budget release ID`.
 
   A dry run that lists objects, fails, or says it can't tell, or an open

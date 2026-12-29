@@ -1692,13 +1692,23 @@ figures are net.
   until their records count them. Retry once one of them ends: when the data
   recorded and those uploads reach the limit on their own, the refusal says
   every upload is refused until then.
-- **A left reservation** (`upload … was left at … by a run on … that stored
-  data no record counts`, under that line) is a stopped run's, counted for 7
-  days. Resume that upload where it ran (`cargoship resume <upload-id>`),
-  which records it and replaces the reservation. Or, once the checks the
-  refusal gives show that it is your stopped run's and didn't complete,
-  delete what it stored, and then `cargoship budget release <upload-id>`, as
-  the refusal says. See [Uploads in flight](/guides/cost/budgets#uploads-in-flight).
+- **A left reservation**, listed under that line, is a stopped run's, counted
+  for 7 days. It starts `upload … was left at …`, `upload … was completed
+  at …`, `upload …, a ghostship cycle that failed, …`, `upload …'s
+  reservation, made by a run …` (one whose run stopped renewing it), or
+  `reservation … was left at …`. What it says next names the way on, which
+  depends on how its run ended. Follow that way, as the table below says. A
+  delete always comes after the checks the message gives: that the upload is
+  your stopped run's, and that its dry run says it didn't complete. See
+  [Uploads in flight](/guides/cost/budgets#uploads-in-flight).
+
+| The message says | The way on |
+|---|---|
+| ``resuming it (`cargoship resume ID` there) records it``, or `once that run is gone, resuming the upload …` | Resume the upload where it ran, which records it and replaces the reservation. Or delete what it stored, after the checks, and then `cargoship budget release ID`, once a second dry run says nothing else is stored, as the message says. |
+| `its source is gone, so it can't be resumed`, `a check refused its version, so no resume may complete it`, or `… failed and may have stored data no record counts, … cleanup removed its resume state, so no resume can finish it` | No resume can finish it. Delete what it stored, after the checks, and then `budget release ID`, once a second dry run says nothing else is stored, as the message says. |
+| `was completed at … by …, but its cost record failed` (or `its upload was completed at …`) | The upload is complete, so don't resume or delete it. Record it with the `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --adopt --apply` the message gives, after a run without `--apply`, a dry run that says what it would record. Then the `budget release ID` it gives removes the reservation. |
+| `a ghostship cycle that failed` (or `it is a ghostship cycle's`) | The writer can't delete. While it holds the cycle's resume state (`HELD` in `fleet status`), `cargoship resume ID` on the writer, with the agent stopped, finishes it. Once the agent retires the state, check that `fleet status --json` names the upload in that writer's `unfinished_uploads`, and delete it with credentials that can, after the checks. If the message says `No resume can finish it`, only that delete is left. |
+| `reservation … was left at …`, which names no upload | Once what its run stored is deleted or counted, `budget release ID` removes it. |
 
 `cargoship budget status P` (or `--global`) shows where the project stands. See
 [Budgets & volume quotas](/guides/cost/budgets).
