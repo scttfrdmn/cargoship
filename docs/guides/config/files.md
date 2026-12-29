@@ -163,11 +163,14 @@ CargoShip runs elevated; its ACL isn't checked. A file that fails is skipped wit
 and says why, and the search goes on. A shared project tree, or `/tmp`, can't
 set your settings that way. Before you make a skipped file readable with the
 `chmod` its warning names, or move its settings to `~/.cargoship.yaml`, check
-its AWS profile and region, `storage.kms_key_id`, `security.*`,
+its AWS profile and region, `storage.default_storage_class`,
+`storage.kms_key_id`, `storage.sse_encryption`, `security.*`,
 `magika.binary_path` and `cost_control.*` settings: anyone who could write to
 it may have changed them. The warning says to check those, in those words,
 before what it says to run; before v0.56.0 it gave only the `chmod`
-([#2898](https://github.com/scttfrdmn/cargoship/issues/2898)).
+([#2898](https://github.com/scttfrdmn/cargoship/issues/2898)), and v0.56.0's
+left out the storage class and `storage.sse_encryption`
+([#3020](https://github.com/scttfrdmn/cargoship/issues/3020)).
 `config --validate` shows the skip only in that warning, on stderr: v0.55.0's
 report still says the configuration is valid, exit `0`, for the file it reads
 in its place, or for none. A file that passes but can't be read, such as one
