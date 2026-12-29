@@ -411,3 +411,29 @@ func TestUnreadablePartialsRefusal_NamesARemovalThatWorks(t *testing.T) {
 	assert.Contains(t, rest, "`cargoship delete s3://b/p/uploads/c3 --allow-relocated` removes only the objects under "+
 		"its own uploads/c3/.", "one that records another prefix is deleted")
 }
+
+// TestRootedRootsNotes_AreWrittenTerminalSafe pins the #2988 review, round 5,
+// nit: the Rooted roots: notes wrote the bucket, the prefix and S3's error,
+// which may quote a key, as they were, so a prefix with an escape sequence in
+// it, as a user may type one, reached the terminal as one. Each note is
+// written as cleanedLeft.printBy writes its lines (terminalSafe).
+func TestRootedRootsNotes_AreWrittenTerminalSafe(t *testing.T) {
+	ctx := context.Background()
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied \x1b[2J"}
+	const prefix, id = "p\x1b]0;owned\a", "20261229-0123456789abcdef"
+	var w bytes.Buffer
+	probe, err := probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", prefix, id, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, probe.judge(&w, "b", prefix, id, nil))
+	probe.notLookedAt(&w, "b")
+	rr := &manifest.RootedReadRefusedError{NotFound: errors.New("not found"), Bucket: "b", Prefix: prefix, UploadID: id,
+		Err: denied}
+	unseen, err := probeUnseenRootedManifest(ctx, &fakeLister{err: denied}, "b", prefix, id, rr)
+	require.NoError(t, err)
+	require.NoError(t, unseen.judge(&w, "b", prefix, id, ""))
+	out := w.String()
+	assert.GreaterOrEqual(t, strings.Count(out, "Rooted roots:"), 3, "the notes, beside the result, and the unseen's:\n%s", out)
+	assert.Equal(t, strings.Count(out, "Rooted roots:"), strings.Count(out, "\n"), "a line each:\n%s", out)
+	assert.NotContains(t, out, "\x1b", "an escape sequence reached the terminal")
+	assert.NotContains(t, out, "\a")
+}

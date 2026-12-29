@@ -34,13 +34,20 @@ func NewUploadID(now time.Time) (string, error) {
 // MayPredateV051UploadID reports whether a release before v0.51.0 may have
 // made upload ID id: whether id isn't shaped as NewUploadID makes one, a UTC
 // date, a "-", and 16 lowercase hex digits. Every release before v0.51.0 made
-// one with 8 (#1436), and a resume keeps the ID its upload was made with, so
-// an upload whose ID has the shape was begun by a release since (#2988
+// one with 8 (#1436), and a resume keeps the ID its upload was made with (#2988
 // review, round 4). Only a release before v0.51.0 began an upload that has
 // objects under /p/uploads/<id>/: one before v0.44.0 for s3://b//p, a
 // v0.44.0-v0.44.1 `create upload --prefix /p` or `ghostship run SRC s3://b//p`,
-// each resumed there until v0.51.1. An ID given by hand may have any shape,
-// and is taken for one an earlier release made.
+// each resumed there until v0.51.1.
+//
+// It can't tell an ID given by hand (round 5). A release before v0.51.0 began
+// an upload under the ID it was given: `create upload --resume --upload-id ID`
+// with no saved progress started a fresh upload under ID, and a library
+// caller could set Config.UploadID. An ID so given in another shape is taken
+// for one an earlier release made, but one given in this shape is taken for
+// one a release since v0.51.0 made, and so an upload begun so under /p is
+// deleted, as v0.55.0 deleted it, unless a version or its partial manifest
+// says otherwise.
 func MayPredateV051UploadID(id string) bool {
 	date, random, ok := strings.Cut(id, "-")
 	if !ok || len(date) != len("20060102") || len(random) != 2*uploadIDRandomBytes {

@@ -291,7 +291,9 @@ func TestDelete_AnObjectKeptInTheCleanedRootCountsOnTheEntry(t *testing.T) {
 	require.Equal(t, []string{kept}, e.keys(t, strings.TrimSuffix(root, "/")), "the object shaped like a chunk is kept")
 	assert.NotContains(t, out, "Not deleted:", "what it keeps is named once, as Kept")
 	assert.Equal(t, 2, strings.Count(out, "     - "+kept+"\n"), "once in each summary, the one before the prompt and the one after")
-	assert.Contains(t, out, "Kept:             1 object(s) at the keys an earlier release read or stored these objects at")
+	// #2988 review, round 5: marked, as it may be this upload's, so the
+	// advice on a left reservation stops at it.
+	assert.Contains(t, out, "\n⚠️ Kept:             1 object(s) at the keys an earlier release read or stored these objects at")
 	entries := accrualEntryOf(t, id)
 	require.Len(t, entries, 1)
 	for _, c := range entries[0].Closes {

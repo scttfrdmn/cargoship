@@ -157,7 +157,7 @@ func TestDelete_AnUploadWithNoManifestStoredForTheTrailingSlashIsRefused(t *test
 // one. It does now, and it lists each root on its own: a refused listing
 // under /x//uploads/<id>/ doesn't keep one under /x/uploads/<id>/ from being
 // aborted, nor go unnamed beside the result (#2988 review, round 4: as a
-// note, as a release since v0.51.0 made the upload's ID).
+// note, as the upload's ID has the shape each release since v0.51.0 makes).
 func TestDelete_AbortsAMultipartUploadOpenUnderTheSlashRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

@@ -368,10 +368,11 @@ of one that didn't complete; a dry run that fails can't tell, so find out why
 first, with the uploader's key or credentials. A delete refuses one written to
 in the last few minutes, as a run still storing it may be: wait, and run it
 again. Any line the dry run marks ⚠️ but its 'Will delete' line, such as
-'⚠️ Not looked at:' or '⚠️ Not listed:', means stop: something of the upload
-may be where it didn't look, or stay stored or open after the delete, or
-there is something to check first. Release only once a dry run listed
-objects of the upload, and a second
+'⚠️ Not looked at:', '⚠️ Not listed:' or '⚠️ Kept:', means stop: something of
+the upload may be where it didn't look, or stay stored or open after the
+delete, or there is something to check first. A 'Kept:' line it doesn't
+mark keeps what other uploads name, which their records count. Release only
+once a dry run listed objects of the upload, and a second
 of that same URL, after the delete, says nothing else is stored under its
 uploads/ID/. Delete says that of a wrong bucket or prefix too: if the first
 dry run already says it, the URL is wrong or the upload is stored elsewhere,

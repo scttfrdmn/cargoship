@@ -267,21 +267,27 @@ manifest, the delete is refused when a version under PREFIX/uploads/ records
 such a prefix or format, or when the upload's ID may be one a release before
 v0.51.0 made (8 hex digits after its date, where each release since makes
 16), as only such a release began an upload that stored anything there.
-Otherwise no release stored anything of the upload there: the plan notes
-where it couldn't look (Rooted roots:), and the delete goes on. Any other
-failure of that listing refuses it. An interrupted upload, or one with no
-manifest, is refused on the same terms when S3 refuses delete's read of a
-final manifest of it under /PREFIX/uploads/&lt;id&gt;/ and the listing there, as
-S3 refuses a role whose s3:GetObject covers only PREFIX/* and whose
-s3:ListBucket covers only the prefix PREFIX/; an interrupted upload's own
-partial manifest counts among the versions. A release before v0.44.0 stored
-a completed upload's manifest there, and a resume of it until v0.51.1 may
-have left objects under PREFIX/uploads/&lt;id&gt;/. Allow s3:GetObject on
+Otherwise the plan notes where it couldn't look (Rooted roots:), and the
+delete goes on, as before. The ID can't tell an upload a release before
+v0.51.0 began under an ID given by hand in the shape since (create upload
+--resume --upload-id with no saved progress started a fresh one under it):
+such an upload is deleted as before, unless a version or its partial
+manifest says otherwise. Any other failure of that listing refuses it. An
+interrupted upload, or one with no manifest, is refused on the same terms
+when S3 refuses delete's read of a final manifest of it under
+/PREFIX/uploads/&lt;id&gt;/ and the listing there, as S3 refuses a role whose
+s3:GetObject covers only PREFIX/* and whose s3:ListBucket covers only the
+prefix PREFIX/; an interrupted upload's own partial manifest counts among
+the versions. A release before v0.44.0 stored a completed upload's manifest
+there, and a resume of it until v0.51.1 may have left objects under
+PREFIX/uploads/&lt;id&gt;/. Allow s3:GetObject on
 arn:aws:s3:::BUCKET//PREFIX/uploads/* and s3:ListBucket on the prefix
 /PREFIX/uploads/&lt;id&gt;/, and run delete again; no flag overrides it
 (https://github.com/scttfrdmn/cargoship/issues/2988). Each line of the plan
 that says what the delete leaves unlisted, unlooked at, undeleted or open
-(Not listed:, Not looked at:, Not deleted:, Not aborted:) is marked ⚠️.
+(Not listed:, Not looked at:, Not deleted:, Not aborted:) is marked ⚠️, as
+is each Kept: line of what may be the upload's; a Kept: line of what other
+uploads name isn't.
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none

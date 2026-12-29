@@ -345,9 +345,9 @@ func TestDelete_AModernUploadUnderARoleScopedToItsPrefixDeletesAsBefore(t *testi
 				} else {
 					assert.Contains(t, out, "   Rooted roots:     s3://"+e.bucket+"//x/uploads/"+id+"/, where a release "+
 						"before v0.52.0 stored an upload to s3://"+e.bucket+"//x")
-					assert.Contains(t, out, "a release since v0.51.0 made the upload's ID, and none stores anything of an "+
-						"upload there; nor does a manifest under s3://"+e.bucket+"/x record the prefix \"/x\" or a format a "+
-						"release before v0.51.0 wrote")
+					assert.Contains(t, out, "its ID has the shape each release since v0.51.0 makes (16 hex digits after its "+
+						"date), and none stores anything of an upload there; nor does a manifest under s3://"+e.bucket+"/x "+
+						"record the prefix \"/x\" or a format a release before v0.51.0 wrote")
 				}
 
 				out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")

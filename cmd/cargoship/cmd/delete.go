@@ -325,21 +325,27 @@ manifest, the delete is refused when a version under PREFIX/uploads/ records
 such a prefix or format, or when the upload's ID may be one a release before
 v0.51.0 made (8 hex digits after its date, where each release since makes
 16), as only such a release began an upload that stored anything there.
-Otherwise no release stored anything of the upload there: the plan notes
-where it couldn't look (Rooted roots:), and the delete goes on. Any other
-failure of that listing refuses it. An interrupted upload, or one with no
-manifest, is refused on the same terms when S3 refuses delete's read of a
-final manifest of it under /PREFIX/uploads/<id>/ and the listing there, as
-S3 refuses a role whose s3:GetObject covers only PREFIX/* and whose
-s3:ListBucket covers only the prefix PREFIX/; an interrupted upload's own
-partial manifest counts among the versions. A release before v0.44.0 stored
-a completed upload's manifest there, and a resume of it until v0.51.1 may
-have left objects under PREFIX/uploads/<id>/. Allow s3:GetObject on
+Otherwise the plan notes where it couldn't look (Rooted roots:), and the
+delete goes on, as before. The ID can't tell an upload a release before
+v0.51.0 began under an ID given by hand in the shape since (create upload
+--resume --upload-id with no saved progress started a fresh one under it):
+such an upload is deleted as before, unless a version or its partial
+manifest says otherwise. Any other failure of that listing refuses it. An
+interrupted upload, or one with no manifest, is refused on the same terms
+when S3 refuses delete's read of a final manifest of it under
+/PREFIX/uploads/<id>/ and the listing there, as S3 refuses a role whose
+s3:GetObject covers only PREFIX/* and whose s3:ListBucket covers only the
+prefix PREFIX/; an interrupted upload's own partial manifest counts among
+the versions. A release before v0.44.0 stored a completed upload's manifest
+there, and a resume of it until v0.51.1 may have left objects under
+PREFIX/uploads/<id>/. Allow s3:GetObject on
 arn:aws:s3:::BUCKET//PREFIX/uploads/* and s3:ListBucket on the prefix
 /PREFIX/uploads/<id>/, and run delete again; no flag overrides it
 (https://github.com/scttfrdmn/cargoship/issues/2988). Each line of the plan
 that says what the delete leaves unlisted, unlooked at, undeleted or open
-(Not listed:, Not looked at:, Not deleted:, Not aborted:) is marked ⚠️.
+(Not listed:, Not looked at:, Not deleted:, Not aborted:) is marked ⚠️, as
+is each Kept: line of what may be the upload's; a Kept: line of what other
+uploads name isn't.
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
@@ -1704,7 +1710,9 @@ func deletablePriors(ctx context.Context, stored *manifest.StoredUploads, keys [
 // version between (merged, manifest.ObjectKeys.CompactedRootFile, #2689), and
 // why it keeps them, and returns the rest of kept. #2689 review round 4: they
 // were said as objects another upload, such as a copy at the bucket root,
-// may store at those keys.
+// may store at those keys. #2988 review, round 5: its line is marked ⚠️, as
+// each may be the upload's own, kept and billed when it is gone, and the
+// advice on a left reservation stops at a marked line.
 func printKeptMergedFiles(w io.Writer, bucket, prefix string, kept []string, merged func(string) bool) (rest []string) {
 	var files, ids []string
 	tree := manifest.UploadsPrefix(manifest.CleanedPrefix(prefix))
@@ -1726,7 +1734,7 @@ func printKeptMergedFiles(w io.Writer, bucket, prefix string, kept []string, mer
 		if len(ids) > 0 {
 			of = fmt.Sprintf(" of %s %s", plural(len(ids), "upload", "uploads"), strings.Join(ids, ", "))
 		}
-		_, _ = fmt.Fprintf(w, "   Kept:             %d %s%s, which a prune before v0.52.0 merged into a version it "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d %s%s, which a prune before v0.52.0 merged into a version it "+
 			"compacted, where a direct upload before v0.52.0 stored them, under the prefix with its // or . or .. "+
 			"collapsed; not deleted, since a manifest under the prefix as typed can name them too, so each may be "+
 			"another dataset's\n", n, plural(n, "file", "files"), of)
@@ -1737,11 +1745,12 @@ func printKeptMergedFiles(w io.Writer, bucket, prefix string, kept []string, mer
 
 // printKeptPriors says which objects at an earlier release's keys (#1637,
 // #2088 review H1) delete or prune keeps, because they may be another upload's.
+// #2988 review, round 5: its line is marked ⚠️, as they may be this one's.
 func printKeptPriors(w io.Writer, kept []string) {
 	if len(kept) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) at the keys an earlier release read or stored these objects at; "+
+	_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d object(s) at the keys an earlier release read or stored these objects at; "+
 		"not deleted, they may be another upload's (one stored at those keys, such as a copy at the bucket root)\n", len(kept))
 	for i, k := range kept {
 		if i == 10 {
@@ -1758,7 +1767,9 @@ func printKeptPriors(w io.Writer, kept []string) {
 // and which of kept, the objects at an earlier release's keys it keeps, are,
 // and why it keeps them; then the rest of kept, as printKeptPriors does. with
 // is what the copies go with ("it", the upload, or "them", the pruned
-// versions), and whose the upload whose root a nested one is below.
+// versions), and whose the upload whose root a nested one is below. #2988
+// review, round 5: each Kept: line is marked ⚠️, as each copy may be one of
+// the upload's.
 func printCleanedCopies(w io.Writer, bucket string, copies map[string]bool, deleting, kept []string, with, whose string) {
 	var deleted, nested, held, rest []string
 	for _, k := range deleting {
@@ -1793,7 +1804,7 @@ func printCleanedCopies(w io.Writer, bucket string, copies map[string]bool, dele
 		list(deleted)
 	}
 	if n := len(nested); n > 0 {
-		_, _ = fmt.Fprintf(w, "   Kept:             %d %s of the files there, each in an upload root below %s, so it may be "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d %s of the files there, each in an upload root below %s, so it may be "+
 			"another upload's: one stored at a prefix inside the files/ folder, with its manifest under another spelling of "+
 			"that prefix, which S3 keys apart. Or it is a copy of a file of %s, from under a source directory named "+
 			"uploads/, as in wp-content/uploads/2024/05/: if no upload is stored at that prefix, you can delete it\n",
@@ -1801,7 +1812,7 @@ func printCleanedCopies(w io.Writer, bucket string, copies map[string]bool, dele
 		list(nested)
 	}
 	if n := len(held); n > 0 {
-		_, _ = fmt.Fprintf(w, "   Kept:             %d %s of the files there; not deleted, since an upload's manifest is stored in an "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d %s of the files there; not deleted, since an upload's manifest is stored in an "+
 			"upload root each is in, so it may be that upload's\n", n, plural(n, "copy", "copies"))
 		list(held)
 	}
@@ -1957,7 +1968,9 @@ func existingObjectsIn(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 }
 
 // printKept says which objects under upload uploadID's own prefix delete
-// keeps because another upload names them (#1432), and which uploads do.
+// keeps because another upload names them (#1432), and which uploads do. Its
+// line isn't marked ⚠️ (#2988 review, round 5): they are those uploads', and
+// their records count them.
 func printKept(uploadID string, kept, by []string) {
 	if len(kept) == 0 {
 		return
@@ -4525,7 +4538,8 @@ func printKeptOpen(w io.Writer, bucket string, roots []string, kept []types.Mult
 // copies, which it names, and those at other prior keys. One in an upload
 // root below the upload's own there, or of own (uploadOwnObjectKeys), was
 // said to be at an earlier release's key, "such as a copy at the bucket
-// root".
+// root". #2988 review, round 5: each line is marked ⚠️, as each may be the
+// upload's own.
 func printKeptUnderCleanedRoots(w io.Writer, bucket string, roots, kept []string, own, copies map[string]bool) (rest []string) {
 	var nested, shaped, held []string
 	for _, k := range kept {
@@ -4552,7 +4566,7 @@ func printKeptUnderCleanedRoots(w io.Writer, bucket string, roots, kept []string
 		return strings.Join(urls, " and ")
 	}
 	if n := len(nested); n > 0 {
-		_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) under %s, each in an upload root below this upload's there, "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d object(s) under %s, each in an upload root below this upload's there, "+
 			"so it may be another upload's: one stored at a prefix inside the files/ folder, with its manifest under another "+
 			"spelling of that prefix, which S3 keys apart. Or it is a file of this upload's, from under a source directory "+
 			"named uploads/, as in wp-content/uploads/2024/05/: if no upload is stored at that prefix, you can delete it\n",
@@ -4560,13 +4574,13 @@ func printKeptUnderCleanedRoots(w io.Writer, bucket string, roots, kept []string
 		listObjectURLs(w, bucket, nested)
 	}
 	if n := len(shaped); n > 0 {
-		_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) under %s at keys shaped like an upload's chunk or manifest; "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d object(s) under %s at keys shaped like an upload's chunk or manifest; "+
 			"not deleted, since each may be the object of an upload stored there that has not saved its manifest yet\n",
 			n, at(shaped))
 		listObjectURLs(w, bucket, shaped)
 	}
 	if n := len(held); n > 0 {
-		_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) under %s; not deleted, since an upload's manifest is stored "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d object(s) under %s; not deleted, since an upload's manifest is stored "+
 			"in an upload root each is in, so it may be that upload's\n", n, at(held))
 		listObjectURLs(w, bucket, held)
 	}

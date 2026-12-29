@@ -277,7 +277,7 @@ func TestDelete_AnUploadWithNoManifestWhoseRootedMultipartListingFails(t *testin
 				assert.Contains(t, out, "Deletion complete!")
 				assert.Empty(t, e.keys(t, "x/uploads/"+id))
 				assert.Contains(t, out, tc.wantNote+e.bucket+"//x/uploads/"+id+"/", "it says what it couldn't look at")
-				assert.Contains(t, out, "a release since v0.51.0 made the upload's ID")
+				assert.Contains(t, out, "its ID has the shape each release since v0.51.0 makes")
 				for _, line := range strings.Split(out, "\n") {
 					if strings.Contains(line, "⚠️") {
 						assert.Contains(t, line, "Will delete", "a note, not a warning, so the budget release advice "+
@@ -285,7 +285,8 @@ func TestDelete_AnUploadWithNoManifestWhoseRootedMultipartListingFails(t *testin
 					}
 				}
 				if tc.denyUploads {
-					assert.Contains(t, out, "None of upload "+id+" is open there but one opened by hand")
+					assert.Contains(t, out, "None of upload "+id+" is open there, unless one was opened by hand, or the "+
+						"upload's ID was given by hand to a release before v0.51.0")
 					assert.Len(t, e.openMultipartKeys(t, "/x/uploads/"+id), 1, "the one opened there by hand stays open")
 				} else {
 					assert.Empty(t, e.openMultipartKeys(t, "/x/uploads/"+id), "the multipart uploads there were listed, "+

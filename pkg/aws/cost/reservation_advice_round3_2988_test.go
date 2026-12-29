@@ -20,8 +20,9 @@ import (
 // of the URL that listed objects of the upload, and a second of that same
 // URL that says nothing else is stored.
 const releasedAfterAListingDryRun = "If it prints any line marked ⚠️ but its `Will delete` line, such as `⚠️ Not " +
-	"looked at:` or `⚠️ Not listed:`, stop, and don't delete: something of the upload may be where it didn't look, or " +
-	"stay stored or open after the delete, or there is something to check first, and the line says what. " +
+	"looked at:`, `⚠️ Not listed:` or `⚠️ Kept:`, stop, and don't delete: something of the upload may be where it didn't " +
+	"look, or stay stored or open after the delete, or there is something to check first, and the line says what. A " +
+	"`Kept:` line it doesn't mark keeps what other uploads name, which their records count. " +
 	"Release the reservation only once a dry run of that URL listed objects of the upload, and then, after the delete, a " +
 	"second dry run of that same URL says `nothing else is stored under its uploads/up-1/; check the upload ID and the " +
 	"prefix`: then `cargoship budget release up-1` removes the reservation. If the first dry run already says nothing is " +

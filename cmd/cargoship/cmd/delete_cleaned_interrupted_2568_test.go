@@ -212,13 +212,13 @@ func TestPrintKeptUnderCleanedRoots(t *testing.T) {
 		map[string]bool{nested: true, shaped: true}, map[string]bool{copied: false})
 	assert.Equal(t, []string{copied, other}, rest)
 	out := b.String()
-	assert.Contains(t, out, "   Kept:             1 object(s) under s3://b/x/y/uploads/V/, each in an upload root below this "+
+	assert.Contains(t, out, "⚠️ Kept:             1 object(s) under s3://b/x/y/uploads/V/, each in an upload root below this "+
 		"upload's there, so it may be another upload's: one stored at a prefix inside the files/ folder")
 	assert.Contains(t, out, "     - s3://b/"+nested+"\n")
-	assert.Contains(t, out, "   Kept:             1 object(s) under s3://b/x/y/uploads/V/ at keys shaped like an upload's "+
+	assert.Contains(t, out, "⚠️ Kept:             1 object(s) under s3://b/x/y/uploads/V/ at keys shaped like an upload's "+
 		"chunk or manifest; not deleted, since each may be the object of an upload stored there that has not saved its "+
 		"manifest yet\n     - s3://b/"+shaped+"\n")
-	assert.Contains(t, out, "   Kept:             1 object(s) under s3://b/x/y/uploads/V/; not deleted, since an upload's "+
+	assert.Contains(t, out, "⚠️ Kept:             1 object(s) under s3://b/x/y/uploads/V/; not deleted, since an upload's "+
 		"manifest is stored in an upload root each is in, so it may be that upload's\n     - s3://b/"+held+"\n")
 	assert.NotContains(t, out, copied)
 	assert.NotContains(t, out, "such as a copy at the bucket root")
