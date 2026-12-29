@@ -44,17 +44,31 @@ func unrecorded(n int) string {
 		"isn't recorded; `cargoship budget reconcile w --location s3://b/writers/w --adopt --apply` records it", n)
 }
 
-// testClock is a clock a test moves, for an agentBudget's (agentBudget.now).
-type testClock struct{ t time.Time }
+// testClock is the clocks a test moves, for an agentBudget's
+// (agentBudget.now): t on the wall clock, and mono on the monotonic one.
+type testClock struct {
+	t    time.Time
+	mono time.Duration
+}
 
-// now is the clock's time.
-func (c *testClock) now() time.Time { return c.t }
+// now is the clocks' reading.
+func (c *testClock) now() clockReading { return clockReading{wall: c.t, mono: c.mono} }
 
-// cycle moves the clock on by d, and begins b's next cycle then.
+// cycle moves both clocks on by d, and begins b's next cycle then.
 func (c *testClock) cycle(b *agentBudget, d time.Duration) {
-	c.t = c.t.Add(d)
+	c.moveTo(c.t.Add(d))
 	b.beginCycle()
 }
+
+// moveTo moves both clocks on, to at on the wall clock.
+func (c *testClock) moveTo(at time.Time) {
+	c.mono += at.Sub(c.t)
+	c.t = at
+}
+
+// step moves the wall clock alone by d: as NTP steps it, or as a host's
+// sleep, which stops the monotonic clock, moves it on.
+func (c *testClock) step(d time.Duration) { c.t = c.t.Add(d) }
 
 // useTestClock gives b a testClock, at a whole second.
 func useTestClock(b *agentBudget) *testClock {
@@ -488,7 +502,7 @@ func TestAgentBudget_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T) 
 				nLoaded int
 			)
 			for c, at := range starts {
-				clock.t = first.Add(at)
+				clock.moveTo(first.Add(at))
 				b.beginCycle()
 				due := !clock.t.Before(retry)
 				before := loads
@@ -600,15 +614,16 @@ func TestAgentBudget_AGatedAgentLoadsAgainEachCycle(t *testing.T) {
 	}
 }
 
-// TestAgentBudget_AClockThatStepsBackDoesntStretchTheWait pins the #2986
-// review, round 6, 1, under --ignore-budget. The time a load again waits
-// for was rounded to the second by Truncate, which drops the monotonic
-// reading, so the wait was a comparison of wall clocks: a clock that
-// steps back, as NTP steps a box that booted a day fast, held each cycle,
-// unrecorded, for that day. The time compared keeps the monotonic reading,
-// which no step moves, and a cycle that starts before the failed load's,
-// as only a clock with no monotonic reading can, ends the wait.
-func TestAgentBudget_AClockThatStepsBackDoesntStretchTheWait(t *testing.T) {
+// TestAgentBudget_TheWaitEndsOnEitherClock pins the #2986 review, rounds 6
+// and 7, under --ignore-budget. The wait for a load again ends at the time
+// the error names on either the wall clock or the monotonic one, whichever
+// comes first. Round 5 compared wall clocks alone, so a clock that stepped
+// back, as NTP steps a box that booted a day fast, held each cycle,
+// unrecorded, for that day. Round 6 compared monotonic readings alone, so
+// a host that slept, which stops the monotonic clock, or a wall clock that
+// stepped forward, let the time named pass with no load. A cycle that
+// starts before the failed load's on the wall clock ends the wait.
+func TestAgentBudget_TheWaitEndsOnEitherClock(t *testing.T) {
 	shortBound(t, time.Second)
 	p := syncRunParams{bucket: "b", prefix: "writers/w", projectID: "w", ignoreBudget: true}
 	cycle := func(t *testing.T, b *agentBudget) string {
@@ -619,42 +634,65 @@ func TestAgentBudget_AClockThatStepsBackDoesntStretchTheWait(t *testing.T) {
 		assert.Nil(t, mgr)
 		return log.String()
 	}
-	t.Run("the wall clock steps back a day", func(t *testing.T) {
+	failing := func(t *testing.T) (*agentBudget, *testClock, *int) {
+		t.Helper()
 		b, _ := expiredBudget(t, context.Background())
 		clock := useTestClock(b)
-		var loads int
+		loads := new(int)
 		b.load = func(context.Context, io.Writer, bool) (*cost.Manager, error) {
-			loads++
+			*loads++
 			return nil, errors.New("cargoship-test: refused")
 		}
 		clock.cycle(b, 0)
-		cycle(t, b) // fails: the next a minute on
-		require.Equal(t, 1, loads)
-		clock.cycle(b, -24*time.Hour+30*time.Second) // NTP steps the clock back a day
+		said := cycle(t, b) // fails: the next a minute on
+		require.Equal(t, 1, *loads)
+		require.Equal(t, clock.t.Add(reloadBackoffBase), reportedRetry(t, said))
+		return b, clock, loads
+	}
+	t.Run("the wall clock steps back a day", func(t *testing.T) {
+		b, clock, loads := failing(t)
+		clock.step(-24 * time.Hour) // NTP steps the clock back a day
+		clock.cycle(b, 30*time.Second)
 		said := cycle(t, b)
-		assert.Equal(t, 2, loads, "the first cycle after the step loads again, not one a day on")
+		assert.Equal(t, 2, *loads, "the first cycle after the step loads again, not one a day on")
 		assert.Contains(t, said, "(2 failed in a row;", said)
 		assert.Equal(t, clock.t.Add(2*reloadBackoffBase), reportedRetry(t, said), "the wait from the cycle that loaded")
 		clock.cycle(b, reloadBackoffBase)
 		cycle(t, b)
-		assert.Equal(t, 2, loads, "which it waits")
+		assert.Equal(t, 2, *loads, "which it waits")
 		clock.cycle(b, reloadBackoffBase)
 		cycle(t, b)
-		assert.Equal(t, 3, loads, "and ends")
+		assert.Equal(t, 3, *loads, "and ends")
 	})
-	t.Run("the time compared keeps the monotonic reading", func(t *testing.T) {
-		b, _ := expiredBudget(t, context.Background()) // time.Now's clock
-		b.load = func(context.Context, io.Writer, bool) (*cost.Manager, error) {
-			return nil, errors.New("cargoship-test: refused")
-		}
-		b.beginCycle()
-		said := cycle(t, b)
-		assert.Contains(t, b.retryAt.String(), " m=", "no step of the wall clock moves when the next load is made")
-		assert.True(t, b.retryAt.Equal(reportedRetry(t, said)), "the time given, %v, is the one compared, %v",
-			reportedRetry(t, said), b.retryAt)
-		wait := b.retryAt.Sub(b.started)
-		assert.True(t, wait >= reloadBackoffBase && wait < reloadBackoffBase+time.Second,
-			"a minute, to the second the error names: %v", wait)
+	t.Run("the wall clock steps back less than the wait", func(t *testing.T) {
+		b, clock, loads := failing(t)
+		clock.cycle(b, 40*time.Second)
+		clock.step(-30 * time.Second)
+		cycle(t, b)
+		assert.Equal(t, 1, *loads, "+40s on the monotonic clock, +10s on the wall: it waits")
+		clock.cycle(b, 20*time.Second)
+		cycle(t, b)
+		assert.Equal(t, 2, *loads, "+1m on the monotonic clock, though +30s on the wall: the wait ends")
+	})
+	t.Run("the host sleeps past the time named", func(t *testing.T) {
+		b, clock, loads := failing(t)
+		clock.cycle(b, 20*time.Second)
+		cycle(t, b)
+		assert.Equal(t, 1, *loads, "+20s: it waits")
+		clock.step(8 * time.Hour) // the host sleeps, which stops the monotonic clock, or the wall clock steps on
+		clock.cycle(b, 10*time.Second)
+		cycle(t, b)
+		assert.Equal(t, 2, *loads, "+8h30s on the wall clock, though +30s on the monotonic one: the time named "+
+			"passed, and the wait ends")
+	})
+	t.Run("time.Now's readings", func(t *testing.T) {
+		now := newAgentBudget(context.Background()).now
+		first := now()
+		time.Sleep(10 * time.Millisecond)
+		second := now()
+		assert.NotContains(t, second.wall.String(), "m=", "the wall reading is compared as the wall clock's")
+		assert.GreaterOrEqual(t, second.mono-first.mono, 10*time.Millisecond, "the monotonic one rises")
+		assert.Less(t, first.mono, time.Second, "from when the agent began")
 	})
 }
 
