@@ -20,7 +20,9 @@ kms:GenerateDataKey plus kms:Decrypt only through S3 (SSE-KMS multipart uploads 
 it). A compromised writer can neither read back, decrypt, nor delete any data; it
 can read its own manifests, so it diffs against what S3 holds and sees when the
 version it builds on was deleted. --kms-key-arn also sets the config's
-s3_config.kms_key_id, so the agent stores data and manifests SSE-KMS under that key.
+s3_config.kms_key_id, so the agent stores data and manifests SSE-KMS under that key,
+and the policy denies a PutObject under any other KMS key, the AWS managed key aws/s3
+included; one under SSE-S3 isn't denied.
 
 The policy's ARNs are in the AWS partition of the --kms-key-arn, else of --region
 (arn:aws-cn:s3:::... for cn-north-1, arn:aws-us-gov:s3:::... for us-gov-west-1), else

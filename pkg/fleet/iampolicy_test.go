@@ -37,8 +37,9 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if doc.Version != "2012-10-17" {
 			t.Errorf("Version=%q, want 2012-10-17", doc.Version)
 		}
-		if len(doc.Statement) != 3 {
-			t.Fatalf("want 3 statements (objects, list, kms), got %d", len(doc.Statement))
+		// #2884: and the deny of a PutObject under another KMS key.
+		if len(doc.Statement) != 4 {
+			t.Fatalf("want 4 statements (objects, list, kms, the SSE key pin), got %d", len(doc.Statement))
 		}
 		obj := doc.Statement[0]
 		if obj.Effect != "Allow" || obj.Resource != "arn:aws:s3:::my-bucket/backups/writers/lab-nas-1/*" {

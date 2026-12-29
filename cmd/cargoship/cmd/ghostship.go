@@ -91,7 +91,9 @@ still stored. To give an existing writer this policy, put it in place of the one
 attached to its IAM identity (for a minted writer, a new default version of
 the managed policy 'ghostship init --mint' created). With --kms-key-arn it
 also grants kms:GenerateDataKey and kms:Decrypt on that one key (AWS requires both to
-multipart-upload SSE-KMS objects).
+multipart-upload SSE-KMS objects), and denies a PutObject that stores its object
+under any other KMS key, the AWS managed key aws/s3 included, which needs no
+grant. A PutObject under SSE-S3 isn't denied.
 
 The policy's ARNs are in the AWS partition of the --kms-key-arn, else of --region
 (arn:aws-cn:s3:::... for cn-north-1, arn:aws-us-gov:s3:::... for us-gov-west-1), else
