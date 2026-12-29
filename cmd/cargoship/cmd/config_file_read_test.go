@@ -299,7 +299,7 @@ func TestConfigValidate_ListsUnreadKeys(t *testing.T) {
 // TestConfigFile_UnreadKeysWarn: a run with a config that sets unread keys says
 // so on stderr, once.
 func TestConfigFile_UnreadKeysWarn(t *testing.T) {
-	configHome(t, "aws:\n  region: eu-west-1\nupload:\n  chunk_size: 32MB\n  max_concurrency: 4\ncost_control:\n  budgets: []\n")
+	configHome(t, "aws:\n  region: eu-west-1\nupload:\n  chunk_size: 32MB\n  max_concurrency: 4\ncost_control:\n  max_budget: 100\n")
 	stderr := captureStderr(t, func() { _, _ = runWithConfig(t, "info", configUploadID) })
 	assert.Equal(t, 1, strings.Count(stderr, "upload.chunk_size"), "stderr:\n%s", stderr)
 	assert.Contains(t, stderr, "upload.max_concurrency")

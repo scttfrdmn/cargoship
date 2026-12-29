@@ -482,6 +482,7 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			used[n] = true
 		}
 	}
+	var unknown []string // #3048: keys of cost_control and security that aren't theirs
 	for key := range leaves {
 		switch {
 		case lv.via[key] == 0 && used[leaves[key]] && !isReadKey(key) && !pricing.read[key] && !securityPolicyKey(key):
@@ -492,9 +493,19 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 		case isReadKey(key):
 		case key == costControlSection || strings.HasPrefix(key, costControlSection+"."):
 			s.CostControl = append(s.CostControl, key)
+			if k := unknownSafeguardKey(key); k != "" {
+				unknown = append(unknown, k)
+			}
 		default:
 			s.Unread = append(s.Unread, key)
+			if k := unknownSafeguardKey(key); k != "" {
+				unknown = append(unknown, k)
+			}
 		}
+	}
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		return s, fmt.Errorf("%s: %w", path, unknownSafeguardKeyError(lv, slices.Compact(unknown)))
 	}
 	s.OldDefaultStorageClasses = isOldDefaultStorageClasses(leaves[allowedStorageClassesKey])
 	for _, key := range securityPolicyKeys {
@@ -637,6 +648,9 @@ type leaves struct {
 	// reached through, the nearest the top, or 0. The value's own line is the
 	// anchor's.
 	via map[string]int
+	// keys are the key nodes of the leaves and the maps: where each key is
+	// written, for a refusal of the key itself (#3048).
+	keys map[string]*yaml.Node
 }
 
 // where names the line of key's value n for a refusal: the anchor's line
@@ -651,7 +665,8 @@ func (l leaves) where(key string, n *yaml.Node) string {
 // leafKeys returns the leaf keys of mapping m (#1644), read with r.
 func leafKeys(r *yamlkeys.Reader, m *yaml.Node) (leaves, error) {
 	f := flattener{
-		leaves: leaves{nodes: map[string]*yaml.Node{}, maps: map[string]*yaml.Node{}, via: map[string]int{}},
+		leaves: leaves{nodes: map[string]*yaml.Node{}, maps: map[string]*yaml.Node{}, via: map[string]int{},
+			keys: map[string]*yaml.Node{}},
 		inside: map[*yaml.Node]bool{},
 		r:      r,
 	}
@@ -704,6 +719,7 @@ func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entr
 		case e.Value.Kind == yaml.AliasNode:
 			at = e.Value.Line
 		}
+		f.keys[key] = e.Key
 		if val.Kind == yaml.MappingNode && depth < yamlkeys.MaxDepth {
 			if f.inside[val] {
 				return fmt.Errorf("%s: the alias at line %d names a mapping it's inside (a recursive alias)", key, e.Value.Line)

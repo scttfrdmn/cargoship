@@ -97,6 +97,21 @@ would never be enforced. The old discount keys under
 `reserved_instance_discounts`, `savings_plans_discounts`, `enterprise_discount`)
 were never read either, and each run names them with what replaces them.
 
+Any other key directly under `cost_control` or `security` stops every command
+with exit `2`, naming the key and its line, as a file that can't be parsed does;
+`config --validate` reports it with exit `2` too. These two sections turn on
+safeguards, so a misspelled `require_encryption` would leave the writers running
+without a KMS key, and a misspelled `budget_store_location` or
+`require_live_pricing` would leave the budget gate enforcing from another store,
+or on CargoShip's built-in prices. Before v0.57.0 such a key was only named on
+stderr ([#3048](https://github.com/scttfrdmn/cargoship/issues/3048)). The keys
+above, the other keys of `cargoship-cost`'s `cost_control` (`auto_optimize`,
+`require_approval_over`, `reporting`, `active_budget_period_index`) and the
+budget keys older releases' docs showed (`enabled`, `max_budget`,
+`max_volume_gb`, `volume_alert_threshold`, `period_type`, `period_start`,
+`period_end`, `grant_name`, `enable_rollover`) are named on stderr, not refused
+for that. A key nothing reads in another section is named on stderr.
+
 YAML anchors, aliases (`*name`) and `<<` merge keys work for every key above, as
 in any YAML reader: `security: *common` reads the keys `common` sets. Before
 v0.52.0 a key reached through either was silently not read
@@ -196,7 +211,9 @@ sets any of them is refused, exit `2`, by six commands: `upload`, `sync`,
 remove them from the file. `require_encryption` is enforced and can stay. A
 key set to a value that restricts nothing (no value, an empty list, or a
 `max_file_size` of `0`) isn't refused: every command warns that nothing
-enforces it and that it can be removed.
+enforces it and that it can be removed. A key of `security` this table doesn't
+list stops every command with exit `2`, naming it and its line, since
+v0.57.0: see [Which keys are read](#which-keys-are-read).
 
 Before v0.46.0, `config --edit` wrote an example configuration into a new file,
 and `config --generate` printed it with the advice to save it as
@@ -339,7 +356,8 @@ can't be parsed, a value a read key can't take (a boolean that isn't one, a
 `magika.timeout` that isn't a duration above zero, a bad contract price), a
 `storage.default_storage_class` S3 doesn't have (read as the writers read it, in
 any case and with `-` for `_`), a relative `cost_control.upload_history_location`
-or `budget_store_location`, and the keys the writers refuse (a budget, a
+or `budget_store_location`, a key under `cost_control` or `security` CargoShip
+doesn't know, and the keys the writers refuse (a budget, a
 [`security` policy](#security) nothing enforces). Before v0.55.0 it decoded the
 file its own way: it passed a `magika.timeout` of `0s`, which every command
 refuses, and failed with exit `1`, before its report, on a
