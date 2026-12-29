@@ -10,6 +10,7 @@ import (
 	"runtime/pprof"
 	runtimetrace "runtime/trace"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -218,15 +219,31 @@ func runProfileCollect(o *profileCollectOptions) error {
 	return nil
 }
 
-// writeProfile creates filename and writes a profile into it with write,
-// then closes it. On any error, a failed close included, it removes the
-// file, so a profile that failed leaves no empty or partial file to be
-// taken for one (#3024).
-func writeProfile(filename string, write func(w io.Writer) error) (err error) {
-	f, err := os.Create(filename)
+// writeProfile creates filename, for its owner alone, and writes a profile
+// into it with write, then closes it. On any error, a failed write or close
+// included, it removes the file, so a profile that failed leaves no empty or
+// partial file to be taken for one (#3024).
+//
+// #3024 review: the file is 0600. A profile holds what the process held (a
+// heap profile, its allocations' stacks; a trace, its goroutines), and
+// os.Create made it 0666 less the umask, 0644 under the usual 022.
+func writeProfile(filename string, write func(w io.Writer) error) error {
+	f, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
+	return finishProfile(filename, f, write)
+}
+
+// finishProfile writes a profile into f, the file filename it created, with
+// write, then closes f; on any error it removes filename.
+//
+// #3024 review: write goes through a firstErrWriter, and its first write
+// error fails the profile. pprof.StopCPUProfile and trace.Stop return
+// nothing, and the runtime drops the errors of the writes they make, so a
+// CPU profile or trace cut short by a full disk was kept, and the command
+// exited 0. Each returns once its last write is made.
+func finishProfile(filename string, f io.WriteCloser, write func(w io.Writer) error) (err error) {
 	defer func() {
 		if cerr := f.Close(); err == nil && cerr != nil {
 			err = fmt.Errorf("close %s: %w", filename, cerr)
@@ -235,7 +252,69 @@ func writeProfile(filename string, write func(w io.Writer) error) (err error) {
 			_ = os.Remove(filename)
 		}
 	}()
-	return write(f)
+	w := &firstErrWriter{w: f}
+	if err := write(w); err != nil {
+		return err
+	}
+	if err := w.Err(); err != nil {
+		return fmt.Errorf("write %s: %w", filename, err)
+	}
+	return nil
+}
+
+// firstErrWriter is a writer that keeps the first error a write to w
+// returns, and once it has one, writes nothing more and returns it. It is
+// safe to use from several goroutines, as the runtime's profile writers do.
+type firstErrWriter struct {
+	mu  sync.Mutex
+	w   io.Writer
+	err error
+}
+
+// Write writes p to w, unless an earlier write failed.
+func (e *firstErrWriter) Write(p []byte) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.err != nil {
+		return 0, e.err
+	}
+	n, err := e.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	e.err = err
+	return n, err
+}
+
+// Err is the first write error, or nil.
+func (e *firstErrWriter) Err() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.err
+}
+
+// cpuProfileWrite is the write of a CPU profile of the next d.
+func cpuProfileWrite(d time.Duration) func(w io.Writer) error {
+	return func(w io.Writer) error {
+		if err := pprof.StartCPUProfile(w); err != nil {
+			return fmt.Errorf("failed to start CPU profile: %w", err)
+		}
+		time.Sleep(d)
+		pprof.StopCPUProfile()
+		return nil
+	}
+}
+
+// executionTraceWrite is the write of an execution trace of the next d.
+func executionTraceWrite(d time.Duration) func(w io.Writer) error {
+	return func(w io.Writer) error {
+		if err := runtimetrace.Start(w); err != nil {
+			return fmt.Errorf("failed to start trace: %w", err)
+		}
+		time.Sleep(d)
+		runtimetrace.Stop()
+		return nil
+	}
 }
 
 func collectCPUProfile(outDir string, duration int) error {
@@ -244,14 +323,7 @@ func collectCPUProfile(outDir string, duration int) error {
 	slog.Info("Collecting CPU profile", "duration", duration, "file", filename)
 	termsafe.Printf("Collecting CPU profile for %d seconds...\n", duration)
 
-	if err := writeProfile(filename, func(w io.Writer) error {
-		if err := pprof.StartCPUProfile(w); err != nil {
-			return fmt.Errorf("failed to start CPU profile: %w", err)
-		}
-		time.Sleep(time.Duration(duration) * time.Second)
-		pprof.StopCPUProfile()
-		return nil
-	}); err != nil {
+	if err := writeProfile(filename, cpuProfileWrite(time.Duration(duration)*time.Second)); err != nil {
 		return fmt.Errorf("CPU profile: %w", err)
 	}
 
@@ -337,14 +409,7 @@ func collectExecutionTrace(outDir string, duration int) error {
 	slog.Info("Collecting execution trace", "duration", duration, "file", filename)
 	termsafe.Printf("Collecting execution trace for %d seconds...\n", duration)
 
-	if err := writeProfile(filename, func(w io.Writer) error {
-		if err := runtimetrace.Start(w); err != nil {
-			return fmt.Errorf("failed to start trace: %w", err)
-		}
-		time.Sleep(time.Duration(duration) * time.Second)
-		runtimetrace.Stop()
-		return nil
-	}); err != nil {
+	if err := writeProfile(filename, executionTraceWrite(time.Duration(duration)*time.Second)); err != nil {
 		return fmt.Errorf("execution trace: %w", err)
 	}
 
