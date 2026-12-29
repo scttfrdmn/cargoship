@@ -140,7 +140,7 @@ func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *tes
 				if keptThere == 0 {
 					assert.NotContains(t, out, "Not deleted", "%v", args)
 				} else {
-					assert.Contains(t, out, "\n   Not deleted:      "+strconv.Itoa(keptThere)+" object(s) under s3://"+e.bucket+"/"+root+",",
+					assert.Contains(t, out, "\n⚠️ Not deleted:      "+strconv.Itoa(keptThere)+" object(s) under s3://"+e.bucket+"/"+root+",",
 						"%v", args)
 				}
 				if tc.gone {
@@ -151,12 +151,12 @@ func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *tes
 				named := append(append([]string(nil), deleted...), late...)
 				switch {
 				case tc.held:
-					assert.Contains(t, out, "\n   Kept:             "+strconv.Itoa(len(named))+" object(s) under s3://"+e.bucket+"/"+
+					assert.Contains(t, out, "\n⚠️ Kept:             "+strconv.Itoa(len(named))+" object(s) under s3://"+e.bucket+"/"+
 						root+"; not deleted, since an upload's manifest is stored in an upload root each is in, so it may "+
 						"be that upload's\n", "%v", args)
 					named = nil
 				case tc.nested:
-					assert.Contains(t, out, "\n   Kept:             1 object(s) under s3://"+e.bucket+"/"+root+", each in an "+
+					assert.Contains(t, out, "\n⚠️ Kept:             1 object(s) under s3://"+e.bucket+"/"+root+", each in an "+
 						"upload root below this upload's there, so it may be another upload's: one stored at a prefix inside "+
 						"the files/ folder", "%v", args)
 					named = deleted
@@ -189,11 +189,11 @@ func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *tes
 					assert.NotContains(t, out, "Incomplete:", "%v", args)
 					assert.NotContains(t, out, "Not aborted:", "%v", args)
 				case tc.below:
-					assert.Contains(t, out, "\n   Not aborted:      1 multipart upload(s) under s3://"+e.bucket+"/"+root+
+					assert.Contains(t, out, "\n⚠️ Not aborted:      1 multipart upload(s) under s3://"+e.bucket+"/"+root+
 						" that may be another upload's: one in an upload root below this upload's there, or in one that "+
 						"holds an upload's manifest, or at a key outside its files/ or with a \".\", \"..\" or empty segment "+
 						"there; S3 bills their parts until they are aborted\n     - s3://"+e.bucket+"/"+open+"\n", "%v", args)
-					assert.Contains(t, out, "\n   Kept:             1 object(s) under s3://"+e.bucket+"/"+root+", each in an "+
+					assert.Contains(t, out, "\n⚠️ Kept:             1 object(s) under s3://"+e.bucket+"/"+root+", each in an "+
 						"upload root below this upload's there", "%v", args)
 					assert.NotContains(t, out, "Incomplete:", "%v", args)
 				case tc.mpu:
@@ -493,7 +493,7 @@ func TestDelete_LooksUnderThePrefixCleanedForAnInterruptedUploadWhosePartialMani
 					}
 					continue
 				}
-				line := "\n   Not looked at:    s3://" + e.bucket + "/" + root + ", where a direct upload of a release from " +
+				line := "\n⚠️ Not looked at:    s3://" + e.bucket + "/" + root + ", where a direct upload of a release from " +
 					"v0.31.0 to v0.51.1 to s3://" + e.bucket + "/x//y stored its files: " + tc.why
 				assert.Contains(t, out, line, "%v", run)
 				assert.Contains(t, out, "so what is there isn't deleted. If it holds this upload's files, remove them by "+
@@ -635,14 +635,14 @@ func TestDelete_KeepsOpenAMultipartUploadUnderTheRootedCleanedRootThatMayBeAnoth
 						}
 						continue
 					}
-					assert.Contains(t, out, "\n   Not aborted:      1 multipart upload(s) under s3://"+e.bucket+"/"+root+
+					assert.Contains(t, out, "\n⚠️ Not aborted:      1 multipart upload(s) under s3://"+e.bucket+"/"+root+
 						" that may be another upload's: one in an upload root below this upload's there, or in one that "+
 						"holds an upload's manifest, or at a key outside its files/ or with a \".\", \"..\" or empty segment "+
 						"there; S3 bills their parts until they are aborted\n     - s3://"+e.bucket+"/"+open+"\n", "%v", args)
 					assert.NotContains(t, out, "Incomplete:", "%v", args)
 					assert.NotContains(t, out, "Aborted:", "%v", args)
 					if tc.held {
-						assert.Contains(t, out, "\n   Not deleted:      1 object(s) under s3://"+e.bucket+"/"+root+" the "+
+						assert.Contains(t, out, "\n⚠️ Not deleted:      1 object(s) under s3://"+e.bucket+"/"+root+" the "+
 							"manifest doesn't name.", "%v", args)
 					}
 				}

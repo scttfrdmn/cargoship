@@ -322,8 +322,30 @@ a grant on BUCKET/PREFIX/* doesn't cover; a refusal of either refuses the
 delete, and deletes nothing. If S3 refuses the listing of the objects, or of
 the multipart uploads, under /PREFIX/uploads/<id>/ of an upload with no
 manifest, the delete is refused when a version under PREFIX/uploads/ records
-such a prefix or format, and warns otherwise; any other failure of that
-listing refuses it.
+such a prefix or format, or when the upload's ID may be one a release before
+v0.51.0 made (8 hex digits after its date, where each release since makes
+16), as only such a release began an upload that stored anything there.
+Otherwise the plan notes where it couldn't look (Rooted roots:), and the
+delete goes on, as before. The ID can't tell an upload a release before
+v0.51.0 began under an ID given by hand in the shape since (create upload
+--resume --upload-id with no saved progress started a fresh one under it):
+such an upload is deleted as before, unless a version or its partial
+manifest says otherwise. Any other failure of that listing refuses it. An
+interrupted upload, or one with no manifest, is refused on the same terms
+when S3 refuses delete's read of a final manifest of it under
+/PREFIX/uploads/<id>/ and the listing there, as S3 refuses a role whose
+s3:GetObject covers only PREFIX/* and whose s3:ListBucket covers only the
+prefix PREFIX/; an interrupted upload's own partial manifest counts among
+the versions. A release before v0.44.0 stored a completed upload's manifest
+there, and a resume of it until v0.51.1 may have left objects under
+PREFIX/uploads/<id>/. Allow s3:GetObject on
+arn:aws:s3:::BUCKET//PREFIX/uploads/* and s3:ListBucket on the prefix
+/PREFIX/uploads/<id>/, and run delete again; no flag overrides it
+(https://github.com/scttfrdmn/cargoship/issues/2988). Each line of the plan
+that says what the delete leaves unlisted, unlooked at, undeleted or open
+(Not listed:, Not looked at:, Not deleted:, Not aborted:) is marked ⚠️, as
+is each Kept: line of what may be the upload's; a Kept: line of what other
+uploads name isn't.
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
@@ -384,11 +406,16 @@ Examples:
 			// partial one its run saved. Delete read the final one only, so it
 			// failed for exactly the uploads the resuming guide says to delete.
 			var interrupted *uploadManifestState
-			var unreadRooted string // #2511 review 2, N-d: said again beside the result
+			var unreadRooted string          // #2511 review 2, N-d: said again beside the result
+			var unseen *unseenRootedManifest // #2988 review, round 3: judged once the guard read the versions
 			if manifest.IsNotFound(err) {
 				var st uploadManifestState
-				if st, m, err = loadInterruptedUpload(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated,
-					allowUnreadable, err); err == nil {
+				st, m, err = loadInterruptedUpload(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated,
+					allowUnreadable, err)
+				if err == nil { // #2988 review, round 3: unless its final manifest is under the rooted root
+					unseen, err = probeUnseenRootedManifest(ctx, s3Client, bucket, prefix, uploadID, read)
+				}
+				if err == nil {
 					interrupted = &st
 					if st.unreadable != nil { // #1714
 						termsafe.Printf("   No final manifest: upload %s was interrupted, and its partial manifest can't be read (%v); "+
@@ -397,7 +424,7 @@ Examples:
 						// records "/p", so the rooted root isn't looked at.
 						// #2545: nor whether it was one to s3://b//p/.
 						if roots := rootedOwnRoots(prefix, uploadID); len(roots) > 0 {
-							unreadRooted = fmt.Sprintf("   Not looked at:    s3://%s/%s, where %s, and s3://%s/%s, where %s: "+
+							unreadRooted = fmt.Sprintf("⚠️ Not looked at:    s3://%s/%s, where %s, and s3://%s/%s, where %s: "+
 								"the partial manifest that would say whether this upload was one can't be read, so what is "+
 								"there, objects and multipart uploads, isn't deleted or aborted\n", bucket, roots[0],
 								rootedStoredAt(bucket, prefix, roots[0]), bucket, roots[1],
@@ -415,7 +442,11 @@ Examples:
 			var orphan *orphanState
 			var looked orphanState // #2484: what the listing found, for notStoredError too
 			if manifest.IsNotFound(err) {
-				if looked, m, err = loadOrphanUpload(ctx, s3Client, bucket, prefix, uploadID, err); err == nil {
+				looked, m, err = loadOrphanUpload(ctx, s3Client, bucket, prefix, uploadID, err)
+				if err == nil { // #2988 review, round 3: unless its final manifest is under the rooted root
+					unseen, err = probeUnseenRootedManifest(ctx, s3Client, bucket, prefix, uploadID, read)
+				}
+				if err == nil {
 					orphan = &looked
 				}
 			}
@@ -581,6 +612,21 @@ Examples:
 					return err
 				}
 				judged.printKept(termsafe.Stdout(), bucket)
+			}
+			// #2988 review, round 4: the versions, and an interrupted
+			// upload's own partial manifest, judge whether its final
+			// manifest may be where S3 refused its read and listing. For one
+			// with no manifest, the probe's note says where it couldn't look.
+			judgedBy := guard.all
+			if interrupted != nil && interrupted.unreadable == nil && m != nil {
+				judgedBy = append(slices.Clip(guard.all), m)
+			}
+			unseenNote := cmd.ErrOrStderr()
+			if orphan != nil {
+				unseenNote = io.Discard
+			}
+			if err := unseen.judge(unseenNote, bucket, prefix, uploadID, rootedEvidence(uploadID, judgedBy)); err != nil {
+				return err
 			}
 			if err := orphanProbe.judge(cmd.ErrOrStderr(), bucket, prefix, uploadID, guard.all); err != nil {
 				return err
@@ -936,7 +982,7 @@ Examples:
 				for i, r := range listedRoots {
 					at[i] = "s3://" + bucket + "/" + r
 				}
-				termsafe.Printf("   Not looked at:    %d data object(s) the partial manifest names outside the roots delete lists, "+
+				termsafe.Printf("⚠️ Not looked at:    %d data object(s) the partial manifest names outside the roots delete lists, "+
 					"%s; they aren't checked for, and aren't deleted\n", outside, strings.Join(at, ", "))
 			}
 			if len(unlisted) > 0 && orphan == nil && !unreadablePartial {
@@ -1664,7 +1710,9 @@ func deletablePriors(ctx context.Context, stored *manifest.StoredUploads, keys [
 // version between (merged, manifest.ObjectKeys.CompactedRootFile, #2689), and
 // why it keeps them, and returns the rest of kept. #2689 review round 4: they
 // were said as objects another upload, such as a copy at the bucket root,
-// may store at those keys.
+// may store at those keys. #2988 review, round 5: its line is marked ⚠️, as
+// each may be the upload's own, kept and billed when it is gone, and the
+// advice on a left reservation stops at a marked line.
 func printKeptMergedFiles(w io.Writer, bucket, prefix string, kept []string, merged func(string) bool) (rest []string) {
 	var files, ids []string
 	tree := manifest.UploadsPrefix(manifest.CleanedPrefix(prefix))
@@ -1686,7 +1734,7 @@ func printKeptMergedFiles(w io.Writer, bucket, prefix string, kept []string, mer
 		if len(ids) > 0 {
 			of = fmt.Sprintf(" of %s %s", plural(len(ids), "upload", "uploads"), strings.Join(ids, ", "))
 		}
-		_, _ = fmt.Fprintf(w, "   Kept:             %d %s%s, which a prune before v0.52.0 merged into a version it "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d %s%s, which a prune before v0.52.0 merged into a version it "+
 			"compacted, where a direct upload before v0.52.0 stored them, under the prefix with its // or . or .. "+
 			"collapsed; not deleted, since a manifest under the prefix as typed can name them too, so each may be "+
 			"another dataset's\n", n, plural(n, "file", "files"), of)
@@ -1697,11 +1745,12 @@ func printKeptMergedFiles(w io.Writer, bucket, prefix string, kept []string, mer
 
 // printKeptPriors says which objects at an earlier release's keys (#1637,
 // #2088 review H1) delete or prune keeps, because they may be another upload's.
+// #2988 review, round 5: its line is marked ⚠️, as they may be this one's.
 func printKeptPriors(w io.Writer, kept []string) {
 	if len(kept) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) at the keys an earlier release read or stored these objects at; "+
+	_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d object(s) at the keys an earlier release read or stored these objects at; "+
 		"not deleted, they may be another upload's (one stored at those keys, such as a copy at the bucket root)\n", len(kept))
 	for i, k := range kept {
 		if i == 10 {
@@ -1718,7 +1767,9 @@ func printKeptPriors(w io.Writer, kept []string) {
 // and which of kept, the objects at an earlier release's keys it keeps, are,
 // and why it keeps them; then the rest of kept, as printKeptPriors does. with
 // is what the copies go with ("it", the upload, or "them", the pruned
-// versions), and whose the upload whose root a nested one is below.
+// versions), and whose the upload whose root a nested one is below. #2988
+// review, round 5: each Kept: line is marked ⚠️, as each copy may be one of
+// the upload's.
 func printCleanedCopies(w io.Writer, bucket string, copies map[string]bool, deleting, kept []string, with, whose string) {
 	var deleted, nested, held, rest []string
 	for _, k := range deleting {
@@ -1753,7 +1804,7 @@ func printCleanedCopies(w io.Writer, bucket string, copies map[string]bool, dele
 		list(deleted)
 	}
 	if n := len(nested); n > 0 {
-		_, _ = fmt.Fprintf(w, "   Kept:             %d %s of the files there, each in an upload root below %s, so it may be "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d %s of the files there, each in an upload root below %s, so it may be "+
 			"another upload's: one stored at a prefix inside the files/ folder, with its manifest under another spelling of "+
 			"that prefix, which S3 keys apart. Or it is a copy of a file of %s, from under a source directory named "+
 			"uploads/, as in wp-content/uploads/2024/05/: if no upload is stored at that prefix, you can delete it\n",
@@ -1761,7 +1812,7 @@ func printCleanedCopies(w io.Writer, bucket string, copies map[string]bool, dele
 		list(nested)
 	}
 	if n := len(held); n > 0 {
-		_, _ = fmt.Fprintf(w, "   Kept:             %d %s of the files there; not deleted, since an upload's manifest is stored in an "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d %s of the files there; not deleted, since an upload's manifest is stored in an "+
 			"upload root each is in, so it may be that upload's\n", n, plural(n, "copy", "copies"))
 		list(held)
 	}
@@ -1917,7 +1968,9 @@ func existingObjectsIn(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 }
 
 // printKept says which objects under upload uploadID's own prefix delete
-// keeps because another upload names them (#1432), and which uploads do.
+// keeps because another upload names them (#1432), and which uploads do. Its
+// line isn't marked ⚠️ (#2988 review, round 5): they are those uploads', and
+// their records count them.
 func printKept(uploadID string, kept, by []string) {
 	if len(kept) == 0 {
 		return
@@ -2164,7 +2217,7 @@ func printDeleteKeptRooted(w io.Writer, bucket string, kept []string, rootOf fun
 	if len(kept) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "   Not deleted:      %d object(s) the manifest names, at their key or at the key a release "+
+	_, _ = fmt.Fprintf(w, "⚠️ Not deleted:      %d object(s) the manifest names, at their key or at the key a release "+
 		"before #1637 read a chunk at, in an upload root other than this upload's, which holds no manifest. They are "+
 		"kept, and no flag deletes them (#2781): each may be another dataset's, as a version a prune compacted still "+
 		"reads its ancestors' chunks in their roots once their manifests are gone, and a balance --execute of a "+
@@ -2419,7 +2472,7 @@ func (j outsideJudgment) printKept(w io.Writer, bucket string) {
 	if len(j.kept) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "   Not deleted:      %d data object(s) the manifest names in the uploads/<id>/ of another upload, "+
+	_, _ = fmt.Fprintf(w, "⚠️ Not deleted:      %d data object(s) the manifest names in the uploads/<id>/ of another upload, "+
 		"whose manifest is stored there: that upload's, which a delete of another upload never takes (#2653)\n", len(j.kept))
 	for i, g := range j.kept {
 		if i == 10 {
@@ -4050,7 +4103,7 @@ type mpuPlaces struct {
 // nothing else says so.
 func (p mpuPlaces) notListed(w io.Writer) {
 	for _, r := range p.skipped {
-		_, _ = fmt.Fprintf(w, "   Not listed:       s3://%s/%s, where a release before v0.44.0 stored a direct upload's "+
+		_, _ = fmt.Fprintf(w, "⚠️ Not listed:       s3://%s/%s, where a release before v0.44.0 stored a direct upload's "+
 			"files for s3://%s//%s: it is in another dataset's uploads/ tree, so the multipart uploads there aren't "+
 			"listed, and one open there isn't aborted; S3 bills its parts until it is. To abort one, list them with "+
 			"`aws s3api list-multipart-uploads --bucket %s --prefix %s`, check from its key and start time that it is "+
@@ -4379,7 +4432,7 @@ func interruptedOutsideRoots(m *manifest.Manifest, prefix, uploadID string, root
 // direct run of a release before v0.52.0 stores its files, whose partial
 // manifest names none of them before the run has stored one.
 func cleanedNotLookedAt(bucket, prefix, root, why string) string {
-	return fmt.Sprintf("   Not looked at:    s3://%s/%s, where a direct upload of a release from v0.31.0 to v0.51.1 to "+
+	return fmt.Sprintf("⚠️ Not looked at:    s3://%s/%s, where a direct upload of a release from v0.31.0 to v0.51.1 to "+
 		"s3://%s/%s stored its files: %s, so what is there isn't deleted. If it holds this upload's files, remove them "+
 		"by hand (%s)\n", bucket, root, bucket, manifest.NormalizePrefix(prefix), why, pipeline.StrayPrefixRemovalGuide)
 }
@@ -4469,7 +4522,7 @@ func printKeptOpen(w io.Writer, bucket string, roots []string, kept []types.Mult
 		if len(under) == 0 {
 			continue
 		}
-		_, _ = fmt.Fprintf(w, "   Not aborted:      %d multipart upload(s) under s3://%s/%s that may be another upload's: "+
+		_, _ = fmt.Fprintf(w, "⚠️ Not aborted:      %d multipart upload(s) under s3://%s/%s that may be another upload's: "+
 			"one in an upload root below this upload's there, or in one that holds an upload's manifest, or at a key "+
 			"outside its files/ or with a \".\", \"..\" or empty segment there; S3 bills their parts until they are "+
 			"aborted\n", len(under), bucket, root)
@@ -4485,7 +4538,8 @@ func printKeptOpen(w io.Writer, bucket string, roots []string, kept []types.Mult
 // copies, which it names, and those at other prior keys. One in an upload
 // root below the upload's own there, or of own (uploadOwnObjectKeys), was
 // said to be at an earlier release's key, "such as a copy at the bucket
-// root".
+// root". #2988 review, round 5: each line is marked ⚠️, as each may be the
+// upload's own.
 func printKeptUnderCleanedRoots(w io.Writer, bucket string, roots, kept []string, own, copies map[string]bool) (rest []string) {
 	var nested, shaped, held []string
 	for _, k := range kept {
@@ -4512,7 +4566,7 @@ func printKeptUnderCleanedRoots(w io.Writer, bucket string, roots, kept []string
 		return strings.Join(urls, " and ")
 	}
 	if n := len(nested); n > 0 {
-		_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) under %s, each in an upload root below this upload's there, "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d object(s) under %s, each in an upload root below this upload's there, "+
 			"so it may be another upload's: one stored at a prefix inside the files/ folder, with its manifest under another "+
 			"spelling of that prefix, which S3 keys apart. Or it is a file of this upload's, from under a source directory "+
 			"named uploads/, as in wp-content/uploads/2024/05/: if no upload is stored at that prefix, you can delete it\n",
@@ -4520,13 +4574,13 @@ func printKeptUnderCleanedRoots(w io.Writer, bucket string, roots, kept []string
 		listObjectURLs(w, bucket, nested)
 	}
 	if n := len(shaped); n > 0 {
-		_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) under %s at keys shaped like an upload's chunk or manifest; "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d object(s) under %s at keys shaped like an upload's chunk or manifest; "+
 			"not deleted, since each may be the object of an upload stored there that has not saved its manifest yet\n",
 			n, at(shaped))
 		listObjectURLs(w, bucket, shaped)
 	}
 	if n := len(held); n > 0 {
-		_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) under %s; not deleted, since an upload's manifest is stored "+
+		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d object(s) under %s; not deleted, since an upload's manifest is stored "+
 			"in an upload root each is in, so it may be that upload's\n", n, at(held))
 		listObjectURLs(w, bucket, held)
 	}

@@ -257,7 +257,9 @@ func TestBudgetStatus_ListsTheGateReservations(t *testing.T) {
 	assert.Contains(t, stdout, "Reserved:          2 by the budget gate")
 	assert.Contains(t, stdout, "upload upload-run: in flight on ")
 	assert.Contains(t, stdout, "upload upload-left: stopped on ")
-	assert.Contains(t, stdout, "(`cargoship resume upload-left`); once its data is deleted, `cargoship budget release upload-left` removes it")
+	assert.Contains(t, stdout, "(`cargoship resume upload-left`). To delete what it stored, first check that it is your stopped run's")
+	assert.Contains(t, stdout, "a second dry run of that same URL says `nothing else is stored under its uploads/upload-left/; "+
+		"check the upload ID and the prefix`: then `cargoship budget release upload-left` removes the reservation")
 
 	stdout, stderr, err = runSplit(t, "budget", "status", "a", "--store", store, "--json")
 	require.NoError(t, err, stderr)

@@ -208,12 +208,12 @@ func (l cleanedLeft) printBy(w io.Writer, bucket, prefix, by string) {
 		if isAccessDenied(l.failed) {
 			why = "S3 denied listing it"
 		}
-		_, _ = fmt.Fprintf(w, "   Not looked at:    s3://%s/%s, %s: %s (%s). %s takes nothing there but what the manifest "+
+		_, _ = fmt.Fprintf(w, "⚠️ Not looked at:    s3://%s/%s, %s: %s (%s). %s takes nothing there but what the manifest "+
 			"read records, and what else is there, which may be another upload's, stays stored and billed. With a budget "+
 			"store, this upload's entry stays open on what the record of this deletion finds there, or as it is when that "+
 			"listing fails too\n", b, root, where, why, terminalSafe(l.failed.Error()), by)
 	case len(l.keys) > 0:
-		_, _ = fmt.Fprintf(w, "   Not deleted:      %d object(s) under s3://%s/%s, %s, that %s doesn't take. They stay "+
+		_, _ = fmt.Fprintf(w, "⚠️ Not deleted:      %d object(s) under s3://%s/%s, %s, that %s doesn't take. They stay "+
 			"stored and billed, and may be another upload's. With a budget store, this upload's budget entry stays open on "+
 			"them until they are gone:\n", len(l.keys), b, root, where, by)
 		keys := make([]string, len(l.keys))

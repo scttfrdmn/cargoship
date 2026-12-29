@@ -37,7 +37,7 @@ func TestDelete_ARootedUploadsCleanedRootsObjectsAreEachNamedOnce(t *testing.T) 
 				t.Log(out)
 				for root, key := range map[string]string{rooted: rooted + "files/extra.txt", plain: plain + "files/plain.txt"} {
 					assert.Equal(t, 1, strings.Count(out, "     - s3://"+e.bucket+"/"+key+"\n"), "%s is named once", key)
-					assert.Contains(t, out, "   Not deleted:      1 object(s) under s3://"+e.bucket+"/"+root)
+					assert.Contains(t, out, "⚠️ Not deleted:      1 object(s) under s3://"+e.bucket+"/"+root)
 				}
 			})
 		}

@@ -314,9 +314,29 @@ func (e *BudgetUnenforceableError) Error() string {
 		what, noun = "the volume quota", "a quota"
 	}
 	var lead, advice string
+	var reservations *reservationsError
 	switch {
 	case errors.Is(e.Err, errAccrualAccessDenied):
 		// The cause names the key, the action and the policy needed.
+	case errors.As(e.Err, &reservations):
+		// #2988: the reservations, not the ledger, which the gate checked
+		// first: moving the ledger aside, as for one that is corrupt,
+		// loses its records.
+		// Round 2: and so for a read or a write of them that failed,
+		// which was called the ledger's.
+		switch reservations.kind {
+		case reservationsEntry:
+			lead = "one of the budget gate's reservations can't be counted, but the accrual ledger itself is fine: "
+		case reservationsRead:
+			lead = "the budget gate's reservations can't be read, but the accrual ledger itself is fine: "
+		case reservationsWrite:
+			lead = "the budget gate's reservation can't be written, but the accrual ledger itself is fine: "
+		default:
+			lead = "the budget gate's reservations can't be used, but the accrual ledger itself is fine: "
+		}
+		if errors.Is(e.Err, errAccrualNewerFormat) {
+			advice = "; upgrade cargoship to read them"
+		}
 	case errors.Is(e.Err, errAccrualNewerFormat):
 		advice = "; upgrade cargoship to read it"
 	case errors.Is(e.Err, ErrBudgetStoreCorrupt):
@@ -495,32 +515,29 @@ func leftReservationText(r GateReservation) string {
 			"until %s: `%s` records it, and then `%s` removes the reservation", termsafe.Line(r.UploadID),
 			r.Completed.UTC().Format("2006-01-02 15:04 UTC"), who, until, ReconcileCommand(r.Project, r.Location), ReleaseCommand(r.UploadID))
 	case r.Series:
+		// #2988: its writer may resume it, and can't delete it.
 		return fmt.Sprintf("upload %s, a ghostship cycle that failed, was left at %s by %s, and is held until %s: what it stored is "+
 			"still in S3, an upload of its own that no record counts and the writer can't delete, so the writer's later cycles "+
-			"keep it counted; once its data is deleted, `%s` removes it", termsafe.Line(r.UploadID), left, who, until,
-			ReleaseCommand(r.UploadID))
+			"keep it counted. %s", termsafe.Line(r.UploadID), left, who, until, CycleWaysText(r, true))
 	case r.Refused:
 		// #2880 review, round 4: its resume state is marked refused, or gone.
+		// #2988: each delete after its checks (DeleteWaysText).
 		return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: a check "+
-			"refused its version, so no resume may complete it; once what it stored is deleted (`%s`), `%s` removes it",
-			termsafe.Line(r.UploadID), left, who, until, DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.UploadID))
+			"refused its version, so no resume may complete it. %s", termsafe.Line(r.UploadID), left, who, until,
+			DeleteWaysText(r, true))
 	case r.StateRemoved:
 		// #2880 review, round 6: its failure's cleanup removed its resume
 		// state, and a PUT its run sent may be stored after the cleanup.
 		return fmt.Sprintf("upload %s was left at %s by %s that failed and may have stored data no record counts, and is held "+
-			"until %s: its cleanup removed its resume state, so no resume can finish it. `%s` lists what S3 still holds of it; "+
-			"delete that if it isn't wanted (`%s`), and once nothing is stored, `%s` removes the reservation",
-			termsafe.Line(r.UploadID), left, who, until, CheckUploadCommand(r.Location, r.UploadID),
-			DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.UploadID))
+			"until %s: its cleanup removed its resume state, so no resume can finish it. %s", termsafe.Line(r.UploadID), left,
+			who, until, DeleteWaysText(r, true))
 	case r.NoResume:
 		return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: its source "+
-			"is gone, so it can't be resumed; once what it stored is deleted (`%s`), `%s` removes it", termsafe.Line(r.UploadID),
-			left, who, until, DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.UploadID))
+			"is gone, so it can't be resumed. %s", termsafe.Line(r.UploadID), left, who, until, DeleteWaysText(r, true))
 	}
 	return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: "+
-		"resuming it (`cargoship resume %s` there) records it and replaces the reservation; "+
-		"once its data is deleted instead, `%s` removes it",
-		termsafe.Line(r.UploadID), left, who, until, termsafe.Line(shellarg.Quote(r.UploadID)), ReleaseCommand(r.UploadID))
+		"resuming it (`cargoship resume %s` there) records it and replaces the reservation. %s",
+		termsafe.Line(r.UploadID), left, who, until, termsafe.Line(shellarg.Quote(r.UploadID)), DeleteWaysText(r, true))
 }
 
 // StoppedReservationText is what a refusal, and `budget status`, say of r,
@@ -550,24 +567,19 @@ func StoppedReservationText(r GateReservation) string {
 		return text + fmt.Sprintf("its upload was completed at %s, but its cost record failed: `%s` records it, and then `%s` "+
 			"removes the reservation", r.Completed.UTC().Format("2006-01-02 15:04 UTC"), ReconcileCommand(r.Project, r.Location), release)
 	case r.Series:
-		return text + fmt.Sprintf("it is a ghostship cycle's, and what it stored is still in S3, an upload of its own that no "+
-			"record counts and the writer can't delete, so the writer's later cycles keep it counted; once its data is "+
-			"deleted, `%s` removes it", release)
+		return text + "it is a ghostship cycle's, and what it stored is still in S3, an upload of its own that no record " +
+			"counts and the writer can't delete, so the writer's later cycles keep it counted. " + CycleWaysText(r, true)
 	case r.Refused:
-		return text + fmt.Sprintf("a check refused its version, so no resume may complete it; once what it stored is deleted "+
-			"(`%s`), `%s` removes it", DeleteUploadCommand(r.Location, r.UploadID), release)
+		return text + "a check refused its version, so no resume may complete it. " + DeleteWaysText(r, true)
 	case r.StateRemoved:
-		return text + fmt.Sprintf("its failure's cleanup removed its resume state, so no resume can finish it: `%s` lists what "+
-			"S3 still holds of it; delete that if it isn't wanted (`%s`), and once nothing is stored, `%s` removes the "+
-			"reservation", CheckUploadCommand(r.Location, r.UploadID), DeleteUploadCommand(r.Location, r.UploadID), release)
+		return text + "its failure's cleanup removed its resume state, so no resume can finish it. " + DeleteWaysText(r, true)
 	case r.NoResume:
-		return text + fmt.Sprintf("its source is gone, so it can't be resumed; once what it stored is deleted (`%s`), `%s` "+
-			"removes it", DeleteUploadCommand(r.Location, r.UploadID), release)
+		return text + "its source is gone, so it can't be resumed. " + DeleteWaysText(r, true)
 	}
 	there := ""
 	if r.Host != "" {
 		there = " there"
 	}
 	return text + fmt.Sprintf("once that run is gone, resuming the upload (`cargoship resume %s`%s) records it and replaces "+
-		"the reservation; once its data is deleted instead, `%s` removes it", termsafe.Line(shellarg.Quote(r.UploadID)), there, release)
+		"the reservation. %s", termsafe.Line(shellarg.Quote(r.UploadID)), there, DeleteWaysText(r, true))
 }
