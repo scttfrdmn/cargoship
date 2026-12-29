@@ -38,16 +38,23 @@ entry of an upload, or of a full version a sync stored, is its own, whatever
 its key.
 
 Since v0.57.0 --execute and --dry-run refuse, before they plan anything, a
-chunk the manifest names as the upload's own that isn't: one outside the
-upload's own uploads/&lt;id&gt;/, or one in the root of another upload stored inside
-it whose manifest is there. To tell, they list each root a chunk is in for a
-manifest (s3:ListBucket), and refuse when they can't (#3010). A manifest
-rewritten by anyone who may write under the prefix can name another dataset's
-chunk, which a balance moved into the upload and deleted, exit 0. No flag gets
-past it.
-Just before --execute deletes the chunks it vacated, it lists the upload's
-root, and leaves any in, or beside, an upload root nested in it that holds
-what CargoShip writes in an upload's root, naming each (#2877).
+chunk the manifest names as the upload's own that may be another's: one
+outside the upload's own uploads/&lt;id&gt;/; or one that is, at its key or at any
+other key a balance may read it at (its pre-#1012 twin under PREFIX//, or its
+key before #1637), in the root of another upload whose manifest is there, or
+in, or beside, an upload root nested in the upload's own that holds what
+CargoShip writes in an upload's root (a manifest, a chunk or a file under
+files/), as an upload still storing there does before it saves its manifest.
+To tell, they list the upload's roots and each root a chunk may be read in
+(s3:ListBucket), and refuse when they can't, naming the prefixes to allow
+(#3010). A manifest rewritten by anyone who may write under the prefix can
+name another dataset's chunk, which a balance moved into the upload and
+deleted, exit 0. No flag gets past it.
+Just before --execute deletes the chunks it vacated, it keeps, naming each,
+any outside the upload's own roots, as one it read at its key before #1637
+is, which another upload or a dataset's compacted version may store there,
+and any in, or beside, an upload root nested in them that holds what
+CargoShip writes in one (#2877).
 
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are

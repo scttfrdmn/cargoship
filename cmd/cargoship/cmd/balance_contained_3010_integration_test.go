@@ -5,6 +5,8 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +75,54 @@ func (e *uploadEmulator) stored3010(t *testing.T, key string) bool {
 	return true
 }
 
+// move3010 moves each object under from, a prefix that ends in a slash, to
+// the key with to in its place.
+func (e *uploadEmulator) move3010(t *testing.T, from, to string) {
+	t.Helper()
+	keys := e.keys(t, strings.TrimSuffix(from, "/")) // keys lists under its prefix and a slash
+	require.NotEmpty(t, keys, "objects under %s to move", from)
+	for _, k := range keys {
+		e.put2141(t, to+strings.TrimPrefix(k, from), e.object(t, k))
+		deleteKeys(t, e, k)
+	}
+}
+
+// listsRun3010 runs each cargoship list command msg gives, as given (#3010
+// review, round 2, 1): it gave cargoship list a dataset's prefix, which list
+// refuses as a usage error, as it takes an upload's URL. A root that holds
+// no final manifest fails the list, as msg says, but not as a usage error.
+// It returns how many it ran.
+func listsRun3010(t *testing.T, msg string, stored bool) int {
+	t.Helper()
+	cmds := regexp.MustCompile(`cargoship list (s3://\S+)`).FindAllStringSubmatch(msg, -1)
+	for _, c := range cmds {
+		out, err := runOut(t, NewListCmd(), c[1], "--region", testRegion)
+		if stored {
+			assert.NoError(t, err, "cargoship list %s, as the message gives it:\n%s", c[1], out)
+			continue
+		}
+		assert.NotEqual(t, ExitUsage, ExitCode(err), "cargoship list %s, as the message gives it: %v\n%s", c[1], err, out)
+	}
+	return len(cmds)
+}
+
+// denyListing3010 has S3 refuse each listing of exactly prefix, as a role
+// whose s3:ListBucket doesn't cover it is refused.
+func denyListing3010(t *testing.T, prefix string) {
+	t.Helper()
+	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+		q := r.URL.Query()
+		if r.Method != http.MethodGet || !q.Has("list-type") || q.Get("prefix") != prefix {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+			`<Message>Access Denied</Message></Error>`))
+		return true
+	})
+}
+
 // TestBalance_RefusesAKeyOutsideTheUploadsRoots pins #3010. A manifest that
 // names, as its own, a chunk outside its upload's roots, another dataset's
 // at a deeper prefix, had balance --execute move that chunk's files into the
@@ -105,6 +155,7 @@ func TestBalance_RefusesAKeyOutsideTheUploadsRoots(t *testing.T) {
 	assert.Contains(t, msg, url, "the refusal names the key")
 	assert.Contains(t, msg, "s3://"+e.bucket+"/"+prefix+"/sub/uploads/"+c+"/", "and the upload root it is in")
 	assert.Contains(t, msg, "head-object", "and how to tell whether the manifest is genuine")
+	assert.Equal(t, 1, listsRun3010(t, msg, true), "a list of the root, which holds C:\n%s", msg)
 }
 
 // TestBalance_RefusesAKeyInANestedUploadsRoot pins #3010's nested variant:
@@ -136,18 +187,21 @@ func TestBalance_RefusesAKeyInANestedUploadsRoot(t *testing.T) {
 	require.Error(t, err, out)
 	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+planted)
 	assert.Contains(t, err.Error(), root, "the refusal names the root whose manifest is stored there")
+	assert.Equal(t, 1, listsRun3010(t, err.Error(), true), "a list of the root, which holds B:\n%s", err)
 }
 
-// TestBalance_KeepsAVacatedChunkInANestedRoot pins #3010's nested check: a
-// nested upload root that holds a chunk but no manifest yet, as an upload
-// still storing its first chunks does, is no root StoredUploads.Holding
-// finds. The balance moves the file the manifest names there, and before it
-// deletes what it vacated looks for what CargoShip writes in an upload root
-// nested in its own (nestedUploads, #2877): that chunk stays, and is named,
-// and the upload's own vacated chunk is deleted.
-func TestBalance_KeepsAVacatedChunkInANestedRoot(t *testing.T) {
+// TestBalance_RefusesAKeyInANestedRootThatHoldsNoManifestYet pins the #3010
+// review, round 2, 2: a nested upload root that holds a chunk but no
+// manifest yet, as an upload still storing its first chunks does, is no
+// root StoredUploads.Holding finds. Round 1 left it to the look before the
+// deletes, which kept the chunk; but --execute had by then written that
+// upload's files into this one's new chunks, and stored this upload's
+// manifest naming them. The look for what CargoShip writes in an upload
+// root nested in its own (nestedUploads, #2877) runs before it plans, and
+// refuses, naming the root, what it holds, and how to check it.
+func TestBalance_RefusesAKeyInANestedRootThatHoldsNoManifestYet(t *testing.T) {
 	e := newUploadEmulator(t)
-	const prefix = "balance-nested-kept-3010"
+	const prefix = "balance-nested-unsaved-3010"
 	a := e.upload3010(t, prefix, 4, twoFiles3010)
 	inner := prefix + "/uploads/" + a + "/x"
 	b := e.upload3010(t, inner, 1, map[string]int{"b.dat": 1000})
@@ -157,27 +211,88 @@ func TestBalance_KeepsAVacatedChunkInANestedRoot(t *testing.T) {
 			deleteKeys(t, e, k)
 		}
 	}
-	own := e.manifestOf(t, prefix, a)
+	before := e.keys(t, prefix)
+	root := "s3://" + e.bucket + "/" + inner + "/uploads/" + b + "/"
 
-	out, err := e.balance(t, prefix, a, nil, "--execute", "--yes", "--threshold", "1.01")
-	t.Log(out)
-	require.NoError(t, err, out)
-	requireMovedFiles(t, out)
-	assert.True(t, e.stored3010(t, planted), "the nested root's chunk is kept:\n%s", out)
-	assert.Contains(t, out, "s3://"+e.bucket+"/"+inner+"/uploads/"+b+"/", "the root it is in is named")
-	assert.Contains(t, out, "s3://"+e.bucket+"/"+planted, "and so is the chunk kept")
-	after := e.manifestOf(t, prefix, a)
-	var vacated []string
-	for _, c := range own.Chunks {
-		k := manifest.ResolveObjectKey(own.Prefix, own.Bucket, c.S3Key)
-		if k != planted && !slices.ContainsFunc(after.Chunks, func(n manifest.ChunkEntry) bool { return n.S3Key == c.S3Key }) {
-			vacated = append(vacated, k)
-		}
-	}
-	require.NotEmpty(t, vacated, "the balance vacated a chunk of the upload's own:\n%s", out)
-	for _, k := range vacated {
-		assert.False(t, e.stored3010(t, k), "the upload's own vacated chunk %s is deleted:\n%s", k, out)
-	}
+	out, err := e.balance(t, prefix, a, nil, "--dry-run", "--threshold", "1.01")
+	assert.Error(t, err, out)
+	assert.Contains(t, out, "This balance --execute would be REFUSED")
+	assert.Contains(t, out, root)
+
+	out, err = e.balance(t, prefix, a, nil, "--execute", "--yes", "--threshold", "1.01")
+	t.Log(out, err)
+	assert.Equal(t, before, e.keys(t, prefix), "nothing was written or deleted")
+	assert.NotContains(t, out, "Files moved")
+	require.Error(t, err, out)
+	msg := err.Error()
+	assert.Contains(t, msg, "refusing to balance upload "+a+", so nothing was read or written")
+	assert.Contains(t, msg, "s3://"+e.bucket+"/"+planted+": that is in, or beside, "+root+", an upload root inside "+
+		"this upload's own that holds shard-0/")
+	assert.Contains(t, msg, "aws s3 ls --recursive "+root)
+	assert.Equal(t, 1, listsRun3010(t, msg, false), "a list of the root, which holds no manifest:\n%s", msg)
+}
+
+// TestBalance_RefusesAChunkReadAtItsSlashedTwinInANestedRoot pins the #3010
+// review, round 2, 3 and 4: a balance reads a chunk at its alternates when
+// S3 doesn't hold it at its key (manifest.ObjectKeys.Alternates), the first
+// its pre-#1012 slashed twin, <prefix>//uploads/…, and deletes it there once
+// vacated. Round 1 asked StoredUploads.Holding only about its key, whose
+// roots hold no other upload's manifest, so it moved the files of the upload
+// stored in the twin's nested root into this one. It asks about each key a
+// chunk may be read at, and looks there for what CargoShip writes in a
+// nested upload root, before it plans.
+func TestBalance_RefusesAChunkReadAtItsSlashedTwinInANestedRoot(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-twin-3010"
+	a := e.upload3010(t, prefix, 4, twoFiles3010)
+	inner := prefix + "/uploads/" + a + "/x"
+	b := e.upload3010(t, inner, 1, map[string]int{"b.dat": 1000})
+	planted := e.plant3010(t, prefix, a, inner, b)
+	twinRoot := prefix + "//uploads/" + a + "/x/uploads/" + b + "/"
+	e.move3010(t, inner+"/uploads/"+b+"/", twinRoot)
+	twin, ok := manifest.LegacySlashedKey(prefix, planted)
+	require.True(t, ok)
+	require.True(t, e.stored3010(t, twin), "the chunk is at its twin")
+	require.False(t, e.stored3010(t, planted), "and not at its key")
+	before := e.keys(t, prefix)
+
+	out, err := e.balance(t, prefix, a, nil, "--dry-run", "--threshold", "1.01")
+	assert.Error(t, err, out)
+	assert.Contains(t, out, "This balance --execute would be REFUSED")
+
+	out, err = e.balance(t, prefix, a, nil, "--execute", "--yes", "--threshold", "1.01")
+	t.Log(out, err)
+	assert.Equal(t, before, e.keys(t, prefix), "nothing was written or deleted")
+	assert.NotContains(t, out, "Files moved")
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+planted+", which a balance may read at s3://"+e.bucket+"/"+twin+
+		": that is in s3://"+e.bucket+"/"+twinRoot+", the root of another upload, whose manifest is stored there")
+}
+
+// TestBalance_RefusesWhatItCantList pins the #3010 review, round 2, 5: a
+// balance that can't list where a chunk is, for another upload stored there,
+// refuses, and says which prefixes s3:ListBucket must cover for it to run.
+func TestBalance_RefusesWhatItCantList(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-unlisted-3010"
+	a := e.upload3010(t, prefix, 4, twoFiles3010)
+	before := e.keys(t, prefix)
+	root := prefix + "/uploads/" + a + "/"
+	denyListing3010(t, root)
+
+	out, err := e.balance(t, prefix, a, nil, "--dry-run", "--threshold", "1.01")
+	assert.Error(t, err, out)
+	assert.Contains(t, out, "This balance --execute would be REFUSED")
+
+	out, err = e.balance(t, prefix, a, nil, "--execute", "--yes", "--threshold", "1.01")
+	t.Log(out, err)
+	assert.Equal(t, before, e.keys(t, prefix), "nothing was written or deleted")
+	require.Error(t, err, out)
+	msg := err.Error()
+	assert.Contains(t, msg, "refusing to balance upload "+a+", so nothing was read or written")
+	assert.Contains(t, msg, "AccessDenied")
+	assert.Contains(t, msg, "Allow s3:ListBucket on the prefixes s3://"+e.bucket+"/"+root+" and s3://"+e.bucket+"/"+
+		prefix+"//uploads/"+a+"/, and those under them, and run the balance again")
 }
 
 // TestBalance_StillDeletesItsOwnVacatedChunks: a balance whose manifest
