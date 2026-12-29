@@ -235,8 +235,10 @@ func TestReserveWindowBudgets_ReservationsThatCantBeReadOrWrittenAreNoLedgerFaul
 // once delete's dry run says nothing of its upload is stored, as it says it
 // (cmd's TestDeleteDryRun_SaysWhatTheReservationAdviceQuotes), and, #2988
 // review, round 3, only after a first dry run of that URL listed objects of
-// it (releasedAfterAListingDryRun).
-const releasedOnceNothingIsStored = releasedAfterAListingDryRun
+// it (releasedAfterADelete). #3018: what a first dry run that finds nothing
+// means depends on whether the reservation records its location
+// (releasedAfterAListingDryRun, releasedAtTheRecordedLocation).
+const releasedOnceNothingIsStored = releasedAfterADelete
 
 // TestDeleteWaysText_TellsACompletedUploadByWhatDeleteReads: only delete's
 // dry run naming an upload interrupted or with no manifest is of one that

@@ -39,8 +39,13 @@ uploads/ID/. Delete says that of a wrong bucket or prefix too: if the first
 dry run already says it, the URL is wrong or the upload is stored elsewhere,
 so don't release; budget status shows the upload's location when the
 reservation records one, and otherwise the run's own warning or its log
-names it. A release while the data is still stored leaves it counted by no
-record, until its upload is resumed or budget reconcile --adopt records it.
+names it. A reservation a gate of v0.57.0 or later made records it from the
+start (#3018): when a first dry run of that location's URL already says
+nothing else is stored, the run left nothing there that stayed, as when
+Ctrl-C stopped it during its first chunk, and once a second, 15 minutes
+after the run stopped, says it again, release it. A release while the data
+is still stored leaves it counted by no record, until its upload is resumed
+or budget reconcile --adopt records it.
 
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an

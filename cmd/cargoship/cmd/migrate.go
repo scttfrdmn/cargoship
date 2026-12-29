@@ -741,7 +741,8 @@ func (b *migrateBudget) hook(cfg *migration.MigratorConfig) {
 // A gate again ends the first, whose upload hasn't run: it stored nothing,
 // so its reservation is released, not left.
 func (b *migrateBudget) beforeUpload(ctx context.Context, extractedBytes, objects int64, members pipeline.ArchiveMembers) error {
-	load := budgetLoad{sizeGB: float64(extractedBytes) / (1024 * 1024 * 1024), objects: objects, members: members}
+	load := budgetLoad{sizeGB: float64(extractedBytes) / (1024 * 1024 * 1024), objects: objects, members: members,
+		location: b.location} // #3018
 	b.end()
 	var err error
 	b.hold, err = enforceBudgetCaps(ctx, b.warn, b.mgr, b.projectID, b.storageClass, b.region, load)

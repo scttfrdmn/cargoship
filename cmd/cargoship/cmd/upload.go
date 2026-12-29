@@ -1667,6 +1667,7 @@ Examples:
 					// local state, so the gate replaces the reservation its
 					// stopped run left rather than counting it too.
 					load.uploadID = resumeUploadID
+					load.location = cost.UploadLocation(bucket, prefix) // #3018
 					load = resumedLoad(load, resumed)
 					hold, err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load)
 					if err != nil {

@@ -1866,6 +1866,10 @@ func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 	}
 	load := part(leftBytes, left)
 	load.uploadID = state.UploadID // #2880: it replaces the reservation of the run it resumes
+	// #3018: and its reservation names where the upload is stored.
+	if state.Bucket != "" {
+		load.location = cost.UploadLocation(state.Bucket, state.Prefix)
+	}
 	if done := max(state.CompletedBytes, 0); done > 0 {
 		stored := part(done, max(state.CompletedFiles, 0))
 		stored.since = state.StartTime

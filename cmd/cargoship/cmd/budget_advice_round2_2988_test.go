@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,10 +37,24 @@ func deleteRestFor(url, id string) string {
 		"line it doesn't mark keeps what other uploads name, which their records count. Release the reservation " +
 		"only once a dry run of that URL listed objects of the upload, and then, after the delete, a second dry run of that " +
 		"same URL says `nothing else is stored under its uploads/" + id + "/; check the upload ID and the prefix`: then " +
-		"`cargoship budget release " + id + "` removes the reservation. If the first dry run already says nothing is stored, that URL is " +
-		"wrong, or the upload is stored elsewhere: don't release; find where it is stored (`cargoship budget status` shows " +
-		"its location when the reservation records one; otherwise the run's own warning or its log names it), and run the " +
-		"dry run there"
+		"`cargoship budget release " + id + "` removes the reservation. " + firstDryRunFindsNothing(url, id)
+}
+
+// firstDryRunFindsNothing is what the delete advice of upload id's
+// reservation says of a first dry run, of url, that says nothing is
+// stored: of a URL to fill in, that it is wrong; of one built from the
+// location the reservation records, that the run left nothing there, and a
+// second dry run 15 minutes after its run stopped releases it (#3018).
+func firstDryRunFindsNothing(url, id string) string {
+	if strings.HasPrefix(url, "s3://BUCKET/PREFIX/") {
+		return "If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored elsewhere: " +
+			"don't release; find where it is stored (`cargoship budget status` shows its location when the reservation " +
+			"records one; otherwise the run's own warning or its log names it), and run the dry run there"
+	}
+	return "If the first dry run already says that, its URL is the run's own, from the location the reservation records, " +
+		"so the run left nothing stored there, unless a write it sent whose answer was lost is still to land: run the dry " +
+		"run again 15 minutes after its run stopped, and if it says that again, `cargoship budget release " + id + "` " +
+		"removes the reservation"
 }
 
 func TestPrintGateReservations_SaysWhatAnIDsReleaseTakes(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,7 +32,8 @@ func TestRanBudgetHold_ARunThatMayHaveStoredData(t *testing.T) {
 		"its only PUT went unanswered, and it was interrupted": {&pipeline.Result{SentUnanswered: true}, true,
 			"(`cargoship resume upload-9`)"},
 		"its only PUT went unanswered, and its cleanup removed its resume state": {
-			&pipeline.Result{SentUnanswered: true, ResumeStateRemoved: true}, true, noState},
+			&pipeline.Result{SentUnanswered: true, ResumeStateRemoved: true}, true,
+			strings.Replace(noState, "To delete what it stored", "To delete what it may have stored", 1)}, // #3018
 		"it stored data, and its cleanup removed its resume state": {
 			&pipeline.Result{StoredData: true, ResumeStateRemoved: true}, true, noState},
 		"its cleanup removed its resume state and deleted what it stored": {
@@ -75,8 +77,9 @@ func TestBudgetStatus_SaysHowAReservationWithNoResumeStateEnds(t *testing.T) {
 	stdout, stderr, err := runSplit(t, "budget", "status", "a", "--store", store)
 	require.NoError(t, err, stderr)
 	assert.Contains(t, stdout, "upload upload-9: failed on ")
-	assert.Contains(t, stdout, "Its cleanup removed its resume state, so no resume can finish it. To delete what it stored, "+
-		"first check that it is your stopped run's")
+	// #3018: its run stored nothing S3 confirmed.
+	assert.Contains(t, stdout, "Its cleanup removed its resume state, so no resume can finish it. To delete what it may have "+
+		"stored, first check that it is your stopped run's")
 	assert.Contains(t, stdout, "Then `cargoship delete s3://b/p/uploads/upload-9 --dry-run` reads it as the delete would")
 	assert.Contains(t, stdout, "For one that didn't complete, delete what it lists "+
 		deleteRestFor("s3://b/p/uploads/upload-9", "upload-9"))

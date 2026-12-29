@@ -78,6 +78,14 @@ const (
 	// third of ReservationTTL, so two renewals can fail before it lapses.
 	reservationRenewEvery = ReservationTTL / 3
 
+	// LateWriteWait is how long after its run stopped a write it sent may
+	// still land in S3, its answer lost (#3018): delete takes a multipart
+	// upload that received a part in the last 15 minutes as one a run may
+	// still be storing (#2568). A dry run at a reservation's recorded
+	// location that finds nothing stored once it has passed lets the
+	// reservation go (deleteRest).
+	LateWriteWait = 15 * time.Minute
+
 	// reservationFormat is the newest format of the reservations document,
 	// the highest this build reads; one above it is a newer cargoship's,
 	// which this one neither reads nor writes. A change an older build
@@ -194,6 +202,14 @@ type budgetReservation struct {
 	// lost may be stored after the cleanup. A reservation that replaces it
 	// doesn't inherit it (inheriting).
 	StateRemoved bool `json:"state_removed,omitempty"`
+	// Unconfirmed is set when, as far as is known, all it holds for is
+	// writes its run sent that S3 may hold but never confirmed as a stored
+	// chunk or file (BudgetHold.MayHaveStored, #3018): one whose answer
+	// was lost, or that was cancelled, as a run stopped during its first
+	// chunk sends. Its run stored nothing it knows of, so the ways on say
+	// it may have stored data, not that it did. A reservation that replaces
+	// it inherits it, unless it holds data of its own (inheriting).
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
 
 	// raw is the reservation as it was read, which a write puts back as it
 	// was, so another release's fields aren't dropped; nil for one this
@@ -335,23 +351,30 @@ func uploadURL(location, uploadID string) string {
 // quoted for a shell, as it can be shown on one line of a terminal. For
 // one whose run stopped renewing it (Stopped), the delete waits until that
 // run is gone, as its resume does.
+//
+// #3018: for one whose run stored nothing S3 confirmed (Unconfirmed), it is
+// what it may have stored.
 func DeleteWaysText(r GateReservation, shared bool) string {
+	what := "what it stored"
+	if r.Unconfirmed {
+		what = "what it may have stored"
+	}
 	if !shared {
-		return "To delete what it stored: " + deleteSteps(r)
+		return "To delete " + what + ": " + deleteSteps(r)
 	}
 	gone := ""
 	if r.Stopped { // its run may still be storing (StoppedReservationText)
 		gone = " once that run is gone,"
 	}
 	id := termsafe.Line(r.UploadID)
-	return fmt.Sprintf("To delete what it stored,%s first check that it is your stopped run's: that run's own warning named "+
+	return fmt.Sprintf("To delete %s,%s first check that it is your stopped run's: that run's own warning named "+
 		"the upload, or `cargoship budget status` shows that run's host and when it stopped. Then `%s` reads it as the delete "+
 		"would, and deletes nothing. If it says `Will delete upload: %s`, it read the upload's final manifest, so the upload "+
 		"completed: don't delete it; ask whoever stored it, or record it (`%s`, a dry run, and then with --apply), and then "+
 		"`%s` removes the reservation. Only `Will delete interrupted upload: %s` or `Will delete upload with no manifest: %s` "+
 		"is of one that didn't complete, and a dry run that fails can't tell (an encrypted manifest read without its key, a "+
 		"denied read, a network failure): stop, and find out why with the uploader's key or credentials. For one that didn't "+
-		"complete, delete what it lists %s", gone, CheckUploadCommand(r.Location, r.UploadID), id,
+		"complete, delete what it lists %s", what, gone, CheckUploadCommand(r.Location, r.UploadID), id,
 		ReconcileDryRunCommand(r.Project, r.Location), ReleaseCommand(cmp.Or(r.UploadID, r.ID)), id, id, deleteRest(r))
 }
 
@@ -377,7 +400,24 @@ func deleteSteps(r GateReservation) string {
 // the user gives when r records no location, so a mistyped prefix said it
 // on the first dry run, and the release left the upload's data stored and
 // uncounted.
+//
+// #3018: but when r records its location, which its gate does from v0.57.0
+// on, the URL is the run's own, so a first dry run that says it means the
+// run left nothing stored there: a run stopped during its first chunk
+// stores nothing, and was told the URL was wrong, with no way out but a
+// resume, which uploads the whole source, or 7 days. Only a write the run
+// sent whose answer was lost can still land, so the release waits for a
+// dry run LateWriteWait after the run stopped (lateWritesLanded).
 func deleteRest(r GateReservation) string {
+	nothing := "If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored " +
+		"elsewhere: don't release; find where it is stored (`cargoship budget status` shows its location when the " +
+		"reservation records one; otherwise the run's own warning or its log names it), and run the dry run there"
+	if r.Location != "" {
+		nothing = fmt.Sprintf("If the first dry run already says that, its URL is the run's own, from the location the "+
+			"reservation records, so the run left nothing stored there, unless a write it sent whose answer was lost is "+
+			"still to land: run the dry run again %s, and if it says that again, `%s` removes the reservation",
+			lateWritesLanded(r), ReleaseCommand(cmp.Or(r.UploadID, r.ID)))
+	}
 	return fmt.Sprintf("(`%s`). If the dry run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in "+
 		"the last few minutes, as a run still storing it may be, so wait, and run the dry run again; any other refusal says "+
 		"why. If it prints any line marked ⚠️ but its `Will delete` line, such as `⚠️ Not looked at:`, `⚠️ Not listed:` or "+
@@ -386,10 +426,20 @@ func deleteRest(r GateReservation) string {
 		"keeps what other uploads name, which their records count. Release the reservation only once a "+
 		"dry run of that URL listed objects of the upload, and then, after the delete, a second dry run of that same URL "+
 		"says `nothing else is stored under its uploads/%s/; check the upload ID and the prefix`: then `%s` removes the "+
-		"reservation. If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored "+
-		"elsewhere: don't release; find where it is stored (`cargoship budget status` shows its location when the "+
-		"reservation records one; otherwise the run's own warning or its log names it), and run the dry run there",
-		DeleteUploadCommand(r.Location, r.UploadID), termsafe.Line(r.UploadID), ReleaseCommand(cmp.Or(r.UploadID, r.ID)))
+		"reservation. %s", DeleteUploadCommand(r.Location, r.UploadID), termsafe.Line(r.UploadID),
+		ReleaseCommand(cmp.Or(r.UploadID, r.ID)), nothing)
+}
+
+// lateWritesLanded is when a write r's run sent, its answer lost, has
+// landed in S3 or never will: LateWriteWait after the run stopped, which a
+// refusal and `budget status` say just before, and a run's own warning says
+// as it stops; or after that run is gone, for one whose run stopped
+// renewing it (Stopped), which may still be storing.
+func lateWritesLanded(r GateReservation) string {
+	if r.Stopped {
+		return fmt.Sprintf("%d minutes after that run is gone", int(LateWriteWait.Minutes()))
+	}
+	return fmt.Sprintf("%d minutes after its run stopped", int(LateWriteWait.Minutes()))
 }
 
 // CycleWaysText is the ways on of r, a reservation a failed ghostship
@@ -996,6 +1046,11 @@ type HoldRequest struct {
 	// are priced on, each load at its largest class's, which errs high by
 	// an archive's allowance. A negative size refuses.
 	VolumeBytes int64
+	// Location is where the upload is stored, s3://bucket/prefix, as its
+	// run gives it before it starts (#3018): the reservation records it
+	// from the gate on, so every message of it, a killed run's included,
+	// names the upload's own URL, not one to fill in. "" for none.
+	Location string
 }
 
 // volume is q's size as a volume quota counts it (VolumeBytes).
@@ -1110,7 +1165,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			}
 		}
 		fresh[i] = budgetReservation{ID: newReservationID(), Holder: m.holderID(), Project: projectID, UploadID: q.UploadID,
-			Series: q.Series, Host: host, Loads: reserved, VolumeBytes: q.volume()}
+			Series: q.Series, Host: host, Loads: reserved, VolumeBytes: q.volume(), Location: q.Location}
 	}
 	// #2880 review, round 11: the ids of the reservations of the writes
 	// that failed but may have landed, as one whose answer was lost, its
@@ -1214,7 +1269,10 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 		for i := range mines {
 			mines[i].Made, mines[i].Expires = now, now.Add(ReservationTTL)
 			mines[i] = mines[i].inheriting(same[i])
-			mines[i].Stored = earliest(mines[i].Stored, storedSince(reqs[i].Loads))
+			if since := storedSince(reqs[i].Loads); !since.IsZero() {
+				mines[i].Stored = earliest(mines[i].Stored, since)
+				mines[i].Unconfirmed = false // #3018: its own earlier runs' data is stored
+			}
 			mines[i] = mines[i].keptFor(now) // round 15
 		}
 		err = rs.saveReservations(ctx, reservationDoc{Reservations: append(keep, mines...)}, r.token)
@@ -1361,7 +1419,18 @@ func (mine budgetReservation) keepsCounted(r budgetReservation) bool {
 // removes says whether one still can. And for how long what other holds is
 // kept (keptUntil, #2880 review, round 15): r keeps it as long, should its
 // own run stop.
+//
+// #3018: and whether all it holds for is unconfirmed (Unconfirmed): r's
+// is other's when r holds nothing yet, and stays r's when other holds
+// nothing; when both hold data, only both unconfirmed is.
 func (r budgetReservation) inheriting(other budgetReservation) budgetReservation {
+	switch mine, theirs := !r.Stored.IsZero(), !other.storedFrom().IsZero(); {
+	case !theirs:
+	case !mine:
+		r.Unconfirmed = other.Unconfirmed
+	default:
+		r.Unconfirmed = r.Unconfirmed && other.Unconfirmed
+	}
 	r.Stored = earliest(r.Stored, other.storedFrom())
 	r.Keep = latest(r.Keep, other.keptUntil())
 	r.Completed = earliest(r.Completed, other.Completed)
@@ -1742,7 +1811,23 @@ func (h *BudgetHold) Name(uploadID string) error {
 // the error, and h is storing all the same: this process counts it so, and
 // its End leaves the reservation. A nil h, and a settled or ended one, do
 // nothing.
-func (h *BudgetHold) Stored() error {
+func (h *BudgetHold) Stored() error { return h.stored(true) }
+
+// MayHaveStored marks that h's run sent writes of its upload that S3 may
+// hold but never confirmed as a stored chunk or file, and stored none it
+// knows of (#3018): its only chunk write was cancelled as a signal stopped
+// it, or its answer was lost (pipeline.Result.SentUnanswered with no
+// StoredData). h is storing from now on, as Stored makes it, erring high;
+// but, unless it was storing already, for data stored before its gate, its
+// reservation is marked unconfirmed (Unconfirmed), so the ways on say the
+// run may have stored data, not that it did. The mark is written at once,
+// as Stored's is, and a write that fails is the error. A nil h, and a
+// settled or ended one, do nothing.
+func (h *BudgetHold) MayHaveStored() error { return h.stored(false) }
+
+// stored is Stored, when confirmed, and MayHaveStored otherwise. A
+// confirmed mark clears an unconfirmed one: the run stored data.
+func (h *BudgetHold) stored(confirmed bool) error {
 	if h == nil {
 		return nil
 	}
@@ -1751,12 +1836,19 @@ func (h *BudgetHold) Stored() error {
 		h.g.mu.Unlock()
 		return nil
 	}
-	was := h.state
+	was, unconfirmed := h.state, h.res.Unconfirmed
 	h.state = holdStoring
 	h.res.Stored = earliest(h.res.Stored, h.res.Made)
+	switch {
+	case confirmed:
+		h.res.Unconfirmed = false
+	case was != holdStoring:
+		h.res.Unconfirmed = true
+	}
+	changed := h.res.Unconfirmed != unconfirmed
 	h.g.mu.Unlock()
 	h.g.storing.add(h.id)
-	if was == holdStoring {
+	if was == holdStoring && !changed {
 		return nil // its gate wrote it storing
 	}
 	if err := h.g.mark(); err != nil {
@@ -2015,6 +2107,18 @@ func (h *BudgetHold) SentUnanswered() {
 	h.g.mu.Lock()
 	defer h.g.mu.Unlock()
 	h.unanswered = true
+}
+
+// Unconfirmed reports whether all h's reservation holds for, as far as is
+// known, is writes its run sent that S3 never confirmed as stored
+// (MayHaveStored, #3018); false for a nil h.
+func (h *BudgetHold) Unconfirmed() bool {
+	if h == nil {
+		return false
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.res.Unconfirmed
 }
 
 // Unanswered reports whether h's run sent a write S3 never answered as
@@ -2372,7 +2476,7 @@ func takeIn(in []budgetReservation, r budgetReservation) []budgetReservation {
 // takes in: when data began to be stored, and how the run ended.
 func (r budgetReservation) sameMarks(other budgetReservation) bool {
 	return r.Stored.Equal(other.Stored) && r.Completed.Equal(other.Completed) && r.Location == other.Location &&
-		r.NoResume == other.NoResume && r.Refused == other.Refused
+		r.NoResume == other.NoResume && r.Refused == other.Refused && r.Unconfirmed == other.Unconfirmed
 }
 
 // callContext is a context for one of g's reads or writes: g's, without its
@@ -2507,7 +2611,7 @@ func (g *holdGroup) rewriteLocked(with func(rs []budgetReservation, now time.Tim
 			return a.ID == b.ID && a.Expires.Equal(b.Expires) && a.Keep.Equal(b.Keep) && a.UploadID == b.UploadID && a.Left.Equal(b.Left) &&
 				a.Stored.Equal(b.Stored) && a.VolumeBytes == b.VolumeBytes &&
 				a.Completed.Equal(b.Completed) && a.Location == b.Location && a.NoResume == b.NoResume &&
-				a.Refused == b.Refused && a.StateRemoved == b.StateRemoved
+				a.Refused == b.Refused && a.StateRemoved == b.StateRemoved && a.Unconfirmed == b.Unconfirmed
 		})
 		if !held { // else nothing to write: the store holds it
 			err = g.store.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)

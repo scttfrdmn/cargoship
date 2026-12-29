@@ -386,6 +386,7 @@ func gateBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, proj
 		}
 		q := &reqs[len(reqs)-1]
 		q.UploadID, q.Series = cmp.Or(q.UploadID, l.uploadID), cmp.Or(q.Series, l.series)
+		q.Location = cmp.Or(q.Location, l.location) // #3018
 		for _, part := range []*budgetLoad{&l, l.stored} {
 			if part == nil {
 				continue
@@ -440,7 +441,8 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 	// no check that it is the run's: a delete's dry run first, and the
 	// release once a second says nothing is stored.
 	r := cost.GateReservation{UploadID: id, ID: hold.ID(), Project: hold.Project(), Location: hold.Location(),
-		Refused: hold.VersionRefused(), StateRemoved: hold.StateRemoved(), NoResume: !hold.Resumable()}
+		Refused: hold.VersionRefused(), StateRemoved: hold.StateRemoved(), NoResume: !hold.Resumable(),
+		Unconfirmed: hold.Unconfirmed()} // #3018
 	switch {
 	case id == "":
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this run stored data that no record counts, so its budget reservation stays, "+
@@ -472,6 +474,17 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 			"reservation stays, and other gates count it, until %s. Its failure's cleanup removed its resume state, so no "+
 			"resume can finish it. %s. Running the same command again stores it afresh\n", termsafe.Line(id), until,
 			cost.DeleteWaysText(r, false))
+	case hold.Unconfirmed():
+		// #3018: S3 confirmed none of what it sent as stored, as for a run
+		// stopped during its first chunk.
+		way := fmt.Sprintf("Resuming the upload records it, which settles the reservation (`cargoship resume %s`)",
+			termsafe.Line(shellArg(id)))
+		if !hold.Resumable() {
+			way = "It can't be resumed, since its source is gone; running the same command again stores it afresh"
+		}
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s may have stored data that no record counts: S3 confirmed none of "+
+			"its chunks or files as stored, but it sent writes S3 may hold, so its budget reservation stays, and other gates "+
+			"count it, until %s. %s. %s\n", termsafe.Line(id), until, way, cost.DeleteWaysText(r, false))
 	case !hold.Resumable():
 		// #2880 review, round 3: its source is gone (a migration's
 		// extracted files, without --keep-temp), so no resume can finish it.
@@ -577,7 +590,13 @@ func ranBudgetHold(warn io.Writer, hold *cost.BudgetHold, result *pipeline.Resul
 	if result.ResumeStateRemoved {
 		hold.ResumeStateRemoved(location)
 	}
-	if err := hold.Stored(); err != nil {
+	// #3018: a run that stored nothing S3 confirmed, as one stopped during
+	// its first chunk, may have stored data, not stored it.
+	mark := hold.Stored
+	if !result.StoredData {
+		mark = hold.MayHaveStored
+	}
+	if err := mark(); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v\n", err)
 	}
 	if result.SentUnanswered {
@@ -673,6 +692,11 @@ type budgetLoad struct {
 	// or a part of a resume's files: it is priced on the average object
 	// size, which bills a mix of small and large objects low.
 	small *pricingfallback.SmallObjects
+	// location is where the upload is stored, s3://bucket/prefix
+	// (cost.UploadLocation), which its reservation records from the gate on
+	// (#3018), so every message of it names the upload's own URL, a killed
+	// run's included. "" for none.
+	location string
 }
 
 // smallObjects is l.small, of l's objects priced at bytes, where it fits
@@ -756,7 +780,7 @@ func resumedLoad(load budgetLoad, state *resume.UploadState) budgetLoad {
 	}
 	stored.since = state.StartTime
 	left.stored = &stored
-	left.uploadID = load.uploadID
+	left.uploadID, left.location = load.uploadID, load.location
 	return left
 }
 
