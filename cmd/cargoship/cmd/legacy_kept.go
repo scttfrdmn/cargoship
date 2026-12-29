@@ -49,7 +49,8 @@ func legacyKeptOf(k pipeline.LegacyKept) *legacyKeptJSON {
 // printLegacyKept writes the summary's line of k, what a resume kept of a
 // direct upload's copies from before v0.44.0 (#2312), to w: nothing when it
 // kept none. The sweep's warning on stderr says what they are, and how to
-// remove them.
+// remove them. #2988 review, round 5: the line is marked ⚠️, as they stay
+// billed, and the budget doesn't count them.
 func printLegacyKept(w io.Writer, k pipeline.LegacyKept) {
 	if k.Objects == 0 {
 		return
@@ -62,6 +63,6 @@ func printLegacyKept(w io.Writer, k pipeline.LegacyKept) {
 	if k.KeysFile != "" {
 		where = "keys in " + k.KeysFile
 	}
-	_, _ = fmt.Fprintf(w, "   Kept, pre-v0.44.0: %d %s (%s) no manifest names, not removed; %s\n", k.Objects,
+	_, _ = fmt.Fprintf(w, "⚠️ Kept, pre-v0.44.0: %d %s (%s) no manifest names, not removed; %s\n", k.Objects,
 		plural(int(k.Objects), "object", "objects"), strings.Join(by, ", "), where)
 }

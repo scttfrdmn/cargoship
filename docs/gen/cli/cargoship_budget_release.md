@@ -17,6 +17,31 @@ reservation counted. Once the data is deleted instead, or counted otherwise,
 this removes the reservation. It takes the upload's ID, or the reservation's
 own ID for one that names no upload.
 
+Any machine that shares the budget store can write a reservation, and delete
+removes a completed upload as readily as a stopped one. So before you delete
+what a reservation names, check that it is your stopped run's, as the refusal
+and budget status say: its run's warning named it, or its host and when it
+stopped are that run's. Then run delete with --dry-run, which reads the upload
+as the delete would. 'Will delete upload: ID' means it read the final
+manifest: the upload is complete, to be recorded, not deleted. Only 'Will
+delete interrupted upload: ID' or 'Will delete upload with no manifest: ID' is
+of one that didn't complete; a dry run that fails can't tell, so find out why
+first, with the uploader's key or credentials. A delete refuses one written to
+in the last few minutes, as a run still storing it may be: wait, and run it
+again. Any line the dry run marks ⚠️ but its 'Will delete' line, such as
+'⚠️ Not looked at:', '⚠️ Not listed:' or '⚠️ Kept:', means stop: something of
+the upload may be where it didn't look, or stay stored or open after the
+delete, or there is something to check first. A 'Kept:' line it doesn't
+mark keeps what other uploads name, which their records count. Release only
+once a dry run listed objects of the upload, and a second
+of that same URL, after the delete, says nothing else is stored under its
+uploads/ID/. Delete says that of a wrong bucket or prefix too: if the first
+dry run already says it, the URL is wrong or the upload is stored elsewhere,
+so don't release; budget status shows the upload's location when the
+reservation records one, and otherwise the run's own warning or its log
+names it. A release while the data is still stored leaves it counted by no
+record, until its upload is resumed or budget reconcile --adopt records it.
+
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an
 upload.
@@ -28,6 +53,12 @@ other gates then leave the upload out until its next renewal puts it back,
 within 5 minutes. One whose run stopped renewing it without leaving it, as a
 killed run does, is no longer held once it expires: it is kept 7 days for
 the data that run stored, and the upload's ID removes it.
+
+An ID that is a reservation's own names the reservations with that ID, and no
+upload's, whatever its ID. When one of them can't be counted, only those that
+can't be go: one that shares the ID and can be counted is kept, and said, and
+giving the ID again removes it. Otherwise every one with that ID goes, as no
+gate can tell them apart.
 
 Examples:
   # Remove the reservation an interrupted upload left
