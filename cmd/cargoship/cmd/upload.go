@@ -1742,6 +1742,7 @@ Examples:
 			// killed it mid-run and saved nothing. Only the run is covered: Ctrl-C
 			// at a prompt still ends the process at once.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+			boundBudgetHolds(runCtx, budgetHold)                                   // #2991: its end, after a signal
 			nameBudgetHold(cmd.ErrOrStderr(), budgetHold, pipelineConfig.UploadID) // #2880 review
 			result, err := pipe.Run(runCtx, absPath)
 			ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result, cost.UploadLocation(bucket, prefix)) // #2880 review: by what the run stored
@@ -1867,10 +1868,10 @@ Examples:
 			recorded := costUntracked // #2754 review, round 3, 2
 			if dvcProject != "" {
 				recorded = recordUploadCost(runCtx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes,
-					uploadedStored, uploadTagMap, run)
+					uploadedStored, uploadTagMap, run, budgetHold)
 			} else if budgetStoreExists() {
 				recorded = recordUploadCost(runCtx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored,
-					nil, run)
+					nil, run, budgetHold)
 			}
 			if recorded == costRecorded {
 				budgetHold.Recorded() // #2880 review: the reservation may go
@@ -4320,13 +4321,16 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // start (#2199); nil for a new upload. It returns what the record came to
 // (costOutcome).
 func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result,
-	bytes, stored int64, tags map[string]string, resumed *resumedRun) costOutcome {
+	bytes, stored int64, tags map[string]string, resumed *resumedRun, hold *cost.BudgetHold) costOutcome {
 	// #2043 review M1: a resume's, with the early deletion of what its sweep
 	// deleted (recordResumeCost). The callers record only with a project or
-	// into an existing budget store, as recordCompletedCost does.
+	// into an existing budget store, as recordCompletedCost does. #2991:
+	// with the gate's hold, which a record that ran out of its bound ends at
+	// once (completedCost.outOfTime).
 	return recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
 		region: region, uploadID: result.UploadID, bytes: bytes, stored: stored, objects: result.StoredObjects(),
-		usage: uploadClassUsage(storageClass, result, bytes, stored), tags: tags, location: location, resumed: resumed}, result)
+		usage: uploadClassUsage(storageClass, result, bytes, stored), tags: tags, location: location, resumed: resumed,
+		hold: hold}, result)
 }
 
 // uploadClassUsage is what the budget ledger records for a completed upload:

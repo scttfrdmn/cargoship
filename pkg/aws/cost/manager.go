@@ -734,7 +734,7 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 		// Check global volume quota only
 		err := m.volumeQuotaFromMirror("")
 		if err == nil {
-			err = m.checkGlobalVolumeQuota(sizeGB)
+			err = m.checkGlobalVolumeQuota(volumeInFlight{}, sizeGB)
 		}
 		if err != nil {
 			m.logger.Warn("Operation blocked by volume quota enforcement",
