@@ -37,16 +37,17 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   refusal gives three checks for each root (#2982), the first ten, each in the spelling the root's
   keys use: `cargoship list s3://BUCKET/<root>`, `aws s3 ls --recursive s3://BUCKET/<root>/` and
   `aws s3api list-multipart-uploads --bucket BUCKET --prefix <root>/`. Run all three. `list` reads
-  only a final manifest, so a root it can't read may still hold an upload: an interrupted one, or a
-  direct upload or a `sync --writer-id` run still storing, which has saved no manifest yet.
-  `aws s3 ls` shows what the root holds and when each object was written, but no multipart upload
-  that hasn't completed, as a running upload's chunk or large file is until it is stored:
-  `list-multipart-uploads` lists those, and when each began. CloudTrail's `PutObject` and
-  `CreateMultipartUpload` events say who wrote them. If anything there is recent, an object or a
-  multipart upload, wait, then check again. Pass `--allow-nested-uploads`, which deletes as
-  v0.55.0 did, only once you are sure that nothing stored there is wanted. The inner upload's
-  budget entries then close only in a budget store here that records them at that location: run
-  `cargoship budget reconcile` with any other store that tracks it.
+  only a final manifest, so a root it can't read may still hold an upload, an interrupted or
+  still-running one: a direct upload or a `sync --writer-id` run that has saved no manifest yet, or
+  a chunked upload with only a partial manifest. `aws s3 ls` shows what the root holds and when
+  each object was written, but no multipart upload that hasn't completed, as a running upload's
+  chunk or large file is until it is stored: `list-multipart-uploads` lists those, and when each
+  began. CloudTrail's `PutObject` and `CreateMultipartUpload` events say who wrote them. If
+  anything there is recent, an object or a multipart upload, wait, then check again. Pass
+  `--allow-nested-uploads`, which deletes as v0.55.0 did, only once you are sure that nothing
+  stored there is wanted. The inner upload's budget entries then close only in a budget store here
+  that records them at that location: run `cargoship budget reconcile` with any other store that
+  tracks it.
 - **Some of those refusals are false**, and each says how to tell who wrote the file it names (`aws
   s3api head-object`, or CloudTrail's `PutObject` events): a direct upload or version of a tree
   that itself holds a file named `manifest.*`, or one under a `shard-` directory, in an
@@ -54,19 +55,30 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   interrupted direct upload of a tree that holds `uploads/<x>/files/`, for a file it stored there
   after its last partial manifest, or for each such file where the upload has no manifest or its
   partial manifest can't be read (`--allow-unreadable`); and a direct upload or version from
-  v0.31.0 to v0.43.x whose tree holds `uploads/<x>/files/`. Pass `--allow-nested-uploads` only
-  once that check shows your own upload wrote the file.
+  v0.31.0 to v0.43.x whose tree holds `uploads/<x>/files/`. The refusal names at most one file for
+  each root, and three in all, and the flag deletes every file in the root. So pass
+  `--allow-nested-uploads` only once your own upload wrote every file in that root that no manifest
+  of it names, its `files/` included: `aws s3 ls --recursive` of the root lists them, with when each
+  was written, and CloudTrail's `PutObject` events say who wrote them.
 - **A cost budget counts the uploads in flight** (#2880): an upload, sync or ghostship cycle gated
   while another is in flight counts that one, and may be refused where v0.55.0 let both through.
   Update every machine that shares a budget store: v0.55.0 neither reserves its uploads nor counts
   others', though it keeps working. The reservations are a new file, `accrual/v1/reservations.json`
   on an S3 store, under the `accrual/*` permissions it already needs, or `budgets.reservations.json`
   beside a local store. A run that stops after it stored data that no record counts leaves its
-  reservation for 7 days, and says so on stderr with the way on: resume the upload, which records
-  it; for a completed upload whose record failed, `budget reconcile --adopt --apply`, then
-  `cargoship budget release <upload-id>`; where no resume can finish it, delete what it stored,
-  then `budget release`. A failed ghostship cycle's objects stay in S3, so the writer's later
-  cycles keep its reservation counted: delete them, then `budget release` it.
+  reservation for 7 days, and says so on stderr with the way on. Resume the upload, which records
+  it. For a completed upload whose record failed, run
+  `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --adopt` as a dry run, check
+  that it reports the upload `adopted` and nothing you don't expect, run it again with `--apply`,
+  then `cargoship budget release <upload-id>`. Where no resume can finish it, delete what it
+  stored, but only an upload you know a run stopped: its own warning named it, or `budget status`
+  shows the reservation's host and when it was left. The ID and location a refusal names come from
+  the shared budget store. If `cargoship list s3://BUCKET/PREFIX/uploads/<upload-id>` reads a final
+  manifest, the upload completed: record it with `budget reconcile --adopt`, dry run first,
+  instead. Run `cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id> --dry-run` first, and
+  `budget release` only once the delete is done and a second `--dry-run` finds nothing stored. A
+  failed ghostship cycle's objects stay in S3, so the writer's later cycles keep its reservation
+  counted: check them the same way before you delete them and release it.
 - **CPU profiling is the global `--cpu-profile`** (#2722). The global `--profile` still turns it
   on, hidden from the help, and prints on stderr `Flag --profile has been deprecated, use
   --cpu-profile; for an AWS profile, set AWS_PROFILE or use the command's own --profile`; it is to
@@ -248,6 +260,7 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   whose first line is over 64 KiB showed no lines.
 
 ### Fixed: budgets and cost
+<!-- An entry for #2956 goes in this group once it merges. -->
 - **A cost budget's gate counts the uploads other gates let through** (#2880). Each gate, for
   `upload`, `sync`, `resume`, `create upload`, `migrate` and a ghostship cycle, reserves what it
   lets through in the budget store, and checks with the other gates' live reservations counted: a
@@ -269,7 +282,10 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   - A refusal names each reservation a stopped run left, with the way on, and the gate that drops
     an expired one warns that its data, if still stored, is counted by no record. A reservation
     that can't be counted at all makes every gate refuse until it expires or `budget release`
-    removes it.
+    removes it. The accrual ledger itself is fine then: don't move it aside. Releasing the
+    reservation leaves any data its run stored counted by no record, so find it in `budget status`
+    first, with its upload, host and why it can't be counted, and resume, reconcile or delete that
+    upload as the upgrade note says.
 - **`cost estimate --size` refuses a size that is no size** (#2881), exit 2, saying why: zero or
   less, `NaN`, `Inf`, under one byte, or 2^63 bytes (8388608 TB) or more. v0.55.0 priced a negative
   size as a negative cost and exited 0, and priced `NaN`, `Inf` or an oversized value from an
