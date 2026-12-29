@@ -97,7 +97,9 @@ func TestOlderVersionClause(t *testing.T) {
 // TestRootedOrphanProbe pins the probe of an orphan's rooted roots (#2472
 // review, I1): from the prefix however it is spelled, an object there
 // refuses, and a failed listing refuses under a dataset an older release
-// wrote, and on any failure but S3's refusal, and warns otherwise.
+// wrote, and on any failure but S3's refusal, and warns otherwise. #2988
+// review, round 4: and for an upload whose ID a release before v0.51.0 may
+// have made; otherwise nothing of the upload is there, and it notes so.
 func TestRootedOrphanProbe(t *testing.T) {
 	ctx := context.Background()
 	assert.Nil(t, rootedOrphanRoots("", "u"))
@@ -121,22 +123,32 @@ func TestRootedOrphanProbe(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, probe)
 	var w bytes.Buffer
-	require.NoError(t, probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
-	assert.Contains(t, w.String(), "S3 refused the listing of s3://b//p/uploads/u/")
-	assert.Contains(t, w.String(), "No version under s3://b/p was written")
+	// #2988 review, round 4: the upload's ID judges too. "u" may be one a
+	// release before v0.51.0 made, and only such a release stored anything
+	// of an upload there; one a release since made has nothing there.
+	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "such a release may have stored some, as its ID, u, may be one a release before "+
+		"v0.51.0 made (each since makes one that ends in 16 hex digits)")
+	const modern = "20261229-0123456789abcdef"
+	require.NoError(t, probe.judge(&w, "b", "p", modern, []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
+	assert.Contains(t, w.String(), "Rooted roots:     s3://b//p/uploads/u/, where a release before v0.52.0 stored an "+
+		"upload to s3://b//p, isn't listed: S3 refused it (")
+	assert.Contains(t, w.String(), "nor does a manifest under s3://b/p record the prefix \"/p\"")
+	assert.NotContains(t, w.String(), "⚠️", "nothing of the upload is there: a note, no warning")
 	// #2472 r2, nit 1: the versions it means are under p/, however p is spelled.
 	for _, p := range []string{"/p", "p/"} {
 		w.Reset()
-		require.NoError(t, probe.judge(&w, "b", p, "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
-		assert.Contains(t, w.String(), "No version under s3://b/p was written", p)
-		assert.Contains(t, w.String(), "stored an upload to s3://b//p (", p)
+		require.NoError(t, probe.judge(&w, "b", p, modern, []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
+		assert.Contains(t, w.String(), "nor does a manifest under s3://b/p record the prefix \"/p\"", p)
+		assert.Contains(t, w.String(), "stored an upload to s3://b//p, isn't listed", p)
 	}
 	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: "2.2"}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "upload a records manifest format 2.2")
 	assert.Contains(t, err.Error(), "Allow s3:ListBucket on the prefix /p/uploads/u/")
 	err = (&rootedOrphanProbe{objects: []*rootedListing{{root: "/p/uploads/u/", err: errors.New("SlowDown")}}}).judge(&w, "b",
-		"p", "u", nil)
+		"p", modern, nil)
 	require.ErrorContains(t, err, "Fix the listing")
 	assert.NoError(t, (*rootedOrphanProbe)(nil).judge(&w, "b", "p", "u", nil))
 
@@ -147,24 +159,28 @@ func TestRootedOrphanProbe(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, probe, "the multipart uploads there couldn't be listed")
 	w.Reset()
-	require.NoError(t, probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
-	assert.Contains(t, w.String(), "S3 refused the listing of the multipart uploads open under s3://b//p/uploads/u/")
-	assert.Contains(t, w.String(), "isn't aborted, and S3 bills its parts until it is")
-	assert.NotContains(t, w.String(), "anything that is isn't deleted", "the objects there were listed")
+	require.NoError(t, probe.judge(&w, "b", "p", modern, []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
+	assert.Contains(t, w.String(), "the multipart uploads open under s3://b//p/uploads/u/, where a release before v0.52.0 "+
+		"stored an upload to s3://b//p, aren't listed: S3 refused it")
+	assert.Contains(t, w.String(), "None of upload "+modern+" is open there")
+	assert.NotContains(t, w.String(), "isn't listed: S3", "the objects there were listed")
 	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: "2.2"}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "whether multipart uploads of it are open under s3://b//p/uploads/u/ too")
 	assert.Contains(t, err.Error(), "such a release may have left one open, as upload a records manifest format 2.2")
 	assert.Contains(t, err.Error(), "Allow s3:ListBucketMultipartUploads on the bucket b")
 	err = (&rootedOrphanProbe{open: []*rootedListing{{root: "/p/uploads/u/", err: errors.New("SlowDown")}}}).judge(&w, "b",
-		"p", "u", nil)
+		"p", modern, nil)
 	require.ErrorContains(t, err, "Fix the listing")
 	probe, err = probeRootedOrphan(ctx, &fakeLister{err: denied}, "b", "p", "u", open, nil)
 	require.NoError(t, err)
 	w.Reset()
-	require.NoError(t, probe.judge(&w, "b", "p", "u", nil))
-	assert.Contains(t, w.String(), "S3 refused the listing of s3://b//p/uploads/u/")
-	assert.Contains(t, w.String(), "S3 refused the listing of the multipart uploads open under s3://b//p/uploads/u/")
+	require.NoError(t, probe.judge(&w, "b", "p", modern, nil))
+	assert.Contains(t, w.String(), "Rooted roots:     s3://b//p/uploads/u/, where a release before v0.52.0 stored an "+
+		"upload to s3://b//p, isn't listed: S3 refused it")
+	assert.Contains(t, w.String(), "the multipart uploads open under s3://b//p/uploads/u/, where a release before v0.52.0 "+
+		"stored an upload to s3://b//p, aren't listed: S3 refused it")
+	require.Error(t, probe.judge(&w, "b", "p", "u", nil), "u may be an ID a release before v0.51.0 made")
 }
 
 // TestFinalManifestRoot pins the check of where a final manifest of an

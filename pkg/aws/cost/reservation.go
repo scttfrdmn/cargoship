@@ -354,6 +354,9 @@ func deleteSteps(r GateReservation) string {
 //
 // #2988 review, round 3: a warning in the dry run stops it, as one says it
 // couldn't look at all of the upload, or found something to check first.
+// Round 4: any line it marks ⚠️ but its header, each line that says what it
+// leaves unlisted, unlooked at, undeleted or open among them (`Not listed:`,
+// `Not looked at:`, `Not deleted:`, `Not aborted:`), which it didn't mark.
 // The release takes a first dry run of the URL that listed objects of the
 // upload, and a second of that same URL, after the delete, that says
 // nothing else is stored: delete says that, word for word, of a wrong
@@ -364,8 +367,9 @@ func deleteSteps(r GateReservation) string {
 func deleteRest(r GateReservation) string {
 	return fmt.Sprintf("(`%s`). If the dry run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in "+
 		"the last few minutes, as a run still storing it may be, so wait, and run the dry run again; any other refusal says "+
-		"why. If it prints a warning (⚠️) other than its `Will delete` line, stop, and don't delete: it couldn't look at all "+
-		"of the upload, or found something to check first, and the warning says what. Release the reservation only once a "+
+		"why. If it prints any line marked ⚠️ but its `Will delete` line, such as `⚠️ Not looked at:` or `⚠️ Not listed:`, "+
+		"stop, and don't delete: something of the upload may be where it didn't look, or stay stored or open after the "+
+		"delete, or there is something to check first, and the line says what. Release the reservation only once a "+
 		"dry run of that URL listed objects of the upload, and then, after the delete, a second dry run of that same URL "+
 		"says `nothing else is stored under its uploads/%s/; check the upload ID and the prefix`: then `%s` removes the "+
 		"reservation. If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored "+

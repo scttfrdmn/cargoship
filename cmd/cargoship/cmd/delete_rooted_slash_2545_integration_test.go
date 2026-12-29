@@ -156,7 +156,8 @@ func TestDelete_AnUploadWithNoManifestStoredForTheTrailingSlashIsRefused(t *test
 // x/uploads/<id>/ and /x/uploads/<id>/ (#2484), so it never aborted that
 // one. It does now, and it lists each root on its own: a refused listing
 // under /x//uploads/<id>/ doesn't keep one under /x/uploads/<id>/ from being
-// aborted, nor go unnamed beside the result.
+// aborted, nor go unnamed beside the result (#2988 review, round 4: as a
+// note, as a release since v0.51.0 made the upload's ID).
 func TestDelete_AbortsAMultipartUploadOpenUnderTheSlashRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -197,8 +198,9 @@ func TestDelete_AbortsAMultipartUploadOpenUnderTheSlashRoot(t *testing.T) {
 				"open, billed")
 			assert.Empty(t, e.keys(t, "x/uploads/"+id))
 			if tc.refused != "" {
-				assert.Contains(t, out, "Not looked at:    s3://"+e.bucket+"/"+tc.refused+id+"/: S3 refused the listing "+
-					"of the multipart uploads there")
+				result := out[strings.Index(out, "Deletion complete!"):]
+				assert.Contains(t, result, "Rooted roots:     the multipart uploads open under s3://"+e.bucket+"/"+
+					tc.refused+id+"/ aren't listed, as S3 refused it")
 			}
 		})
 	}

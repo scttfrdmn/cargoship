@@ -67,7 +67,7 @@ func TestDelete_ThenReconcileClosesTheEntryOnceTheRootIsEmpty(t *testing.T) {
 			}
 			require.Equal(t, []int64{size, int64(len(left))}, []int64{c.RemainingBytes, c.RemainingObjects},
 				"what is left is old.jpg, and side.txt")
-			assert.Contains(t, out, fmt.Sprintf("   Not deleted:      %d object(s) under s3://%s/%s,", len(left), e.bucket, root),
+			assert.Contains(t, out, fmt.Sprintf("⚠️ Not deleted:      %d object(s) under s3://%s/%s,", len(left), e.bucket, root),
 				"delete says what holds the entry")
 			assert.Contains(t, out, "this upload's budget entry stays open on them until they are gone")
 			for _, k := range left {
@@ -231,7 +231,7 @@ func TestDelete_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(t *testi
 				"what is left is old.jpg, and the manifest in its root if it holds one")
 			assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
 			assert.NotContains(t, out, "The budget store doesn't record this deletion", "the record lists the root itself")
-			assert.Contains(t, out, fmt.Sprintf("   Not deleted:      %d object(s) under s3://%s/%s,", len(left), e.bucket, root),
+			assert.Contains(t, out, fmt.Sprintf("⚠️ Not deleted:      %d object(s) under s3://%s/%s,", len(left), e.bucket, root),
 				"delete says what it keeps the entry open on")
 			for _, k := range left {
 				assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n", "and names it")
@@ -305,7 +305,7 @@ func prunedKeeping2163(t *testing.T, i int, held bool) {
 	assert.Equal(t, []int64{size, int64(len(left))}, []int64{c.RemainingBytes, c.RemainingObjects},
 		"what is left is old.jpg, and the manifest in its root if it holds one")
 	assert.Len(t, openEntriesOf(t, v1), 1, "and accrues")
-	assert.Contains(t, out, fmt.Sprintf("   Not deleted:      %d object(s) under s3://%s/%s/j/uploads/%s/,", len(left), e.bucket,
+	assert.Contains(t, out, fmt.Sprintf("⚠️ Not deleted:      %d object(s) under s3://%s/%s/j/uploads/%s/,", len(left), e.bucket,
 		parent, v1), "prune says what holds the entry")
 	assert.Contains(t, out, "this upload's budget entry stays open on them until they are gone")
 	for _, k := range left {

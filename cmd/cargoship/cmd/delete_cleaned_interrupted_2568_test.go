@@ -272,7 +272,7 @@ func TestPrintKeptOpen_NamesEachRoot(t *testing.T) {
 	kept := []types.MultipartUpload{{Key: aws.String(rooted + "big.bin")}, {Key: aws.String(rooted + "files/sub/uploads/B/c.bin")}}
 	var b strings.Builder
 	printKeptOpen(&b, "b", []string{cleaned, rooted}, kept)
-	assert.Equal(t, "   Not aborted:      2 multipart upload(s) under s3://b//x/y/uploads/V/ that may be another upload's: one "+
+	assert.Equal(t, "⚠️ Not aborted:      2 multipart upload(s) under s3://b//x/y/uploads/V/ that may be another upload's: one "+
 		"in an upload root below this upload's there, or in one that holds an upload's manifest, or at a key outside its "+
 		"files/ or with a \".\", \"..\" or empty segment there; S3 bills their parts until they are aborted\n"+
 		"     - s3://b//x/y/uploads/V/big.bin\n     - s3://b//x/y/uploads/V/files/sub/uploads/B/c.bin\n", b.String())

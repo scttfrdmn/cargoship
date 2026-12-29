@@ -46,13 +46,21 @@ func TestProbeRootedOrphan_EachOwnRoot(t *testing.T) {
 	probe, err := probeRootedOrphan(ctx, f, "b", "p", "u", nil, nil)
 	require.NoError(t, err)
 	var w bytes.Buffer
-	require.NoError(t, probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
-	assert.Contains(t, w.String(), "S3 refused the listing of s3://b/"+r1+", where a release before v0.52.0 stored an "+
-		"upload to s3://b//p (")
-	assert.Contains(t, w.String(), "S3 refused the listing of s3://b/"+r2+", where a release before v0.52.0 stored an "+
-		"upload to s3://b//p/ (")
+	// #2988 review, round 4: "u" may be an ID a release before v0.51.0
+	// made, and such a release may have stored objects of it there.
+	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "as its ID, u, may be one a release before v0.51.0 made")
+	// One a release since made has nothing there, which is noted.
+	require.NoError(t, probe.judge(&w, "b", "p", "20261229-0123456789abcdef",
+		[]*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
+	assert.Contains(t, w.String(), "Rooted roots:     s3://b/"+r1+", where a release before v0.52.0 stored an upload to "+
+		"s3://b//p, isn't listed: S3 refused it (")
+	assert.Contains(t, w.String(), "Rooted roots:     s3://b/"+r2+", where a release before v0.52.0 stored an upload to "+
+		"s3://b//p/, isn't listed: S3 refused it (")
+	assert.NotContains(t, w.String(), "⚠️")
 	w.Reset()
 	probe.notLookedAt(&w, "b")
-	assert.Contains(t, w.String(), "Not looked at:    s3://b/"+r1+": S3 refused the listing of the objects there")
-	assert.Contains(t, w.String(), "Not looked at:    s3://b/"+r2+": S3 refused the listing of the objects there")
+	assert.Contains(t, w.String(), "Rooted roots:     s3://b/"+r1+" isn't listed, as S3 refused it")
+	assert.Contains(t, w.String(), "Rooted roots:     s3://b/"+r2+" isn't listed, as S3 refused it")
 }
