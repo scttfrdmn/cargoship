@@ -281,6 +281,70 @@ func TestBudgetHold_ARecordsEndPastTheDeadlineGivesItsWritesOneBound(t *testing.
 	}
 }
 
+// TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds pins the #2989
+// review, round 4. A create upload of several directories holds one
+// reservation each, in one group. A signal stops it as a directory's record
+// ends past the signal's deadline, and the holds of the directories it kept
+// from starting end as the run returns: their releases were cut untried,
+// as no record of theirs ended. A record's end bounds every hold of its
+// group, from the latest one's: an earlier directory's record, which ended
+// before the deadline, doesn't stand for it.
+func TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds(t *testing.T) {
+	base := reservedLifetimeBudget(t, 10)
+	s := newHungStore(base)
+	load := HoldRequest{Loads: [][]NewUpload{smallLoad}}
+	holds, err := testManager(t, s, &bytes.Buffer{}).ReserveUploads("p", load, load, load)
+	require.NoError(t, err)
+	// directories that completed, the second as the signal came, and one the
+	// signal kept from starting
+	first, ran, unstarted := holds[0], holds[1], holds[2]
+	const after = 200 * time.Millisecond
+	deadline := time.Now().Add(50 * time.Millisecond) // the signal's
+	for _, h := range holds {
+		h.EndBy(deadline, after)
+	}
+	require.NoError(t, first.Name("up-1"))
+	require.NoError(t, first.Stored())
+	first.Recorded() // before the deadline
+	_, err = first.End()
+	require.NoError(t, err)
+	require.NoError(t, ran.Name("up-2"))
+	require.NoError(t, ran.Stored())
+	time.Sleep(300 * time.Millisecond) // ran's record ends past the deadline, and past first's bound
+	ran.Recorded()
+	_, err = ran.End()
+	require.NoError(t, err)
+	left, err := unstarted.End()
+	require.NoError(t, err, "the release is tried within the latest record's end's bound, and the store answers it")
+	assert.False(t, left)
+	assert.Empty(t, storedReservations(t, base), "every directory's released")
+}
+
+func TestBudgetHold_AGroupsHoldsShareTheirRecordsEndsBound(t *testing.T) {
+	base := reservedLifetimeBudget(t, 10)
+	s := newHungStore(base)
+	load := HoldRequest{Loads: [][]NewUpload{smallLoad}}
+	holds, err := testManager(t, s, &bytes.Buffer{}).ReserveUploads("p", load, load)
+	require.NoError(t, err)
+	ran, unstarted := holds[0], holds[1]
+	require.NoError(t, ran.Name("up-1"))
+	require.NoError(t, ran.Stored())
+	deadline := time.Now().Add(-time.Second)
+	ran.EndBy(deadline, endAfter)
+	unstarted.EndBy(deadline, endAfter)
+	s.hang.Store(true)
+	start := time.Now()
+	ran.Recorded()
+	_, ranErr := ran.End()
+	left, err := unstarted.End()
+	requireSharedBound(t, time.Since(start))
+	assert.False(t, left)
+	requireCutShort(t, ran, ranErr)
+	requireCutShort(t, unstarted, err)
+	s.hang.Store(false)
+	assert.Len(t, storedReservations(t, base), 2, "both as the store last held them")
+}
+
 func TestBudgetHold_AnEndCutsTheRenewalItWaitsFor(t *testing.T) {
 	for _, tc := range []struct {
 		name string

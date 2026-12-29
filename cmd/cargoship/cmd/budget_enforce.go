@@ -516,7 +516,9 @@ var costEndBound = 10 * time.Second
 // its failure, makes on each, and its release or leave, then end within
 // costRecordBound of the signal, as the record does, or within
 // costEndBound of the record's end, should it end later (#2989 review,
-// round 3): the record's own bound starts as it does. Each waited for the
+// round 3): the record's own bound starts as it does. Of any of holds'
+// records, the latest (round 4): a create upload's holds of the
+// directories the signal kept from starting end after the last record. Each waited for the
 // store on its own bound (30 s), so a store that stopped answering held a
 // stopped run past the record's bound, and past a supervisor's stop
 // timeout. A write cut short leaves the reservation as the store last held

@@ -583,16 +583,17 @@ upload is refused until one of them ends.
   `SIGTERM`, the writes that end a run's reservation (the mark its cost
   record makes, or the record's failure does, and its release or leave)
   share one bound: they end within the cost record's own, 2 minutes, of
-  the signal, or within 10 seconds of the record's end, if that is later.
-  After a cost record that ran out of its bound, they end within those 10
-  seconds (since v0.57.0), so a store that stopped answering doesn't hold
-  the run another minute, and one that still answers them takes them. A
-  write cut short leaves the reservation as the store last held it, never
-  released, erring high. The command says so on stderr, with until when
-  other gates count it, and with `cargoship budget release ID`, the
-  reservation's own ID, which removes it, once what the run stored is
-  counted or deleted. The mark that a run stored
-  data is never cut short: without it, the store would count the
+  the signal, or within 10 seconds of the run's last cost record's end
+  (a `create upload` of several directories makes one for each), if that
+  is later. After a cost record that ran out of its bound, they end
+  within those 10 seconds (since v0.57.0), so a store that stopped
+  answering doesn't hold the run another minute, and one that still
+  answers them takes them. A write cut short leaves the reservation as
+  the store last held it, never released, erring high. The command says
+  so on stderr, with until when other gates count it, and with
+  `cargoship budget release ID`, the reservation's own ID, which removes
+  it, once what the run stored is counted or deleted. The mark that a run
+  stored data is never cut short: without it, the store would count the
   reservation only until it expires.
 - **It expires.** A reservation lasts 15 minutes, and the upload renews it
   every 5 minutes while it runs, so a long upload keeps it. One whose

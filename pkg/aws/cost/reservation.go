@@ -1225,10 +1225,12 @@ type BudgetHold struct {
 	// kept for stored data, which release's error says.
 	unsettledInStore bool
 	// endBy, when not zero, is when h's final writes must end by (EndBy,
-	// #2991), unless the end of a record of its upload gave them longer:
-	// endAfter past recordEnd, when it ended (#2989 review, round 3).
-	endBy, recordEnd time.Time
-	endAfter         time.Duration
+	// #2991), unless the end of a record gave them longer: endAfter past
+	// its group's recordEnd (#2989 review, round 3). recordEnded is set
+	// once a record of h's upload ended (recordEndedLocked).
+	endBy       time.Time
+	endAfter    time.Duration
+	recordEnded bool
 	// waiting is how many of h's calls wait for a write of its group in
 	// flight to end (holdGroup.lockWrites).
 	waiting int
@@ -1276,6 +1278,10 @@ type holdGroup struct {
 	inflight context.CancelCauseFunc
 	final    *BudgetHold
 	marking  bool
+	// recordEnd is when a record of one of its holds' uploads last ended,
+	// zero before one did: each hold's final writes are cut no sooner than
+	// its endAfter past it (BudgetHold.endsAt, #2989 review, round 4).
+	recordEnd time.Time
 }
 
 // storingHolds is the reservations of a Manager's holds that are storing,
@@ -1919,7 +1925,15 @@ func (h *BudgetHold) leave() error {
 // to `budget reconcile --adopt`. Each is tried for after, and still cut,
 // erring high, should the store not answer within it. The longest after
 // given stands, and a deadline given after a record's end doesn't take its
-// bound back. A nil h, and a zero deadline, do nothing.
+// bound back.
+//
+// #2989 review, round 4: a record's end gives that bound to every hold of
+// h's group, one gate's, not only to its own: a create upload of several
+// directories ends each directory's hold as its record ends, but those of
+// the directories a signal kept from starting end as the run returns,
+// after the last record, and their releases were cut untried past the
+// deadline. The bound runs from the group's latest record's end. A nil h,
+// and a zero deadline, do nothing.
 func (h *BudgetHold) EndBy(deadline time.Time, after time.Duration) {
 	if h == nil || deadline.IsZero() {
 		return
@@ -1935,28 +1949,31 @@ func (h *BudgetHold) EndBy(deadline time.Time, after time.Duration) {
 }
 
 // recordEndedLocked marks that a record of h's upload ended, as it first
-// marks h (settle, Unrecorded): h's final writes are then cut no sooner
-// than endAfter from then (EndBy, #2989 review, round 3), and a mark again,
-// as an upload's caller repeats its record's, doesn't move it. Its caller
-// holds g.mu.
+// marks h (settle, Unrecorded): the final writes of every hold of h's
+// group are then cut no sooner than its endAfter from then (EndBy, #2989
+// review, rounds 3 and 4). A mark of h again, as an upload's caller
+// repeats its record's, doesn't move it. Its caller holds g.mu.
 func (h *BudgetHold) recordEndedLocked() {
-	if !h.recordEnd.IsZero() {
+	if h.recordEnded {
 		return
 	}
-	h.recordEnd = time.Now()
-	if !h.endBy.IsZero() {
-		time.AfterFunc(time.Until(h.endsAt()), h.g.cut)
+	h.recordEnded = true
+	h.g.recordEnd = time.Now()
+	for _, o := range h.g.holds {
+		if !o.endBy.IsZero() {
+			time.AfterFunc(time.Until(o.endsAt()), h.g.cut)
+		}
 	}
 }
 
 // endsAt is when h's final writes are cut short (EndBy): its deadline, or
-// endAfter past its record's end, whichever is later; zero for none. Its
-// caller holds g.mu.
+// endAfter past its group's latest record's end, whichever is later; zero
+// for none. Its caller holds g.mu.
 func (h *BudgetHold) endsAt() time.Time {
-	if h.endBy.IsZero() || h.recordEnd.IsZero() {
+	if h.endBy.IsZero() || h.g.recordEnd.IsZero() {
 		return h.endBy
 	}
-	return latest(h.endBy, h.recordEnd.Add(h.endAfter))
+	return latest(h.endBy, h.g.recordEnd.Add(h.endAfter))
 }
 
 // due reports whether h's final writes are past when they are cut short

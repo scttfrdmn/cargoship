@@ -47,9 +47,9 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 	if len(swept) == 0 || c.projectID == "" && !budgetStoreExists() {
 		return recordCompletedCost(ctx, warn, mgr, c)
 	}
-	// #2754 review, round 2: bounded, and priced from the table once ctx
-	// ends, as recordCompletedCost's record is (costRecordContexts).
-	store, price, done := costRecordContexts(ctx)
+	// #2754 review, round 2: bounded, as recordCompletedCost's record is
+	// (costRecordContexts).
+	store, _, done := costRecordContexts(ctx)
 	defer done()
 	if mgr == nil {
 		var err error
@@ -109,15 +109,11 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 		// as the deleted objects weren't sized one by one.
 		u.Small = plusDeleted(u.Small, fresh, measured, result.DeletedSmallIn(class))
 	}
+	// #2989 review, round 4: the deletion is booked within the record,
+	// before it marks c's hold (completedCost.swept).
 	c.usage = usage
-	if recorded := recordCompletedCost(ctx, warn, mgr, c); recorded != costRecorded {
-		return recorded
-	}
-	reps := recordEach(price, mgr, warn, []cost.AccrualDeletion{{UploadID: c.uploadID, Location: c.location,
-		Reason: cost.CloseDelete, Classes: classes}})
-	printDeletions(warn, warn, reps, "the objects the resume removed", "the resumed upload")
-	printOverruns(warn, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")
-	return costRecorded
+	c.swept = []cost.AccrualDeletion{{UploadID: c.uploadID, Location: c.location, Reason: cost.CloseDelete, Classes: classes}}
+	return recordCompletedCost(ctx, warn, mgr, c)
 }
 
 // plusDeleted is the small objects of a class a resume's record counts what

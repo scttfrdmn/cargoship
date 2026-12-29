@@ -1381,6 +1381,12 @@ type completedCost struct {
 	// doesn't release hold then (BudgetHold.RecordedListed, #2880 review,
 	// round 8).
 	listed bool
+	// swept is what a resume's sweep deleted, which the record books once
+	// it saves c, before it marks hold (recordResumeCost, #2043 review M1):
+	// the record's end is once both are booked (#2989 review, round 4).
+	// Booked after the mark, the deletion took from the bound the mark's
+	// end gave the hold's release (cost.BudgetHold.EndBy).
+	swept []cost.AccrualDeletion
 }
 
 // costRecordBound bounds a record of an upload's cost (#2754 review, round
@@ -1528,6 +1534,11 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		c.outOfTime(store)
 		c.unrecorded(warn)
 		return costFailed
+	}
+	if len(c.swept) > 0 {
+		reps := recordEach(price, mgr, warn, c.swept)
+		printDeletions(warn, warn, reps, "the objects the resume removed", "the resumed upload")
+		printOverruns(warn, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")
 	}
 	if c.listed {
 		c.hold.RecordedListed() // #2880 review, round 8: unless a write it sent may land after the listing
