@@ -85,6 +85,8 @@ func TestDelete_KeepsAnUnlistedObjectAnotherUploadNames(t *testing.T) {
 			assert.Equal(t, shared, k, "only the shared object may be left")
 		}
 	}
-	assert.Contains(t, out, "Kept:             1 object(s)")
+	// #2988 review, round 5: not marked, as the upload that names it, and
+	// its record, count it.
+	assert.Contains(t, out, "\n   Kept:             1 object(s)")
 	assert.Contains(t, out, b.UploadID, "the upload that names the kept object must be named")
 }

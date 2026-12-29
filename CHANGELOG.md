@@ -7,6 +7,622 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-29
+
+The fixes from audit 8 (#2875) and docs review 8 (#2876). A cost budget is a cap across every
+process and machine that shares its budget store: each gate reserves what it lets through, so
+uploads in flight count, and the new `cargoship budget release` removes a reservation a stopped run
+left (#2880). `delete` and `dataset prune` refuse, exit 1, to delete over an upload stored inside
+the roots they delete from, unless the new `--allow-nested-uploads` (#2877, #2935, #2964), and
+`delete` refuses an upload that looks interrupted, or has no manifest, when its final manifest may
+be under `/PREFIX/uploads/<id>/`, where S3 won't let it read or list, and a release before v0.51.0
+may have begun it (#2988). `sync`, `upload --incremental` and a fleet cycle refuse to store a
+customer-key dataset's next version under the AWS managed key `aws/s3`, and a pulled fleet config
+that moves to it needs `allow_scope_expansion` (#2884, #2936). `config --edit` runs `$VISUAL` or
+`$EDITOR` with its arguments, as git does, and on Unix with only the absolute entries of `PATH`
+(#2892). The local state files v0.55.0 replaced by a rename without a sync, the manifest cache and
+the budget store among them, are synced first, so a power loss leaves them whole (#2959). On a
+terminal, a newline or tab in a listed name or key stays on its row (#2879, #2938). CPU profiling is
+the new `--cpu-profile`, and the global `--profile` a deprecated alias for it (#2722). Flags and
+config values that were dropped or misread are refused as usage errors, or read as documented
+(#2881, #2889, #2890, #2891, #2893, #2894, #2895, #2940, #2948, #2958). The manifest format stays
+2.3, and the budget store keeps its formats, with a new reservations file beside its ledger that
+releases before v0.56.0 neither read nor write (#2880); this release reads a stored budget note that
+v0.55.0 found corrupt, and writes only notes v0.55.0 reads (#2941).
+
+### Upgrade notes
+What to do for each change is on the upgrading page (`docs/start/upgrading.md`), in its v0.56.0
+section.
+- **`delete` and `dataset prune` refuse over an upload stored inside the roots they delete from**
+  (#2877, #2935, #2964): exit 1, deleting nothing, in a dry run too. The refusal names each upload
+  root nested in one of the command's own (`PREFIX/uploads/<id>/…/uploads/<other>/`) that holds a
+  `manifest.*` object, a chunk under `shard-N/`, a file under `files/` or, for `delete`, a multipart
+  upload, where something the command would delete or abort is in that root or beside it. The
+  refusal gives three checks for each root (#2982), the first ten, each in the spelling the root's
+  keys use: `cargoship list s3://BUCKET/<root>`, `aws s3 ls --recursive s3://BUCKET/<root>/` and
+  `aws s3api list-multipart-uploads --bucket BUCKET --prefix <root>/`. Run all three. `list` reads
+  only a final manifest, so a root it can't read may still hold an upload, an interrupted or
+  still-running one: a direct upload or a `sync --writer-id` run that has saved no manifest yet, or
+  a chunked upload with only a partial manifest. `aws s3 ls` shows what the root holds and when
+  each object was written, but no multipart upload that hasn't completed, as a running upload's
+  chunk or large file is until it is stored: `list-multipart-uploads` lists those, and when each
+  began. CloudTrail's `PutObject` and `CreateMultipartUpload` events say who wrote them. If
+  anything there is recent, an object or a multipart upload, wait, then check again. Pass
+  `--allow-nested-uploads`, which deletes as v0.55.0 did, only once you are sure that nothing
+  stored there is wanted. The inner upload's budget entries then close only in a budget store here
+  that records them at that location: run `cargoship budget reconcile` with any other store that
+  tracks it.
+- **Some of those refusals are false**, and each says how to tell who wrote the file it names (`aws
+  s3api head-object`, or CloudTrail's `PutObject` events): a direct upload or version of a tree
+  that itself holds a file named `manifest.*`, or one under a `shard-` directory, in an
+  `uploads/<x>/` directory, such as a web site's `uploads/x/manifest.json`; a `delete` of an
+  interrupted direct upload of a tree that holds `uploads/<x>/files/`, for a file it stored there
+  after its last partial manifest, or for each such file where the upload has no manifest or its
+  partial manifest can't be read (`--allow-unreadable`); and a direct upload or version from
+  v0.31.0 to v0.43.x whose tree holds `uploads/<x>/files/`. The refusal names at most one file for
+  each root, and three in all, and the flag deletes every file in the root. So pass
+  `--allow-nested-uploads` only once your own upload wrote every file in that root that no manifest
+  of it names, its `files/` included: `aws s3 ls --recursive` of the root lists them, with when each
+  was written, and CloudTrail's `PutObject` events say who wrote them.
+- **`delete` refuses an interrupted upload, or one with no manifest, where it can't look under
+  `/PREFIX/uploads/<id>/`** (#2988): exit 1, deleting nothing, in a dry run too. That is where S3
+  refuses its read of a final manifest of the upload there (or under `/PREFIX//uploads/<id>/`) and
+  the listing there, as it refuses a role whose `s3:GetObject` covers only `PREFIX/*` and whose
+  `s3:ListBucket` covers only the prefix `PREFIX/`, and the upload may be one a release before
+  v0.51.0 began: its ID isn't in the shape each release since makes, a date and 16 hex digits (each
+  before made 8), or a version under `PREFIX/uploads/`, or its own partial manifest, records the
+  prefix `/PREFIX` or a manifest format before 2.3. An upload with no manifest whose objects or
+  multipart uploads there S3 won't list is refused on the same terms. Allow `s3:GetObject` on
+  `arn:aws:s3:::BUCKET//PREFIX/uploads/*` (and `arn:aws:s3:::BUCKET//PREFIX//uploads/*` when the
+  refusal names `/PREFIX//uploads/<id>/`), and `s3:ListBucket` on the prefix the refusal names
+  (`s3:ListBucketMultipartUploads` on the bucket, for the multipart uploads); no flag overrides it.
+  Then run delete again, as a dry run first. If it says `Will delete upload: <id>`, it read the
+  upload's final manifest under `/PREFIX/uploads/<id>/`: the upload is complete, and a version built
+  on it may be there too, so don't delete it unless you mean to remove that completed upload. Only
+  `Will delete interrupted upload:` or `Will delete upload with no manifest:` is of one that didn't
+  complete. A role that may list there but not read there is refused with `its manifest is at …`.
+  An upload a release since v0.51.0 began, in a dataset only such releases wrote, deletes as in
+  v0.55.0. The ID can't tell an upload a release before v0.51.0 began under an ID given by hand in
+  the shape since (`create upload --resume --upload-id` with no saved progress, or a program that
+  set its ID): for one you began so under `/PREFIX`, check `/PREFIX/uploads/<id>/` yourself before
+  you delete it.
+- **A cost budget counts the uploads in flight** (#2880): an upload, sync, resume, `create upload`,
+  `migrate` or ghostship cycle gated while another is in flight counts that one, and may be refused
+  where v0.55.0 let both through. Update every machine that shares a budget store: v0.55.0 neither
+  reserves its uploads nor counts others', though it keeps working. The reservations are a new file,
+  `accrual/v1/reservations.json` on an S3 store, under the `accrual/*` permissions it already needs,
+  or `budgets.reservations.json` beside a local store. A run that stops after it stored data that no
+  record counts leaves its reservation for 7 days, and says so on stderr with the way on. Resume the
+  upload, which records it. For a completed upload whose record failed, run
+  `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --adopt` as a dry run, check
+  that it reports the upload `adopted` and nothing you don't expect, run it again with `--apply`,
+  then `cargoship budget release <upload-id>`. To delete what it stored instead, or where no resume
+  can finish it, first check that it is your stopped run's: its own warning named the upload, or
+  `budget status` shows that run's host and when it stopped. The ID and location a refusal names
+  come from the shared budget store. Then run
+  `cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id> --dry-run`, which reads the upload as the
+  delete would. `Will delete upload: <upload-id>` means it read a final manifest, so the upload
+  completed: don't delete it; ask whoever stored it, or record it with `budget reconcile --adopt`,
+  dry run first. Only `Will delete interrupted upload:` or `Will delete upload with no manifest:` is
+  of one that didn't complete, and a dry run that fails can't tell: find out why with the uploader's
+  key or credentials. A dry run that says `⛔ This delete would be REFUSED` says why; for an upload
+  written to in the last few minutes, wait, and run it again. Stop at any line it marks ⚠️ but
+  its `Will delete` line. Run `budget release` only once that dry run listed the upload's objects
+  and, after the delete, a second one of the same URL says
+  `nothing else is stored under its uploads/<upload-id>/; check the upload ID and the prefix`. If
+  the first already says so, the URL is wrong or the upload is stored elsewhere: don't release. A
+  failed ghostship cycle's objects stay in S3, and the writer's later cycles keep its reservation
+  counted. While the writer holds the cycle's resume state, which `cargoship fleet status` counts
+  under HELD, `cargoship resume <upload-id>` there, with the agent stopped, finishes and records it.
+  Once the agent retires the state, `fleet status --json` names the upload among the writer's
+  `unfinished_uploads`: check that it is there, then delete it as above, with credentials that can,
+  as the writer's can't.
+- **CPU profiling is the global `--cpu-profile`** (#2722). The global `--profile` still turns it
+  on, hidden from the help, and prints on stderr `Flag --profile has been deprecated, use
+  --cpu-profile; for an AWS profile, set AWS_PROFILE or use the command's own --profile`; it is to
+  be removed in a later release. Replace `cargoship --profile <command>` with `cargoship
+  --cpu-profile <command>` in scripts. On the nine commands with an AWS `--profile` of their own
+  (`access-check`, `analyze`, `balance`, `dashboard`, `fleet lock-status`, `fleet monitor`, `fleet
+  status`, `ghostship init` and `ghostship scuttle`), `--profile` names the AWS profile, as before.
+- **`config --show` prints only the keys the commands read, under the file's key names** (#2896),
+  in `--format json` too, where v0.55.0 used Go's field names (`AWS`, `KMSKeyID`). A script that
+  reads it must use the file's names (`aws`, `kms_key_id`), and expect no `upload`, `metrics`,
+  `logging` or `cargohold` section; `aws.secret_access_key` and `aws.session_token` aren't shown.
+- **`config --edit` reads `$VISUAL` before `$EDITOR`** (#2892), and runs either with its arguments.
+  To keep `EDITOR`'s editor, unset `VISUAL` or make it the same. Quote a program path that has a
+  space when you give it arguments (`EDITOR='"/path/my editor" -w'`). On Unix the editor runs with
+  the absolute entries of `PATH` only, or `/usr/bin:/bin` if there are none: name any directory it
+  needs by its absolute path. On Windows, where the editor is a `.cmd` or `.bat` file (`code` runs
+  `code.cmd`) and the config file's path holds one of `&`, `|`, `<`, `>`, `^`, `%`, `!`, `"`, `(`
+  or `)`, set `VISUAL` or `EDITOR` to the editor's `.exe`.
+- **Local state files v0.55.0 didn't sync are synced before they replace the old one** (#2959),
+  among them the manifest cache, the local budget store, resume state and the incremental hash
+  cache, and so is their directory after. A failed sync of the temp file now fails the write, where
+  v0.55.0 went on without it; a filesystem that can't sync at all is no error. If a write now fails
+  on such a sync, move the state directory (`~/.cargoship`, or a fleet container's
+  `cargoship-state` volume) to a filesystem that can make a write durable.
+- **Fleet configs and `aws/s3`** (#2884, #2936). A pulled config that moves `s3_config.kms_key_id`
+  from a customer managed key to `alias/aws/s3` needs `allow_scope_expansion: true`, as a removed
+  key does, and `ghostship validate-config --baseline` reports it as `WIDENS-SCOPE` (`--strict`
+  fails). `validate-config` warns of `aws/s3` on its own, and with `encrypt_manifest: true` it is an
+  error, which `sign-config` and the agent refuse. A refused config leaves the agent on its last
+  good config, with the refusal in the heartbeat's `config_error`. If the move is meant, set
+  `allow_scope_expansion: true` and sign the config again; otherwise keep the customer managed key.
+- **New exit 2s:** `upload --force-restart --resume` (#2894); `upload`'s `--direct-upload-workers`
+  or `--direct-upload-threshold-mb` where direct mode can't apply (#2895); `download --files ""`,
+  `--pattern ""` and a `--files` list with an empty path (#2891); `--writer-id ""` while
+  `CARGOSHIP_WRITER_ID` is set, on `upload`, `sync`, `ghostship init`, `ghostship iam-policy` and
+  `ghostship run` (#2890); `cost estimate --size` of zero or less, `NaN`, `Inf`, under one byte or
+  of 2^63 bytes or more (#2881), and a `benchmark --size` that isn't finite or is over `1TB`
+  (#2948); `cost budget --json`, `cost budget entry --json` and `create upload --cleanup-on-failure
+  --no-cleanup` (#2958); a quoted value, a number, an empty value, or `t`, `T`, `f` or `F`, for a
+  `magika` boolean in the config file, on every command (#2889); and `sync` or
+  `upload --incremental` that would store a customer-key dataset's next version under `aws/s3`,
+  which a ghostship cycle refuses too (#2936).
+- **New exit 1s:** `delete` and `dataset prune` over a nested upload (above); `delete` of an
+  interrupted upload, or one with no manifest, where S3 won't let it read or list under
+  `/PREFIX/uploads/<id>/` and a release before v0.51.0 may have begun it (#2988);
+  `ghostship validate-config` and `sign-config` of a config that names `aws/s3` with
+  `encrypt_manifest`, and `validate-config --strict` of one that names it or moves to it (#2884,
+  #2936); and, on Windows, `config --edit` with a `.cmd` or `.bat` editor on a config path `cmd.exe`
+  would misread (#2892).
+- **Exit 0 where it was 2:** `cost report --text=false`; `config --generate` with `--show=false`,
+  `--validate=false`, `--validate-detailed=false` or `--edit=false`; `alerts configure <channel>`
+  given another channel's flag at its default, such as `--smtp-use-tls` (#2893); `--shard-strategy`
+  in any case, such as `HASH` (#2958); and a config file with `yes`, `no`, `on` or `off` (or `y` or
+  `n`) for a `magika` boolean (#2889), or a value tagged `!!bool` in a YAML 1.1 spelling, such as
+  `!!bool off`, in any key (#2940). Such a file is now read whole: a
+  `security.require_encryption: !!bool on` in it is enforced.
+- **Output:** on a terminal, the rows that list names or keys show a newline or tab in one as `\n`
+  or `\t` (#2879, #2938); piped stdout and `--json` are unchanged. `config --validate` counts each
+  config file the search found and didn't read as a warning, and starts its report with a
+  `Config File:` section (#2897). The skip warning for a `./.cargoship.yaml` says to check its
+  settings before the `chmod` or move it gives (#2898). `dataset diff` lists a file it can't compare
+  by a checksum, stored again at the same size, as modified, unverified, in `--json`'s `modified`
+  too, and the summary line adds their count, `~N modified (M unverified)` (#2887). `upload` warns
+  on stderr, under `--quiet` too, of a tuning flag the mode it keeps leaves unused (#2937). A
+  refused budget `--note` names its character by code point (#2941). A budget refusal counts the
+  uploads in flight as a term of its own and names each reservation a stopped run left, and
+  `budget status` lists the reservations under a new `Reserved:` line, and in `--json`'s
+  `reservations` (#2880). Each `Not listed:`, `Not looked at:`, `Not deleted:` and `Not aborted:`
+  line of `delete`'s and `dataset prune`'s plan and result starts `⚠️ ` in place of three
+  spaces, and so does each `Kept:` line of what may be the upload's own (at an earlier release's
+  keys, files a prune before v0.52.0 merged, copies, or objects under the prefix with its `//`, `.`
+  or `..` collapsed) and the `Kept, pre-v0.44.0:` line of an upload's or a resume's summary; a
+  `Kept:` line of what other uploads name is unchanged (#2988). Where `delete` couldn't list
+  `/PREFIX/uploads/<id>/` of an upload whose ID has the shape releases since v0.51.0 make, v0.55.0's
+  warning `⚠️  Upload … has no manifest, and S3 refused the listing of …` and its
+  `Not looked at:` line beside the result are each a `Rooted roots:` note (#2988). A script that
+  matches these texts should match the new ones, and a marked line by its label alone.
+
+### Security
+- **`delete` refuses over an upload stored inside its root** (#2877, #2964). Where an object it
+  would delete, or a multipart upload it would abort, is in an upload root nested in one of its own
+  roots (`uploads/<id>/` below it, in any spelling, its rooted `/PREFIX/` root included), or beside
+  one, under the prefix the inner upload was stored under, it exits 1, in a dry run too, deletes
+  nothing and names each such root. A root is nested when it holds what CargoShip writes in an
+  upload's root: an object named `manifest.*` directly in it, a chunk under a `shard-` directory, a
+  file under its `files/`, as a direct upload stores before its first manifest (unless the root is
+  in a direct upload's own `files/` and its manifest names the file), or a multipart upload. Roots
+  are matched with `//`, `.` and `..` collapsed too, as a direct upload before v0.52.0 stored its
+  files, and it looks again just before it deletes. v0.55.0 deleted the inner upload whole, its
+  manifest too, aborted its stale multipart uploads and exited 0, for a complete, an interrupted
+  (`--allow-unreadable` too) or a manifest-less outer upload. `--allow-nested-uploads`, new on
+  `delete`, deletes as v0.55.0 did.
+- **`dataset prune` refuses over an upload stored inside a pruned version's root** (#2935, #2964),
+  by the same rule, before it changes anything, in a dry run too, and again just before it deletes;
+  it takes no multipart upload as a mark, since it aborts none. v0.55.0 judged only the objects
+  outside the pruned versions' own roots, so a version planted or altered with `s3:PutObject` alone
+  could have it delete an upload stored inside one, or the data a dataset compacted there still
+  reads, and exit 0. A dry run that can't list those roots says so and exits 0; the prune then
+  refuses. `--allow-nested-uploads`, new on prune, prunes as v0.55.0 did.
+- **A customer-key dataset's next version isn't stored under the AWS managed key** (#2936). `sync`
+  and `upload --incremental` refuse, exit 2, and a ghostship cycle refuses too, to write it under
+  `alias/aws/s3` or its alias ARN, which every principal in the account may use through S3, so that
+  `s3:GetObject` alone would read it, where the version it builds on records its data under another
+  key. v0.55.0 stored it there. The way past is a full version: `sync --force`, an upload without
+  `--incremental`, or `drop_encryption: true` on the watch path. Where that version records the key
+  ARN of `aws/s3` itself, which only KMS can tell from another key's, it is refused too: give that
+  ARN again. `ghostship validate-config` warns of `kms_key_id: alias/aws/s3` (`--strict` fails),
+  and with `encrypt_manifest: true`, where every cycle would fail to seal its manifest, it is an
+  error, which `sign-config` and the agent refuse.
+- **A pulled fleet config's move to the AWS managed key is a scope widening** (#2884). `ghostship
+  validate-config --baseline` reports a move of `s3_config.kms_key_id` from a customer managed key
+  to `alias/aws/s3` or its alias ARN as `WIDENS-SCOPE` (`--strict` fails), and an agent refuses such
+  a config unless it sets `allow_scope_expansion: true`, as it refuses a removed key. It refuses one
+  too after a config that named no key, where it stored under its own `--kms-key-id` or
+  `storage.kms_key_id` (a customer managed key), which `validate-config` can't see. A key of only
+  spaces is no key, as the cycles already took it. v0.55.0 took the move for a rotation and adopted
+  it.
+- **`config --edit` runs nothing from the current directory through `PATH`** (#2892). On Unix the
+  editor is looked up, and runs, with the absolute entries of `PATH` only, or `/usr/bin:/bin` where
+  there are none, and a note on stderr names the entries dropped, so neither `/bin/sh` nor anything
+  the editor starts (`env`, `nice`, a script) reaches a program there; v0.55.0 passed `PATH` on as
+  it was. A value with shell syntax, such as `~/bin/vim`, runs through `/bin/sh`, which expands it;
+  v0.55.0 took it for a path under the current directory, and ran a file planted there under that
+  name. On Windows, an editor that is a `.cmd` or `.bat` file isn't run, exit 1, on a config path
+  holding a character `cmd.exe` reads as its own (`&`, `|`, `<`, `>`, `^`, `%`, `!`, `"`, `(`, `)`);
+  v0.55.0 ran it, and `cmd.exe` opened another file and ran the rest of the path as a command.
+- **On a terminal, a name or key holding a newline or tab stays on its row** (#2879, #2938). `list`,
+  `info`, `dataset diff`, the archive shell's `ls`, `find`, `stage` and `stat`, the lists of keys
+  `delete` and `dataset prune` print and ask you to approve, the warning of a dataset whose files
+  don't share one source root, the note of files under two spellings of a Windows root, and a
+  restore dry run's list of the copies it leaves out show it as `\n` or `\t`, on stderr always and
+  on stdout when it is a terminal. In v0.55.0 it started a row of its own, which a manifest planted
+  under the prefix could use to pass for another file or key. Piped stdout and `--json` are
+  unchanged.
+- **The warning for a `./.cargoship.yaml` the search skips says to check it first** (#2898): its
+  AWS profile and region, `storage.kms_key_id`, `security.*`, `magika.binary_path` and
+  `cost_control.*` settings, which anyone who could write to it may have changed, before the `chmod
+  o-w`, `chmod g-w` or move it gives. `config --edit`'s note on a file it saved that the search
+  will skip says the same. v0.55.0 gave only the `chmod` or the move.
+
+### Fixed: uploads
+- **`upload` refuses a direct-mode tuning flag where it can't apply** (#2895), exit 2, before any
+  request: `--direct-upload-workers N` or `--direct-upload-threshold-mb N` with
+  `--direct-upload=false`, with `--encrypt-manifest`, or beside a chunk-shaping flag without
+  `--incremental`, and `--direct-upload-threshold-mb N` with `--direct-upload` or
+  `--force-direct-upload`. A value of 0 is still taken. v0.55.0 accepted them and ignored them.
+- **`upload` warns when the mode it keeps leaves a tuning flag unused** (#2937). Where
+  `--incremental` keeps its dataset's transfer mode, or a resume the upload's, it names on stderr,
+  under `--quiet` too, each `--direct-upload-threshold-mb` or `--direct-upload-workers` it doesn't
+  use, and goes on. v0.55.0 dropped them without a word.
+- **`upload --force-restart --resume` is refused** (#2894), exit 2. v0.55.0 dropped `--resume` and
+  started a new upload, leaving the interrupted one's chunks and resume state in place, still
+  billed. An explicit `=false` of either flag is still taken.
+- **An explicit `--writer-id ""` while `CARGOSHIP_WRITER_ID` is set is refused** (#2890), exit 2, by
+  `upload`, `sync`, `ghostship init`, `ghostship iam-policy` and `ghostship run` in every mode, with
+  a message naming both. v0.55.0 let the variable fill in the empty flag, whose help says "empty =
+  single-writer layout", and stored the data under `writers/<id>/` with no word. With the variable
+  unset, `--writer-id ""` is the single-writer layout, as before.
+- **A stopped restore's probe files aren't backed up** (#2888). `upload`, `sync`, fleet cycles,
+  `create upload` and `estimate` leave out the empty probes a restore makes in its destination,
+  `.cargoship-case-probe-<12 hex>-Aa`, `.cargoship-norm-probe-<12 hex>-é` and, on Windows,
+  `.cargoship-restore-probe-<24 hex>.tmp`, as they leave out #2660's temporary files: named on
+  stderr and counted in `skipped.restore_temp_files`. v0.55.0 stored them as source files.
+- **A file that can't be opened decides nothing for its extension's compression** (#2957). It is
+  still judged compressible, but no longer counts among its extension's 8 samples or stops the probe
+  of the extension's later large files, so those are judged on their own bytes. In v0.55.0 one such
+  file made each large, incompressible file of its extension be zstd-framed.
+- **`--shard-strategy` is read in any case** (#2958) on `upload`, `sync` and `ghostship run`, and
+  so is `cargohold.shard_strategy` by `config --validate`: `HASH` is `hash`. v0.55.0 refused a flag
+  value not in lower case, exit 2, and `config --validate` warned that such a key was invalid.
+
+### Fixed: delete
+- **`delete` refuses an interrupted upload whose final manifest may be under
+  `/PREFIX/uploads/<id>/`, where it can't look** (#2988), exit 1, in a dry run too, deleting
+  nothing. A completed upload that a release before v0.44.0 stored for `s3://BUCKET//PREFIX` has its
+  final manifest there, and a resume of it until v0.51.1 may have left objects under
+  `PREFIX/uploads/<id>/`. S3 refuses the read of that manifest, and the listing there, to a role
+  whose `s3:GetObject` covers only `PREFIX/*` and whose `s3:ListBucket` covers only the prefix
+  `PREFIX/`. So v0.54.0 and v0.55.0 took the upload for an interrupted one, or one with no manifest,
+  said `Will delete interrupted upload` or `Will delete upload with no manifest`, deleted those
+  objects and exited 0. Where S3 refuses that read, `delete` now lists the upload's rooted roots: a
+  final manifest found there refuses the delete, saying where it is, and so does a listing that
+  fails, unless S3 refused it and nothing says a release before v0.51.0 may have begun the upload.
+  What says so is an ID not in the shape each release since makes, a date and 16 hex digits (each
+  before made 8), or a version under `PREFIX/uploads/`, or the upload's own partial manifest, that
+  records the prefix `/PREFIX` or a manifest format before 2.3. The refusal names the grants that
+  let delete look there, and no flag overrides it. With them, delete reads that manifest and plans
+  the completed upload's delete, `Will delete upload: <id>`, so run it as a dry run first.
+  - An upload with no manifest whose objects or multipart uploads under `/PREFIX/uploads/<id>/` S3
+    won't list is refused on the same evidence. v0.54.0 and v0.55.0 refused it only on the version
+    evidence, and otherwise warned and deleted it.
+  - Without the evidence, the delete goes on as in v0.55.0, and says where it couldn't look in a
+    `Rooted roots:` note, in its plan and beside its result: so a role scoped to `PREFIX/*` deletes
+    an upload a release since v0.51.0 began, in a dataset only such releases wrote. The ID can't
+    tell an upload a release before v0.51.0 began under an ID given by hand in the shape since
+    (`create upload --resume --upload-id` with no saved progress started a fresh upload under it,
+    and a program could set its ID): unless a version or its partial manifest says otherwise, it is
+    deleted as in v0.55.0.
+
+### Fixed: restore and the other readers
+- **`--as-of` dates a full version by the version it replaced** (#2886), in `restore`, `browse` and
+  `dataset diff --from/--to DATE`: a full version (`sync --force`, or a fleet cycle after its cache
+  expired) counts as made no earlier than the version it records it replaced, and so do the versions
+  built on it. After a writer's clock stepped back, v0.55.0 could take it for a date before that
+  version. A full version that records none, as a forked dataset's or one stored before v0.52.0
+  does, still counts from its own time, and a version recorded with a clock ahead now dates a full
+  version that records it replaced too.
+- **`dataset diff` lists a same-size re-store it can't verify as modified, unverified** (#2887): a
+  file of the same size in both versions, with no SHA-256 or MD5 on both sides to compare, that the
+  versions store as another object or with another modification time. It prints `~ PATH
+  (unverified: …)`, and a summary line of `~N modified (M unverified)`, and `--json` lists it in
+  `modified` and the new `modified_unverified`. v0.55.0 counted it unchanged, in a dataset synced
+  with `--no-file-checksums` or a version before v0.38.0.
+- **`download` refuses an empty selector** (#2891), exit 2, before it fetches anything: `--files
+  ""`, `--pattern ""`, and a `--files` list with an empty path in it. For an empty `--files` or
+  `--pattern`, v0.55.0 downloaded every file and exited 0.
+- **The archive shell's `cat` and `head` say a read or write error** (#2878) that no signal caused,
+  and `head` shows a line of any length. v0.55.0 printed nothing for either, and `head` of a file
+  whose first line is over 64 KiB showed no lines.
+
+### Fixed: budgets and cost
+- **A ghostship cycle's cost record is bounded, signal or none** (#2956), as a `sync`'s already
+  was. In v0.55.0 the agent saved each cycle's record to an `s3://` budget store with no time
+  limit, under a context its SIGTERM doesn't cancel, so a store that took the save and never
+  answered held the agent until a second signal or a supervisor's SIGKILL, which lost the record.
+  A record now gives up 2 minutes after it starts, logged as `cost tracking failed` with
+  `(the budget store didn't answer within 2m0s, the bound of a cycle's cost record)`. A SIGTERM
+  during it cuts its live price lookups short, and the dated built-in table's prices are used, with
+  the usual warning. A cycle's budget alerts are sent after a SIGTERM, which in v0.55.0 dropped
+  them. A failed record's log names the `cargoship budget reconcile ... --adopt --apply` command
+  that records the cycle and, where its gate reserved it, the `cargoship budget release` command to
+  run after it. Reading the manifest of the version a cycle builds on, to record it (#1934), has no
+  time limit, as in v0.55.0.
+  - After a record gives up, the agent loads the budget store again, by the rules it starts with,
+    before it next gates or records. A load that fails, or doesn't answer, is the error of the
+    cycle's other sources too, which don't load again. A load that succeeds ends any wait.
+  - Without `--ignore-budget`, a cycle is refused where a starting agent would refuse to start, and
+    so is one whose load doesn't answer within 2 minutes. The agent loads again at every cycle,
+    with no backoff, so the first cycle after the store recovers runs gated.
+  - With `--ignore-budget`, a load that fails refuses nothing. The next is made at the first cycle
+    that starts 1 minute or more after the failed load's cycle began, the wait doubling at each
+    failure in a row up to 1 hour, and ending when either the wall or the monotonic clock reaches
+    it. The cycles in between run unrecorded, each logging `cost tracking skipped:` with the
+    reconcile command that records it.
+  - With no budget store, and a cost manager that can't be loaded either, the cycle runs with its
+    check skipped, as a starting agent does, and its cost isn't recorded. That sets no wait, so the
+    cycle's next source, and the next cycle, load again. A SIGTERM or SIGINT during a load stops the
+    agent before the cycle starts, and a `--once` run exits 143 or 130.
+- **A cost budget's gate counts the uploads other gates let through** (#2880). Each gate, for
+  `upload`, `sync`, `resume`, `create upload`, `migrate` and a ghostship cycle, reserves what it
+  lets through in the budget store, and checks with the other gates' live reservations counted: a
+  project's budget counts its project's, and the global budget every project's. Of two gates that
+  race, the second counts the first. In v0.55.0 each gate checked only its own read of the store,
+  and an upload records its spend only once its data is stored, so two uploads, or two fleet
+  writers, gating against one budget at once both passed, and together went over it.
+  - A reservation is held while its run goes on, renewed every 5 minutes, and lapses 15 minutes
+    after its last renewal. It goes once a record counts what the run stored, or once the run stored
+    nothing, or once its cleanup confirmed deleting all it stored and S3 had answered every PUT it
+    sent. A cleanup doesn't yet release it where one of the run's multipart uploads was aborted
+    after some of its parts were answered, or a file changed during a PUT that S3 answered: the
+    reservation is kept 7 days, erring high, and #2985 tracks it.
+  - A run that stops with stored data no record counts (a signal, a failure, or a cost record that
+    failed or was skipped) leaves its reservation for 7 days, as long as a resume is offered, named
+    by its upload; a resume replaces it and records the upload. A run killed outright leaves its
+    reservation to lapse, unless it already held stored data no record counts, as a resume's does:
+    that one is kept 7 days too.
+  - A failed ghostship cycle's reservation stays counted while the writer cycles the same watch
+    path, plus 7 days, since its objects stay in S3. `create upload` reserves each source directory
+    on its own. An upload no cost budget applies to reserves nothing.
+  - A refusal names each reservation a stopped run left, with the way on, whose delete comes after
+    the checks the upgrade note gives, and the gate that drops an expired one warns that its data,
+    if still stored, is counted by no record. A reservation that can't be counted at all, or whose
+    ID a counted one has too, makes every gate refuse until it expires or `budget release` removes
+    it; a gate also refuses when it can't read the reservations file, use it (as one a newer
+    cargoship wrote), or write its own reservation to it. Each such refusal names the reservations,
+    and says the accrual ledger itself is fine, which the gate checks first: don't move the ledger
+    aside. Of two that share an ID, a run in flight that holds it writes its own in place of both at
+    its next renewal, within 5 minutes, so wait that long first. If the gate still refuses,
+    `budget release` of that ID removes every reservation with it, a live run's included, and
+    `--unreadable` removes neither, so check `cargoship budget status --global` first (`shared_id`
+    in `--json`). Releasing a reservation leaves any data its run stored counted by no record, so
+    check `budget status` first, which shows the run that made it and whether that run left it
+    holding data it stored. Once it is released, resume its upload. `budget reconcile --adopt`
+    records only an upload that completed, which its dry run reports `adopted`; one with no final
+    manifest it reports untracked (`no_final_manifest`), though the refusal and `budget status`
+    offer it for either, which #2993 tracks. Otherwise delete what the run stored, with the checks
+    the upgrade note gives. cargoship doesn't overwrite a reservations file it can't parse. Once no
+    budget-checked upload is running against the store, the file can be deleted, and the next gate
+    starts it afresh, but copy it aside first: it names the uploads whose stored data no record
+    counts.
+- **`cost estimate --size` refuses a size that is no size** (#2881), exit 2, saying why: zero or
+  less, `NaN`, `Inf`, under one byte, or 2^63 bytes (8388608 TB) or more. v0.55.0 priced a negative
+  size as a negative cost and exited 0, and priced `NaN`, `Inf` or an oversized value from an
+  undefined conversion.
+- **`cost exhaustion --spent 0` is a spend of 0** (#2958). v0.55.0 took it for no `--spent`, and
+  used the cost records' total; leave `--spent` out for that.
+- **`cost budget --json` and `cost budget entry --json` are usage errors** (#2958), exit 2, as
+  `cost budget set --json`, `cost budget remove --json` and the new `cost budget release --json`
+  are; `cost budget status` and `cost budget list` take `--json`. v0.55.0 printed the group's
+  help, exit 0.
+- **A stored budget note is read by a wider rule, and a refused `--note` names its character**
+  (#2941). The accrual ledger reads a note that holds a space other than U+0020, a format
+  character, or a private-use or unassigned character, such as a no-break space or an emoji's
+  zero-width joiner; it still refuses a control character, U+2028, U+2029 and a bidirectional
+  override, embedding or isolate. With such a note, v0.55.0 found the whole ledger corrupt, and
+  refused each upload a cost budget applies to (`--ignore-budget` skipped the check). A new
+  `--note` for `budget entry close`, `budget entry reattribute` or `budget reconcile --attribute`
+  still takes only what v0.52.0 to v0.55.0 read, so no store they share breaks, and its refusal
+  names the character by code point and position. This is the first step of #2882; taking such
+  characters in a new `--note` waits on #2946.
+
+### Fixed: local state
+- **Local state files survive a power loss whole** (#2959). These state files, which CargoShip
+  replaces by a temp file and a rename, are now synced before the rename, and their directory
+  after: the manifest cache's entries, pending versions, last scans and rewrites, the local budget
+  store, alert cooldowns, the upload history, resume state and parent snapshots, the incremental
+  hash cache and the legacy-keys file. In v0.55.0 a power loss could leave one zero-length or
+  stale: a fleet writer then uploaded its whole source again as a new dataset, and a zero-length
+  budget store blocked every gated run. A failed sync of the temp file fails the write; a
+  filesystem that can't sync, or a directory sync that fails once the file is in place, is no
+  error. A fleet writer's config baseline and its list of unfinished uploads already synced before
+  the rename in v0.55.0, and now also sync their directory (#2983).
+
+### Fixed: the CLI
+- **`config --edit` runs `$VISUAL` or `$EDITOR` as git does** (#2892): `VISUAL` first, and a value
+  with arguments, such as `code --wait`, `subl -w` or `emacsclient -t`, which v0.55.0 failed to
+  start, exit 1. On Unix a value with shell syntax runs through `/bin/sh`; a value that names a
+  program as a whole, an unquoted path with spaces included, runs as that program, as before. With
+  no config file yet, an editor that isn't run creates none, and one that fails removes the example
+  it created while it still holds the example unchanged, with a note on stderr; v0.55.0 left the
+  example in place for every later command to read.
+- **`config --validate` counts a config file it didn't read** (#2897): a `./.cargoship.yaml` the
+  search skipped, a `.cargoship` file in another format, or a `~/.config/cargoship` file an
+  `$XDG_CONFIG_HOME` one is read in place of, each a warning naming it, in a new `Config File:`
+  section that opens the report. Where the file it would have read was skipped, the report ends
+  saying so, not `Configuration is valid!`; it still exits 0, as the commands run without the file.
+  v0.55.0 named them on stderr only, and didn't count the skip among its warnings (`Warnings: 0`
+  when there was nothing else).
+- **`config --show` shows the keys the commands read** (#2896), each with the value the commands
+  take from the file, or its default, under the file's key names in both formats, the
+  `cost_control` keys v0.55.0 left out included. It no longer shows the keys no command reads, nor,
+  with `--format json`, Go's field names.
+- **The `magika` booleans are read as the other boolean keys are** (#2889): `yes`, `no`, `on` and
+  `off` (and `y` and `n`) are read, where v0.55.0 stopped every command, exit 2, and a quoted value,
+  a number or an empty value stops every command, exit 2, where v0.55.0 turned detection on for
+  `"true"` or `1`. `t`, `T`, `f`, `F`, `1` and `0`, quoted or not, which v0.55.0 read as booleans
+  there, now exit 2, as they do for every other boolean key: write `true` or `false`.
+- **A config value tagged `!!bool` in a YAML 1.1 spelling is read as that boolean** (#2940), in any
+  key: `!!bool off`, `!!bool 'yes'`, `!!bool N`. v0.55.0 stopped every command on it, exit 2. A
+  value tagged `!!bool` that is no boolean is still refused.
+- **An explicit `=false`, and another channel's flag at its default, ask for nothing** (#2893).
+  `cost report --text=false` on the standard report, and `config --generate` with `--show=false`,
+  `--validate=false`, `--validate-detailed=false` or `--edit=false`, run as without the flag, and
+  `alerts configure <channel>` takes another channel's flag set to its default, such as
+  `--smtp-use-tls` or `--smtp-port 587`; any other value of it, `--smtp-use-tls=false` included,
+  still exits 2. v0.55.0 exited 2 on each.
+- **`create upload` refuses `--cleanup-on-failure` with `--no-cleanup`** (#2958), exit 2. v0.55.0
+  took both, and `--no-cleanup` won.
+- **`benchmark --size` refuses a size that isn't finite or is over `1TB`** (#2948), exit 2, before
+  it generates anything, and says why. In v0.55.0 a non-finite or oversized size passed on arm64,
+  which then panicked or ran out of memory, and a size over `1TB` tried to allocate that much.
+
+### Changed
+- **The budget store gains a reservations file** (#2880): `accrual/v1/reservations.json` under an
+  S3 store's prefix, which the `accrual/*` permissions the ledger needs cover, or
+  `budgets.reservations.json` beside a local store. It is format 1; the ledger and the store's other
+  documents keep their formats. A cargoship before v0.56.0 neither reads nor writes it, so it
+  neither reserves its uploads nor counts others'.
+- **The global `--profile` is a deprecated alias of `--cpu-profile`** (#2722), hidden from the
+  help, with a notice on stderr when it is given. The nine commands with an AWS `--profile` of their
+  own keep it, and their help says it isn't CPU profiling. The profiler's errors name
+  `--cpu-profile`.
+- **Messages:** `config --show` and `config --validate` say of a file the commands refuse that
+  "every command but config --edit refuses to run with it", where v0.55.0 said "every command but
+  config" (#2898); the help of `--writer-id` on `upload`, `sync`, `ghostship run`, `init` and
+  `iam-policy` names its default, `CARGOSHIP_WRITER_ID` (#2890).
+- **Go API:**
+  - `pkg/config` gains `Search`, `PassedOver` and `LoadConfigSearch` (#2897), `ReadMagika` (#2889),
+    and `StartConfigEditWith` and `ConfigEdit.RemoveUnedited` (#2892); `Manager.ReadConfig`
+    lower-cases `cargohold.shard_strategy` (#2958).
+  - `pkg/encryption` gains `AWSManagedS3Key` and `IsAWSManagedS3Key`; `launch.WatchScopeWidenings`
+    reports a move to that key (#2884), and `launch.ValidateConfig` flags it (#2936).
+  - `manifest.FileDiff` gains `Unverified` (#2887), and `manifest.IsRestoreTempName` matches a
+    restore's probe names (#2888).
+  - `pipeline.ResolveWriterID` takes whether the flag was given, and refuses an empty one while
+    `CARGOSHIP_WRITER_ID` is set (#2890).
+  - `cost.PricingManager.EstimateArchivalCost` refuses a negative, NaN or infinite size (#2881).
+  - `pkg/aws/cost` gains the budget gate's reservations (#2880): `Manager.ReserveUploads` and
+    `ReserveWindowBudgets`, which return a `BudgetHold`; `Manager.ReleaseReservations` and
+    `ReleaseUnreadableReservations`, which return `ReleasedReservation`s, with `Countable` set on
+    one a release kept as it can be counted (#2988); `Manager.GateReservations`; and
+    `GateReservation`, with `SharedID` set on one whose ID another has (#2988), which the new
+    `BudgetStatus.Reservations` and `Projection.ReservedLeft` list. `Projection` gains `Reserved`,
+    `ReservedUploads` and `ReservedHigh`. `pipeline.Result` gains `Cleaned`, `SentUnanswered` and
+    `ResumeStateRemoved`, and `migration.MigratorConfig` gains `UploadStarting` and `UploadRan`.
+  - `pkg/aws/cost` gains the commands and texts of a reservation's ways on (#2880, #2988):
+    `ReleaseCommand`, `ReconcileCommand`, `ReconcileDryRunCommand`, `CheckUploadCommand`,
+    `DeleteUploadCommand`, `StoppedReservationText`, `DeleteWaysText` and `CycleWaysText`.
+  - `manifest.MayPredateV051UploadID` reports whether a release before v0.51.0 may have made an
+    upload ID (#2988).
+
+### Added
+- **`--allow-nested-uploads`** on `delete` (#2877) and `dataset prune` (#2935).
+- **`--cpu-profile`**, the global flag for CPU profiling (#2722).
+- **`dataset diff --json`'s `modified_unverified`** (#2887).
+- **`config --validate`'s `Config File:` section** (#2897).
+- **`cargoship budget release <upload-id>`**, and `cost budget release` (#2880), which removes the
+  budget gate's reservation of an upload once its data is deleted or counted otherwise, or, by a
+  reservation's own ID, the reservations with that ID and no upload's; `--unreadable` removes every
+  reservation that can't be counted at all. By the upload's ID, it keeps one a run still holds, as a
+  running resume's, says so, and names that one's own ID, which removes it. Where one of the
+  reservations an own ID names can't be counted, it removes only those that can't, and keeps one
+  that can, saying so; the same ID again removes it. Otherwise an own ID removes every reservation
+  with it, a live run's included, as of two that share it (#2988). Its help gives the checks to make
+  before you delete what a reservation names (#2988). A usage error exits 2; an ID that names no
+  reservation, or only ones a run holds, exits 1.
+- **`budget status`'s reservations** (#2880): the reservations each cost budget counts, in flight
+  and left, with how each ends and the way on, and in `--json` a `reservations` array, each with
+  `upload_id`, `id`, `project`, `host`, `made`, `left`, `expires`, `keep`, `stopped`, `series`,
+  `completed`, `location`, `no_resume`, `refused`, `state_removed`, `unreadable` and `shared_id`
+  (#2988) where they apply.
+
+### Documentation
+- **Docs review 8** (#2876): Check once rows for five v0.55.0 fixes that leave earlier data in
+  place (#2899); how to tell that data is genuine before `--allow-outside-objects` or a `chmod`, and
+  a From v0.54.x section on the upgrading page (#2900); v0.55.0's exit codes, troubleshooting rows
+  and capability rows (#2901); what v0.55.0 changed on the pages for `delete`, `dataset prune`,
+  `balance`, `scuttle` and `lifecycle tag-existing`, and how to prune after a change of key
+  (#2902); glossary terms, the compression rule, `budget reconcile`'s known limits, scuttle's
+  rooted-root rules, and the `kms:DescribeKey` and `s3:GetObject` grants `dataset prune` can need,
+  on the AWS setup page (#2927); and the round-2 review notes, with `lifecycle tag-existing`'s help
+  naming `kept_cleaned_copies` (#2951).
+- **`ghostship validate-config`'s help no longer lists enabling source deletion as a widening**
+  (#2883), and the QNAP guide's troubleshooting row names what the agent refuses.
+- **What to check before you delete what a budget reservation names** (#2988): the budget guide's
+  "Check before you delete", with each of its steps that ends in a delete running the dry run first
+  and releasing only after a second, and the ghostship case's HELD, `cargoship resume` and
+  `unfinished_uploads`. The troubleshooting page gains a row for each of the budget gate's
+  reservation messages, and its `can't be enforced` row sends those to them, not to a repair of the
+  accrual ledger. Its rows for `delete`'s refusals under `/PREFIX/uploads/<id>/` say who is refused.
+- **v0.55.0's real-AWS report row** in the verification report (#2874).
+
+### Testing
+- **The `magika` booleans' tagged YAML 1.1 forms are tested** (#2949), now that they are read: the
+  spelling matrix no longer skips them.
+- **Test binaries clear `VISUAL` and `EDITOR`** (#2892), in `internal/testenv`, so a developer's
+  editor can't reach a test.
+- **`internal/fsync/fsynctest`** checks that a write syncs its temp file before the rename and its
+  directory after (#2959).
+- **CI:** `scripts/ci/check-doc-versions.sh` fails a tree whose `version.txt` names a release with
+  no `Changed in` box on the exit-codes page and no line saying none changed (#2951).
+- **Flaky test fixed** (#2980, #2981): a budget gate test compares its two projections at one
+  instant, on a pinned clock, so it no longer fails near the end of a month.
+
+### Dependencies
+- Docker: the `golang:1.27.5-alpine` (#2930) and `alpine` 3.25 (#2931) digests.
+- CI: `aws-actions/configure-aws-credentials` 6.3.3 (#2934), `golangci/golangci-lint-action` 10.0.0
+  (#2933), `actions/upload-pages-artifact` 5.0.1 (#2932).
+
+### Corrections
+- **Correction to v0.55.0's entries "`delete` deletes only the upload's own objects" and "`dataset
+  prune` deletes only what the versions it removes hold", and its upgrade note "Objects outside an
+  upload's own root"** (#2877, #2935). Their rule that no flag deletes another upload's object
+  didn't hold for an upload stored inside one of the roots the command deletes from, at
+  `PREFIX/uploads/<id>/…/uploads/<other>/`: v0.55.0's `delete` deleted such an upload whole, its
+  manifest too, and exited 0, and its `dataset prune` deleted what a pruned version's manifest named
+  there. From this release both refuse, exit 1, and `--allow-nested-uploads` deletes as v0.55.0
+  did, so that flag can delete another upload's objects.
+- **Correction to v0.55.0's upgrade note "`dataset prune` after a change of KMS key needs you to
+  vouch for the new key", and to its note "New permissions", which points to it** (#2657, #2903).
+  They say to vouch once `dataset versions` shows that the version under the new key is the one
+  your own sync wrote. `dataset versions` shows no key: its columns are the version, upload ID,
+  type, files, size, a relative `CREATED` time and the manifest's form. The refusal names the kept
+  version's upload ID and its key. Vouch only once `dataset versions` (with `--json`, its
+  `created_at`) or your sync's log shows that this upload ID is the one your own sync wrote, at
+  that time, and that the key the refusal names is the one you gave that sync.
+- **Correction to v0.55.0's entry "Everything the CLI prints, its log and its errors escape the
+  characters a terminal acts on", its upgrade note "Output", and its summary, which says the
+  same** (#2879). They left a newline and a tab, which are control characters too, unescaped
+  everywhere but in `browse` and `dashboard`, so on a terminal a name or key holding one started a
+  row of its own, which could pass for another entry. From this release the rows of names and keys
+  show them as `\n` and `\t` on a terminal (#2879, #2938); other text, an error's included, still
+  keeps them.
+- **Correction to v0.55.0's entry "Boolean spellings are read alike", and to the new exit 2 for a
+  quoted boolean in its upgrade note "Other exit codes"** (#2889). Neither held for the four
+  `magika` booleans (`enabled`, `enable_cache`, `use_mime_type`, `include_scores`), which v0.55.0
+  read more loosely: a quoted `"true"` or a `1` there turned detection on, and `yes`, `no`, `on` or
+  `off` (or `y` or `n`) stopped every command with exit 2. This release reads them as the other
+  boolean keys.
+- **Correction to v0.55.0's entry "Flag and region lows", and to the exit 0 for an explicit
+  `=false` in its upgrade note "Other exit codes"** (#2893). Two sites still refused one, exit 2:
+  `cost report --text=false` on the standard report, and `config --generate` with `--show=false`,
+  `--validate=false`, `--validate-detailed=false` or `--edit=false`. This release accepts them.
+- **Correction to v0.55.0's entry "A `./.cargoship.yaml` is read only when it is yours alone"**
+  (#2709, #2898, #2900), which says a shared directory could set the bucket, endpoint or KMS key of
+  a command run there. No command reads a bucket or an endpoint from the config file. What one can
+  set is the AWS profile and region, `storage.kms_key_id`, `default_storage_class` and
+  `sse_encryption`, `security.require_encryption`, the `magika` keys, among them
+  `magika.binary_path`, the program an upload or sync with `magika.enabled` runs, and the
+  `cost_control` keys: check those in a file the search skipped before you make it private.
+- **Correction to v0.55.0's entry "Each file's content decides its compression"** (#2812, #2957). A
+  file that couldn't be opened wasn't judged on its bytes: it counted as a compressible one among
+  its extension's first 8, and stopped the probe of the extension's later large files, so each
+  large, incompressible file of that extension was zstd-framed, and once 8 such files had failed,
+  the extension's files weren't read at all. This release judges only the files it opens.
+
 ## [0.55.0] - 2026-12-24
 
 The fixes from audit 7 (#2606) and docs review 7 (#2607). `dataset prune`, `balance` and `delete`

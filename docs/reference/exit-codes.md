@@ -261,6 +261,131 @@ restore again later. See
   logoff or shutdown usually ends the process without a signal, unless it
   runs as a service.
 
+::: warning Changed in v0.56.0
+Each change below links to its group in [Upgrading](/start/upgrading#v0-56-0),
+whose row says what to do. Before you pass a flag a refusal names, or delete
+or release what it names, check that the data it names is genuine, as that
+row says.
+
+**New exit `1`s.** Each refuses where v0.55.0 went on, and deletes nothing:
+
+- `delete` and `dataset prune`, in a dry run too, when what they would delete
+  is in, or beside, an upload root nested in the deleted upload's root or a
+  pruned version's (`PREFIX/uploads/<id>/…/uploads/<other>/`) that holds a
+  manifest, a chunk or a file under `files/`, until you pass
+  `--allow-nested-uploads`. A few genuine uploads are refused too. Where it
+  can't list such a root, `delete` refuses; a prune's dry run says so and
+  exits `0`, and the prune refuses
+  ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877),
+  [#2935](https://github.com/scttfrdmn/cargoship/issues/2935),
+  [#2964](https://github.com/scttfrdmn/cargoship/issues/2964);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-56-0-delete-prune-balance-and-scuttle)).
+- `delete`, in a dry run too, of an interrupted upload, or one with no
+  manifest, that a release before v0.51.0 may have begun under `/p`, when S3
+  refuses its read of a final manifest under `/p/uploads/<id>/` and the
+  listing there. No flag overrides it
+  ([#2988](https://github.com/scttfrdmn/cargoship/issues/2988);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-56-0-delete-prune-balance-and-scuttle)).
+- `upload`, `sync`, `resume`, `create upload`, `migrate` and a `ghostship
+  run` cycle, refused by a cost budget that now counts what other runs have
+  in flight and what stopped runs left, on every machine that shares the
+  budget store; and every such gate while one of those reservations, or the
+  file that holds them, can't be counted or read, or the gate can't write its
+  own
+  ([#2880](https://github.com/scttfrdmn/cargoship/issues/2880)). After a
+  cycle's cost record gave up, a gated `ghostship run` cycle is refused too
+  while the budget store can't be loaded again
+  ([#2956](https://github.com/scttfrdmn/cargoship/issues/2956);
+  [Budgets and the accrual ledger](/start/upgrading#v0-56-0-budgets)).
+- `ghostship validate-config` of a config with `encrypt_manifest: true` that
+  names `alias/aws/s3`, which `sign-config` refuses too, and, with
+  `--strict`, of one that names `alias/aws/s3`, or, against `--baseline`, of
+  one that moves `s3_config.kms_key_id` to `alias/aws/s3` or to only spaces
+  from a key ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936),
+  [#2884](https://github.com/scttfrdmn/cargoship/issues/2884);
+  [Fleet](/start/upgrading#v0-56-0-fleet)).
+- `upload`, `sync` and a fleet cycle of a source that holds nothing but the
+  probe files a stopped restore leaves in its destination (`nothing to
+  upload: …`). They stored those files as source files
+  ([#2888](https://github.com/scttfrdmn/cargoship/issues/2888);
+  [Uploads](/start/upgrading#v0-56-0-uploads)).
+- `config --edit` on Windows, with a `.cmd` or `.bat` editor, of a config
+  path that holds `&`, `|`, `<`, `>`, `^`, `%`, `!`, `"`, `(` or `)`. v0.55.0
+  let cmd.exe split the path and run the rest as a command
+  ([#2892](https://github.com/scttfrdmn/cargoship/issues/2892);
+  [Configuration and the command line](/start/upgrading#v0-56-0-configuration-and-the-command-line)).
+
+**Interrupted, `130` or `143`.** `ghostship run --once` stopped by a signal
+while it loads the budget store again, after a cycle's cost record that gave
+up, stops before that source's gate, so the run stores nothing more, and
+exits as a `--once` cycle the signal stopped does. v0.55.0 had no such load, and a record that a budget
+store held kept the agent until a second signal
+([#2956](https://github.com/scttfrdmn/cargoship/issues/2956);
+[Budgets and the accrual ledger](/start/upgrading#v0-56-0-budgets)).
+
+**New exit `2`s.** Each is a usage error, and changes nothing:
+
+- `upload` with `--direct-upload-workers N` or `--direct-upload-threshold-mb
+  N` (N not `0`) where direct mode, or its automatic choice, isn't used, and
+  `upload --force-restart --resume`. v0.55.0 ignored the flag, or dropped
+  `--resume` ([#2895](https://github.com/scttfrdmn/cargoship/issues/2895),
+  [#2894](https://github.com/scttfrdmn/cargoship/issues/2894)), and took
+  `create upload --cleanup-on-failure --no-cleanup`, which is refused too
+  ([#2958](https://github.com/scttfrdmn/cargoship/issues/2958);
+  [Uploads](/start/upgrading#v0-56-0-uploads)).
+- An explicit `--writer-id ""` while `CARGOSHIP_WRITER_ID` is set, on
+  `upload`, `sync`, `ghostship init`, `ghostship iam-policy` and `ghostship
+  run` ([#2890](https://github.com/scttfrdmn/cargoship/issues/2890);
+  [Sync and ghostship](/start/upgrading#v0-56-0-sync-and-ghostship)).
+- `sync`, `upload --incremental` and a fleet cycle that would store the next
+  version of a customer-key dataset under `alias/aws/s3`, once they have read
+  the version they build on
+  ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936);
+  [Encrypted manifests and KMS keys](/start/upgrading#v0-56-0-encrypted-manifests-and-kms-keys)).
+- `download --files ""`, `--pattern ""`, and a `--files` list with an empty
+  path in it. v0.55.0 downloaded every file, exit `0`, or, for the list, the
+  other files, then exited `1`
+  ([#2891](https://github.com/scttfrdmn/cargoship/issues/2891);
+  [Restore and the other readers](/start/upgrading#v0-56-0-restore-and-the-other-readers)).
+- `cost budget --json` and `cost budget entry --json`, which printed help
+  ([#2958](https://github.com/scttfrdmn/cargoship/issues/2958);
+  [Budgets and the accrual ledger](/start/upgrading#v0-56-0-budgets)).
+- `cost estimate --size` of zero or less, `NaN`, `Inf`, under one byte, or
+  of 2^63 bytes or more, which v0.55.0 priced
+  ([#2881](https://github.com/scttfrdmn/cargoship/issues/2881);
+  [Estimates and analyze](/start/upgrading#v0-56-0-estimates-and-analyze)),
+  and `benchmark --size` of a size that is not a finite number or is over
+  `1TB` ([#2948](https://github.com/scttfrdmn/cargoship/issues/2948);
+  [Configuration and the command line](/start/upgrading#v0-56-0-configuration-and-the-command-line)).
+- Every command, for a config file whose `magika.enabled`, `enable_cache`,
+  `use_mime_type` or `include_scores` is `t`, `T`, `f`, `F`, `1` or `0`, as a
+  string or a YAML number, a quoted value, a value tagged `!!str`, or an empty
+  value. v0.55.0 read some of them as booleans
+  ([#2889](https://github.com/scttfrdmn/cargoship/issues/2889);
+  [Configuration and the command line](/start/upgrading#v0-56-0-configuration-and-the-command-line)).
+
+**Now exit `0`.** Each exited `2`, but the last:
+
+- The `magika` booleans `yes`, `no`, `on`, `off`, `y` and `n`
+  ([#2889](https://github.com/scttfrdmn/cargoship/issues/2889)), and a config
+  value tagged `!!bool` in a YAML 1.1 spelling, such as `!!bool off`, in any
+  key ([#2940](https://github.com/scttfrdmn/cargoship/issues/2940);
+  [Configuration and the command line](/start/upgrading#v0-56-0-configuration-and-the-command-line)).
+- `--shard-strategy` on `upload`, `sync` and `ghostship run` in any case:
+  `HASH` is `hash` ([#2958](https://github.com/scttfrdmn/cargoship/issues/2958);
+  [Uploads](/start/upgrading#v0-56-0-uploads)).
+- `cost report --text=false` on the standard report, `config --generate`
+  with `--show=false`, `--validate=false`, `--validate-detailed=false` or
+  `--edit=false`, and `alerts configure <channel>` with another channel's flag
+  set to its default
+  ([#2893](https://github.com/scttfrdmn/cargoship/issues/2893);
+  [Configuration and the command line](/start/upgrading#v0-56-0-configuration-and-the-command-line)).
+- `config --edit` with an editor given as a command line with arguments,
+  such as `code --wait`, `subl -w` or `emacsclient -t`, which exited `1`
+  ([#2892](https://github.com/scttfrdmn/cargoship/issues/2892);
+  [Configuration and the command line](/start/upgrading#v0-56-0-configuration-and-the-command-line)).
+:::
+
 ::: warning Changed in v0.55.0
 Each change below links to its group in [Upgrading](/start/upgrading#v0-55-0),
 whose row says what to do. Before you pass a flag a refusal names, check that

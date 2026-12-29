@@ -198,6 +198,11 @@ type GateReservation struct {
 	// Unreadable says why it can't be counted at all, "" for one that can:
 	// while it is counted, every gate refuses (Manager.GateReservations).
 	Unreadable string `json:"unreadable,omitempty"`
+	// SharedID is set, with Unreadable, when its id is that of another
+	// reservation the gate counts (#2988 review, round 2): a release of
+	// that id removes both, and a run that holds it replaces both at its
+	// next renewal.
+	SharedID bool `json:"shared_id,omitempty"`
 }
 
 // CountedUntil is when the budget gate stops counting r, should it not be

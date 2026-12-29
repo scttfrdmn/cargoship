@@ -192,7 +192,7 @@ func TestBudgetHold_EndLeavesWhatNoRecordCounts(t *testing.T) {
 	require.ErrorAs(t, err, &over, "past the TTL of a held one, it is still counted")
 	assert.Contains(t, err.Error(), "upload up-1 was left at")
 	assert.Contains(t, err.Error(), "`cargoship resume up-1` there")
-	assert.Contains(t, err.Error(), "`cargoship budget release up-1` removes it")
+	assert.Contains(t, err.Error(), "`cargoship budget release up-1` removes the reservation")
 	_, err = ms[0].ReserveWindowBudgets("p", "", bigLoad)
 	require.ErrorAs(t, err, &over, "its own manager's next gate counts it too: it isn't held")
 

@@ -133,6 +133,7 @@ func TestGhostshipCycles_AFailedCycleSaysItsReservationStays(t *testing.T) {
 	require.Len(t, held, 1, "the cycle stored data no record counts")
 	// The agent logs a failed cycle's error, and not its CostNote.
 	assert.Contains(t, err.Error(), "budget check: upload "+held[0]+" stored data that no record counts")
-	assert.Contains(t, err.Error(), "`cargoship budget release "+held[0]+"` removes it")
+	assert.Contains(t, err.Error(), "`cargoship resume "+held[0]+"` there, with the agent stopped, finishes the cycle") // #2988
+	assert.Contains(t, err.Error(), "`cargoship budget release "+held[0]+"` removes the reservation")
 	assert.NotContains(t, res.CostNote, "stored data that no record counts", "said once, with the failure")
 }

@@ -75,7 +75,7 @@ func TestDelete_NamesTheCopyOfAnInterruptedUploadItDeletes(t *testing.T) {
 	// partial manifest names, its chunk, under the original's root, of the
 	// copy under prefix in bucket: outside the copy's roots, named.
 	notLookedAt := func(bucket, prefix string) string {
-		return "   Not looked at:    1 data object(s) the partial manifest names outside the roots delete lists, s3://" +
+		return "⚠️ Not looked at:    1 data object(s) the partial manifest names outside the roots delete lists, s3://" +
 			bucket + "/" + prefix + "/uploads/" + copyID + "/, s3://" + bucket + "/" + prefix + "//uploads/" + copyID +
 			"/; they aren't checked for, and aren't deleted\n"
 	}

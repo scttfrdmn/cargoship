@@ -30,18 +30,23 @@ func TestProbeRootedOrphan_EachFailedListingIsJudged(t *testing.T) {
 	require.NotNil(t, probe)
 	require.Len(t, probe.objects, 2, "both roots' listings failed")
 	var w bytes.Buffer
-	require.NoError(t, probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
-	assert.Contains(t, w.String(), "S3 refused the listing of the multipart uploads open under s3://b/"+r1)
-	assert.Contains(t, w.String(), "S3 refused the listing of the multipart uploads open under s3://b/"+r2)
+	// #2988 review, round 4: for an upload a release since v0.51.0 began,
+	// whose ID "u" isn't, it notes each.
+	require.NoError(t, probe.judge(&w, "b", "p", "20261229-0123456789abcdef",
+		[]*manifest.Manifest{{UploadID: "a", Version: manifest.ManifestVersion}}))
+	assert.Contains(t, w.String(), "the multipart uploads open under s3://b/"+r1+", where a release before v0.52.0 "+
+		"stored an upload to s3://b//p, aren't listed: S3 refused it")
+	assert.Contains(t, w.String(), "the multipart uploads open under s3://b/"+r2+", where a release before v0.52.0 "+
+		"stored an upload to s3://b//p/, aren't listed: S3 refused it")
 	w.Reset()
 	probe.notLookedAt(&w, "b")
-	assert.Equal(t, 4, strings.Count(w.String(), "Not looked at:"), "beside the result, each:\n%s", w.String())
+	assert.Equal(t, 4, strings.Count(w.String(), "Rooted roots:"), "beside the result, each:\n%s", w.String())
 
 	err = probe.judge(&w, "b", "p", "u", []*manifest.Manifest{{UploadID: "a", Version: "2.2"}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "whether objects of it are under s3://b/"+r1+" too")
 	err = (&rootedOrphanProbe{open: []*rootedListing{{root: r1, err: denied}, {root: r2, err: errors.New("SlowDown")}}}).
-		judge(&w, "b", "p", "u", nil)
+		judge(&w, "b", "p", "20261229-0123456789abcdef", nil)
 	require.ErrorContains(t, err, "Fix the listing", "a failure but S3's refusal at either refuses")
 	assert.Contains(t, err.Error(), "s3://b/"+r2)
 

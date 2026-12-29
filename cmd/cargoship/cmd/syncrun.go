@@ -75,6 +75,11 @@ type syncRunParams struct {
 	// its gate makes it, for the cycle's records to mark counted (#2880
 	// review); nil for none.
 	hold *cost.BudgetHold
+	// budget is the agent's cost manager, which its cycle loop sets costMgr
+	// from, and the context its budget store was loaded under, which each
+	// record of the cycle bounds (#2956). nil for a cycle run with no
+	// agent's, as a test's is: costMgr's store is as its caller loaded it.
+	budget *agentBudget
 	// ignoreBudget is --ignore-budget (#2171): costMgr records each cycle,
 	// but doesn't gate it, as `sync --ignore-budget` records but checks
 	// nothing.
@@ -385,9 +390,16 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	var builtOnNote string
 	if previousManifest != nil && !p.dryRun && p.costMgr != nil && budgetStoreExists() {
 		var note strings.Builder
-		recordBuiltOn(ctx, &note, p.costMgr, store, previousManifest.UploadID, completedCost{projectID: p.projectID,
+		recordCycleBuiltOn(ctx, &note, p, store, previousManifest.UploadID, completedCost{projectID: p.projectID,
 			storageClass: p.storageClass, region: p.region, location: cost.UploadLocation(p.bucket, p.prefix)})
-		builtOnNote = noteText(note.String())
+		// #2986 review, round 2: a manager the record's bound ended is loaded
+		// again, as the agent loads it when it starts, before the gate uses it.
+		mgr, err := p.budget.reload(ctx, p, &note)
+		builtOnNote = noteLines(note.String())
+		if err != nil {
+			return nil, withNote(err, builtOnNote)
+		}
+		p.costMgr = mgr
 	}
 	// #1951 review: a failed cycle returns no result to carry the note on,
 	// and the agent logs only its error, so the error carries it. #2880
@@ -872,12 +884,18 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		usage := []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(p.storageClass), SizeBytes: result.TotalBytes,
 			StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects(),
 			Location: cost.UploadLocation(p.bucket, p.prefix)}}
-		if err := p.costMgr.RecordCompletedUploadByClass(ctx, result.UploadID, usage, p.region, result.UploadID, p.projectID, nil); err != nil {
+		if err := recordCycleCost(ctx, p, result.UploadID, usage); err != nil { // #2956: bounded
 			res.CostNote = joinWarnings(res.CostNote, err.Error())
 			// #2880 review, round 3: a completed cycle no record counts.
 			var note strings.Builder
 			unrecordedBudgetHold(&note, p.hold, cost.UploadLocation(p.bucket, p.prefix))
 			res.CostNote = joinWarnings(res.CostNote, noteText(note.String()))
+			if p.hold == nil {
+				// #2956: what the cycle's left reservation's note says
+				// when it has one (endBudgetHold), the log says here.
+				res.CostNote = joinWarnings(res.CostNote, fmt.Sprintf("no budget reservation counts upload %s either: "+
+					"`%s` records it", result.UploadID, cost.ReconcileCommand(p.projectID, cost.UploadLocation(p.bucket, p.prefix))))
+			}
 		} else {
 			p.hold.Recorded() // #2880 review: the reservation may go
 		}
@@ -895,6 +913,50 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	}
 	res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 	return res, nil
+}
+
+// recordCycleCost records usage, what upload id of p's cycle stored,
+// against p's writer and the global ceiling with p.costMgr, as
+// recordCompletedCost records a sync's (#2956). It is bounded by
+// costRecordBound from when it starts, the agent's budget store with it
+// (agentBudget.record), signal or none; its live prices are asked under
+// ctx, the cycle's, which the agent's signal cancels, and its budget alerts
+// are sent under a context the signal doesn't end (costRecordContexts). The
+// record ran on the cycle's context, and saved under the command's, which
+// nothing times out, so a store that took its save and never answered held
+// the agent past the signal, and its alerts went under the context the
+// signal cancels. It returns the record's error, which says when the bound
+// ended it.
+func recordCycleCost(ctx context.Context, p syncRunParams, id string, usage []cost.ClassUsage) error {
+	store, price, done := costRecordContexts(ctx)
+	defer done()
+	end := p.budget.record()
+	err := p.costMgr.RecordCompletedUploadPriced(store, price, id, usage, p.region, id, p.projectID, nil)
+	if expired := end(); expired && err != nil {
+		err = fmt.Errorf("%w (the budget store didn't answer within %v, the bound of a cycle's cost record)", err, costRecordBound)
+	}
+	return err
+}
+
+// recordCycleBuiltOn is recordBuiltOn for p's cycle, of version id, whose
+// manifest store reads (#1934). Its calls of the budget store, the ledger's
+// read again and the record, are each bounded as a cycle's record is
+// (agentBudget.record, #2956), and the read of the version's manifest isn't
+// (#2986 review, round 2, 1): it is the dataset's, not the budget store's.
+// One bound for all three ended the context the agent's manager was loaded
+// under when a large manifest was slow to read, the store answering, which
+// failed the record and refused the cycle, and each cycle after it, as each
+// read the manifest again to record the version.
+func recordCycleBuiltOn(ctx context.Context, warn io.Writer, p syncRunParams, store syncManifestStore, id string,
+	c completedCost) {
+	end := p.budget.record() // the ledger's read again
+	defer func() { end() }()
+	recordFoundCompleted(ctx, warn, p.costMgr, id, func() (*manifest.Manifest, error) {
+		end()
+		m, _, err := store.readVersion(ctx, id, false)
+		end = p.budget.record() // the record
+		return m, err
+	}, c)
 }
 
 // writerScan is a writer's LastScan record as a cycle found it (#1639
@@ -2047,9 +2109,8 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 	counts, counted := "", false
 	if p.costMgr != nil && budgetStoreExists() {
 		counts, counted = ", and the budget counts "+pronoun(len(left)), true
-		if rerr := p.costMgr.RecordCompletedUploadByClass(ctx, uploadID,
-			heldUsage(left, p.storageClass, cost.UploadLocation(p.bucket, p.prefix)), p.region, uploadID, p.projectID,
-			nil); rerr != nil {
+		if rerr := recordCycleCost(ctx, p, uploadID, heldUsage(left, p.storageClass,
+			cost.UploadLocation(p.bucket, p.prefix))); rerr != nil { // #2956: bounded
 			counts = fmt.Sprintf(", and the budget doesn't count %s: cost tracking failed: %v", pronoun(len(left)), rerr)
 			counted = false
 		} else {
