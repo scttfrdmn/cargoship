@@ -69,6 +69,15 @@ var validateAgreementConfigs = []struct {
 	{"upload_history_location: false", "cost_control:\n  upload_history_location: false\n", false},
 	{"upload_history_location relative", "cost_control:\n  upload_history_location: history.json\n", true},
 	{"upload_history_location ~/", "cost_control:\n  upload_history_location: ~/history.json\n", false},
+	// #3022: a key under cost_control.pricing that nothing reads. A
+	// misspelled storage_classes made a discount apply to every class, and
+	// config --validate said the file was valid.
+	{"a discount's storage_class", "cost_control:\n  pricing:\n    discounts:\n      - {name: ppa, percent: 50, storage_class: [GLACIER]}\n", true},
+	{"a price override's misspelled rate", "cost_control:\n  pricing:\n    price_overrides:\n      STANDARD: {storage_per_gb_mnth: 0.01}\n", true},
+	{"egress_waiver.percnt", "cost_control:\n  pricing:\n    egress_waiver: {program: gdew, percnt: 40}\n", true},
+	{"pricing.discount", "cost_control:\n  pricing:\n    discount:\n      - {name: edp, percent: 5}\n", true},
+	{"an old discount key", "cost_control:\n  pricing:\n    global_discount: 0.15\n", false},
+	{"pricing.currency", "cost_control:\n  pricing:\n    currency: USD\n", false},
 }
 
 // configRefused reports whether a run's err is a refusal of the config file:

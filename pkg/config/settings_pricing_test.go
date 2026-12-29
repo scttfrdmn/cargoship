@@ -13,7 +13,9 @@ func usd(v float64) *float64 { return &v }
 
 // TestReadFileSettings_ContractPricing pins #1391: cost_control.pricing's
 // discounts and price_overrides are read, classes and components normalised,
-// and only the keys inside them that nothing reads are reported as unread.
+// and the section's known keys that nothing reads are reported as unread. A
+// key inside a discount or an override that nothing reads is refused (#3022,
+// TestReadFileSettings_UnknownPricingKeyRefused_3022).
 func TestReadFileSettings_ContractPricing(t *testing.T) {
 	s, err := readSettingsFromText(t, `cost_control:
   budget_store_location: s3://b/budgets
@@ -27,12 +29,10 @@ func TestReadFileSettings_ContractPricing(t *testing.T) {
         percent: 20
         storage_classes: [glacier, deep-archive]
         components: [Storage, retrieval]
-        note: signed 2026
     price_overrides:
       deep_archive:
         storage_per_gb_month: 0.0008
         put_per_1000: 0
-        storage_per_gb: 0.1
       STANDARD_IA: {}
 `)
 	if err != nil {
@@ -55,9 +55,7 @@ func TestReadFileSettings_ContractPricing(t *testing.T) {
 	}
 	wantUnread := []string{
 		"cost_control.pricing.currency",
-		"cost_control.pricing.discounts[1].note",
 		"cost_control.pricing.global_discount",
-		"cost_control.pricing.price_overrides.deep_archive.storage_per_gb",
 	}
 	if !reflect.DeepEqual(s.CostControl, wantUnread) {
 		t.Errorf("CostControl = %v\nwant          %v", s.CostControl, wantUnread)

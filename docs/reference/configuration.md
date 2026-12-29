@@ -321,9 +321,15 @@ internal `cargoship-cost` tool's config, not a `~/.cargoship.yaml`.
 | `use_aws_pricing_api`, `currency`, `pricing_cache_duration` | No | | | Prices are live by default; `estimate --offline-pricing` uses the built-in table. |
 
 A value CargoShip can't use stops every command with exit `2`, naming the key,
-as a file that can't be parsed does. An unknown key inside a discount or an
-override is named on stderr, like any key CargoShip doesn't read. Credits are not
-discounts, and aren't modelled.
+as a file that can't be parsed does; `config --validate` reports it with exit `2`
+too. So does a key this table doesn't list, in `cost_control.pricing`, a discount,
+an override or `egress_waiver`, named with its line and the keys allowed in its
+place. Before v0.57.0 such a key was dropped, so a misspelled `storage_classes`
+made a discount apply to every class
+([#3022](https://github.com/scttfrdmn/cargoship/issues/3022)). The old discount
+keys and `use_aws_pricing_api`, `currency` and `pricing_cache_duration` aren't
+read, and are named on stderr, not refused. Credits are not discounts, and aren't
+modelled.
 
 ## Validation
 
