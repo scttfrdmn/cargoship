@@ -1,6 +1,6 @@
 ---
 title: Upgrading and behaviour changes
-description: What changed for users in each release from v0.40 to v0.55, and what to do about it.
+description: What changed for users in each release from v0.40 to v0.56, and what to do about it.
 ---
 
 # Upgrading and behaviour changes
@@ -17,6 +17,42 @@ has the full detail.
 - **Archives stay readable.** Every release reads archives written by earlier ones.
   Going back is the risky direction: some archives written by v0.44.0 and later
   aren't found by older releases (see [v0.44.0](#v0-44-0)).
+- **v0.56.0: read its [upgrade notes](#v0-56-0) before you upgrade.** Two
+  things come first:
+  - **Check the `magika` booleans in each config file.** `t`, `T`, `f`, `F`,
+    `1`, `0`, a quoted value or an empty value in `magika.enabled`,
+    `enable_cache`, `use_mime_type` or `include_scores` stops every command
+    with exit `2` as soon as the machine runs v0.56.0 (#2889). Write `true` or
+    `false`, and run v0.56.0's `cargoship config --validate` in each directory
+    you run CargoShip from, or `config --validate --file PATH`: it names the
+    first such key, so run it again after each fix until it names none.
+  - **Upgrade every machine that shares a budget store together.** A cost
+    budget's cap holds across them only once all of them run v0.56.0 (#2880).
+    Each gate now reserves what it lets through, and counts the reservations
+    of the uploads other gates let through that are still in flight, or that
+    stopped runs left. A v0.55.0 machine keeps working, but it neither
+    reserves its uploads nor counts the others', so while any machine still
+    runs v0.55.0, uploads in flight can still take a budget over its cap
+    together, as in v0.55.0. The reservations are kept under the store's
+    `accrual/*` keys, so no new permission is needed.
+
+  The rest can follow the upgrade, but check scripts and agents against the
+  [checklist](#from-v0-55-x): `delete` and `dataset prune` refuse, exit `1`,
+  over an upload stored inside their roots, and you pass
+  `--allow-nested-uploads` only once the three checks the refusal gives show
+  that nothing there is wanted; a role scoped to `PREFIX/*` needs the read and
+  list grants on `/PREFIX/uploads/` and `/PREFIX//uploads/` that [From
+  v0.55.x](#from-v0-55-x) lists to `delete` an interrupted upload, or one
+  with no manifest, that a release before v0.51.0 may have begun, and then a
+  dry run first, where `Will delete upload:` means the upload completed;
+  `sync`, `upload --incremental` and a fleet cycle refuse to store a
+  customer-key dataset's next version under `alias/aws/s3`; an `upload`,
+  `sync`, `resume`, `create upload`, `migrate` or fleet cycle near its cost
+  budget may be refused while another is in flight, and a run that stops
+  after it stored data no record counts leaves its reservation counted for 7
+  days; `--profile` is deprecated for `--cpu-profile`; and more flag mistakes
+  exit `2`. If you already run v0.55.0, check the five v0.55.0 rows of [check
+  once](#check-your-existing-data-once) that were added after it shipped.
 - **v0.55.0: read its [upgrade notes](#v0-55-0) before you upgrade.** Three
   things come first:
   - **Check the config file in each directory you run CargoShip from.** A
@@ -175,6 +211,7 @@ Find the release you run now, and do everything on that row and the rows above i
 
 | You run | Do this before or right after upgrading |
 |---------|------------------------------------------|
+| v0.55.x | Do everything in [From v0.55.x](#from-v0-55-x), below the table: budget stores, config files, KMS keys, delete and prune, and scripts. Then [check your data](#check-your-existing-data-once) for the v0.56.0 rows, and for the five v0.55.0 rows added after v0.55.0 shipped. |
 | v0.54.x | Do everything in [From v0.54.x](#from-v0-54-x), below the table: config files, budget stores, KMS keys and trusted manifests, IAM grants, and scripts. Then [check your data](#check-your-existing-data-once) for the v0.55.0 rows. |
 | v0.53.x | Upgrade every machine that shares a budget store together, before any of them writes to it, after a `cargoship budget status <project>` with v0.54.0 on one of them. After a change of KMS key, pass `--trust-manifest-key` with the old and the new key to reads, and the old key to `sync` and `upload --incremental` (or list it in a signed fleet config's `trust_manifest_keys`), or write one full version under the new key. Remove the `security` keys nothing enforces (`allowed_regions`, `allowed_storage_classes`, `blocked_extensions`, `max_file_size`) from config files, and check each file with `cargoship config --validate`. Run `balance --repair` on a dataset whose `dataset prune`, `delete` or `balance --execute` is refused for a file a v0.31.0–v0.51.1 balance misplaced. For a role scoped to a prefix that runs `delete` on data a release before v0.52.0 wrote, allow `s3:ListBucket` on `/PREFIX/uploads/` and `/PREFIX//uploads/`, and `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BUCKET//PREFIX/uploads/*`; under a prefix such as `x//y`, also allow `s3:ListBucket` on `x/y/uploads/`, and `s3:DeleteObject`, `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BUCKET/x/y/uploads/*` ([Prefixes with doubled slashes or dot segments](#v0-54-0-prefixes-with-doubled-slashes-or-dot-segments)). To delete an upload [held rooted](/reference/glossary#held-rooted), or to scuttle or reconcile such a prefix, it needs more: the "Least privilege" tip in [AWS setup](/start/aws-setup#minimal-iam-policy) lists every grant. Make scripts expect exit `130` or `143` from `sync`, `migrate` and `ghostship run --once` on a signal, and exit `1` from `fleet monitor --once` for a writer that warned or a budget it couldn't check, and check the commands they run against the new exit `1`s and `2`s in the [v0.54.0](#v0-54-0) groups. Don't downgrade while a restore job saved by v0.54.0 waits. Then [check your data](#check-your-existing-data-once) for the v0.54.0 rows. |
 | v0.52.x ([v0.52.1 and v0.52.2](#v0-52-1-and-v0-52-2) change no product code) | Move each budget a config file sets into the budget store with `budget set`, and remove the keys from the file. Upgrade every machine that shares a budget store together. Grant `s3:ListBucket` on the upload's root (`<prefix>/uploads/<id>/`) to roles that `scuttle` a prefix inside one, or run `ghostship scuttle --purge-data`. On a Windows fleet agent whose watch path goes through a junction or volume mount point, set `follow_root_symlink: true` on that path, signed with `allow_scope_expansion: true`. Change `ghostship run --config FILE --public-key KEY` to `ghostship run --config-url s3://BUCKET/BASE --public-key KEY --writer-id ID` with a signed config, or drop `--public-key`. Make scripts treat exit `1` with `skipped_files` in `--json` as "stored without those files" ([Uploads](#next-uploads)), and check the commands they run against the new exit `1`s and `2`s in the [v0.53.0](#v0-53-0) groups. If `fleet monitor` runs with a `--threshold` other than `2h`, pass the same value to `fleet status`. Drop `create upload --skip-existing`. Then [check your data](#check-your-existing-data-once) for the v0.53.0 rows. |
@@ -185,6 +222,115 @@ Find the release you run now, and do everything on that row and the rows above i
 | v0.47.x | A source that is a symbolic link to a directory is now followed; a fleet watch path that is one needs `follow_root_symlink` ([v0.48.0](#v0-48-0)). Scripts that read the upload ID under `--quiet` must use `--json`. |
 | v0.46.x or earlier | Read the [v0.47.0 upgrade notes](#v0-47-0) first: validate every config file, upgrade all machines that share a budget store together, and fix the fleet config keys `validate-config` names. |
 | Any release before the one you install | [Check your existing data once](#check-your-existing-data-once), for the rows that apply. |
+
+### From v0.55.x {#from-v0-55-x}
+
+Do these before or right after upgrading to v0.56.0. The
+[v0.56.0](#v0-56-0) groups give the detail.
+
+**Budget stores**
+
+- Upgrade every machine that shares a budget store together. A v0.55.0
+  machine keeps working, but it neither reserves its uploads nor counts the
+  others', so a cost budget is a cap across the machines only once they all
+  run v0.56.0. The reservations are kept in `accrual/v1/reservations.json` on
+  an S3 store, under the `accrual/*` keys the
+  [S3 budget store](/start/aws-setup#an-s3-budget-store) permissions already
+  grant, and in `budgets.reservations.json` beside a local store.
+- Expect an `upload`, `sync`, `resume`, `create upload`, `migrate` or
+  `ghostship run` cycle near its cost budget to be refused while another is
+  in flight. A run that stops after it stored data no record counts leaves
+  its reservation counted for 7 days. The refusal names the reservations it
+  counts and the way on, and `cargoship budget status` lists them. Resume
+  such an upload to record it. Run `cargoship budget release` only once the
+  upload's data is deleted, or a record counts it, after the checks the rows
+  in [Budgets and the accrual ledger](#v0-56-0-budgets) give.
+
+**Config files**
+
+- Write `true` or `false`, unquoted, in place of each `t`, `T`, `f`, `F`,
+  `1`, `0`, quoted value or empty value in `magika.enabled`, `enable_cache`,
+  `use_mime_type` or `include_scores`: each now stops every command with exit
+  `2`. Run v0.56.0's `cargoship config --validate` in each directory you run
+  CargoShip from, or `config --validate --file PATH`: it names the first such
+  key, so run it again after each fix until it names none ([Configuration and
+  the command line](#v0-56-0-configuration-and-the-command-line)).
+
+**KMS keys**
+
+- Give `sync` and `upload --incremental` the dataset's customer managed key,
+  not `alias/aws/s3`: they now refuse, exit `2`, to store the next version of
+  a customer-key dataset under the AWS managed key `aws/s3`, and a fleet
+  cycle refuses it too. To move to `aws/s3` on purpose, start a new full
+  version, as the row in [Encrypted manifests and KMS
+  keys](#v0-56-0-encrypted-manifests-and-kms-keys) says.
+- For a fleet, name a customer managed key in a config with
+  `encrypt_manifest: true`: `sign-config` now refuses one that names
+  `alias/aws/s3`, and an agent refuses it when it pulls it. An agent also
+  refuses a pulled config that moves `s3_config.kms_key_id` from a customer
+  managed key to `alias/aws/s3`, or from a key to one of only spaces, and
+  stays on its last-good config, unless that config version sets
+  `allow_scope_expansion: true` ([Fleet](#v0-56-0-fleet)).
+
+**Delete and prune**
+
+- A `delete` or `dataset prune` that would delete in, or beside, an upload
+  root nested in its own roots (`PREFIX/uploads/<id>/…/uploads/<other>/`)
+  that holds a manifest, a chunk or a file under `files/` now refuses, exit
+  `1`, in a dry run too, deleting nothing. A scheduled run of one fails until
+  you pass `--allow-nested-uploads`. Pass it only once you have run the three
+  checks the refusal gives for each root it names, the multipart uploads'
+  among them, and are sure nothing there is wanted: `cargoship list` can't
+  read an interrupted or still-running upload, and `aws s3 ls` shows no
+  multipart upload that hasn't completed ([Delete, prune, balance and
+  scuttle](#v0-56-0-delete-prune-balance-and-scuttle)).
+- For a role scoped to `PREFIX/*` that deletes an interrupted upload, or one
+  with no manifest, that a release before v0.51.0 may have begun, allow
+  `s3:GetObject` on `arn:aws:s3:::BUCKET//PREFIX/uploads/*` and
+  `arn:aws:s3:::BUCKET//PREFIX//uploads/*`, and `s3:ListBucket` on
+  `/PREFIX/uploads/` and `/PREFIX//uploads/`, as the "Least privilege" tip in
+  [AWS setup](/start/aws-setup#minimal-iam-policy) lists them for such a
+  role, with `s3:ListBucketMultipartUploads` on the bucket, as its minimal
+  policy grants. Without them `delete` now refuses such an upload, exit `1`,
+  deleting nothing, with no flag past it. With them, run the delete as a dry
+  run first. `Will delete upload: <id>` means it read the upload's final
+  manifest under `/PREFIX/uploads/<id>/` (or `/PREFIX//uploads/<id>/`): the
+  upload is complete, and a version built on it may be there too, so don't
+  delete it unless you mean to remove that completed upload. Only
+  `Will delete interrupted upload:` or `Will delete upload with no manifest:`
+  is of one that didn't complete ([Delete, prune, balance and
+  scuttle](#v0-56-0-delete-prune-balance-and-scuttle)).
+
+**Scripts and agents**
+
+- Replace `cargoship --profile <command>` with
+  `cargoship --cpu-profile <command>`: `--profile` still writes a CPU
+  profile, and prints a deprecation line on stderr until you do.
+- Expect exit `2` from `download --files ""`, `--pattern ""` or a `--files`
+  list with an empty path in it, `upload --force-restart --resume`, a
+  direct-mode tuning flag where it can't apply, `--writer-id ""` while
+  `CARGOSHIP_WRITER_ID` is set,
+  `create upload --cleanup-on-failure --no-cleanup`, `cost budget --json` and
+  `cost budget entry --json`, and a `cost estimate --size` or
+  `benchmark --size` out of range.
+- Expect exit `1` from `ghostship validate-config` for a config that names
+  `alias/aws/s3` with `encrypt_manifest: true`, and, with `--strict`, for
+  one that names `alias/aws/s3` or, against `--baseline`, moves
+  `s3_config.kms_key_id` from a key to `alias/aws/s3` or to only spaces.
+- A script that reads `config --show --format json` must use the file's key
+  names (`aws`, `storage`, `default_storage_class`, `kms_key_id`): it now
+  names keys as the file does, and shows only the keys the commands read.
+- A script that reads what `delete` and `dataset prune` print must not find
+  their `Not listed:`, `Not looked at:`, `Not deleted:` and `Not aborted:`
+  lines, or a `Kept:` line of what may be the upload's own, by three leading
+  spaces: each now starts with `⚠️ `. Where `delete` goes on past a listing
+  of `/PREFIX/uploads/<id>/` that S3 refused, v0.55.0's warning that the
+  upload has no manifest and S3 refused the listing is now a `Rooted roots:`
+  note. The row in [Delete, prune, balance and
+  scuttle](#v0-56-0-delete-prune-balance-and-scuttle) that marks these lines
+  lists them all, and says what to match.
+- Check the commands they run against the new exit `1`s and `2`s in the
+  [v0.56.0](#v0-56-0) groups.
 
 ### From v0.54.x {#from-v0-54-x}
 
@@ -451,10 +597,9 @@ counts the overstatement, either:
   set the budgets again. A new store has no recorded spend, so it counts nothing
   of what is already stored.
 
-## Next release (unreleased)
+## v0.56.0
 
-These changes are on `main` and ship in the next release. Each row says what
-changed from v0.55.0, the last release.
+Each row says what changed from v0.55.0.
 
 ::: warning Upgrade notes
 - **`delete` and `dataset prune` refuse over an upload stored inside their
@@ -477,7 +622,7 @@ changed from v0.55.0, the last release.
   `cargoship list` can't read an interrupted or still-running upload, and
   `aws s3 ls` shows no multipart upload that hasn't completed
   ([Delete, prune, balance and
-  scuttle](#unreleased-delete-prune-balance-and-scuttle)).
+  scuttle](#v0-56-0-delete-prune-balance-and-scuttle)).
 - **Check the `magika` booleans in config files**
   ([#2889](https://github.com/scttfrdmn/cargoship/issues/2889)). In
   `magika.enabled`, `enable_cache`, `use_mime_type` or `include_scores`,
@@ -501,7 +646,7 @@ changed from v0.55.0, the last release.
   `cargoship budget status` lists them. Upgrade every machine that shares a
   budget store: a v0.55.0 machine neither reserves its uploads nor counts the
   others' ([Budgets and the accrual
-  ledger](#unreleased-budgets)).
+  ledger](#v0-56-0-budgets)).
 - **Five Check once rows for v0.55.0 fixes were added after v0.55.0
   shipped** ([#2899](https://github.com/scttfrdmn/cargoship/issues/2899)):
   a `cargoship scuttle` or `ghostship scuttle --purge-data` with v0.54.0, a
@@ -550,7 +695,7 @@ changed from v0.55.0, the last release.
     ([#2896](https://github.com/scttfrdmn/cargoship/issues/2896)).
 :::
 
-### Uploads {#unreleased-uploads}
+### Uploads {#v0-56-0-uploads}
 
 | Change | What to do |
 |--------|------------|
@@ -562,13 +707,13 @@ changed from v0.55.0, the last release.
 | `create upload --cleanup-on-failure --no-cleanup` is a usage error, exit `2` ([#2958](https://github.com/scttfrdmn/cargoship/issues/2958)). v0.55.0 took both, and `--no-cleanup` won. | Give one: `--no-cleanup`, or `--cleanup-on-failure=false`, turns cleanup off. |
 | `--shard-strategy` on `upload`, `sync` and `ghostship run` is read in any case: `HASH` is `hash` ([#2958](https://github.com/scttfrdmn/cargoship/issues/2958)). In v0.55.0 a value not in lower case was a usage error, exit `2`. `config --validate` no longer warns of a `cargohold.shard_strategy` in upper case, a key no command reads. | Nothing. |
 
-### Sync and ghostship {#unreleased-sync-and-ghostship}
+### Sync and ghostship {#v0-56-0-sync-and-ghostship}
 
 | Change | What to do |
 |--------|------------|
 | **An explicit `--writer-id ""` while `CARGOSHIP_WRITER_ID` is set is refused**, exit `2`, on `upload`, `sync`, `ghostship init`, `ghostship iam-policy` and `ghostship run` in every mode, `--config` included ([#2890](https://github.com/scttfrdmn/cargoship/issues/2890)): `usage error: invalid --writer-id: --writer-id "" asks for no writer id, but CARGOSHIP_WRITER_ID is set to "lab-1": …`. In v0.55.0 the variable filled in the empty flag without a word: the data went under `writers/<id>/`, and `iam-policy` scoped its policy to it, though `upload`'s and `sync`'s help says an empty flag is the single-writer layout. With the variable unset, `--writer-id ""` works as in v0.55.0, and without the flag the variable is still the writer ID. | A script that passes `--writer-id "$ID"` with `ID` sometimes empty should leave the flag out when `ID` is empty, to use the variable. For the single-writer layout, unset `CARGOSHIP_WRITER_ID` for that command. For data v0.55.0 stored so, see [check once](#check-your-existing-data-once). |
 
-### Fleet {#unreleased-fleet}
+### Fleet {#v0-56-0-fleet}
 
 | Change | What to do |
 |--------|------------|
@@ -576,13 +721,13 @@ changed from v0.55.0, the last release.
 | `validate-config --baseline` and the agent take an `s3_config.kms_key_id` of only spaces as no key, as the agent's cycles already did ([#2884](https://github.com/scttfrdmn/cargoship/issues/2884)). A move from a key to one of spaces is now a removal (`WIDENS-SCOPE`, refused without `allow_scope_expansion`), and a move from spaces to no key is no longer a false one. | If a config of yours has a key of spaces, the agent stored under the bucket's default encryption, or its own key. Set the key you mean, or remove the line. |
 | `ghostship validate-config` warns of `s3_config.kms_key_id: alias/aws/s3` (`--strict` fails), and with `encrypt_manifest: true` it is an error: `sign-config` refuses the config, and an agent refuses it when it pulls it ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936)). In v0.55.0 such a config was accepted, and with `encrypt_manifest` every cycle then failed to seal its manifest. | Use a customer managed key. The uploads those cycles left, with no final manifest and still billed, are counted under `HELD` and then `UNFINISHED` by `cargoship fleet status s3://BUCKET/BASE`, whose help says how to remove them. |
 
-### Encrypted manifests and KMS keys {#unreleased-encrypted-manifests-and-kms-keys}
+### Encrypted manifests and KMS keys {#v0-56-0-encrypted-manifests-and-kms-keys}
 
 | Change | What to do |
 |--------|------------|
 | **`sync`, `upload --incremental` and a fleet cycle refuse to store the next version of a customer-key dataset under the AWS managed key `alias/aws/s3`** (or its alias ARN), as they refuse a dropped key: the commands exit `2` ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936)). In v0.55.0 they stored it under `aws/s3`, which every principal in the account may use through S3. A dataset whose version records `aws/s3` by its key ARN is refused too, since only KMS tells that ARN from another key's. The check compares only the newest version's key, so once a version under `aws/s3` exists, the next write under it isn't refused. | Give a customer managed key again (`--kms-key-id`, or `s3_config.kms_key_id`). For a version recorded under `aws/s3`'s key ARN, give that ARN again. To move to `aws/s3` on purpose: `sync --force` or an upload without `--incremental`, each of which starts a new full version, or, for a fleet agent, `drop_encryption: true` on the watch path (`ghostship run --drop-encryption` without `--config`), which starts a new dataset. |
 
-### Restore and the other readers {#unreleased-restore-and-the-other-readers}
+### Restore and the other readers {#v0-56-0-restore-and-the-other-readers}
 
 | Change | What to do |
 |--------|------------|
@@ -592,7 +737,7 @@ changed from v0.55.0, the last release.
 | `dataset diff` lists a file as modified, unverified, when it has the same size in both versions, no SHA-256 or MD5 recorded on both sides compares it, and the versions name another stored object for it or another modification time ([#2887](https://github.com/scttfrdmn/cargoship/issues/2887)): `~ PATH (unverified: stored again at the same size, and a version records no checksum to compare)`, and in `--json` in both `modified` and the new `modified_unverified`. The summary line then reads `~N modified (M unverified)`. In v0.55.0 it counted as unchanged. This affects datasets synced with `--no-file-checksums`, and versions a sync before v0.38.0 wrote. | Nothing. To learn whether such a file's bytes changed, restore it from both versions and compare them, or sync without `--no-file-checksums` from now on. |
 | The archive shell's `cat` and `head` print a read or write error that no signal caused (`head: FILE: …`), and the shell goes on; `head` shows a line of any length ([#2878](https://github.com/scttfrdmn/cargoship/issues/2878)). In v0.55.0 a failed read printed nothing, and `head` of a file whose first line is over 64 KiB showed no lines. | Nothing. `head` of such a file now prints the whole long line: `get` the file to read it another way. |
 
-### Delete, prune, balance and scuttle {#unreleased-delete-prune-balance-and-scuttle}
+### Delete, prune, balance and scuttle {#v0-56-0-delete-prune-balance-and-scuttle}
 
 | Change | What to do |
 |--------|------------|
@@ -603,7 +748,7 @@ changed from v0.55.0, the last release.
 | **`delete` refuses an interrupted upload, or one with no manifest, that a release before v0.51.0 may have begun under `/p`, when S3 refuses what would tell** ([#2988](https://github.com/scttfrdmn/cargoship/issues/2988)). That is when S3 refuses its read of the upload's final manifest under `/p/uploads/<id>/` (or `/p//uploads/<id>/`) and the listing there, as it refuses a role whose `s3:GetObject` covers only `p/*` and whose `s3:ListBucket` covers only the prefix `p/`. Something must say a release before v0.51.0 may have begun the upload: its ID isn't in the shape each release since v0.51.0 makes (its date, a `-` and 16 lower-case hex digits; every release before made 8), or a version under `p/uploads/`, or the upload's own partial manifest, records the prefix `/p` or a manifest format before 2.3. It refuses in a dry run too, exit `1`, deleting nothing: `refusing to delete upload <id>: no final manifest of it is under s3://b/p, but one may be under s3://b//p/uploads/<id>/, …`. An upload with no manifest whose listing of `/p/uploads/<id>/` S3 refuses, of the objects or of the multipart uploads, is refused on the same terms; v0.54.0 and v0.55.0 refused it only on the version evidence, and warned otherwise. A listing that fails for another reason, such as a throttle, refuses either way. A completed upload a release before v0.44.0 stored for `s3://b//p` has its final manifest there, and a resume of it until v0.51.1 may have left objects under `p/uploads/<id>/`: v0.54.0 and v0.55.0 said `Will delete upload with no manifest` (or `Will delete interrupted upload`) and deleted those objects. An upload a release since v0.51.0 began, in a dataset only such releases wrote, is deleted as in v0.55.0. So is one a release before v0.51.0 began under an ID given by hand in the shape since (`create upload --resume --upload-id` with no saved progress started a fresh upload under it, and a program could set its ID), unless a version or its partial manifest says otherwise: the ID can't tell it. No flag overrides the refusal. | Allow `s3:GetObject` on `arn:aws:s3:::b//p/uploads/*` (and `arn:aws:s3:::b//p//uploads/*` when the refusal names `/p//uploads/<id>/`), and `s3:ListBucket` on the prefix the refusal names (`s3:ListBucketMultipartUploads` on the bucket, for the multipart uploads). Then run the delete again, as a dry run first. If it says `Will delete upload: <id>`, it read the upload's final manifest under `/p/uploads/<id>/` (or `/p//uploads/<id>/`): the upload is complete, and a version built on it may be there too, so don't delete it unless you mean to remove that completed upload. Only `Will delete interrupted upload:` or `Will delete upload with no manifest:` is of one that didn't complete. A role that may list there but not read there is refused with `its manifest is at …`. For an upload you began by hand under `/p` before v0.51.0, under an ID in the shape since, check `/p/uploads/<id>/` yourself before you delete it, as the delete may not look there. |
 | **`delete` marks the lines that say what it leaves**, and notes where it couldn't look at an upload that nothing there can be ([#2988](https://github.com/scttfrdmn/cargoship/issues/2988)). Each `Not listed:`, `Not looked at:`, `Not deleted:` and `Not aborted:` line of `delete`'s plan and result, and of `dataset prune`'s, now starts `⚠️ ` in place of three spaces. So does each `Kept:` line of what may be the upload's own: objects at the keys an earlier release read or stored them at, files a prune before v0.52.0 merged, and copies or objects under the prefix with its `//`, `.` or `..` collapsed. So does the `Kept, pre-v0.44.0:` line of an upload's or a resume's summary. A `Kept:` line of objects other uploads name is unchanged. Where `delete` couldn't list `/p/uploads/<id>/` of an upload whose ID is in the shape since v0.51.0, and nothing else says an earlier release began it (row above), the warning `⚠️  Upload … has no manifest, and S3 refused the listing of …`, and the `Not looked at: …` beside the result, are now notes: `   Rooted roots:     …`, in the plan and beside the result. | A script that matches these lines by their leading three spaces should match the label alone (`Not listed:`, `Kept:`), or `⚠️ Not listed:` and `⚠️ Kept:`. A script that took the old warning as the sign that `/p/uploads/<id>/` wasn't listed should look for `Rooted roots:`. Before a delete, read each `⚠️` line of the dry run: it says what of the upload the delete leaves, or couldn't look at. |
 
-### Budgets and the accrual ledger {#unreleased-budgets}
+### Budgets and the accrual ledger {#v0-56-0-budgets}
 
 | Change | What to do |
 |--------|------------|
@@ -621,18 +766,18 @@ changed from v0.55.0, the last release.
 | `cost exhaustion --spent 0` is a spend of 0 ([#2958](https://github.com/scttfrdmn/cargoship/issues/2958)). In v0.55.0 it was taken as no `--spent`, so the cost records' total was used. | To use the cost records' total, leave `--spent` out. |
 | `cost budget --json` and `cost budget entry --json` are usage errors, exit `2` ([#2958](https://github.com/scttfrdmn/cargoship/issues/2958)). In v0.55.0 they printed the group's help, exit `0`. | Drop `--json` there. `cost budget status` and `cost budget list` take it. |
 
-### Estimates and analyze {#unreleased-estimates-and-analyze}
+### Estimates and analyze {#v0-56-0-estimates-and-analyze}
 
 | Change | What to do |
 |--------|------------|
 | `cost estimate --size` refuses a size of zero or less, `NaN`, `Inf`, under one byte, or of 2^63 bytes (8388608 TB) or more, as a usage error, exit `2`, with nothing priced ([#2881](https://github.com/scttfrdmn/cargoship/issues/2881)): for example `invalid --size: "-100GB" is zero or less; give a size above zero, such as 100GB`. In v0.55.0 a negative size was priced as a negative cost, exit `0`, and `NaN`, `Inf` or an oversized value was priced from an undefined conversion. | Give a size above zero, such as `100GB`. A script that passes a computed size should check that it is positive first. |
 
-### Configuration and the command line {#unreleased-configuration-and-the-command-line}
+### Configuration and the command line {#v0-56-0-configuration-and-the-command-line}
 
 | Change | What to do |
 |--------|------------|
 | **The `magika` booleans are read as the other boolean keys** ([#2889](https://github.com/scttfrdmn/cargoship/issues/2889)). `magika.enabled`, `enable_cache`, `use_mime_type` and `include_scores` read `true`/`false`, `yes`/`no`, `on`/`off` and `y`/`n`, unquoted, in their capitalizations, as booleans; in v0.55.0 `yes`, `no`, `on`, `off`, `y` and `n` stopped every command with exit `2`. `t`, `T`, `f`, `F`, `1` and `0`, as a string or a YAML number, which v0.55.0 read as booleans, now stop every command with exit `2`, as they do for every other boolean key. So do a quoted value (`"true"`), a value tagged `!!str` and an empty value, for example `magika.enabled must be true or false, not "true": a quoted value is a string, so remove the quotes`, and `config --validate` reports each, exit `2`. In v0.55.0 a quoted `"true"`, a `1` or a `t` passed `config --validate` and set the key. A list or a mapping is refused, as in v0.55.0. | Write `true` or `false`, unquoted, in place of each. `cargoship config --validate` names each such key. |
-| A config value tagged `!!bool` in a YAML 1.1 spelling (`!!bool off`, `!!bool yes`, `!!bool 'on'`, `!!bool N`, …) is read as that boolean by every command, in any key ([#2940](https://github.com/scttfrdmn/cargoship/issues/2940)). v0.55.0 stopped every command with exit `2` on it (`the config file can't be read`), though its docs said `!!bool off` is `false` ([Corrections](#unreleased-corrections-to-earlier-sections)). A value tagged `!!bool` that is no boolean (`!!bool maybe`) is still refused. | Nothing. A file v0.55.0 refused for it is now read, and a `security.require_encryption: !!bool on` in it is enforced. |
+| A config value tagged `!!bool` in a YAML 1.1 spelling (`!!bool off`, `!!bool yes`, `!!bool 'on'`, `!!bool N`, …) is read as that boolean by every command, in any key ([#2940](https://github.com/scttfrdmn/cargoship/issues/2940)). v0.55.0 stopped every command with exit `2` on it (`the config file can't be read`), though its docs said `!!bool off` is `false` ([Corrections](#v0-56-0-corrections-to-earlier-sections)). A value tagged `!!bool` that is no boolean (`!!bool maybe`) is still refused. | Nothing. A file v0.55.0 refused for it is now read, and a `security.require_encryption: !!bool on` in it is enforced. |
 | **`config --validate` counts a config file the search skipped as a warning** ([#2897](https://github.com/scttfrdmn/cargoship/issues/2897)). Its report starts with a `Config File:` section: the file it read, or none, and a `⚠️` line for each file the search found and didn't read, with why. That is a `./.cargoship.yaml` it skipped as not yours alone ([#2709](https://github.com/scttfrdmn/cargoship/issues/2709)), a `.cargoship` file in another format, or a `~/.config/cargoship` file that an `$XDG_CONFIG_HOME` one is read in place of. When the search skipped the file it would have read, the report ends `⚠️ ./.cargoship.yaml was skipped, so it was not checked and none of its settings apply (see the warning above); …`, not `✅ Configuration is valid!`. The exit code is still `0`, since the commands run without the file, and `2` for a file read that the commands refuse, as before. In v0.55.0 these files were named on stderr only, and the report said `Warnings: 0`. | A script that parses the warning count should expect the extra warnings. Before you fix a skipped file as its warning says, check its settings (next row). |
 | The warning for a `./.cargoship.yaml` the search skips says to check its AWS profile and region, `storage.kms_key_id`, `security.*`, `magika.binary_path` and `cost_control.*` settings before the `chmod o-w`, `chmod g-w` or move it gives ([#2898](https://github.com/scttfrdmn/cargoship/issues/2898)). In v0.55.0 it gave only the `chmod`, or "move its settings to ~/.cargoship.yaml if you trust them". `config --edit`'s note on a file it saved that the search will skip says the same. `config --show` and `config --validate` now say of a file the commands refuse that `every command but config --edit refuses to run with it`, where v0.55.0 said "every command but config", though both refuse it. | Check those settings in a skipped file before you make it private or move them: anyone who could write to it may have changed them. A script that matches the old text should match the new. |
 | **`config --show` shows the keys the commands read, under the file's own names** ([#2896](https://github.com/scttfrdmn/cargoship/issues/2896)), in the sections `aws`, `storage`, `security`, `magika` and `cost_control`, each with the value the commands take from the file, or its default. v0.55.0 printed CargoShip's schema, with keys that nothing reads among them (`upload.*`, `metrics.*`, `logging.*`, `cargohold.*`, `storage.default_bucket` and the rest), left out `cost_control.budget_store_location`, `require_live_pricing`, `upload_history_location` and `pricing`, and with `--format json` named keys by Go's field names (`AWS`, `Storage`, `DefaultStorageClass`, `KMSKeyID`). `storage.default_storage_class` is shown as the writers take it (`standard-ia` is `STANDARD_IA`), and `upload_history_location` as `false`, `true` or the path. `aws.secret_access_key` and `aws.session_token`, which nothing reads, are no longer shown, not even as `[redacted]`. | A script that reads `config --show --format json` must use the file's key names (`aws`, `storage`, `default_storage_class`, `kms_key_id`), and must not expect `upload`, `metrics`, `logging`, `cargohold`, or the keys of `aws`, `storage` and `security` that nothing reads. `cargoship config --validate` lists the keys in a file that have no effect. |
@@ -645,21 +790,21 @@ changed from v0.55.0, the last release.
 | `benchmark --size` refuses a size that is not a finite number (`infMB`, `nanGB`) or is over `1TB`, as a usage error, exit `2`, before generating anything ([#2948](https://github.com/scttfrdmn/cargoship/issues/2948)): `invalid --size "infMB": not a finite number (e.g. 1MB, 10MB, 1GB)`. In v0.55.0 such a size passed on arm64, which then panicked or ran out of memory, and on amd64 was refused without a reason; a size over `1TB` that an int64 holds tried to allocate that much memory. | Give a size from one byte to `1TB`, such as `--size 1GB`, or benchmark a real file with `--file`. |
 | These state files, which CargoShip replaces by a temporary file and a rename, are now fsynced before the rename, and their directory after it, so each survives a power loss whole ([#2959](https://github.com/scttfrdmn/cargoship/issues/2959)): the manifest cache's records, the local budget store, the alert cooldowns, the upload history, upload resume state and parent snapshots, the incremental hash cache and the legacy-keys file. For these, a failed sync of the temporary file now fails the write, where v0.55.0 went on without the sync; a filesystem that can't sync at all (`EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`) is no error, and the directory sync is best-effort. A fleet writer's config baseline and its list of unfinished uploads already synced in v0.55.0, and now also sync their directory. | Nothing on a local filesystem. If a write now fails with an error naming a sync of its temporary file (`sync temp budget file`, `manifestcache: write temp entry`, `write hash cache`, …), the state directory (`~/.cargoship`, or the fleet container's `cargoship-state` volume) is on a filesystem that can't make a write durable: move it to one that can. For a fleet writer that lost power with v0.55.0, see [check once](#check-your-existing-data-once). |
 
-### Go API changes {#unreleased-go-api-changes}
+### Go API changes {#v0-56-0-go-api-changes}
 
 | Change | What to do |
 |--------|------------|
 | `pipeline.ResolveWriterID` takes a second argument, `set`, whether `--writer-id` was given; an empty value given while `CARGOSHIP_WRITER_ID` is set returns an error naming both ([#2890](https://github.com/scttfrdmn/cargoship/issues/2890)). | A call no longer compiles: pass whether the flag was given (`cmd.Flags().Changed("writer-id")`), or `false` to take an empty value as no flag, as before. |
 | `manifest.FileDiff` gains `Unverified`, the paths of `Modified` that no checksum confirms, and `DiffFiles` puts a same-size file stored again with no hash to compare in both ([#2887](https://github.com/scttfrdmn/cargoship/issues/2887)). | A program that reads `Modified` as "bytes changed" should check `Unverified` too. |
-| `manifest.IsRestoreTempName` also matches a stopped restore's probe names ([#2888](https://github.com/scttfrdmn/cargoship/issues/2888); [Uploads](#unreleased-uploads)). | Nothing, unless your program relies on it. |
+| `manifest.IsRestoreTempName` also matches a stopped restore's probe names ([#2888](https://github.com/scttfrdmn/cargoship/issues/2888); [Uploads](#v0-56-0-uploads)). | Nothing, unless your program relies on it. |
 | `cost.PricingManager.EstimateArchivalCost` returns an error for a size below zero, `NaN` or `Inf` ([#2881](https://github.com/scttfrdmn/cargoship/issues/2881)). Zero is still priced. | Check the error. |
-| `launch.WatchScopeWidenings` reports a move of `s3_config.kms_key_id` from a customer managed key to `alias/aws/s3`, or to a key of only spaces, as a widening, and `launch.ValidateConfig` warns of `alias/aws/s3`, an error with `encrypt_manifest` ([#2884](https://github.com/scttfrdmn/cargoship/issues/2884), [#2936](https://github.com/scttfrdmn/cargoship/issues/2936); [Fleet](#unreleased-fleet)). New: `encryption.AWSManagedS3Key` and `encryption.IsAWSManagedS3Key`. | Nothing, unless your program adopts configs on these checks. |
+| `launch.WatchScopeWidenings` reports a move of `s3_config.kms_key_id` from a customer managed key to `alias/aws/s3`, or to a key of only spaces, as a widening, and `launch.ValidateConfig` warns of `alias/aws/s3`, an error with `encrypt_manifest` ([#2884](https://github.com/scttfrdmn/cargoship/issues/2884), [#2936](https://github.com/scttfrdmn/cargoship/issues/2936); [Fleet](#v0-56-0-fleet)). New: `encryption.AWSManagedS3Key` and `encryption.IsAWSManagedS3Key`. | Nothing, unless your program adopts configs on these checks. |
 
-### Corrections to earlier sections {#unreleased-corrections-to-earlier-sections}
+### Corrections to earlier sections {#v0-56-0-corrections-to-earlier-sections}
 
 | Change | What to do |
 |--------|------------|
-| Correction to v0.55.0's upgrade note "**Check config files in working directories**", which says to run `cargoship config --validate` in each directory you run CargoShip from ([#2897](https://github.com/scttfrdmn/cargoship/issues/2897), [#2903](https://github.com/scttfrdmn/cargoship/issues/2903)). In a directory whose `./.cargoship.yaml` it skipped, v0.55.0's `config --validate` didn't count the skip among its warnings (`Warnings: 0` when nothing else warned), and printed `✅ Configuration is valid!`, exit `0`, for the file it read in its place, or for none: the skip shows only as `Warning: skipping <path>: …` on stderr. This release's report counts the skipped file as a warning, and doesn't end with that line ([Configuration and the command line](#unreleased-configuration-and-the-command-line)). | With v0.55.0, look for `Warning: skipping` on stderr, not at the exit code or the summary. Before you `chmod` a skipped file, check its settings, as the correction of v0.55.0's config row below lists them. |
+| Correction to v0.55.0's upgrade note "**Check config files in working directories**", which says to run `cargoship config --validate` in each directory you run CargoShip from ([#2897](https://github.com/scttfrdmn/cargoship/issues/2897), [#2903](https://github.com/scttfrdmn/cargoship/issues/2903)). In a directory whose `./.cargoship.yaml` it skipped, v0.55.0's `config --validate` didn't count the skip among its warnings (`Warnings: 0` when nothing else warned), and printed `✅ Configuration is valid!`, exit `0`, for the file it read in its place, or for none: the skip shows only as `Warning: skipping <path>: …` on stderr. This release's report counts the skipped file as a warning, and doesn't end with that line ([Configuration and the command line](#v0-56-0-configuration-and-the-command-line)). | With v0.55.0, look for `Warning: skipping` on stderr, not at the exit code or the summary. Before you `chmod` a skipped file, check its settings, as the correction of v0.55.0's config row below lists them. |
 | Correction to v0.55.0's upgrade note "**After a change of KMS key, `dataset prune` needs you to vouch for the key**", and to its row "**After a change of a dataset's KMS key, a prune is refused, exit `1`, before it changes anything, in a dry run too, until you vouch for the key**" in [Delete, prune, balance and scuttle](#v0-55-0-delete-prune-balance-and-scuttle), which say to vouch once `dataset versions` shows that the version under the new key is the one your own sync wrote ([#2903](https://github.com/scttfrdmn/cargoship/issues/2903)). `dataset versions` shows no key: its columns are the version, upload ID, type, files, size, a relative `CREATED` time and the manifest's form. | The refusal names the kept version's upload ID and its key. Vouch only once `dataset versions` (with `--json`, its `created_at`) or your sync's log shows that this upload ID is the one your own sync wrote, at that time, and that the key the refusal names is the one you gave that sync. |
 | Correction to v0.55.0's upgrade note "**A direct upload from before v0.31.0 needs `--allow-outside-objects`**", which says `delete` and `dataset prune` refuse "until you pass the new flag", and not how to tell first that the upload's manifests are genuine ([#2903](https://github.com/scttfrdmn/cargoship/issues/2903)). A manifest planted under the prefix can name any object in no upload's root, which the flag then deletes ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653)). | Pass `--allow-outside-objects` only once you have checked who wrote the manifests (CloudTrail data events, against your own record of the upload; [recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)), and run with `--dry-run` first to see what it takes. |
 | Correction to v0.55.0's upgrade notes, which don't say that `delete`, `dataset prune` and `balance` now judge a manifest as a read does, and refuse, exit `1`, one a read refuses, as its rows in [Delete, prune, balance and scuttle](#v0-55-0-delete-prune-balance-and-scuttle) do ([#2653](https://github.com/scttfrdmn/cargoship/issues/2653), [#2614](https://github.com/scttfrdmn/cargoship/issues/2614), [#2903](https://github.com/scttfrdmn/cargoship/issues/2903)). A plaintext manifest stored outside its data's KMS key, as after a copy of the dataset that didn't keep its objects under the key, now stops a retention script's `delete`. | Pass `--trust-plaintext-manifest` or `--trust-manifest-key` only once you know the manifest is genuine ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)). |
@@ -667,14 +812,14 @@ changed from v0.55.0, the last release.
 | Correction to v0.55.0's row "**A `./.cargoship.yaml` is read only when it is yours alone**" in [Configuration and the command line](#v0-55-0-configuration-and-the-command-line), which says a shared directory could set "the bucket, endpoint or KMS key" of a command run there, and says to check the file's "bucket, endpoint, KMS key, `security.*`" first ([#2898](https://github.com/scttfrdmn/cargoship/issues/2898), [#2903](https://github.com/scttfrdmn/cargoship/issues/2903)). No command reads a bucket or an endpoint from a config file: `config --validate-detailed` only tests access to `storage.default_bucket`, and nothing reads `aws.s3_endpoint`. What such a file sets is the AWS profile and region, `storage.kms_key_id`, `storage.default_storage_class` and `storage.sse_encryption`, `security.*`, the `magika` keys (with `magika.enabled`, `magika.binary_path` names a program each upload and sync starts), and `cost_control.*`, the budget store and contract pricing among them. | Before you make such a file private or move its settings, check its AWS profile and region, `storage.kms_key_id`, `security.*`, `magika.binary_path` and `cost_control.*`, as this release's skip warning lists them, and its `storage.default_storage_class` and `storage.sse_encryption`, which the warning doesn't name. |
 | Correction to v0.54.0's [Uploads](#v0-54-0-uploads) row "A direct-upload file that was left out because it changed during each of its uploads …" and its [Resumes](#v0-54-0-resumes) row "Take a resume that leaves out a direct file the stopped run had stored …", which say S3 refused the uploads ([#2311](https://github.com/scttfrdmn/cargoship/issues/2311), [#2903](https://github.com/scttfrdmn/cargoship/issues/2903)). [v0.55.0's Corrections](#v0-55-0-corrections) correct both: over HTTPS, S3 refuses none of them, and only CargoShip's own checks find the change. | Read each of those rows with its correction in v0.55.0. |
 | Correction to v0.55.0's row "`restore --dry-run` (with or without `--json`) and `download --dry-run` exit `1` for a version the real command refuses as not trusted" in [Restore and the other readers](#v0-55-0-restore-and-the-other-readers), whose What to do says to pass the flag the refusal names "only if the manifest is genuine", and not how to tell ([#2617](https://github.com/scttfrdmn/cargoship/issues/2617), [#2903](https://github.com/scttfrdmn/cargoship/issues/2903)). | [A restore refuses the manifest as not trusted](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted) says how to tell: who wrote it, by CloudTrail data events, against your own record of the upload. Pass `--trust-plaintext-manifest` or `--trust-manifest-key` only after that. |
-| Correction to v0.55.0's row "**A quoted boolean in the config file is refused, whatever it spells**" in [Configuration and the command line](#v0-55-0-configuration-and-the-command-line), which says `!!bool 'off'` or `!!bool off` is `false` ([#2940](https://github.com/scttfrdmn/cargoship/issues/2940)). v0.55.0 stopped every command with exit `2`, `the config file can't be read`, on a value tagged `!!bool` in a YAML 1.1 spelling (`off`, `yes`, `on`, `n`, …), as v0.54.0 did: only `true`, `True`, `TRUE`, `false`, `False` and `FALSE` were read under the tag. This release reads them ([Configuration and the command line](#unreleased-configuration-and-the-command-line)). | With v0.55.0, write `true` or `false` under the tag, or leave the tag off. |
-| Correction to v0.55.0's row "**Output to a terminal escapes the characters a terminal acts on**" in [Configuration and the command line](#v0-55-0-configuration-and-the-command-line), and to its upgrade note "Every command's output escapes the characters a terminal acts on, on stderr always and on stdout when it is a terminal …", which say control characters in a bucket name, key, upload ID or tag are written as escapes in what every command prints ([#2879](https://github.com/scttfrdmn/cargoship/issues/2879)). A newline and a tab were written as they are, except by `browse` and `dashboard`. So a name holding one started a line of its own in `list`, `info`, `dataset diff`, the archive shell's listings, the key lists `delete` and `dataset prune` print, and the root warnings of `list`, `info`, `verify`, `restore` and `download`, where it could pass for another entry. The row's advice to pipe through `cat -v` shows neither a newline nor a tab. This release escapes them there on a terminal ([Configuration and the command line](#unreleased-configuration-and-the-command-line)). | With v0.55.0, read names that others can write with `--json`, which escapes a newline and a tab in a name. |
-| Correction to v0.55.0's upgrade note "**A direct upload from before v0.31.0 needs `--allow-outside-objects`**", which ends "Neither deletes another upload's objects, whatever the flags." ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877), [#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). Both did, for an upload stored at a prefix inside the root they deleted from (`uploads/<id>/…/uploads/<other>/`): v0.55.0's `delete` took such an upload whole, its manifest too, exit `0`, and its `dataset prune` took what a pruned version's manifest named there, which only a planted or altered version names. This release refuses both, and its `--allow-nested-uploads` deletes such an upload on purpose ([Delete, prune, balance and scuttle](#unreleased-delete-prune-balance-and-scuttle)). | For an inner upload v0.55.0 deleted, see [check once](#check-your-existing-data-once). |
-| Correction to v0.55.0's row "`delete` never takes an object in the root (`uploads/<id>/`) of another upload whose manifest is stored there, under any spelling of the prefix" in [Delete, prune, balance and scuttle](#v0-55-0-delete-prune-balance-and-scuttle) ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)). It did take one stored at a prefix inside the deleted upload's own root: v0.51.0 to v0.55.0 took that upload as the deleted one's own leftovers, whole, its manifest too, and exited `0`. This release refuses such a delete unless you pass `--allow-nested-uploads` ([Delete, prune, balance and scuttle](#unreleased-delete-prune-balance-and-scuttle)). | For an inner upload an earlier release deleted, see [check once](#check-your-existing-data-once). |
-| Correction to v0.55.0's row "**`dataset prune` never deletes another upload's object that a pruned version's manifest names**" in [Delete, prune, balance and scuttle](#v0-55-0-delete-prune-balance-and-scuttle), which says this holds "at any depth under the prefix" ([#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). It held only outside the roots of the versions it pruned. In a pruned version's own root, v0.55.0 deleted every object the version's manifest named, those of an upload stored at a prefix inside that root included, with no word that they were another upload's. A genuine version names none, so only a planted or altered one, which `s3:PutObject` under the prefix is enough to write, took another upload's objects. This release refuses such a prune unless you pass `--allow-nested-uploads` ([Delete, prune, balance and scuttle](#unreleased-delete-prune-balance-and-scuttle)). | For an upload inside a pruned version's root, see [check once](#check-your-existing-data-once). |
+| Correction to v0.55.0's row "**A quoted boolean in the config file is refused, whatever it spells**" in [Configuration and the command line](#v0-55-0-configuration-and-the-command-line), which says `!!bool 'off'` or `!!bool off` is `false` ([#2940](https://github.com/scttfrdmn/cargoship/issues/2940)). v0.55.0 stopped every command with exit `2`, `the config file can't be read`, on a value tagged `!!bool` in a YAML 1.1 spelling (`off`, `yes`, `on`, `n`, …), as v0.54.0 did: only `true`, `True`, `TRUE`, `false`, `False` and `FALSE` were read under the tag. This release reads them ([Configuration and the command line](#v0-56-0-configuration-and-the-command-line)). | With v0.55.0, write `true` or `false` under the tag, or leave the tag off. |
+| Correction to v0.55.0's row "**Output to a terminal escapes the characters a terminal acts on**" in [Configuration and the command line](#v0-55-0-configuration-and-the-command-line), and to its upgrade note "Every command's output escapes the characters a terminal acts on, on stderr always and on stdout when it is a terminal …", which say control characters in a bucket name, key, upload ID or tag are written as escapes in what every command prints ([#2879](https://github.com/scttfrdmn/cargoship/issues/2879)). A newline and a tab were written as they are, except by `browse` and `dashboard`. So a name holding one started a line of its own in `list`, `info`, `dataset diff`, the archive shell's listings, the key lists `delete` and `dataset prune` print, and the root warnings of `list`, `info`, `verify`, `restore` and `download`, where it could pass for another entry. The row's advice to pipe through `cat -v` shows neither a newline nor a tab. This release escapes them there on a terminal ([Configuration and the command line](#v0-56-0-configuration-and-the-command-line)). | With v0.55.0, read names that others can write with `--json`, which escapes a newline and a tab in a name. |
+| Correction to v0.55.0's upgrade note "**A direct upload from before v0.31.0 needs `--allow-outside-objects`**", which ends "Neither deletes another upload's objects, whatever the flags." ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877), [#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). Both did, for an upload stored at a prefix inside the root they deleted from (`uploads/<id>/…/uploads/<other>/`): v0.55.0's `delete` took such an upload whole, its manifest too, exit `0`, and its `dataset prune` took what a pruned version's manifest named there, which only a planted or altered version names. This release refuses both, and its `--allow-nested-uploads` deletes such an upload on purpose ([Delete, prune, balance and scuttle](#v0-56-0-delete-prune-balance-and-scuttle)). | For an inner upload v0.55.0 deleted, see [check once](#check-your-existing-data-once). |
+| Correction to v0.55.0's row "`delete` never takes an object in the root (`uploads/<id>/`) of another upload whose manifest is stored there, under any spelling of the prefix" in [Delete, prune, balance and scuttle](#v0-55-0-delete-prune-balance-and-scuttle) ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)). It did take one stored at a prefix inside the deleted upload's own root: v0.51.0 to v0.55.0 took that upload as the deleted one's own leftovers, whole, its manifest too, and exited `0`. This release refuses such a delete unless you pass `--allow-nested-uploads` ([Delete, prune, balance and scuttle](#v0-56-0-delete-prune-balance-and-scuttle)). | For an inner upload an earlier release deleted, see [check once](#check-your-existing-data-once). |
+| Correction to v0.55.0's row "**`dataset prune` never deletes another upload's object that a pruned version's manifest names**" in [Delete, prune, balance and scuttle](#v0-55-0-delete-prune-balance-and-scuttle), which says this holds "at any depth under the prefix" ([#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). It held only outside the roots of the versions it pruned. In a pruned version's own root, v0.55.0 deleted every object the version's manifest named, those of an upload stored at a prefix inside that root included, with no word that they were another upload's. A genuine version names none, so only a planted or altered one, which `s3:PutObject` under the prefix is enough to write, took another upload's objects. This release refuses such a prune unless you pass `--allow-nested-uploads` ([Delete, prune, balance and scuttle](#v0-56-0-delete-prune-balance-and-scuttle)). | For an upload inside a pruned version's root, see [check once](#check-your-existing-data-once). |
 | Correction to v0.55.0's row "New flag `dataset prune --allow-outside-objects`, with the same name and meaning as `delete`'s" in [Delete, prune, balance and scuttle](#v0-55-0-delete-prune-balance-and-scuttle), which says the flag deletes "never another upload's object (rows above)" ([#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). As the correction of the prune row above says, a pruned version's manifest could have v0.55.0's prune delete another upload's objects inside that version's own root, with the flag or without it. | As the row above says. |
-| Correction to v0.55.0's row "An explicit `=false` of a flag that applies only with another is accepted" in [Configuration and the command line](#v0-55-0-configuration-and-the-command-line) ([#2708](https://github.com/scttfrdmn/cargoship/issues/2708), [#2893](https://github.com/scttfrdmn/cargoship/issues/2893)). Two places still refused it, exit `2`: `cost report --text=false` on the standard report, and `config --generate` with `--show=false`, `--validate=false`, `--validate-detailed=false` or `--edit=false`. This release accepts them ([Configuration and the command line](#unreleased-configuration-and-the-command-line)). | With v0.55.0, leave those flags off rather than give them as `=false`. |
-| Correction to v0.55.0's row "`upload` and `sync` judge each of an extension's first 8 `.dat`, `.bin` or `.tmp` files …" in [Uploads](#v0-55-0-uploads), which says each is judged on its own first bytes, and that "The probe of large files ([#511](https://github.com/scttfrdmn/cargoship/issues/511)) runs as in v0.54.0" ([#2812](https://github.com/scttfrdmn/cargoship/issues/2812), [#2957](https://github.com/scttfrdmn/cargoship/issues/2957)). A file of those 8 that couldn't be opened was judged unread, as compressible, and it turned off the probe of that extension's large files. This release leaves such a file out of the choice ([Uploads](#unreleased-uploads)). | Nothing. Restores read both kinds of chunk. |
+| Correction to v0.55.0's row "An explicit `=false` of a flag that applies only with another is accepted" in [Configuration and the command line](#v0-55-0-configuration-and-the-command-line) ([#2708](https://github.com/scttfrdmn/cargoship/issues/2708), [#2893](https://github.com/scttfrdmn/cargoship/issues/2893)). Two places still refused it, exit `2`: `cost report --text=false` on the standard report, and `config --generate` with `--show=false`, `--validate=false`, `--validate-detailed=false` or `--edit=false`. This release accepts them ([Configuration and the command line](#v0-56-0-configuration-and-the-command-line)). | With v0.55.0, leave those flags off rather than give them as `=false`. |
+| Correction to v0.55.0's row "`upload` and `sync` judge each of an extension's first 8 `.dat`, `.bin` or `.tmp` files …" in [Uploads](#v0-55-0-uploads), which says each is judged on its own first bytes, and that "The probe of large files ([#511](https://github.com/scttfrdmn/cargoship/issues/511)) runs as in v0.54.0" ([#2812](https://github.com/scttfrdmn/cargoship/issues/2812), [#2957](https://github.com/scttfrdmn/cargoship/issues/2957)). A file of those 8 that couldn't be opened was judged unread, as compressible, and it turned off the probe of that extension's large files. This release leaves such a file out of the choice ([Uploads](#v0-56-0-uploads)). | Nothing. Restores read both kinds of chunk. |
 
 ## v0.55.0
 
