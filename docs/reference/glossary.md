@@ -460,6 +460,21 @@ the original's. Since v0.51.0 commands that read an upload refuse one, and
 `--allow-relocated` reads it from its own objects. See
 [a copied or moved upload](/guides/inspecting#a-copied-or-moved-upload).
 
+<a id="reservation"></a>**Reservation** — What the budget gate holds for an
+upload it let through, so that other gates count the upload before its record
+does: its projected cost, and since v0.57.0 its size for a volume quota
+([#2880](https://github.com/scttfrdmn/cargoship/issues/2880),
+[#2947](https://github.com/scttfrdmn/cargoship/issues/2947)). It is kept in
+the budget store, in `accrual/v1/reservations.json` for an S3 store or
+`budgets.reservations.json` beside a local `budgets.json`. While its run is
+**in flight** it lasts 15 minutes and is renewed every 5, and the upload's
+record releases it. A run that stops with data stored that no record counts
+**leaves** it, kept and counted for 7 days, and so does one that **stopped
+renewing** it holding such data, as a killed run does. A resume of the upload
+replaces it, and `cargoship budget release` removes it once that data is
+deleted or counted. See
+[Uploads in flight](/guides/cost/budgets#uploads-in-flight).
+
 **Restore** — Getting files back out, additionally handling Glacier / Deep Archive
 retrieval (a thaw step with retrieval cost) and selection by path (`--file`),
 hash, Git commit, DVC stage, or everything (`--all`)

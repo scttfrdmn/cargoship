@@ -593,9 +593,11 @@ counts the overstatement, either:
   cost: `cargoship budget set P --cost NEW`, and `budget set --global --cost NEW`
   for the global ceiling; or
 - **start a new store** (point `cost_control.budget_store_location` somewhere new,
-  or move the local file aside, with the `budgets.accrual.json` beside it) and
-  set the budgets again. A new store has no recorded spend, so it counts nothing
-  of what is already stored.
+  or move the local file aside, with the `budgets.accrual.json` and
+  `budgets.reservations.json` beside it) and set the budgets again. A new store
+  has no recorded spend, so it counts nothing of what is already stored. A
+  reservations file left in place keeps a stopped run's reservation counting
+  against the same project names for up to 7 days.
 
 ## v0.56.0
 

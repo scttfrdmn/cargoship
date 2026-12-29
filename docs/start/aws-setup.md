@@ -303,7 +303,11 @@ to a prefix, add these statements, here for `s3://my-admin-bucket/budgets`:
 - **`accrual/*` is the accrual ledger**, new in v0.52.0. Without it, every upload
   under a cost budget is refused, and every command that loads the store warns,
   naming the object. A policy written for v0.51 grants only `global.json` and
-  `projects/*`.
+  `projects/*`. Since v0.56.0 it also holds the budget gate's reservations,
+  `accrual/v1/reservations.json`, which every gated upload and `budget release`
+  write, a capped fleet writer's included, with a `GetObject` and a conditional
+  `PutObject`, never a `DeleteObject`. A grant scoped tighter than `accrual/*`
+  must keep that file ([Uploads in flight](/guides/cost/budgets#uploads-in-flight)).
 - **`budget remove`** also needs `s3:DeleteObject` on `projects/*`: it deletes
   the project's object.
 - **`budget reconcile`** lists your data's prefixes too; see
