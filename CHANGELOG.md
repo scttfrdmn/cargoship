@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-29
+
 The fixes from audit 8 (#2875) and docs review 8 (#2876). A cost budget is a cap across every
 process and machine that shares its budget store: each gate reserves what it lets through, so
 uploads in flight count, and the new `cargoship budget release` removes a reservation a stopped run
@@ -29,8 +31,8 @@ releases before v0.56.0 neither read nor write (#2880); this release reads a sto
 v0.55.0 found corrupt, and writes only notes v0.55.0 reads (#2941).
 
 ### Upgrade notes
-What to do for each change is on the upgrading page (`docs/start/upgrading.md`), in its Next release
-(unreleased) section.
+What to do for each change is on the upgrading page (`docs/start/upgrading.md`), in its v0.56.0
+section.
 - **`delete` and `dataset prune` refuse over an upload stored inside the roots they delete from**
   (#2877, #2935, #2964): exit 1, deleting nothing, in a dry run too. The refusal names each upload
   root nested in one of the command's own (`PREFIX/uploads/<id>/…/uploads/<other>/`) that holds a
