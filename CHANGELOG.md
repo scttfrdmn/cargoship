@@ -273,7 +273,8 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
   run after it. Reading the manifest of the version a cycle builds on, to record it (#1934), has no
   time limit, as in v0.55.0.
   - After a record gives up, the agent loads the budget store again, by the rules it starts with,
-    before it next gates or records: one load at most in a cycle, shared by its sources.
+    before it next gates or records. A load that fails, or doesn't answer, is the error of the
+    cycle's other sources too, which don't load again. A load that succeeds ends any wait.
   - Without `--ignore-budget`, a cycle is refused where a starting agent would refuse to start, and
     so is one whose load doesn't answer within 2 minutes. The agent loads again at every cycle,
     with no backoff, so the first cycle after the store recovers runs gated.
@@ -282,9 +283,10 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`),
     failure in a row up to 1 hour, and ending when either the wall or the monotonic clock reaches
     it. The cycles in between run unrecorded, each logging `cost tracking skipped:` with the
     reconcile command that records it.
-  - A load that finds no budget store runs the cycle with its check skipped, as a starting agent
-    does, and the next cycle loads again. A SIGTERM or SIGINT during a load stops the agent before
-    the cycle starts, and a `--once` run exits 143 or 130.
+  - With no budget store, and a cost manager that can't be loaded either, the cycle runs with its
+    check skipped, as a starting agent does, and its cost isn't recorded. That sets no wait, so the
+    cycle's next source, and the next cycle, load again. A SIGTERM or SIGINT during a load stops the
+    agent before the cycle starts, and a `--once` run exits 143 or 130.
 - **A cost budget's gate counts the uploads other gates let through** (#2880). Each gate, for
   `upload`, `sync`, `resume`, `create upload`, `migrate` and a ghostship cycle, reserves what it
   lets through in the budget store, and checks with the other gates' live reservations counted: a
