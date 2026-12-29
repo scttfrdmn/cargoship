@@ -290,7 +290,8 @@ row says.
   run` cycle, refused by a cost budget that now counts what other runs have
   in flight and what stopped runs left, on every machine that shares the
   budget store; and every such gate while one of those reservations, or the
-  file that holds them, can't be counted
+  file that holds them, can't be counted or read, or the gate can't write its
+  own
   ([#2880](https://github.com/scttfrdmn/cargoship/issues/2880)). After a
   cycle's cost record gave up, a gated `ghostship run` cycle is refused too
   while the budget store can't be loaded again
@@ -316,8 +317,8 @@ row says.
 
 **Interrupted, `130` or `143`.** `ghostship run --once` stopped by a signal
 while it loads the budget store again, after a cycle's cost record that gave
-up, stops before the next cycle starts, and exits as a `--once` cycle the
-signal stopped does. v0.55.0 had no such load, and a record that a budget
+up, stops before that source's gate, so the run stores nothing more, and
+exits as a `--once` cycle the signal stopped does. v0.55.0 had no such load, and a record that a budget
 store held kept the agent until a second signal
 ([#2956](https://github.com/scttfrdmn/cargoship/issues/2956);
 [Budgets and the accrual ledger](/start/upgrading#unreleased-budgets)).
