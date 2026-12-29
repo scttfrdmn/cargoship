@@ -498,10 +498,25 @@ func nameBudgetHold(warn io.Writer, hold *cost.BudgetHold, uploadID string) {
 	}
 }
 
+// costEndBound is how long a budget hold's last writes, a bounded one's
+// (boundBudgetHolds, completedCost.outOfTime), are tried for once its cost
+// record ends, should the hold's deadline leave them less (#2989 review,
+// round 3): the record's mark on the reservation, and its release or
+// leave, which share it. A record that landed near the deadline, or past
+// it, had its settle and release cut untried, so the store kept the
+// reservation for data the record counts, counted twice for a week; one
+// that ran out of its bound had its unrecorded mark cut so too. It is a
+// small document's read and write each, well within it, and short beside
+// costRecordBound, so a stopped run still ends close to its record. A var,
+// so a test can shorten it.
+var costEndBound = 10 * time.Second
+
 // boundBudgetHolds bounds holds' final writes once a stop signal cancels
 // run, the run's context from signalHandler (#2991): the mark a record, or
 // its failure, makes on each, and its release or leave, then end within
-// costRecordBound of the signal, as the record does. Each waited for the
+// costRecordBound of the signal, as the record does, or within
+// costEndBound of the record's end, should it end later (#2989 review,
+// round 3): the record's own bound starts as it does. Each waited for the
 // store on its own bound (30 s), so a store that stopped answering held a
 // stopped run past the record's bound, and past a supervisor's stop
 // timeout. A write cut short leaves the reservation as the store last held
@@ -521,10 +536,17 @@ func boundBudgetHolds(run context.Context, holds ...*cost.BudgetHold) (undo func
 		}
 		by := time.Now().Add(costRecordBound)
 		for _, h := range holds {
-			h.EndBy(by)
+			endBudgetHoldBy(h, by)
 		}
 	})
 	return func() { stop() }
+}
+
+// endBudgetHoldBy bounds hold's final writes by deadline, and by
+// costEndBound from its cost record's end, should that be later
+// (cost.BudgetHold.EndBy, #2989 review, round 3).
+func endBudgetHoldBy(hold *cost.BudgetHold, deadline time.Time) {
+	hold.EndBy(deadline, costEndBound)
 }
 
 // ranBudgetHold marks hold by what its upload's run, which returned result

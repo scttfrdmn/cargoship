@@ -114,11 +114,13 @@ func reservationsKey(storePrefix string) string { return storePrefix + "/accrual
 // storedReservation is what a test reads of one of the budget gate's
 // reservations.
 type storedReservation struct {
-	ID       string    `json:"id"`
-	Project  string    `json:"project"`
-	UploadID string    `json:"upload_id"`
-	Left     time.Time `json:"left"`
-	Stored   time.Time `json:"stored"`
+	ID        string    `json:"id"`
+	Project   string    `json:"project"`
+	UploadID  string    `json:"upload_id"`
+	Left      time.Time `json:"left"`
+	Stored    time.Time `json:"stored"`
+	Completed time.Time `json:"completed"`
+	Location  string    `json:"location"`
 }
 
 // reservationsIn is the budget gate's reservations the s3:// budget store
@@ -174,6 +176,14 @@ func shortRecordBound(t *testing.T, d time.Duration) {
 	prev := costRecordBound
 	costRecordBound = d
 	t.Cleanup(func() { costRecordBound = prev })
+}
+
+// shortEndBound shortens costEndBound to d for t.
+func shortEndBound(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := costEndBound
+	costEndBound = d
+	t.Cleanup(func() { costEndBound = prev })
 }
 
 // stopSlack is what a bounded run's end may take past its bound: the
@@ -246,9 +256,10 @@ func requireLeftReservation(t *testing.T, e *uploadEmulator, storePrefix, out st
 // and left as the run ends, each write bounded by reservationCallBound
 // (30 s) on its own: the store that held the record held the run another
 // minute. After the signal, those writes end within costRecordBound of it,
-// and after a record that ran out of its bound, at once. The reservation is
-// left as the store last held it, never released, and the run says how to
-// remove it.
+// and after a record that ran out of its bound, within costEndBound of the
+// record's end (#2989 review, round 3), which they share. The reservation
+// is left as the store last held it, never released, and the run says how
+// to remove it.
 func TestWriters_ABudgetGatesStoreSavesAreBounded(t *testing.T) {
 	for _, tc := range gatedWriters {
 		for _, b := range gateBudgets {
@@ -258,11 +269,13 @@ func TestWriters_ABudgetGatesStoreSavesAreBounded(t *testing.T) {
 				runBudgetCmd(t, append([]string{"set", "p"}, b.args...)...) // the gate has a budget to enforce
 				run := tc.run(t, e)
 				shortRecordBound(t, 3*time.Second)
+				shortEndBound(t, time.Second)
 				stall := stalledStoreSaves(t, storePrefix, "", b.sig)
 				out, took, err := boundedRun(t, 20*time.Second, stall.release, run)
 				since := stall.sinceFirst(t)
 				t.Logf("the run took %v, %v since the signal; the store held %d writes", took, since, stall.held.Load())
-				assert.Less(t, since, costRecordBound+stopSlack, "the run's end wasn't bounded from the signal: %s", out)
+				assert.Less(t, since, costRecordBound+costEndBound+stopSlack, "the run's end wasn't bounded from the signal: %s",
+					out)
 				require.NoError(t, err, "the run's own exit code: %s", out)
 				assert.Contains(t, out, "cost tracking failed", "the run warns that its cost wasn't saved")
 				assert.Contains(t, out, "but its cost isn't recorded, as the warning above says. The run stopped there")
@@ -272,25 +285,30 @@ func TestWriters_ABudgetGatesStoreSavesAreBounded(t *testing.T) {
 	}
 }
 
+// endWriters are an upload, whose record loads its own manager, and a
+// sync, whose record is the gate's manager's: each returns the run to make,
+// of a project p.
+var endWriters = []struct {
+	name string
+	run  func(t *testing.T, e *uploadEmulator) func() (string, error)
+}{
+	{"upload", func(t *testing.T, e *uploadEmulator) func() (string, error) {
+		src := writeSourceTree(t, lostCostFiles)
+		prefix := fmt.Sprintf("gate-end-upload-2991-%d", time.Now().UnixNano())
+		return func() (string, error) { return gatedUpload(t, e, src, prefix, "--project", "p") }
+	}},
+	gatedWriters[0], // sync
+}
+
 // TestWriters_AGatesFinalWritesShareTheStopBound pins #2991's two bounds
-// apart, for upload, whose record loads its own manager, and for sync. With
-// the record saved, and only the reservation's writes held, a signal bounds
-// them: the record's mark on the reservation and its release end within
-// costRecordBound of the signal, where each waited reservationCallBound.
-// With no signal, a record that ran out of its bound ends them at once.
+// apart, for an upload and a sync. With the record saved, and only the
+// reservation's writes held, a signal bounds them: the record's mark on the
+// reservation and its release end within costRecordBound of the signal,
+// where each waited reservationCallBound. With no signal, a record that ran
+// out of its bound ends them within costEndBound of its end (#2989 review,
+// round 3).
 func TestWriters_AGatesFinalWritesShareTheStopBound(t *testing.T) {
-	writers := []struct {
-		name string
-		run  func(t *testing.T, e *uploadEmulator) func() (string, error)
-	}{
-		{"upload", func(t *testing.T, e *uploadEmulator) func() (string, error) {
-			src := writeSourceTree(t, lostCostFiles)
-			prefix := fmt.Sprintf("gate-end-upload-2991-%d", time.Now().UnixNano())
-			return func() (string, error) { return gatedUpload(t, e, src, prefix, "--project", "p") }
-		}},
-		gatedWriters[0], // sync
-	}
-	for _, w := range writers {
+	for _, w := range endWriters {
 		for _, tc := range []struct {
 			name, only string
 			sig        os.Signal
@@ -306,17 +324,54 @@ func TestWriters_AGatesFinalWritesShareTheStopBound(t *testing.T) {
 				runBudgetCmd(t, "set", "p", "--volume", "1")
 				run := w.run(t, e)
 				shortRecordBound(t, 3*time.Second)
+				shortEndBound(t, time.Second)
 				stall := stalledStoreSaves(t, storePrefix, tc.only, tc.sig)
 				out, took, err := boundedRun(t, 20*time.Second, stall.release, run)
 				since := stall.sinceFirst(t)
 				t.Logf("the run took %v, %v since the store held its first write; the store held %d writes", took, since,
 					stall.held.Load())
-				assert.Less(t, since, costRecordBound+stopSlack, "the run's end wasn't bounded: %s", out)
+				assert.Less(t, since, costRecordBound+costEndBound+stopSlack, "the run's end wasn't bounded: %s", out)
 				require.NoError(t, err, "the run's own exit code: %s", out)
 				assert.Contains(t, out, tc.said)
 				requireLeftReservation(t, e, storePrefix, out)
 			})
 		}
+	}
+}
+
+// TestWriters_ARecordOutOfItsBoundStillMarksItsReservation pins the #2989
+// review, round 3, 2. A record that ran out of its bound made its hold due
+// at once (#2991), so the reservation's unrecorded mark, the completed
+// upload's location, was cut untried, and so was its leave: the store held
+// the reservation as a running upload's, which a later gate's refusal
+// points to a resume, not to `budget reconcile --adopt`. With only the
+// record's save held, the mark and the leave are tried within costEndBound
+// of the record's end, and the store takes them.
+func TestWriters_ARecordOutOfItsBoundStillMarksItsReservation(t *testing.T) {
+	for _, w := range endWriters {
+		t.Run(w.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			storePrefix := useS3BudgetStore(t, e)
+			runBudgetCmd(t, "set", "p", "--volume", "1")
+			run := w.run(t, e)
+			shortRecordBound(t, 3*time.Second)
+			shortEndBound(t, 2*time.Second)
+			stall := stalledStoreSaves(t, storePrefix, "/projects/p.json", nil)
+			out, took, err := boundedRun(t, 20*time.Second, stall.release, run)
+			since := stall.sinceFirst(t)
+			t.Logf("the run took %v, %v since the store held the record's save", took, since)
+			assert.Less(t, since, costRecordBound+costEndBound+stopSlack, "the run's end wasn't bounded: %s", out)
+			require.NoError(t, err, "the run's own exit code: %s", out)
+			assert.Contains(t, out, "cost tracking failed", "the record ran out of its bound")
+			assert.NotContains(t, out, "was cut short", "the store answered the reservation's writes")
+			rs := e.reservationsIn(t, storePrefix)
+			require.Len(t, rs, 1, "the gate's reservation: %s", out)
+			r := rs[0]
+			assert.Equal(t, "p", r.Project)
+			assert.False(t, r.Completed.IsZero(), "marked a completed upload's, which no record counts: %s", out)
+			assert.NotEmpty(t, r.Location, "with where it is stored, which `budget reconcile --adopt` records")
+			assert.False(t, r.Left.IsZero(), "left as the run ended")
+		})
 	}
 }
 

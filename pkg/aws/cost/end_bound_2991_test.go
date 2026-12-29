@@ -18,6 +18,13 @@ import (
 // run a minute past the record's own bound. EndBy bounds them together, and
 // a write it cuts short errs high: the reservation stays as the store last
 // held it, never released.
+//
+// #2989 review, round 3: a record that ended near the deadline, or past
+// it, had the writes that follow it cut at once, untried. A record that
+// landed had its settle cut, so the store kept the reservation for its
+// data for a week beside the record; one that ran out of its bound had its
+// unrecorded mark cut, so the store held the reservation as a running
+// upload's. A record's end gives them EndBy's after, past the deadline.
 
 // endSlack is how long past a hold's EndBy deadline its End may take: far
 // less than reservationCallBound.
@@ -48,8 +55,13 @@ type hungCalls struct {
 	s hungStore
 }
 
-// wait holds a call while on is set, until ctx ends or unhang is closed.
+// wait holds a call while on is set, until ctx ends or unhang is closed. A
+// call whose ctx has ended fails at once, as an S3 client's does: the
+// local store underneath never looks at ctx.
 func (c hungCalls) wait(ctx context.Context, on *atomic.Bool, what string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%s the reservations: %w", what, err)
+	}
 	if !on.Load() {
 		return nil
 	}
@@ -123,7 +135,7 @@ func TestBudgetHold_EndByCutsItsEndsWriteShortAtTheDeadline(t *testing.T) {
 			h, s, _ := hungHold(t, base, tc.storing)
 			s.hang.Store(true)
 			start := time.Now()
-			h.EndBy(start.Add(200 * time.Millisecond))
+			h.EndBy(start.Add(200*time.Millisecond), time.Minute) // after runs from a record's end: there is none
 			left, err := h.End()
 			took := time.Since(start)
 			assert.Less(t, took, endSlack, "End waited for the store past its deadline")
@@ -137,19 +149,31 @@ func TestBudgetHold_EndByCutsItsEndsWriteShortAtTheDeadline(t *testing.T) {
 	}
 }
 
-func TestBudgetHold_AnUnrecordedMarkBegunPastTheDeadlineIsCutAtOnce(t *testing.T) {
+// endAfter is the after a test gives EndBy, the bound a record's end gives
+// the writes that follow it.
+const endAfter = 500 * time.Millisecond
+
+// requireSharedBound requires that took, from a record's end to its hold's
+// End, is the record's end's bound (EndBy's after), as its writes are tried
+// for it, and not twice that: the mark and the release or leave share it.
+func requireSharedBound(t *testing.T, took time.Duration) {
+	t.Helper()
+	assert.GreaterOrEqual(t, took, endAfter-100*time.Millisecond, "the record's mark was cut untried")
+	assert.Less(t, took, 2*endAfter-150*time.Millisecond, "its release or leave had a bound of its own")
+}
+
+func TestBudgetHold_AnUnrecordedMarkPastTheDeadlineIsTriedForTheRecordsEndsBound(t *testing.T) {
 	base := reservedLifetimeBudget(t, 10)
 	h, s, _ := hungHold(t, base, true)
 	s.hang.Store(true)
-	h.EndBy(time.Now().Add(-time.Second)) // a record that ran out of its bound
+	h.EndBy(time.Now().Add(-time.Second), endAfter) // a record that ran out of its bound
 	start := time.Now()
 	err := h.Unrecorded("s3://bucket/prefix")
 	requireCutShort(t, h, err)
 	assert.Contains(t, err.Error(), "mark this upload's budget reservation as a completed upload's that no record counts")
 	assert.True(t, h.Completed(), "the hold is marked all the same")
 	left, err := h.End()
-	took := time.Since(start)
-	assert.Less(t, took, endSlack, "the mark and the leave waited for the store")
+	requireSharedBound(t, time.Since(start))
 	assert.True(t, left)
 	requireCutShort(t, h, err)
 	s.hang.Store(false)
@@ -157,12 +181,29 @@ func TestBudgetHold_AnUnrecordedMarkBegunPastTheDeadlineIsCutAtOnce(t *testing.T
 	assert.False(t, r.Stored.IsZero(), "kept for its stored data, as the store last held it")
 }
 
+func TestBudgetHold_AnUnrecordedMarkPastTheDeadlineIsWritten(t *testing.T) {
+	base := reservedLifetimeBudget(t, 10)
+	h, _, _ := hungHold(t, base, true)
+	h.EndBy(time.Now().Add(-time.Second), time.Minute) // a record that ran out of its bound
+	require.NoError(t, h.Unrecorded("s3://bucket/prefix"), "the mark is tried, and the store answers it")
+	r := requireHeldAsItWas(t, base, h)
+	assert.False(t, r.Completed.IsZero(), "a completed upload's, which a later gate's refusal adopts, never resumes")
+	assert.Equal(t, "s3://bucket/prefix", r.Location)
+	left, err := h.End()
+	require.NoError(t, err, "the leave is tried within the same bound, and the store answers it")
+	assert.True(t, left)
+	rs := storedReservations(t, base)
+	require.Len(t, rs, 1)
+	assert.False(t, rs[0].Left.IsZero(), "left")
+	assert.False(t, rs[0].Completed.IsZero(), "left completed")
+}
+
 func TestBudgetHold_ARecordsMarkIsCutAtTheDeadlineAndItsReleaseToo(t *testing.T) {
 	base := reservedLifetimeBudget(t, 10)
 	h, s, log := hungHold(t, base, true)
 	s.hang.Store(true)
 	start := time.Now()
-	h.EndBy(start.Add(200 * time.Millisecond))
+	h.EndBy(start.Add(200*time.Millisecond), 50*time.Millisecond) // the record ends before it: the deadline stands
 	h.Recorded()
 	left, err := h.End()
 	took := time.Since(start)
@@ -173,6 +214,71 @@ func TestBudgetHold_ARecordsMarkIsCutAtTheDeadlineAndItsReleaseToo(t *testing.T)
 	s.hang.Store(false)
 	r := requireHeldAsItWas(t, base, h)
 	assert.False(t, r.Keep.IsZero(), "still kept for its data, as the store last held it: counted high")
+}
+
+func TestBudgetHold_ARecordThatEndsPastTheDeadlineSettlesAndReleases(t *testing.T) {
+	base := reservedLifetimeBudget(t, 10)
+	h, _, log := hungHold(t, base, true)
+	require.False(t, requireHeldAsItWas(t, base, h).Keep.IsZero(), "kept for its stored data while it runs")
+	h.EndBy(time.Now().Add(50*time.Millisecond), time.Minute) // a signal's
+	time.Sleep(100 * time.Millisecond)                        // a record that lands inside its own bound, past the signal's
+	h.Recorded()
+	assert.NotContains(t, log.String(), "couldn't be marked as one a record counts", "the settle was cut")
+	r := requireHeldAsItWas(t, base, h)
+	assert.True(t, r.Keep.IsZero(), "the record counts its data: it isn't kept beside it")
+	assert.True(t, r.Stored.IsZero())
+	left, err := h.End()
+	require.NoError(t, err, "the release is tried within the record's end's bound, and the store answers it")
+	assert.False(t, left)
+	assert.Empty(t, storedReservations(t, base), "released")
+}
+
+func TestBudgetHold_AReleaseAfterARecordsFailureIsTried(t *testing.T) {
+	base := reservedLifetimeBudget(t, 10)
+	h, _, _ := hungHold(t, base, false)
+	h.EndBy(time.Now().Add(-time.Second), time.Minute) // a record that ran out of its bound
+	require.NoError(t, h.Unrecorded("s3://bucket/prefix"), "a hold that stored nothing isn't marked")
+	left, err := h.End()
+	require.NoError(t, err, "the release is tried within the record's end's bound, and the store answers it")
+	assert.False(t, left)
+	assert.Empty(t, storedReservations(t, base), "released")
+}
+
+func TestBudgetHold_ARecordsEndPastTheDeadlineGivesItsWritesOneBound(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		earlier bool // an earlier deadline is given as the record's mark is in flight
+		again   bool // the record's mark is made again, as an upload's caller repeats it
+	}{{"one deadline", false, false}, {"an earlier deadline during the mark", true, false}, {"a mark again", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := reservedLifetimeBudget(t, 10)
+			h, s, _ := hungHold(t, base, true)
+			s.hang.Store(true)
+			h.EndBy(time.Now().Add(-time.Second), endAfter)
+			start := time.Now()
+			settled := make(chan struct{})
+			go func() {
+				defer close(settled)
+				h.Recorded()
+			}()
+			if tc.earlier {
+				require.Eventually(t, func() bool { return s.hung.Load() == 1 }, endSlack, time.Millisecond,
+					"the mark is in flight")
+				h.EndBy(time.Now().Add(-time.Hour), 0)
+			}
+			<-settled
+			if tc.again {
+				h.Recorded()
+			}
+			left, err := h.End()
+			requireSharedBound(t, time.Since(start))
+			assert.False(t, left, "a record counts it: released, as End decides")
+			requireCutShort(t, h, err)
+			s.hang.Store(false)
+			r := requireHeldAsItWas(t, base, h)
+			assert.False(t, r.Keep.IsZero(), "the store never answered: still kept for its data, counted high")
+		})
+	}
 }
 
 func TestBudgetHold_AnEndCutsTheRenewalItWaitsFor(t *testing.T) {
@@ -189,7 +295,7 @@ func TestBudgetHold_AnEndCutsTheRenewalItWaitsFor(t *testing.T) {
 			require.Eventually(t, func() bool { return s.hung.Load() == 1 }, endSlack, time.Millisecond,
 				"the renewal is in flight")
 			start := time.Now()
-			h.EndBy(start.Add(tc.in))
+			h.EndBy(start.Add(tc.in), time.Minute) // after runs from a record's end: there is none
 			if tc.in < 0 {
 				// Its timer has fired, with nothing waiting: End's wait cuts the renewal.
 				time.Sleep(50 * time.Millisecond)
@@ -211,8 +317,8 @@ func TestBudgetHold_EndByKeepsTheEarliestDeadline(t *testing.T) {
 	h, s, _ := hungHold(t, base, true)
 	s.hang.Store(true)
 	start := time.Now()
-	h.EndBy(start.Add(200 * time.Millisecond))
-	h.EndBy(start.Add(time.Hour))
+	h.EndBy(start.Add(200*time.Millisecond), 0)
+	h.EndBy(start.Add(time.Hour), 0)
 	_, err := h.End()
 	assert.Less(t, time.Since(start), endSlack, "a later deadline replaced the earlier one")
 	requireCutShort(t, h, err)
@@ -228,8 +334,8 @@ func TestBudgetHold_EndByDoesntCutAStoredMark(t *testing.T) {
 	require.NoError(t, marking.Name("up-1"))
 	s.hang.Store(true)
 	past := time.Now().Add(-time.Second)
-	marking.EndBy(past)
-	ending.EndBy(past) // a hold of the group whose End waits for the mark
+	marking.EndBy(past, 0)
+	ending.EndBy(past, 0) // a hold of the group whose End waits for the mark
 	marked := make(chan error, 1)
 	go func() { marked <- marking.Stored() }()
 	require.Eventually(t, func() bool { return s.hung.Load() == 1 }, endSlack, time.Millisecond, "the mark is in flight")
@@ -254,22 +360,22 @@ func TestBudgetHold_EndByDoesntCutAStoredMark(t *testing.T) {
 		}
 	}
 	assert.False(t, stored.Stored.IsZero(), "the mark is written")
-	require.NoError(t, marking.Release())
+	requireCutShort(t, marking, marking.Release()) // past its deadline, with no record's end
 }
 
 func TestBudgetHold_EndByWithAStoreThatAnswersEndsAsBefore(t *testing.T) {
 	base := reservedLifetimeBudget(t, 10)
 	h, _, _ := hungHold(t, base, false)
-	h.EndBy(time.Now().Add(time.Minute))
+	h.EndBy(time.Now().Add(time.Minute), time.Minute)
 	left, err := h.End()
 	require.NoError(t, err)
 	assert.False(t, left)
 	assert.Empty(t, storedReservations(t, base), "released")
 
 	var none *BudgetHold
-	none.EndBy(time.Now()) // a nil hold does nothing
+	none.EndBy(time.Now(), time.Minute) // a nil hold does nothing
 	h, _, _ = hungHold(t, base, false)
-	h.EndBy(time.Time{})
+	h.EndBy(time.Time{}, time.Minute)
 	h.g.mu.Lock()
 	assert.True(t, h.endBy.IsZero(), "a zero deadline does nothing")
 	h.g.mu.Unlock()

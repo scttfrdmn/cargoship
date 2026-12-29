@@ -1225,8 +1225,10 @@ type BudgetHold struct {
 	// kept for stored data, which release's error says.
 	unsettledInStore bool
 	// endBy, when not zero, is when h's final writes must end by (EndBy,
-	// #2991).
-	endBy time.Time
+	// #2991), unless the end of a record of its upload gave them longer:
+	// endAfter past recordEnd, when it ended (#2989 review, round 3).
+	endBy, recordEnd time.Time
+	endAfter         time.Duration
 	// waiting is how many of h's calls wait for a write of its group in
 	// flight to end (holdGroup.lockWrites).
 	waiting int
@@ -1531,6 +1533,9 @@ func (h *BudgetHold) Unrecorded(location string) error {
 		return nil
 	}
 	h.lockAfterWrites()
+	if !h.ended {
+		h.recordEndedLocked() // #2989 review, round 3: the mark is tried, past EndBy's deadline
+	}
 	if h.ended || h.state != holdStoring {
 		h.unlockAfterWrites()
 		return nil
@@ -1720,6 +1725,9 @@ func (h *BudgetHold) settle(listed bool) {
 	}
 	h.g.lockWrites(h, false) // #2991: a final write, which h's EndBy bounds
 	h.g.mu.Lock()
+	if !h.ended {
+		h.recordEndedLocked() // #2989 review, round 3: its write is tried, past EndBy's deadline
+	}
 	was := h.state
 	if !h.ended && (!listed || !h.unanswered) {
 		h.state = holdSettled
@@ -1898,24 +1906,64 @@ func (h *BudgetHold) leave() error {
 // that removes it. Stored's and Name's marks aren't cut: a cut Stored would
 // leave the store holding the reservation as one that stored nothing, which
 // lapses at its expiry while S3 holds the run's data, erring low. The
-// earliest deadline given stands. A nil h, and a zero deadline, do nothing.
-func (h *BudgetHold) EndBy(deadline time.Time) {
+// earliest deadline given stands.
+//
+// #2989 review, round 3: a record's end, as it marks h, gives the writes
+// that follow it after from then, should the deadline leave them less: the
+// mark, and the release or leave, share that bound. A record that ended
+// near the deadline, or past it, had them cut at once, untried. Once one
+// landed, so a cut settle left the store keeping the reservation for the
+// data the record counts, counted twice for a week; once one ran out of
+// its bound, so a cut Unrecorded left the store holding the reservation as
+// a running upload's, which a later gate's refusal sends to a resume, not
+// to `budget reconcile --adopt`. Each is tried for after, and still cut,
+// erring high, should the store not answer within it. The longest after
+// given stands, and a deadline given after a record's end doesn't take its
+// bound back. A nil h, and a zero deadline, do nothing.
+func (h *BudgetHold) EndBy(deadline time.Time, after time.Duration) {
 	if h == nil || deadline.IsZero() {
 		return
 	}
 	h.g.mu.Lock()
 	defer h.g.mu.Unlock()
-	if !h.endBy.IsZero() && !deadline.Before(h.endBy) {
-		return
+	h.endAfter = max(h.endAfter, after)
+	if h.endBy.IsZero() || deadline.Before(h.endBy) {
+		h.endBy = deadline
 	}
-	h.endBy = deadline
 	h.g.cutLocked()
-	time.AfterFunc(time.Until(deadline), h.g.cut)
+	time.AfterFunc(time.Until(h.endsAt()), h.g.cut)
 }
 
-// due reports whether h's EndBy deadline has passed; its caller holds g.mu.
+// recordEndedLocked marks that a record of h's upload ended, as it first
+// marks h (settle, Unrecorded): h's final writes are then cut no sooner
+// than endAfter from then (EndBy, #2989 review, round 3), and a mark again,
+// as an upload's caller repeats its record's, doesn't move it. Its caller
+// holds g.mu.
+func (h *BudgetHold) recordEndedLocked() {
+	if !h.recordEnd.IsZero() {
+		return
+	}
+	h.recordEnd = time.Now()
+	if !h.endBy.IsZero() {
+		time.AfterFunc(time.Until(h.endsAt()), h.g.cut)
+	}
+}
+
+// endsAt is when h's final writes are cut short (EndBy): its deadline, or
+// endAfter past its record's end, whichever is later; zero for none. Its
+// caller holds g.mu.
+func (h *BudgetHold) endsAt() time.Time {
+	if h.endBy.IsZero() || h.recordEnd.IsZero() {
+		return h.endBy
+	}
+	return latest(h.endBy, h.recordEnd.Add(h.endAfter))
+}
+
+// due reports whether h's final writes are past when they are cut short
+// (endsAt); its caller holds g.mu.
 func (h *BudgetHold) due() bool {
-	return !h.endBy.IsZero() && !time.Now().Before(h.endBy)
+	at := h.endsAt()
+	return !at.IsZero() && !time.Now().Before(at)
 }
 
 // cutShort is err, the failure of what, a final write of h's reservation,

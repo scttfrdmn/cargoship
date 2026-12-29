@@ -1540,15 +1540,18 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 // outOfTime bounds c's hold's final writes by the deadline of store, the
 // context a record of c that failed ran under (costRecordContexts), once
 // the record ran out of it (#2991): the hold's unrecorded mark, and its
-// leave, are then cut short at once (cost.BudgetHold.EndBy), as the store
-// that held the record to its bound would hold each for its own 30 s. A
-// record that failed in time bounds nothing.
+// leave, then share costEndBound from the record's end (cost.BudgetHold.EndBy,
+// #2989 review, round 3), where the store that held the record to its
+// bound would hold each for its own 30 s. They are tried, as the store may
+// answer them: one cut at once left the store holding the reservation as a
+// running upload's, not a completed one's. A record that failed in time
+// bounds nothing.
 func (c completedCost) outOfTime(store context.Context) {
 	if store.Err() == nil {
 		return
 	}
 	if deadline, ok := store.Deadline(); ok {
-		c.hold.EndBy(deadline)
+		endBudgetHoldBy(c.hold, deadline)
 	}
 }
 
