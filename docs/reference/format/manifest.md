@@ -119,6 +119,12 @@ type Manifest struct {
 	// know it ignores it.
 	ReplacesManifestID string `json:"replaces_manifest_id,omitempty"`
 
+	// NotBefore is the earliest time a read by date counts this version as
+	// made, when that is later than its CreatedAt (since v0.57.0): `dataset
+	// prune` records it on a kept version it doesn't compact when it removes
+	// the version that one continues. Omitted when zero; see below.
+	NotBefore time.Time `json:"not_before,omitzero"`
+
 	// RebalanceCheck records that a check of this manifest's balanced files
 	// ran (#1940). Nil on a manifest no check marked, and on every manifest
 	// written before v0.52.0. Omitempty; see below.
@@ -560,6 +566,35 @@ the version's own time. The field is omitted when zero. A compaction stored
 without it (by a release before v0.55.0, which records no `compaction` at all)
 is counted from its `created_at`, as before, and a release before v0.55.0
 counts every compaction so: it reads the manifest, and ignores the field.
+
+### `not_before` (since v0.57.0)
+
+`not_before` is the earliest time a read by date (`--as-of`, `dataset diff`
+with a date) counts the version as made, when that is later than its
+`created_at` ([#3005](https://github.com/scttfrdmn/cargoship/issues/3005)).
+Such a read counts a version from the newest `created_at` of it and of the
+versions it continues: its parent (`previous_manifest_id`), or, for a full
+version, the version it records it replaced (`replaces_manifest_id`,
+[#2886](https://github.com/scttfrdmn/cargoship/issues/2886)). A full version
+that a writer whose clock was behind recorded counts from the version it
+replaced. Once `dataset prune` removed that version, the full version counted
+from its own `created_at` again, and a date before the version it replaced took
+it, or a version built on it.
+
+So when `dataset prune` removes the version that a kept version continues, and
+doesn't compact the kept one, it stores the kept version's manifest again with
+`not_before` set to the time that version counted from. A compaction records
+that time in `compaction.newest_created_at` instead. Prune records `not_before`
+only when it is later than what the manifest records, never lowers it, and
+leaves every other field as it was, `created_at` included. A read counts the
+version from the latest of `created_at`, `compaction.newest_created_at` and
+`not_before`.
+
+The field is additive and omitted when zero, so the format version stays `2.3`
+and it isn't a required feature: a release before v0.57.0 reads the manifest
+and ignores the field, so it counts such a version from its own `created_at`
+again. Such a release also drops the field when it rewrites the manifest (its
+`balance --execute`).
 
 ### `unstored_files` (since v0.55.0)
 

@@ -257,6 +257,21 @@ data, not only on the manifests. See
 [Upgrading](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle) for
 every case.
 
+Since v0.57.0, a prune that removes the version a kept version continues, and
+doesn't compact the kept one, stores the kept one's manifest again when a read
+by date (`--as-of`) would count it from an earlier time without that version: a
+full version (`sync --force`) recorded by a writer whose clock was behind
+counts from the version it replaced. The manifest records that time as
+`not_before`, and nothing else changes
+([#3005](https://github.com/scttfrdmn/cargoship/issues/3005)). The plan prints a
+`Stamp:` line for each, in a dry run too. The write is on condition that the
+manifest is still the one prune read (`If-Match`), and is stored as that
+manifest is, so the role needs `s3:PutObject` on it. Prune refuses before it
+writes anything, in a dry run too, when that manifest is under an Object Lock
+legal hold or retention, or isn't the one it listed. When the write itself
+fails, it stops before any delete. Each refusal names a `--keep-last` that keeps
+the version the kept one continues, so the kept one needs no such write.
+
 Since v0.52.0, the compaction reads the version and the versions it builds on
 again, and stores the self-contained manifest only if the version's manifest is
 still the one it read (`If-Match` on the ETag it read). Once that is stored, it
