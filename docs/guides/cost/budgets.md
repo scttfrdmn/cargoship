@@ -62,7 +62,8 @@ cargoship upload ./dataset s3://research-data/genomics/ --project genomics-2026
 A new budget counts its cost per calendar month (UTC) unless you pass
 `--period`, so give a grant its dates, as here, or `--period yearly` for an
 annual allocation ([Budget windows](#budget-windows)). The volume quota has no
-window: it always counts everything recorded for the project.
+window: it always counts everything recorded for the project, and, since
+v0.57.0, the [uploads in flight](#uploads-in-flight).
 
 If the upload would push the project over either limit, it's refused with an
 error that shows the limit, the current figure, what this run adds, the projected
@@ -113,9 +114,10 @@ records; before, it recorded the manifest's total, so a resumed
 default at 75% of the limit.
 
 The volume quota is **cumulative**: it is compared with everything recorded for
-the project since its first record, and it never resets. The cost budget is
-enforced on its [window](#budget-windows): a calendar month, quarter or year, a
-fixed span, or lifetime. `budget status` reports the cumulative recorded totals
+the project since its first record, with the
+[uploads in flight](#uploads-in-flight) counted beside it since v0.57.0, and it
+never resets. The cost budget is enforced on its [window](#budget-windows): a
+calendar month, quarter or year, a fixed span, or lifetime. `budget status` reports the cumulative recorded totals
 of both, and on its Window line what the window has accrued. Its daily rates
 are averaged over the project's recorded history, from the date of its first
 record through today, and its projection carries those rates 30 days forward.
@@ -456,6 +458,27 @@ When the data stored and the uploads in flight reach the budget on their
 own, the refusal says to retry once one of them ends and its record counts
 what it stored, or its reservation expires.
 
+Since v0.57.0 a volume quota is a cap across machines in the same way
+([#2947](https://github.com/scttfrdmn/cargoship/issues/2947)). Before, it was
+checked on the records alone, and a gate that no cost budget applied to
+reserved nothing, so two uploads that started together could each fit the
+quota and together go over it. Now a gate that a volume quota applies to
+reserves the upload, cost budget or not, and every later gate counts the
+reservations' sizes in each quota they fall in: a project's quota counts its
+project's uploads, and the global volume ceiling and a budget period's quota
+everyone's. They are the same reservations, kept and dropped by the same
+rules, below. A refusal gives their volume as `reserved_volume`, and how many
+uploads it is:
+
+```
+project volume quota exceeded: project=genomics-2026, max_volume=2000.00 GB, current_volume=1910.50 GB, reserved_volume=60.00 GB, additional_volume=31.20 GB, projected_volume=2001.70 GB, overage=1.70 GB
+  reserved_volume is 1 upload in flight that another gate let through, reserved until its record counts it
+```
+
+with a left one's way on, as a cost refusal gives it, and, when the volume
+recorded and the uploads in flight alone are over the quota, that every
+upload is refused until one of them ends.
+
 - **The record replaces it.** The upload records what it stored, then
   removes its reservation, as the command (or the `ghostship run` cycle)
   returns. So does a run that stops or fails before it stores anything
@@ -612,6 +635,23 @@ what it stored, or its reservation expires.
     refused can't be resumed, and is deleted the same way, after the
     checks above. The failed cycle's error, which the agent logs, says its
     reservation stays and gives these ways on.
+- **A stopped run's end is bounded.** Each read and write of the
+  reservations waits up to 30 seconds for the store. After a `SIGINT` or
+  `SIGTERM`, the writes that end a run's reservation (the mark its cost
+  record makes, or the record's failure does, and its release or leave)
+  share one bound: they end within the cost record's own, 2 minutes, of
+  the signal, or within 10 seconds of the run's last cost record's end
+  (a `create upload` of several directories makes one for each), if that
+  is later. After a cost record that ran out of its bound, they end
+  within those 10 seconds (since v0.57.0), so a store that stopped
+  answering doesn't hold the run another minute, and one that still
+  answers them takes them. A write cut short leaves the reservation as
+  the store last held it, never released, erring high. The command says
+  so on stderr, with until when other gates count it, and with
+  `cargoship budget release ID`, the reservation's own ID, which removes
+  it, once what the run stored is counted or deleted. The mark that a run
+  stored data is never cut short: without it, the store would count the
+  reservation only until it expires.
 - **It expires.** A reservation lasts 15 minutes, and the upload renews it
   every 5 minutes while it runs, so a long upload keeps it. One whose
   process ended without ending it, such as one killed with `SIGKILL`, stops
@@ -667,12 +707,13 @@ what it stored, or its reservation expires.
 - **Each reservation is judged on its own.** An expired one isn't counted,
   whatever it holds, and the next write drops it, unless it is kept for
   data stored that no record counts, as above, until that has passed too:
-  the gate that drops it then says so. One that a later release
-  wrote in a storage class this cargoship doesn't price is counted high, at
-  the highest storage price and the longest minimum storage duration it
-  knows, and the gate says so. Only a reservation that is still counted and
-  can't be counted at all (a negative size, a price that isn't a number)
-  refuses, naming it, and says the accrual ledger itself is fine.
+  the gate that drops it then says so. One that a later release wrote in a
+  storage class this cargoship doesn't price is counted high, at the
+  highest storage price and the longest minimum storage duration it knows,
+  and a cost budget's gate says so; a volume quota counts its size as it
+  is. Only a reservation that is still counted and can't be counted at all
+  (a negative size, a price that isn't a number) refuses, naming it, and
+  says the accrual ledger itself is fine.
   `cargoship budget release ID`, with the reservation's own ID, which the
   refusal names, removes it, and any other with that ID that can't be
   counted either, but keeps one with that ID that can be, as a running
@@ -700,13 +741,15 @@ what it stored, or its reservation expires.
   (S3's error, or the disk's), or a gate's write of its own reservation,
   refuses as well, naming the reservations, and says the ledger is fine:
   retry once the store answers.
-- **`budget status` lists them.** A cost budget's status lists the
-  reservations it counts: each upload in flight, with its host and when
-  its renewal ends, each left one, with when it was left, when it
-  expires and the way on, and each one whose run stopped renewing it with
-  data stored, with when it was last renewed, until when it is counted,
-  and the way on. `--json` gives them as `reservations`, a stopped one
-  marked `"stopped": true` with its `"keep"`.
+- **`budget status` lists them.** A budget's status lists the reservations
+  its cost budget and volume quota count: each upload in flight, with its
+  host and when its renewal ends, each left one, with when it was left,
+  when it expires and the way on, and each one whose run stopped renewing
+  it with data stored, with when it was last renewed, until when it is
+  counted, and the way on. Its volume section's `Reserved:` line gives
+  their volume (since v0.57.0). `--json` gives them as `reservations`, a
+  stopped one marked `"stopped": true` with its `"keep"`, each with its
+  `"volume_gb"`.
 - **`budget release` keeps a running upload's.** Given an upload's ID, it
   removes the reservations its runs left, but not one a run still holds,
   as a running resume's is, which counts what the upload stored. It says
@@ -721,11 +764,23 @@ what it stored, or its reservation expires.
   writes this file, so it neither drops the reservations nor refuses on
   them, and its uploads keep working. It doesn't reserve its own uploads,
   though, or count the others', so the cap holds only once every machine
-  that shares the store is on v0.56.0 or later.
-- **Only a cost budget.** A volume quota is still checked by each upload on
-  the records alone.
-- **No cost budget, no reservation.** A command whose upload no cost budget
-  applies to writes nothing to the file.
+  that shares the store is on v0.56.0 or later. A v0.56.0 machine doesn't
+  reserve an upload that only a volume quota applies to, and counts no
+  reservation against a volume quota, so a volume quota holds across
+  machines only once every machine that shares the store is on v0.57.0 or
+  later.
+- **A volume quota counts the upload's size.** A reservation holds the size
+  of the upload's files before compression, with what a resume's earlier
+  runs stored: what the quota records. It holds it whether or not the gate
+  could price the upload, so an upload it couldn't price, which a cost
+  budget is checked without, is still reserved for the volume quotas, and no
+  cost budget counts it. A reservation a v0.56.0 gate made holds no size, so
+  a volume quota counts it at the bytes its cost was priced on: for a
+  chunked upload, its files and the archive's allowance of 2.6 to 3.1 KiB a
+  file, which errs high.
+- **No cost budget or volume quota, no reservation.** A command whose
+  upload neither applies to writes nothing to the file. Before v0.57.0 a
+  volume quota alone made no reservation either.
 
 Where the projection errs:
 
@@ -795,7 +850,8 @@ Error: refusing: the cost budget can't be enforced: the budgets were read from t
 
 `--ignore-budget` skips the whole check, the volume quota too. A volume quota
 alone, another project's cost budget, or no budget refuses nothing for the
-ledger: the volume quota is checked on the records. When the budgets came from
+ledger: the volume quota is checked on the records, and the
+[uploads in flight](#uploads-in-flight). When the budgets came from
 the mirror, though, the records did too, so a volume quota that applies is
 refused there.
 
@@ -994,7 +1050,8 @@ with a compare-and-swap write, so one process never reverts or deletes another's
 budgets or spend. Two overlapping `budget set` runs on one budget, such as
 `--cost 200` and `--volume 50`, both apply; if both set the same limit, the later
 save wins. Since v0.56.0 uploads that run at once count each other against a
-cost budget too, before either records ([uploads in flight](#uploads-in-flight)).
+cost budget too, and since v0.57.0 against a volume quota, before either
+records ([uploads in flight](#uploads-in-flight)).
 
 The store keeps the latest 10,000 spend records. When a save goes over that,
 the oldest records are folded into a carried-forward total for their project
@@ -1369,7 +1426,10 @@ on the ledger's objects as well as on the store's. A policy scoped to
 A ledger cargoship can't use is warned of by every command that loads the
 store, naming the object, and the budget-checked commands refuse an upload a
 cost budget applies to ([The budget gate](#the-budget-gate)); `--ignore-budget`
-skips the check. A volume quota alone refuses nothing for it:
+skips the check. A volume quota alone refuses nothing for the ledger, though
+since v0.57.0 its gate refuses when the
+[reservations](#uploads-in-flight) beside it, under the same `accrual/*`,
+can't be read or written:
 
 - **Access denied.** The warning names the object, the permission, and the
   `accrual/*` resource the policy needs. The ledger isn't written, and its
@@ -1385,7 +1445,9 @@ skips the check. A volume quota alone refuses nothing for it:
 Before v0.52.0's gate, a ledger cargoship couldn't use only warned. A machine
 that uploads under a cost budget now refuses in these three cases, as it
 refuses a store it can't load, so grant the `accrual/*` permissions before you
-upgrade it.
+upgrade it. Since v0.57.0 a machine that uploads under a volume quota alone
+needs them too, for the reservations: its gate refuses when it can't read or
+write them.
 :::
 
 ### Deleting data closes its entries

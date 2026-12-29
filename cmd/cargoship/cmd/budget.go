@@ -122,7 +122,10 @@ ahead or to its minimum storage duration's end, whichever is later.
 
 The volume quota is cumulative: volume counts everything recorded for the
 project since its first upload, and never resets. So do the spending figures
-below the Window line, which are what each upload recorded.
+below the Window line, which are what each upload recorded. Since v0.57.0 the
+gate also counts the uploads in flight against the quota, beside the volume
+recorded, until their records count them: the volume section's Reserved line
+gives their volume.
 
 Shows:
 - Maximum cost budget and current spending
@@ -345,16 +348,16 @@ func newBudgetReleaseCmd(store *string) *cobra.Command {
 		Short: "Remove the budget gate's reservation for an upload",
 		Long: `Remove the budget gate's reservation for an upload.
 
-A cost budget's gate reserves what it lets through, so other uploads count it
-until its record does. A run that stopped after it stored data, with no record
-of it (it was interrupted, it failed, or its record did), leaves its
-reservation for 7 days, and a refusal that counts it names it, with the way on.
-Resuming the upload records it and replaces the reservation. A completed
-upload whose record failed is recorded by budget reconcile --adopt. A failed
-ghostship cycle's data stays in S3, and the writer's later cycles keep its
-reservation counted. Once the data is deleted instead, or counted otherwise,
-this removes the reservation. It takes the upload's ID, or the reservation's
-own ID for one that names no upload.
+A cost budget's gate reserves what it lets through, and since v0.57.0 a volume
+quota's does too, so other uploads count it until its record does. A run that
+stopped after it stored data, with no record of it (it was interrupted, it
+failed, or its record did), leaves its reservation for 7 days, and a refusal
+that counts it names it, with the way on. Resuming the upload records it and
+replaces the reservation. A completed upload whose record failed is recorded
+by budget reconcile --adopt. A failed ghostship cycle's data stays in S3, and
+the writer's later cycles keep its reservation counted. Once the data is
+deleted instead, or counted otherwise, this removes the reservation. It takes
+the upload's ID, or the reservation's own ID for one that names no upload.
 
 Any machine that shares the budget store can write a reservation, and delete
 removes a completed upload as readily as a stopped one. So before you delete
@@ -604,6 +607,7 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 	if status.MaxVolumeGB > 0 {
 		termsafe.Printf("  Maximum Volume:    %.2f GB\n", status.MaxVolumeGB)
 		termsafe.Printf("  Current Volume:    %.2f GB\n", status.CurrentVolumeGB)
+		printReservedVolume(status.Reservations)
 		termsafe.Printf("  Remaining:         %.2f GB\n", status.VolumeRemaining)
 		termsafe.Printf("  Usage:             %.1f%%\n", status.VolumeUsed*100)
 		termsafe.Printf("  Daily Rate:        %.2f GB/day\n", status.DailyVolumeBurnRate)
@@ -787,6 +791,7 @@ func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, js
 	if status.MaxVolumeGB > 0 {
 		termsafe.Printf("  Maximum Volume:    %.2f GB\n", status.MaxVolumeGB)
 		termsafe.Printf("  Current Volume:    %.2f GB\n", status.CurrentVolumeGB)
+		printReservedVolume(status.Reservations)
 		termsafe.Printf("  Remaining:         %.2f GB\n", status.VolumeRemaining)
 		termsafe.Printf("  Usage:             %.1f%%\n", status.VolumeUsed*100)
 		termsafe.Println("  Status:            " + ceilingStatus(status.OverVolume, status.VolumeAlertTriggered, "OVER CEILING"))
@@ -805,6 +810,26 @@ func gateReservations(warn io.Writer, manager *cost.Manager, projectID string, g
 		_, _ = fmt.Fprintf(warn, "⚠️  budget status: the budget gate's reservations couldn't be read, so none are listed: %v\n", err)
 	}
 	return held
+}
+
+// printReservedVolume prints the volume quota section's line for held, the
+// budget gate's reservations, listed in the cost budget section (#2947):
+// the volume of the uploads in flight, which the gate counts beside the
+// volume recorded, against the quota, until their records count them.
+// Nothing for none.
+func printReservedVolume(held []cost.GateReservation) {
+	var gb float64
+	n := 0
+	for _, r := range held {
+		if r.Unreadable == "" {
+			gb, n = gb+r.VolumeGB, n+1
+		}
+	}
+	if n == 0 {
+		return
+	}
+	termsafe.Printf("  Reserved:          %.2f GB, by %d of the budget gate's reservations, counted beside the volume recorded "+
+		"until their records count them\n", gb, n)
 }
 
 // printGateReservations prints the cost budget section's lines for held,

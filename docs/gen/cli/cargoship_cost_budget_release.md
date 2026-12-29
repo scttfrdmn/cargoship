@@ -6,16 +6,16 @@ Remove the budget gate's reservation for an upload
 
 Remove the budget gate's reservation for an upload.
 
-A cost budget's gate reserves what it lets through, so other uploads count it
-until its record does. A run that stopped after it stored data, with no record
-of it (it was interrupted, it failed, or its record did), leaves its
-reservation for 7 days, and a refusal that counts it names it, with the way on.
-Resuming the upload records it and replaces the reservation. A completed
-upload whose record failed is recorded by budget reconcile --adopt. A failed
-ghostship cycle's data stays in S3, and the writer's later cycles keep its
-reservation counted. Once the data is deleted instead, or counted otherwise,
-this removes the reservation. It takes the upload's ID, or the reservation's
-own ID for one that names no upload.
+A cost budget's gate reserves what it lets through, and since v0.57.0 a volume
+quota's does too, so other uploads count it until its record does. A run that
+stopped after it stored data, with no record of it (it was interrupted, it
+failed, or its record did), leaves its reservation for 7 days, and a refusal
+that counts it names it, with the way on. Resuming the upload records it and
+replaces the reservation. A completed upload whose record failed is recorded
+by budget reconcile --adopt. A failed ghostship cycle's data stays in S3, and
+the writer's later cycles keep its reservation counted. Once the data is
+deleted instead, or counted otherwise, this removes the reservation. It takes
+the upload's ID, or the reservation's own ID for one that names no upload.
 
 Any machine that shares the budget store can write a reservation, and delete
 removes a completed upload as readily as a stopped one. So before you delete
