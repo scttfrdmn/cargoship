@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,9 +25,9 @@ import (
 // the bound ends has failed, and its cycle leaves its budget reservation,
 // which counts what the cycle stored. A manager whose context the bound
 // ended can't reach its store, so it is loaded again before it is used
-// again (manager), as the agent loaded it when it started. A nil
-// agentBudget is a cycle's run with no agent's, as a test's is: it bounds
-// nothing.
+// again (manager), as the agent loaded it when it started, and loaded again
+// at each cycle until a load returns one. A nil agentBudget is a cycle's run
+// with no agent's, as a test's is: it bounds nothing.
 type agentBudget struct {
 	parent context.Context // the command's, whose values each manager's context has
 	mgr    *cost.Manager   // nil for none, as loadAgentManager returns
@@ -51,21 +52,52 @@ func newAgentBudget(parent context.Context) *agentBudget {
 // through the budget gate (loadBudgetGate), which refuses a budget store
 // that exists and can't be loaded, and a config file that sets a budget,
 // and skips the check, with a warning on warn, when there is no store; and,
-// under --ignore-budget, through ignoredBudgetManager, which never refuses
-// (#2171). #2986 review, round 2, 2: the load again went another way, by
-// loadCostManager, so a cycle was refused where a restarted agent warns and
-// runs.
+// under --ignore-budget, through ignoredBudgetLoad, whose error, of a store
+// that exists and can't be loaded, is an ignoredLoadError, which refuses
+// nothing (#2171). #2986 review, round 2, 2: the load again went another
+// way, by loadCostManager, so a cycle was refused where a restarted agent
+// warns and runs.
 func loadAgentManager(ctx context.Context, warn io.Writer, ignoreBudget bool) (*cost.Manager, error) {
-	if ignoreBudget {
-		return ignoredBudgetManager(ctx, warn), nil
+	if !ignoreBudget {
+		return loadBudgetGate(ctx, warn, "run")
 	}
-	return loadBudgetGate(ctx, warn, "run")
+	mgr, err := ignoredBudgetLoad(ctx)
+	if err != nil {
+		return nil, &ignoredLoadError{err: err}
+	}
+	return mgr, nil
 }
 
+// ignoredLoadError is loadAgentManager's error under --ignore-budget: of a
+// budget store that exists and can't be loaded, which the flag doesn't
+// refuse. The agent's start warns of it and runs with no manager, recording
+// no cycle's cost, as v0.55.0 did; a reload logs it for its cycle, which runs
+// unrecorded, and the next cycle loads again (agentBudget.reload).
+type ignoredLoadError struct{ err error }
+
+// Error is the load's.
+func (e *ignoredLoadError) Error() string { return e.err.Error() }
+
+// Unwrap returns the load's error.
+func (e *ignoredLoadError) Unwrap() error { return e.err }
+
+// errNoManagerAgain is agentBudget.manager's error of a load again that
+// returned no manager and no error: of no budget store, which a start runs
+// with no manager, its check skipped. The cycle does as a start does, and
+// the next cycle loads again (agentBudget.reload).
+var errNoManagerAgain = errors.New("no cost manager was loaded again")
+
 // start loads b's first manager, as the agent starts, with its warnings on
-// warn: an error refuses the run.
+// warn: an error refuses the run. Under --ignore-budget, a store that exists
+// and can't be loaded refuses nothing: the agent runs with no manager, and
+// records no cycle's cost, which warn says, as v0.55.0 did.
 func (b *agentBudget) start(warn io.Writer, ignoreBudget bool) error {
 	mgr, err := b.load(b.ctx, warn, ignoreBudget)
+	if ignored := (*ignoredLoadError)(nil); errors.As(err, &ignored) {
+		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: the budget store could not be loaded, so no cycle's "+
+			"cost is recorded: %v\n", ignored.err)
+		mgr, err = nil, nil
+	}
 	b.mgr = mgr
 	return err
 }
@@ -98,8 +130,12 @@ func (b *agentBudget) record() (end func() (expired bool)) {
 // agent does as a restarted one would. ctx, the agent's, which its signal
 // cancels, ends the load, as costRecordBound does: the store that didn't
 // answer a record's call may not answer the load either, and the cycle has
-// stored nothing yet. A load either ended, or that is refused, is the
-// error, and the next cycle loads again.
+// stored nothing yet. A load either ended, or that failed, is the error, as
+// is one that returned no manager (errNoManagerAgain), and none of them is
+// kept, so the next cycle loads again. #2986 review, round 3: one that
+// returned none was kept under a live context, so a quick failure of one
+// load under --ignore-budget stopped each later cycle's record for the
+// agent's life, with no word, where a restarted agent records.
 func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget bool) (*cost.Manager, error) {
 	if b.ctx.Err() == nil {
 		return b.mgr, nil
@@ -124,8 +160,12 @@ func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget 
 			"record that didn't finish within that bound either", costRecordBound)
 	}
 	_, _ = io.WriteString(warn, said.String())
-	if err != nil {
+	if err != nil || mgr == nil {
 		cancel() // the next cycle loads again
+		if err == nil {
+			return nil, fmt.Errorf("%w, after a cost record that didn't finish within %v", errNoManagerAgain,
+				costRecordBound)
+		}
 		return nil, fmt.Errorf("loading the budget store again, after a cost record that didn't finish within %v: "+
 			"%w", costRecordBound, err)
 	}
@@ -144,19 +184,25 @@ func (b *agentBudget) stopping(ctx context.Context) error {
 // reload is manager for a cycle of p, with its warnings on warn. One that
 // can't be loaded again refuses the cycle, as the agent refuses to start,
 // unless the agent runs with --ignore-budget, which skips the check, not
-// the record (#2171): the cycle then runs with no manager, so its cost
-// isn't recorded, which warn says, with the command that records it. A nil
+// the record (#2171), or the load found no budget store, which a start runs
+// with its check skipped (errNoManagerAgain). The cycle then runs with no
+// manager, so its cost isn't recorded, which warn says, each such cycle,
+// with the command that records it, and the next cycle loads again. A nil
 // b, a cycle's run with no agent's, is p.costMgr.
 func (b *agentBudget) reload(ctx context.Context, p syncRunParams, warn io.Writer) (*cost.Manager, error) {
 	if b == nil {
 		return p.costMgr, nil
 	}
 	mgr, err := b.manager(ctx, warn, p.ignoreBudget)
-	if err == nil || !p.ignoreBudget {
+	if err == nil || (!p.ignoreBudget && !errors.Is(err, errNoManagerAgain)) {
 		return mgr, err
 	}
-	_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v, so this cycle's cost isn't recorded; `%s` records it\n",
-		err, cost.ReconcileCommand(p.projectID, cost.UploadLocation(p.bucket, p.prefix)))
+	again := ", and the next cycle loads the budget store again"
+	if ctx.Err() != nil {
+		again = "" // the agent is stopping
+	}
+	_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v, so this cycle's cost isn't recorded%s; `%s` records it\n",
+		err, again, cost.ReconcileCommand(p.projectID, cost.UploadLocation(p.bucket, p.prefix)))
 	return nil, nil
 }
 

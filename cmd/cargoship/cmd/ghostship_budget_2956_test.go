@@ -195,8 +195,8 @@ func TestAgentBudget_CycleManager(t *testing.T) {
 		assert.Nil(t, mgr)
 		assert.Contains(t, log.String(), "cost tracking skipped")
 		assert.Contains(t, log.String(), "loading the budget store again, after a cost record that didn't finish within "+
-			"1s: cargoship-test: unreadable, so this cycle's cost isn't recorded; `cargoship budget reconcile w --location "+
-			"s3://b/writers/w --adopt --apply` records it")
+			"1s: cargoship-test: unreadable, so this cycle's cost isn't recorded, and the next cycle loads the budget "+
+			"store again; `cargoship budget reconcile w --location s3://b/writers/w --adopt --apply` records it")
 	})
 }
 
@@ -221,8 +221,7 @@ func TestAgentBudget_None(t *testing.T) {
 // TestAgentBudget_AReloadLoadsAsTheAgentStarts pins the #2986 review, round
 // 2, 2. A cycle loaded the manager again, once a record's bound ended the
 // context it was loaded under, by loadCostManager, not as the agent loads
-// it as it starts (loadBudgetGate, or ignoredBudgetManager under
-// --ignore-budget). With no budget store, and a manager that can't be
+// it as it starts (agentBudget.start). With no budget store, and a manager that can't be
 // built, the agent starts, its check skipped with a warning; the reload
 // refused every gated cycle, and warned under --ignore-budget where a
 // start says nothing. A reload loads as a start does, so the agent does as
@@ -230,26 +229,15 @@ func TestAgentBudget_None(t *testing.T) {
 func TestAgentBudget_AReloadLoadsAsTheAgentStarts(t *testing.T) {
 	for _, ignore := range []bool{false, true} {
 		t.Run(map[bool]string{false: "gated", true: "--ignore-budget"}[ignore], func(t *testing.T) {
-			dir := t.TempDir()
-			t.Setenv("CARGOSHIP_BUDGET_STORE", filepath.Join(dir, "budgets.json")) // none
-			// An AWS config the manager can't be built with: its profile isn't in it.
-			cfg := filepath.Join(dir, "aws-config")
-			require.NoError(t, os.WriteFile(cfg, []byte("[profile cargoship-test-other]\nregion = us-west-2\n"), 0o600))
-			t.Setenv("AWS_CONFIG_FILE", cfg)
-			t.Setenv("AWS_SHARED_CREDENTIALS_FILE", cfg)
-			t.Setenv("AWS_PROFILE", "cargoship-test-2956-missing")
+			t.Setenv("CARGOSHIP_BUDGET_STORE", filepath.Join(t.TempDir(), "budgets.json")) // none
+			unbuildableAWSConfig(t)                                                        // nor a manager
 			ctx := context.Background()
 
 			var started bytes.Buffer
-			var startMgr *cost.Manager
-			var startErr error
-			if ignore {
-				startMgr = ignoredBudgetManager(ctx, &started)
-			} else {
-				startMgr, startErr = loadBudgetGate(ctx, &started, "run")
-			}
-			require.NoError(t, startErr, "the agent starts: %s", started.String())
-			require.Nil(t, startMgr)
+			start := newAgentBudget(ctx)
+			defer start.stop()
+			require.NoError(t, start.start(&started, ignore), "the agent starts: %s", started.String())
+			require.Nil(t, start.mgr)
 
 			b, _ := expiredBudget(t, ctx)
 			var log bytes.Buffer
@@ -264,5 +252,96 @@ func TestAgentBudget_AReloadLoadsAsTheAgentStarts(t *testing.T) {
 			assert.Contains(t, started.String(), "budget check skipped: there is no budget store")
 			assert.Contains(t, log.String(), "budget check skipped: there is no budget store", "said as a start says it")
 		})
+	}
+}
+
+// unbuildableAWSConfig makes t's AWS config one no client can be built
+// with, so no load of the budget store reaches S3: its profile isn't in it.
+func unbuildableAWSConfig(t *testing.T) {
+	t.Helper()
+	cfg := filepath.Join(t.TempDir(), "aws-config")
+	require.NoError(t, os.WriteFile(cfg, []byte("[profile cargoship-test-other]\nregion = us-west-2\n"), 0o600))
+	t.Setenv("AWS_CONFIG_FILE", cfg)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", cfg)
+	t.Setenv("AWS_PROFILE", "cargoship-test-2956-missing")
+}
+
+// TestAgentBudget_AReloadThatReturnsNoManagerIsntKept pins the #2986
+// review, round 3. A load again that returned no manager, as of no budget
+// store, or, under --ignore-budget, of one that couldn't be loaded, was
+// kept under a live context, so no later cycle loaded again, nor recorded,
+// nor said so. It isn't kept: its cycle runs unrecorded, which the log
+// says, with the command that records it, and the next cycle loads again.
+func TestAgentBudget_AReloadThatReturnsNoManagerIsntKept(t *testing.T) {
+	shortBound(t, time.Second)
+	for _, ignore := range []bool{false, true} {
+		t.Run(map[bool]string{false: "gated", true: "--ignore-budget"}[ignore], func(t *testing.T) {
+			ctx := context.Background()
+			b, _ := expiredBudget(t, ctx)
+			later := &cost.Manager{}
+			var loads int
+			b.load = func(context.Context, io.Writer, bool) (*cost.Manager, error) {
+				if loads++; loads == 1 {
+					return nil, nil
+				}
+				return later, nil
+			}
+			p := syncRunParams{bucket: "b", prefix: "writers/w", projectID: "w", ignoreBudget: ignore}
+			var log bytes.Buffer
+			mgr, err := b.cycleManager(ctx, p, slog.New(slog.NewTextHandler(&log, nil)))
+			require.NoError(t, err)
+			assert.Nil(t, mgr)
+			assert.Contains(t, log.String(), "so this cycle's cost isn't recorded, and the next cycle loads the budget "+
+				"store again; `cargoship budget reconcile w --location s3://b/writers/w --adopt --apply` records it",
+				"the cycle it doesn't record says so, with the command that records it")
+			for range 2 {
+				mgr, err = b.cycleManager(ctx, p, slog.New(slog.DiscardHandler))
+				require.NoError(t, err)
+				assert.Same(t, later, mgr, "the next cycle loads again, and a manager it loads is kept")
+			}
+			assert.Equal(t, 2, loads)
+		})
+	}
+}
+
+// TestAgentBudget_UnderIgnoreBudgetAStoreThatCantLoadIsLoadedEachCycle pins
+// the #2986 review, round 3, through the agent's own loads. Under
+// --ignore-budget a budget store that exists and can't be loaded refuses
+// nothing. As the agent starts, it runs with no manager, and records no
+// cycle's cost, which it says, as v0.55.0 did. After a record's bound, each
+// cycle loads again, and one that can't runs unrecorded, which its log says,
+// with why and the command that records it.
+func TestAgentBudget_UnderIgnoreBudgetAStoreThatCantLoadIsLoadedEachCycle(t *testing.T) {
+	t.Setenv("CARGOSHIP_BUDGET_STORE", "s3://cargoship-test-2956-bucket/budgets") // an s3:// store exists
+	unbuildableAWSConfig(t)
+	ctx := context.Background()
+
+	start := newAgentBudget(ctx)
+	defer start.stop()
+	var started bytes.Buffer
+	require.NoError(t, start.start(&started, true), "--ignore-budget refuses no store")
+	assert.Nil(t, start.mgr)
+	assert.Contains(t, started.String(), "cost tracking skipped: the budget store could not be loaded, so no "+
+		"cycle's cost is recorded: failed to load AWS config", "as v0.55.0 said")
+
+	b, _ := expiredBudget(t, ctx)
+	var loads int
+	load := b.load
+	b.load = func(ctx context.Context, warn io.Writer, ignore bool) (*cost.Manager, error) {
+		loads++
+		return load(ctx, warn, ignore)
+	}
+	p := syncRunParams{bucket: "b", prefix: "writers/w", projectID: "w", ignoreBudget: true}
+	for i := 1; i <= 2; i++ {
+		var log bytes.Buffer
+		mgr, err := b.cycleManager(ctx, p, slog.New(slog.NewTextHandler(&log, nil)))
+		require.NoError(t, err, "cycle %d", i)
+		assert.Nil(t, mgr, "cycle %d", i)
+		assert.Equal(t, i, loads, "cycle %d loads again", i)
+		assert.Contains(t, log.String(), "cost tracking skipped: loading the budget store again, after a cost record "+
+			"that didn't finish within 2m0s: failed to load AWS config", "cycle %d says why", i)
+		assert.Contains(t, log.String(), "so this cycle's cost isn't recorded, and the next cycle loads the budget "+
+			"store again; `cargoship budget reconcile w --location s3://b/writers/w --adopt --apply` records it",
+			"cycle %d names the command that records it", i)
 	}
 }

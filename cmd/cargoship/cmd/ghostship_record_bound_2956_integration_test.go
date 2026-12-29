@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -142,4 +144,93 @@ func TestAgentCycles_ASlowManifestReadDoesntEndTheBudgetStore(t *testing.T) {
 			int64(len("cargoship-test a, version two, longer\n")))
 	}
 	assert.Len(t, syncUploadIDs(t, e, prefix), 4, "each cycle stored its change")
+}
+
+// refuseStoreReads puts an endpoint in front of the emulator, for each
+// client loaded after it (useEndpoint), that answers each request of the
+// budget store under storePrefix with a quick 403 while refusing, as a store
+// that refuses a load and then recovers. It returns the switch, and how many
+// requests it refused.
+func refuseStoreReads(t *testing.T, storePrefix string) (refuse func(bool), refused *atomic.Int64) {
+	t.Helper()
+	target, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var armed atomic.Bool
+	refused = new(atomic.Int64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if armed.Load() && strings.Contains(r.URL.Path+"?"+r.URL.RawQuery, storePrefix) {
+			refused.Add(1)
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>`+
+				`<Error><Code>AccessDenied</Code><Message>cargoship-test: one load refused</Message></Error>`)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	useEndpoint(t, srv.URL)
+	return armed.Store, refused
+}
+
+// TestAgentCycles_AReloadThatFailsIsTriedAgain pins the #2986 review, round
+// 3. Under --ignore-budget, a cycle loads the agent's manager again once a
+// record's bound (#2956) ended the context it was loaded under. A store
+// that refused that load, at once, returned no manager, and the agent kept
+// it, under a live context: no later cycle loaded again, nor recorded, nor
+// said so, for the agent's life, where a restarted agent records. A load
+// again that returns no manager isn't kept: its cycle runs unrecorded,
+// which its log says, with the command that records it, and the next cycle
+// loads again, and records. The store's local mirror serves a load S3
+// refuses (#1776), so the test removes it first, as on a box whose mirror
+// is gone.
+func TestAgentCycles_AReloadThatFailsIsTriedAgain(t *testing.T) {
+	e := newUploadEmulator(t)
+	def := budgetStoreHome(t, "")
+	storePrefix := fmt.Sprintf("budgets-2956-reload-%d", time.Now().UnixNano())
+	t.Setenv("CARGOSHIP_BUDGET_STORE", fmt.Sprintf("s3://%s/%s", e.bucket, storePrefix))
+	refuse, refused := refuseStoreReads(t, storePrefix)
+	runBudgetCmd(t, "set", "p", "--volume", "1")
+	src := writeSourceTree(t, lostCostFiles)
+	abs, err := filepath.Abs(src)
+	require.NoError(t, err)
+	prefix := fmt.Sprintf("reload-2956-%d", time.Now().UnixNano())
+
+	ctx := context.Background()
+	b := newAgentBudget(ctx)
+	t.Cleanup(b.stop)
+	require.NoError(t, b.start(io.Discard, true))
+	require.NotNil(t, b.mgr, "the agent starts with the store's manager")
+	p := syncRunParams{s3Client: e.s3, bucket: e.bucket, prefix: prefix, sourcePath: abs, region: testRegion,
+		writerID: "w-reload", projectID: "p", storageClass: "STANDARD", shardCount: 2, shardStrategy: "round-robin",
+		budget: b, ignoreBudget: true}
+	cycle := func(i int) (id, said string) {
+		t.Helper()
+		touchFile(t, src, "sub/b.txt", fmt.Sprintf("cargoship-test b, cycle %d\n", i), time.Now().Add(-time.Hour))
+		var log bytes.Buffer
+		mgr, err := b.cycleManager(ctx, p, slog.New(slog.NewTextHandler(&log, nil)))
+		refuse(false) // the store recovers
+		require.NoError(t, err, "cycle %d", i)
+		c := p
+		c.costMgr = mgr
+		res, err := runOneSync(ctx, c)
+		require.NoError(t, err, "cycle %d", i)
+		require.NotNil(t, res.Result, "cycle %d stores its change", i)
+		return res.Result.UploadID, log.String()
+	}
+
+	b.cancel() // as the bound of a record the store didn't answer does
+	removeS3Mirrors(t, def)
+	refuse(true)
+	first, said := cycle(1)
+	require.Positive(t, refused.Load(), "the store refused the load again")
+	assert.Contains(t, said, "cost tracking skipped", "the cycle it didn't record says so")
+	assert.Contains(t, said, "so this cycle's cost isn't recorded, and the next cycle loads the budget store again; `"+
+		cost.ReconcileCommand("p", cost.UploadLocation(e.bucket, prefix))+"` records it",
+		"with the command that records it")
+	assert.Empty(t, ledgerEntriesOf(t, first), "the cycle ran unrecorded")
+
+	second, _ := cycle(2)
+	assert.Len(t, ledgerEntriesOf(t, second), 1, "the next cycle loaded the store again, and recorded")
 }

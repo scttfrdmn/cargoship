@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -1726,24 +1725,26 @@ func watchPathProblem(p string) string {
 	return ""
 }
 
-// ignoredBudgetManager is the cost manager a `ghostship run --ignore-budget`
+// ignoredBudgetLoad loads the cost manager a `ghostship run --ignore-budget`
 // records each cycle's cost with (#2171). The flag skips the budget check,
 // as `sync --ignore-budget` does, not the record: without a manager no cycle
 // was recorded, so with a budget store the ledger opened no entry for what
 // the agent stored. A cycle still records only into a store that exists
-// (runOneSync). A manager that can't be loaded, as from a store that can't
-// be read, isn't a refusal under the flag: it returns nil, and says on warn,
-// when a store exists, that no cycle's cost is recorded.
-func ignoredBudgetManager(ctx context.Context, warn io.Writer) *cost.Manager {
+// (runOneSync). With no store it returns no manager and no error: there is
+// nothing to record into. A manager that can't be loaded from a store that
+// exists, as one that can't be read, is the error, which isn't a refusal
+// under the flag: the agent's start warns of it and runs, recording no
+// cycle's cost, and a reload logs it for its cycle, which runs unrecorded,
+// and loads again at the next (agentBudget.start, agentBudget.reload).
+func ignoredBudgetLoad(ctx context.Context) (*cost.Manager, error) {
 	mgr, err := loadCostManager(ctx)
-	if err != nil {
-		if budgetStoreExists() {
-			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: the budget store could not be loaded, so no cycle's "+
-				"cost is recorded: %v\n", err)
-		}
-		return nil
+	if err == nil {
+		return mgr, nil
 	}
-	return mgr
+	if budgetStoreExists() {
+		return nil, err
+	}
+	return nil, nil
 }
 
 // recordCycleFailure updates ss, a source's heartbeat entry, after a cycle of
