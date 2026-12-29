@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -64,24 +67,27 @@ func TestAgentBudget_ARecordsBoundEndsTheManagersStore(t *testing.T) {
 		t.Fatal("costRecordBound didn't end the store's context")
 	}
 	assert.True(t, end(), "the record says the bound ended it")
-	require.ErrorContains(t, b.expired(), "the budget store didn't answer an earlier cost record of this cycle within 50ms")
 
 	var loadedUnder context.Context
-	b.load = func(ctx context.Context) (*cost.Manager, error) {
-		loadedUnder = ctx
+	var loadedIgnoring bool
+	b.load = func(ctx context.Context, warn io.Writer, ignoreBudget bool) (*cost.Manager, error) {
+		loadedUnder, loadedIgnoring = ctx, ignoreBudget
+		_, _ = io.WriteString(warn, "⚠️  cargoship-test: what a start says\n")
 		return second, nil
 	}
 	signal, sigterm := context.WithCancel(context.Background())
 	defer sigterm()
-	got, err := b.manager(signal)
+	var said bytes.Buffer
+	got, err := b.manager(signal, &said, true)
 	require.NoError(t, err)
 	assert.Same(t, second, got, "the next cycle loads another manager")
 	assert.Equal(t, "agent", loadedUnder.Value(testBudgetKey{}), "under a context with the command's values")
+	assert.True(t, loadedIgnoring, "as the agent loads it, under its --ignore-budget")
+	assert.Equal(t, "⚠️  cargoship-test: what a start says\n", said.String(), "saying what a start says")
 	sigterm()
 	time.Sleep(2 * costRecordBound)
 	assert.NoError(t, b.ctx.Err(), "neither the signal nor the load's bound ends the context once it has loaded")
-	assert.NoError(t, b.expired())
-	got, err = b.manager(context.Background())
+	got, err = b.manager(context.Background(), io.Discard, true)
 	require.NoError(t, err)
 	assert.Same(t, second, got, "and it is kept")
 }
@@ -96,7 +102,7 @@ func TestAgentBudget_ARecordWithinItsBoundKeepsTheManager(t *testing.T) {
 	defer b.stop()
 	first := &cost.Manager{}
 	b.mgr = first
-	b.load = func(context.Context) (*cost.Manager, error) {
+	b.load = func(context.Context, io.Writer, bool) (*cost.Manager, error) {
 		t.Error("a manager whose store's context is live was loaded again")
 		return nil, errors.New("cargoship-test: not loaded")
 	}
@@ -104,7 +110,7 @@ func TestAgentBudget_ARecordWithinItsBoundKeepsTheManager(t *testing.T) {
 	assert.False(t, end(), "the record returned within its bound")
 	time.Sleep(3 * costRecordBound)
 	require.NoError(t, b.ctx.Err(), "the bound stopped as the record returned")
-	got, err := b.manager(context.Background())
+	got, err := b.manager(context.Background(), io.Discard, false)
 	require.NoError(t, err)
 	assert.Same(t, first, got)
 }
@@ -115,10 +121,11 @@ func TestAgentBudget_ARecordWithinItsBoundKeepsTheManager(t *testing.T) {
 // cycle has stored nothing yet. A load that fails is the error, and the next
 // cycle loads again; one after the signal isn't tried.
 func TestAgentBudget_TheLoadAgainIsBounded(t *testing.T) {
-	hung := func(loads *int) func(ctx context.Context) (*cost.Manager, error) {
-		return func(ctx context.Context) (*cost.Manager, error) {
+	hung := func(loads *int) func(context.Context, io.Writer, bool) (*cost.Manager, error) {
+		return func(ctx context.Context, warn io.Writer, _ bool) (*cost.Manager, error) {
 			*loads++
 			<-ctx.Done()
+			_, _ = io.WriteString(warn, "⚠️  cargoship-test: a refusal of a load the bound ended\n")
 			return nil, ctx.Err()
 		}
 	}
@@ -128,12 +135,14 @@ func TestAgentBudget_TheLoadAgainIsBounded(t *testing.T) {
 		var loads int
 		b.load = hung(&loads)
 		start := time.Now()
-		_, err := b.manager(context.Background())
+		var said bytes.Buffer
+		_, err := b.manager(context.Background(), &said, false)
 		assert.Less(t, time.Since(start), 5*time.Second)
-		require.ErrorContains(t, err, "the budget store didn't answer a cost record within 100ms, and could not be loaded again")
-		assert.Error(t, b.expired(), "the next cycle loads again")
-		_, err = b.manager(context.Background())
-		require.Error(t, err)
+		require.EqualError(t, err, "the budget store didn't answer within 100ms as it was loaded again, after a cost "+
+			"record that didn't finish within that bound either", "it names what didn't answer")
+		assert.Empty(t, said.String(), "not what the load said of the bound's end")
+		_, err = b.manager(context.Background(), io.Discard, false)
+		require.Error(t, err, "the next cycle loads again")
 		assert.Equal(t, 2, loads)
 	})
 	t.Run("by the signal", func(t *testing.T) {
@@ -145,11 +154,11 @@ func TestAgentBudget_TheLoadAgainIsBounded(t *testing.T) {
 		defer sigterm()
 		time.AfterFunc(50*time.Millisecond, sigterm)
 		start := time.Now()
-		_, err := b.manager(signal)
+		_, err := b.manager(signal, io.Discard, false)
 		assert.Less(t, time.Since(start), 5*time.Second, "the signal didn't end the load")
-		require.ErrorContains(t, err, "could not be loaded again")
+		require.ErrorContains(t, err, "wasn't loaded again, as the agent is stopping")
 		assert.ErrorIs(t, err, context.Canceled, "a --once run the signal stopped exits 130 or 143")
-		_, err = b.manager(signal)
+		_, err = b.manager(signal, io.Discard, false)
 		require.ErrorContains(t, err, "wasn't loaded again, as the agent is stopping")
 		assert.ErrorIs(t, err, context.Canceled, "a --once run the signal stopped exits 130 or 143")
 		assert.Equal(t, 1, loads, "no load after the signal")
@@ -157,22 +166,23 @@ func TestAgentBudget_TheLoadAgainIsBounded(t *testing.T) {
 }
 
 // TestAgentBudget_CycleManager: a manager that can't be loaded again fails
-// the cycle, as a gate that can't read the store again does, unless the
-// agent runs with --ignore-budget, which skips the check, not the record
-// (#2171): the cycle runs with none, which the log says, with the command
-// that records the cycle.
+// the cycle, as the agent refuses to start, unless the agent runs with
+// --ignore-budget, which skips the check, not the record (#2171): the cycle
+// runs with none, which the log says, with the command that records the
+// cycle.
 func TestAgentBudget_CycleManager(t *testing.T) {
 	shortBound(t, time.Second)
 	p := syncRunParams{bucket: "b", prefix: "writers/w", projectID: "w"}
-	failed := func(context.Context) (*cost.Manager, error) { return nil, errors.New("cargoship-test: unreadable") }
+	failed := func(context.Context, io.Writer, bool) (*cost.Manager, error) {
+		return nil, errors.New("cargoship-test: unreadable")
+	}
 	t.Run("gated", func(t *testing.T) {
 		b, _ := expiredBudget(t, context.Background())
 		b.load = failed
 		mgr, err := b.cycleManager(context.Background(), p, slog.New(slog.DiscardHandler))
 		assert.Nil(t, mgr)
-		require.ErrorContains(t, err, "refusing: budgets can't be enforced because the budget store didn't answer a cost "+
-			"record within 1s, and could not be loaded again: cargoship-test: unreadable (repair the store, or pass "+
-			"--ignore-budget to skip the budget check)")
+		require.EqualError(t, err, "loading the budget store again, after a cost record that didn't finish within 1s: "+
+			"cargoship-test: unreadable")
 	})
 	t.Run("--ignore-budget", func(t *testing.T) {
 		b, _ := expiredBudget(t, context.Background())
@@ -184,8 +194,9 @@ func TestAgentBudget_CycleManager(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, mgr)
 		assert.Contains(t, log.String(), "cost tracking skipped")
-		assert.Contains(t, log.String(), "could not be loaded again: cargoship-test: unreadable, so this cycle's cost "+
-			"isn't recorded; `cargoship budget reconcile w --location s3://b/writers/w --adopt --apply` records it")
+		assert.Contains(t, log.String(), "loading the budget store again, after a cost record that didn't finish within "+
+			"1s: cargoship-test: unreadable, so this cycle's cost isn't recorded; `cargoship budget reconcile w --location "+
+			"s3://b/writers/w --adopt --apply` records it")
 	})
 }
 
@@ -194,10 +205,10 @@ func TestAgentBudget_CycleManager(t *testing.T) {
 func TestAgentBudget_None(t *testing.T) {
 	var none *agentBudget
 	assert.False(t, none.record()())
-	assert.NoError(t, none.expired())
-	mgr, err := none.manager(context.Background())
+	kept := &cost.Manager{}
+	mgr, err := none.reload(context.Background(), syncRunParams{costMgr: kept}, io.Discard)
 	assert.NoError(t, err)
-	assert.Nil(t, mgr)
+	assert.Same(t, kept, mgr, "its caller's")
 
 	shortBound(t, 10*time.Millisecond)
 	b := newAgentBudget(context.Background())
@@ -205,4 +216,53 @@ func TestAgentBudget_None(t *testing.T) {
 	b.record()
 	time.Sleep(5 * costRecordBound)
 	assert.NoError(t, b.ctx.Err(), "no manager, so nothing to bound")
+}
+
+// TestAgentBudget_AReloadLoadsAsTheAgentStarts pins the #2986 review, round
+// 2, 2. A cycle loaded the manager again, once a record's bound ended the
+// context it was loaded under, by loadCostManager, not as the agent loads
+// it as it starts (loadBudgetGate, or ignoredBudgetManager under
+// --ignore-budget). With no budget store, and a manager that can't be
+// built, the agent starts, its check skipped with a warning; the reload
+// refused every gated cycle, and warned under --ignore-budget where a
+// start says nothing. A reload loads as a start does, so the agent does as
+// a restarted one would.
+func TestAgentBudget_AReloadLoadsAsTheAgentStarts(t *testing.T) {
+	for _, ignore := range []bool{false, true} {
+		t.Run(map[bool]string{false: "gated", true: "--ignore-budget"}[ignore], func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("CARGOSHIP_BUDGET_STORE", filepath.Join(dir, "budgets.json")) // none
+			// An AWS config the manager can't be built with: its profile isn't in it.
+			cfg := filepath.Join(dir, "aws-config")
+			require.NoError(t, os.WriteFile(cfg, []byte("[profile cargoship-test-other]\nregion = us-west-2\n"), 0o600))
+			t.Setenv("AWS_CONFIG_FILE", cfg)
+			t.Setenv("AWS_SHARED_CREDENTIALS_FILE", cfg)
+			t.Setenv("AWS_PROFILE", "cargoship-test-2956-missing")
+			ctx := context.Background()
+
+			var started bytes.Buffer
+			var startMgr *cost.Manager
+			var startErr error
+			if ignore {
+				startMgr = ignoredBudgetManager(ctx, &started)
+			} else {
+				startMgr, startErr = loadBudgetGate(ctx, &started, "run")
+			}
+			require.NoError(t, startErr, "the agent starts: %s", started.String())
+			require.Nil(t, startMgr)
+
+			b, _ := expiredBudget(t, ctx)
+			var log bytes.Buffer
+			p := syncRunParams{bucket: "b", prefix: "writers/w", projectID: "w", ignoreBudget: ignore}
+			mgr, err := b.cycleManager(ctx, p, slog.New(slog.NewTextHandler(&log, nil)))
+			require.NoError(t, err, "a reload refuses no cycle a restarted agent would run: %s", log.String())
+			assert.Nil(t, mgr, "no manager, as the start has none")
+			if ignore {
+				assert.NotContains(t, log.String(), "could not be loaded", "a start says nothing with no store")
+				return
+			}
+			assert.Contains(t, started.String(), "budget check skipped: there is no budget store")
+			assert.Contains(t, log.String(), "budget check skipped: there is no budget store", "said as a start says it")
+		})
+	}
 }

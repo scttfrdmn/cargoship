@@ -587,14 +587,8 @@ Examples:
 			// bounds, and the signal doesn't end (agentBudget).
 			budget := newAgentBudget(cmd.Context())
 			defer budget.stop()
-			if !ignoreBudget {
-				mgr, mErr := loadBudgetGate(budget.ctx, cmd.ErrOrStderr(), "run")
-				if mErr != nil {
-					return mErr
-				}
-				budget.mgr = mgr
-			} else {
-				budget.mgr = ignoredBudgetManager(budget.ctx, cmd.ErrOrStderr())
+			if err := budget.start(cmd.ErrOrStderr(), ignoreBudget); err != nil {
+				return err
 			}
 			// P1: one manifest-cache store shared by every source; the per-source key keeps
 			// their entries distinct. On by default -- a write-only writer cannot read its own

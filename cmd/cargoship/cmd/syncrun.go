@@ -390,11 +390,16 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	var builtOnNote string
 	if previousManifest != nil && !p.dryRun && p.costMgr != nil && budgetStoreExists() {
 		var note strings.Builder
-		end := p.budget.record() // #2956: its read of the budget store too
-		recordBuiltOn(ctx, &note, p.costMgr, store, previousManifest.UploadID, completedCost{projectID: p.projectID,
+		recordCycleBuiltOn(ctx, &note, p, store, previousManifest.UploadID, completedCost{projectID: p.projectID,
 			storageClass: p.storageClass, region: p.region, location: cost.UploadLocation(p.bucket, p.prefix)})
-		end()
-		builtOnNote = noteText(note.String())
+		// #2986 review, round 2: a manager the record's bound ended is loaded
+		// again, as the agent loads it when it starts, before the gate uses it.
+		mgr, err := p.budget.reload(ctx, p, &note)
+		builtOnNote = noteLines(note.String())
+		if err != nil {
+			return nil, withNote(err, builtOnNote)
+		}
+		p.costMgr = mgr
 	}
 	// #1951 review: a failed cycle returns no result to carry the note on,
 	// and the agent logs only its error, so the error carries it. #2880
@@ -748,10 +753,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// changed files are one object each when the pipeline stores them directly.
 	// #2171: --ignore-budget skips it, and still records the cycle below.
 	if p.costMgr != nil && !p.ignoreBudget {
-		if err := p.budget.expired(); err != nil { // #2956
-			return nil, fmt.Errorf("refusing: budgets can't be enforced because %w (repair the store, or pass "+
-				"--ignore-budget to skip the budget check)", err)
-		}
 		var deltaBytes int64
 		for _, f := range delta.GetChangedFiles() {
 			deltaBytes += f.Size
@@ -923,9 +924,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 // signal cancels. It returns the record's error, which says when the bound
 // ended it.
 func recordCycleCost(ctx context.Context, p syncRunParams, id string, usage []cost.ClassUsage) error {
-	if err := p.budget.expired(); err != nil {
-		return err
-	}
 	store, price, done := costRecordContexts(ctx)
 	defer done()
 	end := p.budget.record()
@@ -934,6 +932,27 @@ func recordCycleCost(ctx context.Context, p syncRunParams, id string, usage []co
 		err = fmt.Errorf("%w (the budget store didn't answer within %v, the bound of a cycle's cost record)", err, costRecordBound)
 	}
 	return err
+}
+
+// recordCycleBuiltOn is recordBuiltOn for p's cycle, of version id, whose
+// manifest store reads (#1934). Its calls of the budget store, the ledger's
+// read again and the record, are each bounded as a cycle's record is
+// (agentBudget.record, #2956), and the read of the version's manifest isn't
+// (#2986 review, round 2, 1): it is the dataset's, not the budget store's.
+// One bound for all three ended the context the agent's manager was loaded
+// under when a large manifest was slow to read, the store answering, which
+// failed the record and refused the cycle, and each cycle after it, as each
+// read the manifest again to record the version.
+func recordCycleBuiltOn(ctx context.Context, warn io.Writer, p syncRunParams, store syncManifestStore, id string,
+	c completedCost) {
+	end := p.budget.record() // the ledger's read again
+	defer func() { end() }()
+	recordFoundCompleted(ctx, warn, p.costMgr, id, func() (*manifest.Manifest, error) {
+		end()
+		m, _, err := store.readVersion(ctx, id, false)
+		end = p.budget.record() // the record
+		return m, err
+	}, c)
 }
 
 // writerScan is a writer's LastScan record as a cycle found it (#1639
