@@ -489,7 +489,7 @@ what it stored, or its reservation expires.
   refusal that counts it names it, with the ways on:
 
   ```
-      upload 20261227-0761351203073b89 was left at 2026-12-27 14:02 UTC by a run on host-a that stored data no record counts, and is held until 2027-01-03 14:02 UTC: resuming it (`cargoship resume 20261227-0761351203073b89` there) records it and replaces the reservation; once its data is deleted instead, `cargoship budget release 20261227-0761351203073b89` removes it
+      upload 20261227-0761351203073b89 was left at 2026-12-27 14:02 UTC by a run on host-a that stored data no record counts, and is held until 2027-01-03 14:02 UTC: resuming it (`cargoship resume 20261227-0761351203073b89` there) records it and replaces the reservation. To delete what it stored, first check that it is your stopped run's: that run's own warning named the upload, or `cargoship budget status` shows that run's host and when it stopped. If `cargoship list s3://BUCKET/PREFIX/uploads/20261227-0761351203073b89` reads a final manifest, the upload completed, so don't delete it: ask whoever stored it, or record it (`cargoship budget reconcile research --location s3://BUCKET/PREFIX --adopt`, a dry run, and then with --apply), and then `cargoship budget release 20261227-0761351203073b89` removes the reservation. Otherwise, `cargoship delete s3://BUCKET/PREFIX/uploads/20261227-0761351203073b89 --dry-run` lists what S3 holds of it; delete that (`cargoship delete s3://BUCKET/PREFIX/uploads/20261227-0761351203073b89`), and once the dry run, run again, finds nothing stored, `cargoship budget release 20261227-0761351203073b89` removes the reservation
   ```
 
   It is no longer renewed, and lasts 7 days, the time cargoship offers to
@@ -500,6 +500,21 @@ what it stored, or its reservation expires.
   the window. The run marks its reservation as holding stored data as soon
   as it returns, before the command ends, so a reservation whose end then
   fails isn't taken for one that stored nothing.
+
+  **Check before you delete.** A refusal and `budget status` read the
+  reservations from the shared store, which any machine using it can
+  write, a fleet writer included, and `delete` removes a completed upload
+  as readily as a stopped one. So each gives its checks before any delete
+  ([#2988](https://github.com/scttfrdmn/cargoship/issues/2988)). The upload
+  must be your stopped run's: its run's own warning named it, or `budget
+  status` shows that run's host and when it stopped. And if `cargoship
+  list s3://bucket/prefix/uploads/ID` reads a final manifest, the upload
+  completed: don't delete it. Ask whoever stored it, or record it with
+  `budget reconcile PROJECT --location s3://bucket/prefix --adopt`, a dry
+  run, and then with `--apply`. Otherwise `cargoship delete
+  s3://bucket/prefix/uploads/ID --dry-run` comes first, then the delete,
+  and `budget release` only once a second dry run finds nothing stored. A
+  run's own warning, which names its own upload, gives the dry runs only.
 
   The way on depends on how the run ended:
 
@@ -524,15 +539,17 @@ what it stored, or its reservation expires.
     `cargoship delete s3://bucket/prefix/uploads/ID --dry-run` lists it,
     or says nothing is stored under the ID, with no manifest to go by
     (`cargoship list` needs one). Delete that if it isn't wanted
-    (`cargoship delete s3://bucket/prefix/uploads/ID`), and once nothing
-    is stored, `budget release` it. Running the same command again stores
-    it afresh, as a new upload. The warning and the refusals give the
+    (`cargoship delete s3://bucket/prefix/uploads/ID`), and once a second
+    dry run finds nothing stored, `budget release` it. Running the same
+    command again stores it afresh, as a new upload. The warning and the
+    refusals give the
     three commands, and `budget status --json` marks it
     `"state_removed": true`.
   - **A `migrate` without `--keep-temp`** removes the extracted files it
     uploads from, so its upload can't be resumed: delete what it stored
-    (`cargoship delete s3://bucket/prefix/uploads/ID`), then `budget
-    release` it. Running the same migration again stores the archive
+    (`cargoship delete s3://bucket/prefix/uploads/ID`, after its dry run),
+    then `budget release` it once a second dry run finds nothing stored.
+    Running the same migration again stores the archive
     afresh, as a new upload. With `--keep-temp`, `cargoship resume ID`
     finishes it from the kept files.
   - **A run whose version a check refused** (the version it builds on
@@ -542,7 +559,8 @@ what it stored, or its reservation expires.
     can't list or record that either, the reservation is left. The
     upload's local resume state is marked refused, or removed, so no
     resume completes it: delete what it stored (`cargoship delete
-    s3://bucket/prefix/uploads/ID`), then `budget release` it. Running the
+    s3://bucket/prefix/uploads/ID`, after its dry run), then `budget
+    release` it once a second dry run finds nothing stored. Running the
     upload or sync again stores a new version, on the dataset as it is
     now.
   - **A failed `ghostship run` cycle** leaves one too. The writer can't
@@ -552,9 +570,19 @@ what it stored, or its reservation expires.
     failed cycle's reservation and extends it to 7 days from then, so the
     budget counts those objects for as long as the writer runs. Failed
     cycles add up: a refusal names each one by its upload ID, as objects
-    still in S3. Once they're deleted, `budget release ID` removes each.
-    The failed cycle's error, which the agent logs, says its reservation
-    stays and gives that command.
+    still in S3. While the writer holds a cycle's resume state, which
+    `fleet status` counts under `HELD`, `cargoship resume ID` on the
+    writer, with the agent stopped, finishes the cycle, records it and
+    replaces its reservation (see
+    [What a failed cycle leaves](/enterprise/ghost-ship#what-a-failed-cycle-leaves)).
+    Once the agent retires the state, `fleet status --json` names the
+    upload among that writer's `unfinished_uploads`: check that it is
+    there, then delete it, after its dry run, with credentials that can
+    delete, which the writer's can't, and `budget release ID` once a
+    second dry run finds nothing stored. A cycle whose version a check
+    refused can't be resumed, and is deleted the same way, after the
+    checks above. The failed cycle's error, which the agent logs, says its
+    reservation stays and gives these ways on.
 - **It expires.** A reservation lasts 15 minutes, and the upload renews it
   every 5 minutes while it runs, so a long upload keeps it. One whose
   process ended without ending it, such as one killed with `SIGKILL`, stops
@@ -615,15 +643,22 @@ what it stored, or its reservation expires.
   the highest storage price and the longest minimum storage duration it
   knows, and the gate says so. Only a reservation that is still counted and
   can't be counted at all (a negative size, a price that isn't a number)
-  refuses, as `corrupt`, naming it; `cargoship budget release ID`, with
-  the reservation's own ID, which the refusal names, removes it, and
+  refuses, naming it, and says the accrual ledger itself is fine.
+  `cargoship budget release ID`, with the reservation's own ID, which the
+  refusal names, removes it alone, and
   `cargoship budget release --unreadable` removes every such
-  reservation, including one that names no id, which the refusal says. One
+  reservation, including one that names no id, which the refusal says.
+  What its run stored, if anything, is then counted by no record, so look
+  at `budget status` first, which shows the run that made it and whether
+  that run left it holding data it stored; once it is released, resume
+  its upload, or record that data with `budget reconcile --adopt`. One
   with no expiry this cargoship can read is taken as expired, and the gate
-  says so. A file that can't be read at all can be deleted once no
-  budget-checked upload is running against the store; the uploads whose
-  runs left reservations in it are then counted by no record until they
-  are resumed.
+  says so. A file that can't be read at all refuses the same way, naming
+  the reservations, not the ledger. Copy it aside, since it names the
+  uploads whose runs left reservations in it, and delete it once no
+  budget-checked upload is running against the store; those uploads are
+  then counted by no record until they are resumed, or `budget reconcile
+  --adopt` records them.
 - **`budget status` lists them.** A cost budget's status lists the
   reservations it counts: each upload in flight, with its host and when
   its renewal ends, each left one, with when it was left, when it

@@ -429,6 +429,11 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 	// one holding stored data whose leave failed, is past its expiry.
 	until := hold.CountedUntil().UTC().Format("2006-01-02 15:04 UTC")
 	id := hold.UploadID()
+	// #2988: the ways on of its own upload, which this run names, so with
+	// no check that it is the run's: a delete's dry run first, and the
+	// release once a second finds nothing stored.
+	r := cost.GateReservation{UploadID: id, ID: hold.ID(), Project: hold.Project(), Location: hold.Location(),
+		Refused: hold.VersionRefused(), StateRemoved: hold.StateRemoved(), NoResume: !hold.Resumable()}
 	switch {
 	case id == "":
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this run stored data that no record counts, so its budget reservation stays, "+
@@ -440,18 +445,17 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 			"stays, and other gates count it, until %s. `%s` records it, and then `%s` removes the reservation\n",
 			termsafe.Line(id), until, cost.ReconcileCommand(hold.Project(), hold.Location()), cost.ReleaseCommand(id))
 	case hold.Series() != "":
+		// #2988: the writer's resume, or, with credentials that can, the delete.
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
 			"and other gates count it, until %s. What it stored stays in S3, an upload of its own, which this writer can't "+
-			"delete, so its later cycles of the watch path keep the reservation counted; once its data is deleted, `%s` "+
-			"removes it\n", termsafe.Line(id), until, cost.ReleaseCommand(id))
+			"delete, so its later cycles of the watch path keep the reservation counted. %s\n", termsafe.Line(id), until,
+			cost.CycleWaysText(r, false))
 	case hold.VersionRefused():
 		// #2880 review, round 4: its local resume state is marked refused,
 		// or removed, so the resume the default names refuses too.
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
-			"and other gates count it, until %s. A check refused its version, so no resume may complete it: delete what it "+
-			"stored (`%s`), and then `%s` removes the reservation; running the command that started the upload again "+
-			"stores a new version\n",
-			termsafe.Line(id), until, cost.DeleteUploadCommand(hold.Location(), id), cost.ReleaseCommand(id))
+			"and other gates count it, until %s. A check refused its version, so no resume may complete it. %s; running the "+
+			"command that started the upload again stores a new version\n", termsafe.Line(id), until, cost.DeleteWaysText(r, false))
 	case hold.StateRemoved():
 		// #2880 review, round 6: its failure's cleanup removed its resume
 		// state, so the resume the default names fails, and a PUT it sent
@@ -459,22 +463,18 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 		// release.
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s may have stored data that no record counts, so its budget "+
 			"reservation stays, and other gates count it, until %s. Its failure's cleanup removed its resume state, so no "+
-			"resume can finish it: `%s` lists what S3 still holds of it; delete that if it isn't wanted (`%s`), and once "+
-			"nothing is stored, `%s` removes the reservation. Running the same command again stores it afresh\n",
-			termsafe.Line(id), until, cost.CheckUploadCommand(hold.Location(), id), cost.DeleteUploadCommand(hold.Location(), id),
-			cost.ReleaseCommand(id))
+			"resume can finish it. %s. Running the same command again stores it afresh\n", termsafe.Line(id), until,
+			cost.DeleteWaysText(r, false))
 	case !hold.Resumable():
 		// #2880 review, round 3: its source is gone (a migration's
 		// extracted files, without --keep-temp), so no resume can finish it.
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
-			"and other gates count it, until %s. It can't be resumed, since its source is gone: delete what it stored "+
-			"(`%s`), and then `%s` removes the reservation; running the same command again stores it afresh\n",
-			termsafe.Line(id), until, cost.DeleteUploadCommand(hold.Location(), id), cost.ReleaseCommand(id))
+			"and other gates count it, until %s. It can't be resumed, since its source is gone. %s; running the same command "+
+			"again stores it afresh\n", termsafe.Line(id), until, cost.DeleteWaysText(r, false))
 	default:
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
-			"and other gates count it, until %s. Resuming the upload records it and replaces the reservation (`cargoship resume %s`); "+
-			"once its data is deleted instead, `%s` removes it\n",
-			termsafe.Line(id), until, termsafe.Line(shellArg(id)), cost.ReleaseCommand(id))
+			"and other gates count it, until %s. Resuming the upload records it and replaces the reservation (`cargoship resume %s`). "+
+			"%s\n", termsafe.Line(id), until, termsafe.Line(shellArg(id)), cost.DeleteWaysText(r, false))
 	}
 }
 

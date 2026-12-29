@@ -403,7 +403,7 @@ func TestReserveWindowBudgets_FailsClosedOnReservationsItCantRead(t *testing.T) 
 	for name, tc := range map[string]struct{ doc, want string }{
 		"unparseable":    {"{not json", "it can be deleted"},
 		"no format":      {`{"reservations": []}`, `it has no "format"`},
-		"a newer format": {`{"format": 2}`, "upgrade cargoship to read it"},
+		"a newer format": {`{"format": 2}`, "upgrade cargoship to read them"},
 		"an expiry before it": {`{"format": 1, "reservations": [{"id": "r", "holder": "h", "loads": [], "made": "2999-01-02T00:00:00Z", "expires": "2999-01-01T00:00:00Z"}]}`,
 			"reservation r can't be counted: it expires at 2999-01-01T00:00:00Z, not after it was made"},
 	} {

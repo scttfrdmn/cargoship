@@ -30,8 +30,9 @@ func TestBudgetHold_ARefusedRunsReservationNamesNoResume(t *testing.T) {
 	require.Len(t, rs, 1)
 	assert.True(t, rs[0].Refused && rs[0].NoResume, "written with its end")
 	text := leftReservationText(gateReservationOf(rs[0]))
-	assert.Contains(t, text, "a check refused its version, so no resume may complete it; once what it stored is deleted "+
-		"(`cargoship delete s3://b/p/uploads/up-1`), `cargoship budget release up-1` removes it")
+	assert.Contains(t, text, "a check refused its version, so no resume may complete it. To delete what it stored, first check")
+	assert.Contains(t, text, "delete that (`cargoship delete s3://b/p/uploads/up-1`), and once the dry run, run again, finds "+
+		"nothing stored, `cargoship budget release up-1` removes the reservation")
 	assert.NotContains(t, text, "cargoship resume")
 
 	// A resume of it, refused again before it writes anything, replaces it,

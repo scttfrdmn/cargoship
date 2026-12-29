@@ -127,15 +127,18 @@ func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 				assert.Contains(t, gated.Error(), "`cargoship resume upload-11` there")
 				return
 			}
-			assert.Contains(t, warn.String(), "A check refused its version, so no resume may complete it: delete what it "+
-				"stored (`cargoship delete s3://b/p/uploads/upload-11`), and then `cargoship budget release upload-11` "+
-				"removes the reservation")
+			assert.Contains(t, warn.String(), "A check refused its version, so no resume may complete it. To delete what "+
+				"it stored: `cargoship delete s3://b/p/uploads/upload-11 --dry-run` lists what S3 holds of it; delete that "+
+				"(`cargoship delete s3://b/p/uploads/upload-11`), and once the dry run, run again, finds nothing stored, "+
+				"`cargoship budget release upload-11` removes the reservation")
 			assert.NotContains(t, warn.String(), "cargoship resume")
 			data, err := os.ReadFile(filepath.Join(filepath.Dir(store), "budgets.reservations.json"))
 			require.NoError(t, err)
 			assert.Contains(t, string(data), `"refused": true`, "so another gate's refusal says so too")
-			assert.Contains(t, gated.Error(), "a check refused its version, so no resume may complete it; once what it "+
-				"stored is deleted (`cargoship delete s3://b/p/uploads/upload-11`), `cargoship budget release upload-11` removes it")
+			assert.Contains(t, gated.Error(), "a check refused its version, so no resume may complete it. To delete what it "+
+				"stored, first check that it is your stopped run's")
+			assert.Contains(t, gated.Error(), "delete that (`cargoship delete s3://b/p/uploads/upload-11`), and once the dry "+
+				"run, run again, finds nothing stored, `cargoship budget release upload-11` removes the reservation")
 			assert.NotContains(t, gated.Error(), "cargoship resume")
 		})
 	}

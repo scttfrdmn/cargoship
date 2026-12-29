@@ -94,7 +94,8 @@ func TestReserveUploads_ASeriesKeepsItsFailedCyclesCounted(t *testing.T) {
 		assert.Contains(t, err.Error(), "upload "+id+", a ghostship cycle that failed, was left at")
 	}
 	assert.Contains(t, err.Error(), "what it stored is still in S3, an upload of its own that no record counts and the writer can't delete")
-	assert.NotContains(t, err.Error(), "replaces the reservation")
+	assert.NotContains(t, err.Error(), "resuming it (", "a later cycle doesn't replace it")
+	assert.Contains(t, err.Error(), "`unfinished_uploads`", "its writer's heartbeat names it, once it can only be deleted (#2988)")
 }
 
 func TestReserveUploads_ASeriesExtendsAFailedCyclesReservationAsItWasRead(t *testing.T) {
@@ -246,31 +247,34 @@ func TestGateReservation_SaysHowEachLeftOneEnds(t *testing.T) {
 		"a migration with no source to resume from": {
 			edit: func(r *GateReservation) { r.NoResume, r.Location = true, "s3://b/p" },
 			says: []string{"its source is gone, so it can't be resumed",
-				"once what it stored is deleted (`cargoship delete s3://b/p/uploads/up-1`), `cargoship budget release up-1` removes it"},
+				"delete that (`cargoship delete s3://b/p/uploads/up-1`), and once the dry run, run again, finds nothing stored, " +
+					"`cargoship budget release up-1` removes the reservation"},
 			not: "cargoship resume",
 		},
 		"a refused run (#2880 review, round 4)": {
 			edit: func(r *GateReservation) { r.NoResume, r.Refused, r.Location = true, true, "s3://b/p" },
 			says: []string{"a check refused its version, so no resume may complete it",
-				"once what it stored is deleted (`cargoship delete s3://b/p/uploads/up-1`), `cargoship budget release up-1` removes it"},
+				"delete that (`cargoship delete s3://b/p/uploads/up-1`), and once the dry run, run again, finds nothing stored, " +
+					"`cargoship budget release up-1` removes the reservation"},
 			not: "cargoship resume",
 		},
 		"a fresh run whose cleanup removed its resume state (#2880 review, round 6)": {
 			edit: func(r *GateReservation) { r.NoResume, r.StateRemoved, r.Location = true, true, "s3://b/p" },
 			says: []string{"its cleanup removed its resume state, so no resume can finish it",
-				"`cargoship delete s3://b/p/uploads/up-1 --dry-run` lists what S3 still holds of it",
-				"once nothing is stored, `cargoship budget release up-1` removes the reservation"},
+				"`cargoship delete s3://b/p/uploads/up-1 --dry-run` lists what S3 holds of it",
+				"once the dry run, run again, finds nothing stored, `cargoship budget release up-1` removes the reservation"},
 			not: "cargoship resume",
 		},
 		"a failed cycle": {
 			edit: func(r *GateReservation) { r.Series = true },
-			says: []string{"a ghostship cycle that failed", "the writer's later cycles keep it counted"},
-			not:  "replaces",
+			says: []string{"a ghostship cycle that failed", "the writer's later cycles keep it counted",
+				"`cargoship resume up-1` there, with the agent stopped"}, // #2988
+			not: "resuming it (",
 		},
 		"a resumable run": {
 			edit: func(*GateReservation) {},
 			says: []string{"resuming it (`cargoship resume up-1` there) records it"},
-			not:  "budget reconcile",
+			not:  "--adopt --apply", // #2988: a dry run of it, for a completed upload's data, is a check before a delete
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

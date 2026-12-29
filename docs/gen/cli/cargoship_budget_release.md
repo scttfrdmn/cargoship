@@ -17,6 +17,16 @@ reservation counted. Once the data is deleted instead, or counted otherwise,
 this removes the reservation. It takes the upload's ID, or the reservation's
 own ID for one that names no upload.
 
+Any machine that shares the budget store can write a reservation, and delete
+removes a completed upload as readily as a stopped one. So before you delete
+what a reservation names, check that it is your stopped run's, as the refusal
+and budget status say: its run's warning named it, or its host and when it
+stopped are that run's; and an upload whose final manifest 'cargoship list'
+reads is complete, to be recorded, not deleted. Run delete with --dry-run
+first, and release once a second dry run finds nothing stored. A release while
+the data is still stored leaves it counted by no record, until its upload is
+resumed or budget reconcile --adopt records it.
+
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an
 upload.

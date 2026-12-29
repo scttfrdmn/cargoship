@@ -156,7 +156,7 @@ func TestEndBudgetHold_LeavesWhatNoRecordCounts(t *testing.T) {
 	assert.Equal(t, []string{"upload-7"}, heldUploads(t, store), "the reservation stays, named by its upload")
 	assert.Contains(t, warn.String(), "upload upload-7 stored data that no record counts, so its budget reservation stays")
 	assert.Contains(t, warn.String(), "`cargoship resume upload-7`")
-	assert.Contains(t, warn.String(), "`cargoship budget release upload-7` removes it")
+	assert.Contains(t, warn.String(), "`cargoship budget release upload-7` removes the reservation")
 
 	_, err = enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "b", "STANDARD", "us-east-1", load)
 	var be *cost.BudgetExceededError

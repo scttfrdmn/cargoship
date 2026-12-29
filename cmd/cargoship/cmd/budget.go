@@ -356,6 +356,16 @@ reservation counted. Once the data is deleted instead, or counted otherwise,
 this removes the reservation. It takes the upload's ID, or the reservation's
 own ID for one that names no upload.
 
+Any machine that shares the budget store can write a reservation, and delete
+removes a completed upload as readily as a stopped one. So before you delete
+what a reservation names, check that it is your stopped run's, as the refusal
+and budget status say: its run's warning named it, or its host and when it
+stopped are that run's; and an upload whose final manifest 'cargoship list'
+reads is complete, to be recorded, not deleted. Run delete with --dry-run
+first, and release once a second dry run finds nothing stored. A release while
+the data is still stored leaves it counted by no record, until its upload is
+resumed or budget reconcile --adopt records it.
+
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an
 upload.
@@ -785,15 +795,26 @@ func printGateReservations(held []cost.GateReservation) {
 		switch {
 		case r.Unreadable != "":
 			// #2880 review, round 7: by its own id, which removes it alone.
-			release = cost.ReleaseCommand(r.ID)
+			release, only := cost.ReleaseCommand(r.ID), "only it"
 			if r.ID == "" {
-				release = "cargoship budget release --unreadable"
+				release, only = "cargoship budget release --unreadable", "every other that can't be counted"
 			}
 			if r.UploadID == "" && r.ID == "" {
 				name = "a reservation with no id"
 			}
-			termsafe.Printf("    ⚠️  %s can't be counted, so every gate refuses until %s: %s; `%s` removes it\n",
-				name, until, termsafe.Line(r.Unreadable), release)
+			// #2988: whose it is, and what its release costs, which the
+			// refusal sends the user here to see first.
+			made, left := "", ""
+			if !r.Made.IsZero() {
+				made = " at " + r.Made.UTC().Format("2006-01-02 15:04 UTC")
+			}
+			if !r.Left.IsZero() {
+				left = ", which left it at " + r.Left.UTC().Format("2006-01-02 15:04 UTC") + ", holding data it stored"
+			}
+			termsafe.Printf("    ⚠️  %s can't be counted, so every gate refuses until %s: %s. It was made%s by a run%s%s. `%s` "+
+				"removes it, and %s; but if its run stored data, a record then counts none of that, so once it is released, "+
+				"resume its upload, or record what it stored (`%s`, a dry run, and then with --apply)\n", name, until,
+				termsafe.Line(r.Unreadable), made, host, left, release, only, cost.ReconcileDryRunCommand(r.Project, r.Location))
 		case r.Stopped:
 			// #2880 review, round 15: kept for the data its run stored, its
 			// run having stopped renewing it.
@@ -810,29 +831,29 @@ func printGateReservations(held []cost.GateReservation) {
 				"`%s` records it, and then `%s` removes the reservation\n", name, host,
 				r.Completed.UTC().Format("2006-01-02 15:04 UTC"), until, cost.ReconcileCommand(r.Project, r.Location), release)
 		case r.Series:
+			// #2988: its writer may resume it, and can't delete it.
 			termsafe.Printf("    ⚠️  %s: a ghostship cycle%s that failed at %s; what it stored is still in S3, an upload of its "+
-				"own that no record counts, and the writer's later cycles keep it counted, until %s at the earliest; once its "+
-				"data is deleted, `%s` removes it\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, release)
+				"own that no record counts, and the writer's later cycles keep it counted, until %s at the earliest. %s\n",
+				name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, cost.CycleWaysText(r, true))
 		case r.Refused:
 			// #2880 review, round 4: its resume state is marked refused, or gone.
+			// #2988: each delete after its checks, as a refusal gives it.
 			termsafe.Printf("    ⚠️  %s: refused%s at %s with data no record counts; held until %s. A check refused its "+
-				"version, so no resume may complete it: once what it stored is deleted (`%s`), `%s` removes it\n", name, host,
-				r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, cost.DeleteUploadCommand(r.Location, r.UploadID), release)
+				"version, so no resume may complete it. %s\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until,
+				cost.DeleteWaysText(r, true))
 		case r.StateRemoved:
 			// #2880 review, round 6: its failure's cleanup removed its resume state.
 			termsafe.Printf("    ⚠️  %s: failed%s at %s, and may have stored data no record counts; held until %s. Its cleanup "+
-				"removed its resume state, so no resume can finish it: `%s` lists what S3 still holds of it; delete that if it "+
-				"isn't wanted (`%s`), and once nothing is stored, `%s` removes it\n", name, host,
-				r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, cost.CheckUploadCommand(r.Location, r.UploadID),
-				cost.DeleteUploadCommand(r.Location, r.UploadID), release)
+				"removed its resume state, so no resume can finish it. %s\n", name, host,
+				r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, cost.DeleteWaysText(r, true))
 		case r.NoResume:
 			termsafe.Printf("    ⚠️  %s: stopped%s at %s with data no record counts; held until %s. Its source is gone, so it "+
-				"can't be resumed: once what it stored is deleted (`%s`), `%s` removes it\n", name, host,
-				r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, cost.DeleteUploadCommand(r.Location, r.UploadID), release)
+				"can't be resumed. %s\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until,
+				cost.DeleteWaysText(r, true))
 		default:
 			termsafe.Printf("    ⚠️  %s: stopped%s at %s with data no record counts; held until %s. Resuming it records it "+
-				"(`cargoship resume %s`); once its data is deleted, `%s` removes it\n",
-				name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, termsafe.Line(shellArg(r.UploadID)), release)
+				"(`cargoship resume %s`). %s\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until,
+				termsafe.Line(shellArg(r.UploadID)), cost.DeleteWaysText(r, true))
 		}
 	}
 }
