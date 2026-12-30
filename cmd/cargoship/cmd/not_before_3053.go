@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"slices"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
@@ -54,4 +57,31 @@ func lineTimeWarning(replaced string, at time.Time, err error) string {
 	return fmt.Sprintf("This full version records %s as the earliest time a read by date (--as-of) counts it from, "+
 		"a lower bound: a read counts it from the latest time of upload %s and the versions it continues while they "+
 		"are stored, and not all of them could be read (%v) (#3053)", at.UTC().Format(time.RFC3339), replaced, err)
+}
+
+// storedLineTime is the time a read by date counts upload id from, which a
+// full version of absPath in place of it records as not_before (#3053): read
+// through store, the store's own reads, as id and the versions it continues
+// are stored, which a prune may have stamped since a local copy, as
+// --prev-manifest's, was taken (the #3089 review, round 1). It is zero when
+// id isn't stored, as a read counts nothing from it then. When a version
+// further along the line can't be read, at is a lower bound, which it says
+// on w (lineTimeWarning). Any other failure to read id itself is the
+// upload's refusal.
+func storedLineTime(ctx context.Context, w io.Writer, store manifest.ChainFetcher, absPath, id string) (time.Time,
+	error) {
+	stored, err := store(ctx, id)
+	switch {
+	case err != nil && manifest.IsNotFound(err):
+		return time.Time{}, nil
+	case err != nil:
+		return time.Time{}, fmt.Errorf("refusing to upload a full version of %s in place of upload %s: the time a "+
+			"read counts that version from, which the full version records (#3053), can't be read: read its "+
+			"stored manifest: %w", absPath, id, err)
+	}
+	at, err := manifest.LineTime(ctx, stored, store)
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "⚠️  %s\n", termsafe.LineFor(w, lineTimeWarning(id, at, err)))
+	}
+	return at, nil
 }

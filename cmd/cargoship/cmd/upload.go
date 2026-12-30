@@ -1204,18 +1204,9 @@ Examples:
 					// read, and none when it isn't stored. Its line is read
 					// from the store too, not from the copies the chain read
 					// took.
-					switch stored, ferr := store(ctx, plan.prev.UploadID); {
-					case ferr != nil && manifest.IsNotFound(ferr):
-					case ferr != nil:
-						return fmt.Errorf("refusing to upload a full version of %s in place of upload %s: the version's "+
-							"stored manifest, for the time a read counts it from, which the full version records "+
-							"(#3053), can't be read: %w", absPath, plan.prev.UploadID, ferr)
-					default:
-						var lerr error
-						if notBefore, lerr = manifest.LineTime(ctx, stored, store); lerr != nil {
-							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", termsafe.LineFor(cmd.ErrOrStderr(),
-								lineTimeWarning(plan.prev.UploadID, notBefore, lerr)))
-						}
+					if notBefore, err = storedLineTime(ctx, cmd.ErrOrStderr(), store, absPath,
+						plan.prev.UploadID); err != nil {
+						return err
 					}
 				}
 				// #1562, #1652 review: its stored state is recorded before it's
