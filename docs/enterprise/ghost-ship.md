@@ -1464,14 +1464,21 @@ s3_config:
   that can't read its manifests checks its own prefix before a cycle starts a new
   dataset because its manifest cache has no entry for the watch path, as after its state
   volume, which holds the config baseline too, is replaced. When the config names no key,
-  `alias/aws/s3`, or no `encrypt_manifest`, and the prefix holds an encrypted manifest,
-  or a manifest S3 refuses the writer but reports under a KMS key, the cycle is refused
-  the same way, naming that version and the key S3 reports. Before, it stored the new
-  dataset under the config's weaker encryption, so an older signed config served again
-  to an agent with a fresh state volume weakened the dataset. A writer whose role may not
-  list its prefix can't see how its versions are stored, and isn't refused. Nor is one
-  whose versions have plaintext manifests under a key, when its role may not HEAD them,
-  as a policy minted before v0.51.0 may not.
+  `alias/aws/s3`, or no `encrypt_manifest`, and the newest version the prefix lists has
+  an encrypted manifest, or a plaintext one that a HEAD shows under a customer managed
+  key, the cycle is refused the same way, naming that version and the key S3 reports.
+  A newer version already stored under the config's encryption, as a `drop_encryption`
+  cycle stores one, is what the prefix holds now, so later cycles aren't refused. A
+  config that names no key stores its data under the bucket's default encryption: when
+  that is under a customer managed key, the cycle isn't refused for a manifest under a
+  key. A minted role may not read the bucket's default (`s3:GetEncryptionConfiguration`),
+  so such a cycle is refused; naming the key S3 reports in `s3_config.kms_key_id` ends that.
+  Before, the cycle stored the new dataset under the config's weaker encryption, so an
+  older signed config served again to an agent with a fresh state volume weakened the
+  dataset. A writer whose role may not list its prefix can't see how its versions are
+  stored, and isn't refused. A manifest whose HEAD S3 refuses the writer, as a policy
+  minted before v0.51.0 refuses it, is passed over for the next newest, and a cycle that
+  goes ahead says in its heartbeat warning how many it couldn't check.
   `ghostship validate-config` warns of `kms_key_id: alias/aws/s3` on its own, and fails on
   it with `encrypt_manifest: true`, which can't seal a manifest under that key.
 

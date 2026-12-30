@@ -19,13 +19,19 @@ import (
 )
 
 // prefix3001 is a writer's prefix as its role sees it: the keys it lists,
-// newest last, and what a HEAD of each answers.
+// newest last, unless sameTime stores them all in the same second, what a
+// HEAD of each answers, and the bucket's default encryption.
 type prefix3001 struct {
-	keys    []string
-	sse     map[string]string // key -> KMS key it is under; "" for SSE-S3
-	headErr map[string]error
-	listErr error
-	headed  []string
+	keys        []string
+	sameTime    bool
+	sse         map[string]string // key -> KMS key it is under; "" for SSE-S3
+	headErr     map[string]error
+	listErr     error
+	headed      []string
+	defaultKey  string // the bucket default's KMS key; "" for SSE-S3
+	defaultKMS  bool   // the bucket default is SSE-KMS, under defaultKey or, when that is "", the AWS managed key
+	defaultErr  error
+	defaultRead int
 }
 
 func (f *prefix3001) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input,
@@ -36,6 +42,9 @@ func (f *prefix3001) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input,
 	out := &s3.ListObjectsV2Output{}
 	base := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
 	for i, k := range f.keys {
+		if f.sameTime {
+			i = 0
+		}
 		if strings.HasPrefix(k, aws.ToString(in.Prefix)) {
 			out.Contents = append(out.Contents, types.Object{Key: aws.String(k),
 				LastModified: aws.Time(base.Add(time.Duration(i) * time.Minute))})
@@ -57,6 +66,23 @@ func (f *prefix3001) HeadObject(_ context.Context, in *s3.HeadObjectInput,
 	return &s3.HeadObjectOutput{ServerSideEncryption: types.ServerSideEncryptionAes256}, nil
 }
 
+func (f *prefix3001) GetBucketEncryption(context.Context, *s3.GetBucketEncryptionInput,
+	...func(*s3.Options)) (*s3.GetBucketEncryptionOutput, error) {
+	f.defaultRead++
+	if f.defaultErr != nil {
+		return nil, f.defaultErr
+	}
+	d := &types.ServerSideEncryptionByDefault{SSEAlgorithm: types.ServerSideEncryptionAes256}
+	if f.defaultKMS {
+		d = &types.ServerSideEncryptionByDefault{SSEAlgorithm: types.ServerSideEncryptionAwsKms}
+		if f.defaultKey != "" {
+			d.KMSMasterKeyID = aws.String(f.defaultKey)
+		}
+	}
+	return &s3.GetBucketEncryptionOutput{ServerSideEncryptionConfiguration: &types.ServerSideEncryptionConfiguration{
+		Rules: []types.ServerSideEncryptionRule{{ApplyServerSideEncryptionByDefault: d}}}}, nil
+}
+
 func upload3001(id, name string) string {
 	return manifest.UploadsPrefix("writers/w1") + id + "/" + name
 }
@@ -64,58 +90,116 @@ func upload3001(id, name string) string {
 var denied3001 = &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 
 // TestStrongerStored pins what a writer's prefix shows of a version stored
-// with stronger encryption than a cycle's (#3001).
+// with stronger encryption than a cycle's (#3001): the newest version listed
+// decides, past a manifest whose HEAD S3 refuses, and a config that names no
+// key is judged by the bucket's default encryption.
 func TestStrongerStored(t *testing.T) {
-	const customer = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
-	sealed, plain, older := upload3001("u2", manifest.EncryptedManifestFileNameGZ),
-		upload3001("u3", manifest.ManifestFileNameGZ), upload3001("u1", manifest.EncryptedManifestFileNameGZ)
+	const (
+		customer = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+		another  = "arn:aws:kms:us-east-1:111122223333:key/another"
+		managed  = "alias/aws/s3"
+	)
+	sealed, plain := upload3001("u2", manifest.EncryptedManifestFileNameGZ), upload3001("u3", manifest.ManifestFileNameGZ)
+	older, olderPlain := upload3001("u1", manifest.EncryptedManifestFileNameGZ), upload3001("u1", manifest.ManifestFileNameGZ)
 	chunk := upload3001("u2", "shard-0/chunk-0.tar.zst")
 	for _, tc := range []struct {
-		name    string
-		f       *prefix3001
-		refused []string
-		weakKey bool
-		want    *strongerVersion
-		wantErr string
+		name       string
+		f          *prefix3001
+		refused    []string
+		key        string
+		want       *strongerVersion
+		unheaded   int
+		wantErr    string
+		defaultErr string // what the version records of the bucket's default it couldn't read
 	}{
-		{name: "nothing stored", f: &prefix3001{}, weakKey: true},
-		{name: "the newest encrypted manifest, with its key",
-			f:    &prefix3001{keys: []string{older, chunk, sealed, plain}, sse: map[string]string{sealed: customer}},
+		{name: "nothing stored", f: &prefix3001{}},
+		{name: "the newest an encrypted manifest, with its key", key: customer,
+			f:    &prefix3001{keys: []string{older, chunk, sealed}, sse: map[string]string{sealed: customer}},
 			want: &strongerVersion{uploadID: "u2", location: "s3://b/" + sealed, sealed: true, kmsKey: customer}},
-		{name: "an encrypted manifest whose HEAD is refused",
+		{name: "an encrypted manifest whose HEAD is refused", key: managed,
 			f:    &prefix3001{keys: []string{sealed}, headErr: map[string]error{sealed: denied3001}},
 			want: &strongerVersion{uploadID: "u2", location: "s3://b/" + sealed, sealed: true}},
-		{name: "the listing refused", f: &prefix3001{listErr: denied3001}, weakKey: true},
-		{name: "the listing failed", f: &prefix3001{listErr: errors.New("throttled")}, weakKey: true,
+		{name: "an encrypted manifest, then a plaintext one, with a customer key", key: another,
+			f: &prefix3001{keys: []string{sealed, plain}, sse: map[string]string{plain: customer}}},
+		{name: "an encrypted manifest, then a plaintext one under the AWS managed key", key: managed,
+			f: &prefix3001{keys: []string{sealed, plain}, sse: map[string]string{plain: managed}}},
+		{name: "an encrypted manifest, then a plaintext one under SSE-S3", f: &prefix3001{keys: []string{sealed, plain}}},
+		{name: "an encrypted manifest, then a plaintext one under a key", key: managed,
+			f:    &prefix3001{keys: []string{sealed, plain}, sse: map[string]string{plain: customer}},
+			want: &strongerVersion{uploadID: "u3", location: "s3://b/" + plain, kmsKey: customer}},
+		{name: "an encrypted and a plaintext manifest stored in the same second", key: managed,
+			f:    &prefix3001{keys: []string{plain, sealed}, sameTime: true, sse: map[string]string{plain: managed}},
+			want: &strongerVersion{uploadID: "u2", location: "s3://b/" + sealed, sealed: true}},
+		{name: "the listing refused", f: &prefix3001{listErr: denied3001}},
+		{name: "the listing failed", f: &prefix3001{listErr: errors.New("throttled")},
 			wantErr: "list s3://b/writers/w1/uploads/: throttled"},
-		{name: "a refused plaintext manifest under a key", refused: []string{"u3"}, weakKey: true,
+		{name: "a refused plaintext manifest under a key", refused: []string{"u3"}, key: managed,
+			f:    &prefix3001{keys: []string{plain}, sse: map[string]string{plain: customer}},
+			want: &strongerVersion{uploadID: "u3", location: "s3://b/" + plain, kmsKey: customer, refused: true}},
+		{name: "a plaintext manifest read, under a key", key: managed,
 			f:    &prefix3001{keys: []string{plain}, sse: map[string]string{plain: customer}},
 			want: &strongerVersion{uploadID: "u3", location: "s3://b/" + plain, kmsKey: customer}},
-		{name: "a refused plaintext manifest, with a customer key", refused: []string{"u3"},
-			f: &prefix3001{keys: []string{plain}, sse: map[string]string{plain: customer}}},
-		{name: "a plaintext manifest read", weakKey: true,
-			f: &prefix3001{keys: []string{plain}, sse: map[string]string{plain: customer}}},
-		{name: "a refused plaintext manifest under the AWS managed key", refused: []string{"u3"}, weakKey: true,
-			f: &prefix3001{keys: []string{plain}, sse: map[string]string{plain: "alias/aws/s3"}}},
-		{name: "a refused plaintext manifest under SSE-S3", refused: []string{"u3"}, weakKey: true,
-			f: &prefix3001{keys: []string{plain}}},
-		{name: "a refused plaintext manifest whose HEAD is refused", refused: []string{"u3"}, weakKey: true,
-			f: &prefix3001{keys: []string{plain}, headErr: map[string]error{plain: denied3001}}},
-		{name: "a refused plaintext manifest deleted since", refused: []string{"u3"}, weakKey: true,
+		{name: "a plaintext manifest, with a customer key", refused: []string{"u3"}, key: customer,
+			f: &prefix3001{keys: []string{plain}, sse: map[string]string{plain: another}}},
+		{name: "a plaintext manifest under the AWS managed key", refused: []string{"u3"}, key: managed,
+			f: &prefix3001{keys: []string{plain}, sse: map[string]string{plain: managed}}},
+		{name: "a plaintext manifest under SSE-S3", refused: []string{"u3"}, f: &prefix3001{keys: []string{plain}}},
+		{name: "past a HEAD refused, to an older manifest under a key", refused: []string{"u1", "u3"}, key: managed,
+			f: &prefix3001{keys: []string{olderPlain, plain}, sse: map[string]string{olderPlain: customer},
+				headErr: map[string]error{plain: denied3001}},
+			want:     &strongerVersion{uploadID: "u1", location: "s3://b/" + olderPlain, kmsKey: customer, refused: true, unheaded: 1},
+			unheaded: 1},
+		{name: "past a HEAD refused, to an older encrypted manifest", key: managed,
+			f:        &prefix3001{keys: []string{older, plain}, headErr: map[string]error{plain: denied3001}},
+			want:     &strongerVersion{uploadID: "u1", location: "s3://b/" + older, sealed: true, unheaded: 1},
+			unheaded: 1},
+		{name: "past a HEAD refused, to an older manifest under SSE-S3", key: managed,
+			f: &prefix3001{keys: []string{olderPlain, plain}, headErr: map[string]error{plain: denied3001}}, unheaded: 1},
+		{name: "every HEAD refused", key: managed,
+			f: &prefix3001{keys: []string{olderPlain, plain}, headErr: map[string]error{olderPlain: denied3001,
+				plain: &smithy.GenericAPIError{Code: "Forbidden"}}}, unheaded: 2},
+		{name: "a plaintext manifest deleted since", refused: []string{"u3"}, key: managed,
 			f: &prefix3001{keys: []string{plain}, headErr: map[string]error{plain: &types.NotFound{}}}},
-		{name: "a refused plaintext manifest whose HEAD failed", refused: []string{"u3"}, weakKey: true,
+		{name: "a plaintext manifest whose HEAD failed", refused: []string{"u3"}, key: managed,
 			f:       &prefix3001{keys: []string{plain}, headErr: map[string]error{plain: errors.New("timeout")}},
 			wantErr: "HEAD s3://b/" + plain + ": timeout"},
+		{name: "no key, and a bucket default under the key", refused: []string{"u3"},
+			f: &prefix3001{keys: []string{plain}, sse: map[string]string{plain: customer}, defaultKMS: true, defaultKey: customer}},
+		{name: "no key, and a bucket default under another customer key", refused: []string{"u3"},
+			f: &prefix3001{keys: []string{plain}, sse: map[string]string{plain: customer}, defaultKMS: true,
+				defaultKey: "alias/backups"}},
+		{name: "no key, and a bucket default under SSE-S3", refused: []string{"u3"},
+			f: &prefix3001{keys: []string{plain}, sse: map[string]string{plain: customer}},
+			want: &strongerVersion{uploadID: "u3", location: "s3://b/" + plain, kmsKey: customer, refused: true,
+				bucketDefault: "SSE-S3"}},
+		{name: "no key, and a bucket default under the AWS managed key", refused: []string{"u3"},
+			f: &prefix3001{keys: []string{plain}, sse: map[string]string{plain: customer}, defaultKMS: true},
+			want: &strongerVersion{uploadID: "u3", location: "s3://b/" + plain, kmsKey: customer, refused: true,
+				bucketDefault: "SSE-KMS under the AWS managed key alias/aws/s3"}},
+		{name: "no key, and a bucket default the writer may not read", refused: []string{"u3"},
+			f:          &prefix3001{keys: []string{plain}, sse: map[string]string{plain: customer}, defaultErr: denied3001},
+			want:       &strongerVersion{uploadID: "u3", location: "s3://b/" + plain, kmsKey: customer, refused: true},
+			defaultErr: "read the default encryption of bucket b, which takes s3:GetEncryptionConfiguration"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := strongerStored(context.Background(), tc.f, "b", "writers/w1", tc.refused, tc.weakKey)
+			got, unheaded, err := strongerStored(context.Background(), tc.f, "b", "writers/w1", tc.refused, tc.key)
 			if tc.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
+			assert.Equal(t, tc.unheaded, unheaded)
+			if tc.defaultErr != "" {
+				require.NotNil(t, got)
+				require.Error(t, got.defaultErr)
+				assert.Contains(t, got.defaultErr.Error(), tc.defaultErr)
+				got.defaultErr = nil
+			}
 			assert.Equal(t, tc.want, got)
+			if tc.key != "" {
+				assert.Zero(t, tc.f.defaultRead, "a config with a key doesn't read the bucket's default")
+			}
 		})
 	}
 }
@@ -178,7 +262,8 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 			assert.True(t, errors.Is(err, ErrUsage), "a config problem: %v", err)
 			for _, s := range append(tc.says, "its manifest cache has no entry for this watch path",
 				"Its listing shows that upload u2 stored an encrypted manifest, s3://b/"+sealed,
-				"which S3 reports stored under KMS key "+customer, "publish the current one", "drop_encryption: true") {
+				"which S3 reports stored under KMS key "+customer+". That is the newest version its listing shows.",
+				"publish the current one", "drop_encryption: true") {
 				assert.Contains(t, err.Error(), s)
 			}
 			for _, s := range tc.notSays {
@@ -204,12 +289,82 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "S3 refused this writer the manifest of upload u3, s3://b/"+plain+
 			", and reports it stored under KMS key "+customer+", which is no AWS managed key")
+		assert.Contains(t, err.Error(), "That is the newest version its listing shows. This cycle would store its "+
+			"data under the bucket's default encryption, which S3 reports as SSE-S3. Set s3_config.kms_key_id")
 		assert.NotContains(t, err.Error(), "plaintext manifest", "the versions' manifests were plaintext")
+		assert.NotContains(t, err.Error(), "s3:GetEncryptionConfiguration", "the bucket's default was read")
 		p := params("", false)
 		p.dropEncryption = true
 		w, err := refuseNewDatasetDowngradeOn(ctx, f, p, prev)
 		require.NoError(t, err)
 		assert.Contains(t, w, "stored under the prefix with its manifest under KMS key "+customer)
+
+		f.defaultKMS, f.defaultKey = true, customer
+		w, err = refuseNewDatasetDowngradeOn(ctx, f, params("", false), prev)
+		require.NoError(t, err, "the cycle's data goes under the bucket's default, the same key")
+		assert.Empty(t, w)
+
+		f.defaultErr = denied3001
+		_, err = refuseNewDatasetDowngradeOn(ctx, f, params("", false), prev)
+		require.Error(t, err, "a writer that can't tell which key its data goes under doesn't guess")
+		assert.True(t, errors.Is(err, ErrUsage), "a config problem: %v", err)
+		for _, s := range []string{"This cycle would store its data under the bucket's default encryption, " +
+			"and this writer couldn't tell which key that is: it couldn't read the default encryption of bucket b, " +
+			"which takes s3:GetEncryptionConfiguration", "Set s3_config.kms_key_id in the signed config again " +
+			"(--kms-key-id in flag mode), with the customer managed key the versions stored before are under (S3 " +
+			"reports " + customer + "), to keep the encryption. When the bucket's default encryption is under a " +
+			"customer managed key, a writer whose role may read it (s3:GetEncryptionConfiguration on the bucket) " +
+			"isn't refused for this.", "drop_encryption: true"} {
+			assert.Contains(t, err.Error(), s)
+		}
+	})
+
+	t.Run("a plaintext manifest read, under a key", func(t *testing.T) {
+		plain := upload3001("u3", manifest.ManifestFileNameGZ)
+		f := &prefix3001{keys: []string{plain}, sse: map[string]string{plain: customer}}
+		_, err := refuseNewDatasetDowngradeOn(ctx, f, params("alias/aws/s3", false), newDataset)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "S3 reports the plaintext manifest of upload u3, s3://b/"+plain+
+			", stored under KMS key "+customer+", which is no AWS managed key. That is the newest version its listing shows.")
+		assert.NotContains(t, err.Error(), "bucket's default", "a config with a key")
+	})
+
+	t.Run("past manifests it may not HEAD", func(t *testing.T) {
+		older, plain := upload3001("u1", manifest.ManifestFileNameGZ), upload3001("u3", manifest.ManifestFileNameGZ)
+		f := &prefix3001{keys: []string{older, plain}, sse: map[string]string{older: customer},
+			headErr: map[string]error{plain: denied3001}}
+		_, err := refuseNewDatasetDowngradeOn(ctx, f, params("alias/aws/s3", false), newDataset)
+		require.Error(t, err, "the one it may HEAD shows the customer key")
+		assert.Contains(t, err.Error(), "upload u1, s3://b/"+older)
+		assert.Contains(t, err.Error(), "That is the newest version its listing shows whose manifest this writer may "+
+			"HEAD: S3 refused it the HEAD of 1 newer manifest, so it can't tell how that one is stored. This cycle would")
+
+		f.headErr[older] = denied3001
+		for _, drop := range []bool{false, true} {
+			p := params("alias/aws/s3", false)
+			p.dropEncryption = drop
+			w, err := refuseNewDatasetDowngradeOn(ctx, f, p, newDataset)
+			require.NoError(t, err, "it can't tell, and says so")
+			assert.Equal(t, "S3 refused this writer the HEAD of 2 of the manifests stored under its prefix, "+
+				"s3://b/writers/w1, the newest it looked at, so this cycle, which starts a new dataset, couldn't tell "+
+				"whether they are stored with stronger encryption than its config names, and went ahead (#3001, #3062). "+
+				"A role minted since v0.51.0 may HEAD them, and one minted before may not. One that a HEAD as a "+
+				"principal that may shows under a customer managed key, when this cycle's version isn't under one, is a "+
+				"version this cycle stored weaker encryption beside", w)
+			assert.NotContains(t, w, "iam-policy", "#1939's warning names no command")
+		}
+	})
+
+	t.Run("a newer version under the config's encryption", func(t *testing.T) {
+		plain := upload3001("u3", manifest.ManifestFileNameGZ)
+		for _, tc := range []struct {
+			key, under string
+		}{{"alias/aws/s3", "alias/aws/s3"}, {"", ""}, {customer, customer}} {
+			f := &prefix3001{keys: []string{sealed, plain}, sse: map[string]string{plain: tc.under}}
+			w, err := refuseNewDatasetDowngradeOn(ctx, f, params(tc.key, false), newDataset)
+			require.NoError(t, err, "a deliberate move, stored before, is what is stored now: %q", tc.key)
+			assert.Empty(t, w)
+		}
 	})
 
 	t.Run("a check that fails refuses the cycle, but for drop_encryption", func(t *testing.T) {
