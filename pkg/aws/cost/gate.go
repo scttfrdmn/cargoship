@@ -15,7 +15,6 @@ package cost
 // records', as before (#1702, P6).
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"strings"
@@ -528,7 +527,7 @@ func leftReservationText(r GateReservation) string {
 		// #3013: the dry run first, and what to check in it.
 		return fmt.Sprintf("upload %s was completed at %s by %s, but its cost record failed, so no record counts it, and it is held "+
 			"until %s: %s", termsafe.Line(r.UploadID), r.Completed.UTC().Format("2006-01-02 15:04 UTC"), who, until,
-			AdoptText(r.Project, r.Location, r.UploadID, ReleaseCommand(r.UploadID)))
+			AdoptText(r.Project, r.Location, r.UploadID, r.ReleaseCommand())) // #3018 review, round 5
 	case r.Series:
 		// #2988: its writer may resume it, and can't delete it.
 		return fmt.Sprintf("upload %s, a ghostship cycle that failed, was left at %s by %s, and is held until %s: what it stored is "+
@@ -559,8 +558,8 @@ func leftReservationText(r GateReservation) string {
 			termsafe.Line(shellarg.Quote(r.UploadID)), DeleteWaysText(r, true))
 	}
 	return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: "+
-		"resuming it (`cargoship resume %s` there) records it and replaces the reservation. %s",
-		termsafe.Line(r.UploadID), left, who, until, termsafe.Line(shellarg.Quote(r.UploadID)), DeleteWaysText(r, true))
+		"resuming it (`cargoship resume %s` there) %s. %s", termsafe.Line(r.UploadID), left, who, until,
+		termsafe.Line(shellarg.Quote(r.UploadID)), resumeSettles(r), DeleteWaysText(r, true)) // #3018 review, round 5
 }
 
 // StoppedReservationText is what a refusal, and `budget status`, say of r,
@@ -578,7 +577,7 @@ func StoppedReservationText(r GateReservation) string {
 	if r.Host != "" {
 		on = " on " + termsafe.Line(r.Host)
 	}
-	release := ReleaseCommand(cmp.Or(r.UploadID, r.ID))
+	release := r.ReleaseCommand() // #3018 review, round 5
 	stored := "stored data"
 	if r.Unconfirmed { // #3018
 		stored = "may have stored data"
@@ -607,6 +606,6 @@ func StoppedReservationText(r GateReservation) string {
 	if r.Host != "" {
 		there = " there"
 	}
-	return text + fmt.Sprintf("once that run is gone, resuming the upload (`cargoship resume %s`%s) records it and replaces "+
-		"the reservation. %s", termsafe.Line(shellarg.Quote(r.UploadID)), there, DeleteWaysText(r, true))
+	return text + fmt.Sprintf("once that run is gone, resuming the upload (`cargoship resume %s`%s) %s. %s",
+		termsafe.Line(shellarg.Quote(r.UploadID)), there, resumeSettles(r), DeleteWaysText(r, true)) // #3018 review, round 5
 }

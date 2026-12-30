@@ -11,7 +11,11 @@ quota's does too, so other uploads count it until its record does. A run that
 stopped after it stored data, with no record of it (it was interrupted, it
 failed, or its record did), leaves its reservation for 7 days, and a refusal
 that counts it names it, with the way on. Resuming the upload records it and
-replaces the reservation. A completed upload whose record failed is recorded
+replaces the reservation, when that records where the upload is stored, as
+every one since v0.57.0 does. One that records nowhere, as each v0.56.0 left,
+stays counted beside the resume's: once the resume has completed, and budget
+status shows it as the upload's only reservation, release it. A completed
+upload whose record failed is recorded
 by budget reconcile --adopt: first its dry run, which writes nothing, to check
 that it adopts that upload and nothing you don't expect, and then with
 --apply. A failed ghostship cycle's data stays in S3, and
@@ -67,7 +71,14 @@ it and says so, with its own ID. Giving that ID removes it all the same, and
 other gates then leave the upload out until its next renewal puts it back,
 within 5 minutes. One whose run stopped renewing it without leaving it, as a
 killed run does, is no longer held once it expires: it is kept 7 days for
-the data that run stored, and the upload's ID removes it.
+the data that run stored, and the upload's ID removes it. The upload's ID
+removes every other reservation of the upload that no run holds too,
+wherever each records the upload is stored, or if it records nowhere. When
+budget status gives a reservation's own ID as the way to release it, the
+upload has another reservation beside it: give that ID, which removes that
+one alone, and release each other one only once its own checks pass. A
+release by the upload's ID that removes reservations at different locations,
+or one with no location, names each one it removed.
 
 An ID that is a reservation's own names the reservations with that ID, and no
 upload's, whatever its ID. When one of them can't be counted, only those that

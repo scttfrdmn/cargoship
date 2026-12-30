@@ -440,9 +440,11 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 	// #2988: the ways on of its own upload, which this run names, so with
 	// no check that it is the run's: a delete's dry run first, and the
 	// release once a second says nothing is stored.
+	// #3018 review, round 5: by its own id where a release by the
+	// upload's would remove another reservation of it too.
 	r := cost.GateReservation{UploadID: id, ID: hold.ID(), Project: hold.Project(), Location: hold.Location(),
 		Refused: hold.VersionRefused(), StateRemoved: hold.StateRemoved(), NoResume: !hold.Resumable(),
-		Unconfirmed: hold.Unconfirmed()} // #3018
+		Unconfirmed: hold.Unconfirmed(), SharedUpload: hold.SharedUpload()} // #3018
 	switch {
 	case id == "":
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this run stored data that no record counts, so its budget reservation stays, "+
@@ -453,7 +455,7 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 		// #3013: the dry run first, and what to check in it.
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s is complete, but no record counts it, so its budget reservation "+
 			"stays, and other gates count it, until %s. %s\n", termsafe.Line(id), until,
-			cost.AdoptText(hold.Project(), hold.Location(), id, cost.ReleaseCommand(id)))
+			cost.AdoptText(hold.Project(), hold.Location(), id, r.ReleaseCommand()))
 	case hold.Series() != "":
 		// #2988: the writer's resume, or, with credentials that can, the delete.
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
@@ -498,6 +500,49 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 			"and other gates count it, until %s. Resuming the upload records it and replaces the reservation (`cargoship resume %s`). "+
 			"%s\n", termsafe.Line(id), until, termsafe.Line(shellArg(id)), cost.DeleteWaysText(r, false))
 	}
+}
+
+// warnReleasedApart warns on warn when a release by upload id's id removed
+// reservations of it at different locations, or one with none (#3018
+// review, round 5): round 4 keeps those side by side, and the ways on of
+// each check only where it records the upload is stored, and give its own
+// id, which removes it alone. It names each one removed, by id and
+// location, and how to see what is still stored of each, which no record
+// counts, and now no gate either. A release by a reservation's own id
+// removes only those with that id, and isn't warned of.
+func warnReleasedApart(warn io.Writer, id string, gone []cost.ReleasedReservation) {
+	if len(gone) < 2 || slices.ContainsFunc(gone, func(r cost.ReleasedReservation) bool { return r.ID == id }) {
+		return
+	}
+	at := map[string]bool{}
+	for _, r := range gone {
+		at[r.Location] = true
+	}
+	if len(at) < 2 && !at[""] {
+		return
+	}
+	names := make([]string, 0, len(gone))
+	var checks []string
+	for _, r := range gone {
+		where := "with no location"
+		if r.Location != "" {
+			where = "at " + termsafe.Line(r.Location)
+			if check := "`" + cost.CheckUploadCommand(r.Location, id) + "`"; !slices.Contains(checks, check) {
+				checks = append(checks, check)
+			}
+		}
+		names = append(names, "reservation "+termsafe.Line(r.ID)+" "+where)
+	}
+	see := "Run `cargoship delete` with --dry-run at the destination each run was given, as that run's command or its log names it"
+	if len(checks) > 0 {
+		see = strings.Join(checks, ", ") + " lists what is stored of it where a reservation recorded it; for one with no location, " +
+			"run the same at the destination its run was given, as that run's command or its log names it"
+	}
+	_, _ = fmt.Fprintf(warn, "⚠️  Released %d reservations of upload %s that don't record one location: %s. Each one's ways on "+
+		"(`cargoship budget status`) give its own id, which removes it alone, once the checks where it is stored pass; the "+
+		"upload's id removes them all. What any of them held that is still stored is now counted by no record and no gate. "+
+		"%s, and `cargoship budget release --help` says what to do with what it finds\n", len(gone), termsafe.Line(id),
+		strings.Join(names, ", "), see)
 }
 
 // nameBudgetHold names hold for uploadID, the upload the pipeline made,
