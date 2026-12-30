@@ -217,9 +217,10 @@ or its download would be refused.`,
 
 			var failed, stillPending int
 			for _, j := range pending {
+				id := termsafe.LineFor(termsafe.Stdout(), j.ID) // #3008: on its rows, as list shows it
 				cfg, err := loadAWSConfig(context.Background(), j.Region, j.Bucket)
 				if err != nil {
-					termsafe.Printf("  [%s] ⚠️  could not load AWS config: %v\n", j.ID, err)
+					termsafe.Printf("  [%s] ⚠️  could not load AWS config: %v\n", id, err)
 					failed++
 					continue
 				}
@@ -243,12 +244,12 @@ or its download would be refused.`,
 					// The job stays pending, for a check once the destination
 					// allows it, or one with the flag the refusal names. One
 					// whose refusal no flag lifts fails (failUnliftable).
-					termsafe.Printf("  [%s] ⚠️  %v%s\n", j.ID, err, failUnliftable(store, j, refused))
+					termsafe.Printf("  [%s] ⚠️  %v%s\n", id, err, failUnliftable(store, j, refused))
 					failed++
 					continue
 				}
 				if err != nil {
-					termsafe.Printf("  [%s] ⚠️  check failed: %v\n", j.ID, err)
+					termsafe.Printf("  [%s] ⚠️  check failed: %v\n", id, err)
 					failed++
 					continue
 				}
@@ -258,14 +259,14 @@ or its download would be refused.`,
 					j.Status = restore.JobStatusReady
 					j.ReadyAt = &now
 					if saveErr := store.Save(j); saveErr != nil {
-						termsafe.Printf("  [%s] ⚠️  could not save status: %v\n", j.ID, saveErr)
+						termsafe.Printf("  [%s] ⚠️  could not save status: %v\n", id, saveErr)
 						failed++
 					} else {
-						termsafe.Printf("  [%s] ✅ ready — run: cargoship restore jobs download %s\n", j.ID, shellArg(j.ID))
+						termsafe.Printf("  [%s] ✅ ready — run: cargoship restore jobs download %s\n", id, shellArg(j.ID))
 					}
 				} else {
 					inProg := len(report.InProgress) + len(report.Frozen)
-					termsafe.Printf("  [%s] ⏳ %d chunk(s) still pending (%s tier)\n", j.ID, inProg, j.Tier)
+					termsafe.Printf("  [%s] ⏳ %d chunk(s) still pending (%s tier)\n", id, inProg, j.Tier)
 					stillPending++
 				}
 			}
@@ -992,7 +993,8 @@ func requestAgain(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, j
 			return nil, &downloadRefusedError{job: j.ID, frozen: len(report.Frozen), refusal: refusal}
 		}
 		if unchecked != nil {
-			_, _ = fmt.Fprintf(w, "  [%s] ⚠️  couldn't check its download before requesting its retrieval again: %v\n", j.ID, unchecked)
+			_, _ = fmt.Fprintf(w, "  [%s] ⚠️  couldn't check its download before requesting its retrieval again: %v\n",
+				termsafe.LineFor(w, j.ID), unchecked)
 		}
 	}
 	if err := gr.RequestRestore(ctx, j.Bucket, report, tier); err != nil {

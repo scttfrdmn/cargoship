@@ -122,21 +122,34 @@ func TestPrinters_ANewlineInANameStaysInItsRow(t *testing.T) {
 		// #3006's rows and errors, of a job file whose name and directory
 		// hold the name: the list's row and the check's, and the error
 		// each command returns, which stderr shows: list's, check's,
-		// clean's, and check's and download's of the job by its ID.
+		// clean's, and check's and download's of the job by its ID. And
+		// check's row of a pending job it reads, whose ID holds the name:
+		// its AWS config can't be loaded, so nothing is asked of S3.
 		t.Setenv("XDG_DATA_HOME", filepath.Join(t.TempDir(), fakeRow2879))
-		_, err := restore.NewDefaultStore()
+		empty := filepath.Join(t.TempDir(), "aws-config")
+		require.NoError(t, os.WriteFile(empty, nil, 0o600))
+		t.Setenv("AWS_CONFIG_FILE", empty)
+		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", empty)
+		t.Setenv("AWS_PROFILE", "cargoship-test-no-such-profile")
+		t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1")
+		store, err := restore.NewDefaultStore()
 		require.NoError(t, err)
 		dir, err := restore.DefaultStoreDir()
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, fakeRow2879+".json"), []byte(`{"id": "torn`), 0o600))
+		require.NoError(t, store.Save(&restore.Job{ID: fakeRow2879 + "-pending", Status: restore.JobStatusPendingGlacier,
+			S3URL: "s3://b/p/uploads/u", OutputDir: t.TempDir(), Region: "us-east-1", Bucket: "b",
+			Tier: "Standard", RestoreDays: 7, CreatedAt: time.Now()}))
 		for _, tc := range []struct {
 			what string
 			cmd  *cobra.Command
 			args []string
-			rows int // of the name on stdout: the job's ID, and its path, which holds the name twice
+			// rows counts the name on stdout: the torn job's ID, and its
+			// path, which holds the name twice, and the pending job's ID.
+			rows int
 		}{
-			{"restore jobs list", newRestoreJobsListCmd(), nil, 3},
-			{"restore jobs check", newRestoreJobsCheckCmd(), nil, 3},
+			{"restore jobs list", newRestoreJobsListCmd(), nil, 4},
+			{"restore jobs check", newRestoreJobsCheckCmd(), nil, 4},
 			{"restore jobs check ID", newRestoreJobsCheckCmd(), []string{fakeRow2879}, 0},
 			{"restore jobs download ID", newRestoreJobsDownloadCmd(), []string{fakeRow2879}, 0},
 			{"restore jobs clean", newRestoreJobsCleanCmd(), nil, 0},
