@@ -28,6 +28,15 @@ import (
 // JSON say so, that neither says OK, and that each exits 1.
 func requireStatusUnjudged(t *testing.T, store, where string, args ...string) {
 	t.Helper()
+	stdout := requireStatusUnjudgedHeader(t, store, where, args...)
+	assert.Contains(t, stdout, "Status:            ⚠️  UNKNOWN: the budget gate's reservations can't be read", "%v", args)
+}
+
+// requireStatusUnjudgedHeader is requireStatusUnjudged, but for a project
+// with no limit of its own, which a global limit applies to (#3051
+// review): it has no Status line to say UNKNOWN. It returns the text.
+func requireStatusUnjudgedHeader(t *testing.T, store, where string, args ...string) string {
+	t.Helper()
 	cmd := append(append([]string{"budget", "status"}, args...), "--store", store)
 	stdout, stderr, err := runSplit(t, cmd...)
 	require.Error(t, err, "the budget can't be judged:\n%s", stdout)
@@ -37,7 +46,7 @@ func requireStatusUnjudged(t *testing.T, store, where string, args ...string) {
 	assert.Contains(t, stdout, "⚠️  RESERVATIONS UNREADABLE: the budget gate's reservations can't be read, so this budget can't be "+
 		"judged, and every upload a cost budget or volume quota applies to is refused until they can be: ", "%v", args)
 	assert.Contains(t, stdout, where, "%v: it names the file", args)
-	assert.Contains(t, stdout, "Status:            ⚠️  UNKNOWN: the budget gate's reservations can't be read", "%v", args)
+	text := stdout
 
 	stdout, stderr, err = runSplit(t, append(cmd, "--json")...)
 	require.Error(t, err, "the budget can't be judged:\n%s", stdout)
@@ -47,6 +56,7 @@ func requireStatusUnjudged(t *testing.T, store, where string, args ...string) {
 	why, _ := doc["reservations_unreadable"].(string)
 	assert.Contains(t, why, where, "%v --json: it names the file", args)
 	assert.NotContains(t, doc, "reservations")
+	return text
 }
 
 func TestBudgetStatus_UnreadableReservationsAreNotOK(t *testing.T) {

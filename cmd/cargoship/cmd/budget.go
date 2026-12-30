@@ -132,8 +132,12 @@ them: the cost budget, else the volume quota, else a section of their own.
 When the gate's reservations can't be read, the budget can't be judged, and
 every upload a cost budget or volume quota applies to is refused: the status
 says so first, each limit's status is UNKNOWN, --json gives why as
-reservations_unreadable, and the command exits 1. One reservation that can't
-be counted is listed, with why, and makes each status UNKNOWN too.
+reservations_unreadable, and the command exits 1. A status no limit applies
+to has nothing to judge: a project's, when neither its own limits nor the
+global ones apply to it, or with --global, when no global limit is set. It
+warns that they can't be read, --json still gives why, and it exits 0. One
+reservation that can't be counted is listed, with why, and makes each status
+UNKNOWN too.
 
 Shows:
 - Maximum cost budget and current spending
@@ -553,7 +557,7 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 	if err != nil {
 		return fmt.Errorf("failed to get project budget status: %w", err)
 	}
-	unread := gateReservations(status, manager, projectID, false) // #2880 review, #3025
+	unread := gateReservations(warn, status, manager, projectID, false) // #2880 review, #3025, #3051 review
 
 	if jsonOutput {
 		data, err := json.MarshalIndent(status, "", "  ")
@@ -583,7 +587,7 @@ func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID strin
 		termsafe.Println(windowStatusLine(status, projectMonthHint(projectID)))
 	}
 	termsafe.Println()
-	printReservationsUnreadable(status) // #3025
+	printReservationsUnreadable(status, unread) // #3025
 	unjudged := unjudgedBy(status)
 
 	// Cost budget section
@@ -756,7 +760,7 @@ func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, js
 	noteBudgetsFromMirror(warn, manager)
 
 	status := manager.GetGlobalTeamBudgetStatus()
-	unread := gateReservations(status, manager, "", true) // #2880 review, #3025
+	unread := gateReservations(warn, status, manager, "", true) // #2880 review, #3025, #3051 review
 	if jsonOutput {
 		data, err := json.MarshalIndent(status, "", "  ")
 		if err != nil {
@@ -772,7 +776,7 @@ func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, js
 		termsafe.Println(windowStatusLine(status, globalMonthHint))
 		termsafe.Println()
 	}
-	printReservationsUnreadable(status) // #3025
+	printReservationsUnreadable(status, unread) // #3025
 	unjudged := unjudgedBy(status)
 	termsafe.Println("=== Cost Budget ===")
 	if status.MaxBudget > 0 {
@@ -815,14 +819,30 @@ func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, js
 // one, counts (#2880 review). When they can't be read, none are listed:
 // it sets status's ReservationsUnreadable to why, and returns the command's
 // error, as the budget can't be judged (#3025). It warned, and the status
-// said OK, and exited 0, while every gate refused.
-func gateReservations(status *cost.BudgetStatus, manager *cost.Manager, projectID string, global bool) error {
+// said OK, and exited 0, while every gate refused. A status no limit
+// applies to has nothing to judge, and no upload is refused for it (#3051
+// review): a project's, when neither its own limits nor the global ones
+// apply to it, as the gate reads reservations only then; the global one,
+// when it has no limit. It warns on warn, and returns nil.
+func gateReservations(warn io.Writer, status *cost.BudgetStatus, manager *cost.Manager, projectID string, global bool) error {
 	held, err := manager.GateReservations(projectID, global)
 	status.Reservations = held
 	if err == nil {
 		return nil
 	}
 	status.ReservationsUnreadable = err.Error()
+	switch {
+	case global && status.MaxBudget <= 0 && status.MaxVolumeGB <= 0:
+		_, _ = fmt.Fprintf(warn, "⚠️  the budget gate's reservations can't be read, but no global cost budget or volume "+
+			"ceiling is set, so this status has none to judge; every upload a project's cost budget or volume quota "+
+			"applies to is refused until they can be read: %s\n", termsafe.Line(err.Error()))
+		return nil
+	case !global && !manager.WindowBudgetsApply(projectID) && !manager.VolumeQuotasApply(projectID):
+		_, _ = fmt.Fprintf(warn, "⚠️  the budget gate's reservations can't be read, but no cost budget or volume quota "+
+			"applies to project %s, neither its own nor a global one, so none of its uploads is refused for that; every "+
+			"upload one applies to is, until they can be read: %s\n", termsafe.Line(projectID), termsafe.Line(err.Error()))
+		return nil
+	}
 	return fmt.Errorf("budget status: the budget gate's reservations can't be read, so the budget can't be judged, and every "+
 		"upload a cost budget or volume quota applies to is refused until they can be: %w", err)
 }
@@ -830,9 +850,10 @@ func gateReservations(status *cost.BudgetStatus, manager *cost.Manager, projectI
 // printReservationsUnreadable prints, at the head of status's sections,
 // that the budget gate's reservations can't be read, and why (#3025): the
 // budget can't be judged, and every gate it applies to refuses. Nothing
-// when they can be read.
-func printReservationsUnreadable(status *cost.BudgetStatus) {
-	if status.ReservationsUnreadable == "" {
+// when they can be read, or when unread, gateReservations' answer, is nil,
+// as no limit of status applies (#3051 review).
+func printReservationsUnreadable(status *cost.BudgetStatus, unread error) {
+	if status.ReservationsUnreadable == "" || unread == nil {
 		return
 	}
 	termsafe.Printf("⚠️  RESERVATIONS UNREADABLE: the budget gate's reservations can't be read, so this budget can't be judged, "+

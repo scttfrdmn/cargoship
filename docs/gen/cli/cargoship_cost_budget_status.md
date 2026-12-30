@@ -25,8 +25,12 @@ them: the cost budget, else the volume quota, else a section of their own.
 When the gate's reservations can't be read, the budget can't be judged, and
 every upload a cost budget or volume quota applies to is refused: the status
 says so first, each limit's status is UNKNOWN, --json gives why as
-reservations_unreadable, and the command exits 1. One reservation that can't
-be counted is listed, with why, and makes each status UNKNOWN too.
+reservations_unreadable, and the command exits 1. A status no limit applies
+to has nothing to judge: a project's, when neither its own limits nor the
+global ones apply to it, or with --global, when no global limit is set. It
+warns that they can't be read, --json still gives why, and it exits 0. One
+reservation that can't be counted is listed, with why, and makes each status
+UNKNOWN too.
 
 Shows:
 - Maximum cost budget and current spending

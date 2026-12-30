@@ -763,7 +763,12 @@ upload is refused until one of them ends.
   gate's reservations can't be read`, `--json` gives why as
   `reservations_unreadable`, and the command exits 1. Every upload a cost
   budget or volume quota applies to is refused until the file can be read:
-  see the file that can't be read at all, above. One reservation that can't
+  see the file that can't be read at all, above. A status that no limit
+  applies to has nothing to judge, and no upload is refused for it: a
+  project's whose own budget has no limit, with no global limit, or
+  `--global`'s with no global limit. It only warns on stderr that the file
+  can't be read (`⚠️  the budget gate's reservations can't be read, but no
+  …`), `--json` still gives why, and it exits 0. One reservation that can't
   be counted makes the status `UNKNOWN` too, as every gate refuses while it
   is counted; it is listed, with why, and the command exits 0. Before, the
   status read `OK`, exited 0, and only stderr said the file couldn't be

@@ -48,6 +48,28 @@ func TestBudgetStatus_UnreadableReservationsAreNotOK_S3Store(t *testing.T) {
 	requireStatusUnjudged(t, store, "s3://"+e.bucket+"/"+key, "--global")
 }
 
+// TestBudgetStatus_UnreadableReservationsWithNoLimitWarnAndExit0_S3Store
+// is the #3051 review on an s3:// store: a status no limit applies to
+// warns, and exits 0.
+func TestBudgetStatus_UnreadableReservationsWithNoLimitWarnAndExit0_S3Store(t *testing.T) {
+	e := newUploadEmulator(t)
+	store, prefix := s3BudgetStore(t, e, "budgets-3051")
+	runBudgetStore(t, "set", "a", "--cost", "5", "--store", store)
+	runBudgetStore(t, "set", "b", "--cost", "0", "--volume", "0", "--store", store) // unlimited
+	key := prefix + "/accrual/v1/reservations.json"
+	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key),
+		Body: strings.NewReader("{not json")})
+	require.NoError(t, err)
+	where := "s3://" + e.bucket + "/" + key
+
+	requireStatusWarnsOnly(t, store, where, "b")
+	requireStatusWarnsOnly(t, store, where, "--global")
+	requireStatusUnjudged(t, store, where, "a")
+	runBudgetStore(t, "set", "--global", "--volume", "100", "--store", store)
+	requireStatusUnjudgedHeader(t, store, where, "b") // the global ceiling applies to b
+	requireStatusUnjudged(t, store, where, "--global")
+}
+
 // TestBudgetStatus_ListsTheReservationsUnderTheVolumeQuota_S3Store is
 // #3014 on an s3:// store: a project with a volume quota and no cost
 // budget lists its reservations under the quota, not the cost budget.
