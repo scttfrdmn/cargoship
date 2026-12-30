@@ -7,7 +7,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -39,6 +43,48 @@ func lockStateDir1965(t *testing.T, dir, tmp string) {
 	})
 }
 
+// afterStateSaved sends every chunk PUT on through next, but holds the
+// chunks after the first until the cycle saved its resume state in dir,
+// which it does once it stored its first chunk (#1244). #3098: the cycle
+// stores this source's chunks in little time, and halts its saver once
+// every chunk is in (haltSavers); a saver the runner hadn't run by then
+// never saved the state, so the cycle completed with no state for the test
+// to lock in. held is set once a chunk waited.
+type afterStateSaved struct {
+	t     *testing.T
+	dir   string
+	next  http.RoundTripper
+	mu    sync.Mutex
+	first string // the first chunk's path
+	held  atomic.Bool
+}
+
+func (h *afterStateSaved) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/chunk-") {
+		h.mu.Lock()
+		if h.first == "" {
+			h.first = r.URL.Path // and its parts', if it has any
+		}
+		later := r.URL.Path != h.first
+		h.mu.Unlock()
+		if later {
+			h.held.Store(true)
+			state := filepath.Join(h.dir, uploadIDIn(r.URL.Path)+resume.StateFileExtension)
+			assert.Eventually(h.t, func() bool {
+				_, err := os.Stat(state) // renamed into place whole
+				return err == nil
+			}, time.Minute, 5*time.Millisecond, "the cycle saves its state once it stored its first chunk")
+		}
+	}
+	return h.next.RoundTrip(r)
+}
+
+// stateSaved1965 reports whether upload id's state file is in dir.
+func stateSaved1965(dir, id string) bool {
+	_, err := os.Stat(filepath.Join(dir, id+resume.StateFileExtension))
+	return err == nil
+}
+
 // TestRunOneSync_ACompletedCycleWhoseStateCantBeRemovedNorMarkedNamesNoResume
 // pins #1965 review I1. A cycle that completed, but could neither delete its
 // state nor mark it completed (#1438), as when Windows AV holds the file or
@@ -65,8 +111,10 @@ func TestRunOneSync_ACompletedCycleWhoseStateCantBeRemovedNorMarkedNamesNoResume
 	// once it stored its first chunk: the directory is back by then.
 	restore := breakStateDir1848(t)
 	var id string
+	var stated bool
 	lock := func(r *http.Request) {
 		id = uploadIDIn(r.URL.Path)
+		stated = stateSaved1965(dir, id)
 		lockStateDir1965(t, dir, filepath.Join(dir, id+resume.StateTempExtension))
 	}
 	t.Cleanup(func() {
@@ -75,14 +123,17 @@ func TestRunOneSync_ACompletedCycleWhoseStateCantBeRemovedNorMarkedNamesNoResume
 			_ = resume.DeleteState(id)
 		}
 	})
-	rt := &onFirstChunk{hook: func(*http.Request) { restore() },
-		next: &onFinalManifest{next: http.DefaultTransport, hook: lock}}
+	// #3098: the lock comes after the state's save.
+	gate := &afterStateSaved{t: t, dir: dir, next: &onFinalManifest{next: http.DefaultTransport, hook: lock}}
+	rt := &onFirstChunk{hook: func(*http.Request) { restore() }, next: gate}
 	held := p
 	held.s3Client = s3.New(e.s3.Options(), func(o *s3.Options) { o.BaseEndpoint = aws.String(proxiedEndpoint(t, rt)) })
 	res, err := runOneSync(ctx, held)
 	require.NoError(t, err)
 	require.NotNil(t, res.Result)
 	require.Equal(t, res.Result.UploadID, id, "the cycle stored its final manifest")
+	require.True(t, gate.held.Load(), "a chunk after the first waited for the state's save")
+	require.True(t, stated, "the cycle saved its state before it stored its final manifest")
 	st, err := resume.LoadState(id)
 	require.NoError(t, err, "the state stays, readable")
 	require.False(t, st.IsComplete(), "neither deleted nor marked completed")
@@ -113,11 +164,12 @@ func TestRunOneSync_ASnapshotBesideAStateMarkedCompletedIsRemoved(t *testing.T) 
 	dir, err := resume.GetStateDir()
 	require.NoError(t, err)
 	var id string
-	var saved bool
+	var saved, stated bool
 	lock := func(r *http.Request) {
 		id = uploadIDIn(r.URL.Path)
 		snap, err := resume.LoadParentSnapshot(id)
 		saved = err == nil && snap != nil
+		stated = stateSaved1965(dir, id)
 		lockStateDir1965(t, dir, "")
 	}
 	t.Cleanup(func() {
@@ -126,15 +178,19 @@ func TestRunOneSync_ASnapshotBesideAStateMarkedCompletedIsRemoved(t *testing.T) 
 			_ = resume.DeleteState(id)
 		}
 	})
+	// #3098: the lock comes after the state's save.
+	gate := &afterStateSaved{t: t, dir: dir, next: &onFinalManifest{next: http.DefaultTransport, hook: lock}}
 	held := p
 	held.s3Client = s3.New(e.s3.Options(), func(o *s3.Options) {
-		o.BaseEndpoint = aws.String(proxiedEndpoint(t, &onFinalManifest{next: http.DefaultTransport, hook: lock}))
+		o.BaseEndpoint = aws.String(proxiedEndpoint(t, gate))
 	})
 	res, err := runOneSync(ctx, held)
 	require.NoError(t, err)
 	require.NotNil(t, res.Result)
 	require.Equal(t, res.Result.UploadID, id, "the cycle stored its final manifest")
 	require.True(t, saved, "the cycle saved the snapshot")
+	require.True(t, gate.held.Load(), "a chunk after the first waited for the state's save")
+	require.True(t, stated, "the cycle saved its state before it stored its final manifest")
 	st, err := resume.LoadState(id)
 	require.NoError(t, err, "the state couldn't be deleted")
 	require.True(t, st.IsComplete(), "and was marked completed")
