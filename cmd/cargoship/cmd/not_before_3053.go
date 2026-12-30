@@ -13,9 +13,10 @@ import (
 // replaced, the version a fleet cycle's full version replaces, from, which
 // the full version records as not_before when it is later than its own
 // (#3053): as EffectiveTimes counts it over listed, every manifest the cycle
-// listed, when it listed them; else as rec, the manifest cache entry of
-// replaced, records it; else replaced's own time, a lower bound, which note
-// says, for the heartbeat.
+// listed, when it listed them, and none when they don't hold it, as a read
+// reaches nothing past a version that isn't stored (the #3089 review, round
+// 1); else as rec, the manifest cache entry of replaced, records it; else
+// replaced's own time, a lower bound, which note says, for the heartbeat.
 func replacedTime(replaced *manifest.Manifest, listed []*manifest.Manifest,
 	rec manifestcache.Recorded) (at time.Time, note string) {
 	at = replaced.NewestCreatedAt()
@@ -27,11 +28,11 @@ func replacedTime(replaced *manifest.Manifest, listed []*manifest.Manifest,
 	}
 	switch {
 	case listed != nil:
-		m := replaced
-		if i := slices.IndexFunc(listed, func(l *manifest.Manifest) bool { return l.UploadID == replaced.UploadID }); i >= 0 {
-			m = listed[i]
+		i := slices.IndexFunc(listed, func(l *manifest.Manifest) bool { return l.UploadID == replaced.UploadID })
+		if i < 0 {
+			return time.Time{}, "" // not stored: the full version counts from its own time
 		}
-		return later(manifest.EffectiveTimes(listed)(m)), ""
+		return later(manifest.EffectiveTimes(listed)(listed[i])), ""
 	case !rec.EffectiveAt.IsZero():
 		return later(rec.EffectiveAt), ""
 	}

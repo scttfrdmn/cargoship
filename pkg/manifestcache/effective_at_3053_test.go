@@ -76,6 +76,15 @@ func TestSave_RecordsTheEffectiveTime(t *testing.T) {
 	assert.True(t, effective(t, s).IsZero(), "an entry written before v0.57.0 records none")
 	require.NoError(t, s.Save(k, dated("v3", "", "2027-01-02T00:00:00Z", ""), "0.57.0"))
 	assert.Equal(t, at("2027-01-02T00:00:00Z"), effective(t, s), "until the next full version")
+	// The #3089 review, round 1: a caller that listed the versions gives
+	// the time, in place of one Save can't extend from the entry before.
+	require.NoError(t, s.Save(k, dated("v5", "v4", "2027-01-03T00:00:00Z", ""), "0.57.0",
+		WithEffectiveAt(at("2099-01-01T00:00:00Z"))))
+	assert.Equal(t, at("2099-01-01T00:00:00Z"), effective(t, s), "built on a version the entry isn't: the time given")
+	require.NoError(t, s.Save(k, dated("v6", "v5", "2027-01-04T00:00:00Z", ""), "0.57.0",
+		WithEffectiveAt(at("2000-01-01T00:00:00Z"))))
+	assert.Equal(t, at("2027-01-04T00:00:00Z"), effective(t, s), "its own time, when later than the time given")
+	require.NoError(t, s.Save(k, dated("v3", "", "2027-01-02T00:00:00Z", ""), "0.57.0"))
 	data, err := os.ReadFile(s.EntryPath(k))
 	require.NoError(t, err)
 	var fields map[string]json.RawMessage

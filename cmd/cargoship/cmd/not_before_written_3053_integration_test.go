@@ -197,3 +197,80 @@ func TestUpload_AFullVersionRecordsTheTimeOfTheOneItReplaced(t *testing.T) {
 	require.Equal(t, v1, m2.ReplacesManifestID)
 	assert.Equal(t, "2099-01-01T00:00:00Z", m2.NotBefore.UTC().Format(time.RFC3339))
 }
+
+// TestUpload_AFullVersionRecordsTheStoredVersionsTime pins the #3089
+// review, round 1, finding 2: upload took the time from --prev-manifest's
+// file, which may be older than the version stored, as a prune stamps it.
+// It now reads the stored version's manifest and counts from that.
+func TestUpload_AFullVersionRecordsTheStoredVersionsTime(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	ctx := context.Background()
+	const prefix = "x"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3089 a\n"})
+	out, err := e.upload(t, src, prefix)
+	require.NoError(t, err, out)
+	v1 := e.newUploadID(t, prefix)
+	e.redate3053(t, prefix, v1, "2099-01-01T00:00:00Z")
+	e.rootUpload(t, prefix, v1)
+	given := e.prevManifestFile(t, prefix, v1) // the file, as it was before the stamp
+	stored, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
+	require.NoError(t, err)
+	stored.NotBefore = time.Date(2099, 3, 1, 0, 0, 0, 0, time.UTC) // as a prune stamps it since
+	require.NoError(t, stored.UploadToS3(ctx, e.s3, true))
+	again, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
+	require.NoError(t, err)
+	require.Equal(t, stored.NotBefore, again.NotBefore.UTC(), "the stored version records the stamp")
+	touchFile(t, src, "a.txt", "cargoship-test 3089 a, changed\n", time.Now().Add(-time.Hour))
+
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", given)
+	require.NoError(t, err, out)
+	v2 := e.newUploadID(t, prefix, v1)
+	m2 := e.requireStandalone2141(t, prefix, v2, v1)
+	assert.Equal(t, "2099-03-01T00:00:00Z", m2.NotBefore.UTC().Format(time.RFC3339), "the stored version's time")
+}
+
+// TestRunOneSync_AnEntryFromBeforeRecordsTheTimeTheCycleListed pins the
+// #3089 review, round 1, finding 3: a cache entry written before v0.57.0
+// records no effective_at, so the entry of each version after it recorded
+// none either, though a writer that reads its manifests listed them, and
+// knew it. Such a writer that later lost its read access then recorded only
+// a lower bound. The cycle that listed them now records it.
+func TestRunOneSync_AnEntryFromBeforeRecordsTheTimeTheCycleListed(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	store, err := manifestcache.NewStore(t.TempDir())
+	require.NoError(t, err)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3089 a\n"})
+	abs, err := filepath.Abs(src)
+	require.NoError(t, err)
+	p := syncRunParams{
+		s3Client: e.s3, bucket: e.bucket, prefix: "fleet/writers/w1", sourcePath: abs, region: testRegion,
+		writerID: "w1", storageClass: "STANDARD", shardCount: 2, shardStrategy: "round-robin",
+		manifestCache: store,
+	}
+	_, err = runOneSync(ctx, p)
+	require.NoError(t, err)
+	paths, err := filepath.Glob(filepath.Join(store.Dir(), "*.json"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	raw, err := os.ReadFile(paths[0])
+	require.NoError(t, err)
+	var entry map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &entry))
+	delete(entry, "effective_at") // as v0.56.0 wrote it
+	raw, err = json.Marshal(entry)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(paths[0], raw, 0o600))
+
+	touchFile(t, src, "a.txt", "cargoship-test 3089 a, v2\n", time.Now().Add(-time.Hour))
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	t.Log(res.DeltaSource)
+	vs := versions3053(t, e, p.prefix)
+	require.Len(t, vs, 2)
+	require.Equal(t, vs[0].UploadID, vs[1].PreviousManifestID, "v2 builds on v1")
+	_, rec, err := store.LoadRecorded(cacheKeyFor(p), 0)
+	require.NoError(t, err)
+	assert.Equal(t, vs[1].NewestCreatedAt().UTC().Format(time.RFC3339Nano), rec.EffectiveAt.Format(time.RFC3339Nano),
+		"v2's entry records the time the cycle listed")
+}

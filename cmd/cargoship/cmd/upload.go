@@ -1109,6 +1109,9 @@ Examples:
 				_, _ = manifest.HeldRooted(ctx, s3Client, bucket, prefix, prevLoaded)
 				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
 				fetch := guarded.fetcherFor(prevLoaded)
+				// The #3089 review, round 1: the store's own reads, which the
+				// chain read below serves --prev-manifest's copies ahead of.
+				store := fetch
 				// #2141, option (c): a version built on a chain with a version
 				// held rooted wouldn't restore that version's files, so this
 				// upload stores a full version instead, which continues the
@@ -1195,11 +1198,24 @@ Examples:
 					}
 					// #3053: and it records the time a read counts
 					// --prev-manifest's version from: a read counts it from
-					// there only while that version is stored.
-					var lerr error
-					if notBefore, lerr = manifest.LineTime(ctx, plan.prev, fetch); lerr != nil {
-						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", termsafe.LineFor(cmd.ErrOrStderr(),
-							lineTimeWarning(plan.prev.UploadID, notBefore, lerr)))
+					// there only while that version is stored. The #3089
+					// review, round 1: from the version as it is stored,
+					// which a prune may have stamped since the file was
+					// read, and none when it isn't stored. Its line is read
+					// from the store too, not from the copies the chain read
+					// took.
+					switch stored, ferr := store(ctx, plan.prev.UploadID); {
+					case ferr != nil && manifest.IsNotFound(ferr):
+					case ferr != nil:
+						return fmt.Errorf("refusing to upload a full version of %s in place of upload %s: the version's "+
+							"stored manifest, for the time a read counts it from, which the full version records "+
+							"(#3053), can't be read: %w", absPath, plan.prev.UploadID, ferr)
+					default:
+						var lerr error
+						if notBefore, lerr = manifest.LineTime(ctx, stored, store); lerr != nil {
+							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", termsafe.LineFor(cmd.ErrOrStderr(),
+								lineTimeWarning(plan.prev.UploadID, notBefore, lerr)))
+						}
 					}
 				}
 				// #1562, #1652 review: its stored state is recorded before it's

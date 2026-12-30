@@ -683,7 +683,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			res.Result.Errors = []error{err}
 			return res, err
 		}
-		cacheEffective(ctx, p, res, m, previousManifest, stamp, emptied, kms.reported())
+		cacheEffective(ctx, p, res, m, previousManifest, stamp, emptied, kms.reported(), listed)
 		res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		return res, nil
 	}
@@ -918,7 +918,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// not fail a cycle whose bytes are already safely in S3.
 	if p.manifestCache != nil {
 		if m := pipe.GetManifest(); m != nil {
-			cacheEffective(ctx, p, res, m, previousManifest, result.ManifestStamp, emptied, kms.reported())
+			cacheEffective(ctx, p, res, m, previousManifest, result.ManifestStamp, emptied, kms.reported(), listed)
 		} else {
 			res.CacheNote = "pipeline reported success but exposed no manifest to cache"
 		}
@@ -1306,8 +1306,12 @@ func scanDropWarning(e *manifest.DeletionCapError) string {
 // cycle judged emptied by a balance, or that the entry before recorded so
 // (cachedParentCheck.emptied); the entry records those the dataset as of m
 // still reads files from.
+//
+// #3053: listed, every manifest the cycle listed, when it listed them, gives
+// the time a read counts m from, which the entry records (Entry.EffectiveAt):
+// an entry before it may record none (the #3089 review, round 1).
 func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m, previous *manifest.Manifest,
-	stamp *manifest.ObjectStamp, emptied []string, kms bool) {
+	stamp *manifest.ObjectStamp, emptied []string, kms bool, listed []*manifest.Manifest) {
 	if p.manifestCache == nil {
 		return
 	}
@@ -1316,6 +1320,9 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 		effective = manifest.MergeView([]*manifest.Manifest{m, previous}) // #2728 review round 6
 	}
 	opts := []manifestcache.SaveOption{manifestcache.WithKMS(kms)} // #1952 review G3
+	if listed != nil {
+		opts = append(opts, manifestcache.WithEffectiveAt(manifest.EffectiveTimes(append(slices.Clone(listed), m))(m)))
+	}
 	if stamp != nil {
 		opts = append(opts, manifestcache.WithStamp(*stamp))
 		if previous != nil {

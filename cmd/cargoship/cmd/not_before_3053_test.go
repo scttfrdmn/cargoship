@@ -41,8 +41,11 @@ func TestReplacedTime(t *testing.T) {
 		{name: "listed", listed: []*manifest.Manifest{v1, &stored}, replaced: cached, want: "2026-03-12T00:00:00Z"},
 		{name: "listed, the line", listed: []*manifest.Manifest{v1, cached}, replaced: cached,
 			want: "2026-03-11T00:00:00Z"},
+		// The #3089 review, round 1, finding 1: a version the cycle listed
+		// doesn't hold isn't stored, so a read reaches nothing past it, and
+		// the full version counts from its own time: it records none.
 		{name: "listed, not the version", listed: []*manifest.Manifest{v1}, replaced: cached,
-			rec: manifestcache.Recorded{EffectiveAt: day("2099-01-01T00:00:00Z")}, want: "2026-03-11T00:00:00Z"},
+			rec: manifestcache.Recorded{EffectiveAt: day("2099-01-01T00:00:00Z")}, want: "0001-01-01T00:00:00Z"},
 		{name: "the entry", rec: manifestcache.Recorded{EffectiveAt: day("2026-03-11T00:00:00Z")}, replaced: cached,
 			want: "2026-03-11T00:00:00Z"},
 		{name: "the entry, earlier than its own", rec: manifestcache.Recorded{EffectiveAt: day("1999-01-01T00:00:00Z")},

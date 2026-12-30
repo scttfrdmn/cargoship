@@ -47,7 +47,7 @@ func TestViewsHoldTheEntriesTheRenameRuleCounts(t *testing.T) {
 		require.NoError(t, err)
 		p := cacheTestParams(t, store)
 		var res syncRunResult
-		cacheEffective(context.Background(), p, &res, v2, v1, nil, nil, false)
+		cacheEffective(context.Background(), p, &res, v2, v1, nil, nil, false, nil)
 		require.Empty(t, res.CacheNote)
 		cached, err := store.Load(cacheKeyFor(p), 0)
 		require.NoError(t, err)

@@ -196,11 +196,13 @@ type Entry struct {
 	// the time that full version records, with its not_before. A writer
 	// that can't read its manifests records it as not_before on the full
 	// version it stores in place of the entry's, which a read counts from
-	// the entry's version only while that is stored. Save extends it from
-	// the entry before. It is zero when that entry didn't record it, as one
-	// written before v0.57.0 doesn't, until the writer's next full version,
-	// which records the entry's version's own time, a lower bound. It is
-	// optional, as Chain is.
+	// the entry's version only while that is stored. A writer that listed
+	// its manifests records the time it counted over them
+	// (WithEffectiveAt); otherwise Save extends it from the entry before. It
+	// is zero when that entry didn't record it, as one written before
+	// v0.57.0 doesn't, until the writer next lists its manifests or stores a
+	// full version, which records the entry's version's own time, a lower
+	// bound, when it can't list them. It is optional, as Chain is.
 	EffectiveAt time.Time `json:"effective_at,omitzero"`
 }
 
@@ -251,6 +253,7 @@ type saveOptions struct {
 	emptied      []string
 	kms          bool
 	keepCachedAt bool
+	effectiveAt  time.Time
 }
 
 // WithStamp records stamp, the manifest object of the version Save saves as
@@ -263,6 +266,16 @@ func WithStamp(stamp manifest.ObjectStamp) SaveOption {
 // manifest of the version Save saves as written (#1861).
 func WithListed(listed time.Time) SaveOption {
 	return func(o *saveOptions) { o.listed = listed }
+}
+
+// WithEffectiveAt records at as the time a read by date counts the version
+// from (Entry.EffectiveAt, #3053), as the caller counted it over the
+// versions it listed: in place of the time Save extends from the entry
+// before, which records none when it was written before v0.57.0, or for
+// another version (the #3089 review, round 1). The version's own time
+// counts too. Zero gives Save's.
+func WithEffectiveAt(at time.Time) SaveOption {
+	return func(o *saveOptions) { o.effectiveAt = at }
 }
 
 // WithEmptied records ids as the entry's Emptied (#1861). Save keeps none of
@@ -398,7 +411,7 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 		Listed:           o.listed.UTC(),
 		KMS:              o.kms,
 		Pruned:           prunedOf(before, beforeErr, m),
-		EffectiveAt:      effectiveOf(before, beforeErr, m), // #3053
+		EffectiveAt:      effectiveOf(before, beforeErr, m, o.effectiveAt), // #3053
 	}
 	if beforeErr == nil {
 		e.Compacted = CompactedOf(chain, "", before.Compacted) // #2078
@@ -425,14 +438,19 @@ func prunedOf(before Entry, err error, m *manifest.Manifest) []string {
 }
 
 // effectiveOf is the EffectiveAt of the entry Save writes for m, given
-// before, the entry it replaces, and the error reading it (#3053): for a
-// full version, the time it records, with the not_before that records the
-// time of the version it replaced; for a version built on before's, or
-// before's saved again, the later of its own and before's, when before
-// records it; zero otherwise.
-func effectiveOf(before Entry, err error, m *manifest.Manifest) time.Time {
+// before, the entry it replaces, the error reading it, and given, the time
+// the caller counted (WithEffectiveAt) (#3053): given, or m's own time when
+// later, when the caller gives it; for a full version, the time it
+// records, with the not_before that records the time of the version it
+// replaced; for a version built on before's, or before's saved again, the
+// later of its own and before's, when before records it; zero otherwise.
+func effectiveOf(before Entry, err error, m *manifest.Manifest, given time.Time) time.Time {
 	at := m.NewestCreatedAt().UTC()
 	switch {
+	case given.After(at):
+		return given.UTC()
+	case !given.IsZero():
+		return at
 	case m.PreviousManifestID == "":
 		return at
 	case err != nil || before.EffectiveAt.IsZero() ||
