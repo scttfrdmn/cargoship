@@ -1886,8 +1886,11 @@ budget store the agent loads
   it to 7 days from then, so failed cycles add up until the budget refuses
   every cycle. Clear them as
   [What a failed cycle leaves](#what-a-failed-cycle-leaves) says.
-- **A cycle's cost record is bounded at 2 minutes** (since v0.56.0,
-  [#2956](https://github.com/scttfrdmn/cargoship/issues/2956)). One that
+- **A cycle's cost record is bounded at 2 minutes** on an `s3://` budget
+  store (since v0.56.0,
+  [#2956](https://github.com/scttfrdmn/cargoship/issues/2956)). On a local
+  or NFS store the record's reads and writes aren't cut short: a write that
+  may still land isn't given up on. One that
   gives up logs `cost tracking failed`, its `err` holding `(the budget store
   didn't answer within 2m0s, …)`, and the agent loads the store again before
   it next gates or records. A load that fails refuses the cycle, or, under
@@ -1896,17 +1899,24 @@ budget store the agent loads
   command that records what went unrecorded:
   [Troubleshooting](/reference/troubleshooting#fleet-mode) says how to check
   it first.
-- **A cycle's budget gate is bounded at 2 minutes, and a stop signal ends
-  it** (since v0.57.0, [#2987](https://github.com/scttfrdmn/cargoship/issues/2987)).
-  The gate reads the store again before the cycle stores anything. A store
-  that doesn't answer refuses the cycle, as a store that can't be read does
-  (`the budget store could not be re-read: … (the budget store didn't answer
-  the gate within 2m0s, …)`), and the next cycle loads it again. A SIGTERM
-  or SIGINT ends the gate's read of the store at once, and the agent stops
-  with nothing stored: a `--once` run exits `143` or `130`. The gate's read
-  and write of its reservation still wait up to 30 seconds each, as before,
-  which the signal doesn't cut short. Under `--ignore-budget` no gate reads
-  the store.
+- **A cycle's budget gate's read of the store is bounded at 2 minutes, and
+  a stop signal ends it** (since v0.57.0,
+  [#2987](https://github.com/scttfrdmn/cargoship/issues/2987)). The gate
+  reads the store again before the cycle stores anything. A store that
+  doesn't answer refuses the cycle, as a store that can't be read does
+  (`the budget store could not be re-read: the budget store didn't answer
+  within 2m0s, the bound of a cycle's budget gate; …`), and the next cycle
+  loads it again. A SIGTERM or SIGINT ends the read at once, and the agent
+  stops with nothing stored: a `--once` run exits `143` or `130`. That holds
+  for a local or NFS store too, whose reads take no deadline: the agent
+  gives up on the gate's read, and on its load of the store again at the
+  next cycle, when either doesn't return, and neither writes anything. Only
+  the read is bounded. The gate's live prices keep their own 30-second bound,
+  then the dated built-in table, so a slow Price List doesn't refuse a
+  cycle. Its read and write of its reservation wait up to 30 seconds each
+  on an `s3://` store, which the signal doesn't cut short, and on a local or
+  NFS store they aren't cut short at all. Under `--ignore-budget` no gate
+  reads the store.
 - **What a refused cycle looks like.** The cycle uploads nothing, and the
   source's `last_error` is the refusal (`project budget exceeded: project
   "<writer-id>"'s … window, …`). `fleet status` shows the writer `HEALTHY NO`

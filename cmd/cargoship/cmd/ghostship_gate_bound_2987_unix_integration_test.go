@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,33 +89,107 @@ func stalledGateRead(t *testing.T, storePrefix string, onHold func()) (held *ato
 	return held, release
 }
 
+// stalledLocalGateRead makes the local budget store's document at path a
+// FIFO, which serves body to the agent's first read of it, as it starts,
+// and holds each read of it from the next on, as a cycle's gate reads it
+// again, in its read, as a hung NFS mount does, whatever a context says: a
+// local store's reads take none (#3090 review, 1). onHold, when not nil, is
+// called as the first is held. Once release is called, each read held gets
+// nothing, and the store is a file of body again. It returns how many reads
+// it held.
+func stalledLocalGateRead(t *testing.T, path string, body []byte, onHold func()) (held *atomic.Int64, release func()) {
+	t.Helper()
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, syscall.Mkfifo(path, 0o600))
+	held = new(atomic.Int64)
+	done := make(chan struct{})
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		for reads := 0; ; reads++ {
+			w, err := os.OpenFile(path, os.O_WRONLY, 0) // blocks until a read opens it
+			if err != nil {
+				return
+			}
+			select {
+			case <-done: // release's own reader
+				_ = w.Close()
+				return
+			default:
+			}
+			if reads == 0 {
+				_, _ = w.Write(body)
+				_ = w.Close()
+				continue
+			}
+			held.Add(1)
+			if onHold != nil {
+				onHold()
+			}
+			<-done
+			_ = w.Close() // the reads held get nothing: EOF
+			return
+		}
+	}()
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			close(done)
+			// A reader of its own, so a write's open waiting for one returns.
+			r, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			require.NoError(t, err)
+			select {
+			case <-served:
+			case <-time.After(5 * time.Second):
+				t.Error("the FIFO's writer never ended")
+			}
+			_ = r.Close()
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.WriteFile(path, body, 0o600))
+		})
+	}
+	t.Cleanup(release)
+	return held, release
+}
+
 // TestGhostshipRun_ACyclesGateReadIsBounded pins #2987. A cycle's budget
-// gate reads the budget store again under a bound of its own, as a cycle's
-// record calls it (agentBudget.gate), which the agent's stop signal ends at
-// once: nothing is stored yet. A store that holds the read refuses the
-// cycle, as a gate that can't read the store does, and a SIGTERM, one,
-// stops the agent there: a --once run exits 143. No reservation is made,
-// and nothing is stored. Under --ignore-budget no gate reads the store: the
-// cycle stores its data, and the store's first read of the cycle is its
-// record's, which outlives the signal within its own bound (#2986), so the
-// cycle runs unrecorded, with a warning, and the agent ends within that
-// bound. That case passed before the fix too; it pins the issue's rule for
-// --ignore-budget.
+// gate reads the budget store again under a bound of its own
+// (agentBudget.readStore), which the agent's stop signal ends at once:
+// nothing is stored yet. A store that holds the read refuses the cycle, as
+// a gate that can't read the store does, and a SIGTERM, one, stops the
+// agent there: a --once run exits 143. No reservation is made, and nothing
+// is stored. The #3090 review, 1: a local store's read takes no context, so
+// ending the context of the agent's store left a hung NFS mount holding the
+// agent past the signal; the gate gives up on the read now, which is safe
+// for a read. Under --ignore-budget no gate reads the store: the cycle
+// stores its data, and the store's first read of the cycle is its record's,
+// which outlives the signal within its own bound (#2986), so the cycle runs
+// unrecorded, with a warning, and the agent ends within that bound. That
+// case passed before the fix too; it pins the issue's rule for
+// --ignore-budget, of an s3:// store, whose record's calls the bound ends.
 func TestGhostshipRun_ACyclesGateReadIsBounded(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		local  bool // a local store, whose read takes no context
 		signal bool
 		ignore bool // --ignore-budget
 		said   string
 	}{
-		{"one SIGTERM", true, false, "the agent is stopping"},
-		{"no signal, the gate's bound", false, false, "the bound of a cycle's budget gate"},
-		{"--ignore-budget, one SIGTERM", true, true, "the bound of a cycle's cost record"},
+		{"one SIGTERM", false, true, false, "the agent is stopping"},
+		{"no signal, the gate's bound", false, false, false, "the bound of a cycle's budget gate"},
+		{"--ignore-budget, one SIGTERM", false, true, true, "the bound of a cycle's cost record"},
+		{"a local store, one SIGTERM", true, true, false, "the agent is stopping"},
+		{"a local store, no signal, the gate's bound", true, false, false, "the bound of a cycle's budget gate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			storePrefix := fmt.Sprintf("budgets-2987-%d", time.Now().UnixNano())
-			t.Setenv("CARGOSHIP_BUDGET_STORE", "s3://"+e.bucket+"/"+storePrefix)
+			storePath := filepath.Join(t.TempDir(), "budgets.json")
+			if tc.local {
+				t.Setenv("CARGOSHIP_BUDGET_STORE", storePath)
+			} else {
+				t.Setenv("CARGOSHIP_BUDGET_STORE", "s3://"+e.bucket+"/"+storePrefix)
+			}
 			writer := fmt.Sprintf("w-2987-%d", time.Now().UnixNano()%100000)
 			runBudgetCmd(t, "set", writer, "--cost", "1000") // the gate reserves what it lets through
 			src := budgetSource(t)
@@ -140,7 +215,17 @@ func TestGhostshipRun_ACyclesGateReadIsBounded(t *testing.T) {
 			if tc.ignore {
 				args = append(args, "--ignore-budget")
 			}
-			held, release := stalledGateRead(t, storePrefix, onHold)
+			var (
+				held    *atomic.Int64
+				release func()
+			)
+			if tc.local {
+				body, err := os.ReadFile(storePath)
+				require.NoError(t, err)
+				held, release = stalledLocalGateRead(t, storePath, body, onHold)
+			} else {
+				held, release = stalledGateRead(t, storePrefix, onHold)
+			}
 			out, took, err := boundedRun(t, 30*time.Second, release, func() (string, error) {
 				var buf bytes.Buffer
 				c := NewGhostshipCmd()

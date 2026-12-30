@@ -581,17 +581,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			local := found.local
 			nothing, serr := settleCompleted(ctx, out, cmd.ErrOrStderr(), store, done, local, sourceDirs[0], completedHolds{
 				// #1934: as this run records an upload, when nothing did.
-				// #2992: bounded by costRecordBound, as the run's other
-				// records are, by a manager of the record's own, loaded under
-				// the bound: the gate's, loaded under the command's context,
-				// which nothing times out, is the next upload's, should the
-				// directory have changed since.
-				record: func(stored *manifest.Manifest) {
-					bounded, _, end := costRecordContexts(ctx)
-					defer end()
-					recordCompleted(bounded, cmd.ErrOrStderr(), nil, done, completedCost{projectID: projectID,
-						storageClass: storageClass, region: region, location: cost.UploadLocation(bucket, prefix)})(stored)
-				},
+				// #2992: bounded (recordCompletedBounded).
+				record: recordCompletedBounded(ctx, cmd.ErrOrStderr(), done, completedCost{projectID: projectID,
+					storageClass: storageClass, region: region, location: cost.UploadLocation(bucket, prefix)}),
 				unchanged: func(stored *manifest.Manifest) error {
 					return createCompletedKept(ctx, found, done, stored, resumeKey, storageClass,
 						cmd.Flags().Changed("storage-class"), projectID, cmd.Flags().Changed("project"), s3Client, bucket, prefix)

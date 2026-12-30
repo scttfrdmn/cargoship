@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // #2992: `create upload` recorded each directory's cost through the budget
@@ -155,35 +156,64 @@ func TestCreateUpload_ACostRecordIsBounded(t *testing.T) {
 	}
 }
 
-// TestCreateUpload_ARecordOfAnUploadFoundCompletedIsBounded pins #2992 for
-// the record `create upload --resume` makes of an upload it finds
-// completed, which nothing recorded (#1934): the run that stored it lost
-// the response to its final manifest's write. That record loaded a manager
-// of its own under the command's context, so a store that never answered
-// its save held the run as the others did. It fails within costRecordBound
-// now, loudly, and the run says there is nothing to upload.
-func TestCreateUpload_ARecordOfAnUploadFoundCompletedIsBounded(t *testing.T) {
-	e := newUploadEmulator(t)
-	storePrefix := useS3BudgetStore(t, e)
-	runBudgetCmd(t, "set", "p", "--volume", "1")
-	src := writeSourceTree(t, lostCostFiles)
-	prefix := fmt.Sprintf("create-found-2992-%d", time.Now().UnixNano())
-	id := e.loseUploadsManifestResponse(t, src, prefix, func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
-		return e.createUpload(t, src, "--prefix", prefix, "--project", "p")
-	})
-	shortRecordBound(t, 3*time.Second)
-	stall := stalledCreateRecord(t, storePrefix, true, false)
-	out, took, err := boundedRun(t, 20*time.Second, stall.release, func() (string, error) {
-		return e.createUpload(t, src, "--prefix", prefix, "--project", "p", "--resume", "--upload-id", id)
-	})
-	since := stall.sinceFirst(t)
-	t.Logf("the run took %v, %v since the store held the record's first write; it held %d writes:\n%s",
-		took, since, stall.held.Load(), out)
-	assert.Less(t, since, costRecordBound+stopSlack, "the record wasn't bounded: %s", out)
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "already completed", "the resume found the upload stored")
-	assert.Contains(t, out, "cost tracking failed", "the run says its record failed")
-	assert.Empty(t, ledgerEntriesOf(t, id), "no record counts the upload: %s", out)
+// TestResumes_ARecordOfAnUploadFoundCompletedIsBounded pins #2992 for the
+// record a resume makes of an upload it finds completed, which nothing
+// recorded (#1934): the run that stored it lost the response to its final
+// manifest's write. `create upload --resume` recorded it through the
+// gate's manager, and `upload --resume` through one it loaded, each under
+// the command's context, so a store that never answered its save held the
+// run as the others did. It fails within costRecordBound now, loudly, and
+// the run says there is nothing to upload.
+func TestResumes_ARecordOfAnUploadFoundCompletedIsBounded(t *testing.T) {
+	uploadFirst := func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
+		return e.upload(t, src, prefix, "--project", "p")
+	}
+	uploadResume := func(t *testing.T, e *uploadEmulator, src, prefix, _ string) (string, error) {
+		return e.upload(t, src, prefix, "--project", "p", "--resume")
+	}
+	for _, tc := range []struct {
+		name   string
+		first  func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error)
+		resume func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error)
+		// marked marks the upload's local state completed first, as a run
+		// that found the upload stored, and couldn't record it, leaves it.
+		marked bool
+	}{
+		{name: "create upload --resume",
+			first: func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
+				return e.createUpload(t, src, "--prefix", prefix, "--project", "p")
+			},
+			resume: func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error) {
+				return e.createUpload(t, src, "--prefix", prefix, "--project", "p", "--resume", "--upload-id", id)
+			}},
+		{name: "upload --resume", first: uploadFirst, resume: uploadResume},
+		{name: "upload --resume of a state marked completed", first: uploadFirst, resume: uploadResume, marked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			storePrefix := useS3BudgetStore(t, e)
+			runBudgetCmd(t, "set", "p", "--volume", "1")
+			src := writeSourceTree(t, lostCostFiles)
+			prefix := fmt.Sprintf("found-record-2992-%d", time.Now().UnixNano())
+			id := e.loseUploadsManifestResponse(t, src, prefix, tc.first)
+			if tc.marked {
+				require.NoError(t, resume.MarkCompleted(id))
+			}
+			shortRecordBound(t, 3*time.Second)
+			stall := stalledCreateRecord(t, storePrefix, true, false)
+			out, took, err := boundedRun(t, 20*time.Second, stall.release, func() (string, error) {
+				return tc.resume(t, e, src, prefix, id)
+			})
+			since := stall.sinceFirst(t)
+			t.Logf("the run took %v, %v since the store held the record's first write; it held %d writes:\n%s",
+				took, since, stall.held.Load(), out)
+			assert.Less(t, since, costRecordBound+stopSlack, "the record wasn't bounded: %s", out)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "already completed", "the resume found the upload stored")
+			assert.Contains(t, out, "cost tracking failed", "the run says its record failed")
+			assert.Empty(t, ledgerEntriesOf(t, id), "no record counts the upload: %s", out)
+		})
+	}
 }
 
 // TestCreateUpload_EachDirectorysRecordHasItsOwnBound pins how #2992 bounds
