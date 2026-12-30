@@ -242,6 +242,7 @@ Examples:
 			// and migrate exits 130 or 143. It caught neither, so a signal
 			// killed it mid-run and left the extraction directory behind.
 			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
+			budget.run = runCtx // #2991: the gate's hold's end, after a signal
 			result, err := migrator.Migrate(runCtx, req)
 			// #2710: the handler is held until what the migration stored is
 			// recorded, below (holdSignals), as upload's is. A migration
@@ -713,6 +714,10 @@ type migrateBudget struct {
 	location string
 	// hold is the gate's reservation, nil for none.
 	hold *cost.BudgetHold
+	// run is the migration's run context, from signalHandler: a stop signal
+	// that cancels it bounds hold's final writes (boundBudgetHolds, #2991).
+	// nil before the run.
+	run context.Context
 }
 
 // hook sets cfg's hooks to b's: BeforeUpload gates, UploadStarting names the
@@ -740,6 +745,7 @@ func (b *migrateBudget) beforeUpload(ctx context.Context, extractedBytes, object
 	b.end()
 	var err error
 	b.hold, err = enforceBudgetCaps(ctx, b.warn, b.mgr, b.projectID, b.storageClass, b.region, load)
+	boundBudgetHolds(b.run, b.hold) // #2991
 	return err
 }
 

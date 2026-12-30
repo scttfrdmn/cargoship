@@ -1990,10 +1990,15 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 	// the one holding its content; reading only the objects that non-duplicate
 	// entries name reported it MISSING, while restore wrote it intact.
 	byKey := make(map[string]bool)
-	for _, f := range dv.manifest.Files {
+	// #3009: the files of each object, in manifest order, so each object's
+	// files are found once. A direct upload's object is one file's, and
+	// each was found by a scan of every file, which is O(N²) in its files.
+	byObject := make(map[string][]int)
+	for i, f := range dv.manifest.Files {
 		if !f.IsDuplicate || f.S3Key != "" {
 			byKey[f.S3Key] = true
 		}
+		byObject[f.S3Key] = append(byObject[f.S3Key], i)
 	}
 	keys := make([]string, 0, len(byKey))
 	for k := range byKey {
@@ -2021,11 +2026,8 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 			// was present and restorable.
 			var dup *FileEntry
 			own := false
-			for i := range dv.manifest.Files {
+			for _, i := range byObject[key] {
 				f := &dv.manifest.Files[i]
-				if f.S3Key != key {
-					continue
-				}
 				if f.IsDuplicate {
 					if dup == nil {
 						dup = f
@@ -2064,9 +2066,9 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 		failed[key] = fail
 		// Each file the walk didn't reach takes the chunk's failure, once:
 		// marked seen so the closing sweep doesn't count it again (#1113).
-		for i := range dv.manifest.Files {
+		for _, i := range byObject[key] {
 			f := &dv.manifest.Files[i]
-			if f.S3Key != key || f.IsDuplicate || seen[entryKeyOf(f)] {
+			if f.IsDuplicate || seen[entryKeyOf(f)] {
 				continue
 			}
 			seen[entryKeyOf(f)] = true

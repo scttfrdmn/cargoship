@@ -282,7 +282,12 @@ the versions. A release before v0.44.0 stored a completed upload's manifest
 there, and a resume of it until v0.51.1 may have left objects under
 PREFIX/uploads/&lt;id&gt;/. Allow s3:GetObject on
 arn:aws:s3:::BUCKET//PREFIX/uploads/* and s3:ListBucket on the prefix
-/PREFIX/uploads/&lt;id&gt;/, and run delete again; no flag overrides it
+/PREFIX/uploads/&lt;id&gt;/, and run delete again, as a dry run first:
+'Will delete upload: &lt;id&gt;' means it read the upload's final manifest
+there, so the upload is complete, and a version built on it may be there
+too; don't delete it unless you mean to remove that completed upload. Only
+'Will delete interrupted upload:' or 'Will delete upload with no manifest:'
+is of one that didn't complete. No flag overrides the refusal
 (https://github.com/scttfrdmn/cargoship/issues/2988). Each line of the plan
 that says what the delete leaves unlisted, unlooked at, undeleted or open
 (Not listed:, Not looked at:, Not deleted:, Not aborted:) is marked ⚠️, as

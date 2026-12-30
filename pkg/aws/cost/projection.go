@@ -191,6 +191,10 @@ type GateReservation struct {
 	// failure's cleanup removed the upload's local resume state (#2880
 	// review, round 6).
 	StateRemoved bool `json:"state_removed,omitempty"`
+	// VolumeGB is what a volume quota counts it at, in GB (#2947): its
+	// upload's size, or, for one a gate before v0.57.0 made, which holds
+	// none, the bytes its loads were priced on.
+	VolumeGB float64 `json:"volume_gb,omitempty"`
 	// Unreadable says why it can't be counted at all, "" for one that can:
 	// while it is counted, every gate refuses (Manager.GateReservations).
 	Unreadable string `json:"unreadable,omitempty"`
@@ -211,7 +215,7 @@ func (r GateReservation) CountedUntil() time.Time { return latest(r.Expires, r.K
 func gateReservationOf(r budgetReservation) GateReservation {
 	return GateReservation{UploadID: r.UploadID, ID: r.ID, Project: r.Project, Host: r.Host, Made: r.Made, Left: r.Left,
 		Expires: r.Expires, Keep: r.Keep, Stopped: r.stopped, Series: r.Series != "", Completed: r.Completed, Location: r.Location,
-		NoResume: r.NoResume || r.StateRemoved, Refused: r.Refused, StateRemoved: r.StateRemoved}
+		NoResume: r.NoResume || r.StateRemoved, Refused: r.Refused, StateRemoved: r.StateRemoved, VolumeGB: r.volumeGB()}
 }
 
 // Total is the projected window total: Accrued, Existing, Reserved, New and

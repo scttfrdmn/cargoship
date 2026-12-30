@@ -16,7 +16,10 @@ ahead or to its minimum storage duration's end, whichever is later.
 
 The volume quota is cumulative: volume counts everything recorded for the
 project since its first upload, and never resets. So do the spending figures
-below the Window line, which are what each upload recorded.
+below the Window line, which are what each upload recorded. Since v0.57.0 the
+gate also counts the uploads in flight against the quota, beside the volume
+recorded, until their records count them: the volume section's Reserved line
+gives their volume.
 
 Shows:
 - Maximum cost budget and current spending

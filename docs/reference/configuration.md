@@ -264,7 +264,7 @@ AI file-type detection — see [Magika AI file detection](/guides/features/magik
 |-----|------|------|---------|-------|
 | `enabled` | **Yes** | bool | `false` | Opt-in; requires `pip install magika`. |
 | `binary_path` | **Yes** | string | — | Auto-discovered on `PATH` if empty. |
-| `batch_size` | **Yes** | int | `100` | Files per Magika run: the scanner's batches, of up to 1,000 files, are split into runs of this many. Below 1, the default. |
+| `batch_size` | **Yes** | int | `100` | Files per Magika run: the scanner's batches, of up to 1,000 files, are split into runs of this many. Below 1, the default, which `config --show` shows (before v0.57.0 it showed the value set, such as `0`). A whole number, unquoted: a fraction, a quoted number or a boolean stops every command with exit `2`; before v0.57.0, `1.5` was read as 1, `"100"` as 100 and `true` as 1 ([#3027](https://github.com/scttfrdmn/cargoship/issues/3027)). |
 | `timeout` | **Yes** | duration | `30s` | Per-batch timeout, above zero. Any other value stops every command with exit `2`. |
 | `enable_cache` | **Yes** | bool | `true` | Cache detection results. |
 | `use_mime_type` | **Yes** | bool | `false` | Also record the MIME type Magika reports (`magika_mime`), beside the content label. |
@@ -321,9 +321,15 @@ internal `cargoship-cost` tool's config, not a `~/.cargoship.yaml`.
 | `use_aws_pricing_api`, `currency`, `pricing_cache_duration` | No | | | Prices are live by default; `estimate --offline-pricing` uses the built-in table. |
 
 A value CargoShip can't use stops every command with exit `2`, naming the key,
-as a file that can't be parsed does. An unknown key inside a discount or an
-override is named on stderr, like any key CargoShip doesn't read. Credits are not
-discounts, and aren't modelled.
+as a file that can't be parsed does; `config --validate` reports it with exit `2`
+too. So does a key this table doesn't list, in `cost_control.pricing`, a discount,
+an override or `egress_waiver`, named with its line and the keys allowed in its
+place. Before v0.57.0 such a key was dropped, so a misspelled `storage_classes`
+made a discount apply to every class
+([#3022](https://github.com/scttfrdmn/cargoship/issues/3022)). The old discount
+keys and `use_aws_pricing_api`, `currency` and `pricing_cache_duration` aren't
+read, and are named on stderr, not refused. Credits are not discounts, and aren't
+modelled.
 
 ## Validation
 

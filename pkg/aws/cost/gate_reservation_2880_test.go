@@ -343,21 +343,25 @@ func TestReserveWindowBudgets_EachBudgetCountsTheReservationsInIt(t *testing.T) 
 	require.NoError(t, hq.Release())
 }
 
-// TestReserveWindowBudgets_NothingToReserve: with no cost budget, or with
-// only a volume quota, the gate checks and reserves nothing.
+// TestReserveWindowBudgets_NothingToReserve: with no cost budget or volume
+// quota, the gate checks and reserves nothing. With only a volume quota it
+// reserved nothing either before #2947; it now reserves the upload's
+// volume, which the quota counts.
 func TestReserveWindowBudgets_NothingToReserve(t *testing.T) {
 	store, _ := localTestStore(t)
 	m := testManager(t, store, &bytes.Buffer{})
 	h, err := m.ReserveWindowBudgets("p", "", bigLoad)
 	require.NoError(t, err)
 	assert.Nil(t, h)
-	require.NoError(t, m.SetProjectBudget("p", 0, 500, 0.8, 0.8))
-	h, err = m.ReserveWindowBudgets("p", "", bigLoad)
-	require.NoError(t, err)
-	assert.Nil(t, h)
 	path, err := store.file()
 	require.NoError(t, err)
 	assert.NoFileExists(t, reservationSibling(path), "nothing is written")
+	// #2947: a volume quota alone reserves, as a cost budget does.
+	require.NoError(t, m.SetProjectBudget("p", 0, 500, 0.8, 0.8))
+	h, err = m.ReserveWindowBudgets("p", "", bigLoad)
+	require.NoError(t, err)
+	require.NotNil(t, h, "a volume quota alone reserves the upload's volume")
+	require.NoError(t, h.Release())
 }
 
 // TestReservations_AnOlderCargoshipNeitherDropsNorChokesOnThem: the

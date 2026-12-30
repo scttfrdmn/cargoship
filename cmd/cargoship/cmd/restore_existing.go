@@ -22,7 +22,7 @@ type existingFileFlags struct {
 func (f *existingFileFlags) add(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.overwrite, "overwrite", false, "Replace files that already exist at the destination (by default the restore is refused)")
 	cmd.Flags().BoolVar(&f.skip, "skip-existing", false, "Keep files that already exist at the destination and restore the rest")
-	cmd.MarkFlagsMutuallyExclusive("overwrite", "skip-existing")
+	markExclusive(cmd, "overwrite", "skip-existing") // #3026: --overwrite=false is no use of it
 	cmd.Flags().BoolVar(&f.newestNameWins, "newest-name-wins", false,
 		"When names from different versions differ only in case, Unicode normalization or (on Windows) trailing dots and spaces, "+
 			"and the destination can't tell them apart, "+

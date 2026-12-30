@@ -25,16 +25,28 @@ import (
 
 // accrualObjects is the accrual ledger's part of s: the S3 objects under
 // accrual/, or the files beside a local store's that are its accrual
-// sibling's.
+// sibling's. The budget gate's reservations (reservationsKey) aren't the
+// ledger's, though an S3 store keeps them under accrual/ too: a gate
+// writes them whenever a cost budget or, since #2947, a volume quota
+// applies, whether or not the ledger can be read.
 func (s *budgetStore) accrualObjects(t *testing.T) map[string][]byte {
 	t.Helper()
 	out := map[string][]byte{}
 	for k, v := range s.snapshot(t) {
-		if strings.Contains(k, "accrual") {
+		if strings.Contains(k, "accrual") && k != s.reservationsKey() {
 			out[k] = v
 		}
 	}
 	return out
+}
+
+// reservationsKey is where s keeps the budget gate's reservations (#2880):
+// a local store's sibling, or the S3 object accrual/v1/reservations.json.
+func (s *budgetStore) reservationsKey() string {
+	if s.kind == "local" {
+		return "budgets.reservations.json"
+	}
+	return "accrual/v1/reservations.json"
 }
 
 // accrualKey is where s keeps the accrual document name: a local store's
@@ -606,6 +618,16 @@ func TestThisBuildLeavesALedgerItCantRead(t *testing.T) {
 				}
 				s.assertUnchanged(t, ledger, "this build's uploads")
 				require.Len(t, s.records(t), 2, "each upload recorded its record")
+				// #2947: v's volume quota, which refuses nothing for the
+				// ledger, reserved its upload beside it, and the record
+				// released the reservation.
+				reservations, ok := s.snapshot(t)[s.reservationsKey()]
+				require.True(t, ok, "v's gate reserved its upload")
+				var doc struct {
+					Reservations []json.RawMessage `json:"reservations"`
+				}
+				require.NoError(t, json.Unmarshal(reservations, &doc))
+				assert.Empty(t, doc.Reservations, "its record released it")
 
 				status := s.run(t, currentBin, "budget", "status", "p", "--json")
 				assert.Contains(t, status, tt.warn, "every command that loads the store warns")

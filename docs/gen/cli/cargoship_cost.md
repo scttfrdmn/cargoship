@@ -18,7 +18,7 @@ Examples:
   cargoship cost estimate --size 100GB --region us-west-2
 
   # Show budget status
-  cargoship cost budget
+  cargoship cost budget status
 
   # Get current pricing
   cargoship cost pricing --region us-west-2

@@ -1824,6 +1824,23 @@ unattended agents:
   on, and the estimates that size the upload still read by path; none of them
   decides what bytes are stored. See
   [A watch path that is a symbolic link](/enterprise/ghost-ship#a-watch-path-that-is-a-symbolic-link).
+- **A writer that shares a budget store can write it.** To cap writers from the control
+  machine, each writer's identity is granted `s3:PutObject` on the store's `accrual/*`
+  ([Budgets for a fleet](/enterprise/ghost-ship#budgets-for-a-fleet)). A writer that can
+  write the store can rewrite every budget and record in it, other writers' included.
+  Since v0.56.0 the same grant covers the budget gate's reservations,
+  `accrual/v1/reservations.json`, which every gated upload and `budget release` write
+  ([#2880](https://github.com/scttfrdmn/cargoship/issues/2880)). Any writer of the store
+  can plant one there:
+  - one that can't be counted, which refuses every gate on the store until
+    `cargoship budget release` removes it;
+  - a left one that names another upload, whose way on then points an operator at
+    deleting that upload. The checks the refusal and `budget status` give before any
+    delete stop that: the upload must be your stopped run's, and a dry run that reads
+    it as the delete would says `Will delete upload: <id>` of a completed one
+    ([#2988](https://github.com/scttfrdmn/cargoship/issues/2988)).
+
+  Weigh the cap against that, as against the store's budgets and records.
 - **Break-glass restore is separate.** Recovery uses a distinct role with bucket read +
   `kms:Decrypt`, never the write-only agent identity — so decryption capability isn't sitting
   on the backup boxes.

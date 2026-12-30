@@ -243,13 +243,31 @@ the version, and what to pass once you know it is genuine:
   CloudTrail data events
   ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
 - **Objects outside the versions' roots.** Prune refuses to delete an object a
-  manifest names in no upload root until `--allow-outside-objects`, and never
-  deletes another upload's objects: it lists them as `Not deleted`
+  manifest names in no upload root until `--allow-outside-objects`, and,
+  but with `--allow-nested-uploads` (below), never deletes another upload's
+  objects: it lists them as `Not deleted`
   ([#2662](https://github.com/scttfrdmn/cargoship/issues/2662)). A direct
   upload before v0.31.0 stored its files that way. Pass the flag once you have
   checked who wrote the manifests of the versions it removes, by CloudTrail data
   events against your own record of the uploads
   ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
+
+Since v0.56.0 prune also refuses, in a dry run too and with nothing changed,
+while an object it would delete is in, or beside, an upload root nested in
+the root of a version it removes (`uploads/<id>/…/uploads/<other>/`) that
+holds an object named like a manifest, a chunk under `shard-N/`, or a file
+under `files/`, as a direct upload stores before its first manifest
+([#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). Another upload
+or dataset may be stored there, and a version planted or rewritten with
+`s3:PutObject` alone can name its objects. The refusal names each root, the
+first 10, with the commands that check what it holds. `cargoship list` reads
+only a final manifest, so a root it can't read may still hold an upload that
+is running or was interrupted; `aws s3 ls --recursive` lists the objects there
+and when each was written, and `aws s3api list-multipart-uploads` the
+multipart uploads it doesn't show. If anything there is recent, wait and check
+again. Pass `--allow-nested-uploads` only once nothing there is wanted: it
+prunes as v0.55.0 did, and names each root
+([Upgrading](/start/upgrading#v0-56-0-delete-prune-balance-and-scuttle)).
 
 A prune that compacts also HEADs the data the compaction names, to store the
 compaction as that data is stored, so its role needs `s3:GetObject` on the
