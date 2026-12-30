@@ -63,6 +63,18 @@ type deleteStamp struct {
 // review, round 1, finding 3). A version that builds on uploadID is a
 // dependent, which the delete leaves unrestorable, and isn't stamped.
 func deleteStamps(ctx context.Context, finals []*manifest.Manifest, uploadID string) []deleteStamp {
+	return planStamps(ctx, finals, uploadID, nil)
+}
+
+// planStamps is deleteStamps for a delete that leaves the versions undated
+// names, by upload ID, without their stamps (--allow-undated-replacement):
+// each is still a stamp of the plan, but a version after it counts from it
+// as it is stored, without the stamp, so it may need its own (the #3076
+// review, round 3). A stamp's from is the time its version counts from once
+// the upload is gone, with the stamps stored before it, and none of the
+// undated.
+func planStamps(ctx context.Context, finals []*manifest.Manifest, uploadID string,
+	undated map[string]bool) []deleteStamp {
 	var target *manifest.Manifest
 	for _, m := range finals {
 		if m.UploadID == uploadID {
@@ -127,7 +139,9 @@ func deleteStamps(ctx context.Context, finals []*manifest.Manifest, uploadID str
 		after := manifest.EffectiveTimes(withNotBefore(kept, stamped))
 		if at, from := with(c.m), after(c.m); at.After(from) {
 			stamps = append(stamps, deleteStamp{m: c.m, at: at, from: from})
-			stamped[c.m.UploadID] = at
+			if !undated[c.m.UploadID] {
+				stamped[c.m.UploadID] = at
+			}
 		}
 	}
 	return stamps
@@ -171,19 +185,55 @@ type stampPlan struct {
 	undated []undatedStamp
 }
 
-// checkDeleteStamps returns the plan of stamps, of a delete of upload
+// checkDeleteStamps returns the plan of stamps of a delete of upload
 // uploadID under prefix in bucket, whose guard is g: which it can store
-// again (unsealedStamp, stampable) before it writes anything, in a dry run
-// too.
-func checkDeleteStamps(ctx context.Context, s3Client *s3.Client, bucket, prefix string, stamps []deleteStamp,
+// again (unsealedStamp, stampable), before it writes anything, in a dry run
+// too, and which it can't (undated). A version it can't store is planned
+// without its stamp, so the plan is made again until no version it needs
+// is one it hasn't checked (the #3076 review, round 3): a version after one
+// left undated may need a stamp the first plan didn't.
+func checkDeleteStamps(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string,
 	g *deleteGuard) stampPlan {
+	why := map[string]error{}
+	checked := map[string]bool{}
+	for {
+		stamps := planStamps(ctx, g.finals, uploadID, undatedSet(why))
+		again := false
+		for _, s := range stamps {
+			id := s.m.UploadID
+			if checked[id] {
+				continue
+			}
+			checked[id] = true
+			err := unsealedStamp(bucket, prefix, s, g.sources)
+			if err == nil {
+				_, err = stampable(ctx, "delete", s3Client, bucket, prefix, id, g.sources[id])
+			}
+			if err != nil {
+				why[id], again = err, true
+			}
+		}
+		if !again {
+			return splitPlan(stamps, why)
+		}
+	}
+}
+
+// undatedSet is the upload IDs of why, the versions left undated.
+func undatedSet(why map[string]error) map[string]bool {
+	set := make(map[string]bool, len(why))
+	for id := range why {
+		set[id] = true
+	}
+	return set
+}
+
+// splitPlan returns stamps as a plan: those why holds no reason for, which
+// are stored, and those it does, left undated.
+func splitPlan(stamps []deleteStamp, why map[string]error) stampPlan {
 	var plan stampPlan
 	for _, s := range stamps {
-		err := unsealedStamp(bucket, prefix, s, g.sources)
-		if err == nil {
-			_, err = stampable(ctx, "delete", s3Client, bucket, prefix, s.m.UploadID, g.sources[s.m.UploadID])
-		}
-		if err != nil {
+		if err, ok := why[s.m.UploadID]; ok {
 			plan.undated = append(plan.undated, undatedStamp{deleteStamp: s, why: err})
 			continue
 		}
@@ -230,7 +280,9 @@ func (p stampPlan) refusal(uploadID string, finals []*manifest.Manifest, allow b
 	}
 	var more []string
 	for _, u := range p.undated[1:] {
-		more = append(more, fmt.Sprintf("upload %s (%v)", u.m.UploadID, u.why))
+		more = append(more, fmt.Sprintf("version %d (upload %s), which counts from %s while upload %s is there, "+
+			"and with --%s from %s (%v)", u.m.VersionOrdinal, u.m.UploadID, u.at.UTC().Format(time.RFC3339), uploadID,
+			allowUndatedReplacementFlag, u.fromText(), u.why))
 	}
 	return fmt.Errorf("%w Nor can it store %s", err, termsafe.Line(strings.Join(more, "; ")))
 }
@@ -282,19 +334,23 @@ func unsealedStamp(bucket, prefix string, s deleteStamp, sources map[string]mani
 // the delete before anything is written, naming each (the #3076 review,
 // round 1, finding 1), as one it can't store does unless allow
 // (--allow-undated-replacement), which leaves the version without it, and
-// warns. A stamp stored before one that stops the delete stands: it records
-// the time the version counts from while uploadID is there.
+// warns. The versions after one left undated are then planned again
+// without its stamp (the #3076 review, round 3): one that needs a stamp now
+// is stored, its manifest checked against the re-check as each is, or left
+// undated with a warning, never skipped. A stamp stored before one that
+// stops the delete stands: it records the time the version counts from
+// while uploadID is there.
 func storeDeleteStamps(ctx context.Context, out, warn io.Writer, s3Client *s3.Client, bucket, prefix,
 	uploadID string, shown stampPlan, again *deleteGuard, allow bool) error {
 	was := map[string]time.Time{}
-	undated := map[string]bool{}
+	why := map[string]error{}
 	for _, s := range shown.store {
 		was[s.m.UploadID] = s.at
 	}
 	for _, u := range shown.undated {
-		was[u.m.UploadID], undated[u.m.UploadID] = u.at, true
+		was[u.m.UploadID], why[u.m.UploadID] = u.at, u.why
 	}
-	now := deleteStamps(ctx, again.finals, uploadID)
+	now := planStamps(ctx, again.finals, uploadID, undatedSet(why))
 	var unshown []string
 	for _, s := range now {
 		at, ok := was[s.m.UploadID]
@@ -315,33 +371,42 @@ func storeDeleteStamps(ctx context.Context, out, warn io.Writer, s3Client *s3.Cl
 			"them", termsafe.Line(uploadID), termsafe.Line(strings.Join(unshown, "; ")), runAgain("delete"))
 	}
 	var done []string
-	for _, s := range now {
-		id := s.m.UploadID
-		if undated[id] {
-			continue // warned of before the prompt
-		}
-		err := unsealedStamp(bucket, prefix, s, again.sources)
-		stamped := false
-		if err == nil {
-			stamped, err = stampVersion(ctx, "delete", warn, s3Client, bucket, prefix, id, s.at, again.sources)
-		}
-		if err != nil {
-			if allow {
+	stored := map[string]bool{}
+	for {
+		replan := false
+		for _, s := range now {
+			id := s.m.UploadID
+			if stored[id] || why[id] != nil {
+				continue // stored, or left undated: warned of before the prompt, or below
+			}
+			err := unsealedStamp(bucket, prefix, s, again.sources)
+			stamped := false
+			if err == nil {
+				stamped, err = stampVersion(ctx, "delete", warn, s3Client, bucket, prefix, id, s.at, again.sources)
+			}
+			if err != nil {
+				if !allow {
+					return deleteStampRefusal(uploadID, s, again.finals, done, err)
+				}
 				warnUndated(warn, uploadID, undatedStamp{deleteStamp: s, why: err})
+				why[id], replan = err, true
+				break
+			}
+			stored[id] = true
+			done = append(done, id)
+			if !stamped {
+				_, _ = fmt.Fprintf(out, "✅ Upload %s records the time --as-of counts it from already (another "+
+					"command stored it meanwhile).\n", termsafe.LineFor(out, id))
 				continue
 			}
-			return deleteStampRefusal(uploadID, s, again.finals, done, err)
+			_, _ = fmt.Fprintf(out, "✅ Stored upload %s again, recording that --as-of counts it from %s.\n",
+				termsafe.LineFor(out, id), s.at.UTC().Format(time.RFC3339))
 		}
-		done = append(done, id)
-		if !stamped {
-			_, _ = fmt.Fprintf(out, "✅ Upload %s records the time --as-of counts it from already (another command "+
-				"stored it meanwhile).\n", termsafe.LineFor(out, id))
-			continue
+		if !replan {
+			return nil
 		}
-		_, _ = fmt.Fprintf(out, "✅ Stored upload %s again, recording that --as-of counts it from %s.\n",
-			termsafe.LineFor(out, id), s.at.UTC().Format(time.RFC3339))
+		now = planStamps(ctx, again.finals, uploadID, undatedSet(why))
 	}
-	return nil
 }
 
 // deleteStampRefusal is the error of a delete of upload uploadID that can't

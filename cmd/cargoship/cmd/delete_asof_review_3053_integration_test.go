@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,10 +46,10 @@ func deleteSplit3053(t *testing.T, args ...string) (stdout, stderr string, err e
 }
 
 // datedChain3053 syncs len(days) versions under prefix, with args on each,
-// --force on version force (from 1), and dates each as days says, storing
+// --force on the versions force numbers (from 1), and dates each as days says, storing
 // its manifest again, sealed with key when key isn't "". It returns
 // the versions' upload IDs, oldest first.
-func (e *uploadEmulator) datedChain3053(t *testing.T, prefix, key string, force int, days []string,
+func (e *uploadEmulator) datedChain3053(t *testing.T, prefix, key string, force []int, days []string,
 	args ...string) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -61,7 +62,7 @@ func (e *uploadEmulator) datedChain3053(t *testing.T, prefix, key string, force 
 			require.NoError(t, os.Chtimes(p, mt, mt))
 		}
 		a := slices.Clone(args)
-		if i+1 == force {
+		if slices.Contains(force, i+1) {
 			a = append(a, "--force")
 		}
 		require.NoError(t, e.sync(t, src, prefix, a...))
@@ -178,7 +179,7 @@ func TestDelete_LeavesAReplacementUndatedOnlyWithTheFlag(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "delete-3053-sealed"
 	key := e.newKey(t)
-	ids := e.datedChain3053(t, prefix, key, 4, []string{"2026-03-08T12:00:00Z", "2026-03-09T12:00:00Z",
+	ids := e.datedChain3053(t, prefix, key, []int{4}, []string{"2026-03-08T12:00:00Z", "2026-03-09T12:00:00Z",
 		"2026-03-11T00:30:00Z", "2000-01-01T00:00:00Z", "2000-01-02T00:00:00Z"}, "--kms-key-id", key, "--encrypt-manifest")
 	v3, v4 := ids[2], ids[3]
 	url := e.deleteURL3053(prefix, v3)
@@ -228,7 +229,7 @@ func TestDelete_LeavesAReplacementUndatedOnlyWithTheFlag(t *testing.T) {
 func TestDelete_StampsAFullVersionThatReplacedADependent(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "delete-3053-dependent"
-	ids := e.datedChain3053(t, prefix, "", 5, []string{"2026-03-08T12:00:00Z", "2026-03-09T12:00:00Z",
+	ids := e.datedChain3053(t, prefix, "", []int{5}, []string{"2026-03-08T12:00:00Z", "2026-03-09T12:00:00Z",
 		"2026-03-11T00:30:00Z", "2000-01-01T00:00:00Z", "2000-01-02T00:00:00Z", "2000-01-03T00:00:00Z"})
 	v3, v3i, v4, v5 := ids[2], ids[3], ids[4], ids[5]
 	require.Equal(t, v3, e.manifestOf(t, prefix, v3i).PreviousManifestID, "v3i builds on v3")
@@ -252,4 +253,145 @@ func TestDelete_StampsAFullVersionThatReplacedADependent(t *testing.T) {
 	assert.NotEqual(t, v4, got, "v4 holds v3's change of 2026-03-11")
 	assert.NotEqual(t, v5, got, "and so does v5, built on it")
 	assert.Equal(t, v5, e.asOf3005(t, prefix, dataset, "2026-03-11"))
+}
+
+// days3053 are the dates of #3053's chain of two full versions in a row:
+// v1 to v3 of March 2026, then v4, a full version that replaced v3, and v5,
+// one that replaced v4, both from a writer whose clock read 2000.
+var days3053 = []string{"2026-03-08T12:00:00Z", "2026-03-09T12:00:00Z", "2026-03-11T00:30:00Z",
+	"2000-01-01T00:00:00Z", "2000-01-02T00:00:00Z"}
+
+// twoFull3053 syncs days3053's chain under prefix, with args on each, and
+// checks its shape: v4 replaced v3, and v5 replaced v4.
+func (e *uploadEmulator) twoFull3053(t *testing.T, prefix, key string, args ...string) []string {
+	t.Helper()
+	ids := e.datedChain3053(t, prefix, key, []int{4, 5}, days3053, args...)
+	kms := e.kms
+	if key == "" {
+		kms = nil
+	}
+	for i, replaced := range map[int]string{3: ids[2], 4: ids[3]} {
+		m, _, err := manifest.DownloadFromS3WithOptions(context.Background(), e.s3, kms, e.bucket, prefix, ids[i],
+			manifest.DownloadOptions{})
+		require.NoError(t, err)
+		require.Empty(t, m.PreviousManifestID, "version %d is a full version", i+1)
+		require.Equal(t, replaced, m.ReplacesManifestID, "version %d records the version it replaced", i+1)
+	}
+	return ids
+}
+
+// TestDelete_StampsTheVersionAfterOneLeftUndated pins the #3076 review,
+// round 3, finding 1: the plan counted a stamp it wouldn't store when it
+// planned the versions after it. v4, a full version that replaced v3, can't
+// be stored again; v5, a full version that replaced v4, counted from v4's
+// stamp in the plan, so it got none. With --allow-undated-replacement, v4
+// was left undated, and v5 counted from its own time, 2000, so --as-of a
+// date before v3 took v5, which holds v3's change. Now the versions after
+// one left undated are planned without its stamp, and v5 is stamped.
+//   - v4 can't be stored again: another command stored its manifest again
+//     after the delete read it (its ETag changed), before the plan checks it.
+//   - v4's write fails after the prompt: v5 is planned again.
+func TestDelete_StampsTheVersionAfterOneLeftUndated(t *testing.T) {
+	e := newUploadEmulator(t)
+	for _, tc := range []struct {
+		name string
+		step func(prefix, v4 string) *raceStep
+	}{
+		{"its manifest changed", func(prefix, v4 string) *raceStep {
+			return &raceStep{match: isManifestHead(v4), run: func(*http.Request) {
+				ctx := context.Background()
+				key := manifest.UploadKey(prefix, v4, manifest.ManifestFileNameGZ)
+				got, err := e.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
+				if err != nil {
+					return
+				}
+				defer func() { _ = got.Body.Close() }()
+				zr, err := gzip.NewReader(got.Body)
+				if err != nil {
+					return
+				}
+				var b bytes.Buffer
+				zw := gzip.NewWriter(&b)
+				zw.Comment = "stored again" // other bytes, the same manifest
+				if _, err := io.Copy(zw, zr); err != nil || zw.Close() != nil {
+					return
+				}
+				_, _ = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key),
+					Body: bytes.NewReader(b.Bytes())})
+			}}
+		}},
+		{"its write fails after the prompt", func(_, v4 string) *raceStep {
+			return &raceStep{every: true, match: isManifestWrite(v4), status: http.StatusForbidden}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := "delete-3053-undated-" + strings.ReplaceAll(tc.name, " ", "-")
+			ids := e.twoFull3053(t, prefix, "")
+			v3, v4, v5 := ids[2], ids[3], ids[4]
+			dataset, err := manifest.DatasetIDOf(context.Background(), e.manifestOf(t, prefix, ids[0]), nil)
+			require.NoError(t, err)
+			step := tc.step(prefix, v4)
+			raceProxy(t, step)
+
+			stdout, stderr, err := deleteSplit3053(t, e.deleteURL3053(prefix, v3), "--region", testRegion, "--yes",
+				"--allow-undated-replacement")
+			require.NoError(t, err, "%s\n%s", stdout, stderr)
+			step.off.Store(true)
+			t.Log(stdout, stderr)
+			assert.Contains(t, stderr, "this delete leaves upload "+v4+" (version 4) counted from its own time, "+
+				"2000-01-01T00:00:00Z", "v4 is named undated")
+			assert.Contains(t, stdout, "✅ Stored upload "+v5+" again, recording that --as-of counts it from "+
+				"2026-03-11T00:30:00Z.", "v5 is stamped")
+			assert.Equal(t, "2026-03-11T00:30:00Z", e.manifestOf(t, prefix, v5).NotBefore.UTC().Format(time.RFC3339))
+			assert.True(t, e.manifestOf(t, prefix, v4).NotBefore.IsZero(), "v4 is left undated")
+			assert.NotEqual(t, v5, e.asOf3005(t, prefix, dataset, "2026-03-10"), "v5 holds v3's change of 2026-03-11")
+			assert.Equal(t, v5, e.asOf3005(t, prefix, dataset, "2026-03-11"))
+		})
+	}
+}
+
+// TestDelete_NamesEachVersionLeftUndatedWithItsTime pins the #3076 review,
+// round 3, finding 2: v4 and v5, two full versions in a row, both with an
+// encrypted manifest. The plan counted v4's stamp for v5, so v5 wasn't named
+// at all, and the times it said of a version left undated were those it
+// would count from with the others' stamps stored. Now each is named, with
+// the time it counts from once the delete leaves all of them undated, in
+// the refusal, a dry run's, and the warning of --allow-undated-replacement.
+func TestDelete_NamesEachVersionLeftUndatedWithItsTime(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "delete-3053-two-sealed"
+	key := e.newKey(t)
+	ids := e.twoFull3053(t, prefix, key, "--kms-key-id", key, "--encrypt-manifest")
+	v3, v4, v5 := ids[2], ids[3], ids[4]
+	url := e.deleteURL3053(prefix, v3)
+	before := e.keys(t, prefix)
+
+	for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
+		stdout, stderr, err := deleteSplit3053(t, append([]string{url, "--region", testRegion}, args...)...)
+		require.Error(t, err, "%v:\n%s\n%s", args, stdout, stderr)
+		msg := err.Error()
+		if args[0] == "--dry-run" {
+			msg = stdout
+		}
+		t.Log(args, msg)
+		for _, w := range []string{
+			"version 4 (upload " + v4 + ") from its own time, 2000-01-01T00:00:00Z",
+			"version 5 (upload " + v5 + ")",
+			"from its own time, 2000-01-02T00:00:00Z",
+		} {
+			assert.Contains(t, msg, w, "%v", args)
+		}
+		assert.ElementsMatch(t, before, e.keys(t, prefix), "%v: nothing is deleted", args)
+	}
+
+	stdout, stderr, err := deleteSplit3053(t, url, "--region", testRegion, "--yes", "--allow-undated-replacement")
+	require.NoError(t, err, "%s\n%s", stdout, stderr)
+	t.Log(stdout, stderr)
+	for _, w := range []string{
+		"this delete leaves upload " + v4 + " (version 4) counted from its own time, 2000-01-01T00:00:00Z",
+		"this delete leaves upload " + v5 + " (version 5) counted from its own time, 2000-01-02T00:00:00Z",
+	} {
+		assert.Contains(t, stderr, w)
+	}
+	assert.Contains(t, stdout, "   Undated:          upload "+v5+" can't be stored again", "the summary names v5 too")
 }

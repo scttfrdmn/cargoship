@@ -125,9 +125,8 @@ func TestDeleteStamps_RefusedBeforeAnyWrite(t *testing.T) {
 			v4 := version3053(t, "ds", "v4", 4, "", "v3", "2000-01-01T00:00:00Z", "")
 			tc.v4(v4)
 			g := &deleteGuard{finals: []*manifest.Manifest{v3, v4}, sources: tc.sources}
-			stamps := deleteStamps(context.Background(), g.finals, "v3")
-			require.Len(t, stamps, 1)
-			plan := checkDeleteStamps(context.Background(), nil, "b", "p", stamps, g)
+			require.Len(t, deleteStamps(context.Background(), g.finals, "v3"), 1)
+			plan := checkDeleteStamps(context.Background(), nil, "b", "p", "v3", g)
 			require.Len(t, plan.undated, 1)
 			assert.NoError(t, plan.refusal("v3", g.finals, true), "--allow-undated-replacement")
 			err := plan.refusal("v3", g.finals, false)
@@ -309,4 +308,46 @@ func TestDeleteStamps_ATimeTheDeleteWouldLower(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// TestDeleteStamps_PlannedWithoutTheUndated pins the #3076 review, round 3:
+// the plan counts no stamp a delete leaves undated for the versions after
+// it, so v5, a full version that replaced v4, needs its own stamp once v4,
+// which replaced v3, is left undated, and each undated version's time is the
+// one it counts from with none of the undated versions' stamps stored.
+func TestDeleteStamps_PlannedWithoutTheUndated(t *testing.T) {
+	v3 := version3053(t, "ds", "v3", 3, "", "", "2026-03-11T00:30:00Z", "")
+	v4 := version3053(t, "ds", "v4", 4, "", "v3", "2000-01-01T00:00:00Z", "")
+	v5 := version3053(t, "ds", "v5", 5, "", "v4", "2000-01-02T00:00:00Z", "")
+	finals := []*manifest.Manifest{v3, v4, v5}
+	times := func(stamps []deleteStamp) map[string]string {
+		got := map[string]string{}
+		for _, s := range stamps {
+			got[s.m.UploadID] = s.at.UTC().Format(time.RFC3339) + " from " + s.from.UTC().Format(time.RFC3339)
+		}
+		return got
+	}
+	assert.Equal(t, map[string]string{"v4": "2026-03-11T00:30:00Z from 2000-01-01T00:00:00Z"},
+		times(planStamps(context.Background(), finals, "v3", nil)), "v5 counts from v4's stamp")
+	assert.Equal(t, map[string]string{
+		"v4": "2026-03-11T00:30:00Z from 2000-01-01T00:00:00Z",
+		"v5": "2026-03-11T00:30:00Z from 2000-01-02T00:00:00Z",
+	}, times(planStamps(context.Background(), finals, "v3", map[string]bool{"v4": true})), "v4 left undated")
+
+	// v4 sealed and v5 read from a rooted key: neither can be stored, which
+	// the plan finds before any request, and each is named with its time.
+	v4.Encryption = &manifest.EncryptionMetadata{ManifestEncrypted: true}
+	g := &deleteGuard{finals: finals, sources: map[string]manifest.ManifestSource{"v4": {Key: "p/uploads/v4/manifest.json.gz"}}}
+	plan := checkDeleteStamps(context.Background(), nil, "b", "p", "v3", g)
+	assert.Empty(t, plan.store)
+	require.Len(t, plan.undated, 2)
+	err := plan.refusal("v3", finals, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--as-of then counts version 4 (upload v4) from its own time, 2000-01-01T00:00:00Z")
+	assert.Contains(t, err.Error(), "Nor can it store version 5 (upload v5), which counts from 2026-03-11T00:30:00Z "+
+		"while upload v3 is there, and with --allow-undated-replacement from its own time, 2000-01-02T00:00:00Z")
+	var warn bytes.Buffer
+	plan.warn(&warn, "v3")
+	assert.Contains(t, warn.String(), "leaves upload v4 (version 4) counted from its own time, 2000-01-01T00:00:00Z")
+	assert.Contains(t, warn.String(), "leaves upload v5 (version 5) counted from its own time, 2000-01-02T00:00:00Z")
 }

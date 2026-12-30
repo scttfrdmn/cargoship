@@ -635,8 +635,7 @@ Examples:
 			// time, and which of them it can't, which refuse the delete
 			// unless --allow-undated-replacement, in a dry run too. Checked
 			// before it writes anything, and shown in the summary.
-			stampsShown := checkDeleteStamps(ctx, s3Client, bucket, prefix, deleteStamps(ctx, guard.finals, uploadID),
-				guard)
+			stampsShown := checkDeleteStamps(ctx, s3Client, bucket, prefix, uploadID, guard)
 			// #2653 review round 5, B5: an object in another upload's root
 			// that another manifest here names is that upload's, kept as
 			// v0.54.0 kept it, and the rest deleted; only one no manifest
