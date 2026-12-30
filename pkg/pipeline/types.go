@@ -596,6 +596,12 @@ type PipelineConfig struct {
 	VersionOrdinal   int      // 1-based position of this version in the dataset chain (Issue #521)
 	SyncCycle        string   // The command whose cycle this is (resume.CycleSync, resume.CycleGhostship), recorded in its resume state; "" for an upload (#1625 review)
 	AllowMixedRoots  *bool    // Whether `upload --incremental` was run with --allow-mixed-roots (#1827), recorded in its resume state so a resume applies it; nil for an upload that builds on no version, and for a sync or ghostship cycle, which takes no --allow-mixed-roots
+	// NotBefore is the time a read by date counts the version a full
+	// version replaced (Replaces) from (#3053, manifest.EffectiveTimes), which the
+	// full version records (Manifest.NotBefore) when it is later than its
+	// own: a read counts it from there only while that version is stored.
+	// Zero for any other upload.
+	NotBefore time.Time
 	// ResumeReplanned is set on a resume whose change set (IncludeOnlyFiles,
 	// DeletedPaths) was worked out again against the source as it is now
 	// (#1959 review round 1). Its DeletedPaths then replace the ones the

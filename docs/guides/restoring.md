@@ -145,7 +145,9 @@ taken for a day before that version's
 that holds once `dataset prune` removes the version it replaced, too: prune
 stores the full version again, recording the time it counted from
 (`not_before`), and a compaction of a version built on it counts from that time
-([#3005](https://github.com/scttfrdmn/cargoship/issues/3005)). In v0.56.0 such a
+([#3005](https://github.com/scttfrdmn/cargoship/issues/3005)). A full version
+stored since v0.57.0 records that time itself when it is later than its own
+([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)). In v0.56.0 such a
 prune left the full version, and the versions built on it, counted from the
 full version's own time again. A prune that can't store the manifest again (S3
 refuses the write, or another command stored the manifest meanwhile) stops

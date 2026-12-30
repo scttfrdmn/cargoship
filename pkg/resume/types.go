@@ -129,6 +129,10 @@ type UploadSettings struct {
 	// version's manifest records it too. "" for any other upload, and in a
 	// state saved before v0.52.0.
 	Replaces string `json:"replaces,omitempty"`
+	// NotBefore: the time a read by date counts the version Replaces names
+	// from (#3053), so the resumed full version's manifest records it too.
+	// Zero for any other upload, and in a state saved before v0.57.0.
+	NotBefore time.Time `json:"not_before,omitzero"`
 	// AllowMixedRoots: whether `upload --incremental` was run with
 	// --allow-mixed-roots (#1827), so a resume builds on a version of another
 	// source root, or on a chain that already has two, only when the upload

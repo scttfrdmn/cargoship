@@ -351,6 +351,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			// #1890 review round 3: so prune knows which line a full
 			// version continues.
 			builder.SetReplaces(config.Replaces)
+			// #3053: and the time a read counts that version from.
+			builder.SetNotBefore(config.NotBefore)
 
 			// #521: dataset-versioning identity. An explicit DatasetID (threaded
 			// from sync, inherited from the predecessor) is used as-is; otherwise

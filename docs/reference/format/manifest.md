@@ -122,8 +122,10 @@ type Manifest struct {
 	// NotBefore is the earliest time a read by date counts this version as
 	// made, when that is later than its CreatedAt (since v0.57.0): `dataset
 	// prune` records it on a kept version it doesn't compact when it removes
-	// the version that one continues, and `delete` on a full version when it
-	// deletes the version that one replaced. Omitted when zero; see below.
+	// the version that one continues, `delete` on a full version when it
+	// deletes the version that one replaced, and a writer on a full version
+	// it stores, the time the version it replaced counts from. Omitted when
+	// zero; see below.
 	NotBefore time.Time `json:"not_before,omitzero"`
 
 	// RebalanceCheck records that a check of this manifest's balanced files
@@ -603,6 +605,24 @@ time the full version counted from with the version there. It doesn't for a
 version that builds on the one deleted, which the delete leaves unrestorable.
 With `--allow-undated-replacement`, a full version whose manifest delete can't
 store again is left without `not_before`.
+
+A writer records `not_before` on a full version too, since v0.57.0, when it
+stores it ([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)).
+`sync --force`, a fleet cycle's full version, and the one
+`upload --incremental` stores in place of a chain with a version held rooted
+record the time a read counts the version they replaced from, when that is
+later than their own `created_at`. So the full version keeps that time once the
+version it replaced is gone. A fleet cycle that didn't list its manifests, as
+on a writer that can't read them, takes the time from its manifest cache entry.
+An entry written before v0.57.0 records none, so that cycle's full version
+records the replaced version's own time, a lower bound, and the cycle's
+heartbeat note says so. `upload` counts the time as a read does, over the
+destination's listing, by the same rule. When it can't list the destination or
+read a manifest listed there (no `s3:ListBucket`, `s3:GetObject` or
+`kms:Decrypt`, a disabled key, a manifest that doesn't parse), it records no
+`not_before`, as v0.56.0 did, and says so: a read by date may then count that
+full version from its own time once the version it replaced is gone, until
+`dataset prune` or `delete` records the time when they remove that version.
 
 The field is additive and omitted when zero, so the format version stays `2.3`
 and it isn't a required feature: a release before v0.57.0 reads the manifest

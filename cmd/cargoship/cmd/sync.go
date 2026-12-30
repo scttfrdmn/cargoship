@@ -726,11 +726,18 @@ version instead.
 			// stored, which holds every manifest listed and, in place of a
 			// legacy chain, the chain's too (withChain): a version whose
 			// dataset can't be told is taken for another head.
+			// #3053: it records the time a read counts that HEAD from, as
+			// not_before, when it is later than its own: a read counts it
+			// from there only while that HEAD is stored. The #3089 review,
+			// round 7: as a read of its dataset counts it, over the
+			// dataset's members (readCountedTime) in the listing, not in
+			// stored, which holds a legacy chain's versions no lister finds.
 			var replaces string
+			var notBefore time.Time
 			if id, ord, ok := manifest.NextFullVersion(ctx, replaced, stored); ok {
 				datasetID, versionOrdinal = id, ord
 				if listed != nil && manifest.OnlyHead(ctx, replaced, stored) {
-					replaces = replaced.UploadID
+					replaces, notBefore = replaced.UploadID, readCountedTime(ctx, listed, replaced.UploadID, id)
 				}
 			}
 
@@ -762,6 +769,7 @@ version instead.
 				datasetID:        datasetID,      // #521
 				versionOrdinal:   versionOrdinal, // #521
 				replaces:         replaces,       // #1890 review round 3
+				notBefore:        notBefore,      // #3053
 				s3Client:         writeClient,    // #1506
 				enc:              enc,            // #990
 				cleanupOnFailure: true,           // #1563
@@ -1022,6 +1030,7 @@ type syncPipelineParams struct {
 	versionOrdinal int    // #521: this version's position in the chain
 	replaces       string // #1890 review rounds 3, 4: the version a full version continues (Manifest.ReplacesManifestID); "" for any other version, or when it isn't known
 	s3Client       *s3.Client
+	notBefore      time.Time      // #3053: the time a read by date counts replaces from, which the full version records when it is later than its own (Manifest.NotBefore); zero for any other version
 	enc            syncEncryption // #990
 	// sourceLink is the symbolic link the source was given as, when the sync
 	// followed it to sourcePath (#1359); "" for a directory.
@@ -1253,6 +1262,8 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.DatasetID = p.datasetID
 	cfg.VersionOrdinal = p.versionOrdinal
 	cfg.Replaces = p.replaces // #1890 review round 3
+	// #3053: and the time a read counts it from.
+	cfg.NotBefore = p.notBefore
 	// #1625 review: so a resume of the cycle says what it is, and whose
 	// (round 3).
 	cfg.SyncCycle = resume.CycleSync
