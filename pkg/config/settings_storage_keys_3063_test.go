@@ -33,8 +33,11 @@ func TestReadFileSettings_AnUnknownStorageKeyIsRefused_3063(t *testing.T) {
 		{"a typo a read key aliases", "storage:\n  kms_key: &k alias/x\n  kms_key_id: *k\n", "storage.kms_key (line 2)" + typo},
 		{"aws's region written in storage", "storage:\n  region: us-east-1\n",
 			"storage.region (line 2) is a key of aws and metrics, not storage: move it under the section it is for, or remove it"},
-		{"require_encryption written in storage", "security:\n  require_encryption: true\nstorage:\n  require_encryption: true\n",
-			"storage.require_encryption (line 4) is a key of security, not storage: move it under security, or remove it"},
+		// #3077 review round 5: beside security's own true it sets nothing
+		// other than what is read, and is warned of
+		// (TestReadFileSettings_AStrayIsRefusedOnlyWhenItDiffersFromWhatIsRead_3077).
+		{"require_encryption written in storage", "storage:\n  require_encryption: true\n",
+			"storage.require_encryption (line 2) is a key of security, not storage: move it under security, or remove it"},
 		{"an enabled written in storage", "storage:\n  enabled: true\n",
 			"storage.enabled (line 2) is a key of cost_control, magika and metrics, not storage: " +
 				"move it under the section it is for, or remove it"},

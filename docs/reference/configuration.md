@@ -119,12 +119,13 @@ key was only named on stderr
 ([#3048](https://github.com/scttfrdmn/cargoship/issues/3048),
 [#3063](https://github.com/scttfrdmn/cargoship/issues/3063) for `storage`).
 `storage`'s other keys in the table below aren't refused for that. The
-`lifecycle_enabled` and `replication` of an old project plan are, and so is
-`storage_class`, which an older user guide showed and no release read: the
-writers stored in `STANDARD` with it, so the error says to rename it
-`default_storage_class`, with its value as that key takes it
-(`deep-archive` is `DEEP_ARCHIVE`), or to remove it beside a
-`default_storage_class`. The keys
+`lifecycle_enabled` and `replication` of an old project plan are. So is
+`storage_class`, which an older user guide showed and no release read, when the
+class it names isn't the one the writers use (`default_storage_class`'s, else
+`STANDARD`): the error says to rename it `default_storage_class`, with its value
+as that key takes it (`deep-archive` is `DEEP_ARCHIVE`), or to remove it beside a
+`default_storage_class`. One that names that class, or nothing, is named on
+stderr. The keys
 above, the other keys of `cargoship-cost`'s `cost_control` (`auto_optimize`,
 `require_approval_over`, `reporting`, `active_budget_period_index`) and the
 budget keys older releases' docs showed (`enabled`, `max_budget`,
@@ -164,28 +165,13 @@ section it is for, or refused, by where it is written:
   section holds the anchor: `security: &s {require_encryption: true, region: us-east-1}`
   with `aws: *s`. Under `cost_control`, `security` or `storage` it is refused otherwise,
   as a misspelling, or as another section's key to move there
-  (`security: {<<: *c, region: eu-west-1}`). Under any other section, a
-  safeguard key (below) is refused otherwise when the section it is for doesn't
-  set it (`aws: {kms_key_id: alias/lab}` with no `storage.kms_key_id`), or sets
-  it to another value (below), and named on stderr when it sets the same. To
-  quiet the warning, give each section a mapping of its own keys.
+  (`security: {<<: *c, region: eu-west-1}`), but for a safeguard key, which
+  the rule below decides. To quiet the warning, give each section a mapping of
+  its own keys.
 - **Brought in only through `<<`, a `<<` list or an alias**, under
   `cost_control`, `security` or `storage`, it is refused when no section knows it: a
-  misspelling, in any anchor. Under any section, it is refused too when it is a
-  safeguard key and the section it is for doesn't set it, by any means, to a
-  value it takes (a null, an empty string or an empty mapping counts as unset),
-  since the safeguard isn't in effect where it seems to be: the error names that
-  section, to set it under. So `defaults: &d {region: us-east-1,
-  require_encryption: true}` with `aws: {<<: *d}` and no `security` section is
-  refused. So is a safeguard key the section it is for sets to another value,
-  read as its reader reads it (`yes` is `true`): `security: {require_encryption:
-  false}` with `aws: {require_encryption: true}`, written or merged in, names
-  both values and the one read. The value compared is the one that section
-  reads, from whichever block: `security: {<<: [*x, *y]}` reads `x`'s, so a
-  `y` merged into `aws` that says otherwise is refused, and so is a shared
-  default the section writes over (`cost_control: {<<: *c,
-  budget_store_location: …}` with `security: {<<: *c}`). The same value is
-  warned of. Any other such key is warned of: a defaults block merged into
+  misspelling, in any anchor. A safeguard key is decided by the rule below.
+  Any other such key is warned of: a defaults block merged into
   `security` that also sets `region`; a budget (`max_budget`) merged into
   `security`, or a policy (`allowed_regions`) into `cost_control`, which the
   other section knows but doesn't read; an `enabled` merged into `aws`, a key
@@ -195,11 +181,23 @@ section it is for, or refused, by where it is written:
   the warning, merge into each section only its own keys, from an anchor of its
   own.
 
-Another section's key that is null or empty (`aws: {kms_key_id: ~}`,
-`security: {kms_key_id: ""}`) sets nothing, so it is only named on stderr,
-written in place or brought in, under any section and whether or not the
-section it is for sets it, as before v0.57.0. A misspelled key under
-`cost_control`, `security` or `storage` is refused whatever its value.
+**A safeguard key in a section it isn't for, written there or brought in, is
+refused only when the value it would set, read as its own section's reader
+reads it, differs from the value that section reads, its own when set or else
+the default; otherwise it is named on stderr.** The reader trims a string,
+takes `yes` for `true`, and counts a mapping only by the leaves it sets, so a
+null, an empty or blank value, and a mapping of nulls set nothing. The
+defaults are `false` for `require_encryption` and `require_live_pricing`,
+`true` for `sse_encryption`, and none for the rest. The value that section
+reads may come from any block: `security: {<<: [*x, *y]}` reads `x`'s. So
+`defaults: &d {region: us-east-1, require_encryption: true}` with
+`aws: {<<: *d}` and no `security` section is refused, and so is
+`aws: {require_encryption: false}` beside `security: {require_encryption: true}`.
+The refusal names both values and the one read, or the section to set it
+under. `aws: {require_encryption: false}` with no `security` section, or
+`aws: {kms_key_id: " "}`, is only named. A misspelled key under
+`cost_control`, `security` or `storage` is refused whatever its value
+([#3063](https://github.com/scttfrdmn/cargoship/issues/3063)).
 
 A safeguard key is one `security` or `cost_control` reads (`require_encryption`;
 `budget_store_location`, `require_live_pricing`, `upload_history_location` and

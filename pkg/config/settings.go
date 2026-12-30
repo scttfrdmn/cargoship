@@ -598,57 +598,59 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			continue
 		}
 		if sc == oldStorageClassKey { // #3077 review round 2
-			misplaced[sc] = lv.storageClassRename(sc, where)
+			if msg := lv.storageClassRename(sc, where); msg != "" {
+				misplaced[sc] = msg
+			}
 			continue
 		}
 		guarded := slices.ContainsFunc(safeguardSections, func(g safeguardSection) bool { return g.name == section })
 		home := safeguardHome(child, knowers)
-		notInEffect := func(fix string) string {
-			return fmt.Sprintf("%s (%s) is a key of %s, not %s, and %s doesn't set it, so it isn't in effect: "+
-				"set it under %s, or remove it%s", sc, where, home, section, home, home, fix)
+		fix := " from the anchor"
+		if inPlace {
+			fix = ""
 		}
-		// #3077 review round 2: set there to another value, the stray
-		// one has no effect, though it reads as the one meant. Round 3: the
-		// value home reads, wherever it comes from; one home could reach
-		// the stray's block for was exempt, though it read another value
-		// from another block, or written over it.
-		conflict := ""
-		// Round 4: a stray that sets nothing, null or empty, as isSet has
-		// it, is warned of on every path, as v0.56.0 ran it: it is neither a
-		// safeguard out of effect nor another section's key to move.
-		set := lv.isSet(sc)
-		if home != "" && lv.isSet(home+"."+child) {
-			fix := " from the anchor"
-			if inPlace {
-				fix = ""
+		// #3077 review round 5, one rule for a safeguard key in another
+		// section, wherever it is written: it is refused only when the value
+		// it would set, read as home's reader reads it, differs from the one
+		// home reads, its own when set, else the default (strayDiffers).
+		// Otherwise it is warned of, as v0.56.0 ran it. Rounds 2 to 4 judged
+		// it by pieces: whether home set the key, or could reach the
+		// stray's block, or the stray was null.
+		refusal, homeSet := "", false
+		if home != "" {
+			var differs bool
+			differs, homeSet = lv.strayDiffers(sc, home, child)
+			switch {
+			case differs && homeSet:
+				refusal = lv.strayConflict(sc, where, home, child, fix)
+			case differs:
+				refusal = fmt.Sprintf("%s (%s) is a key of %s, not %s, and %s doesn't set it, so it isn't in effect: "+
+					"set it under %s, or remove it%s", sc, where, home, section, home, home, fix)
 			}
-			conflict = lv.strayConflict(sc, where, home, child, fix)
 		}
 		switch {
 		case inPlace:
-			if owner := shared.owner(section, child, known); owner != "" && conflict != "" {
-				misplaced[sc] = conflict
+			if owner := shared.owner(section, child, known); owner != "" && refusal != "" {
+				misplaced[sc] = refusal
 			} else if owner != "" {
 				note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, which shares %s's mapping. "+
 					"Give each section a mapping of its own keys to quiet this", sc, where, owner, section))
 			} else if guarded && len(knowers) == 0 {
-				typos = append(typos, sc)
-			} else if guarded && set {
+				typos = append(typos, sc) // whatever its value (#3063)
+			} else if guarded && home != "" && refusal != "" && homeSet {
+				misplaced[sc] = refusal
+			} else if guarded && (home != "" && refusal != "" || home == "" && lv.isSet(sc)) {
 				misplaced[sc] = fmt.Sprintf("%s (%s) is a key of %s, not %s: %s, or remove it",
 					sc, where, joinAnd(knowers), section, moveUnder(knowers))
-			} else if home != "" && !lv.isSet(home+"."+child) && set {
-				misplaced[sc] = notInEffect("")
-			} else if conflict != "" {
-				misplaced[sc] = conflict
+			} else if !guarded && refusal != "" {
+				misplaced[sc] = refusal
 			}
 		case len(knowers) == 0:
 			if guarded {
 				typos = append(typos, sc)
 			}
-		case home != "" && !lv.isSet(home+"."+child) && set:
-			misplaced[sc] = notInEffect(" from the anchor")
-		case conflict != "":
-			misplaced[sc] = conflict
+		case refusal != "":
+			misplaced[sc] = refusal
 		default:
 			note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s. Merge into %s only its own keys to quiet this",
 				sc, where, joinAnd(knowers), section))

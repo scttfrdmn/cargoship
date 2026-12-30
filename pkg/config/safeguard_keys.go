@@ -338,10 +338,18 @@ func moveUnder(knowers []string) string {
 // isSet reports whether the file sets key, a leaf or a mapping, by any
 // means, written there, merged in or aliased, to a value its reader takes:
 // not null, an empty string, or an empty mapping or list, which the readers
-// take for unset (#3048 review round 6).
+// take for unset (#3048 review round 6). #3077 review round 5: as the
+// readers have it, a string of spaces is empty, since they trim it, and a
+// mapping is set only through a leaf of it that is set.
 func (l leaves) isSet(key string) bool {
 	if l.maps[key] != nil {
-		return true
+		prefix := key + "."
+		for k := range l.nodes {
+			if strings.HasPrefix(k, prefix) && l.isSet(k) {
+				return true
+			}
+		}
+		return false
 	}
 	n, ok := l.nodes[key]
 	if !ok || isNull(n) {
@@ -349,7 +357,7 @@ func (l leaves) isSet(key string) bool {
 	}
 	switch n.Kind {
 	case yaml.ScalarNode:
-		return n.Value != ""
+		return strings.TrimSpace(n.Value) != ""
 	case yaml.MappingNode:
 		entries, err := yamlkeys.Entries(n)
 		return err == nil && len(entries) > 0
@@ -362,16 +370,30 @@ func (l leaves) isSet(key string) bool {
 // storageClassRename refuses storage.storage_class, sc, at where
 // (oldStorageClassKey): beside a default_storage_class, to remove it; else to
 // rename it, with its value as default_storage_class takes it, when that is a
-// class S3 has (#3077 review round 2).
+// class S3 has (#3077 review round 2). Round 5: only when the class it names
+// isn't the one the writers use, default_storage_class's or else STANDARD;
+// one that sets nothing, or names that class, is warned of, as v0.56.0 did
+// ("").
 func (l leaves) storageClassRename(sc, where string) string {
+	if !l.isSet(sc) {
+		return ""
+	}
 	const set = "storage.default_storage_class"
+	n := l.nodes[sc]
+	scalar := n != nil && n.Kind == yaml.ScalarNode
+	used := awsconfig.StorageClassStandard
+	if l.isSet(set) && l.nodes[set] != nil {
+		used = awsconfig.NormalizeStorageClass(l.nodes[set].Value)
+	}
+	if scalar && awsconfig.NormalizeStorageClass(n.Value) == used {
+		return ""
+	}
 	if l.isSet(set) && l.nodes[set] != nil {
 		return fmt.Sprintf("%s (%s) is not a key CargoShip reads: %s (%s), %s, is the class the writers use, so remove storage_class",
-			sc, where, set, l.whereKey(set), awsconfig.NormalizeStorageClass(l.nodes[set].Value))
+			sc, where, set, l.whereKey(set), used)
 	}
 	msg := fmt.Sprintf("%s (%s) is not a key CargoShip reads, so the writers store in STANDARD", sc, where)
-	n := l.nodes[sc]
-	if n == nil || n.Kind != yaml.ScalarNode || isNull(n) || strings.TrimSpace(n.Value) == "" {
+	if !scalar {
 		return msg + ": rename it default_storage_class"
 	}
 	msg += ", not " + strings.TrimSpace(n.Value)
@@ -418,9 +440,10 @@ func (m sectionMappings) sharers(section string, k *yaml.Node, knowers []string)
 var boolSafeguards = []string{"require_encryption", "require_live_pricing", "sse_encryption"}
 
 // safeguardValue is key's value, child's, as its reader reads it: a
-// boolean's by its spelling, the upload history's as a boolean or a path, a
-// string trimmed, and a mapping or a list decoded. text says it in a
-// refusal; "" for a mapping or a list.
+// boolean's by its spelling, the upload history's as the reader keeps it
+// ("true" for the default file, "" for off, else a path), a string trimmed,
+// and a mapping or a list decoded with only what it sets (setOnly). text
+// says it in a refusal; "" for a mapping or a list.
 func (l leaves) safeguardValue(key, child string) (v any, text string) {
 	n := l.nodes[key]
 	if n == nil {
@@ -434,19 +457,101 @@ func (l leaves) safeguardValue(key, child string) (v any, text string) {
 		if err := n.Decode(&d); err != nil {
 			return n, ""
 		}
-		return d, ""
+		return setOnly(d), ""
 	}
 	plain := n.Style == 0 || n.Tag == "!!bool"
-	if slices.Contains(boolSafeguards, child) || (child == "upload_history_location" && plain) {
+	if slices.Contains(boolSafeguards, child) {
 		if b, err := decodeBool(n); err == nil {
 			return b, fmt.Sprint(b)
 		}
 	}
 	t := strings.TrimSpace(n.Value)
+	if child == "upload_history_location" {
+		if b, err := decodeBool(n); err == nil && plain {
+			if b {
+				return "true", "true"
+			}
+			return "", "false"
+		}
+		if t == "1" {
+			return "true", t
+		}
+	}
 	if t == "" {
 		return t, `""`
 	}
 	return t, t
+}
+
+// setOnly is v, a decoded YAML value, with only what it sets, as the
+// readers take it (#3077 review round 5): a string trimmed, a mapping's
+// keys in lower case (#1614) and its entries that set nothing left out, and
+// nil for a null, an empty string, or a mapping or a list that sets
+// nothing.
+func setOnly(v any) any {
+	switch t := v.(type) {
+	case string:
+		if s := strings.TrimSpace(t); s != "" {
+			return s
+		}
+		return nil
+	case map[string]any:
+		out := map[string]any{}
+		for k, e := range t {
+			if p := setOnly(e); p != nil {
+				out[strings.ToLower(k)] = p
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	case []any:
+		if len(t) == 0 {
+			return nil
+		}
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = setOnly(e)
+		}
+		return out
+	}
+	return v
+}
+
+// safeguardDefault is what child's reader takes when its section doesn't
+// set it, as safeguardValue gives a value: the booleans false but
+// sse_encryption, on unless set false; the strings "", no KMS key, the
+// default budget store, the upload history off; and no pricing (nil).
+func safeguardDefault(child string) any {
+	switch child {
+	case "sse_encryption":
+		return true
+	case "require_encryption", "require_live_pricing":
+		return false
+	case "pricing":
+		return nil
+	}
+	return ""
+}
+
+// strayDiffers reports whether sc, a safeguard key of home's that another
+// section sets, would set another value than the one home reads: its own
+// when home sets it (homeSet), else the default (#3077 review round 5).
+// Both are read as home's reader reads them; a stray that sets nothing
+// differs from nothing.
+func (l leaves) strayDiffers(sc, home, child string) (differs, homeSet bool) {
+	hk := home + "." + child
+	homeSet = l.isSet(hk)
+	if !l.isSet(sc) {
+		return false, homeSet
+	}
+	sv, _ := l.safeguardValue(sc, child)
+	hv := safeguardDefault(child)
+	if homeSet {
+		hv, _ = l.safeguardValue(hk, child)
+	}
+	return !reflect.DeepEqual(sv, hv), homeSet
 }
 
 // strayConflict returns the refusal of sc, at where, a safeguard key of
