@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // PrunePlan is a garbage-collection plan for one dataset (#521 phase 3): which
@@ -21,7 +22,22 @@ type PrunePlan struct {
 	// newest-first. Each must be rewritten self-contained before any pruned
 	// manifest is removed. A linear dataset has at most one; a forked one (two
 	// versions sharing a parent) can have several (#1019).
-	CompactIDs     []string
+	CompactIDs []string
+	// StampIDs are the upload IDs of the kept versions, newest first, that
+	// the prune doesn't compact and that continue a version it removes
+	// (ContinuesID), and that a read by date counts from a later time than
+	// they record (#3005): a full version a writer whose clock was behind
+	// recorded counts from the version it replaced (#2886), and once that
+	// one is gone, from its own time. Each is stored again recording
+	// NotBefore[id] (Manifest.NotBefore) before any pruned manifest is
+	// removed.
+	StampIDs []string
+	// NotBefore is, for each of CompactIDs and StampIDs, the time a read by
+	// date counts it from before the prune (EffectiveTimes, over every
+	// version), which its compaction (CompactionRecord.NewestCreatedAt) or
+	// its stamp (Manifest.NotBefore) records, so that removing the versions
+	// it continues doesn't date it earlier (#3005).
+	NotBefore      map[string]time.Time
 	KeepObjectKeys map[string]bool // object keys (resolved, #906) a kept version's effective view references — MUST NOT be deleted
 	// keptAt are the places (restoredAt) where a kept version's effective
 	// view holds a stored file, as DroppedPaths last found them, so that
@@ -217,6 +233,7 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 			mixedChainError(mixed.a, mixed.b))
 	}
 	plan.CompactIDs = compact
+	plan.StampIDs, plan.NotBefore = datedKept(members, plan.Keep, plan.Prune, compact)
 
 	// Protect every object a kept version's effective view references, at
 	// every key it may be stored at: restore reads it from the first of them
@@ -419,6 +436,100 @@ func compactions(ctx context.Context, kept, prune []*Manifest, fetch ChainFetche
 		}
 	}
 	return ids, nil, nil
+}
+
+// ContinuesID is the upload ID of the version m continues: its parent
+// (PreviousManifestID), or, for a full version or a compaction, which builds
+// on nothing, the version it records it replaced (ReplacesManifestID, #2886),
+// or "" when it records neither.
+func ContinuesID(m *Manifest) string {
+	if m.PreviousManifestID != "" {
+		return m.PreviousManifestID
+	}
+	return m.ReplacesManifestID
+}
+
+// EffectiveTimes returns the time a read by date (dataset --as-of) counts
+// each of members, the versions of a dataset, from (#1640): the newest time
+// it records a change of (NewestCreatedAt) and that of each version it
+// continues (ContinuesID), back to the first that members don't hold. A
+// writer's clock that stepped back records a version before the one it
+// builds on, or replaces (#2886), and by its own CreatedAt a date before
+// that version took it. The function is memoized, linear in the number of
+// members, and cuts a cycle of malformed links. It takes only members.
+func EffectiveTimes(members []*Manifest) func(*Manifest) time.Time {
+	byID := make(map[string]*Manifest, len(members))
+	for _, m := range members {
+		byID[m.UploadID] = m
+	}
+	memo := make(map[*Manifest]time.Time, len(members))
+	busy := map[*Manifest]bool{}
+	var effective func(m *Manifest) time.Time
+	effective = func(m *Manifest) time.Time {
+		if at, ok := memo[m]; ok {
+			return at
+		}
+		at := m.NewestCreatedAt()
+		if busy[m] {
+			return at
+		}
+		busy[m] = true
+		defer delete(busy, m)
+		if p := byID[ContinuesID(m)]; p != nil {
+			if pat := effective(p); pat.After(at) {
+				at = pat
+			}
+		}
+		memo[m] = at
+		return at
+	}
+	return effective
+}
+
+// datedKept returns the versions of keep that a prune of members which
+// removes prune and compacts compact must stamp (PrunePlan.StampIDs), and
+// the time each of them, and of compact, counts from (PrunePlan.NotBefore),
+// as EffectiveTimes counts it over members, before the prune (#3005).
+//
+// A kept version counts from the versions it continues as long as they are
+// kept. A compacted one records the time in its compaction. One the prune
+// doesn't compact, whose version it continues the prune removes, is stamped
+// when that time is later than the one it records: a full version that
+// records the version it replaced, and a version kept for a compaction's
+// backup whose parent is pruned (keepLastSplit). Every other kept version
+// continues a kept version that counts from the time it did, so it does too.
+func datedKept(members, keep, prune []*Manifest, compact []string) ([]string, map[string]time.Time) {
+	effective := EffectiveTimes(members)
+	pruned := make(map[string]bool, len(prune))
+	for _, m := range prune {
+		pruned[m.UploadID] = true
+	}
+	var stamps []string
+	at := map[string]time.Time{}
+	for _, k := range keep {
+		switch t := effective(k); {
+		case slices.Contains(compact, k.UploadID):
+			at[k.UploadID] = t
+		case pruned[ContinuesID(k)] && t.After(k.NewestCreatedAt()):
+			stamps = append(stamps, k.UploadID)
+			at[k.UploadID] = t
+		}
+	}
+	return stamps, at
+}
+
+// KeepLastKeeping returns the --keep-last of members, the versions of a
+// dataset, that keeps the version of upload id too, or 0 when members don't
+// hold it: its place among them as --keep-last counts them, from 1. A prune
+// that can't stamp a version names it, to keep the version that one
+// continues (#3005).
+func KeepLastKeeping(members []*Manifest, id string) int {
+	for i, m := range newestFirst(members) {
+		if m.UploadID == id {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 // deletionOnly reports whether m stores nothing: no files and no chunks, only
