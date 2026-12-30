@@ -24,7 +24,9 @@ package cost
 // Every document carries its "format": 1, or 2 for one that holds an entry
 // a build of format 1 would bill low once it had dropped what it doesn't
 // know (docFormat, #2306), or would refuse (a carried entry's re-pricing,
-// #2280). A document of a format above accrualFormat was written by a newer
+// #2280), or 3 for one that holds an entry a build of format 2 would refuse
+// or misread (an adoption opened at its snapshot and dated before it,
+// #3011). A document of a format above accrualFormat was written by a newer
 // cargoship, and this one neither reads nor writes it (R4).
 
 import (
@@ -70,10 +72,15 @@ const (
 	//     its average object size, and a resumed upload's from its record,
 	//     both erring low. Also one that holds a carried entry re-priced to
 	//     its ceiling (#2280), which a build of format 1 finds corrupt.
+	//   - 3: one that holds an entry a reconcile opened with Resumed: an
+	//     adoption dated from its earliest object's LastModified, opened at
+	//     its snapshot (#3011 review, round 2). A build of format 2 refuses
+	//     Resumed on such an entry, and without it would take the entry for
+	//     opened at its start, older than it is.
 	// A digest's dropped records (AccrualDigest.Recorded, #2587) bump none:
 	// a build of format 1 rewrites them away, and reconcile then holds the
 	// upload as it did before them, which errs high.
-	accrualFormat = 2
+	accrualFormat = 3
 
 	// accrualShards is how many shard objects an S3 store's ledger has.
 	accrualShards = 16
@@ -166,11 +173,13 @@ func encodeDoc(d accrualDoc) ([]byte, error) {
 // document whose entries it would bill as high or higher without what it
 // doesn't know, and refuses the rest, rather than erase what they hold and
 // bill them low (#2306). So a store whose entries are all format 1's, as a
-// STANDARD upload's that records its small objects is, is still shared with
-// the binaries of format 1, and a document that holds one of format 2's is
-// protected from them as soon as it is written, including one v0.53.0 wrote
-// in format 1: the next save writes it again, though nothing else in it
-// changed. meta.json holds no entries, so it is format 1.
+// STANDARD upload's that records its small objects was before #3011, is
+// still shared with the binaries of format 1; a record that books its run's
+// storage from its first store holds Resumed, which is format 2 in any
+// class. A document that holds one of format 2's is protected from them as
+// soon as it is written, including one v0.53.0 wrote in format 1: the next
+// save writes it again, though nothing else in it changed. meta.json holds
+// no entries, so it is format 1.
 func docFormat(d accrualDoc) int {
 	format := 1
 	for i := range d.Entries {
@@ -297,6 +306,9 @@ func readAccrualFile(path string) (AccrualLedger, string, Token, error) {
 	if os.IsNotExist(err) {
 		return AccrualLedger{}, "", localTokenAbsent, nil
 	}
+	if isStoreDocTooLarge(err) {
+		return AccrualLedger{}, "", "", accrualDocError(fmt.Sprintf("%q", path), err)
+	}
 	if err != nil {
 		return AccrualLedger{}, "", "", fmt.Errorf("read accrual ledger %q: %w", path, err)
 	}
@@ -420,6 +432,9 @@ func (s *s3AccrualStore) loadAccrual() (accrualRead, error) {
 		if isAccessDenied(o.err) {
 			return accrualRead{}, s.accessError(keys[i], "s3:GetObject", o.err)
 		}
+		if isStoreDocTooLarge(o.err) { // #3003: not served from the mirror
+			return accrualRead{}, accrualDocError(fmt.Sprintf("s3://%s/%s", s.bucket, keys[i]), o.err)
+		}
 		if s.mirror != nil && !errors.Is(o.err, context.Canceled) && !errors.Is(o.err, context.DeadlineExceeded) {
 			if r, err := s.mirror.loadAccrual(); err == nil && r.token != localTokenAbsent {
 				return accrualRead{ledger: r.ledger, mirror: true}, nil
@@ -510,11 +525,11 @@ func (s *s3AccrualStore) getObject(key string) accrualObject {
 		return accrualObject{err: err}
 	}
 	defer func() { _ = out.Body.Close() }()
-	var buf bytes.Buffer
-	if _, err := buf.ReadFrom(out.Body); err != nil {
+	body, err := readBounded(out.Body, objectSize(out.ContentLength), maxStoreDocBytes)
+	if err != nil {
 		return accrualObject{err: err}
 	}
-	return accrualObject{body: buf.Bytes(), etag: aws.ToString(out.ETag), date: responseDate(out.ResultMetadata)}
+	return accrualObject{body: body, etag: aws.ToString(out.ETag), date: responseDate(out.ResultMetadata)}
 }
 
 // saveAccrual writes each object of l that changed since the read tok came

@@ -143,7 +143,9 @@ func plusDeleted(own *pricingfallback.SmallObjects, fresh, measured bool,
 // its storage from the interruption to the resume was never booked.
 type resumedRun struct {
 	// since is when the upload's first run started: its state's StartTime,
-	// or, with no state, its partial manifest's CreatedAt.
+	// or, with no state, its partial manifest's CreatedAt; zero when neither
+	// says. A record makes it no later than when its gate counted that
+	// data from (BudgetHold.StoredBefore, #3011 review, round 2).
 	since  time.Time
 	state  *resume.UploadState // nil when the upload has none here
 	result *pipeline.Result
@@ -154,12 +156,35 @@ type resumedRun struct {
 
 // resumedRunOf is the resumedRun of the run that resumed the upload of
 // state and returned result; nil when state is nil, a run that resumed
-// nothing, or one whose state doesn't say when it started.
+// nothing. One whose state doesn't say when it started has no since: its
+// record books what the interrupted runs stored from when its gate counted
+// it, the reservation they left (recordCompletedCost, #3011 review, round
+// 2), and none of it before its own run without one.
 func resumedRunOf(state *resume.UploadState, result *pipeline.Result) *resumedRun {
-	if state == nil || state.StartTime.IsZero() {
+	if state == nil {
 		return nil
 	}
 	return &resumedRun{since: state.StartTime, state: state, result: result}
+}
+
+// from is r, its record's, with since no later than when hold's gate
+// counted what the interrupted runs stored from (BudgetHold.StoredBefore):
+// the reservation their run left, which hold's replaced and inherited the
+// time of, or the state's start. Its record books that data from then, so
+// the window's total doesn't drop as the record releases hold's
+// reservation: from the state's start alone, a pipeline's start after its
+// gate, or not at all with no start saved, it did, which erred low (#3011
+// review, round 2). A nil r is nil.
+func (r *resumedRun) from(hold *cost.BudgetHold) *resumedRun {
+	if r == nil {
+		return nil
+	}
+	if s := hold.StoredBefore(); !s.IsZero() && (r.since.IsZero() || s.Before(r.since)) {
+		c := *r
+		c.since = s
+		return &c
+	}
+	return r
 }
 
 // usage is usage, the classes r's record books, each with what of it the

@@ -507,7 +507,9 @@ func TestPlanReconcile_UploadsItCantSplit(t *testing.T) {
 // --adopt opens it in the project named, only once its upload has a final
 // manifest and was stored before the minimum age (P9). A run without
 // --adopt reports it as the run with --adopt does, so it names --adopt only
-// for data that run adopts (#1979 review, round 5).
+// for data that run adopts (#1979 review, round 5). It is adopted from its
+// earliest object's LastModified, when the first of it was stored, as no
+// entry of its upload counted it before (#3011).
 func TestPlanReconcile_Untracked(t *testing.T) {
 	uploads := map[string]ListedUpload{
 		"up-done":    storedUpload(dataIn("STANDARD", gib, 2)),
@@ -533,7 +535,10 @@ func TestPlanReconcile_Untracked(t *testing.T) {
 	n := entryByID(t, out, rep.Changes[0].EntryID)
 	assert.Equal(t, [5]string{"p", "up-done", testLocation, "STANDARD", string(AccrualReconciled)},
 		[5]string{n.Project, n.UploadID, n.Location, string(n.Class), string(n.Origin)})
-	assert.Equal(t, reconcileAt, n.Start)
+	stored := recordedAt.Add(time.Hour) // storedUpload's
+	assert.Equal(t, stored, n.Start, "from its earliest object's LastModified")
+	assert.Equal(t, stored, rep.Changes[0].At)
+	assert.Contains(t, rep.Changes[0].Detail, "from its earliest object's LastModified, "+stored.Format(time.RFC3339))
 	codes = map[string]ReconcileCode{}
 	for _, u := range rep.Untracked {
 		codes[u.UploadID] = u.Code

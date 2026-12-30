@@ -264,9 +264,11 @@ func TestGhostshipRun_ACyclesBudgetAlertOutlivesTheSignal(t *testing.T) {
 // agent's loads again make them, each until the load's bound or the signal
 // ends it, and none is stored. It notes the agent's heartbeats meanwhile.
 type stallingStore struct {
-	phase   atomic.Int32 // 0: as the emulator; 1: holds the record's writes; 2: holds all; 3: recovered
-	reloads atomic.Int64 // the loads again it held in phase 2
-	onLoad  func()       // called as the first is held, when not nil
+	phase   atomic.Int32           // 0: as the emulator; 1: holds the record's writes; 2: holds all; 3: recovered
+	reloads atomic.Int64           // the loads again it held in phase 2
+	onLoad  func()                 // called as the first is held, when not nil
+	stall   atomic.Pointer[func()] // called as it holds the record's first write, when set (endsRecordBound)
+	slow    atomic.Int64           // how long it takes to answer the first call of the store in phase 1 (answersSlowly)
 	mu      sync.Mutex
 	beats   []time.Time // the heartbeats written in phase 2
 	done    chan struct{}
@@ -297,6 +299,9 @@ func newStallingStore(t *testing.T, storePrefix string, onLoad func()) *stalling
 		case inStore && phase == 1 && r.Method == http.MethodPut:
 			// Read, so the server sees the client go (r.Context).
 			_, _ = io.Copy(io.Discard, r.Body)
+			if stall := st.stall.Swap(nil); stall != nil {
+				go (*stall)() // #3050: the record's bound ends as the stall begins
+			}
 			select {
 			case <-r.Context().Done(): // the record's bound
 				st.phase.CompareAndSwap(1, 2)
@@ -304,6 +309,15 @@ func newStallingStore(t *testing.T, storePrefix string, onLoad func()) *stalling
 			}
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
+		case inStore && phase == 1:
+			if d := time.Duration(st.slow.Swap(0)); d > 0 {
+				select {
+				case <-time.After(d): // then answered
+				case <-r.Context().Done():
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
 		case inStore && phase == 2:
 			_, _ = io.Copy(io.Discard, r.Body)
 			if strings.HasSuffix(r.URL.Path, "/accrual/v1/meta.json") {
@@ -326,6 +340,17 @@ func newStallingStore(t *testing.T, storePrefix string, onLoad func()) *stalling
 	useEndpoint(t, srv.URL)
 	return st
 }
+
+// endsRecordBound has st end the bound of the cycle's record in flight
+// with stall (recordBoundAtStall) as it holds the record's first write
+// (#3050), so the record's calls the store answers, before it, have a
+// bound wide enough for them.
+func (st *stallingStore) endsRecordBound(stall func()) { st.stall.Store(&stall) }
+
+// answersSlowly has st take d to answer the first call of the store the
+// record makes that it answers (#3050), as a healthy store slowed by the
+// race detector on a loaded runner does.
+func (st *stallingStore) answersSlowly(d time.Duration) { st.slow.Store(int64(d)) }
 
 // recover ends the stall: the store answers again.
 func (st *stallingStore) recover() {
@@ -370,11 +395,16 @@ func TestGhostshipRun_ASignalDuringAReloadStartsNoCycle(t *testing.T) {
 	t.Setenv("CARGOSHIP_BUDGET_STORE", "s3://"+e.bucket+"/"+storePrefix)
 	writer := fmt.Sprintf("w-2986-signal-%d", time.Now().UnixNano()%100000)
 	runBudgetCmd(t, "set", writer, "--volume", "1")
-	shortRecordBound(t, 2*time.Second)
+	// #3050: a 2 s bound alone also ended the record's calls the store
+	// answered, slowed by the race detector on a loaded runner, before it
+	// reached the stall: the bound ends as the stall begins.
+	stall := recordBoundAtStall(t, time.Minute)
 	keep := make(chan os.Signal, 1) // without it, a signal nothing else handles ends the test binary
 	signal.Notify(keep, syscall.SIGTERM)
 	t.Cleanup(func() { signal.Stop(keep) })
 	st := newStallingStore(t, storePrefix, func() { _ = syscall.Kill(syscall.Getpid(), syscall.SIGTERM) })
+	st.endsRecordBound(stall)
+	st.answersSlowly(2500 * time.Millisecond) // past the 2 s the test's bound was
 	cfg, _ := agentSources(t, e.bucket, writer, 2)
 
 	out, took, err := boundedRun(t, 60*time.Second, st.recover, func() (string, error) {
