@@ -167,9 +167,8 @@ section it is for, or refused, by where it is written:
   (`security: {<<: *c, region: eu-west-1}`). Under any other section, a
   safeguard key (below) is refused otherwise when the section it is for doesn't
   set it (`aws: {kms_key_id: alias/lab}` with no `storage.kms_key_id`), or sets
-  it to another value (below), and named on stderr when it sets the same, or
-  when the stray one is null or empty. To quiet the warning, give each section
-  a mapping of its own keys.
+  it to another value (below), and named on stderr when it sets the same. To
+  quiet the warning, give each section a mapping of its own keys.
 - **Brought in only through `<<`, a `<<` list or an alias**, under
   `cost_control`, `security` or `storage`, it is refused when no section knows it: a
   misspelling, in any anchor. Under any section, it is refused too when it is a
@@ -185,9 +184,8 @@ section it is for, or refused, by where it is written:
   reads, from whichever block: `security: {<<: [*x, *y]}` reads `x`'s, so a
   `y` merged into `aws` that says otherwise is refused, and so is a shared
   default the section writes over (`cost_control: {<<: *c,
-  budget_store_location: …}` with `security: {<<: *c}`). The same value, or a
-  null or empty one, is warned of. Any other such key is
-  warned of: a defaults block merged into
+  budget_store_location: …}` with `security: {<<: *c}`). The same value is
+  warned of. Any other such key is warned of: a defaults block merged into
   `security` that also sets `region`; a budget (`max_budget`) merged into
   `security`, or a policy (`allowed_regions`) into `cost_control`, which the
   other section knows but doesn't read; an `enabled` merged into `aws`, a key
@@ -196,6 +194,12 @@ section it is for, or refused, by where it is written:
   merged into both `aws` and `security`, whatever `aws` writes over it. To quiet
   the warning, merge into each section only its own keys, from an anchor of its
   own.
+
+Another section's key that is null or empty (`aws: {kms_key_id: ~}`,
+`security: {kms_key_id: ""}`) sets nothing, so it is only named on stderr,
+written in place or brought in, under any section and whether or not the
+section it is for sets it, as before v0.57.0. A misspelled key under
+`cost_control`, `security` or `storage` is refused whatever its value.
 
 A safeguard key is one `security` or `cost_control` reads (`require_encryption`;
 `budget_store_location`, `require_live_pricing`, `upload_history_location` and

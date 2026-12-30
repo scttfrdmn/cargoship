@@ -613,6 +613,10 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 		// the stray's block for was exempt, though it read another value
 		// from another block, or written over it.
 		conflict := ""
+		// Round 4: a stray that sets nothing, null or empty, as isSet has
+		// it, is warned of on every path, as v0.56.0 ran it: it is neither a
+		// safeguard out of effect nor another section's key to move.
+		set := lv.isSet(sc)
 		if home != "" && lv.isSet(home+"."+child) {
 			fix := " from the anchor"
 			if inPlace {
@@ -629,10 +633,10 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 					"Give each section a mapping of its own keys to quiet this", sc, where, owner, section))
 			} else if guarded && len(knowers) == 0 {
 				typos = append(typos, sc)
-			} else if guarded {
+			} else if guarded && set {
 				misplaced[sc] = fmt.Sprintf("%s (%s) is a key of %s, not %s: %s, or remove it",
 					sc, where, joinAnd(knowers), section, moveUnder(knowers))
-			} else if home != "" && !lv.isSet(home+"."+child) {
+			} else if home != "" && !lv.isSet(home+"."+child) && set {
 				misplaced[sc] = notInEffect("")
 			} else if conflict != "" {
 				misplaced[sc] = conflict
@@ -641,7 +645,7 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			if guarded {
 				typos = append(typos, sc)
 			}
-		case home != "" && !lv.isSet(home+"."+child):
+		case home != "" && !lv.isSet(home+"."+child) && set:
 			misplaced[sc] = notInEffect(" from the anchor")
 		case conflict != "":
 			misplaced[sc] = conflict
