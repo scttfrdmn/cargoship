@@ -3,7 +3,9 @@
 package restore
 
 import (
+	"fmt"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -46,4 +48,13 @@ func TestSave_AJobFileHeldOpenIsSavedOnceItIsClosed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, JobStatusReady, got.Status)
 	assertNoTemp3006(t, s)
+}
+
+// TestIsTransientFileError_Windows: the sharing errors a save, a read and a
+// delete wait out, and no other.
+func TestIsTransientFileError_Windows(t *testing.T) {
+	for _, errno := range []syscall.Errno{syscall.ERROR_ACCESS_DENIED, errSharingViolation, errLockViolation} {
+		assert.True(t, isTransientFileError(fmt.Errorf("op: %w", &os.LinkError{Op: "rename", Err: errno})), "errno %d", errno)
+	}
+	assert.False(t, isTransientFileError(syscall.ERROR_FILE_NOT_FOUND))
 }

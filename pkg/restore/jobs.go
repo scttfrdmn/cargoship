@@ -159,8 +159,18 @@ type UnreadableJob struct {
 	ID string
 	// Path is the job file.
 	Path string
-	// Err is why it can't be read: its read's error, or its parse's.
+	// Err is why it can't be read: the OS's error reading it, or, when Torn,
+	// the error parsing what it holds.
 	Err error
+	// Torn is whether the file was read and isn't a whole job's JSON, as a
+	// save before v0.57.0 that a crash cut short leaves it. A file that
+	// can't be read at all, as one another user's restore saved, isn't
+	// (#3006 review, item 2): it may be a valid pending job's.
+	Torn bool
+	// Size and ModTime are the torn file's, to tell which restore it was;
+	// ModTime is zero when the file couldn't be statted.
+	Size    int64
+	ModTime time.Time
 }
 
 // UnreadableJobsError is the error of List, and of Load, when a job file
@@ -175,24 +185,59 @@ type UnreadableJobsError struct {
 
 // Error names each file and why it can't be read, and says what to do.
 func (e *UnreadableJobsError) Error() string {
+	descs := make([]string, len(e.Files))
+	for i, f := range e.Files {
+		descs[i] = f.describe()
+	}
+	if len(descs) == 1 {
+		return descs[0]
+	}
+	return fmt.Sprintf("%d restore jobs can't be read. %s", len(descs), strings.Join(descs, ". "))
+}
+
+// describe says why f can't be read and what to do. Only a torn file is
+// blamed on a torn write, with advice to remove it once its restore is
+// saved again (#3006 review, item 2). Every file was, so one the user may
+// not read, as `sudo cargoship restore` saves it, was to be removed, a
+// valid pending job with it, and its retrieval paid for again.
+func (f UnreadableJob) describe() string {
+	if !f.Torn {
+		return fmt.Sprintf("restore job %s can't be read from %s: %v. Don't remove it: it may be a pending job's, "+
+			"whose Glacier retrieval was requested, and billed. Check the file's owner and permissions: a restore run "+
+			"as another user, as with sudo, saves its job readable by that user alone (mode 0600), so read the job "+
+			"as that user, or make the file yours", f.ID, f.Path, f.Err)
+	}
 	var b strings.Builder
-	if len(e.Files) == 1 {
-		f := e.Files[0]
-		fmt.Fprintf(&b, "restore job %s can't be read from %s: %v", f.ID, f.Path, f.Err)
-	} else {
-		fmt.Fprintf(&b, "%d restore jobs can't be read:", len(e.Files))
-		for i, f := range e.Files {
-			if i > 0 {
-				b.WriteString(";")
-			}
-			fmt.Fprintf(&b, " %s from %s: %v", f.ID, f.Path, f.Err)
+	fmt.Fprintf(&b, "restore job %s can't be read from %s, which isn't a whole job (%v)", f.ID, f.Path, f.Err)
+	if !f.ModTime.IsZero() {
+		fmt.Fprintf(&b, ": %d bytes, last written %s", f.Size, f.ModTime.UTC().Format("2006-01-02 15:04:05 UTC"))
+	}
+	fmt.Fprintf(&b, ". A release before v0.57.0 wrote each job file in place, so a crash or a power loss while it "+
+		"saved one could tear it (#3006). To tell which restore it tracked: that restore printed \"Restore job "+
+		"saved: %s\", and the file's start may still show its s3_url and output_dir. The Glacier retrieval such a "+
+		"job tracks may have been requested, and billed: run that restore again, which saves a new job and "+
+		"requests the retrieval only of the objects S3 has neither restored nor under way, then remove the file", f.ID)
+	return b.String()
+}
+
+// notAJobError is read's error for a job file it read whose bytes aren't a
+// job's JSON: a torn write (#3006 review, item 2).
+type notAJobError struct{ err error }
+
+func (e *notAJobError) Error() string { return e.err.Error() }
+func (e *notAJobError) Unwrap() error { return e.err }
+
+// unreadable is the UnreadableJob of id, whose read failed with err.
+func (s *Store) unreadable(id string, err error) UnreadableJob {
+	u := UnreadableJob{ID: id, Path: s.jobPath(id), Err: err}
+	var torn *notAJobError
+	if errors.As(err, &torn) {
+		u.Torn, u.Err = true, torn.err
+		if fi, serr := os.Stat(u.Path); serr == nil {
+			u.Size, u.ModTime = fi.Size(), fi.ModTime()
 		}
 	}
-	b.WriteString(". A release before v0.57.0 wrote each job file in place, so a crash or a power loss while it " +
-		"saved one could tear it (#3006). The Glacier retrieval such a job tracks may have been requested, and " +
-		"billed: run the same restore again, which saves a new job and requests the retrieval only of the " +
-		"objects S3 has neither restored nor under way, then remove the file")
-	return b.String()
+	return u
 }
 
 // DefaultStoreDir returns the default job store directory:
@@ -319,7 +364,10 @@ func (s *Store) Save(job *Job) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("write job %s: %w", job.ID, werr)
 	}
-	if err := os.Rename(tmp, s.jobPath(job.ID)); err != nil {
+	// #3006 review, item 1: on Windows the rename is refused while another
+	// handle holds the job file, as a reader's os.Open does, so it waits that
+	// out, as the budget store does (#1031).
+	if err := retryTransient(func() error { return os.Rename(tmp, s.jobPath(job.ID)) }); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("write job %s: %w", job.ID, err)
 	}
@@ -337,20 +385,27 @@ func (s *Store) Load(id string) (*Job, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, fmt.Errorf("no restore job with ID %q", id)
 	case err != nil:
-		return nil, &UnreadableJobsError{Files: []UnreadableJob{{ID: id, Path: s.jobPath(id), Err: err}}}
+		return nil, &UnreadableJobsError{Files: []UnreadableJob{s.unreadable(id, err)}}
 	}
 	return job, nil
 }
 
-// read reads and parses the job file of id.
+// read reads and parses the job file of id. Bytes that aren't a job's JSON
+// are a *notAJobError. The read waits out a transient sharing error, as a
+// save's rename on Windows makes for a moment.
 func (s *Store) read(id string) (*Job, error) {
-	data, err := os.ReadFile(s.jobPath(id))
+	var data []byte
+	err := retryTransient(func() error {
+		var rerr error
+		data, rerr = os.ReadFile(s.jobPath(id))
+		return rerr
+	})
 	if err != nil {
 		return nil, err
 	}
 	var job Job
 	if err := json.Unmarshal(data, &job); err != nil {
-		return nil, err
+		return nil, &notAJobError{err: err}
 	}
 	return &job, nil
 }
@@ -379,7 +434,7 @@ func (s *Store) List() ([]*Job, error) {
 		}
 		if err != nil {
 			// #3006: this skipped the file without a word.
-			unreadable = append(unreadable, UnreadableJob{ID: id, Path: s.jobPath(id), Err: err})
+			unreadable = append(unreadable, s.unreadable(id, err))
 			continue
 		}
 		jobs = append(jobs, job)
@@ -395,7 +450,7 @@ func (s *Store) List() ([]*Job, error) {
 
 // Delete removes a job file from disk.
 func (s *Store) Delete(id string) error {
-	err := os.Remove(s.jobPath(id))
+	err := retryTransient(func() error { return os.Remove(s.jobPath(id)) })
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("delete job %s: %w", id, err)
 	}
