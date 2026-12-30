@@ -3,7 +3,9 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -160,4 +162,108 @@ func TestBudgetReleaseUnreadable_SaysWhetherThereAreAny(t *testing.T) {
 	t.Cleanup(func() { _ = hold.Release() })
 	_, _, err = runSplit(t, "budget", "release", "--unreadable", "--store", store)
 	assert.EqualError(t, err, "no budget reservation is unreadable: each of the 1 the store holds can be counted")
+}
+
+// #3059 review: two reservations with one id can each be read, and their
+// loads counted, so --unreadable releases neither; but every gate refuses
+// for the id they share, and the command said "each of the 2 the store
+// holds can be counted". It names the id, the uploads whose reservations
+// hold it, and the release by that id that removes them, after the checks
+// `budget status` gives for one whose id another has.
+
+// shareOneID gates three uploads of project a on mgr's managers: upload-a,
+// still running, and upload-b and upload-c, whose runs stopped after they
+// stored data. With edit, which rewrites the store's reservations document,
+// it gives upload-b's reservation upload-a's id, and returns that id: each
+// can be counted, but every gate refuses for the id they share. And it
+// damages upload-c's load, so that one can't be counted itself: --unreadable
+// releases it. The holds are all made first, as the gate refuses after.
+func shareOneID(t *testing.T, mgr func() *cost.Manager, edit func(func(doc map[string]any))) string {
+	t.Helper()
+	ctx := context.Background()
+	load := budgetLoad{sizeGB: gibFor(0.10), objects: 1}
+	running, err := enforceBudgetCaps(ctx, io.Discard, mgr(), "a", "STANDARD", "us-east-1", load)
+	require.NoError(t, err)
+	require.NotNil(t, running)
+	t.Cleanup(func() { _ = running.Release() })
+	nameBudgetHold(io.Discard, running, "upload-a")
+	for _, id := range []string{"upload-b", "upload-c"} {
+		stopped, err := enforceBudgetCaps(ctx, io.Discard, mgr(), "a", "STANDARD", "us-east-1", load)
+		require.NoError(t, err)
+		require.NotNil(t, stopped)
+		nameBudgetHold(io.Discard, stopped, id)
+		ranBudgetHold(io.Discard, stopped, storedRun, "")
+		endBudgetHold(io.Discard, stopped) // left: its run stored data no record counts
+	}
+	edit(func(doc map[string]any) {
+		for _, e := range doc["reservations"].([]any) {
+			switch e := e.(map[string]any); e["upload_id"] {
+			case "upload-b":
+				e["id"] = running.ID()
+			case "upload-c":
+				e["loads"].([]any)[0].([]any)[0].(map[string]any)["bytes"] = -1
+			}
+		}
+	})
+	return running.ID()
+}
+
+// requireReleasedTheDamagedOne runs `budget release --unreadable` on store,
+// which holds upload-c's damaged reservation beside the two that share id
+// (shareOneID):
+// it releases upload-c's, and says, on stderr, that the two can't be
+// counted all the same.
+func requireReleasedTheDamagedOne(t *testing.T, store, id string) {
+	t.Helper()
+	stdout, stderr, err := runSplit(t, "budget", "release", "--unreadable", "--store", store)
+	require.NoError(t, err, stderr)
+	assert.Contains(t, stdout, "✅ Released upload upload-c's reservation")
+	assert.Contains(t, stderr, "⚠️  Still, 1 of the 2 the store holds can't be counted, so every gate refuses while it is: id "+
+		id+", which upload-a's and upload-b's reservations share. A run in flight that holds that id writes its own")
+	assert.Contains(t, stderr, "`"+cost.ReleaseCommand(id)+"` removes every reservation with that id, not only one.")
+}
+
+// requireNamesTheSharedID checks that err, `budget release --unreadable`'s
+// on a store whose two reservations share id, says they can't be counted,
+// and gives the release by id after the checks, not that each can be.
+func requireNamesTheSharedID(t *testing.T, err error, id string) {
+	t.Helper()
+	require.Error(t, err)
+	assert.Equal(t, ExitError, ExitCode(err))
+	msg := err.Error()
+	assert.NotContains(t, msg, "can be counted", "every gate refuses for them")
+	assert.Contains(t, msg, "no budget reservation is unreadable, so --unreadable releases none, but 1 of the 2 the store "+
+		"holds can't be counted, so every gate refuses while it is: id "+id+", which upload-a's and upload-b's reservations share")
+	assert.Contains(t, msg, "A run in flight that holds that id writes its own in place of every reservation with it at its "+
+		"next renewal, within 5 minutes; if the gate still refuses then, `"+cost.ReleaseCommand(id)+"` removes every "+
+		"reservation with that id, not only one. Either way, what the others' runs stored, if anything, is then counted by "+
+		"no record, so once they are gone, for each of their uploads: "+cost.ReleasedWaysText("", "", ""))
+}
+
+func TestBudgetReleaseUnreadable_NamesTheIDTwoReservationsShare(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	store := filepath.Join(t.TempDir(), "budgets.json")
+	usd := 10.0
+	_, err := gateManager(t, store).UpdateGlobalBudget(cost.BudgetLimitsUpdate{MaxBudget: &usd, Window: fixedWindow(-1, 30)})
+	require.NoError(t, err)
+	file := filepath.Join(filepath.Dir(store), "budgets.reservations.json")
+	edit := func(f func(map[string]any)) {
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(data, &doc))
+		f(doc)
+		data, err = json.Marshal(doc)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(file, data, 0o600))
+	}
+	id := shareOneID(t, func() *cost.Manager { return gateManager(t, store) }, edit)
+
+	// With one it releases, it says so of the two all the same.
+	requireReleasedTheDamagedOne(t, store, id)
+	assert.ElementsMatch(t, []string{"upload-a", "upload-b"}, heldUploads(t, store), "it released upload-c's only")
+	// With none, it says why the gate refuses.
+	_, _, err = runSplit(t, "budget", "release", "--unreadable", "--store", store)
+	requireNamesTheSharedID(t, err, id)
+	assert.ElementsMatch(t, []string{"upload-a", "upload-b"}, heldUploads(t, store), "it released neither")
 }

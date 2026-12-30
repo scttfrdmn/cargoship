@@ -162,16 +162,37 @@ func (e *BudgetExceededError) Error() string {
 // "overage=0.00 USD", so it showed no reason, and a few MB over a volume quota
 // read 0.00 GB the same way.
 func smallAmount(v float64) string {
-	return strconv.FormatFloat(v, 'f', amountDecimals(v), 64)
+	return formatAmount(v, amountDecimals(v))
 }
 
-// amountDecimals is how many decimals smallAmount gives v.
+// maxAmountDecimals is the most decimals a refusal gives an amount (#3059
+// review): floating-point noise, as 0.1 + 0.2 over a budget of 0.3, is an
+// overage of 5.55e-17, which read every amount to 18 decimals.
+const maxAmountDecimals = 6
+
+// amountDecimals is how many decimals smallAmount gives v, at most
+// maxAmountDecimals.
 func amountDecimals(v float64) int {
 	s := strconv.FormatFloat(v, 'f', 2, 64)
 	if v == 0 || (s != "0.00" && s != "-0.00") {
 		return 2
 	}
-	return 1 - int(math.Floor(math.Log10(math.Abs(v))))
+	return min(maxAmountDecimals, 1-int(math.Floor(math.Log10(math.Abs(v)))))
+}
+
+// formatAmount formats v to d decimals. An amount that isn't zero, but
+// reads as zero there, says how near it is (#3059 review): "less than
+// 0.000001", so an overage never reads as none.
+func formatAmount(v float64, d int) string {
+	s := strconv.FormatFloat(v, 'f', d, 64)
+	if v == 0 || strings.Trim(s, "-0.") != "" {
+		return s
+	}
+	least := strconv.FormatFloat(math.Pow10(-d), 'f', d, 64)
+	if v < 0 {
+		return "more than -" + least
+	}
+	return "less than " + least
 }
 
 // amountsAt formats the amounts of one refusal (#3021): each of vs at one
@@ -186,7 +207,7 @@ func amountsAt(vs ...float64) func(float64) string {
 	for _, v := range vs {
 		d = max(d, amountDecimals(v))
 	}
-	return func(v float64) string { return strconv.FormatFloat(v, 'f', max(d, amountDecimals(v)), 64) }
+	return func(v float64) string { return formatAmount(v, max(d, amountDecimals(v))) }
 }
 
 // VolumeQuotaExceededError represents an error when volume quota would be exceeded

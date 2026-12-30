@@ -435,7 +435,11 @@ and each term to at least that many (since v0.57.0,
 [#3021](https://github.com/scttfrdmn/cargoship/issues/3021)). A refusal of a
 budget of 0.009 USD, with two uploads of 286 MiB, reads `is projected at
 0.0129 USD with this upload, 0.0039 USD over its budget of 0.0090 USD`,
-where v0.56.0 rounded the total and the budget to `0.01`.
+where v0.56.0 rounded the total and the budget to `0.01`. An amount is given
+to six decimals at most, so floating-point noise, as an overage of 5.55e-17
+for 0.1 + 0.2 over 0.3, doesn't set the precision, and one that isn't zero
+but reads as zero there reads `less than 0.000001`: an overage never reads
+as none.
 
 When the data already stored reaches the budget by the window's end on its
 own, the refusal says so: every upload is then refused, however small, until
@@ -732,7 +736,9 @@ upload is refused until one of them ends.
   counted either, but keeps one with that ID that can be, as a running
   upload's may be, and says so. `cargoship budget release --unreadable`
   removes every reservation that can't be counted, including one that
-  names no id, which the refusal says. A reservation whose ID is that of
+  names no id, which the refusal says. It keeps those whose ID another has,
+  as each can be counted, and names that ID, and its release, after the
+  checks below. A reservation whose ID is that of
   another the gate counts refuses too
   ([#2988](https://github.com/scttfrdmn/cargoship/issues/2988)). A run in
   flight that holds that ID writes its own in place of every reservation

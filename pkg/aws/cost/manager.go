@@ -1102,8 +1102,16 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 	if projectedSpend > m.config.MaxMonthlyBudget {
 		over := projectedSpend - m.config.MaxMonthlyBudget
 		at := amountsAt(over, projectedSpend, m.config.MaxMonthlyBudget) // #3021
-		return fmt.Errorf("operation would exceed monthly budget by $%s: projected $%s, budget $%s",
-			at(over), at(projectedSpend), at(m.config.MaxMonthlyBudget))
+		// usd puts the dollar sign on the amount: "less than $0.000001"
+		// for one that reads as zero (#3059 review).
+		usd := func(v float64) string {
+			if rest, ok := strings.CutPrefix(at(v), "less than "); ok {
+				return "less than $" + rest
+			}
+			return "$" + at(v)
+		}
+		return fmt.Errorf("operation would exceed monthly budget by %s: projected %s, budget %s",
+			usd(over), usd(projectedSpend), usd(m.config.MaxMonthlyBudget))
 	}
 
 	return nil

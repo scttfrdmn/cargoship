@@ -49,7 +49,9 @@ did.
 
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an
-upload.
+upload. It keeps two whose id is one, which can each be counted, though every
+gate refuses for that id, and names the id and the release by it, after the
+checks budget status gives for them.
 
 An upload's ID doesn't remove a reservation of it that a run still holds, as
 a running resume's: that one counts what the upload stored, so release keeps

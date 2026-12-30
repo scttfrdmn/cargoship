@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -391,7 +392,9 @@ did.
 
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an
-upload.
+upload. It keeps two whose id is one, which can each be counted, though every
+gate refuses for that id, and names the id and the release by it, after the
+checks budget status gives for them.
 
 An upload's ID doesn't remove a reservation of it that a run still holds, as
 a running resume's: that one counts what the upload stored, so release keeps
@@ -428,7 +431,7 @@ Examples:
 				return err
 			}
 			if unreadable {
-				return runBudgetReleaseUnreadable(cmd.Context(), cmd.OutOrStdout(), *store)
+				return runBudgetReleaseUnreadable(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), *store)
 			}
 			return runBudgetRelease(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), *store, args[0])
 		},
@@ -487,8 +490,11 @@ func runBudgetRelease(ctx context.Context, out, warn io.Writer, store, id string
 
 // runBudgetReleaseUnreadable removes the budget gate's reservations that
 // can't be counted at all from the store at store, saying on out what it
-// removed. None to remove is an error.
-func runBudgetReleaseUnreadable(ctx context.Context, out io.Writer, store string) error {
+// removed. None to remove is an error. It says what the store still holds
+// that can't be counted all the same, which it keeps (#3059 review): two
+// reservations with one id can each be counted, but every gate refuses for
+// the id they share; on warn when it removed others.
+func runBudgetReleaseUnreadable(ctx context.Context, out, warn io.Writer, store string) error {
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
@@ -497,19 +503,110 @@ func runBudgetReleaseUnreadable(ctx context.Context, out io.Writer, store string
 	if err != nil {
 		return fmt.Errorf("release the budget reservations that can't be counted: %w", err)
 	}
-	if len(gone) == 0 {
-		// #3027: say whether there are any, which the store answers.
-		held, err := manager.GateReservations("", true)
-		switch {
-		case err != nil:
-			return errors.New("no budget reservation is unreadable: each can be counted")
-		case len(held) == 0:
-			return errors.New("no budget reservation is unreadable: the store holds none")
+	// #3027: say whether there are any, which the store answers.
+	held, herr := manager.GateReservations("", true)
+	if len(gone) > 0 {
+		printReleased(out, gone)
+		if text := uncountedText(held); herr == nil && text != "" {
+			_, _ = fmt.Fprintf(warn, "⚠️  Still, %s\n", text)
 		}
-		return fmt.Errorf("no budget reservation is unreadable: each of the %d the store holds can be counted", len(held))
+		return nil
 	}
-	printReleased(out, gone)
-	return nil
+	switch {
+	case herr != nil:
+		return fmt.Errorf("no budget reservation is unreadable, so --unreadable releases none, but the reservations can't be "+
+			"read again to say whether each can be counted: %w", herr)
+	case len(held) == 0:
+		return errors.New("no budget reservation is unreadable: the store holds none")
+	}
+	if text := uncountedText(held); text != "" {
+		return errors.New("no budget reservation is unreadable, so --unreadable releases none, but " + text)
+	}
+	return fmt.Errorf("no budget reservation is unreadable: each of the %d the store holds can be counted", len(held))
+}
+
+// uncountedText says which of held, the budget gate's reservations, can't
+// be counted all the same, "" when each can be (#3059 review): one whose id
+// another has, which --unreadable keeps, as it can be read and its loads
+// counted, yet every gate refuses for that id; or one that can't be counted
+// itself, written since --unreadable read them. It gives for each the way
+// on that budget status gives.
+func uncountedText(held []cost.GateReservation) string {
+	var names, shared []string // shared: the ids, in order
+	var uncounted, own int
+	for _, r := range held {
+		switch {
+		case r.Unreadable == "":
+			continue
+		case r.SharedID:
+			uncounted++
+			if !slices.Contains(shared, r.ID) {
+				shared = append(shared, r.ID)
+				names = append(names, "id "+termsafe.Line(r.ID)+", which "+holdersOf(held, r.ID)+" reservations share")
+			}
+		default:
+			uncounted, own = uncounted+1, own+1
+			what := "a reservation with no id"
+			switch {
+			case r.UploadID != "":
+				what = "upload " + termsafe.Line(r.UploadID) + "'s reservation"
+			case r.ID != "":
+				what = "reservation " + termsafe.Line(r.ID)
+			}
+			names = append(names, what+": "+termsafe.Line(r.Unreadable))
+		}
+	}
+	if uncounted == 0 {
+		return ""
+	}
+	while := "it is"
+	if uncounted > 1 {
+		while = "they are"
+	}
+	text := fmt.Sprintf("%d of the %d the store holds can't be counted, so every gate refuses while %s: %s", uncounted,
+		len(held), while, strings.Join(names, "; "))
+	if len(shared) > 0 {
+		// #2988 review, round 2: the checks budget status gives for one
+		// whose id another has.
+		which, removes := "that id", "`"+cost.ReleaseCommand(shared[0])+"` removes every reservation with that id"
+		if len(shared) > 1 {
+			cmds := make([]string, len(shared))
+			for i, id := range shared {
+				cmds[i] = "`" + cost.ReleaseCommand(id) + "`"
+			}
+			which, removes = "one of those ids", "each of "+strings.Join(cmds, ", ")+" removes every reservation with its id"
+		}
+		text += ". A run in flight that holds " + which + " writes its own in place of every reservation with it at its next " +
+			"renewal, within 5 minutes; if the gate still refuses then, " + removes + ", not only one. Either way, what the " +
+			"others' runs stored, if anything, is then counted by no record, so once they are gone, for each of their " +
+			"uploads: " + cost.ReleasedWaysText("", "", "")
+	}
+	if own > 0 {
+		text += ". `cargoship budget status --global` says whose each that can't be counted itself is, and what its release " +
+			"costs; `cargoship budget release --unreadable` again removes it"
+	}
+	return text
+}
+
+// holdersOf names the reservations of held with id, in order: "upload-a's
+// and upload-b's".
+func holdersOf(held []cost.GateReservation, id string) string {
+	var names []string
+	for _, r := range held {
+		if r.ID != id {
+			continue
+		}
+		name := "a run's with no upload"
+		if r.UploadID != "" {
+			name = termsafe.Line(r.UploadID) + "'s"
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // printReleased says on out what each of gone, the reservations a release

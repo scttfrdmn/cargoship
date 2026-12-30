@@ -123,3 +123,40 @@ func TestAReleasedReservationsWaysOn_S3Store(t *testing.T) {
 	require.ErrorAs(t, err, &unenforceable, "the gate refuses")
 	assert.Contains(t, err.Error(), "once it is released: "+ways)
 }
+
+// TestBudgetReleaseUnreadable_NamesTheIDTwoReservationsShare_S3Store is the
+// #3059 review on an s3:// store.
+func TestBudgetReleaseUnreadable_NamesTheIDTwoReservationsShare_S3Store(t *testing.T) {
+	e := newUploadEmulator(t)
+	store, prefix := s3AdviceStore(t, e, "budgets-3059")
+	ctx := context.Background()
+	key := aws.String(prefix + "/accrual/v1/reservations.json")
+	mgr := func() *cost.Manager {
+		m, err := loadCostManagerAt(ctx, store)
+		require.NoError(t, err)
+		return m
+	}
+	edit := func(f func(map[string]any)) {
+		out, err := e.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(e.bucket), Key: key})
+		require.NoError(t, err)
+		var doc map[string]any
+		require.NoError(t, json.NewDecoder(out.Body).Decode(&doc))
+		_ = out.Body.Close()
+		f(doc)
+		data, err := json.Marshal(doc)
+		require.NoError(t, err)
+		_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: key, Body: bytes.NewReader(data)})
+		require.NoError(t, err)
+	}
+	id := shareOneID(t, mgr, edit)
+
+	requireReleasedTheDamagedOne(t, store, id)
+	held, err := mgr().GateReservations("", true)
+	require.NoError(t, err)
+	assert.Len(t, held, 2, "it released upload-c's only")
+	_, _, err = runSplit(t, "budget", "release", "--unreadable", "--store", store)
+	requireNamesTheSharedID(t, err, id)
+	held, err = mgr().GateReservations("", true)
+	require.NoError(t, err)
+	assert.Len(t, held, 2, "it released neither")
+}
