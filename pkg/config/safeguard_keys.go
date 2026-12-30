@@ -451,11 +451,14 @@ func (l leaves) safeguardValue(key, child string) (v any, text string) {
 
 // strayConflict returns the refusal of sc, at where, a safeguard key of
 // home's that another section sets, when its value differs from the one
-// home sets, which is the one read, as their reader reads them, else "".
-// fix ends the advice to remove sc (#3077 review round 2). With the same
-// value it is warned of; so is one from a block home takes too, which home
-// writes over (the caller's check).
+// home reads, wherever that comes from, as their reader reads them, else
+// "". fix ends the advice to remove sc (#3077 review round 2). With the same
+// value it is warned of, and so it is when it is null or empty, unset as
+// isSet has it (round 3): v0.56.0 ran such a file, and it sets nothing.
 func (l leaves) strayConflict(sc, where, home, child, fix string) string {
+	if !l.isSet(sc) {
+		return ""
+	}
 	hk := home + "." + child
 	sv, st := l.safeguardValue(sc, child)
 	hv, ht := l.safeguardValue(hk, child)

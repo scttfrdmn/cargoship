@@ -87,8 +87,7 @@ func TestReadFileSettings_TheUserGuidesStorageClassIsRefused_3077(t *testing.T) 
 // security: {require_encryption: false} with aws: {require_encryption: true}
 // passed, and the true had no effect. When the two differ, read as the
 // reader reads them, the file is refused, naming both values and the one
-// read, in place and brought in alike. When they are the same, or the
-// stray one is in a block its own section takes too and writes over, it is
+// read, in place and brought in alike. When they are the same, it is
 // warned of, as before.
 func TestReadFileSettings_AStraySafeguardOfAnotherValueIsRefused_3077(t *testing.T) {
 	for _, tc := range []struct{ name, text, want string }{
@@ -133,12 +132,8 @@ func TestReadFileSettings_AStraySafeguardOfAnotherValueIsRefused_3077(t *testing
 		{"the same pricing", "cost_control:\n  pricing:\n    discounts:\n      - {name: EDP, percent: 5}\nupload:\n" +
 			"  pricing:\n    discounts:\n      - name: EDP\n        percent: 5\n"},
 		{"the same history, as a boolean", "cost_control:\n  upload_history_location: on\nlogging:\n  upload_history_location: true\n"},
-		// A block security takes too, and writes over: a default, as round 4
-		// has it, whichever section holds the anchor.
-		{"in a mapping security merges, written over", "aws: &a\n  region: us-east-1\n  require_encryption: true\nsecurity:\n" +
-			"  <<: *a\n  require_encryption: false\n"},
-		{"a defaults block cost_control writes over", "common: &c\n  budget_store_location: /shared.json\n" +
-			"  require_encryption: true\ncost_control:\n  <<: *c\n  budget_store_location: /real.json\nsecurity:\n  <<: *c\n"},
+		// Round 3 refuses a block security takes too and writes over, which
+		// round 2 warned of (TestReadFileSettings_AStrayAgainstTheValueReadIsRefused_3077).
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeSettingsFile(t, tc.text)

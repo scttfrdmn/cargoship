@@ -608,11 +608,12 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 				"set it under %s, or remove it%s", sc, where, home, section, home, home, fix)
 		}
 		// #3077 review round 2: set there to another value, the stray
-		// one has no effect, though it reads as the one meant. But for one
-		// from a block home takes too, a default home writes over (the
-		// round-4 rule).
+		// one has no effect, though it reads as the one meant. Round 3: the
+		// value home reads, wherever it comes from; one home could reach
+		// the stray's block for was exempt, though it read another value
+		// from another block, or written over it.
 		conflict := ""
-		if home != "" && lv.isSet(home+"."+child) && !shared.reaches[home][shared.holder(section, lv.keys[sc])] {
+		if home != "" && lv.isSet(home+"."+child) {
 			fix := " from the anchor"
 			if inPlace {
 				fix = ""

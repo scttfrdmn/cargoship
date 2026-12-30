@@ -192,10 +192,10 @@ func TestReadFileSettings_AKeyIsAnothersByTheMappingItSitsIn_3048(t *testing.T) 
 		{"aws overrides the shared value", "common: &c\n  region: us-east-1\n  require_encryption: true\n" +
 			"aws:\n  <<: *c\n  region: eu-west-1\nsecurity:\n  <<: *c\n",
 			[]string{"aws.require_encryption", "common.region", "security.region"}, nil, "eu-west-1", ""},
-		{"cost_control overrides the shared value", "common: &c\n  budget_store_location: /shared.json\n" +
-			"  require_encryption: true\ncost_control:\n  <<: *c\n  budget_store_location: /real.json\nsecurity:\n  <<: *c\n",
-			[]string{"common.budget_store_location", "security.budget_store_location"},
-			[]string{"cost_control.require_encryption"}, "", "/real.json"},
+		// cost_control overriding the shared budget_store_location, which
+		// security takes too, is refused since #3077's third review: the
+		// value security holds isn't the one read
+		// (TestReadFileSettings_AStrayAgainstTheValueReadIsRefused_3077).
 		{"a merge list's other item", "a: &a\n  region: us-east-1\n  require_encryption: true\nb: &b\n  region: eu-west-1\n" +
 			"aws:\n  <<: [*a]\nsecurity:\n  <<: [*b, *a]\n",
 			[]string{"aws.require_encryption", "b.region", "security.region"}, nil, "us-east-1", ""},
