@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // tell3079 begins what a counterpart root's refusal says to tell a
@@ -541,4 +543,108 @@ func TestBalanceRefusal_ANestedRootThatWouldBreakItsLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNestedTouched_APipedPlanIsData pins the #3079 review, round 4: list
+// escaped every root, so delete's and dataset prune's plan of what
+// --allow-nested-uploads takes, which they write to stdout, escaped a tab or
+// a newline piped too, where stdout is data (#2879). Each root is written as
+// termsafe.LineFor writes it to the writer: as it is, piped, and escaped, on
+// one line, to a terminal. So is the list of what was taken (printDeleted),
+// which wrote each root raw.
+func TestNestedTouched_APipedPlanIsData(t *testing.T) {
+	const root = "p/uploads/A/uploads/B\t\n   - s3://b/p/uploads/A/uploads/C/"
+	touched := nestedTouched{roots: []nestedTouch{{root: root,
+		nestedRoot: nestedRoot{objects: []string{root + "manifest.json.gz"}}}}, keys: 1}
+	for _, tc := range []struct {
+		name  string
+		print func(w io.Writer)
+	}{
+		{"the plan", func(w io.Writer) { touched.printTaken(w, "b", "   ") }},
+		{"what was taken", func(w io.Writer) { touched.printDeleted(w, "b", "   ") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var piped bytes.Buffer
+			tc.print(&piped)
+			assert.Contains(t, piped.String(), "s3://b/"+root, "piped, the root is written as it is")
+
+			var shown bytes.Buffer
+			term := termsafe.Writer(&shown)
+			tc.print(term)
+			require.NoError(t, termsafe.Flush(term))
+			assert.Contains(t, shown.String(), "s3://b/"+termsafe.Line(root), "to a terminal, escaped")
+			assert.NotContains(t, shown.String(), "\t")
+			assert.NotContains(t, shown.String(), "\n   - s3://b/p/uploads/A/uploads/C/", "no line of its own")
+		})
+	}
+}
+
+// TestNestedTouched_ARefusalHintNamesNoUnsafeKey pins the #3079 review, round
+// 4, 1: the hints of a refusal over a nested root, that a file there may be
+// the command's own, named the file, and gave the head-object that checks
+// it, built from its key as it is, so a key with a newline wrote a line of
+// its own, which could be a command naming another key. One that can't be
+// shown on one line as it is is shown escaped, with why no command names it,
+// and no command.
+func TestNestedTouched_ARefusalHintNamesNoUnsafeKey(t *testing.T) {
+	const root = "p/uploads/A/uploads/B/"
+	const file = root + "files/x\n  aws s3api head-object --bucket b --key p/uploads/A/shard-0/chunk-0.tar.zst"
+	for _, tc := range []struct {
+		name  string
+		r     nestedRoot
+		named func(string) bool
+	}{
+		{"a file no manifest names", nestedRoot{unnamed: file}, nil},
+		{"a file its manifest names", nestedRoot{namedFile: file}, func(string) bool { return false }},
+		{"an object its manifest names", nestedRoot{objects: []string{file}}, func(k string) bool { return k == file }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			touched := nestedTouched{roots: []nestedTouch{{root: root, nestedRoot: tc.r}}, keys: 1}
+			err := touched.refusal("b", "refusing to delete upload A", "upload A's", tc.named)
+			require.Error(t, err)
+			msg := err.Error()
+			t.Log(msg)
+			assert.Contains(t, msg, "s3://b/"+termsafe.Line(file), "shown escaped")
+			assert.Contains(t, msg, escaped3079, "with why no command names it")
+			assert.NotContains(t, msg, "\n  aws s3api head-object --bucket b --key p/uploads/A/shard-0/", "no line of its own")
+			assert.NotContains(t, msg, shellarg.Quote(file), "no command built from it")
+			assert.NotContains(t, msg, termsafe.Line(shellarg.Quote(file)), "nor from it escaped")
+		})
+	}
+}
+
+// TestBalanceRefusal_ARelocatedPrefixThatWouldBreakItsLine pins the #3079
+// review, round 4, 3: the refusal of a balance of a copied or moved upload
+// named the bucket and prefix its manifest records, as they are, so a
+// manifest's prefix with a newline wrote a line of its own. Both are shown
+// escaped, on one line.
+func TestBalanceRefusal_ARelocatedPrefixThatWouldBreakItsLine(t *testing.T) {
+	const forged = "q\n  aws s3 rm --recursive s3://b/p/uploads/A/"
+	for _, m := range []*manifest.Manifest{
+		{UploadID: "A", Prefix: forged, Bucket: "b"},
+		{UploadID: "A", Prefix: "p", Bucket: "c\n  aws s3 rm --recursive s3://b/p/uploads/A/"},
+	} {
+		err := refuseRelocatedRebalance(m, "b", "p", false)
+		require.Error(t, err)
+		msg := err.Error()
+		t.Log(msg)
+		assert.NotContains(t, msg, "\n", "on one line")
+		assert.Contains(t, msg, "would modify the upload at s3://"+termsafe.Line(recordedBucketOf(m, "b"))+"/"+
+			termsafe.Line(m.Prefix))
+	}
+}
+
+// TestBalance_AChunkDeleteWarningThatWouldBreakItsLine pins the #3079
+// review, round 4, 4: a vacated chunk whose delete failed was warned of with
+// its key as it is, so a key with a newline wrote a line of its own, as
+// another warning. It is shown escaped, on the warning's one line.
+func TestBalance_AChunkDeleteWarningThatWouldBreakItsLine(t *testing.T) {
+	const key = "p/uploads/A/shard-0/chunk-1.tar.zst\nWarning: left s3://b/p/uploads/A/shard-0/chunk-0.tar.zst"
+	var w bytes.Buffer
+	failed := warnChunkDeletes(&w, []error{&pipeline.ChunkDeleteError{Key: key, Err: errors.New("AccessDenied")}})
+	assert.Equal(t, map[string]bool{key: true}, failed, "the chunk it left, by its key")
+	t.Log(w.String())
+	assert.Equal(t, 1, strings.Count(w.String(), "\n"), "one line")
+	assert.Contains(t, w.String(), termsafe.Line(key), "shown escaped")
+	assert.Contains(t, w.String(), "AccessDenied (left in place; nothing references it)")
 }

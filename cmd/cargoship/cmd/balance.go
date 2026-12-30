@@ -1596,8 +1596,10 @@ func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string, repai
 	if repair {
 		verb, doing = "repair", "repairing"
 	}
+	// The #3079 review, round 4, 3: what the manifest records, each on one
+	// line.
 	return fmt.Errorf("refusing to %s %s: %s (a copied or moved upload), and %s would modify the upload at s3://%s/%s",
-		verb, m.UploadID, why, doing, recordedBucketOf(m, bucket), m.Prefix)
+		verb, m.UploadID, why, doing, termsafe.Line(recordedBucketOf(m, bucket)), termsafe.Line(m.Prefix))
 }
 
 // recordedBucketOf is the bucket m records, or bucket, where it was read,
@@ -1971,7 +1973,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		p("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, termsafe.Line(key))
 	}
 	if lerr != nil {
-		_, _ = fmt.Fprintf(errOut, "Warning: %v\n", lerr)
+		_, _ = fmt.Fprintf(errOut, "Warning: %s\n", termsafe.Line(lerr.Error()))
 		// #1858 review round 8: once the pre-#1012 copy is removed, nothing
 		// of this upload names the vacated chunks: neither the manifest this
 		// run stored nor one another command stored over it. Before, it is
@@ -2033,13 +2035,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		deletable = keepVacatedOrSay(ctx, errOut, s3Client, bucket, prefix, balanceOwnRoots(prefix, m), deletable)
 		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, deletable)
 		p("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(vacated))
-		failed := map[string]bool{}
-		for _, err := range errs {
-			_, _ = fmt.Fprintf(errOut, "Warning: %v (left in place; nothing references it)\n", err)
-			if de := (*pipeline.ChunkDeleteError)(nil); errors.As(err, &de) {
-				failed[de.Key] = true
-			}
-		}
+		failed := warnChunkDeletes(errOut, errs)
 		for _, k := range deletable {
 			if !failed[k] {
 				confirmed = append(confirmed, k)
@@ -2055,6 +2051,21 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	}
 	p("✅ Rebalancing complete!\n")
 	return nil
+}
+
+// warnChunkDeletes warns on w of each of errs, the deletes of vacated chunks
+// that failed, and returns the keys of the chunks they left. Each warning is
+// one line (termsafe.Line): a ChunkDeleteError names its chunk's key as it is
+// (the #3079 review, round 4, 4).
+func warnChunkDeletes(w io.Writer, errs []error) map[string]bool {
+	failed := map[string]bool{}
+	for _, err := range errs {
+		_, _ = fmt.Fprintf(w, "Warning: %s (left in place; nothing references it)\n", termsafe.Line(err.Error()))
+		if de := (*pipeline.ChunkDeleteError)(nil); errors.As(err, &de) {
+			failed[de.Key] = true
+		}
+	}
+	return failed
 }
 
 // orphanedVacatedChunks warns that the chunks a rebalance of upload uploadID

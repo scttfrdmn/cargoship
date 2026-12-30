@@ -237,8 +237,11 @@ func lineSafe(s string) bool {
 // escapedKey follows a key, a root or an upload ID shown escaped
 // (termsafe.Line), as it can't be shown on one line as it is (lineSafe): it
 // says why no command names it.
-const escapedKey = ", shown escaped: it holds a character a terminal acts on, or bytes that aren't UTF-8, so no " +
-	"command here can name it"
+const escapedKey = ", shown escaped: " + unsafeKeyWhy
+
+// unsafeKeyWhy is why no command names a key shown escaped (escapedKey).
+const unsafeKeyWhy = "it holds a character a terminal acts on, or bytes that aren't UTF-8, so no command here can " +
+	"name it"
 
 // keyCommand returns the command aws s3api op that names key in bucket with
 // flag, as --key or --prefix; or, when key can't be shown on one line as it
@@ -1233,7 +1236,7 @@ func printKeptNested(w io.Writer, bucket string, kept []string, touched nestedTo
 		"an upload root inside this upload's own, uploads/<id>/ below it, that holds what CargoShip writes in an "+
 		"upload's root, %s, and this upload's manifest named it as its own (%s, %s). The root(s):", len(kept),
 		nestedMarks(false), balanceContainedIssue, nestedUploadsIssue)
-	touched.list(&b, bucket, "\n  - ", "\n  ")
+	touched.list(&b, bucket, "\n  - ", "\n  ", termsafe.Line)
 	b.WriteString("\nThe chunk(s) left:")
 	listVacated(&b, bucket, kept)
 	b.WriteString("\nThe balance's new chunks hold the files it moved out of them, so this upload no longer names them. " +
