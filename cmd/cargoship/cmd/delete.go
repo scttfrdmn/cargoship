@@ -291,7 +291,9 @@ is encrypted (--encrypt-manifest), one at a key a release before v0.44.0
 wrote, or one another command stored again since it was read; and a write S3
 refuses stops the delete before anything is deleted.
 --allow-undated-replacement deletes it anyway, leaving each such version
-counted from its own time, which it names on stderr. Object Lock doesn't
+counted from its own time, which it names on stderr. A version after it that
+then needs a time the summary didn't show is left so too, and named: delete
+writes nothing the summary didn't show. Object Lock doesn't
 stop the write, as it doesn't stop dataset prune. A release before v0.57.0
 doesn't store it.
 
