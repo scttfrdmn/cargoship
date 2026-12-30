@@ -137,21 +137,22 @@ func (e *BudgetExceededError) Error() string {
 	if e.Projection != nil {
 		return e.projectionText()
 	}
+	at := amountsAt(e.MaxBudget, e.CurrentSpend, e.AdditionalCost, e.ProjectedSpend, e.Overage) // #3021
 	if e.ProjectID != "" {
 		return fmt.Sprintf(
 			"project budget exceeded: project=%s, max_budget=%s %s, current_spend=%s %s, "+
 				"additional_cost=%s %s, projected_spend=%s %s, overage=%s %s",
-			e.ProjectID, smallAmount(e.MaxBudget), e.Currency, smallAmount(e.CurrentSpend), e.Currency,
-			smallAmount(e.AdditionalCost), e.Currency, smallAmount(e.ProjectedSpend), e.Currency,
-			smallAmount(e.Overage), e.Currency,
+			e.ProjectID, at(e.MaxBudget), e.Currency, at(e.CurrentSpend), e.Currency,
+			at(e.AdditionalCost), e.Currency, at(e.ProjectedSpend), e.Currency,
+			at(e.Overage), e.Currency,
 		)
 	}
 	return fmt.Sprintf(
 		"global budget exceeded: max_budget=%s %s, current_spend=%s %s, "+
 			"additional_cost=%s %s, projected_spend=%s %s, overage=%s %s",
-		smallAmount(e.MaxBudget), e.Currency, smallAmount(e.CurrentSpend), e.Currency,
-		smallAmount(e.AdditionalCost), e.Currency, smallAmount(e.ProjectedSpend), e.Currency,
-		smallAmount(e.Overage), e.Currency,
+		at(e.MaxBudget), e.Currency, at(e.CurrentSpend), e.Currency,
+		at(e.AdditionalCost), e.Currency, at(e.ProjectedSpend), e.Currency,
+		at(e.Overage), e.Currency,
 	)
 }
 
@@ -161,11 +162,31 @@ func (e *BudgetExceededError) Error() string {
 // "overage=0.00 USD", so it showed no reason, and a few MB over a volume quota
 // read 0.00 GB the same way.
 func smallAmount(v float64) string {
+	return strconv.FormatFloat(v, 'f', amountDecimals(v), 64)
+}
+
+// amountDecimals is how many decimals smallAmount gives v.
+func amountDecimals(v float64) int {
 	s := strconv.FormatFloat(v, 'f', 2, 64)
 	if v == 0 || (s != "0.00" && s != "-0.00") {
-		return s
+		return 2
 	}
-	return strconv.FormatFloat(v, 'f', 1-int(math.Floor(math.Log10(math.Abs(v)))), 64)
+	return 1 - int(math.Floor(math.Log10(math.Abs(v))))
+}
+
+// amountsAt formats the amounts of one refusal (#3021): each of vs at one
+// precision, the most decimals any of them needs (amountDecimals), so a
+// total, the budget it is over and its overage read alike; and any other
+// amount at that, or at its own, where that needs more. A refusal rounded
+// its total and its budget to cents and its overage to two significant
+// digits: "projected at 0.01 USD with this upload, 0.0040 USD over its
+// budget of 0.01 USD".
+func amountsAt(vs ...float64) func(float64) string {
+	d := 2
+	for _, v := range vs {
+		d = max(d, amountDecimals(v))
+	}
+	return func(v float64) string { return strconv.FormatFloat(v, 'f', max(d, amountDecimals(v)), 64) }
 }
 
 // VolumeQuotaExceededError represents an error when volume quota would be exceeded
@@ -191,23 +212,24 @@ type VolumeQuotaExceededError struct {
 // Error names the quota and its volumes, formatted as BudgetExceededError's
 // amounts are (smallAmount), and the uploads in flight it counted.
 func (e *VolumeQuotaExceededError) Error() string {
+	at := amountsAt(e.MaxVolumeGB, e.CurrentVolumeGB, e.AdditionalGB, e.ProjectedVolume, e.Overage) // #3021
 	reserved := ""
 	if e.ReservedUploads > 0 {
-		reserved = ", reserved_volume=" + smallAmount(e.ReservedGB) + " GB"
+		reserved = ", reserved_volume=" + at(e.ReservedGB) + " GB"
 	}
 	if e.ProjectID != "" {
 		return fmt.Sprintf(
 			"project volume quota exceeded: project=%s, max_volume=%s GB, current_volume=%s GB%s, "+
 				"additional_volume=%s GB, projected_volume=%s GB, overage=%s GB",
-			e.ProjectID, smallAmount(e.MaxVolumeGB), smallAmount(e.CurrentVolumeGB), reserved,
-			smallAmount(e.AdditionalGB), smallAmount(e.ProjectedVolume), smallAmount(e.Overage),
+			e.ProjectID, at(e.MaxVolumeGB), at(e.CurrentVolumeGB), reserved,
+			at(e.AdditionalGB), at(e.ProjectedVolume), at(e.Overage),
 		) + e.inFlightText()
 	}
 	return fmt.Sprintf(
 		"global volume quota exceeded: max_volume=%s GB, current_volume=%s GB%s, "+
 			"additional_volume=%s GB, projected_volume=%s GB, overage=%s GB",
-		smallAmount(e.MaxVolumeGB), smallAmount(e.CurrentVolumeGB), reserved,
-		smallAmount(e.AdditionalGB), smallAmount(e.ProjectedVolume), smallAmount(e.Overage),
+		at(e.MaxVolumeGB), at(e.CurrentVolumeGB), reserved,
+		at(e.AdditionalGB), at(e.ProjectedVolume), at(e.Overage),
 	) + e.inFlightText()
 }
 

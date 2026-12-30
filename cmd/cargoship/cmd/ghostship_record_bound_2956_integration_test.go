@@ -53,8 +53,9 @@ func TestRunOneSync_AFailedRecordNoReservationCountsSaysWhatRecordsIt(t *testing
 	require.NotNil(t, res.Result)
 	assert.Contains(t, res.CostNote, "the upload's cost was not saved to the budget store", "the record failed")
 	assert.Contains(t, res.CostNote, "no budget reservation counts upload "+res.Result.UploadID+" either: "+
-		"`cargoship budget reconcile w --location s3://"+e.bucket+"/"+prefix+" --adopt --apply` records it",
-		"and, with no reservation of the cycle's, what records it")
+		cost.AdoptText("w", "s3://"+e.bucket+"/"+prefix, res.Result.UploadID, ""),
+		"and, with no reservation of the cycle's, what records it, its dry run first (#3013)")
+	assert.Contains(t, res.CostNote, "`cargoship budget reconcile w --location s3://"+e.bucket+"/"+prefix+" --adopt` is a dry run")
 }
 
 // agentBudgetCycles is a ghostship agent's cycles of src to prefix, as its

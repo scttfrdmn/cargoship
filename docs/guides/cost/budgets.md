@@ -429,6 +429,14 @@ project budget exceeded: project "genomics-2026"'s fixed window, 2026-07-01 to 2
   this upload's requests: 0.0041 USD
 ```
 
+The total, the overage and the budget are given to one precision: to the
+cent, or, when one of them is under a cent, to as many decimals as it needs,
+and each term to at least that many (since v0.57.0,
+[#3021](https://github.com/scttfrdmn/cargoship/issues/3021)). A refusal of a
+budget of 0.009 USD, with two uploads of 286 MiB, reads `is projected at
+0.0129 USD with this upload, 0.0039 USD over its budget of 0.0090 USD`,
+where v0.56.0 rounded the total and the budget to `0.01`.
+
 When the data already stored reaches the budget by the window's end on its
 own, the refusal says so: every upload is then refused, however small, until
 you delete data past its minimum storage duration or raise the budget, or,
@@ -564,14 +572,19 @@ upload is refused until one of them ends.
 
   - **A completed upload whose record failed** (twice) has nothing to
     resume. `cargoship budget reconcile PROJECT --location
-    s3://bucket/prefix --adopt --apply` records it, and then `budget
-    release` removes the reservation; the warning and the refusals give
-    both commands.
+    s3://bucket/prefix --adopt` is a dry run of its record, which writes
+    nothing: check that it reports the upload `adopted`, and nothing you
+    don't expect, since `--adopt` opens an entry for every upload under the
+    location that no open entry stands for. Then the same with `--apply`
+    records it, and `budget release` removes the reservation. The warning,
+    `budget status` and the refusals give the three commands in that order
+    (since v0.57.0, [#3013](https://github.com/scttfrdmn/cargoship/issues/3013);
+    v0.56.0 gave the `--apply` alone).
   - **A resume that finds its upload already completed**, by another run
     or on another host, has nothing to resume either. Its reservation
     goes once a record counts the upload, as the run that completed it
     records it. If none does yet, and it counts data the upload's earlier
-    runs stored, it is left as a completed upload's, with the same two
+    runs stored, it is left as a completed upload's, with the same three
     commands; one that counts none is released, since the run that
     completed the upload counts what it stored.
   - **A failed run that wasn't a resume** has its failure's cleanup
@@ -730,14 +743,18 @@ upload is refused until one of them ends.
   look at `budget status` first, which shows the run that made each and
   whether that run left it holding data it stored, and marks one whose ID
   another has (`"shared_id": true` in `--json`). Once they are released,
-  resume their uploads, or record that data with `budget reconcile
-  --adopt`. One with no expiry this cargoship can read is taken as
+  delete's dry run of each upload tells how it ended, and deletes nothing
+  ([#2993](https://github.com/scttfrdmn/cargoship/issues/2993)): record one
+  that completed with `budget reconcile --adopt`, a dry run and then with
+  `--apply`; resume one that didn't, which `--adopt` can't record (it
+  reports it `no_final_manifest`), or delete it after the checks above.
+  One with no expiry this cargoship can read is taken as
   expired, and the gate says so. A file that can't be read at all refuses
   the same way, naming the reservations, not the ledger. Copy it aside,
   since it names the uploads whose runs left reservations in it, and
   delete it once no budget-checked upload is running against the store;
-  those uploads are then counted by no record until they are resumed, or
-  `budget reconcile --adopt` records them. A read of the file that fails
+  those uploads are then counted by no record until they are resumed, or,
+  for one that completed, `budget reconcile --adopt` records it. A read of the file that fails
   (S3's error, or the disk's), or a gate's write of its own reservation,
   refuses as well, naming the reservations, and says the ledger is fine:
   retry once the store answers.
