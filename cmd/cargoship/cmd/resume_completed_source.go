@@ -212,8 +212,7 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 		// #1951 review: it returned with no word, as for no state.
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: upload %s is stored, and may be recorded nowhere, but its "+
 			"local resume state, which records the class and project it was stored with, can't be read: %v. If nothing "+
-			"recorded it, `cargoship budget reconcile %s --location %s --adopt --apply` records it\n",
-			id, err, shellArg(reconcileProject(c.projectID)), shellArg(c.location))
+			"recorded it: %s\n", id, err, cost.AdoptText(c.projectID, c.location, id, "")) // #3013
 		return false
 	default:
 		return false
@@ -242,8 +241,8 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 	m, err := stored()
 	if err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: nothing recorded the cost of upload %s, which is stored, and "+
-			"its final manifest can't be read to record it: %v. `cargoship budget reconcile %s --location %s --adopt "+
-			"--apply` records it\n", id, err, shellArg(reconcileProject(c.projectID)), shellArg(c.location))
+			"its final manifest can't be read to record it: %v. Once it can be: %s\n", id, err,
+			cost.AdoptText(c.projectID, c.location, id, "")) // #3013
 		return false
 	}
 	c.uploadID, c.usage = id, nil
@@ -317,15 +316,6 @@ func foundLocation(location string, m *manifest.Manifest) string {
 		return "s3://" + bucket + "//" + prefix
 	}
 	return location
-}
-
-// reconcileProject is project as the reconcile command a warning names takes
-// it: PROJECT when there is none to name.
-func reconcileProject(project string) string {
-	if project == "" {
-		return "PROJECT"
-	}
-	return project
 }
 
 // manifestObjects is how many data objects m's upload stores: one per file

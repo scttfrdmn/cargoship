@@ -429,6 +429,18 @@ project budget exceeded: project "genomics-2026"'s fixed window, 2026-07-01 to 2
   this upload's requests: 0.0041 USD
 ```
 
+The total, the overage and the budget are given to one precision: to the
+cent, or, when one of them is under a cent, to as many decimals as it needs,
+and each term to at least that many (since v0.57.0,
+[#3021](https://github.com/scttfrdmn/cargoship/issues/3021)). A refusal of a
+budget of 0.009 USD, with two uploads of 286 MiB, reads `is projected at
+0.0129 USD with this upload, 0.0039 USD over its budget of 0.0090 USD`,
+where v0.56.0 rounded the total and the budget to `0.01`. An amount is given
+to six decimals at most, so floating-point noise, as an overage of 5.55e-17
+for 0.1 + 0.2 over 0.3, doesn't set the precision, and one that isn't zero
+but reads as zero there reads `less than 0.000001`: an overage never reads
+as none.
+
 When the data already stored reaches the budget by the window's end on its
 own, the refusal says so: every upload is then refused, however small, until
 you delete data past its minimum storage duration or raise the budget, or,
@@ -598,14 +610,19 @@ upload is refused until one of them ends.
 
   - **A completed upload whose record failed** (twice) has nothing to
     resume. `cargoship budget reconcile PROJECT --location
-    s3://bucket/prefix --adopt --apply` records it, and then `budget
-    release` removes the reservation; the warning and the refusals give
-    both commands.
+    s3://bucket/prefix --adopt` is a dry run of its record, which writes
+    nothing: check that it reports the upload `adopted`, and nothing you
+    don't expect, since `--adopt` opens an entry for every upload under the
+    location that no open entry stands for. Then the same with `--apply`
+    records it, and `budget release` removes the reservation. The warning,
+    `budget status` and the refusals give the three commands in that order
+    (since v0.57.0, [#3013](https://github.com/scttfrdmn/cargoship/issues/3013);
+    v0.56.0 gave the `--apply` alone).
   - **A resume that finds its upload already completed**, by another run
     or on another host, has nothing to resume either. Its reservation
     goes once a record counts the upload, as the run that completed it
     records it. If none does yet, and it counts data the upload's earlier
-    runs stored, it is left as a completed upload's, with the same two
+    runs stored, it is left as a completed upload's, with the same three
     commands; one that counts none is released, since the run that
     completed the upload counts what it stored.
   - **A failed run that wasn't a resume** has its failure's cleanup
@@ -753,7 +770,9 @@ upload is refused until one of them ends.
   counted either, but keeps one with that ID that can be, as a running
   upload's may be, and says so. `cargoship budget release --unreadable`
   removes every reservation that can't be counted, including one that
-  names no id, which the refusal says. A reservation whose ID is that of
+  names no id, which the refusal says. It keeps those whose ID another has,
+  as each can be counted, and names that ID, and its release, after the
+  checks below. A reservation whose ID is that of
   another the gate counts refuses too
   ([#2988](https://github.com/scttfrdmn/cargoship/issues/2988)). A run in
   flight that holds that ID writes its own in place of every reservation
@@ -764,14 +783,18 @@ upload is refused until one of them ends.
   look at `budget status` first, which shows the run that made each and
   whether that run left it holding data it stored, and marks one whose ID
   another has (`"shared_id": true` in `--json`). Once they are released,
-  resume their uploads, or record that data with `budget reconcile
-  --adopt`. One with no expiry this cargoship can read is taken as
+  delete's dry run of each upload tells how it ended, and deletes nothing
+  ([#2993](https://github.com/scttfrdmn/cargoship/issues/2993)): record one
+  that completed with `budget reconcile --adopt`, a dry run and then with
+  `--apply`; resume one that didn't, which `--adopt` can't record (it
+  reports it `no_final_manifest`), or delete it after the checks above.
+  One with no expiry this cargoship can read is taken as
   expired, and the gate says so. A file that can't be read at all refuses
   the same way, naming the reservations, not the ledger. Copy it aside,
   since it names the uploads whose runs left reservations in it, and
   delete it once no budget-checked upload is running against the store;
-  those uploads are then counted by no record until they are resumed, or
-  `budget reconcile --adopt` records them. A read of the file that fails
+  those uploads are then counted by no record until they are resumed, or,
+  for one that completed, `budget reconcile --adopt` records it. A read of the file that fails
   (S3's error, or the disk's), or a gate's write of its own reservation,
   refuses as well, naming the reservations, and says the ledger is fine:
   retry once the store answers.
@@ -1120,6 +1143,17 @@ with it, or the ledger keeps the spend the old file recorded, and the gate's
 reservations (`budgets.reservations.json`), or a reservation a stopped run left
 keeps counting against the same project names for up to 7 days
 ([uploads in flight](#uploads-in-flight)).
+
+A store document over 256 MiB is refused the same way, unread (since v0.57.0,
+[#3003](https://github.com/scttfrdmn/cargoship/issues/3003)): the budgets, the
+accrual ledger, its listing record or the budget gate's reservations, a local
+file or an S3 object. Each is read to at most that, so a planted multi-GB one
+can't exhaust a gate's or a fleet agent's memory, and none is served from the
+local mirror in its place. cargoship writes JSON, a kilobyte or less for each
+record, entry, listing or reservation, so one of its own that size holds over
+262,144 of them. Before you move one aside, look at how it starts and at its
+size: one that isn't JSON, or holds far fewer, another writer made. One that is
+cargoship's has outgrown what the release reads: keep it, and report it.
 
 An S3 store keeps each budgeted project in an object of its own,
 `projects/<project-id>.json`. An object whose budget names another project

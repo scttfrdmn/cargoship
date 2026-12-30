@@ -633,9 +633,9 @@ func judgeReservations(rs []budgetReservation, now time.Time, cost bool) ([]budg
 				"renewal, within 5 minutes, and the gate goes on; if the gate still refuses then, `%s` removes every reservation "+
 				"with that id, not only this one. Either way, what the others' runs stored, if anything, is then counted by "+
 				"no record, so check `cargoship budget status --global` first, which shows the runs that made them, and "+
-				"whether they left them holding data they stored: once they are gone, resume their uploads, or record what "+
-				"they stored (`%s`, a dry run, and then with --apply)", r.name(), errSharedReservationID,
-				r.until().UTC().Format(time.RFC3339), r.releaseCommand(), ReconcileDryRunCommand("", ""))
+				"whether they left them holding data they stored: once they are gone, for each of their uploads: %s", r.name(),
+				errSharedReservationID, r.until().UTC().Format(time.RFC3339), r.releaseCommand(),
+				ReleasedWaysText("", "", "")) // #2993
 		}
 		if err != nil {
 			// #2988: what the release costs, and what to look at first.
@@ -648,9 +648,8 @@ func judgeReservations(rs []budgetReservation, now time.Time, cost bool) ([]budg
 			return nil, nil, fmt.Errorf("%s can't be counted: %w; it doesn't expire until %s, so the gate can't leave it out. "+
 				"`%s` removes %s; but if its run stored data, a record then counts none of that, so check "+
 				"`cargoship budget status` first, which shows the run that made it, and whether that run left it holding data "+
-				"it stored: once it is released, resume its upload, if it names one, or record what it stored (`%s`, a dry "+
-				"run, and then with --apply)", r.name(), err, r.until().UTC().Format(time.RFC3339), r.releaseCommand(), what,
-				ReconcileDryRunCommand(r.Project, r.Location))
+				"it stored: once it is released: %s", r.name(), err, r.until().UTC().Format(time.RFC3339), r.releaseCommand(),
+				what, ReleasedWaysText(r.Project, r.Location, r.UploadID)) // #2993
 		}
 		seen[r.ID] = true
 		if r.high && cost {
@@ -788,8 +787,9 @@ func (e *reservationsError) Error() string {
 		"reservations, none of the accrual ledger's records: those of uploads in flight, and of those whose runs stopped "+
 		"before a record counted what they stored. Once no budget-checked upload is running against the store, it can be "+
 		"deleted, and the next gate starts it afresh; but what each of those stopped runs stored is then counted by no "+
-		"record, until its upload is resumed, or `%s`, a dry run, and then with --apply, records it. So copy it aside first: "+
-		"it names those uploads)", e.where, e.err, ReconcileDryRunCommand("", ""))
+		"record, until its upload is resumed, or, for one that completed, `%s`, a dry run, and then with --apply, records it "+
+		"(it can't record one that didn't complete, which it reports `no_final_manifest`: `cargoship budget release --help` "+
+		"says how to tell which). So copy it aside first: it names those uploads)", e.where, e.err, ReconcileDryRunCommand("", "")) // #2993
 }
 
 // Is reports whether target is ErrBudgetStoreCorrupt, which e matches for

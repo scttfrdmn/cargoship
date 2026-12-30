@@ -893,8 +893,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			if p.hold == nil {
 				// #2956: what the cycle's left reservation's note says
 				// when it has one (endBudgetHold), the log says here.
-				res.CostNote = joinWarnings(res.CostNote, fmt.Sprintf("no budget reservation counts upload %s either: "+
-					"`%s` records it", result.UploadID, cost.ReconcileCommand(p.projectID, cost.UploadLocation(p.bucket, p.prefix))))
+				res.CostNote = joinWarnings(res.CostNote, fmt.Sprintf("no budget reservation counts upload %s either: %s", // #3013
+					result.UploadID, cost.AdoptText(p.projectID, cost.UploadLocation(p.bucket, p.prefix), result.UploadID, "")))
 			}
 		} else {
 			p.hold.Recorded() // #2880 review: the reservation may go
