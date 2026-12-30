@@ -751,15 +751,25 @@ upload is refused until one of them ends.
   its expiry again, so don't release it while that run runs. One dated
   ahead whose run is gone is never taken for one that stopped, so nothing
   ends it: a resume of its upload doesn't replace it, and a release of
-  the upload's ID keeps it. So once no run on its host holds it (or, on
-  an S3 store, it is still renewed until a date past what a gate writes
-  15 minutes later), they say to record, resume or delete what its run
-  stored, after the checks `cargoship budget release --help` gives, and
-  then to release it by its own ID (`cargoship budget release ID`). For
-  one its run left or stopped renewing, they say to release it only once
-  what its run stored is deleted or counted, or, for an upload that
-  completed, recorded, by the ways on `budget status` gives for how its
-  run ended, each with its checks first. A resume of its
+  the upload's ID keeps it. Its run is gone once no run on its host holds
+  it, or once `budget status --global`, 15 minutes or more later, still
+  shows it renewed until the same date: one reading isn't enough, as a
+  running upload's expiry dated by hand looks the same at first. Then
+  they give the resume (`cargoship resume ID` where it ran), or delete's
+  dry run at its location, which tells a completed upload, to record,
+  from an interrupted one, to delete after the checks `cargoship budget
+  release --help` gives, and last its release by its own ID (`cargoship
+  budget release ID`). For one its run left or stopped renewing, they say
+  to release it only once what its run stored is deleted or counted, by
+  the ways on `budget status` gives for how its run ended, each with its
+  checks first. Held or not, one whose upload completed is given its
+  record, `budget reconcile --adopt`'s dry run first, at its location,
+  and then its release; one whose run named no upload, which no resume or
+  dry run can look at, says that only that run's output or log, on its
+  host, can tell what it stored, and where it was storing, if it is
+  recorded. A command for a reservation that records no location gives
+  `s3://BUCKET/PREFIX` only after saying where to find what goes there:
+  the destination its run was given. A resume of its
   upload replaces it, and keeps it counted as long, so the resume's
   reservation is named so in turn. A refusal that every upload meets
   until a reservation ends points to `budget status --global`, which

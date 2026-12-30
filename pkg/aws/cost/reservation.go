@@ -291,7 +291,10 @@ func ReleaseCommand(id string) string {
 // checks, and a refusal with it. It said a reconcile --adopt dry run,
 // which lists no failed upload's chunks, at s3://BUCKET/PREFIX when r named
 // no location; and, round 2, delete's dry run, which status gives neither
-// a completed upload nor one its run didn't name. Its upload and host are
+// a completed upload nor one its run didn't name. Round 4: so each of
+// those has its own ways on, held or not, in status's order, one that
+// names no upload first (unnamedBeyondText), then a completed one's record
+// (completedBeyondText). Its upload and host are
 // another writer's, from the shared store, so each is shown as one line of
 // a terminal can show it (termsafe.Line).
 func DatedBeyondText(r GateReservation) string {
@@ -311,12 +314,17 @@ func DatedBeyondText(r GateReservation) string {
 	}
 	// #3058 review, round 3: by status's ways on for how its run ended,
 	// which for a completed upload are its record, not delete's dry run.
-	what := "what its run stored is deleted or counted"
-	if !r.Completed.IsZero() {
-		what = "its upload, which completed, is recorded"
+	// Round 4: in status's order, one that names no upload first, which no
+	// check of status's looks at, and a completed one's record here.
+	text += ", until it is released. "
+	switch {
+	case r.UploadID == "":
+		return text + unnamedBeyondText(r, on)
+	case !r.Completed.IsZero():
+		return text + completedBeyondText(r)
 	}
-	return text + ", until it is released. Release it only once " + what + ": `cargoship budget status --global` gives " +
-		"the ways on for how its run ended, each with its checks first"
+	return text + "Release it only once what its run stored is deleted or counted: `cargoship budget status --global` " +
+		"gives the ways on for how its run ended, each with its checks first"
 }
 
 // heldBeyondText is DatedBeyondText's ways on of r, which its run holds,
@@ -326,29 +334,119 @@ func DatedBeyondText(r GateReservation) string {
 // stopped, its expiry being ahead, so nothing ends it: a resume of its
 // upload doesn't replace one held (replaces), and a release by the
 // upload's id keeps it (ReleaseReservations). Only a release by its own
-// id removes it, after the checks of what its run stored, if anything,
-// which `budget release --help` gives, or before a resume whose gate it
-// refuses.
+// id removes it, once what its run stored, if anything, is counted,
+// recorded or deleted, or before a resume whose gate it refuses. Round 4:
+// its run is gone once no run on its host holds it, or once a reading a
+// renewal's time later still shows the expiry it shows now, which a
+// running one's renewal would have changed; not on one reading, which a
+// running one's expiry dated by hand meets. One that names no upload, or
+// whose upload completed, has its own ways on, and the commands it gives
+// are at its location when it records one.
 func heldBeyondText(r GateReservation, on string) string {
 	runs := "the run that made it still runs"
+	ends := "nothing ends it, its expiry being ahead"
 	if r.UploadID != "" {
 		runs = "cargoship still runs upload " + termsafe.Line(r.UploadID)
-	}
-	ways := " Tell what it is, and record, resume or delete it, after the checks `cargoship budget release --help` gives; " +
-		"then `%s`, its own ID, removes it (release it first if it is what refuses the resume's gate)"
-	if !r.Completed.IsZero() {
-		ways = " Its upload completed at " + r.Completed.UTC().Format("2006-01-02 15:04 UTC") + ", but no record counts it: " +
-			"record it, not delete it, after the checks `cargoship budget release --help` gives; then `%s`, its own ID, " +
-			"removes it"
+		ends = "nothing ends it: a resume of its upload doesn't replace a reservation dated as held, and a release by the " +
+			"upload's ID keeps it"
 	}
 	ttl := int(ReservationTTL / time.Minute)
-	return fmt.Sprintf(". Its run holds it, as the store says. A run that still runs renews it within %d minutes, which dates "+
+	text := fmt.Sprintf(". Its run holds it, as the store says. A run that still runs renews it within %d minutes, which dates "+
 		"its expiry again, and its end releases it or leaves it: check that run first. While %s%s, don't release it: what "+
-		"that run stores would be counted by nothing until its next renewal writes it back. If no run%s holds it, or, on an "+
-		"S3 store, whose clock each renewal dates by, it is still renewed until a date past what a gate writes %d minutes "+
-		"from now, its run is gone without leaving it, as one that died is, and nothing ends it: a resume of its upload "+
-		"doesn't replace a reservation dated as held, and a release by the upload's ID keeps it. What its run stored, if "+
-		"anything, only this reservation counts."+ways, ttl, runs, on, on, ttl, ReleaseCommand(r.ID))
+		"that run stores would be counted by nothing until its next renewal writes it back. If no run%s holds it, or "+
+		"`cargoship budget status --global`, %d minutes from now or later, still shows it renewed until %s, not dated again "+
+		"as a running one's renewal would, its run is gone without leaving it, as one that died is, and %s. ", ttl, runs, on,
+		on, ttl, r.Expires.UTC().Format("2006-01-02 15:04 UTC"), ends)
+	switch {
+	case r.UploadID == "":
+		return text + unnamedBeyondText(r, on)
+	case !r.Completed.IsZero():
+		return text + completedBeyondText(r)
+	}
+	where := ""
+	if r.Location == "" {
+		where = upperFirst(noLocationLead)
+	}
+	id := termsafe.Line(r.UploadID)
+	ways := where + "If it won't be resumed, "
+	if r.NoResume || r.Refused || r.StateRemoved {
+		ways = where + "It can't be resumed: its source is gone, a check refused its version, or its resume state is gone. So "
+	} else {
+		there := cmp.Or(on, " where it ran")
+		ways = fmt.Sprintf("%sResuming it%s (`cargoship resume %s`) finishes it, and its record counts what it stored; if this "+
+			"reservation is what refuses the resume's gate, release it first, as below. %s", where, there,
+			termsafe.Line(shellarg.Quote(r.UploadID)), ways[len(where):])
+	}
+	return text + fmt.Sprintf("%s`%s` tells whether it completed, reading it as a delete would, and deletes nothing. `Will "+
+		"delete upload: %s` means it did: record it, not delete it: %s. `Will delete interrupted upload: %s` or `Will delete "+
+		"upload with no manifest: %s` means it didn't: delete what it lists (`%s`), after the checks `cargoship budget "+
+		"release --help` gives. A dry run that fails can't tell: find out why first. Once what its run stored is counted, "+
+		"recorded or deleted, `%s`, its own ID, removes the reservation", ways, CheckUploadCommand(r.Location, r.UploadID), id,
+		recordSteps(r), id, id, DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.ID))
+}
+
+// noLocationLead is where to find what a reservation that records no
+// location stores, before the commands that name s3://BUCKET/PREFIX in its
+// place (#3058 review, round 4, as #3070's): the destination its run was
+// given, which a resumable run's reservation doesn't record.
+const noLocationLead = "its reservation records no location, so first find where the upload is stored: the destination its " +
+	"run was given, as that run's command or its log names it. Give its bucket and prefix in place of BUCKET and PREFIX in " +
+	"each command here. "
+
+// upperFirst is s with its first letter upper-case.
+func upperFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// unnamedBeyondText is the ways on of r, dated past what a gate writes,
+// whose run named no upload, on its host's " on HOST" (#3058 review, round
+// 4): neither a resume nor delete's dry run, nor `budget release --help`'s
+// checks, which each take its upload's ID, can look at what it stored, so
+// only what its run said can tell, and where it was storing, if r records
+// it. As status, and StoppedReservationText, tell it before a completed
+// one.
+func unnamedBeyondText(r GateReservation, on string) string {
+	where := ""
+	if r.Location != "" {
+		where = " (it was storing under " + termsafe.Line(r.Location) + ")"
+	}
+	return fmt.Sprintf("Its run named no upload, so no resume, and no dry run of a delete, can look at what it stored, if "+
+		"anything: only that run's own warning, its output or its log,%s, can tell what it stored and where%s. Once that is "+
+		"deleted or counted, `%s` removes it", cmp.Or(on, " where it ran"), where, ReleaseCommand(r.ID))
+}
+
+// completedBeyondText is the ways on of r, dated past what a gate writes,
+// whose upload completed with no record counting it (#3058 review, rounds
+// 3 and 4): its record, the dry run first, at its location when r records
+// one, and then the release of its own id, which removes it held or not.
+func completedBeyondText(r GateReservation) string {
+	where := ""
+	if r.Location == "" {
+		where = upperFirst(noLocationLead)
+	}
+	return fmt.Sprintf("Its upload completed at %s, but no record counts it: record it, not delete it. %s%s, and then `%s`, "+
+		"its own ID, removes the reservation", r.Completed.UTC().Format("2006-01-02 15:04 UTC"), where,
+		upperFirst(recordSteps(r)), ReleaseCommand(r.ID))
+}
+
+// recordSteps is how to record r's upload, which completed (#3058 review,
+// round 4): `budget reconcile --adopt`'s dry run, which writes nothing,
+// what to check in it, and then the same command with --apply, at r's
+// location, or s3://BUCKET/PREFIX for one it doesn't record (noLocationLead
+// says where to find it), in r's project, or PROJECT for none.
+func recordSteps(r GateReservation) string {
+	location := cmp.Or(r.Location, "s3://BUCKET/PREFIX")
+	project := ""
+	if r.Project == "" {
+		project = "it was checked against no project, so give the project to record it in, in place of PROJECT: "
+	}
+	return fmt.Sprintf("%s`%s` is a dry run of its record, which writes nothing: check that it reports upload %s `adopted`, "+
+		"and nothing you don't expect, as --adopt opens an entry for every upload under the location that no open entry "+
+		"stands for; then `%s` records it", project, reconcileCommand(r.Project, location, " --adopt"),
+		termsafe.Line(r.UploadID), reconcileCommand(r.Project, location, " --adopt --apply"))
 }
 
 // ReconcileCommand is the command that records an upload stored under

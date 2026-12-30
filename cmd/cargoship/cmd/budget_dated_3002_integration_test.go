@@ -93,10 +93,14 @@ func datedReservation3002(t *testing.T, s3Store, held bool) {
 	endBudgetHold(io.Discard, hold)
 	id := hold.ID()
 	const far = "2099-01-01T00:00:00Z"
+	location := cost.UploadLocation(e.bucket, "dated-3002")
 	edit(func(r map[string]any) {
 		r["expires"], r["keep"] = far, far
 		if held {
+			// Round 4: with its location recorded, so its ways on give
+			// the commands at it.
 			delete(r, "left")
+			r["location"] = location
 		}
 	})
 	// The reservation alone, a month of 87 GB, about $2, is over it.
@@ -119,15 +123,22 @@ func datedReservation3002(t *testing.T, s3Store, held bool) {
 		// and one its run holds has its ways on once that run is gone,
 		// with the release of its own id, as its upload's keeps it.
 		assert.NotContains(t, text, "delete's dry run")
-		assert.NotContains(t, text, "budget reconcile")
 		assert.NotContains(t, text, "s3://BUCKET/PREFIX")
 		if held {
 			assert.Contains(t, text, "don't release it: what that run stores would be counted by nothing until its next "+
 				"renewal writes it back. If no run on ")
-			assert.Contains(t, text, "after the checks `cargoship budget release --help` gives; then `"+
-				cost.ReleaseCommand(id)+"`, its own ID, removes it")
+			// Round 4: gone only by a second reading's same expiry, and its
+			// ways on at its recorded location, its release by its own id.
+			assert.Contains(t, text, "15 minutes from now or later, still shows it renewed until 2099-01-01 00:00 UTC, "+
+				"not dated again")
+			assert.Contains(t, text, "(`cargoship resume upload-3002`) finishes it")
+			assert.Contains(t, text, "`"+cost.CheckUploadCommand(location, "upload-3002")+"` tells whether it completed")
+			assert.Contains(t, text, "after the checks `cargoship budget release --help` gives. A dry run that fails "+
+				"can't tell: find out why first. Once what its run stored is counted, recorded or deleted, `"+
+				cost.ReleaseCommand(id)+"`, its own ID, removes the reservation")
 			return
 		}
+		assert.NotContains(t, text, "budget reconcile")
 		assert.Contains(t, text, "until it is released. Release it only once what its run stored is deleted or counted: "+
 			"`cargoship budget status --global` gives the ways on for how its run ended, each with its checks first")
 	}
