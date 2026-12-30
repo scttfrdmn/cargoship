@@ -26,8 +26,10 @@ import (
 // fleetRoleS3 is base limited to what a fleet writer's role may read (#1561):
 // a List only of a prefix under writerPrefix/ (the policy's s3:ListBucket on
 // writers/<id>/*), and a Get or Head only of a key read allows (nil: none).
-// Writes go through. The emulator doesn't check IAM, so this is how a test
-// gets the answers S3 gives that role.
+// Writes go through, and so does a read of the bucket's default encryption,
+// which the policy grants (s3:GetEncryptionConfiguration, #3064). The
+// emulator doesn't check IAM, so this is how a test gets the answers S3 gives
+// that role.
 func fleetRoleS3(base *s3.Client, writerPrefix string, read func(key string) bool) *s3.Client {
 	deny := middleware.InitializeMiddlewareFunc("fleetRole", func(ctx context.Context, in middleware.InitializeInput,
 		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {

@@ -512,6 +512,12 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 		{name: "unreadable", f: func(f *prefix3001) { f.defaultErr = denied3001 },
 			refused: "this writer couldn't read the default encryption of bucket b, which takes " +
 				"s3:GetEncryptionConfiguration"},
+		// #3064: the writer policy grants that read since v0.57.0, so a
+		// denial names the policy that grants it.
+		{name: "denied to a policy from before v0.57.0", f: func(f *prefix3001) { f.defaultErr = denied3001 },
+			refused: "A writer policy that ghostship init or iam-policy made before v0.57.0 doesn't grant " +
+				"s3:GetEncryptionConfiguration: give this writer the one 'cargoship ghostship iam-policy' emits now " +
+				"(with --write-only for one ghostship init made) (#3064)."},
 	} {
 		t.Run("a bucket default: "+tc.name, func(t *testing.T) {
 			f := &prefix3001{keys: []string{sealed, plain}, sse: map[string]string{plain: customer3001},
@@ -526,8 +532,20 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "stored its data under KMS key "+customer3001)
 			assert.Contains(t, err.Error(), tc.refused)
+			if tc.f != nil && f.defaultErr == nil {
+				assert.NotContains(t, err.Error(), "#3064", "the writer read the default")
+			}
 		})
 	}
+	t.Run("a bucket default that couldn't be read for another reason (#3064)", func(t *testing.T) {
+		f := &prefix3001{keys: []string{sealed, plain}, sse: map[string]string{plain: customer3001},
+			defaultErr: errors.New("connection reset"),
+			manifests:  map[string]*manifest.Manifest{"u3": version3001("u3", src, customer3001)}}
+		_, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, params("", false), newDataset)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "couldn't read the default encryption of bucket b")
+		assert.NotContains(t, err.Error(), "#3064", "no policy is to blame")
+	})
 	t.Run("a bucket default under the AWS managed key, over a version under it", func(t *testing.T) {
 		f := &prefix3001{keys: []string{plain}, defaultKMS: true,
 			manifests: map[string]*manifest.Manifest{"u3": version3001("u3", src, "alias/aws/s3")}}

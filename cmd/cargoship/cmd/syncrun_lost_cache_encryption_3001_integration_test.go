@@ -276,7 +276,8 @@ func listDenied(c *s3.Client, prefix string) *s3.Client {
 }
 
 // noBucketEncryptionRead is c with S3 refusing GetBucketEncryption, as it
-// refuses a role without s3:GetEncryptionConfiguration, a minted one too.
+// refuses a role without s3:GetEncryptionConfiguration, as one minted before
+// v0.57.0 is (#3064).
 func noBucketEncryptionRead(c *s3.Client) *s3.Client {
 	deny := middleware.InitializeMiddlewareFunc("noBucketEncryptionRead", func(ctx context.Context, in middleware.InitializeInput,
 		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
@@ -466,7 +467,8 @@ func TestRunOneSync_ALostCacheUnderTheBucketsDefaultKey(t *testing.T) {
 			says: "which S3 reports as SSE-KMS under " + awsS3KeyARN3001 + ", and this writer can't show that that is a " +
 				"customer managed key"},
 		{name: "a default the writer may not read", bucketKey: key, client: noBucketEncryptionRead(p.s3Client),
-			says: "s3:GetEncryptionConfiguration"},
+			says: "doesn't grant s3:GetEncryptionConfiguration: give this writer the one 'cargoship ghostship " +
+				"iam-policy' emits now"}, // #3064
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bucketDefault(tc.bucketKey)

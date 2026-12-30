@@ -26,6 +26,14 @@
       }
     },
     {
+      "Sid": "WriterBucketEncryptionRead",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetEncryptionConfiguration"
+      ],
+      "Resource": "arn:aws:s3:::fleet-bucket"
+    },
+    {
       "Sid": "WriterManifestRead",
       "Effect": "Allow",
       "Action": [

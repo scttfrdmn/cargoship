@@ -536,6 +536,12 @@ func ownDowngradeError(ctx context.Context, c prefixObjects, p syncRunParams, pr
 		case err != nil:
 			bucketDefault = fmt.Sprintf(" This cycle's config names no KMS key, so its data would go under the bucket's "+
 				"default encryption, and this writer couldn't %v, so it can't show that the default is under that key.", err)
+			if isAccessDenied(err) {
+				// #3064: the writer policy grants the read since v0.57.0.
+				bucketDefault += " A writer policy that ghostship init or iam-policy made before v0.57.0 doesn't grant " +
+					"s3:GetEncryptionConfiguration: give this writer the one 'cargoship ghostship iam-policy' emits now " +
+					"(with --write-only for one ghostship init made) (#3064)."
+			}
 		case isCustomerAlias(d) || encryption.SameKey(d, e.DataKMSKeyID) || encryption.SameKey(d, shown()):
 			return nil
 		default:
