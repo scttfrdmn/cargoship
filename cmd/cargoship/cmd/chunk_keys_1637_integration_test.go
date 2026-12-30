@@ -754,11 +754,18 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 	}
 }
 
-// TestChunkKeys1637_BalanceReadsAndRemovesPriorLocations: balance --execute
+// TestChunkKeys1637_BalanceReadsAndKeepsPriorLocations: balance --execute
 // read a source chunk at its current key and its pre-#1012 twin only, so a
 // chunk an earlier balance stored where the resolution before #1637 named it
-// failed the source-chunk check, and once read it had to be deleted there.
-func TestChunkKeys1637_BalanceReadsAndRemovesPriorLocations(t *testing.T) {
+// failed the source-chunk check. It reads it there.
+//
+// #3010 review, round 2: and keeps it there once vacated, naming it. Under
+// the prefix "uploads" that key is in the bucket root's uploads/<id>/,
+// outside the upload's own roots, where another upload, or a dataset's
+// compacted version that no manifest there names (#2781), may store an
+// object at that key; a planted manifest can name one there. Delete never
+// deletes there (#2781), and balance deleted it once nothing referenced it.
+func TestChunkKeys1637_BalanceReadsAndKeepsPriorLocations(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
 	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
@@ -768,17 +775,27 @@ func TestChunkKeys1637_BalanceReadsAndRemovesPriorLocations(t *testing.T) {
 
 	out, err := e.balance(t, prefix, id, nil, "--execute")
 	require.NoError(t, err, out)
-	assert.NotContains(t, e.keys(t, prefix), at, "the vacated chunk must be deleted where it was read:\n%s", out)
+	assert.Contains(t, e.keys(t, prefix), at, "the vacated chunk is kept where it was read:\n%s", out)
+	assert.Contains(t, out, "Warning: left 1 vacated chunk(s) in place, at keys outside this upload's own root")
+	assert.Contains(t, out, "- s3://"+e.bucket+"/"+at+"\n", "named")
+	assert.Contains(t, out, "aws s3api head-object --bucket "+e.bucket+" --key "+at, "with how to check it")
 	out, err = runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--deep")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Deep verification PASS")
 }
 
-// TestChunkKeys1637_BalanceKeepsAnotherUploadsChunk: balance --execute reads
-// a source chunk that is gone from its key at its prior key. When the same
-// upload is copied to the bucket root, the object there is the copy's, so the
-// rebalance must not delete it once it has moved the files out.
-func TestChunkKeys1637_BalanceKeepsAnotherUploadsChunk(t *testing.T) {
+// TestChunkKeys1637_BalanceRefusesAnotherUploadsChunk: balance --execute
+// reads a source chunk that is gone from its key at its prior key. When the
+// same upload is copied to the bucket root, the object there is the copy's,
+// so the rebalance must not delete it once it has moved the files out.
+//
+// #3010 review, round 2, 3: nor move the files out of it. A planted
+// manifest's chunk can be read at a prior key in another upload's root, as
+// at its key, and the balance wrote that upload's files into this one's new
+// chunks. Each key a chunk may be read at is asked about before the
+// balance plans (manifest.StoredUploads.Holding): one in the root of an
+// upload whose manifest is stored there refuses it.
+func TestChunkKeys1637_BalanceRefusesAnotherUploadsChunk(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
 	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
@@ -786,13 +803,16 @@ func TestChunkKeys1637_BalanceKeepsAnotherUploadsChunk(t *testing.T) {
 	e.rebalancedAtKey(t, m)
 	copies := e.copyToRoot(t, id)
 	e.deleteKeys(t, chunkKeysOf(e.keys(t, prefix+"/uploads/"+id))...)
+	before := e.keys(t, prefix+"/uploads/"+id)
 
 	out, err := e.balance(t, prefix, id, nil, "--execute")
-	require.NoError(t, err, out)
+	t.Log(out, err)
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "refusing to balance upload "+id+", so nothing was read or written")
+	assert.Contains(t, err.Error(), ": that is in s3://"+e.bucket+"/uploads/"+id+"/, the root of another upload, whose "+
+		"manifest is stored there")
 	assert.ElementsMatch(t, copies, e.keys(t, "uploads/"+id), "balance must leave the bucket root's copy alone:\n%s", out)
-	out, err = runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--deep")
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "Deep verification PASS")
+	assert.Equal(t, before, e.keys(t, prefix+"/uploads/"+id), "nothing was written")
 }
 
 // TestChunkKeys1637_RestorePreflightTriesEveryLocation: restore's Glacier
