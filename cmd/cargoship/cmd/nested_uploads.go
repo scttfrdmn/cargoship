@@ -15,6 +15,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -640,11 +641,17 @@ func (t nestedTouched) refusal(bucket, refusing, owner string, named func(string
 // haven't completed, which aws s3 ls doesn't (review round 1). Each is at
 // the root as the keys that mark it spell it, which rootsOf takes from
 // them: a root matched collapsed is one of its own, with its own checks.
+// The #3079 review, round 3, 3: one that can't be shown on one line as it
+// is (lineSafe) is shown escaped, with no command, which couldn't name it.
 func (t nestedTouched) checks(b *strings.Builder, bucket string) {
 	for i, r := range t.roots {
 		if i == 10 {
 			fmt.Fprintf(b, "\n  ... and %d more root(s), each checked the same way", len(t.roots)-10)
 			break
+		}
+		if !lineSafe(r.root) {
+			fmt.Fprintf(b, "\n  s3://%s/%s%s", bucket, termsafe.Line(r.root), escapedKey)
+			continue
 		}
 		url := "s3://" + bucket + "/" + r.root
 		fmt.Fprintf(b, "\n  cargoship list %s\n  aws s3 ls --recursive %s\n  aws s3api list-multipart-uploads --bucket %s "+
@@ -654,14 +661,15 @@ func (t nestedTouched) checks(b *strings.Builder, bucket string) {
 }
 
 // list writes each of t's roots in bucket, the first ten, each after item,
-// with what it holds, and how many more after more.
+// with what it holds, and how many more after more: each shown on one line
+// (termsafe.Line), as a listing may give any (the #3079 review, round 3, 3).
 func (t nestedTouched) list(b *strings.Builder, bucket, item, more string) {
 	for i, r := range t.roots {
 		if i == 10 {
 			fmt.Fprintf(b, "%s... and %d more", more, len(t.roots)-10)
 			break
 		}
-		fmt.Fprintf(b, "%ss3://%s/%s, which holds %s", item, bucket, r.root, r.holding())
+		fmt.Fprintf(b, "%ss3://%s/%s, which holds %s", item, bucket, termsafe.Line(r.root), termsafe.Line(r.holding()))
 	}
 }
 

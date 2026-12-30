@@ -47,11 +47,11 @@ upload's root (a manifest, a chunk, a file under files/, or, outside, a
 multipart upload, or an object at a key no CargoShip run writes), as an
 upload still storing there does before it saves its manifest. What such a
 root outside holds of what a run writes there, a chunk exactly as a run
-names one (shard-N/chunk-M or shard-N/chunk-rebalance-M, .tar.zst or .tar),
-or a multipart upload of a balance's chunk, may instead be this upload's own
-leftovers, from a balance that failed before #1781, or the chunks a balance
-since v0.57.0 vacated there and kept, which can't be told from another
-upload's under the same ID. The refusal names every one, with the command
+names one (shard-N/chunk-M or shard-N/chunk-rebalance-M, N and M without
+leading zeros, .tar.zst or .tar), or a multipart upload of a balance's
+chunk, may instead be this upload's own leftovers, from a balance that
+failed before #1781, or the chunks a balance since v0.57.0 vacated there
+and kept, which can't be told from another upload's under the same ID. The refusal names every one, with the command
 that checks it, and the keys there this upload reads, to keep. It says to
 keep each chunk too: another upload, or a dataset's compacted version, may
 still name one a balance vacated (#2781), so such an upload isn't balanced

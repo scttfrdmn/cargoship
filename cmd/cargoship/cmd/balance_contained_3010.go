@@ -204,11 +204,22 @@ func counterpartKindOf(key, rel string) counterpartKind {
 // (parsePlainChunkName, parseBalanceChunkName), so with one segment under
 // shard-N/, and no "." or ".." segment, nor an empty one. Anything else is
 // counterpartUnknown.
+//
+// The #3079 review, round 3, 1: those parsers take any run of digits, so
+// shard-01/chunk-rebalance-0007.tar.zst was a balance's chunk, and a
+// multipart upload there was given the command that aborts it. Every
+// release writes N and M as %d (archiver, RebalanceShards), never padded,
+// so a key is one only as it spells its own N and M; the parsers, which
+// restore and sync read with, stay as they are.
 func counterpartChunkKind(rel string) counterpartKind {
-	if _, _, ok := parseBalanceChunkName(rel); ok {
+	ext := ".tar"
+	if strings.HasSuffix(rel, ".tar.zst") {
+		ext = ".tar.zst"
+	}
+	if n, id, ok := parseBalanceChunkName(rel); ok && rel == fmt.Sprintf("shard-%d/chunk-rebalance-%d%s", n, id, ext) {
 		return counterpartBalanceChunk
 	}
-	if _, _, ok := parsePlainChunkName(rel); ok {
+	if n, id, ok := parsePlainChunkName(rel); ok && rel == fmt.Sprintf("shard-%d/chunk-%d%s", n, id, ext) {
 		return counterpartUploadChunk
 	}
 	return counterpartUnknown
@@ -221,6 +232,33 @@ func counterpartChunkKind(rel string) counterpartKind {
 // its commands, which could name a key this upload reads in a command.
 func lineSafe(s string) bool {
 	return termsafe.Line(s) == s
+}
+
+// escapedKey follows a key, a root or an upload ID shown escaped
+// (termsafe.Line), as it can't be shown on one line as it is (lineSafe): it
+// says why no command names it.
+const escapedKey = ", shown escaped: it holds a character a terminal acts on, or bytes that aren't UTF-8, so no " +
+	"command here can name it"
+
+// keyCommand returns the command aws s3api op that names key in bucket with
+// flag, as --key or --prefix; or, when key can't be shown on one line as it
+// is (lineSafe), what it would be of, key shown escaped, and why no command
+// names it. The #3079 review, round 3, 2: a command was built from the key,
+// then escaped, so the command printed named another key.
+func keyCommand(op, flag, bucket, key string) string {
+	if !lineSafe(key) {
+		return "a " + op + " of s3://" + bucket + "/" + termsafe.Line(key) + " (" + strings.TrimPrefix(escapedKey, ", ") + ")"
+	}
+	return "aws s3api " + op + " --bucket " + shellarg.Quote(bucket) + " " + flag + " " + shellarg.Quote(key)
+}
+
+// firstLineSafe returns the first of keys that shows on one line as it is
+// (lineSafe), for a command that checks it, or keys[0] when none does.
+func firstLineSafe(keys []string) string {
+	if i := slices.IndexFunc(keys, lineSafe); i >= 0 {
+		return keys[i]
+	}
+	return keys[0]
 }
 
 // another reports whether c's root holds what no balance writes there, so
@@ -617,7 +655,7 @@ func (r *chunkReadCheck) mark(ctx context.Context, counterparts []string) error 
 		for p.HasMorePages() {
 			page, err := p.NextPage(ctx)
 			if err != nil {
-				return fmt.Errorf("list the multipart uploads under s3://%s/%s: %w", r.bucket, root, err)
+				return fmt.Errorf("list the multipart uploads under s3://%s/%s: %w", r.bucket, termsafe.Line(root), err)
 			}
 			for _, u := range page.Uploads {
 				k := aws.ToString(u.Key)
@@ -734,22 +772,23 @@ func balanceForeignRefusal(bucket, id, root, manifestKey string, found []balance
 			"may be another upload's, whose files a balance would move into this upload. CargoShip stores an "+
 			"upload's chunks in its own root, s3://%s/%s, and in no other upload's root nested in it, and a manifest "+
 			"rewritten by anyone who may write under the prefix can name another dataset's chunks (%s):", id,
-			len(found), bucket, root, balanceContainedIssue)
+			len(found), bucket, termsafe.Line(root), balanceContainedIssue)
 	} else {
 		fmt.Fprintf(&b, "refusing to balance upload %s, so nothing was read or written: its manifest names %d "+
 			"chunk(s) as this upload's own, which a balance would move files out of and delete once it vacated "+
 			"them, that may be another upload's. CargoShip stores an upload's chunks in its own root, s3://%s/%s, "+
 			"and in no other upload's root nested in it, and a manifest rewritten by anyone who may write under "+
-			"the prefix can name another dataset's chunks (%s):", id, len(found), bucket, root,
+			"the prefix can name another dataset's chunks (%s):", id, len(found), bucket, termsafe.Line(root),
 			balanceContainedIssue)
 	}
 	// The #3079 review, round 2, 2: each key and root is shown on one line
 	// (termsafe.Line), as a manifest or a listing may hold any; one that
-	// isn't as it is gets no command, which couldn't name it.
+	// isn't as it is gets no command, which couldn't name it (keyCommand,
+	// nestedTouched.checks; round 3, 2).
 	show := termsafe.Line
 	var checked nestedTouched
 	check := func(r string) {
-		if lineSafe(r) && !slices.ContainsFunc(checked.roots, func(t nestedTouch) bool { return t.root == r }) {
+		if !slices.ContainsFunc(checked.roots, func(t nestedTouch) bool { return t.root == r }) {
 			checked.roots = append(checked.roots, nestedTouch{root: r})
 		}
 	}
@@ -793,10 +832,10 @@ func balanceForeignRefusal(bucket, id, root, manifestKey string, found []balance
 			fmt.Fprintf(&b, "\n  - %s: outside this upload's root, in no upload root", name)
 		}
 	}
-	fmt.Fprintf(&b, "\nTo tell whether the manifest is genuine: aws s3api head-object --bucket %s --key %s shows when it "+
-		"was last written, and CloudTrail's PutObject events for that key say who wrote it. No release of CargoShip "+
-		"writes a manifest that names a chunk outside its upload's root, or in another upload's root nested in it, so "+
-		"one that does was rewritten by something else.", shellarg.Quote(bucket), show(shellarg.Quote(manifestKey)))
+	fmt.Fprintf(&b, "\nTo tell whether the manifest is genuine: %s shows when it was last written, and CloudTrail's "+
+		"PutObject events for that key say who wrote it. No release of CargoShip writes a manifest that names a chunk "+
+		"outside its upload's root, or in another upload's root nested in it, so one that does was rewritten by "+
+		"something else.", keyCommand("head-object", "--key", bucket, manifestKey))
 	if elsewhere {
 		b.WriteString(" A chunk a balance may read at another key, where a release before #1012 or #1637 stored " +
 			"chunks, may be this upload's at its own key; but where S3 doesn't hold it there, the balance reads, and " +
@@ -825,13 +864,12 @@ func balanceForeignRefusal(bucket, id, root, manifestKey string, found []balance
 		"needs a balance, which only evens out how an upload's files are spread over its shards. If the manifest "+
 		"isn't genuine, the files it names in those chunks are another upload's, which a restore or verify of this "+
 		"upload reads as its own: find out who rewrote it, and put back the manifest this upload's run wrote, from a "+
-		"copy or an earlier object version you trust (aws s3api list-object-versions --bucket %s --prefix %s lists "+
-		"those, when the bucket keeps them).", unless, shellarg.Quote(bucket), show(shellarg.Quote(manifestKey)))
+		"copy or an earlier object version you trust (%s lists those, when the bucket keeps them).", unless,
+		keyCommand("list-object-versions", "--prefix", bucket, manifestKey))
 	if late {
-		fmt.Fprintf(&b, " If aws s3api head-object --bucket %s --key %s finds the chunk at its own key now, S3 answered "+
-			"the balance otherwise as it ran: run the balance again, as a dry run first; it reads each chunk at its "+
-			"own key when S3 holds it there, and checks again any other key S3 gives it at.", shellarg.Quote(bucket),
-			show(shellarg.Quote(found[0].key)))
+		fmt.Fprintf(&b, " If %s finds the chunk at its own key now, S3 answered the balance otherwise as it ran: run "+
+			"the balance again, as a dry run first; it reads each chunk at its own key when S3 holds it there, and "+
+			"checks again any other key S3 gives it at.", keyCommand("head-object", "--key", bucket, found[0].key))
 	}
 	return errors.New(b.String())
 }
@@ -971,8 +1009,7 @@ func (c *counterpartMark) sayAnother(b *strings.Builder, bucket, url string) {
 // whose key or upload ID can't be shown as it is on one line (lineSafe) is
 // shown escaped (termsafe.Line), with no command, which couldn't name it.
 func sayItems(b *strings.Builder, bucket string, keys []string, uploads []counterpartUpload) {
-	const escaped = ", shown escaped: it holds a character a terminal acts on, or bytes that aren't UTF-8, so no " +
-		"command here can name it; the commands above that list its root show it"
+	const escaped = escapedKey + "; the commands above that list its root show it"
 	for _, k := range keys {
 		if !lineSafe(k) {
 			fmt.Fprintf(b, "\n  - s3://%s/%s%s", bucket, termsafe.Line(k), escaped)
@@ -1096,14 +1133,18 @@ func printKeptUnlooked(w io.Writer, bucket string, own, keys []string, err error
 			roots = append(roots, r)
 		}
 	}
-	fmt.Fprintf(&b, "\nCheck each before you remove it: aws s3api head-object --bucket %s --key %s shows when it was "+
-		"written, and CloudTrail's PutObject events say who wrote it, and so for each of the others.",
-		shellarg.Quote(bucket), termsafe.Line(shellarg.Quote(keys[0])))
+	fmt.Fprintf(&b, "\nCheck each before you remove it: %s shows when it was written, and CloudTrail's PutObject "+
+		"events say who wrote it, and so for each of the others.", keyCommand("head-object", "--key", bucket,
+		firstLineSafe(keys)))
 	if len(roots) > 0 {
 		b.WriteString(" aws s3 ls --recursive lists every object in the root each is in, and when each was written, " +
 			"any upload stored inside it, under uploads/<id>/ there, among them:")
 		for _, r := range roots {
-			fmt.Fprintf(&b, "\n  aws s3 ls --recursive %s", termsafe.Line(shellarg.Quote("s3://"+bucket+"/"+r)))
+			if !lineSafe(r) { // the #3079 review, round 3, 2
+				fmt.Fprintf(&b, "\n  s3://%s/%s%s", bucket, termsafe.Line(r), escapedKey)
+				continue
+			}
+			fmt.Fprintf(&b, "\n  aws s3 ls --recursive %s", shellarg.Quote("s3://"+bucket+"/"+r))
 		}
 	}
 	b.WriteString("\nIf another upload is stored where one is, or it was written after this upload's own chunks were, " +
@@ -1111,11 +1152,13 @@ func printKeptUnlooked(w io.Writer, bucket string, own, keys []string, err error
 	_, _ = fmt.Fprintln(w, b.String())
 }
 
-// balanceRootURLs returns the S3 URL of each of roots in bucket.
+// balanceRootURLs returns the S3 URL of each of roots in bucket, each shown
+// on one line (termsafe.Line, the #3079 review, round 3, 3), as a listing
+// or a manifest may give any.
 func balanceRootURLs(bucket string, roots []string) []string {
 	urls := make([]string, len(roots))
 	for i, r := range roots {
-		urls[i] = "s3://" + bucket + "/" + r
+		urls[i] = "s3://" + bucket + "/" + termsafe.Line(r)
 	}
 	return urls
 }
@@ -1125,8 +1168,18 @@ func balanceRootURLs(bucket string, roots []string) []string {
 // review, round 3, 1).
 func listVacated(b *strings.Builder, bucket string, keys []string) {
 	for _, k := range keys {
-		fmt.Fprintf(b, "\n  - s3://%s/%s", bucket, termsafe.Line(k))
+		fmt.Fprintf(b, "\n  - %s", vacatedItem(bucket, k))
 	}
+}
+
+// vacatedItem is key in bucket as a list of vacated chunks names it: shown
+// on one line, and, when it can't be as it is (lineSafe), escaped, with why
+// no command names it (the #3079 review, round 3, 2).
+func vacatedItem(bucket, key string) string {
+	if !lineSafe(key) {
+		return "s3://" + bucket + "/" + termsafe.Line(key) + escapedKey
+	}
+	return "s3://" + bucket + "/" + key
 }
 
 // printKeptOutside warns on w that a balance left outside, vacated chunks at
@@ -1141,7 +1194,8 @@ func printKeptOutside(w io.Writer, bucket string, own, outside []string) {
 	fmt.Fprintf(&b, "Warning: left %d vacated chunk(s) in place, at keys outside this upload's own root, s3://%s/%s: "+
 		"the balance read each there, where a release before #1637 stored it, and another upload, or a dataset's "+
 		"compacted version that no manifest there names, may store an object at that key, which a balance can't "+
-		"tell from this upload's (%s). The chunk(s) left:", len(outside), bucket, own[0], balanceContainedIssue)
+		"tell from this upload's (%s). The chunk(s) left:", len(outside), bucket, termsafe.Line(own[0]),
+		balanceContainedIssue)
 	listVacated(&b, bucket, outside)
 	var roots nestedTouched
 	for _, k := range outside {
@@ -1150,9 +1204,9 @@ func printKeptOutside(w io.Writer, bucket string, own, outside []string) {
 		}
 	}
 	fmt.Fprintf(&b, "\nThe balance's new chunks hold the files it moved out of them, so this upload no longer names "+
-		"them, and each is billed until it is removed. Check each before you remove it: aws s3api head-object "+
-		"--bucket %s --key %s shows when it was written, and CloudTrail's PutObject events say who wrote it, and so "+
-		"for each of the others.", shellarg.Quote(bucket), termsafe.Line(shellarg.Quote(outside[0])))
+		"them, and each is billed until it is removed. Check each before you remove it: %s shows when it was "+
+		"written, and CloudTrail's PutObject events say who wrote it, and so for each of the others.",
+		keyCommand("head-object", "--key", bucket, firstLineSafe(outside)))
 	if len(roots.roots) > 0 {
 		b.WriteString(" What else the upload root each is in holds: cargoship list lists the upload stored there once " +
 			"it has saved its final manifest, and fails on one still running or interrupted, or on a dataset's " +

@@ -100,11 +100,11 @@ upload's root (a manifest, a chunk, a file under files/, or, outside, a
 multipart upload, or an object at a key no CargoShip run writes), as an
 upload still storing there does before it saves its manifest. What such a
 root outside holds of what a run writes there, a chunk exactly as a run
-names one (shard-N/chunk-M or shard-N/chunk-rebalance-M, .tar.zst or .tar),
-or a multipart upload of a balance's chunk, may instead be this upload's own
-leftovers, from a balance that failed before #1781, or the chunks a balance
-since v0.57.0 vacated there and kept, which can't be told from another
-upload's under the same ID. The refusal names every one, with the command
+names one (shard-N/chunk-M or shard-N/chunk-rebalance-M, N and M without
+leading zeros, .tar.zst or .tar), or a multipart upload of a balance's
+chunk, may instead be this upload's own leftovers, from a balance that
+failed before #1781, or the chunks a balance since v0.57.0 vacated there
+and kept, which can't be told from another upload's under the same ID. The refusal names every one, with the command
 that checks it, and the keys there this upload reads, to keep. It says to
 keep each chunk too: another upload, or a dataset's compacted version, may
 still name one a balance vacated (#2781), so such an upload isn't balanced
@@ -486,13 +486,13 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	switch n, _ := manifest.UnattributedEntries(m); {
 	case bak != "":
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "🔗 dataset prune compacted %s (its backup is s3://%s/%s), so its manifest may "+
-			"list other uploads' entries\n\n", uploadID, bucket, bak)
+			"list other uploads' entries\n\n", uploadID, bucket, termsafe.Line(bak))
 	case m.Compaction != nil && n > 0:
 		// Round 6, finding 1: since v0.55.0 a compaction records itself,
 		// which says so as the backup does, where it changes whose an
 		// entry is.
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "🔗 dataset prune compacted %s (its manifest records it, by v%s at %s), so its "+
-			"manifest may list other uploads' entries\n\n", uploadID, m.Compaction.CargoshipVersion,
+			"manifest may list other uploads' entries\n\n", uploadID, termsafe.Line(m.Compaction.CargoshipVersion),
 			m.Compaction.CompactedAt.UTC().Format(time.RFC3339))
 	}
 
@@ -830,7 +830,7 @@ func repairStoredUnder(ctx context.Context, warn io.Writer, g *manifest.Manifest
 	}
 	recorded := m.Encryption.DataKMSKeyID
 	lead := fmt.Sprintf("its manifest records the KMS key %s for its data, which balance --repair stores the repair "+
-		"under only when its data, or its manifest object, is found stored under it", recorded)
+		"under only when its data, or its manifest object, is found stored under it", termsafe.Line(recorded))
 	object, enc, err := g.DataKey(ctx)
 	if guardReadFailed(err) {
 		return nil, &balanceChainUnread{err: fmt.Errorf("unable to repair %s, so nothing was changed: %s, and a read "+
@@ -847,28 +847,29 @@ func repairStoredUnder(ctx context.Context, warn io.Writer, g *manifest.Manifest
 	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	if err != nil && chainReadFailed(err) {
 		return nil, &balanceChainUnread{err: fmt.Errorf("unable to repair %s, so nothing was changed: %s, and a HEAD "+
-			"of s3://%s/%s, to tell how that is stored, failed: %w", m.UploadID, lead, bucket, key, err)}
+			"of s3://%s/%s, to tell how that is stored, failed: %w", m.UploadID, lead, bucket, termsafe.Line(key), err)}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("refusing to repair %s, so nothing was changed: %s, and reading how s3://%s/%s is "+
-			"stored failed: %w", m.UploadID, lead, bucket, key, err)
+			"stored failed: %w", m.UploadID, lead, bucket, termsafe.Line(key), err)
 	}
 	sse := reportedSSE(head)
 	switch {
 	case object == "" && src.ETag != "" && aws.ToString(head.ETag) != src.ETag:
 		return nil, fmt.Errorf("refusing to repair %s, so nothing was changed: another command stored its manifest "+
-			"s3://%s/%s again since balance read it; run balance --repair again", m.UploadID, bucket, src.Key)
+			"s3://%s/%s again since balance read it; run balance --repair again", m.UploadID, bucket,
+			termsafe.Line(src.Key))
 	case storedAgain(object, sse, enc):
 		return nil, fmt.Errorf("refusing to repair %s, so nothing was changed: s3://%s/%s, whose key showed its "+
 			"data's, %s, isn't stored under it now: it was stored again since; run balance --repair again", m.UploadID,
-			bucket, key, enc.KMSKeyID)
+			bucket, termsafe.Line(key), termsafe.Line(enc.KMSKeyID))
 	}
 	switch {
 	case sse.Algorithm == "":
 		return nil, fmt.Errorf("refusing to repair %s, so nothing was changed: %s, and S3 reports no encryption for "+
 			"s3://%s/%s. Stored as the bucket stores objects by default, the repair could be under its data's KMS "+
 			"key, which every read after would trust. Store the manifest again with the encryption it is to have "+
-			"(SSE-S3), then balance --repair again", m.UploadID, lead, bucket, key)
+			"(SSE-S3), then balance --repair again", m.UploadID, lead, bucket, termsafe.Line(key))
 	case sse.Algorithm == types.ServerSideEncryptionAwsKms && !sse.BucketKey &&
 		manifest.SameStoredKey(sse.KMSKeyID, recorded):
 		return nil, nil // as the content's write stores it (applyManifestSSE)
@@ -900,7 +901,7 @@ func repairStoredAsFound(ctx context.Context, warn io.Writer, g *manifest.Manife
 	case object != "":
 		head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(object)})
 		if err != nil {
-			why = append(why, fmt.Sprintf("a HEAD of its data s3://%s/%s failed: %v", bucket, object, err))
+			why = append(why, fmt.Sprintf("a HEAD of its data s3://%s/%s failed: %v", bucket, termsafe.Line(object), err))
 			break
 		}
 		sse := reportedSSE(head)
@@ -908,20 +909,21 @@ func repairStoredAsFound(ctx context.Context, warn io.Writer, g *manifest.Manife
 			return &sse
 		}
 		why = append(why, fmt.Sprintf("its data s3://%s/%s, found under %s, isn't stored under it now", bucket,
-			object, enc.KMSKeyID))
+			termsafe.Line(object), termsafe.Line(enc.KMSKeyID)))
 	}
 	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(src.Key)})
 	switch {
 	case err != nil:
-		why = append(why, fmt.Sprintf("a HEAD of its manifest s3://%s/%s failed: %v", bucket, src.Key, err))
+		why = append(why, fmt.Sprintf("a HEAD of its manifest s3://%s/%s failed: %v", bucket, termsafe.Line(src.Key), err))
 	case src.ETag != "" && aws.ToString(head.ETag) != src.ETag:
 		why = append(why, fmt.Sprintf("its manifest s3://%s/%s was stored again since balance read it", bucket,
-			src.Key))
+			termsafe.Line(src.Key)))
 	default:
 		if sse := reportedSSE(head); sse.Algorithm != "" {
 			return &sse
 		}
-		why = append(why, fmt.Sprintf("S3 reports no encryption for its manifest s3://%s/%s", bucket, src.Key))
+		why = append(why, fmt.Sprintf("S3 reports no encryption for its manifest s3://%s/%s", bucket,
+			termsafe.Line(src.Key)))
 	}
 	_, _ = fmt.Fprintf(warn, "Warning: balance --repair stores the repair of %s as the bucket stores objects by "+
 		"default, as before v0.55.0: its manifest records no KMS key for its data, and %s\n", m.UploadID,
@@ -1123,7 +1125,7 @@ func balanceKMSRefusal(ctx context.Context, g *manifest.ManifestStorageGuard, bu
 		"--trust-plaintext-manifest takes its manifest, which a read refuses, as genuine for reading only. Balance "+
 		"--execute would write its new chunks as the bucket stores objects by default, and delete the ones they "+
 		"replace. Write a version stored under the key first (sync --force writes a full one), then balance it "+
-		"without the flag", m.UploadID, manifest.ErrManifestDowngrade, enc, bucket, object)
+		"without the flag", m.UploadID, manifest.ErrManifestDowngrade, enc, bucket, termsafe.Line(object))
 }
 
 // balanceStoredAs returns how the manifest of upload id that balance read as
@@ -1144,16 +1146,17 @@ func balanceStoredAs(ctx context.Context, s3Client s3.HeadObjectAPIClient, bucke
 	if err != nil && chainReadFailed(err) {
 		return manifest.StoredSSE{}, &balanceChainUnread{err: fmt.Errorf("unable to balance %s, so nothing was "+
 			"changed: a trust flag let its manifest through, which balance stores again as it is stored, and a HEAD "+
-			"of s3://%s/%s, to tell how it is stored, failed: %w", id, bucket, src.Key, err)}
+			"of s3://%s/%s, to tell how it is stored, failed: %w", id, bucket, termsafe.Line(src.Key), err)}
 	}
 	if err != nil {
 		return manifest.StoredSSE{}, fmt.Errorf("refusing to balance %s, so nothing was changed: a trust flag let its "+
 			"manifest through, which balance stores again as it is stored, and reading how s3://%s/%s is stored "+
-			"failed: %w", id, bucket, src.Key, err)
+			"failed: %w", id, bucket, termsafe.Line(src.Key), err)
 	}
 	if src.ETag != "" && aws.ToString(head.ETag) != src.ETag {
 		return manifest.StoredSSE{}, fmt.Errorf("refusing to balance %s, so nothing was changed: another command "+
-			"stored its manifest s3://%s/%s again since balance read it; run balance again", id, bucket, src.Key)
+			"stored its manifest s3://%s/%s again since balance read it; run balance again", id, bucket,
+			termsafe.Line(src.Key))
 	}
 	sse := reportedSSE(head)
 	if sse.Algorithm == "" {
@@ -1161,7 +1164,7 @@ func balanceStoredAs(ctx context.Context, s3Client s3.HeadObjectAPIClient, bucke
 			"its manifest through, which balance stores what it writes of it as, and S3 reports no encryption for "+
 			"s3://%s/%s. Stored as the bucket stores objects by default, it could be under its data's KMS key, "+
 			"which every read after would trust with no flag. Store the manifest again with the encryption it is "+
-			"to have (SSE-S3), then balance again", id, bucket, src.Key)
+			"to have (SSE-S3), then balance again", id, bucket, termsafe.Line(src.Key))
 	}
 	return sse, nil
 }
@@ -1289,7 +1292,7 @@ func refuseMoveOutOfKMS(ctx context.Context, client balanceChunkReader, keys *ke
 	encs, at, err := encryptionOf(ctx, client, bucket, sources)
 	if err != nil {
 		return refuse("balance HEADs each chunk it moves files out of, to keep what is under a KMS key under "+
-			"it, and the HEAD of s3://%s/%s failed: %w", bucket, sources[at].Key, err)
+			"it, and the HEAD of s3://%s/%s failed: %w", bucket, termsafe.Line(sources[at].Key), err)
 	}
 	var def *bucketSSE // the bucket's default encryption, once read
 	for i, c := range sources {
@@ -1304,7 +1307,7 @@ func refuseMoveOutOfKMS(ctx context.Context, client balanceChunkReader, keys *ke
 			if err != nil {
 				return refuse("chunk s3://%s/%s, which --execute moves files out of, is stored with %s, and "+
 					"balance writes its new chunks as the bucket stores objects by default, which it couldn't read, "+
-					"to tell whether they would be under that key: %w", bucket, c.Key, stored, err)
+					"to tell whether they would be under that key: %w", bucket, termsafe.Line(c.Key), stored, err)
 			}
 			def = &d
 		}
@@ -1318,7 +1321,7 @@ func refuseMoveOutOfKMS(ctx context.Context, client balanceChunkReader, keys *ke
 				return refuse("chunk s3://%s/%s, which --execute moves files out of, is stored with %s, and the "+
 					"key the bucket's default encryption names, %s, which balance writes its new chunks under, "+
 					"couldn't be resolved to compare. Balance resolves it with kms:DescribeKey, which the role "+
-					"needs on that key: %w", bucket, c.Key, stored, def.key, err)
+					"needs on that key: %w", bucket, termsafe.Line(c.Key), stored, def.key, err)
 			}
 		}
 		if !same {
@@ -1326,7 +1329,7 @@ func refuseMoveOutOfKMS(ctx context.Context, client balanceChunkReader, keys *ke
 				"deletes once no file is left in it, is stored with %s, and balance writes its new chunks as the "+
 				"bucket stores objects by default, %s, so the files would be moved out of that key. To keep them "+
 				"under it, make it the bucket's default encryption and balance again, or upload the files again "+
-				"under it (--kms-key-id)", bucket, c.Key, stored, def.desc)}
+				"under it (--kms-key-id)", bucket, termsafe.Line(c.Key), stored, def.desc)}
 		}
 	}
 	return nil
@@ -1619,9 +1622,10 @@ func copiedUpload(m *manifest.Manifest, relocatedFrom, bucket, prefix string) st
 	recorded := recordedBucketOf(m, bucket)
 	switch {
 	case relocatedFrom != "":
-		return fmt.Sprintf("its manifest records upload ID %s", relocatedFrom)
+		return fmt.Sprintf("its manifest records upload ID %s", termsafe.Line(relocatedFrom))
 	case recorded != bucket || strings.Trim(m.Prefix, "/") != strings.Trim(prefix, "/"):
-		return fmt.Sprintf("its manifest records s3://%s/%s but was read from s3://%s/%s", recorded, m.Prefix, bucket, prefix)
+		return fmt.Sprintf("its manifest records s3://%s/%s but was read from s3://%s/%s", termsafe.Line(recorded),
+			termsafe.Line(m.Prefix), bucket, prefix)
 	}
 	return ""
 }
@@ -1679,7 +1683,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	if !dryRun && !src.GuardsWriteOf(m, false) {
 		_, _ = fmt.Fprintf(errOut, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so this balance can't check "+
 			"that no other command, such as another balance or a prune, changed it before the rebalanced one is stored\n",
-			bucket, src.Key)
+			bucket, termsafe.Line(src.Key))
 	}
 
 	// #1473: an execution's requests are booked on the new chunks' accrual
@@ -1964,7 +1968,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			return restore(ctx)
 		})
 	for _, key := range legacy {
-		p("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
+		p("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, termsafe.Line(key))
 	}
 	if lerr != nil {
 		_, _ = fmt.Fprintf(errOut, "Warning: %v\n", lerr)
@@ -1986,7 +1990,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			// manifest there, so the upload was deleted meanwhile.
 			return fmt.Errorf("rebalanced, but the manifest of %s, s3://%s/%s, was deleted while this run removed its "+
 				"pre-#1012 copy: another command, such as delete, removed the upload meanwhile, so this run's manifest "+
-				"isn't stored again, and the chunks this run vacated are left in place: %w", m.UploadID, bucket, current, lerr)
+				"isn't stored again, and the chunks this run vacated are left in place: %w", m.UploadID, bucket,
+				termsafe.Line(current), lerr)
 		case errors.Is(lerr, manifest.ErrManifestChanged):
 			return fmt.Errorf("rebalanced, but another command, such as another balance, stored a manifest of %s while "+
 				"this run removed its pre-#1012 copy, so that command's manifest is kept, not this run's, and the "+
@@ -1995,7 +2000,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		if restoring {
 			return fmt.Errorf("rebalanced, but storing the manifest of %s again, once this run removed its pre-#1012 "+
 				"copy, failed, so what is at s3://%s/%s now can't be told, and the chunks this run vacated are left in "+
-				"place: %w", m.UploadID, bucket, current, lerr)
+				"place: %w", m.UploadID, bucket, termsafe.Line(current), lerr)
 		}
 		return fmt.Errorf("rebalanced, but a pre-#1012 manifest of %s could not be removed: %w", m.UploadID, lerr)
 	}
@@ -2082,7 +2087,7 @@ func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client
 		"(`cargoship verify %s --deep` passes), delete these %d, which no other upload names either:\n",
 		len(keys), shellArg("s3://"+bucket+"/"+upload), len(deletable))
 	for _, key := range deletable {
-		_, _ = fmt.Fprintf(w, "  s3://%s/%s\n", bucket, key)
+		_, _ = fmt.Fprintf(w, "  %s\n", vacatedItem(bucket, key)) // the #3079 review, round 3, 3
 	}
 }
 
@@ -2225,7 +2230,7 @@ func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, unreadable [
 		return nil, fmt.Sprintf("could not list the other uploads here (%v); left all %d vacated chunk(s) in place", listErr, len(keys))
 	case len(unreadable) > 0:
 		return nil, fmt.Sprintf("%d upload manifest(s) here could not be read (%s), so another upload may still read "+
-			"the vacated chunks; left all %d in place", len(unreadable), unreadableSummary(unreadable), len(keys))
+			"the vacated chunks; left all %d in place", len(unreadable), termsafe.Line(unreadableSummary(unreadable)), len(keys))
 	}
 	holders := manifest.ReferencingUploads(keys, all, readPrefix, self)
 	if len(holders) == 0 {
@@ -2239,7 +2244,7 @@ func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, unreadable [
 	}
 	deletable = keysNotNamedBy(keys, others, nil, readPrefix)
 	return deletable, fmt.Sprintf("upload(s) %s still read some vacated chunks (a compacted version, or one that "+
-		"reuses this upload's data); left %d in place", strings.Join(holders, ", "), len(keys)-len(deletable))
+		"reuses this upload's data); left %d in place", termsafe.Line(strings.Join(holders, ", ")), len(keys)-len(deletable))
 }
 
 // dryRunStorage reports, for a --dry-run, the class --execute would write the

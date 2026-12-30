@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list/s3listtest"
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -112,7 +116,7 @@ func TestCounterpartMark_NamesEveryLeftover(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var keys []string
 			for i := range tc.chunks {
-				keys = append(keys, fmt.Sprintf("uploads/A/shard-1/chunk-rebalance-%04d.tar.zst", i))
+				keys = append(keys, fmt.Sprintf("uploads/A/shard-1/chunk-rebalance-%d.tar.zst", i))
 			}
 			var uploads []s3listtest.Upload
 			for i := range tc.uploads {
@@ -367,4 +371,174 @@ func TestRefuseBalanceForeign_AKeyNoRunWritesInACounterpartRoot(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestCounterpartMark_APaddedNumberIsNoRunsKey pins the #3079 review, round
+// 3, 1: parseBalanceChunkName takes any run of digits, so
+// shard-01/chunk-rebalance-0007.tar.zst was a balance's chunk, and a
+// multipart upload there was given the command that aborts it. No release
+// writes N or M padded (archiver, RebalanceShards: %d), so a key that
+// doesn't spell them as %d does is no run's: it refuses outright, with no
+// command that removes or aborts anything. One spelled as a run spells it
+// still may be a leftover.
+func TestCounterpartMark_APaddedNumberIsNoRunsKey(t *testing.T) {
+	ctx := context.Background()
+	m, chunk := priorKeys3010()
+	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
+	stored := s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk)
+	const root = "uploads/A/"
+	for _, k := range []string{
+		root + "shard-01/chunk-rebalance-0007.tar.zst",
+		root + "shard-1/chunk-rebalance-07.tar",
+		root + "shard-00/chunk-rebalance-1.tar.zst",
+		root + "shard-1/chunk-rebalance-00.tar.zst",
+		root + "shard-01/chunk-7.tar.zst",
+		root + "shard-1/chunk-007.tar.zst",
+	} {
+		t.Run(k, func(t *testing.T) {
+			srv := s3listtest.NewServer(t, append(slices.Clone(stored), s3listtest.Keys(k)...), nil)
+			msg := refuseOutright3079(t, refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src), headObject3010(k))
+			assert.Contains(t, msg, "at keys no CargoShip run writes in an upload's root")
+
+			srv = s3listtest.NewServer(t, stored, []s3listtest.Upload{{Key: k, UploadID: "mpu-k"}})
+			msg = refuseOutright3079(t, refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src),
+				multipart3010(k, "mpu-k"))
+			assert.Contains(t, msg, "at keys no CargoShip run writes in an upload's root")
+		})
+	}
+
+	t.Run("as a run spells it", func(t *testing.T) {
+		uploads := []s3listtest.Upload{{Key: root + "shard-10/chunk-rebalance-70.tar.zst", UploadID: "mpu-k"}}
+		srv := s3listtest.NewServer(t, stored, uploads)
+		err := refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src)
+		require.Error(t, err)
+		requireRecipe3079(t, err.Error(), nil, uploads)
+	})
+}
+
+// escaped3079 is what the refusal says of a key it shows escaped: why no
+// command names it.
+const escaped3079 = "shown escaped: it holds a character a terminal acts on, or bytes that aren't UTF-8, so no " +
+	"command here can name it"
+
+// forged3079 is a key a manifest may name, with a newline in it, whose
+// second line spells a command that names uploads/uploads/A/'s own chunk.
+const forged3079 = "uploads/A/shard-0/chunk-1.tar.zst\n  aws s3api head-object --bucket b --key " +
+	"uploads/uploads/A/shard-0/chunk-0.tar.zst"
+
+// requireNoCommandFor3079 fails unless msg names key, which can't be shown on
+// one line as it is, escaped, with why no command names it, and gives no
+// command built from it: one built from it, then escaped, names another key
+// (the #3079 review, round 3, 2 and 3).
+func requireNoCommandFor3079(t *testing.T, msg, key string) {
+	t.Helper()
+	assert.Contains(t, msg, termsafe.Line(key), "shown escaped")
+	assert.Contains(t, msg, escaped3079, "with why no command names it")
+	for _, q := range []string{shellarg.Quote(key), shellarg.Quote("s3://b/" + key),
+		shellarg.Quote(strings.TrimSuffix("s3://b/"+key, "/"))} {
+		assert.NotContains(t, msg, termsafe.Line(q), "no command built from it, then escaped")
+		assert.NotContains(t, msg, q, "nor as it is")
+	}
+	for _, line := range strings.Split(msg, "\n") {
+		assert.False(t, strings.HasPrefix(line, "  aws ") && strings.Contains(line, termsafe.Line(key)),
+			"no command line names it: %q", line)
+	}
+	assert.NotContains(t, msg, "\n  aws s3api head-object --bucket b --key uploads/uploads/A/", "no line of its own")
+	assert.NotContains(t, msg, "\x1b")
+}
+
+// TestBalanceRefusal_AManifestKeyThatWouldBreakItsLine pins the #3079 review,
+// round 3, 2: a command was built from a key a manifest names, quoted, and
+// then escaped (termsafe.Line), so a key with a newline in it was given a
+// command that named another key, with a literal \n in it: the late check's
+// head-object, both commands for the manifest, and the checks of a vacated
+// chunk left in place. Each such key is shown escaped, with no command.
+func TestBalanceRefusal_AManifestKeyThatWouldBreakItsLine(t *testing.T) {
+	own := []string{"uploads/uploads/A/"}
+	const manifestKey = "uploads/uploads/A/manifest.json.gz"
+	for _, tc := range []struct {
+		name string
+		key  string
+		out  func() string
+	}{
+		{"the late check's chunk", forged3079, func() string {
+			return balanceForeignRefusal("b", "A", own[0], manifestKey, []balanceForeignKey{{key: forged3079}}, true).Error()
+		}},
+		{"the manifest", manifestKey + "\n  x", func() string {
+			return balanceForeignRefusal("b", "A", own[0], manifestKey+"\n  x",
+				[]balanceForeignKey{{key: "uploads/B/shard-0/chunk-0.tar.zst"}}, false).Error()
+		}},
+		{"a vacated chunk left unlooked", forged3079, func() string {
+			var w bytes.Buffer
+			printKeptUnlooked(&w, "b", own, []string{forged3079}, errors.New("AccessDenied"))
+			return w.String()
+		}},
+		{"a vacated chunk left outside", forged3079, func() string {
+			var w bytes.Buffer
+			printKeptOutside(&w, "b", own, []string{forged3079})
+			return w.String()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := tc.out()
+			t.Log(msg)
+			requireNoCommandFor3079(t, msg, tc.key)
+		})
+	}
+
+	t.Run("a command for one that shows as it is", func(t *testing.T) {
+		var w bytes.Buffer
+		const k = "uploads/A/shard-0/chunk-2.tar.zst"
+		printKeptOutside(&w, "b", own, []string{forged3079, k})
+		assert.Contains(t, w.String(), "aws s3api head-object --bucket b --key "+k+" shows when it was written",
+			"the command is given for one that shows as it is")
+	})
+}
+
+// TestBalanceRefusal_ANestedRootThatWouldBreakItsLine pins the #3079 review,
+// round 3, 3: an upload root a listing gave, with an escape in it, was
+// printed as it is, in the list of nested roots and what each holds, in the
+// checks of each root, and in what to allow s3:ListBucket on, and a command
+// was built from it. Each is shown escaped, with no command.
+func TestBalanceRefusal_ANestedRootThatWouldBreakItsLine(t *testing.T) {
+	own := []string{"uploads/uploads/A/"}
+	const nested = "uploads/uploads/A/uploads/B\x1b[2J/"
+	const outer = "uploads/B\x1b[2J/"
+	for _, tc := range []struct {
+		name, root string
+		out        func() string
+	}{
+		{"a nested root a vacated chunk is in", nested, func() string {
+			var w bytes.Buffer
+			touched := nestedTouched{roots: []nestedTouch{{root: nested,
+				nestedRoot: nestedRoot{objects: []string{nested + "manifest.json.gz"}}}}, keys: 1}
+			printKeptNested(&w, "b", []string{nested + "shard-0/chunk-0.tar.zst"}, touched)
+			return w.String()
+		}},
+		{"the root of a vacated chunk left outside", outer, func() string {
+			var w bytes.Buffer
+			printKeptOutside(&w, "b", own, []string{outer + "shard-0/chunk-0.tar.zst"})
+			return w.String()
+		}},
+		{"a root the refusal names", outer, func() string {
+			return balanceForeignRefusal("b", "A", own[0], own[0]+"manifest.json.gz",
+				[]balanceForeignKey{{key: outer + "shard-0/chunk-0.tar.zst"}}, false).Error()
+		}},
+		{"a root to allow s3:ListBucket on", outer, func() string {
+			return balanceUnlisted("b", "A", []string{own[0], outer}, false, false, errors.New("AccessDenied")).Error()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := tc.out()
+			t.Log(msg)
+			assert.NotContains(t, msg, "\x1b", "no escape as it is")
+			assert.Contains(t, msg, termsafe.Line(tc.root), "shown escaped")
+			for _, line := range strings.Split(msg, "\n") {
+				if strings.Contains(line, termsafe.Line(tc.root)) {
+					assert.False(t, strings.HasPrefix(line, "  aws ") || strings.HasPrefix(line, "  cargoship "),
+						"no command names it: %q", line)
+				}
+			}
+		})
+	}
 }

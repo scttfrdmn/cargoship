@@ -1156,8 +1156,8 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   in one, as an upload still storing its first chunks there does before it
   saves its manifest (#2877); outside, a multipart upload counts too. What
   such a root outside holds of what a run writes there, a chunk exactly as a
-  run names one (`shard-N/chunk-M` or `shard-N/chunk-rebalance-M`, `.tar.zst`
-  or `.tar`), or a multipart upload of a balance's chunk, may instead be the
+  run names one (`shard-N/chunk-M` or `shard-N/chunk-rebalance-M`, N and M
+  without leading zeros, `.tar.zst` or `.tar`), or a multipart upload of a balance's chunk, may instead be the
   upload's own leftovers, from a balance that failed before #1781, or the
   chunks a balance since v0.57.0 vacated there and kept, which can't be told
   from another upload's under the same ID. So the refusal names every one,

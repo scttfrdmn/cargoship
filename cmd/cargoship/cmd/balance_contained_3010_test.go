@@ -376,18 +376,20 @@ func TestRefuseBalanceForeign_CounterpartRoot(t *testing.T) {
 }
 
 // priorKeysN3010 is priorKeys3010 with n chunks, each at its key before
-// #1637, and those keys.
+// #1637, and those keys, in the order a listing gives them. Each is spelled
+// as a balance spells it, M unpadded (the #3079 review, round 3, 1).
 func priorKeysN3010(n int) (*manifest.Manifest, []string) {
 	m, _ := priorKeys3010()
 	m.Chunks, m.Files = nil, nil
 	var keys []string
 	for i := range n {
-		k := fmt.Sprintf("uploads/A/shard-0/chunk-rebalance-%02d.tar.zst", i)
+		k := fmt.Sprintf("uploads/A/shard-0/chunk-rebalance-%d.tar.zst", i)
 		keys = append(keys, k)
 		m.Chunks = append(m.Chunks, manifest.ChunkEntry{ID: i, S3Key: k})
 		m.Files = append(m.Files, manifest.FileEntry{Path: fmt.Sprintf("f%02d.dat", i), Size: 1, ChunkID: i, S3Key: k})
 	}
 	m.TotalChunks, m.TotalFiles = n, int64(n)
+	slices.Sort(keys)
 	return m, keys
 }
 
@@ -405,8 +407,9 @@ func TestCounterpartMark_NamesTen(t *testing.T) {
 	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
 	var keys []string
 	for i := range 3000 {
-		keys = append(keys, fmt.Sprintf("uploads/A/shard-1/chunk-rebalance-%04d.tar.zst", i))
+		keys = append(keys, fmt.Sprintf("uploads/A/shard-1/chunk-rebalance-%d.tar.zst", i))
 	}
+	slices.Sort(keys) // in the order a listing gives them
 	objects := append(s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk), s3listtest.Keys(keys...)...)
 	var uploads []s3listtest.Upload
 	for i := range 3 {
