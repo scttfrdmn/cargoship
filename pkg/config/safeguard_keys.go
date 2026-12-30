@@ -81,26 +81,9 @@ func securityPolicyNames() []string {
 	return names
 }
 
-// unknownSafeguardKey takes key, a dotted leaf key the file sets that
-// nothing reads, and returns the key directly under a safeguardSection that
-// it is set through, when that isn't one of the section's read or unread
-// keys ("security.x" for "security.x.y"), or "".
-func unknownSafeguardKey(key string) string {
-	section, rest, ok := strings.Cut(key, ".")
-	if !ok {
-		return ""
-	}
-	child, _, _ := strings.Cut(rest, ".")
-	for _, s := range safeguardSections {
-		if s.name == section && !slices.Contains(s.read, child) && !slices.Contains(s.unread, child) {
-			return section + "." + child
-		}
-	}
-	return ""
-}
-
-// unknownSafeguardKeyError refuses keys, the unknownSafeguardKey keys a file
-// sets, sorted, naming each with its line, and what its section takes.
+// unknownSafeguardKeyError refuses keys, the keys directly under a
+// safeguardSection a file sets that no section knows, sorted, naming each
+// with its line, and what its section takes.
 func unknownSafeguardKeyError(lv leaves, keys []string) error {
 	first := keys[0]
 	section, _, _ := strings.Cut(first, ".")
@@ -241,37 +224,78 @@ func writes(n *yaml.Node, key string) bool {
 	return false
 }
 
-// owner returns another section that knows child (known) and has a mapping
-// section's child sits in, or "" (#3048 review round 4). The mapping it sits
-// in is section's own when that writes it; otherwise each mapping section
-// merges or aliases that writes it, the one whose value is read and any a
-// merge list's earlier item writes over. A section has a mapping when the
-// mapping is its own or it reaches it (reach), so a shared anchor's key is
-// another section's whatever that section writes over it, and whichever
-// section holds the anchor.
+// writesOwn reports whether section's own mapping writes child, not through
+// a merge.
+func (m sectionMappings) writesOwn(section, child string) bool {
+	own := m.own[section]
+	return own != nil && writes(own, child)
+}
+
+// owner returns another section that knows child (known) and has section's
+// own mapping, as its own or by merging or aliasing it (reach), or "": the
+// section a key section's own mapping writes is for, whichever section holds
+// the anchor (#3048 review round 4).
 func (m sectionMappings) owner(section, child string, known map[string][]string) string {
 	own := m.own[section]
 	if own == nil {
 		return ""
 	}
-	sits := []*yaml.Node{own}
-	if !writes(own, child) {
-		sits = sits[:0]
-		for n := range m.reaches[section] {
-			if writes(n, child) {
-				sits = append(sits, n)
-			}
-		}
-	}
 	for _, other := range slices.Sorted(maps.Keys(m.own)) {
-		if other == section || !slices.Contains(known[other], child) {
-			continue
-		}
-		for _, n := range sits {
-			if m.reaches[other][n] {
-				return other
-			}
+		if other != section && slices.Contains(known[other], child) && m.reaches[other][own] {
+			return other
 		}
 	}
 	return ""
+}
+
+// knownElsewhere returns the sections, of sections, other than section that
+// know child (known), sorted.
+func knownElsewhere(known map[string][]string, sections []string, section, child string) []string {
+	var knowers []string
+	for _, other := range sections {
+		if other != section && slices.Contains(known[other], child) {
+			knowers = append(knowers, other)
+		}
+	}
+	return knowers
+}
+
+// storageEncryptionKeys are the storage keys security.require_encryption
+// works with: the KMS key it needs, and sse_encryption, which may contradict
+// it (#3048 review round 5).
+var storageEncryptionKeys = []string{"kms_key_id", "sse_encryption"}
+
+// safeguardHome returns, for child under section, a safeguard section,
+// known only by knowers, the section child is for when that is a safeguard:
+// the other safeguard section, or storage for its encryption keys under
+// security. Set there it is in effect; merged into section it isn't
+// (#3048 review round 5). It returns "" for any other key.
+func safeguardHome(section, child string, knowers []string) string {
+	if len(knowers) != 1 {
+		return ""
+	}
+	switch home := knowers[0]; {
+	case section == "security" && home == costControlSection, section == costControlSection && home == "security":
+		return home
+	case section == "security" && home == "storage" && slices.Contains(storageEncryptionKeys, child):
+		return home
+	}
+	return ""
+}
+
+// moveUnder says where to move a key of knowers: under the one, or under
+// the section it is for.
+func moveUnder(knowers []string) string {
+	if len(knowers) == 1 {
+		return "move it under " + knowers[0]
+	}
+	return "move it under the section it is for"
+}
+
+// isSet reports whether the file sets key, a leaf or a mapping, by any
+// means: written there, merged in or aliased.
+func (l leaves) isSet(key string) bool {
+	_, leaf := l.nodes[key]
+	_, mapping := l.maps[key]
+	return leaf || mapping
 }

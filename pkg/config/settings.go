@@ -117,14 +117,15 @@ type FileSettings struct {
 	// not read from here.
 	CostControl []string
 	// MergedIn names, by section.child, the keys of a section that the
-	// section doesn't know, sitting in a mapping that another section, which
-	// knows them, has too: region in an anchor aws and security both merge,
-	// whatever aws writes over it, or in security's own mapping when aws
-	// aliases it (#3048 review rounds 2 to 4). The mapping a key sits in is
-	// the section's own, when it writes the key, or else each one it merges
-	// or aliases that writes it. Each is said to be ignored there, with its
-	// line, and is in Unread or CostControl too. Such a key isn't refused as
-	// a misspelling.
+	// section doesn't know and another section does, each with a note that
+	// it is ignored here and how to quiet that (#3048 review rounds 2 to 5):
+	// one written in the section's own mapping that another section merges
+	// or aliases (security: &s {region: …} with aws: *s), and one brought in
+	// only through a merge or an alias (a defaults block merged into
+	// security that sets region), but for a key of the other safeguard
+	// section, or storage's KMS key or sse_encryption under security, that
+	// the section it is for doesn't set: that one is refused. Each is in
+	// Unread or CostControl too.
 	MergedIn map[string]string
 
 	// OldDefaultStorageClasses is set when the file's
@@ -492,19 +493,24 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			used[n] = true
 		}
 	}
-	// #3048 review rounds 2 to 4: a key of a section that the section
-	// doesn't know is another section's, and warned of as ignored here, not
-	// refused as a misspelling, when a mapping it sits in is one another
-	// section has too, its own or merged or aliased, and that section knows
-	// the key (sharedMappings). A shared anchor merged into aws and security
-	// gives each the other's keys that way, whatever either writes over
-	// them. A key no such section knows is refused, as written in place:
-	// security: *sec holding storage's keys, with no storage section that
-	// has sec, sets nothing storage reads.
+	// #3048 review rounds 2 to 5: a key of a section that the section
+	// doesn't know. Written in the section's own mapping, it is another
+	// section's, and warned of as ignored here, when another section has
+	// that mapping, merging or aliasing it, and knows the key; under
+	// cost_control or security it is refused otherwise, as a misspelling or
+	// as another section's key in the wrong place. Brought in only through a
+	// merge or an alias, it is refused under those two when no section knows
+	// it (a misspelling), or when it is the other one's key (or storage's
+	// KMS key or sse_encryption, under security) and that section doesn't
+	// set it, so the safeguard isn't in effect where it seems to be; it is
+	// warned of as another section's otherwise. A defaults block merged into
+	// security that also sets region is warned of, as v0.56.0 ran it.
 	known := sectionKeys()
 	sections := slices.Sorted(maps.Keys(known))
 	shared := sharedMappings(lv, sections)
 	checked := map[string]bool{} // each section.child once, however many leaves it has
+	var typos []string
+	misplaced := map[string]string{}
 	for key := range leaves {
 		sc := sectionChild(key, sections)
 		if sc == "" || checked[sc] {
@@ -515,23 +521,45 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 		if slices.Contains(known[section], child) {
 			continue
 		}
-		if owner := shared.owner(section, child, known); owner != "" {
+		guarded := slices.ContainsFunc(safeguardSections, func(g safeguardSection) bool { return g.name == section })
+		knowers := knownElsewhere(known, sections, section, child)
+		where := lv.whereKey(sc)
+		note := func(text string) {
 			if s.MergedIn == nil {
 				s.MergedIn = map[string]string{}
 			}
-			s.MergedIn[sc] = fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, in a mapping both sections share",
-				sc, lv.whereKey(sc), owner)
+			s.MergedIn[sc] = text
+		}
+		switch {
+		case lv.via[section] == 0 && shared.writesOwn(section, child):
+			if owner := shared.owner(section, child, known); owner != "" {
+				note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, which shares %s's mapping. "+
+					"Give each section a mapping of its own keys to quiet this", sc, where, owner, section))
+			} else if guarded && len(knowers) == 0 {
+				typos = append(typos, sc)
+			} else if guarded {
+				misplaced[sc] = fmt.Sprintf("%s (%s) is a key of %s, not %s: %s, or remove it",
+					sc, where, joinAnd(knowers), section, moveUnder(knowers))
+			}
+		case len(knowers) == 0:
+			if guarded {
+				typos = append(typos, sc)
+			}
+		case guarded && safeguardHome(section, child, knowers) != "" && !lv.isSet(safeguardHome(section, child, knowers)+"."+child):
+			home := safeguardHome(section, child, knowers)
+			misplaced[sc] = fmt.Sprintf("%s (%s) is a key of %s, not %s, and %s doesn't set it, so it isn't in effect: "+
+				"set it under %s, or remove it from the anchor", sc, where, home, section, home, home)
+		default:
+			note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s. Merge into %s only its own keys to quiet this",
+				sc, where, joinAnd(knowers), section))
 		}
 	}
-	var unknown []string // #3048: keys of cost_control and security that aren't theirs
 	for key := range leaves {
-		// #3048 review: before the anchor exemption below, which took a
-		// misspelled key whose value a read key aliases (require_encrypton:
-		// &t true, then sse_encryption: *t) for an anchor, so it was neither
-		// refused nor warned of.
-		if k := unknownSafeguardKey(key); k != "" && s.MergedIn[k] == "" {
-			unknown = append(unknown, k)
-		}
+		// #3048 review: the keys above are refused whatever aliases their
+		// value; the anchor exemption below took a misspelled key whose value
+		// a read key aliases (require_encrypton: &t true, then
+		// sse_encryption: *t) for an anchor, so it was neither refused nor
+		// warned of.
 		switch {
 		// The exemption is for an anchor outside the sections (common:),
 		// there for a read key to alias. A key of a section is that
@@ -549,9 +577,16 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			s.Unread = append(s.Unread, key)
 		}
 	}
-	if len(unknown) > 0 {
-		slices.Sort(unknown)
-		return s, fmt.Errorf("%s: %w", path, unknownSafeguardKeyError(lv, slices.Compact(unknown)))
+	if len(typos) > 0 || len(misplaced) > 0 {
+		var refusals []string
+		if len(typos) > 0 {
+			slices.Sort(typos)
+			refusals = append(refusals, unknownSafeguardKeyError(lv, typos).Error())
+		}
+		for _, sc := range slices.Sorted(maps.Keys(misplaced)) {
+			refusals = append(refusals, misplaced[sc])
+		}
+		return s, fmt.Errorf("%s: %w", path, errors.New(strings.Join(refusals, ". ")))
 	}
 	s.OldDefaultStorageClasses = isOldDefaultStorageClasses(leaves[allowedStorageClassesKey])
 	for _, key := range securityPolicyKeys {

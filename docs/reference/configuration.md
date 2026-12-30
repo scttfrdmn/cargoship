@@ -129,27 +129,37 @@ sections. A key of a section is that section's whatever aliases its value: a
 misspelled `security.require_encrypton: &t true` is refused, as above, even
 when `storage.sse_encryption: *t` reads its value (before v0.57.0 it was
 neither refused nor named, so nothing enforced encryption), and under `aws`,
-`storage` or `magika` such a key is named on stderr. A mapping merged or
-aliased into more than one section brings each the other's keys. A key of a
-section that the section doesn't know is named on stderr as another section's
-key, ignored there, and isn't refused, when a mapping it sits in is one another
-section has too, and that section knows the key: reads it, or documents it in
-its table below (for `cost_control`, the keys above). The mapping a key sits in
-is the section's own when the section writes the key, and otherwise each
-mapping it merges (through `<<` or a `<<` list) or aliases that writes it. A
-section has its own mapping and each one it merges or aliases, so it doesn't
-matter what that section writes over the key, or which section holds the
-anchor. With `common: &c {region: us-east-1, max_retries: 3, require_encryption: true}`,
-`aws: {<<: *c, region: eu-west-1}` and `security: {<<: *c}`, that is
-`security.region`, `security.max_retries` and `aws.require_encryption`; so it is
-with `security: &s {require_encryption: true, region: us-east-1}` and `aws: *s`.
-Under `cost_control` or `security`, any other key the section doesn't know is
-refused, as if it were written there. That includes a misspelled key in such a
-shared anchor, since no section knows it; `security: *sec`, where `sec` holds
-`kms_key_id` and no `storage` section has `sec`; a `budget_store_location`
-merged into `security` from an anchor no `cost_control` section has; and a key
-written in `security`'s own mapping (`security: {<<: *c, region: eu-west-1}`)
-that no other section has.
+`storage` or `magika` such a key is named on stderr. An anchor kept in a
+section only for a read key to alias is named so too; move it out of the
+sections (`common: {t: &t true}`) to quiet that.
+
+A section can also take a key it doesn't know from a mapping another section's
+keys are in. Such a key is named on stderr as ignored there, a key of the
+section it is for, or refused, by where it is written:
+
+- **Written in the section's own mapping**, it is warned of when another
+  section has that mapping, merging or aliasing it, and knows the key, whichever
+  section holds the anchor: `security: &s {require_encryption: true, region: us-east-1}`
+  with `aws: *s`. Under `cost_control` or `security` it is refused otherwise,
+  as a misspelling, or as another section's key to move there
+  (`security: {<<: *c, region: eu-west-1}`). To quiet the warning, give each
+  section a mapping of its own keys.
+- **Brought in only through `<<`, a `<<` list or an alias**, under
+  `cost_control` or `security`, it is refused when no section knows it: a
+  misspelling, in any anchor. It is refused too when it is a key of the other
+  of the two (`budget_store_location` under `security`, `require_encryption`
+  under `cost_control`), or `storage.kms_key_id` or `storage.sse_encryption`
+  under `security`, and the section it is for doesn't set it by any means,
+  since the safeguard isn't in effect where it seems to be: the error names that
+  section, to set it under. Any other such key is warned of: a defaults block
+  merged into `security` that also sets `region`, or
+  `common: &c {region: us-east-1, max_retries: 3, require_encryption: true}`
+  merged into both `aws` and `security`, whatever `aws` writes over it. To quiet
+  the warning, merge into each section only its own keys, from an anchor of its
+  own.
+
+A section knows a key it reads, or documents in its table below (for
+`cost_control`, the keys above).
 
 ## Schema
 

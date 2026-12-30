@@ -125,11 +125,11 @@ func TestReadFileSettings_ASharedAnchorIsNotRefused_3048(t *testing.T) {
 func TestReadFileSettings_AMergedInKeyIsAnothersOnlyThroughTheSameAnchor_3048(t *testing.T) {
 	for _, tc := range []struct{ name, text, want string }{
 		{"storage's keys, aliased into security alone", "sec: &sec\n  sse_encryption: true\n  kms_key_id: alias/x\nsecurity: *sec\n",
-			"security.kms_key_id (line 3, through the alias at line 4) is not a key CargoShip reads"},
+			"security.kms_key_id (line 3, through the alias at line 4) is a key of storage, not security, and storage " +
+				"doesn't set it, so it isn't in effect: set it under storage"},
 		{"cost_control's key, merged into security alone", "common: &c\n  budget_store_location: /b.json\nsecurity:\n  <<: *c\n",
-			"security.budget_store_location (line 2, through the alias at line 4) is not a key CargoShip reads"},
-		{"storage's key, from another anchor", "storage:\n  sse_encryption: true\ncommon: &c\n  sse_encryption: true\n" +
-			"security:\n  <<: *c\n", "security.sse_encryption (line 4, through the alias at line 6) is not a key CargoShip reads"},
+			"security.budget_store_location (line 2, through the alias at line 4) is a key of cost_control, not security, " +
+				"and cost_control doesn't set it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := ReadFileSettings(writeSettingsFile(t, tc.text))
@@ -155,6 +155,10 @@ func TestReadFileSettings_AMergedInKeyIsAnothersOnlyThroughTheSameAnchor_3048(t 
 			[]string{"cost_control.allowed_regions", "cost_control.require_encryption"}},
 		{"storage's own mapping, aliased", "storage: &s\n  sse_encryption: true\nsecurity: *s\n",
 			[]string{"security.sse_encryption"}, nil},
+		// Round 5: storage sets its own sse_encryption, so the one merged
+		// into security from another anchor is warned of, not refused.
+		{"storage's key, from another anchor", "storage:\n  sse_encryption: true\ncommon: &c\n  sse_encryption: true\n" +
+			"security:\n  <<: *c\n", []string{"common.sse_encryption", "security.sse_encryption"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := ReadFileSettings(writeSettingsFile(t, tc.text))
@@ -222,9 +226,11 @@ func TestReadFileSettings_AKeyIsAnothersByTheMappingItSitsIn_3048(t *testing.T) 
 			"security.require_encrypton (line 3, through the alias at line 8) is not a key CargoShip reads"},
 		{"a safeguard key no section sharing its anchor knows", "common: &c\n  region: us-east-1\n" +
 			"  budget_store_location: /b.json\naws:\n  <<: *c\nsecurity:\n  <<: *c\n",
-			"security.budget_store_location (line 3, through the alias at line 7) is not a key CargoShip reads"},
+			"security.budget_store_location (line 3, through the alias at line 7) is a key of cost_control, not security, " +
+				"and cost_control doesn't set it"},
 		{"a shared key written over in security's own mapping", "common: &c\n  region: us-east-1\naws:\n  <<: *c\n" +
-			"security:\n  <<: *c\n  region: eu-west-1\n", "security.region (line 7) is not a key CargoShip reads"},
+			"security:\n  <<: *c\n  region: eu-west-1\n",
+			"security.region (line 7) is a key of aws and metrics, not security: move it under the section it is for, or remove it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := ReadFileSettings(writeSettingsFile(t, tc.text))
@@ -233,6 +239,67 @@ func TestReadFileSettings_AKeyIsAnothersByTheMappingItSitsIn_3048(t *testing.T) 
 			}
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("ReadFileSettings = %v, want it to say %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestReadFileSettings_AMergedInKeyIsDecidedByWhoKnowsIt_3048 pins #3048's
+// fifth review round. A key a merge or an alias brings into cost_control or
+// security that the section doesn't know is refused when no section knows it
+// (a typo), or when it is the other safeguard section's and that section
+// doesn't set it, so the safeguard isn't in effect where it seems to be;
+// otherwise it is warned of as another section's. Round 4 refused it unless
+// another section had its mapping, so a defaults block that also set region,
+// merged into security, stopped every command, as v0.56.0 didn't.
+func TestReadFileSettings_AMergedInKeyIsDecidedByWhoKnowsIt_3048(t *testing.T) {
+	for _, tc := range []struct {
+		name, text          string
+		unread              []string
+		region, budgetStore string
+	}{
+		{"defaults' region, aws writing its own", "defaults: &d\n  region: us-east-1\n  require_encryption: true\n" +
+			"security:\n  <<: *d\naws:\n  region: us-east-1\n", []string{"defaults.region", "security.region"}, "us-east-1", ""},
+		{"defaults' region, with no aws section", "defaults: &d\n  region: us-east-1\n  require_encryption: true\n" +
+			"security:\n  <<: *d\n", []string{"defaults.region", "security.region"}, "", ""},
+		{"a budget store cost_control sets itself", "defaults: &d\n  budget_store_location: /shared.json\n" +
+			"  require_encryption: true\nsecurity:\n  <<: *d\ncost_control:\n  budget_store_location: /real.json\n",
+			[]string{"defaults.budget_store_location", "security.budget_store_location"}, "", "/real.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := ReadFileSettings(writeSettingsFile(t, tc.text))
+			if err != nil {
+				t.Fatalf("ReadFileSettings = %v, want the merged-in key warned of", err)
+			}
+			if !s.RequireEncryption || s.Region != tc.region || s.BudgetStore != tc.budgetStore {
+				t.Errorf("RequireEncryption %v, Region %q, BudgetStore %q: want true, %q, %q",
+					s.RequireEncryption, s.Region, s.BudgetStore, tc.region, tc.budgetStore)
+			}
+			if !slices.Equal(s.Unread, tc.unread) {
+				t.Errorf("Unread = %v, want %v", s.Unread, tc.unread)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, text, want string }{
+		{"a budget store no cost_control sets", "defaults: &d\n  budget_store_location: /b.json\n  require_encryption: true\n" +
+			"security:\n  <<: *d\n", "security.budget_store_location (line 2, through the alias at line 5) is a key of " +
+			"cost_control, not security, and cost_control doesn't set it, so it isn't in effect: set it under cost_control"},
+		{"require_encryption security doesn't set", "defaults: &d\n  budget_store_location: /b.json\n  require_encryption: true\n" +
+			"cost_control:\n  <<: *d\n", "cost_control.require_encryption (line 3, through the alias at line 5) is a key of " +
+			"security, not cost_control, and security doesn't set it, so it isn't in effect: set it under security"},
+		{"a typo from a defaults block", "defaults: &d\n  require_encrypton: true\nsecurity:\n  <<: *d\n",
+			"security.require_encrypton (line 2, through the alias at line 4) is not a key CargoShip reads"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := ReadFileSettings(writeSettingsFile(t, tc.text))
+			if err == nil {
+				t.Fatalf("ReadFileSettings took it (Unread %v):\n%s", s.Unread, tc.text)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ReadFileSettings = %v, want it to say %q", err, tc.want)
+			}
+			if err := CheckConfigFile(writeSettingsFile(t, tc.text)); !errors.Is(err, ErrUnreadableConfig) {
+				t.Fatalf("CheckConfigFile = %v, want ErrUnreadableConfig", err)
 			}
 		})
 	}

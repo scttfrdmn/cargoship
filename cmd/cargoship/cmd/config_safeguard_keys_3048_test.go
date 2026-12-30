@@ -56,8 +56,20 @@ func TestSharedAnchor_IsWarnedOfAndRuns_3048(t *testing.T) {
 	configHome(t, "common: &c\n  region: us-east-1\n  require_encryption: true\naws:\n  <<: *c\nsecurity:\n  <<: *c\n")
 	out, err := runRootAll(t, "config", "--validate")
 	require.NoError(t, err, out)
-	note := "security.region (line 2, through the alias at line 7) is ignored here: it is a key of aws, in a mapping both sections share"
+	note := "security.region (line 2, through the alias at line 7) is ignored here: it is a key of aws and metrics. " +
+		"Merge into security only its own keys to quiet this"
 	assert.Equal(t, 2, strings.Count(out, note), "the run's warning and the report each say so:\n%s", out)
 	assert.Contains(t, out, "aws.require_encryption (line 3, through the alias at line 5) is ignored here: "+
-		"it is a key of security, in a mapping both sections share")
+		"it is a key of security. Merge into aws only its own keys to quiet this")
+}
+
+// TestDefaultsBlock_IsWarnedOfAndRuns_3048 pins #3048's fifth review round
+// on the reviewer's file: a defaults block merged into security that also
+// sets region, with aws writing its own, is warned of, and every command
+// runs, as in v0.56.0. Round 4 stopped every command on it.
+func TestDefaultsBlock_IsWarnedOfAndRuns_3048(t *testing.T) {
+	configHome(t, "defaults: &d\n  region: us-east-1\n  require_encryption: true\nsecurity:\n  <<: *d\naws:\n  region: us-east-1\n")
+	out, err := runRootAll(t, "config", "--validate")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "security.region (line 2, through the alias at line 5) is ignored here: it is a key of aws")
 }
