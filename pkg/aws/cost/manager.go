@@ -46,6 +46,9 @@ type Manager struct {
 	baseline ledgerFingerprint
 	// saveWait backs off between merge-save attempts; nil = jittered backoff.
 	saveWait func(attempt int)
+	// saveClock is the clock that bounds how long a merge save keeps
+	// trying (mergeSaveBudget); nil is time.Now.
+	saveClock func() time.Time
 	// ledgerCap bounds the persisted ledger; 0 = maxLedgerRecords.
 	ledgerCap int
 
@@ -435,7 +438,7 @@ func (m *Manager) saveLedger() (*LedgerState, error) {
 	}
 	d.maxRecords = m.ledgerCap
 	var saved LedgerState
-	if err := saveMerged(savingStore{BudgetStore: m.store, saved: &saved}, d, m.saveWait); err != nil {
+	if err := saveMergedUntil(savingStore{BudgetStore: m.store, saved: &saved}, d, m.saveWait, m.saveClock); err != nil {
 		return nil, err
 	}
 	m.adopt(m.withFileBudgets(saved))
@@ -461,7 +464,7 @@ func (m *Manager) saveRecorded(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	book.wait = m.saveWait
+	book.wait, book.saveNow = m.saveWait, m.saveClock
 	_ = book.save(ctx, first, readErr, saved) // warned of
 	return nil
 }

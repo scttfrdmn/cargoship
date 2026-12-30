@@ -303,21 +303,25 @@ func TestSaveMerged_RecoversFromS3Conflict(t *testing.T) {
 	assert.Equal(t, 10.0, got.ProjectBudgets["p"].MaxBudget)
 }
 
-// TestSaveMerged_GivesUpAfterMaxAttempts: a store that conflicts forever
-// surfaces an error that still matches ErrBudgetStoreConflict.
-func TestSaveMerged_GivesUpAfterMaxAttempts(t *testing.T) {
+// TestSaveMerged_GivesUpOnceItsTimeHasPassed: a store that conflicts
+// forever surfaces an error that still matches ErrBudgetStoreConflict, once
+// 30 s have passed by the save's clock (#3096): an s3:// store's save, whose
+// conditional put of p.json loses every time, makes 31 attempts a second
+// apart, where it gave up after 8.
+func TestSaveMerged_GivesUpOnceItsTimeHasPassed(t *testing.T) {
 	f := newFakeS3()
 	f.alwaysFail412[".cargoship/projects/p.json"] = true
 	s := newTestS3Store(f)
 
-	waits := 0
+	c := newTestSaveClock(time.Second)
 	d := diffLedger(fingerprintLedger(LedgerState{}), LedgerState{
 		ProjectBudgets: map[string]config.ProjectBudget{"p": {ProjectID: "p", MaxBudget: 10}},
 	})
-	err := saveMerged(s, d, func(int) { waits++ })
+	err := saveMergedUntil(s, d, c.wait, c.now)
 	require.ErrorIs(t, err, ErrBudgetStoreConflict)
-	assert.Equal(t, maxMergeSaveAttempts, f.putCount[".cargoship/projects/p.json"])
-	assert.Equal(t, maxMergeSaveAttempts-1, waits, "back off between attempts, not after the last")
+	assert.Contains(t, err.Error(), "kept changing across 31 save attempts in 30s")
+	assert.Equal(t, 31, f.putCount[".cargoship/projects/p.json"])
+	assert.Equal(t, 30, c.waits, "back off between attempts, not after the last")
 }
 
 // TestSaveMerged_ConcurrentWriterRecordSurvives proves the loss-free-append

@@ -23,8 +23,19 @@ import (
 // read of the store under a compare-and-swap, retrying on conflict.
 
 const (
-	// maxMergeSaveAttempts bounds the re-read/re-apply/CAS loop.
-	maxMergeSaveAttempts = 8
+	// minMergeSaveAttempts is the fewest attempts a merge save's
+	// re-read/re-apply/CAS loop makes before it gives up (saveMerged,
+	// saveAccrualMerged).
+	minMergeSaveAttempts = 8
+
+	// mergeSaveBudget is how long a merge save keeps trying once it has made
+	// minMergeSaveAttempts (#3096). An attempt is lost only to another
+	// writer's save made between its read and its write, so a save that gave
+	// up after 8 attempts, however little time they took, failed once 8 other
+	// saves landed while it retried, as 16 or 32 uploads finishing at once on
+	// one store do. Bounded by time, it gives up only when the store kept
+	// changing for that long, and then loudly.
+	mergeSaveBudget = 30 * time.Second
 
 	mergeSaveBaseWait = 10 * time.Millisecond
 	mergeSaveMaxWait  = 500 * time.Millisecond
@@ -374,13 +385,23 @@ func ledgerCut(group []int, persisted, want int) int {
 // read's token, retrying when another writer got in first: a Save's conflict,
 // or a read that kept meeting other writers' moves (#1609). It never writes when
 // the read fails, so an unreadable store is never overwritten. wait(attempt)
-// backs off between attempts; nil uses jittered exponential backoff.
+// backs off between attempts; nil uses jittered exponential backoff. It gives
+// up, loudly, once it has tried for mergeSaveBudget and made
+// minMergeSaveAttempts (#3096).
 func saveMerged(store BudgetStore, d ledgerDelta, wait func(attempt int)) error {
+	return saveMergedUntil(store, d, wait, nil)
+}
+
+// saveMergedUntil is saveMerged with now the clock its bound reads
+// (mergeSaveDeadline); nil is time.Now.
+func saveMergedUntil(store BudgetStore, d ledgerDelta, wait func(attempt int), now func() time.Time) error {
 	if wait == nil {
 		wait = mergeSaveBackoff
 	}
+	bound := newMergeSaveDeadline(now)
 	var lastErr error
-	for attempt := 0; attempt < maxMergeSaveAttempts; attempt++ {
+	attempt := 0
+	for ; bound.more(attempt); attempt++ {
 		if attempt > 0 {
 			wait(attempt)
 		}
@@ -407,7 +428,35 @@ func saveMerged(store BudgetStore, d ledgerDelta, wait func(attempt int)) error 
 		}
 		lastErr = err
 	}
-	return fmt.Errorf("budget store kept changing across %d save attempts: %w", maxMergeSaveAttempts, lastErr)
+	return fmt.Errorf("budget store kept changing across %d save attempts in %s: %w", attempt, bound.elapsed(), lastErr)
+}
+
+// mergeSaveDeadline bounds a merge save's attempts (#3096): it makes
+// minMergeSaveAttempts at least, and another while less than
+// mergeSaveBudget has passed since it began, by now.
+type mergeSaveDeadline struct {
+	now   func() time.Time
+	start time.Time
+}
+
+// newMergeSaveDeadline is the bound of a merge save that begins now, by now;
+// nil is time.Now.
+func newMergeSaveDeadline(now func() time.Time) mergeSaveDeadline {
+	if now == nil {
+		now = time.Now
+	}
+	return mergeSaveDeadline{now: now, start: now()}
+}
+
+// more reports whether to make attempt, from 0: before it backs off for it,
+// so the last attempt isn't followed by a backoff.
+func (b mergeSaveDeadline) more(attempt int) bool {
+	return attempt < minMergeSaveAttempts || b.now().Sub(b.start) < mergeSaveBudget
+}
+
+// elapsed is how long the save has tried, to the millisecond.
+func (b mergeSaveDeadline) elapsed() time.Duration {
+	return b.now().Sub(b.start).Round(time.Millisecond)
 }
 
 // rereader is a BudgetStore with a read of its own for saveMerged's re-read

@@ -1258,6 +1258,9 @@ type accrualBook struct {
 	// wait backs off between save attempts; nil is a backoff that stops at
 	// the store's context's end.
 	wait func(attempt int)
+	// saveNow is the clock that bounds how long a save keeps trying
+	// (mergeSaveBudget); nil is time.Now.
+	saveNow func() time.Time
 	// clock is the time when the store gives none; nil is time.Now.
 	clock func() time.Time
 
@@ -1459,7 +1462,7 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 			return l, l.Validate()
 		}
 		return l.Settle(SettlementBoundary(r.now), r.now)
-	}, b.wait)
+	}, b.wait, b.saveNow)
 	if err != nil {
 		return b.failed(err)
 	}
@@ -1548,7 +1551,7 @@ func (b *accrualBook) setGlobalPeriod(p *config.BudgetPeriod) error {
 		l := r.ledger.clone()
 		l.GlobalPeriod = clonePeriod(p)
 		return l, l.Validate()
-	}, b.wait)
+	}, b.wait, b.saveNow)
 	if err != nil {
 		return b.failed(err)
 	}

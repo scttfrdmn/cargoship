@@ -379,7 +379,7 @@ func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
 // ErrBudgetStoreConflict for saveMerged to retry after its own backoff. Each
 // of saveMerged's attempts re-read with a full Load, so a move retried up to
 // loadAttempts reads, with backoffs, inside each of up to
-// maxMergeSaveAttempts attempts (the review's round 4).
+// saveMerged's attempts (the review's round 4).
 //
 // As in loadFromS3, a global.json naming the same missing objects at the same
 // ETag as the last such read is a stable missing object, and the read stands.
