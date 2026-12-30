@@ -17,7 +17,8 @@ import (
 // says. Each reason now says to check them before what it says to run, and
 // names those the commands read that choose where they send data, how they
 // encrypt it, the program an upload runs and the budgets: the AWS profile and
-// region, storage.kms_key_id, security.*, magika.binary_path and
+// region, storage.default_storage_class, storage.kms_key_id,
+// storage.sse_encryption, security.*, magika.binary_path and
 // cost_control.*, as docs/guides/config/files.md lists them. It named the
 // bucket and the endpoint, which no command reads, and none of the rest but
 // the KMS key and security.* (#2898 review, after #2912).
@@ -45,7 +46,8 @@ func TestModeReason_SaysToCheckTheFileFirst(t *testing.T) {
 			why := modeReason(".cargoship.yaml", tc.perm, tc.owner, tc.group, own)
 			check := strings.Index(why, "check")
 			then := strings.Index(why, tc.then)
-			assert.Contains(t, why, "AWS profile and region, storage.kms_key_id, security.*, magika.binary_path and "+
+			assert.Contains(t, why, "AWS profile and region, storage.default_storage_class, storage.kms_key_id, "+
+				"storage.sse_encryption, security.*, magika.binary_path and "+
 				"cost_control.* settings", why)
 			assert.True(t, check >= 0 && then > check, "the check comes before %q: %s", tc.then, why)
 		})
