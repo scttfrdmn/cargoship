@@ -676,7 +676,9 @@ upload is refused until one of them ends.
   share one bound: they end within the cost record's own, 2 minutes, of
   the signal, or within 10 seconds of the run's last cost record's end
   (a `create upload` of several directories makes one for each), if that
-  is later. After a cost record that ran out of its bound, they end
+  is later. After a cost record that ran out of its bound, a `ghostship
+  run` cycle's too, signal or none
+  ([#3028](https://github.com/scttfrdmn/cargoship/issues/3028)), they end
   within those 10 seconds (since v0.57.0), so a store that stopped
   answering doesn't hold the run another minute, and one that still
   answers them takes them. A write cut short leaves the reservation as
