@@ -175,12 +175,12 @@ func TestReadFileSettings_AMergedInOldDocsEnabledIsWarnedOf_3063(t *testing.T) {
 		{"merged in", "d: &d\n  enabled: true\nmetrics:\n  <<: *d\ncost_control:\n  <<: *d\n",
 			[]string{"cost_control.enabled"},
 			map[string]string{"cost_control.enabled": "cost_control.enabled (line 2, through the alias at line 6) is ignored " +
-				"here: it is a key of magika and metrics, and no release read cost_control's. " +
+				"here: it is a key of metrics, which takes it from the same block, and no release read cost_control's. " +
 				"Merge into cost_control only its own keys to quiet this"}},
 		{"aliased", "metrics: &m\n  enabled: true\ncost_control: *m\n",
 			[]string{"cost_control.enabled"},
 			map[string]string{"cost_control.enabled": "cost_control.enabled (line 2, through the alias at line 3) is ignored " +
-				"here: it is a key of magika and metrics, and no release read cost_control's. " +
+				"here: it is a key of metrics, which takes it from the same block, and no release read cost_control's. " +
 				"Merge into cost_control only its own keys to quiet this"}},
 		{"written in place", "cost_control:\n  enabled: true\n", []string{"cost_control.enabled"}, nil},
 		{"written in a mapping metrics aliases", "cost_control: &c\n  enabled: true\nmetrics: *c\n",

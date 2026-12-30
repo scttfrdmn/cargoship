@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/scttfrdmn/cargoship/internal/yamlkeys"
+	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
 // safeguardSection is a section of the config file whose keys turn a
@@ -66,14 +67,16 @@ var storageReadKeys = []string{"default_storage_class", "kms_key_id", "sse_encry
 // The struct's keys are the same at every tag (#3063).
 var storageUnreadKeys = []string{"default_bucket", "object_tagging", "metadata_directive"}
 
-// legacyStorageKeys are the storage keys CargoShip's own docs once told users
+// oldStorageClassKey is the storage key CargoShip's own docs once told users
 // to set, and no release read: storage_class, in docs/USER_GUIDE.md from
 // v0.3.1 to v0.13.2 (as "cargoship config set storage.storage_class
-// deep-archive", a command no release had). Warned about, not refused
-// (#3063), as legacyCostControlKeys are. The old project plan's
-// lifecycle_enabled and replication, under a path no release read
-// (~/.cargoship/config.yaml), are refused, as its security keys are (#3048).
-var legacyStorageKeys = []string{"storage_class"}
+// deep-archive", a command no release had). The writers stored in STANDARD
+// all the same, as with a misspelled default_storage_class, so it is
+// refused, saying to rename it (#3077 review round 2; #3063 kept it as a
+// warning). The old project plan's lifecycle_enabled and replication, under
+// a path no release read (~/.cargoship/config.yaml), are refused as
+// misspelled, as its security keys are (#3048).
+const oldStorageClassKey = "storage.storage_class"
 
 // safeguardSections are the sections whose keys are refused when they aren't
 // theirs (#3048), storage among them (#3063): a misspelled kms_key_id left
@@ -100,7 +103,7 @@ var safeguardSections = []safeguardSection{
 	{
 		name:       "storage",
 		read:       storageReadKeys,
-		unread:     append(slices.Clone(storageUnreadKeys), legacyStorageKeys...),
+		unread:     storageUnreadKeys,
 		safeguards: storageEncryptionKeys,
 		risk: "a misspelled kms_key_id would leave new objects on S3's default encryption rather than the KMS key, " +
 			"and a misspelled default_storage_class would store them in STANDARD",
@@ -354,4 +357,115 @@ func (l leaves) isSet(key string) bool {
 		return len(n.Content) > 0
 	}
 	return true
+}
+
+// storageClassRename refuses storage.storage_class, sc, at where
+// (oldStorageClassKey): beside a default_storage_class, to remove it; else to
+// rename it, with its value as default_storage_class takes it, when that is a
+// class S3 has (#3077 review round 2).
+func (l leaves) storageClassRename(sc, where string) string {
+	const set = "storage.default_storage_class"
+	if l.isSet(set) && l.nodes[set] != nil {
+		return fmt.Sprintf("%s (%s) is not a key CargoShip reads: %s (%s), %s, is the class the writers use, so remove storage_class",
+			sc, where, set, l.whereKey(set), awsconfig.NormalizeStorageClass(l.nodes[set].Value))
+	}
+	msg := fmt.Sprintf("%s (%s) is not a key CargoShip reads, so the writers store in STANDARD", sc, where)
+	n := l.nodes[sc]
+	if n == nil || n.Kind != yaml.ScalarNode || isNull(n) || strings.TrimSpace(n.Value) == "" {
+		return msg + ": rename it default_storage_class"
+	}
+	msg += ", not " + strings.TrimSpace(n.Value)
+	if c := awsconfig.NormalizeStorageClass(n.Value); awsconfig.IsValidStorageClass(c) {
+		return msg + ": rename it default_storage_class: " + string(c)
+	}
+	return msg + ": rename it default_storage_class, with a class S3 has"
+}
+
+// holder returns the mapping, of those section reaches, that holds key node
+// k, or nil.
+func (m sectionMappings) holder(section string, k *yaml.Node) *yaml.Node {
+	if k == nil {
+		return nil
+	}
+	for n := range m.reaches[section] {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i] == k {
+				return n
+			}
+		}
+	}
+	return nil
+}
+
+// sharers returns the sections of knowers that reach the mapping holding
+// key node k, one section reaches through a merge or an alias: the sections
+// the key's block is merged or aliased into too (#3077 review round 2).
+func (m sectionMappings) sharers(section string, k *yaml.Node, knowers []string) []string {
+	src := m.holder(section, k)
+	if src == nil {
+		return nil
+	}
+	var out []string
+	for _, other := range knowers {
+		if m.reaches[other][src] {
+			out = append(out, other)
+		}
+	}
+	return out
+}
+
+// boolSafeguards are the safeguard keys that take a boolean.
+var boolSafeguards = []string{"require_encryption", "require_live_pricing", "sse_encryption"}
+
+// safeguardValue is key's value, child's, as its reader reads it: a
+// boolean's by its spelling, the upload history's as a boolean or a path, a
+// string trimmed, and a mapping or a list decoded. text says it in a
+// refusal; "" for a mapping or a list.
+func (l leaves) safeguardValue(key, child string) (v any, text string) {
+	n := l.nodes[key]
+	if n == nil {
+		n = l.maps[key]
+	}
+	if n == nil {
+		return nil, ""
+	}
+	if n.Kind != yaml.ScalarNode {
+		var d any
+		if err := n.Decode(&d); err != nil {
+			return n, ""
+		}
+		return d, ""
+	}
+	plain := n.Style == 0 || n.Tag == "!!bool"
+	if slices.Contains(boolSafeguards, child) || (child == "upload_history_location" && plain) {
+		if b, err := decodeBool(n); err == nil {
+			return b, fmt.Sprint(b)
+		}
+	}
+	t := strings.TrimSpace(n.Value)
+	if t == "" {
+		return t, `""`
+	}
+	return t, t
+}
+
+// strayConflict returns the refusal of sc, at where, a safeguard key of
+// home's that another section sets, when its value differs from the one
+// home sets, which is the one read, as their reader reads them, else "".
+// fix ends the advice to remove sc (#3077 review round 2). With the same
+// value it is warned of; so is one from a block home takes too, which home
+// writes over (the caller's check).
+func (l leaves) strayConflict(sc, where, home, child, fix string) string {
+	hk := home + "." + child
+	sv, st := l.safeguardValue(sc, child)
+	hv, ht := l.safeguardValue(hk, child)
+	if reflect.DeepEqual(sv, hv) {
+		return ""
+	}
+	if st == "" || ht == "" {
+		return fmt.Sprintf("%s (%s) differs from %s (%s), the one read: set %s as you mean it, and remove %s%s",
+			sc, where, hk, l.whereKey(hk), hk, sc, fix)
+	}
+	return fmt.Sprintf("%s (%s) is %s, but %s (%s), the one read, is %s: set %s as you mean it, and remove %s%s",
+		sc, where, st, hk, l.whereKey(hk), ht, hk, sc, fix)
 }

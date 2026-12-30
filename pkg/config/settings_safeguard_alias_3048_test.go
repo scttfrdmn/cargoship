@@ -261,7 +261,9 @@ func TestReadFileSettings_AMergedInKeyIsDecidedByWhoKnowsIt_3048(t *testing.T) {
 			"security:\n  <<: *d\naws:\n  region: us-east-1\n", []string{"defaults.region", "security.region"}, "us-east-1", ""},
 		{"defaults' region, with no aws section", "defaults: &d\n  region: us-east-1\n  require_encryption: true\n" +
 			"security:\n  <<: *d\n", []string{"defaults.region", "security.region"}, "", ""},
-		{"a budget store cost_control sets itself", "defaults: &d\n  budget_store_location: /shared.json\n" +
+		// #3077 review round 2: the same store; another is refused
+		// (TestReadFileSettings_AStraySafeguardOfAnotherValueIsRefused_3077).
+		{"a budget store cost_control sets itself", "defaults: &d\n  budget_store_location: /real.json\n" +
 			"  require_encryption: true\nsecurity:\n  <<: *d\ncost_control:\n  budget_store_location: /real.json\n",
 			[]string{"defaults.budget_store_location", "security.budget_store_location"}, "", "/real.json"},
 	} {

@@ -57,18 +57,17 @@ func TestReadFileSettings_AnUnknownStorageKeyIsRefused_3063(t *testing.T) {
 }
 
 // TestReadFileSettings_AKnownStorageKeyIsWarnedOf_3063: the keys storage
-// knows and doesn't read are warned of, as before: the struct's, and
-// storage_class, which docs/USER_GUIDE.md showed from v0.3.1 to v0.13.2. So
-// is another section's key a shared block brings in, or one written in a
-// mapping the section it is for shares.
+// knows and doesn't read, the struct's, are warned of, as before. So is
+// another section's key a shared block brings in, or one written in a
+// mapping the section it is for shares. (#3077 review round 2: storage_class,
+// which docs/USER_GUIDE.md showed, is refused, saying to rename it:
+// TestReadFileSettings_TheUserGuidesStorageClassIsRefused_3077.)
 func TestReadFileSettings_AKnownStorageKeyIsWarnedOf_3063(t *testing.T) {
 	for _, tc := range []struct {
 		name, text string
 		unread     []string
 		merged     []string
 	}{
-		{"the user guide's storage_class", "storage:\n  storage_class: deep-archive\n",
-			[]string{"storage.storage_class"}, nil},
 		{"the struct's unread keys", "storage:\n  default_bucket: b\n  object_tagging: {team: lab}\n  metadata_directive: COPY\n",
 			[]string{"storage.default_bucket", "storage.metadata_directive", "storage.object_tagging.team"}, nil},
 		{"a region from a block aws shares", "common: &c\n  region: us-east-1\n  kms_key_id: alias/k\naws:\n  <<: *c\n" +
@@ -95,18 +94,17 @@ func TestReadFileSettings_AKnownStorageKeyIsWarnedOf_3063(t *testing.T) {
 	}
 }
 
-// TestStorageKeys_AreTheStructsAndTheUserGuides_3063 pins storage's
-// allow-list: StorageConfig's yaml keys, the same at every tag, and
-// storage_class from the old user guide. A field added to the struct is
-// known here, not refused.
-func TestStorageKeys_AreTheStructsAndTheUserGuides_3063(t *testing.T) {
+// TestStorageKeys_AreTheStructs_3063 pins storage's allow-list:
+// StorageConfig's yaml keys, the same at every tag. A field added to the
+// struct is known here, not refused. (#3077 review round 2: the old user
+// guide's storage_class isn't among them.)
+func TestStorageKeys_AreTheStructs_3063(t *testing.T) {
 	var want []string
 	typ := reflect.TypeFor[StorageConfig]()
 	for i := range typ.NumField() {
 		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("yaml"), ",")
 		want = append(want, name)
 	}
-	want = append(want, "storage_class")
 	slices.Sort(want)
 	if got := slices.Sorted(slices.Values(sectionKeys()["storage"])); !slices.Equal(got, want) {
 		t.Errorf("storage knows %v, want %v", got, want)

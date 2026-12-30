@@ -97,9 +97,11 @@ is refused by every budget-checked command with exit `2`, unless
 `--ignore-budget` is passed, since that budget would never be enforced. Before
 v0.57.0 the older docs' keys were only named on stderr
 ([#3063](https://github.com/scttfrdmn/cargoship/issues/3063)). An `enabled` that
-`cost_control` gets only through `<<` or an alias, from a block `magika` or
-`metrics` takes it from too, is that block's: it is named on stderr as ignored
-there, and not refused. The old discount keys under
+`cost_control` gets only through `<<` or an alias, from a block that `magika` or
+`metrics` takes too, is that block's: it is named on stderr as ignored there,
+and not refused. One from a block only `cost_control` takes
+(`budget: &b {enabled: false}` with `cost_control: {<<: *b}`) is the old docs'
+key, and refused as above. The old discount keys under
 `cost_control.pricing` (`global_discount`, `service_discounts`, `custom_pricing`,
 `reserved_instance_discounts`, `savings_plans_discounts`, `enterprise_discount`)
 were never read either, and each run names them with what replaces them.
@@ -116,9 +118,13 @@ objects on S3's default encryption rather than the KMS key, and a misspelled
 key was only named on stderr
 ([#3048](https://github.com/scttfrdmn/cargoship/issues/3048),
 [#3063](https://github.com/scttfrdmn/cargoship/issues/3063) for `storage`).
-`storage`'s other keys in the table below, and `storage_class`, which an older
-user guide showed and no release read, aren't refused for that. The
-`lifecycle_enabled` and `replication` of an old project plan are. The keys
+`storage`'s other keys in the table below aren't refused for that. The
+`lifecycle_enabled` and `replication` of an old project plan are, and so is
+`storage_class`, which an older user guide showed and no release read: the
+writers stored in `STANDARD` with it, so the error says to rename it
+`default_storage_class`, with its value as that key takes it
+(`deep-archive` is `DEEP_ARCHIVE`), or to remove it beside a
+`default_storage_class`. The keys
 above, the other keys of `cargoship-cost`'s `cost_control` (`auto_optimize`,
 `require_approval_over`, `reporting`, `active_budget_period_index`) and the
 budget keys older releases' docs showed (`enabled`, `max_budget`,
@@ -160,9 +166,9 @@ section it is for, or refused, by where it is written:
   as a misspelling, or as another section's key to move there
   (`security: {<<: *c, region: eu-west-1}`). Under any other section, a
   safeguard key (below) is refused otherwise when the section it is for doesn't
-  set it (`aws: {kms_key_id: alias/lab}` with no `storage.kms_key_id`), and
-  named on stderr when it does. To quiet the warning, give each section a
-  mapping of its own keys.
+  set it (`aws: {kms_key_id: alias/lab}` with no `storage.kms_key_id`), or sets
+  it to another value (below), and named on stderr when it sets the same. To
+  quiet the warning, give each section a mapping of its own keys.
 - **Brought in only through `<<`, a `<<` list or an alias**, under
   `cost_control`, `security` or `storage`, it is refused when no section knows it: a
   misspelling, in any anchor. Under any section, it is refused too when it is a
@@ -171,7 +177,13 @@ section it is for, or refused, by where it is written:
   since the safeguard isn't in effect where it seems to be: the error names that
   section, to set it under. So `defaults: &d {region: us-east-1,
   require_encryption: true}` with `aws: {<<: *d}` and no `security` section is
-  refused. Any other such key is warned of: a defaults block merged into
+  refused. So is a safeguard key the section it is for sets to another value,
+  read as its reader reads it (`yes` is `true`): `security: {require_encryption:
+  false}` with `aws: {require_encryption: true}`, written or merged in, names
+  both values and the one read. The same value is warned of, and so is one from
+  a block the section it is for takes too and writes over
+  (`cost_control: {<<: *c, budget_store_location: …}`). Any other such key is
+  warned of: a defaults block merged into
   `security` that also sets `region`; a budget (`max_budget`) merged into
   `security`, or a policy (`allowed_regions`) into `cost_control`, which the
   other section knows but doesn't read; an `enabled` merged into `aws`, a key

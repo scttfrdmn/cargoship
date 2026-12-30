@@ -91,5 +91,5 @@ func TestLoadBudgetGate_AMergedInEnabledDoesntRefuse_3063(t *testing.T) {
 	out, err := runRootAll(t, "config", "--validate")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "cost_control.enabled (line 2, through the alias at line 6) is ignored here: "+
-		"it is a key of magika and metrics, and no release read cost_control's")
+		"it is a key of metrics, which takes it from the same block, and no release read cost_control's")
 }

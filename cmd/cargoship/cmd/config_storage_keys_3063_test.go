@@ -44,12 +44,5 @@ func TestUnknownStorageKey_StopsEveryCommand_3063(t *testing.T) {
 	}
 }
 
-// TestUserGuideStorageClass_IsWarnedOfAndRuns_3063: storage_class, which the
-// old user guide showed and no release read, is warned of, and config
-// --validate passes the file, as in v0.56.0.
-func TestUserGuideStorageClass_IsWarnedOfAndRuns_3063(t *testing.T) {
-	configHome(t, "aws:\n  region: us-east-1\nstorage:\n  storage_class: deep-archive\n")
-	out, err := runRootAll(t, "config", "--validate")
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "storage.storage_class is set, but CargoShip doesn't read it")
-}
+// The old user guide's storage_class is refused since #3077's second review:
+// TestStorageClassAndAStraySafeguard_StopEveryCommand_3077.

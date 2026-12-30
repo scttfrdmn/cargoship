@@ -582,10 +582,23 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 		}
 		inPlace := lv.via[section] == 0 && shared.writesOwn(section, child)
 		if slices.Contains(known[section], child) {
-			if section == costControlSection && slices.Contains(legacyCostControlKeys, child) && !inPlace && len(knowers) > 0 {
-				note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, and no release read %s's. "+
-					"Merge into %s only its own keys to quiet this", sc, where, joinAnd(knowers), section, section))
+			// #3077 review round 2: only from a block a section that knows
+			// the key takes it from too; one only cost_control takes is the
+			// old docs' key, there in an anchor.
+			if sharers := shared.sharers(section, lv.keys[sc], knowers); section == costControlSection &&
+				slices.Contains(legacyCostControlKeys, child) && !inPlace && len(sharers) > 0 {
+				takes := "takes"
+				if len(sharers) > 1 {
+					takes = "take"
+				}
+				note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, which %s it from the same block, "+
+					"and no release read %s's. Merge into %s only its own keys to quiet this",
+					sc, where, joinAnd(sharers), takes, section, section))
 			}
+			continue
+		}
+		if sc == oldStorageClassKey { // #3077 review round 2
+			misplaced[sc] = lv.storageClassRename(sc, where)
 			continue
 		}
 		guarded := slices.ContainsFunc(safeguardSections, func(g safeguardSection) bool { return g.name == section })
@@ -594,9 +607,23 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			return fmt.Sprintf("%s (%s) is a key of %s, not %s, and %s doesn't set it, so it isn't in effect: "+
 				"set it under %s, or remove it%s", sc, where, home, section, home, home, fix)
 		}
+		// #3077 review round 2: set there to another value, the stray
+		// one has no effect, though it reads as the one meant. But for one
+		// from a block home takes too, a default home writes over (the
+		// round-4 rule).
+		conflict := ""
+		if home != "" && lv.isSet(home+"."+child) && !shared.reaches[home][shared.holder(section, lv.keys[sc])] {
+			fix := " from the anchor"
+			if inPlace {
+				fix = ""
+			}
+			conflict = lv.strayConflict(sc, where, home, child, fix)
+		}
 		switch {
 		case inPlace:
-			if owner := shared.owner(section, child, known); owner != "" {
+			if owner := shared.owner(section, child, known); owner != "" && conflict != "" {
+				misplaced[sc] = conflict
+			} else if owner != "" {
 				note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, which shares %s's mapping. "+
 					"Give each section a mapping of its own keys to quiet this", sc, where, owner, section))
 			} else if guarded && len(knowers) == 0 {
@@ -606,6 +633,8 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 					sc, where, joinAnd(knowers), section, moveUnder(knowers))
 			} else if home != "" && !lv.isSet(home+"."+child) {
 				misplaced[sc] = notInEffect("")
+			} else if conflict != "" {
+				misplaced[sc] = conflict
 			}
 		case len(knowers) == 0:
 			if guarded {
@@ -613,6 +642,8 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			}
 		case home != "" && !lv.isSet(home+"."+child):
 			misplaced[sc] = notInEffect(" from the anchor")
+		case conflict != "":
+			misplaced[sc] = conflict
 		default:
 			note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s. Merge into %s only its own keys to quiet this",
 				sc, where, joinAnd(knowers), section))
