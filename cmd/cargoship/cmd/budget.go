@@ -366,7 +366,9 @@ stopped after it stored data, with no record of it (it was interrupted, it
 failed, or its record did), leaves its reservation for 7 days, and a refusal
 that counts it names it, with the way on. Resuming the upload records it and
 replaces the reservation. A completed upload whose record failed is recorded
-by budget reconcile --adopt. A failed ghostship cycle's data stays in S3, and
+by budget reconcile --adopt: first its dry run, which writes nothing, to check
+that it adopts that upload and nothing you don't expect, and then with
+--apply. A failed ghostship cycle's data stays in S3, and
 the writer's later cycles keep its reservation counted. Once the data is
 deleted instead, or counted otherwise, this removes the reservation. It takes
 the upload's ID, or the reservation's own ID for one that names no upload.
@@ -394,11 +396,16 @@ dry run already says it, the URL is wrong or the upload is stored elsewhere,
 so don't release; budget status shows the upload's location when the
 reservation records one, and otherwise the run's own warning or its log
 names it. A release while the data is still stored leaves it counted by no
-record, until its upload is resumed or budget reconcile --adopt records it.
+record: until its upload is resumed, for one that didn't complete, which
+budget reconcile --adopt can't record (it reports it no_final_manifest); or
+until budget reconcile --adopt records it, after its dry run, for one that
+did.
 
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an
-upload.
+upload. It keeps two whose id is one, which can each be counted, though every
+gate refuses for that id, and names the id and the release by it, after the
+checks budget status gives for them.
 
 An upload's ID doesn't remove a reservation of it that a run still holds, as
 a running resume's: that one counts what the upload stored, so release keeps
@@ -428,12 +435,14 @@ Examples:
 				return fmt.Errorf("%w: --unreadable removes every reservation that can't be counted, so it takes no id", ErrUsage)
 			case !unreadable && len(args) == 0:
 				return fmt.Errorf("%w: give the upload's id, or the reservation's, or --unreadable", ErrUsage)
+			case !unreadable && args[0] == "": // #3027
+				return fmt.Errorf("%w: an empty id names no reservation: give the upload's id, or the reservation's, or --unreadable", ErrUsage)
 			}
 			if err := refuseInheritedJSON(cmd); err != nil {
 				return err
 			}
 			if unreadable {
-				return runBudgetReleaseUnreadable(cmd.Context(), cmd.OutOrStdout(), *store)
+				return runBudgetReleaseUnreadable(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), *store)
 			}
 			return runBudgetRelease(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), *store, args[0])
 		},
@@ -492,8 +501,11 @@ func runBudgetRelease(ctx context.Context, out, warn io.Writer, store, id string
 
 // runBudgetReleaseUnreadable removes the budget gate's reservations that
 // can't be counted at all from the store at store, saying on out what it
-// removed. None to remove is an error.
-func runBudgetReleaseUnreadable(ctx context.Context, out io.Writer, store string) error {
+// removed. None to remove is an error. It says what the store still holds
+// that can't be counted all the same, which it keeps (#3059 review): two
+// reservations with one id can each be counted, but every gate refuses for
+// the id they share; on warn when it removed others.
+func runBudgetReleaseUnreadable(ctx context.Context, out, warn io.Writer, store string) error {
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
@@ -502,11 +514,110 @@ func runBudgetReleaseUnreadable(ctx context.Context, out io.Writer, store string
 	if err != nil {
 		return fmt.Errorf("release the budget reservations that can't be counted: %w", err)
 	}
-	if len(gone) == 0 {
-		return errors.New("no budget reservation is unreadable: each can be counted")
+	// #3027: say whether there are any, which the store answers.
+	held, herr := manager.GateReservations("", true)
+	if len(gone) > 0 {
+		printReleased(out, gone)
+		if text := uncountedText(held); herr == nil && text != "" {
+			_, _ = fmt.Fprintf(warn, "⚠️  Still, %s\n", text)
+		}
+		return nil
 	}
-	printReleased(out, gone)
-	return nil
+	switch {
+	case herr != nil:
+		return fmt.Errorf("no budget reservation is unreadable, so --unreadable releases none, but the reservations can't be "+
+			"read again to say whether each can be counted: %w", herr)
+	case len(held) == 0:
+		return errors.New("no budget reservation is unreadable: the store holds none")
+	}
+	if text := uncountedText(held); text != "" {
+		return errors.New("no budget reservation is unreadable, so --unreadable releases none, but " + text)
+	}
+	return fmt.Errorf("no budget reservation is unreadable: each of the %d the store holds can be counted", len(held))
+}
+
+// uncountedText says which of held, the budget gate's reservations, can't
+// be counted all the same, "" when each can be (#3059 review): one whose id
+// another has, which --unreadable keeps, as it can be read and its loads
+// counted, yet every gate refuses for that id; or one that can't be counted
+// itself, written since --unreadable read them. It gives for each the way
+// on that budget status gives.
+func uncountedText(held []cost.GateReservation) string {
+	var names, shared []string // shared: the ids, in order
+	var uncounted, own int
+	for _, r := range held {
+		switch {
+		case r.Unreadable == "":
+			continue
+		case r.SharedID:
+			uncounted++
+			if !slices.Contains(shared, r.ID) {
+				shared = append(shared, r.ID)
+				names = append(names, "id "+termsafe.Line(r.ID)+", which "+holdersOf(held, r.ID)+" reservations share")
+			}
+		default:
+			uncounted, own = uncounted+1, own+1
+			what := "a reservation with no id"
+			switch {
+			case r.UploadID != "":
+				what = "upload " + termsafe.Line(r.UploadID) + "'s reservation"
+			case r.ID != "":
+				what = "reservation " + termsafe.Line(r.ID)
+			}
+			names = append(names, what+": "+termsafe.Line(r.Unreadable))
+		}
+	}
+	if uncounted == 0 {
+		return ""
+	}
+	while := "it is"
+	if uncounted > 1 {
+		while = "they are"
+	}
+	text := fmt.Sprintf("%d of the %d the store holds can't be counted, so every gate refuses while %s: %s", uncounted,
+		len(held), while, strings.Join(names, "; "))
+	if len(shared) > 0 {
+		// #2988 review, round 2: the checks budget status gives for one
+		// whose id another has.
+		which, removes := "that id", "`"+cost.ReleaseCommand(shared[0])+"` removes every reservation with that id"
+		if len(shared) > 1 {
+			cmds := make([]string, len(shared))
+			for i, id := range shared {
+				cmds[i] = "`" + cost.ReleaseCommand(id) + "`"
+			}
+			which, removes = "one of those ids", "each of "+strings.Join(cmds, ", ")+" removes every reservation with its id"
+		}
+		text += ". A run in flight that holds " + which + " writes its own in place of every reservation with it at its next " +
+			"renewal, within 5 minutes; if the gate still refuses then, " + removes + ", not only one. Either way, what the " +
+			"others' runs stored, if anything, is then counted by no record, so once they are gone, for each of their " +
+			"uploads: " + cost.ReleasedWaysText("", "", "")
+	}
+	if own > 0 {
+		text += ". `cargoship budget status --global` says whose each that can't be counted itself is, and what its release " +
+			"costs; `cargoship budget release --unreadable` again removes it"
+	}
+	return text
+}
+
+// holdersOf names the reservations of held with id, in order: "upload-a's
+// and upload-b's".
+func holdersOf(held []cost.GateReservation, id string) string {
+	var names []string
+	for _, r := range held {
+		if r.ID != id {
+			continue
+		}
+		name := "a run's with no upload"
+		if r.UploadID != "" {
+			name = termsafe.Line(r.UploadID) + "'s"
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // printReleased says on out what each of gone, the reservations a release
@@ -1008,14 +1119,14 @@ func printReservationList(held []cost.GateReservation) {
 					"in flight that holds that id writes its own in place of every reservation with it at its next renewal, "+
 					"within 5 minutes; if the gate still refuses then, `%s` removes every reservation with that id, not only "+
 					"this one. Either way, what the others' runs stored, if anything, is then counted by no record, so once they "+
-					"are gone, resume their uploads, or record what they stored (`%s`, a dry run, and then with --apply)\n", name,
-					until, termsafe.Line(r.Unreadable), made, host, left, release, cost.ReconcileDryRunCommand("", ""))
+					"are gone, for each of their uploads: %s\n", name, until, termsafe.Line(r.Unreadable), made, host, left,
+					release, cost.ReleasedWaysText("", "", "")) // #2993
 				continue
 			}
 			termsafe.Printf("    ⚠️  %s can't be counted, so every gate refuses until %s: %s. It was made%s by a run%s%s. `%s` "+
-				"removes %s; but if its run stored data, a record then counts none of that, so once it is released, "+
-				"resume its upload, or record what it stored (`%s`, a dry run, and then with --apply)\n", name, until,
-				termsafe.Line(r.Unreadable), made, host, left, release, what, cost.ReconcileDryRunCommand(r.Project, r.Location))
+				"removes %s; but if its run stored data, a record then counts none of that once it is released: %s\n", name,
+				until, termsafe.Line(r.Unreadable), made, host, left, release, what,
+				cost.ReleasedWaysText(r.Project, r.Location, r.UploadID)) // #2993
 		case r.Stopped:
 			// #2880 review, round 15: kept for the data its run stored, its
 			// run having stopped renewing it.
@@ -1028,9 +1139,10 @@ func printReservationList(held []cost.GateReservation) {
 				"or counted, `%s` removes it\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, release)
 		case !r.Completed.IsZero():
 			// #2880 review, round 3: complete, so no resume settles it.
-			termsafe.Printf("    ⚠️  %s: completed%s at %s, but no record counts it (its cost record failed); held until %s. "+
-				"`%s` records it, and then `%s` removes the reservation\n", name, host,
-				r.Completed.UTC().Format("2006-01-02 15:04 UTC"), until, cost.ReconcileCommand(r.Project, r.Location), release)
+			// #3013: the dry run first, and what to check in it.
+			termsafe.Printf("    ⚠️  %s: completed%s at %s, but no record counts it (its cost record failed); held until %s. %s\n",
+				name, host, r.Completed.UTC().Format("2006-01-02 15:04 UTC"), until,
+				cost.AdoptText(r.Project, r.Location, r.UploadID, release))
 		case r.Series:
 			// #2988: its writer may resume it, and can't delete it.
 			termsafe.Printf("    ⚠️  %s: a ghostship cycle%s that failed at %s; what it stored is still in S3, an upload of its "+

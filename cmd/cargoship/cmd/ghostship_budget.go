@@ -403,8 +403,8 @@ func (b *agentBudget) reload(ctx context.Context, p syncRunParams, warn io.Write
 	if r := (*reloadError)(nil); !errors.As(err, &r) {
 		next = ", and the next cycle loads the budget store again"
 	}
-	_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v, so this cycle's cost isn't recorded%s; `%s` records it\n",
-		err, next, cost.ReconcileCommand(p.projectID, cost.UploadLocation(p.bucket, p.prefix)))
+	_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v, so this cycle's cost isn't recorded%s; %s\n", // #3013
+		err, next, cost.AdoptText(p.projectID, cost.UploadLocation(p.bucket, p.prefix), "", ""))
 	return nil, nil
 }
 
