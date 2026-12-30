@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -219,7 +220,10 @@ func TestDelete_AnUploadWhoseRootedManifestCantBeSeenRefuses(t *testing.T) {
 			legacyRootedUpload2988(t, e, tc.partial)
 			id := legacyUploadID2988
 			before, rooted := e.bucketState(t, "x"), e.keys(t, "/x/uploads/"+id)
-			denyRootedReads2988(t, true)
+			var granted atomic.Bool // #2994: the grants the refusal names
+			denyReadsBy2988(t, func(path string) bool {
+				return !granted.Load() && (strings.Contains(path, "//x/") || strings.Contains(path, "/%2Fx/"))
+			}, func(prefix string) bool { return !granted.Load() && strings.HasPrefix(prefix, "/") })
 
 			for _, args := range [][]string{{"--dry-run"}, {"--yes"}} {
 				out, err := runOut(t, NewDeleteCmd(), append([]string{"s3://" + e.bucket + "/x/uploads/" + id, "--region",
@@ -228,8 +232,9 @@ func TestDelete_AnUploadWhoseRootedManifestCantBeSeenRefuses(t *testing.T) {
 				require.Error(t, err, "%v: the delete of a completed upload went on:\n%s", args, out)
 				t.Log(err)
 				assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-				assert.NotContains(t, out, "Will delete upload with no manifest", "%v", args)
-				assert.NotContains(t, out, "Will delete interrupted upload", "%v", args)
+				// The plan's lines, which the refusal quotes since #2994.
+				assert.NotContains(t, out, "⚠️  Will delete upload with no manifest", "%v", args)
+				assert.NotContains(t, out, "⚠️  Will delete interrupted upload", "%v", args)
 				assert.NotContains(t, out, "Deletion complete!", "%v", args)
 				assert.Equal(t, before, e.bucketState(t, "x"), "%v: nothing was deleted", args)
 				assert.Equal(t, rooted, e.keys(t, "/x/uploads/"+id), "%v", args)
@@ -242,9 +247,24 @@ func TestDelete_AnUploadWhoseRootedManifestCantBeSeenRefuses(t *testing.T) {
 					"(each since makes one that ends in 16 hex digits); if it is, the upload is complete, and a version "+
 					"built on it may be there too. Nothing was deleted. Run delete with a role that may read there: "+
 					"s3:GetObject on arn:aws:s3:::"+e.bucket+"//x/uploads/*, and s3:ListBucket on the prefix /x/uploads/"+
-					id+"/", "%v", args)
+					id+"/. Run it as a dry run first (--dry-run). If it says `Will delete upload: "+id+"`, it read the "+
+					"upload's final manifest there: the upload is complete", "%v", args)
 				assert.False(t, manifest.IsNotFound(err), "%v: it is no not-found: %v", args, err)
 			}
+
+			// #2994: with those grants, a delete reads the upload's final
+			// manifest there, and plans the delete of the completed upload,
+			// which nothing refuses. The dry run the refusal says to run
+			// first says so, as the refusal says it will, and deletes nothing.
+			granted.Store(true)
+			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/x/uploads/"+id, "--region", testRegion, "--dry-run")
+			t.Log(out)
+			require.NoError(t, err, "with the read granted, the dry run plans the delete")
+			assert.Contains(t, out, "\n⚠️  Will delete upload: "+id+"\n")
+			assert.NotContains(t, out, "Will delete upload with no manifest")
+			assert.NotContains(t, out, "Will delete interrupted upload")
+			assert.Equal(t, before, e.bucketState(t, "x"), "the dry run deleted nothing")
+			assert.Equal(t, rooted, e.keys(t, "/x/uploads/"+id))
 		})
 	}
 }
@@ -271,7 +291,7 @@ func TestDelete_ARootedManifestUnderTheSlashRootThatCantBeSeenRefuses(t *testing
 	t.Log(out)
 	require.Error(t, err, "the delete of a completed upload went on:\n%s", out)
 	t.Log(err)
-	assert.NotContains(t, out, "Will delete upload with no manifest")
+	assert.NotContains(t, out, "⚠️  Will delete upload with no manifest")
 	assert.Equal(t, before, e.bucketState(t, "x"))
 	assert.Contains(t, err.Error(), "refusing to delete upload "+id+": no final manifest of it is under s3://"+e.bucket+
 		"/x, but one may be under s3://"+e.bucket+"//x//uploads/"+id+"/, where a sync before v0.44.0 stored one to s3://"+

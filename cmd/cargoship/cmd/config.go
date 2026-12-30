@@ -327,7 +327,7 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	if err := config.CheckConfigFile(configFile); err != nil {
 		termsafe.Printf("❌ %v\n\n", err)
 		printValidationSummary([]string{err.Error()}, warnings)
-		return fmt.Errorf("%w: configuration validation failed: %w; every command but config --edit refuses to run with it", ErrUsage, err)
+		return fmt.Errorf("%w: configuration validation failed: %w; %s", ErrUsage, err, refusedBy(configFile))
 	}
 	settings, settingsErr := config.LoadFileSettings(configFile)
 	if settingsErr != nil { // CheckConfigFile read it; only a file changed since can fail
@@ -769,6 +769,29 @@ func verifyS3BucketAccess(region, profile, bucket string) error {
 	return nil
 }
 
+// refusedBy says which commands refuse to run with file, a config file
+// CheckConfigFile refused: every command but config --edit, for the file
+// their search finds (file "", or file names it); config alone, for a
+// --file they don't read (#3027), which no other command reads.
+func refusedBy(file string) string {
+	if file == "" || isFoundConfigFile(file) {
+		return "every command but config --edit refuses to run with it"
+	}
+	return "only config refuses --file " + file + ": no other command reads --file"
+}
+
+// isFoundConfigFile reports whether path is the config file the commands
+// read, the one their search finds.
+func isFoundConfigFile(path string) bool {
+	s, err := config.LoadConfigSearch("")
+	if err != nil || s.File == nil {
+		return false
+	}
+	a, aerr := os.Stat(path)
+	b, berr := os.Stat(s.File.Path)
+	return aerr == nil && berr == nil && os.SameFile(a, b)
+}
+
 // readShownConfig reads the file in use (or --file) for --show, as the
 // commands read it (#2896), and as --validate reads it (#2616 review). A file
 // every other command refuses (CheckConfigFile) is refused, exit 2, as
@@ -778,8 +801,12 @@ func verifyS3BucketAccess(region, profile, bucket string) error {
 // warns of it.
 func readShownConfig(manager *config.Manager) (shownConfig, error) {
 	if err := config.CheckConfigFile(configFile); err != nil {
-		return shownConfig{}, fmt.Errorf("%w: %w; every command but config --edit refuses to run with it: fix it "+
-			"('cargoship config --edit' opens it), and see 'cargoship config --validate'", ErrUsage, err)
+		edit, validate := "cargoship config --edit", "cargoship config --validate"
+		if configFile != "" {
+			edit, validate = edit+" --file "+configFile, validate+" --file "+configFile
+		}
+		return shownConfig{}, fmt.Errorf("%w: %w; %s: fix it ('%s' opens it), and see '%s'", ErrUsage, err,
+			refusedBy(configFile), edit, validate)
 	}
 	settings, err := config.LoadFileSettings(configFile)
 	if err != nil { // CheckConfigFile read it, so this doesn't happen
@@ -857,6 +884,14 @@ type shownPricing struct {
 	EgressWaiver   *cargoconfig.EgressWaiver                              `yaml:"egress_waiver" json:"egress_waiver"`
 }
 
+// shownMagikaOf is config --show's view of m: its batch_size as the
+// detector uses it, the default below 1 (#3027).
+func shownMagikaOf(m config.MagikaConfig) shownMagika {
+	shown := shownMagika(m)
+	shown.BatchSize = m.EffectiveBatchSize()
+	return shown
+}
+
 // newShownConfig is config --show's view of s, the file's settings as the
 // commands read them, and m, its magika section as the upload commands read
 // it.
@@ -893,7 +928,7 @@ func newShownConfig(s *config.FileSettings, m config.MagikaConfig) shownConfig {
 			SSEEncryption:       !s.SSEDisabled,
 		},
 		Security: shownSecurity{RequireEncryption: s.RequireEncryption},
-		Magika:   shownMagika(m),
+		Magika:   shownMagikaOf(m),
 		CostControl: shownCostControl{
 			BudgetStoreLocation:   s.BudgetStore,
 			RequireLivePricing:    s.RequireLivePricing,

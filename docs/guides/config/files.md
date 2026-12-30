@@ -166,14 +166,21 @@ CargoShip runs elevated; its ACL isn't checked. A file that fails is skipped wit
 and says why, and the search goes on. A shared project tree, or `/tmp`, can't
 set your settings that way. Before you make a skipped file readable with the
 `chmod` its warning names, or move its settings to `~/.cargoship.yaml`, check
-its AWS profile and region, `storage.kms_key_id`, `security.*`,
+its AWS profile and region, `storage.default_storage_class`,
+`storage.kms_key_id`, `storage.sse_encryption`, `security.*`,
 `magika.binary_path` and `cost_control.*` settings: anyone who could write to
 it may have changed them. The warning says to check those, in those words,
 before what it says to run; before v0.56.0 it gave only the `chmod`
-([#2898](https://github.com/scttfrdmn/cargoship/issues/2898)).
-`config --validate` shows the skip only in that warning, on stderr: v0.55.0's
-report still says the configuration is valid, exit `0`, for the file it reads
-in its place, or for none. A file that passes but can't be read, such as one
+([#2898](https://github.com/scttfrdmn/cargoship/issues/2898)), and v0.56.0's
+left out the storage class and `storage.sse_encryption`
+([#3020](https://github.com/scttfrdmn/cargoship/issues/3020)).
+Since v0.56.0 `config --validate` lists the file under
+`Config File:` as `⚠️  Skipped: <path> (none of its settings apply)`, counts
+it as a warning, and ends with `⚠️  <path> was skipped, so it was not checked
+and none of its settings apply …` in place of `✅ Configuration is valid!`,
+still exit `0` ([#2897](https://github.com/scttfrdmn/cargoship/issues/2897)).
+v0.55.0's report showed the skip only in that warning, on stderr, and said the
+configuration is valid, for the file it read in its place, or for none. A file that passes but can't be read, such as one
 of yours with mode `0200`, isn't skipped: like any config file that can't be
 read, it stops every command (see below).
 

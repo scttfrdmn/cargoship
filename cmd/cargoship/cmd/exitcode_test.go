@@ -58,9 +58,9 @@ func TestExitCode_UsageErrors(t *testing.T) {
 }
 
 // TestExitCode_FlagGroupErrors pins the flag-group patterns in usagePatterns
-// (#1463) against each of cobra's three group checks. restore and balance use
-// MarkFlagsMutuallyExclusive; no command uses the other two yet, so each is
-// driven on a command built here.
+// (#1463) against each of cobra's three group checks. No command uses them
+// now (#3026: markExclusive refuses balance's, restore's and others' pairs),
+// so each is driven on a command built here.
 func TestExitCode_FlagGroupErrors(t *testing.T) {
 	tests := []struct {
 		name string
@@ -85,7 +85,7 @@ func TestExitCode_FlagGroupErrors(t *testing.T) {
 			require.Equal(t, ExitUsage, ExitCode(err), "cobra's flag-group error %q must exit %d", err, ExitUsage)
 		})
 	}
-	// And through a real command.
+	// And markExclusive's, through a real command.
 	require.Equal(t, ExitUsage, runForExitCode(t, "balance", "s3://b/p/uploads/u1", "--execute", "--dry-run"))
 }
 

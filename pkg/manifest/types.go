@@ -90,6 +90,21 @@ type Manifest struct {
 	// doesn't know it ignores it.
 	ReplacesManifestID string `json:"replaces_manifest_id,omitempty"`
 
+	// NotBefore is the earliest time a read by date (dataset --as-of) counts
+	// this version as made, when that is later than its CreatedAt (#3005).
+	// Such a read counts a version from the newest CreatedAt of it and of the
+	// versions it continues (#1640, #2886), so a full version a writer whose
+	// clock was behind recorded counts from the version it replaced. Once
+	// `dataset prune` removed that version, the full version's own CreatedAt
+	// dated it again, and a date before the version it replaced took it.
+	// Prune records it on a kept version it doesn't compact when it removes
+	// the version that one continues: the time that version counted from,
+	// never earlier than CreatedAt, and never lowered. Zero, and omitted, on
+	// every other manifest and on every manifest written before v0.57.0.
+	// Omitempty and inert; a reader that doesn't know it ignores it, and a
+	// writer that doesn't know it drops it when it rewrites the manifest.
+	NotBefore time.Time `json:"not_before,omitzero"`
+
 	// RebalanceCheck records that a release that checks balanced files
 	// checked this manifest's (#1940): see RebalanceCheck. nil on a manifest
 	// no such check has marked, and on every manifest written before v0.52.0.
@@ -568,11 +583,15 @@ type CompactionRecord struct {
 
 // NewestCreatedAt is the newest time m records a change of: its CreatedAt,
 // or, in a compaction that records a later one, the newest CreatedAt of the
-// versions it merged (CompactionRecord.NewestCreatedAt, #2706).
+// versions it merged (CompactionRecord.NewestCreatedAt, #2706), or the time
+// a prune recorded it counts from (NotBefore, #3005), whichever is latest.
 func (m *Manifest) NewestCreatedAt() time.Time {
 	at := m.CreatedAt
 	if m.Compaction != nil && m.Compaction.NewestCreatedAt.After(at) {
 		at = m.Compaction.NewestCreatedAt
+	}
+	if m.NotBefore.After(at) {
+		at = m.NotBefore
 	}
 	return at
 }
