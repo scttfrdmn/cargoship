@@ -119,6 +119,7 @@ func TestStoredLineTime(t *testing.T) {
 		store   manifest.ChainFetcher
 		want    string
 		warning []string
+		absent  []string
 		err     string
 		is      error
 	}{
@@ -144,21 +145,25 @@ func TestStoredLineTime(t *testing.T) {
 		// does this one, recording the local file's time, a lower bound.
 		{name: "denied", store: store(nil, map[string]error{"v1": fmt.Errorf("download manifest: %w", denied)}),
 			want: "2000-01-02T00:00:00Z", warning: []string{"This full version records 2000-01-02T00:00:00Z, upload " +
-				"v1's own time as --prev-manifest records it", "a lower bound: its stored manifest can't be read",
-				"AccessDenied"}},
+				"v1's own time as --prev-manifest records it", "a lower bound: S3 or KMS refused the read of its " +
+				"stored manifest", "AccessDenied", grantForTime}},
 		// The #3089 review, round 4, finding 1: the refusal records the
 		// not-found of the current location, which it unwraps to, as a
 		// read gives it.
 		{name: "denied where a release before v0.44.0 stored it", store: store(nil, map[string]error{
 			"v1": &manifest.RootedReadRefusedError{NotFound: fmt.Errorf("failed to download manifest from S3: %w",
 				&types.NoSuchKey{}), Bucket: "b", Prefix: "p", UploadID: "v1", Bases: []string{"/p/uploads/"},
-				Err: denied}}), want: "2000-01-02T00:00:00Z", warning: []string{"a lower bound"}},
+				Err: denied}}), want: "2000-01-02T00:00:00Z", warning: []string{"a lower bound", grantForTime}},
 		{name: "denied its key", store: store(nil, map[string]error{"v1": fmt.Errorf("open: %w",
-			manifest.ErrEncryptedManifest)}), want: "2000-01-02T00:00:00Z", warning: []string{"a lower bound"}},
+			manifest.ErrEncryptedManifest)}), want: "2000-01-02T00:00:00Z", warning: []string{"a lower bound",
+			"kms:Decrypt"}},
 		{name: "the line unreadable", store: store(map[string]*manifest.Manifest{"v1": v1},
 			map[string]error{"v0": denied}), want: "2099-03-01T00:00:00Z",
 			warning: []string{"records 2099-03-01T00:00:00Z as the earliest time", "a lower bound", "upload v1 and",
-				"AccessDenied"}},
+				"AccessDenied", "S3 or KMS refused a read. " + grantForTime}},
+		{name: "the line broken", store: store(map[string]*manifest.Manifest{"v1": v1},
+			map[string]error{"v0": broken}), want: "2099-03-01T00:00:00Z",
+			warning: []string{"a lower bound", "could not be parsed) (#3053)"}, absent: []string{"s3:ListBucket"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var w bytes.Buffer
@@ -182,6 +187,9 @@ func TestStoredLineTime(t *testing.T) {
 			}
 			for _, s := range tc.warning {
 				assert.Contains(t, w.String(), s)
+			}
+			for _, s := range tc.absent {
+				assert.NotContains(t, w.String(), s)
 			}
 		})
 	}

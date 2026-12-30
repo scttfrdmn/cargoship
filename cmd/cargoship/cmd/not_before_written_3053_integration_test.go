@@ -314,19 +314,22 @@ func TestUpload_AFullVersionOfAVersionItCantReadRecordsALowerBound(t *testing.T)
 	require.NoError(t, err, out)
 	t.Log(out)
 	assert.Contains(t, out, "a lower bound")
-	assert.Contains(t, out, "its stored manifest can't be read")
+	assert.Contains(t, out, "S3 or KMS refused the read of its stored manifest")
+	assert.Contains(t, out, "grant s3:GetObject and s3:ListBucket")
 	v2 := e.newUploadID(t, prefix, v1)
 	m2 := e.requireStandalone2141(t, prefix, v2, v1)
 	assert.Equal(t, "2099-01-01T00:00:00Z", m2.NotBefore.UTC().Format(time.RFC3339), "the local file's time")
 }
 
-// TestUpload_AFullVersionReadsPastARefusalOfAMissingKey pins the #3089
-// review, round 4, finding 2: S3 answers a role without s3:ListBucket 403
-// for a key that doesn't exist, and round 3 took the plaintext read's 403
-// for a denial, recording the file's time, a lower bound, though the
-// version is stored where a release before v0.44.0 stored it, and the role
-// may read it. The read now goes past such a refusal to the other keys.
-func TestUpload_AFullVersionReadsPastARefusalOfAMissingKey(t *testing.T) {
+// TestUpload_AFullVersionWithoutListBucketRecordsALowerBound pins the #3089
+// review, rounds 4 and 5: S3 answers a role without s3:ListBucket 403 for a
+// key that doesn't exist, the encrypted names of a plaintext manifest
+// included. Round 4 read past such a refusal, which let a planted plaintext
+// manifest stand in for an encrypted one the role may not read. The read
+// stops at the first refusal again, as every manifest read does, and the
+// full version records the file's time, a lower bound, which it says,
+// naming the permission that records the exact time.
+func TestUpload_AFullVersionWithoutListBucketRecordsALowerBound(t *testing.T) {
 	e := newVersionedUploadEmulator(t)
 	ctx := context.Background()
 	const prefix = "x"
@@ -375,10 +378,146 @@ func TestUpload_AFullVersionReadsPastARefusalOfAMissingKey(t *testing.T) {
 	noList.off.Store(true)
 	require.NoError(t, err, out)
 	t.Log(out)
-	assert.NotContains(t, out, "a lower bound", "the version is read where it is stored")
+	assert.Contains(t, out, "a lower bound")
+	assert.Contains(t, out, "S3 or KMS refused the read of its stored manifest")
+	assert.Contains(t, out, "s3:ListBucket")
 	v2 := e.newUploadID(t, prefix, v1)
 	m2 := e.requireStandalone2141(t, prefix, v2, v1)
-	assert.Equal(t, "2099-03-01T00:00:00Z", m2.NotBefore.UTC().Format(time.RFC3339), "the stored version's time")
+	assert.Equal(t, "2099-01-01T00:00:00Z", m2.NotBefore.UTC().Format(time.RFC3339), "the local file's time")
+}
+
+// plant3089 stores m as a plaintext manifest at s3key, as one planted
+// beside the manifest a role may not read.
+func (e *uploadEmulator) plant3089(t *testing.T, m *manifest.Manifest, s3key string) {
+	t.Helper()
+	data, err := m.ToJSON()
+	require.NoError(t, err)
+	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(s3key), Body: bytes.NewReader(data)})
+	require.NoError(t, err)
+}
+
+// refuse3089 has S3 refuse each GET of the object at a key that ends in
+// suffix, as it refuses an encrypted manifest to a role without kms:Decrypt
+// on its key, or an SSE-KMS one (#1937), until the test ends.
+func refuse3089(t *testing.T, suffix string) {
+	t.Helper()
+	refused := &raceStep{every: true, match: func(r *http.Request) bool {
+		return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+suffix)
+	}, status: http.StatusForbidden}
+	raceProxy(t, refused)
+	t.Cleanup(func() { refused.off.Store(true) })
+	// upload caches its S3 client per bucket; the cached one skips the proxy.
+	cargoconfig.ClearGlobalCache()
+	t.Cleanup(cargoconfig.ClearGlobalCache)
+}
+
+// TestUpload_AFullVersionNeverReadsAManifestPlantedBesideARefusedOne pins
+// the #3089 review, round 5: round 4 read past S3's refusal of a version's
+// encrypted manifest to a plaintext one beside it, which a writer with
+// s3:PutObject may have planted, and recorded the later time it records,
+// which moves what `restore --as-of` reads. --prev-manifest's copy records
+// no encryption, so the check of a sealed copy against a plaintext one
+// doesn't catch it. The read stops at the refusal, and the full version
+// records the file's time, a lower bound, which it says.
+func TestUpload_AFullVersionNeverReadsAManifestPlantedBesideARefusedOne(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	ctx := context.Background()
+	const prefix = "x"
+	key := e.newKey(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3089 a\n"})
+	out, err := e.upload(t, src, prefix, "--kms-key-id", key, "--encrypt-manifest")
+	require.NoError(t, err, out)
+	v1 := e.newUploadID(t, prefix)
+	m1, at, err := manifest.DownloadFromS3WithOptions(ctx, e.s3, e.kms, e.bucket, prefix, v1, manifest.DownloadOptions{})
+	require.NoError(t, err)
+	require.True(t, at.Encrypted)
+	own := prefix + "/uploads/" + v1 + "/"
+	for _, k := range e.dataObjectsOf(t, prefix, v1) {
+		e.rootObject(t, k)
+	}
+	root := func(k string) string {
+		if strings.HasPrefix(k, own) {
+			return "/" + k
+		}
+		return k
+	}
+	for i := range m1.Files {
+		m1.Files[i].S3Key = root(m1.Files[i].S3Key)
+	}
+	for i := range m1.Chunks {
+		m1.Chunks[i].S3Key = root(m1.Chunks[i].S3Key)
+	}
+	m1.Prefix = "/" + prefix
+	m1.CreatedAt = time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	e.seal3089(t, m1, key, at.Key)
+	local := *m1
+	local.Encryption = nil // the file records no encryption
+	data, err := local.ToJSON()
+	require.NoError(t, err)
+	given := filepath.Join(t.TempDir(), v1+".json")
+	require.NoError(t, os.WriteFile(given, data, 0o600))
+	planted := local
+	planted.NotBefore = time.Date(2099, 9, 9, 0, 0, 0, 0, time.UTC)
+	e.plant3089(t, &planted, manifest.UploadKey(prefix, v1, manifest.ManifestFileName))
+	touchFile(t, src, "a.txt", "cargoship-test 3089 a, changed\n", time.Now().Add(-time.Hour))
+	refuse3089(t, at.Key)
+
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", given, "--kms-key-id", key,
+		"--encrypt-manifest")
+	require.NoError(t, err, out)
+	t.Log(out)
+	assert.Contains(t, out, "a lower bound")
+	assert.Contains(t, out, "S3 or KMS refused the read of its stored manifest")
+	assert.Contains(t, out, "kms:Decrypt")
+	v2 := e.newUploadID(t, prefix, v1)
+	m2, err := manifest.DownloadFromS3WithDecryption(ctx, e.s3, e.kms, e.bucket, prefix, v2)
+	require.NoError(t, err)
+	require.Equal(t, v1, m2.ReplacesManifestID)
+	assert.Equal(t, "2099-01-01T00:00:00Z", m2.NotBefore.UTC().Format(time.RFC3339),
+		"the local file's time, never the planted one")
+}
+
+// TestUpload_AFullVersionNeverReadsAnAncestorPlantedBesideARefusedOne pins
+// the #3089 review, round 5, for a version further along the line: v1, a
+// full version, replaced v0, whose manifest S3 refuses, as it refuses an
+// SSE-KMS one to a role without kms:Decrypt on its key (#1937). Round 4
+// read past the refusal to a plaintext one planted beside it. The read of
+// the line stops at the refusal, and the full version records the time of
+// the versions read, a lower bound, which it says.
+func TestUpload_AFullVersionNeverReadsAnAncestorPlantedBesideARefusedOne(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	ctx := context.Background()
+	const prefix = "x"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3089 a\n"})
+	out, err := e.upload(t, src, prefix)
+	require.NoError(t, err, out)
+	v0 := e.newUploadID(t, prefix)
+	e.rootUpload(t, prefix, v0)
+	touchFile(t, src, "a.txt", "cargoship-test 3089 a, changed\n", time.Now().Add(-2*time.Hour))
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, v0))
+	require.NoError(t, err, out)
+	v1 := e.newUploadID(t, prefix, v0)
+	m1 := e.requireStandalone2141(t, prefix, v1, v0)
+	require.Equal(t, v0, m1.ReplacesManifestID, "v1 continues v0")
+	e.rootUpload(t, prefix, v1)
+	given := e.prevManifestFile(t, prefix, v1)
+	planted, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v0)
+	require.NoError(t, err)
+	planted.NotBefore = time.Date(2099, 9, 9, 0, 0, 0, 0, time.UTC)
+	e.plant3089(t, planted, manifest.UploadKey(prefix, v0, manifest.ManifestFileName))
+	touchFile(t, src, "a.txt", "cargoship-test 3089 a, changed again\n", time.Now().Add(-time.Hour))
+	refuse3089(t, manifest.UploadKey(prefix, v0, manifest.ManifestFileNameGZ))
+
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", given)
+	require.NoError(t, err, out)
+	t.Log(out)
+	assert.Contains(t, out, "a lower bound")
+	assert.Contains(t, out, "not all of them could be read")
+	assert.Contains(t, out, "s3:ListBucket")
+	v2 := e.newUploadID(t, prefix, v0, v1)
+	m2 := e.requireStandalone2141(t, prefix, v2, v1)
+	assert.True(t, m2.NotBefore.IsZero(), "the time of the versions read, never the planted one: %s", m2.NotBefore)
 }
 
 // TestUpload_AFullVersionRecordsTheTimeOfAnEncryptedVersion pins the #3089

@@ -1324,6 +1324,15 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 	}
 	opts := []manifestcache.SaveOption{manifestcache.WithKMS(kms)} // #1952 review G3
 	if listed != nil {
+		// complete: the #3089 review, round 5. A read by date counts over
+		// the versions ListAllManifests* lists (selectAsOf takes only
+		// members, through EffectiveTimes), as this listing does
+		// (findSyncVersions), and it fails on any listed version it can't
+		// read. A version held rooted, behind a full version, isn't listed
+		// (no lister walks rootedUploadsPrefix), so a read doesn't count it
+		// either, save through the not_before of the listed full version
+		// that replaced it, which EffectiveTimes counts here too. A chain the
+		// cycle reads that holds one has no listing (#2141, the legacy path).
 		opts = append(opts, manifestcache.WithEffectiveAt(manifest.EffectiveTimes(append(slices.Clone(listed), m))(m), true))
 	}
 	if stamp != nil {

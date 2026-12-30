@@ -1858,28 +1858,20 @@ func downloadPlaintextManifest(ctx context.Context, s3Client *s3.Client, bucket,
 // the ETag of the object it read (#1791).
 func downloadPlaintextManifestETag(ctx context.Context, s3Client *s3.Client, bucket, prefix,
 	uploadID string) (*Manifest, string, string, time.Time, error) {
-	return downloadPlaintextManifestAt(ctx, s3Client, bucket, UploadsPrefixes(prefix), uploadID, false)
+	return downloadPlaintextManifestAt(ctx, s3Client, bucket, UploadsPrefixes(prefix), uploadID)
 }
 
 // downloadPlaintextManifestAt is downloadPlaintextManifestETag at the uploads
 // prefixes bases, in turn. It returns the manifest, the key it was read
-// from, that object's ETag, and when S3 stored it (#2397). With past, it
-// reads past a refused key (DownloadOptions.PastRefusals), and returns the
-// first refusal when it finds none.
+// from, that object's ETag, and when S3 stored it (#2397).
 func downloadPlaintextManifestAt(ctx context.Context, s3Client *s3.Client, bucket string, bases []string,
-	uploadID string, past bool) (*Manifest, string, string, time.Time, error) {
-	var notFound, refused error
+	uploadID string) (*Manifest, string, string, time.Time, error) {
+	var notFound error
 	for _, base := range bases {
 		for _, name := range []string{ManifestFileNameGZ, ManifestFileName} {
 			key := base + uploadID + "/" + name
 			data, etag, stored, err := downloadS3ObjectStored(ctx, s3Client, bucket, key)
 			if err != nil {
-				if past && isAccessDenied(err) {
-					if refused == nil {
-						refused = fmt.Errorf("download manifest s3://%s/%s: %w", bucket, key, err)
-					}
-					continue
-				}
 				if !isNotFound(err) {
 					return nil, "", "", time.Time{}, fmt.Errorf("download manifest s3://%s/%s: %w", bucket, key, err)
 				}
@@ -1898,9 +1890,6 @@ func downloadPlaintextManifestAt(ctx context.Context, s3Client *s3.Client, bucke
 			}
 			return manifest, key, etag, stored, nil
 		}
-	}
-	if refused != nil {
-		return nil, "", "", time.Time{}, refused
 	}
 	return nil, "", "", time.Time{}, notFound
 }
@@ -1943,10 +1932,9 @@ func DownloadFromS3WithSource(ctx context.Context, s3Client *s3.Client, kmsClien
 // opts.ETag, ManifestSource.ETag is the ETag of the object read (#1791).
 func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string,
 	opts DownloadOptions) (*Manifest, ManifestSource, error) {
-	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, UploadsPrefixes(prefix), uploadID,
-		opts.PastRefusals)
-	if err != nil && opts.RootedLocation && (isNotFound(err) || opts.PastRefusals && isAccessDenied(err)) {
-		m, src, err = downloadRootedManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, err, opts.PastRefusals)
+	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, UploadsPrefixes(prefix), uploadID)
+	if err != nil && opts.RootedLocation && isNotFound(err) {
+		m, src, err = downloadRootedManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, err)
 	}
 	if err != nil {
 		return nil, src, err
@@ -1970,9 +1958,6 @@ func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClie
 // the legacy location: notFound says so. A release before v0.44.0 stored an
 // upload to s3://b//p under "/p/uploads/" (#2132), and its sync one to
 // s3://b//p/ under "/p//uploads/" (#2545), and they are read in that order.
-// With past, it reads past a refused key at each location
-// (DownloadOptions.PastRefusals), and notFound may be a refusal at the
-// current location, as S3 gives for a key that isn't there.
 // It is notFound again when there is none there either, and when S3 refuses
 // a read, as it refuses one of a key outside the caller's policy or of a
 // missing key without s3:ListBucket; the refusals are named in it
@@ -1991,10 +1976,10 @@ func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClie
 // leaves that unknown. Each refused location is read, so the refusal names
 // every one.
 func downloadRootedManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string,
-	notFound error, past bool) (*Manifest, ManifestSource, error) {
+	notFound error) (*Manifest, ManifestSource, error) {
 	var refused *RootedReadRefusedError
 	for _, base := range rootedUploadsPrefixes(prefix) {
-		m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, []string{base}, uploadID, past)
+		m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, []string{base}, uploadID)
 		want := RootedPrefixStoredUnder(base)
 		switch {
 		case err == nil && refused != nil:
@@ -2027,12 +2012,9 @@ func downloadRootedManifest(ctx context.Context, s3Client *s3.Client, kmsClient 
 
 // downloadManifestWithSource is DownloadFromS3WithSource without the upload
 // ID check, at the uploads prefixes bases, in turn: an encrypted manifest at
-// each, then a plaintext one at each. With past, it reads past a refused
-// key (DownloadOptions.PastRefusals), and returns the first refusal when it
-// finds none.
+// each, then a plaintext one at each.
 func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket string, bases []string,
-	uploadID string, past bool) (*Manifest, ManifestSource, error) {
-	var refused error
+	uploadID string) (*Manifest, ManifestSource, error) {
 	// CSH-SEC-004: the identity a bound manifest must decrypt under is derived
 	// from the upload we are fetching, not from the ciphertext — so a manifest
 	// swapped in from another upload fails to decrypt.
@@ -2054,12 +2036,6 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 				// A throttle or a 5xx says nothing of it.
 				if isAccessDenied(err) {
 					err = encryptedManifestError{err}
-					if past { // the #3089 review, round 4
-						if refused == nil {
-							refused = err
-						}
-						continue
-					}
 				}
 				return nil, ManifestSource{}, err
 			}
@@ -2082,21 +2058,14 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 	}
 
 	// No encrypted manifest: fall back to the regular (non-encrypted) one.
-	m, key, etag, stored, err := downloadPlaintextManifestAt(ctx, s3Client, bucket, bases, uploadID, past)
+	m, key, etag, stored, err := downloadPlaintextManifestAt(ctx, s3Client, bucket, bases, uploadID)
 	if err != nil {
-		if refused != nil && isNotFound(err) {
-			return nil, ManifestSource{}, refused
-		}
 		return nil, ManifestSource{}, err
 	}
 	if claim := manifestEncryptionClaim(m); claim != "" {
-		none := "has no encrypted manifest"
-		if refused != nil {
-			none = "has no encrypted manifest S3 lets this role read" // the #3089 review, round 4
-		}
-		return nil, ManifestSource{}, fmt.Errorf("%w: s3://%s/%s is plaintext but records %s, and upload %s %s. "+
+		return nil, ManifestSource{}, fmt.Errorf("%w: s3://%s/%s is plaintext but records %s, and upload %s has no encrypted manifest. "+
 			"cargoship never writes that, so the encrypted manifest may have been deleted and this one planted; it is not trusted",
-			ErrManifestDowngrade, bucket, key, claim, uploadID, none)
+			ErrManifestDowngrade, bucket, key, claim, uploadID)
 	}
 	return m, ManifestSource{Bucket: bucket, Key: key, ETag: etag, Stored: stored}, nil
 }
