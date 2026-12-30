@@ -333,6 +333,9 @@ func gateBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, proj
 			sizeGB += l.stored.sizeGB // #2199: the resume's record counts it
 		}
 	}
+	// On the records, before the loads are priced; the gate checks the
+	// volume quotas again with the uploads in flight counted
+	// (cost.Manager.ReserveUploads, #2947).
 	if err := mgr.CheckProjectVolumeQuota(projectID, sizeGB); err != nil {
 		return nil, refuseUnenforceable(err)
 	}
@@ -387,6 +390,10 @@ func gateBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, proj
 			if part == nil {
 				continue
 			}
+			// #2947: its size, as the volume quota counts it, whether or not
+			// it can be priced: one that can't has no load to reserve for a
+			// cost budget, and is reserved for the volume quotas alone.
+			q.VolumeBytes += part.volumeBytes()
 			alts, err := price(*part)
 			if err != nil {
 				return nil, err
@@ -489,6 +496,59 @@ func nameBudgetHold(warn io.Writer, hold *cost.BudgetHold, uploadID string) {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this upload's reservation doesn't name it (%v); a resume of it before %s counts it as well as its own\n",
 			err, hold.Expires().UTC().Format("2006-01-02 15:04 UTC"))
 	}
+}
+
+// costEndBound is how long a budget hold's last writes, a bounded one's
+// (boundBudgetHolds, completedCost.outOfTime), are tried for once its cost
+// record ends, should the hold's deadline leave them less (#2989 review,
+// round 3): the record's mark on the reservation, and its release or
+// leave, which share it. A record that landed near the deadline, or past
+// it, had its settle and release cut untried, so the store kept the
+// reservation for data the record counts, counted twice for a week; one
+// that ran out of its bound had its unrecorded mark cut so too. It is a
+// small document's read and write each, well within it, and short beside
+// costRecordBound, so a stopped run still ends close to its record. A var,
+// so a test can shorten it.
+var costEndBound = 10 * time.Second
+
+// boundBudgetHolds bounds holds' final writes once a stop signal cancels
+// run, the run's context from signalHandler (#2991): the mark a record, or
+// its failure, makes on each, and its release or leave, then end within
+// costRecordBound of the signal, as the record does, or within
+// costEndBound of the record's end, should it end later (#2989 review,
+// round 3): the record's own bound starts as it does. Of any of holds'
+// records, the latest (round 4): a create upload's holds of the
+// directories the signal kept from starting end after the last record. Each waited for the
+// store on its own bound (30 s), so a store that stopped answering held a
+// stopped run past the record's bound, and past a supervisor's stop
+// timeout. A write cut short leaves the reservation as the store last held
+// it, never released, which the warning says (cost.BudgetHold.EndBy). run
+// ended without a signal, as the handler's stop ends it, bounds nothing.
+// Nil holds are skipped. It returns what undoes it, for a run whose context
+// outlives its holds, as a ghostship agent's outlives each cycle's; a
+// command's ends as its handler stops, which undoes it.
+func boundBudgetHolds(run context.Context, holds ...*cost.BudgetHold) (undo func()) {
+	holds = slices.DeleteFunc(slices.Clone(holds), func(h *cost.BudgetHold) bool { return h == nil })
+	if run == nil || len(holds) == 0 {
+		return func() {}
+	}
+	stop := context.AfterFunc(run, func() {
+		if stopSignalOf(run) == nil {
+			return
+		}
+		by := time.Now().Add(costRecordBound)
+		for _, h := range holds {
+			endBudgetHoldBy(h, by)
+		}
+	})
+	return func() { stop() }
+}
+
+// endBudgetHoldBy bounds hold's final writes by deadline, and by
+// costEndBound from its cost record's end, should that be later
+// (cost.BudgetHold.EndBy, #2989 review, round 3).
+func endBudgetHoldBy(hold *cost.BudgetHold, deadline time.Time) {
+	hold.EndBy(deadline, costEndBound)
 }
 
 // ranBudgetHold marks hold by what its upload's run, which returned result
@@ -645,8 +705,14 @@ func smallFiles(objects int64, files []manifest.FileInfo) *pricingfallback.Small
 // credit for compression, which isn't known until the upload runs. The
 // volume quota counts sizeGB.
 func (l budgetLoad) pricedBytes() int64 {
-	raw := int64(math.Round(l.sizeGB * (1 << 30)))
+	raw := l.volumeBytes()
 	return raw + l.members.Allowance(raw)
+}
+
+// volumeBytes is l's size as a volume quota counts it, and records it: its
+// files' size before compression, with no archive allowance (#2947).
+func (l budgetLoad) volumeBytes() int64 {
+	return int64(math.Round(l.sizeGB * (1 << 30)))
 }
 
 // resumedLoad is load, the gate's load of the whole source of an upload a

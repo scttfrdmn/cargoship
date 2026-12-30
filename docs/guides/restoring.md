@@ -41,6 +41,13 @@ Pick **one** selection mode:
 Give exactly one mode (`--file` can repeat). Since v0.47.0 a restore with two
 modes is refused (exit 2). It used to apply only the first of `--all`, `--hash`,
 `--dvc-stage`, `--git-commit` and `--file`, in that order, and ignore the rest.
+Since v0.57.0 a mode given empty (`--file ""`, `--hash ""`, `--git-commit ""`
+or `--dvc-stage ""`) is refused too (exit 2), before the output directory is
+created, as `download --files ""` is
+([#3027](https://github.com/scttfrdmn/cargoship/issues/3027)). An empty
+`--file` was taken for a path, matched no file, and exited 1, after it had
+created the directory. An empty value of one of the others was read as none
+given, so beside another mode it was ignored without a word.
 
 ```bash
 # Everything, into an empty directory
@@ -139,7 +146,12 @@ records the version it replaced since v0.52.0, when that is known. One that
 records none, in a forked dataset or from an earlier release, counts from its own
 time: a version numbered below it may be another branch's, written after it. In
 a forked dataset (two syncs built on one version), `--as-of` takes the version
-on the branch the latest version continues, as `--version` does.
+on the branch the latest version continues, as `--version` does. Since v0.57.0
+that branch is followed across a full version to the version it records it
+replaced ([#3007](https://github.com/scttfrdmn/cargoship/issues/3007)). Before,
+a full version on the latest version's line ended it there: `--as-of` a day
+before the full version took the other branch's version, and `--version N`
+refused a number both branches hold.
 `browse --as-of` and `dataset diff` with a date select the same way. Before
 v0.52.0 they took the newest version recorded on or before the day, whatever it
 built on.

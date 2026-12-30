@@ -17,6 +17,13 @@ To pick an AWS profile, set `AWS_PROFILE` (or `aws.profile` in the
 `--profile <name>` string flag, which does name an AWS profile. On those, the
 global `--profile` isn't there to use: `cargoship --profile balance s3://b/p`
 takes `s3://b/p` as the AWS profile, and fails, exit `2`, for the missing URL.
+
+On every other command the global `--profile` is a switch, so it takes no word.
+Since v0.57.0 a word after it is refused, exit `2`, naming the word
+([#3023](https://github.com/scttfrdmn/cargoship/issues/3023)). Before, the word
+became one of the command's arguments: `cargoship download s3://b/p --profile prod`
+downloaded into `./prod` with the default credentials. Write `--cpu-profile` for
+CPU profiling, and set `AWS_PROFILE` for an AWS profile.
 :::
 
 ::: tip Generated reference

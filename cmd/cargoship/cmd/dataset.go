@@ -3886,14 +3886,9 @@ func selectAsOf(members []*manifest.Manifest, datasetID string, asOf time.Time) 
 		}
 		busy[m] = true
 		defer delete(busy, m)
-		// The version it continues: its parent, or, for a full version or
-		// a compaction, the version it records it replaced. One that
-		// members don't hold dates it no further.
-		continues := m.PreviousManifestID
-		if continues == "" {
-			continues = m.ReplacesManifestID
-		}
-		if p := byID[continues]; p != nil {
+		// The version it continues (continuesID). One that members don't
+		// hold dates it no further.
+		if p := byID[continuesID(m)]; p != nil {
 			if pat := effective(p); pat.After(at) {
 				at = pat
 			}
@@ -3931,20 +3926,37 @@ func selectAsOf(members []*manifest.Manifest, datasetID string, asOf time.Time) 
 }
 
 // headLine returns the upload IDs of a dataset's HEAD (datasetHead) and of
-// each ancestor of it among members.
+// each version among members it continues (continuesID), back to the first
+// it can't reach. #3007: it walked parents only, while selectAsOf dates a
+// version through the version a full version replaced too (#2886), so in a
+// fork whose HEAD line crosses a full version, the branch that full version
+// continues was off the line: --as-of took the other branch's version, and
+// --version N refused a number both branches hold.
 func headLine(members []*manifest.Manifest, byID map[string]*manifest.Manifest) map[string]bool {
 	onLine := map[string]bool{}
-	for cur := datasetHead(members); cur != nil && !onLine[cur.UploadID]; cur = byID[cur.PreviousManifestID] {
+	for cur := datasetHead(members); cur != nil && !onLine[cur.UploadID]; cur = byID[continuesID(cur)] {
 		onLine[cur.UploadID] = true
 	}
 	return onLine
 }
 
+// continuesID is the upload ID of the version m continues: its parent
+// (PreviousManifestID), or, for a full version or a compaction, which builds
+// on nothing, the version it records it replaced (ReplacesManifestID, #2886),
+// or "" when it records neither.
+func continuesID(m *manifest.Manifest) string {
+	if m.PreviousManifestID != "" {
+		return m.PreviousManifestID
+	}
+	return m.ReplacesManifestID
+}
+
 // selectOrdinal picks version n of a dataset. In a forked dataset (two syncs
 // built on one version) a version number can name more than one version, and
 // the first one listed used to win, possibly on a branch nothing continued
-// (#1454). Now the one HEAD descends from wins, and when none does (its own
-// was pruned), the selection is refused with every candidate named.
+// (#1454). Now the one HEAD descends from wins (headLine, which crosses a full
+// version to the version it records it replaced, #3007), and when none does
+// (its own was pruned), the selection is refused with every candidate named.
 func selectOrdinal(members []*manifest.Manifest, datasetID string, n int) (*manifest.Manifest, error) {
 	var cands []*manifest.Manifest
 	for _, m := range members {
