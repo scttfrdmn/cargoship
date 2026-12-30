@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -281,6 +282,81 @@ func TestAgentBudget_AStrandedReadIsTheStoresOnlyCall(t *testing.T) {
 			assert.NotSame(t, mgr, got, "a manager of its own: the read's late result isn't used")
 			require.NoError(t, b.readStore(context.Background(), got), "and its gate reads it")
 			assert.EqualValues(t, 1, loads.Load())
+		})
+	}
+}
+
+// TestAgentBudget_AStrandedCallHoldsTheAgentWhereverItsStoreResolves pins
+// the #3090 review, round 4: round 3 kept a call stranded by its store's
+// location, resolved again at each check, so a config that named another
+// store, or one that didn't resolve, missed the call, and the next cycle
+// started a call of its own. The agent waits on the call stranded, of any
+// store: the next cycles are refused at once, naming the store the call
+// was of, and start no load. Once it returns, the next cycle loads the
+// store now configured, and its gate reads it.
+func TestAgentBudget_AStrandedCallHoldsTheAgentWhereverItsStoreResolves(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		resolve bool // the store now configured resolves
+	}{
+		{"the store configured moved", true},
+		{"the store configured doesn't resolve", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shortGateBound(t, 100*time.Millisecond)
+			shortBound(t, 100*time.Millisecond) // a load again's, were one started
+			dir := t.TempDir()
+			path := filepath.Join(dir, "budgets.json")
+			t.Setenv("CARGOSHIP_BUDGET_STORE", path)
+			body := []byte(fmt.Sprintf(`{"version": %d, "project_budgets": {}}`, cost.StoreVersion))
+			require.NoError(t, os.WriteFile(path, body, 0o600))
+			b, mgr := localGatedBudget(t, path)
+			var loads atomic.Int64
+			load := b.load
+			b.load = func(ctx context.Context, warn io.Writer, ignore bool) (*cost.Manager, error) {
+				loads.Add(1)
+				return load(ctx, warn, ignore)
+			}
+			_, release := stallLocalStore(t, path, body)
+			require.Error(t, b.readStore(context.Background(), mgr)) // cycle 1's gate: stranded
+
+			moved := filepath.Join(dir, "moved", "budgets.json")
+			if tc.resolve {
+				require.NoError(t, gateManager(t, moved).SetProjectBudget("p-moved", 100, 0, 0.8, 0.8))
+				t.Setenv("CARGOSHIP_BUDGET_STORE", moved)
+			} else {
+				t.Setenv("CARGOSHIP_BUDGET_STORE", "gs://cargoship-test-3090/budgets")
+			}
+			for cycle := 2; cycle <= 3; cycle++ {
+				start := time.Now()
+				_, err := b.manager(context.Background(), io.Discard, false)
+				took := time.Since(start)
+				require.Error(t, err, "cycle %d is refused", cycle)
+				assert.Contains(t, err.Error(), "hasn't returned, so the store \""+termsafe.Line(path)+"\" may be hung",
+					"cycle %d names the store the call was of", cycle)
+				assert.Less(t, took, 500*time.Millisecond, "cycle %d is refused at once", cycle)
+			}
+			assert.Zero(t, loads.Load(), "no second call started")
+
+			release()
+			var (
+				got *cost.Manager
+				err error
+			)
+			require.Eventually(t, func() bool { // once the read given up on returns
+				got, err = b.manager(context.Background(), io.Discard, false)
+				return err == nil || !strings.Contains(err.Error(), "hasn't returned")
+			}, 5*time.Second, 5*time.Millisecond, "the next cycle loads: %v", err)
+			assert.EqualValues(t, 1, loads.Load(), "one load, of the store now configured")
+			if !tc.resolve {
+				require.Error(t, err, "the store now configured doesn't resolve")
+				assert.Contains(t, err.Error(), "gs://cargoship-test-3090/budgets")
+				return
+			}
+			require.NoError(t, err)
+			_, ok := got.ProjectBudget("p-moved")
+			assert.True(t, ok, "the manager is the moved store's")
+			require.NoError(t, b.readStore(context.Background(), got), "and its gate reads it")
 		})
 	}
 }

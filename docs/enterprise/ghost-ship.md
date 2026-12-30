@@ -1912,14 +1912,14 @@ budget store the agent loads
   gives up on the gate's read, and on its load of the store again at the
   next cycle, when either doesn't return, and neither writes anything. One
   it gave up on that is still blocked holds a thread until the mount
-  answers, so the agent starts no other read or load of that store until it
-  returns: each cycle is refused at once (`the budget store's previous
-  read, given up on after 2m0s at …, hasn't returned, so the store "…" may
-  be hung: …`). A hung mount therefore holds at most one stranded read per
-  store, not one more each cycle; once it returns, the next cycle reads the
-  store as before. Only the read is bounded. The gate's live prices keep their own 30-second bound,
-  then the dated built-in table, so a slow Price List doesn't refuse a
-  cycle. Its read and write of its reservation wait up to 30 seconds each
+  answers, so the agent reads and loads no budget store until it returns,
+  even one its config names since: each cycle is refused at once (`the
+  budget store's previous read, given up on after 2m0s at …, hasn't
+  returned, so the store "…" may be hung: …`). A hung mount therefore holds
+  at most one stranded call per agent, not one more each cycle; once it
+  returns, the next cycle reads the store as before. Only the read is
+  bounded. The gate's live prices keep their own 30-second bound, then the
+  dated built-in table, so a slow Price List doesn't refuse a cycle. Its read and write of its reservation wait up to 30 seconds each
   on an `s3://` store, which the signal doesn't cut short, and on a local or
   NFS store they aren't cut short at all. Under `--ignore-budget` no gate
   reads the store.
