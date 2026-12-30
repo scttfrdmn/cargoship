@@ -19,6 +19,7 @@ import (
 	"path"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
@@ -36,6 +37,9 @@ import (
 type requestCounter struct {
 	mu   sync.Mutex
 	reqs cost.AccrualRequests
+	// first is when it first counted a request that stores data
+	// (firstStored, #3083).
+	first time.Time
 }
 
 // countRequests returns client, counting each request it sends in c.
@@ -75,6 +79,9 @@ func (c *requestCounter) count(op, key string) {
 			c.reqs.StandardPuts++
 		} else {
 			c.reqs.Puts++
+			if c.first.IsZero() && storesData(op) {
+				c.first = time.Now() // #3083: S3 bills the data from about now
+			}
 		}
 	default:
 		if standard {
@@ -130,6 +137,31 @@ func storedInStandard(key string) bool {
 	}
 	name := path.Base(key)
 	return isFinalManifestName(name) || isUploadControlObject(name)
+}
+
+// storesData reports whether op is a request that stores an object, or a
+// part of one, which S3 bills from when it is stored: not a tag, an ACL, a
+// restore, or the completion of a multipart upload whose parts are stored
+// already.
+func storesData(op string) bool {
+	switch op {
+	case "PutObject", "CopyObject", "CreateMultipartUpload", "UploadPart", "UploadPartCopy":
+		return true
+	}
+	return false
+}
+
+// firstStored is when c first counted a request that stores data, not a
+// manifest, on this host's clock: a balance's first new chunk, which S3
+// bills from about then, before the balance is recorded (#3083). Zero for
+// none, and for a nil c.
+func (c *requestCounter) firstStored() time.Time {
+	if c == nil {
+		return time.Time{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.first
 }
 
 // requests is what c has counted; nil counts nothing.
@@ -305,6 +337,7 @@ func (r *rebalanceRecord) rebalanceOf(after map[string]listedObject, confirmed [
 		return rb, fmt.Sprintf("its new chunks are listed in more than one storage class (%v)", slices.Sorted(maps.Keys(classes)))
 	}
 	rb.Requests = r.counter.requests()
+	rb.StoredFrom = r.counter.firstStored() // #3083
 	for _, s := range r.sources {
 		rb.Requests.RetrievedBytes += s.Size
 	}
