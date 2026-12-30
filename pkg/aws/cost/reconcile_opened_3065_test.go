@@ -34,6 +34,12 @@ type openedBefore struct {
 func openedBeforeTheSnapshot(t *testing.T) map[string]func(t *testing.T) openedBefore {
 	t.Helper()
 	return map[string]func(t *testing.T) openedBefore{
+		"an adoption dated from its earliest LastModified": func(t *testing.T) openedBefore { // #3061
+			listing := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-done": storedUpload(dataIn("STANDARD", 2*gib, 2))})}
+			out, rep := planOf(t, ReconcileRequest{MinAge: DefaultReconcileMinAge, Listings: listing, Project: "p", Adopt: true})
+			require.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(rep))
+			return openedBefore{out, rep.Changes[0].EntryID, recordedAt.Add(time.Hour), reconcileAt}
+		},
 		"an adoption dated from its first sighting": func(t *testing.T) openedBefore {
 			entries, listings := uncountedAt(reconcileAt)
 			seen, _ := planLedger(t, AccrualLedger{Entries: entries}, ReconcileRequest{Listings: listings})
@@ -85,8 +91,10 @@ func openedBeforeTheSnapshot(t *testing.T) map[string]func(t *testing.T) openedB
 // there, books its whole size from then, and was opened at the snapshot,
 // which what asks when it was opened reads. Within --min-age of it, a
 // second reconcile takes it for recent; a deletion dated before it leaves
-// it, as it leaves any entry a listing measured after the deletion; and a
-// close by hand is refused an --at before it.
+// it, as it leaves any entry a listing measured after the deletion; a close
+// by hand is refused an --at before it, naming budget entry reattribute; and
+// a re-attribute may move its storage from as early as its start. The
+// adoption dated from its earliest LastModified is #3061's.
 func TestPlanReconcile_AnEntryDatedBeforeItsSnapshotIsOpenedAtIt(t *testing.T) {
 	for name, open := range openedBeforeTheSnapshot(t) {
 		t.Run(name, func(t *testing.T) {
@@ -113,17 +121,51 @@ func TestPlanReconcile_AnEntryDatedBeforeItsSnapshotIsOpenedAtIt(t *testing.T) {
 			assert.Equal(t, []DeletionCode{DeletionMeasured}, leftCodes(drep), "a listing after the deletion measured it")
 			assert.Empty(t, entryByID(t, deleted, o.id).Closes, "the data the listing saw stored is left")
 
+			ran := o.snap.Add(time.Hour)
 			cl := HandRequest{Op: HandClose, Project: e.Project, UploadID: e.UploadID, Location: e.Location, Class: e.listedClass(),
 				Entry: e.ID, At: o.snap.Add(-time.Minute), Note: "deleted by hand"}
-			_, _, _, err = planHand(o.out, cl, o.snap.Add(time.Hour), handAll)
-			if assert.Error(t, err, "a close by hand from before its snapshot") {
-				assert.Contains(t, err.Error(), "was recorded ("+o.snap.Format(time.RFC3339)+")")
+			_, _, _, err = planHand(o.out, cl, ran, handAll)
+			if assert.Error(t, err, "a close by hand from before its snapshot, whose listing saw its data stored") {
+				assert.Contains(t, err.Error(), "was opened ("+o.snap.Format(time.RFC3339)+")")
+				assert.Contains(t, err.Error(), "budget entry reattribute", "it names the way to move its past to the project whose data it is")
+				assert.Contains(t, err.Error(), "--at "+o.start.Format(time.RFC3339), "from its start")
 			}
 			cl.At = o.snap
-			_, _, _, err = planHand(o.out, cl, o.snap.Add(time.Hour), handAll)
+			_, _, _, err = planHand(o.out, cl, ran, handAll)
 			assert.NoError(t, err, "a close by hand from its snapshot")
+
+			// #3088 review, round 2: a re-attribute moves whose its data was,
+			// which the listing doesn't contradict, so from as early as its
+			// start: q books what p booked from then.
+			ra := cl
+			ra.Op, ra.To, ra.At, ra.Note = HandReattribute, "q", o.start, "q's data all along"
+			moved, _, _, err := planHand(o.out, ra, ran, handAll)
+			if assert.NoError(t, err, "a re-attribute from its start") {
+				require.NoError(t, moved.Validate())
+				p, q := entryByID(t, moved, o.id), reattributedTo(t, moved, o.id)
+				assert.Equal(t, "q", q.Project)
+				assert.Zero(t, p.Cost(o.start, o.snap).Storage.ListCost, "p books none of it from its start")
+				assertAmount(t, month.ListCost*months, month.NetCost*months, q.Cost(o.start, o.snap).Storage, "q books it from its start")
+			}
+			ra.At = o.start.Add(-time.Second)
+			_, _, _, err = planHand(o.out, ra, ran, handAll)
+			if assert.Error(t, err, "a re-attribute from before its start") {
+				assert.Contains(t, err.Error(), "before entry "+`"`+o.id+`"`+" starts ("+o.start.Format(time.RFC3339)+")")
+			}
 		})
 	}
+}
+
+// reattributedTo is the continuation of entry id in l, a re-attribute's.
+func reattributedTo(t *testing.T, l AccrualLedger, id string) AccrualEntry {
+	t.Helper()
+	for _, e := range l.Entries {
+		if e.Origin == AccrualByHand && e.Hand.Op == HandReattribute && e.Hand.Entry == id {
+			return e
+		}
+	}
+	t.Fatalf("no continuation of entry %q in %d entries", id, len(l.Entries))
+	return AccrualEntry{}
 }
 
 // TestPlanReconcile_AnEntryOpenedAtItsSnapshotIsNoNewFormat: an entry a

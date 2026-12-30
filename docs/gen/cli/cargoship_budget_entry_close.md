@@ -12,7 +12,11 @@ unless --apply is given.
 
 --at is no earlier than when the entry was recorded, the last close a
 listing made of it, or the accrual its project's digest has settled, and no
-later than now. --note says why, and is recorded with the close.
+later than now. An entry budget reconcile opened at its snapshot and dated
+before it (an adoption, a move or an --attribute entry) was recorded at the
+snapshot, whose listing saw its data stored: where its data is another
+project's, budget entry reattribute moves it from as early as its start.
+--note says why, and is recorded with the close.
 
 ```
 cargoship budget entry close <project-id> [flags]

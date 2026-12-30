@@ -858,6 +858,14 @@ func (e *AccrualEntry) openedByAListing() bool {
 	return e.Origin == AccrualReconciled || e.Origin == AccrualByHand && e.Hand.Op == HandAttribute
 }
 
+// openedAtASnapshot reports whether a reconcile opened e from its listing at
+// its snapshot and dated it before then (Resumed, #3011 review, round 2,
+// #3065): its data was stored from its Start, and the listing saw it stored
+// at the snapshot (recordedAt).
+func (e *AccrualEntry) openedAtASnapshot() bool {
+	return e.Resumed != nil && e.openedByAListing()
+}
+
 // standsForARecord reports whether e is the entry of one legacy record (its
 // id the record's AccrualID): one written with its record or adopted from
 // it, not a carried or reconciled one.
@@ -916,7 +924,11 @@ type accrualCharge struct {
 // was stored then from Start until its record, and its own size from then
 // (#2199, #3011): what a resume's interrupted runs alone stored until its
 // own run began storing (Earlier), and then Resumed's size. A close dated
-// before the record takes effect there.
+// before the record takes effect there. An entry a reconcile opened at its
+// snapshot and dated before it (openedAtASnapshot) stores its whole size
+// from Start, so nothing splits it there, and a close dated before the
+// snapshot, which only a re-attribute writes, takes effect when it is
+// dated: the continuation books the data from then (#3088 review, round 2).
 //
 // Known, and accepted because it errs high: a late prune dated before a
 // settled prune applies before it, by their At, though its charge is booked
@@ -929,7 +941,9 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 	var spans []accrualSpan
 	var charges []accrualCharge
 	cur := accrualSpan{from: e.Start.UTC(), bytes: e.PricedBytes(), objects: e.Objects}
-	if r := e.Resumed; r != nil && r.At.After(e.Start) {
+	r := e.Resumed
+	wholeFromStart := e.openedAtASnapshot() && r.Earlier == nil && r.StoredBytes == cur.bytes && r.Objects == cur.objects
+	if r != nil && r.At.After(e.Start) && !wholeFromStart {
 		// #2199: what the interrupted runs stored, until the resume's
 		// record, and the whole upload from it. A close dated before the
 		// record takes effect there (cur.from). #3011: what the recording

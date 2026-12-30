@@ -975,14 +975,30 @@ func notOpen(e *AccrualEntry) string {
 // its project's digest holds its storage, so a close
 // dated before it would be taken there without saying so), or before its
 // latest close, whose listing measured what it left.
+//
+// #3088 review, round 2: an entry a reconcile opened at its snapshot and
+// dated before it (openedAtASnapshot) is recorded at the snapshot, whose
+// listing saw its data stored, so it isn't closed before then. It may be
+// re-attributed from as early as its start: that moves whose its data was,
+// which the listing doesn't contradict, and its storage from its start to
+// the snapshot would otherwise stay booked to the wrong project for good.
 func handTimeFits(e *AccrualEntry, req HandRequest, at time.Time) error {
+	opened := e.openedAtASnapshot()
 	switch {
 	case e.Origin == AccrualCarried:
 		return refuseHand("entry %q is a carried entry: it stands for the totals of records trimmed from the legacy ledger, not an upload's data", e.ID)
 	case req.Op == HandReattribute && e.Provisional != nil:
 		return refuseHand("entry %q is a provisional adoption, priced as the AWS Price List couldn't price it: the first save the Price List "+
 			"prices it for re-prices it from its start, so it can't be continued in another project until then", e.ID)
-	case at.Before(e.recordedAt()): // #2199: a resume's, its record
+	case opened && req.Op != HandReattribute && at.Before(e.recordedAt()):
+		return refuseHand("--at %s is before entry %q was opened (%s), by a reconcile whose listing saw its data stored then, so it isn't "+
+			"closed before then; give a time at or after it. If its data is another project's, budget entry reattribute %s --to PROJECT "+
+			"... --at %s, its start, moves its storage from then", at.Format(time.RFC3339), e.ID, e.recordedAt().UTC().Format(time.RFC3339),
+			e.Project, e.Start.UTC().Format(time.RFC3339))
+	case opened && at.Before(e.Start):
+		return refuseHand("--at %s is before entry %q starts (%s), when the reconcile that opened it dated its data stored from",
+			at.Format(time.RFC3339), e.ID, e.Start.UTC().Format(time.RFC3339))
+	case !opened && at.Before(e.recordedAt()): // #2199: a resume's, its record
 		return refuseHand("--at %s is before entry %q was recorded (%s)", at.Format(time.RFC3339), e.ID, e.recordedAt().UTC().Format(time.RFC3339))
 	case at.Before(e.settledSince()):
 		return refuseHand("--at %s is before entry %q took its data over from entry %q (%s)", at.Format(time.RFC3339), e.ID, e.Hand.Entry,
