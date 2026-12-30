@@ -83,7 +83,10 @@ It matches by path, not by machine or dataset name, which has consequences:
   HEAD descends from; when neither is (HEAD's was pruned), they refuse and list
   both upload IDs. Name one by its upload (`s3://BUCKET/PREFIX/uploads/UPLOAD_ID`
   for `restore` and `browse`, the upload ID for `dataset diff --from/--to`).
-  Before, the first one listed was used, with no warning.
+  Before, the first one listed was used, with no warning. Since v0.57.0, HEAD
+  descends from a version through a full version (`sync --force`) that records
+  it replaced that version, too
+  ([#3007](https://github.com/scttfrdmn/cargoship/issues/3007)).
 
 If a matching manifest exists but can't be read, sync fails rather than starting
 over; see [Forcing a full re-sync](#forcing-a-full-re-sync).
