@@ -140,6 +140,14 @@ type BudgetExceededError struct {
 // to its first two significant digits (smallAmount): for the gate's, its
 // window and each term of the projection.
 func (e *BudgetExceededError) Error() string {
+	if !finiteAmount(e.ProjectedSpend) || math.IsNaN(e.MaxBudget) { // as overLimit judges it
+		kind, subject := "project budget", fmt.Sprintf("project %q's", e.ProjectID)
+		if e.ProjectID == "" {
+			kind, subject = "global budget", "the global"
+		}
+		return unjudgedText(kind, subject+" spend projected with this upload", "its budget", e.ProjectedSpend,
+			e.MaxBudget, e.Currency)
+	}
 	if e.Projection != nil {
 		return e.projectionText()
 	}
@@ -239,6 +247,14 @@ type VolumeQuotaExceededError struct {
 // Error names the quota and its volumes, formatted as BudgetExceededError's
 // amounts are (smallAmount), and the uploads in flight it counted.
 func (e *VolumeQuotaExceededError) Error() string {
+	if !finiteAmount(e.ProjectedVolume) || math.IsNaN(e.MaxVolumeGB) { // as overLimit judges it
+		kind, subject := "project volume quota", fmt.Sprintf("project %q's", e.ProjectID)
+		if e.ProjectID == "" {
+			kind, subject = "global volume quota", "the global"
+		}
+		return unjudgedText(kind, subject+" volume projected with this upload", "its quota", e.ProjectedVolume,
+			e.MaxVolumeGB, "GB")
+	}
 	at := amountsAt(e.MaxVolumeGB, e.CurrentVolumeGB, e.AdditionalGB, e.ProjectedVolume, e.Overage) // #3021
 	reserved := ""
 	if e.ReservedUploads > 0 {
@@ -563,7 +579,7 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 	// than as a NaN/Inf ratio that `budget status --json` cannot encode.
 	var budgetUsed, remaining, targetDailyRate float64
 	willExceed := false
-	if projectBudget.MaxBudget > 0 {
+	if limitSet(projectBudget.MaxBudget) {
 		budgetUsed = currentSpend / projectBudget.MaxBudget
 		remaining = projectBudget.MaxBudget - currentSpend
 		willExceed = config.ProjectionExceeds(projectedSpend, projectBudget.MaxBudget) // #2556's review
@@ -579,7 +595,7 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 	overVolume := false
 	willExceedVolume := false
 
-	if projectBudget.MaxVolumeGB > 0 {
+	if limitSet(projectBudget.MaxVolumeGB) {
 		volumeUsed = currentVolumeGB / projectBudget.MaxVolumeGB
 		volumeRemaining = projectBudget.MaxVolumeGB - currentVolumeGB
 		overVolume = overLimit(currentVolumeGB, projectBudget.MaxVolumeGB) // #3066
@@ -642,7 +658,7 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 		TargetDailyRate:   targetDailyRate,
 		ProjectionDays:    projectionDays,
 
-		OverBudget:     projectBudget.MaxBudget > 0 && overLimit(currentSpend, projectBudget.MaxBudget), // #3066
+		OverBudget:     limitSet(projectBudget.MaxBudget) && overLimit(currentSpend, projectBudget.MaxBudget), // #3066
 		AlertTriggered: alertsPast(currentSpend, projectBudget.MaxBudget, alertThreshold),
 
 		// Volume quota fields
@@ -843,7 +859,7 @@ func (u BudgetLimitsUpdate) apply(maxBudget, maxVolumeGB, alert, volumeAlert *fl
 // volume and the budget periods. Nor is a limit of 0, which is none. Being
 // over the limit alerts apart.
 func alertsPast(amount, limit, threshold float64) bool {
-	return threshold > 0 && limit > 0 && overLimit(amount, threshold*limit)
+	return threshold > 0 && limitSet(limit) && overLimit(amount, threshold*limit)
 }
 
 // overLimit reports whether amount, a sum or a projection worked in
@@ -856,8 +872,38 @@ func alertsPast(amount, limit, threshold float64) bool {
 // #3066: the gates, the texts that explain a refusal, and the statuses the
 // alerts are raised on compared their sums exactly, so 0.1 + 0.2, at run
 // time 0.30000000000000004, was refused as over a budget of 0.3.
+//
+// The #3078 review: an amount that isn't a finite number, or a limit that is
+// NaN, can't be judged, and is over, erring safe: a NaN compares false, so
+// "x <= limit admits" refused it, and the tolerance alone admitted it. A
+// refusal says it can't be judged (unjudgedText).
 func overLimit(amount, limit float64) bool {
-	return config.ProjectionExceeds(amount, limit)
+	return !finiteAmount(amount) || math.IsNaN(limit) || config.ProjectionExceeds(amount, limit)
+}
+
+// limitSet reports whether limit is a limit, where 0, or less, is none
+// (#1030): a NaN is one, which every amount is over (overLimit), though no
+// budget can store one (validateBudgetLimits), so it fails closed (the
+// #3078 review).
+func limitSet(limit float64) bool {
+	return !(limit <= 0)
+}
+
+// finiteAmount reports whether v is a finite number: neither NaN nor ±Inf.
+func finiteAmount(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+// unjudgedText is a refusal's text when what it judges, amount, the amount
+// named, against limit, the limit named, in unit, isn't a finite number
+// (the #3078 review): kind can't be judged, so the upload is refused, as
+// overLimit judges it, with no overage, which it has none of.
+func unjudgedText(kind, amountName, limitName string, amount, limit float64, unit string) string {
+	return fmt.Sprintf("%s can't be judged: %s is %s %s, and %s is %s %s; an amount that isn't a finite number can't "+
+		"be compared with a limit, so the upload is refused, erring safe. Something the gate sums, a record, a price "+
+		"or an upload in flight, isn't a finite number, which no release of CargoShip means to give: `cargoship "+
+		"budget status` shows the totals it sums, and %s takes a report of it", kind, amountName, smallAmount(amount),
+		unit, limitName, smallAmount(limit), unit, "https://github.com/scttfrdmn/cargoship/issues")
 }
 
 // validateBudgetLimits checks a budget's limits: each is finite, maxima are 0
@@ -1117,7 +1163,7 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 	status.Window, status.WindowAccrued = m.accrualBook().windowOf(nil, "", true)
 	status.MaxBudget = gb.MaxBudget
 	status.AlertThreshold = gb.AlertThreshold
-	if gb.MaxBudget > 0 {
+	if limitSet(gb.MaxBudget) {
 		status.BudgetRemaining = gb.MaxBudget - status.CurrentSpend
 		status.BudgetUsed = status.CurrentSpend / gb.MaxBudget
 		status.OverBudget = overLimit(status.CurrentSpend, gb.MaxBudget) // #3066
@@ -1130,7 +1176,7 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 	// but the status (and so the global alert) never reported.
 	status.MaxVolumeGB = gb.MaxVolumeGB
 	status.VolumeAlertThreshold = gb.VolumeAlertThreshold
-	if gb.MaxVolumeGB > 0 {
+	if limitSet(gb.MaxVolumeGB) {
 		status.CurrentVolumeGB = m.totalVolumeGB()
 		status.VolumeRemaining = gb.MaxVolumeGB - status.CurrentVolumeGB
 		status.VolumeUsed = status.CurrentVolumeGB / gb.MaxVolumeGB

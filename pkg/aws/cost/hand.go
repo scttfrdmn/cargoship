@@ -1118,7 +1118,7 @@ func (m *Manager) handTotals(before, after AccrualLedger, now time.Time, project
 		w, _ := WindowOf(pb.BudgetPeriod, now)
 		t := HandTotal{Project: p, Window: w.Type, WindowStart: w.Start, WindowEnd: w.End,
 			Before: windowTotal(before, w, p, now), After: windowTotal(after, w, p, now), Budget: pb.MaxBudget}
-		t.Over = t.Budget > 0 && overLimit(t.After.NetCost, t.Budget) // as the gate judges it (#3066)
+		t.Over = limitSet(t.Budget) && overLimit(t.After.NetCost, t.Budget) // as the gate judges it (#3066)
 		out = append(out, t)
 	}
 	return out

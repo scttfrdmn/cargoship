@@ -122,7 +122,7 @@ func (m *Manager) WindowBudgetsApply(projectID string) bool {
 func (m *Manager) windowBudgets(projectID string) (project, global bool) {
 	pb, ok := m.config.ProjectBudgets[projectID]
 	gb := m.config.GlobalBudget
-	return projectID != "" && ok && pb.MaxBudget > 0, gb != nil && gb.MaxBudget > 0
+	return projectID != "" && ok && limitSet(pb.MaxBudget), gb != nil && limitSet(gb.MaxBudget) // a NaN fails closed (#3078 review)
 }
 
 // windowGate is one cost budget the gate checks: project's, or the global

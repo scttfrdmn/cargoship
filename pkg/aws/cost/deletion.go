@@ -648,7 +648,7 @@ func (m *Manager) BudgetOverruns(bookings []Booking) []BudgetOverrun {
 			out = append(out, o)
 		}
 	}
-	if gb := m.config.GlobalBudget; len(projects) > 0 && gb != nil && gb.MaxBudget > 0 {
+	if gb := m.config.GlobalBudget; len(projects) > 0 && gb != nil && limitSet(gb.MaxBudget) {
 		w, accrued := book.windowAfter(nil, "", true, latest) // GetGlobalTeamBudgetStatus's
 		if o, over := overrunOf("", gb.MaxBudget, accrued, bookedIn(w, bookings, "")); over {
 			out = append(out, o)

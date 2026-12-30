@@ -930,7 +930,7 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 
 		// A period MaxBudget of 0 has no cost cap (#1030/#988): report it as not
 		// over budget, matching enforcement, instead of a NaN/Inf ratio.
-		capped := budgetPeriod.MaxBudget > 0
+		capped := limitSet(budgetPeriod.MaxBudget)
 		var budgetUsed, remaining float64
 		willExceed := false
 		if capped {
@@ -1040,7 +1040,7 @@ func (m *Manager) addPeriodVolume(status map[string]interface{}, p config.Budget
 func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interface{} {
 	var budgetUsed, remaining float64
 	alerting := false
-	if m.config.MaxMonthlyBudget > 0 {
+	if limitSet(m.config.MaxMonthlyBudget) {
 		budgetUsed = currentSpend / m.config.MaxMonthlyBudget
 		remaining = m.config.MaxMonthlyBudget - currentSpend
 		alerting = alertsPast(currentSpend, m.config.MaxMonthlyBudget, m.config.AlertThreshold) // #1609: 0 is no threshold alert
@@ -1054,7 +1054,7 @@ func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interfa
 		"budget_remaining":       remaining,
 		"alert_threshold":        m.config.AlertThreshold,
 		"currency":               m.config.Pricing.Currency,
-		"over_budget":            m.config.MaxMonthlyBudget > 0 && overLimit(currentSpend, m.config.MaxMonthlyBudget), // #3066
+		"over_budget":            limitSet(m.config.MaxMonthlyBudget) && overLimit(currentSpend, m.config.MaxMonthlyBudget), // #3066
 		"alert_triggered":        alerting,
 	}
 }
@@ -1101,6 +1101,12 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 	currentSpend := m.GetCurrentMonthSpend()
 	projectedSpend := currentSpend + additionalCost
 
+	// The #3078 review: what isn't a finite number, or a NaN budget, is
+	// refused, as overLimit judges it, with no overage, which it has none of.
+	if !finiteAmount(projectedSpend) || math.IsNaN(m.config.MaxMonthlyBudget) {
+		return errors.New(unjudgedText("monthly budget", "the operation's spend projected this month", "the budget",
+			projectedSpend, m.config.MaxMonthlyBudget, "USD"))
+	}
 	if overLimit(projectedSpend, m.config.MaxMonthlyBudget) { // #3066
 		over := projectedSpend - m.config.MaxMonthlyBudget
 		at := amountsAt(over, projectedSpend, m.config.MaxMonthlyBudget) // #3021
