@@ -34,7 +34,10 @@
 # Exit codes: 0 = ok, 1 = a finding or a function grew, 2 = usage or tool error.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# pwd -P: the physical path. Run from a directory reached through a symlink,
+# golangci-lint's --new-from-rev matches none of the changed lines, and so
+# reports nothing at all: the new-code check would pass everything.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$REPO_ROOT"
 
 BASELINE_FILE=".complexity-baseline"
@@ -77,7 +80,7 @@ fail=0
 
 # Step 1. A directive golangci-lint honours is //nolint with no space; this
 # also matches "// nolint", which is harmless to refuse.
-nolint="$(git grep -nE '//[[:space:]]*nolint([[:space:]]|$|:all([^[:alnum:]]|$)|:[^[:space:]]*(gocognit|nestif|funlen))' \
+nolint="$(git grep --untracked -nE '//[[:space:]]*nolint([[:space:]]|$|:all([^[:alnum:]]|$)|:[^[:space:]]*(gocognit|nestif|funlen))' \
   -- '*.go' ':(exclude)*_test.go' ':(exclude)**/testdata/**' || true)"
 if [ -n "$nolint" ]; then
   echo "FAIL: a //nolint that silences gocognit, nestif or funlen hides the function from the ratchet:" >&2
