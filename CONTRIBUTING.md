@@ -76,7 +76,52 @@ Our pre-commit hook automatically runs:
 - **Go module consistency** - Validates module integrity
 - **Security scanning** - Checks for vulnerabilities
 - **Linting** - `golangci-lint`, then `staticcheck` on its own (it ignores `//nolint` comments); zero violations required
+- **Complexity ratchet** - new code must meet the complexity thresholds, and no grandfathered function may grow (see below)
 - **Test execution** - Full test suite with coverage
+
+### Complexity ratchet
+
+`.golangci.yml` sets complexity thresholds for non-test code:
+
+| Linter | Threshold |
+|---|---|
+| `gocognit` | cognitive complexity 30 |
+| `nestif` | nested-`if` complexity 5 |
+| `funlen` | 100 lines or 60 statements |
+
+The functions that were already over them when they were added (#3114) are
+**grandfathered**. They are listed in `.complexity-baseline` with their numbers,
+and they may shrink but not grow. All other code must meet the thresholds.
+`scripts/ci/complexity-ratchet.sh` enforces this in the pre-commit hook and in
+CI's Lint job:
+
+1. **New and changed code.** golangci-lint runs the three linters and keeps the
+   findings on the lines your change touches. Locally, that is against the merge
+   base with `main` or `origin/main`, whichever is newer. In CI, it is against a
+   PR's base branch, or a push's previous tip.
+2. **No growth.** gocognit and funlen report a function at its `func` line, and an
+   edit inside an existing function doesn't touch that line. So the ratchet also
+   measures the whole tree. It fails if a baselined function's cognitive
+   complexity, line count or statement count rose, or if a function that isn't in
+   the baseline is over a threshold.
+3. **No `//nolint`** for these three linters, and no bare `//nolint`. Either would
+   hide a function from both checks.
+
+When you shrink a grandfathered function, lower the baseline: run
+`scripts/ci/complexity-ratchet.sh --update` and commit `.complexity-baseline`.
+`--update` only lowers numbers and drops the functions that are now within every
+threshold. It never raises a number or adds a function. If you rename or move a
+grandfathered function without shrinking it, edit its name in the baseline by
+hand in the same change, so review sees it.
+
+A bare `golangci-lint run` (and `make lint`) reports only what your branch
+changed since `origin/main`, so the grandfathered findings don't bury yours. The
+hook and CI also run errcheck, govet, ineffassign, staticcheck and unused over
+the whole tree.
+
+The thresholds tighten as the alpha reset (#3111) and the redesigns (#3109,
+#3112) split the big functions. The goal is no function over cognitive
+complexity 30.
 
 ## 🧪 Testing
 

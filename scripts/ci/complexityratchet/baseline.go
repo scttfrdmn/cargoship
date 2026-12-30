@@ -1,0 +1,203 @@
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// defaultHeader opens a baseline -init writes. -update keeps whatever header
+// the file has.
+var defaultHeader = []string{
+	"# CargoShip complexity ratchet baseline (#3114): scripts/ci/complexity-ratchet.sh.",
+	"# Format: <package dir> <func> <cognitive complexity> <lines> <statements>.",
+	"# Each is a function that was over a threshold in .golangci.yml when the ratchet",
+	"# began, and a number is its ceiling: \"-\" means within the threshold. A",
+	"# function may shrink but not grow, and no function may be added.",
+	"# Lower it with: scripts/ci/complexity-ratchet.sh --update (it never raises).",
+	"# A renamed or moved function: edit its name here by hand, in the same change.",
+}
+
+// readBaseline reads the baseline's header comment and its functions.
+func readBaseline(path string) ([]string, map[key]metrics, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read baseline: %w", err)
+	}
+	var header []string
+	base := map[key]metrics{}
+	for i, raw := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+		n := i + 1
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "#") || line == "" {
+			if len(base) == 0 {
+				header = append(header, raw)
+			}
+			continue
+		}
+		k, m, err := parseEntry(line)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s:%d: %w", path, n, err)
+		}
+		if _, dup := base[k]; dup {
+			return nil, nil, fmt.Errorf("%s:%d: %s %s is listed twice", path, n, k.pkg, k.fn)
+		}
+		base[k] = m
+	}
+	return header, base, nil
+}
+
+// parseEntry reads one baseline line.
+func parseEntry(line string) (key, metrics, error) {
+	fields := strings.Fields(line)
+	if len(fields) != 5 {
+		return key{}, metrics{}, fmt.Errorf("want <package dir> <func> <cognitive> <lines> <statements>, got %q", line)
+	}
+	var m metrics
+	for i, s := range fields[2:] {
+		if s == "-" {
+			continue
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil || n <= 0 {
+			return key{}, metrics{}, fmt.Errorf("%s of %s is %q, not a count or -", metricNames[i], fields[1], s)
+		}
+		m[i] = n
+	}
+	if m == (metrics{}) {
+		return key{}, metrics{}, fmt.Errorf("%s is within every threshold: it doesn't belong in the baseline", fields[1])
+	}
+	return key{pkg: fields[0], fn: fields[1]}, m, nil
+}
+
+// writeBaseline writes the header, or the default one, and the functions in
+// order.
+func writeBaseline(path string, header []string, base map[key]metrics) error {
+	if len(header) == 0 {
+		header = defaultHeader
+	}
+	var b strings.Builder
+	for _, h := range header {
+		b.WriteString(h + "\n")
+	}
+	for _, k := range sortedKeys(base) {
+		m := base[k]
+		fmt.Fprintf(&b, "%s %s %s %s %s\n", k.pkg, k.fn, count(m[cognitive]), count(m[lines]), count(m[statements]))
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		return fmt.Errorf("write baseline: %w", err)
+	}
+	return nil
+}
+
+// count writes a number of the baseline: "-" for zero.
+func count(n int) string {
+	if n == 0 {
+		return "-"
+	}
+	return strconv.Itoa(n)
+}
+
+// verdict is what a check found. Failures fail the run, and notes say what
+// -update would lower.
+type verdict struct {
+	fails, notes []string
+}
+
+// compare checks each function over a threshold against the baseline.
+func compare(cur map[key]*function, base map[key]metrics, t thresholds) verdict {
+	var v verdict
+	for _, k := range sortedKeys(cur) {
+		fn := cur[k]
+		now := fn.m.over(t)
+		was, known := base[k]
+		if !known {
+			v.fails = append(v.fails, fmt.Sprintf("%s %s (%s) is over the thresholds and isn't in the baseline: %s",
+				k.pkg, k.fn, fn.at, describe(now, t)))
+			continue
+		}
+		for i := range now {
+			switch {
+			case now[i] == 0 || now[i] == was[i]:
+			case was[i] == 0:
+				v.fails = append(v.fails, fmt.Sprintf("%s %s (%s): %s is %d, over its threshold %d, and it was within it",
+					k.pkg, k.fn, fn.at, metricNames[i], now[i], t[i]))
+			case now[i] > was[i]:
+				v.fails = append(v.fails, fmt.Sprintf("%s %s (%s): %s rose to %d from its baseline %d",
+					k.pkg, k.fn, fn.at, metricNames[i], now[i], was[i]))
+			}
+		}
+		if lowered := minMetrics(was, now); lowered != was {
+			v.notes = append(v.notes, fmt.Sprintf("%s %s went down (%s); --update lowers its baseline", k.pkg, k.fn, describe(lowered, t)))
+		}
+	}
+	for _, k := range sortedKeys(base) {
+		if cur[k] == nil {
+			v.notes = append(v.notes, fmt.Sprintf("%s %s is within every threshold now, or gone; --update drops it", k.pkg, k.fn))
+		}
+	}
+	return v
+}
+
+// lower is the baseline -update writes: each number lowered to today's, and
+// each function now within every threshold dropped. It never adds a function
+// or raises a number, so a function that grew stays at its old numbers and
+// still fails.
+func lower(cur map[key]*function, base map[key]metrics, t thresholds) map[key]metrics {
+	out := map[key]metrics{}
+	for k, was := range base {
+		fn := cur[k]
+		if fn == nil {
+			continue
+		}
+		if m := minMetrics(was, fn.m.over(t)); m != (metrics{}) {
+			out[k] = m
+		}
+	}
+	return out
+}
+
+// minMetrics is each number's lower of a and b.
+func minMetrics(a, b metrics) metrics {
+	var m metrics
+	for i := range m {
+		m[i] = min(a[i], b[i])
+	}
+	return m
+}
+
+// changed counts the functions -update lowered or dropped.
+func changed(was, now map[key]metrics) int {
+	n := 0
+	for k, m := range was {
+		if now[k] != m {
+			n++
+		}
+	}
+	return n
+}
+
+// describe lists the numbers that are over their thresholds.
+func describe(m metrics, t thresholds) string {
+	var parts []string
+	for i, n := range m {
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d (> %d)", metricNames[i], n, t[i]))
+		}
+	}
+	if len(parts) == 0 {
+		return "within every threshold"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// sortedKeys orders a map's keys by package, then function.
+func sortedKeys[V any](m map[key]V) []key {
+	return slices.SortedFunc(maps.Keys(m), func(a, b key) int {
+		return cmp.Or(cmp.Compare(a.pkg, b.pkg), cmp.Compare(a.fn, b.fn))
+	})
+}

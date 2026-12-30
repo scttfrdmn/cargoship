@@ -596,6 +596,11 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The complexity ratchet's new-code check diffs against a merge base
+          # (a PR's base branch, or a push's previous tip), which a shallow
+          # clone doesn't have. Full history also gives a PR run origin/main.
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -606,11 +611,35 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      # Every linter .golangci.yml enables except the complexity three, over
+      # the whole tree: --new-from-merge-base= overrides the config's new-code
+      # default for a bare run, so these gate all the code (#3114).
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.15.0
-          args: --timeout=10m
+          args: --timeout=10m --disable=gocognit,nestif,funlen --new-from-merge-base=
+
+      # The complexity ratchet (#3114), with the golangci-lint the step above
+      # put on PATH. A PR's new code is what it changes against its base
+      # branch. A push's is what it changed since the branch's previous tip;
+      # a new branch, whose previous tip is all zeros, falls back to HEAD~1.
+      - name: Check the complexity ratchet
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = pull_request ]; then
+            base="origin/$BASE_REF"
+          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            base="$BEFORE"
+          else
+            base="HEAD~1"
+          fi
+          echo "event $EVENT_NAME: new code is measured against $base"
+          bash scripts/ci/complexity-ratchet.sh --check --base "$base"
 
       # staticcheck on its own, as the pre-commit hook runs it (#1536, #1566).
       # golangci-lint above runs staticcheck's checks and `unused`, but it

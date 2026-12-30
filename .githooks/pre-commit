@@ -52,7 +52,7 @@ check_dependencies() {
     
     if ! command -v golangci-lint &> /dev/null; then
         log_error "golangci-lint is not installed. Please install it:"
-        log_error "  curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b \$(go env GOPATH)/bin v1.55.2"
+        log_error "  curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b \$(go env GOPATH)/bin v2.15.0"
         exit 1
     fi
     
@@ -89,8 +89,12 @@ run_security_scan() {
 # Run golangci-lint
 run_linting() {
     log_info "Running golangci-lint..."
-    
-    if ! golangci-lint run; then
+
+    # The whole tree, with every linter .golangci.yml enables except the three
+    # the complexity ratchet runs below. --new-from-merge-base= overrides the
+    # config's new-code default: these linters gate all the code, as they did
+    # before the config existed (#3114).
+    if ! golangci-lint run --disable=gocognit,nestif,funlen --new-from-merge-base=; then
         log_error "Linting failed. Please fix the issues above before committing."
         log_error "Development rules require zero linting violations."
         exit 1
@@ -101,6 +105,18 @@ run_linting() {
     export QUALITY_LINT_ISSUES=0
 
     log_success "Linting passed - zero violations"
+
+    # The complexity ratchet (#3114): gocognit, nestif and funlen on the code
+    # this branch changes since its merge base with main or origin/main,
+    # whichever is newer (a worktree's main can lag), and no function in
+    # .complexity-baseline may grow.
+    log_info "Running the complexity ratchet..."
+    if ! bash scripts/ci/complexity-ratchet.sh --check; then
+        log_error "The complexity ratchet failed (see above). New code must meet the thresholds"
+        log_error "in .golangci.yml, and a function in .complexity-baseline may not grow."
+        exit 1
+    fi
+    log_success "Complexity ratchet passed"
 }
 
 # Run staticcheck on its own (#1536). golangci-lint runs staticcheck's checks
