@@ -464,6 +464,10 @@ func (l leaves) safeguardValue(key, child string) (v any, text string) {
 		if b, err := decodeBool(n); err == nil {
 			return b, fmt.Sprint(b)
 		}
+		if b, ok := l.quotedBool(key, child); ok { // #3077 review round 6
+			form, _ := stringForm(n)
+			return b, fmt.Sprintf("%q, %s", n.Value, form)
+		}
 	}
 	t := strings.TrimSpace(n.Value)
 	if child == "upload_history_location" {
@@ -481,6 +485,41 @@ func (l leaves) safeguardValue(key, child string) (v any, text string) {
 		return t, `""`
 	}
 	return t, t
+}
+
+// quotedBool reports whether key, child's value, is a boolean safeguard
+// written as a string, quoted or so tagged, that decodeBool refuses and
+// spelledBool reads as b (#3077 review round 6): a stray is judged by that
+// spelling, since it sets nothing but the quotes, which its section's
+// reader would refuse.
+func (l leaves) quotedBool(key, child string) (b, ok bool) {
+	n := l.nodes[key]
+	if n == nil || n.Kind != yaml.ScalarNode || !slices.Contains(boolSafeguards, child) {
+		return false, false
+	}
+	if _, err := decodeBool(n); err == nil {
+		return false, false
+	}
+	v, err := spelledBool(strings.TrimSpace(n.Value))
+	return v, err == nil
+}
+
+// stringForm says how n, a scalar decodeBool refuses as a string, is written
+// (form: "quoted", "tagged !!str", "a block of text"), and how to write it as
+// a boolean instead (how: "unquoted", "untagged", "on one line"), for a
+// message about a boolean safeguard written so (#3077 review round 6).
+func stringForm(n *yaml.Node) (form, how string) {
+	var forms, hows []string
+	if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
+		forms, hows = append(forms, "quoted"), append(hows, "unquoted")
+	}
+	if n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+		forms, hows = append(forms, "a block of text"), append(hows, "on one line")
+	}
+	if n.Style&yaml.TaggedStyle != 0 || len(forms) == 0 {
+		forms, hows = append(forms, "tagged !!str"), append(hows, "untagged")
+	}
+	return strings.Join(forms, " and "), strings.Join(hows, " and ")
 }
 
 // setOnly is v, a decoded YAML value, with only what it sets, as the
@@ -574,6 +613,11 @@ func (l leaves) strayConflict(sc, where, home, child, fix string) string {
 		return fmt.Sprintf("%s (%s) differs from %s (%s), the one read: set %s as you mean it, and remove %s%s",
 			sc, where, hk, l.whereKey(hk), hk, sc, fix)
 	}
-	return fmt.Sprintf("%s (%s) is %s, but %s (%s), the one read, is %s: set %s as you mean it, and remove %s%s",
-		sc, where, st, hk, l.whereKey(hk), ht, hk, sc, fix)
+	how := ""
+	if _, quoted := l.quotedBool(sc, child); quoted {
+		_, how = stringForm(l.nodes[sc]) // round 6
+		how = " " + how
+	}
+	return fmt.Sprintf("%s (%s) is %s, but %s (%s), the one read, is %s: set %s%s as you mean it, and remove %s%s",
+		sc, where, st, hk, l.whereKey(hk), ht, hk, how, sc, fix)
 }

@@ -163,11 +163,13 @@ section it is for, or refused, by where it is written:
 - **Written in the section's own mapping**, it is warned of when another
   section has that mapping, merging or aliasing it, and knows the key, whichever
   section holds the anchor: `security: &s {require_encryption: true, region: us-east-1}`
-  with `aws: *s`. Under `cost_control`, `security` or `storage` it is refused otherwise,
-  as a misspelling, or as another section's key to move there
-  (`security: {<<: *c, region: eu-west-1}`), but for a safeguard key, which
-  the rule below decides. To quiet the warning, give each section a mapping of
-  its own keys.
+  with `aws: *s`. Under `cost_control`, `security` or `storage` otherwise, a
+  misspelling is refused, and a safeguard key is decided by the rule below. Of
+  the rest, a key of another section that sets nothing (null, empty or blank) is
+  only named on stderr; one that sets a value is refused, to move under the
+  section it is for (`storage: {region: eu-west-1}`, or
+  `security: {<<: *c, region: eu-west-1}`). To quiet the warning, give each
+  section a mapping of its own keys.
 - **Brought in only through `<<`, a `<<` list or an alias**, under
   `cost_control`, `security` or `storage`, it is refused when no section knows it: a
   misspelling, in any anchor. A safeguard key is decided by the rule below.
@@ -195,7 +197,13 @@ reads may come from any block: `security: {<<: [*x, *y]}` reads `x`'s. So
 `aws: {require_encryption: false}` beside `security: {require_encryption: true}`.
 The refusal names both values and the one read, or the section to set it
 under. `aws: {require_encryption: false}` with no `security` section, or
-`aws: {kms_key_id: " "}`, is only named. A misspelled key under
+`aws: {kms_key_id: " "}`, is only named. A quoted boolean (or one tagged
+`!!str`, or a block of text) is read by its spelling here, though its own
+section would refuse the quotes:
+`aws: {require_encryption: "false"}` or `aws: {sse_encryption: "true"}`, at the
+default, is named, with a note that the quotes would be refused there, and
+`aws: {require_encryption: "true"}` with no `security` section is refused, with
+the advice to write it unquoted under `security`. A misspelled key under
 `cost_control`, `security` or `storage` is refused whatever its value
 ([#3063](https://github.com/scttfrdmn/cargoship/issues/3063)).
 

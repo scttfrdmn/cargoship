@@ -616,16 +616,23 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 		// Otherwise it is warned of, as v0.56.0 ran it. Rounds 2 to 4 judged
 		// it by pieces: whether home set the key, or could reach the
 		// stray's block, or the stray was null.
-		refusal, homeSet := "", false
+		//
+		// Round 6: a boolean written quoted is judged by its spelling
+		// (quotedBool), and the advice says to write it unquoted.
+		refusal, homeSet, differs := "", false, false
+		quoted, setUnder := "", "set it under" // quoted: `"true", quoted, `
+		if _, ok := lv.quotedBool(sc, child); ok {
+			form, how := stringForm(lv.nodes[sc])
+			quoted, setUnder = fmt.Sprintf("%q, %s, ", lv.nodes[sc].Value, form), "write it "+how+" under"
+		}
 		if home != "" {
-			var differs bool
 			differs, homeSet = lv.strayDiffers(sc, home, child)
 			switch {
 			case differs && homeSet:
 				refusal = lv.strayConflict(sc, where, home, child, fix)
 			case differs:
-				refusal = fmt.Sprintf("%s (%s) is a key of %s, not %s, and %s doesn't set it, so it isn't in effect: "+
-					"set it under %s, or remove it%s", sc, where, home, section, home, home, fix)
+				refusal = fmt.Sprintf("%s (%s) is %sa key of %s, not %s, and %s doesn't set it, so it isn't in effect: "+
+					"%s %s, or remove it%s", sc, where, quoted, home, section, home, setUnder, home, fix)
 			}
 		}
 		switch {
@@ -639,6 +646,9 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 				typos = append(typos, sc) // whatever its value (#3063)
 			} else if guarded && home != "" && refusal != "" && homeSet {
 				misplaced[sc] = refusal
+			} else if guarded && home != "" && refusal != "" && quoted != "" {
+				misplaced[sc] = fmt.Sprintf("%s (%s) is %sa key of %s, not %s: %s %s, or remove it",
+					sc, where, quoted, home, section, setUnder, home)
 			} else if guarded && (home != "" && refusal != "" || home == "" && lv.isSet(sc)) {
 				misplaced[sc] = fmt.Sprintf("%s (%s) is a key of %s, not %s: %s, or remove it",
 					sc, where, joinAnd(knowers), section, moveUnder(knowers))
@@ -654,6 +664,12 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 		default:
 			note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s. Merge into %s only its own keys to quiet this",
 				sc, where, joinAnd(knowers), section))
+		}
+		// Round 6: at the value read, a quoted boolean is warned of, and
+		// said to be one its section would refuse.
+		if home != "" && quoted != "" && !differs {
+			note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, and %sis a string, which %s.%s would refuse: "+
+				"%s %s, or remove it", sc, where, home, quoted, home, child, setUnder, home))
 		}
 	}
 	for key := range leaves {
