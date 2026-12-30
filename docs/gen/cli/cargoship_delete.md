@@ -214,6 +214,22 @@ the dataset's syncs don't track deletes, since the dependents it leaves
 unrestorable keep none of the files. A version written before v0.52.0 records
 neither, so it only warns.
 
+A full version (sync --force, or a fleet cycle's after its cache expired)
+that records it replaced the upload counts, for restore --as-of, browse
+--as-of and dataset diff with a date, from no earlier than the upload
+(#2886). When its own time is earlier, as a writer whose clock was behind
+records it, delete stores its manifest again recording the time it counted
+from (not_before), after every check and before it deletes anything, as
+dataset prune does for a version it keeps (#3005, #3053); without it, such a
+version would count from its own time once the upload is gone, and a date
+before the upload would take it. The summary names each such version, in a
+dry run too. Delete refuses (exit 1, in a dry run too) when it can't store
+one: a manifest that is encrypted (--encrypt-manifest), one at a key a
+release before v0.44.0 wrote, or one another command stored again since it
+was read. A write S3 refuses stops the delete before anything is deleted.
+Object Lock doesn't stop it, as it doesn't stop dataset prune. A release
+before v0.57.0 doesn't store it.
+
 An upload under a fleet writer's prefix, [BASE/]writers/&lt;id&gt;/, may be the
 version that writer builds on. When the writer's heartbeat there checked in
 within the last 2h (fleet monitor's default threshold), or within twice its
