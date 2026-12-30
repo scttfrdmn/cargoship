@@ -373,13 +373,6 @@ type AccrualResumed struct {
 	// entry stores StoredBytes from Start. A build that doesn't read it
 	// books StoredBytes from Start, which errs high.
 	Earlier *AccrualEarlier `json:"earlier,omitempty"`
-	// Listed is, on a continuation (HandReattribute), that the entry it
-	// continues was opened by a reconcile's listing at At and stored its
-	// whole size from its Start (accruesWholeFromStart, #3088 review, round
-	// 3): so does the continuation, a re-attribute of it may go back to its
-	// Start, and it isn't closed before At otherwise. It makes the document
-	// format 3, so no release that would drop it rewrites it.
-	Listed bool `json:"listed,omitempty"`
 }
 
 // AccrualEarlier is what a resumed upload's interrupted runs alone had
@@ -833,8 +826,6 @@ func (e *AccrualEntry) validateResumed() error {
 		return nil
 	case e.Origin != AccrualFromRecord && e.Origin != AccrualByHand && e.Origin != AccrualReconciled:
 		return fmt.Errorf("it records what a resume's interrupted runs stored, but a %s entry records no resume", e.Origin)
-	case r.Listed && (e.Origin != AccrualByHand || e.Hand.Op != HandReattribute):
-		return fmt.Errorf("it records that a reconcile's listing opened the entry it continues, but a %s entry continues none", e.Origin)
 	case !r.At.After(e.Start):
 		return fmt.Errorf("its resume's record at %s isn't after its start (%s)", r.At.UTC().Format(time.RFC3339Nano), e.Start.UTC().Format(time.RFC3339Nano))
 	case r.StoredBytes < 0 || r.Objects < 0:
@@ -865,35 +856,6 @@ func (e *AccrualEntry) validateResumed() error {
 // (HandAttribute, #3065), which it opens by hand.
 func (e *AccrualEntry) openedByAListing() bool {
 	return e.Origin == AccrualReconciled || e.Origin == AccrualByHand && e.Hand.Op == HandAttribute
-}
-
-// accruesWholeFromStart reports whether e stores its whole size from its
-// Start, though it was recorded later (Resumed, recordedAt), at a snapshot
-// whose listing saw its data stored: an entry a reconcile opened at its
-// snapshot and dated before it (openedByAListing; #3011 review, round 2,
-// #3065), or a continuation of one (Resumed.Listed), whose Resumed is its
-// own size and objects, with no Earlier. A re-attribute of it may go back
-// to its Start, and its re-attribute's close takes effect when it is dated;
-// any other close takes effect no earlier than its record (timeline), and
-// a deletion dated before its record leaves it (openedSince). The handling
-// by hand, the timeline and the continuation's marker all read this one
-// predicate (#3088 review, round 3).
-func (e *AccrualEntry) accruesWholeFromStart() bool {
-	r := e.Resumed
-	switch {
-	case r == nil || r.Earlier != nil || !r.At.After(e.Start):
-		return false
-	case !e.openedByAListing() && !e.continuesAListing():
-		return false
-	}
-	return r.StoredBytes == e.PricedBytes() && r.Objects == e.Objects
-}
-
-// continuesAListing reports whether e is a re-attribute's continuation of
-// an entry a reconcile's listing opened (Resumed.Listed, #3088 review,
-// round 3).
-func (e *AccrualEntry) continuesAListing() bool {
-	return e.Resumed != nil && e.Resumed.Listed && e.Origin == AccrualByHand && e.Hand.Op == HandReattribute
 }
 
 // standsForARecord reports whether e is the entry of one legacy record (its
@@ -954,13 +916,9 @@ type accrualCharge struct {
 // was stored then from Start until its record, and its own size from then
 // (#2199, #3011): what a resume's interrupted runs alone stored until its
 // own run began storing (Earlier), and then Resumed's size. A close dated
-// before the record takes effect there. An entry that stores its whole
-// size from Start (accruesWholeFromStart) isn't split there, and a
-// re-attribute's close of it dated before the record takes effect when it
-// is dated, so the continuation books the data from then (#3088 review,
-// round 2); any other close of it takes effect no earlier than the record,
-// as the listing then saw the data stored (round 3). Where each close takes
-// effect from is takesEffectFrom, which settle reads too (round 4).
+// before the record takes effect there, a re-attribute's too (#3088
+// review, round 5): storage before the record stays with the project it was
+// recorded under. Settle reads where each close takes effect (replay).
 //
 // Known, and accepted because it errs high: a late prune dated before a
 // settled prune applies before it, by their At, though its charge is booked
@@ -975,16 +933,14 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 
 // replay is timeline. Where took isn't nil, it is given each of e's closes,
 // in the order they apply (orderedCloses), with where it takes effect: a
-// close the timeline doesn't apply, one after the close that closes the
-// entry, or one that lists nothing, where it would. settle marks a close
-// settled by it (#3088 review, round 4).
+// close the timeline doesn't apply, one that lists nothing or one after the
+// close that closes the entry, where it would. settle reads it (#3088
+// review, round 4).
 func (e *AccrualEntry) replay(took func(c AccrualClose, at time.Time)) ([]accrualSpan, []accrualCharge) {
 	var spans []accrualSpan
 	var charges []accrualCharge
 	cur := accrualSpan{from: e.Start.UTC(), bytes: e.PricedBytes(), objects: e.Objects}
-	r := e.Resumed
-	wholeFromStart := e.accruesWholeFromStart()
-	if r != nil && r.At.After(e.Start) && !wholeFromStart {
+	if r := e.Resumed; r != nil && r.At.After(e.Start) {
 		// #2199: what the interrupted runs stored, until the resume's
 		// record, and the whole upload from it. A close dated before the
 		// record takes effect there (cur.from). #3011: what the recording
@@ -1005,7 +961,7 @@ func (e *AccrualEntry) replay(took func(c AccrualClose, at time.Time)) ([]accrua
 	minEnd := e.minimumEnd()
 	closes := e.orderedCloses()
 	for i, c := range closes {
-		at := latest(e.takesEffectFrom(c, lo), cur.from)
+		at := latest(c.At.UTC(), lo, cur.from)
 		if took != nil {
 			took(c, at)
 		}
@@ -1026,7 +982,7 @@ func (e *AccrualEntry) replay(took func(c AccrualClose, at time.Time)) ([]accrua
 		if leftBytes <= 0 && leftObjects <= 0 {
 			for _, d := range closes[i+1:] {
 				if took != nil {
-					took(d, latest(e.takesEffectFrom(d, lo), at))
+					took(d, latest(d.At.UTC(), lo, at))
 				}
 			}
 			return spans, charges // fully closed at at
@@ -1034,25 +990,6 @@ func (e *AccrualEntry) replay(took func(c AccrualClose, at time.Time)) ([]accrua
 		cur = accrualSpan{from: at, bytes: leftBytes, objects: leftObjects, listed: cur.listed || c.listedRemainder()}
 	}
 	return e.atRates(spans, cur), charges
-}
-
-// takesEffectFrom is the earliest c takes effect in e, whose accrual is
-// settled until lo: c's At, no earlier than lo, and no earlier than e's
-// record (recordedAt), which the listing or the run that made it saw stored
-// (#2199, #3065). A re-attribute's close of an entry that stores its whole
-// size from its Start (accruesWholeFromStart) is the exception: it takes
-// effect when it is dated, as early as that Start (#3088 review, rounds 2
-// and 3). The timeline applies a close no earlier than this, nor than where
-// the close before it took effect; orderedCloses places an unsettled whole
-// close by it; and settle marks a close settled only where the timeline
-// applies it before the boundary (round 4). This is the one rule all three
-// read.
-func (e *AccrualEntry) takesEffectFrom(c AccrualClose, lo time.Time) time.Time {
-	at := latest(c.At.UTC(), lo.UTC())
-	if c.transfers() && e.accruesWholeFromStart() {
-		return at
-	}
-	return latest(at, e.recordedAt().UTC())
 }
 
 // listedRemainder reports whether what c leaves open is what a listing
@@ -1119,10 +1056,7 @@ func (e *AccrualEntry) rateAt(t time.Time) *AccrualRate {
 
 // orderedCloses is e's closes in the order they apply, each id once (Validate
 // refuses an id twice): by their At, except that an unsettled whole close is
-// placed where it takes effect from (takesEffectFrom: no earlier than
-// accrueFrom, nor than the record, but for a re-attribute's of an entry that
-// stores its whole size from its Start), so that settling the accrual
-// before it, which leaves it unsettled, doesn't move it; at one instant,
+// placed where it takes effect, latest(At, accrueFrom); at one instant,
 // partial closes before whole ones, and a duplicate's (Duplicate) before
 // the rest; then by ID.
 //
@@ -1140,7 +1074,7 @@ func (e *AccrualEntry) orderedCloses() []AccrualClose {
 	lo := e.accrueFrom().UTC()
 	order := func(c AccrualClose) time.Time {
 		if c.Whole && !c.Settled {
-			return e.takesEffectFrom(c, lo)
+			return latest(c.At.UTC(), lo)
 		}
 		return c.At.UTC()
 	}
@@ -1269,7 +1203,7 @@ func fraction(part, whole int64) float64 {
 // earlier release reads.
 func (e *AccrualEntry) format() int {
 	switch {
-	case e.Resumed != nil && (e.openedByAListing() || e.Resumed.Listed):
+	case e.Resumed != nil && e.openedByAListing():
 		return 3
 	case e.Resumed != nil:
 		return 2
@@ -1904,17 +1838,17 @@ func SettlementBoundary(now time.Time) time.Time {
 
 // Settle returns l with the accrual before boundary (a UTC midnight; a time
 // within a day is taken to that day's start) folded into each project's
-// digest, day by day. An entry's AccrueFrom moves up to the boundary. An
-// entry is dropped, and its id kept in the digest's Dropped, only when it is
+// digest, day by day. An entry's AccrueFrom moves up to the boundary, or to
+// less (settledTo) where a close dated before the boundary takes effect at or
+// after it. An entry is dropped, and its id kept in the digest's Dropped, only when it is
 // fully closed before the boundary, so all its accrual, its early deletion
 // with it, is in the digest. An open entry is never dropped. No window
 // bounded by UTC midnights changes its total.
 //
-// Each close folded, one the timeline applies before the boundary, is
-// marked Settled, so the entry doesn't book its early deletion again, with
-// where the entry's accrual was settled from then (SettledFrom). A close
-// dated before the boundary that takes effect at or after it, as a deletion
-// dated before an entry's record does, is left for a later settlement.
+// Each close folded, one that takes effect before the entry's accrual is
+// settled to, is marked Settled, so the entry doesn't book its early
+// deletion again, with where the entry's accrual was settled from then
+// (SettledFrom).
 //
 // Settle is a pure function of l and boundary: it doesn't change l, and
 // settling again at the same boundary changes nothing. It refuses a ledger
@@ -1944,7 +1878,10 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 		e.Rate.Discounts = slices.Clone(e.Rate.Discounts)
 		e.Repricings = cloneRepricings(e.Repricings)
 		lo := e.accrueFrom()
-		if !lo.Before(boundary) {
+		took := make(map[string]time.Time, len(e.Closes))
+		e.replay(func(c AccrualClose, at time.Time) { took[c.ID] = at })
+		to := e.settledTo(took, boundary)
+		if !lo.Before(to) {
 			out.Entries = append(out.Entries, e)
 			continue
 		}
@@ -1952,7 +1889,7 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 		if d.Days == nil {
 			d.Days = map[string]AccrualCost{}
 		}
-		for day := time.Date(lo.Year(), lo.Month(), lo.Day(), 0, 0, 0, 0, time.UTC); day.Before(boundary); day = day.AddDate(0, 0, 1) {
+		for day := utcDay(lo); day.Before(to); day = day.AddDate(0, 0, 1) {
 			c := e.Cost(day, day.AddDate(0, 0, 1))
 			if c != (AccrualCost{}) {
 				k := day.Format(time.DateOnly)
@@ -1962,7 +1899,7 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 		if boundary.After(d.SettledThrough) {
 			d.SettledThrough = boundary
 		}
-		if end, closed := e.ClosedAt(); closed && end.Before(boundary) {
+		if end, closed := e.ClosedAt(); closed && end.Before(to) {
 			// One whose record has left the legacy ledger, which adoption has
 			// counted, isn't kept: no adoption can find the record again.
 			if i, found := d.droppedAt(e.ID); !found && e.Left == "" {
@@ -1974,21 +1911,12 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 				d.Recorded = append(d.Recorded, AccrualRecorded{UploadID: e.UploadID, Location: e.Location})
 			}
 		} else {
-			// #3088 review, round 4: a close is folded where the timeline
-			// applies it, not where it is dated. A whole deletion dated
-			// before the record of an entry opened at a later snapshot takes
-			// effect at the record, and books its early deletion there: by
-			// its date, a boundary between the two would mark it settled, and
-			// its charge, which the days folded don't hold, would be booked
-			// in no window.
-			took := make(map[string]time.Time, len(e.Closes))
-			e.replay(func(c AccrualClose, at time.Time) { took[c.ID] = at })
 			for j := range e.Closes {
-				if c := &e.Closes[j]; !c.Settled && tookEffectBefore(took, c.ID, boundary) {
-					c.Settled, c.SettledFrom = true, lo.UTC() // takes effect before the boundary (timeline)
+				if c := &e.Closes[j]; !c.Settled && tookEffectBefore(took, c.ID, to) {
+					c.Settled, c.SettledFrom = true, lo.UTC() // takes effect before what is folded (timeline)
 				}
 			}
-			e.AccrueFrom = boundary
+			e.AccrueFrom = to
 			out.Entries = append(out.Entries, e)
 		}
 		out.Digests[e.Project] = d
@@ -2015,12 +1943,39 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	return out
 }
 
-// tookEffectBefore reports whether the close of id takes effect before
-// boundary, by took, where replay put each close's: one it doesn't name
-// (none) isn't.
-func tookEffectBefore(took map[string]time.Time, id string, boundary time.Time) bool {
+// settledTo is how far settle folds e's accrual at boundary (#3088 review,
+// rounds 4 and 5): the boundary, but no further than the start of the day of
+// a close dated before it that takes effect at or after it (took, where
+// replay put each close's). Such a close is a deletion dated before an
+// entry's record, which takes effect at the record and books its early
+// deletion there. Marked settled, it would book that charge in no window;
+// left unsettled but dated before the entry's settled accrual, it would be
+// placed by that accrual (orderedCloses), not its date, and could change
+// places with another close at the next settlement. So no close left
+// unsettled is dated before what is folded, every close dated before it
+// takes effect before it, and the order of e's closes is the same after as
+// before. Repeated, as a day earlier may hold another such close.
+func (e *AccrualEntry) settledTo(took map[string]time.Time, boundary time.Time) time.Time {
+	to := boundary
+	for {
+		next := to
+		for _, c := range e.Closes {
+			if !c.Settled && c.At.Before(to) && !tookEffectBefore(took, c.ID, to) {
+				next = earliest(next, utcDay(c.At))
+			}
+		}
+		if !next.Before(to) {
+			return to
+		}
+		to = next
+	}
+}
+
+// tookEffectBefore reports whether the close of id takes effect before t, by
+// took, where replay put each close's: one it doesn't name (none) doesn't.
+func tookEffectBefore(took map[string]time.Time, id string, t time.Time) bool {
 	at, ok := took[id]
-	return ok && at.Before(boundary)
+	return ok && at.Before(t)
 }
 
 // keepRecorded sorts each digest's Recorded of l, each once, and keeps of it

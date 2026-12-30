@@ -126,11 +126,7 @@ unless --apply is given.
 
 --at is no earlier than when the entry was recorded, the last close a
 listing made of it, or the accrual its project's digest has settled, and no
-later than now. An entry budget reconcile opened at its snapshot and dated
-before it (an adoption, a move or an --attribute entry) was recorded at the
-snapshot, whose listing saw its data stored: where its data is another
-project's, budget entry reattribute moves it from as early as its start.
---note says why, and is recorded with the close.`,
+later than now. --note says why, and is recorded with the close.`,
 		Example: `  cargoship budget entry close project1 --upload 1a2b3c --location s3://my-bucket/backups \
     --class STANDARD --at 2026-11-30 --note "deleted with the bucket's console" --apply`,
 		Args: cobra.ExactArgs(1),
@@ -152,12 +148,10 @@ projects count what the entry counted alone. A delete within the minimum
 books the rest of it in the project whose data it is then. It is a dry run
 unless --apply is given.
 
---at is bounded as budget entry close's is, but for an entry budget
-reconcile opened at its snapshot and dated before it (an adoption, a move
-or an --attribute entry), whose listing saw all it stores, or for the
-continuation a re-attribute of one opened, it may be as early as the
-entry's start: that moves whose its data was, which the listing doesn't
-contradict. --to may name a project with no budget set. It is two saves, the continuation first, on either store, since
+--at is bounded as budget entry close's is: storage from before the entry
+was recorded stays with the project it was recorded under, as it does for an
+entry budget reconcile opened at its snapshot and dated before it. --to may
+name a project with no budget set. It is two saves, the continuation first, on either store, since
 on an S3 store the two projects' entries may be in different objects: if
 the second fails, both count the data from --at, which errs high, and every
 other change of the entry is refused until the same command, run again,

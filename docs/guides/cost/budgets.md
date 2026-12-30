@@ -1366,21 +1366,13 @@ TIME. Each starts then, and is opened at the snapshot. Before, each was
 taken for opened at its start: a reconcile within its `--min-age` of the
 run that opened it judged it, and could close it as gone from a listing
 that missed it, and a deletion record dated before that run closed data
-the run listed as stored, both erring low. A `budget entry close` of
-such an entry, or of an adoption dated from `LastModified`, is refused an
-`--at` before that snapshot, as one of any entry is refused an `--at`
-before it was recorded: the listing saw its data stored then. A `budget
-entry reattribute` of it may be dated as early as its start, so storage
-booked to the wrong project from then moves to the project whose data it
-is ([changing an entry by hand](#changing-an-accrual-entry-by-hand)). The
-continuation that opens is such an entry too: it may be re-attributed
-again from that start, back or on, and each day of storage is booked
-once. Only a re-attribute takes effect before the snapshot: a deletion
-record of such an entry's whole data, dated before it, closes it at the
-snapshot, as a deletion record dated before any entry was recorded closes
-it then. An entry whose listing saw only part of what it stores, since it
-can't be said to have stored the rest from its start, keeps every entry's
-bound: nothing closes or moves it before it was recorded.
+the run listed as stored, both erring low. A `budget entry close` or
+`reattribute` of such an entry is refused an `--at` before that snapshot,
+as one of any entry is refused an `--at` before it was recorded. So its
+storage before the snapshot stays with the project the reconcile booked it
+to, as any entry's before its record stays with the project it was
+recorded under: a `reattribute` from the snapshot on moves the rest, and
+the two projects count the data once.
 
 Before v0.57.0, every release from v0.52.0 on booked an upload from its
 record, so each window that held part of a run booked less than S3 billed,
@@ -1424,8 +1416,7 @@ opened at its snapshot and dated before it
 ([above](#when-an-upload-s-entry-starts)): an adoption `--adopt` dated
 from its data's `LastModified` or from its first sighting, a move dated
 from its copy's `LastModified` or by `--moved-at`, or an entry
-`--attribute` opened from TIME, or the continuation `budget entry
-reattribute` opens of one
+`--attribute` opened from TIME
 ([#3065](https://github.com/scttfrdmn/cargoship/issues/3065)). Releases
 before v0.57.0 read such an entry as opened at its start: they would take
 it for older than it is, and close it from a listing or a deletion record
@@ -3614,10 +3605,9 @@ It exits 2, changing nothing, when:
 - no entry of the project matches, or the one that matches isn't open, or
   more than one does and `--entry` isn't given (the message lists them);
 - `--at` is missing or malformed, after now (the budget store's time), or
-  before the entry was recorded (for one `budget reconcile` opened at its
-  snapshot and dated before it, the snapshot, whose listing saw its data
-  stored; a `reattribute` of it may be as early as its start, and the
-  refusal of a `close` says so), before a continuation took its data over,
+  before the entry was recorded (for one `budget reconcile` opened, the
+  snapshot that opened it; its storage before then stays with the project
+  it was recorded under), before a continuation took its data over,
   before where the ledger has settled its accrual into the project's digest,
   or before a close a reconcile listing made of it (the command that
   finishes a re-attribute or a close under way is exempt from these last
