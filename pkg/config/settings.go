@@ -125,7 +125,10 @@ type FileSettings struct {
 	// security that sets region), but for a key the other safeguard section
 	// reads, or storage's KMS key or sse_encryption under security, that the
 	// section it is for doesn't set to a value: that one is refused (review
-	// round 6). Each is in Unread or CostControl too.
+	// round 6), under any section (#3072). #3063: and an old-docs budget key
+	// cost_control gets only through a merge or an alias that another section
+	// knows too (enabled), which the writers don't refuse as a budget. Each is
+	// in Unread or CostControl too.
 	MergedIn map[string]string
 
 	// OldDefaultStorageClasses is set when the file's
@@ -550,6 +553,20 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 	// section's otherwise, a budget or a policy the other knows but doesn't
 	// read among them (review round 6). A defaults block merged into
 	// security that also sets region is warned of, as v0.56.0 ran it.
+	//
+	// #3072: a safeguard key brought into any other section is refused the
+	// same way when its own section doesn't set it, and one written in place
+	// in aws or another section that isn't a safeguard section is too; with
+	// its own section setting it, it is warned of, as before.
+	//
+	// #3063: storage is a safeguard section too (safeguardSections), so a key
+	// it doesn't know is refused there as under cost_control and security.
+	//
+	// #3063: an old-docs budget key (legacyCostControlKeys) that cost_control
+	// gets only through a merge or an alias, from a block whose key another
+	// section knows too (enabled, magika's and metrics'), is that block's: it
+	// is warned of as ignored here, and the writers don't refuse it as a
+	// budget.
 	known := sectionKeys()
 	sections := slices.Sorted(maps.Keys(known))
 	shared := sharedMappings(lv, sections)
@@ -563,10 +580,6 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 		}
 		checked[sc] = true
 		section, child, _ := strings.Cut(sc, ".")
-		if slices.Contains(known[section], child) {
-			continue
-		}
-		guarded := slices.ContainsFunc(safeguardSections, func(g safeguardSection) bool { return g.name == section })
 		knowers := knownElsewhere(known, sections, section, child)
 		where := lv.whereKey(sc)
 		note := func(text string) {
@@ -575,28 +588,96 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			}
 			s.MergedIn[sc] = text
 		}
+		inPlace := lv.via[section] == 0 && shared.writesOwn(section, child)
+		if slices.Contains(known[section], child) {
+			// #3077 review round 2: only from a block a section that knows
+			// the key takes it from too; one only cost_control takes is the
+			// old docs' key, there in an anchor.
+			if sharers := shared.sharers(section, lv.keys[sc], knowers); section == costControlSection &&
+				slices.Contains(legacyCostControlKeys, child) && !inPlace && len(sharers) > 0 {
+				takes := "takes"
+				if len(sharers) > 1 {
+					takes = "take"
+				}
+				note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, which %s it from the same block, "+
+					"and no release read %s's. Merge into %s only its own keys to quiet this",
+					sc, where, joinAnd(sharers), takes, section, section))
+			}
+			continue
+		}
+		if sc == oldStorageClassKey { // #3077 review round 2
+			if msg := lv.storageClassRename(sc, where); msg != "" {
+				misplaced[sc] = msg
+			}
+			continue
+		}
+		guarded := slices.ContainsFunc(safeguardSections, func(g safeguardSection) bool { return g.name == section })
+		home := safeguardHome(child, knowers)
+		fix := " from the anchor"
+		if inPlace {
+			fix = ""
+		}
+		// #3077 review round 5, one rule for a safeguard key in another
+		// section, wherever it is written: it is refused only when the value
+		// it would set, read as home's reader reads it, differs from the one
+		// home reads, its own when set, else the default (strayDiffers).
+		// Otherwise it is warned of, as v0.56.0 ran it. Rounds 2 to 4 judged
+		// it by pieces: whether home set the key, or could reach the
+		// stray's block, or the stray was null.
+		//
+		// Round 6: a boolean written quoted is judged by its spelling
+		// (quotedBool), and the advice says to write it unquoted.
+		refusal, homeSet, differs := "", false, false
+		quoted, setUnder := "", "set it under" // quoted: `"true", quoted, `
+		if _, ok := lv.quotedBool(sc, child); ok {
+			form, how := stringForm(lv.nodes[sc])
+			quoted, setUnder = fmt.Sprintf("%q, %s, ", lv.nodes[sc].Value, form), "write it "+how+" under"
+		}
+		if home != "" {
+			differs, homeSet = lv.strayDiffers(sc, home, child)
+			switch {
+			case differs && homeSet:
+				refusal = lv.strayConflict(sc, where, home, child, fix)
+			case differs:
+				refusal = fmt.Sprintf("%s (%s) is %sa key of %s, not %s, and %s doesn't set it, so it isn't in effect: "+
+					"%s %s, or remove it%s", sc, where, quoted, home, section, home, setUnder, home, fix)
+			}
+		}
 		switch {
-		case lv.via[section] == 0 && shared.writesOwn(section, child):
-			if owner := shared.owner(section, child, known); owner != "" {
+		case inPlace:
+			if owner := shared.owner(section, child, known); owner != "" && refusal != "" {
+				misplaced[sc] = refusal
+			} else if owner != "" {
 				note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, which shares %s's mapping. "+
 					"Give each section a mapping of its own keys to quiet this", sc, where, owner, section))
 			} else if guarded && len(knowers) == 0 {
-				typos = append(typos, sc)
-			} else if guarded {
+				typos = append(typos, sc) // whatever its value (#3063)
+			} else if guarded && home != "" && refusal != "" && homeSet {
+				misplaced[sc] = refusal
+			} else if guarded && home != "" && refusal != "" && quoted != "" {
+				misplaced[sc] = fmt.Sprintf("%s (%s) is %sa key of %s, not %s: %s %s, or remove it",
+					sc, where, quoted, home, section, setUnder, home)
+			} else if guarded && (home != "" && refusal != "" || home == "" && lv.isSet(sc)) {
 				misplaced[sc] = fmt.Sprintf("%s (%s) is a key of %s, not %s: %s, or remove it",
 					sc, where, joinAnd(knowers), section, moveUnder(knowers))
+			} else if !guarded && refusal != "" {
+				misplaced[sc] = refusal
 			}
 		case len(knowers) == 0:
 			if guarded {
 				typos = append(typos, sc)
 			}
-		case guarded && safeguardHome(section, child, knowers) != "" && !lv.isSet(safeguardHome(section, child, knowers)+"."+child):
-			home := safeguardHome(section, child, knowers)
-			misplaced[sc] = fmt.Sprintf("%s (%s) is a key of %s, not %s, and %s doesn't set it, so it isn't in effect: "+
-				"set it under %s, or remove it from the anchor", sc, where, home, section, home, home)
+		case refusal != "":
+			misplaced[sc] = refusal
 		default:
 			note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s. Merge into %s only its own keys to quiet this",
 				sc, where, joinAnd(knowers), section))
+		}
+		// Round 6: at the value read, a quoted boolean is warned of, and
+		// said to be one its section would refuse.
+		if home != "" && quoted != "" && !differs {
+			note(fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, and %sis a string, which %s.%s would refuse: "+
+				"%s %s, or remove it", sc, where, home, quoted, home, child, setUnder, home))
 		}
 	}
 	for key := range leaves {

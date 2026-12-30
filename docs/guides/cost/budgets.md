@@ -214,8 +214,11 @@ With no budget set, nothing is enforced. CargoShip has no built-in default
 cap, so no upload is refused until you set one. The `cost_control` settings in
 `~/.cargoship.yaml` don't set budgets; use `cargoship budget set`. A config
 file that tries to (`cost_control.project_budgets`, `global_budget`,
-`budget_periods`, `max_monthly_budget` or `alert_threshold`) is refused by every
-budget-checked command, with exit `2`, since that budget would never be enforced.
+`budget_periods`, `max_monthly_budget` or `alert_threshold`, or the global
+budget older docs showed: `enabled`, `max_budget`, `max_volume_gb`,
+`volume_alert_threshold`, `period_type`, `period_start`, `period_end`,
+`grant_name` or `enable_rollover`) is refused by every budget-checked command,
+with exit `2`, since that budget would never be enforced.
 Move each one to the budget store with `budget set`, then remove it from the
 file. See [Config files](/guides/config/files#what-the-file-sets).
 

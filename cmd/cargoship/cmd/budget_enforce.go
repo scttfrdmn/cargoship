@@ -51,13 +51,24 @@ func loadBudgetGate(ctx context.Context, warn io.Writer, action string) (*cost.M
 
 // fileBudgetSections are the cost_control sections that set a budget or its
 // alert in the config file. No command reads them: budgets live in the budget
-// store.
+// store. #3063: the global budget the old docs had users write is among them
+// (docs/guides/config/files.md through v0.45.0, docs/BUDGET.md from v0.7.3
+// to v0.13.2); no release read it.
 var fileBudgetSections = []string{
 	"cost_control.project_budgets",
 	"cost_control.global_budget",
 	"cost_control.budget_periods",
 	"cost_control.max_monthly_budget",
 	"cost_control.alert_threshold",
+	"cost_control.enabled",
+	"cost_control.max_budget",
+	"cost_control.max_volume_gb",
+	"cost_control.volume_alert_threshold",
+	"cost_control.period_type",
+	"cost_control.period_start",
+	"cost_control.period_end",
+	"cost_control.grant_name",
+	"cost_control.enable_rollover",
 }
 
 // refuseFileBudgets refuses a budget-checked command, action, whose config
@@ -82,9 +93,13 @@ func refuseFileBudgets(s *config.FileSettings, action string) error {
 const writerCommands = "upload, sync, create upload, resume, migrate and ghostship run"
 
 // fileBudgetKeys are the keys of s that set a budget (#1694): those under
-// fileBudgetSections.
+// fileBudgetSections. #3063: but for one merged in that is another section's
+// (s.MergedIn), an enabled from a defaults block magika or metrics shares,
+// which is warned of as ignored in cost_control.
 func fileBudgetKeys(s *config.FileSettings) []string {
-	return keysUnder(s.CostControl, fileBudgetSections)
+	return slices.DeleteFunc(keysUnder(s.CostControl, fileBudgetSections), func(k string) bool {
+		return mergedInNote(s, k) != ""
+	})
 }
 
 // filePolicySections are the security keys that read as policy but that

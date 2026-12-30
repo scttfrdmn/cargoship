@@ -90,27 +90,50 @@ that isn't valid (an `upload.max_concurrency` of `0`, a `logging.level` of
 before v0.55.0 `config --validate` failed on it, exit `1`, while the commands ran. The rest of `cost_control` isn't read: budgets live in the
 budget store (`cargoship budget set`). A file that sets a budget there
 (`cost_control.project_budgets`, `global_budget`, `budget_periods`,
-`max_monthly_budget` or `alert_threshold`) is refused by every budget-checked
-command with exit `2`, unless `--ignore-budget` is passed, since that budget
-would never be enforced. The old discount keys under
+`max_monthly_budget` or `alert_threshold`, or the global budget older releases'
+docs showed: `enabled`, `max_budget`, `max_volume_gb`, `volume_alert_threshold`,
+`period_type`, `period_start`, `period_end`, `grant_name` or `enable_rollover`)
+is refused by every budget-checked command with exit `2`, unless
+`--ignore-budget` is passed, since that budget would never be enforced. Before
+v0.57.0 the older docs' keys were only named on stderr
+([#3063](https://github.com/scttfrdmn/cargoship/issues/3063)). An `enabled` that
+`cost_control` gets only through `<<` or an alias, from a block that `magika` or
+`metrics` takes too, is that block's: it is named on stderr as ignored there,
+and not refused. One from a block only `cost_control` takes
+(`budget: &b {enabled: false}` with `cost_control: {<<: *b}`) is the old docs'
+key, and refused as above. The old discount keys under
 `cost_control.pricing` (`global_discount`, `service_discounts`, `custom_pricing`,
 `reserved_instance_discounts`, `savings_plans_discounts`, `enterprise_discount`)
 were never read either, and each run names them with what replaces them.
 
-Any other key directly under `cost_control` or `security` stops every command
-with exit `2`, naming the key and its line, as a file that can't be parsed does;
-`config --validate` reports it with exit `2` too. These two sections turn on
-safeguards, so a misspelled `require_encryption` would leave the writers running
-without a KMS key, and a misspelled `budget_store_location` or
+Any other key directly under `cost_control`, `security` or `storage` stops every
+command with exit `2`, naming the key and its line, as a file that can't be
+parsed does; `config --validate` reports it with exit `2` too. These three
+sections turn on safeguards. A misspelled `require_encryption` would leave the
+writers running without a KMS key. A misspelled `budget_store_location` or
 `require_live_pricing` would leave the budget gate enforcing from another store,
-or on CargoShip's built-in prices. Before v0.57.0 such a key was only named on
-stderr ([#3048](https://github.com/scttfrdmn/cargoship/issues/3048)). The keys
+or on CargoShip's built-in prices. A misspelled `kms_key_id` would leave new
+objects on S3's default encryption rather than the KMS key, and a misspelled
+`default_storage_class` would store them in `STANDARD`. Before v0.57.0 such a
+key was only named on stderr
+([#3048](https://github.com/scttfrdmn/cargoship/issues/3048),
+[#3063](https://github.com/scttfrdmn/cargoship/issues/3063) for `storage`).
+`storage`'s other keys in the table below aren't refused for that. The
+`lifecycle_enabled` and `replication` of an old project plan are. So is
+`storage_class`, which an older user guide showed and no release read, when the
+class it names isn't the one the writers use (`default_storage_class`'s, else
+`STANDARD`): the error says to rename it `default_storage_class`, with its value
+as that key takes it (`deep-archive` is `DEEP_ARCHIVE`), or to remove it beside a
+`default_storage_class`. One that names that class, or nothing, is named on
+stderr. The keys
 above, the other keys of `cargoship-cost`'s `cost_control` (`auto_optimize`,
 `require_approval_over`, `reporting`, `active_budget_period_index`) and the
 budget keys older releases' docs showed (`enabled`, `max_budget`,
 `max_volume_gb`, `volume_alert_threshold`, `period_type`, `period_start`,
-`period_end`, `grant_name`, `enable_rollover`) are named on stderr, not refused
-for that. A key nothing reads in another section is named on stderr.
+`period_end`, `grant_name`, `enable_rollover`) aren't refused for that, though
+the budget-checked commands refuse the budgets among them, as above. A key
+nothing reads in another section is named on stderr, but for a safeguard key
+that isn't in effect there (below).
 
 YAML anchors, aliases (`*name`) and `<<` merge keys work for every key above, as
 in any YAML reader: `security: *common` reads the keys `common` sets. Before
@@ -128,8 +151,8 @@ above) isn't listed as having no effect, when the anchor is outside the nine
 sections. A key of a section is that section's whatever aliases its value: a
 misspelled `security.require_encrypton: &t true` is refused, as above, even
 when `storage.sse_encryption: *t` reads its value (before v0.57.0 it was
-neither refused nor named, so nothing enforced encryption), and under `aws`,
-`storage` or `magika` such a key is named on stderr. An anchor kept in a
+neither refused nor named, so nothing enforced encryption), and under `aws` or
+`magika` such a key is named on stderr. An anchor kept in a
 section only for a read key to alias is named so too; move it out of the
 sections (`common: {t: &t true}`) to quiet that.
 
@@ -140,27 +163,58 @@ section it is for, or refused, by where it is written:
 - **Written in the section's own mapping**, it is warned of when another
   section has that mapping, merging or aliasing it, and knows the key, whichever
   section holds the anchor: `security: &s {require_encryption: true, region: us-east-1}`
-  with `aws: *s`. Under `cost_control` or `security` it is refused otherwise,
-  as a misspelling, or as another section's key to move there
-  (`security: {<<: *c, region: eu-west-1}`). To quiet the warning, give each
+  with `aws: *s`. Under `cost_control`, `security` or `storage` otherwise, a
+  misspelling is refused, and a safeguard key is decided by the rule below. Of
+  the rest, a key of another section that sets nothing (null, empty or blank) is
+  only named on stderr; one that sets a value is refused, to move under the
+  section it is for (`storage: {region: eu-west-1}`, or
+  `security: {<<: *c, region: eu-west-1}`). To quiet the warning, give each
   section a mapping of its own keys.
 - **Brought in only through `<<`, a `<<` list or an alias**, under
-  `cost_control` or `security`, it is refused when no section knows it: a
-  misspelling, in any anchor. It is refused too when it is a key the other of
-  the two reads (`budget_store_location`, `require_live_pricing`,
-  `upload_history_location` or `pricing` under `security`;
-  `require_encryption` under `cost_control`), or `storage.kms_key_id` or
-  `storage.sse_encryption` under `security`, and the section it is for doesn't
-  set it, by any means, to a value it takes (a null, an empty string or an empty
-  mapping counts as unset), since the safeguard isn't in effect where it seems
-  to be: the error names that section, to set it under. Any other such key is
-  warned of: a defaults block merged into `security` that also sets `region`; a
-  budget (`max_budget`) merged into `security`, or a policy (`allowed_regions`)
-  into `cost_control`, which the other section knows but doesn't read; or
+  `cost_control`, `security` or `storage`, it is refused when no section knows it: a
+  misspelling, in any anchor. A safeguard key is decided by the rule below.
+  Any other such key is warned of: a defaults block merged into
+  `security` that also sets `region`; a budget (`max_budget`) merged into
+  `security`, or a policy (`allowed_regions`) into `cost_control`, which the
+  other section knows but doesn't read; an `enabled` merged into `aws`, a key
+  more than one section knows; or
   `common: &c {region: us-east-1, max_retries: 3, require_encryption: true}`
   merged into both `aws` and `security`, whatever `aws` writes over it. To quiet
   the warning, merge into each section only its own keys, from an anchor of its
   own.
+
+**A safeguard key in a section it isn't for, written there or brought in, is
+refused only when the value it would set, read as its own section's reader
+reads it, differs from the value that section reads, its own when set or else
+the default; otherwise it is named on stderr.** The reader trims a string,
+takes `yes` for `true`, and counts a mapping only by the leaves it sets, so a
+null, an empty or blank value, and a mapping of nulls set nothing. The
+defaults are `false` for `require_encryption` and `require_live_pricing`,
+`true` for `sse_encryption`, and none for the rest. The value that section
+reads may come from any block: `security: {<<: [*x, *y]}` reads `x`'s. So
+`defaults: &d {region: us-east-1, require_encryption: true}` with
+`aws: {<<: *d}` and no `security` section is refused, and so is
+`aws: {require_encryption: false}` beside `security: {require_encryption: true}`.
+The refusal names both values and the one read, or the section to set it
+under. `aws: {require_encryption: false}` with no `security` section, or
+`aws: {kms_key_id: " "}`, is only named. A quoted boolean (or one tagged
+`!!str`, or a block of text) is read by its spelling here, though its own
+section would refuse the quotes:
+`aws: {require_encryption: "false"}` or `aws: {sse_encryption: "true"}`, at the
+default, is named, with a note that the quotes would be refused there, and
+`aws: {require_encryption: "true"}` with no `security` section is refused, with
+the advice to write it unquoted under `security`. A misspelled key under
+`cost_control`, `security` or `storage` is refused whatever its value
+([#3063](https://github.com/scttfrdmn/cargoship/issues/3063)).
+
+A safeguard key is one `security` or `cost_control` reads (`require_encryption`;
+`budget_store_location`, `require_live_pricing`, `upload_history_location` and
+`pricing`), or `storage.kms_key_id` or `storage.sse_encryption`. Before v0.57.0
+one brought into or written in another section was only named on stderr
+([#3072](https://github.com/scttfrdmn/cargoship/issues/3072)), so
+`storage: {require_encryption: true}` left the writers running without a KMS
+key. A key outside the nine sections, in an anchor such as `defaults:`, isn't in
+a section, and is named on stderr.
 
 A section knows a key it reads, or documents in its table below (for
 `cost_control`, the keys above).
@@ -395,8 +449,8 @@ can't be parsed, a value a read key can't take (a boolean that isn't one, a
 `magika.timeout` that isn't a duration above zero, a bad contract price), a
 `storage.default_storage_class` S3 doesn't have (read as the writers read it, in
 any case and with `-` for `_`), a relative `cost_control.upload_history_location`
-or `budget_store_location`, a key under `cost_control` or `security` CargoShip
-doesn't know, and the keys the writers refuse (a budget, a
+or `budget_store_location`, a key under `cost_control`, `security` or `storage`
+CargoShip doesn't know, and the keys the writers refuse (a budget, a
 [`security` policy](#security) nothing enforces). Before v0.55.0 it decoded the
 file its own way: it passed a `magika.timeout` of `0s`, which every command
 refuses, and failed with exit `1`, before its report, on a
