@@ -1109,13 +1109,6 @@ Examples:
 				_, _ = manifest.HeldRooted(ctx, s3Client, bucket, prefix, prevLoaded)
 				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
 				fetch := guarded.fetcherFor(prevLoaded)
-				// The #3089 review, rounds 1 and 5: the store's own reads of a
-				// version as stored, for the time a full version records: the
-				// encrypted manifest first, then the plaintext one, stopping at
-				// the first refusal, whatever --prev-manifest's copy records
-				// (storedRead). The chain read below serves those copies first,
-				// and reads plaintext first when they record no encryption.
-				store := guarded.storedRead()
 				// #2141, option (c): a version built on a chain with a version
 				// held rooted wouldn't restore that version's files, so this
 				// upload stores a full version instead, which continues the
@@ -1203,13 +1196,14 @@ Examples:
 					// #3053: and it records the time a read counts
 					// --prev-manifest's version from: a read counts it from
 					// there only while that version is stored. The #3089
-					// review, round 1: from the version as it is stored,
-					// which a prune may have stamped since the file was
-					// read, and none when it isn't stored. Its line is read
-					// from the store too, not from the copies the chain read
-					// took.
-					if notBefore, err = storedLineTime(ctx, cmd.ErrOrStderr(), store, plan.prev,
-						absPath); err != nil {
+					// review, round 6: as the read counts it, over the
+					// destination's listing, read as the read reads it, and
+					// none when that can't be listed or read.
+					if notBefore, err = listedReplacedTime(ctx, cmd.ErrOrStderr(),
+						func(lctx context.Context) ([]*manifest.Manifest, []unreadableManifest,
+							map[string]manifest.ManifestSource, error) {
+							return listUploadManifestSources(lctx, s3Client, readKMS, bucket, prefix)
+						}, plan.prev, absPath); err != nil {
 						return err
 					}
 				}

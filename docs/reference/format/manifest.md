@@ -605,8 +605,13 @@ version it replaced is gone. A fleet cycle that didn't list its manifests, as
 on a writer that can't read them, takes the time from its manifest cache entry.
 An entry written before v0.57.0 records none, so that cycle's full version
 records the replaced version's own time, a lower bound, and the cycle's
-heartbeat note says so. `upload` records a lower bound too, with a warning,
-when it can't read every version the replaced one continues.
+heartbeat note says so. `upload` counts the time as a read does, over the
+destination's listing, by the same rule. When it can't list the destination or
+read a manifest listed there (no `s3:ListBucket`, `s3:GetObject` or
+`kms:Decrypt`, a disabled key, a manifest that doesn't parse), it records no
+`not_before`, as v0.56.0 did, and says so: a read by date may then count that
+full version from its own time once the version it replaced is gone, until
+`dataset prune` or `delete` records the time when they remove that version.
 
 The field is additive and omitted when zero, so the format version stays `2.3`
 and it isn't a required feature: a release before v0.57.0 reads the manifest

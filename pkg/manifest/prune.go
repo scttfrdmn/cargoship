@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -448,37 +447,6 @@ func ContinuesID(m *Manifest) string {
 		return m.PreviousManifestID
 	}
 	return m.ReplacesManifestID
-}
-
-// LineTime returns the time a read by date counts m from, as EffectiveTimes
-// counts it over the versions stored (#3053): the newest NewestCreatedAt of
-// m and of each version it continues (ContinuesID), read with fetch, back to
-// the first that isn't stored. A writer that stores a full version in place
-// of m records it on the full version (Builder.SetNotBefore). When fetch
-// fails for a version for any other reason, LineTime returns the time of
-// the versions read before it, a lower bound, and the error.
-func LineTime(ctx context.Context, m *Manifest, fetch ChainFetcher) (time.Time, error) {
-	at := m.NewestCreatedAt()
-	seen := map[string]bool{m.UploadID: true}
-	for id := ContinuesID(m); id != "" && !seen[id]; id = ContinuesID(m) {
-		seen[id] = true
-		next, err := fetch(ctx, id)
-		switch {
-		case err != nil && !errors.As(err, new(*RootedReadRefusedError)) && IsNotFound(err):
-			// Not stored: a read counts nothing from it either. A refused
-			// read where a release before v0.44.0 stored it unwraps to the
-			// not-found of the current location, though it may be stored
-			// there (the #3089 review, round 4).
-			return at, nil
-		case err != nil:
-			return at, fmt.Errorf("read upload %s, a version upload %s continues: %w", id, m.UploadID, err)
-		}
-		if t := next.NewestCreatedAt(); t.After(at) {
-			at = t
-		}
-		m = next
-	}
-	return at, nil
 }
 
 // EffectiveTimes returns the time a read by date (dataset --as-of) counts

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,116 +71,106 @@ func TestReplacedTime(t *testing.T) {
 			}
 		})
 	}
-
-	w := lineTimeWarning("v2", day("2000-01-02T00:00:00Z"), errors.New("read upload v1: access denied"))
-	assert.Contains(t, w, "This full version records 2000-01-02T00:00:00Z as the earliest time a read by date "+
-		"(--as-of) counts it from, a lower bound")
-	assert.Contains(t, w, "upload v2 and the versions it continues")
-	assert.Contains(t, w, "(read upload v1: access denied)")
 }
 
-// TestStoredLineTime pins the #3089 review, round 1, finding 2: upload
-// --incremental's full version takes the time from the version as it is
-// stored, not from --prev-manifest's copy; none when it isn't stored; and
-// refuses when it can't be read for another reason.
-func TestStoredLineTime(t *testing.T) {
+// TestListedReplacedTime pins the #3089 review, round 6: the time a full
+// version records in place of upload v1 is the one a read by date counts
+// v1 from, over the listing, read as the read reads it, by EffectiveTimes,
+// and never one from --prev-manifest's file. A listing that fails, or a
+// manifest it lists that can't be read, records none, with a warning that
+// names what records it. A downgrade on v1's line, an unclaimed seal, or a
+// plaintext v1 where the file records an encrypted one is refused.
+func TestListedReplacedTime(t *testing.T) {
 	day := func(s string) time.Time {
 		t.Helper()
 		v, err := time.Parse(time.RFC3339, s)
 		require.NoError(t, err)
 		return v
 	}
-	v0 := &manifest.Manifest{UploadID: "v0", CreatedAt: day("2099-02-01T00:00:00Z")}
-	v1 := &manifest.Manifest{UploadID: "v1", ReplacesManifestID: "v0", CreatedAt: day("2000-01-02T00:00:00Z"),
-		NotBefore: day("2099-03-01T00:00:00Z")} // a prune stamped it since the file was taken
-	local := &manifest.Manifest{UploadID: "v1", ReplacesManifestID: "v0", CreatedAt: day("2000-01-02T00:00:00Z")}
-	sealed := func(m *manifest.Manifest) *manifest.Manifest {
-		c := *m
-		c.Encryption = &manifest.EncryptionMetadata{ManifestEncrypted: true}
-		return &c
+	sealed := func(m manifest.Manifest) *manifest.Manifest {
+		m.Encryption = &manifest.EncryptionMetadata{ManifestEncrypted: true}
+		return &m
 	}
-	broken := errors.New("manifest s3://b/p/uploads/v1/manifest.json.gz exists but could not be parsed")
+	v0 := &manifest.Manifest{UploadID: "v0", CreatedAt: day("2099-02-01T00:00:00Z")}
+	v1 := &manifest.Manifest{UploadID: "v1", ReplacesManifestID: "v0", CreatedAt: day("2000-01-02T00:00:00Z")}
+	stamped := *v1
+	stamped.NotBefore = day("2099-03-01T00:00:00Z") // a prune stamped it since the file was taken
+	// The file records a later time than the store does: nothing vouches for it.
+	local := &manifest.Manifest{UploadID: "v1", ReplacesManifestID: "v0", CreatedAt: day("2099-12-31T00:00:00Z")}
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
-	store := func(held map[string]*manifest.Manifest, failing map[string]error) manifest.ChainFetcher {
-		return func(_ context.Context, id string) (*manifest.Manifest, error) {
-			if err := failing[id]; err != nil {
-				return nil, err
-			}
-			if m := held[id]; m != nil {
-				return m, nil
-			}
-			return nil, &types.NoSuchKey{}
-		}
+	broken := errors.New("manifest s3://b/p/uploads/v1/manifest.json.gz exists but could not be parsed")
+	downgrade := fmt.Errorf("%w: s3://b/p/uploads/v0/manifest.json.gz is plaintext but records manifest_encrypted: "+
+		"true", manifest.ErrManifestDowngrade)
+	type listing struct {
+		all        []*manifest.Manifest
+		unreadable []unreadableManifest
+		sources    map[string]manifest.ManifestSource
+		err        error
 	}
 	for _, tc := range []struct {
 		name    string
 		local   *manifest.Manifest
-		store   manifest.ChainFetcher
+		list    listing
 		want    string
 		warning []string
 		absent  []string
-		err     string
-		is      error
+		refused error
 	}{
-		{name: "as stored", store: store(map[string]*manifest.Manifest{"v1": v1}, nil), want: "2099-03-01T00:00:00Z"},
-		{name: "the line", store: store(map[string]*manifest.Manifest{"v1": {UploadID: "v1", ReplacesManifestID: "v0",
-			CreatedAt: day("2000-01-02T00:00:00Z")}, "v0": v0}, nil), want: "2099-02-01T00:00:00Z"},
-		{name: "not stored", store: store(nil, nil), want: "0001-01-01T00:00:00Z"},
-		{name: "unreadable", store: store(nil, map[string]error{"v1": broken}), want: "0001-01-01T00:00:00Z",
-			err: "can't be read: read its stored manifest: manifest s3://b/p/uploads/v1/manifest.json.gz exists",
-			is:  broken},
-		// The #3089 review, round 4, finding 2: the store's read goes past a
-		// refused encrypted name to a plaintext one, which --prev-manifest's
-		// copy, sealed, says is not the manifest stored (#1039).
-		{name: "sealed, stored sealed", local: sealed(local), store: store(map[string]*manifest.Manifest{
-			"v1": sealed(v1)}, nil), want: "2099-03-01T00:00:00Z"},
-		{name: "sealed, stored plaintext", local: sealed(local), store: store(map[string]*manifest.Manifest{"v1": v1},
-			nil), want: "0001-01-01T00:00:00Z", err: "--prev-manifest records that upload v1's manifest is " +
-			"encrypted, and the one stored for it is plaintext", is: manifest.ErrManifestDowngrade},
-		{name: "plaintext, stored sealed", store: store(map[string]*manifest.Manifest{"v1": sealed(v1)}, nil),
-			want: "2099-03-01T00:00:00Z"},
-		// The #3089 review, round 3, finding 2: v0.56.0 stored a full
-		// version a write-only role couldn't read the version of, and so
-		// does this one, recording the local file's time, a lower bound.
-		{name: "denied", store: store(nil, map[string]error{"v1": fmt.Errorf("download manifest: %w", denied)}),
-			want: "2000-01-02T00:00:00Z", warning: []string{"This full version records 2000-01-02T00:00:00Z, upload " +
-				"v1's own time as --prev-manifest records it", "a lower bound: S3 or KMS refused the read of its " +
-				"stored manifest", "AccessDenied", grantForTime}},
-		// The #3089 review, round 4, finding 1: the refusal records the
-		// not-found of the current location, which it unwraps to, as a
-		// read gives it.
-		{name: "denied where a release before v0.44.0 stored it", store: store(nil, map[string]error{
-			"v1": &manifest.RootedReadRefusedError{NotFound: fmt.Errorf("failed to download manifest from S3: %w",
-				&types.NoSuchKey{}), Bucket: "b", Prefix: "p", UploadID: "v1", Bases: []string{"/p/uploads/"},
-				Err: denied}}), want: "2000-01-02T00:00:00Z", warning: []string{"a lower bound", grantForTime}},
-		{name: "denied its key", store: store(nil, map[string]error{"v1": fmt.Errorf("open: %w",
-			manifest.ErrEncryptedManifest)}), want: "2000-01-02T00:00:00Z", warning: []string{"a lower bound",
-			"kms:Decrypt"}},
-		{name: "the line unreadable", store: store(map[string]*manifest.Manifest{"v1": v1},
-			map[string]error{"v0": denied}), want: "2099-03-01T00:00:00Z",
-			warning: []string{"records 2099-03-01T00:00:00Z as the earliest time", "a lower bound", "upload v1 and",
-				"AccessDenied", "S3 or KMS refused a read. " + grantForTime}},
-		{name: "the line broken", store: store(map[string]*manifest.Manifest{"v1": v1},
-			map[string]error{"v0": broken}), want: "2099-03-01T00:00:00Z",
-			warning: []string{"a lower bound", "could not be parsed) (#3053)"}, absent: []string{"s3:ListBucket"}},
+		{name: "as a read counts it", list: listing{all: []*manifest.Manifest{v0, v1}}, want: "2099-02-01T00:00:00Z"},
+		{name: "as stored", list: listing{all: []*manifest.Manifest{&stamped}}, want: "2099-03-01T00:00:00Z"},
+		{name: "past the listing", list: listing{all: []*manifest.Manifest{v1}}, want: "2000-01-02T00:00:00Z"},
+		{name: "not listed", list: listing{all: []*manifest.Manifest{v0}}, want: "0001-01-01T00:00:00Z"},
+		{name: "the listing refused", list: listing{err: fmt.Errorf("failed to list uploads: %w", denied)},
+			want: "0001-01-01T00:00:00Z", warning: []string{"This full version records no not_before",
+				"the destination's manifests can't be listed (failed to list uploads: api error AccessDenied",
+				"may count it from its own time, before upload v1", "Grant s3:ListBucket on the destination",
+				"`cargoship dataset prune` and `cargoship delete` record it on this one when they remove upload v1"}},
+		{name: "the listing failed", list: listing{err: errors.New("failed to list uploads: 503 Slow Down")},
+			want: "0001-01-01T00:00:00Z", warning: []string{"503 Slow Down", "Fix that so"}, absent: []string{"Grant"}},
+		{name: "a manifest refused", list: listing{all: []*manifest.Manifest{v0, v1},
+			unreadable: []unreadableManifest{{UploadID: "v9", Err: denied}}}, want: "0001-01-01T00:00:00Z",
+			warning: []string{"1 manifest(s) under the destination can't be read: v9", "Grant s3:GetObject"}},
+		{name: "a manifest KMS won't open", list: listing{unreadable: []unreadableManifest{{UploadID: "v1",
+			Err: fmt.Errorf("open: %w", manifest.ErrEncryptedManifest)}}}, want: "0001-01-01T00:00:00Z",
+			warning: []string{"Grant kms:Decrypt"}},
+		{name: "a manifest that doesn't parse", list: listing{all: []*manifest.Manifest{v0},
+			unreadable: []unreadableManifest{{UploadID: "v1", Err: broken}}}, want: "0001-01-01T00:00:00Z",
+			warning: []string{"could not be parsed", "Fix that so"}, absent: []string{"Grant"}},
+		{name: "a downgrade off its line", list: listing{all: []*manifest.Manifest{v0, v1},
+			unreadable: []unreadableManifest{{UploadID: "v9", Err: downgrade}}}, want: "0001-01-01T00:00:00Z",
+			warning: []string{"can't be read: v9"}},
+		{name: "a downgrade on its line", list: listing{all: []*manifest.Manifest{v1},
+			unreadable: []unreadableManifest{{UploadID: "v0", Err: downgrade}}}, refused: manifest.ErrManifestDowngrade},
+		{name: "a downgrade of it", list: listing{unreadable: []unreadableManifest{{UploadID: "v1", Err: downgrade}}},
+			refused: manifest.ErrManifestDowngrade},
+		{name: "sealed, stored sealed", local: sealed(*local), list: listing{all: []*manifest.Manifest{v0,
+			sealed(*v1)}, sources: map[string]manifest.ManifestSource{"v1": {Encrypted: true}}},
+			want: "2099-02-01T00:00:00Z"},
+		{name: "sealed, stored plaintext", local: sealed(*local), list: listing{all: []*manifest.Manifest{v0, v1}},
+			refused: manifest.ErrManifestDowngrade},
+		{name: "read sealed, recording none", list: listing{all: []*manifest.Manifest{v0, v1},
+			sources: map[string]manifest.ManifestSource{"v0": {Bucket: "b", Key: "p/uploads/v0/manifest.encrypted.json.gz",
+				Encrypted: true}}}, refused: manifest.ErrManifestDowngrade},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var w bytes.Buffer
 			l := tc.local
 			if l == nil {
 				l = local
 			}
-			at, err := storedLineTime(context.Background(), &w, tc.store, l, "/data")
-			assert.Equal(t, tc.want, at.UTC().Format(time.RFC3339))
-			if tc.err != "" {
-				require.Error(t, err)
-				assert.ErrorIs(t, err, tc.is)
+			list := func(context.Context) ([]*manifest.Manifest, []unreadableManifest, map[string]manifest.ManifestSource,
+				error) {
+				return tc.list.all, tc.list.unreadable, tc.list.sources, tc.list.err
+			}
+			var w bytes.Buffer
+			at, err := listedReplacedTime(context.Background(), &w, list, l, "/data")
+			if tc.refused != nil {
+				require.ErrorIs(t, err, tc.refused)
 				assert.Contains(t, err.Error(), "refusing to upload a full version of /data in place of upload v1")
-				assert.Contains(t, err.Error(), tc.err)
-				assert.Empty(t, w.String())
+				assert.True(t, at.IsZero())
 				return
 			}
 			require.NoError(t, err)
+			assert.Equal(t, tc.want, at.UTC().Format(time.RFC3339))
 			if len(tc.warning) == 0 {
 				assert.Empty(t, w.String())
 			}
