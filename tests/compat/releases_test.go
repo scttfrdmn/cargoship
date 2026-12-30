@@ -32,8 +32,9 @@ import (
 var releases = []string{"v0.51.1", "v0.44.0", "v0.14.0"}
 
 // ledgerReleases are the releases that read and write the accrual ledger in
-// format 1, which TestLedgerReleaseFailsClosedOnSmallObjectsOrResumed runs
-// against this build (#2306):
+// format 1, which TestLedgerReleaseFailsClosedOnSmallObjectsOrResumed
+// (#2306) and TestLedgerReleaseRefusesAStandardUploadsFirstStore (#3011) run
+// against this build:
 //   - v0.52.2, the latest v0.52.x, whose save rewrote a document without
 //     the fields v0.53.0 added to its entries;
 //   - v0.53.0, which added them, and wrote them in format 1.

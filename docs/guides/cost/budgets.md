@@ -1176,6 +1176,65 @@ the AWS Price List for the record's prices, as the upload already does for
 its own. A command that only reads the store, such as `budget status` or
 `cost project`, asks it nothing for the ledger.
 
+#### When an upload's entry starts
+
+Since v0.57.0 an upload's entry books its storage from when its run began
+storing, not from its record
+([#3011](https://github.com/scttfrdmn/cargoship/issues/3011)). S3 bills each
+object from when it is stored, so an upload that ran for days before it
+recorded was billed for those days, and no entry booked them. A cost budget's
+gate counted them while the run held its reservation
+([Uploads in flight](#uploads-in-flight)), so once the record released it, a
+window's total dropped by the upload's size over the run. The run began
+storing no earlier than when its budget gate let it through, or when its
+pipeline started, and the entry starts at whichever of the two is earlier.
+The gate's time is the budget store's clock's, which the reservation was
+counted from, so the record takes over from the reservation without the
+window's total dropping. The entry books the upload's whole size from then,
+which errs high, by what the run stored later, as it went on.
+
+The entry's minimum storage duration and its requests stay at the record.
+S3 counts each object's minimum from when that object was stored, so
+counted from the run's start, data deleted before its minimum ends would
+book the rest of the minimum from too early, which errs low in the window
+that holds the deletion. Counted from the record, an upload in a class with
+a minimum that is deleted before the minimum ends books more than S3 bills,
+by at most its size over the time from the run's start to its record. The
+requests are booked at one time, the record's, so a window that ends while
+the run is still storing holds its storage, not its requests.
+
+This holds for `upload`, `sync`, `resume`, `upload --resume`, `create
+upload` with or without `--resume`, `migrate` and each `ghostship run`
+cycle, and for the record of what a failed or refused run left stored. A
+resume's own run is booked the same way: from the upload's first run's
+start (above) the entry books what the interrupted runs stored until the
+resume began storing, and the whole upload from then. A record whose run's
+start isn't known starts at the record, as before v0.57.0: one an earlier
+release wrote, and one whose run's start is no earlier than the record, as
+a clock that went back can give. A resume that finds the upload already
+stored books it as before (above): from the first run's start, or from the
+record when the state saved no start time.
+
+`budget reconcile --adopt` dates the data it adopts from its earliest
+object's `LastModified`, when the first of it was stored, rather than from
+the snapshot, where the ledger holds no entry of its upload, open or closed,
+and no first sighting of it. Otherwise it dates it as before: a copy S3
+Replication makes keeps its source's `LastModified`, so dating a copy of
+data the ledger counted elsewhere from it would count that data's past
+twice. A listing that gives no `LastModified` dates it from the snapshot. A
+copy whose source's entries were settled away before any run listed it, or
+data a lifecycle rule moved into another class, which also keeps its
+`LastModified`, errs high, by the time from when the first of it was stored
+to when the copy, or the class, was made.
+
+Before v0.57.0, every release from v0.52.0 on booked an upload from its
+record, so each window that held part of a run booked less than S3 billed,
+by the upload's size over the part of the run in it. A resume, booked from
+its first run's start since v0.53.0, left out what its own run stored the
+same way.
+Nothing corrects those past entries: a window that held long uploads those
+releases recorded was low by that much.
+
 Each of the ledger's files (and each of an S3 store's objects) names its
 format ([#2306](https://github.com/scttfrdmn/cargoship/issues/2306)).
 Since v0.54.0, a file is format 2 when it holds any of these entries:
@@ -1197,6 +1256,13 @@ Since v0.54.0, a file is format 2 when it holds any of these entries:
 - a carried-forward entry re-priced to its ceiling (below,
   [#2280](https://github.com/scttfrdmn/cargoship/issues/2280)). An older
   build would refuse that re-pricing and take the file for a damaged one.
+- since v0.57.0, an upload's whose run's start is known, which books its
+  storage from then ([above](#when-an-upload-s-entry-starts),
+  [#3011](https://github.com/scttfrdmn/cargoship/issues/3011)): nearly every
+  upload's, in any class. A build that dropped it would take the record to
+  have been made when the run started: it would book the requests there,
+  and `budget reconcile` would take data recorded within its `--min-age`
+  for older.
 
 Any other file is format 1, which every release since v0.52.0 reads. A
 build that doesn't know these fields drops them when it saves. Without them
@@ -1216,6 +1282,16 @@ resumed upload, or one to those three classes, runs `budget reconcile
 too), or saves a store that holds a carried-forward entry v0.52.x priced
 above its ceiling (below). The v0.53.0 machines then refuse their budgeted
 uploads until they are upgraded.
+
+Since v0.57.0 nearly every upload's record is format 2, a `STANDARD`
+upload's included, so v0.52.x and v0.53.0 no longer share a ledger a v0.57.0
+machine writes to. Upgrade them before the first v0.57.0 machine records an
+upload; until then they refuse their budgeted uploads, and record what they
+upload with `--ignore-budget`, or under a volume quota alone, on the store's
+records only, which a later save adopts. v0.54.0 through v0.56.0 read the
+v0.57.0 entries, apart from what a resume's interrupted runs alone stored
+before its own run began (`earlier`): they book the whole upload from the
+first run's start instead, which errs high.
 
 Before v0.54.0 both fields were written in format 1. A v0.52.x save
 rewrote any file that held them, and dropped them for good. An entry they

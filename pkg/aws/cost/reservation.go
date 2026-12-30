@@ -1693,6 +1693,22 @@ func (h *BudgetHold) ID() string {
 	return h.id
 }
 
+// Gated is when h's gate let its run through, as the store's clock gave it
+// (its reservation's Made): its run stores nothing before then, and the
+// gate counts what it stores from then (#3011), so a record of the run
+// books its storage from then (ClassUsage.StoredFrom). Not when the data
+// its reservation holds for began to be stored (Stored), which a resume's,
+// or one that replaced a left reservation, took in from an earlier run.
+// Zero for a nil h.
+func (h *BudgetHold) Gated() time.Time {
+	if h == nil {
+		return time.Time{}
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.res.Made
+}
+
 // UploadID is the upload h's reservation names; "" for none, or a nil h.
 func (h *BudgetHold) UploadID() string {
 	if h == nil {

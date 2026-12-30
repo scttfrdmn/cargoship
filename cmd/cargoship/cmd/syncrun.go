@@ -880,10 +880,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// cycle is stored (#1472).
 	if p.costMgr != nil && budgetStoreExists() {
 		// #2198: with its objects under 128 KB, where the run knows each
-		// one's size.
+		// one's size. #3011: from when the cycle began storing.
 		usage := []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(p.storageClass), SizeBytes: result.TotalBytes,
 			StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects(),
-			Location: cost.UploadLocation(p.bucket, p.prefix)}}
+			Location: cost.UploadLocation(p.bucket, p.prefix), StoredFrom: storedFrom(p.hold, result.Started)}}
 		if err := recordCycleCost(ctx, p, result.UploadID, usage); err != nil { // #2956: bounded
 			res.CostNote = joinWarnings(res.CostNote, err.Error())
 			// #2880 review, round 3: a completed cycle no record counts.
@@ -2109,8 +2109,9 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 	counts, counted := "", false
 	if p.costMgr != nil && budgetStoreExists() {
 		counts, counted = ", and the budget counts "+pronoun(len(left)), true
-		if rerr := recordCycleCost(ctx, p, uploadID, heldUsage(left, p.storageClass,
-			cost.UploadLocation(p.bucket, p.prefix))); rerr != nil { // #2956: bounded
+		// #3011: from when the cycle's gate let it through, before it stored any.
+		usage := storedFromUsage(heldUsage(left, p.storageClass, cost.UploadLocation(p.bucket, p.prefix)), storedFrom(p.hold, time.Time{}))
+		if rerr := recordCycleCost(ctx, p, uploadID, usage); rerr != nil { // #2956: bounded
 			counts = fmt.Sprintf(", and the budget doesn't count %s: cost tracking failed: %v", pronoun(len(left)), rerr)
 			counted = false
 		} else {

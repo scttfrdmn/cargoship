@@ -1673,8 +1673,9 @@ const (
 	// entries that record what their records don't (#2308,
 	// warnCorrectionsLocked).
 	warnAccrualCorrections = "budget store: %d of this process's accrual entries that couldn't be saved record what their uploads' records don't: " +
-		"the objects under 128 KB, or what a resume's interrupted runs stored before it. This process's next save retries them; " +
-		"if it ends first, a later save adopts their records instead, which bills each upload on its average object size, and a resumed one from its record, both erring low"
+		"the objects under 128 KB, or what a resume's interrupted runs stored before it, or what a run stored before its record (#3011). " +
+		"This process's next save retries them; if it ends first, a later save adopts their records instead, which bills each upload on its " +
+		"average object size, and a resumed one from its record, as any upload whose run stored data before its record, both erring low"
 	// warnAccrualRegional is a save's adoption of records it couldn't price
 	// for their region (#2266, regionalAdoptions).
 	warnAccrualRegional = "budget store: records adopted into the accrual ledger have no AWS Price List price for their region (the built-in table is us-east-1's), " +

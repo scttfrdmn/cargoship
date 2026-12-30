@@ -290,7 +290,7 @@ Each state file contains upload progress, configuration, and file hashes.
 					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: state.StorageClass, region: state.Region, uploadID: state.UploadID, tags: tags,
 						location: cost.UploadLocation(state.Bucket, state.Prefix),
-						resumed:  resumedRunOf(state, result), gate: gate, hold: budgetHold}), budgetHold); refused != nil { // #2199
+						resumed:  resumedRunOf(state, result), gate: gate, hold: budgetHold, started: result.Started}), budgetHold); refused != nil { // #2199, #3011
 					return refused
 				}
 				// #1622: the pipeline doesn't print an unconfirmed manifest's
@@ -317,7 +317,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes, stored: stored,
 				usage: uploadClassUsage(state.StorageClass, result, bytes, stored), tags: tags,
 				location: cost.UploadLocation(state.Bucket, state.Prefix), resumed: resumedRunOf(state, result), gate: gate,
-				hold: budgetHold, completed: true,
+				hold: budgetHold, completed: true, started: result.Started, // #3011
 			}, result)
 			// #2710: recorded. #2754 review: a signal caught since the run
 			// stops it here, as upload's does, said once.

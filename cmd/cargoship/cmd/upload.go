@@ -1811,7 +1811,7 @@ Examples:
 				// upload is below (recordUploadCost).
 				held := completedCost{projectID: dvcProject, storageClass: storageClass, region: region,
 					uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
-					resumed: resumedRunOf(resumed, result), hold: budgetHold} // #2199, #2880 review
+					resumed: resumedRunOf(resumed, result), hold: budgetHold, started: result.Started} // #2199, #2880 review, #3011
 				if dvcProject != "" {
 					held.tags = uploadTagMap
 				}
@@ -4330,7 +4330,7 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 	return recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
 		region: region, uploadID: result.UploadID, bytes: bytes, stored: stored, objects: result.StoredObjects(),
 		usage: uploadClassUsage(storageClass, result, bytes, stored), tags: tags, location: location, resumed: resumed,
-		hold: hold}, result)
+		hold: hold, started: result.Started}, result) // #3011
 }
 
 // uploadClassUsage is what the budget ledger records for a completed upload:

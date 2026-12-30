@@ -58,6 +58,11 @@ type MigrateResult struct {
 	// UploadID is the unique identifier for the CargoHold upload
 	UploadID string
 
+	// UploadStarted is when the re-upload started, by the local clock: it
+	// stores nothing before then, so the budget recorder books its storage
+	// from then (cost.ClassUsage.StoredFrom, #3011).
+	UploadStarted time.Time
+
 	// FilesExtracted is the number of files extracted from the archive
 	FilesExtracted int64
 

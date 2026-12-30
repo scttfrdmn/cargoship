@@ -166,11 +166,13 @@ func encodeDoc(d accrualDoc) ([]byte, error) {
 // document whose entries it would bill as high or higher without what it
 // doesn't know, and refuses the rest, rather than erase what they hold and
 // bill them low (#2306). So a store whose entries are all format 1's, as a
-// STANDARD upload's that records its small objects is, is still shared with
-// the binaries of format 1, and a document that holds one of format 2's is
-// protected from them as soon as it is written, including one v0.53.0 wrote
-// in format 1: the next save writes it again, though nothing else in it
-// changed. meta.json holds no entries, so it is format 1.
+// STANDARD upload's that records its small objects was before #3011, is
+// still shared with the binaries of format 1; a record that books its run's
+// storage from its first store holds Resumed, which is format 2 in any
+// class. A document that holds one of format 2's is protected from them as
+// soon as it is written, including one v0.53.0 wrote in format 1: the next
+// save writes it again, though nothing else in it changed. meta.json holds
+// no entries, so it is format 1.
 func docFormat(d accrualDoc) int {
 	format := 1
 	for i := range d.Entries {
