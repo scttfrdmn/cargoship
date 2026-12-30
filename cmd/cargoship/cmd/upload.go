@@ -1198,12 +1198,14 @@ Examples:
 					// there only while that version is stored. The #3089
 					// review, round 6: as the read counts it, over the
 					// destination's listing, read as the read reads it, and
-					// none when that can't be listed or read.
+					// none when that can't be listed or read. Round 7: as a
+					// read of the full version's dataset counts it, over its
+					// members.
 					if notBefore, err = listedReplacedTime(ctx, cmd.ErrOrStderr(),
 						func(lctx context.Context) ([]*manifest.Manifest, []unreadableManifest,
 							map[string]manifest.ManifestSource, error) {
 							return listUploadManifestSources(lctx, s3Client, readKMS, bucket, prefix)
-						}, plan.prev, absPath); err != nil {
+						}, plan.prev, plan.datasetID, absPath); err != nil {
 						return err
 					}
 				}

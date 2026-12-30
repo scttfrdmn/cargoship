@@ -728,13 +728,16 @@ version instead.
 			// dataset can't be told is taken for another head.
 			// #3053: it records the time a read counts that HEAD from, as
 			// not_before, when it is later than its own: a read counts it
-			// from there only while that HEAD is stored.
+			// from there only while that HEAD is stored. The #3089 review,
+			// round 7: as a read of its dataset counts it, over the
+			// dataset's members (readCountedTime) in the listing, not in
+			// stored, which holds a legacy chain's versions no lister finds.
 			var replaces string
 			var notBefore time.Time
 			if id, ord, ok := manifest.NextFullVersion(ctx, replaced, stored); ok {
 				datasetID, versionOrdinal = id, ord
 				if listed != nil && manifest.OnlyHead(ctx, replaced, stored) {
-					replaces, notBefore = replaced.UploadID, manifest.EffectiveTimes(stored)(replaced)
+					replaces, notBefore = replaced.UploadID, readCountedTime(ctx, listed, replaced.UploadID, id)
 				}
 			}
 

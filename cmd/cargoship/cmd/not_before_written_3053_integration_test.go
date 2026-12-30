@@ -848,3 +848,74 @@ func TestUpload_AFullVersionOfAVersionKMSWontOpenRecordsNone(t *testing.T) {
 	m2 := e.requireStandalone2141(t, prefix, v2, v1)
 	assert.True(t, m2.NotBefore.IsZero(), "none, never the file's 2099-01-01: %s", m2.NotBefore)
 }
+
+// fullVersionOverALink3089 pins the #3089 review, round 7: a read by date
+// counts a version over its dataset's members only (selectDatasetVersion,
+// then selectAsOf), so a link of its line that isn't one raises no time a
+// read counts. P, of a dataset of its own, records it replaced Q, an upload
+// stored before it, which edit dates 2099 and makes no member of P's
+// dataset, and P is held rooted. The full version in place of P records
+// what a read counts P from, which the test reads as a read does.
+func fullVersionOverALink3089(t *testing.T, edit func(q *manifest.Manifest)) {
+	t.Helper()
+	e := newVersionedUploadEmulator(t)
+	ctx := context.Background()
+	const prefix = "x"
+	out, err := e.upload(t, writeSourceTree(t, map[string]string{"q.txt": "cargoship-test 3089 q\n"}), prefix)
+	require.NoError(t, err, out)
+	q := e.newUploadID(t, prefix)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3089 a\n"})
+	out, err = e.upload(t, src, prefix)
+	require.NoError(t, err, out)
+	p := e.newUploadID(t, prefix, q)
+	mq, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, q)
+	require.NoError(t, err)
+	edit(mq)
+	require.NoError(t, mq.UploadToS3(ctx, e.s3, true))
+	mp, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, p)
+	require.NoError(t, err)
+	mp.ReplacesManifestID = q
+	require.NoError(t, mp.UploadToS3(ctx, e.s3, true))
+	e.rootUpload(t, prefix, p)
+
+	// As a read by date picks: a date just after P's own time takes P, so a
+	// read counts P from its own time, not Q's.
+	all, unreadable, err := listUploadManifestsChecked(ctx, e.s3, e.kms, e.bucket, prefix)
+	require.NoError(t, err)
+	require.Empty(t, unreadable)
+	dataset, err := manifest.DatasetIDOf(ctx, mp, inMemoryFetch(all))
+	require.NoError(t, err)
+	sel, err := selectDatasetVersion(ctx, all, inMemoryFetch(all), dataset, 0, mp.CreatedAt.Add(time.Second))
+	require.NoError(t, err)
+	require.Equal(t, p, sel.UploadID, "a read by date counts P from its own time")
+	touchFile(t, src, "a.txt", "cargoship-test 3089 a, changed\n", time.Now().Add(-time.Hour))
+
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, p))
+	require.NoError(t, err, out)
+	t.Log(out)
+	f := e.newUploadID(t, prefix, q, p)
+	mf := e.requireStandalone2141(t, prefix, f, p)
+	require.Equal(t, p, mf.ReplacesManifestID)
+	assert.Equal(t, wantNotBefore3089(mp.NewestCreatedAt(), mf.CreatedAt), mf.NotBefore.UTC().Format(time.RFC3339),
+		"what a read counts P from, not Q's %s", mq.CreatedAt.UTC().Format(time.RFC3339))
+}
+
+// TestUpload_AFullVersionCountsNoLegacyLinkOutsideItsDataset: Q is a
+// manifest written before dataset versioning, which records no dataset, and
+// the version it was built on is gone, so a read can't tell its dataset.
+func TestUpload_AFullVersionCountsNoLegacyLinkOutsideItsDataset(t *testing.T) {
+	fullVersionOverALink3089(t, func(q *manifest.Manifest) {
+		q.DatasetID, q.VersionOrdinal = "", 0
+		q.PreviousManifestID = "20200101-0000000000000000" // deleted
+		q.CreatedAt = time.Date(2099, 7, 7, 0, 0, 0, 0, time.UTC)
+	})
+}
+
+// TestUpload_AFullVersionCountsNoLinkOfAnotherDataset: Q is a version of
+// another dataset.
+func TestUpload_AFullVersionCountsNoLinkOfAnotherDataset(t *testing.T) {
+	fullVersionOverALink3089(t, func(q *manifest.Manifest) {
+		require.NotEmpty(t, q.DatasetID)
+		q.CreatedAt = time.Date(2099, 8, 8, 0, 0, 0, 0, time.UTC)
+	})
+}

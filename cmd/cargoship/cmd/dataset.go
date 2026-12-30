@@ -3825,16 +3825,9 @@ func prunedAncestor(m *manifest.Manifest, kept map[string]bool, pruned, byID map
 // datasetMembers returns the sorted, comma-joined upload IDs of dataset
 // datasetID's versions among all, for comparing two listings.
 func datasetMembers(ctx context.Context, all []*manifest.Manifest, datasetID string) string {
-	fetch := inMemoryFetch(all)
 	var ids []string
-	for _, m := range all {
-		id, err := manifest.DatasetIDOf(ctx, m, fetch)
-		if err != nil {
-			id = m.UploadID
-		}
-		if id == datasetID {
-			ids = append(ids, m.UploadID)
-		}
+	for _, m := range readMembers(ctx, all, inMemoryFetch(all), datasetID) {
+		ids = append(ids, m.UploadID)
 	}
 	sort.Strings(ids)
 	return strings.Join(ids, ",")
@@ -3907,16 +3900,7 @@ func checkUnreadableSelection(w io.Writer, unreadable []unreadableManifest, data
 // asOf → the newest version created at or before it; otherwise HEAD (highest
 // ordinal, then most recent). Shared by `dataset diff` and version-aware restore.
 func selectDatasetVersion(ctx context.Context, all []*manifest.Manifest, fetch manifest.ChainFetcher, datasetID string, version int, asOf time.Time) (*manifest.Manifest, error) {
-	var members []*manifest.Manifest
-	for _, m := range all {
-		id, derr := manifest.DatasetIDOf(ctx, m, fetch)
-		if derr != nil {
-			id = m.UploadID
-		}
-		if id == datasetID {
-			members = append(members, m)
-		}
-	}
+	members := readMembers(ctx, all, fetch, datasetID)
 	if len(members) == 0 {
 		return nil, fmt.Errorf("no dataset %q found under this prefix", datasetID)
 	}
@@ -3928,6 +3912,51 @@ func selectDatasetVersion(ctx context.Context, all []*manifest.Manifest, fetch m
 	default:
 		return datasetHead(members), nil
 	}
+}
+
+// readDatasetOf is the dataset a read takes m for (selectDatasetVersion):
+// manifest.DatasetIDOf, through fetch, or m's own upload ID when that can't
+// be told, as for a legacy manifest whose chain root is gone.
+func readDatasetOf(ctx context.Context, m *manifest.Manifest, fetch manifest.ChainFetcher) string {
+	id, err := manifest.DatasetIDOf(ctx, m, fetch)
+	if err != nil {
+		return m.UploadID
+	}
+	return id
+}
+
+// readMembers is the versions of dataset datasetID among all, as a read
+// narrows a listing to a dataset before it picks a version
+// (selectDatasetVersion): each that readDatasetOf, through fetch, takes for it.
+func readMembers(ctx context.Context, all []*manifest.Manifest, fetch manifest.ChainFetcher,
+	datasetID string) []*manifest.Manifest {
+	var members []*manifest.Manifest
+	for _, m := range all {
+		if readDatasetOf(ctx, m, fetch) == datasetID {
+			members = append(members, m)
+		}
+	}
+	return members
+}
+
+// readCountedTime is the time a read by date of dataset datasetID
+// (`restore --as-of`, `browse --as-of`, `dataset diff` with a date) counts
+// upload id from, over all, the manifests a listing holds: as
+// resolveDatasetVersion counts it, over the dataset's members among all
+// (readMembers, with all as the fetch), by manifest.EffectiveTimes
+// (selectAsOf). A link of id's line that isn't a member, as another
+// dataset's version or a legacy one whose root is gone, counts for nothing.
+// Zero when id isn't a member, as when all doesn't hold it: a read of the
+// dataset counts nothing from it. Over the dataset of the full version, it is
+// the time that version, in place of id, records as not_before (#3053, the
+// #3089 review, round 7).
+func readCountedTime(ctx context.Context, all []*manifest.Manifest, id, datasetID string) time.Time {
+	members := readMembers(ctx, all, inMemoryFetch(all), datasetID)
+	i := slices.IndexFunc(members, func(m *manifest.Manifest) bool { return m.UploadID == id })
+	if i < 0 {
+		return time.Time{}
+	}
+	return manifest.EffectiveTimes(members)(members[i])
 }
 
 // datasetHead is a dataset's HEAD: its highest version, then the most recent.

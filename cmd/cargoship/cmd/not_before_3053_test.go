@@ -38,6 +38,7 @@ func TestReplacedTime(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		listed   []*manifest.Manifest
+		dataset  string // the full version's; v1, cached's root, when empty
 		rec      manifestcache.Recorded
 		replaced *manifest.Manifest
 		want     string
@@ -46,6 +47,14 @@ func TestReplacedTime(t *testing.T) {
 		{name: "listed", listed: []*manifest.Manifest{v1, &stored}, replaced: cached, want: "2026-03-12T00:00:00Z"},
 		{name: "listed, the line", listed: []*manifest.Manifest{v1, cached}, replaced: cached,
 			want: "2026-03-11T00:00:00Z"},
+		// The #3089 review, round 7: over the members of its dataset, as a
+		// read counts it.
+		{name: "listed, a line into another dataset", listed: []*manifest.Manifest{
+			{UploadID: "v1", DatasetID: "e", CreatedAt: day("2026-03-11T00:00:00Z")},
+			{UploadID: "v2", DatasetID: "d", PreviousManifestID: "v1", CreatedAt: day("2000-01-02T00:00:00Z")}},
+			dataset: "d", replaced: cached, want: "2000-01-02T00:00:00Z"},
+		{name: "listed, not a version of the dataset", listed: []*manifest.Manifest{v1, &stored}, dataset: "e",
+			replaced: cached, want: "0001-01-01T00:00:00Z"},
 		// The #3089 review, round 1, finding 1: a version the cycle listed
 		// doesn't hold isn't stored, so a read reaches nothing past it, and
 		// the full version counts from its own time: it records none.
@@ -61,7 +70,11 @@ func TestReplacedTime(t *testing.T) {
 			want: "0001-01-01T00:00:00Z", note: []string{"records no time of upload v2 as the earliest"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			at, note := replacedTime(tc.replaced, tc.listed, tc.rec)
+			dataset := tc.dataset
+			if dataset == "" {
+				dataset = "v1"
+			}
+			at, note := replacedTime(context.Background(), tc.replaced, dataset, tc.listed, tc.rec)
 			assert.Equal(t, tc.want, at.UTC().Format(time.RFC3339))
 			if len(tc.note) == 0 {
 				assert.Empty(t, note)
@@ -91,12 +104,15 @@ func TestListedReplacedTime(t *testing.T) {
 		m.Encryption = &manifest.EncryptionMetadata{ManifestEncrypted: true}
 		return &m
 	}
-	v0 := &manifest.Manifest{UploadID: "v0", CreatedAt: day("2099-02-01T00:00:00Z")}
-	v1 := &manifest.Manifest{UploadID: "v1", ReplacesManifestID: "v0", CreatedAt: day("2000-01-02T00:00:00Z")}
+	// Versions of one dataset, as a full version records its dataset.
+	v0 := &manifest.Manifest{UploadID: "v0", DatasetID: "d", CreatedAt: day("2099-02-01T00:00:00Z")}
+	v1 := &manifest.Manifest{UploadID: "v1", DatasetID: "d", ReplacesManifestID: "v0",
+		CreatedAt: day("2000-01-02T00:00:00Z")}
 	stamped := *v1
 	stamped.NotBefore = day("2099-03-01T00:00:00Z") // a prune stamped it since the file was taken
 	// The file records a later time than the store does: nothing vouches for it.
-	local := &manifest.Manifest{UploadID: "v1", ReplacesManifestID: "v0", CreatedAt: day("2099-12-31T00:00:00Z")}
+	local := &manifest.Manifest{UploadID: "v1", DatasetID: "d", ReplacesManifestID: "v0",
+		CreatedAt: day("2099-12-31T00:00:00Z")}
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 	broken := errors.New("manifest s3://b/p/uploads/v1/manifest.json.gz exists but could not be parsed")
 	downgrade := fmt.Errorf("%w: s3://b/p/uploads/v0/manifest.json.gz is plaintext but records manifest_encrypted: "+
@@ -110,6 +126,7 @@ func TestListedReplacedTime(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		local   *manifest.Manifest
+		dataset string // the full version's; d, v1's, when empty
 		list    listing
 		want    string
 		warning []string
@@ -117,6 +134,27 @@ func TestListedReplacedTime(t *testing.T) {
 		refused error
 	}{
 		{name: "as a read counts it", list: listing{all: []*manifest.Manifest{v0, v1}}, want: "2099-02-01T00:00:00Z"},
+		// The #3089 review, round 7: a read counts v1 over its dataset's
+		// members only (selectDatasetVersion), which leave out a link of
+		// another dataset, and a legacy one whose root is gone.
+		{name: "a link of another dataset", list: listing{all: []*manifest.Manifest{
+			{UploadID: "v0", DatasetID: "e", CreatedAt: day("2099-02-01T00:00:00Z")},
+			{UploadID: "v1", DatasetID: "d", ReplacesManifestID: "v0", CreatedAt: day("2000-01-02T00:00:00Z")}}},
+			want: "2000-01-02T00:00:00Z"},
+		{name: "a legacy link whose root is gone", list: listing{all: []*manifest.Manifest{
+			{UploadID: "v0", PreviousManifestID: "gone", CreatedAt: day("2099-02-01T00:00:00Z")},
+			{UploadID: "v1", DatasetID: "d", ReplacesManifestID: "v0", CreatedAt: day("2000-01-02T00:00:00Z")}}},
+			want: "2000-01-02T00:00:00Z"},
+		{name: "a legacy link of its dataset", dataset: "v0", list: listing{all: []*manifest.Manifest{
+			{UploadID: "v0", CreatedAt: day("2099-02-01T00:00:00Z")},
+			{UploadID: "v1", DatasetID: "v0", ReplacesManifestID: "v0", CreatedAt: day("2000-01-02T00:00:00Z")}}},
+			want: "2099-02-01T00:00:00Z"},
+		// Over the full version's dataset: a legacy v1 whose root r the
+		// writer read, but the listing doesn't hold, isn't a version of r to
+		// a read of r, so a read of r counts nothing from it.
+		{name: "a legacy version whose root isn't listed", dataset: "r", list: listing{all: []*manifest.Manifest{
+			{UploadID: "v1", PreviousManifestID: "r", CreatedAt: day("2099-04-04T00:00:00Z")}}},
+			want: "0001-01-01T00:00:00Z"},
 		{name: "as stored", list: listing{all: []*manifest.Manifest{&stamped}}, want: "2099-03-01T00:00:00Z"},
 		{name: "past the listing", list: listing{all: []*manifest.Manifest{v1}}, want: "2000-01-02T00:00:00Z"},
 		{name: "not listed", list: listing{all: []*manifest.Manifest{v0}}, want: "0001-01-01T00:00:00Z"},
@@ -162,7 +200,11 @@ func TestListedReplacedTime(t *testing.T) {
 				return tc.list.all, tc.list.unreadable, tc.list.sources, tc.list.err
 			}
 			var w bytes.Buffer
-			at, err := listedReplacedTime(context.Background(), &w, list, l, "/data")
+			dataset := tc.dataset
+			if dataset == "" {
+				dataset = "d"
+			}
+			at, err := listedReplacedTime(context.Background(), &w, list, l, dataset, "/data")
 			if tc.refused != nil {
 				require.ErrorIs(t, err, tc.refused)
 				assert.Contains(t, err.Error(), "refusing to upload a full version of /data in place of upload v1")

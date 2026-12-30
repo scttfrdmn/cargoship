@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -13,15 +12,17 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
-// replacedTime is the time a read by date (`restore --as-of`) counts
-// replaced, the version a fleet cycle's full version replaces, from, which
-// the full version records as not_before when it is later than its own
-// (#3053): as EffectiveTimes counts it over listed, every manifest the cycle
-// listed, when it listed them, and none when they don't hold it, as a read
-// reaches nothing past a version that isn't stored (the #3089 review, round
-// 1); else as rec, the manifest cache entry of replaced, records it; else
-// replaced's own time, a lower bound, which note says, for the heartbeat.
-func replacedTime(replaced *manifest.Manifest, listed []*manifest.Manifest,
+// replacedTime is the time a read by date (`restore --as-of`) of dataset
+// datasetID counts replaced, the version a fleet cycle's full version of
+// that dataset replaces, from, which the full version records as not_before
+// when it is later than its own (#3053): as a read counts it over listed,
+// every manifest the cycle listed, when it listed them (readCountedTime),
+// and none when they don't hold it as a version of the dataset, as a read
+// reaches nothing past a version that isn't stored (the #3089 review, rounds
+// 1 and 7); else as rec, the manifest cache entry of replaced, records it;
+// else replaced's own time, a lower bound, which note says, for the
+// heartbeat.
+func replacedTime(ctx context.Context, replaced *manifest.Manifest, datasetID string, listed []*manifest.Manifest,
 	rec manifestcache.Recorded) (at time.Time, note string) {
 	at = replaced.NewestCreatedAt()
 	later := func(t time.Time) time.Time {
@@ -32,11 +33,14 @@ func replacedTime(replaced *manifest.Manifest, listed []*manifest.Manifest,
 	}
 	switch {
 	case listed != nil:
-		i := slices.IndexFunc(listed, func(l *manifest.Manifest) bool { return l.UploadID == replaced.UploadID })
-		if i < 0 {
-			return time.Time{}, "" // not stored: the full version counts from its own time
+		// Over the members of the dataset, as a read counts it (the #3089
+		// review, round 7); none when the listing doesn't hold it as one, as
+		// when it isn't stored: a read counts the full version from its own
+		// time.
+		if t := readCountedTime(ctx, listed, replaced.UploadID, datasetID); !t.IsZero() {
+			return later(t), ""
 		}
-		return later(manifest.EffectiveTimes(listed)(listed[i])), ""
+		return time.Time{}, ""
 	case !rec.EffectiveAt.IsZero():
 		return later(rec.EffectiveAt), ""
 	}
@@ -57,17 +61,20 @@ func replacedTime(replaced *manifest.Manifest, listed []*manifest.Manifest,
 type manifestListing func(context.Context) ([]*manifest.Manifest, []unreadableManifest,
 	map[string]manifest.ManifestSource, error)
 
-// listedReplacedTime is the time a read by date (`restore --as-of`) counts
-// upload id, local's, from, which a full version of absPath in place of it
-// records as not_before when it is later than its own (#3053): as the read
-// counts it, by EffectiveTimes over every manifest list lists, read as the
-// read reads them (selectAsOf, resolveDatasetVersion), the same rule a fleet
-// cycle records in its cache entry by (cacheEffective). The #3089 review,
-// round 6: the time comes from the destination only, never from local,
-// --prev-manifest's file, which nothing vouches for.
+// listedReplacedTime is the time a read by date (`restore --as-of`) of
+// dataset datasetID counts upload id, local's, from, which a full version of
+// that dataset, of absPath, in place of it records as not_before when it is
+// later than its own (#3053): as the read counts it, by EffectiveTimes over
+// the dataset's members among the manifests list lists, read as the read
+// reads them (readCountedTime: selectAsOf, resolveDatasetVersion), the same
+// rule a fleet cycle records in its cache entry by (cacheEffective). The
+// #3089 review, round 6: the time comes from the destination only, never
+// from local, --prev-manifest's file, which nothing vouches for. Round 7:
+// over the dataset's members only, as a read narrows to them.
 //
-// It is zero when the listing doesn't hold id, as one deleted or held
-// rooted, which no lister walks: a read counts nothing from it either. It
+// It is zero when the listing doesn't hold id as a version of the dataset,
+// as one deleted or held rooted, which no lister walks, or a legacy one
+// whose root is: a read counts nothing from it either. It
 // is zero too when the destination can't be listed, or a manifest it lists
 // can't be read, as by a write-only role, one without s3:ListBucket or
 // kms:Decrypt, a disabled KMS key, a manifest that doesn't parse, or a 5xx:
@@ -82,7 +89,7 @@ type manifestListing func(context.Context) ([]*manifest.Manifest, []unreadableMa
 // id's manifest plaintext where local records an encrypted one, which only
 // this writer, with its copy, can tell (#1039).
 func listedReplacedTime(ctx context.Context, w io.Writer, list manifestListing, local *manifest.Manifest,
-	absPath string) (time.Time, error) {
+	datasetID, absPath string) (time.Time, error) {
 	id := local.UploadID
 	refuse := func(err error) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("refusing to upload a full version of %s in place of upload %s: %w", absPath, id, err)
@@ -136,7 +143,7 @@ func listedReplacedTime(ctx context.Context, w io.Writer, list manifestListing, 
 	if err := refuseUnclaimedSeal(line, sources, chainRole{name: "upload " + id}); err != nil {
 		return refuse(err)
 	}
-	return manifest.EffectiveTimes(all)(line[0]), nil
+	return readCountedTime(ctx, all, id, datasetID), nil // over the dataset's members, as a read counts (round 7)
 }
 
 // noNotBefore says that a full version in place of upload replaced records
