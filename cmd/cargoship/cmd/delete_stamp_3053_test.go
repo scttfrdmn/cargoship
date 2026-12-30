@@ -222,6 +222,40 @@ func TestDeleteStamps_StoredAfterTheRecheck(t *testing.T) {
 			"which the summary didn't show")
 		assert.Contains(t, msg, "To delete it, run delete again, which checks the versions as they are now, and shows them")
 	})
+	t.Run("one a replan after the prompt finds", func(t *testing.T) {
+		// The #3076 review, round 4: v4 can't be stored after the prompt, so
+		// v5, which replaced it, needs a stamp the summary didn't show.
+		v5 := version3053(t, "ds", "v5", 5, "", "v4", "2000-01-02T00:00:00Z", "")
+		g := &deleteGuard{finals: []*manifest.Manifest{v3, v4, v5}, sources: again.sources}
+		plan := stampPlan{store: deleteStamps(context.Background(), g.finals, "v3")}
+		require.Len(t, plan.store, 1, "the summary shows v4's stamp only")
+		var out, warn bytes.Buffer
+		err := storeDeleteStamps(context.Background(), &out, &warn, nil, "b", "p", "v3", plan, g, true)
+		require.Error(t, err, "it stores nothing the summary didn't show")
+		msg := err.Error()
+		assert.Contains(t, msg, "refusing to delete v3, so nothing was deleted: found after the prompt: delete "+
+			"couldn't store upload v4 (its manifest is encrypted")
+		assert.Contains(t, msg, "upload v5, stored again recording that --as-of counts it from 2026-03-11T00:30:00Z, "+
+			"which the summary didn't show")
+		assert.Contains(t, msg, "and shows them. If that write fails again, so does this delete, until it can be stored")
+		assert.Contains(t, warn.String(), "this delete leaves upload v4 (version 4) counted from its own time",
+			"v4 is named undated, as before")
+		assert.Empty(t, out.String(), "nothing is stored")
+	})
+}
+
+// TestDeleteStamps_UnshownAfterSomeStored pins what a refusal of a stamp
+// the summary didn't show says of the stamps stored before it: they stand,
+// and change no read (the #3076 review, round 4).
+func TestDeleteStamps_UnshownAfterSomeStored(t *testing.T) {
+	v5 := version3053(t, "ds", "v5", 5, "", "v4", "2000-01-02T00:00:00Z", "")
+	at := time.Date(2026, 3, 11, 0, 30, 0, 0, time.UTC)
+	now := []deleteStamp{{m: v5, at: at}}
+	assert.NoError(t, unshownStamps("v3", now, map[string]time.Time{"v5": at}, nil, nil), "shown at that time")
+	err := unshownStamps("v3", now, map[string]time.Time{}, []string{"v4b"}, []string{"upload v4 (denied)"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), " What delete stored before it stands: v4b, each recording the time it counts "+
+		"from while upload v3 is there, so it changes no read. To delete it, run delete again")
 }
 
 // TestDeleteStamps_RefusalAdvice pins what the refusal says lets a later

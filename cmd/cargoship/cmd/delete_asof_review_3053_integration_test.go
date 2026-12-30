@@ -290,14 +290,19 @@ func (e *uploadEmulator) twoFull3053(t *testing.T, prefix, key string, args ...s
 // one left undated are planned without its stamp, and v5 is stamped.
 //   - v4 can't be stored again: another command stored its manifest again
 //     after the delete read it (its ETag changed), before the plan checks it.
-//   - v4's write fails after the prompt: v5 is planned again.
+//     The summary shows v5's stamp, which is stored.
+//   - v4's write fails after the prompt: v5 is planned again, and needs a
+//     stamp the summary didn't show. Round 3 stored it; round 4 refuses the
+//     delete before anything is deleted, as round 1 refuses an unshown stamp,
+//     and names v5 and the failed write.
 func TestDelete_StampsTheVersionAfterOneLeftUndated(t *testing.T) {
 	e := newUploadEmulator(t)
 	for _, tc := range []struct {
-		name string
-		step func(prefix, v4 string) *raceStep
+		name    string
+		step    func(prefix, v4 string) *raceStep
+		refused bool
 	}{
-		{"its manifest changed", func(prefix, v4 string) *raceStep {
+		{name: "its manifest changed", step: func(prefix, v4 string) *raceStep {
 			return &raceStep{match: isManifestHead(v4), run: func(*http.Request) {
 				ctx := context.Background()
 				key := manifest.UploadKey(prefix, v4, manifest.ManifestFileNameGZ)
@@ -322,7 +327,7 @@ func TestDelete_StampsTheVersionAfterOneLeftUndated(t *testing.T) {
 		}},
 		{"its write fails after the prompt", func(_, v4 string) *raceStep {
 			return &raceStep{every: true, match: isManifestWrite(v4), status: http.StatusForbidden}
-		}},
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prefix := "delete-3053-undated-" + strings.ReplaceAll(tc.name, " ", "-")
@@ -332,14 +337,31 @@ func TestDelete_StampsTheVersionAfterOneLeftUndated(t *testing.T) {
 			require.NoError(t, err)
 			step := tc.step(prefix, v4)
 			raceProxy(t, step)
+			before := e.keys(t, prefix)
 
 			stdout, stderr, err := deleteSplit3053(t, e.deleteURL3053(prefix, v3), "--region", testRegion, "--yes",
 				"--allow-undated-replacement")
-			require.NoError(t, err, "%s\n%s", stdout, stderr)
 			step.off.Store(true)
-			t.Log(stdout, stderr)
+			t.Log(stdout, stderr, err)
 			assert.Contains(t, stderr, "this delete leaves upload "+v4+" (version 4) counted from its own time, "+
 				"2000-01-01T00:00:00Z", "v4 is named undated")
+			if tc.refused {
+				require.Error(t, err, "%s\n%s", stdout, stderr)
+				msg := err.Error()
+				assert.Contains(t, msg, "refusing to delete "+v3+", so nothing was deleted: found after the prompt: "+
+					"delete couldn't store upload "+v4+" (")
+				assert.Contains(t, msg, "upload "+v5+", stored again recording that --as-of counts it from "+
+					"2026-03-11T00:30:00Z, which the summary didn't show")
+				assert.Contains(t, msg, "To delete it, run delete again, which checks the versions as they are now, "+
+					"and shows them. If that write fails again, so does this delete")
+				assert.NotContains(t, stdout, "✅ Stored upload "+v5, "v5 isn't stored unseen")
+				assert.True(t, e.manifestOf(t, prefix, v5).NotBefore.IsZero(), "v5 is as it was")
+				assert.True(t, e.manifestOf(t, prefix, v4).NotBefore.IsZero(), "and so is v4")
+				assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is deleted")
+				assert.Contains(t, uploadIDs(e.keys(t, prefix), prefix), v3, "v3 is still there")
+				return
+			}
+			require.NoError(t, err, "%s\n%s", stdout, stderr)
 			assert.Contains(t, stdout, "✅ Stored upload "+v5+" again, recording that --as-of counts it from "+
 				"2026-03-11T00:30:00Z.", "v5 is stamped")
 			assert.Equal(t, "2026-03-11T00:30:00Z", e.manifestOf(t, prefix, v5).NotBefore.UTC().Format(time.RFC3339))

@@ -351,26 +351,10 @@ func storeDeleteStamps(ctx context.Context, out, warn io.Writer, s3Client *s3.Cl
 		was[u.m.UploadID], why[u.m.UploadID] = u.at, u.why
 	}
 	now := planStamps(ctx, again.finals, uploadID, undatedSet(why))
-	var unshown []string
-	for _, s := range now {
-		at, ok := was[s.m.UploadID]
-		switch {
-		case !ok:
-			unshown = append(unshown, fmt.Sprintf("upload %s, stored again recording that --as-of counts it from "+
-				"%s, which the summary didn't show", s.m.UploadID, s.at.UTC().Format(time.RFC3339)))
-		case !at.Equal(s.at):
-			unshown = append(unshown, fmt.Sprintf("upload %s, stored again recording that --as-of counts it from "+
-				"%s, where the summary showed %s", s.m.UploadID, s.at.UTC().Format(time.RFC3339),
-				at.UTC().Format(time.RFC3339)))
-		}
+	var done, failed []string
+	if err := unshownStamps(uploadID, now, was, done, nil); err != nil {
+		return err
 	}
-	if len(unshown) > 0 {
-		return fmt.Errorf("refusing to delete %s, so nothing was deleted: found re-checking just before the delete: "+
-			"the uploads here changed while it waited for confirmation, and it would store again, recording the time "+
-			"--as-of counts them from (#3053), versions the summary didn't show so: %s. To delete it, %s, and shows "+
-			"them", termsafe.Line(uploadID), termsafe.Line(strings.Join(unshown, "; ")), runAgain("delete"))
-	}
-	var done []string
 	stored := map[string]bool{}
 	for {
 		replan := false
@@ -390,6 +374,7 @@ func storeDeleteStamps(ctx context.Context, out, warn io.Writer, s3Client *s3.Cl
 				}
 				warnUndated(warn, uploadID, undatedStamp{deleteStamp: s, why: err})
 				why[id], replan = err, true
+				failed = append(failed, fmt.Sprintf("upload %s (%v)", id, err))
 				break
 			}
 			stored[id] = true
@@ -405,8 +390,58 @@ func storeDeleteStamps(ctx context.Context, out, warn io.Writer, s3Client *s3.Cl
 		if !replan {
 			return nil
 		}
+		// The #3076 review, round 4: a version planned again after one is
+		// left undated may need a stamp the summary didn't show. It is
+		// refused before anything is deleted, as on the first plan.
 		now = planStamps(ctx, again.finals, uploadID, undatedSet(why))
+		if err := unshownStamps(uploadID, now, was, done, failed); err != nil {
+			return err
+		}
 	}
+}
+
+// unshownStamps refuses the delete of upload uploadID, before anything is
+// deleted, when now, the stamps planned from the re-checked versions, holds
+// one the summary didn't show, or showed at another time: was holds the
+// time the summary showed each at (the #3076 review, rounds 1 and 4). It
+// names each, and done, the uploads stored again before it, which stand:
+// each records the time it counts from while uploadID is there, so changes
+// no read. failed are the uploads left undated after the prompt
+// (--allow-undated-replacement), whose write failed, and why: a version
+// after one of them then needs a stamp of its own.
+func unshownStamps(uploadID string, now []deleteStamp, was map[string]time.Time, done, failed []string) error {
+	var unshown []string
+	for _, s := range now {
+		at, ok := was[s.m.UploadID]
+		switch {
+		case !ok:
+			unshown = append(unshown, fmt.Sprintf("upload %s, stored again recording that --as-of counts it from "+
+				"%s, which the summary didn't show", s.m.UploadID, s.at.UTC().Format(time.RFC3339)))
+		case !at.Equal(s.at):
+			unshown = append(unshown, fmt.Sprintf("upload %s, stored again recording that --as-of counts it from "+
+				"%s, where the summary showed %s", s.m.UploadID, s.at.UTC().Format(time.RFC3339),
+				at.UTC().Format(time.RFC3339)))
+		}
+	}
+	if len(unshown) == 0 {
+		return nil
+	}
+	cause := "found re-checking just before the delete: the uploads here changed while it waited for confirmation"
+	then := ""
+	if len(failed) > 0 {
+		cause = fmt.Sprintf("found after the prompt: delete couldn't store %s again, which it leaves undated, so "+
+			"a version after it needs a stamp of its own", strings.Join(failed, ", "))
+		then = ". If that write fails again, so does this delete, until it can be stored"
+	}
+	var stood string
+	if len(done) > 0 {
+		stood = fmt.Sprintf(" What delete stored before it stands: %s, each recording the time it counts from while "+
+			"upload %s is there, so it changes no read.", strings.Join(done, ", "), uploadID)
+	}
+	return fmt.Errorf("refusing to delete %s, so nothing was deleted: %s, and it would store again, recording the "+
+		"time --as-of counts them from (#3053), versions the summary didn't show so: %s.%s To delete it, %s, and "+
+		"shows them%s", termsafe.Line(uploadID), termsafe.Line(cause), termsafe.Line(strings.Join(unshown, "; ")),
+		termsafe.Line(stood), runAgain("delete"), then)
 }
 
 // deleteStampRefusal is the error of a delete of upload uploadID that can't
