@@ -692,20 +692,28 @@ upload is refused until one of them ends.
   that one stored data. `create upload`
   with several source directories reserves each directory's upload on its
   own, so each one's record releases only its own.
-- **A record of an upload settles every reservation of it** (since
-  v0.57.0). A reservation of an upload that its run left, or stopped
-  renewing, is no longer counted once the ledger holds a record of that
-  upload made after the run last wrote the reservation, whichever run made
-  the record: a resume under `--ignore-budget`, which reserves nothing, or a
-  resume that completed while the reservation of an earlier, killed resume
-  of the same upload was still live. A completed upload's reservation that
-  no record counted, as a resume that found its upload completed by another
-  run leaves, is settled by any later record of that upload. The gate's
-  output says so, `budget status` no longer lists it, and the gate's write
-  drops it. A record made before the run last wrote its reservation
-  settles nothing, since that run may have gone on storing, which errs
-  high. The record's time is its machine's clock, so one far behind the
-  store's errs high too.
+- **A record of an upload settles the reservations its runs left** (since
+  v0.57.0). A reservation of an upload that its run left is no longer
+  counted once the ledger holds a record of that upload made at least 15
+  minutes after the run left it, whichever run made the record, such as a
+  resume under `--ignore-budget`, which reserves nothing. The record must
+  be of the same upload ID in the same project, and at the same location
+  when both the record and the reservation name one. A completed upload's
+  reservation that no record counted, as a resume that found its upload
+  completed by another run leaves, is settled by a record of that upload
+  made at least 15 minutes after the reservation was made, or by the
+  completing run's own record, when that run held a reservation and ended
+  it after this one was left.
+  The gate's output says so, `budget status` no longer lists it, and the
+  gate's write drops it. A reservation whose run only stopped renewing it
+  is never settled this way: a run that stops renewing, its machine
+  suspended or cut off from the store, may still be storing. Nor is one
+  its run left within 15 minutes of the record, or after it: a record's
+  time is its machine's clock, and the reservation's the store's, so a
+  machine whose clock ran ahead would otherwise settle what a run stored
+  after the record. Either stays counted, which errs high, until it
+  expires, a resume of its upload replaces it, or `budget release` removes
+  it.
 - **Where they're kept.** An S3 store keeps them in
   `prefix/accrual/v1/reservations.json`, beside the accrual ledger, which the
   `accrual/*` permissions the ledger needs already cover, with the

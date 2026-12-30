@@ -14,14 +14,13 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
-// #3012: a reservation of upload X that a run left, or stopped renewing,
-// was counted for up to 7 days after a later record of X counted the same
-// data: an --ignore-budget resume records X with no hold, so nothing
-// settles the reservation; and a resume that completes and records X soon
-// after an earlier resume of it was killed releases its own reservation
-// while the killed one's is still live, so no renewal drops it. A record of
-// an upload now settles every reservation of it whose run stopped writing
-// it before the record: the gate doesn't count it, and its write drops it.
+// #3012: a reservation of upload X that a run left was counted for up to 7
+// days after a later record of X counted the same data: an --ignore-budget
+// resume records X with no hold, so nothing settled the reservation. A
+// record of an upload now settles each reservation of it that a run left
+// before the record: the gate doesn't count it, and its write drops it.
+// (#3044 review: not one whose run only stopped renewing it, which may
+// still be storing; reservation_settled_review_3012_test.go.)
 //
 // #2965: a resume that found its upload completed by a run that hadn't
 // recorded it yet left a reservation of it as a completed upload's that no
@@ -81,68 +80,6 @@ func TestReserveUploads_ARecordWithNoHoldSettlesTheLeftReservation(t *testing.T)
 	require.NoError(t, g.Release())
 }
 
-// TestReserveUploads_ARecordAfterAKilledResumeSettlesItsReservation is the
-// issue's second path: resume A, holding data an earlier run stored, is
-// killed; resume B begins a minute later, counting A's reservation while
-// it is live, completes, records and releases. A's reservation then
-// expired unrenewed, and was kept, and counted beside B's record, for 7
-// days.
-func TestReserveUploads_ARecordAfterAKilledResumeSettlesItsReservation(t *testing.T) {
-	store := volumeQuota(t, 200, 0)
-	clock := &pinnedClock{at: time.Now().UTC().Add(-time.Hour)}
-	a, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-y", volumeLoad(60))
-	require.NoError(t, err)
-	storing(t, a, "up-y")
-	a.abandon() // killed
-
-	clock.add(time.Minute)
-	b, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-y", volumeLoad(60))
-	require.NoError(t, err, "A's 60 GB and B's: under the 200 GB quota")
-	require.NoError(t, b.Stored())
-	recordUploadOf(t, clockedManager(t, store, clock), "p", "up-y", 60)
-	b.Recorded()
-	left, err := b.End()
-	require.NoError(t, err)
-	require.False(t, left, "B's record counts the upload")
-
-	clock.add(ReservationTTL) // A's reservation has expired, kept for its data
-	m := clockedManager(t, store, clock)
-	held, err := m.GateReservations("p", false)
-	require.NoError(t, err)
-	assert.Empty(t, held, "B's record counts what A's reservation holds")
-	g, err := m.ReserveWindowBudgets("p", "", volumeLoad(100))
-	require.NoError(t, err, "60 GB recorded and 100 in: A's 60 GB is the record's, counted once")
-	require.NoError(t, g.Release())
-	assert.NotContains(t, heldIDs(t, store), a.ID(), "the gate's write drops it")
-}
-
-// TestBudgetHold_ASettledReleaseDropsItsUploadsStoppedReservations: a hold
-// whose record counts its upload drops, as it releases, each reservation
-// of the upload whose run stopped renewing it or left it, as its settle's
-// renewal does (renewLocked): the record counts what they hold.
-func TestBudgetHold_ASettledReleaseDropsItsUploadsStoppedReservations(t *testing.T) {
-	store := volumeQuota(t, 200, 0)
-	clock := &pinnedClock{at: time.Now().UTC().Add(-time.Hour)}
-	a, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-z", volumeLoad(60))
-	require.NoError(t, err)
-	storing(t, a, "up-z")
-	a.abandon()
-
-	clock.add(time.Minute)
-	b, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-z", volumeLoad(60))
-	require.NoError(t, err)
-	require.NoError(t, b.Stored())
-	recordUploadOf(t, clockedManager(t, store, clock), "p", "up-z", 60)
-	b.Recorded() // A's is still live: the settle's renewal keeps it
-	require.Contains(t, heldIDs(t, store), a.ID())
-
-	clock.add(ReservationTTL)
-	left, err := b.End()
-	require.NoError(t, err)
-	require.False(t, left)
-	assert.NotContains(t, heldIDs(t, store), a.ID(), "the release of a settled hold drops its upload's stopped reservations")
-}
-
 // TestReserveUploads_ARecordBeforeTheRunsLastWriteDoesntSettleIt: a
 // reservation whose run wrote it after the record, as a run of the upload
 // that went on storing beside the one that recorded it does, holds what
@@ -193,14 +130,16 @@ func TestReserveUploads_ALeftReservationAfterTheRecordStaysCounted(t *testing.T)
 // run 2, a resume, found upload up-c completed by run 1, which hadn't
 // recorded it yet, and left its reservation as a completed upload's that no
 // record counts. Run 1's record then counts the upload: the reservation is
-// settled, though the record's time is before run 2 left it.
+// settled, though the record's time is before run 2 left it. #3044 review:
+// a record with no hold, by its host's clock, is taken as made
+// recordClockSlack earlier, so it is 20 minutes after run 2's gate here.
 func TestReserveUploads_ARecordSettlesACompletedUploadsReservation(t *testing.T) {
 	store := volumeQuota(t, 100, 0)
-	clock := &pinnedClock{at: time.Now().UTC().Add(-time.Minute)}
+	clock := &pinnedClock{at: time.Now().UTC().Add(-20 * time.Minute)}
 	run2, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-c", volumeLoad(60))
 	require.NoError(t, err)
 	require.NoError(t, run2.Stored()) // the stored part of its earlier runs
-	clock.add(2 * time.Minute)        // run 2 leaves after run 1's record, by its clock
+	clock.add(25 * time.Minute)       // run 2 leaves after run 1's record, by the store's clock
 	recordUploadOf(t, clockedManager(t, store, clock), "p", "up-c", 60)
 	require.NoError(t, run2.Unrecorded("s3://b/p"))
 	left, err := run2.End()

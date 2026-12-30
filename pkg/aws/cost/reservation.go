@@ -537,6 +537,32 @@ func (r budgetReservation) stoppedAt(now time.Time) bool {
 	return r.Left.IsZero() && !r.live(now) && r.kept(now)
 }
 
+// recordClockSlack is how much earlier than its time a record of an
+// upload is taken to have been made, where the gate judges whether it
+// settles a reservation of the upload (settledBy, #3044 review): a
+// record's time is its host's clock, and a reservation's the store's, as
+// an S3 store's Date gives it, or, on a store with no clock of its own (a
+// local or NFS file), its writer's. A recording host whose clock runs
+// ahead would otherwise settle a reservation written after its record,
+// which may hold what that reservation's run stored since: counted by no
+// record, erring low. It is ReservationTTL, the slack the gate already
+// gives a run's renewals: a host further ahead than that errs low, and only
+// beside a run of the same upload that went on storing after the record.
+// A record within it of the reservation's write settles nothing, erring
+// high: the reservation lasts as it would have before #3012, with the
+// commands that release it.
+const recordClockSlack = ReservationTTL
+
+// uploadKey is an upload as a record and a reservation both name it: its
+// project and its id (#3044 review). A record of the same id under another
+// project counts none of this project's data.
+type uploadKey struct{ project, upload string }
+
+// uploadRecords is, of each upload, by the location its record names ("" not
+// known), when its latest record was made, by its host's clock
+// (Manager.uploadRecords).
+type uploadRecords map[uploadKey]map[string]time.Time
+
 // lastWritten is when r's run last wrote it, as far as r says: when it left
 // it, or, for one it holds, ReservationTTL before its expiry, which each of
 // its run's writes sets.
@@ -547,56 +573,80 @@ func (r budgetReservation) lastWritten() time.Time {
 	return r.Expires.Add(-ReservationTTL)
 }
 
+// settleable reports whether, at now, a record of r's upload may settle r
+// (#3044 review): one its run left, or a completed upload's (Completed)
+// whose run holds it no longer, not live. Not one whose run only stopped
+// renewing it (stopped), which isn't one its run left: a run that stops
+// renewing, its host suspended or cut off from the store, may still be
+// storing, and renews it, with what it stored since, once it can. Nor one
+// its run holds.
+func (r budgetReservation) settleable(now time.Time) bool {
+	return r.UploadID != "" && (!r.Left.IsZero() || (!r.Completed.IsZero() && !r.live(now)))
+}
+
+// ofUpload reports whether r is a reservation of upload in project, at
+// location, "" not known: the same id in the same project, at the same
+// location where both name one (#3044 review).
+func (r budgetReservation) ofUpload(project, upload, location string) bool {
+	return r.UploadID != "" && r.UploadID == upload && r.Project == project &&
+		(r.Location == "" || location == "" || r.Location == location)
+}
+
 // settledBy is when the record of r's upload that counts what r holds was
 // made (#3012), of records, the ledger's latest record of each upload
-// (Manager.uploadRecords); zero for none. Only a reservation whose run
-// stopped writing it, left (Left) or stopped renewing it (stopped), is
-// settled so: one its run holds may still be storing. A record counts all
-// of what its upload stored (settle), so one made after r's run last wrote
-// r counts what r holds, whichever run made it: an --ignore-budget resume's,
-// which holds nothing to settle, or a resume's that recorded the upload
-// while the reservation of an earlier resume of it, killed, was still
-// live. Or, for a completed upload's (Completed), one made after r was
-// made (#2965): the upload was all stored by then, as a resume that found
-// it completed by a run that hadn't recorded it yet leaves r, so that run's
-// record counts it, however late r was left. A record made before r's run
-// last wrote r settles nothing, erring high: that run may have gone on
-// storing, beside the run that recorded it. A record's time is its host's
-// clock, and r's the store's, so a host's clock far behind the store's
-// errs high too.
-func (r budgetReservation) settledBy(records map[string]time.Time) time.Time {
-	if r.UploadID == "" || (r.Left.IsZero() && !r.stopped) {
+// (Manager.uploadRecords); zero for none. Only one that may be settled at
+// now is (settleable), by a record of its upload (ofUpload). A record
+// counts all of what its upload stored (settle), so one made after r's run
+// left r counts what r holds, whichever run made it: an --ignore-budget
+// resume's, which holds nothing to settle. Or, for a completed upload's
+// (Completed), one made after r was made (#2965): the upload was all
+// stored by then, as a resume that found it completed by a run that hadn't
+// recorded it yet leaves r, so that run's record counts it, however late r
+// was left. A record made before r's run last wrote r settles nothing,
+// erring high: that run may have gone on storing, beside the run that
+// recorded it. #3044 review: a record's time is its host's clock, so it is
+// taken as made recordClockSlack before it.
+func (r budgetReservation) settledBy(records uploadRecords, now time.Time) time.Time {
+	if !r.settleable(now) {
 		return time.Time{}
 	}
-	at, ok := records[r.UploadID]
+	var at time.Time
+	for location, t := range records[uploadKey{r.Project, r.UploadID}] {
+		if r.ofUpload(r.Project, r.UploadID, location) {
+			at = latest(at, t)
+		}
+	}
 	from := r.lastWritten()
 	if !r.Completed.IsZero() {
 		from = r.Made
 	}
-	if !ok || !at.After(from) {
+	if at.IsZero() || !at.Add(-recordClockSlack).After(from) {
 		return time.Time{}
 	}
 	return at
 }
 
-// uploadRecords is, by upload id, when the ledger m last read last records
-// each upload: the latest record time (recordedAt) of its entries that
-// stand for a record (AccrualFromRecord, AccrualAdopted), which the gate
-// settles the upload's reservations by (settledBy, #3012). A ledger that
-// couldn't be read holds none, and settles nothing.
-func (m *Manager) uploadRecords() map[string]time.Time {
+// uploadRecords is, by project and upload id, and the location the record
+// names, when the ledger m last read last records each upload: the latest
+// record time (recordedAt) of its entries that stand for a record
+// (AccrualFromRecord, AccrualAdopted), which the gate settles the upload's
+// reservations by (settledBy, #3012). A ledger that couldn't be read holds
+// none, and settles nothing.
+func (m *Manager) uploadRecords() uploadRecords {
 	b := m.accrualBook()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	records := map[string]time.Time{}
+	records := uploadRecords{}
 	for i := range b.view.Entries {
 		e := &b.view.Entries[i]
 		if e.UploadID == "" || (e.Origin != AccrualFromRecord && e.Origin != AccrualAdopted) {
 			continue
 		}
-		if at := e.recordedAt(); at.After(records[e.UploadID]) {
-			records[e.UploadID] = at
+		k := uploadKey{e.Project, e.UploadID}
+		if records[k] == nil {
+			records[k] = map[string]time.Time{}
 		}
+		records[k][e.Location] = latest(records[k][e.Location], e.recordedAt())
 	}
 	return records
 }
@@ -666,7 +716,7 @@ var errSharedReservationID = errors.New("its id is another reservation's too")
 //
 // #3012: one a record of its upload settles, of records (settledBy), is
 // left out too, with a note, and dropped by the write that follows.
-func judgeReservations(rs []budgetReservation, now time.Time, cost bool, records map[string]time.Time) ([]budgetReservation, []string, error) {
+func judgeReservations(rs []budgetReservation, now time.Time, cost bool, records uploadRecords) ([]budgetReservation, []string, error) {
 	var live []budgetReservation
 	var notes []string
 	seen := map[string]bool{}
@@ -693,7 +743,7 @@ func judgeReservations(rs []budgetReservation, now time.Time, cost bool, records
 			continue
 		}
 		r.stopped = r.stoppedAt(now)
-		if at := r.settledBy(records); !at.IsZero() && r.bad == nil {
+		if at := r.settledBy(records, now); !at.IsZero() && r.bad == nil {
 			notes = append(notes, fmt.Sprintf("%s, whose run stopped writing it at %s, is settled: a record of the upload made "+
 				"since counts what it holds (at %s), so the budget gate no longer counts it, and this gate's write drops it",
 				r.name(), r.lastWritten().UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339)))
@@ -1547,6 +1597,11 @@ type BudgetHold struct {
 	endBy       time.Time
 	endAfter    time.Duration
 	recordEnded bool
+	// settledAt is when h was settled (settle), by the store's time as
+	// its group reckons it (holdGroup.now), after its record or listing:
+	// zero before. Which of its upload's other reservations its record
+	// settles goes by it (settles, #3044 review).
+	settledAt time.Time
 	// waiting is how many of h's calls wait for a write of its group in
 	// flight to end (holdGroup.lockWrites).
 	waiting int
@@ -2053,6 +2108,9 @@ func (h *BudgetHold) settle(listed bool) {
 	was := h.state
 	if !h.ended && (!listed || !h.unanswered) {
 		h.state = holdSettled
+		if was != holdSettled {
+			h.settledAt = h.g.now()
+		}
 	}
 	write := was != holdSettled && h.state == holdSettled &&
 		(was == holdStoring || !h.res.Stored.IsZero() || !h.res.Keep.IsZero())
@@ -2148,25 +2206,57 @@ func (h *BudgetHold) Release() error {
 	return h.release()
 }
 
+// holdSettle is what a settled hold's record, or listing, settles of the
+// other reservations of its upload (#3044 review): its upload, as the hold
+// names it, and when the hold was settled, by the store's time. Zero for
+// a hold not settled, which settles nothing.
+type holdSettle struct {
+	project, upload, location string
+	at                        time.Time
+}
+
+// settledLocked is what h's record settles (holdSettle). The caller holds
+// h.g.mu.
+func (h *BudgetHold) settledLocked() holdSettle {
+	if h.state != holdSettled {
+		return holdSettle{}
+	}
+	return holdSettle{project: h.project, upload: h.res.UploadID, location: h.res.Location, at: h.settledAt}
+}
+
+// settles reports whether, at now, the store's time, the settled hold's
+// record s says settles r (#3044 review), as settledBy does a ledger's,
+// with the hold's own time, the store's: r is a reservation of its upload
+// (ofUpload) that a record may settle (settleable), and either a completed
+// upload's made by the time the hold was settled, which its record of the
+// completed upload counts, or one left recordClockSlack before it, the
+// record having been made before the hold was settled, by a span no hold
+// knows: a run that left one after the record, or since the hold's last
+// renewal, may hold what it stored since, beside the run that recorded it.
+func (s holdSettle) settles(r budgetReservation, now time.Time) bool {
+	if s.upload == "" || s.at.IsZero() || !r.settleable(now) || !r.ofUpload(s.project, s.upload, s.location) {
+		return false
+	}
+	if !r.Completed.IsZero() {
+		return !r.Made.After(s.at)
+	}
+	return r.Left.Before(s.at.Add(-recordClockSlack))
+}
+
 // release removes h's reservation, which h has ended. #3012: and, once a
 // record counts h's upload, or a listing found none of it left (settled),
-// each reservation of the upload whose run left it or stopped renewing it,
-// as h's settle's renewal drops them (renewLocked): what they hold is
-// counted, or gone. One that turned so since that renewal, as a killed
-// resume's that was still live when h's run recorded the upload, was kept,
-// and counted beside the record, for 7 days.
+// each reservation of the upload that its record settles (settles), as h's
+// settle's renewal drops them (renewLocked): what they hold is counted, or
+// gone. One that turned so since that renewal, as a completed upload's
+// that a resume left once h's run had recorded it (#2965), was kept, and
+// counted beside the record, for 7 days.
 func (h *BudgetHold) release() error {
 	id := h.id
 	h.g.mu.Lock()
-	upload := ""
-	if h.state == holdSettled {
-		upload = h.res.UploadID
-	}
+	settled := h.settledLocked()
 	h.g.mu.Unlock()
 	err := h.g.rewrite(h, func(rs []budgetReservation, now time.Time) []budgetReservation {
-		return slices.DeleteFunc(rs, func(r budgetReservation) bool {
-			return r.ID == id || (upload != "" && r.UploadID == upload && (!r.Left.IsZero() || r.stoppedAt(now)))
-		})
+		return slices.DeleteFunc(rs, func(r budgetReservation) bool { return r.ID == id || settled.settles(r, now) })
 	}, nil)
 	if errors.Is(err, errEndBound) {
 		return h.cutShort("release this upload's budget reservation", false, err)
@@ -2393,7 +2483,7 @@ func (g *holdGroup) renewLocked() error {
 			if h.ended {
 				continue
 			}
-			id, upload, res := h.id, h.res.UploadID, h.res
+			id, upload, res, settled := h.id, h.res.UploadID, h.res, h.settledLocked()
 			rs = slices.DeleteFunc(rs, func(r budgetReservation) bool {
 				if r.ID == id {
 					if !res.inheriting(r).sameMarks(res) {
@@ -2401,10 +2491,13 @@ func (g *holdGroup) renewLocked() error {
 					}
 					return true
 				}
+				if h.state == holdSettled {
+					return settled.settles(r, now) // #3044 review
+				}
 				if upload == "" || r.UploadID != upload || (r.Left.IsZero() && !r.stoppedAt(now)) {
 					return false
 				}
-				if t := r.storedFrom(); !t.IsZero() && h.state != holdSettled {
+				if t := r.storedFrom(); !t.IsZero() {
 					taken[h] = takeIn(taken[h], r)
 				}
 				return true
@@ -2825,7 +2918,7 @@ func (m *Manager) GateReservations(projectID string, global bool) ([]GateReserva
 			continue
 		}
 		res.stopped = res.stoppedAt(now)
-		if res.bad == nil && !res.settledBy(records).IsZero() {
+		if res.bad == nil && !res.settledBy(records, now).IsZero() {
 			continue // #3012: a record counts what it holds, and the gate doesn't
 		}
 		_, jerr := res.judged()
