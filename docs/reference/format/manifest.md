@@ -584,11 +584,14 @@ it, or a version built on it.
 So when `dataset prune` removes the version that a kept version continues, and
 doesn't compact the kept one, it stores the kept version's manifest again with
 `not_before` set to the time that version counted from. A compaction records
-that time in `compaction.newest_created_at` instead. Prune records `not_before`
-only when it is later than what the manifest records, never lowers it, and
-leaves every other field as it was, `created_at` included. A read counts the
-version from the latest of `created_at`, `compaction.newest_created_at` and
-`not_before`.
+that time in `compaction.newest_created_at` instead, and when another prune
+compacted the version meanwhile, it records `not_before` on that compaction.
+Prune records `not_before` only when it is later than what the manifest
+records, and never lowers it. It sets the field in the JSON as stored and keeps
+every other byte, so `created_at` is unchanged, and so are the `bucket` and
+`prefix` the manifest records and a field a later release recorded that this
+one doesn't know. A read counts the version from the latest of `created_at`,
+`compaction.newest_created_at` and `not_before`.
 
 The field is additive and omitted when zero, so the format version stays `2.3`
 and it isn't a required feature: a release before v0.57.0 reads the manifest

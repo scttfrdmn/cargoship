@@ -855,6 +855,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			//    has one per branch (#1019).
 			own := map[string]bool{}
 			var stored []string // compacted on this run, in order
+			var done []string   // compacted or stamped on this run, in order (#3005)
 			for _, id := range plan.CompactIDs {
 				compacted, err := compactVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, datasetID,
 					plan.NotBefore[id], misbalanced.members, sources, trust)
@@ -863,10 +864,27 @@ held to the same promise; one built on any other records neither, as before.`,
 				}
 				if !compacted {
 					_, _ = fmt.Fprintf(out, "✅ Upload %s is self-contained already (another prune compacted it meanwhile).\n", id)
+					// The #3035 review, 4: it counts from the time this prune's
+					// compaction would record, too. The other prune's may record
+					// an earlier one: a release before v0.57.0 records none, and
+					// a prune that planned against other versions records
+					// theirs. So it is stamped as a kept version this prune
+					// doesn't compact is, as it is read now: the listing read
+					// it before the other prune stored its compaction.
+					stamped, err := stampVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, plan.NotBefore[id], nil)
+					if err != nil {
+						return stampRefusal(datasetID, id, plan, members, "stopped pruning", "and nothing is deleted", done, err)
+					}
+					if stamped {
+						done = append(done, id)
+						_, _ = fmt.Fprintf(out, "✅ Stored upload %s again, recording that --as-of counts it from %s.\n", id,
+							plan.NotBefore[id].UTC().Format(time.RFC3339))
+					}
 					continue
 				}
 				own[id] = true
 				stored = append(stored, id)
+				done = append(done, id)
 				_, _ = fmt.Fprintf(out, "✅ Compacted upload %s (self-contained).\n", id)
 			}
 			// 2b. #3005: store again each kept version it doesn't compact whose
@@ -875,7 +893,6 @@ held to the same promise; one built on any other records neither, as before.`,
 			//     After the compactions, which check that the versions they
 			//     merge are as listed: a version kept for a backup is one of
 			//     them. A stamp that fails stops the prune before any delete.
-			done := slices.Clone(stored)
 			for _, id := range plan.StampIDs {
 				stamped, err := stampVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, plan.NotBefore[id], sources)
 				if err != nil {

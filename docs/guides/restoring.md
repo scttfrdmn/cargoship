@@ -140,12 +140,14 @@ stores the full version again, recording the time it counted from
 (`not_before`), and a compaction of a version built on it counts from that time
 ([#3005](https://github.com/scttfrdmn/cargoship/issues/3005)). In v0.56.0 such a
 prune left the full version, and the versions built on it, counted from the
-full version's own time again. A prune that can't store the manifest again (it
-is under Object Lock, or S3 refuses the write) stops before it deletes anything,
-and names a `--keep-last` that keeps the version it continues. A full version
-records the version it replaced since v0.52.0, when that is known. One that
-records none, in a forked dataset or from an earlier release, counts from its own
-time: a version numbered below it may be another branch's, written after it. In
+full version's own time again. A prune that can't store the manifest again (S3
+refuses the write, or another command stored the manifest meanwhile) stops
+before it deletes anything, and names a `--keep-last` that keeps the version it
+continues. Object Lock doesn't stop the write, which stores a new version of the
+manifest, as a compaction does. A full version records the version it replaced
+since v0.52.0, when that is known. One that records none, in a forked dataset or
+from an earlier release, counts from its own time: a version numbered below it
+may be another branch's, written after it. In
 a forked dataset (two syncs built on one version), `--as-of` takes the version
 on the branch the latest version continues, as `--version` does. Since v0.57.0
 that branch is followed across a full version to the version it records it

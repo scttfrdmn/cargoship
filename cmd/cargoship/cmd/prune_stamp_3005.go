@@ -45,12 +45,15 @@ func (u *unstampable) Error() string { return u.why }
 //     read from another key would be left there beside the stamp.
 //   - It must be the object prune listed: another command stored it again
 //     since, and the stamp would replace what that command stored.
-//   - It must be under no Object Lock legal hold or retention: the bucket
-//     keeps that object as it is, and prune doesn't store another manifest
-//     over one the operator locked, though S3 would keep the locked one as an
-//     earlier version.
-func stampable(ctx context.Context, s3Client *s3.Client, bucket, prefix, id string, src manifest.ManifestSource,
-	now time.Time) (manifest.StoredSSE, error) {
+//
+// Object Lock doesn't stop it, as it doesn't stop a compaction (the #3035
+// review): a legal hold or retention keeps each stored version of the object
+// as it is, and a write stores a new one, since an Object Lock bucket is
+// versioned. Prune refused a stamp under either, though it compacted such a
+// manifest, and v0.56.0 pruned such a dataset. A write that S3 refuses all
+// the same fails, before any delete.
+func stampable(ctx context.Context, s3Client *s3.Client, bucket, prefix, id string,
+	src manifest.ManifestSource) (manifest.StoredSSE, error) {
 	key := manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
 	if src.Key != "" && src.Key != key {
 		return manifest.StoredSSE{}, &unstampable{why: fmt.Sprintf("its manifest was read from s3://%s/%s, not from "+
@@ -65,17 +68,6 @@ func stampable(ctx context.Context, s3Client *s3.Client, bucket, prefix, id stri
 		return manifest.StoredSSE{}, &unstampable{why: fmt.Sprintf("its manifest s3://%s/%s isn't the one prune "+
 			"checked (ETag %s when listed, %s now): another command, such as balance, stored it again meanwhile",
 			bucket, key, src.ETag, aws.ToString(head.ETag)), then: "run prune again to plan against the versions as they are now"}
-	}
-	if head.ObjectLockLegalHoldStatus == types.ObjectLockLegalHoldStatusOn {
-		return manifest.StoredSSE{}, &unstampable{why: fmt.Sprintf("its manifest s3://%s/%s is under an Object Lock "+
-			"legal hold, so prune doesn't store another manifest over it", bucket, key),
-			then: "run prune again once the legal hold is removed"}
-	}
-	if head.ObjectLockMode != "" && head.ObjectLockRetainUntilDate != nil && head.ObjectLockRetainUntilDate.After(now) {
-		until := head.ObjectLockRetainUntilDate.UTC().Format(time.RFC3339)
-		return manifest.StoredSSE{}, &unstampable{why: fmt.Sprintf("its manifest s3://%s/%s is under Object Lock "+
-			"retention (%s mode) until %s, so prune doesn't store another manifest over it", bucket, key,
-			head.ObjectLockMode, until), then: "run prune again once the retention ends, at " + until}
 	}
 	sse := manifest.StoredSSEOf(head)
 	if head.ServerSideEncryption == types.ServerSideEncryptionAes256 {
@@ -92,7 +84,7 @@ func stampable(ctx context.Context, s3Client *s3.Client, bucket, prefix, id stri
 func checkStamps(ctx context.Context, s3Client *s3.Client, bucket, prefix, datasetID string, plan *manifest.PrunePlan,
 	members []*manifest.Manifest, listed map[string]manifest.ManifestSource) error {
 	for _, id := range plan.StampIDs {
-		if _, err := stampable(ctx, s3Client, bucket, prefix, id, listed[id], time.Now()); err != nil {
+		if _, err := stampable(ctx, s3Client, bucket, prefix, id, listed[id]); err != nil {
 			return stampRefusal(datasetID, id, plan, members, "refusing to prune", "so nothing was changed", nil, err)
 		}
 	}
@@ -101,14 +93,18 @@ func checkStamps(ctx context.Context, s3Client *s3.Client, bucket, prefix, datas
 
 // stampVersion stores kept version id's manifest under prefix in bucket
 // again, recording that a read by date counts it from at
-// (manifest.Manifest.NotBefore), as prune listed it (listed, by upload ID),
-// and stored as it is. stamped is false when it records that time, or a
-// later one, already: another prune stamped it meanwhile. warn gets the
-// warnings.
+// (manifest.Manifest.NotBefore), as prune listed it (listed, by upload ID,
+// or, when listed is nil, as it is read now), and stored as it is. stamped
+// is false when it records that time, or a later one, already: another
+// prune stamped it meanwhile. warn gets the warnings.
 //
 // The stamp only adds a time later than the version records. It is stored
 // on condition that the manifest is still the one read (manifest.IfUnchanged),
-// as a compaction is, and read back.
+// as a compaction is, and read back. It is the JSON as stored with
+// not_before set, every other byte kept (manifest.StoreNotBefore, the #3035
+// review): a field a later release recorded is kept, and so is the bucket
+// and prefix the manifest records, while it is stored at the key it was read
+// from, under prefix in bucket.
 func stampVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, id string, at time.Time,
 	listed map[string]manifest.ManifestSource) (stamped bool, err error) {
 	m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, nil, bucket, prefix, id,
@@ -124,19 +120,21 @@ func stampVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, buck
 	if !m.NewestCreatedAt().Before(at) {
 		return false, nil
 	}
-	sse, err := stampable(ctx, s3Client, bucket, prefix, id, src, time.Now())
+	sse, err := stampable(ctx, s3Client, bucket, prefix, id, src)
 	if err != nil {
 		return false, err
 	}
-	// The bucket prune stores in, as a compaction records it (#2090): a
-	// dataset copied from another bucket records that one.
-	m.Bucket = bucket
-	m.NotBefore = at.UTC()
-	if !src.GuardsWriteOf(m, false) {
+	if src.ETag == "" {
 		_, _ = fmt.Fprintf(warn, "Warning: S3 gave no ETag for the manifest of %s, so storing it again can't check that "+
 			"no other command, such as balance, changed it meanwhile\n", id)
 	}
-	if err := m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(src), manifest.StoredUnder(sse)); err != nil {
+	_, err = manifest.StoreNotBefore(ctx, s3Client, bucket, prefix, id, src, at, manifest.IfUnchanged(src),
+		manifest.StoredUnder(sse))
+	if err != nil {
+		if errors.Is(err, manifest.ErrNotPatched) {
+			return false, &unstampable{why: fmt.Sprintf("its manifest can't be stored again with only the time "+
+				"changed, so nothing of the stamp is stored: %v", err)}
+		}
 		if errors.Is(err, manifest.ErrManifestChanged) {
 			return false, &unstampable{why: fmt.Sprintf("its manifest changed while prune stored it again (another "+
 				"command, such as balance, stored it), so nothing of the stamp is stored: %v", err),

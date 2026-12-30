@@ -6,9 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -147,38 +145,19 @@ func TestPrune_AsOfAFullVersionAfterAPrune(t *testing.T) {
 
 // TestPrune_RefusesAStampItCantStore pins #3005's refusal: a kept version
 // whose manifest prune can't store again with the time it counts from
-// stops the prune before anything is deleted, in a dry run too, and the
-// refusal names the version, says why, and gives a --keep-last that keeps
-// the version it continues, which works.
+// stops the prune before anything is deleted, and the refusal names the
+// version, says why, and gives a --keep-last that keeps the version it
+// continues, which works. A refusal it can tell before it writes anything
+// is made in a dry run too. Object Lock is none
+// (TestPrune_StampsAVersionUnderObjectLock, the #3035 review).
 func TestPrune_RefusesAStampItCantStore(t *testing.T) {
 	e := newUploadEmulator(t)
-	header := func(id string, set map[string]string) *raceStep {
-		return &raceStep{every: true, match: isManifestHead(id),
-			serve: func(w http.ResponseWriter, r *http.Request, next http.Handler) {
-				rec := httptest.NewRecorder()
-				next.ServeHTTP(rec, r)
-				maps.Copy(w.Header(), rec.Header())
-				for k, v := range set {
-					w.Header().Set(k, v)
-				}
-				w.WriteHeader(rec.Code)
-				_, _ = w.Write(rec.Body.Bytes())
-			}}
-	}
-	until := time.Now().Add(240 * time.Hour).UTC().Format(time.RFC3339)
 	for _, tc := range []struct {
 		name   string
 		step   func(v4 string) *raceStep
 		dryRun bool // refused in a dry run too
 		want   []string
 	}{
-		{"a legal hold", func(v4 string) *raceStep {
-			return header(v4, map[string]string{"x-amz-object-lock-legal-hold": "ON"})
-		}, true, []string{"legal hold", "once the legal hold is removed"}},
-		{"retention", func(v4 string) *raceStep {
-			return header(v4, map[string]string{"x-amz-object-lock-mode": "COMPLIANCE",
-				"x-amz-object-lock-retain-until-date": until})
-		}, true, []string{"retention (COMPLIANCE mode) until " + until}},
 		{"a write S3 refuses", func(v4 string) *raceStep {
 			return &raceStep{every: true, match: isManifestWrite(v4), status: http.StatusForbidden}
 		}, false, []string{"storing its manifest again failed", "AccessDenied", "s3:PutObject on s3://"}},

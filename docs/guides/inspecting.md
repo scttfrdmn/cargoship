@@ -262,15 +262,20 @@ doesn't compact the kept one, stores the kept one's manifest again when a read
 by date (`--as-of`) would count it from an earlier time without that version: a
 full version (`sync --force`) recorded by a writer whose clock was behind
 counts from the version it replaced. The manifest records that time as
-`not_before`, and nothing else changes
+`not_before`, and nothing else changes: prune sets that field in the JSON as
+stored and keeps every other byte, a field a later release recorded included
 ([#3005](https://github.com/scttfrdmn/cargoship/issues/3005)). The plan prints a
-`Stamp:` line for each, in a dry run too. The write is on condition that the
-manifest is still the one prune read (`If-Match`), and is stored as that
-manifest is, so the role needs `s3:PutObject` on it. Prune refuses before it
-writes anything, in a dry run too, when that manifest is under an Object Lock
-legal hold or retention, or isn't the one it listed. When the write itself
-fails, it stops before any delete. Each refusal names a `--keep-last` that keeps
-the version the kept one continues, so the kept one needs no such write.
+`Stamp:` line for each, in a dry run too. A version prune compacts, and that
+another prune compacted meanwhile, is stored again the same way when it would
+count from an earlier time. The write is on condition that the manifest is
+still the one prune read (`If-Match`), and is stored as that manifest is, so
+the role needs `s3:PutObject` on it. Object Lock doesn't stop it, as it doesn't
+stop a compaction: a legal hold or retention keeps the stored version of the
+manifest as it is, and the write stores a new one. Prune refuses before it
+writes anything, in a dry run too, when that manifest isn't the one it listed,
+or is at the key a release before v0.44.0 used. When the write itself fails, it
+stops before any delete. Each refusal names a `--keep-last` that keeps the
+version the kept one continues, so the kept one needs no such write.
 
 Since v0.52.0, the compaction reads the version and the versions it builds on
 again, and stores the self-contained manifest only if the version's manifest is
