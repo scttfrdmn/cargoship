@@ -122,7 +122,7 @@ func (m *Manager) WindowBudgetsApply(projectID string) bool {
 func (m *Manager) windowBudgets(projectID string) (project, global bool) {
 	pb, ok := m.config.ProjectBudgets[projectID]
 	gb := m.config.GlobalBudget
-	return projectID != "" && ok && pb.MaxBudget > 0, gb != nil && gb.MaxBudget > 0
+	return projectID != "" && ok && limitSet(pb.MaxBudget), gb != nil && limitSet(gb.MaxBudget) // a NaN fails closed (#3078 review)
 }
 
 // windowGate is one cost budget the gate checks: project's, or the global
@@ -196,9 +196,12 @@ func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload, r
 		if !r.Left.IsZero() || r.stopped {
 			p.ReservedLeft = append(p.ReservedLeft, gateReservationOf(r))
 		}
+		if !r.beyond.IsZero() {
+			p.ReservedBeyond = append(p.ReservedBeyond, gateReservationOf(r)) // #3002
+		}
 	}
 	total := p.Total()
-	if total.NetCost <= g.budget {
+	if !overLimit(total.NetCost, g.budget) { // #3066: over by more than its rounding
 		return nil
 	}
 	e := &BudgetExceededError{
@@ -460,11 +463,18 @@ func (e *BudgetExceededError) projectionText() string {
 				"at the highest storage price and the longest minimum storage duration it knows", p.ReservedHigh)
 		}
 		for _, r := range p.ReservedLeft {
+			if r.DatedBeyondGivesWaysOn() {
+				continue // #3058 review, round 5: its DatedBeyondText, below, gives its ways on
+			}
 			fmt.Fprintf(&b, "\n    %s", leftReservationText(r))
+		}
+		for _, r := range p.ReservedBeyond {
+			fmt.Fprintf(&b, "\n    %s", DatedBeyondText(r)) // #3002
 		}
 	}
 
-	if without := p.WithoutUpload(); without.NetCost > e.MaxBudget {
+	// #3066: over as the gate judges it, overLimit.
+	if without := p.WithoutUpload(); overLimit(without.NetCost, e.MaxBudget) {
 		by := "by the window's end (" + p.Window.Last().Format(time.DateOnly) + ")"
 		if p.Window.End.IsZero() {
 			by = "by " + latest(p.End, p.ExistingEnd).Format("2006-01-02 15:04 UTC")
@@ -476,9 +486,10 @@ func (e *BudgetExceededError) projectionText() string {
 			remedy = "delete data past its minimum storage duration, wait for the next window, from " + p.Window.End.Format(time.DateOnly) + ", or " + raise
 		}
 		fmt.Fprintf(&b, "\nexisting data alone reaches %s %s, so every upload is refused, however small: %s", money(without), by, remedy)
-	} else if held := without.Plus(p.Reserved); p.ReservedUploads > 0 && held.NetCost > e.MaxBudget {
+	} else if held := without.Plus(p.Reserved); p.ReservedUploads > 0 && overLimit(held.NetCost, e.MaxBudget) {
 		fmt.Fprintf(&b, "\nexisting data and the uploads in flight reach %s, so every upload is refused until one of them ends and its record counts "+
-			"what it stored, or its reservation expires; retry then", money(held))
+			"what it stored, or its reservation expires; retry then. `cargoship budget status --global` shows each, with "+
+			"until when it is counted", money(held))
 	}
 	if e.Unsupported != "" {
 		fmt.Fprintf(&b, "\nits stored period isn't one this cargoship supports: %s", e.Unsupported)

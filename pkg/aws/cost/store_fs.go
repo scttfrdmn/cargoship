@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -68,10 +69,16 @@ func readStoreFile(path string) ([]byte, error) {
 	return data, err
 }
 
-// readFileBounded reads the file at path to at most limit bytes
-// (readBounded).
+// readFileBounded reads the file at path, a budget store document, to at
+// most limit bytes (readBounded).
 func readFileBounded(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path) //nolint:gosec // the store path is derived from home/XDG, not user input
+	return readFileBoundedAs(path, limit, nil)
+}
+
+// readFileBoundedAs is readFileBounded of a document of kind, nil for a
+// budget store's (#3067).
+func readFileBoundedAs(path string, limit int64, kind *docKind) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // the path is derived from home/XDG, or configured, not attacker input
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +87,7 @@ func readFileBounded(path string, limit int64) ([]byte, error) {
 	if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
 		size = info.Size()
 	}
-	return readBounded(f, size, limit)
+	return readBoundedAs(f, size, limit, kind)
 }
 
 // maxStoreDocBytes bounds each read of a budget store's documents, local
@@ -93,19 +100,41 @@ func readFileBounded(path string, limit int64) ([]byte, error) {
 // budgets keep at most 10,000 records, the reservations are only those of
 // uploads in flight, and an S3 store's ledger is in 16 shards. A ledger or
 // listing record of its own this size holds over 250,000 entries: the
-// error says how to tell, and to report one that does.
+// error says how to tell, and to report one that does. Since #3067 it
+// bounds the reads of this host's alert cooldowns files and of the opt-in
+// upload history too, which are far smaller in use.
 const maxStoreDocBytes = 256 << 20
 
-// storeDocTooLargeError is a budget store document over the bound
-// (readBounded), which nothing reads, takes for empty, or writes over. It
-// matches ErrBudgetStoreCorrupt, a document that can't be used, so the gate
-// refuses as it does on one that can't be parsed, and no read of it is
-// served from a local mirror. Its callers name the document, and say what
-// to do with one that isn't cargoship's.
+// docKind is a kind of document a bounded read reads, for the message of
+// one over the bound (#3067): what it is, and how to tell whether
+// cargoship wrote it, by how it starts and its size, and what to do with
+// it, given the bound.
+type docKind struct {
+	of   string
+	tell func(limit int64) string
+}
+
+// budgetStoreKind is a budget store's document: the budgets, the accrual
+// ledger and its listing record, and the budget gate's reservations.
+var budgetStoreKind = &docKind{of: "a budget store document", tell: func(limit int64) string {
+	return fmt.Sprintf("To tell whether cargoship wrote it, look at how it starts and at its size: cargoship writes JSON, a "+
+		"kilobyte or less for each budget record, accrual entry, listing or reservation, so one of its own this size holds "+
+		"over %d of them. One that isn't JSON, or holds far fewer, another writer made. One that is cargoship's has outgrown "+
+		"what this release reads: report it (https://github.com/scttfrdmn/cargoship/issues), and keep it", limit>>10)
+}}
+
+// storeDocTooLargeError is a document over the bound (readBounded), which
+// nothing reads, takes for empty, or writes over. A budget store's matches
+// ErrBudgetStoreCorrupt, a document that can't be used, so the gate refuses
+// as it does on one that can't be parsed, and no read of it is served from
+// a local mirror. Its callers name the document; its kind (#3067) says how
+// to tell whether cargoship wrote it, and what to do with it.
 type storeDocTooLargeError struct {
 	// size is its size, or -1 when all that is known is that it is over
 	// limit.
 	size, limit int64
+	// kind is what it is: nil for a budget store document.
+	kind *docKind
 }
 
 func (e *storeDocTooLargeError) Error() string {
@@ -113,31 +142,37 @@ func (e *storeDocTooLargeError) Error() string {
 	if e.size >= 0 {
 		size = strconv.FormatInt(e.size, 10) + " bytes"
 	}
-	return fmt.Sprintf("it holds %s, over the %d bytes (%d MiB) cargoship reads of a budget store document, so it reads "+
-		"none of it. To tell whether cargoship wrote it, look at how it starts and at its size: cargoship writes JSON, a "+
-		"kilobyte or less for each budget record, accrual entry, listing or reservation, so one of its own this size holds "+
-		"over %d of them. One that isn't JSON, or holds far fewer, another writer made. One that is cargoship's has outgrown "+
-		"what this release reads: report it (https://github.com/scttfrdmn/cargoship/issues), and keep it", size, e.limit,
-		e.limit>>20, e.limit>>10)
+	kind := cmp.Or(e.kind, budgetStoreKind)
+	return fmt.Sprintf("it holds %s, over the %d bytes (%d MiB) cargoship reads of %s, so it reads none of it. %s", size,
+		e.limit, e.limit>>20, kind.of, kind.tell(e.limit))
 }
 
-// Is reports whether target is ErrBudgetStoreCorrupt.
-func (e *storeDocTooLargeError) Is(target error) bool { return target == ErrBudgetStoreCorrupt }
+// Is reports whether target is ErrBudgetStoreCorrupt, for a budget store
+// document: the alert cooldowns and the upload history are no store's.
+func (e *storeDocTooLargeError) Is(target error) bool {
+	return target == ErrBudgetStoreCorrupt && cmp.Or(e.kind, budgetStoreKind) == budgetStoreKind
+}
 
 // readBounded reads all of r, a budget store document of size bytes, or of
 // a size not known when size is negative, to at most limit bytes (#3003).
 // One over the bound is a *storeDocTooLargeError: refused unread when its
 // size says so, and else once a read past the bound finds more.
 func readBounded(r io.Reader, size, limit int64) ([]byte, error) {
+	return readBoundedAs(r, size, limit, nil)
+}
+
+// readBoundedAs is readBounded of a document of kind, nil for a budget
+// store's (#3067).
+func readBoundedAs(r io.Reader, size, limit int64, kind *docKind) ([]byte, error) {
 	if size > limit {
-		return nil, &storeDocTooLargeError{size: size, limit: limit}
+		return nil, &storeDocTooLargeError{size: size, limit: limit, kind: kind}
 	}
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, &storeDocTooLargeError{size: -1, limit: limit}
+		return nil, &storeDocTooLargeError{size: -1, limit: limit, kind: kind}
 	}
 	return data, nil
 }

@@ -295,7 +295,11 @@ cooldown. A host or container whose data directory isn't kept (a container
 without a volume for it) starts each run with no cooldown and sends every alert
 it finds. Each entry expires after the cooldown period of the process that sent
 the alert. An entry dated in the future (the clock was set back) is dropped. A
-file that can't be read is logged and holds nothing back. Deleting the file
+file that can't be read is logged and holds nothing back. Since v0.57.0
+([#3067](https://github.com/scttfrdmn/cargoship/issues/3067)) that includes a
+file over 256 MiB, which is not read at all, so a planted multi-GB one can't
+exhaust a process's memory; the next alert a channel delivers replaces it.
+Deleting the file
 clears every cooldown; a running process clears its own when it next checks.
 
 The cooldown is tracked per channel and starts only when that channel delivers.

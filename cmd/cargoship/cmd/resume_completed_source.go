@@ -400,6 +400,37 @@ func recordCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager, don
 	}
 }
 
+// recordCompletedBounded is recordCompleted by a manager of the record's
+// own, loaded under the store context a record's own manager is loaded
+// under (costRecordContexts), so on an s3:// store its calls are bounded by
+// costRecordBound, as each record of an upload a command stored is
+// (#2992). `create upload --resume` and `upload --resume` made it under the
+// command's context, which nothing times out, so an s3:// budget store that
+// took its save and never answered held the run, with no word, until it was
+// killed. A local store's reads and writes take no context, so on a local or
+// NFS store they aren't cut short, as no record's are. The record's live
+// prices are asked under ctx, as every record's are, so what ends ctx ends
+// them. Not by the gate's manager, which, should the source have changed
+// since, the new upload's gate and record use after it. A manager is loaded
+// only for an upload this machine has a resume state of, which a record may
+// count: one with a project, or a budget store (recordFoundCompleted).
+func recordCompletedBounded(ctx context.Context, warn io.Writer, done *pipeline.CompletedUploadError,
+	c completedCost) func(*manifest.Manifest) {
+	return func(stored *manifest.Manifest) {
+		var mgr *cost.Manager
+		if resume.StateExists(done.UploadID) && (c.projectID != "" || budgetStoreExists()) {
+			store, _, end := costRecordContexts(ctx)
+			defer end()
+			var err error
+			if mgr, err = loadCostManager(store); err != nil {
+				_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
+				return
+			}
+		}
+		recordCompleted(ctx, warn, mgr, done, c)(stored)
+	}
+}
+
 // completedKept holds an `upload --resume` of state's upload, which a resume
 // found completed with its source unchanged since, to what the upload was
 // stored with, as a resume of it is held (settleResume, keptOnResume), asked

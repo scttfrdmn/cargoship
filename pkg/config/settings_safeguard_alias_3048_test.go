@@ -45,9 +45,9 @@ func TestReadFileSettings_AnAliasedTypoIsRefused_3048(t *testing.T) {
 	}
 }
 
-// TestReadFileSettings_AnAliasedTypoIsWarnedOf_3048: the same key under aws,
-// storage or magika, whose typos are warned of, not refused, is warned of
-// too; it was dropped from the warning. An anchor outside the sections
+// TestReadFileSettings_AnAliasedTypoIsWarnedOf_3048: the same key under aws
+// or magika, whose typos are warned of, not refused, is warned of too; it
+// was dropped from the warning. (#3063: storage's typos are refused now.) An anchor outside the sections
 // (common.enc), there only for a read key to alias, still isn't named.
 func TestReadFileSettings_AnAliasedTypoIsWarnedOf_3048(t *testing.T) {
 	for _, tc := range []struct {
@@ -56,7 +56,6 @@ func TestReadFileSettings_AnAliasedTypoIsWarnedOf_3048(t *testing.T) {
 	}{
 		{"magika", "magika:\n  enabeld: &t true\nsecurity:\n  require_encryption: *t\n", []string{"magika.enabeld"}},
 		{"aws", "aws:\n  regoin: &r us-east-1\n  region: *r\n", []string{"aws.regoin"}},
-		{"storage", "storage:\n  kms_key: &k alias/x\n  kms_key_id: *k\n", []string{"storage.kms_key"}},
 		{"an anchor outside the sections", "common:\n  enc: &e true\nsecurity:\n  require_encryption: *e\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,10 +192,10 @@ func TestReadFileSettings_AKeyIsAnothersByTheMappingItSitsIn_3048(t *testing.T) 
 		{"aws overrides the shared value", "common: &c\n  region: us-east-1\n  require_encryption: true\n" +
 			"aws:\n  <<: *c\n  region: eu-west-1\nsecurity:\n  <<: *c\n",
 			[]string{"aws.require_encryption", "common.region", "security.region"}, nil, "eu-west-1", ""},
-		{"cost_control overrides the shared value", "common: &c\n  budget_store_location: /shared.json\n" +
-			"  require_encryption: true\ncost_control:\n  <<: *c\n  budget_store_location: /real.json\nsecurity:\n  <<: *c\n",
-			[]string{"common.budget_store_location", "security.budget_store_location"},
-			[]string{"cost_control.require_encryption"}, "", "/real.json"},
+		// cost_control overriding the shared budget_store_location, which
+		// security takes too, is refused since #3077's third review: the
+		// value security holds isn't the one read
+		// (TestReadFileSettings_AStrayAgainstTheValueReadIsRefused_3077).
 		{"a merge list's other item", "a: &a\n  region: us-east-1\n  require_encryption: true\nb: &b\n  region: eu-west-1\n" +
 			"aws:\n  <<: [*a]\nsecurity:\n  <<: [*b, *a]\n",
 			[]string{"aws.require_encryption", "b.region", "security.region"}, nil, "us-east-1", ""},
@@ -262,7 +261,9 @@ func TestReadFileSettings_AMergedInKeyIsDecidedByWhoKnowsIt_3048(t *testing.T) {
 			"security:\n  <<: *d\naws:\n  region: us-east-1\n", []string{"defaults.region", "security.region"}, "us-east-1", ""},
 		{"defaults' region, with no aws section", "defaults: &d\n  region: us-east-1\n  require_encryption: true\n" +
 			"security:\n  <<: *d\n", []string{"defaults.region", "security.region"}, "", ""},
-		{"a budget store cost_control sets itself", "defaults: &d\n  budget_store_location: /shared.json\n" +
+		// #3077 review round 2: the same store; another is refused
+		// (TestReadFileSettings_AStraySafeguardOfAnotherValueIsRefused_3077).
+		{"a budget store cost_control sets itself", "defaults: &d\n  budget_store_location: /real.json\n" +
 			"  require_encryption: true\nsecurity:\n  <<: *d\ncost_control:\n  budget_store_location: /real.json\n",
 			[]string{"defaults.budget_store_location", "security.budget_store_location"}, "", "/real.json"},
 	} {

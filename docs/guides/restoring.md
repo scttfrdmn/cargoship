@@ -153,7 +153,15 @@ full version's own time again. A prune that can't store the manifest again (S3
 refuses the write, or another command stored the manifest meanwhile) stops
 before it deletes anything, and names a `--keep-last` that keeps the version it
 continues. Object Lock doesn't stop the write, which stores a new version of the
-manifest, as a compaction does. A full version records the version it replaced
+manifest, as a compaction does. `delete` of the version a full version replaced
+stores the full version again the same way, before it deletes anything, and
+refuses when it can't: the full version's manifest is encrypted
+(`--encrypt-manifest`), or S3 refuses the write. So does `delete
+--allow-dependents` of a version that a full version replaced a version built
+on. `--allow-undated-replacement` deletes it anyway, and names on stderr each
+full version it leaves counted from its own time
+([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)). In v0.56.0 such a
+delete left the full version counted from its own time. A full version records the version it replaced
 since v0.52.0, when that is known. One that records none, in a forked dataset or
 from an earlier release, counts from its own time: a version numbered below it
 may be another branch's, written after it. In

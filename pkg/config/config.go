@@ -396,9 +396,10 @@ func (m *Manager) validateConfig() error {
 	}
 
 	// Validate Magika settings (Issue #30) as the commands do (#2616): a
-	// timeout that isn't above zero, enabled or not, and any batch_size,
-	// which the detector defaults below 1. This refused a batch_size of 0
-	// and passed a timeout of 0s, which every command refuses.
+	// timeout that isn't above zero, enabled or not, and a negative
+	// batch_size (#3027). 0 is the detector's default. This refused a
+	// batch_size of 0 and passed a timeout of 0s, which every command
+	// refuses.
 	return m.config.Magika.check()
 }
 

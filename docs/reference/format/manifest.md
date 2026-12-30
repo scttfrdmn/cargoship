@@ -122,8 +122,9 @@ type Manifest struct {
 	// NotBefore is the earliest time a read by date counts this version as
 	// made, when that is later than its CreatedAt (since v0.57.0): `dataset
 	// prune` records it on a kept version it doesn't compact when it removes
-	// the version that one continues, and a writer on a full version it
-	// stores, the time the version it replaced counts from. Omitted when
+	// the version that one continues, `delete` on a full version when it
+	// deletes the version that one replaced, and a writer on a full version
+	// it stores, the time the version it replaced counts from. Omitted when
 	// zero; see below.
 	NotBefore time.Time `json:"not_before,omitzero"`
 
@@ -579,9 +580,9 @@ versions it continues: its parent (`previous_manifest_id`), or, for a full
 version, the version it records it replaced (`replaces_manifest_id`,
 [#2886](https://github.com/scttfrdmn/cargoship/issues/2886)). A full version
 that a writer whose clock was behind recorded counts from the version it
-replaced. Once `dataset prune` removed that version, the full version counted
-from its own `created_at` again, and a date before the version it replaced took
-it, or a version built on it.
+replaced. Once `dataset prune` or `delete` removed that version, the full
+version counted from its own `created_at` again, and a date before the version
+it replaced took it, or a version built on it.
 
 So when `dataset prune` removes the version that a kept version continues, and
 doesn't compact the kept one, it stores the kept version's manifest again with
@@ -594,6 +595,16 @@ every other byte, so `created_at` is unchanged, and so are the `bucket` and
 `prefix` the manifest records and a field a later release recorded that this
 one doesn't know. A read counts the version from the latest of `created_at`,
 `compaction.newest_created_at` and `not_before`.
+
+`delete` stores a full version's manifest again the same way, before it
+deletes anything, when deleting a version lowers the time the full version
+counts from: a full version that records it replaced the version deleted, or,
+with `--allow-dependents`, one that replaced a version built on it
+([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)). It records the
+time the full version counted from with the version there. It doesn't for a
+version that builds on the one deleted, which the delete leaves unrestorable.
+With `--allow-undated-replacement`, a full version whose manifest delete can't
+store again is left without `not_before`.
 
 A writer records `not_before` on a full version too, since v0.57.0, when it
 stores it ([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)).

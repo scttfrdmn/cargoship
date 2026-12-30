@@ -132,7 +132,9 @@ type WriterPolicyOptions struct {
 // compromised writer can't delete anything or touch another writer's data. It
 // can overwrite its own objects (PutObject carries no if-none-match condition),
 // so only S3 Versioning or Object Lock on the bucket keeps their earlier bytes
-// (#1254). See WriterPolicyOptions.WriteOnly for the strict variant.
+// (#1254). Both variants may read the bucket's default encryption
+// (s3:GetEncryptionConfiguration, #3064), bucket configuration that holds no
+// object data. See WriterPolicyOptions.WriteOnly for the strict variant.
 func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 	if o.Bucket == "" {
 		return "", fmt.Errorf("bucket is required")
@@ -203,6 +205,21 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 				Action:    []string{"s3:ListBucket"},
 				Resource:  resources{bucketARN},
 				Condition: listCond,
+			},
+			{
+				// #3064: the bucket's default encryption, which a writer whose
+				// config names no KMS key stores its data under. After it
+				// loses its manifest cache, it shows the default is a
+				// customer managed key before it starts a new dataset under
+				// it (#3001); a writer that can't read it is refused there.
+				// It returns the bucket's encryption configuration, no object
+				// data, and nothing here may change it. No s3:prefix
+				// condition: S3 sets that key on a listing alone, so a read
+				// of the default would never meet it.
+				Sid:      "WriterBucketEncryptionRead",
+				Effect:   "Allow",
+				Action:   []string{"s3:GetEncryptionConfiguration"},
+				Resource: resources{bucketARN},
 			},
 		},
 	}

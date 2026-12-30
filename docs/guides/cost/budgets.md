@@ -214,8 +214,11 @@ With no budget set, nothing is enforced. CargoShip has no built-in default
 cap, so no upload is refused until you set one. The `cost_control` settings in
 `~/.cargoship.yaml` don't set budgets; use `cargoship budget set`. A config
 file that tries to (`cost_control.project_budgets`, `global_budget`,
-`budget_periods`, `max_monthly_budget` or `alert_threshold`) is refused by every
-budget-checked command, with exit `2`, since that budget would never be enforced.
+`budget_periods`, `max_monthly_budget` or `alert_threshold`, or the global
+budget older docs showed: `enabled`, `max_budget`, `max_volume_gb`,
+`volume_alert_threshold`, `period_type`, `period_start`, `period_end`,
+`grant_name` or `enable_rollover`) is refused by every budget-checked command,
+with exit `2`, since that budget would never be enforced.
 Move each one to the budget store with `budget set`, then remove it from the
 file. See [Config files](/guides/config/files#what-the-file-sets).
 
@@ -398,7 +401,14 @@ Since v0.52.0 ([#1475](https://github.com/scttfrdmn/cargoship/issues/1475)),
 before an upload writes anything the gate projects the total of each cost
 budget that applies, the project's and the global one, each in its own
 [window](#budget-windows), and refuses the upload if that total, with it,
-would be over the budget. The projected total is the sum of:
+would be over the budget. Over is by more than the rounding of the sums: by
+more than a billionth of the budget, and always when by more than a millionth
+of a dollar, so a total equal to the budget passes. The volume quotas, `budget
+status` and the alerts judge over the same way, in GB for a quota. Before
+v0.57.0 they compared exactly, so $0.10 recorded and an upload of $0.20, which
+add up to 0.30000000000000004, were refused as over a budget of $0.30
+([#3066](https://github.com/scttfrdmn/cargoship/issues/3066)). The projected
+total is the sum of:
 
 - **accrued so far**: what the [accrual ledger](#the-accrual-ledger) accrued
   in the window up to now: storage, requests and early deletions;
@@ -524,7 +534,7 @@ upload is refused until one of them ends.
   refusal that counts it names it, with the ways on:
 
   ```
-      upload 20261227-0761351203073b89 was left at 2026-12-27 14:02 UTC by a run on host-a that stored data no record counts, and is held until 2027-01-03 14:02 UTC: resuming it (`cargoship resume 20261227-0761351203073b89` there) records it and replaces the reservation. To delete what it stored, first check that it is your stopped run's: that run's own warning named the upload, or `cargoship budget status` shows that run's host and when it stopped. Then `cargoship delete s3://BUCKET/PREFIX/uploads/20261227-0761351203073b89 --dry-run` reads it as the delete would, and deletes nothing. If it says `Will delete upload: 20261227-0761351203073b89`, it read the upload's final manifest, so the upload completed: don't delete it; ask whoever stored it, or record it (`cargoship budget reconcile research --location s3://BUCKET/PREFIX --adopt`, a dry run, and then with --apply), and then `cargoship budget release 20261227-0761351203073b89` removes the reservation. Only `Will delete interrupted upload: 20261227-0761351203073b89` or `Will delete upload with no manifest: 20261227-0761351203073b89` is of one that didn't complete, and a dry run that fails can't tell (an encrypted manifest read without its key, a denied read, a network failure): stop, and find out why with the uploader's key or credentials. For one that didn't complete, delete what it lists (`cargoship delete s3://BUCKET/PREFIX/uploads/20261227-0761351203073b89`). If the dry run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in the last few minutes, as a run still storing it may be, so wait, and run the dry run again; any other refusal says why. If it prints any line marked ⚠️ but its `Will delete` line, such as `⚠️ Not looked at:`, `⚠️ Not listed:` or `⚠️ Kept:`, stop, and don't delete: something of the upload may be where it didn't look, or stay stored or open after the delete, or there is something to check first, and the line says what. A `Kept:` line it doesn't mark keeps what other uploads name, which their records count. Release the reservation only once a dry run of that URL listed objects of the upload, and then, after the delete, a second dry run of that same URL says `nothing else is stored under its uploads/20261227-0761351203073b89/; check the upload ID and the prefix`: then `cargoship budget release 20261227-0761351203073b89` removes the reservation. If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored elsewhere: don't release; find where it is stored (`cargoship budget status` shows its location when the reservation records one; otherwise the run's own warning or its log names it), and run the dry run there
+      upload 20261227-0761351203073b89 was left at 2026-12-27 14:02 UTC by a run on host-a that stored data no record counts, and is held until 2027-01-03 14:02 UTC: resuming it (`cargoship resume 20261227-0761351203073b89` there) records it and replaces the reservation. To delete what it stored, first check that it is your stopped run's: that run's own warning named the upload, or `cargoship budget status` shows that run's host and when it stopped. Its reservation records no location, so first find where the upload is stored: the destination its run was given, as that run's command or its log names it. Give its bucket and prefix in place of BUCKET and PREFIX in each command here. Then `cargoship delete s3://BUCKET/PREFIX/uploads/20261227-0761351203073b89 --dry-run` reads it as the delete would, and deletes nothing. If it says `Will delete upload: 20261227-0761351203073b89`, it read the upload's final manifest, so the upload completed: don't delete it; ask whoever stored it, or record it: `cargoship budget reconcile research --location s3://BUCKET/PREFIX --adopt` is a dry run of its record, which writes nothing: check that it reports upload 20261227-0761351203073b89 `adopted`, and nothing you don't expect, as --adopt opens an entry for every upload under the location that no open entry stands for; then `cargoship budget reconcile research --location s3://BUCKET/PREFIX --adopt --apply` records it, and then `cargoship budget release 20261227-0761351203073b89` removes the reservation. Only `Will delete interrupted upload: 20261227-0761351203073b89` or `Will delete upload with no manifest: 20261227-0761351203073b89` is of one that didn't complete, and a dry run that fails can't tell (an encrypted manifest read without its key, a denied read, a network failure): stop, and find out why with the uploader's key or credentials. For one that didn't complete, delete what it lists (`cargoship delete s3://BUCKET/PREFIX/uploads/20261227-0761351203073b89`). If the dry run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in the last few minutes, as a run still storing it may be, so wait, and run the dry run again; any other refusal says why. If it prints any line marked ⚠️ but its `Will delete` line, such as `⚠️ Not looked at:`, `⚠️ Not listed:` or `⚠️ Kept:`, stop, and don't delete: something of the upload may be where it didn't look, or stay stored or open after the delete, or there is something to check first, and the line says what. A `Kept:` line it doesn't mark keeps what other uploads name, which their records count. Release the reservation only once a dry run of that URL listed objects of the upload, and then, after the delete, a second dry run of that same URL says `nothing else is stored under its uploads/20261227-0761351203073b89/; check the upload ID and the prefix`: then `cargoship budget release 20261227-0761351203073b89` removes the reservation. If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored elsewhere: don't release; find where it is stored (`cargoship budget status` shows its location when the reservation records one; otherwise the run's own warning or its log names it), and run the dry run there
   ```
 
   It is no longer renewed, and lasts 7 days, the time cargoship offers to
@@ -641,7 +651,21 @@ upload is refused until one of them ends.
     command again stores it afresh, as a new upload. The warning and the
     refusals give the
     three commands, and `budget status --json` marks it
-    `"state_removed": true`.
+    `"state_removed": true`. So does a resume that found no partial
+    manifest in S3 and fell back to a fresh run under its upload's ID,
+    whose cleanup removed the state: its reservation stays for what the
+    earlier runs stored, with its location (since v0.57.0,
+    [#3004](https://github.com/scttfrdmn/cargoship/issues/3004)). And
+    `cargoship resume clean`, which removes an unfinished upload's state
+    after 24 hours by default, first marks the reservation a run on the
+    same machine left for it so too, with the state's location. It marks
+    only one the run left, and only one that names the machine's hostname,
+    so containers that share a hostname are taken as one machine. It keeps
+    the state of an upload whose reservation a run on the machine holds,
+    or stopped renewing, which says to resume it. A clean that can't reach
+    the budget store, or can't have the machine's hostname, removes no
+    state, and fails; one that marked a state it then couldn't remove
+    clears the mark ([Resuming](../resuming.md)).
   - **A `migrate` without `--keep-temp`** removes the extracted files it
     uploads from, so its upload can't be resumed: delete what it stored
     (`cargoship delete s3://bucket/prefix/uploads/ID`, after its dry run),
@@ -791,7 +815,51 @@ upload is refused until one of them ends.
   `--apply`; resume one that didn't, which `--adopt` can't record (it
   reports it `no_final_manifest`), or delete it after the checks above.
   One with no expiry this cargoship can read is taken as
-  expired, and the gate says so. A file that can't be read at all refuses
+  expired, and the gate says so. One dated past what a gate writes
+  (since v0.57.0,
+  [#3002](https://github.com/scttfrdmn/cargoship/issues/3002)) is
+  damaged, or was written by hand or by a writer whose clock is ahead.
+  On an S3 store, whose clock every writer dates by, that is one its run
+  holds that expires more than 30 minutes past the store's time, or a
+  left one's expiry, or any one's Keep, more than 7 days and 15 minutes
+  past it. A local or NFS store has no clock of its own, so each writer
+  dates by its own clock there, and the slack is a day instead of 15
+  minutes: a clock set to the wrong time zone, up to 14 hours off, isn't
+  taken for a damaged date. It is counted as read, until its date,
+  however far ahead, erring high, and never dropped: the gate, its
+  refusal and `budget status` name it (`--json` marks it with
+  `"dated_beyond"`, the latest a gate dates one like it), with that date.
+  For one its run holds, as the store says, they say to check that run
+  first: a run that still runs renews it within 15 minutes, which dates
+  its expiry again, so don't release it while that run runs. One dated
+  ahead whose run is gone is never taken for one that stopped, so nothing
+  ends it: a resume of its upload doesn't replace it, and a release of
+  the upload's ID keeps it. If `budget status --global`, 15 minutes or
+  more later, still shows it renewed until the same date, no renewal of
+  it has landed, which they say is a reason to check its host, not that
+  its run is gone: a run that can't reach the store (its writes denied,
+  cut off or failing) keeps running and looks the same. Only once no run
+  on its host holds it is its run gone. Then they give the resume (`cargoship resume ID` where it ran), or delete's
+  dry run at its location, which tells a completed upload, to record,
+  from an interrupted one, to delete after the checks `cargoship budget
+  release --help` gives, and last its release by its own ID (`cargoship
+  budget release ID`). For one its run left or stopped renewing, they say
+  to release it only once what its run stored is deleted or counted, by
+  the ways on `budget status` gives for how its run ended, each with its
+  checks first. Held or not, one whose upload completed is given its
+  record, `budget reconcile --adopt`'s dry run first, at its location,
+  and then its release; one whose run named no upload, which no resume or
+  dry run can look at, says that only that run's output or log, on its
+  host, can tell what it stored, and where it was storing, if it is
+  recorded. For a left or stopped one of those two, these are the only
+  steps given: `budget status` and a refusal don't print how its run
+  ended beside them, whose steps differ. A command for a reservation that records no location gives
+  `s3://BUCKET/PREFIX` only after saying where to find what goes there:
+  the destination its run was given. A resume of its
+  upload replaces it, and keeps it counted as long, so the resume's
+  reservation is named so in turn. A refusal that every upload meets
+  until a reservation ends points to `budget status --global`, which
+  shows each, with until when it is counted. A file that can't be read at all refuses
   the same way, naming the reservations, not the ledger. Copy it aside,
   since it names the uploads whose runs left reservations in it, and
   delete it once no budget-checked upload is running against the store;
@@ -2078,6 +2146,22 @@ v0.52.0, once the balance's manifest is stored, the ledger records both
   of the object it touched: the chunks' class, or STANDARD for the
   manifests it writes and reads. It adds nothing to the volume quota: the
   upload's data is no larger.
+- Since v0.57.0 that entry books the new chunks' storage from when the
+  balance stored the first of them, not from its record
+  ([#3083](https://github.com/scttfrdmn/cargoship/issues/3083)), as an
+  upload's entry does from its run's first store
+  ([above](#when-an-upload-s-entry-starts)). That is when `balance
+  --execute` sent its first request storing a new chunk, by this host's
+  clock, moved onto the budget store's clock, which dates the record. The
+  entry books their whole size from then, which errs high by what the
+  balance stored later. Its minimum storage duration and requests stay at
+  the record. Before, the storage S3 billed over the balance's run, from
+  the first new chunk to the record, was booked by no entry, which erred
+  low. Such an entry is accrual-ledger format 3, which releases before
+  v0.57.0 don't read: v0.54.0 through v0.56.0 refuse such a ledger as one
+  a newer cargoship wrote ([the accrual ledger](#the-accrual-ledger)), so
+  upgrade every machine that shares the budget store before any of them
+  runs `balance --execute`.
 - What S3 confirmed deleted of the vacated chunks closes the entry each was
   in, as a deletion does ([above](#deleting-data-closes-its-entries)), with
   any early deletion, and the warning when that takes or keeps a cost budget

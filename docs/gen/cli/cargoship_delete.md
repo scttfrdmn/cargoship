@@ -214,6 +214,30 @@ the dataset's syncs don't track deletes, since the dependents it leaves
 unrestorable keep none of the files. A version written before v0.52.0 records
 neither, so it only warns.
 
+A full version (sync --force, or a fleet cycle's after its cache expired)
+that records it replaced the upload counts, for restore --as-of, browse
+--as-of and dataset diff with a date, from no earlier than the upload
+(#2886), and so does one that replaced a version built on it, which
+--allow-dependents leaves. When the delete would lower that time, as when a
+writer whose clock was behind recorded the version, delete stores its
+manifest again recording the time it counted from (not_before), after every
+check and before it deletes anything, as dataset prune does for a version it
+keeps (#3005, #3053); without it, a date before the upload would take such a
+version once the upload is gone. The summary names each such version, in a
+dry run too. A stamp that only the check after the prompt finds, or finds at
+another time, refuses the delete before anything is written, with
+--allow-undated-replacement too: run it again. Delete refuses (exit 1, in a
+dry run too) when it can't store one: a manifest that is encrypted
+(--encrypt-manifest), one at a key a release before v0.44.0 wrote, or one
+another command stored again since it was read; and a write S3 refuses stops
+the delete before anything is deleted. --allow-undated-replacement deletes
+it anyway, leaving each such version counted from its own time, which it
+names on stderr. When a write fails after the prompt, a version after it
+that then needs a time the summary didn't show, or a time other than the one
+it showed, is left so too and named, and the delete goes on: delete writes
+nothing the summary didn't show. Object Lock doesn't stop the write, as it
+doesn't stop dataset prune. A release before v0.57.0 doesn't store it.
+
 An upload under a fleet writer's prefix, [BASE/]writers/&lt;id&gt;/, may be the
 version that writer builds on. When the writer's heartbeat there checked in
 within the last 2h (fleet monitor's default threshold), or within twice its
@@ -328,6 +352,7 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
       --allow-nested-uploads         Delete the upload though some of what it deletes, or aborts, is in, or beside, an upload root nested in its own, uploads/<id>/ below it, that holds what CargoShip writes in an upload's root (a manifest, a chunk, a file under files/ (unless a manifest it read names it, in its own files/), or a multipart upload), which it otherwise refuses: another upload may be stored there. It deletes them as releases before v0.56.0 did and names each such root once it is done. The budget entries of an upload stored there close only in a budget store here that records them at that location; budget reconcile closes the others
       --allow-outside-objects        Also delete the objects the manifest names outside the upload's own uploads/<id>/, which delete otherwise refuses: the files of a direct upload before v0.31.0, at PREFIX/<path>, and a chunk at the key a balance before #1637 stored it at outside every upload root. Check the manifest is genuine first: a planted one can name any object of the bucket. Never deletes another upload's, whose manifest is stored in its root, nor any object in another upload root, uploads/<id>/, whatever the segment (#2781): those are left in place
       --allow-relocated              Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
+      --allow-undated-replacement    Delete the upload even though delete can't store again, with the time --as-of counts it from, a full version (sync --force) that counts from the upload's time: one whose manifest is encrypted (--encrypt-manifest), at a key a release before v0.44.0 wrote, changed since delete read it, or whose write S3 refuses. --as-of, and dataset diff with a date, then count that version from its own time, which may be behind, so a date before the upload can take it, or a version built on it (#3053)
       --allow-unreadable             Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/; for a version whose chain can't be read, judge its manifest by its own data alone
   -b, --bucket string                S3 bucket name (or provide S3 URL as argument)
       --dry-run                      Show what would be deleted without actually deleting

@@ -71,6 +71,17 @@ type AccrualRebalance struct {
 	// Reason CloseRebalance, and nil when it deleted none. Its Chunks give
 	// the listing's balance chunks, the new ones among them.
 	Vacated *AccrualDeletion `json:"vacated,omitempty"`
+	// StoredFrom is when the balance first stored a new chunk, on this
+	// host's clock: when it sent its first request that stores one (#3083).
+	// S3 bills each chunk from then, and the balance is recorded once its
+	// manifest is stored, after them all. The record moves it onto the
+	// budget store's clock, as it dates the balance (recordRebalance), and
+	// the new chunks' entry books their whole size from it, which errs high
+	// by what the balance stored later, with its minimum storage duration
+	// and requests at the record (AccrualEntry.Resumed). Zero is not known,
+	// and the entry starts at the record, as before #3083; so does one at or
+	// after the record, as a clock that went back can give.
+	StoredFrom time.Time `json:"stored_from,omitzero"`
 }
 
 // AccrualRequests counts what a command asked S3 for, as S3 bills it: each
@@ -98,8 +109,10 @@ type AccrualRequests struct {
 
 // RebalanceReport is what RecordRebalance did.
 type RebalanceReport struct {
-	// At is when the new entry starts, and the closes are dated: the store's
-	// time.
+	// At is when the balance is recorded, the store's time: the new entry's
+	// record, from which its minimum storage duration and requests count,
+	// and the closes' date. The new entry starts earlier, when the balance
+	// first stored a new chunk, where it gives that (StoredFrom, #3083).
 	At time.Time `json:"at"`
 	// Opened is the entry opened for the new chunks, nil when none was.
 	Opened *RebalanceOpened `json:"opened,omitempty"`
@@ -292,6 +305,9 @@ func openRebalanced(l *AccrualLedger, r AccrualRebalance, id, loc, class string,
 		small := *r.Small
 		e.Small = &small
 	}
+	// #3083: its whole size from the balance's first store, recorded at the
+	// record (Resumed), which makes the document format 3.
+	e.storedBefore(r.StoredFrom, nil)
 	price(&e)
 	if err := e.Validate(); err != nil {
 		return "", fmt.Errorf("record the balance of upload %q: open an entry for its new chunks: %w", r.UploadID, err)
@@ -325,7 +341,7 @@ func (p accrualPricer) rebalanced(e *AccrualEntry, prem premiums, at time.Time, 
 }
 
 // recordRebalance writes r (savePlannedLocked), dated at the store's time,
-// planned again on each fresh read of the store, so a replay, or another
+// its first store moved onto the store's clock (#3083), planned again on each fresh read of the store, so a replay, or another
 // writer's close of the same chunks, isn't counted twice. It refuses a
 // ledger that can't be used.
 func (b *accrualBook) recordRebalance(ctx context.Context, r AccrualRebalance) (RebalanceReport, error) {
@@ -338,6 +354,10 @@ func (b *accrualBook) recordRebalance(ctx context.Context, r AccrualRebalance) (
 		return RebalanceReport{}, fmt.Errorf("record the balance of upload %q: the accrual ledger can't be used: %w", r.UploadID, err)
 	}
 	at := b.storeNowLocked()
+	if !r.StoredFrom.IsZero() {
+		// #3083: on the store's clock, as at is, so the two are on one.
+		r.StoredFrom = r.StoredFrom.Add(b.skew)
+	}
 	pricer := b.pricer
 	pricer.live = b.lookup.at(ctx)
 	var rep RebalanceReport

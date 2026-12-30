@@ -498,8 +498,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			// #919: an unreadable manifest could be a member (or a kept version) of
 			// this dataset, and pruning without it could delete objects it needs.
 			if len(unreadable) > 0 {
-				return fmt.Errorf("refusing to prune: %d upload manifest(s) under this prefix could not be read, so the dataset's "+
-					"versions can't be determined safely (%s)", len(unreadable), unreadableSummary(unreadable))
+				return pruneUnreadableError(unreadable)
 			}
 			fetch := inMemoryFetch(all)
 
@@ -871,7 +870,8 @@ held to the same promise; one built on any other records neither, as before.`,
 					// theirs. So it is stamped as a kept version this prune
 					// doesn't compact is, as it is read now: the listing read
 					// it before the other prune stored its compaction.
-					stamped, err := stampVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, plan.NotBefore[id], nil)
+					stamped, err := stampVersion(ctx, "prune", cmd.ErrOrStderr(), s3Client, bucket, prefix, id,
+						plan.NotBefore[id], nil)
 					if err != nil {
 						return stampRefusal(datasetID, id, plan, members, "stopped pruning", "and nothing is deleted", done, err)
 					}
@@ -894,7 +894,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			//     merge are as listed: a version kept for a backup is one of
 			//     them. A stamp that fails stops the prune before any delete.
 			for _, id := range plan.StampIDs {
-				stamped, err := stampVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, plan.NotBefore[id], sources)
+				stamped, err := stampVersion(ctx, "prune", cmd.ErrOrStderr(), s3Client, bucket, prefix, id,
+					plan.NotBefore[id], sources)
 				if err != nil {
 					return stampRefusal(datasetID, id, plan, members, "stopped pruning", "and nothing is deleted", done, err)
 				}
@@ -3671,6 +3672,43 @@ func removeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Cl
 	}
 }
 
+// pruneUnreadableError is dataset prune's refusal when manifests under the
+// prefix, unreadable, can't be read (#919): any of them could be a member,
+// or a kept version, of the dataset. #3071: each ID is as termsafe.LineFor
+// writes it to stderr, which shows it, as are those of the errors below.
+func pruneUnreadableError(unreadable []unreadableManifest) error {
+	return fmt.Errorf("refusing to prune: %d upload manifest(s) under this prefix could not be read, so the dataset's "+
+		"versions can't be determined safely (%s)", len(unreadable), unreadableSummaryFor(termsafe.Stderr(), unreadable))
+}
+
+// unreadableDuringPruneError is relistUnchanged's error when manifests,
+// unreadable, became unreadable during the prune, before step.
+func unreadableDuringPruneError(unreadable []unreadableManifest, step string) error {
+	return fmt.Errorf("a manifest became unreadable during prune (%s); aborting before %s",
+		unreadableSummaryFor(termsafe.Stderr(), unreadable), step)
+}
+
+// listDatasetsUnreadableError is dataset list's refusal when manifests,
+// unreadable, can't be read (#1428): any of them could be a dataset's newest
+// version, or a dataset of its own.
+func listDatasetsUnreadableError(unreadable []unreadableManifest) error {
+	return fmt.Errorf("refusing to list datasets: %d upload manifest(s) under this prefix could not be read, "+
+		"and any of them could be a dataset's newest version (%s); fix access and retry",
+		len(unreadable), unreadableSummaryFor(termsafe.Stderr(), unreadable))
+}
+
+// warnVersionsUnreadable says on w, stderr, that manifests, unreadable,
+// couldn't be read, so any of them could be a version dataset versions
+// doesn't list (#1428), each ID as termsafe.LineFor writes it to w (#3071).
+// It says nothing when there are none.
+func warnVersionsUnreadable(w io.Writer, unreadable []unreadableManifest) {
+	if len(unreadable) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  WARNING: %d upload manifest(s) under this prefix could not be read, "+
+		"so any of them could be a version missing below: %s\n", len(unreadable), unreadableSummaryFor(w, unreadable))
+}
+
 // relistUnchanged re-lists the manifests under prefix and returns them, with
 // where each was read from, or an error if one became unreadable or dataset
 // datasetID's versions are no longer exactly those in before, the listing the
@@ -3682,7 +3720,7 @@ func relistUnchanged(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Cl
 		return nil, nil, fmt.Errorf("re-list before %s: %w", step, err)
 	}
 	if len(unreadable) > 0 {
-		return nil, nil, fmt.Errorf("a manifest became unreadable during prune (%s); aborting before %s", unreadableSummary(unreadable), step)
+		return nil, nil, unreadableDuringPruneError(unreadable, step)
 	}
 	if datasetMembers(ctx, after, datasetID) != datasetMembers(ctx, before, datasetID) {
 		return nil, nil, fmt.Errorf("the dataset changed during prune (a new version appeared, or one was removed); aborting before %s; re-run prune to plan against the current versions", step)
@@ -3845,12 +3883,15 @@ func checkUnreadableSelection(w io.Writer, unreadable []unreadableManifest, data
 	if len(unreadable) == 0 {
 		return sel, selErr
 	}
-	summary := unreadableSummary(unreadable)
+	// #3071: each ID as termsafe.LineFor writes it to w, in the warning, and
+	// to stderr, which shows them, in an error.
+	summary := unreadableSummaryFor(termsafe.Stderr(), unreadable)
 	switch {
 	case named && selErr == nil:
 		_, _ = fmt.Fprintf(w, "⚠️  WARNING: %d upload manifest(s) under this prefix could not be read: %s\n"+
 			"   Using dataset %s's version %d (upload %s), as named. Any of them could be a newer version of it.\n",
-			len(unreadable), summary, datasetID, sel.VersionOrdinal, sel.UploadID)
+			len(unreadable), unreadableSummaryFor(w, unreadable), datasetID, sel.VersionOrdinal,
+			termsafe.LineFor(w, sel.UploadID))
 		return sel, nil
 	case named:
 		return nil, fmt.Errorf("%w; %d upload manifest(s) under this prefix could not be read, and it may be one of them (%s)",
@@ -4494,9 +4535,7 @@ the newest version's changes ('dataset versions' lists those).`,
 			// that can't be read could be any dataset's newest, or a dataset
 			// of its own.
 			if len(unreadable) > 0 {
-				return fmt.Errorf("refusing to list datasets: %d upload manifest(s) under this prefix could not be read, "+
-					"and any of them could be a dataset's newest version (%s); fix access and retry",
-					len(unreadable), unreadableSummary(unreadable))
+				return listDatasetsUnreadableError(unreadable)
 			}
 			fetch := inMemoryFetch(all)
 
@@ -4694,10 +4733,7 @@ unreadable manifests names it with its error.`,
 			versions, encrypted, unreadable := datasetVersionsOf(ctx, datasetID, all, sources, unreadable)
 			// #1428: a manifest that can't be read could be a version of this
 			// dataset, missing from the list. Say so, on stderr.
-			if len(unreadable) > 0 {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  WARNING: %d upload manifest(s) under this prefix could not be read, "+
-					"so any of them could be a version missing below: %s\n", len(unreadable), unreadableSummary(unreadable))
-			}
+			warnVersionsUnreadable(cmd.ErrOrStderr(), unreadable)
 			if len(encrypted) > 0 {
 				_, _ = fmt.Fprint(cmd.ErrOrStderr(), encryptedUnreadableWarning(encrypted))
 			}

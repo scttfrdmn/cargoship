@@ -15,6 +15,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -580,12 +581,21 @@ func (t nestedTouched) refusal(bucket, refusing, owner string, named func(string
 		"it, that hold what CargoShip writes in an upload's root (%s), so another upload may be stored there, and "+
 		"would go with them (%s):", refusing, t.keys, nestedTaken(t.multiparts), takes, len(t.roots),
 		nestedMarks(t.multiparts), nestedUploadsIssue)
-	t.list(&b, bucket, "\n  - ", "\n  ")
+	t.list(&b, bucket, "\n  - ", "\n  ", termsafe.Line)
 	var hints []string
 	check := func(k string) string {
 		return fmt.Sprintf("%s shows when it was written, with %s other objects if it stored it, and CloudTrail's "+
 			"PutObject events say who wrote it.", "aws s3api head-object --bucket "+shellarg.Quote(bucket)+" --key "+
 			shellarg.Quote(k), owner)
+	}
+	// The #3079 review, round 4, 1: a key that can't be shown on one line as
+	// it is (lineSafe) is shown escaped, with no command, which couldn't
+	// name it.
+	shown := func(k string) (string, string) {
+		if !lineSafe(k) {
+			return termsafe.Line(k), "It is shown escaped: " + unsafeKeyWhy + "."
+		}
+		return k, check(k)
 	}
 	for _, r := range t.roots {
 		if named != nil {
@@ -594,18 +604,19 @@ func (t nestedTouched) refusal(bucket, refusing, owner string, named func(string
 				k = r.objects[i]
 			}
 			if k != "" {
+				k, how := shown(k)
 				hints = append(hints, fmt.Sprintf("\n  s3://%s/%s may be %s own file: its manifest names it, as it "+
-					"names the files of a tree it uploaded that holds uploads/<id>/ itself. %s", bucket, k, owner,
-					check(k)))
+					"names the files of a tree it uploaded that holds uploads/<id>/ itself. %s", bucket, k, owner, how))
 				continue
 			}
 		}
 		// #2964 review, round 1: and one its own may have stored that no
 		// manifest names yet, which nothing tells from another upload's.
 		if k := r.unnamed; k != "" {
+			k, how := shown(k)
 			hints = append(hints, fmt.Sprintf("\n  s3://%s/%s may be %s own file, though no manifest it read names "+
 				"it: it is under %s files/, where an interrupted run stores each file before its partial manifest "+
-				"names it. %s", bucket, k, owner, owner, check(k)))
+				"names it. %s", bucket, k, owner, owner, how))
 		}
 	}
 	if len(hints) > 3 {
@@ -640,11 +651,17 @@ func (t nestedTouched) refusal(bucket, refusing, owner string, named func(string
 // haven't completed, which aws s3 ls doesn't (review round 1). Each is at
 // the root as the keys that mark it spell it, which rootsOf takes from
 // them: a root matched collapsed is one of its own, with its own checks.
+// The #3079 review, round 3, 3: one that can't be shown on one line as it
+// is (lineSafe) is shown escaped, with no command, which couldn't name it.
 func (t nestedTouched) checks(b *strings.Builder, bucket string) {
 	for i, r := range t.roots {
 		if i == 10 {
 			fmt.Fprintf(b, "\n  ... and %d more root(s), each checked the same way", len(t.roots)-10)
 			break
+		}
+		if !lineSafe(r.root) {
+			fmt.Fprintf(b, "\n  s3://%s/%s%s", bucket, termsafe.Line(r.root), escapedKey)
+			continue
 		}
 		url := "s3://" + bucket + "/" + r.root
 		fmt.Fprintf(b, "\n  cargoship list %s\n  aws s3 ls --recursive %s\n  aws s3api list-multipart-uploads --bucket %s "+
@@ -654,15 +671,25 @@ func (t nestedTouched) checks(b *strings.Builder, bucket string) {
 }
 
 // list writes each of t's roots in bucket, the first ten, each after item,
-// with what it holds, and how many more after more.
-func (t nestedTouched) list(b *strings.Builder, bucket, item, more string) {
+// with what it holds, and how many more after more: each as show gives it,
+// as a listing may give any. A refusal or a warning, on stderr, shows each
+// on one line (termsafe.Line, the #3079 review, round 3, 3); a plan on
+// stdout as termsafe.LineFor writes it there, so piped it is data, as it
+// is (round 4).
+func (t nestedTouched) list(b *strings.Builder, bucket, item, more string, show func(string) string) {
 	for i, r := range t.roots {
 		if i == 10 {
 			fmt.Fprintf(b, "%s... and %d more", more, len(t.roots)-10)
 			break
 		}
-		fmt.Fprintf(b, "%ss3://%s/%s, which holds %s", item, bucket, r.root, r.holding())
+		fmt.Fprintf(b, "%ss3://%s/%s, which holds %s", item, bucket, show(r.root), show(r.holding()))
 	}
+}
+
+// lineFor returns the func that shows a key as termsafe.LineFor writes it
+// to w.
+func lineFor(w io.Writer) func(string) string {
+	return func(s string) string { return termsafe.LineFor(w, s) }
 }
 
 // printTaken says, before a command with --allow-nested-uploads deletes t's
@@ -675,7 +702,7 @@ func (t nestedTouched) printTaken(w io.Writer, bucket, indent string) {
 	fmt.Fprintf(&b, "%sNested uploads:   %d %s in, or beside, %d upload root(s) inside its own that hold what "+
 		"CargoShip writes in an upload's root; taken with it (--%s):", indent, t.keys, nestedTaken(t.multiparts),
 		len(t.roots), allowNestedUploadsFlag)
-	t.list(&b, bucket, "\n"+indent+"  - ", "\n"+indent+"  ")
+	t.list(&b, bucket, "\n"+indent+"  - ", "\n"+indent+"  ", lineFor(w))
 	_, _ = fmt.Fprintln(w, b.String())
 }
 
@@ -697,7 +724,7 @@ func (t nestedTouched) printDeleted(w io.Writer, bucket, indent string) {
 			fmt.Fprintf(&b, "\n%s  ... and %d more", indent, len(t.roots)-10)
 			break
 		}
-		fmt.Fprintf(&b, "\n%s  - s3://%s/%s", indent, bucket, r.root)
+		fmt.Fprintf(&b, "\n%s  - s3://%s/%s", indent, bucket, termsafe.LineFor(w, r.root)) // the #3079 review, round 4, 2
 	}
 	fmt.Fprintf(&b, "\n%sThe budget entries of an upload stored there closed with what was deleted only in a budget store "+
 		"here that records them at that location. One in another budget store, such as another machine's, or recorded "+

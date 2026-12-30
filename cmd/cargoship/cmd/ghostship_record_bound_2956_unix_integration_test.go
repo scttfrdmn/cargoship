@@ -266,7 +266,7 @@ func TestGhostshipRun_ACyclesBudgetAlertOutlivesTheSignal(t *testing.T) {
 type stallingStore struct {
 	phase   atomic.Int32           // 0: as the emulator; 1: holds the record's writes; 2: holds all; 3: recovered
 	reloads atomic.Int64           // the loads again it held in phase 2
-	onLoad  func()                 // called as the first is held, when not nil
+	onLoad  func()                 // called as the first is counted, when not nil (#3050)
 	stall   atomic.Pointer[func()] // called as it holds the record's first write, when set (endsRecordBound)
 	slow    atomic.Int64           // how long it takes to answer the first call of the store in phase 1 (answersSlowly)
 	mu      sync.Mutex
@@ -300,7 +300,12 @@ func newStallingStore(t *testing.T, storePrefix string, onLoad func()) *stalling
 			// Read, so the server sees the client go (r.Context).
 			_, _ = io.Copy(io.Discard, r.Body)
 			if stall := st.stall.Swap(nil); stall != nil {
-				go (*stall)() // #3050: the record's bound ends as the stall begins
+				// #3050: the loads again the bound's end leads to are
+				// held from now, not from when this server sees the
+				// request go, which can come after the agent's next load
+				// has reached it.
+				st.phase.CompareAndSwap(1, 2)
+				go (*stall)() // the record's bound ends as the stall begins
 			}
 			select {
 			case <-r.Context().Done(): // the record's bound
@@ -322,9 +327,14 @@ func newStallingStore(t *testing.T, storePrefix string, onLoad func()) *stalling
 			_, _ = io.Copy(io.Discard, r.Body)
 			if strings.HasSuffix(r.URL.Path, "/accrual/v1/meta.json") {
 				st.reloads.Add(1) // read once in each load, beside the ledger's shards
-			}
-			if st.onLoad != nil {
-				first.Do(st.onLoad)
+				// #3050: called from the read that counts the load, not
+				// the load's first: a load reads meta.json and the shards
+				// at once, and a signal sent from a shard's read cancelled
+				// the load before meta.json's reached this server, which
+				// then counted none.
+				if st.onLoad != nil {
+					first.Do(st.onLoad)
+				}
 			}
 			select {
 			case <-r.Context().Done():

@@ -56,6 +56,8 @@ func NewDeleteCmd() *cobra.Command {
 		allowOutside bool
 		// allowNested is --allow-nested-uploads (#2877).
 		allowNested bool
+		// allowUndated is --allow-undated-replacement (#3053).
+		allowUndated bool
 	)
 
 	cmd := &cobra.Command{
@@ -271,6 +273,30 @@ override this refusal: with it, a delete also needs --allow-dropping-files when
 the dataset's syncs don't track deletes, since the dependents it leaves
 unrestorable keep none of the files. A version written before v0.52.0 records
 neither, so it only warns.
+
+A full version (sync --force, or a fleet cycle's after its cache expired)
+that records it replaced the upload counts, for restore --as-of, browse
+--as-of and dataset diff with a date, from no earlier than the upload
+(#2886), and so does one that replaced a version built on it, which
+--allow-dependents leaves. When the delete would lower that time, as when a
+writer whose clock was behind recorded the version, delete stores its
+manifest again recording the time it counted from (not_before), after every
+check and before it deletes anything, as dataset prune does for a version it
+keeps (#3005, #3053); without it, a date before the upload would take such a
+version once the upload is gone. The summary names each such version, in a
+dry run too. A stamp that only the check after the prompt finds, or finds at
+another time, refuses the delete before anything is written, with
+--allow-undated-replacement too: run it again. Delete refuses (exit 1, in a
+dry run too) when it can't store one: a manifest that is encrypted
+(--encrypt-manifest), one at a key a release before v0.44.0 wrote, or one
+another command stored again since it was read; and a write S3 refuses stops
+the delete before anything is deleted. --allow-undated-replacement deletes
+it anyway, leaving each such version counted from its own time, which it
+names on stderr. When a write fails after the prompt, a version after it
+that then needs a time the summary didn't show, or a time other than the one
+it showed, is left so too and named, and the delete goes on: delete writes
+nothing the summary didn't show. Object Lock doesn't stop the write, as it
+doesn't stop dataset prune. A release before v0.57.0 doesn't store it.
 
 An upload under a fleet writer's prefix, [BASE/]writers/<id>/, may be the
 version that writer builds on. When the writer's heartbeat there checked in
@@ -607,6 +633,12 @@ Examples:
 			if err != nil {
 				return err
 			}
+			// #3053: the full versions whose time --as-of counts them from
+			// the delete would lower, which it stores again recording that
+			// time, and which of them it can't, which refuse the delete
+			// unless --allow-undated-replacement, in a dry run too. Checked
+			// before it writes anything, and shown in the summary.
+			stampsShown := checkDeleteStamps(ctx, s3Client, bucket, prefix, uploadID, guard)
 			// #2653 review round 5, B5: an object in another upload's root
 			// that another manifest here names is that upload's, kept as
 			// v0.54.0 kept it, and the rest deleted; only one no manifest
@@ -1007,12 +1039,18 @@ Examples:
 			if allowNested {
 				touched.printTaken(termsafe.Stdout(), bucket, "   ") // #2877
 			}
+			// #3053: and the versions it stores again before it deletes.
+			stampsShown.print(termsafe.Stdout(), uploadID)
 			if !m.CreatedAt.IsZero() { // an unreadable partial manifest records none (#1714)
 				termsafe.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
 					m.CreatedAt.Format(time.RFC3339),
 					humanize.Time(m.CreatedAt))
 			}
 			termsafe.Println()
+			stampsRefusal := stampsShown.refusal(uploadID, guard.finals, allowUndated) // #3053
+			if allowUndated {
+				stampsShown.warn(cmd.ErrOrStderr(), uploadID)
+			}
 
 			// Dry run - just show what would be deleted
 			if dryRun {
@@ -1066,6 +1104,10 @@ Examples:
 					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
+				if stampsRefusal != nil { // #3053
+					termsafe.Printf("\n⛔ This delete would be REFUSED: %v\n", stampsRefusal)
+					refused = true
+				}
 				if refused {
 					return ErrSilent
 				}
@@ -1099,6 +1141,9 @@ Examples:
 			}
 			if err := nestedRefusal(); err != nil { // #2877
 				return err
+			}
+			if stampsRefusal != nil { // #3053
+				return stampsRefusal
 			}
 
 			// Confirmation prompt (unless --yes)
@@ -1315,6 +1360,16 @@ Examples:
 			if err := nestedRefusal(); err != nil {
 				return fmt.Errorf("%w (found re-checking just before the delete)", err)
 			}
+			// #3053: then, after every re-check, the full versions whose
+			// time the delete would lower, as re-checked, are stored again
+			// recording the time --as-of counts them from (#3005). One the
+			// summary didn't show, or one it can't store without
+			// --allow-undated-replacement, stops the delete before
+			// anything is deleted.
+			if err := storeDeleteStamps(ctx, termsafe.Stdout(), cmd.ErrOrStderr(), s3Client, bucket, prefix, uploadID,
+				stampsShown, again, allowUndated); err != nil {
+				return err
+			}
 
 			// #1616: first the multipart uploads a run left open. One S3
 			// refuses to abort (a role without s3:AbortMultipartUpload)
@@ -1463,6 +1518,7 @@ Examples:
 	cmd.Flags().BoolVar(&allowDropping, "allow-dropping-files", false,
 		"Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, "+
 			"so the files leave the backup with it")
+	cmd.Flags().BoolVar(&allowUndated, allowUndatedReplacementFlag, false, allowUndatedReplacementUsage) // #3053
 	cmd.Flags().BoolVar(&acceptUnresolved, "accept-unresolved", false,
 		"Delete though the version holds files a balance before v0.52.0 moved whose order can't be told (ORDER UNKNOWN), "+
 			"accepting them as they are. It doesn't accept MISBALANCED or UNRESOLVED files; balance --repair does")
@@ -3481,12 +3537,10 @@ type unreadableManifest struct {
 	Prefix string
 }
 
-// unreadableSummary names up to five unreadable uploads with their errors.
-func unreadableSummary(u []unreadableManifest) string { return unreadableSummaryFor(nil, u) }
-
-// unreadableSummaryFor is unreadableSummary with each upload's ID and error
-// as termsafe.LineFor writes them to w, so one read from a listing or a
-// manifest stays on the line that names it (#3054).
+// unreadableSummaryFor names up to five unreadable uploads with their errors,
+// each upload's ID and error as termsafe.LineFor writes them to w, so one
+// read from a listing or a manifest stays on the line that names it (#3054,
+// #3071).
 func unreadableSummaryFor(w io.Writer, u []unreadableManifest) string {
 	var parts []string
 	for i, m := range u {

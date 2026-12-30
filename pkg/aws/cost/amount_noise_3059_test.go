@@ -38,7 +38,11 @@ func TestRefusalAmounts_FloatingPointNoiseDoesntSetThePrecision(t *testing.T) {
 		"projected_volume=0.300000 GB, overage=less than 0.000001 GB")
 }
 
-func TestCheckCostApproval_LegacyMonthlyRefusalOfFloatingPointNoise(t *testing.T) {
+// TestCheckCostApproval_LegacyMonthlyRefusalUnderAMillionth: a refusal over
+// by less than a millionth reads so. Floating-point noise isn't one since
+// #3066, which admits 0.1 + 0.2 against 0.3 (overLimit), so the overage is a
+// real one: $0.0000004 over a budget of $0.30.
+func TestCheckCostApproval_LegacyMonthlyRefusalUnderAMillionth(t *testing.T) {
 	isolateBudgetStore(t)
 	cfg := testCostConfig()
 	cfg.MaxMonthlyBudget = 0.3
@@ -47,6 +51,8 @@ func TestCheckCostApproval_LegacyMonthlyRefusalOfFloatingPointNoise(t *testing.T
 	require.NoError(t, err)
 	spend, additional := 0.1, 0.2
 	_, err = m.CheckCostApproval(context.Background(), "upload", spend+additional) // 0.30000000000000004
+	require.NoError(t, err, "#3066: over by its rounding alone isn't over")
+	_, err = m.CheckCostApproval(context.Background(), "upload", 0.3000004)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "operation would exceed monthly budget by less than $0.000001: projected $0.300000, "+
 		"budget $0.300000")

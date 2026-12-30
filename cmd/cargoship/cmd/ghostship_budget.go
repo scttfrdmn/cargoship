@@ -7,8 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
 
@@ -38,6 +40,15 @@ type agentBudget struct {
 	// load loads a manager, as the agent starts and again (manager):
 	// loadAgentManager, which a test replaces.
 	load func(ctx context.Context, warn io.Writer, ignoreBudget bool) (*cost.Manager, error)
+	// gaveUp is what a cycle's gate gave up on, as it ended ctx
+	// (readStore), for the errors of the load again to name; "" when the
+	// bound of a cost record ended it (endedBy).
+	gaveUp string
+	// stranded is the read or load of the agent's budget store that was
+	// given up on and hasn't returned (strand), nil for none: while it is
+	// out, the agent starts no read or load of a budget store (strandedErr,
+	// #3090 review, rounds 3 and 4).
+	stranded *strandedCall
 
 	// now reads the agent's clocks (systemClock), which a test replaces;
 	// started is when the agent's latest cycle began (beginCycle); and, of
@@ -199,6 +210,192 @@ func (b *agentBudget) record() (end func() (expired bool)) {
 	}
 }
 
+// cycleGateBound bounds a cycle's budget gate's read of the agent's budget
+// store again (agentBudget.readStore, #2987), as costRecordBound bounds a
+// record's calls. A var of its own, so a test that shortens a record's
+// bound doesn't bound its cycles' gates by it too, whose reads a healthy
+// store, slowed by the race detector on a loaded runner, may answer past it
+// (#3050).
+var cycleGateBound = costRecordBound
+
+// gateContext is ctx, the agent's, for a cycle's budget gate: its read of
+// b's store again is readStore (withGateRead, #2987). A nil b, a cycle's
+// run with no agent's, is ctx.
+func (b *agentBudget) gateContext(ctx context.Context) context.Context {
+	if b == nil {
+		return ctx
+	}
+	return withGateRead(ctx, func(mgr *cost.Manager) error { return b.readStore(ctx, mgr) })
+}
+
+// gateReadKey is the key of the value withGateRead gives a context.
+type gateReadKey struct{}
+
+// withGateRead returns ctx, with read as the budget gate's read of its
+// manager's store again (reloadGate), which the gate makes before it checks
+// anything.
+func withGateRead(ctx context.Context, read func(*cost.Manager) error) context.Context {
+	return context.WithValue(ctx, gateReadKey{}, read)
+}
+
+// reloadGate is the budget gate's read of mgr's store again, under ctx,
+// the gate's: the read withGateRead gave ctx, a ghostship cycle's, which is
+// bounded (#2987), or mgr.Reload, as every other command's gate reads it.
+func reloadGate(ctx context.Context, mgr *cost.Manager) error {
+	if read, ok := ctx.Value(gateReadKey{}).(func(*cost.Manager) error); ok {
+		return read(mgr)
+	}
+	return mgr.Reload()
+}
+
+// readStore is a cycle's budget gate's read of the agent's budget store
+// again (#2987): mgr.Reload, given up on once cycleGateBound has passed, or
+// once ctx, the agent's, ends, as its stop signal ends it. The read ran with
+// neither, under the context b's manager was loaded under, which the signal
+// doesn't cancel, so a store that took it and never answered held the agent
+// past the signal, until a supervisor that waits for its stop timeout killed
+// it. A local store's read takes no context, so a hung NFS mount held it
+// whatever a context said: the read runs on its own, and, past giveUpGrace,
+// is left to end, or not, as the store has it. That is safe for a read: it
+// writes nothing, and nothing is stored yet at the gate, so the signal ends
+// it at once, where it doesn't end a record, which outlives it. A read given
+// up on is the gate's error, which refuses the cycle, as a store that can't
+// be read does; it wraps ctx.Err() after the signal, so a --once run exits
+// 130 or 143 (stoppedBySignal). b's store's context is ended with it, so an
+// s3:// store's requests end, and b's manager, which the read left may still
+// write to, is loaded again before a cycle uses one again (manager). Only
+// the read is bounded: the gate's live prices keep their own bound, and its
+// read and write of its reservation theirs (cost.Manager.ReserveUploads).
+// One given up on that doesn't return within giveUpGrace is stranded: until
+// it returns, each cycle is refused at once, with no read of its own
+// (strandedErr), so a hung mount holds one call of the agent's, not one
+// more each cycle. A nil b is mgr.Reload.
+func (b *agentBudget) readStore(ctx context.Context, mgr *cost.Manager) error {
+	if b == nil {
+		return mgr.Reload()
+	}
+	if err := b.strandedErr(); err != nil {
+		return err
+	}
+	store := shownStore()
+	read := make(chan error, 1)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		read <- mgr.Reload()
+	}()
+	bound := make(chan struct{})
+	var once sync.Once
+	stop := recordBoundAfter(cycleGateBound, func() { once.Do(func() { close(bound) }) })
+	defer stop()
+	select {
+	case err := <-read:
+		return err
+	case <-ctx.Done():
+		b.cancel()
+		b.giveUp(returned, "read", "as the agent was stopping", store)
+		b.gaveUp = "a budget gate's read of it that the agent's stop signal cut short"
+		return fmt.Errorf("its read was cut short, as the agent is stopping (%v): %w", context.Cause(ctx), ctx.Err())
+	case <-bound:
+		b.cancel()
+		b.giveUp(returned, "read", fmt.Sprintf("after %v", cycleGateBound), store)
+		b.gaveUp = fmt.Sprintf("a budget gate's read of it that didn't finish within %v", cycleGateBound)
+		return fmt.Errorf("the budget store didn't answer within %v, the bound of a cycle's budget gate; the agent's "+
+			"next cycle loads it again", cycleGateBound)
+	}
+}
+
+// giveUpGrace is how long a read or a load of the agent's budget store is
+// waited for once its context is ended, by its bound or the agent's
+// signal, before it is given up on: an s3:// store's ends with its context,
+// within it, and a local store's, which takes none, may not end at all.
+const giveUpGrace = time.Second
+
+// giveUp waits up to giveUpGrace for a read or load of b's store, what,
+// that a bound or the signal ended, how, to return, as returned is closed.
+// What it returns is dropped, then too: it was given up on. One that
+// doesn't return is stranded (strand); store names the store it was of.
+func (b *agentBudget) giveUp(returned <-chan struct{}, what, how, store string) {
+	select {
+	case <-returned:
+	case <-time.After(giveUpGrace):
+		b.strand(returned, what, how, store)
+	}
+}
+
+// strandedCall is a read or a load of the agent's budget store that was
+// given up on, and that hadn't returned within giveUpGrace (giveUp). On a
+// hung NFS mount it may not return for as long as the mount hangs, holding
+// a goroutine, and the OS thread it blocks in the kernel, until it does.
+type strandedCall struct {
+	returned <-chan struct{} // closed as it returns
+	what     string          // "read" or "load"
+	how      string          // how it was given up on: "after 2m0s", or as the agent was stopping
+	at       time.Time       // when, on the wall clock
+	store    string          // the store it was of, as it started (shownStore)
+}
+
+// shownStore is the location of the agent's budget store, as a read or
+// load of it starts, made safe to show (termsafe): its spec where it can't
+// be resolved, or "the budget store". It is only what the error of a call
+// that is stranded names: the agent waits on one of any store (strandedErr).
+func shownStore() string {
+	gate, err := gateBudgetStore()
+	if err != nil {
+		return "the budget store"
+	}
+	where, err := cost.StoreLocation(gate.spec)
+	if err != nil {
+		where = gate.spec
+	}
+	return termsafe.Line(where)
+}
+
+// strand notes a read or load of the agent's budget store, store, what,
+// given up on, how, that hasn't returned, as returned is closed: until it
+// does, b starts no read or load of a budget store (strandedErr). #3090
+// review, round 3: each cycle started one more on a hung mount, each
+// holding an OS thread, until the agent reached Go's limit of 10,000 and
+// crashed, in days.
+func (b *agentBudget) strand(returned <-chan struct{}, what, how, store string) {
+	b.stranded = &strandedCall{returned: returned, what: what, how: how, at: b.now().wall, store: store}
+}
+
+// strandedErr is the error of a read or load of a budget store that b
+// would start while one given up on hasn't returned (strand), nil when
+// none is out. One that has returned is forgotten, and what it returned
+// dropped, so the next call is made as before. So the agent has no more
+// than one call stranded at a time. #3090 review, round 4: not by store,
+// as round 3 had it: the store was resolved again for each check, so a
+// config that named another, a path through a symlink, or one that didn't
+// resolve missed the call stranded, and a second call of a hung store was
+// stranded too. An agent has one store.
+func (b *agentBudget) strandedErr() error {
+	c := b.stranded
+	if c == nil {
+		return nil
+	}
+	select {
+	case <-c.returned:
+		b.stranded = nil
+		return nil
+	default:
+	}
+	return fmt.Errorf("the budget store's previous %s, given up on %s at %s, hasn't returned, so the store \"%s\" may "+
+		"be hung: the agent reads and loads no budget store until that one returns", c.what, c.how,
+		c.at.UTC().Format(time.RFC3339), c.store)
+}
+
+// endedBy is what ended the context b's manager was loaded under, as the
+// errors of the load again (manager) name it: the bound of a cost record,
+// unless a cycle's gate gave up on its read of the store (readStore).
+func (b *agentBudget) endedBy() string {
+	if b.gaveUp != "" {
+		return b.gaveUp
+	}
+	return fmt.Sprintf("a cost record that didn't finish within %v", costRecordBound)
+}
+
 // recordBoundAfter calls end, which ends the agent's budget store, once d
 // has passed, as the bound of a cycle's record does (agentBudget.record),
 // and returns what stops it. A var, so a test whose store stalls a record
@@ -211,17 +408,21 @@ var recordBoundAfter = func(d time.Duration, end func()) (stop func() bool) {
 }
 
 // manager is the manager a cycle gates and records with, nil for none, as
-// loadAgentManager returns: b's, or, once the bound of a record ended the
-// context b's was loaded under, another, loaded under a context of its own
-// as the agent loads its first (start), with its warnings on warn, so the
-// agent does as a restarted one would. ctx, the agent's, which its signal
-// cancels, ends the load, as costRecordBound does: the store that didn't
-// answer a record's call may not answer the load either, and the cycle has
-// stored nothing yet. A load either ended, or that failed, is the error, as
-// is one that returned no manager (errNoManagerAgain), and none of them is
-// kept, so a later cycle loads again. #2986 review, round 3: one that
-// returned none was kept under a live context, so a quick failure of one
-// load under --ignore-budget stopped each later cycle's record for the
+// loadAgentManager returns: b's, or, once the bound of a record, or a
+// cycle's gate that gave up on its read (readStore), ended the context b's
+// was loaded under, another, loaded under a context of its own as the agent
+// loads its first (start), with its warnings on warn, so the agent does as a
+// restarted one would. ctx, the agent's, which its signal cancels, ends the
+// load, as costRecordBound does: the store that didn't answer a record's
+// call may not answer the load either, and the cycle has stored nothing yet.
+// A load either ends is given up on, a local store's too, whose load takes
+// no context (#3090 review, 1); while a read or load given up on hasn't
+// returned, none is started (strandedErr). A load either ended, or that
+// failed, is the
+// error, as is one that returned no manager (errNoManagerAgain), and none of
+// them is kept, so a later cycle loads again. #2986 review, round 3: one
+// that returned none was kept under a live context, so a quick failure of
+// one load under --ignore-budget stopped each later cycle's record for the
 // agent's life, with no word, where a restarted agent records. A load that
 // failed, or that its bound ended, is the error of the rest of its cycle,
 // and, under --ignore-budget, of each cycle until the next is due (backOff),
@@ -237,11 +438,40 @@ func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget 
 	if b.waits() {
 		return nil, b.waiting()
 	}
+	if err := b.strandedErr(); err != nil {
+		return nil, err
+	}
+	store := shownStore()
 	lctx, cancel := context.WithCancel(context.WithoutCancel(b.parent))
 	unlink := context.AfterFunc(ctx, cancel)
 	bound := time.AfterFunc(costRecordBound, cancel)
-	var said strings.Builder
-	mgr, err := b.load(lctx, &said, ignoreBudget)
+	// #3090 review, 1: a local store's load takes no context, so a hung
+	// NFS mount held the agent whatever lctx said, past its signal too. The
+	// load runs on its own, and is given up on as lctx ends, which is safe
+	// for a load: it writes nothing, and what it returns is dropped.
+	type loaded struct {
+		mgr  *cost.Manager
+		err  error
+		said string
+	}
+	got := make(chan loaded, 1)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		var said strings.Builder
+		mgr, err := b.load(lctx, &said, ignoreBudget)
+		got <- loaded{mgr: mgr, err: err, said: said.String()}
+	}()
+	var l loaded
+	select {
+	case l = <-got:
+	case <-lctx.Done():
+		how := fmt.Sprintf("after %v", costRecordBound)
+		if ctx.Err() != nil {
+			how = "as the agent was stopping"
+		}
+		b.giveUp(returned, "load", how, store) // what it returns is dropped
+	}
 	bound.Stop()
 	unlink()
 	switch {
@@ -250,14 +480,19 @@ func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget 
 		return nil, b.stopping(ctx)
 	case lctx.Err() != nil:
 		cancel()
-		return nil, b.backOff(fmt.Errorf("the budget store didn't answer within %v as it was loaded again, after "+
-			"a cost record that didn't finish within that bound either", costRecordBound), ignoreBudget)
+		after := "a cost record that didn't finish within that bound either"
+		if b.gaveUp != "" {
+			after = b.gaveUp
+		}
+		return nil, b.backOff(fmt.Errorf("the budget store didn't answer within %v as it was loaded again, after %s",
+			costRecordBound, after), ignoreBudget)
 	}
-	_, _ = io.WriteString(warn, said.String())
+	_, _ = io.WriteString(warn, l.said)
+	mgr, err := l.mgr, l.err
 	if err != nil {
 		cancel()
-		return nil, b.backOff(fmt.Errorf("loading the budget store again, after a cost record that didn't finish "+
-			"within %v: %w", costRecordBound, err), ignoreBudget)
+		return nil, b.backOff(fmt.Errorf("loading the budget store again, after %s: %w", b.endedBy(), err),
+			ignoreBudget)
 	}
 	b.failed, b.why, b.failedAt, b.retryAt = 0, nil, clockReading{}, clockReading{} // the load returned: the wait ends
 	if mgr == nil {
@@ -265,10 +500,9 @@ func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget 
 		// wait. One left a gated agent's cycles unchecked, and unrecorded,
 		// for as long as an hour after the store was made again.
 		cancel()
-		return nil, fmt.Errorf("%w, after a cost record that didn't finish within %v", errNoManagerAgain,
-			costRecordBound)
+		return nil, fmt.Errorf("%w, after %s", errNoManagerAgain, b.endedBy())
 	}
-	b.mgr, b.ctx, b.cancel = mgr, lctx, cancel
+	b.mgr, b.ctx, b.cancel, b.gaveUp = mgr, lctx, cancel, ""
 	return mgr, nil
 }
 
@@ -367,8 +601,8 @@ func (e *reloadError) Unwrap() error { return e.err }
 // ctx.Err(), so a --once run the signal stopped exits 130 or 143
 // (stoppedBySignal), as one whose cycle the signal ended does.
 func (b *agentBudget) stopping(ctx context.Context) error {
-	return fmt.Errorf("the budget store, after a cost record that didn't finish within %v, wasn't loaded again, as "+
-		"the agent is stopping (%v): %w", costRecordBound, context.Cause(ctx), ctx.Err())
+	return fmt.Errorf("the budget store, after %s, wasn't loaded again, as the agent is stopping (%v): %w",
+		b.endedBy(), context.Cause(ctx), ctx.Err())
 }
 
 // reload is manager for a cycle of p, with its warnings on warn. One that
