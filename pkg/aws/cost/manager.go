@@ -382,6 +382,7 @@ func (m *Manager) SetAccrualClock(clock func() time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.clock = clock
+	b.readStore, b.readMono = time.Time{}, time.Time{} // by the clock it was read on (storeClock)
 	if s, ok := b.store.(*localAccrualStore); ok {
 		s.clock, b.skew, b.clocked = clock, 0, false
 	}
@@ -480,7 +481,11 @@ func (m *Manager) saveRecorded(ctx context.Context) error {
 // from then. #3011: and a record of when its run first stored data
 // (ClassUsage.StoredFrom), from when the entry accrues its whole size
 // (AccrualEntry.storedBefore).
-func (m *Manager) recordAccrual(priced []pricedRecord) {
+//
+// #3044 review, round 4: each entry is dated at, when its record was made,
+// taken before it was priced (recordingAt), and this process notes when it
+// recorded the upload (accrualBook.recordedHere).
+func (m *Manager) recordAccrual(priced []pricedRecord, at recordMoment) {
 	for _, p := range priced {
 		e, err := recordedEntry(p.record, p.estimate)
 		if err != nil {
@@ -500,7 +505,7 @@ func (m *Manager) recordAccrual(priced []pricedRecord) {
 		}
 		// #3044 review, round 3: dated by the store's clock where it has one,
 		// as the reservations a record settles are (recordTime).
-		e.StoreAt = m.accrualBook().storeClock()
+		e.StoreAt = at.store
 		// #2141: a rooted location, s3://b//p, is kept as given, so reconcile
 		// lists where the upload's data is (recordedLocation).
 		if e.Location, err = recordedLocation(p.location); err != nil {
@@ -511,7 +516,22 @@ func (m *Manager) recordAccrual(priced []pricedRecord) {
 				"job_id", p.record.JobID, "storage_class", p.record.StorageClass)
 		}
 		m.accrualBook().record(e)
+		if e.UploadID != "" && e.Location != "" {
+			m.accrualBook().recordedHere(e.Project, e.UploadID, e.Location, at.here)
+		}
 	}
+}
+
+// recordMoment is when a record is made (#3044 review, round 4): by the
+// store's clock, where the book has it (accrualBook.storeClock), and by
+// this process's monotonic clock (here). It is taken before the record is
+// priced, which may ask the Price List for many seconds: a record dated
+// after that settled what was written while it was priced.
+type recordMoment struct{ store, here time.Time }
+
+// recordingAt is when m makes a record now (recordMoment).
+func (m *Manager) recordingAt() recordMoment {
+	return recordMoment{store: m.accrualBook().storeClock(), here: time.Now()}
 }
 
 // savingStore is a BudgetStore that keeps the last state it saved in *saved.
@@ -783,12 +803,13 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 	}
 
 	// Both checks passed, record cost with reporter
+	at := m.recordingAt()
 	priced, err := m.reporter.recordArchivalCosts(ctx, fileName, []ClassUsage{{StorageClass: storageClass, SizeBytes: sizeBytes, Objects: objects}},
 		region, jobID, projectID, tags)
 	if err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
 	}
-	m.recordAccrual(priced)
+	m.recordAccrual(priced, at)
 
 	// Persist the recorded ledger so `budget status` reflects this upload across
 	// process restarts (#246). Best-effort.
@@ -864,6 +885,7 @@ func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName str
 // so only the save is.
 func (m *Manager) RecordCompletedUploadPriced(ctx, price context.Context, fileName string, usage []ClassUsage, region, jobID,
 	projectID string, tags map[string]string) error {
+	at := m.recordingAt()
 	priced, err := m.reporter.recordArchivalCosts(price, fileName, usage, region, jobID, projectID, tags)
 	if err != nil {
 		m.logger.Warn("budget store: an upload's cost record failed; trying it once more", "job_id", jobID, "error", err)
@@ -871,7 +893,7 @@ func (m *Manager) RecordCompletedUploadPriced(ctx, price context.Context, fileNa
 			return fmt.Errorf("failed to record cost: %w", err)
 		}
 	}
-	m.recordAccrual(priced)
+	m.recordAccrual(priced, at)
 	saveErr := m.saveRecorded(price)
 	if saveErr != nil {
 		m.logger.Warn("budget store: an upload's cost record wasn't saved; saving it once more", "job_id", jobID, "error", saveErr)

@@ -216,9 +216,10 @@ func TestBudgetHold_AHoldSettledByAnEarlierRecordKeepsAReservationLeftAfterIt(t 
 // reservation after the record; B's renewal takes it in before B is marked
 // recorded. B's record doesn't count what C stored after it, so B's
 // reservation, which holds it, isn't released. One C left before B's
-// record is counted by it: on an S3 store, whose clock dates both; on a
-// local store a record is taken as made a day before its host's time, so
-// it isn't, erring high.
+// record is counted by it. #3044 review, round 4: on a local store too: B's
+// renewal took it in, C's run having left it, before B's process recorded
+// the upload, which that process's own clock orders. A record there is
+// taken as made a day before its host's time, so it wasn't, erring high.
 func TestBudgetHold_ARecordBeforeARenewalTookAReservationInDoesntReleaseIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -254,7 +255,7 @@ func TestBudgetHold_ARecordBeforeARenewalTookAReservationInDoesntReleaseIt(t *te
 				if !tc.leftBefore {
 					leave()
 				}
-				settled := tc.leftBefore && s.s3
+				settled := tc.leftBefore
 				assert.Equal(t, settled, b.Recorded(rec))
 				left, err := b.End()
 				require.NoError(t, err)

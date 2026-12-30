@@ -446,6 +446,15 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this run stored data that no record counts, so its budget reservation stays, "+
 			"and other gates count it, until %s; once that data is deleted or counted, `%s` removes it\n",
 			until, cost.ReleaseCommand(hold.ID()))
+	case hold.Uncounted():
+		// #3044 review, round 4: a record counts the upload, complete, so
+		// there is nothing to resume, and its resume state is gone; the
+		// reservation holds what a run of it may have stored after that
+		// record. It said that, and then, as left, that no record counts it
+		// and to resume it.
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: a record counts upload %s, but this run's budget reservation holds what a "+
+			"run of it may have stored after that record, which no record counts, so the reservation stays, and other gates "+
+			"count it, until %s, or until `%s` removes it\n", termsafe.Line(id), until, cost.ReleaseCommand(hold.ID()))
 	case hold.Completed():
 		// #2880 review, round 3: a completed upload has nothing to resume.
 		// #3013: the dry run first, and what to check in it.
@@ -625,38 +634,29 @@ func unrecordedBudgetHold(warn io.Writer, hold *cost.BudgetHold, location string
 // alone, so one under another project, or at another location, released
 // the reservation. And it released what the hold took in from a run of the
 // upload that stored after that record, which no record counts: the hold is
-// left then, as it is, which is warned of (uncountedBudgetHold).
+// left then, as it is, marked so (cost.BudgetHold.Uncounted), which its end
+// warns of (endBudgetHold, round 4).
 func completedBudgetHold(warn io.Writer, hold *cost.BudgetHold, rec cost.UploadRecord, fresh bool, location string) {
 	switch {
 	case fresh:
-		recordedBudgetHold(warn, hold, rec)
+		recordedBudgetHold(hold, rec)
 	case !rec.Found():
 		unrecordedBudgetHold(warn, hold, location)
-	case !hold.CountedByRecord(rec):
-		uncountedBudgetHold(warn, hold)
+	default:
+		hold.CountedByRecord(rec)
 	}
 }
 
 // recordedBudgetHold marks hold, whose run's record rec counts its upload,
 // as counted (cost.BudgetHold.Recorded), so the command releases its
-// reservation. #3044 review, round 3: not one whose renewal took in, after
-// its gate, what another run of the upload may have stored after rec was
-// made, which rec doesn't count: it is warned of on warn
-// (uncountedBudgetHold), and left as it is.
-func recordedBudgetHold(warn io.Writer, hold *cost.BudgetHold, rec cost.UploadRecord) {
-	if !hold.Recorded(rec) {
-		uncountedBudgetHold(warn, hold)
-	}
-}
-
-// uncountedBudgetHold warns on warn that hold, whose upload a record counts,
-// holds what a run of it may have stored after that record, which no record
-// counts (#3044 review, round 3), so its reservation isn't released, and
-// says how long it is counted, and what removes it.
-func uncountedBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
-	_, _ = fmt.Fprintf(warn, "⚠️  budget check: a record counts upload %s, but this run's budget reservation holds what a run "+
-		"of it may have stored after that record, which no record counts, so the reservation isn't released: other gates "+
-		"count it until it lapses, or `%s` removes it\n", hold.UploadID(), cost.ReleaseCommand(hold.ID()))
+// reservation. #3044 review, round 3: not one that took in what another run
+// of the upload may have stored after rec was made, which rec doesn't
+// count: it is left as it is, marked so (cost.BudgetHold.Uncounted), which
+// its end warns of, with the release that removes it (endBudgetHold, round
+// 4). It warned here too, and its end then said to resume the upload, which
+// is complete.
+func recordedBudgetHold(hold *cost.BudgetHold, rec cost.UploadRecord) {
+	hold.Recorded(rec)
 }
 
 // refuseUnenforceable is err, a budget check's, naming the way through

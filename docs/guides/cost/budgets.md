@@ -771,7 +771,9 @@ upload is refused until one of them ends.
   completed by another run leaves, is settled by a record of that upload
   made after the reservation was made. "After" is by the store's clock,
   which the reservations' times are by: on an S3 store, a record is dated
-  by S3's clock, and must be at least a minute after. A local store has no
+  by S3's clock, as its machine last read it, and the time that machine
+  has counted since, which a change to its clock doesn't move, and must be
+  at least a minute after. A local store has no
   clock of its own, so a record there, and one a release before v0.57.0
   made, is dated by its machine's clock, and must be at least a day after.
   A run that holds a reservation and records its upload settles them the
@@ -784,9 +786,20 @@ upload is refused until one of them ends.
   as that run may have gone on storing after the record. Either stays
   counted, which errs high, until it expires, a resume of its upload
   replaces it, or `budget release` removes it. A run whose own reservation
-  took in such a one, at its gate or as it renewed it, isn't released by a
-  record made before that run stopped storing either: it says so, and its
-  reservation stays counted, with the `budget release` that removes it.
+  took in another run's reservation of its upload, at its gate or as it
+  renewed it, is released by its own record when that run had left it, or
+  stopped renewing it, before it was taken in, and the record was made
+  after that, as a resume of a run that crashed is: the record counts all
+  of it, on either store. One that run still held when it was taken in, as
+  a second run of an upload in the same process does, may hold what that
+  run stores until it expires, so only a record dated after that, as
+  above, releases it; a record another run made, as one a resume finds,
+  must be dated after the latest that any run whose reservation it took in
+  may have stored. A record of what a listing found, or a listing that
+  found nothing, releases it only for what its gate took in from runs that
+  had stopped. Otherwise it says the record doesn't count all its
+  reservation holds, and the reservation stays counted, erring high, with
+  the `budget release` that removes it.
 - **Where they're kept.** An S3 store keeps them in
   `prefix/accrual/v1/reservations.json`, beside the accrual ledger, which the
   `accrual/*` permissions the ledger needs already cover, with the

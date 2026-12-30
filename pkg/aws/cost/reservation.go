@@ -879,7 +879,7 @@ func (r budgetReservation) settledFrom() time.Time {
 }
 
 // storedUntil is how late r's run may have stored what r holds, as a
-// reservation that takes it in counts it (BudgetHold.tookIn): when it left
+// reservation that takes it in counts it (BudgetHold.taken): when it left
 // it, or, for one it holds, or stopped renewing, its expiry: a run that
 // stops renewing may go on storing until then, and one that renews it after
 // that writes its own again, with what it holds, which counts it.
@@ -958,6 +958,12 @@ type UploadRecord struct {
 	// it; Location in UploadLocation's form.
 	Project, UploadID, Location string
 	at                          recordTime
+	// here is when the Manager that gave it last recorded the upload at
+	// that location itself, by this process's monotonic clock; zero for
+	// never (#3044 review, round 4). A hold's run that recorded its
+	// upload is settled by it for what its hold took in before then
+	// (BudgetHold.Recorded).
+	here time.Time
 }
 
 // Found reports whether r is a record, not the zero UploadRecord.
@@ -978,7 +984,8 @@ func (m *Manager) UploadRecord(project, uploadID, location string) UploadRecord 
 	if t.at.IsZero() {
 		return UploadRecord{}
 	}
-	return UploadRecord{Project: project, UploadID: uploadID, Location: loc, at: t}
+	return UploadRecord{Project: project, UploadID: uploadID, Location: loc, at: t,
+		here: m.accrualBook().madeHere(project, uploadID, location)}
 }
 
 // keptUntil is how long what r holds stays counted, its run having
@@ -1656,15 +1663,18 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 		// id, as read (#2880 review, round 13): the gate's own, which it
 		// neither judges nor counts.
 		same := make([]budgetReservation, len(mines))
-		// #3044 review, round 3: and the latest that the runs of those each
-		// takes in that hold stored data may have stored it (storedUntil),
-		// which a record older than that doesn't count
-		// (BudgetHold.CountedByRecord).
-		tookIn := make([]time.Time, len(mines))
-		take := func(i int, r budgetReservation) {
+		// #3044 review, round 3: and, of those each takes in that hold
+		// stored data, the latest their runs may have stored it until
+		// (storedUntil), which a record older than that doesn't count
+		// (BudgetHold.CountedByRecord). Round 4: and whether each run had
+		// stopped writing it (over): left, or not live as read; and a
+		// landed write of mine, what an earlier attempt took in, or the
+		// data its run stored before this gate.
+		took := make([][]takenIn, len(mines))
+		take := func(i int, r budgetReservation, over bool) {
 			same[i] = same[i].inheriting(r)
 			if !r.storedFrom().IsZero() {
-				tookIn[i] = latest(tookIn[i], r.storedUntil())
+				took[i] = append(took[i], takenIn{until: r.storedUntil(), over: over, early: true})
 			}
 		}
 		var others []budgetReservation
@@ -1675,7 +1685,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			}
 			for i, mine := range mines {
 				if r.ID == mine.ID {
-					take(i, r)
+					take(i, r, true)
 				}
 			}
 		}
@@ -1695,7 +1705,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			for i, mine := range mines {
 				switch mine.replaces(r) {
 				case replacedSame:
-					take(i, r)
+					take(i, r, !r.Left.IsZero() || !r.live(now))
 					replaced = true
 				case replacedHeld:
 					// #2880 review, round 3: not one this process knows
@@ -1729,7 +1739,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			holds := newHoldGroup(rs, ctx, m.storeNow, m.logger.Warn, reservationRenewEvery, mines, notes, &m.storing)
 			for i, h := range holds {
 				h.g.mu.Lock()
-				h.tookIn = tookIn[i]
+				h.taken = took[i]
 				h.g.mu.Unlock()
 			}
 			return holds, nil
@@ -1984,15 +1994,17 @@ type BudgetHold struct {
 	// settleBy is what of its upload's other reservations its record
 	// settles once h is settled (settle, #3044 review).
 	settleBy holdSettle
-	// tookIn and tookInLate are the latest that the runs of the
-	// reservations h took in may have stored what they held (storedUntil,
-	// #3044 review, round 3): at its gate, or at its own Name or Stored
-	// mark, which are before its run records its upload; and at a renewal,
-	// which may be after. Zero for none that held stored data. ownStored is
-	// set once h's run stored data (Stored). A record older than what it
-	// holds doesn't count it (settlesOwnLocked).
-	tookIn, tookInLate time.Time
-	ownStored          bool
+	// taken is the reservations h took in that held stored data, at its
+	// gate, at a renewal, or at its own Name or Stored mark (#3044 review,
+	// round 4): a record, or a listing, that may be older than what one
+	// holds doesn't count it (settlesOwnLocked). ownStored is set once h's
+	// run stored data (Stored).
+	taken     []takenIn
+	ownStored bool
+	// uncounted is set once a record of h's upload didn't settle it
+	// (Recorded, CountedByRecord): it holds what may have been stored after
+	// that record (Uncounted, #3044 review, round 4).
+	uncounted bool
 	// waiting is how many of h's calls wait for a write of its group in
 	// flight to end (holdGroup.lockWrites).
 	waiting int
@@ -2479,43 +2491,85 @@ func (h *BudgetHold) Project() string {
 // completed, counts what the upload stored: h then ends by releasing its
 // reservation, which is written at once as one that holds no data no record
 // counts (settle), and its release drops the upload's other reservations
-// rec settles (holdSettle). It reports whether h is settled: not once a
-// renewal of h's took in, after its gate, a reservation of the upload whose
-// run may have stored since rec was made, or when rec's time isn't known
-// (#3044 review, round 3). rec counts none of what that run stored after it,
-// so h is left as it is, holding it, erring high. A nil h does nothing, and
-// reports true.
+// rec settles (holdSettle). It reports whether h is settled: not when h
+// took in a reservation of the upload whose run may have stored since rec
+// was made (#3044 review, round 3), which rec counts none of, so h is left
+// as it is, holding it, erring high (Uncounted). #3044 review, round 4: one
+// whose run had stopped writing it, left or no longer renewed, as h took it
+// in, at its gate or after it but before this process recorded the upload,
+// rec counts; one still held, by the store's clock (settlesOwnLocked). A nil
+// h does nothing, and reports true.
 func (h *BudgetHold) Recorded(rec UploadRecord) bool { return h.settle(settleRecorded, rec) }
 
 // CountedByRecord marks that rec, a record of h's upload another run made,
 // counts what the upload stored, h's run having found it completed (#3044
 // review, round 3), as Recorded does, and reports whether h is settled. Not
 // when rec isn't a record of h's upload, in its project, at its location;
-// nor when h's run stored data (Stored), or h took in, at its gate or a
-// renewal, a reservation of the upload whose run may have stored since rec
-// was made, or rec's time isn't known: rec counts none of that, so h is
-// left as it is, holding it, erring high. A nil h does nothing, and reports
-// true.
+// nor when h's run stored data (Stored), or h took in, at its gate, a
+// renewal or a mark, a reservation of the upload whose run may have stored
+// since rec was made, by the store's clock, or rec's time isn't known: rec
+// counts none of that, so h is left as it is, holding it, erring high
+// (Uncounted). A nil h does nothing, and reports true.
 func (h *BudgetHold) CountedByRecord(rec UploadRecord) bool { return h.settle(settleCounted, rec) }
 
 // RecordedListed marks that rec, the record h's run made of what a listing
 // found of h's upload in S3, counts it: h then ends by releasing its
 // reservation, as after Recorded, unless its run sent a write S3 never
 // answered as stored (SentUnanswered), which S3 may store after the listing
-// (#2880 review, round 8), or Recorded wouldn't settle it: h is then left
-// as it is. A nil h does nothing.
+// (#2880 review, round 8): h is then left as it is. #3044 review, round 4:
+// nor when h took in a reservation of the upload that its run may have
+// stored under after the listing began: one taken in after its gate, which
+// may be after the listing, or one still held as its gate took it in. A nil
+// h does nothing.
 func (h *BudgetHold) RecordedListed(rec UploadRecord) { h.settle(settleListed, rec) }
 
 // Cleared marks that a listing found none of what h's upload stored left in
 // S3: it was all deleted, so h ends by releasing its reservation, as after
 // a record. Not when its run sent a write S3 never answered as stored
 // (SentUnanswered), which S3 may store after the listing and the delete
-// (#2880 review, round 8); nor once a renewal of h's took in, after its
-// gate, a reservation of the upload whose run may have stored since the
-// listing (#3044 review, round 3): h is then left as it is. No record dates
-// the listing, so it settles no other reservation of the upload. A nil h
-// does nothing.
+// (#2880 review, round 8); nor when h took in a reservation of the upload
+// whose run may have stored under it after the listing began, as
+// RecordedListed (#3044 review, round 4): h is then left as it is. No
+// record dates the listing, so it settles no other reservation of the
+// upload. A nil h does nothing.
 func (h *BudgetHold) Cleared() { h.settle(settleCleared, UploadRecord{}) }
+
+// Uncounted reports whether a record of h's upload, its run's own or one it
+// found, didn't settle h (Recorded, CountedByRecord), as h holds what a run
+// of the upload may have stored after that record (#3044 review, round 4):
+// h, storing, is then left as its command returns, with `budget release`
+// as the way on, not a resume: the upload is complete, and its resume state
+// gone. False for a nil h.
+func (h *BudgetHold) Uncounted() bool {
+	if h == nil {
+		return false
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.uncounted
+}
+
+// takenIn is a reservation of its upload that a hold took in, holding
+// stored data, as a record, or a listing, of the upload is judged to count
+// it by (settlesOwnLocked, #3044 review, round 4).
+type takenIn struct {
+	// until is the latest its run may have stored what it holds
+	// (storedUntil), by the store's clock.
+	until time.Time
+	// over is set when its run had stopped writing it as it was taken in:
+	// it was left, or no longer live as read, or it is a landed write of
+	// the gate's own. What it holds was all stored by then: a run that
+	// only stopped renewing, and goes on storing, writes its own again
+	// with what it holds, which counts it.
+	over bool
+	// early is set for one taken in at the hold's gate, before its run
+	// began, or at its own Name or Stored mark, which its run makes before
+	// it records or lists its upload, once the run that stored it returns.
+	// at is when this process took it in, by its monotonic clock
+	// (time.Now), for the rest, a renewal's, which may be after either.
+	early bool
+	at    time.Time
+}
 
 // settleKind is what settles a hold (settle).
 type settleKind int
@@ -2546,14 +2600,11 @@ func (h *BudgetHold) recordOfLocked(rec UploadRecord) bool {
 // reservation (settle): rec counts, or the listing found gone, all of what
 // it holds. Not, by a listing, when h's run sent a write S3 never answered
 // (#2880 review, round 8). #3044 review, round 3: nor when h took in what
-// another run of its upload may have stored since rec was made, by the
-// latest that run may have stored it (storedUntil): at a renewal, which may
-// have taken it in after h's run recorded the upload, or, for a record
-// another run made, at its gate or its marks too, as that record may be
-// older than them; and, for that record, not when h's run stored data,
-// which may be after it too. The caller holds h.g.mu.
+// another run of its upload may have stored since rec was made, or since
+// the listing; and, for a record another run made, not when h's run stored
+// data, which may be after it too. Round 4: each of what h took in is
+// judged so, whatever took it in (counts). The caller holds h.g.mu.
 func (h *BudgetHold) settlesOwnLocked(kind settleKind, rec UploadRecord) bool {
-	late := h.tookInLate
 	switch kind {
 	case settleListed, settleCleared:
 		if h.unanswered {
@@ -2563,15 +2614,34 @@ func (h *BudgetHold) settlesOwnLocked(kind settleKind, rec UploadRecord) bool {
 		if !h.recordOfLocked(rec) || h.ownStored {
 			return false
 		}
-		late = latest(late, h.tookIn)
 	}
-	if late.IsZero() {
+	return !slices.ContainsFunc(h.taken, func(t takenIn) bool { return !h.countsLocked(kind, rec, t) })
+}
+
+// countsLocked reports whether kind, with rec, counts what t, a reservation
+// h took in, holds (#3044 review, round 4). Its run stored all it holds by
+// then when it had stopped writing it as h took it in (over). h's run
+// records its upload, or lists it, after its gate and its marks (early),
+// and this process orders the rest by its monotonic clock, which no clock's
+// step or skew moves. So its own record (Recorded), and its listing, count
+// one taken in so early; that record, one a renewal took in so before this
+// process made it (UploadRecord.here). A record dated after when t's run
+// may have stored until (storedUntil), by the store's clock, as early as
+// the record's time allows (recordTime.floor), counts it too: one another
+// run made (CountedByRecord) is ordered only so. A listing has no such
+// time: the record of one was made after it, so neither counts the rest.
+// The caller holds h.g.mu.
+func (h *BudgetHold) countsLocked(kind settleKind, rec UploadRecord, t takenIn) bool {
+	if kind != settleCounted && t.over && t.early {
 		return true
 	}
-	if kind == settleCleared || !h.recordOfLocked(rec) {
+	if (kind != settleRecorded && kind != settleCounted) || !h.recordOfLocked(rec) {
 		return false
 	}
-	return rec.at.floor().After(late)
+	if kind == settleRecorded && t.over && !rec.here.IsZero() && t.at.Before(rec.here) {
+		return true
+	}
+	return rec.at.floor().After(t.until)
 }
 
 // settlesLocked is what rec, by kind, settles of the other reservations of
@@ -2627,8 +2697,12 @@ func (h *BudgetHold) settle(kind settleKind, rec UploadRecord) bool {
 		h.recordEndedLocked() // #2989 review, round 3: its write is tried, past EndBy's deadline
 	}
 	was := h.state
-	if !h.ended && was != holdSettled && h.settlesOwnLocked(kind, rec) {
-		h.state, h.settleBy = holdSettled, h.settlesLocked(kind, rec)
+	if !h.ended && was != holdSettled {
+		if h.settlesOwnLocked(kind, rec) {
+			h.state, h.settleBy = holdSettled, h.settlesLocked(kind, rec)
+		} else if kind == settleRecorded || kind == settleCounted {
+			h.uncounted = true // #3044 review, round 4
+		}
 	}
 	settled := h.ended || h.state == holdSettled
 	write := was != holdSettled && h.state == holdSettled &&
@@ -2983,11 +3057,15 @@ func (g *holdGroup) renewAs(final, marked *BudgetHold) error {
 // and it reads nothing (#2991): a renewal that began as End ended the last
 // of them waited on the store, and End's stopRenewing waits for it.
 //
-// #3044 review, round 3: what each hold takes in is marked by when it may
-// have been stored until (storedUntil): for marked, the hold whose Name or
-// Stored mark it is, as taken in before its run records its upload, as at
-// its gate (tookIn); for the rest, as by a renewal, which may be after that
-// record (tookInLate).
+// #3044 review, round 3: what each hold takes in (taken) is marked with
+// when it may have been stored until (storedUntil). Round 4: and as one
+// whose run had stopped writing it, as all it takes in but its own copy is
+// left or stopped (over); for marked, the hold whose Name or Stored mark it
+// is, as taken in before its run records or lists its upload, which it
+// does once the run that stored it returns, as at its gate (early); for
+// the rest, as by a renewal, when this process took it in, by its
+// monotonic clock, which a record this process makes of the upload after
+// that counts it by (settlesOwnLocked).
 func (g *holdGroup) renewLocked(marked *BudgetHold) error {
 	g.mu.Lock()
 	held := slices.ContainsFunc(g.holds, func(h *BudgetHold) bool { return !h.ended })
@@ -3038,17 +3116,14 @@ func (g *holdGroup) renewLocked(marked *BudgetHold) error {
 		}
 		return rs
 	}, func(landed bool) {
+		at := time.Now() // after the read that found each over: #3044 review, round 4
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		for h, in := range taken {
 			for _, r := range in {
 				h.res = h.res.inheriting(r)
-				switch {
-				case r.ID == h.id:
-				case h == marked:
-					h.tookIn = latest(h.tookIn, r.storedUntil()) // #3044 review, round 3
-				default:
-					h.tookInLate = latest(h.tookInLate, r.storedUntil())
+				if r.ID != h.id && !r.storedFrom().IsZero() {
+					h.taken = append(h.taken, takenIn{until: r.storedUntil(), over: true, early: h == marked, at: at})
 				}
 			}
 			if !h.res.Stored.IsZero() && h.state != holdSettled {

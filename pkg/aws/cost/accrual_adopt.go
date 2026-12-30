@@ -1260,6 +1260,10 @@ type accrualBook struct {
 	wait func(attempt int)
 	// clock is the time when the store gives none; nil is time.Now.
 	clock func() time.Time
+	// mono is a clock no step of this host's clock moves, which the time
+	// since a read is taken by (storeClock, #3044 review, round 4): nil is
+	// time.Now's monotonic reading, or, where a test set clock, clock.
+	mono func() time.Time
 
 	// stored is the ledger as last read from or written to the store.
 	stored AccrualLedger
@@ -1283,6 +1287,16 @@ type accrualBook struct {
 	// clocked is set when skew was measured from the store's own clock
 	// (accrualRead.clocked), not a host's (#3044 review, round 3).
 	clocked bool
+	// readStore is the store's time at the last read that gave it by its
+	// own clock (clocked), and readMono when that read ended, by mono
+	// (#3044 review, round 4): the store's time since is readStore and the
+	// time mono says has gone by (storeClock).
+	readStore, readMono time.Time
+	// here is when this process last recorded each upload, by project and
+	// id and the location its record names, in UploadLocation's form, by
+	// its monotonic clock (time.Now), which an UploadRecord of it gives
+	// (UploadRecord.here, #3044 review, round 4). A read keeps it.
+	here map[uploadKey]map[string]time.Time
 
 	// problem is why the store's ledger couldn't be read, at the last read,
 	// or nil (isAccrualProblem). While it is set the budget gate refuses an
@@ -1353,6 +1367,7 @@ func (b *accrualBook) loadFrom(r accrualRead, err error, legacy LedgerState) {
 			b.problem, b.stored, b.mirror = nil, r.ledger, r.mirror
 			if !r.now.IsZero() {
 				b.skew, b.clocked = r.now.Sub(now), r.clocked
+				b.readStore, b.readMono = r.now, b.monoNow()
 				now = r.now
 			}
 		}
@@ -1505,17 +1520,60 @@ func (b *accrualBook) storeNowLocked() time.Time {
 	return b.now().Add(b.skew)
 }
 
-// storeClock is the store's time now by its own clock (storeNowLocked),
-// where the book measured its skew from it (clocked): an S3 store's Date;
-// zero where it didn't, a local store, which has none, or a book that hasn't
-// read one (#3044 review, round 3).
+// storeClock is the store's time now by its own clock, where the book's
+// last read gave it (clocked): an S3 store's Date; zero where it didn't, a
+// local store, which has none, or a book that hasn't read one (#3044
+// review, round 3). #3044 review, round 4: it is that read's time and the
+// time since it, by this host's monotonic clock (mono), not this host's
+// clock less the skew that read measured (storeNowLocked): a step of this
+// host's clock since the read, NTP's or a VM's resume, hours ago at a long
+// upload's gate, moved it, and a record dated by it settled what was
+// written after it. A host suspended since the read counts less time than
+// went by, which dates it earlier, erring high.
 func (b *accrualBook) storeClock() time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.clocked {
+	if !b.clocked || b.readStore.IsZero() {
 		return time.Time{}
 	}
-	return b.storeNowLocked()
+	return b.readStore.Add(b.monoNow().Sub(b.readMono))
+}
+
+// monoNow is mono's time (mono). The caller holds b.mu.
+func (b *accrualBook) monoNow() time.Time {
+	switch {
+	case b.mono != nil:
+		return b.mono()
+	case b.clock != nil:
+		return b.clock()
+	}
+	return time.Now() // with its monotonic reading, which Sub takes
+}
+
+// recordedHere notes that this process recorded project's upload upload at
+// location at here, by its monotonic clock (here, #3044 review, round 4).
+func (b *accrualBook) recordedHere(project, upload, location string, here time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	k := uploadKey{project, upload}
+	if b.here == nil {
+		b.here = map[uploadKey]map[string]time.Time{}
+	}
+	if b.here[k] == nil {
+		b.here[k] = map[string]time.Time{}
+	}
+	loc := locationKey(location)
+	if here.After(b.here[k][loc]) {
+		b.here[k][loc] = here
+	}
+}
+
+// madeHere is when this process last recorded project's upload upload at
+// location (recordedHere); zero for never.
+func (b *accrualBook) madeHere(project, upload, location string) time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.here[uploadKey{project, upload}][locationKey(location)]
 }
 
 // usable is why the store's ledger can't be written now, or nil: a ledger

@@ -901,10 +901,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 					result.UploadID, cost.AdoptText(p.projectID, cost.UploadLocation(p.bucket, p.prefix), result.UploadID, "")))
 			}
 		} else {
-			// #2880 review: the reservation may go.
-			var note strings.Builder
-			recordedBudgetHold(&note, p.hold, p.costMgr.UploadRecord(p.projectID, result.UploadID, cost.UploadLocation(p.bucket, p.prefix)))
-			res.CostNote = joinWarnings(res.CostNote, noteText(note.String()))
+			// #2880 review: the reservation may go. #3044 review, round 4:
+			// unless the record doesn't count all it holds, which the
+			// cycle's end says (endBudgetHold).
+			recordedBudgetHold(p.hold, p.costMgr.UploadRecord(p.projectID, result.UploadID, cost.UploadLocation(p.bucket, p.prefix)))
 		}
 	}
 
