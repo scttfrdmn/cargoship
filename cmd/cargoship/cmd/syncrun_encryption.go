@@ -98,9 +98,9 @@ func (v *strongerVersion) shown() string {
 			"managed key", v.uploadID, v.location, v.kmsKey)
 	}
 	if v.unheaded > 0 {
-		return s + fmt.Sprintf(". That is the newest version its listing shows whose manifest this writer may HEAD: S3 "+
-			"refused it the HEAD of %d newer %s, so it can't tell how %s stored", v.unheaded,
-			plural(v.unheaded, "manifest", "manifests"), plural(v.unheaded, "that one is", "those are"))
+		return s + fmt.Sprintf(". That is the newest version its listing shows but %d newer %s whose HEAD S3 refused "+
+			"this writer, so it can't tell how %s stored", v.unheaded, plural(v.unheaded, "manifest", "manifests"),
+			plural(v.unheaded, "that one is", "those are"))
 	}
 	return s + ". That is the newest version its listing shows"
 }

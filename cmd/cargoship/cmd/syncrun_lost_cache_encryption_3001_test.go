@@ -336,8 +336,20 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 		_, err := refuseNewDatasetDowngradeOn(ctx, f, params("alias/aws/s3", false), newDataset)
 		require.Error(t, err, "the one it may HEAD shows the customer key")
 		assert.Contains(t, err.Error(), "upload u1, s3://b/"+older)
-		assert.Contains(t, err.Error(), "That is the newest version its listing shows whose manifest this writer may "+
-			"HEAD: S3 refused it the HEAD of 1 newer manifest, so it can't tell how that one is stored. This cycle would")
+		assert.Contains(t, err.Error(), "That is the newest version its listing shows but 1 newer manifest whose HEAD S3 "+
+			"refused this writer, so it can't tell how that one is stored. This cycle would")
+
+		// An encrypted manifest needs no HEAD to be judged, and the refusal
+		// doesn't say the writer may HEAD it.
+		sealedOlder := upload3001("u1", manifest.EncryptedManifestFileNameGZ)
+		g := &prefix3001{keys: []string{sealedOlder, plain}, headErr: map[string]error{sealedOlder: denied3001,
+			plain: denied3001}}
+		_, err = refuseNewDatasetDowngradeOn(ctx, g, params("alias/aws/s3", false), newDataset)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "Its listing shows that upload u1 stored an encrypted manifest, s3://b/"+
+			sealedOlder+". That is the newest version its listing shows but 1 newer manifest whose HEAD S3 refused "+
+			"this writer, so it can't tell how that one is stored. This cycle would")
+		assert.NotContains(t, err.Error(), "may HEAD")
 
 		f.headErr[older] = denied3001
 		for _, drop := range []bool{false, true} {
