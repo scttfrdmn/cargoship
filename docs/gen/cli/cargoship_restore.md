@@ -14,6 +14,9 @@ Restoration modes (pick exactly one; --file can repeat):
   --dvc-stage   : Restore all files produced by a DVC pipeline stage
   --all         : Restore every file in the upload (disaster recovery)
 
+A mode given empty (--file "", --hash "", --git-commit "" or --dvc-stage "")
+is a usage error, and nothing is restored or created.
+
 Glacier/Deep Archive support:
   --tier        : Retrieval tier. GLACIER: expedited (1-5 min), standard (3-5 h),
                   bulk (5-12 h). Deep Archive: standard (within 12 h), bulk

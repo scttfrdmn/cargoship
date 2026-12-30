@@ -358,14 +358,17 @@ Two release-prep checks keep the framing from missing a release's changes:
   P=${PREV//./\\.}
   awk -v h="## v$NEW" 'index($0, h) == 1 {f = 1; next} /^## v/ {f = 0} f {print NR ": " $0}' \
     docs/start/upgrading.md |
-    grep -E "v$P deleted|left .* billed|stayed billed|v$P or earlier|[Ii]f you .* v$P|v$P (took|numbered|kept|stored|wrote|closed|counted|read) |\| .*Before, "
+    grep -E "v$P deleted|and v$P (said|took|deleted)|deleted (those|them|it)|left,? .*billed|stayed billed|v$P or earlier|[Ii]f you .* v$P|v$P (took|numbered|kept|stored|wrote|closed|counted|read) |\| .*Before, "
   ```
 
   This is a first pass, not the check itself: it lists the rows that may need
-  one (47 of v0.55.0's 150, among them all five that #2899 found missing), and
-  a person still reads each row it lists, and the rest of the section, row by
-  row. Each row that states earlier damage needs a Check once row, or a note
-  in the release-prep pull request on why it needs none (#2899).
+  one (47 of v0.55.0's 150, among them all five that #2899 found missing; 10
+  of v0.56.0's 71, among them the two that #3015 found missing, which it
+  caught only once it took `and v$P said`, `left, … billed` and
+  `deleted those`), and a person still reads each row it lists, and the rest
+  of the section, row by row. Each row that states earlier damage needs a
+  Check once row, or a note in the release-prep pull request on why it needs
+  none (#2899).
 - **The exit-codes box.** `docs/reference/exit-codes.md` needs the release's
   `::: warning Changed in vX.Y.Z` box, or, for a release that changes no exit
   code, the line `<!-- No exit code changed in vX.Y.Z -->`.

@@ -236,7 +236,21 @@ releases stored some uploads
   ([#2656](https://github.com/scttfrdmn/cargoship/issues/2656)): anyone who
   may store objects under the prefix can store a manifest again. `budget
   reconcile` holds such an upload's entry open on every run instead, with a
-  warning that names the grant.
+  warning that names the grant. **Since v0.56.0, `delete` also refuses an
+  interrupted upload, or one with no manifest, that a release before v0.51.0
+  may have begun,** when S3 refuses its listing under `/PREFIX/uploads/<id>/`
+  (for an interrupted one, its read of a final manifest there too), as it
+  refuses a role whose `s3:GetObject` covers only `PREFIX/*` and whose
+  `s3:ListBucket` covers only the prefix `PREFIX/`. Such a release may have
+  begun it when its ID isn't in the shape each release since makes (16 hex
+  digits after its date), or when a version under `PREFIX/uploads/`, or the
+  upload's own partial manifest, records `/PREFIX` or a manifest format
+  before 2.3. Otherwise the plan notes where it couldn't look (`Rooted
+  roots:`), and the delete goes on. A listing there that fails for any other
+  reason refuses it. The grants below are the only way past; no flag
+  overrides it
+  ([#2988](https://github.com/scttfrdmn/cargoship/issues/2988);
+  [Delete, prune, balance and scuttle](/start/upgrading#v0-56-0-delete-prune-balance-and-scuttle)).
 - **`delete` of an interrupted direct upload to a prefix such as `x//y`**,
   made by a release from v0.31.0 to v0.51.1, lists and deletes its files
   under the prefix cleaned, `x/y/uploads/<upload-id>/`, where that release
@@ -292,7 +306,11 @@ to a prefix, add these statements, here for `s3://my-admin-bucket/budgets`:
 - **`accrual/*` is the accrual ledger**, new in v0.52.0. Without it, every upload
   under a cost budget is refused, and every command that loads the store warns,
   naming the object. A policy written for v0.51 grants only `global.json` and
-  `projects/*`.
+  `projects/*`. Since v0.56.0 it also holds the budget gate's reservations,
+  `accrual/v1/reservations.json`, which every gated upload and `budget release`
+  write, a capped fleet writer's included, with a `GetObject` and a conditional
+  `PutObject`, never a `DeleteObject`. A grant scoped tighter than `accrual/*`
+  must keep that file ([Uploads in flight](/guides/cost/budgets#uploads-in-flight)).
 - **`budget remove`** also needs `s3:DeleteObject` on `projects/*`: it deletes
   the project's object.
 - **`budget reconcile`** lists your data's prefixes too; see

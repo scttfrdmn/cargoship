@@ -426,6 +426,9 @@ func readListingsFile(path string) (map[string]ListingRecord, error) {
 	if os.IsNotExist(err) {
 		return map[string]ListingRecord{}, nil
 	}
+	if isStoreDocTooLarge(err) {
+		return nil, listingsError(fmt.Sprintf("%q", path), err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read listing record %q: %w", path, err)
 	}
@@ -484,6 +487,8 @@ func (s *s3AccrualStore) readListings() (map[string]ListingRecord, string, error
 	switch {
 	case o.err != nil && isAccessDenied(o.err):
 		return nil, "", s.accessError(key, "s3:GetObject", o.err)
+	case isStoreDocTooLarge(o.err):
+		return nil, "", listingsError(fmt.Sprintf("s3://%s/%s", s.bucket, key), o.err)
 	case o.err != nil:
 		return nil, "", fmt.Errorf("read listing record s3://%s/%s: %w", s.bucket, key, o.err)
 	case o.body == nil:

@@ -8,12 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/internal/fsync"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 // JobStatus represents the lifecycle state of a restore job.
@@ -146,6 +150,126 @@ type Job struct {
 // Store manages restore job persistence in a directory on disk.
 type Store struct {
 	dir string
+	// fsync makes a job file renamed into place survive a power loss
+	// (#3006); a test replaces its calls.
+	fsync fsync.Ops
+}
+
+// UnreadableJob is a job file in the store that can't be read (#3006).
+type UnreadableJob struct {
+	// ID is the job ID the file is named for.
+	ID string
+	// Path is the job file.
+	Path string
+	// Err is why it can't be read: the OS's error reading it, or, when Torn,
+	// the error parsing what it holds.
+	Err error
+	// Torn is whether the file was read and isn't a whole job's JSON, as a
+	// save before v0.57.0 that a crash cut short leaves it. A file that
+	// can't be read at all, as one another user's restore saved, isn't
+	// (#3006 review, item 2): it may be a valid pending job's.
+	Torn bool
+	// Size and ModTime are the torn file's, to tell which restore it was;
+	// ModTime is zero when the file couldn't be statted.
+	Size    int64
+	ModTime time.Time
+}
+
+// UnreadableJobsError is the error of List, and of Load, when a job file
+// can't be read (#3006). List skipped such a file without a word, so a job
+// a crash tore while it was saved vanished from `restore jobs list` and
+// `restore jobs check`, with the Glacier retrieval it tracks requested, and
+// billed. List returns the jobs it reads with it.
+type UnreadableJobsError struct {
+	// Files are the job files that can't be read, in name order.
+	Files []UnreadableJob
+}
+
+// Error names each file and why it can't be read, and says what to do.
+func (e *UnreadableJobsError) Error() string {
+	return e.text(func(s string) string { return s })
+}
+
+// On returns e as it is shown on w, where the CLI prints it: each file's ID
+// and path, and the error it got reading it, which an OS error names the
+// path in, as termsafe.LineFor(w, ...) returns them (#3008). Where w is
+// terminal-safe, as stderr always is, a newline or a tab in a name is
+// written as an escape, and starts no line of its own. errors.As finds e in
+// it.
+func (e *UnreadableJobsError) On(w io.Writer) error {
+	return &shownJobsError{e: e, w: w}
+}
+
+// shownJobsError is UnreadableJobsError.On's error.
+type shownJobsError struct {
+	e *UnreadableJobsError
+	w io.Writer
+}
+
+func (s *shownJobsError) Error() string {
+	return s.e.text(func(v string) string { return termsafe.LineFor(s.w, v) })
+}
+
+func (s *shownJobsError) Unwrap() error { return s.e }
+
+// text is Error's text, with each name, and each error, which may hold one,
+// as name returns it.
+func (e *UnreadableJobsError) text(name func(string) string) string {
+	descs := make([]string, len(e.Files))
+	for i, f := range e.Files {
+		descs[i] = f.describe(name)
+	}
+	if len(descs) == 1 {
+		return descs[0]
+	}
+	return fmt.Sprintf("%d restore jobs can't be read. %s", len(descs), strings.Join(descs, ". "))
+}
+
+// describe says why f can't be read and what to do, with its ID, its path
+// and its error as name returns them. Only a torn file is blamed on a torn
+// write, with advice to remove it once its restore is saved again (#3006
+// review, item 2). Every file was, so one the user may not read, as `sudo
+// cargoship restore` saves it, was to be removed, a valid pending job with
+// it, and its retrieval paid for again.
+func (f UnreadableJob) describe(name func(string) string) string {
+	why := name(fmt.Sprint(f.Err))
+	if !f.Torn {
+		return fmt.Sprintf("restore job %s can't be read from %s: %s. Don't remove it: it may be a pending job's, "+
+			"whose Glacier retrieval was requested, and billed. Check the file's owner and permissions: a restore run "+
+			"as another user, as with sudo, saves its job readable by that user alone (mode 0600), so read the job "+
+			"as that user, or make the file yours", name(f.ID), name(f.Path), why)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "restore job %s can't be read from %s, which isn't a whole job (%s)", name(f.ID), name(f.Path), why)
+	if !f.ModTime.IsZero() {
+		fmt.Fprintf(&b, ": %d bytes, last written %s", f.Size, f.ModTime.UTC().Format("2006-01-02 15:04:05 UTC"))
+	}
+	fmt.Fprintf(&b, ". A release before v0.57.0 wrote each job file in place, so a crash or a power loss while it "+
+		"saved one could tear it (#3006). To tell which restore it tracked: that restore printed \"Restore job "+
+		"saved: %s\", and the file's start may still show its s3_url and output_dir. The Glacier retrieval such a "+
+		"job tracks may have been requested, and billed: run that restore again, which saves a new job and "+
+		"requests the retrieval only of the objects S3 has neither restored nor under way, then remove the file", name(f.ID))
+	return b.String()
+}
+
+// notAJobError is read's error for a job file it read whose bytes aren't a
+// job's JSON: a torn write (#3006 review, item 2).
+type notAJobError struct{ err error }
+
+func (e *notAJobError) Error() string { return e.err.Error() }
+func (e *notAJobError) Unwrap() error { return e.err }
+
+// unreadable is the UnreadableJob of id, whose read failed with err.
+func (s *Store) unreadable(id string, err error) UnreadableJob {
+	u := UnreadableJob{ID: id, Path: s.jobPath(id), Err: err}
+	var torn *notAJobError
+	if errors.As(err, &torn) {
+		u.Torn, u.Err = true, torn.err
+		if fi, serr := os.Stat(u.Path); serr == nil {
+			u.Size, u.ModTime = fi.Size(), fi.ModTime()
+		}
+	}
+	return u
 }
 
 // DefaultStoreDir returns the default job store directory:
@@ -245,35 +369,82 @@ func isLegacyJob(p, id string) bool {
 }
 
 // Save writes a job to disk, creating or overwriting the job file.
+//
+// #3006: it writes a temp file beside the job file, syncs it, renames it
+// over the job file, and syncs the directory (internal/fsync). It wrote the
+// job file in place, so a crash or a power loss during a save could leave
+// it torn. A save now leaves the job file as it was, or as saved.
 func (s *Store) Save(job *Job) error {
 	data, err := json.MarshalIndent(job, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal job %s: %w", job.ID, err)
 	}
-	path := s.jobPath(job.ID)
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	// Not a .json name, so List takes no temp file a crash left for a job.
+	f, err := os.CreateTemp(s.dir, "."+job.ID+".*.tmp")
+	if err != nil {
 		return fmt.Errorf("write job %s: %w", job.ID, err)
 	}
+	tmp := f.Name()
+	_, werr := f.Write(data)
+	if serr := s.fsync.SyncFile(f); werr == nil {
+		werr = serr
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write job %s: %w", job.ID, werr)
+	}
+	// #3006 review, item 1: on Windows the rename is refused while another
+	// handle holds the job file, as a reader's os.Open does, so it waits that
+	// out, as the budget store does (#1031).
+	if err := retryTransient(func() error { return os.Rename(tmp, s.jobPath(job.ID)) }); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write job %s: %w", job.ID, err)
+	}
+	// Best-effort once the job is in place (#2960 review round 2): the store
+	// has no channel for a warning, and the job is saved.
+	_ = s.fsync.SyncDir(s.dir)
 	return nil
 }
 
-// Load reads a single job by ID.
+// Load reads a single job by ID. A job file that can't be read is an
+// *UnreadableJobsError (#3006).
 func (s *Store) Load(id string) (*Job, error) {
-	data, err := os.ReadFile(s.jobPath(id))
+	job, err := s.read(id)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("no restore job with ID %q", id)
+	case err != nil:
+		return nil, &UnreadableJobsError{Files: []UnreadableJob{s.unreadable(id, err)}}
+	}
+	return job, nil
+}
+
+// read reads and parses the job file of id. Bytes that aren't a job's JSON
+// are a *notAJobError. The read waits out a transient sharing error, as a
+// save's rename on Windows makes for a moment.
+func (s *Store) read(id string) (*Job, error) {
+	var data []byte
+	err := retryTransient(func() error {
+		var rerr error
+		data, rerr = os.ReadFile(s.jobPath(id))
+		return rerr
+	})
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("no restore job with ID %q", id)
-		}
-		return nil, fmt.Errorf("read job %s: %w", id, err)
+		return nil, err
 	}
 	var job Job
 	if err := json.Unmarshal(data, &job); err != nil {
-		return nil, fmt.Errorf("parse job %s: %w", id, err)
+		return nil, &notAJobError{err: err}
 	}
 	return &job, nil
 }
 
-// List returns all jobs, sorted by creation time (oldest first).
+// List returns all jobs, sorted by creation time (oldest first). When a job
+// file can't be read, it returns the jobs it reads with an
+// *UnreadableJobsError that names each file it can't (#3006).
 func (s *Store) List() ([]*Job, error) {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
@@ -283,26 +454,35 @@ func (s *Store) List() ([]*Job, error) {
 		return nil, fmt.Errorf("read job store: %w", err)
 	}
 	var jobs []*Job
+	var unreadable []UnreadableJob
 	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+		id, ok := strings.CutSuffix(e.Name(), ".json")
+		if e.IsDir() || !ok {
 			continue
 		}
-		id := e.Name()[:len(e.Name())-5] // strip .json
-		job, err := s.Load(id)
+		job, err := s.read(id)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // deleted since the directory was read
+		}
 		if err != nil {
-			continue // skip corrupt files silently
+			// #3006: this skipped the file without a word.
+			unreadable = append(unreadable, s.unreadable(id, err))
+			continue
 		}
 		jobs = append(jobs, job)
 	}
 	sort.Slice(jobs, func(i, j int) bool {
 		return jobs[i].CreatedAt.Before(jobs[j].CreatedAt)
 	})
+	if len(unreadable) > 0 {
+		return jobs, &UnreadableJobsError{Files: unreadable}
+	}
 	return jobs, nil
 }
 
 // Delete removes a job file from disk.
 func (s *Store) Delete(id string) error {
-	err := os.Remove(s.jobPath(id))
+	err := retryTransient(func() error { return os.Remove(s.jobPath(id)) })
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("delete job %s: %w", id, err)
 	}
@@ -310,9 +490,13 @@ func (s *Store) Delete(id string) error {
 }
 
 // CleanCompleted removes all jobs with status Complete or Failed older than age.
+// A job file that can't be read is left as it is, and named by the
+// *UnreadableJobsError it returns with the count of the jobs it removed
+// (#3006): it may be a pending job's.
 func (s *Store) CleanCompleted(age time.Duration) (int, error) {
 	jobs, err := s.List()
-	if err != nil {
+	var unreadable *UnreadableJobsError
+	if err != nil && !errors.As(err, &unreadable) {
 		return 0, err
 	}
 	cutoff := time.Now().Add(-age)
@@ -325,6 +509,9 @@ func (s *Store) CleanCompleted(age time.Duration) (int, error) {
 			}
 		}
 	}
+	if unreadable != nil {
+		return removed, unreadable
+	}
 	return removed, nil
 }
 
@@ -334,7 +521,12 @@ func (s *Store) jobPath(id string) string {
 }
 
 // NewJob creates a new Job with a random ID and the current time, saving it to
-// the store. The caller should populate all fields before calling NewJob.
+// the store. Each fill sets more of the job's fields before that one save.
+//
+// #3006: restore saved a job with NewJob, then filled in the upload it
+// resolved and its policies, and saved it again, so a second save that
+// failed left a job listed that would download another version, under none
+// of those policies. A NewJob whose save fails leaves no job.
 func (s *Store) NewJob(
 	s3URL, outputDir, region, tier string,
 	restoreDays int32,
@@ -342,6 +534,7 @@ func (s *Store) NewJob(
 	chunkKeys []string,
 	selection SelectionCriteria,
 	estimatedCostUSD float64,
+	fill ...func(*Job),
 ) (*Job, error) {
 	id, err := generateID()
 	if err != nil {
@@ -366,6 +559,9 @@ func (s *Store) NewJob(
 		Selection:        selection,
 		EstimatedCostUSD: estimatedCostUSD,
 		CreatedAt:        time.Now(),
+	}
+	for _, f := range fill {
+		f(job)
 	}
 	if err := s.Save(job); err != nil {
 		return nil, err

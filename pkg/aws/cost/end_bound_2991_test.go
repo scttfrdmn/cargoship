@@ -33,17 +33,19 @@ const endSlack = 5 * time.Second
 // hungStore is a local store whose reservation writes, while hang is set,
 // and reads, while hangReads is, never answer, as a stalled S3 request's:
 // each returns, with nothing done, only as its context ends, or goes on
-// once unhang is closed.
+// once unhang is closed. While slow is set, each write it answers takes
+// that long first, as a slow runner's local store does (#3055).
 type hungStore struct {
 	localStore
 	hang, hangReads *atomic.Bool
 	hung            *atomic.Int64 // the calls it held
+	slow            *atomic.Int64 // how long each write takes, in nanoseconds
 	unhang          chan struct{}
 }
 
 func newHungStore(base localStore) hungStore {
 	return hungStore{localStore: base, hang: &atomic.Bool{}, hangReads: &atomic.Bool{}, hung: &atomic.Int64{},
-		unhang: make(chan struct{})}
+		slow: &atomic.Int64{}, unhang: make(chan struct{})}
 }
 
 func (s hungStore) reservationStore() reservationStore {
@@ -84,6 +86,13 @@ func (c hungCalls) loadReservations(ctx context.Context) (reservationRead, error
 func (c hungCalls) saveReservations(ctx context.Context, d reservationDoc, tok Token) error {
 	if err := c.wait(ctx, c.s.hang, "put"); err != nil {
 		return err
+	}
+	if slow := time.Duration(c.s.slow.Load()); slow > 0 {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("put the reservations: %w", ctx.Err())
+		case <-time.After(slow):
+		}
 	}
 	return c.reservationStore.saveReservations(ctx, d, tok)
 }
@@ -298,7 +307,10 @@ func TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds(t *testing.T) {
 	// directories that completed, the second as the signal came, and one the
 	// signal kept from starting
 	first, ran, unstarted := holds[0], holds[1], holds[2]
-	const after = 200 * time.Millisecond
+	// #3055: after bounds, from ran's record's end, ran's settle and the
+	// release, two writes of the store: 200 ms was too little for a slow
+	// runner's local store (Windows smoke). The sleep below stays past it.
+	const after = 2 * time.Second
 	deadline := time.Now().Add(50 * time.Millisecond) // the signal's
 	for _, h := range holds {
 		h.EndBy(deadline, after)
@@ -310,11 +322,16 @@ func TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, ran.Name("up-2"))
 	require.NoError(t, ran.Stored())
-	time.Sleep(300 * time.Millisecond) // ran's record ends past the deadline, and past first's bound
+	time.Sleep(after + 300*time.Millisecond) // ran's record ends past the deadline, and past first's bound
+	// #3055: from ran's record's end, the release follows ran's settle,
+	// each a write, which a slow runner's local store takes its time over.
+	s.slow.Store(int64(150 * time.Millisecond))
 	ran.Recorded()
+	ended := time.Now()
 	_, err = ran.End()
 	require.NoError(t, err)
 	left, err := unstarted.End()
+	t.Logf("the release returned %v after ran's record ended, within a bound of %v", time.Since(ended), after)
 	require.NoError(t, err, "the release is tried within the latest record's end's bound, and the store answers it")
 	assert.False(t, left)
 	assert.Empty(t, storedReservations(t, base), "every directory's released")
