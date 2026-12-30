@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -19,10 +20,17 @@ import (
 )
 
 // wantFormat is the format of the accrual document e makes (#2306): 2 for
-// a resumed upload's entry, or one that records its small objects in a class
-// that bills each object under 128 KB at 128 KB, which a build of format 1
-// would bill low without them; 1 for any other.
+// an entry whose data was stored before its record, a resumed upload's or,
+// since #3011, any upload's whose run's first store is known, or one that
+// records its small objects in a class that bills each object under 128 KB
+// at 128 KB, which a build of format 1 would bill low without them; 3 for
+// an adoption a reconcile opened at its snapshot and dated before it
+// (#3011's review, round 2), which a build of format 2 refuses; 1 for any
+// other.
 func wantFormat(e cost.AccrualEntry) int {
+	if e.Resumed != nil && e.Origin == cost.AccrualReconciled {
+		return 3
+	}
 	if e.Resumed != nil || e.Small != nil && pricingfallback.MinBillableObjectBytes(e.Class) == pricingfallback.SmallObjectBytes {
 		return 2
 	}
@@ -125,14 +133,22 @@ func TestLedgerReleaseFailsClosedOnSmallObjectsOrResumed(t *testing.T) {
 	}
 }
 
-// TestLedgerReleaseSharesAStandardLedger: where no entry is one a build of
-// format 1 would bill low without what it doesn't know, the ledger stays
-// format 1, and the releases that read it keep sharing it (#2306's review).
-// This build's CLI upload, of STANDARD, records its small objects, which
-// bill nothing in STANDARD. Each release then uploads under the cost
-// budget, unrefused, and its save adopts nothing of this build's and erases
-// nothing a bill depends on.
-func TestLedgerReleaseSharesAStandardLedger(t *testing.T) {
+// TestLedgerReleaseRefusesAStandardUploadsFirstStore pins #3011 against the
+// releases that read and write the accrual ledger in format 1
+// (ledgerReleases). Before it, a STANDARD ledger with no entry a build of
+// format 1 would bill low without what it doesn't know stayed format 1, and
+// those releases shared it (#2306's review). This build's CLI upload, of
+// STANDARD, now books its run's storage from its first store, before its
+// record (AccrualEntry.Resumed). A build of format 1 would erase that and
+// take the record to have been made at the first store, which moves its
+// requests and budget reconcile's --min-age there, so the document is
+// format 2, and neither release reads or writes it: its upload a cost
+// budget applies to is refused, naming the newer cargoship; with
+// --ignore-budget it records its upload on the store's records only. Every
+// accrual object is left byte-for-byte as it was, and this build's next
+// save adopts the release's record. v0.52.x and v0.53.0 no longer share a
+// ledger this build writes; they are to be upgraded.
+func TestLedgerReleaseRefusesAStandardUploadsFirstStore(t *testing.T) {
 	for _, version := range ledgerReleases {
 		t.Run(version, func(t *testing.T) {
 			old := releasedBinary(t, version)
@@ -141,17 +157,108 @@ func TestLedgerReleaseSharesAStandardLedger(t *testing.T) {
 					s := newBudgetStore(t, kind)
 					s.run(t, currentBin, "budget", "set", "p", "--cost", "1000", "--volume", "1000")
 					s.upload(t, currentBin, "p")
-					stored := s.storedAccrual(t) // each object of format 1, or it fails
+					stored := s.storedAccrual(t) // each object of its format, or it fails
 					require.Len(t, stored, 1)
 					for _, e := range stored {
-						require.NotNil(t, e.Small, "this build's upload recorded its small objects, or the case tests nothing")
 						require.Equal(t, config.StorageClassStandard, e.Class)
+						require.NotNil(t, e.Resumed, "this build's upload booked its run from its first store, or the case tests nothing")
+						assert.True(t, e.Start.Before(e.Resumed.At), "from before its record")
+						assert.Equal(t, 2, wantFormat(e))
 					}
+					ledger := s.accrualObjects(t)
 
-					out := s.upload(t, old, "p")
-					assert.NotContains(t, out, "a newer cargoship wrote the accrual ledger", "%s reads the ledger", binName(old))
-					assert.Len(t, s.storedAccrual(t), 2, "%s's save stored its own entry beside this build's", binName(old))
-					assert.Len(t, s.records(t), 2)
+					refusedOut, _, _, refused := s.tryUpload(t, old, "p")
+					if assert.Error(t, refused, "%s can't enforce the cost budget on a ledger it can't read, so its upload is refused:\n%s", binName(old), refusedOut) {
+						assert.Contains(t, refusedOut, "a newer cargoship wrote the accrual ledger")
+						assert.Contains(t, refusedOut, "--ignore-budget")
+					}
+					out := s.upload(t, old, "p", "--ignore-budget")
+					assert.Contains(t, out, "a newer cargoship wrote the accrual ledger", "%s warns", binName(old))
+					s.assertUnchanged(t, ledger, binName(old)+"'s uploads")
+					require.Len(t, s.records(t), 2, "this build's record and the release's")
+
+					s.upload(t, currentBin, "p")
+					stored = s.storedAccrual(t)
+					adopted := 0
+					for _, e := range stored {
+						if e.Origin == cost.AccrualAdopted {
+							adopted++
+						}
+					}
+					assert.Equal(t, 1, adopted, "this build's save adopts the release's record, once")
+					assert.Len(t, stored, len(s.records(t)), "one entry a record")
+				})
+			}
+		})
+	}
+}
+
+// TestLedgerReleaseRefusesAnAdoptionDatedBeforeItsSnapshot pins #3011's
+// review, round 2, against the releases that read and write the accrual
+// ledger in format 2 (format2Releases). This build's budget reconcile
+// --adopt dates data no entry of its upload counted from its earliest
+// object's LastModified, and records that it opened the entry at the
+// snapshot (AccrualEntry.Resumed on an entry reconcile opened). Those
+// releases refuse Resumed on such an entry, and read an entry reconcile
+// opened as opened at its start, which would close it from a listing or a
+// deletion made before it was opened, so the document is format 3, and
+// neither release reads or writes it: its upload a cost budget applies to
+// is refused, naming the newer cargoship; with --ignore-budget it records
+// its upload on the store's records only. Every accrual object is left
+// byte-for-byte as it was, and this build's next save adopts the release's
+// record.
+func TestLedgerReleaseRefusesAnAdoptionDatedBeforeItsSnapshot(t *testing.T) {
+	for _, version := range format2Releases {
+		t.Run(version, func(t *testing.T) {
+			old := releasedBinary(t, version)
+			for _, kind := range []string{"local", "s3"} {
+				t.Run(kind, func(t *testing.T) {
+					s := newBudgetStore(t, kind)
+					s.run(t, currentBin, "budget", "set", "p", "--cost", "1000", "--volume", "1000")
+					// Data no entry in s counts: uploaded against another store.
+					s.extraEnv = map[string]string{"CARGOSHIP_BUDGET_STORE": filepath.Join(t.TempDir(), "elsewhere", "budgets.json")}
+					s.upload(t, currentBin, "p")
+					s.extraEnv = nil
+					location := fmt.Sprintf("s3://%s/up-%d", s.data, s.uploads)
+					// A later second than the upload's objects: the emulator dates
+					// them to the second, and the snapshot is after them.
+					time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1100 * time.Millisecond)))
+					out := s.run(t, currentBin, "budget", "reconcile", "p", "--json", "--min-age", "0s", "--region", "us-east-1",
+						"--location", location, "--adopt", "--apply")
+					var rep cost.ReconcileReport
+					require.NoError(t, decodeJSON(out, &rep), out)
+					require.Len(t, rep.Changes, 1, out)
+					require.Equal(t, cost.ReconcileAdopted, rep.Changes[0].Code, out)
+					stored := s.storedAccrual(t) // each object of its format, or it fails
+					require.Len(t, stored, 1)
+					for _, e := range stored {
+						require.Equal(t, cost.AccrualReconciled, e.Origin)
+						require.NotNil(t, e.Resumed, "this build dated the adoption before its snapshot, or the case tests nothing")
+						assert.True(t, e.Start.Before(e.Resumed.At), "from its objects' LastModified, before the snapshot")
+						assert.Equal(t, 3, wantFormat(e))
+					}
+					ledger := s.accrualObjects(t)
+
+					refusedOut, _, _, refused := s.tryUpload(t, old, "p")
+					if assert.Error(t, refused, "%s can't enforce the cost budget on a ledger it can't read, so its upload is refused:\n%s", binName(old), refusedOut) {
+						assert.Contains(t, refusedOut, "a newer cargoship wrote the accrual ledger")
+						assert.Contains(t, refusedOut, "--ignore-budget")
+					}
+					out = s.upload(t, old, "p", "--ignore-budget")
+					assert.Contains(t, out, "a newer cargoship wrote the accrual ledger", "%s warns", binName(old))
+					s.assertUnchanged(t, ledger, binName(old)+"'s uploads")
+					require.Len(t, s.records(t), 1, "the release's record")
+
+					s.upload(t, currentBin, "p")
+					stored = s.storedAccrual(t)
+					adopted := 0
+					for _, e := range stored {
+						if e.Origin == cost.AccrualAdopted {
+							adopted++
+						}
+					}
+					assert.Equal(t, 1, adopted, "this build's save adopts the release's record, once")
+					assert.Len(t, stored, len(s.records(t))+1, "one entry a record, and the reconcile's")
 				})
 			}
 		})

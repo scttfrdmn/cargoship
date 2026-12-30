@@ -19,7 +19,18 @@ project since its first upload, and never resets. So do the spending figures
 below the Window line, which are what each upload recorded. Since v0.57.0 the
 gate also counts the uploads in flight against the quota, beside the volume
 recorded, until their records count them: the volume section's Reserved line
-gives their volume.
+gives their volume. The reservations are listed under the limit that counts
+them: the cost budget, else the volume quota, else a section of their own.
+
+When the gate's reservations can't be read, the budget can't be judged, and
+every upload a cost budget or volume quota applies to is refused: the status
+says so first, each limit's status is UNKNOWN, --json gives why as
+reservations_unreadable, and the command exits 1. A status no limit applies
+to has nothing to judge: a project's, when neither its own limits nor the
+global ones apply to it, or with --global, when no global limit is set. It
+warns that they can't be read, --json still gives why, and it exits 0. One
+reservation that can't be counted is listed, with why, and makes each status
+UNKNOWN too.
 
 Shows:
 - Maximum cost budget and current spending

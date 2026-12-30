@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -97,7 +98,7 @@ func TestRefusedRuns_KeepTheReservationOfAWriteS3NeverAnswered(t *testing.T) {
 		"a ghostship cycle that found nothing left": {
 			refuse: func(ctx context.Context, hold *cost.BudgetHold, _ func([]rootObject) bool) error {
 				return refusedCycleVersion(ctx, syncRunParams{s3Client: deletingRoot(t, false), bucket: "b", prefix: "p",
-					hold: hold}, "upload-11", []error{changed})
+					hold: hold}, "upload-11", time.Time{}, []error{changed})
 			}},
 	} {
 		for _, run := range []struct {
