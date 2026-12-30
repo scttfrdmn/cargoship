@@ -185,5 +185,5 @@ func TestDeleteRows_AnIDReadFromS3StaysOnItsLine(t *testing.T) {
 		assert.Equal(t, " (its partial manifest was copied or moved from upload "+esc("orig")+", which is not touched)",
 			partialCopiedFrom(termsafe.Stderr(), id("orig"), "u"))
 	})
-	assert.True(t, strings.Contains(unreadableSummary(guard.unreadable), fakeRow2879), "a caller with no writer")
+	assert.True(t, strings.Contains(unreadableSummaryFor(nil, guard.unreadable), fakeRow2879), "a writer that isn't terminal-safe")
 }
