@@ -196,6 +196,9 @@ func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload, r
 		if !r.Left.IsZero() || r.stopped {
 			p.ReservedLeft = append(p.ReservedLeft, gateReservationOf(r))
 		}
+		if !r.beyond.IsZero() {
+			p.ReservedBeyond = append(p.ReservedBeyond, gateReservationOf(r)) // #3002
+		}
 	}
 	total := p.Total()
 	if total.NetCost <= g.budget {
@@ -460,7 +463,13 @@ func (e *BudgetExceededError) projectionText() string {
 				"at the highest storage price and the longest minimum storage duration it knows", p.ReservedHigh)
 		}
 		for _, r := range p.ReservedLeft {
+			if r.DatedBeyondGivesWaysOn() {
+				continue // #3058 review, round 5: its DatedBeyondText, below, gives its ways on
+			}
 			fmt.Fprintf(&b, "\n    %s", leftReservationText(r))
+		}
+		for _, r := range p.ReservedBeyond {
+			fmt.Fprintf(&b, "\n    %s", DatedBeyondText(r)) // #3002
 		}
 	}
 
@@ -478,7 +487,8 @@ func (e *BudgetExceededError) projectionText() string {
 		fmt.Fprintf(&b, "\nexisting data alone reaches %s %s, so every upload is refused, however small: %s", money(without), by, remedy)
 	} else if held := without.Plus(p.Reserved); p.ReservedUploads > 0 && held.NetCost > e.MaxBudget {
 		fmt.Fprintf(&b, "\nexisting data and the uploads in flight reach %s, so every upload is refused until one of them ends and its record counts "+
-			"what it stored, or its reservation expires; retry then", money(held))
+			"what it stored, or its reservation expires; retry then. `cargoship budget status --global` shows each, with "+
+			"until when it is counted", money(held))
 	}
 	if e.Unsupported != "" {
 		fmt.Fprintf(&b, "\nits stored period isn't one this cargoship supports: %s", e.Unsupported)

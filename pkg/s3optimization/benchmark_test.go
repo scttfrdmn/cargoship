@@ -14,9 +14,7 @@ import (
 // BenchmarkS3OptimizerInitialization benchmarks the creation of S3 optimizers
 func BenchmarkS3OptimizerInitialization(b *testing.B) {
 	ctx := context.Background()
-	s3Client := s3.NewFromConfig(aws.Config{
-		Region: "us-east-1",
-	})
+	s3Client := createTestS3Client(b)
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -31,9 +29,7 @@ func BenchmarkS3OptimizerInitialization(b *testing.B) {
 // BenchmarkPerformanceMetricsCollection benchmarks metrics collection
 func BenchmarkPerformanceMetricsCollection(b *testing.B) {
 	ctx := context.Background()
-	s3Client := s3.NewFromConfig(aws.Config{
-		Region: "us-east-1",
-	})
+	s3Client := createTestS3Client(b)
 
 	optimizer, err := NewS3Optimizer(ctx, s3Client, nil, nil)
 	if err != nil {
@@ -61,9 +57,7 @@ func BenchmarkPerformanceMetricsCollection(b *testing.B) {
 // BenchmarkNetworkConditionsUpdate benchmarks network condition updates
 func BenchmarkNetworkConditionsUpdate(b *testing.B) {
 	ctx := context.Background()
-	s3Client := s3.NewFromConfig(aws.Config{
-		Region: "us-east-1",
-	})
+	s3Client := createTestS3Client(b)
 
 	optimizer, err := NewS3Optimizer(ctx, s3Client, nil, nil)
 	if err != nil {
@@ -175,9 +169,7 @@ func BenchmarkBatchOperationsPreparation(b *testing.B) {
 		}
 	}
 
-	s3Client := s3.NewFromConfig(aws.Config{
-		Region: "us-east-1",
-	})
+	s3Client := createTestS3Client(b)
 
 	optimizer, err := NewS3Optimizer(ctx, s3Client, nil, nil)
 	if err != nil {
@@ -221,9 +213,7 @@ func BenchmarkBatchOperationsPreparation(b *testing.B) {
 // BenchmarkHealthCheckOperations benchmarks health check performance
 func BenchmarkHealthCheckOperations(b *testing.B) {
 	ctx := context.Background()
-	s3Client := s3.NewFromConfig(aws.Config{
-		Region: "us-east-1",
-	})
+	s3Client := createTestS3Client(b)
 
 	optimizer, err := NewS3Optimizer(ctx, s3Client, nil, nil)
 	if err != nil {

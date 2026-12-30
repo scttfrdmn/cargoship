@@ -1671,6 +1671,48 @@ Give one of the three. Since v0.51.0, `--completed` with `--older-than` is
 refused (exit `2`); `--older-than` used to be ignored with it. An upload ID
 with either is refused too.
 
+A run that stopped after it stored data leaves a budget reservation for 7
+days, saying to resume the upload, and the default clean removes its state
+after 24 hours. Without the state that resume fails. Since v0.57.0, a clean
+that removes the state of an unfinished upload first marks the reservation a
+run on this machine left for it as one no resume can finish, with where the
+state says the upload is stored. It says so on stderr, and the refusals and
+`budget status` then give the ways on of such an upload: check what it
+stored at that location, delete it, and then release the reservation
+([#3004](https://github.com/scttfrdmn/cargoship/issues/3004)). It marks only:
+
+- a reservation the run left;
+- one that names this machine's hostname, so machines that share a hostname,
+  as containers can, are taken as one;
+- one of the upload, at its location, made after its first run began, and in
+  its project where the state records one. A state that records no project,
+  as one resumed with `--project` does, is matched on the upload, the host and
+  the location.
+
+The clean keeps the state of an upload whose reservation a run on this
+machine still holds, or stopped renewing, as a run that crashed or can't
+reach the budget store leaves it: that reservation says to resume the upload,
+and its run may still be storing. It says so on stderr, naming the
+reservation, and `resume clean ID` of it fails (exit `1`). Once no run of the
+upload is running, `cargoship resume ID` finishes it. To give it up instead,
+delete what it stored (`cargoship budget status` says how), run `cargoship
+budget release ID`, and then the clean again.
+
+If the budget store can't be reached to make the mark, or this machine's
+hostname can't be had, the clean removes no state and fails (exit `1`), since
+a reservation would otherwise go on saying to resume an upload whose state is
+gone. Run it again once the store can be reached. A state the clean marked
+and then couldn't remove has its mark cleared again, so its reservation says
+to resume it; if the clear fails too, the clean says so. A state counts as
+removed only once its removal succeeded, so a state directory the clean
+can't search keeps its marks cleared. The clear takes off only the marks
+this clean made. It finds each reservation by its ID, its upload's, its
+host and when it was made, which a renewal doesn't change. Another
+reservation with the same ID, marked earlier by its own run's cleanup, keeps
+its mark. If the reservation it marked can't be found, but one with its ID is
+still marked, the clean fails and names that reservation. The states it marks
+are exactly the ones it removes, chosen once.
+
 Since v0.52.0 both also remove an `--incremental` upload's parent snapshot
 (`<upload-id>.parent`) whose state is gone, as when the upload was killed before
 its first save. `--older-than` removes one older than its threshold, and

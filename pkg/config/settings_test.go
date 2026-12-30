@@ -45,9 +45,7 @@ magika:
   enabled: true
   batch_size: 50
 cost_control:
-  budgets:
-    - project: genome
-      cost_usd: 1000
+  max_budget: 1000
 upload: {}
 `)
 	s, err := ReadFileSettings(p)
@@ -59,7 +57,7 @@ upload: {}
 		RequireEncryption: true, SSEDisabled: true,
 		Unread: []string{"aws.max_retries", "security.allowed_regions", "storage.default_bucket",
 			"storage.object_tagging.Project", "upload"},
-		CostControl: []string{"cost_control.budgets"},
+		CostControl: []string{"cost_control.max_budget"}, // #3048: an unknown key is refused
 	}
 	if !reflect.DeepEqual(*s, want) {
 		t.Fatalf("got  %+v\nwant %+v", *s, want)
