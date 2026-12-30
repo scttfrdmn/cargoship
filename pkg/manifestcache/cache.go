@@ -273,7 +273,9 @@ func WithListed(listed time.Time) SaveOption {
 // versions it listed: in place of the time Save extends from the entry
 // before, which records none when it was written before v0.57.0, or for
 // another version (the #3089 review, round 1). The version's own time
-// counts too. Zero gives Save's.
+// counts too, and so does the time the entry before records, when it is
+// of the version the one saved is built on, or of that version itself
+// (round 3). Zero gives Save's.
 func WithEffectiveAt(at time.Time) SaveOption {
 	return func(o *saveOptions) { o.effectiveAt = at }
 }
@@ -439,22 +441,31 @@ func prunedOf(before Entry, err error, m *manifest.Manifest) []string {
 
 // effectiveOf is the EffectiveAt of the entry Save writes for m, given
 // before, the entry it replaces, the error reading it, and given, the time
-// the caller counted (WithEffectiveAt) (#3053): given, or m's own time when
-// later, when the caller gives it; for a full version, the time it
-// records, with the not_before that records the time of the version it
-// replaced; for a version built on before's, or before's saved again, the
-// later of its own and before's, when before records it; zero otherwise.
+// the caller counted (WithEffectiveAt) (#3053): when the caller gives it,
+// the latest of given, m's own time and, for a version built on before's
+// or before's saved again, before's, which records a time the caller's
+// listing may miss, as that of a stamped version held rooted, which isn't
+// listed (the #3089 review, round 3); otherwise, for a full version, the
+// time it records, with the not_before that records the time of the
+// version it replaced; for a version built on before's, or before's saved
+// again, the later of its own and before's, when before records it; zero
+// otherwise.
 func effectiveOf(before Entry, err error, m *manifest.Manifest, given time.Time) time.Time {
 	at := m.NewestCreatedAt().UTC()
+	continued := err == nil && before.UploadID != "" &&
+		(before.UploadID == m.PreviousManifestID || before.UploadID == m.UploadID)
 	switch {
-	case given.After(at):
-		return given.UTC()
 	case !given.IsZero():
+		if given.After(at) {
+			at = given.UTC()
+		}
+		if continued && before.EffectiveAt.After(at) {
+			at = before.EffectiveAt.UTC()
+		}
 		return at
 	case m.PreviousManifestID == "":
 		return at
-	case err != nil || before.EffectiveAt.IsZero() ||
-		before.UploadID != m.PreviousManifestID && before.UploadID != m.UploadID:
+	case !continued || before.EffectiveAt.IsZero():
 		return time.Time{}
 	case before.EffectiveAt.After(at):
 		return before.EffectiveAt.UTC()

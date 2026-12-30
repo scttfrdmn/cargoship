@@ -3,19 +3,27 @@
 package cmd
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
@@ -273,4 +281,121 @@ func TestRunOneSync_AnEntryFromBeforeRecordsTheTimeTheCycleListed(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, vs[1].NewestCreatedAt().UTC().Format(time.RFC3339Nano), rec.EffectiveAt.Format(time.RFC3339Nano),
 		"v2's entry records the time the cycle listed")
+}
+
+// TestUpload_AFullVersionOfAVersionItCantReadRecordsALowerBound pins the
+// #3089 review, round 3, finding 2: round 1 refused the upload when S3
+// denied the read of --prev-manifest's stored manifest, as it denies a
+// write-only role's, though v0.56.0 stored that full version. It is stored
+// again, recording the local file's time, a lower bound, which it says.
+func TestUpload_AFullVersionOfAVersionItCantReadRecordsALowerBound(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	const prefix = "x"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3089 a\n"})
+	out, err := e.upload(t, src, prefix)
+	require.NoError(t, err, out)
+	v1 := e.newUploadID(t, prefix)
+	e.redate3053(t, prefix, v1, "2099-01-01T00:00:00Z")
+	e.rootUpload(t, prefix, v1)
+	given := e.prevManifestFile(t, prefix, v1)
+	touchFile(t, src, "a.txt", "cargoship-test 3089 a, changed\n", time.Now().Add(-time.Hour))
+	denied := &raceStep{every: true, match: func(r *http.Request) bool {
+		return (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.Contains(r.URL.Path, "/uploads/"+v1+"/")
+	}, status: http.StatusForbidden}
+	raceProxy(t, denied)
+	// upload caches its S3 client per bucket; the cached one skips the proxy.
+	cargoconfig.ClearGlobalCache()
+	t.Cleanup(cargoconfig.ClearGlobalCache)
+
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", given)
+	denied.off.Store(true)
+	require.NoError(t, err, out)
+	t.Log(out)
+	assert.Contains(t, out, "a lower bound")
+	assert.Contains(t, out, "its stored manifest can't be read")
+	v2 := e.newUploadID(t, prefix, v1)
+	m2 := e.requireStandalone2141(t, prefix, v2, v1)
+	assert.Equal(t, "2099-01-01T00:00:00Z", m2.NotBefore.UTC().Format(time.RFC3339), "the local file's time")
+}
+
+// TestUpload_AFullVersionRecordsTheTimeOfAnEncryptedVersion pins the #3089
+// review, round 3, finding 3: the read of --prev-manifest's stored version
+// is chosen by what the stored version is, not by what the local file
+// records of its encryption. v1 is stored encrypted, held rooted and
+// stamped, and the file records no encryption.
+func TestUpload_AFullVersionRecordsTheTimeOfAnEncryptedVersion(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	ctx := context.Background()
+	const prefix = "x"
+	key := e.newKey(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3089 a\n"})
+	out, err := e.upload(t, src, prefix, "--kms-key-id", key, "--encrypt-manifest")
+	require.NoError(t, err, out)
+	v1 := e.newUploadID(t, prefix)
+	m1, at, err := manifest.DownloadFromS3WithOptions(ctx, e.s3, e.kms, e.bucket, prefix, v1, manifest.DownloadOptions{})
+	require.NoError(t, err)
+	require.True(t, at.Encrypted)
+
+	own := prefix + "/uploads/" + v1 + "/"
+	for _, k := range e.dataObjectsOf(t, prefix, v1) {
+		e.rootObject(t, k)
+	}
+	root := func(k string) string {
+		if strings.HasPrefix(k, own) {
+			return "/" + k
+		}
+		return k
+	}
+	for i := range m1.Files {
+		m1.Files[i].S3Key = root(m1.Files[i].S3Key)
+	}
+	for i := range m1.Chunks {
+		m1.Chunks[i].S3Key = root(m1.Chunks[i].S3Key)
+	}
+	m1.Prefix = "/" + prefix
+	m1.CreatedAt = time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	local := *m1
+	local.Encryption = nil // the file records no encryption
+	data, err := local.ToJSON()
+	require.NoError(t, err)
+	given := filepath.Join(t.TempDir(), v1+".json")
+	require.NoError(t, os.WriteFile(given, data, 0o600))
+	m1.NotBefore = time.Date(2099, 3, 1, 0, 0, 0, 0, time.UTC) // as a prune stamps it since
+	e.seal3089(t, m1, key, at.Key)
+	touchFile(t, src, "a.txt", "cargoship-test 3089 a, changed\n", time.Now().Add(-time.Hour))
+
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", given, "--kms-key-id", key,
+		"--encrypt-manifest")
+	require.NoError(t, err, out)
+	t.Log(out)
+	v2 := e.newUploadID(t, prefix, v1)
+	m2, err := manifest.DownloadFromS3WithDecryption(ctx, e.s3, e.kms, e.bucket, prefix, v2)
+	require.NoError(t, err)
+	require.Equal(t, v1, m2.ReplacesManifestID)
+	assert.Equal(t, "2099-03-01T00:00:00Z", m2.NotBefore.UTC().Format(time.RFC3339), "the stored version's time")
+}
+
+// seal3089 stores m, encrypted with key, at s3key, as --encrypt-manifest
+// stores it.
+func (e *uploadEmulator) seal3089(t *testing.T, m *manifest.Manifest, key, s3key string) {
+	t.Helper()
+	ctx := context.Background()
+	plain, err := m.ToJSON()
+	require.NoError(t, err)
+	sealed, err := encryption.NewKMSEncryptor(e.kms, key).EncryptManifest(ctx, plain,
+		encryption.ManifestIdentity{UploadID: m.UploadID})
+	require.NoError(t, err)
+	body, err := json.Marshal(sealed)
+	require.NoError(t, err)
+	if strings.HasSuffix(s3key, ".gz") {
+		var b bytes.Buffer
+		zw := gzip.NewWriter(&b)
+		_, err = zw.Write(body)
+		require.NoError(t, err)
+		require.NoError(t, zw.Close())
+		body = b.Bytes()
+	}
+	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(s3key),
+		Body: bytes.NewReader(body)})
+	require.NoError(t, err)
 }

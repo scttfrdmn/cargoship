@@ -1204,8 +1204,8 @@ Examples:
 					// read, and none when it isn't stored. Its line is read
 					// from the store too, not from the copies the chain read
 					// took.
-					if notBefore, err = storedLineTime(ctx, cmd.ErrOrStderr(), store, absPath,
-						plan.prev.UploadID); err != nil {
+					if notBefore, err = storedLineTime(ctx, cmd.ErrOrStderr(), store, plan.prev,
+						absPath); err != nil {
 						return err
 					}
 				}

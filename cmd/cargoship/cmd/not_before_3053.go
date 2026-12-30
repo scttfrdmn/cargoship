@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -62,18 +63,30 @@ func lineTimeWarning(replaced string, at time.Time, err error) string {
 // storedLineTime is the time a read by date counts upload id from, which a
 // full version of absPath in place of it records as not_before (#3053): read
 // through store, the store's own reads, as id and the versions it continues
-// are stored, which a prune may have stamped since a local copy, as
-// --prev-manifest's, was taken (the #3089 review, round 1). It is zero when
-// id isn't stored, as a read counts nothing from it then. When a version
-// further along the line can't be read, at is a lower bound, which it says
-// on w (lineTimeWarning). Any other failure to read id itself is the
-// upload's refusal.
-func storedLineTime(ctx context.Context, w io.Writer, store manifest.ChainFetcher, absPath, id string) (time.Time,
-	error) {
+// are stored, which a prune may have stamped since local, --prev-manifest's
+// copy of id, was taken (the #3089 review, round 1). It is zero when id
+// isn't stored, as a read counts nothing from it then. When S3 or KMS denies
+// the read of id, as a write-only role's, it is local's own time, a lower
+// bound, which it says on w: v0.56.0 stored that full version, recording
+// none (round 3). When a version further along the line can't be read, it
+// is the time of those read, a lower bound, which it says on w
+// (lineTimeWarning). Any other failure to read id itself, as a manifest
+// that doesn't parse or that a downgrade replaced, is the upload's refusal.
+func storedLineTime(ctx context.Context, w io.Writer, store manifest.ChainFetcher, local *manifest.Manifest,
+	absPath string) (time.Time, error) {
+	id := local.UploadID
 	stored, err := store(ctx, id)
 	switch {
 	case err != nil && manifest.IsNotFound(err):
 		return time.Time{}, nil
+	case err != nil && readDenied(err):
+		at := local.NewestCreatedAt()
+		_, _ = fmt.Fprintf(w, "⚠️  %s\n", termsafe.LineFor(w, fmt.Sprintf("This full version records %s, upload %s's "+
+			"own time as --prev-manifest records it, as the earliest time a read by date (--as-of) counts it from, a "+
+			"lower bound: its stored manifest can't be read (%v), so neither can a time a prune stored on it since, "+
+			"nor the versions it continues, and a read counts it from the latest of those while they are stored "+
+			"(#3053)", at.UTC().Format(time.RFC3339), id, err)))
+		return at, nil
 	case err != nil:
 		return time.Time{}, fmt.Errorf("refusing to upload a full version of %s in place of upload %s: the time a "+
 			"read counts that version from, which the full version records (#3053), can't be read: read its "+
@@ -84,4 +97,14 @@ func storedLineTime(ctx context.Context, w io.Writer, store manifest.ChainFetche
 		_, _ = fmt.Fprintf(w, "⚠️  %s\n", termsafe.LineFor(w, lineTimeWarning(id, at, err)))
 	}
 	return at, nil
+}
+
+// readDenied reports whether err is S3 or KMS denying a manifest read: S3
+// refusing the GET (manifest.IsAccessDenied), as a write-only role's, or
+// the read at a key a release before v0.44.0 wrote
+// (*manifest.RootedReadRefusedError), or KMS the Decrypt of an encrypted
+// manifest's data key (manifest.ErrEncryptedManifest).
+func readDenied(err error) bool {
+	var rr *manifest.RootedReadRefusedError
+	return manifest.IsAccessDenied(err) || errors.As(err, &rr) || errors.Is(err, manifest.ErrEncryptedManifest)
 }

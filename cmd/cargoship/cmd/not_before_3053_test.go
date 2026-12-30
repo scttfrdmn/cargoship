@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -92,7 +94,9 @@ func TestStoredLineTime(t *testing.T) {
 	v0 := &manifest.Manifest{UploadID: "v0", CreatedAt: day("2099-02-01T00:00:00Z")}
 	v1 := &manifest.Manifest{UploadID: "v1", ReplacesManifestID: "v0", CreatedAt: day("2000-01-02T00:00:00Z"),
 		NotBefore: day("2099-03-01T00:00:00Z")} // a prune stamped it since the file was taken
-	denied := errors.New("access denied")
+	local := &manifest.Manifest{UploadID: "v1", ReplacesManifestID: "v0", CreatedAt: day("2000-01-02T00:00:00Z")}
+	broken := errors.New("manifest s3://b/p/uploads/v1/manifest.json.gz exists but could not be parsed")
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 	store := func(held map[string]*manifest.Manifest, failing map[string]error) manifest.ChainFetcher {
 		return func(_ context.Context, id string) (*manifest.Manifest, error) {
 			if err := failing[id]; err != nil {
@@ -115,20 +119,32 @@ func TestStoredLineTime(t *testing.T) {
 		{name: "the line", store: store(map[string]*manifest.Manifest{"v1": {UploadID: "v1", ReplacesManifestID: "v0",
 			CreatedAt: day("2000-01-02T00:00:00Z")}, "v0": v0}, nil), want: "2099-02-01T00:00:00Z"},
 		{name: "not stored", store: store(nil, nil), want: "0001-01-01T00:00:00Z"},
-		{name: "unreadable", store: store(nil, map[string]error{"v1": denied}), want: "0001-01-01T00:00:00Z",
-			err: "can't be read: read its stored manifest: access denied"},
+		{name: "unreadable", store: store(nil, map[string]error{"v1": broken}), want: "0001-01-01T00:00:00Z",
+			err: "can't be read: read its stored manifest: manifest s3://b/p/uploads/v1/manifest.json.gz exists"},
+		// The #3089 review, round 3, finding 2: v0.56.0 stored a full
+		// version a write-only role couldn't read the version of, and so
+		// does this one, recording the local file's time, a lower bound.
+		{name: "denied", store: store(nil, map[string]error{"v1": fmt.Errorf("download manifest: %w", denied)}),
+			want: "2000-01-02T00:00:00Z", warning: []string{"This full version records 2000-01-02T00:00:00Z, upload " +
+				"v1's own time as --prev-manifest records it", "a lower bound: its stored manifest can't be read",
+				"AccessDenied"}},
+		{name: "denied where a release before v0.44.0 stored it", store: store(nil, map[string]error{
+			"v1": &manifest.RootedReadRefusedError{Bucket: "b", Prefix: "p", UploadID: "v1", Bases: []string{"/p/uploads/"},
+				Err: denied}}), want: "2000-01-02T00:00:00Z", warning: []string{"a lower bound"}},
+		{name: "denied its key", store: store(nil, map[string]error{"v1": fmt.Errorf("open: %w",
+			manifest.ErrEncryptedManifest)}), want: "2000-01-02T00:00:00Z", warning: []string{"a lower bound"}},
 		{name: "the line unreadable", store: store(map[string]*manifest.Manifest{"v1": v1},
 			map[string]error{"v0": denied}), want: "2099-03-01T00:00:00Z",
 			warning: []string{"records 2099-03-01T00:00:00Z as the earliest time", "a lower bound", "upload v1 and",
-				"access denied"}},
+				"AccessDenied"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var w bytes.Buffer
-			at, err := storedLineTime(context.Background(), &w, tc.store, "/data", "v1")
+			at, err := storedLineTime(context.Background(), &w, tc.store, local, "/data")
 			assert.Equal(t, tc.want, at.UTC().Format(time.RFC3339))
 			if tc.err != "" {
 				require.Error(t, err)
-				assert.ErrorIs(t, err, denied)
+				assert.ErrorIs(t, err, broken)
 				assert.Contains(t, err.Error(), "refusing to upload a full version of /data in place of upload v1")
 				assert.Contains(t, err.Error(), tc.err)
 				assert.Empty(t, w.String())
