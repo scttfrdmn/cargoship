@@ -27,6 +27,10 @@ type safeguardSection struct {
 	// refused by the budget-checked commands (#1694), and a security policy
 	// by the writers (#2318).
 	unread []string
+	// safeguards are the keys of read that are a safeguard wherever the file
+	// sets them: brought into or written in another section, one isn't in
+	// effect, and is refused when this section doesn't set it (#3072).
+	safeguards []string
 	// risk ends the refusal: what a misspelled key of the section leaves.
 	risk string
 }
@@ -54,23 +58,52 @@ var costControlUnreadKeys = []string{"max_monthly_budget", "alert_threshold", "b
 var legacyCostControlKeys = []string{"enabled", "max_budget", "max_volume_gb", "volume_alert_threshold",
 	"period_type", "period_start", "period_end", "grant_name", "enable_rollover"}
 
+// storageReadKeys are the storage keys the commands read (readKeys).
+var storageReadKeys = []string{"default_storage_class", "kms_key_id", "sse_encryption"}
+
+// storageUnreadKeys are the storage keys StorageConfig has that the commands
+// don't read; config --validate-detailed tests access to default_bucket.
+// The struct's keys are the same at every tag (#3063).
+var storageUnreadKeys = []string{"default_bucket", "object_tagging", "metadata_directive"}
+
+// legacyStorageKeys are the storage keys CargoShip's own docs once told users
+// to set, and no release read: storage_class, in docs/USER_GUIDE.md from
+// v0.3.1 to v0.13.2 (as "cargoship config set storage.storage_class
+// deep-archive", a command no release had). Warned about, not refused
+// (#3063), as legacyCostControlKeys are. The old project plan's
+// lifecycle_enabled and replication, under a path no release read
+// (~/.cargoship/config.yaml), are refused, as its security keys are (#3048).
+var legacyStorageKeys = []string{"storage_class"}
+
 // safeguardSections are the sections whose keys are refused when they aren't
-// theirs (#3048). aws, storage and magika aren't among them: a key there that
-// nothing reads loses a preference, not a safeguard, and is warned about, but
-// for another section's safeguard key that isn't in effect (#3072).
+// theirs (#3048), storage among them (#3063): a misspelled kms_key_id left
+// new objects on S3's default encryption. aws and magika aren't among them: a
+// key there that nothing reads loses a preference, not a safeguard, and is
+// warned about, but for another section's safeguard key that isn't in effect
+// (#3072).
 var safeguardSections = []safeguardSection{
 	{
-		name:   costControlSection,
-		read:   costControlReadKeys,
-		unread: append(slices.Clone(costControlUnreadKeys), legacyCostControlKeys...),
+		name:       costControlSection,
+		read:       costControlReadKeys,
+		unread:     append(slices.Clone(costControlUnreadKeys), legacyCostControlKeys...),
+		safeguards: costControlReadKeys,
 		risk: "a misspelled budget_store_location or require_live_pricing would leave the budget gate enforcing " +
 			"from another store, or on CargoShip's table prices",
 	},
 	{
-		name:   "security",
-		read:   []string{"require_encryption"},
-		unread: securityPolicyNames(),
-		risk:   "a misspelled require_encryption would leave the writers running without a KMS key",
+		name:       "security",
+		read:       []string{"require_encryption"},
+		unread:     securityPolicyNames(),
+		safeguards: []string{"require_encryption"},
+		risk:       "a misspelled require_encryption would leave the writers running without a KMS key",
+	},
+	{
+		name:       "storage",
+		read:       storageReadKeys,
+		unread:     append(slices.Clone(storageUnreadKeys), legacyStorageKeys...),
+		safeguards: storageEncryptionKeys,
+		risk: "a misspelled kms_key_id would leave new objects on S3's default encryption rather than the KMS key, " +
+			"and a misspelled default_storage_class would store them in STANDARD",
 	},
 }
 
@@ -269,9 +302,10 @@ var storageEncryptionKeys = []string{"kms_key_id", "sse_encryption"}
 
 // safeguardHome returns, for child, a key of a section that doesn't know it
 // and that only knowers know, the section child is for when it is a
-// safeguard key there: one a safeguard section reads, or storage's
-// encryption keys. Set there it is in effect; brought into or written in
-// another section it isn't (#3048 review round 5, #3072). It returns "" for
+// safeguard key there: one of a safeguard section's safeguards, the keys
+// cost_control and security read, or storage's encryption keys. Set there
+// it is in effect; brought into or written in another section it isn't
+// (#3048 review round 5, #3072). It returns "" for
 // any other key, a budget or a policy the other section knows but never
 // reads among them: set there, the writers refuse it (#1694, #2318), so it
 // is warned of where it is (review round 6); and "" for a key more than one
@@ -281,11 +315,8 @@ func safeguardHome(child string, knowers []string) string {
 		return ""
 	}
 	home := knowers[0]
-	if home == "storage" && slices.Contains(storageEncryptionKeys, child) {
-		return home
-	}
 	for _, g := range safeguardSections {
-		if g.name == home && slices.Contains(g.read, child) {
+		if g.name == home && slices.Contains(g.safeguards, child) {
 			return home
 		}
 	}

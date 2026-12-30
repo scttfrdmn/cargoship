@@ -45,9 +45,9 @@ func TestReadFileSettings_AnAliasedTypoIsRefused_3048(t *testing.T) {
 	}
 }
 
-// TestReadFileSettings_AnAliasedTypoIsWarnedOf_3048: the same key under aws,
-// storage or magika, whose typos are warned of, not refused, is warned of
-// too; it was dropped from the warning. An anchor outside the sections
+// TestReadFileSettings_AnAliasedTypoIsWarnedOf_3048: the same key under aws
+// or magika, whose typos are warned of, not refused, is warned of too; it
+// was dropped from the warning. (#3063: storage's typos are refused now.) An anchor outside the sections
 // (common.enc), there only for a read key to alias, still isn't named.
 func TestReadFileSettings_AnAliasedTypoIsWarnedOf_3048(t *testing.T) {
 	for _, tc := range []struct {
@@ -56,7 +56,6 @@ func TestReadFileSettings_AnAliasedTypoIsWarnedOf_3048(t *testing.T) {
 	}{
 		{"magika", "magika:\n  enabeld: &t true\nsecurity:\n  require_encryption: *t\n", []string{"magika.enabeld"}},
 		{"aws", "aws:\n  regoin: &r us-east-1\n  region: *r\n", []string{"aws.regoin"}},
-		{"storage", "storage:\n  kms_key: &k alias/x\n  kms_key_id: *k\n", []string{"storage.kms_key"}},
 		{"an anchor outside the sections", "common:\n  enc: &e true\nsecurity:\n  require_encryption: *e\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -548,8 +548,11 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 	//
 	// #3072: a safeguard key brought into any other section is refused the
 	// same way when its own section doesn't set it, and one written in place
-	// in aws, storage or another section that isn't a safeguard section is
-	// too; with its own section setting it, it is warned of, as before.
+	// in aws or another section that isn't a safeguard section is too; with
+	// its own section setting it, it is warned of, as before.
+	//
+	// #3063: storage is a safeguard section too (safeguardSections), so a key
+	// it doesn't know is refused there as under cost_control and security.
 	//
 	// #3063: an old-docs budget key (legacyCostControlKeys) that cost_control
 	// gets only through a merge or an alias, from a block whose key another

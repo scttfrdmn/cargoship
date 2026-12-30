@@ -104,14 +104,21 @@ there, and not refused. The old discount keys under
 `reserved_instance_discounts`, `savings_plans_discounts`, `enterprise_discount`)
 were never read either, and each run names them with what replaces them.
 
-Any other key directly under `cost_control` or `security` stops every command
-with exit `2`, naming the key and its line, as a file that can't be parsed does;
-`config --validate` reports it with exit `2` too. These two sections turn on
-safeguards, so a misspelled `require_encryption` would leave the writers running
-without a KMS key, and a misspelled `budget_store_location` or
+Any other key directly under `cost_control`, `security` or `storage` stops every
+command with exit `2`, naming the key and its line, as a file that can't be
+parsed does; `config --validate` reports it with exit `2` too. These three
+sections turn on safeguards. A misspelled `require_encryption` would leave the
+writers running without a KMS key. A misspelled `budget_store_location` or
 `require_live_pricing` would leave the budget gate enforcing from another store,
-or on CargoShip's built-in prices. Before v0.57.0 such a key was only named on
-stderr ([#3048](https://github.com/scttfrdmn/cargoship/issues/3048)). The keys
+or on CargoShip's built-in prices. A misspelled `kms_key_id` would leave new
+objects on S3's default encryption rather than the KMS key, and a misspelled
+`default_storage_class` would store them in `STANDARD`. Before v0.57.0 such a
+key was only named on stderr
+([#3048](https://github.com/scttfrdmn/cargoship/issues/3048),
+[#3063](https://github.com/scttfrdmn/cargoship/issues/3063) for `storage`).
+`storage`'s other keys in the table below, and `storage_class`, which an older
+user guide showed and no release read, aren't refused for that. The
+`lifecycle_enabled` and `replication` of an old project plan are. The keys
 above, the other keys of `cargoship-cost`'s `cost_control` (`auto_optimize`,
 `require_approval_over`, `reporting`, `active_budget_period_index`) and the
 budget keys older releases' docs showed (`enabled`, `max_budget`,
@@ -137,8 +144,8 @@ above) isn't listed as having no effect, when the anchor is outside the nine
 sections. A key of a section is that section's whatever aliases its value: a
 misspelled `security.require_encrypton: &t true` is refused, as above, even
 when `storage.sse_encryption: *t` reads its value (before v0.57.0 it was
-neither refused nor named, so nothing enforced encryption), and under `aws`,
-`storage` or `magika` such a key is named on stderr. An anchor kept in a
+neither refused nor named, so nothing enforced encryption), and under `aws` or
+`magika` such a key is named on stderr. An anchor kept in a
 section only for a read key to alias is named so too; move it out of the
 sections (`common: {t: &t true}`) to quiet that.
 
@@ -149,7 +156,7 @@ section it is for, or refused, by where it is written:
 - **Written in the section's own mapping**, it is warned of when another
   section has that mapping, merging or aliasing it, and knows the key, whichever
   section holds the anchor: `security: &s {require_encryption: true, region: us-east-1}`
-  with `aws: *s`. Under `cost_control` or `security` it is refused otherwise,
+  with `aws: *s`. Under `cost_control`, `security` or `storage` it is refused otherwise,
   as a misspelling, or as another section's key to move there
   (`security: {<<: *c, region: eu-west-1}`). Under any other section, a
   safeguard key (below) is refused otherwise when the section it is for doesn't
@@ -157,7 +164,7 @@ section it is for, or refused, by where it is written:
   named on stderr when it does. To quiet the warning, give each section a
   mapping of its own keys.
 - **Brought in only through `<<`, a `<<` list or an alias**, under
-  `cost_control` or `security`, it is refused when no section knows it: a
+  `cost_control`, `security` or `storage`, it is refused when no section knows it: a
   misspelling, in any anchor. Under any section, it is refused too when it is a
   safeguard key and the section it is for doesn't set it, by any means, to a
   value it takes (a null, an empty string or an empty mapping counts as unset),
@@ -416,8 +423,8 @@ can't be parsed, a value a read key can't take (a boolean that isn't one, a
 `magika.timeout` that isn't a duration above zero, a bad contract price), a
 `storage.default_storage_class` S3 doesn't have (read as the writers read it, in
 any case and with `-` for `_`), a relative `cost_control.upload_history_location`
-or `budget_store_location`, a key under `cost_control` or `security` CargoShip
-doesn't know, and the keys the writers refuse (a budget, a
+or `budget_store_location`, a key under `cost_control`, `security` or `storage`
+CargoShip doesn't know, and the keys the writers refuse (a budget, a
 [`security` policy](#security) nothing enforces). Before v0.55.0 it decoded the
 file its own way: it passed a `magika.timeout` of `0s`, which every command
 refuses, and failed with exit `1`, before its report, on a

@@ -11,7 +11,7 @@ import (
 // TestReadFileSettings_ASafeguardKeyInAnotherSectionIsRefused_3072 pins
 // #3072: a safeguard key, one security or cost_control reads or storage's
 // KMS key or sse_encryption, brought into or written in a section that
-// isn't a safeguard section (aws, storage, upload, metrics, logging) was
+// isn't a safeguard section (aws, storage, upload, metrics, logging, cargohold) was
 // only warned of when its own section doesn't set it, so the upload ran
 // with no encryption requirement, or the budget gate enforced from the
 // default store. It is refused, as #3048 refuses one brought into cost_control
@@ -32,8 +32,8 @@ func TestReadFileSettings_ASafeguardKeyInAnotherSectionIsRefused_3072(t *testing
 			"metrics:\n  <<: *d\n",
 			"metrics.require_live_pricing (line 3, through the alias at line 5) is a key of cost_control, not metrics, " +
 				"and cost_control " + notInEffect + "cost_control, or remove it from the anchor"},
-		{"require_encryption written in storage", "storage:\n  require_encryption: true\n",
-			"storage.require_encryption (line 2) is a key of security, not storage, and security " + notInEffect +
+		{"require_encryption written in cargohold", "cargohold:\n  require_encryption: true\n",
+			"cargohold.require_encryption (line 2) is a key of security, not cargohold, and security " + notInEffect +
 				"security, or remove it"},
 		{"a KMS key written in aws", "aws:\n  region: us-east-1\n  kms_key_id: alias/k\n",
 			"aws.kms_key_id (line 3) is a key of storage, not aws, and storage " + notInEffect + "storage, or remove it"},
@@ -43,8 +43,8 @@ func TestReadFileSettings_ASafeguardKeyInAnotherSectionIsRefused_3072(t *testing
 		{"the upload history written in logging", "logging:\n  level: info\n  upload_history_location: true\n",
 			"logging.upload_history_location (line 3) is a key of cost_control, not logging, and cost_control " +
 				notInEffect + "cost_control, or remove it"},
-		{"an empty budget store", "cost_control:\n  budget_store_location: ''\nstorage:\n  budget_store_location: ~/b.json\n",
-			"storage.budget_store_location (line 4) is a key of cost_control, not storage, and cost_control " +
+		{"an empty budget store", "cost_control:\n  budget_store_location: ''\naws:\n  budget_store_location: ~/b.json\n",
+			"aws.budget_store_location (line 4) is a key of cost_control, not aws, and cost_control " +
 				notInEffect + "cost_control, or remove it"},
 		{"a null KMS key", "storage:\n  kms_key_id: ~\naws:\n  kms_key_id: alias/k\n",
 			"aws.kms_key_id (line 4) is a key of storage, not aws, and storage " + notInEffect + "storage, or remove it"},
@@ -142,12 +142,13 @@ func TestSafeguardKeys_AreKnownOnlyByTheirSection_3072(t *testing.T) {
 	sections := slices.Sorted(maps.Keys(known))
 	home := map[string]string{}
 	for _, g := range safeguardSections {
-		for _, child := range g.read {
+		for _, child := range g.safeguards {
 			home[child] = g.name
 		}
 	}
-	for _, child := range storageEncryptionKeys {
-		home[child] = "storage"
+	if len(home) != 7 {
+		t.Errorf("the safeguard keys are %v, want cost_control's four read keys, require_encryption, "+
+			"kms_key_id and sse_encryption", home)
 	}
 	for _, child := range slices.Sorted(maps.Keys(home)) {
 		if got := knownElsewhere(known, sections, "", child); !slices.Equal(got, []string{home[child]}) {

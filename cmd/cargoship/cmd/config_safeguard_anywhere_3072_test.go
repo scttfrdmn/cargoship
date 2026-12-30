@@ -10,7 +10,7 @@ import (
 
 // TestSafeguardKeyInAnotherSection_StopsEveryCommand_3072 pins #3072: a
 // require_encryption a defaults block brings into aws, or a budget store
-// written in storage, with no security or cost_control section setting it,
+// written in aws, with no security or cost_control section setting it,
 // was only warned of, so the upload ran with no encryption requirement and
 // the budget gate enforced from the default store. Every command now refuses
 // the file, exit 2, naming the key and the section it is for.
@@ -19,8 +19,8 @@ func TestSafeguardKeyInAnotherSection_StopsEveryCommand_3072(t *testing.T) {
 		{"require_encryption merged into aws", "defaults: &d\n  region: us-east-1\n  require_encryption: true\naws:\n  <<: *d\n",
 			"aws.require_encryption (line 3, through the alias at line 5) is a key of security, not aws, " +
 				"and security doesn't set it, so it isn't in effect"},
-		{"a budget store written in storage", "aws:\n  region: us-east-1\nstorage:\n  budget_store_location: ~/b.json\n",
-			"storage.budget_store_location (line 4) is a key of cost_control, not storage, " +
+		{"a budget store written in aws", "aws:\n  region: us-east-1\n  budget_store_location: ~/b.json\n",
+			"aws.budget_store_location (line 3) is a key of cost_control, not aws, " +
 				"and cost_control doesn't set it, so it isn't in effect"},
 	} {
 		for _, args := range [][]string{
