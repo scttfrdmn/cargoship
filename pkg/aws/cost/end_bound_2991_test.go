@@ -298,6 +298,14 @@ func TestBudgetHold_ARecordsEndPastTheDeadlineGivesItsWritesOneBound(t *testing.
 // as no record of theirs ended. A record's end bounds every hold of its
 // group, from the latest one's: an earlier directory's record, which ended
 // before the deadline, doesn't stand for it.
+//
+// #3101: the test let first's bound, 2 s, lapse before ran's record ended,
+// to tell the two records' bounds apart, which left ran's settle and the
+// two releases 2 s of wall clock: a loaded runner's store took longer
+// (#3055 had widened it from 200 ms for one). It reads each hold's bound
+// from the group's record ends instead (endsAt), so the bound tells them
+// apart however fast the runner is, and can be long enough for any
+// runner's store to answer the writes in.
 func TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds(t *testing.T) {
 	base := reservedLifetimeBudget(t, 10)
 	s := newHungStore(base)
@@ -307,10 +315,10 @@ func TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds(t *testing.T) {
 	// directories that completed, the second as the signal came, and one the
 	// signal kept from starting
 	first, ran, unstarted := holds[0], holds[1], holds[2]
-	// #3055: after bounds, from ran's record's end, ran's settle and the
-	// release, two writes of the store: 200 ms was too little for a slow
-	// runner's local store (Windows smoke). The sleep below stays past it.
-	const after = 2 * time.Second
+	// What tells the records' bounds apart is read below, not timed, so the
+	// bound only has to outlast the three writes from ran's record's end,
+	// each of which reservationCallBound bounds anyway.
+	const after = time.Minute
 	deadline := time.Now().Add(50 * time.Millisecond) // the signal's
 	for _, h := range holds {
 		h.EndBy(deadline, after)
@@ -318,23 +326,44 @@ func TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds(t *testing.T) {
 	require.NoError(t, first.Name("up-1"))
 	require.NoError(t, first.Stored())
 	first.Recorded() // before the deadline
+	firstEnded := groupRecordEnd(first)
 	_, err = first.End()
 	require.NoError(t, err)
 	require.NoError(t, ran.Name("up-2"))
 	require.NoError(t, ran.Stored())
-	time.Sleep(after + 300*time.Millisecond) // ran's record ends past the deadline, and past first's bound
+	time.Sleep(time.Until(deadline) + 10*time.Millisecond) // ran's record ends past the deadline
 	// #3055: from ran's record's end, the release follows ran's settle,
 	// each a write, which a slow runner's local store takes its time over.
 	s.slow.Store(int64(150 * time.Millisecond))
 	ran.Recorded()
-	ended := time.Now()
+	ranEnded := groupRecordEnd(ran)
+	require.True(t, ranEnded.After(firstEnded), "ran's record ended after first's")
+	for _, h := range []*BudgetHold{ran, unstarted} {
+		assert.True(t, holdEndsAt(h).Equal(ranEnded.Add(after)),
+			"its writes are bounded from the latest record's end, not first's, nor the deadline: %v, want %v",
+			holdEndsAt(h), ranEnded.Add(after))
+	}
 	_, err = ran.End()
 	require.NoError(t, err)
 	left, err := unstarted.End()
-	t.Logf("the release returned %v after ran's record ended, within a bound of %v", time.Since(ended), after)
+	t.Logf("the release returned %v after ran's record ended, within a bound of %v", time.Since(ranEnded), after)
 	require.NoError(t, err, "the release is tried within the latest record's end's bound, and the store answers it")
 	assert.False(t, left)
 	assert.Empty(t, storedReservations(t, base), "every directory's released")
+}
+
+// groupRecordEnd is when the latest record of h's group ended (recordEnd).
+func groupRecordEnd(h *BudgetHold) time.Time {
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.g.recordEnd
+}
+
+// holdEndsAt is when h's final writes are cut short (endsAt).
+func holdEndsAt(h *BudgetHold) time.Time {
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.endsAt()
 }
 
 func TestBudgetHold_AGroupsHoldsShareTheirRecordsEndsBound(t *testing.T) {
