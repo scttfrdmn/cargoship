@@ -20,10 +20,13 @@ import (
 // whether its run left it or only stopped renewing it, though a run that
 // stopped renewing may still be storing. A settled hold's release dropped
 // every left or stopped reservation of its upload, those written after its
-// record too.
+// record too. (Round 3: a record is dated by the store's clock where it has
+// one, and by its host's, taken as a day earlier, where it hasn't;
+// reservation_settled_round3_3012_test.go.)
 
-// recordUploadAt is recordUploadOf, its record locating the upload at
-// location.
+// recordUploadAt records gb GiB of STANDARD for project through m, as the
+// record of upload uploadID at location: the record a run that completed it
+// makes, at this host's time.
 func recordUploadAt(t *testing.T, m *Manager, project, uploadID string, gb int64, location string) {
 	t.Helper()
 	usage := []ClassUsage{{StorageClass: config.StorageClassStandard, SizeBytes: gb * gib, StoredBytes: gb * gib, Objects: 1,
@@ -43,7 +46,7 @@ func TestReserveUploads_ARecordFromAHostAheadOfTheStoreSettlesNothingWrittenAfte
 	h, err := gateVolume(t, store, clock, "p", 60)
 	require.NoError(t, err)
 	storing(t, h, "up-s")
-	recordUploadOf(t, clockedManager(t, store, clock), "p", "up-s", 10)
+	recordUploadAt(t, clockedManager(t, store, clock), "p", "up-s", 10, "s3://b/p")
 	clock.add(5 * time.Minute) // the run goes on storing, and leaves after the record
 	left, err := h.End()
 	require.NoError(t, err)
@@ -62,14 +65,14 @@ func TestReserveUploads_ARecordFromAHostAheadOfTheStoreSettlesNothingWrittenAfte
 // the same upload id under project q counts nothing of project p's.
 func TestReserveUploads_ARecordUnderAnotherProjectSettlesNothing(t *testing.T) {
 	store := volumeQuota(t, 100, 0)
-	clock := &pinnedClock{at: time.Now().UTC().Add(-time.Hour)}
+	clock := &pinnedClock{at: time.Now().UTC().Add(-25 * time.Hour)} // a day before the record, by this host's clock
 	h, err := gateVolume(t, store, clock, "p", 60)
 	require.NoError(t, err)
 	storing(t, h, "up-q")
 	left, err := h.End()
 	require.NoError(t, err)
 	require.True(t, left)
-	recordUploadOf(t, clockedManager(t, store, clock), "q", "up-q", 60)
+	recordUploadAt(t, clockedManager(t, store, clock), "q", "up-q", 60, "s3://b/p")
 
 	_, err = gateVolume(t, store, clock, "p", 50)
 	overVolume(t, err)
@@ -80,26 +83,28 @@ func TestReserveUploads_ARecordUnderAnotherProjectSettlesNothing(t *testing.T) {
 // the upload at another location than the reservation's counts nothing it
 // holds; one at its location settles it.
 func TestReserveUploads_ARecordAtAnotherLocationSettlesNothing(t *testing.T) {
-	store := volumeQuota(t, 100, 0)
-	clock := &pinnedClock{at: time.Now().UTC().Add(-time.Hour)}
-	run, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-l", volumeLoad(60))
-	require.NoError(t, err)
-	require.NoError(t, run.Stored())
-	require.NoError(t, run.Unrecorded("s3://b/one"))
-	left, err := run.End()
-	require.NoError(t, err)
-	require.True(t, left)
+	forEachSettleStore(t, -25*time.Hour, func(t *testing.T, s settleStore) {
+		s.quota(t, 100)
+		run, err := s.gate(t, "up-l", 60)
+		require.NoError(t, err)
+		require.NoError(t, run.Stored())
+		require.NoError(t, run.Unrecorded("s3://b/one"))
+		left, err := run.End()
+		require.NoError(t, err)
+		require.True(t, left)
 
-	recordUploadAt(t, clockedManager(t, store, clock), "p", "up-l", 10, "s3://b/two")
-	_, err = gateVolume(t, store, clock, "p", 35)
-	overVolume(t, err) // 10 recorded, 60 reserved and 35 in
-	require.Contains(t, heldIDs(t, store), run.ID())
+		s.clock.add(2 * time.Minute)
+		s.record(t, "up-l", 10, "s3://b/two")
+		_, err = s.gate(t, "", 35)
+		overVolume(t, err) // 10 recorded, 60 reserved and 35 in
+		require.Contains(t, s.held(t), run.ID())
 
-	recordUploadAt(t, clockedManager(t, store, clock), "p", "up-l", 10, "s3://b/one")
-	g, err := gateVolume(t, store, clock, "p", 35)
-	require.NoError(t, err, "20 recorded and 35 in: the reservation is the second record's")
-	require.NoError(t, g.Release())
-	assert.NotContains(t, heldIDs(t, store), run.ID())
+		s.record(t, "up-l", 10, "s3://b//one/") // its location, as a rooted prefix spells it
+		g, err := s.gate(t, "", 35)
+		require.NoError(t, err, "20 recorded and 35 in: the reservation is the second record's")
+		require.NoError(t, g.Release())
+		assert.NotContains(t, s.held(t), run.ID())
+	})
 }
 
 // TestReserveUploads_AStoppedReservationIsntSettledByARecord: resume A,
@@ -120,8 +125,9 @@ func TestReserveUploads_AStoppedReservationIsntSettledByARecord(t *testing.T) {
 	b, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-y", volumeLoad(60))
 	require.NoError(t, err)
 	require.NoError(t, b.Stored())
-	recordUploadOf(t, clockedManager(t, store, clock), "p", "up-y", 60)
-	b.Recorded()
+	rm := clockedManager(t, store, clock)
+	recordUploadAt(t, rm, "p", "up-y", 60, "s3://b/p")
+	require.True(t, b.Recorded(rm.UploadRecord("p", "up-y", "s3://b/p")))
 	left, err := b.End()
 	require.NoError(t, err)
 	require.False(t, left)
@@ -141,8 +147,7 @@ func TestReserveUploads_AStoppedReservationIsntSettledByARecord(t *testing.T) {
 // a resume of the upload beside run B, renews its reservation after B's
 // record, so it may hold what C stored since, which B's record doesn't
 // count. B's release, or a renewal of B's after its settle, dropped it once
-// C had left it, or died. The store's clock is ahead of this host's, so
-// the ledger's record, by this host's clock, settles nothing here.
+// C had left it, or died.
 func TestBudgetHold_ASettledHoldKeepsAReservationWrittenAfterItsRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -173,26 +178,26 @@ func TestBudgetHold_ASettledHoldKeepsAReservationWrittenAfterItsRecord(t *testin
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := volumeQuota(t, 1000, 0)
-			clock := &pinnedClock{at: time.Now().UTC().Add(time.Hour)}
-			b, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-r", volumeLoad(60))
-			require.NoError(t, err)
-			require.NoError(t, b.Stored())
-			c, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-r", volumeLoad(60))
-			require.NoError(t, err)
-			require.NoError(t, c.Stored())
+			forEachSettleStore(t, 0, func(t *testing.T, s settleStore) {
+				s.quota(t, 1000)
+				b, err := s.gate(t, "up-r", 60)
+				require.NoError(t, err)
+				require.NoError(t, b.Stored())
+				c, err := s.gate(t, "up-r", 60)
+				require.NoError(t, err)
+				require.NoError(t, c.Stored())
 
-			recordUploadOf(t, clockedManager(t, store, clock), "p", "up-r", 60)
-			b.Recorded() // C's is live: kept
-			clock.add(time.Minute)
-			require.NoError(t, c.renew(), "C renews after B's record, storing")
-			tc.end(t, b, c, clock)
-			assert.Contains(t, heldIDs(t, store), c.ID(), "C's run wrote it after B's record")
-			if b.ended {
-				return
-			}
-			require.NoError(t, b.Release())
-			assert.Contains(t, heldIDs(t, store), c.ID())
+				require.True(t, b.Recorded(s.record(t, "up-r", 60, "s3://b/p"))) // C's is live: kept
+				s.clock.add(time.Minute)
+				require.NoError(t, c.renew(), "C renews after B's record, storing")
+				tc.end(t, b, c, s.clock)
+				assert.Contains(t, s.held(t), c.ID(), "C's run wrote it after B's record")
+				if b.ended {
+					return
+				}
+				require.NoError(t, b.Release())
+				assert.Contains(t, s.held(t), c.ID())
+			})
 		})
 	}
 }
@@ -200,30 +205,33 @@ func TestBudgetHold_ASettledHoldKeepsAReservationWrittenAfterItsRecord(t *testin
 // TestBudgetHold_ASettledHoldDropsACompletedUploadsReservation is #2965 by
 // the hold's path: run 2 found the upload completed by run 1, which hadn't
 // recorded it yet, and left its reservation as a completed upload's after
-// run 1's settle. Run 1's record counts the completed upload, so its
-// release drops it, whichever clock is ahead.
+// run 1's settle. Run 1's record, made after run 2's gate, counts the
+// completed upload, so its release drops it. #3044 review, round 3: made
+// after it by the store's clock, less a minute, on an S3 store; by its
+// host's, less a day, on a local one.
 func TestBudgetHold_ASettledHoldDropsACompletedUploadsReservation(t *testing.T) {
-	store := volumeQuota(t, 1000, 0)
-	clock := &pinnedClock{at: time.Now().UTC().Add(time.Hour)}
-	run1, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-c", volumeLoad(60))
-	require.NoError(t, err)
-	require.NoError(t, run1.Stored())
-	run2, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-c", volumeLoad(60))
-	require.NoError(t, err)
-	require.NoError(t, run2.Stored())
-	require.NoError(t, run2.Unrecorded("s3://b/c"))
+	forEachSettleStore(t, -25*time.Hour, func(t *testing.T, s settleStore) {
+		s.quota(t, 1000)
+		run1, err := s.gate(t, "up-c", 60)
+		require.NoError(t, err)
+		require.NoError(t, run1.Stored())
+		run2, err := s.gate(t, "up-c", 60)
+		require.NoError(t, err)
+		require.NoError(t, run2.Stored())
+		require.NoError(t, run2.Unrecorded("s3://b/c"))
 
-	recordUploadAt(t, clockedManager(t, store, clock), "p", "up-c", 60, "s3://b/c")
-	run1.Recorded() // run 2's is live: kept
-	left, err := run2.End()
-	require.NoError(t, err)
-	require.True(t, left, "run 2 saw no record")
-	require.Contains(t, heldIDs(t, store), run2.ID())
+		s.clock.add(2 * time.Minute)
+		require.True(t, run1.Recorded(s.record(t, "up-c", 60, "s3://b/c"))) // run 2's is live: kept
+		left, err := run2.End()
+		require.NoError(t, err)
+		require.True(t, left, "run 2 saw no record")
+		require.Contains(t, s.held(t), run2.ID())
 
-	left, err = run1.End()
-	require.NoError(t, err)
-	require.False(t, left)
-	assert.NotContains(t, heldIDs(t, store), run2.ID(), "run 1's record counts the completed upload")
+		left, err = run1.End()
+		require.NoError(t, err)
+		require.False(t, left)
+		assert.NotContains(t, s.held(t), run2.ID(), "run 1's record counts the completed upload")
+	})
 }
 
 // TestBudgetHold_ASettledHoldScopesWhatItDrops: a settled hold's release
@@ -231,7 +239,7 @@ func TestBudgetHold_ASettledHoldDropsACompletedUploadsReservation(t *testing.T) 
 func TestBudgetHold_ASettledHoldScopesWhatItDrops(t *testing.T) {
 	store := volumeQuota(t, 1000, 0)
 	require.NoError(t, testManager(t, store, &bytes.Buffer{}).SetProjectBudget("q", 0, 1000, 0.8, 0.8))
-	clock := &pinnedClock{at: time.Now().UTC().Add(time.Hour)}
+	clock := &pinnedClock{at: time.Now().UTC().Add(-25 * time.Hour)} // a day before the record, by this host's clock
 	other, err := clockedManager(t, store, clock).ReserveWindowBudgets("q", "up-o", volumeLoad(60))
 	require.NoError(t, err)
 	require.NoError(t, other.Stored())
@@ -239,8 +247,9 @@ func TestBudgetHold_ASettledHoldScopesWhatItDrops(t *testing.T) {
 	run, err := clockedManager(t, store, clock).ReserveWindowBudgets("p", "up-o", volumeLoad(60))
 	require.NoError(t, err)
 	require.NoError(t, run.Stored())
-	recordUploadAt(t, clockedManager(t, store, clock), "p", "up-o", 60, "s3://b/o")
-	run.Recorded()
+	m := clockedManager(t, store, clock)
+	recordUploadAt(t, m, "p", "up-o", 60, "s3://b/o")
+	require.True(t, run.Recorded(m.UploadRecord("p", "up-o", "s3://b/o")))
 	left, err := other.End()
 	require.NoError(t, err)
 	require.True(t, left)

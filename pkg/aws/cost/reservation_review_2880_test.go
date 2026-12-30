@@ -200,7 +200,7 @@ func TestBudgetHold_EndLeavesWhatNoRecordCounts(t *testing.T) {
 	require.NoError(t, err, "a resume of the upload replaces it")
 	assert.Equal(t, []string{resumed.res.ID}, reservationsIn(t, store))
 	storing(t, resumed, "up-1")
-	resumed.Recorded()
+	resumed.Recorded(UploadRecord{})
 	left, err = resumed.End()
 	require.NoError(t, err)
 	assert.False(t, left, "its record counts what it stored, so it goes")
@@ -214,9 +214,9 @@ func TestBudgetHold_EndReleasesOnceNothingIsLeftUncounted(t *testing.T) {
 	}{
 		"its run stored nothing":           {func(*testing.T, *BudgetHold) {}, false},
 		"named, and stored nothing":        {func(t *testing.T, h *BudgetHold) { require.NoError(t, h.Name("up-1")) }, false},
-		"its record counts what it stored": {func(t *testing.T, h *BudgetHold) { require.NoError(t, h.Stored()); h.Recorded() }, false},
+		"its record counts what it stored": {func(t *testing.T, h *BudgetHold) { require.NoError(t, h.Stored()); h.Recorded(UploadRecord{}) }, false},
 		"what it stored was deleted":       {func(t *testing.T, h *BudgetHold) { require.NoError(t, h.Stored()); h.Cleared() }, false},
-		"a record before it stored":        {func(t *testing.T, h *BudgetHold) { h.Recorded(); require.NoError(t, h.Stored()) }, false},
+		"a record before it stored":        {func(t *testing.T, h *BudgetHold) { h.Recorded(UploadRecord{}); require.NoError(t, h.Stored()) }, false},
 		"stored, and no record":            {func(t *testing.T, h *BudgetHold) { require.NoError(t, h.Stored()) }, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -292,7 +292,7 @@ func TestBudgetHold_AResumedRunReplacesTheLeftReservationOfItsUpload(t *testing.
 	require.Len(t, reservationsIn(t, store), 2)
 	storing(t, again, "up-1")
 	assert.Equal(t, []string{again.res.ID}, reservationsIn(t, store), "it replaces the left one")
-	again.Recorded()
+	again.Recorded(UploadRecord{})
 	_, err = again.End()
 	require.NoError(t, err)
 }

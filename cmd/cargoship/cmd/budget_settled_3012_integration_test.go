@@ -23,10 +23,11 @@ import (
 // beside that record for 7 days. A record of an upload now settles each
 // reservation of it that its run left before the record: the gate leaves
 // it out, `budget status` doesn't list it, and the gate's write drops it.
-// #3044 review: a record's time is its host's clock, so it settles only a
-// reservation left recordClockSlack (15 minutes) before it; one left
-// since stays counted, erring high. The tests age the reservation by an
-// hour to show both.
+// #3044 review, round 3: by the store's clock, less a minute, where the
+// store has one, an S3 store's Date; by the record's host's clock, less a
+// day, on a local store, whose writers each date what they write by their
+// own. A reservation left since stays counted, erring high. The tests age
+// the reservation by a day and more to show both.
 
 // agedStore3012 points the budget store at a fresh local file, or, with
 // s3Store, at a fresh s3:// store in e's bucket, and returns how to date
@@ -116,8 +117,8 @@ func TestResumeIgnoringTheBudget_ItsRecordSettlesTheLeftReservation(t *testing.T
 			out, err := runResumeCmd(t, id, "--ignore-budget")
 			require.NoError(t, err, out)
 			require.Len(t, ledgerEntriesOf(t, id), 1, "the resume records the upload")
-			require.Equal(t, []string{id}, gateHolds(t), "left within 15 minutes of the record, by its host's clock: still counted")
-			age(time.Hour) // its run left it an hour before the record
+			require.Equal(t, []string{id}, gateHolds(t), "left just before the record: still counted")
+			age(25 * time.Hour) // its run left it a day before the record
 			assert.Empty(t, gateHolds(t), "its record counts what the left reservation holds")
 
 			mgr, err := loadCostManager(context.Background())
@@ -170,8 +171,8 @@ func TestResumeOfAnUnrecordedCompletedUpload_ItsRunsLateRecordSettlesIt(t *testi
 				location: "s3://" + e.bucket + "/" + prefix, bytes: 1 << 20, stored: 1 << 20, objects: 1}
 			require.Equal(t, costRecorded, recordCompletedCost(context.Background(), io.Discard, mgr, c))
 			require.Len(t, ledgerEntriesOf(t, id), 1)
-			require.Equal(t, []string{id}, gateHolds(t), "made within 15 minutes of the record, by its host's clock: still counted")
-			age(time.Hour) // the resume's gate an hour before the record
+			require.Equal(t, []string{id}, gateHolds(t), "made just before the record: still counted")
+			age(25 * time.Hour) // the resume's gate a day before the record
 			assert.Empty(t, gateHolds(t), "its record counts the completed upload the reservation holds")
 		})
 	}

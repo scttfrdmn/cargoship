@@ -205,12 +205,12 @@ Each state file contains upload progress, configuration, and file hashes.
 				// nothing recorded it, as the resume records it below.
 				if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err); done != nil {
 					store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix}
-					counted := recordFoundCompleted(ctx, cmd.ErrOrStderr(), costMgr, done.UploadID,
+					rec, fresh := recordFoundCompleted(ctx, cmd.ErrOrStderr(), costMgr, done.UploadID,
 						func() (*manifest.Manifest, error) { return storedFinal(ctx, store, done) },
 						completedCost{projectID: projectID, storageClass: state.StorageClass, region: state.Region, tags: tags,
 							location: cost.UploadLocation(state.Bucket, state.Prefix)})
 					// #2880 review, round 5: nothing is left to resume.
-					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, counted, cost.UploadLocation(state.Bucket, state.Prefix))
+					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, rec, fresh, cost.UploadLocation(state.Bucket, state.Prefix))
 					return nil
 				}
 				// #2880 review, round 4: a state marked refused (#2055) is
@@ -241,7 +241,8 @@ Each state file contains upload progress, configuration, and file hashes.
 				if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err); done != nil {
 					// Completed since the check above. #2880 review, round 5:
 					// by the run that completed it, which records it.
-					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, ledgerRecords(cmd.ErrOrStderr(), costMgr, done.UploadID),
+					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, ledgerRecord(cmd.ErrOrStderr(), costMgr,
+						budgetHold.Project(), done.UploadID, cost.UploadLocation(state.Bucket, state.Prefix)), false,
 						cost.UploadLocation(state.Bucket, state.Prefix))
 					return nil
 				}

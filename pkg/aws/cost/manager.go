@@ -383,7 +383,7 @@ func (m *Manager) SetAccrualClock(clock func() time.Time) {
 	defer b.mu.Unlock()
 	b.clock = clock
 	if s, ok := b.store.(*localAccrualStore); ok {
-		s.clock, b.skew = clock, 0
+		s.clock, b.skew, b.clocked = clock, 0, false
 	}
 }
 
@@ -496,6 +496,9 @@ func (m *Manager) recordAccrual(priced []pricedRecord) {
 				e = r
 			}
 		}
+		// #3044 review, round 3: dated by the store's clock where it has one,
+		// as the reservations a record settles are (recordTime).
+		e.StoreAt = m.accrualBook().storeClock()
 		// #2141: a rooted location, s3://b//p, is kept as given, so reconcile
 		// lists where the upload's data is (recordedLocation).
 		if e.Location, err = recordedLocation(p.location); err != nil {

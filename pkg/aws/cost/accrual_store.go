@@ -188,6 +188,9 @@ type accrualRead struct {
 	// save from the read then doesn't settle: settling only bounds the
 	// ledger's size, and no total changes without it.
 	now time.Time
+	// clocked is set when now is the store's own clock, an S3 response's
+	// Date header, not a host's (#3044 review, round 3).
+	clocked bool
 	// mirror is a read the local mirror served, S3 being unreachable: a view
 	// only, which no save is made from (errAccrualFromMirror).
 	mirror bool
@@ -480,7 +483,7 @@ func (s *s3AccrualStore) loadAccrual() (accrualRead, error) {
 		return accrualRead{}, fmt.Errorf("encode accrual ledger token: %w", err)
 	}
 	s.loaded = loaded
-	return accrualRead{ledger: l, token: Token(tok), now: now}, nil
+	return accrualRead{ledger: l, token: Token(tok), now: now, clocked: !now.IsZero()}, nil
 }
 
 // misplaced reports an entry or digest in shard that belongs in another: a

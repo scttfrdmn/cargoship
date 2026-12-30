@@ -897,7 +897,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 					"`%s` records it", result.UploadID, cost.ReconcileCommand(p.projectID, cost.UploadLocation(p.bucket, p.prefix))))
 			}
 		} else {
-			p.hold.Recorded() // #2880 review: the reservation may go
+			// #2880 review: the reservation may go.
+			var note strings.Builder
+			recordedBudgetHold(&note, p.hold, p.costMgr.UploadRecord(p.projectID, result.UploadID, cost.UploadLocation(p.bucket, p.prefix)))
+			res.CostNote = joinWarnings(res.CostNote, noteText(note.String()))
 		}
 	}
 
@@ -2114,7 +2117,7 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 			counts = fmt.Sprintf(", and the budget doesn't count %s: cost tracking failed: %v", pronoun(len(left)), rerr)
 			counted = false
 		} else {
-			p.hold.RecordedListed() // #2880 review: what is left is counted, so the reservation may go (round 8: unless a write may land after)
+			p.hold.RecordedListed(p.costMgr.UploadRecord(p.projectID, uploadID, cost.UploadLocation(p.bucket, p.prefix))) // #2880 review: what is left is counted, so the reservation may go (round 8: unless a write may land after)
 		}
 	}
 	return fmt.Errorf("sync failed: %w. %s%s", changed, heldLeft(p.bucket, root, "this cycle", left, counts),

@@ -1541,9 +1541,9 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		printOverruns(warn, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")
 	}
 	if c.listed {
-		c.hold.RecordedListed() // #2880 review, round 8: unless a write it sent may land after the listing
+		c.hold.RecordedListed(mgr.UploadRecord(c.projectID, c.uploadID, c.location)) // #2880 review, round 8: unless a write it sent may land after the listing
 	} else {
-		c.hold.Recorded() // #2880 review: the run's reservation may go
+		recordedBudgetHold(warn, c.hold, mgr.UploadRecord(c.projectID, c.uploadID, c.location)) // #2880 review: the run's reservation may go
 	}
 	return costRecorded
 }

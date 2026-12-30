@@ -40,7 +40,7 @@ func TestReserveUploads_EachUploadHoldsItsOwnReservation(t *testing.T) {
 	require.Len(t, holds, 2)
 	require.Len(t, storedReservations(t, store), 2, "a reservation each")
 	storing(t, holds[0], "dir-1")
-	holds[0].Recorded()
+	holds[0].Recorded(UploadRecord{})
 	left, err := holds[0].End()
 	require.NoError(t, err)
 	assert.False(t, left, "the first directory's record counts it")

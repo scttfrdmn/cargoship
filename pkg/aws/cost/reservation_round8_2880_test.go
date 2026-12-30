@@ -22,9 +22,9 @@ func TestBudgetHold_AListingDoesntReleaseAHoldWhoseRunSentAWriteUnanswered(t *te
 	}{
 		"cleared":                                   {settle: (*BudgetHold).Cleared},
 		"cleared, a write unanswered":               {settle: (*BudgetHold).Cleared, unanswered: true, left: true},
-		"what a listing found recorded":             {settle: (*BudgetHold).RecordedListed},
-		"what a listing found recorded, unanswered": {settle: (*BudgetHold).RecordedListed, unanswered: true, left: true},
-		"the upload recorded, a write unanswered":   {settle: (*BudgetHold).Recorded, unanswered: true},
+		"what a listing found recorded":             {settle: func(h *BudgetHold) { h.RecordedListed(UploadRecord{}) }},
+		"what a listing found recorded, unanswered": {settle: func(h *BudgetHold) { h.RecordedListed(UploadRecord{}) }, unanswered: true, left: true},
+		"the upload recorded, a write unanswered":   {settle: func(h *BudgetHold) { h.Recorded(UploadRecord{}) }, unanswered: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, err := m.ReserveWindowBudgets("p", "", smallLoad)

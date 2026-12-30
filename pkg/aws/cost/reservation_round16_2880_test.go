@@ -36,7 +36,7 @@ func storingRecorded(t *testing.T, store BudgetStore, clock *pinnedClock, resume
 	}
 	clock.add(time.Minute)
 	require.NoError(t, h.renew())
-	h.Recorded()
+	h.Recorded(UploadRecord{})
 	return h
 }
 
@@ -117,7 +117,7 @@ func TestBudgetHold_ARecordedHoldThatCantBeWrittenSaysWhatTheStoreHolds(t *testi
 	storing(t, h, "up-1")
 	kept := storedReservations(t, base)[0].Keep
 	fail.Store(true)
-	h.Recorded()
+	h.Recorded(UploadRecord{})
 	_, err = h.End()
 	fail.Store(false)
 	require.Error(t, err)

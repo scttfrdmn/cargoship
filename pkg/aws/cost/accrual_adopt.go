@@ -1258,6 +1258,9 @@ type accrualBook struct {
 	// the store's time (S3's Date header), so the window that holds now is
 	// the same on every host (storeNowLocked); zero before one.
 	skew time.Duration
+	// clocked is set when skew was measured from the store's own clock
+	// (accrualRead.clocked), not a host's (#3044 review, round 3).
+	clocked bool
 
 	// problem is why the store's ledger couldn't be read, at the last read,
 	// or nil (isAccrualProblem). While it is set the budget gate refuses an
@@ -1327,7 +1330,7 @@ func (b *accrualBook) loadFrom(r accrualRead, err error, legacy LedgerState) {
 		} else {
 			b.problem, b.stored, b.mirror = nil, r.ledger, r.mirror
 			if !r.now.IsZero() {
-				b.skew = r.now.Sub(now)
+				b.skew, b.clocked = r.now.Sub(now), r.clocked
 				now = r.now
 			}
 		}
@@ -1478,6 +1481,19 @@ func regionalAdoptions(before, after AccrualLedger) int {
 // the store's at the last read that gave it (skew). The caller holds b.mu.
 func (b *accrualBook) storeNowLocked() time.Time {
 	return b.now().Add(b.skew)
+}
+
+// storeClock is the store's time now by its own clock (storeNowLocked),
+// where the book measured its skew from it (clocked): an S3 store's Date;
+// zero where it didn't, a local store, which has none, or a book that hasn't
+// read one (#3044 review, round 3).
+func (b *accrualBook) storeClock() time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.clocked {
+		return time.Time{}
+	}
+	return b.storeNowLocked()
 }
 
 // usable is why the store's ledger can't be written now, or nil: a ledger

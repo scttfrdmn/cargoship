@@ -921,8 +921,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			// resume's settings and checks.
 			// #2880 review, round 5: by the run that completed it, which
 			// records it, so nothing is left to resume.
-			completedBudgetHold(cmd.ErrOrStderr(), budgetHold, ledgerRecords(cmd.ErrOrStderr(), costMgr, done.UploadID),
-				cost.UploadLocation(bucket, prefix))
+			completedBudgetHold(cmd.ErrOrStderr(), budgetHold, ledgerRecord(cmd.ErrOrStderr(), costMgr,
+				budgetHold.Project(), done.UploadID, cost.UploadLocation(bucket, prefix)), false, cost.UploadLocation(bucket, prefix))
 			var state *resume.UploadState
 			if st, lerr := resume.LoadState(done.UploadID); lerr == nil {
 				state = st // for its exclude patterns
