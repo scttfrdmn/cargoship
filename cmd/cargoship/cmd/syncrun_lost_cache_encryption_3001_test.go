@@ -29,9 +29,13 @@ const (
 // HEAD of each answers, what a read of each upload's plaintext manifest
 // gives, and the bucket's default encryption.
 type prefix3001 struct {
-	keys      []string
-	sameTime  bool
-	sse       map[string]string // key -> KMS key a HEAD reports; "" for SSE-S3
+	keys     []string
+	sameTime bool
+	sse      map[string]string // key -> KMS key a HEAD reports; "" for SSE-S3
+	// written is when a HEAD reports each object stored; the zero time,
+	// before v0.44.0, when CargoShip stored a plaintext manifest outside
+	// KMS, unless it is set.
+	written   time.Time
 	headErr   map[string]error
 	listErr   map[string]error // by the prefix listed
 	headed    []string
@@ -73,9 +77,15 @@ func (f *prefix3001) HeadObject(_ context.Context, in *s3.HeadObjectInput,
 		return nil, err
 	}
 	if key := f.sse[k]; key != "" {
-		return &s3.HeadObjectOutput{ServerSideEncryption: types.ServerSideEncryptionAwsKms, SSEKMSKeyId: aws.String(key)}, nil
+		return &s3.HeadObjectOutput{ServerSideEncryption: types.ServerSideEncryptionAwsKms, SSEKMSKeyId: aws.String(key),
+			LastModified: aws.Time(f.written)}, nil
 	}
-	return &s3.HeadObjectOutput{ServerSideEncryption: types.ServerSideEncryptionAes256}, nil
+	return &s3.HeadObjectOutput{ServerSideEncryption: types.ServerSideEncryptionAes256, LastModified: aws.Time(f.written)}, nil
+}
+
+// GetObject is never called: the fake reads a manifest with read.
+func (f *prefix3001) GetObject(context.Context, *s3.GetObjectInput, ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	return nil, errors.New("prefix3001 reads manifests with read")
 }
 
 func (f *prefix3001) GetBucketEncryption(context.Context, *s3.GetBucketEncryptionInput,
@@ -95,16 +105,21 @@ func (f *prefix3001) GetBucketEncryption(context.Context, *s3.GetBucketEncryptio
 		Rules: []types.ServerSideEncryptionRule{{ApplyServerSideEncryptionByDefault: d}}}}, nil
 }
 
-// read is the fake's plaintextReader.
-func (f *prefix3001) read(_ context.Context, id string) (*manifest.Manifest, error) {
+// read is the fake's plaintextReader: it reads the first plaintext manifest
+// of upload id it lists.
+func (f *prefix3001) read(_ context.Context, id string) (*manifest.Manifest, string, error) {
 	f.reads = append(f.reads, id)
 	if err := f.readErr[id]; err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if m := f.manifests[id]; m != nil {
-		return m, nil
+	m := f.manifests[id]
+	for _, k := range f.keys {
+		if base := k[strings.LastIndex(k, "/")+1:]; m != nil && strings.Contains(k, "/"+id+"/") &&
+			(base == manifest.ManifestFileNameGZ || base == manifest.ManifestFileName) {
+			return m, k, nil
+		}
 	}
-	return nil, &types.NoSuchKey{}
+	return nil, "", &types.NoSuchKey{}
 }
 
 func upload3001(id, name string) string {
@@ -112,6 +127,17 @@ func upload3001(id, name string) string {
 }
 
 var denied3001 = &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+
+// S3's answer to a GET of an object under a KMS key that is disabled, or
+// pending deletion: KMS's code, prefixed.
+var (
+	disabled3001 = &smithy.GenericAPIError{Code: "KMS.DisabledException", Message: "The key is disabled."}
+	pending3001  = &smithy.GenericAPIError{Code: "KMS.KMSInvalidStateException", Message: "The key is pending deletion."}
+)
+
+// since3001 is a time after v0.44.0, since when CargoShip has stored the
+// plaintext manifest of data under a KMS key under a KMS key too.
+var since3001 = time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
 
 // version3001 is upload id's manifest, a version of the watch path src
 // stored under the key its config named, key, "" for none.
@@ -155,6 +181,7 @@ func TestJudgePrefix(t *testing.T) {
 		unread      int
 		unlisted    []string
 		wantErr     string
+		downgrade   bool // the error is a manifest not trusted
 		notHeadRead bool // nothing is read or HEADed
 	}{
 		{name: "nothing stored", f: &prefix3001{}, notHeadRead: true},
@@ -183,6 +210,43 @@ func TestJudgePrefix(t *testing.T) {
 				manifests: map[string]*manifest.Manifest{"u1": version3001("u1", src, "")}}, own: "u1", unread: 1},
 		{name: "a manifest it can't read, for a customer managed key", key: customer3001,
 			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": denied3001}}},
+		// #3001 review, round 4, item 2: KMS refuses a key only a customer
+		// managed key is in, so the manifest is as unread as one refused.
+		{name: "a manifest under a disabled key", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": disabled3001}}, unread: 1},
+		{name: "a manifest under a key pending deletion, for no key",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": pending3001}}, unread: 1},
+		{name: "a manifest under a disabled key, for a customer managed key", key: customer3001,
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": disabled3001}}},
+		// Item 3: a manifest is judged only when it is stored as CargoShip
+		// stores it (manifest.CheckWrittenManifest).
+		{name: "the watch path's version, recording a KMS key, stored outside KMS", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{sealed, plain}, written: since3001,
+				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", src, "alias/aws/s3")}},
+			downgrade: true, wantErr: "upload u3's plaintext manifest s3://b/" + plain + " records its data stored with " +
+				"SSE-KMS under alias/aws/s3, but is stored with SSE-S3"},
+		{name: "another watch path's version, recording a KMS key, stored outside KMS", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{sealed, plain}, written: since3001,
+				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", other, customer3001)}},
+			downgrade: true, wantErr: "records its data stored with SSE-KMS under " + customer3001},
+		{name: "a version recording an encrypted manifest, with none stored", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, written: since3001, manifests: map[string]*manifest.Manifest{
+				"u3": {UploadID: "u3", SourcePath: src, Encryption: &manifest.EncryptionMetadata{Enabled: true,
+					DataKMSKeyID: customer3001, ManifestEncrypted: true}}}},
+			downgrade: true, wantErr: "upload u3 was written with an encrypted manifest, but s3://b holds only a plaintext one"},
+		{name: "the watch path's version stored outside KMS before v0.44.0", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{sealed, plain},
+				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", src, "alias/aws/s3")}}, own: "u3"},
+		{name: "the watch path's version under a KMS key", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{sealed, plain}, written: since3001, sse: map[string]string{plain: awsS3ARN3001},
+				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", src, "alias/aws/s3")}}, own: "u3"},
+		{name: "the watch path's version whose HEAD S3 refuses", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{sealed, plain}, written: since3001, headErr: map[string]error{plain: denied3001},
+				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", src, "alias/aws/s3")}}, own: "u3"},
+		{name: "the watch path's version whose HEAD failed", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, written: since3001, headErr: map[string]error{plain: errors.New("timeout")},
+				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", src, "alias/aws/s3")}},
+			wantErr: "HEAD s3://b/" + plain + ": timeout"},
 		{name: "a manifest deleted since the listing", key: "alias/aws/s3",
 			f: &prefix3001{keys: []string{sealed, plain}, readErr: map[string]error{"u3": &types.NoSuchKey{}}}, sealed: "u2"},
 		{name: "a manifest whose read failed", key: "alias/aws/s3",
@@ -215,6 +279,7 @@ func TestJudgePrefix(t *testing.T) {
 			if tc.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErr)
+				assert.Equal(t, tc.downgrade, errors.Is(err, manifest.ErrManifestDowngrade), "not trusted: %v", err)
 				return
 			}
 			require.NoError(t, err)
@@ -451,19 +516,68 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 		assert.Contains(t, w, "S3 refused this writer the plaintext manifest of 1 upload stored there. It refuses")
 	})
 
-	t.Run("a check that fails refuses the cycle, but for drop_encryption", func(t *testing.T) {
-		f := &prefix3001{listErr: map[string]error{manifest.UploadsPrefix("writers/w1"): errors.New("throttled")}}
-		_, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, params("", false), newDataset)
-		require.Error(t, err)
+	// #3001 review, round 4, item 2: a failure that stays, as a manifest that
+	// can't be parsed does, refused every cycle with no way past it named.
+	for _, tc := range []struct {
+		name, says string
+		f          *prefix3001
+	}{
+		{name: "a listing", says: "throttled",
+			f: &prefix3001{listErr: map[string]error{manifest.UploadsPrefix("writers/w1"): errors.New("throttled")}}},
+		{name: "a manifest that can't be parsed", says: "could not be parsed: unexpected EOF",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": errors.New("manifest s3://b/" + plain +
+				" exists but could not be parsed: unexpected EOF")}}},
+	} {
+		t.Run("a check that fails refuses the cycle, but for drop_encryption: "+tc.name, func(t *testing.T) {
+			_, err := refuseNewDatasetDowngradeOn(ctx, tc.f, tc.f.read, params("", false), newDataset)
+			require.Error(t, err)
+			assert.False(t, errors.Is(err, ErrUsage), "not a config problem: %v", err)
+			for _, s := range []string{"refusing to start a new dataset of the watch path under s3://b/writers/w1",
+				tc.says, "The next cycle checks again", "publish the current one",
+				"set drop_encryption: true on this watch path and re-sign the config (--drop-encryption in flag mode)"} {
+				assert.Contains(t, err.Error(), s)
+			}
+			p := params("", false)
+			p.dropEncryption = true
+			w, err := refuseNewDatasetDowngradeOn(ctx, tc.f, tc.f.read, p, newDataset)
+			require.NoError(t, err, "the way past it that the refusal names")
+			assert.Empty(t, w)
+		})
+	}
+
+	t.Run("a manifest under a key KMS refuses is counted", func(t *testing.T) {
+		for _, refused := range []error{disabled3001, pending3001} {
+			f := &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": refused}}
+			w, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, params("alias/aws/s3", false), newDataset)
+			require.NoError(t, err, "it refuses only for what it can show")
+			assert.Contains(t, w, "S3 refused this writer the plaintext manifest of 1 upload stored there. It refuses")
+		}
+	})
+
+	// Item 3: a manifest stored as CargoShip doesn't store one isn't judged
+	// by what it records.
+	t.Run("a manifest it doesn't trust refuses the cycle, but for drop_encryption", func(t *testing.T) {
+		f := &prefix3001{keys: []string{sealed, plain}, written: since3001,
+			manifests: map[string]*manifest.Manifest{"u3": version3001("u3", src, "alias/aws/s3")}}
+		_, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, params("alias/aws/s3", false), newDataset)
+		require.Error(t, err, "a plaintext manifest outside KMS that records a KMS key isn't one CargoShip stored")
+		assert.True(t, errors.Is(err, manifest.ErrManifestDowngrade), "not trusted: %v", err)
 		assert.False(t, errors.Is(err, ErrUsage), "not a config problem: %v", err)
-		assert.Contains(t, err.Error(), "refusing to start a new dataset of the watch path under s3://b/writers/w1")
-		assert.Contains(t, err.Error(), "throttled")
-		assert.Contains(t, err.Error(), "The next cycle checks again")
-		p := params("", false)
+		for _, s := range []string{"refusing to start a new dataset of the watch path under s3://b/writers/w1",
+			"its manifest cache has no entry for this watch path", "and it doesn't trust what one there records",
+			"upload u3's plaintext manifest s3://b/" + plain + " records its data stored with SSE-KMS under alias/aws/s3",
+			"aws s3api list-object-versions", "publish the current one",
+			"set drop_encryption: true on this watch path and re-sign the config (--drop-encryption in flag mode)"} {
+			assert.Contains(t, err.Error(), s)
+		}
+		p := params("alias/aws/s3", false)
 		p.dropEncryption = true
 		w, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, p, newDataset)
-		require.NoError(t, err)
-		assert.Empty(t, w)
+		require.NoError(t, err, "the way past it that the refusal names")
+		assert.Contains(t, w, "drop_encryption is set on this watch path, so this cycle started a new dataset without "+
+			"judging the versions stored under its prefix, s3://b/writers/w1, and it doesn't trust what one there records")
+		assert.Contains(t, w, "upload u3's plaintext manifest")
+		assert.Contains(t, w, "aws s3api list-object-versions", "how to tell it is genuine")
 	})
 
 	t.Run("nothing stronger is stored", func(t *testing.T) {

@@ -536,3 +536,56 @@ func TestRunOneSync_ALostCacheJudgesTheLayoutItMayList(t *testing.T) {
 		assert.Contains(t, res.ParentWarning, "S3 refused it the listing of s3://"+e.bucket+"/"+legacy)
 	})
 }
+
+// TestRunOneSync_ALostCacheDoesNotJudgeByAManifestItDoesntTrust pins the
+// #3001 review, round 4, item 3. The watch path's newest version is judged
+// by the encryption its manifest records, and nothing authenticates a
+// plaintext manifest: one stored after the watch path's encrypted one,
+// recording the AWS managed key, cleared a cycle of a config with that key,
+// which then weakened the dataset. A manifest stored outside KMS while it
+// records a KMS key isn't one CargoShip stored (manifest.CheckWrittenManifest),
+// so the cycle is refused, with drop_encryption the way past, as there. A
+// manifest stored as CargoShip stores one can't be told from one it stored,
+// which ghost-ship.md says.
+func TestRunOneSync_ALostCacheDoesNotJudgeByAManifestItDoesntTrust(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r5 a\n"})
+	p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")))
+	p.enc = syncEncryption{kmsKeyID: e.newKey(t), encryptManifest: true, kmsClient: noDirectDecrypt(e.kms)}
+	_, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	root, err := manifest.DirectoryRoot(src)
+	require.NoError(t, err)
+	time.Sleep(1100 * time.Millisecond) // S3 times its objects to the second
+	id, err := manifest.NewUploadID(time.Now())
+	require.NoError(t, err)
+	planted := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, SourcePath: root.Resolved,
+		Bucket: e.bucket, Prefix: p.prefix, CreatedAt: time.Now().UTC(),
+		Encryption: &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: "alias/aws/s3"}}
+	body, err := planted.ToJSONCompressed()
+	require.NoError(t, err)
+	at := manifest.UploadKey(p.prefix, id, manifest.ManifestFileNameGZ)
+	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(at),
+		Body: strings.NewReader(string(body))}) // with its encryption left out
+	require.NoError(t, err)
+	touchFile(t, src, "a.txt", "cargoship-test 3001 r5 a, v2\n", time.Now().Add(-time.Hour))
+	before := e.keys(t, p.prefix)
+
+	run := lostCache(t, p)
+	run.enc = syncEncryption{kmsKeyID: "alias/aws/s3", kmsClient: noDirectDecrypt(e.kms)}
+	_, err = runOneSync(ctx, run)
+	stored := newKeys(before, e.keys(t, p.prefix))
+	require.Error(t, err, "a manifest stored outside KMS that records a KMS key clears nothing; the cycle stored:\n%s",
+		strings.Join(storedSSE(t, e, stored), "\n"))
+	t.Log(err)
+	assert.True(t, errors.Is(err, manifest.ErrManifestDowngrade), "not trusted: %v", err)
+	assert.Contains(t, err.Error(), "upload "+id+"'s plaintext manifest s3://"+e.bucket+"/"+at)
+	assert.Contains(t, err.Error(), "drop_encryption: true", "it names the way past")
+	assert.Empty(t, stored, "nothing is written")
+
+	run.dropEncryption = true
+	res, err := runOneSync(ctx, run)
+	require.NoError(t, err, "drop_encryption says it is meant")
+	assert.Contains(t, res.ParentWarning, "it doesn't trust what one there records")
+}

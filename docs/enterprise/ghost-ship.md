@@ -1491,6 +1491,18 @@ s3_config:
     count, and names each layout of the prefix S3 refused it the listing of. A writer
     whose role may list none of its prefix can't see how its versions are stored, and
     isn't refused.
+  - A plaintext manifest is judged by what it records only when it is stored as CargoShip
+    stores one, as a restore judges it. One that records a KMS key but is stored outside
+    KMS, or records an encrypted manifest when none is stored, refuses the cycle, whichever
+    watch path it names. So does a check that fails, such as a HEAD that times out. The
+    next cycle checks again, and `drop_encryption: true` is the way past either.
+
+  Nothing authenticates a plaintext manifest, though. One stored under `alias/aws/s3` that
+  records that key, or one that records no key, is what a `drop_encryption` version looks
+  like. Anyone who may write under the writer's prefix can store one, and so can anyone
+  holding the writer's own credentials. So the check doesn't stop someone with those
+  credentials who also gets an older signed config served again. A manifest they plant for
+  the watch path, stored after its encrypted versions, clears the weaker config.
 
   `ghostship validate-config` warns of `kms_key_id: alias/aws/s3` on its own, and fails on
   it with `encrypt_manifest: true`, which can't seal a manifest under that key.

@@ -187,7 +187,10 @@ delete any you find.
   does ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). Since v0.57.0 a write-only
   writer that has lost its manifest cache, and so starts a new dataset, refuses the same way when its own
   prefix shows an encrypted manifest stored after every version of the watch path it can read, or
-  that watch path's newest version records stronger encryption than its config's
+  that watch path's newest version records stronger encryption than its config's. It also refuses
+  when a plaintext manifest there isn't stored the way CargoShip stores one. Nothing authenticates a
+  plaintext manifest that is stored that way, so the check can't tell one planted with the writer's
+  credentials from a genuine one
   ([#3001](https://github.com/scttfrdmn/cargoship/issues/3001)). Put the setting back, or, to drop it on
   purpose, set `drop_encryption: true` on the watch path and re-sign the config
   (`--drop-encryption` in flag mode): the next cycle starts a new dataset. See

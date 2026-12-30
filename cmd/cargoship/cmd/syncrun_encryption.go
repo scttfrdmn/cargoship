@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
@@ -38,17 +40,19 @@ func datasetOf(m *manifest.Manifest) string {
 }
 
 // prefixObjects is what a fleet writer's role may do with its own prefix
-// besides write to it: list it, and HEAD its manifest objects, which a HEAD
-// does without a KMS key (fleet.WriterIAMPolicy), and what a role that may
-// read the bucket's default encryption reads it with (bucketDefaultKey). A
-// minted role may not read that.
+// besides write to it: list it, and HEAD and GET its manifest objects, which
+// a HEAD does without a KMS key (fleet.WriterIAMPolicy), and what a role that
+// may read the bucket's default encryption reads it with (bucketDefaultKey).
+// A minted role may not read that.
 type prefixObjects interface {
 	storedKeyAPI
+	manifest.S3ObjectReader
 }
 
 // plaintextReader reads upload uploadID's plaintext manifest under a
-// writer's prefix, as a write-only role may since v0.51.0 (#1561).
-type plaintextReader func(ctx context.Context, uploadID string) (*manifest.Manifest, error)
+// writer's prefix, as a write-only role may since v0.51.0 (#1561), and
+// returns it with the key of the object it read.
+type plaintextReader func(ctx context.Context, uploadID string) (m *manifest.Manifest, key string, err error)
 
 // prefixUpload is an upload whose final manifest is listed under a writer's
 // prefix.
@@ -155,8 +159,21 @@ func (j prefixJudgment) location(u prefixUpload) string {
 //   - a plaintext manifest is read: one of the watch path is own, which a
 //     weaker setting than an encrypted manifest's, aws/s3 or none, always
 //     stores; one of another watch path is passed over; one S3 or KMS
-//     refuses the writer is counted in unread, for a config with no customer
-//     managed key, which a manifest under such a key could be stronger than.
+//     refuses the writer, or that is under a KMS key whose state refuses its
+//     use (isKeyStateRefusal), is counted in unread, for a config with no
+//     customer managed key, which a manifest under such a key could be
+//     stronger than.
+//
+// #3001 review, round 4, item 3: nothing authenticates a plaintext manifest,
+// so one is judged by what it records only when it is stored as CargoShip
+// stores one, as the version a cycle builds on is (checkCachedParent,
+// manifest.CheckWrittenManifest): a manifest that records an encrypted one,
+// when none is stored, or that records a KMS key and is stored outside KMS,
+// is refused with manifest.ErrManifestDowngrade, whichever watch path it
+// names. One stored as CargoShip stores one can't be told from one it
+// stored: under the AWS managed key, which anyone who may write to the
+// bucket may use, recording that key or none, as a drop_encryption version
+// is stored.
 //
 // A layout S3 refuses the listing of is counted in unlisted, and the others
 // are judged. When it refuses every one, the writer can see nothing of how
@@ -184,11 +201,11 @@ func judgePrefix(ctx context.Context, c prefixObjects, read plaintextReader, p s
 			}
 			return j, nil
 		}
-		m, err := read(ctx, u.id)
+		m, at, err := read(ctx, u.id)
 		switch {
 		case manifest.IsNotFound(err):
 			continue // deleted since the listing
-		case isAccessDenied(err):
+		case isAccessDenied(err) || isKeyStateRefusal(err):
 			if !customer {
 				j.unread++
 			}
@@ -196,12 +213,35 @@ func judgePrefix(ctx context.Context, c prefixObjects, read plaintextReader, p s
 		case err != nil:
 			return j, fmt.Errorf("read the manifest of upload %s, %s: %w", u.id, j.location(u), err)
 		}
+		if at != "" {
+			u.key = at // the object read, which a HEAD judges
+		}
+		if err := manifest.CheckWrittenManifest(ctx, c, p.bucket, m, []string{u.key}); err != nil {
+			return j, err
+		}
 		if manifest.LatestForRoot([]*manifest.Manifest{m}, root).Latest != nil {
 			j.own, j.ownAt = m, u
 			return j, nil
 		}
 	}
 	return j, nil
+}
+
+// isKeyStateRefusal reports whether err is S3's refusal of a GET of an
+// object under a KMS key whose state refuses its use: disabled, pending
+// deletion or import, or deleted. S3 gives KMS's code, with "KMS." before
+// it. Only a customer managed key is in such a state: AWS keeps its managed
+// keys enabled (#3001 review, round 4, item 2).
+func isKeyStateRefusal(err error) bool {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch strings.TrimPrefix(apiErr.ErrorCode(), "KMS.") {
+	case "DisabledException", "KMSInvalidStateException", "NotFoundException":
+		return true
+	}
+	return false
 }
 
 // refuseNewDatasetDowngrade is refuseFleetEncryptionDowngrade for a cycle
@@ -223,18 +263,20 @@ func judgePrefix(ctx context.Context, c prefixObjects, read plaintextReader, p s
 // stored after every encrypted manifest, is judged as refuseWeakerEncryption
 // judges the version a cycle builds on, by the encryption its manifest
 // records: one stored under the config's setting, as a drop_encryption cycle
-// stores one, isn't refused, so a deliberate move stays made. drop_encryption
-// is the way past a refusal, as there. It returns the heartbeat warning of a
-// cycle that goes past one with drop_encryption, or that couldn't look at
-// everything stored there (uncheckedWarning).
+// stores one, isn't refused, so a deliberate move stays made. A manifest
+// stored as CargoShip doesn't store one isn't judged by what it records, and
+// refuses the cycle (judgePrefix), as does a check that fails. drop_encryption
+// is the way past a refusal, as there, and each refusal names it. It returns
+// the heartbeat warning of a cycle that goes past one with drop_encryption,
+// or that couldn't look at everything stored there (uncheckedWarning).
 func refuseNewDatasetDowngrade(ctx context.Context, p syncRunParams, prev previousManifestResolution) (string, error) {
 	if p.s3Client == nil {
 		return "", nil
 	}
-	read := func(ctx context.Context, uploadID string) (*manifest.Manifest, error) {
-		m, _, err := manifest.DownloadPlaintextWithOptions(ctx, p.s3Client, p.bucket, p.prefix, uploadID,
+	read := func(ctx context.Context, uploadID string) (*manifest.Manifest, string, error) {
+		m, src, err := manifest.DownloadPlaintextWithOptions(ctx, p.s3Client, p.bucket, p.prefix, uploadID,
 			manifest.DownloadOptions{})
-		return m, err
+		return m, src.Key, err
 	}
 	return refuseNewDatasetDowngradeOn(ctx, p.s3Client, read, p, prev)
 }
@@ -251,14 +293,25 @@ func refuseNewDatasetDowngradeOn(ctx context.Context, c prefixObjects, read plai
 		return "", nil // a key of its own, which seals: another one is a rotation
 	}
 	j, err := judgePrefix(ctx, c, read, p, key)
+	untrusted := errors.Is(err, manifest.ErrManifestDowngrade)
 	switch {
+	case untrusted && p.dropEncryption:
+		return fmt.Sprintf("drop_encryption is set on this watch path, so this cycle started a new dataset without "+
+			"judging the versions stored under its prefix, s3://%s/%s, and it doesn't trust what one there records "+
+			"(#3001): %v. %s", p.bucket, p.prefix, err, untrustedWay), nil
 	case err != nil && p.dropEncryption:
 		return "", nil
+	case untrusted:
+		return "", fmt.Errorf("refusing to start a new dataset of the watch path under s3://%s/%s: this writer can't "+
+			"read every manifest there, and %s, so it judges the versions stored under its prefix by the encryption "+
+			"their manifests record before it stores one with weaker encryption than theirs, and it doesn't trust what "+
+			"one there records (#3001): %w. %s %s %s", p.bucket, p.prefix, prev.newDataset, err, untrustedWay,
+			lostBaseline, dropUnchecked)
 	case err != nil:
 		return "", fmt.Errorf("refusing to start a new dataset of the watch path under s3://%s/%s: this writer can't "+
 			"read every manifest there, and %s, so it checks how the versions stored under its prefix are encrypted "+
 			"before it stores one with weaker encryption than theirs, and it couldn't (#3001): %w. The next cycle checks "+
-			"again", p.bucket, p.prefix, prev.newDataset, err)
+			"again. %s %s", p.bucket, p.prefix, prev.newDataset, err, lostBaseline, dropUnchecked)
 	case j.sealed != nil && p.dropEncryption:
 		return fmt.Sprintf("drop_encryption is set on this watch path, so this cycle started a new dataset with a "+
 			"full version, with weaker encryption than upload %s, stored under the prefix with an encrypted manifest. "+
@@ -284,6 +337,22 @@ func refuseNewDatasetDowngradeOn(ctx context.Context, c prefixObjects, read plai
 const lostBaseline = "An agent whose state directory was lost has no saved config baseline to check a pulled config " +
 	"against, so a config that weakens the encryption, such as an older signed one served again, is run as it is: " +
 	"if it wasn't meant to, publish the current one."
+
+// dropUnchecked is the way past a refusal of a cycle that starts a new
+// dataset whose check couldn't judge the versions stored under its prefix
+// (#3001 review, round 4, item 2), and what it costs.
+const dropUnchecked = "To start the new dataset without this check, set drop_encryption: true on this watch path and " +
+	"re-sign the config (--drop-encryption in flag mode): the cycle stores its version under the config's " +
+	"encryption, even beside a version stored with stronger, and the versions stored under the prefix stay as they are"
+
+// untrustedWay is what a refusal of a cycle over a manifest it doesn't trust
+// says to do before trusting it or storing anything again (#3001 review,
+// round 4, item 3).
+const untrustedWay = "Before you trust that manifest, or store its objects again, find out who stored it and how: " +
+	"in a bucket that keeps object versions, aws s3api list-object-versions on its upload's prefix shows whether it " +
+	"replaced or was stored beside another object, such as an encrypted manifest, and CloudTrail data events, where " +
+	"they are on, show who stored it. A manifest you don't know to be genuine may have been planted by someone who " +
+	"may write to the bucket."
 
 // sealedDowngradeError is refuseNewDatasetDowngrade's refusal of a cycle
 // whose config, with key its KMS key, weakens the encryption of j.sealed, an
