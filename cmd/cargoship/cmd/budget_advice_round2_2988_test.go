@@ -21,6 +21,39 @@ import (
 // every reservation with that id, a running upload's countable twin among
 // them; and a reservation whose id another's is too wasn't named at all.
 
+// ownDeleteWaysFor is a run's own warning of how to delete what upload id
+// stored under location ("" for none recorded), which no resume can
+// finish: the dry run, and the delete of what it lists, after, #3067,
+// where to find a location that isn't recorded.
+func ownDeleteWaysFor(location, id string) string {
+	lead, url := ownWhereFirst(location, id)
+	return "To delete what it stored: " + lead + "`cargoship delete " + url + " --dry-run` lists what S3 holds of it; " +
+		"delete that " + deleteRestFor(url, id)
+}
+
+// resumableOwnDeleteWaysFor is ownDeleteWaysFor of a run whose warning
+// names the resume that finishes it, which may have completed it, and
+// recorded it, by the time the delete is run: the dry run tells (#3067).
+func resumableOwnDeleteWaysFor(location, id string) string {
+	lead, url := ownWhereFirst(location, id)
+	return "To delete what it stored: " + lead + "`cargoship delete " + url + " --dry-run` lists what S3 holds of it, and " +
+		"deletes nothing. If it says `Will delete upload: " + id + "`, it read the upload's final manifest, so a resume " +
+		"completed it: don't delete it, as that resume's record counts it, or its own warning says how to record it. A " +
+		"dry run that fails can't tell: find out why first. Otherwise delete what it lists " + deleteRestFor(url, id)
+}
+
+// ownWhereFirst is, for a run's own warning of upload id, stored under
+// location, where to find a location the reservation doesn't record (""
+// for one it does), and the upload's URL.
+func ownWhereFirst(location, id string) (lead, url string) {
+	if location == "" {
+		lead = "this run's reservation records no location, so give the bucket and prefix of the destination this run " +
+			"was given in place of BUCKET and PREFIX in each command here. "
+		location = "s3://BUCKET/PREFIX"
+	}
+	return lead, location + "/uploads/" + id
+}
+
 // deleteRestFor is what the delete advice of upload id's reservation says
 // after its dry run, of url, the upload's: the delete, the refusal of one
 // that may still be storing, and the release once a dry run says nothing

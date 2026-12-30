@@ -36,9 +36,11 @@ func adviceBase() GateReservation {
 const sharedDeleteWays = "To delete what it stored, first check that it is your stopped run's: that run's own warning named the " +
 	"upload, or `cargoship budget status` shows that run's host and when it stopped. Then `cargoship delete " +
 	"s3://b/p/uploads/up-1 --dry-run` reads it as the delete would, and deletes nothing. If it says `Will delete upload: up-1`, " +
-	"it read the upload's final manifest, so the upload completed: don't delete it; ask whoever stored it, or record it " +
-	"(`cargoship budget reconcile p --location s3://b/p --adopt`, a dry run, and then with --apply), and then `cargoship budget " +
-	"release up-1` removes the reservation. Only `Will delete interrupted upload: up-1` or `Will delete upload with no " +
+	"it read the upload's final manifest, so the upload completed: don't delete it; ask whoever stored it, or record it: " +
+	"`cargoship budget reconcile p --location s3://b/p --adopt` is a dry run of its record, which writes nothing: check that " +
+	"it reports upload up-1 `adopted`, and nothing you don't expect, as --adopt opens an entry for every upload under the " +
+	"location that no open entry stands for; then `cargoship budget reconcile p --location s3://b/p --adopt --apply` records " +
+	"it, and then `cargoship budget release up-1` removes the reservation. Only `Will delete interrupted upload: up-1` or `Will delete upload with no " +
 	"manifest: up-1` is of one that didn't complete, and a dry run that fails can't tell (an encrypted manifest read without " +
 	"its key, a denied read, a network failure): stop, and find out why with the uploader's key or credentials. For one that " +
 	"didn't complete, delete what it lists (`cargoship delete s3://b/p/uploads/up-1`). If the dry run says `⛔ This delete " +
@@ -109,7 +111,10 @@ func TestLeftReservationText_AFailedCyclesWaysOn(t *testing.T) {
 				"HELD, and `cargoship resume list` on the writer names them), `cargoship resume up-1` there, with the agent "+
 				"stopped, finishes the cycle, records it and replaces the reservation. Once the agent retires the state, as it "+
 				"does when a later cycle of the watch path completes or more than a few have failed in a row, `cargoship fleet "+
-				"status --json` names the upload among the writer's `unfinished_uploads`: check that it is there, and then, with "+
+				"status --json` names the upload among the writer's `unfinished_uploads`: check that it is there. Its reservation "+
+				"records no location, so first find where the upload is stored: the destination its run was given, as that "+
+				"run's command or its log names it. Give its bucket and prefix in place of BUCKET and PREFIX in each command "+
+				"here. Then, with "+
 				"credentials that can delete, which the writer's can't, `cargoship delete s3://BUCKET/PREFIX/uploads/up-1 "+
 				"--dry-run` lists what S3 holds of it; delete that (`cargoship delete s3://BUCKET/PREFIX/uploads/up-1`). If the dry "+
 				"run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in the last few minutes, as a "+
@@ -216,10 +221,11 @@ func TestReserveWindowBudgets_ReservationsThatCantBeReadAreNoCorruptLedger(t *te
 				"records: those of uploads in flight, and of those whose runs stopped before a record counted what they stored. " +
 				"Once no budget-checked upload is running against the store, it can be deleted, and the next gate starts it " +
 				"afresh; but what each of those stopped runs stored is then counted by no record, until its upload is resumed, " +
-				"or, for one that completed, `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --adopt`, a dry " +
-				"run, and then with --apply, records it (it can't record one that didn't complete, which it reports " +
-				"`no_final_manifest`: `cargoship budget release --help` says how to tell which). So copy it aside first: it " +
-				"names those uploads)"}, // #2993
+				"or, for one that completed, `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --adopt` is a " +
+				"dry run of its record, which writes nothing: check that it reports the upload `adopted`, and nothing you don't " +
+				"expect, and then the same command with --apply records it (it can't record one that didn't complete, which it " +
+				"reports `no_final_manifest`: `cargoship budget release --help` says how to tell which). So copy it aside " +
+				"first: it names those uploads)"}, // #2993; #3067: what to check in the dry run, before its --apply
 			not: []string{"accrual ledger is corrupt", "budget store is unreadable"}},
 		"a newer format": {doc: `{"format": 2}`, says: []string{
 			"the cost budget can't be enforced: the budget gate's reservations can't be used, but the accrual ledger itself " +

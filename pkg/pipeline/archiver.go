@@ -197,7 +197,11 @@ func NewEncoderPool(size int, level compression.Level) (*EncoderPool, error) {
 // would silently weaken source-code compression, so only levels outside the
 // tier set — reachable via an explicit --compression-level override (#316) —
 // fall through to the library's banding. That is still lossy by nature: zstd
-// exposes just four discrete levels, so e.g. 12 and 22 behave identically.
+// exposes just four discrete levels here, so e.g. 12 and 22 behave
+// identically. Levels 18 and up stay at SpeedBestCompression (#3086):
+// klauspost/compress 1.21.0 bands them to its SpeedUltraCompression, 5-40
+// times slower and about 100 MB for each concurrent encoder, which would
+// change what a level a user chose costs.
 func convertToZstdLevel(level compression.Level) zstd.EncoderLevel {
 	switch level {
 	case 1: // LevelFastest - images, video, audio, archives
@@ -208,9 +212,11 @@ func convertToZstdLevel(level compression.Level) zstd.EncoderLevel {
 		return zstd.SpeedBetterCompression
 	case 9: // LevelBest - source code
 		return zstd.SpeedBestCompression
-	default:
-		return zstd.EncoderLevelFromZstd(int(level))
 	}
+	if l := zstd.EncoderLevelFromZstd(int(level)); l < zstd.SpeedBestCompression {
+		return l
+	}
+	return zstd.SpeedBestCompression // #3086: never ultra
 }
 
 // EffectiveZstdTier names the zstd tier a numeric compression level actually

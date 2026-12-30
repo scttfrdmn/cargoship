@@ -273,8 +273,14 @@ func TestGateReservation_SaysHowEachLeftOneEnds(t *testing.T) {
 		},
 		"a resumable run": {
 			edit: func(*GateReservation) {},
-			says: []string{"resuming it (`cargoship resume up-1` there) records it"},
-			not:  "--adopt --apply", // #2988: a dry run of it, for a completed upload's data, is a check before a delete
+			// #2988: a dry run of it, for a completed upload's data, is a check
+			// before a delete. #3067: its --apply comes after what to check in
+			// that dry run (AdoptText), and never on its own.
+			says: []string{"resuming it (`cargoship resume up-1` there) records it",
+				"is a dry run of its record, which writes nothing: check that it reports upload up-1 `adopted`, and nothing " +
+					"you don't expect, as --adopt opens an entry for every upload under the location that no open entry stands " +
+					"for; then `cargoship budget reconcile p --location s3://BUCKET/PREFIX --adopt --apply` records it"},
+			not: "--adopt`, a dry run, and then with --apply",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -287,8 +293,12 @@ func TestGateReservation_SaysHowEachLeftOneEnds(t *testing.T) {
 			assert.NotContains(t, text, tc.not)
 		})
 	}
-	assert.Equal(t, "cargoship budget reconcile PROJECT --adopt --apply", ReconcileCommand("", ""))
-	assert.Equal(t, "cargoship budget reconcile --location s3://b/p --adopt --apply -- -p", ReconcileCommand("-p", "s3://b/p"))
+	// #3067: ReconcileCommand is gone, as nothing but tests used it once
+	// #3013 gave every record its dry run first (AdoptText); the quoting
+	// it pinned is reconcileCommand's, which AdoptText's commands use.
+	assert.Equal(t, "cargoship budget reconcile PROJECT --adopt --apply", reconcileCommand("", "", " --adopt --apply"))
+	assert.Equal(t, "cargoship budget reconcile --location s3://b/p --adopt --apply -- -p",
+		reconcileCommand("-p", "s3://b/p", " --adopt --apply"))
 	assert.Equal(t, "cargoship delete s3://b/uploads/up-1", DeleteUploadCommand("s3://b/", "up-1"))
 }
 

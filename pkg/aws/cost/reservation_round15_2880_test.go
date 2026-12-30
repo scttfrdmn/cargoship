@@ -336,7 +336,7 @@ func TestStoppedReservationText_GivesTheWaysOnOfHowItsRunEnded(t *testing.T) {
 	}{
 		{"resumable", func(*GateReservation) {}, []string{"`cargoship resume up-1` there", ReleaseCommand("up-1")}, nil},
 		{"no upload", func(r *GateReservation) { r.UploadID = "" }, []string{"reservation r1, made by", ReleaseCommand("r1")}, []string{"resume"}},
-		{"completed", func(r *GateReservation) { r.Completed = at }, []string{ReconcileCommand("p", "s3://b/p")}, []string{"cargoship resume"}},
+		{"completed", func(r *GateReservation) { r.Completed = at }, []string{AdoptText("p", "s3://b/p", "up-1", ReleaseCommand("up-1"))}, []string{"cargoship resume"}},
 		{"series", func(r *GateReservation) { r.Series = true }, []string{"ghostship cycle's", "`cargoship resume up-1` there, with the agent stopped"},
 			[]string{"resuming the upload"}},
 		{"refused", func(r *GateReservation) { r.Refused, r.NoResume = true, true }, []string{DeleteUploadCommand("s3://b/p", "up-1")}, []string{"cargoship resume"}},
