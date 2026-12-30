@@ -317,7 +317,7 @@ func TestSaveMerged_GivesUpOnceItsTimeHasPassed(t *testing.T) {
 	d := diffLedger(fingerprintLedger(LedgerState{}), LedgerState{
 		ProjectBudgets: map[string]config.ProjectBudget{"p": {ProjectID: "p", MaxBudget: 10}},
 	})
-	err := saveMergedUntil(s, d, c.wait, c.now)
+	err := saveMergedWithin(context.Background(), s, d, c.wait, newMergeSaveDeadline(c.now, nil))
 	require.ErrorIs(t, err, ErrBudgetStoreConflict)
 	assert.Contains(t, err.Error(), "kept changing across 31 save attempts in 30s")
 	assert.Equal(t, 31, f.putCount[".cargoship/projects/p.json"])

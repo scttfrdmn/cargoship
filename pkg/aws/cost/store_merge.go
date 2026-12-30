@@ -1,11 +1,13 @@
 package cost
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"time"
 
@@ -36,6 +38,12 @@ const (
 	// one store do. Bounded by time, it gives up only when the store kept
 	// changing for that long, and then loudly.
 	mergeSaveBudget = 30 * time.Second
+
+	// mergeSaveBusyAfter is how long an operation's saves retry before it
+	// says, once, that the budget store is busy and it is still trying
+	// (#3096 review, round 1), so a wait of up to mergeSaveBudget isn't
+	// silent.
+	mergeSaveBusyAfter = 5 * time.Second
 
 	mergeSaveBaseWait = 10 * time.Millisecond
 	mergeSaveMaxWait  = 500 * time.Millisecond
@@ -389,21 +397,26 @@ func ledgerCut(group []int, persisted, want int) int {
 // up, loudly, once it has tried for mergeSaveBudget and made
 // minMergeSaveAttempts (#3096).
 func saveMerged(store BudgetStore, d ledgerDelta, wait func(attempt int)) error {
-	return saveMergedUntil(store, d, wait, nil)
+	return saveMergedWithin(context.Background(), store, d, wait, nil)
 }
 
-// saveMergedUntil is saveMerged with now the clock its bound reads
-// (mergeSaveDeadline); nil is time.Now.
-func saveMergedUntil(store BudgetStore, d ledgerDelta, wait func(attempt int), now func() time.Time) error {
-	if wait == nil {
-		wait = mergeSaveBackoff
+// saveMergedWithin is saveMerged under ctx, the store's
+// (Manager.storeContext), and within bound, the deadline of the operation it
+// saves for; nil is one of its own, on this host's clock. Once ctx has ended
+// it makes no further attempt, and its backoff (nil wait) is cut short: a
+// signal or a cancelled caller waited out the bound (#3096 review, round 1).
+func saveMergedWithin(ctx context.Context, store BudgetStore, d ledgerDelta, wait func(attempt int), bound *mergeSaveDeadline) error {
+	if bound == nil {
+		bound = newMergeSaveDeadline(nil, nil)
 	}
-	bound := newMergeSaveDeadline(now)
 	var lastErr error
 	attempt := 0
 	for ; bound.more(attempt); attempt++ {
 		if attempt > 0 {
-			wait(attempt)
+			if err := bound.backoff(ctx, attempt, wait); err != nil {
+				return fmt.Errorf("save budget store: %w, after %d save attempts in %s (the last: %w)", err, attempt,
+					bound.elapsed(), lastErr)
+			}
 		}
 		// Every attempt after the first is a re-read after another writer got
 		// in first.
@@ -431,32 +444,76 @@ func saveMergedUntil(store BudgetStore, d ledgerDelta, wait func(attempt int), n
 	return fmt.Errorf("budget store kept changing across %d save attempts in %s: %w", attempt, bound.elapsed(), lastErr)
 }
 
-// mergeSaveDeadline bounds a merge save's attempts (#3096): it makes
-// minMergeSaveAttempts at least, and another while less than
-// mergeSaveBudget has passed since it began, by now.
+// mergeSaveDeadline bounds the merge saves of one operation (#3096): a
+// record's saves of its ledger and its accrual entries, and its retry of
+// them, share one (the review's round 1), so a store that keeps changing
+// holds the operation for mergeSaveBudget, not for that much in each loop.
+// Each save makes minMergeSaveAttempts at least, and another while less
+// than mergeSaveBudget has passed since the operation began, by now. Once
+// mergeSaveBusyAfter has passed, its backoff says so, once, with busy. It is
+// one operation's, used by one goroutine at a time.
 type mergeSaveDeadline struct {
-	now   func() time.Time
-	start time.Time
+	now      func() time.Time
+	start    time.Time
+	busy     func(elapsed time.Duration)
+	saidBusy bool
 }
 
-// newMergeSaveDeadline is the bound of a merge save that begins now, by now;
-// nil is time.Now.
-func newMergeSaveDeadline(now func() time.Time) mergeSaveDeadline {
+// newMergeSaveDeadline is the deadline of an operation that begins now, by
+// now, nil being time.Now, that says with busy, nil for nothing, when the
+// store is busy.
+func newMergeSaveDeadline(now func() time.Time, busy func(elapsed time.Duration)) *mergeSaveDeadline {
 	if now == nil {
 		now = time.Now
 	}
-	return mergeSaveDeadline{now: now, start: now()}
+	return &mergeSaveDeadline{now: now, start: now(), busy: busy}
 }
 
-// more reports whether to make attempt, from 0: before it backs off for it,
-// so the last attempt isn't followed by a backoff.
-func (b mergeSaveDeadline) more(attempt int) bool {
-	return attempt < minMergeSaveAttempts || b.now().Sub(b.start) < mergeSaveBudget
+// more reports whether to make attempt, from 0, of a save: before it backs
+// off for it, so the last attempt isn't followed by a backoff.
+func (b *mergeSaveDeadline) more(attempt int) bool {
+	return attempt < minMergeSaveAttempts || !b.past()
 }
 
-// elapsed is how long the save has tried, to the millisecond.
-func (b mergeSaveDeadline) elapsed() time.Duration {
+// past reports whether mergeSaveBudget has passed since the operation began.
+func (b *mergeSaveDeadline) past() bool {
+	return b.now().Sub(b.start) >= mergeSaveBudget
+}
+
+// elapsed is how long the operation has tried, to the millisecond.
+func (b *mergeSaveDeadline) elapsed() time.Duration {
 	return b.now().Sub(b.start).Round(time.Millisecond)
+}
+
+// backoff waits before attempt with wait, or, when wait is nil, for
+// mergeSaveDelay's backoff, cut short when ctx ends (waitReservation). Once
+// mergeSaveBusyAfter has passed, it first says, once, that the store is busy.
+// It returns ctx's error once ctx has ended, and then no further attempt is
+// to be made.
+func (b *mergeSaveDeadline) backoff(ctx context.Context, attempt int, wait func(int)) error {
+	if b.busy != nil && !b.saidBusy && b.now().Sub(b.start) >= mergeSaveBusyAfter {
+		b.saidBusy = true
+		b.busy(b.elapsed())
+	}
+	if wait == nil {
+		waitReservation(ctx, attempt)
+	} else {
+		wait(attempt)
+	}
+	return ctx.Err()
+}
+
+// busyNotice is a mergeSaveDeadline's busy that says on logger, in one line
+// (stderr's, in the CLI), that the budget store is busy and the save is still
+// trying (#3096 review, round 1). A nil logger says nothing.
+func busyNotice(logger *slog.Logger) func(elapsed time.Duration) {
+	if logger == nil {
+		return nil
+	}
+	return func(elapsed time.Duration) {
+		logger.Warn("budget store is busy: other writers keep saving to it first; still trying to save, until "+
+			mergeSaveBudget.String()+" have passed", "elapsed", elapsed.String())
+	}
 }
 
 // rereader is a BudgetStore with a read of its own for saveMerged's re-read
@@ -479,14 +536,9 @@ func loadFor(store BudgetStore, reread bool) (LedgerState, Token, error) {
 	return store.Load()
 }
 
-// mergeSaveBackoff sleeps a jittered, exponentially growing interval so
-// contending writers spread out instead of colliding in lockstep.
-func mergeSaveBackoff(attempt int) {
-	time.Sleep(mergeSaveDelay(attempt))
-}
-
-// mergeSaveDelay is mergeSaveBackoff's interval for attempt: jittered, and
-// growing exponentially up to mergeSaveMaxWait.
+// mergeSaveDelay is a merge save's backoff before attempt: jittered, so
+// contending writers spread out instead of colliding in lockstep, and growing
+// exponentially up to mergeSaveMaxWait.
 func mergeSaveDelay(attempt int) time.Duration {
 	wait := mergeSaveBaseWait << attempt
 	if wait <= 0 || wait > mergeSaveMaxWait {

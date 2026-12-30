@@ -4631,7 +4631,7 @@ func (b *accrualBook) savePlannedLocked(ctx context.Context, plan func(AccrualLe
 			return planned, planned.Validate()
 		}
 		return planned.Settle(SettlementBoundary(r.now), r.now)
-	}, b.wait, b.saveNow)
+	}, b.wait, b.saveDeadline())
 	switch {
 	case errors.Is(err, errNothingPlanned):
 		return false, 0, nil

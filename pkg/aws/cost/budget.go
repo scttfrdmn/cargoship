@@ -1071,7 +1071,10 @@ func (m *Manager) UpdateGlobalBudget(u BudgetLimitsUpdate) (config.GlobalBudget,
 	}
 
 	m.config.GlobalBudget = &g
-	if err := m.saveState(); err != nil {
+	// #3096 review, round 1: the budget's save and its window's share one
+	// deadline.
+	bound := m.saveDeadline()
+	if _, err := m.saveLedgerWithin(bound); err != nil {
 		return config.GlobalBudget{}, fmt.Errorf("persist global budget: %w", err)
 	}
 
@@ -1090,7 +1093,7 @@ func (m *Manager) UpdateGlobalBudget(u BudgetLimitsUpdate) (config.GlobalBudget,
 	if spec == nil {
 		return g, nil
 	}
-	if err := book.setGlobalPeriod(spec.budgetPeriod()); err != nil {
+	if err := book.setGlobalPeriod(spec.budgetPeriod(), bound); err != nil {
 		return g, &GlobalWindowError{Budget: g, Window: *spec, Err: err}
 	}
 	m.logger.Info("Global budget window set", "period", spec.String())

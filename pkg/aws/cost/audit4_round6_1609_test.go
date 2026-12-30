@@ -180,7 +180,8 @@ func TestSaveMerged_ReadsOnceThroughTheManagersWrapper(t *testing.T) {
 	d := ledgerDelta{addedRecords: []CostRecord{r}, baseRecords: map[string]int{recordKey(r): 0}}
 	var saved LedgerState
 	c := newTestSaveClock(mergeSaveBudget) // past the bound at the first backoff: the fewest attempts (#3096)
-	require.ErrorIs(t, saveMergedUntil(savingStore{BudgetStore: s, saved: &saved}, d, c.wait, c.now),
+	require.ErrorIs(t, saveMergedWithin(context.Background(), savingStore{BudgetStore: s, saved: &saved}, d, c.wait,
+		newMergeSaveDeadline(c.now, nil)),
 		ErrBudgetStoreConflict)
 	assert.Zero(t, innerWaits, "no Load retries inside an attempt")
 }

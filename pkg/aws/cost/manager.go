@@ -46,8 +46,8 @@ type Manager struct {
 	baseline ledgerFingerprint
 	// saveWait backs off between merge-save attempts; nil = jittered backoff.
 	saveWait func(attempt int)
-	// saveClock is the clock that bounds how long a merge save keeps
-	// trying (mergeSaveBudget); nil is time.Now.
+	// saveClock is the clock that bounds how long an operation's merge
+	// saves keep trying (mergeSaveBudget, saveDeadline); nil is time.Now.
 	saveClock func() time.Time
 	// ledgerCap bounds the persisted ledger; 0 = maxLedgerRecords.
 	ledgerCap int
@@ -423,9 +423,22 @@ func (m *Manager) saveState() error {
 	return err
 }
 
+// saveDeadline is the deadline of one of m's operations that saves
+// (mergeSaveDeadline), on saveClock, saying on m's logger when the store is
+// busy (#3096 review, round 1).
+func (m *Manager) saveDeadline() *mergeSaveDeadline {
+	return newMergeSaveDeadline(m.saveClock, busyNotice(m.logger))
+}
+
 // saveLedger is saveState, returning the store's ledger as the save wrote
 // it, or nil when there was nothing to write.
 func (m *Manager) saveLedger() (*LedgerState, error) {
+	return m.saveLedgerWithin(m.saveDeadline())
+}
+
+// saveLedgerWithin is saveLedger within bound, the deadline of the operation
+// it saves for, under the store's context (#3096 review, round 1).
+func (m *Manager) saveLedgerWithin(bound *mergeSaveDeadline) (*LedgerState, error) {
 	if m.store == nil {
 		m.store = localStore{}
 	}
@@ -438,7 +451,8 @@ func (m *Manager) saveLedger() (*LedgerState, error) {
 	}
 	d.maxRecords = m.ledgerCap
 	var saved LedgerState
-	if err := saveMergedUntil(savingStore{BudgetStore: m.store, saved: &saved}, d, m.saveWait, m.saveClock); err != nil {
+	if err := saveMergedWithin(m.storeContext(), savingStore{BudgetStore: m.store, saved: &saved}, d, m.saveWait,
+		bound); err != nil {
 		return nil, err
 	}
 	m.adopt(m.withFileBudgets(saved))
@@ -458,14 +472,20 @@ func (m *Manager) saveLedger() (*LedgerState, error) {
 // (CheckWindowBudgets). ctx is the command's: the save's adoption asks the
 // Price List under it.
 func (m *Manager) saveRecorded(ctx context.Context) error {
+	return m.saveRecordedWithin(ctx, m.saveDeadline())
+}
+
+// saveRecordedWithin is saveRecorded within bound, the deadline of the
+// operation it saves for, which both saves share (#3096 review, round 1).
+func (m *Manager) saveRecordedWithin(ctx context.Context, bound *mergeSaveDeadline) error {
 	book := m.accrualBook()
 	first, readErr := book.read()
-	saved, err := m.saveLedger()
+	saved, err := m.saveLedgerWithin(bound)
 	if err != nil {
 		return err
 	}
 	book.wait, book.saveNow = m.saveWait, m.saveClock
-	_ = book.save(ctx, first, readErr, saved) // warned of
+	_ = book.save(ctx, first, readErr, saved, bound) // warned of
 	return nil
 }
 
@@ -862,6 +882,14 @@ func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName str
 // `budget reconcile --adopt` records it. A record that failed added
 // nothing, so it is made again; a save that failed left the records made,
 // so only the save is.
+//
+// #3096 review, round 1: the record's saves, its retry's among them, share
+// one deadline (mergeSaveDeadline), so a store that kept changing held it
+// mergeSaveBudget in all, not that long in each of four loops, with nothing
+// said. The retry is kept, as the saves' loops retry only another writer's
+// getting in first: a read or a write that failed otherwise, as a local
+// store whose lock stayed taken for storeLockWait does, is tried once more,
+// while the deadline hasn't passed and the store's context hasn't ended.
 func (m *Manager) RecordCompletedUploadPriced(ctx, price context.Context, fileName string, usage []ClassUsage, region, jobID,
 	projectID string, tags map[string]string) error {
 	priced, err := m.reporter.recordArchivalCosts(price, fileName, usage, region, jobID, projectID, tags)
@@ -872,10 +900,11 @@ func (m *Manager) RecordCompletedUploadPriced(ctx, price context.Context, fileNa
 		}
 	}
 	m.recordAccrual(priced)
-	saveErr := m.saveRecorded(price)
-	if saveErr != nil {
+	bound := m.saveDeadline()
+	saveErr := m.saveRecordedWithin(price, bound)
+	if saveErr != nil && !bound.past() && m.storeContext().Err() == nil {
 		m.logger.Warn("budget store: an upload's cost record wasn't saved; saving it once more", "job_id", jobID, "error", saveErr)
-		saveErr = m.saveRecorded(price)
+		saveErr = m.saveRecordedWithin(price, bound)
 	}
 	if err := m.checkAndSendBudgetAlerts(ctx, projectID); err != nil {
 		m.logger.Error("Failed to check budget alerts", "error", err)

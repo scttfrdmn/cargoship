@@ -100,7 +100,7 @@ func TestSaveMerged_ARereadDoesNotNestTheLoadRetries(t *testing.T) {
 	r := CostRecord{Operation: "upload", Cost: 1, Timestamp: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
 	d := ledgerDelta{addedRecords: []CostRecord{r}, baseRecords: map[string]int{recordKey(r): 0}}
 	c := newTestSaveClock(mergeSaveBudget) // past the bound at the first backoff: the fewest attempts (#3096)
-	err := saveMergedUntil(s, d, c.wait, c.now)
+	err := saveMergedWithin(context.Background(), s, d, c.wait, newMergeSaveDeadline(c.now, nil))
 	require.ErrorIs(t, err, ErrBudgetStoreConflict, "every write of global.json loses")
 
 	assert.Zero(t, innerWaits, "no Load retries inside an attempt")
