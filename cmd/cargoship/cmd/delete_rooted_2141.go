@@ -850,8 +850,22 @@ func rootedManifestThereError(bucket, prefix, uploadID, root, key string, read e
 	// before v0.44.0 stored, which RootedStoredBy names exactly.
 	return fmt.Errorf("refusing to delete upload %s: its manifest is at s3://%s/%s, where %s, and %s. So the upload "+
 		"is there, and a version built on it may be there too; nothing was deleted. Run delete with a role that may "+
-		"read there: s3:GetObject on %s", uploadID, bucket, key,
-		manifest.RootedStoredBy(bucket, rootedBaseOf(prefix, root)), why, rootedReadGrants(bucket, prefix, root))
+		"read there: s3:GetObject on %s. %s", uploadID, bucket, key,
+		manifest.RootedStoredBy(bucket, rootedBaseOf(prefix, root)), why, rootedReadGrants(bucket, prefix, root),
+		rootedDryRunFirst(uploadID))
+}
+
+// rootedDryRunFirst ends each refusal whose way on is a role that may read
+// under a rooted root of upload uploadID (#2994). With that read, delete
+// reads a final manifest of the upload there, when one is there, and plans
+// the delete of the completed upload, which nothing then refuses: run again
+// with --yes, it deletes that upload. So it says to run it as a dry run
+// first, and which line of the plan says the upload is complete.
+func rootedDryRunFirst(uploadID string) string {
+	return fmt.Sprintf("Run it as a dry run first (--dry-run). If it says `Will delete upload: %s`, it read the "+
+		"upload's final manifest there: the upload is complete, and a version built on it may be there too, so don't "+
+		"delete it unless you mean to remove that completed upload. Only `Will delete interrupted upload:` or `Will "+
+		"delete upload with no manifest:` is of one that didn't complete", uploadID)
 }
 
 // unseenRootedManifest is a rooted root of upload uploadID, which has no
@@ -925,7 +939,8 @@ func (u *unseenRootedManifest) judge(w io.Writer, bucket, prefix, uploadID, why 
 	case why != "":
 		return fmt.Errorf("%s. It may be there, as %s; if it is, the upload is complete, and a version built on it may "+
 			"be there too. Nothing was deleted. Run delete with a role that may read there: s3:GetObject on %s, and "+
-			"s3:ListBucket on the prefix %s", head, why, rootedReadGrants(bucket, prefix, u.root), u.root)
+			"s3:ListBucket on the prefix %s. %s", head, why, rootedReadGrants(bucket, prefix, u.root), u.root,
+			rootedDryRunFirst(uploadID))
 	case !isAccessDenied(u.err):
 		return fmt.Errorf("%s. Nothing was deleted. Fix the listing (permissions, throttling), and run delete again", head)
 	}
