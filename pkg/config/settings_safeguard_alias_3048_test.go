@@ -112,3 +112,61 @@ func TestReadFileSettings_ASharedAnchorIsNotRefused_3048(t *testing.T) {
 		})
 	}
 }
+
+// TestReadFileSettings_AMergedInKeyIsAnothersOnlyThroughTheSameAnchor_3048
+// pins #3048's third review round. A key a merge or an alias brings into
+// security or cost_control is another section's, and warned of as ignored
+// there, only when that section has the same key through the same anchor and
+// knows it, read or documented. Round 2 went by the key's name, so a
+// security: *sec holding storage's keys, which no storage section has, was
+// only warned of, while the same keys written in place are refused; and an
+// aws key the CLI doesn't read (max_retries), shared by aws and security, was
+// refused.
+func TestReadFileSettings_AMergedInKeyIsAnothersOnlyThroughTheSameAnchor_3048(t *testing.T) {
+	for _, tc := range []struct{ name, text, want string }{
+		{"storage's keys, aliased into security alone", "sec: &sec\n  sse_encryption: true\n  kms_key_id: alias/x\nsecurity: *sec\n",
+			"security.kms_key_id (line 3, through the alias at line 4) is not a key CargoShip reads"},
+		{"cost_control's key, merged into security alone", "common: &c\n  budget_store_location: /b.json\nsecurity:\n  <<: *c\n",
+			"security.budget_store_location (line 2, through the alias at line 4) is not a key CargoShip reads"},
+		{"storage's key, from another anchor", "storage:\n  sse_encryption: true\ncommon: &c\n  sse_encryption: true\n" +
+			"security:\n  <<: *c\n", "security.sse_encryption (line 4, through the alias at line 6) is not a key CargoShip reads"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := ReadFileSettings(writeSettingsFile(t, tc.text))
+			if err == nil {
+				t.Fatalf("ReadFileSettings took a key no section shares (Unread %v):\n%s", s.Unread, tc.text)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ReadFileSettings = %v, want it to say %q", err, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, text          string
+		unread, costControl []string
+	}{
+		{"an aws key the CLI doesn't read", "common: &c\n  region: us-east-1\n  max_retries: 3\n  require_encryption: true\n" +
+			"aws:\n  <<: *c\nsecurity:\n  <<: *c\n",
+			[]string{"aws.max_retries", "aws.require_encryption", "common.max_retries", "security.max_retries",
+				"security.region"}, nil},
+		{"a policy key, into cost_control", "common: &c\n  allowed_regions: [us-east-1]\n  require_encryption: true\n" +
+			"security:\n  <<: *c\ncost_control:\n  <<: *c\n",
+			[]string{"common.allowed_regions", "security.allowed_regions"},
+			[]string{"cost_control.allowed_regions", "cost_control.require_encryption"}},
+		{"storage's own mapping, aliased", "storage: &s\n  sse_encryption: true\nsecurity: *s\n",
+			[]string{"security.sse_encryption"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := ReadFileSettings(writeSettingsFile(t, tc.text))
+			if err != nil {
+				t.Fatalf("ReadFileSettings = %v, want the shared keys warned of", err)
+			}
+			if !slices.Equal(s.Unread, tc.unread) {
+				t.Errorf("Unread = %v, want %v", s.Unread, tc.unread)
+			}
+			if !slices.Equal(s.CostControl, tc.costControl) {
+				t.Errorf("CostControl = %v, want %v", s.CostControl, tc.costControl)
+			}
+		})
+	}
+}

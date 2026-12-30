@@ -117,9 +117,10 @@ type FileSettings struct {
 	// not read from here.
 	CostControl []string
 	// MergedIn names, by section.child, the keys a "<<" merge or an alias of
-	// a section's mapping brings into a section that doesn't read them but
-	// another section does: region merged into security from an anchor aws
-	// merges too (#3048 review). Each says so, with its line, and is in
+	// a section's mapping brings into a section that doesn't know them, and
+	// that another section has with the same node, through the same anchor,
+	// and knows: region merged into security from an anchor aws merges too
+	// (#3048 review rounds 2 and 3). Each says so, with its line, and is in
 	// Unread or CostControl too. Such a key isn't refused as a misspelling.
 	MergedIn map[string]string
 
@@ -488,26 +489,32 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			used[n] = true
 		}
 	}
-	// #3048 review: a key of a section whose name a merge or an alias of the
-	// section's mapping brings in, and that another section reads, is
-	// another section's, as a shared anchor merged into both gives it: it is
-	// warned of as ignored here, not refused as a misspelling.
-	sections := fileSections()
+	// #3048 review rounds 2 and 3: a key a merge or an alias of a section's
+	// mapping brings into a section that doesn't know it is another
+	// section's, and warned of as ignored here, not refused as a misspelling,
+	// only when that section has the same key with the same node, through
+	// the same anchor, and knows it (sectionKeys). A shared anchor merged
+	// into aws and security gives each the other's keys that way. A key no
+	// such section has is refused, as written in place: security: *sec
+	// holding storage's keys, with no storage section that has them, sets
+	// nothing storage reads.
+	known := sectionKeys()
+	sections := slices.Sorted(maps.Keys(known))
 	for key := range leaves {
 		sc := sectionChild(key, sections)
-		if sc == "" || !lv.merged[sc] || isReadKey(key) || pricing.read[key] || s.MergedIn[sc] != "" {
+		if sc == "" || !lv.merged[sc] || s.MergedIn[sc] != "" {
 			continue
 		}
-		if readers := readersElsewhere(sc); len(readers) > 0 {
+		section, child, _ := strings.Cut(sc, ".")
+		if slices.Contains(known[section], child) {
+			continue
+		}
+		if owner := lv.sharedWith(sc, sections, known); owner != "" {
 			if s.MergedIn == nil {
 				s.MergedIn = map[string]string{}
 			}
-			verb := "reads"
-			if len(readers) > 1 {
-				verb = "read"
-			}
-			s.MergedIn[sc] = fmt.Sprintf("%s (%s) is merged in from an anchor, and only %s %s it: it is ignored here",
-				sc, lv.whereKey(sc), joinAnd(readers), verb)
+			s.MergedIn[sc] = fmt.Sprintf("%s (%s) is %s, merged in from the same anchor: it is ignored here",
+				sc, lv.whereKey(sc), owner)
 		}
 	}
 	var unknown []string // #3048: keys of cost_control and security that aren't theirs

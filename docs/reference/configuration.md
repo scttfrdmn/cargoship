@@ -130,12 +130,19 @@ misspelled `security.require_encrypton: &t true` is refused, as above, even
 when `storage.sse_encryption: *t` reads its value (before v0.57.0 it was
 neither refused nor named, so nothing enforced encryption), and under `aws`,
 `storage` or `magika` such a key is named on stderr. A mapping merged or
-aliased into more than one section brings each the other's keys: with
-`common: &c {region: us-east-1, require_encryption: true}`, `aws: {<<: *c}` and
-`security: {<<: *c}`, `security.region` and `aws.require_encryption` are each
-named on stderr as merged in from an anchor and ignored there, since another
-section reads them, and aren't refused. A key no section reads, merged in so,
-is refused under `cost_control` or `security` all the same.
+aliased into more than one section brings each the other's keys. A key that a
+`<<` merge or an alias brings into a section that doesn't know it is named on
+stderr as another section's key, merged in from the same anchor and ignored
+there, and isn't refused, only when another section has that key with the same
+value through the same anchor, and knows it: reads it, or documents it in its
+table below (for `cost_control`, the keys above). With
+`common: &c {region: us-east-1, max_retries: 3, require_encryption: true}`,
+`aws: {<<: *c}` and `security: {<<: *c}`, that is `security.region`,
+`security.max_retries` and `aws.require_encryption`. Under `cost_control` or
+`security`, any other key a merge or an alias brings in is refused, as if it
+were written there. That includes a misspelled key in such a shared anchor,
+`security: *sec` where `sec` holds `kms_key_id` and no `storage` section takes
+it from `sec`, and a `budget_store_location` merged into `security` alone.
 
 ## Schema
 

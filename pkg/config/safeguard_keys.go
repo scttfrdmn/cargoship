@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // safeguardSection is a section of the config file whose keys turn a
@@ -131,16 +133,42 @@ func joinAnd(items []string) string {
 	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 }
 
-// fileSections are the config file's sections: Config's, and cost_control.
-func fileSections() []string {
-	sections := []string{costControlSection}
-	typ := reflect.TypeFor[Config]()
-	for i := range typ.NumField() {
-		if name, _, _ := strings.Cut(typ.Field(i).Tag.Get("yaml"), ","); name != "" {
-			sections = append(sections, name)
+// sectionKeys are the keys each section of the config file knows, by
+// section: its Config struct's yaml keys, the keys the commands read there,
+// and for cost_control, which Config doesn't have, its read and unread keys
+// (safeguardSections), cargoship-cost's among them (#3048 review round 3).
+func sectionKeys() map[string][]string {
+	known := map[string][]string{}
+	add := func(section, child string) {
+		if !slices.Contains(known[section], child) {
+			known[section] = append(known[section], child)
 		}
 	}
-	return sections
+	typ := reflect.TypeFor[Config]()
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		section, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+		if section == "" || f.Type.Kind() != reflect.Struct {
+			continue
+		}
+		known[section] = []string{}
+		for j := range f.Type.NumField() {
+			if child, _, _ := strings.Cut(f.Type.Field(j).Tag.Get("yaml"), ","); child != "" && child != "-" {
+				add(section, child)
+			}
+		}
+	}
+	for _, sg := range safeguardSections {
+		for _, child := range append(slices.Clone(sg.read), sg.unread...) {
+			add(sg.name, child)
+		}
+	}
+	for _, k := range readKeys {
+		section, rest, _ := strings.Cut(k, ".")
+		child, _, _ := strings.Cut(rest, ".")
+		add(section, child)
+	}
+	return known
 }
 
 // sectionChild returns the key directly under one of sections that key is
@@ -155,18 +183,27 @@ func sectionChild(key string, sections []string) string {
 	return section + "." + child
 }
 
-// readersElsewhere returns the read keys, as section.child, of sections
-// other than sc's that have sc's child: aws.region for security.region.
-func readersElsewhere(sc string) []string {
+// node returns the value node of key, a leaf or a mapping, or nil.
+func (l leaves) node(key string) *yaml.Node {
+	if n, ok := l.nodes[key]; ok {
+		return n
+	}
+	return l.maps[key]
+}
+
+// sharedWith returns the key of another of sections, as section.child, that
+// has sc's child with the same node as sc, so through the same anchor, and
+// that knows it (known), or "" (#3048 review round 3).
+func (l leaves) sharedWith(sc string, sections []string, known map[string][]string) string {
+	n := l.node(sc)
+	if n == nil {
+		return ""
+	}
 	section, child, _ := strings.Cut(sc, ".")
-	var readers []string
-	for _, k := range readKeys {
-		s, rest, _ := strings.Cut(k, ".")
-		c, _, _ := strings.Cut(rest, ".")
-		if c == child && s != section && !slices.Contains(readers, s+"."+c) {
-			readers = append(readers, s+"."+c)
+	for _, other := range sections {
+		if other != section && l.node(other+"."+child) == n && slices.Contains(known[other], child) {
+			return other + "." + child
 		}
 	}
-	slices.Sort(readers)
-	return readers
+	return ""
 }
