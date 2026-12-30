@@ -13,6 +13,25 @@ Give an upload ID to remove that upload's state alone, whatever its age, as
 a refused resume says to. It removes a state file that can't be read too,
 which the other forms skip, and warns that it couldn't be read.
 
+A run that stopped after it stored data leaves a budget reservation, which
+says to resume its upload. Removing an unfinished upload's state first marks
+the reservation a run on this machine left for it as one no resume can
+finish, with where the state says the upload is stored, and says so: the
+refusals and budget status then say to check what it stored, delete it, and
+release the reservation. Only a reservation the run left is marked, and only
+one that names this machine's hostname, so machines that share a hostname, as
+containers can, are taken as one. If the budget store can't be reached to
+mark it, or this machine's hostname can't be had, no state is removed, and
+the command fails. A state it couldn't remove has its reservation's mark
+cleared again, so it says to resume the upload.
+
+The state of an upload whose reservation a run on this machine holds, or
+stopped renewing, as a run that crashed leaves it, is kept, as that
+reservation says to resume it: the clean says so, and naming the upload's ID
+fails. Once no run of it is running, resume it, or, to give it up, delete
+what it stored, release its reservation (cargoship budget release ID), and
+run the clean again.
+
 Examples:
   # Clean states older than 24 hours (default)
   cargoship resume clean
