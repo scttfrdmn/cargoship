@@ -564,15 +564,21 @@ upload is refused until one of them ends.
   [#3018](https://github.com/scttfrdmn/cargoship/issues/3018)). Every gate
   records the upload's location in its reservation before the run starts,
   so the warning, a refusal and `budget status` name the run's own URL,
-  even for a run that was killed. When the first dry run of that URL
-  already says `nothing else is stored under its uploads/ID/`, the run
-  left nothing there that stayed, as when Ctrl-C stopped it during its
-  first chunk. Only a write it sent whose answer was lost can still land.
-  So run the dry run again 15 minutes after the run stopped; the ways on
-  give the time. If it says the same again, `budget release` removes the
-  reservation. A run whose writes S3 never confirmed as a stored chunk or
-  file says it *may have* stored data, and so do the refusals and `budget
-  status` for its reservation.
+  even for a run that was killed. A run whose writes S3 never confirmed as
+  a stored chunk or file, as one Ctrl-C stopped during its first chunk,
+  says it *may have* stored data, and so do the refusals and `budget
+  status` for its reservation. Only for such a reservation, once its run
+  has left it, does a first dry run of that URL that already says
+  `nothing else is stored under its uploads/ID/` mean the run left
+  nothing there that stayed. Only a write it sent whose answer was lost
+  can still land. So run the dry run again 15 minutes after the run
+  stopped; the ways on give the time. If it says the same again, `budget
+  release` removes the reservation. For any other reservation, a first
+  dry run that finds nothing means don't release. A run S3 confirmed data
+  of stored it, so the dry run didn't look where it is. A run that stopped
+  renewing its reservation without leaving it may still be storing, which
+  no dry run can tell, so its reservation is counted until it is no
+  longer kept, which errs high, unless the run leaves it first.
 
   The way on depends on how the run ended:
 
@@ -693,9 +699,13 @@ upload is refused until one of them ends.
   once the upload has an id, and a resume's (`resume`, `upload --resume`,
   `create upload --resume`) names the upload it resumes. So a resume of an
   upload whose run left its reservation replaces that run's reservation
-  instead of counting it with its own. One a run still holds, as a run of
-  the same upload on another host does, is counted until it expires: that
-  run may be storing still. So a resume within 15 minutes of a run that
+  instead of counting it with its own. A run of the upload to another
+  location than the one that reservation records replaces nothing (since
+  v0.57.0): both are counted, which errs high, and each names its own
+  location, so the dry run its ways on give looks where its data is. One
+  a run still holds, as a run of the same upload on another host does, is
+  counted until it expires: that run may be storing still. So a resume
+  within 15 minutes of a run that
   died (`SIGKILL`, a crash) counts both until the dead run's expires,
   which errs high, and only until then: once it has, the resume's next
   renewal replaces it, within 5 minutes, and counts what it held. A

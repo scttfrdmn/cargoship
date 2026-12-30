@@ -46,7 +46,14 @@ func TestRanBudgetHold_ARunWhoseOnlyWritesWentUnansweredMayHaveStoredData(t *tes
 			assert.Equal(t, !c.may, strings.Contains(warn.String(), "upload upload-u stored data that no record counts"), warn.String())
 			assert.Contains(t, warn.String(), "`cargoship delete s3://b/p/uploads/upload-u --dry-run`")
 			assert.Contains(t, warn.String(), "`cargoship resume upload-u`")
-			assert.Contains(t, warn.String(), "If the first dry run already says that, its URL is the run's own")
+			// #3018 review, round 2: only for an unconfirmed one does a
+			// first dry run that finds nothing there lead to its release.
+			if c.may {
+				assert.Contains(t, warn.String(), "If the first dry run already says that, its URL is the run's own")
+			} else {
+				assert.Contains(t, warn.String(), "If the first dry run already says that, don't release: its run stored data")
+				assert.NotContains(t, warn.String(), "run the dry run again 15 minutes")
+			}
 			assert.NotContains(t, warn.String(), "s3://BUCKET/PREFIX")
 
 			held, err := gateManager(t, store).GateReservations("", true)

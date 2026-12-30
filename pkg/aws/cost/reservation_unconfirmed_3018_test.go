@@ -176,15 +176,16 @@ func TestDeleteWaysText_AFirstDryRunThatFindsNothingAtTheRecordedLocation(t *tes
 		want []string
 		not  []string
 	}{
+		// #3018 review, round 2: of a run that stored data, as far as the
+		// reservation says, or that stopped renewing it, it doesn't release
+		// (TestDeleteWaysText_ReleasesOnAFirstDryRunThatFindsNothingOnlyForAnUnconfirmedRunThatLeftIt).
 		{"with its location recorded", GateReservation{UploadID: "up", Location: "s3://b/p", Left: stopped},
-			[]string{"If the first dry run already says that, its URL is the run's own",
-				"run the dry run again 15 minutes after its run stopped, and if it says that again, `cargoship budget " +
-					"release up` removes the reservation"},
-			[]string{"that URL is wrong"}},
+			[]string{"If the first dry run already says that, don't release: its run stored data"},
+			[]string{"that URL is wrong", "run the dry run again 15 minutes"}},
 		{"stopped, its location recorded", GateReservation{UploadID: "up", Location: "s3://b/p", Stopped: true,
 			Expires: stopped},
-			[]string{"its URL is the run's own", "run the dry run again 15 minutes after that run is gone"},
-			[]string{"that URL is wrong"}},
+			[]string{"If the first dry run already says that, don't release: its run stopped renewing the reservation"},
+			[]string{"that URL is wrong", "run the dry run again 15 minutes", "after that run is gone"}},
 		{"with no location", GateReservation{UploadID: "up", Left: stopped},
 			[]string{"s3://BUCKET/PREFIX/uploads/up", "If the first dry run already says nothing is stored, that URL is wrong"},
 			[]string{"its URL is the run's own"}},

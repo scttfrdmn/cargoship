@@ -36,13 +36,14 @@ const releasedAfterAListingDryRun = releasedAfterADelete + "If the first dry run
 	"the dry run there"
 
 // releasedAtTheRecordedLocation is releasedAfterADelete, for adviceBase's
-// reservation, which records its location (#3018): a first dry run there
-// that already says nothing is stored is the run's own, and a second, 15
-// minutes after its run stopped, releases it.
-const releasedAtTheRecordedLocation = releasedAfterADelete + "If the first dry run already says that, its URL is the " +
-	"run's own, from the location the reservation records, so the run left nothing stored there, unless a write it sent " +
-	"whose answer was lost is still to land: run the dry run again 15 minutes after its run stopped, and if it says that " +
-	"again, `cargoship budget release up-1` removes the reservation"
+// reservation, which records its location (#3018), and whose run stored
+// data, as far as it says (#3018 review, round 2): a first dry run there
+// that already says nothing is stored didn't look where it is, so it
+// doesn't release it.
+const releasedAtTheRecordedLocation = releasedAfterADelete + "If the first dry run already says that, don't release: " +
+	"its run stored data, as far as the reservation says, so it is stored where that dry run didn't look, or it was " +
+	"deleted another way, which a dry run can't tell apart; find where it is stored (the run's own warning or its log " +
+	"names it), and run the dry run there"
 
 // TestDeleteWaysText_ReleasesOnlyAfterADryRunThatListedObjects: every way
 // to delete what a reservation's upload stored, its run's own, a shared

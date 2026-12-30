@@ -81,9 +81,10 @@ const (
 	// LateWriteWait is how long after its run stopped a write it sent may
 	// still land in S3, its answer lost (#3018): delete takes a multipart
 	// upload that received a part in the last 15 minutes as one a run may
-	// still be storing (#2568). A dry run at a reservation's recorded
-	// location that finds nothing stored once it has passed lets the
-	// reservation go (deleteRest).
+	// still be storing (#2568). A dry run at the recorded location of a
+	// reservation S3 confirmed none of the writes of (Unconfirmed), which
+	// its run left, that finds nothing stored once it has passed lets the
+	// reservation go (firstDryRunFindsNothing).
 	LateWriteWait = 15 * time.Minute
 
 	// reservationFormat is the newest format of the reservations document,
@@ -401,23 +402,10 @@ func deleteSteps(r GateReservation) string {
 // on the first dry run, and the release left the upload's data stored and
 // uncounted.
 //
-// #3018: but when r records its location, which its gate does from v0.57.0
-// on, the URL is the run's own, so a first dry run that says it means the
-// run left nothing stored there: a run stopped during its first chunk
-// stores nothing, and was told the URL was wrong, with no way out but a
-// resume, which uploads the whole source, or 7 days. Only a write the run
-// sent whose answer was lost can still land, so the release waits for a
-// dry run LateWriteWait after the run stopped (lateWritesLanded).
+// #3018: but a run stopped during its first chunk stores nothing, and was
+// told the URL was wrong, with no way out but a resume, which uploads the
+// whole source, or 7 days (firstDryRunFindsNothing).
 func deleteRest(r GateReservation) string {
-	nothing := "If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored " +
-		"elsewhere: don't release; find where it is stored (`cargoship budget status` shows its location when the " +
-		"reservation records one; otherwise the run's own warning or its log names it), and run the dry run there"
-	if r.Location != "" {
-		nothing = fmt.Sprintf("If the first dry run already says that, its URL is the run's own, from the location the "+
-			"reservation records, so the run left nothing stored there, unless a write it sent whose answer was lost is "+
-			"still to land: run the dry run again %s, and if it says that again, `%s` removes the reservation",
-			lateWritesLanded(r), ReleaseCommand(cmp.Or(r.UploadID, r.ID)))
-	}
 	return fmt.Sprintf("(`%s`). If the dry run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in "+
 		"the last few minutes, as a run still storing it may be, so wait, and run the dry run again; any other refusal says "+
 		"why. If it prints any line marked ⚠️ but its `Will delete` line, such as `⚠️ Not looked at:`, `⚠️ Not listed:` or "+
@@ -427,19 +415,53 @@ func deleteRest(r GateReservation) string {
 		"dry run of that URL listed objects of the upload, and then, after the delete, a second dry run of that same URL "+
 		"says `nothing else is stored under its uploads/%s/; check the upload ID and the prefix`: then `%s` removes the "+
 		"reservation. %s", DeleteUploadCommand(r.Location, r.UploadID), termsafe.Line(r.UploadID),
-		ReleaseCommand(cmp.Or(r.UploadID, r.ID)), nothing)
+		ReleaseCommand(cmp.Or(r.UploadID, r.ID)), firstDryRunFindsNothing(r))
 }
 
-// lateWritesLanded is when a write r's run sent, its answer lost, has
-// landed in S3 or never will: LateWriteWait after the run stopped, which a
-// refusal and `budget status` say just before, and a run's own warning says
-// as it stops; or after that run is gone, for one whose run stopped
-// renewing it (Stopped), which may still be storing.
-func lateWritesLanded(r GateReservation) string {
-	if r.Stopped {
-		return fmt.Sprintf("%d minutes after that run is gone", int(LateWriteWait.Minutes()))
+// firstDryRunFindsNothing is what deleteRest says of a first dry run that
+// already says nothing of r's upload is stored, with nothing listed to
+// delete. Of a URL to fill in, as one that records no location gives,
+// that it is wrong, or the upload is stored elsewhere: don't release.
+//
+// #3018: of the URL r's recorded location builds, which its gate records
+// from v0.57.0 on, the run's own, that the run left nothing stored there,
+// when S3 confirmed none of what it sent as stored (Unconfirmed), and it
+// left r: only a write it sent whose answer was lost can still land, so the
+// release waits for a dry run LateWriteWait after the run stopped, which a
+// refusal and `budget status` say just before, and a run's own warning
+// says as it stops.
+//
+// #3018 review, round 2: not of any other, which the release erred low
+// for. One not marked Unconfirmed holds for data its run stored, as far as
+// it says, so a dry run that finds nothing didn't look where it is, or it
+// was deleted another way, and a dry run can't tell those apart: don't
+// release. And a run that stopped renewing r
+// without leaving it (Stopped) may still be storing, which no dry run
+// tells, and nothing said when "that run is gone": don't release while it
+// is so; it is counted until it is no longer kept (CountedUntil), erring
+// high, unless its run leaves it first, when `budget status` gives a left
+// one's ways on.
+func firstDryRunFindsNothing(r GateReservation) string {
+	switch {
+	case r.Location == "":
+		return "If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored " +
+			"elsewhere: don't release; find where it is stored (`cargoship budget status` shows its location when the " +
+			"reservation records one; otherwise the run's own warning or its log names it), and run the dry run there"
+	case r.Stopped:
+		return fmt.Sprintf("If the first dry run already says that, don't release: its run stopped renewing the reservation "+
+			"without leaving it, so it may still be storing, which no dry run can tell. It is counted until %s, erring "+
+			"high, unless that run leaves it first, and `cargoship budget status` then says what to do",
+			r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC"))
+	case !r.Unconfirmed:
+		return "If the first dry run already says that, don't release: its run stored data, as far as the reservation " +
+			"says, so it is stored where that dry run didn't look, or it was deleted another way, which a dry run can't " +
+			"tell apart; find where it is stored (the run's own warning or its log names it), and run the dry run there"
 	}
-	return fmt.Sprintf("%d minutes after its run stopped", int(LateWriteWait.Minutes()))
+	return fmt.Sprintf("If the first dry run already says that, its URL is the run's own, from the location the "+
+		"reservation records, and S3 confirmed none of what its run sent as stored, so the run left nothing stored there, "+
+		"unless a write it sent whose answer was lost is still to land: run the dry run again %d minutes after its run "+
+		"stopped, and if it says that again, `%s` removes the reservation", int(LateWriteWait.Minutes()),
+		ReleaseCommand(cmp.Or(r.UploadID, r.ID)))
 }
 
 // CycleWaysText is the ways on of r, a reservation a failed ghostship
@@ -1389,9 +1411,12 @@ const (
 // holds, the resume's next renewal replaces it (renew). One of mine's
 // series that a run left isn't replaced (#2880 review, round 3): it holds
 // for a failed cycle's own upload, which stays in S3 (keepsCounted).
+// Nor is one of its upload's that records another location (elsewhere,
+// #3018 review, round 2).
 func (mine budgetReservation) replaces(r budgetReservation) replacement {
 	switch {
-	case mine.UploadID != "" && r.UploadID == mine.UploadID && (!r.Left.IsZero() || r.stopped || r.Holder == mine.Holder):
+	case mine.UploadID != "" && r.UploadID == mine.UploadID && !mine.elsewhere(r) &&
+		(!r.Left.IsZero() || r.stopped || r.Holder == mine.Holder):
 		return replacedSame
 	case r.Holder == mine.Holder && r.Left.IsZero() && r.Stored.IsZero():
 		return replacedHeld
@@ -1410,6 +1435,18 @@ func (mine budgetReservation) keepsCounted(r budgetReservation) bool {
 	return mine.Series != "" && r.Series == mine.Series && (!r.Left.IsZero() || r.stopped)
 }
 
+// elsewhere reports whether r and other each record where their upload is
+// stored, and not the same place (#3018 review, round 2). A run of an
+// upload's ID at another location, as one resumed to another destination
+// is, stores its data apart from what other's run stored: a reservation
+// that replaced other took on its own location, so every message named
+// where the new run stores the upload, not where other's data is, and a
+// dry run there that found nothing released it. Neither replaces the
+// other: each is counted, erring high, and names its own location.
+func (r budgetReservation) elsewhere(other budgetReservation) bool {
+	return r.Location != "" && other.Location != "" && r.Location != other.Location
+}
+
 // inheriting is r with what of other, a reservation of its upload that it
 // replaces, its run's: when its data began to be stored, and how its run
 // ended, completed with no record (Completed, Location), with no source
@@ -1422,7 +1459,12 @@ func (mine budgetReservation) keepsCounted(r budgetReservation) bool {
 //
 // #3018: and whether all it holds for is unconfirmed (Unconfirmed): r's
 // is other's when r holds nothing yet, and stays r's when other holds
-// nothing; when both hold data, only both unconfirmed is.
+// nothing; when both hold data, only both unconfirmed is. And its Location
+// is other's when other holds data and records one (#3018 review, round
+// 2): it names where that data is, and r's own may name only where its
+// run stores the upload. A gate's reservation replaces none that records
+// another location (elsewhere), so a renewal's copy of r itself is the
+// other this can differ from.
 func (r budgetReservation) inheriting(other budgetReservation) budgetReservation {
 	switch mine, theirs := !r.Stored.IsZero(), !other.storedFrom().IsZero(); {
 	case !theirs:
@@ -1434,7 +1476,11 @@ func (r budgetReservation) inheriting(other budgetReservation) budgetReservation
 	r.Stored = earliest(r.Stored, other.storedFrom())
 	r.Keep = latest(r.Keep, other.keptUntil())
 	r.Completed = earliest(r.Completed, other.Completed)
-	r.Location = cmp.Or(r.Location, other.Location)
+	if other.Location != "" && !other.storedFrom().IsZero() {
+		r.Location = other.Location
+	} else {
+		r.Location = cmp.Or(r.Location, other.Location)
+	}
 	r.NoResume = r.NoResume || other.NoResume
 	r.Refused = r.Refused || other.Refused
 	return r
@@ -2417,8 +2463,8 @@ func (g *holdGroup) renewLocked() error {
 					}
 					return true
 				}
-				if upload == "" || r.UploadID != upload || (r.Left.IsZero() && !r.stoppedAt(now)) {
-					return false
+				if upload == "" || r.UploadID != upload || res.elsewhere(r) || (r.Left.IsZero() && !r.stoppedAt(now)) {
+					return false // #3018 review, round 2: not one at another location
 				}
 				if t := r.storedFrom(); !t.IsZero() && h.state != holdSettled {
 					taken[h] = takeIn(taken[h], r)
