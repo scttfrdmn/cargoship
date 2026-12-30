@@ -1697,8 +1697,13 @@ cached. No cargoship command overwrites a store it can't parse.
 3. **If you can't repair it,** move the file aside to start over with no budgets,
    and set them again with `budget set`. The spend it recorded is then gone from
    every total. Move its accrual ledger (`budgets.accrual.json` beside it, since
-   v0.52.0) aside with it, or the ledger keeps that spend. See
-   [the accrual ledger](/guides/cost/budgets#the-accrual-ledger).
+   v0.52.0) aside with it, or the ledger keeps that spend. Move the budget
+   gate's reservations (`budgets.reservations.json` beside it, since v0.56.0)
+   aside too, or a reservation a stopped run left in them keeps counting
+   against the same project names for up to 7 days; keep that copy, since it
+   names the uploads whose stored data no record counts. See
+   [the accrual ledger](/guides/cost/budgets#the-accrual-ledger) and
+   [uploads in flight](/guides/cost/budgets#uploads-in-flight).
 4. **To keep working meanwhile,** pass `--ignore-budget`. That runs with no budget
    check at all, so nothing stops a run that would pass a limit, and the run isn't
    recorded in a store that can't be loaded. Use it for a run you'd approve anyway.

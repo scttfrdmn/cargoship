@@ -747,9 +747,11 @@ upload is refused until one of them ends.
   when it expires and the way on, and each one whose run stopped renewing
   it with data stored, with when it was last renewed, until when it is
   counted, and the way on. Its volume section's `Reserved:` line gives
-  their volume (since v0.57.0). `--json` gives them as `reservations`, a
-  stopped one marked `"stopped": true` with its `"keep"`, each with its
-  `"volume_gb"`.
+  their volume (since v0.57.0). `--json` gives them as `reservations`, each
+  with its `"volume_gb"`, a stopped one marked `"stopped": true`, and each
+  that holds data stored that no record counts, a left or stopped one among
+  them, with its `"keep"`: until when it is kept, and counted, for that data
+  once its run no longer renews it.
 - **`budget release` keeps a running upload's.** Given an upload's ID, it
   removes the reservations its runs left, but not one a run still holds,
   as a running resume's is, which counts what the upload stored. It says
@@ -884,16 +886,25 @@ Window: fixed, 2026-07-01 to 2027-06-30 inclusive (UTC): $310.20 accrued so far
   Daily Burn Rate:   $25.01/day
   Projected in 30d:  $2000.80
   Status:            ✅ OK
+  Reserved:          2 by the budget gate, counted until their records count them
+    upload 20261201-3f9a6c2e1b0d4f57: in flight on host-b since 2026-12-01 09:12 UTC, renewed until 2026-12-01 09:27 UTC
+    ⚠️  upload 20261129-0761351203073b89: stopped on host-a at 2026-11-29 14:02 UTC with data no record counts; held until 2026-12-06 14:02 UTC. Resuming it records it (`cargoship resume 20261129-0761351203073b89`). To delete what it stored, first check that it is your stopped run's: …
 
 === Volume Quota ===
   Maximum Volume:    2000.00 GB
   Current Volume:    480.00 GB
+  Reserved:          31.20 GB, by 2 of the budget gate's reservations, counted beside the volume recorded until their records count them
   Remaining:         1520.00 GB
   Usage:             24.0%
   Daily Rate:        9.60 GB/day
   Projected in 30d:  768.00 GB
   Status:            ✅ OK
 ```
+
+The `Reserved:` lines appear only while the budget gate holds reservations the
+budget counts: here one upload in flight on `host-b`, and one that a stopped run
+on `host-a` left, with its way on ([uploads in flight](#uploads-in-flight)). The volume
+quota's line is new in v0.57.0.
 
 The Window line gives an accrual under $0.01 to four decimals, and one under
 $0.0001 as `< $0.0001` (it read `$0.0000`, as if nothing had accrued, before
@@ -1071,7 +1082,10 @@ error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail wit
 an error that names the file, and no cargoship command overwrites it. Repair the
 JSON, or move the file aside to start over with no budgets. Move its
 [accrual ledger](#the-accrual-ledger) (`budgets.accrual.json` beside it) aside
-with it, or the ledger keeps the spend the old file recorded.
+with it, or the ledger keeps the spend the old file recorded, and the gate's
+reservations (`budgets.reservations.json`), or a reservation a stopped run left
+keeps counting against the same project names for up to 7 days
+([uploads in flight](#uploads-in-flight)).
 
 An S3 store keeps each budgeted project in an object of its own,
 `projects/<project-id>.json`. An object whose budget names another project
