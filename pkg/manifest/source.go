@@ -263,6 +263,18 @@ type DownloadOptions struct {
 	// hand, would be built on, and is refused. A version read there is then held rooted, and the build
 	// commands build none on it (#2141). No lister looks there.
 	RootedLocation bool
+	// PastRefusals reads past S3's refusal of one of the manifest's keys to
+	// the next, as it reads past a key that doesn't exist: S3 refuses a role
+	// without s3:ListBucket the read of a key that doesn't exist, so such a
+	// refusal tells nothing of whether a manifest is there (#3053, the #3089
+	// review, round 4). A read that finds no manifest anywhere, and was
+	// refused somewhere, returns the first refusal, not the not-found. A
+	// plaintext manifest read past the refusal of an encrypted name is
+	// refused, as one read past its not-found is, when it records manifest
+	// encryption (ErrManifestDowngrade). It is for a caller that reads a
+	// version for what it records, and has a version of its own to check it
+	// against.
+	PastRefusals bool
 }
 
 // RelocateUploadID makes m, a manifest that records another upload ID, describe

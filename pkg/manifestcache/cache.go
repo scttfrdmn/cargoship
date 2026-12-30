@@ -254,6 +254,7 @@ type saveOptions struct {
 	kms          bool
 	keepCachedAt bool
 	effectiveAt  time.Time
+	effectiveAll bool
 }
 
 // WithStamp records stamp, the manifest object of the version Save saves as
@@ -273,11 +274,15 @@ func WithListed(listed time.Time) SaveOption {
 // versions it listed: in place of the time Save extends from the entry
 // before, which records none when it was written before v0.57.0, or for
 // another version (the #3089 review, round 1). The version's own time
-// counts too, and so does the time the entry before records, when it is
-// of the version the one saved is built on, or of that version itself
-// (round 3). Zero gives Save's.
-func WithEffectiveAt(at time.Time) SaveOption {
-	return func(o *saveOptions) { o.effectiveAt = at }
+// counts too. complete says that the caller listed the versions and read
+// each one it listed: a read by date counts over those, so at is the time
+// it counts, which may be earlier than the one the entry before records,
+// as for a stamped version deleted since (round 4). Otherwise at is a lower
+// bound, and the time the entry before records counts too, when it is of
+// the version the one saved is built on, or of that version itself (round
+// 3): the caller says that it is a lower bound. Zero gives Save's.
+func WithEffectiveAt(at time.Time, complete bool) SaveOption {
+	return func(o *saveOptions) { o.effectiveAt, o.effectiveAll = at, complete }
 }
 
 // WithEmptied records ids as the entry's Emptied (#1861). Save keeps none of
@@ -413,7 +418,7 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 		Listed:           o.listed.UTC(),
 		KMS:              o.kms,
 		Pruned:           prunedOf(before, beforeErr, m),
-		EffectiveAt:      effectiveOf(before, beforeErr, m, o.effectiveAt), // #3053
+		EffectiveAt:      effectiveOf(before, beforeErr, m, o.effectiveAt, o.effectiveAll), // #3053
 	}
 	if beforeErr == nil {
 		e.Compacted = CompactedOf(chain, "", before.Compacted) // #2078
@@ -442,15 +447,16 @@ func prunedOf(before Entry, err error, m *manifest.Manifest) []string {
 // effectiveOf is the EffectiveAt of the entry Save writes for m, given
 // before, the entry it replaces, the error reading it, and given, the time
 // the caller counted (WithEffectiveAt) (#3053): when the caller gives it,
-// the latest of given, m's own time and, for a version built on before's
-// or before's saved again, before's, which records a time the caller's
-// listing may miss, as that of a stamped version held rooted, which isn't
-// listed (the #3089 review, round 3); otherwise, for a full version, the
-// time it records, with the not_before that records the time of the
-// version it replaced; for a version built on before's, or before's saved
-// again, the later of its own and before's, when before records it; zero
-// otherwise.
-func effectiveOf(before Entry, err error, m *manifest.Manifest, given time.Time) time.Time {
+// the later of given and m's own time, when complete, as the caller
+// counted it over every version it listed, which a read by date counts
+// over (the #3089 review, round 4); otherwise the latest of those and, for
+// a version built on before's or before's saved again, before's, as given
+// is then a lower bound (round 3). When the caller gives none: for a full
+// version, the time it records, with the not_before that records the time
+// of the version it replaced; for a version built on before's, or before's
+// saved again, the later of its own and before's, when before records it;
+// zero otherwise.
+func effectiveOf(before Entry, err error, m *manifest.Manifest, given time.Time, complete bool) time.Time {
 	at := m.NewestCreatedAt().UTC()
 	continued := err == nil && before.UploadID != "" &&
 		(before.UploadID == m.PreviousManifestID || before.UploadID == m.UploadID)
@@ -459,7 +465,7 @@ func effectiveOf(before Entry, err error, m *manifest.Manifest, given time.Time)
 		if given.After(at) {
 			at = given.UTC()
 		}
-		if continued && before.EffectiveAt.After(at) {
+		if !complete && continued && before.EffectiveAt.After(at) {
 			at = before.EffectiveAt.UTC()
 		}
 		return at

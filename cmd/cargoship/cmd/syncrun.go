@@ -1309,7 +1309,10 @@ func scanDropWarning(e *manifest.DeletionCapError) string {
 //
 // #3053: listed, every manifest the cycle listed, when it listed them, gives
 // the time a read counts m from, which the entry records (Entry.EffectiveAt):
-// an entry before it may record none (the #3089 review, round 1).
+// an entry before it may record none (the #3089 review, round 1). A listing
+// the cycle has is complete: it read every manifest it listed, or it would
+// have none (findSyncVersions), so the time it counts is the time a read
+// counts, earlier than the entry before's when that is stale (round 4).
 func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m, previous *manifest.Manifest,
 	stamp *manifest.ObjectStamp, emptied []string, kms bool, listed []*manifest.Manifest) {
 	if p.manifestCache == nil {
@@ -1321,7 +1324,7 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 	}
 	opts := []manifestcache.SaveOption{manifestcache.WithKMS(kms)} // #1952 review G3
 	if listed != nil {
-		opts = append(opts, manifestcache.WithEffectiveAt(manifest.EffectiveTimes(append(slices.Clone(listed), m))(m)))
+		opts = append(opts, manifestcache.WithEffectiveAt(manifest.EffectiveTimes(append(slices.Clone(listed), m))(m), true))
 	}
 	if stamp != nil {
 		opts = append(opts, manifestcache.WithStamp(*stamp))

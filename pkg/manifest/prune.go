@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -463,8 +464,12 @@ func LineTime(ctx context.Context, m *Manifest, fetch ChainFetcher) (time.Time, 
 		seen[id] = true
 		next, err := fetch(ctx, id)
 		switch {
-		case err != nil && IsNotFound(err):
-			return at, nil // not stored: a read counts nothing from it either
+		case err != nil && !errors.As(err, new(*RootedReadRefusedError)) && IsNotFound(err):
+			// Not stored: a read counts nothing from it either. A refused
+			// read where a release before v0.44.0 stored it unwraps to the
+			// not-found of the current location, though it may be stored
+			// there (the #3089 review, round 4).
+			return at, nil
 		case err != nil:
 			return at, fmt.Errorf("read upload %s, a version upload %s continues: %w", id, m.UploadID, err)
 		}

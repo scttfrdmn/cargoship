@@ -1109,9 +1109,11 @@ Examples:
 				_, _ = manifest.HeldRooted(ctx, s3Client, bucket, prefix, prevLoaded)
 				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
 				fetch := guarded.fetcherFor(prevLoaded)
-				// The #3089 review, round 1: the store's own reads, which the
-				// chain read below serves --prev-manifest's copies ahead of.
-				store := fetch
+				// The #3089 review, rounds 1 and 4: the store's own reads of a
+				// version as stored, for the time a full version records: the
+				// chain read below serves --prev-manifest's copies first, and
+				// picks the encrypted or the plaintext read by what they record.
+				store := guarded.storedFetcher()
 				// #2141, option (c): a version built on a chain with a version
 				// held rooted wouldn't restore that version's files, so this
 				// upload stores a full version instead, which continues the

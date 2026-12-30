@@ -9,7 +9,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -316,6 +318,67 @@ func TestUpload_AFullVersionOfAVersionItCantReadRecordsALowerBound(t *testing.T)
 	v2 := e.newUploadID(t, prefix, v1)
 	m2 := e.requireStandalone2141(t, prefix, v2, v1)
 	assert.Equal(t, "2099-01-01T00:00:00Z", m2.NotBefore.UTC().Format(time.RFC3339), "the local file's time")
+}
+
+// TestUpload_AFullVersionReadsPastARefusalOfAMissingKey pins the #3089
+// review, round 4, finding 2: S3 answers a role without s3:ListBucket 403
+// for a key that doesn't exist, and round 3 took the plaintext read's 403
+// for a denial, recording the file's time, a lower bound, though the
+// version is stored where a release before v0.44.0 stored it, and the role
+// may read it. The read now goes past such a refusal to the other keys.
+func TestUpload_AFullVersionReadsPastARefusalOfAMissingKey(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	ctx := context.Background()
+	const prefix = "x"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3089 a\n"})
+	out, err := e.upload(t, src, prefix)
+	require.NoError(t, err, out)
+	v1 := e.newUploadID(t, prefix)
+	e.redate3053(t, prefix, v1, "2099-01-01T00:00:00Z")
+	e.rootUpload(t, prefix, v1)
+	given := e.prevManifestFile(t, prefix, v1) // the file, as it was before the stamp
+	m1, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
+	require.NoError(t, err)
+	m1.NotBefore = time.Date(2099, 3, 1, 0, 0, 0, 0, time.UTC) // as a prune stamps it since
+	require.NoError(t, m1.UploadToS3(ctx, e.s3, true))
+	e.rootManifest2141(t, prefix, v1) // stored only where a release before v0.44.0 stored it
+	touchFile(t, src, "a.txt", "cargoship-test 3089 a, changed\n", time.Now().Add(-time.Hour))
+	noList := &raceStep{every: true, match: func(*http.Request) bool { return true },
+		serve: func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+			if r.Method == http.MethodGet && r.URL.Query().Has("list-type") {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+					`<Message>cargoship-test no s3:ListBucket</Message></Error>`))
+				return
+			}
+			rec := httptest.NewRecorder()
+			next.ServeHTTP(rec, r)
+			if rec.Code == http.StatusNotFound { // as S3 answers a role without s3:ListBucket
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusForbidden)
+				if r.Method != http.MethodHead {
+					_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+						`<Message>cargoship-test a missing key</Message></Error>`))
+				}
+				return
+			}
+			maps.Copy(w.Header(), rec.Header())
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(rec.Body.Bytes())
+		}}
+	raceProxy(t, noList)
+	// upload caches its S3 client per bucket; the cached one skips the proxy.
+	cargoconfig.ClearGlobalCache()
+	t.Cleanup(cargoconfig.ClearGlobalCache)
+
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", given)
+	noList.off.Store(true)
+	require.NoError(t, err, out)
+	t.Log(out)
+	assert.NotContains(t, out, "a lower bound", "the version is read where it is stored")
+	v2 := e.newUploadID(t, prefix, v1)
+	m2 := e.requireStandalone2141(t, prefix, v2, v1)
+	assert.Equal(t, "2099-03-01T00:00:00Z", m2.NotBefore.UTC().Format(time.RFC3339), "the stored version's time")
 }
 
 // TestUpload_AFullVersionRecordsTheTimeOfAnEncryptedVersion pins the #3089

@@ -79,20 +79,37 @@ func TestSave_RecordsTheEffectiveTime(t *testing.T) {
 	// The #3089 review, round 1: a caller that listed the versions gives
 	// the time, in place of one Save can't extend from the entry before.
 	require.NoError(t, s.Save(k, dated("v5", "v4", "2027-01-03T00:00:00Z", ""), "0.57.0",
-		WithEffectiveAt(at("2099-03-01T00:00:00Z"))))
+		WithEffectiveAt(at("2099-03-01T00:00:00Z"), true)))
 	assert.Equal(t, at("2099-03-01T00:00:00Z"), effective(t, s), "built on a version the entry isn't: the time given")
-	// The #3089 review, round 3, finding 4: the entry of the version it is
-	// built on records a time the caller's listing may miss, as that of a
-	// stamped version held rooted, which isn't listed: it is kept.
+	// The #3089 review, round 3, finding 4, as round 4 narrows it: a caller
+	// that couldn't read every version it listed gives a lower bound, and
+	// the entry of the version it is built on records a time that may count:
+	// it is kept.
 	require.NoError(t, s.Save(k, dated("v6", "v5", "2027-01-04T00:00:00Z", ""), "0.57.0",
-		WithEffectiveAt(at("2027-01-04T00:00:00Z"))))
+		WithEffectiveAt(at("2027-01-04T00:00:00Z"), false)))
 	assert.Equal(t, at("2099-03-01T00:00:00Z"), effective(t, s), "built on v5, whose entry records a later time")
 	require.NoError(t, s.Save(k, dated("v6", "v5", "2027-01-04T00:00:00Z", ""), "0.57.0",
-		WithEffectiveAt(at("2000-01-01T00:00:00Z"))))
+		WithEffectiveAt(at("2000-01-01T00:00:00Z"), false)))
 	assert.Equal(t, at("2099-03-01T00:00:00Z"), effective(t, s), "saved again: kept")
 	require.NoError(t, s.Save(k, dated("v8", "v7", "2027-01-05T00:00:00Z", ""), "0.57.0",
-		WithEffectiveAt(at("2000-01-01T00:00:00Z"))))
+		WithEffectiveAt(at("2000-01-01T00:00:00Z"), false)))
 	assert.Equal(t, at("2027-01-05T00:00:00Z"), effective(t, s), "its own time, when later than the time given")
+	require.NoError(t, s.Save(k, dated("v9", "v8", "2027-01-05T00:00:00Z", ""), "0.57.0",
+		WithEffectiveAt(at("2000-01-01T00:00:00Z"), true)))
+	assert.Equal(t, at("2027-01-05T00:00:00Z"), effective(t, s), "complete: still no earlier than its own time")
+
+	// The #3089 review, round 4, finding 3: an entry that records a time
+	// too late, as of a version since deleted, would be kept by every cycle
+	// after it. A cycle that read every version it listed gives the time a
+	// read counts the version from, which may be earlier.
+	s = newTestStore(t)
+	require.NoError(t, s.Save(k, dated("w1", "", "2027-01-01T00:00:00Z", ""), "0.57.0",
+		WithEffectiveAt(at("2099-03-01T00:00:00Z"), true)))
+	require.NoError(t, s.Save(k, dated("w2", "w1", "2027-01-02T00:00:00Z", ""), "0.57.0",
+		WithEffectiveAt(at("2027-01-02T00:00:00Z"), true)))
+	assert.Equal(t, at("2027-01-02T00:00:00Z"), effective(t, s), "a listing of every version: the time it counted")
+	require.NoError(t, s.Save(k, dated("w3", "w2", "2027-01-03T00:00:00Z", ""), "0.57.0"))
+	assert.Equal(t, at("2027-01-03T00:00:00Z"), effective(t, s), "then extended from it")
 	require.NoError(t, s.Save(k, dated("v3", "", "2027-01-02T00:00:00Z", ""), "0.57.0"))
 	data, err := os.ReadFile(s.EntryPath(k))
 	require.NoError(t, err)

@@ -95,6 +95,11 @@ func TestStoredLineTime(t *testing.T) {
 	v1 := &manifest.Manifest{UploadID: "v1", ReplacesManifestID: "v0", CreatedAt: day("2000-01-02T00:00:00Z"),
 		NotBefore: day("2099-03-01T00:00:00Z")} // a prune stamped it since the file was taken
 	local := &manifest.Manifest{UploadID: "v1", ReplacesManifestID: "v0", CreatedAt: day("2000-01-02T00:00:00Z")}
+	sealed := func(m *manifest.Manifest) *manifest.Manifest {
+		c := *m
+		c.Encryption = &manifest.EncryptionMetadata{ManifestEncrypted: true}
+		return &c
+	}
 	broken := errors.New("manifest s3://b/p/uploads/v1/manifest.json.gz exists but could not be parsed")
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 	store := func(held map[string]*manifest.Manifest, failing map[string]error) manifest.ChainFetcher {
@@ -110,17 +115,30 @@ func TestStoredLineTime(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name    string
+		local   *manifest.Manifest
 		store   manifest.ChainFetcher
 		want    string
 		warning []string
 		err     string
+		is      error
 	}{
 		{name: "as stored", store: store(map[string]*manifest.Manifest{"v1": v1}, nil), want: "2099-03-01T00:00:00Z"},
 		{name: "the line", store: store(map[string]*manifest.Manifest{"v1": {UploadID: "v1", ReplacesManifestID: "v0",
 			CreatedAt: day("2000-01-02T00:00:00Z")}, "v0": v0}, nil), want: "2099-02-01T00:00:00Z"},
 		{name: "not stored", store: store(nil, nil), want: "0001-01-01T00:00:00Z"},
 		{name: "unreadable", store: store(nil, map[string]error{"v1": broken}), want: "0001-01-01T00:00:00Z",
-			err: "can't be read: read its stored manifest: manifest s3://b/p/uploads/v1/manifest.json.gz exists"},
+			err: "can't be read: read its stored manifest: manifest s3://b/p/uploads/v1/manifest.json.gz exists",
+			is:  broken},
+		// The #3089 review, round 4, finding 2: the store's read goes past a
+		// refused encrypted name to a plaintext one, which --prev-manifest's
+		// copy, sealed, says is not the manifest stored (#1039).
+		{name: "sealed, stored sealed", local: sealed(local), store: store(map[string]*manifest.Manifest{
+			"v1": sealed(v1)}, nil), want: "2099-03-01T00:00:00Z"},
+		{name: "sealed, stored plaintext", local: sealed(local), store: store(map[string]*manifest.Manifest{"v1": v1},
+			nil), want: "0001-01-01T00:00:00Z", err: "--prev-manifest records that upload v1's manifest is " +
+			"encrypted, and the one stored for it is plaintext", is: manifest.ErrManifestDowngrade},
+		{name: "plaintext, stored sealed", store: store(map[string]*manifest.Manifest{"v1": sealed(v1)}, nil),
+			want: "2099-03-01T00:00:00Z"},
 		// The #3089 review, round 3, finding 2: v0.56.0 stored a full
 		// version a write-only role couldn't read the version of, and so
 		// does this one, recording the local file's time, a lower bound.
@@ -128,8 +146,12 @@ func TestStoredLineTime(t *testing.T) {
 			want: "2000-01-02T00:00:00Z", warning: []string{"This full version records 2000-01-02T00:00:00Z, upload " +
 				"v1's own time as --prev-manifest records it", "a lower bound: its stored manifest can't be read",
 				"AccessDenied"}},
+		// The #3089 review, round 4, finding 1: the refusal records the
+		// not-found of the current location, which it unwraps to, as a
+		// read gives it.
 		{name: "denied where a release before v0.44.0 stored it", store: store(nil, map[string]error{
-			"v1": &manifest.RootedReadRefusedError{Bucket: "b", Prefix: "p", UploadID: "v1", Bases: []string{"/p/uploads/"},
+			"v1": &manifest.RootedReadRefusedError{NotFound: fmt.Errorf("failed to download manifest from S3: %w",
+				&types.NoSuchKey{}), Bucket: "b", Prefix: "p", UploadID: "v1", Bases: []string{"/p/uploads/"},
 				Err: denied}}), want: "2000-01-02T00:00:00Z", warning: []string{"a lower bound"}},
 		{name: "denied its key", store: store(nil, map[string]error{"v1": fmt.Errorf("open: %w",
 			manifest.ErrEncryptedManifest)}), want: "2000-01-02T00:00:00Z", warning: []string{"a lower bound"}},
@@ -140,11 +162,15 @@ func TestStoredLineTime(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var w bytes.Buffer
-			at, err := storedLineTime(context.Background(), &w, tc.store, local, "/data")
+			l := tc.local
+			if l == nil {
+				l = local
+			}
+			at, err := storedLineTime(context.Background(), &w, tc.store, l, "/data")
 			assert.Equal(t, tc.want, at.UTC().Format(time.RFC3339))
 			if tc.err != "" {
 				require.Error(t, err)
-				assert.ErrorIs(t, err, broken)
+				assert.ErrorIs(t, err, tc.is)
 				assert.Contains(t, err.Error(), "refusing to upload a full version of /data in place of upload v1")
 				assert.Contains(t, err.Error(), tc.err)
 				assert.Empty(t, w.String())
