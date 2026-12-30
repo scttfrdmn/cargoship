@@ -66,7 +66,8 @@ func TestReadFileSettings_MergedKeyInAnotherCase(t *testing.T) {
 func TestReadFileSettings_KeyInTwoCasesNothingReads(t *testing.T) {
 	for _, tc := range []struct{ name, text, want string }{
 		{"an unread section", "x-defaults:\n  Foo: 1\n  foo: 2\n", "x-defaults.Foo,x-defaults.foo"},
-		{"an unread key in a read section", "storage:\n  Bogus: 1\n  bogus: 2\n  kms_key_id: alias/k\n", "storage.Bogus,storage.bogus"},
+		// #3063: in aws, since storage refuses a key it doesn't know.
+		{"an unread key in a read section", "aws:\n  Bogus: 1\n  bogus: 2\n  region: us-east-1\n", "aws.Bogus,aws.bogus"},
 		{"an unread section, twice", "X-Defaults:\n  a: 1\nx-defaults:\n  b: 2\n", "X-Defaults.a,x-defaults.b"},
 		{"merged in", "x-base: &b\n  Foo: 1\nx-defaults:\n  <<: *b\n  foo: 2\n", "x-base.foo,x-defaults.foo"},
 	} {

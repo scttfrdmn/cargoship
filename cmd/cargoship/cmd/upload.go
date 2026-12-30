@@ -649,7 +649,7 @@ Examples:
 					switch {
 					case errors.As(cerr, &done):
 						holds := uploadCompletedHolds(settings, done, detectedState, asked, prefix, absPath, false)
-						holds.record = recordCompleted(ctx, cmd.ErrOrStderr(), nil, done, completedRecord)
+						holds.record = recordCompletedBounded(ctx, cmd.ErrOrStderr(), done, completedRecord) // #2992
 						nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath,
 							holds)
 						if serr != nil {
@@ -698,7 +698,7 @@ Examples:
 								return cerr
 							}
 							holds := uploadCompletedHolds(settings, done, detectedState, asked, prefix, absPath, !resumeFlag)
-							holds.record = recordCompleted(ctx, cmd.ErrOrStderr(), nil, done, completedRecord)
+							holds.record = recordCompletedBounded(ctx, cmd.ErrOrStderr(), done, completedRecord) // #2992
 							nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath,
 								holds)
 							if serr != nil {

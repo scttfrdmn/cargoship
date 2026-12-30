@@ -1258,6 +1258,10 @@ type accrualBook struct {
 	// wait backs off between save attempts; nil is a backoff that stops at
 	// the store's context's end.
 	wait func(attempt int)
+	// saveNow is the clock that bounds how long a save the book makes on
+	// its own keeps trying (mergeSaveBudget); nil is time.Now. A record's
+	// save takes its operation's deadline instead (save).
+	saveNow func() time.Time
 	// clock is the time when the store gives none; nil is time.Now.
 	clock func() time.Time
 	// mono is a clock no step of this host's clock moves, which the time
@@ -1428,8 +1432,11 @@ func (b *accrualBook) record(entries ...AccrualEntry) {
 // records are saved, and a later load adopts them meanwhile. Its adoption,
 // which the store keeps, takes live prices (b.lookup) under ctx: it adopts a
 // record the Price List doesn't answer for provisionally (liveLater), and
-// re-prices a provisional one the Price List now prices (reprice).
-func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error, saved *LedgerState) error {
+// re-prices a provisional one the Price List now prices (reprice). bound is
+// the deadline of the operation it saves for, which the legacy ledger's save
+// shared (#3096 review, round 1); nil is one of the book's own (saveDeadline).
+func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error, saved *LedgerState,
+	bound *mergeSaveDeadline) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.store == nil {
@@ -1441,6 +1448,9 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 		return b.failed(readErr)
 	}
 	pricer := b.savePricerLocked(ctx)
+	if bound == nil {
+		bound = b.saveDeadline()
+	}
 	var regionless int // the records the save adopts at their region's bound (#2266)
 	written, err := saveAccrualMerged(b.store, &first, func(r accrualRead, attempt int) (AccrualLedger, error) {
 		if r.mirror {
@@ -1472,7 +1482,7 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 			return l, l.Validate()
 		}
 		return l.Settle(SettlementBoundary(r.now), r.now)
-	}, b.wait)
+	}, b.wait, bound)
 	if err != nil {
 		return b.failed(err)
 	}
@@ -1567,12 +1577,21 @@ func (b *accrualBook) unusableLocked() error {
 	return nil
 }
 
+// saveDeadline is the deadline of a save the book makes as an operation of
+// its own (mergeSaveDeadline), on saveNow, saying on the book's logger when
+// the store is busy (#3096 review, round 1).
+func (b *accrualBook) saveDeadline() *mergeSaveDeadline {
+	return newMergeSaveDeadline(b.saveNow, busyNotice(b.logger))
+}
+
 // setGlobalPeriod writes p, the global budget's window (nil for lifetime),
 // to the store's ledger, applied to a fresh read with a compare-and-swap, as
 // every save is: nothing else in the ledger changes. It writes nothing, and
 // says why, when the ledger can't be used (usable); a save that fails is
-// warned of and returned, as a record save's is (failed).
-func (b *accrualBook) setGlobalPeriod(p *config.BudgetPeriod) error {
+// warned of and returned, as a record save's is (failed). bound is the
+// deadline of the operation it saves for (#3096 review, round 1); nil is one
+// of the book's own (saveDeadline).
+func (b *accrualBook) setGlobalPeriod(p *config.BudgetPeriod, bound *mergeSaveDeadline) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.unusableLocked(); err != nil {
@@ -1584,6 +1603,9 @@ func (b *accrualBook) setGlobalPeriod(p *config.BudgetPeriod) error {
 		b.refreshLocked(b.now())
 		return nil
 	}
+	if bound == nil {
+		bound = b.saveDeadline()
+	}
 	written, err := saveAccrualMerged(b.store, nil, func(r accrualRead, _ int) (AccrualLedger, error) {
 		if r.mirror {
 			return AccrualLedger{}, errAccrualFromMirror
@@ -1591,7 +1613,7 @@ func (b *accrualBook) setGlobalPeriod(p *config.BudgetPeriod) error {
 		l := r.ledger.clone()
 		l.GlobalPeriod = clonePeriod(p)
 		return l, l.Validate()
-	}, b.wait)
+	}, b.wait, bound)
 	if err != nil {
 		return b.failed(err)
 	}

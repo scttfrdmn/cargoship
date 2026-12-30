@@ -1309,7 +1309,7 @@ func TestAccrualBook_NeverAdoptsTheMirrorsLegacyLedger(t *testing.T) {
 			}
 			first, err := b.read()
 			require.NoError(t, err)
-			require.ErrorIs(t, b.save(context.Background(), first, nil, saved), errAccrualFromMirror)
+			require.ErrorIs(t, b.save(context.Background(), first, nil, saved, nil), errAccrualFromMirror)
 			assert.Equal(t, 1, reads)
 			_, err = os.Stat(sibling)
 			assert.ErrorIs(t, err, os.ErrNotExist, "nothing written")

@@ -2,10 +2,12 @@ package cost
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -188,16 +190,30 @@ func TestLedgerTrim_StaleWritersDoNotLoseOrDoubleCount(t *testing.T) {
 // trimmed record must be carried forward exactly once. The cap is lowered: at
 // 10,000 records a save under the race detector holds the store lock for
 // seconds, and the queued writers give up waiting for it.
+//
+// #3091: 6 writers of 3 saves each ran out of a save's maxMergeSaveAttempts
+// at a load average of 9. A save loses an attempt only to another writer's
+// save made between its read and its write, and its next attempt reads after
+// that save, so it loses at most as many attempts as there are other
+// writers' saves: 15 there. With fewer than minMergeSaveAttempts, as here,
+// none runs out, however slow the machine. Every writer's first save reads
+// the store before any of them writes (contendedStore), so every one of them
+// but one conflicts, and retries from a fresh read.
 func TestLedgerTrim_ConcurrentWriters(t *testing.T) {
 	isolateBudgetStore(t)
-	const limit, writers, each = 25, 6, 3
+	const limit, writers, each = 25, 4, 2
+	require.Less(t, (writers-1)*each, minMergeSaveAttempts, "no save can lose every attempt")
 	seedLedger(t, localStore{}, limit)
 
+	var loaded sync.WaitGroup
+	loaded.Add(writers)
+	var conflicts atomic.Int64
 	mgrs := make([]*Manager, writers)
 	for i := range mgrs {
 		m, err := NewManager(testCostConfig(), aws.Config{}, nil)
 		require.NoError(t, err)
 		m.ledgerCap = limit
+		m.store = &contendedStore{BudgetStore: localStore{}, loaded: &loaded, conflicts: &conflicts}
 		mgrs[i] = m
 	}
 	var wg sync.WaitGroup
@@ -217,6 +233,7 @@ func TestLedgerTrim_ConcurrentWriters(t *testing.T) {
 	for err := range errs {
 		require.NoError(t, err)
 	}
+	assert.GreaterOrEqual(t, conflicts.Load(), int64(writers-1), "each first save but one conflicts, and retries")
 
 	got, err := NewManager(testCostConfig(), aws.Config{}, nil)
 	require.NoError(t, err)
@@ -228,6 +245,36 @@ func TestLedgerTrim_ConcurrentWriters(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, stored.Records, limit)
 	assert.Equal(t, writers*each, stored.Carried["p"].Records, "each trimmed record carried forward once")
+}
+
+// contendedStore is the store of one writer of
+// TestLedgerTrim_ConcurrentWriters: its first Load returns only once every
+// writer's first Load has read the store, so no writer has saved since, and
+// it counts the Saves another writer's save got in before.
+type contendedStore struct {
+	BudgetStore
+	first     sync.Once
+	loaded    *sync.WaitGroup
+	conflicts *atomic.Int64
+}
+
+// Load reads the store, the first time waiting for every writer's first read.
+func (s *contendedStore) Load() (LedgerState, Token, error) {
+	state, tok, err := s.BudgetStore.Load()
+	s.first.Do(func() {
+		s.loaded.Done()
+		s.loaded.Wait()
+	})
+	return state, tok, err
+}
+
+// Save saves state, counting a conflict.
+func (s *contendedStore) Save(state LedgerState, token Token) error {
+	err := s.BudgetStore.Save(state, token)
+	if errors.Is(err, ErrBudgetStoreConflict) {
+		s.conflicts.Add(1)
+	}
+	return err
 }
 
 // TestLedgerTrim_S3PartialWriteAndStaleWriter is the shared s3:// store case:

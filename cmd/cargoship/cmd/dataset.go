@@ -870,7 +870,8 @@ held to the same promise; one built on any other records neither, as before.`,
 					// theirs. So it is stamped as a kept version this prune
 					// doesn't compact is, as it is read now: the listing read
 					// it before the other prune stored its compaction.
-					stamped, err := stampVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, plan.NotBefore[id], nil)
+					stamped, err := stampVersion(ctx, "prune", cmd.ErrOrStderr(), s3Client, bucket, prefix, id,
+						plan.NotBefore[id], nil)
 					if err != nil {
 						return stampRefusal(datasetID, id, plan, members, "stopped pruning", "and nothing is deleted", done, err)
 					}
@@ -893,7 +894,8 @@ held to the same promise; one built on any other records neither, as before.`,
 			//     merge are as listed: a version kept for a backup is one of
 			//     them. A stamp that fails stops the prune before any delete.
 			for _, id := range plan.StampIDs {
-				stamped, err := stampVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, plan.NotBefore[id], sources)
+				stamped, err := stampVersion(ctx, "prune", cmd.ErrOrStderr(), s3Client, bucket, prefix, id,
+					plan.NotBefore[id], sources)
 				if err != nil {
 					return stampRefusal(datasetID, id, plan, members, "stopped pruning", "and nothing is deleted", done, err)
 				}

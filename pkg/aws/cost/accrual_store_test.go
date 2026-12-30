@@ -410,7 +410,7 @@ func TestSaveAccrualMerged_StopsWhenTheCommandEnds(t *testing.T) {
 	for _, key := range store.keys() {
 		f.alwaysFail412[key] = true
 	}
-	_, err := saveAccrualMerged(store, nil, func(accrualRead, int) (AccrualLedger, error) { return testLedger(t), nil }, nil)
+	_, err := saveAccrualMerged(store, nil, func(accrualRead, int) (AccrualLedger, error) { return testLedger(t), nil }, nil, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorIs(t, err, ErrBudgetStoreConflict, "with the conflict it was retrying")
 	require.NotZero(t, at.Load(), "six attempts conflicted, or the case tests nothing")

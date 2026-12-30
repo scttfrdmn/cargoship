@@ -678,24 +678,21 @@ func accrualContext(store accrualStore) context.Context {
 //
 // wait backs off before each attempt after the first; nil is
 // mergeSaveDelay's backoff, cut short when the store's context ends
-// (accrualContext). Once it has ended, no further attempt is made.
-func saveAccrualMerged(store accrualStore, first *accrualRead, apply func(r accrualRead, attempt int) (AccrualLedger, error), wait func(attempt int)) (AccrualLedger, error) {
+// (accrualContext). Once it has ended, no further attempt is made. It gives
+// up as saveMerged does, once mergeSaveBudget has passed since bound's
+// operation began and it has made minMergeSaveAttempts (#3096); a nil bound
+// is one of its own, on this host's clock.
+func saveAccrualMerged(store accrualStore, first *accrualRead, apply func(r accrualRead, attempt int) (AccrualLedger, error),
+	wait func(attempt int), bound *mergeSaveDeadline) (AccrualLedger, error) {
 	ctx := accrualContext(store)
-	if wait == nil {
-		wait = func(attempt int) {
-			t := time.NewTimer(mergeSaveDelay(attempt))
-			defer t.Stop()
-			select {
-			case <-t.C:
-			case <-ctx.Done():
-			}
-		}
+	if bound == nil {
+		bound = newMergeSaveDeadline(nil, nil)
 	}
 	var lastErr error
-	for attempt := range maxMergeSaveAttempts {
+	attempt := 0
+	for ; bound.more(attempt); attempt++ {
 		if attempt > 0 {
-			wait(attempt)
-			if err := ctx.Err(); err != nil {
+			if err := bound.backoff(ctx, attempt, wait); err != nil {
 				return AccrualLedger{}, fmt.Errorf("save accrual ledger: %w (after %w)", err, lastErr)
 			}
 		}
@@ -720,5 +717,6 @@ func saveAccrualMerged(store accrualStore, first *accrualRead, apply func(r accr
 		}
 		lastErr = err
 	}
-	return AccrualLedger{}, fmt.Errorf("accrual ledger kept changing across %d save attempts: %w", maxMergeSaveAttempts, lastErr)
+	return AccrualLedger{}, fmt.Errorf("accrual ledger kept changing across %d save attempts in %s: %w", attempt,
+		bound.elapsed(), lastErr)
 }
