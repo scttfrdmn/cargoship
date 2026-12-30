@@ -46,12 +46,16 @@ writer runs in signed config-over-S3 (pull) mode.
 
 The emitted IAM policy is write-only and delete-free: PutObject and PutObjectTagging
 (used only with tag_chunks) on the writer's own prefix, ListBucket scoped to it,
-GetObject on its own manifests only, read-only on its config and, with --kms-key-arn,
-kms:GenerateDataKey plus kms:Decrypt only through S3 (SSE-KMS multipart uploads need
-it). A compromised writer can neither read back, decrypt, nor delete any data; it
-can read its own manifests, so it diffs against what S3 holds and sees when the
-version it builds on was deleted. --kms-key-arn also sets the config's
-s3_config.kms_key_id, so the agent stores data and manifests SSE-KMS under that key.
+GetObject on its own manifests only, read-only on its config,
+GetEncryptionConfiguration on the bucket (its default encryption, which holds no
+object data) and, with --kms-key-arn, kms:GenerateDataKey plus kms:Decrypt only
+through S3 (SSE-KMS multipart uploads need it). A compromised writer can neither
+read back, decrypt, nor delete any data; it can read its own manifests, so it diffs
+against what S3 holds and sees when the version it builds on was deleted. A config
+with no KMS key stores data under the bucket's default encryption, which a writer
+that lost its manifest cache reads to show the default is a customer managed key.
+--kms-key-arn also sets the config's s3_config.kms_key_id, so the agent stores data
+and manifests SSE-KMS under that key.
 
 The policy's ARNs are in the AWS partition of the --kms-key-arn, else of --region
 (arn:aws-cn:s3:::... for cn-north-1, arn:aws-us-gov:s3:::... for us-gov-west-1), else

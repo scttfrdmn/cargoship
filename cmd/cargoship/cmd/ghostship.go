@@ -73,8 +73,9 @@ Either way the signed config is read from PREFIX/fleet/<id>/.
 
 The policy grants only what a writer needs: PutObject/PutObjectTagging/GetObject/
 AbortMultipartUpload scoped to writers/<id>/, plus ListBucket gated to that prefix
-(PutObjectTagging is used only when the writer opts in to lifecycle chunk tags
-with tag_chunks / --tag-chunks). It is deliberately delete-free and cannot reach
+and GetEncryptionConfiguration on the bucket, which reads its default encryption
+and no object data (PutObjectTagging is used only when the writer opts in to
+lifecycle chunk tags with tag_chunks / --tag-chunks). It is deliberately delete-free and cannot reach
 another writer's data: a compromised writer can't delete anything, but PutObject
 lets it overwrite its own objects, chunks and manifests included. Only S3
 Versioning or Object Lock on the bucket keeps the overwritten bytes (audit with
