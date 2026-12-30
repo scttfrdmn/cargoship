@@ -581,8 +581,17 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			local := found.local
 			nothing, serr := settleCompleted(ctx, out, cmd.ErrOrStderr(), store, done, local, sourceDirs[0], completedHolds{
 				// #1934: as this run records an upload, when nothing did.
-				record: recordCompleted(ctx, cmd.ErrOrStderr(), costMgr, done, completedCost{projectID: projectID,
-					storageClass: storageClass, region: region, location: cost.UploadLocation(bucket, prefix)}),
+				// #2992: bounded by costRecordBound, as the run's other
+				// records are, by a manager of the record's own, loaded under
+				// the bound: the gate's, loaded under the command's context,
+				// which nothing times out, is the next upload's, should the
+				// directory have changed since.
+				record: func(stored *manifest.Manifest) {
+					bounded, _, end := costRecordContexts(ctx)
+					defer end()
+					recordCompleted(bounded, cmd.ErrOrStderr(), nil, done, completedCost{projectID: projectID,
+						storageClass: storageClass, region: region, location: cost.UploadLocation(bucket, prefix)})(stored)
+				},
 				unchanged: func(stored *manifest.Manifest) error {
 					return createCompletedKept(ctx, found, done, stored, resumeKey, storageClass,
 						cmd.Flags().Changed("storage-class"), projectID, cmd.Flags().Changed("project"), s3Client, bucket, prefix)
@@ -973,9 +982,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			// #1740: a check just before the manifest was written refused the
 			// version, as for any resume.
 			// #2050 review round 1: a cycle's leftovers are recorded as the
-			// upload is below.
+			// upload is below, by a manager of the record's own (#2992).
 			if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
-				heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID, storageClass: storageClass,
+				heldRecorder(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
 					region: region, uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
 					tags: pipelineConfig.Tags, resumed: found.resumedRun(resumed, result), hold: budgetHold, started: result.Started}), budgetHold); refused != nil { // #2199, #3011
 				return refused
@@ -1083,7 +1092,17 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		}
 		// #2043 review M1: with the early deletion of what a resume's sweep
 		// deleted (recordResumeCost).
-		recordResumeCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+		//
+		// #2992: by a manager the record loads itself, under costRecordBound
+		// (costRecordContexts), as upload's record is made. It was made by
+		// the gate's, whose s3:// store keeps the command's context, which
+		// nothing times out, so a store that took the record's save and never
+		// answered held the run after its upload, with no word, until it was
+		// killed. Not by the gate's under a bound, as sync's is (gateContext):
+		// that manager records each directory's upload in turn, so a bound
+		// from the first directory's record on would end its store for the
+		// record of every later directory that ran past it.
+		recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
 			uploadID: result.UploadID, bytes: uploadedBytes, stored: uploadedStored, objects: result.StoredObjects(),
 			usage:    uploadClassUsage(storageClass, result, uploadedBytes, uploadedStored),

@@ -199,6 +199,74 @@ func (b *agentBudget) record() (end func() (expired bool)) {
 	}
 }
 
+// cycleGateBound bounds a cycle's budget gate's calls of the agent's budget
+// store (agentBudget.gate, #2987), as costRecordBound bounds a record's. A
+// var of its own, so a test that shortens a record's bound doesn't bound its
+// cycles' gates by it too, whose calls a healthy store, slowed by the race
+// detector on a loaded runner, may answer past it (#3050).
+var cycleGateBound = costRecordBound
+
+// gate bounds b's budget store for a cycle's budget gate (#2987): by
+// cycleGateBound from now, as record bounds it for a record, and by ctx,
+// the agent's, which its stop signal cancels. The gate read the store again
+// (cost.Manager.Reload) with neither, so a store that took the read and
+// never answered held the agent past its signal, until a supervisor that
+// waits for its stop timeout killed it. Nothing is stored yet at the gate,
+// so the signal ends it at once, where it doesn't end a record, which
+// outlives it. Neither ends the gate's read and write of its reservation,
+// which run without the store's context's cancellation, each bounded on its
+// own (cost.Manager.ReserveUploads). end, which the caller calls as the gate
+// returns, stops both, and reports whether either ended the store's
+// context: the cycle is then refused (gateEnded), and b's manager, which
+// can't reach its store, is loaded again before it is used again (manager).
+// A nil b, or one with no manager, bounds nothing.
+func (b *agentBudget) gate(ctx context.Context) (end func() (ended bool)) {
+	if b == nil || b.mgr == nil {
+		return func() bool { return false }
+	}
+	bctx, cancel := b.ctx, b.cancel
+	stop := recordBoundAfter(cycleGateBound, cancel)
+	unlink := context.AfterFunc(ctx, cancel)
+	return func() bool {
+		// One that fired may still be ending it: it has ended once end returns.
+		if linked, timed := unlink(), stop(); !linked || !timed {
+			cancel()
+		}
+		return bctx.Err() != nil
+	}
+}
+
+// gateEnded is the error of a cycle whose budget gate's store the gate's
+// bound, or the agent's signal, ended as the gate ran (gate, #2987), given
+// err, the gate's, and hold, the reservation of a gate that let the cycle
+// through. b's manager can't reach its store, so the cycle is refused, as a
+// gate that can't read the store refuses it, whatever the gate found: the
+// cycle's record couldn't be made. A gate that let it through has its
+// reservation released, as the cycle has stored nothing, and what that says
+// is on note. Once the signal ended ctx, the error wraps ctx.Err(), so a
+// --once run exits 130 or 143 (stoppedBySignal), as one whose load again the
+// signal ended does (stopping). The agent's next cycle loads the store again
+// (manager).
+func (b *agentBudget) gateEnded(ctx context.Context, note io.Writer, hold *cost.BudgetHold, err error) error {
+	stopping := ctx.Err() != nil
+	switch {
+	case err == nil && stopping:
+		endBudgetHold(note, hold)
+		return fmt.Errorf("the budget gate let this cycle through as the agent was stopping (%v), so the cycle stores "+
+			"nothing: %w", context.Cause(ctx), ctx.Err())
+	case err == nil:
+		endBudgetHold(note, hold)
+		return fmt.Errorf("refusing: the budget gate let this cycle through, but took longer than %v, the bound of a "+
+			"cycle's budget gate, after which the agent's cost manager can't reach the budget store to record the "+
+			"cycle's cost: the cycle stores nothing, and the agent's next cycle loads the budget store again", cycleGateBound)
+	case stopping:
+		return fmt.Errorf("%w; the agent is stopping (%v), which cut the budget gate short: %w", err, context.Cause(ctx),
+			ctx.Err())
+	}
+	return fmt.Errorf("%w (the budget store didn't answer the gate within %v, the bound of a cycle's budget gate; the "+
+		"agent's next cycle loads the budget store again)", err, cycleGateBound)
+}
+
 // recordBoundAfter calls end, which ends the agent's budget store, once d
 // has passed, as the bound of a cycle's record does (agentBudget.record),
 // and returns what stops it. A var, so a test whose store stalls a record

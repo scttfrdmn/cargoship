@@ -1896,6 +1896,17 @@ budget store the agent loads
   command that records what went unrecorded:
   [Troubleshooting](/reference/troubleshooting#fleet-mode) says how to check
   it first.
+- **A cycle's budget gate is bounded at 2 minutes, and a stop signal ends
+  it** (since v0.57.0, [#2987](https://github.com/scttfrdmn/cargoship/issues/2987)).
+  The gate reads the store again before the cycle stores anything. A store
+  that doesn't answer refuses the cycle, as a store that can't be read does
+  (`the budget store could not be re-read: … (the budget store didn't answer
+  the gate within 2m0s, …)`), and the next cycle loads it again. A SIGTERM
+  or SIGINT ends the gate's read of the store at once, and the agent stops
+  with nothing stored: a `--once` run exits `143` or `130`. The gate's read
+  and write of its reservation still wait up to 30 seconds each, as before,
+  which the signal doesn't cut short. Under `--ignore-budget` no gate reads
+  the store.
 - **What a refused cycle looks like.** The cycle uploads nothing, and the
   source's `last_error` is the refusal (`project budget exceeded: project
   "<writer-id>"'s … window, …`). `fleet status` shows the writer `HEALTHY NO`
