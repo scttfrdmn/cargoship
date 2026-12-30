@@ -1511,9 +1511,22 @@ s3_config:
   - A plaintext manifest the writer can't read, under a key its role doesn't name, shows
     neither its watch path nor how it is stored: the key ARN a HEAD reports is no proof of
     a customer managed key. The cycle goes ahead, and its heartbeat warning gives the
-    count, and names each layout of the prefix S3 refused it the listing of. A writer
-    whose role may list none of its prefix can't see how its versions are stored, and
-    isn't refused.
+    count, and names each layout of the prefix S3 refused it the listing of.
+  - A writer may find no version of the watch path, and no encrypted manifest, while S3
+    refuses it the listing of a layout of its prefix or the read of a manifest
+    ([#3062](https://github.com/scttfrdmn/cargoship/issues/3062)). Its role may not list
+    all of its prefix (only a hand-written policy can't), or may read none of the watch
+    path's manifests (a policy made before v0.51.0, or one that doesn't name their key).
+    Then the versions it can't see may be the watch path's. A manifest of another watch
+    path that it reads shows nothing of this one's, and a layout it may not list may hold
+    them though the other shows none. With a config that names `alias/aws/s3`, its cycle
+    is refused, and the refusal names what S3 refused and the permission its role lacks.
+    That includes the watch path's first cycle, which such a writer can't tell from one
+    after its cache was lost. Give the role the policy `ghostship iam-policy --write-only`
+    prints, or set `drop_encryption: true` if a new dataset beside a stronger one is
+    acceptable. With no key, or no `encrypt_manifest`, the cycle goes ahead, and the
+    heartbeat warning, which `fleet status` shows, says it couldn't check any version of
+    the watch path, and why.
   - The watch path's newest version is judged by what its manifest records only when that
     manifest is stored as CargoShip stores one, as a restore judges it. One that records a
     KMS key but is stored outside KMS, or records an encrypted manifest when none is
@@ -1538,6 +1551,16 @@ s3_config:
   holding the writer's own credentials. So the check doesn't stop someone with those
   credentials who also gets an older signed config served again. A manifest they plant for
   the watch path, stored after its encrypted versions, clears the weaker config.
+
+  Nor can the check tell an encrypted manifest stored again outside CargoShip from a
+  newer version. CargoShip doesn't store one again once its upload is done: `dataset
+  prune` and `balance` refuse an encrypted upload, and compaction rewrites plaintext
+  manifests only. But a copy in place (`aws s3 cp` or `sync`, S3 Batch Operations, or
+  replication) gives it a new LastModified. After a `drop_encryption` move, it then
+  outranks the dropped version, and a cycle after a lost manifest cache is refused,
+  naming that upload. This fails closed: nothing is stored weaker. Without decrypting the
+  manifest, only its upload ID's date shows that it is older, to the day and by the
+  writer's clock. If you know the copy is yours, set `drop_encryption: true` again.
 
   `ghostship validate-config` warns of `kms_key_id: alias/aws/s3` on its own, and fails on
   it with `encrypt_manifest: true`, which can't seal a manifest under that key.

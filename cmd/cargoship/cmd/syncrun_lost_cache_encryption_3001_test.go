@@ -190,6 +190,7 @@ func TestJudgePrefix(t *testing.T) {
 		own         string // the upload judged own
 		unread      int
 		unlisted    []string
+		blind       bool // #3062: it sees nothing of how the versions are stored
 		wantErr     string
 		downgrade   bool // the error is a manifest not trusted
 		notHeadRead bool // nothing is read or HEADed
@@ -312,7 +313,38 @@ func TestJudgePrefix(t *testing.T) {
 			own: "u5", unlisted: []string{manifest.UploadsPrefix("writers/w1")}},
 		{name: "every layout refused", key: "alias/aws/s3", notHeadRead: true,
 			f: &prefix3001{keys: []string{sealed}, listErr: map[string]error{legacy: denied3001,
-				manifest.UploadsPrefix("writers/w1"): denied3001}}},
+				manifest.UploadsPrefix("writers/w1"): denied3001}},
+			unlisted: []string{manifest.UploadsPrefix("writers/w1"), legacy}, blind: true},
+		// #3062: a role that may list its prefix but read none of its
+		// manifests, as one made before v0.51.0, sees nothing either.
+		{name: "every manifest refused", key: "alias/aws/s3",
+			f:      &prefix3001{keys: []string{plainOlder, plain}, readErr: map[string]error{"u1": denied3001, "u3": denied3001}},
+			unread: 2, blind: true},
+		{name: "every manifest refused, for no key",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": denied3001}}, unread: 1, blind: true},
+		{name: "every manifest refused, and the legacy layout", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": denied3001},
+				listErr: map[string]error{legacy: denied3001}},
+			unread: 1, unlisted: []string{legacy}, blind: true},
+		// #3081 review, item 1: a manifest of another watch path, which a
+		// copy or a plant can store, shows nothing of this one's.
+		{name: "one manifest refused, another watch path's read", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plainOlder, plain}, readErr: map[string]error{"u3": denied3001},
+				manifests: map[string]*manifest.Manifest{"u1": version3001("u1", other, "alias/aws/s3")}},
+			unread: 1, blind: true},
+		{name: "one manifest refused, another watch path's untrusted one read", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plainOlder, plain}, written: since3001, readErr: map[string]error{"u3": denied3001},
+				manifests: map[string]*manifest.Manifest{"u1": version3001("u1", other, customer3001)}},
+			unread: 1, blind: true},
+		// Item 2: a layout it may not list may hold the watch path's versions.
+		{name: "the legacy layout refused, nothing in the other", key: "alias/aws/s3",
+			f: &prefix3001{listErr: map[string]error{legacy: denied3001}}, unlisted: []string{legacy}, blind: true},
+		{name: "the legacy layout refused, another watch path's version in the other", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, listErr: map[string]error{legacy: denied3001},
+				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", other, "alias/aws/s3")}},
+			unlisted: []string{legacy}, blind: true},
+		{name: "a manifest refused, for a customer managed key, and nothing else", key: customer3001,
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": denied3001}}},
 		{name: "the listing failed", key: "alias/aws/s3",
 			f:       &prefix3001{listErr: map[string]error{manifest.UploadsPrefix("writers/w1"): errors.New("throttled")}},
 			wantErr: "list s3://b/writers/w1/uploads/: throttled"},
@@ -341,6 +373,7 @@ func TestJudgePrefix(t *testing.T) {
 			assert.Equal(t, tc.own, gotOwn, "own")
 			assert.Equal(t, tc.unread, j.unread, "unread")
 			assert.Equal(t, tc.unlisted, j.unlisted, "unlisted")
+			assert.Equal(t, tc.blind, j.blind, "blind")
 			if tc.notHeadRead {
 				assert.Empty(t, tc.f.headed)
 				assert.Empty(t, tc.f.reads)
@@ -732,6 +765,114 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, w)
 	})
+
+	// #3062: a writer that can see nothing of how the versions under its
+	// prefix are stored, as a role may that lists none of it, or one made
+	// before v0.51.0 that lists it but reads none of its manifests, went
+	// ahead with a config that names the AWS managed key. An older config
+	// served again stored the new dataset under it, beside a dataset under a
+	// customer managed key. A config with no key, or no encrypt_manifest,
+	// goes ahead, and the heartbeat says it couldn't check, and why.
+	legacy := manifest.UploadsPrefixes("writers/w1")[1]
+	for _, tc := range []struct {
+		name               string
+		f                  func() *prefix3001
+		why, beat, grant   string
+		customerSeesSealed bool // its listing shows an encrypted manifest, all a customer managed key is weaker than
+	}{
+		{name: "a role that may list none of its prefix", f: func() *prefix3001 {
+			return &prefix3001{keys: []string{sealed}, listErr: map[string]error{
+				manifest.UploadsPrefix("writers/w1"): denied3001, legacy: denied3001}}
+		},
+			why:  "S3 refused it the listing of s3://b/writers/w1/uploads/ and s3://b/" + legacy,
+			beat: "S3 refused it the listing of s3://b/writers/w1/uploads/ and s3://b/" + legacy,
+			grant: "Its role needs s3:ListBucket on its own prefix, which covers s3://b/writers/w1/uploads/ and s3://b/" +
+				legacy + ": the policy `cargoship ghostship iam-policy --write-only` prints grants it, as the one " +
+				"`ghostship init --mint` attaches does"},
+		// #3081 review, item 2: a layout it may not list, the other empty.
+		{name: "a role that may not list one layout, the other empty", f: func() *prefix3001 {
+			return &prefix3001{listErr: map[string]error{legacy: denied3001}}
+		},
+			why:  "S3 refused it the listing of s3://b/" + legacy,
+			beat: "S3 refused it the listing of s3://b/" + legacy,
+			grant: "Its role needs s3:ListBucket on its own prefix, which covers s3://b/" + legacy + ": the policy " +
+				"`cargoship ghostship iam-policy --write-only` prints grants it"},
+		// Item 1: another watch path's manifest it may read.
+		{name: "a role that may read only another watch path's manifest", f: func() *prefix3001 {
+			return &prefix3001{keys: []string{upload3001("u1", manifest.ManifestFileNameGZ), plain},
+				readErr:   map[string]error{"u3": denied3001},
+				manifests: map[string]*manifest.Manifest{"u1": version3001("u1", src+"-other", "")}}
+		},
+			why:  "S3 refused it the plaintext manifest of 1 upload stored there, and no manifest it read is the watch path's",
+			beat: "S3 refused this writer the plaintext manifest of 1 upload stored there",
+			grant: "S3 refuses that read to a writer policy made before v0.51.0, which has no s3:GetObject on its " +
+				"manifests (#1561)",
+			customerSeesSealed: true},
+		{name: "a role that may read none of its manifests", f: func() *prefix3001 {
+			return &prefix3001{keys: []string{upload3001("u1", manifest.ManifestFileNameGZ), plain},
+				readErr: map[string]error{"u1": denied3001, "u3": denied3001}}
+		},
+			why:  "S3 refused it the plaintext manifests of 2 uploads stored there",
+			beat: "S3 refused this writer the plaintext manifests of 2 uploads stored there",
+			grant: "S3 refuses that read to a writer policy made before v0.51.0, which has no s3:GetObject on its " +
+				"manifests (#1561), and to one that doesn't name the KMS key a manifest is stored under: give its role " +
+				"the policy `cargoship ghostship iam-policy --write-only` prints, with --kms-key-arn for the key its " +
+				"versions are stored under",
+			customerSeesSealed: true},
+	} {
+		t.Run("a writer that sees nothing of its prefix is refused the AWS managed key, but for drop_encryption: "+
+			tc.name, func(t *testing.T) {
+			for _, key := range []string{"alias/aws/s3", "arn:aws:kms:us-east-1:111122223333:alias/aws/s3"} {
+				f := tc.f()
+				_, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, params(key, false), newDataset)
+				require.Error(t, err, "it can't show that nothing stronger is stored")
+				assert.False(t, errors.Is(err, ErrUsage), "its role is what keeps it from checking: %v", err)
+				for _, s := range []string{
+					"refusing to start a new dataset of the watch path under s3://b/writers/w1 with " + key +
+						", the AWS managed key", newDataset.newDataset, "it can see no version of the watch path there: " +
+						tc.why + " (#3062)", tc.grant,
+					"That includes a first cycle of the watch path", "the next cycle checks again", "publish the current one",
+					"set drop_encryption: true on this watch path and re-sign the config (--drop-encryption in flag mode): " +
+						"the cycle stores its version under the config's encryption, even beside a version stored with stronger",
+				} {
+					assert.Contains(t, err.Error(), s)
+				}
+				p := params(key, false)
+				p.dropEncryption = true
+				f = tc.f()
+				w, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, p, newDataset)
+				require.NoError(t, err, "the way past it that the refusal names")
+				assert.Contains(t, w, "drop_encryption is set on this watch path, so this cycle started a new dataset under "+
+					key+", the AWS managed key, though it couldn't check the encryption of any version of the watch path "+
+					"under its prefix, s3://b/writers/w1: "+tc.why)
+			}
+		})
+		t.Run("a writer that sees nothing of its prefix goes ahead with no key, and says why: "+tc.name,
+			func(t *testing.T) {
+				configs := []syncRunParams{params("", false)}
+				if !tc.customerSeesSealed {
+					configs = append(configs, params(customer3001, false))
+				}
+				for _, p := range configs {
+					f := tc.f()
+					w, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, p, newDataset)
+					require.NoError(t, err, "a config with no key, or no encrypt_manifest, isn't refused")
+					for _, s := range []string{"this cycle starts a new dataset of the watch path, and it couldn't check " +
+						"any version of the watch path stored under its prefix, s3://b/writers/w1, for stronger encryption " +
+						"than its config " +
+						"names: " + tc.beat + ". It refuses only for what it can show, so it went ahead (#3001, #3062)",
+						tc.grant} {
+						assert.Contains(t, w, s)
+					}
+				}
+				if tc.customerSeesSealed {
+					f := tc.f()
+					w, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, params(customer3001, false), newDataset)
+					require.NoError(t, err)
+					assert.Empty(t, w, "it lists its prefix, so it sees any encrypted manifest stored there")
+				}
+			})
+	}
 }
 
 // assertBefore3001 checks that s says first before then.
