@@ -410,4 +410,17 @@ func TestDeleteStampRefusal_EscapesWhatS3Gave(t *testing.T) {
 	var u *unstampable
 	require.ErrorAs(t, err, &u, "it still unwraps to why")
 	assert.Same(t, cause, u)
+
+	// The #3076 review, round 7: and the upload ID a version continues
+	// through, which a listing gave (deleteStamp.how).
+	via := "v3i\x1b]0;owned\x07\nversion 9"
+	v4i := version3053(t, "ds", "v4", 4, "", via, "2000-01-01T00:00:00Z", "")
+	err = deleteStampRefusal("v3", deleteStamp{m: v4i, at: v4i.CreatedAt.Add(time.Hour), from: v4i.CreatedAt},
+		[]*manifest.Manifest{v4i}, nil, &unstampable{why: "its manifest is encrypted"})
+	require.Error(t, err)
+	msg = err.Error()
+	assert.NotContains(t, msg, "\x1b", "no raw ESC")
+	assert.NotContains(t, msg, "\x07", "no raw BEL")
+	assert.NotContains(t, msg, "\n", "one line")
+	assert.Contains(t, msg, "which it continues through upload "+termsafe.Line(via))
 }

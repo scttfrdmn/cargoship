@@ -486,7 +486,7 @@ func deleteStampRefusal(uploadID string, s deleteStamp, finals []*manifest.Manif
 		"So delete stores its manifest again recording that time (not_before): without it, they would count the "+
 		"version from %s, and take it for a date before that one (#3005, #3053). Delete can't store it: %w.%s%s",
 		termsafe.Line(uploadID), s.m.VersionOrdinal, termsafe.Line(s.m.UploadID), s.at.UTC().Format(time.RFC3339),
-		termsafe.Line(what), s.how(uploadID), s.fromText(), lineError{cause}, termsafe.Line(stood),
+		termsafe.Line(what), termsafe.Line(s.how(uploadID)), s.fromText(), lineError{cause}, termsafe.Line(stood),
 		termsafe.Line(advice))
 }
 
