@@ -74,8 +74,8 @@ func TestPrintGateReservations_OneThatCantBeCountedSaysWhatItsReleaseCosts(t *te
 		"STANDARD: a negative size: -1 bytes. It was made at 2026-12-28 10:00 UTC by a run on host-a, which left it at "+
 		"2026-12-28 11:00 UTC, holding data it stored. `cargoship budget release r9` removes it, and any other with its id "+
 		"that can't be counted either, keeping each that can be; but if its run "+
-		"stored data, a record then counts none of that, so once it is released, resume its upload, or record what it "+
-		"stored (`cargoship budget reconcile p --location s3://b/p --adopt`, a dry run, and then with --apply)\n")
+		"stored data, a record then counts none of that once it is released: "+cost.ReleasedWaysText("p", "s3://b/p", "up-9")+
+		"\n") // #2993
 
 	r.Left, r.Host, r.ID, r.UploadID = time.Time{}, "", "", ""
 	out = captureStdout(t, func() { printGateReservations([]cost.GateReservation{r}) })

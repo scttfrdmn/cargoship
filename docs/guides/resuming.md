@@ -1104,7 +1104,11 @@ may have stored`.
   Since v0.53.0 the record's accrual entry starts when the first run did, and
   books what the interrupted runs stored from then, so the storage between
   the interruption and the resume is no longer left out
-  ([Budgets](cost/budgets.md#where-budgets-are-stored)).
+  ([Budgets](cost/budgets.md#where-budgets-are-stored)). Since v0.57.0 it
+  books the whole upload from when the resume itself began storing, not
+  from its record, so the resume's own run isn't left out either
+  ([#3011](https://github.com/scttfrdmn/cargoship/issues/3011),
+  [Budgets](cost/budgets.md#when-an-upload-s-entry-starts)).
   `cargoship resume` finishes an upload started with
   `--auto-tier` tiered, with the thresholds its saved state records. Since
   v0.52.0 it checks the budget at the dearest storage class `--auto-tier` can

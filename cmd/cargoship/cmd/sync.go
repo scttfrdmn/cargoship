@@ -881,7 +881,7 @@ version instead.
 					heldRecorder(runCtx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
 						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix), gate: gate,
-						hold: budgetHold}), budgetHold); refused != nil {
+						hold: budgetHold, started: result.Started}), budgetHold); refused != nil { // #3011
 					return refused
 				}
 				return err
@@ -897,7 +897,7 @@ version instead.
 				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
 				usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.TotalBytes,
 					StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects()}},
-				location: cost.UploadLocation(bucket, prefix), gate: gate, hold: budgetHold, completed: true,
+				location: cost.UploadLocation(bucket, prefix), gate: gate, hold: budgetHold, completed: true, started: result.Started, // #3011
 			})
 			// #2710: recorded, so a signal from here on has its default
 			// handling again. #2754 review: one caught since the run stops it
@@ -1369,6 +1369,13 @@ type completedCost struct {
 	// review): a record that is saved marks it counted, so the command
 	// releases it; nil for none.
 	hold *cost.BudgetHold
+	// started is when the run c records started storing, as early as is
+	// known, by this host's clock: its pipeline's start
+	// (pipeline.Result.Started), or zero for a record of no run of this
+	// command's, which stored nothing. The record books the run's storage
+	// from it, or from when hold's gate let the run through, whichever is
+	// earlier (storedFrom, #3011).
+	started time.Time
 	// completed is set when c records a run that completed (#2880 review,
 	// round 3): a record that fails, retried, marks hold as a completed
 	// upload's that no record counts (unrecordedBudgetHold), whose way on
@@ -1526,7 +1533,8 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, StoredBytes: c.stored,
 			Objects: c.objects}}
 	}
-	usage = c.resumed.usage(locatedUsage(usage, c.location)) // #2199
+	usage = c.resumed.from(c.hold).usage(locatedUsage(usage, c.location)) // #2199, #3011 review, round 2
+	usage = storedFromUsage(usage, storedFrom(c.hold, c.started))         // #3011
 	// #2754 review, round 3, 3: its budget alerts under store, which the
 	// signal and the prices' bound don't end.
 	if err := mgr.RecordCompletedUploadPriced(store, price, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
@@ -1580,6 +1588,41 @@ func locatedUsage(usage []cost.ClassUsage, location string) []cost.ClassUsage {
 	out := slices.Clone(usage)
 	for i := range out {
 		out[i].Location = location
+	}
+	return out
+}
+
+// storedFrom is when a run began storing, as early as is known (#3011):
+// when hold's gate let it through, or started, its pipeline's start,
+// whichever is earlier; zero when neither is known. Its run stores nothing
+// before either, so a record of it books its storage from then, and not
+// from the record's time, which left what it stored until its record
+// booked nowhere once the record released hold's reservation. Not when the
+// data hold's reservation took in from an earlier run was stored: a
+// resume's earlier runs are booked from their own start (#2199). The gate's
+// time is the store's clock's, which the gate counted the run's reservation
+// from, so from it the record's entry counts what the reservation did; the
+// earlier of the two errs high, by at most this host's clock's skew from
+// the store's.
+func storedFrom(hold *cost.BudgetHold, started time.Time) time.Time {
+	gated := hold.Gated()
+	switch {
+	case gated.IsZero():
+		return started
+	case started.IsZero() || gated.Before(started):
+		return gated
+	}
+	return started
+}
+
+// storedFromUsage is a copy of usage with each class's StoredFrom set to
+// from where it sets none (#3011).
+func storedFromUsage(usage []cost.ClassUsage, from time.Time) []cost.ClassUsage {
+	out := slices.Clone(usage)
+	for i := range out {
+		if out[i].StoredFrom.IsZero() {
+			out[i].StoredFrom = from
+		}
 	}
 	return out
 }

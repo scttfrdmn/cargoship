@@ -264,8 +264,10 @@ type AccrualEntry struct {
 	// and at most MaxMinDays.
 	MinDays int `json:"min_days,omitempty"`
 	// Start is when the upload was recorded, the record's timestamp, or, for
-	// a resumed upload's entry (Resumed), when its first run started (#2199).
-	// The minimum storage duration counts from the record (recordedAt).
+	// an entry whose data was stored before its record (Resumed), when that
+	// began: when a resumed upload's first run started (#2199), or when the
+	// recording run first stored data (#3011). The minimum storage duration
+	// counts from the record (recordedAt).
 	Start time.Time `json:"start"`
 	// StoreAt is when the record was made by the budget store's clock, as
 	// the recording host's book reckoned it from the store's own time, an S3
@@ -327,40 +329,73 @@ type AccrualEntry struct {
 	// Hand is the change by hand an entry of origin AccrualByHand was opened
 	// by (#2036), zero on every other entry.
 	Hand AccrualHand `json:"hand,omitzero"`
-	// Resumed is, for the entry of an upload a resume recorded whole, what
-	// its interrupted runs had stored before the record (#2199). Start is
-	// then when the upload's first run started, and the entry stores
-	// Resumed's size from Start until Resumed.At, its record, and its own
-	// size from then on. nil on every other entry.
+	// Resumed is, for the entry of an upload whose data was stored before
+	// its record, what was stored then: what a resume's interrupted runs had
+	// stored (#2199), or, once the recording run's first store is known, its
+	// whole size from then (#3011). Start is then when the first of it was
+	// stored, and the entry stores Resumed's size from Start until
+	// Resumed.At, its record, and its own size from then on. nil on an entry
+	// recorded from its record's time.
 	Resumed *AccrualResumed `json:"resumed,omitempty"`
 }
 
-// AccrualResumed is what of a resumed upload's data its interrupted runs
-// had stored before the resume recorded the upload (#2199), which S3 billed
-// from then though no record counted it.
+// AccrualResumed is what of an upload's data was stored before its record
+// was made, which S3 billed from then though no record counted it: what a
+// resumed upload's interrupted runs had stored before the resume recorded
+// it (#2199), and what the recording run itself stored from its first store
+// on (#3011).
 //
-// Storage is booked from the entry's Start, when the first run started, the
-// earliest any of it was stored: that errs high, by what the first run
-// stored later, and by what a run after it stored before an interruption of
-// its own. The minimum storage duration counts from At, when the last of
-// the data was stored, and the upload's requests are booked there, as for
-// an upload recorded at At. Counted from Start, data the resume stored and
-// deleted before its minimum would book the rest of the minimum from too
-// early, which errs low in the window that holds the deletion. Counted from
-// At, data the first run stored books more early deletion than S3 bills,
-// which errs high.
+// Storage is booked from the entry's Start, the earliest any of it was
+// stored: that errs high, by what was stored later, as the run went on, and
+// by what a run after the first stored before an interruption of its own.
+// The minimum storage duration counts from At, when the last of the data
+// was stored, and the upload's requests are booked there, as for an upload
+// recorded at At. S3 counts each object's minimum from when that object was
+// stored, so counted from Start, data deleted before its minimum would book
+// the rest of the minimum from too early, which errs low in the window that
+// holds the deletion. Counted from At, it books more early deletion than S3
+// bills, by at most the entry's size over [Start, At), and only for a class
+// with a minimum deleted before it ends, which errs high.
 //
 // A build before v0.53.0 doesn't read it: it books the entry's whole size
-// from Start, which errs high, by what the resume stored, over the
-// interruption.
+// from Start, and its minimum and requests from there, which books early
+// deletion low; a document that holds it is format 2 (AccrualEntry.format).
+// A build from v0.53.0 to v0.56.0 doesn't read Earlier: it books
+// StoredBytes from Start, which errs high, by what the resume's own run
+// stored, over the interruption.
 type AccrualResumed struct {
-	// At is when the resume recorded the upload: its record's time, after
-	// the entry's Start.
+	// At is when the upload was recorded: its record's time, after the
+	// entry's Start.
 	At time.Time `json:"at"`
-	// StoredBytes and Objects are the size the entry stores before At, on
-	// the basis it accrues on (PricedBytes), and its data objects (0 is not
-	// known: AssumedObjects of its size). Each is no more than the entry's
-	// own, which it stores from At.
+	// StoredBytes and Objects are the size the entry stores before At, from
+	// Earlier.Until, or from Start when Earlier is nil, on the basis it
+	// accrues on (PricedBytes), and its data objects (0 is not known:
+	// AssumedObjects of its size). Each is no more than the entry's own,
+	// which it stores from At. For an upload whose recording run's first
+	// store is known (#3011), they are the entry's own: its whole size from
+	// then, erring high by what the run stored later.
+	StoredBytes int64 `json:"stored_bytes"`
+	Objects     int64 `json:"objects,omitempty"`
+	// Earlier is, for a resume whose own run began storing after the
+	// upload's first run started, what the interrupted runs alone had
+	// stored until then (#3011): the entry stores it from Start until
+	// Earlier.Until, and StoredBytes from then until At. nil for none: the
+	// entry stores StoredBytes from Start. A build that doesn't read it
+	// books StoredBytes from Start, which errs high.
+	Earlier *AccrualEarlier `json:"earlier,omitempty"`
+}
+
+// AccrualEarlier is what a resumed upload's interrupted runs alone had
+// stored until its resume's own run began storing (AccrualResumed.Earlier,
+// #3011).
+type AccrualEarlier struct {
+	// Until is when the resume's own run began storing: after the entry's
+	// Start, and before its record (AccrualResumed.At).
+	Until time.Time `json:"until"`
+	// StoredBytes and Objects are what the interrupted runs had stored, on
+	// the basis the entry accrues on, each no more than the
+	// AccrualResumed's (0 objects is not known: AssumedObjects of its
+	// size).
 	StoredBytes int64 `json:"stored_bytes"`
 	Objects     int64 `json:"objects,omitempty"`
 }
@@ -717,10 +752,14 @@ func (e *AccrualEntry) minimumEnd() time.Time {
 	return e.recordedAt().UTC().AddDate(0, 0, min(max(e.MinDays, 0), MaxMinDays))
 }
 
-// recordedAt is when e's upload was recorded: its Start, or, for a resumed
-// upload's entry, the resume's record (Resumed.At), after its Start (#2199).
-// Its minimum storage duration counts from it, its requests are booked at
-// it, and a reconcile or an adoption takes it for when its record was made.
+// recordedAt is when e's upload was recorded: its Start, or, for an entry
+// whose data was stored before its record (Resumed), the record
+// (Resumed.At), after its Start (#2199, #3011). For an entry a reconcile
+// opened, it is when the reconcile opened it, the snapshot, after its Start
+// for an adoption dated from its earliest object's LastModified (#3011
+// review, round 2). Its minimum storage duration counts from it, its
+// requests are booked at it, and a reconcile, an adoption or a deletion
+// takes it for when its record was made, or the entry opened.
 func (e *AccrualEntry) recordedAt() time.Time {
 	if r := e.Resumed; r != nil {
 		return r.At
@@ -728,34 +767,74 @@ func (e *AccrualEntry) recordedAt() time.Time {
 	return e.Start
 }
 
-// resumedFrom makes e, the entry of a resume's record of a whole upload,
-// store what u says its interrupted runs stored from u.Since, when its first
-// run started, until its record, e's Start (#2199): no more than its own
-// size, and, where u doesn't know their objects, or e doesn't know its own,
-// all of e's. A u with no Since before e's Start, or no bytes, changes
-// nothing: e is recorded as an upload is.
-func (e *AccrualEntry) resumedFrom(u *ResumedUsage) {
-	if u == nil || u.Since.IsZero() || !u.Since.Before(e.Start) || u.Bytes <= 0 {
+// storedBefore makes e, the entry of a record made at its Start, store
+// what was stored before the record: from, when the recording run first
+// stored data (#3011), and u, for a resume's record of a whole upload, what
+// its interrupted runs stored from u.Since, when its first run started
+// (#2199). Its minimum storage duration and requests stay at the record
+// (recordedAt).
+//   - From from on, e stores its whole size, erring high by what the run
+//     stored later.
+//   - From u.Since, until from, or until the record when from is zero, e
+//     stores what u says the interrupted runs stored: no more than its own
+//     size, and, where u doesn't know their objects, or e doesn't know its
+//     own, all of e's.
+//
+// A from not before the record, as a clock skew between the writer and
+// the store can give, is the record's: e books nothing before it. So is
+// one not after u.Since, which no run of the upload stored before: e
+// stores its whole size from u.Since. A u with no Since before the record,
+// or no bytes, is none. With neither, e is recorded as an upload is, from
+// its record.
+func (e *AccrualEntry) storedBefore(from time.Time, u *ResumedUsage) {
+	at := e.Start
+	if !from.Before(at) {
+		from = time.Time{}
+	}
+	if u == nil || u.Since.IsZero() || !u.Since.Before(at) || u.Bytes <= 0 {
+		u = nil
+	}
+	whole := &AccrualResumed{At: at, StoredBytes: e.PricedBytes(), Objects: e.Objects}
+	switch {
+	case u == nil && from.IsZero():
 		return
+	case u == nil:
+		e.Resumed = whole
+		e.Start = from.UTC()
+	case !from.IsZero() && !from.After(u.Since):
+		e.Resumed = whole // stored whole, as far as is known, from the first run on
+		e.Start = u.Since.UTC()
+	default:
+		objects := e.Objects
+		if u.Objects > 0 && u.Objects < objects {
+			objects = u.Objects
+		}
+		earlier := &AccrualEarlier{Until: from.UTC(), StoredBytes: min(u.Bytes, e.PricedBytes()), Objects: objects}
+		switch {
+		case from.IsZero(): // as #2199 books it: what they stored, until the record
+			e.Resumed = &AccrualResumed{At: at, StoredBytes: earlier.StoredBytes, Objects: earlier.Objects}
+		case earlier.StoredBytes == whole.StoredBytes && earlier.Objects == whole.Objects:
+			e.Resumed = whole // they stored it all
+		default:
+			whole.Earlier = earlier
+			e.Resumed = whole
+		}
+		e.Start = u.Since.UTC()
 	}
-	objects := e.Objects
-	if u.Objects > 0 && u.Objects < objects {
-		objects = u.Objects
-	}
-	since := u.Since.UTC()
-	e.Resumed = &AccrualResumed{At: e.Start, StoredBytes: min(u.Bytes, e.PricedBytes()), Objects: objects}
-	e.Start, e.AccrueFrom = since, since
+	e.AccrueFrom = e.Start
 }
 
 // validateResumed reports why e's Resumed can't be booked: on an entry that
-// isn't an upload's record, or a continuation of one; recorded at or before
-// its Start; or of a negative size, or one above e's own.
+// isn't an upload's record, a continuation of one, or one a reconcile
+// opened (an adoption dated before its snapshot, #3011 review, round 2);
+// recorded at or before its Start; or of a negative size, or one above e's
+// own.
 func (e *AccrualEntry) validateResumed() error {
 	r := e.Resumed
 	switch {
 	case r == nil:
 		return nil
-	case e.Origin != AccrualFromRecord && e.Origin != AccrualByHand:
+	case e.Origin != AccrualFromRecord && e.Origin != AccrualByHand && e.Origin != AccrualReconciled:
 		return fmt.Errorf("it records what a resume's interrupted runs stored, but a %s entry records no resume", e.Origin)
 	case !r.At.After(e.Start):
 		return fmt.Errorf("its resume's record at %s isn't after its start (%s)", r.At.UTC().Format(time.RFC3339Nano), e.Start.UTC().Format(time.RFC3339Nano))
@@ -764,6 +843,20 @@ func (e *AccrualEntry) validateResumed() error {
 	case r.StoredBytes > e.PricedBytes() || r.Objects > e.Objects:
 		return fmt.Errorf("what its interrupted runs stored, %d bytes in %d objects, is more than it stores, %d bytes in %d objects",
 			r.StoredBytes, r.Objects, e.PricedBytes(), e.Objects)
+	}
+	x := r.Earlier
+	switch {
+	case x == nil:
+		return nil
+	case !x.Until.After(e.Start) || !x.Until.Before(r.At):
+		return fmt.Errorf("its resume's own run began storing at %s, not between its start (%s) and its record (%s)",
+			x.Until.UTC().Format(time.RFC3339Nano), e.Start.UTC().Format(time.RFC3339Nano), r.At.UTC().Format(time.RFC3339Nano))
+	case x.StoredBytes < 0 || x.Objects < 0:
+		return fmt.Errorf("what its interrupted runs stored before its resume's own run has a negative size: %d bytes, %d objects",
+			x.StoredBytes, x.Objects)
+	case x.StoredBytes > r.StoredBytes || x.Objects > r.Objects:
+		return fmt.Errorf("what its interrupted runs stored before its resume's own run, %d bytes in %d objects, is more than it "+
+			"stores from then until its record, %d bytes in %d objects", x.StoredBytes, x.Objects, r.StoredBytes, r.Objects)
 	}
 	return nil
 }
@@ -822,9 +915,11 @@ type accrualCharge struct {
 // where the close takes effect: a later re-pricing changes no charge booked
 // before it.
 //
-// A resumed upload's entry (Resumed) stores what its interrupted runs stored
-// from Start until its record, and its own size from then (#2199). A close
-// dated before the record takes effect there.
+// An entry whose data was stored before its record (Resumed) stores what
+// was stored then from Start until its record, and its own size from then
+// (#2199, #3011): what a resume's interrupted runs alone stored until its
+// own run began storing (Earlier), and then Resumed's size. A close dated
+// before the record takes effect there.
 //
 // Known, and accepted because it errs high: a late prune dated before a
 // settled prune applies before it, by their At, though its charge is booked
@@ -840,10 +935,18 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 	if r := e.Resumed; r != nil && r.At.After(e.Start) {
 		// #2199: what the interrupted runs stored, until the resume's
 		// record, and the whole upload from it. A close dated before the
-		// record takes effect there (cur.from).
+		// record takes effect there (cur.from). #3011: what the recording
+		// run stored before its record, and a resume's own run's from when
+		// it began storing (Earlier).
 		at := r.At.UTC()
-		spans = e.atRates(spans, accrualSpan{from: cur.from, to: at, bytes: min(max(r.StoredBytes, 0), cur.bytes),
-			objects: min(max(r.Objects, 0), cur.objects)})
+		bytes, objects := min(max(r.StoredBytes, 0), cur.bytes), min(max(r.Objects, 0), cur.objects)
+		if x := r.Earlier; x != nil && x.Until.After(cur.from) && x.Until.Before(at) {
+			until := x.Until.UTC()
+			spans = e.atRates(spans, accrualSpan{from: cur.from, to: until, bytes: min(max(x.StoredBytes, 0), bytes),
+				objects: min(max(x.Objects, 0), objects)})
+			cur.from = until
+		}
+		spans = e.atRates(spans, accrualSpan{from: cur.from, to: at, bytes: bytes, objects: objects})
 		cur.from = at
 	}
 	lo := e.accrueFrom().UTC()
@@ -1043,7 +1146,15 @@ func fraction(part, whole int64) float64 {
 // with those builds.
 //   - Resumed: without it, the minimum storage duration and the requests
 //     count from the first run's start, not from the record, which books
-//     early deletion low.
+//     early deletion low. And the entry's record is taken to have been made
+//     then: budget reconcile then takes data recorded within its MinAge
+//     for older (recentAt, written), and adoption matches the record
+//     against the carried totals at the wrong time. Since #3011 every
+//     record whose run's first store is known holds it, in any class: so
+//     even in STANDARD, which has no minimum, a store this build records
+//     an upload in is format 2, and no longer shared with v0.52.x or
+//     v0.53.0. Its Earlier needs no other format: a build that doesn't
+//     read it books more, from Start.
 //   - Small, in a class that bills each object under 128 KB at 128 KB
 //     (STANDARD_IA, ONEZONE_IA, GLACIER_IR; pricingfallback.BilledObjects):
 //     without it the minimum is applied to the average size, a lower bound.
@@ -1060,8 +1171,18 @@ func fraction(part, whole int64) float64 {
 // a build of format 1 refuses any re-pricing of a carried entry, so it would
 // find the document corrupt, where format 2 tells it a newer cargoship
 // wrote it. Format 2 is v0.54.0's, which no earlier release reads.
+//
+// An entry a reconcile opened with Resumed, an adoption dated from its
+// earliest object's LastModified (#3011 review, round 2), is 3. A build of
+// format 2 refuses Resumed on such an entry, so it would find the document
+// corrupt; and without it, an entry's Start is when the reconcile opened
+// it, which its --min-age and a deletion's openedSince read, so they would
+// take it for older than it is and close it, erring low. Format 3 is this
+// release's, which no earlier one reads.
 func (e *AccrualEntry) format() int {
 	switch {
+	case e.Resumed != nil && e.Origin == AccrualReconciled:
+		return 3
 	case e.Resumed != nil:
 		return 2
 	case e.Small != nil && pricingfallback.MinBillableObjectBytes(e.Class) == pricingfallback.SmallObjectBytes:

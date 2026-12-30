@@ -977,7 +977,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
 				heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID, storageClass: storageClass,
 					region: region, uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
-					tags: pipelineConfig.Tags, resumed: found.resumedRun(resumed, result), hold: budgetHold}), budgetHold); refused != nil { // #2199
+					tags: pipelineConfig.Tags, resumed: found.resumedRun(resumed, result), hold: budgetHold, started: result.Started}), budgetHold); refused != nil { // #2199, #3011
 				return refused
 			}
 			// #1622: the final manifest may be stored. Nothing was deleted, and
@@ -1097,6 +1097,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			resumed:   found.resumedRun(resumed, result),
 			hold:      budgetHold, // #2880 review
 			completed: true,
+			started:   result.Started, // #3011
 		}, result)
 		// #2880 review: this directory's reservation goes now, once its
 		// record counts it, rather than counting it beside the record until

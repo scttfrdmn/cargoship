@@ -212,8 +212,7 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 		// #1951 review: it returned with no word, as for no state.
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: upload %s is stored, and may be recorded nowhere, but its "+
 			"local resume state, which records the class and project it was stored with, can't be read: %v. If nothing "+
-			"recorded it, `cargoship budget reconcile %s --location %s --adopt --apply` records it\n",
-			id, err, shellArg(reconcileProject(c.projectID)), shellArg(c.location))
+			"recorded it: %s\n", id, err, cost.AdoptText(c.projectID, c.location, id, "")) // #3013
 		return cost.UploadRecord{}, false
 	default:
 		return cost.UploadRecord{}, false
@@ -242,8 +241,8 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 	m, err := stored()
 	if err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: nothing recorded the cost of upload %s, which is stored, and "+
-			"its final manifest can't be read to record it: %v. `cargoship budget reconcile %s --location %s --adopt "+
-			"--apply` records it\n", id, err, shellArg(reconcileProject(c.projectID)), shellArg(c.location))
+			"its final manifest can't be read to record it: %v. Once it can be: %s\n", id, err,
+			cost.AdoptText(c.projectID, c.location, id, "")) // #3013
 		return cost.UploadRecord{}, false
 	}
 	c.uploadID, c.usage = id, nil
@@ -258,10 +257,20 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 		StoredBytes: c.stored, Objects: c.objects, Small: manifestSmall(m)}}
 	// #2199: runs before this one stored all of it, from when the first
 	// started, which errs high by what the later ones stored. Booked from
-	// now, none of its storage until now was.
-	if !state.StartTime.IsZero() {
-		c.resumed = &resumedRun{since: state.StartTime, state: state, whole: true}
+	// now, none of its storage until now was. #3011 review, round 3: and
+	// from no later than when c's hold's gate counted it from, the
+	// reservation the interrupted run left (resumedRun.from), with no start
+	// saved too: booked from the record then, the window's total dropped
+	// as the record released the reservation. And from no later than m's
+	// CreatedAt, when its first run began, which a resume keeps
+	// (manifest.NewBuilderFromExisting): a run that holds no gate yet, or
+	// none of its upload's, has only that where the state saved no start,
+	// or a later one, and booked the upload from the record, or from then.
+	since := state.StartTime
+	if at := m.CreatedAt; !at.IsZero() && (since.IsZero() || at.Before(since)) {
+		since = at
 	}
+	c.resumed = &resumedRun{since: since, state: state, whole: true}
 	c.location = foundLocation(c.location, m)
 	if recordCompletedCost(ctx, warn, mgr, c) != costRecorded {
 		return cost.UploadRecord{}, false
@@ -320,15 +329,6 @@ func foundLocation(location string, m *manifest.Manifest) string {
 		return "s3://" + bucket + "//" + prefix
 	}
 	return location
-}
-
-// reconcileProject is project as the reconcile command a warning names takes
-// it: PROJECT when there is none to name.
-func reconcileProject(project string) string {
-	if project == "" {
-		return "PROJECT"
-	}
-	return project
 }
 
 // manifestObjects is how many data objects m's upload stores: one per file

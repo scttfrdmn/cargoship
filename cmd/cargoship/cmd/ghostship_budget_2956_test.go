@@ -41,7 +41,7 @@ func nextCycle(n int) string {
 // writer w, after n loads again failed in a row (agentBudget.reload).
 func unrecorded(n int) string {
 	return fmt.Sprintf("(%d failed in a row; the wait doubles at each, from 1m0s to 1h0m0s), so this cycle's cost "+
-		"isn't recorded; `cargoship budget reconcile w --location s3://b/writers/w --adopt --apply` records it", n)
+		"isn't recorded; %s", n, cost.AdoptText("w", "s3://b/writers/w", "", "")) // #3013: its dry run first
 }
 
 // testClock is the clocks a test moves, for an agentBudget's
@@ -350,8 +350,8 @@ func TestAgentBudget_AReloadThatReturnsNoManagerIsntKept(t *testing.T) {
 			assert.Nil(t, mgr)
 			assert.Contains(t, log.String(), "cost tracking skipped: no cost manager was loaded again, after a cost "+
 				"record that didn't finish within 1s, so this cycle's cost isn't recorded, and the next cycle loads "+
-				"the budget store again; `cargoship budget reconcile w --location s3://b/writers/w --adopt --apply` "+
-				"records it", "the cycle it doesn't record says so, with the command that records it")
+				"the budget store again; "+cost.AdoptText("w", "s3://b/writers/w", "", ""),
+				"the cycle it doesn't record says so, with the commands that record it, its dry run first (#3013)")
 			for range 2 {
 				b.beginCycle() // at once: no store isn't a failure, so it sets no wait (#2986 review, round 5, 1)
 				mgr, err = b.cycleManager(ctx, p, slog.New(slog.DiscardHandler))

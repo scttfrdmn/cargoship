@@ -655,7 +655,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			foldsCase: previousManifest.SourceFoldsCase, // #2297 review
 		})
 		if err != nil {
-			if refused := refusedCycleVersion(ctx, p, "", []error{err}); refused != nil {
+			if refused := refusedCycleVersion(ctx, p, "", time.Time{}, []error{err}); refused != nil {
 				return nil, refused
 			}
 			if !errors.As(err, new(*pipeline.ManifestUnconfirmedError)) {
@@ -880,10 +880,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// cycle is stored (#1472).
 	if p.costMgr != nil && budgetStoreExists() {
 		// #2198: with its objects under 128 KB, where the run knows each
-		// one's size.
+		// one's size. #3011: from when the cycle began storing.
 		usage := []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(p.storageClass), SizeBytes: result.TotalBytes,
 			StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects(),
-			Location: cost.UploadLocation(p.bucket, p.prefix)}}
+			Location: cost.UploadLocation(p.bucket, p.prefix), StoredFrom: storedFrom(p.hold, result.Started)}}
 		if err := recordCycleCost(ctx, p, result.UploadID, usage); err != nil { // #2956: bounded
 			res.CostNote = joinWarnings(res.CostNote, err.Error())
 			// #2880 review, round 3: a completed cycle no record counts.
@@ -893,8 +893,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			if p.hold == nil {
 				// #2956: what the cycle's left reservation's note says
 				// when it has one (endBudgetHold), the log says here.
-				res.CostNote = joinWarnings(res.CostNote, fmt.Sprintf("no budget reservation counts upload %s either: "+
-					"`%s` records it", result.UploadID, cost.ReconcileCommand(p.projectID, cost.UploadLocation(p.bucket, p.prefix))))
+				res.CostNote = joinWarnings(res.CostNote, fmt.Sprintf("no budget reservation counts upload %s either: %s", // #3013
+					result.UploadID, cost.AdoptText(p.projectID, cost.UploadLocation(p.bucket, p.prefix), result.UploadID, "")))
 			}
 		} else {
 			// #2880 review: the reservation may go.
@@ -2029,7 +2029,7 @@ func cycleFailure(ctx context.Context, p syncRunParams, result *pipeline.Result,
 	// Do NOT cache a partial upload. Its manifest would list files as stored that
 	// never landed, and the next delta would skip them forever — the one failure mode
 	// of this feature that loses data rather than wasting bandwidth.
-	if refused := refusedCycleVersion(ctx, p, result.UploadID, result.Errors); refused != nil {
+	if refused := refusedCycleVersion(ctx, p, result.UploadID, result.Started, result.Errors); refused != nil {
 		return refused // #1506
 	}
 	// #1622: with the first error's text, since the pipeline doesn't print
@@ -2097,7 +2097,11 @@ func cycleSeries(p syncRunParams) string {
 //
 // #2880 review, round 4: the cycle's budget hold is marked refused
 // (BudgetHold.Refused), as any refused run's is.
-func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, errs []error) error {
+//
+// #3011: started is when the cycle's pipeline started (zero for none), from
+// which, or from its gate's time when earlier, the record books what the
+// cycle left (storedFrom).
+func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, started time.Time, errs []error) error {
 	changed := refusedChange(errs)
 	if changed == nil {
 		return nil
@@ -2120,8 +2124,10 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 	counts, counted := "", false
 	if p.costMgr != nil && budgetStoreExists() {
 		counts, counted = ", and the budget counts "+pronoun(len(left)), true
-		if rerr := recordCycleCost(ctx, p, uploadID, heldUsage(left, p.storageClass,
-			cost.UploadLocation(p.bucket, p.prefix))); rerr != nil { // #2956: bounded
+		// #3011: from when the cycle began storing: its gate's time, or its
+		// pipeline's start (started), with no hold (#3011 review, round 2).
+		usage := storedFromUsage(heldUsage(left, p.storageClass, cost.UploadLocation(p.bucket, p.prefix)), storedFrom(p.hold, started))
+		if rerr := recordCycleCost(ctx, p, uploadID, usage); rerr != nil { // #2956: bounded
 			counts = fmt.Sprintf(", and the budget doesn't count %s: cost tracking failed: %v", pronoun(len(left)), rerr)
 			counted = false
 		} else {
