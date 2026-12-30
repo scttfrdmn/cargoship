@@ -789,10 +789,12 @@ upload is refused until one of them ends.
   none, as every one v0.56.0 left does, so a resume counts that run's data
   once. It holds that data as stored, S3 confirmed, so a first dry run
   that finds nothing doesn't release it, and it is counted until the
-  resume's own record counts the upload (since v0.57.0, #3018). Its ways
-  on name the resume's location only, though: after a resume to another
-  destination than the earlier run's, find where that run stored first,
-  as its data may be there and not at the resume's location
+  resume's own record counts the upload (since v0.57.0, #3018). After a
+  resume to another destination than the earlier run's, though, neither
+  that record nor the resume's ways on count the earlier run's data at
+  its old location: the record counts only what the resume stored at its
+  own, and the ways on name only that, so the earlier run's data, still
+  stored, stops being counted once the record is made
   ([#3105](https://github.com/scttfrdmn/cargoship/issues/3105)).
   While an upload has two left reservations counted apart, a release by
   the upload's id removes both, so the ways on of each give its own id
