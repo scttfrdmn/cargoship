@@ -708,22 +708,33 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// manifest cache names it, or, when the cycle read its versions from S3,
 	// the dataset's only head among every manifest listed (as for `sync
 	// --force`), since in a fork it may be another writer's tip. An entry at
-	// an older schema gives only the dataset's identity, and a cycle of a
-	// chain with legacy chunks lists none, so either records none, and the
-	// full version continues nothing.
+	// an older schema gives only the dataset's identity, so it records none,
+	// and the full version continues nothing.
 	// #3053: it records the time a read counts that version from, as
 	// not_before, when it is later than its own: a read counts it from
 	// there only while that version is stored. A cycle that didn't list its
 	// manifests takes it from its cache entry. An entry written before
 	// v0.57.0 records none, so the note says it records a lower bound.
+	// #3099: a cycle of a chain with legacy chunks, or with a version held
+	// rooted, lists its manifests too, and does as sync does (#2726): the
+	// version it replaces is the chain's newest, and it is numbered among,
+	// and judged the only head of, the manifests listed and the chain's,
+	// which tell a chain from before #521 its dataset where the listing
+	// doesn't hold its root. It listed none here, so its full version
+	// recorded no version it replaced, nor so the time a read counts it
+	// from, which sync's records.
+	replaced, among := prev.identity, listed
+	if prev.legacy && len(prev.legacyChain) > 0 && listed != nil {
+		replaced, among = prev.legacyChain[0], withChain(listed, prev.legacyChain)
+	}
 	var replaces string
 	var notBefore time.Time
-	if id, ord, ok := manifest.NextFullVersion(ctx, prev.identity, listed); previousManifest == nil && ok {
+	if id, ord, ok := manifest.NextFullVersion(ctx, replaced, among); previousManifest == nil && ok {
 		datasetID, versionOrdinal = id, ord
-		if prev.own || listed != nil && manifest.OnlyHead(ctx, prev.identity, listed) {
+		if prev.own || listed != nil && manifest.OnlyHead(ctx, replaced, among) {
 			var note string
-			notBefore, note = replacedTime(ctx, prev.identity, datasetID, listed, prev.recorded)
-			replaces, parentNote = prev.identity.UploadID, joinWarnings(parentNote, note)
+			notBefore, note = replacedTime(ctx, replaced, datasetID, listed, prev.recorded)
+			replaces, parentNote = replaced.UploadID, joinWarnings(parentNote, note)
 		}
 	}
 
@@ -1334,8 +1345,10 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 		// read. A version held rooted, behind a full version, isn't listed
 		// (no lister walks rootedUploadsPrefix), so a read doesn't count it
 		// either, save through the not_before of the listed full version
-		// that replaced it, which EffectiveTimes counts here too. A chain the
-		// cycle reads that holds one has no listing (#2141, the legacy path).
+		// that replaced it, which EffectiveTimes counts here too. #3099: a
+		// chain the cycle reads that holds one (#2141, the legacy path) is
+		// listed too, and its versions no lister finds count here no more
+		// than a read counts them.
 		// Round 7: over the members of m's dataset, as a read of it counts.
 		all := append(slices.Clone(listed), m)
 		opts = append(opts, manifestcache.WithEffectiveAt(readCountedTime(ctx, all, m.UploadID,
@@ -4467,6 +4480,11 @@ type previousManifestResolution struct {
 	// (legacyChunksError.chainClause), "" for the "//" chunks.
 	legacy       bool
 	legacyClause string
+	// legacyChain is that chain, newest first, as legacyChunksError holds
+	// it: the version a full version in its place replaces is its first, and
+	// is numbered among, and judged the only head of, the manifests listed
+	// and the chain's, as sync's is (withChain, #2726, #3099). nil otherwise.
+	legacyChain []*manifest.Manifest
 	// fullWarning says, for the heartbeat, why a cycle that read S3 uploads
 	// a full version in place of a chain with a version held rooted (#2141,
 	// option (c)): legacyChunksError's text. "" otherwise.
@@ -4572,7 +4590,7 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		var legacy *legacyChunksError
 		if errors.As(err, &legacy) {
 			res := previousManifestResolution{source: deltaSourceNone, identity: legacy.dataset, legacy: true,
-				legacyClause: legacy.chainClause()}
+				legacyClause: legacy.chainClause(), legacyChain: legacy.chain}
 			if legacy.rooted != nil {
 				res.fullWarning = legacy.Error()
 			}

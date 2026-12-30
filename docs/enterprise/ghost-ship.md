@@ -517,12 +517,15 @@ version it replaces when that is the dataset's only head. So where two agents sh
 writer id, a delete one agent recorded after it doesn't excuse a copy on the other agent's
 fork. An entry an older CargoShip wrote names no version, and a forked dataset has more
 than one head: the full version then records none, and continues nothing, so a delete
-recorded after it excuses no copy before it. So does a cycle in place of a legacy-chunk
-chain, which lists no versions: its full version records no `replaces_manifest_id`,
-continuing its dataset but no version of it. A prune may then refuse to drop a file only
-that chain's versions hold, until you remove those versions with `cargoship delete` or
+recorded after it excuses no copy before it. A prune may then refuse to drop a file only
+the versions before it hold, until you remove those versions with `cargoship delete` or
 pass `--allow-dropping-files`. See
-[Tracking deletions](/guides/sync#tracking-deletions).
+[Tracking deletions](/guides/sync#tracking-deletions). Since v0.57.0 a cycle in place of
+a chain with legacy chunks, or with a version held rooted, does as `cargoship sync` does
+([#3099](https://github.com/scttfrdmn/cargoship/issues/3099)): it records the chain's
+newest version when that is the dataset's only head, and the time a read by date counts
+that version from (`not_before`). Before then such a cycle listed no versions, so its
+full version recorded neither, and a read by date counted it from its own time.
 
 A `track_deletes:` key in a fleet config is one that nothing reads, and since
 v0.47.0 such keys are reported rather than silently dropped (#1306):

@@ -176,6 +176,43 @@ func TestRunOneSync_LegacySlashedPredecessorsFullVersionContinuesItsDataset(t *t
 	assert.Empty(t, m.PreviousManifestID, "a full version: it doesn't chain onto unreachable chunks")
 	assert.Equal(t, legacy.UploadID, m.DatasetID, "it continues the legacy version's dataset")
 	assert.Equal(t, 2, m.VersionOrdinal)
-	assert.Empty(t, m.ReplacesManifestID, "#1890 review round 4: a cycle of a chain with legacy chunks lists no "+
-		"versions, so whether the chain's is the dataset's only head isn't known, and it records none")
+	// #3099: a cycle of a chain with legacy chunks lists its versions, as
+	// sync does, so it records the version it replaced when that is the
+	// dataset's only head (#1890 review round 4). It listed none, and so
+	// recorded none, where sync's full version recorded it.
+	assert.Equal(t, legacy.UploadID, m.ReplacesManifestID,
+		"it records the version it replaced, the dataset's only head, as sync's does")
+}
+
+// TestRunOneSync_ALegacyChainsFullVersionInAForkRecordsNone is
+// TestSync_ALegacyChainsFullVersionInAForkRecordsNone for a cycle (#3099):
+// two versions build on a legacy "//" version, as two agents under one
+// writer id write them, so the cycle's full version in place of the newest
+// records neither, as sync's does (#1890 review round 4).
+func TestRunOneSync_ALegacyChainsFullVersionInAForkRecordsNone(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n", "b.txt": "cargoship-test b\n"})
+	p := fleetCycleParams(t, e, src, e.s3)
+	legacy := legacySlashedVersionAt(t, e, p.prefix, p.sourcePath, "a.txt", "b.txt")
+	for i, id := range []string{"20200102-legacy02", "20200103-legacy03"} {
+		child := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: e.bucket,
+			Prefix: p.prefix + "/", SourcePath: p.sourcePath, PreviousManifestID: legacy.UploadID,
+			CreatedAt: legacy.CreatedAt.Add(time.Duration(i+1) * time.Minute)}
+		data, err := child.ToJSONCompressed()
+		require.NoError(t, err)
+		_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(p.prefix + "/uploads/" + id + "/" + manifest.ManifestFileNameGZ), Body: bytes.NewReader(data)})
+		require.NoError(t, err)
+	}
+
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, manifest.SyncTypeFull, res.SyncType)
+	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, p.prefix, res.Result.UploadID)
+	require.NoError(t, err)
+	assert.Empty(t, m.PreviousManifestID, "a full version: it doesn't chain onto unreachable chunks")
+	assert.Equal(t, legacy.UploadID, m.DatasetID, "it continues the legacy version's dataset")
+	assert.Empty(t, m.ReplacesManifestID, "the dataset forks, so it records neither head")
+	assert.True(t, m.NotBefore.IsZero(), "nor a time it replaced")
 }

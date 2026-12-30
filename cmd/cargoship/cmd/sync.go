@@ -3534,7 +3534,10 @@ type syncPredecessor struct {
 // NoSuchKey. On an error, the syncPredecessor is empty, but for
 // errNoPreviousManifest's listed, every manifest stored under the prefix: a
 // dataset of the same directory under another spelling is among them
-// (#1973, caseVariantWarning).
+// (#1973, caseVariantWarning). A chain with legacy chunks, or with a version
+// held rooted, is errNoPreviousManifest too (legacyChunksError), and its
+// listed is what a full version in its place is numbered among and judged
+// the only head of, as sync's is (#3099).
 func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath string) (syncPredecessor, error) {
 	root, err := manifest.DirectoryRoot(sourcePath)
 	if err != nil {
@@ -3549,7 +3552,7 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 		read = reads[v.Latest.UploadID]
 	}
 	dataset, chain, _, err := resolveSyncChain(ctx, s, v.Latest, read, sourcePath)
-	if errors.Is(err, errNoPreviousManifest) && v.Latest == nil {
+	if errors.Is(err, errNoPreviousManifest) && (v.Latest == nil || errors.As(err, new(*legacyChunksError))) {
 		return syncPredecessor{listed: listed}, err
 	}
 	if err != nil {
