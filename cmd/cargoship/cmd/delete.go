@@ -3481,12 +3481,10 @@ type unreadableManifest struct {
 	Prefix string
 }
 
-// unreadableSummary names up to five unreadable uploads with their errors.
-func unreadableSummary(u []unreadableManifest) string { return unreadableSummaryFor(nil, u) }
-
-// unreadableSummaryFor is unreadableSummary with each upload's ID and error
-// as termsafe.LineFor writes them to w, so one read from a listing or a
-// manifest stays on the line that names it (#3054).
+// unreadableSummaryFor names up to five unreadable uploads with their errors,
+// each upload's ID and error as termsafe.LineFor writes them to w, so one
+// read from a listing or a manifest stays on the line that names it (#3054,
+// #3071).
 func unreadableSummaryFor(w io.Writer, u []unreadableManifest) string {
 	var parts []string
 	for i, m := range u {

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 // PrunePlan is a garbage-collection plan for one dataset (#521 phase 3): which
@@ -429,7 +431,7 @@ func compactions(ctx context.Context, kept, prune []*Manifest, fetch ChainFetche
 		ids = append(ids, k.UploadID)
 		chain, err := ResolveChain(ctx, k, fetch)
 		if err != nil {
-			return nil, nil, fmt.Errorf("resolve chain of kept version %s: %w", k.UploadID, err)
+			return nil, nil, fmt.Errorf("resolve chain of kept version %s: %w", termsafe.Line(k.UploadID), err) // #3071
 		}
 		if a, b := mixedModes(chain); a != nil {
 			return ids, &mixedCompaction{k: k, full: chain[len(chain)-1], a: a, b: b}, nil

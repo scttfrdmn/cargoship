@@ -51,5 +51,5 @@ func TestListUploadManifestsChecked_ReportsUnreadable(t *testing.T) {
 	assert.Equal(t, "u-good", ms[0].UploadID)
 	require.Len(t, unreadable, 1, "the broken manifest must be reported, not skipped")
 	assert.Equal(t, "u-broken", unreadable[0].UploadID)
-	assert.Contains(t, unreadableSummary(unreadable), "u-broken")
+	assert.Contains(t, unreadableSummaryFor(nil, unreadable), "u-broken")
 }

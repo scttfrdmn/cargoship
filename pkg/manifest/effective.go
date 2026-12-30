@@ -10,6 +10,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 // maxChainDepth bounds how many versions ResolveEffective will walk. A dataset
@@ -78,18 +80,33 @@ var ErrChainDatasetMismatch = errors.New("the version chain links into another d
 // chain: version UploadID, of a chain that records dataset Dataset, names
 // Parent, which records ParentDataset, as the version before it. Nothing
 // overrides the refusal, so it says how to remove the version (#1634 review).
+// Its message writes each ID and dataset, as a manifest records it, on one
+// line (termsafe.Line, #3071); the fields hold them as recorded.
 type ChainDatasetMismatchError struct {
 	UploadID, Dataset     string
 	Parent, ParentDataset string
 }
 
 func (e *ChainDatasetMismatchError) Error() string {
+	id, dataset := termsafe.Line(e.UploadID), termsafe.Line(e.Dataset)
+	parent, parentDataset := termsafe.Line(e.Parent), termsafe.Line(e.ParentDataset)
 	return fmt.Sprintf("resolve chain: upload %s names upload %s as the version before it, but %s records dataset %s "+
 		"and the versions from %s on record %s. CargoShip never links versions of two datasets, so upload %s's "+
 		"manifest was changed or put there by something else, and nothing is read through it. If upload %s isn't "+
 		"yours, remove it with `cargoship delete` of its uploads/%s URL: the versions before it then read as before",
-		e.UploadID, e.Parent, e.Parent, e.ParentDataset, e.UploadID, e.Dataset, e.UploadID, e.UploadID, e.UploadID)
+		id, parent, parent, parentDataset, id, dataset, id, id, id)
 }
+
+// lineError is err written on one line (termsafe.Line), and err itself to
+// errors.Is and errors.As (#3071). ResolveChain wraps a fetch's error, and
+// the check of the version it fetched, in it: their text can name that
+// version's ID, as the manifest before it records it, and its key.
+type lineError struct{ err error }
+
+func (e lineError) Error() string { return termsafe.Line(e.err.Error()) }
+
+// Unwrap returns the error e writes on one line.
+func (e lineError) Unwrap() error { return e.err }
 
 // Unwrap returns ErrChainDatasetMismatch.
 func (e *ChainDatasetMismatchError) Unwrap() error { return ErrChainDatasetMismatch }
@@ -130,7 +147,7 @@ func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Mani
 		}
 		anc, err := fetch(ctx, prev)
 		if err != nil {
-			return nil, fmt.Errorf("resolve chain: fetch ancestor %q: %w", prev, err)
+			return nil, fmt.Errorf("resolve chain: fetch ancestor %q: %w", prev, lineError{err})
 		}
 		if anc == nil {
 			return nil, fmt.Errorf("resolve chain: ancestor %q not found", prev)
@@ -138,7 +155,7 @@ func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Mani
 		// #1426: an ancestor fetched as prev that records another upload ID is
 		// a copy put in its place, and names that upload's objects.
 		if err := checkUploadID(anc, prev, ""); err != nil {
-			return nil, fmt.Errorf("resolve chain: ancestor %q: %w", prev, err)
+			return nil, fmt.Errorf("resolve chain: ancestor %q: %w", prev, lineError{err})
 		}
 		if anc.DatasetID != "" {
 			if dataset != "" && anc.DatasetID != dataset {

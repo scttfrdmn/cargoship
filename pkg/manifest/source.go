@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
 
@@ -137,13 +138,17 @@ type UploadIDMismatchError struct {
 	Location string
 }
 
+// Error names the upload read and the one its manifest records, each, and
+// the location, on one line (termsafe.Line, #3071): the manifest records the
+// one ID, and the key holds the other.
 func (e *UploadIDMismatchError) Error() string {
 	where := "its manifest"
 	if e.Location != "" {
-		where += " (" + e.Location + ")"
+		where += " (" + termsafe.Line(e.Location) + ")"
 	}
+	recorded := termsafe.Line(e.Recorded)
 	return fmt.Sprintf("refusing to read upload %s: %s records upload ID %s, so it is a copy or a move of upload %s "+
-		"and the objects it names are that upload's, not this one's", e.Requested, where, e.Recorded, e.Recorded)
+		"and the objects it names are that upload's, not this one's", termsafe.Line(e.Requested), where, recorded, recorded)
 }
 
 // Unwrap returns ErrUploadIDMismatch.
