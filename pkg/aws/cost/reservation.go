@@ -1709,6 +1709,25 @@ func (h *BudgetHold) Gated() time.Time {
 	return h.res.Made
 }
 
+// StoredBefore is when the data h's reservation took in from before its
+// run began to be stored, as the store's clock gave it: its Stored, where
+// that is before h's gate (Made), as for a resume's, which inherits it from
+// the reservation its interrupted run left, or takes it from the upload's
+// state. h's gate counted that data from then, so a resume's record books
+// what the interrupted runs stored from no later (#3011 review, round 2).
+// Zero for none, or a nil h.
+func (h *BudgetHold) StoredBefore() time.Time {
+	if h == nil {
+		return time.Time{}
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	if s := h.res.Stored; !s.IsZero() && s.Before(h.res.Made) {
+		return s
+	}
+	return time.Time{}
+}
+
 // UploadID is the upload h's reservation names; "" for none, or a nil h.
 func (h *BudgetHold) UploadID() string {
 	if h == nil {

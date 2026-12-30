@@ -372,3 +372,73 @@ func TestPlanReconcile_AdoptsUndatedDataFromTheSnapshot(t *testing.T) {
 		})
 	}
 }
+
+// TestPlanReconcile_AnAdoptionDatedFromLastModifiedIsOpenedAtItsSnapshot
+// pins #3011's review, round 2: an adoption dated from its earliest
+// object's LastModified starts there, but was opened at the snapshot, from
+// a listing made then, and what asks when an entry was opened reads that.
+// Within --min-age of it, a second reconcile takes it for recent, and a
+// deletion dated before it leaves it, as it leaves any entry a listing
+// measured after the deletion. Before, they read its start: a reconcile
+// five minutes later closed it as gone from a listing that didn't show it
+// yet, and a deletion dated the day before closed data still stored, both
+// erring low. It is format 3, which no release before this one reads: they
+// read an entry reconcile opened as opened at its start.
+func TestPlanReconcile_AnAdoptionDatedFromLastModifiedIsOpenedAtItsSnapshot(t *testing.T) {
+	stored := recordedAt.Add(time.Hour) // storedUpload's
+	listing := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-done": storedUpload(dataIn("STANDARD", 2*gib, 2))})}
+	out, rep := planOf(t, ReconcileRequest{MinAge: DefaultReconcileMinAge, Listings: listing, Project: "p", Adopt: true})
+	require.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(rep))
+	id := rep.Changes[0].EntryID
+	n := entryByID(t, out, id)
+	require.Equal(t, stored, n.Start, "from its earliest object's LastModified")
+	assert.Equal(t, reconcileAt, n.recordedAt(), "opened at the snapshot")
+	assert.Equal(t, 3, n.format())
+	month := n.monthly(2*gib, 2)
+	months := storageMonths(stored, reconcileAt)
+	assertAmount(t, month.ListCost*months, month.NetCost*months, n.Cost(stored, reconcileAt).Storage, "its storage before the snapshot")
+
+	gone := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{})}
+	again, _ := planLedger(t, out, ReconcileRequest{At: reconcileAt.Add(5 * time.Minute), Listings: gone})
+	assert.Empty(t, entryByID(t, again, id).Closes, "recent for --min-age from its snapshot, not its start")
+
+	deleted, drep, err := planDeletion(out, partialDeletion("up-done", ClosePrune, map[string]DeletedClass{
+		"STANDARD": {DeletedBytes: gib, DeletedObjects: 1, RemainingBytes: gib, RemainingObjects: 1},
+	}), reconcileAt.AddDate(0, 0, -1))
+	require.NoError(t, err)
+	assert.Equal(t, []DeletionCode{DeletionMeasured}, leftCodes(drep), "a listing after the deletion measured it")
+	assert.Empty(t, entryByID(t, deleted, id).Closes)
+}
+
+// TestApplyOwnEntries_ARecordsEntryTakesOverAnAdoptionSettledPastIt pins
+// #3011's review, round 2, for the interleaving a shared store allows: B
+// loads the store between A's save of a record and A's save of its entry,
+// adopts the record, from its time, and settles the adoption past it. A's
+// entry, from its run's first store, takes the adoption over. The stretch
+// from that first store to the record is folded into the digest, as the
+// adoption's own stretch was, so every window books what A's entry would
+// have booked unsettled. Before, the entry took the adoption's settled
+// accrual over, and the stretch before the record was in no window.
+func TestApplyOwnEntries_ARecordsEntryTakesOverAnAdoptionSettledPastIt(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	at := day(2027, 1, 3)
+	r := legacyRecord("j1", "p", "STANDARD", 1000*gib, at)
+	adopted := p.adoptedEntry(r, nil, adoptNow)
+	require.Equal(t, at, adopted.Start)
+	settled, err := AccrualLedger{Entries: []AccrualEntry{adopted}}.Settle(day(2027, 3, 1), day(2027, 4, 15))
+	require.NoError(t, err)
+	require.Equal(t, day(2027, 3, 1), entriesByID(t, settled)[adopted.ID].AccrueFrom, "settled past the record, or the case tests nothing")
+
+	own := NewAccrualEntry(r, 1000, tableRate(config.StorageClassStandard, 1), pricelist.NewAmount(0.01, 0.01), AccrualFromRecord)
+	own.storedBefore(day(2026, 12, 24), nil)
+	require.NoError(t, own.Validate())
+	got, err := applyOwnEntries(settled, []AccrualEntry{own}, LedgerState{Records: []CostRecord{r}})
+	require.NoError(t, err)
+	require.NoError(t, got.Validate())
+	unsettled := AccrualLedger{Entries: []AccrualEntry{own}}
+	for _, w := range [][2]time.Time{{day(2026, 12, 1), day(2027, 1, 1)}, {day(2027, 1, 1), day(2027, 2, 1)},
+		{day(2026, 12, 24), day(2027, 1, 4)}, {day(2026, 12, 1), day(2027, 5, 1)}} {
+		assertSameCost(t, unsettled.ProjectCost("p", w[0], w[1]), got.ProjectCost("p", w[0], w[1]),
+			w[0].Format(time.DateOnly)+".."+w[1].Format(time.DateOnly))
+	}
+}

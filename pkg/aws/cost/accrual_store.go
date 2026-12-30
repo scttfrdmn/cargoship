@@ -24,7 +24,9 @@ package cost
 // Every document carries its "format": 1, or 2 for one that holds an entry
 // a build of format 1 would bill low once it had dropped what it doesn't
 // know (docFormat, #2306), or would refuse (a carried entry's re-pricing,
-// #2280). A document of a format above accrualFormat was written by a newer
+// #2280), or 3 for one that holds an entry a build of format 2 would refuse
+// or misread (an adoption opened at its snapshot and dated before it,
+// #3011). A document of a format above accrualFormat was written by a newer
 // cargoship, and this one neither reads nor writes it (R4).
 
 import (
@@ -70,10 +72,15 @@ const (
 	//     its average object size, and a resumed upload's from its record,
 	//     both erring low. Also one that holds a carried entry re-priced to
 	//     its ceiling (#2280), which a build of format 1 finds corrupt.
+	//   - 3: one that holds an entry a reconcile opened with Resumed: an
+	//     adoption dated from its earliest object's LastModified, opened at
+	//     its snapshot (#3011 review, round 2). A build of format 2 refuses
+	//     Resumed on such an entry, and without it would take the entry for
+	//     opened at its start, older than it is.
 	// A digest's dropped records (AccrualDigest.Recorded, #2587) bump none:
 	// a build of format 1 rewrites them away, and reconcile then holds the
 	// upload as it did before them, which errs high.
-	accrualFormat = 2
+	accrualFormat = 3
 
 	// accrualShards is how many shard objects an S3 store's ledger has.
 	accrualShards = 16

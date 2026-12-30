@@ -274,7 +274,11 @@ func (p accrualPricer) reprice(l AccrualLedger, i int, prem premiums, now time.T
 // adoption re-priced (reprice), or taken over by its record's own entry
 // (applyOwnEntries). Each day is replayed as the settlement that folded it
 // saw the entry (folded), so it is exact whatever closes the entry has, and
-// however late they were settled.
+// however late they were settled. A priced that starts before was, as a
+// record's own entry that books its run from its first store does against
+// an adoption of the record from its time (#3011 review, round 2), has the
+// days from its start folded too, where was folded nothing: settled past
+// the record, the adoption's settlement left them in no window.
 func refold(d AccrualDigest, was, priced AccrualEntry) AccrualDigest {
 	settled := was.accrueFrom()
 	if !settled.After(was.Start) {
@@ -282,6 +286,9 @@ func refold(d AccrualDigest, was, priced AccrualEntry) AccrualDigest {
 	}
 	d = d.clone()
 	start := was.Start.UTC()
+	if !priced.Start.IsZero() && priced.Start.Before(start) {
+		start = priced.Start.UTC()
+	}
 	for day := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC); day.Before(settled); day = day.AddDate(0, 0, 1) {
 		next := day.AddDate(0, 0, 1)
 		k := day.Format(time.DateOnly)
@@ -325,6 +332,18 @@ func (e AccrualEntry) folded(day, next time.Time) AccrualCost {
 		}
 	}
 	return seen.Cost(day, next)
+}
+
+// startedAs is e started as o is (#3011 review, round 2): from o's Start,
+// with what o stored before its record (Resumed), where o starts before e,
+// as a record's own entry does against an adoption of the record. Its
+// settlement is e's.
+func (e AccrualEntry) startedAs(o AccrualEntry) AccrualEntry {
+	if !o.Start.Before(e.Start) {
+		return e
+	}
+	e.Start, e.Resumed = o.Start, o.Resumed
+	return e
 }
 
 // pricedAs is e priced as o is: o's rates and one-time cost, and what o
@@ -1162,8 +1181,11 @@ func applyOwnEntries(fresh AccrualLedger, own []AccrualEntry, legacy LedgerState
 				return AccrualLedger{}, err
 			}
 			out.Entries[i] = merged
-			if d, ok := out.Digests[was.Project]; ok && !pricedAlike(was, merged) {
-				out.Digests[was.Project] = refold(d, was, was.pricedAs(merged))
+			// #3011 review, round 2: and from merged's start, a record's
+			// own entry's, when that is before the adoption's, which
+			// settlement folded from the record's time.
+			if d, ok := out.Digests[was.Project]; ok && (!pricedAlike(was, merged) || merged.Start.Before(was.Start)) {
+				out.Digests[was.Project] = refold(d, was, was.startedAs(merged).pricedAs(merged))
 			}
 			continue
 		}

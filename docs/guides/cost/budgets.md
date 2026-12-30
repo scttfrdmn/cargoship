@@ -826,7 +826,9 @@ the upload is refused, with exit `1`, and the error names why:
 - **Newer**: a newer cargoship wrote the ledger. Upgrade to read it. v0.52.0
   through v0.53.0 say so of a ledger to which v0.54.0 wrote a resumed
   upload's entry, or the small objects of a `STANDARD_IA`, `ONEZONE_IA` or
-  `GLACIER_IR` upload ([The accrual ledger](#the-accrual-ledger)).
+  `GLACIER_IR` upload ([The accrual ledger](#the-accrual-ledger)), and
+  v0.54.0 through v0.56.0 of one to which v0.57.0's `budget reconcile
+  --adopt` wrote data dated before its snapshot.
 - **Corrupt**: the ledger can't be parsed. It is kept as found.
 - **The mirror**: S3 couldn't be reached, and the ledger was read from its
   local copy, which may be stale. Retry once the store can be reached.
@@ -1208,7 +1210,14 @@ upload` with or without `--resume`, `migrate` and each `ghostship run`
 cycle, and for the record of what a failed or refused run left stored. A
 resume's own run is booked the same way: from the upload's first run's
 start (above) the entry books what the interrupted runs stored until the
-resume began storing, and the whole upload from then. A record whose run's
+resume began storing, and the whole upload from then. The first run's start
+is the earlier of the start its saved state records and the time the
+interrupted run's gate counted its reservation from, which the resume's
+reservation takes over ([Uploads in flight](#uploads-in-flight)), so a
+state whose start is later than that gate, or that saved none, doesn't
+drop the window's total at the record either. A refused `ghostship run`
+cycle's record of what it left is booked from the cycle's start, as a
+completed cycle's is, whether or not a cost budget held it. A record whose run's
 start isn't known starts at the record, as before v0.57.0: one an earlier
 release wrote, and one whose run's start is no earlier than the record, as
 a clock that went back can give. A resume that finds the upload already
@@ -1218,7 +1227,13 @@ record when the state saved no start time.
 `budget reconcile --adopt` dates the data it adopts from its earliest
 object's `LastModified`, when the first of it was stored, rather than from
 the snapshot, where the ledger holds no entry of its upload, open or closed,
-and no first sighting of it. Otherwise it dates it as before: a copy S3
+and no first sighting of it. The entry is still opened at the snapshot, and
+what asks when an entry was opened reads that: a later `budget reconcile`
+takes it for recent within its `--min-age` of the snapshot, a deletion
+record dated before the snapshot leaves it open, as it leaves any entry a
+listing measured after the deletion, and its minimum storage duration
+counts from the snapshot, which errs high, as an upload's from its record
+does (above). Otherwise it dates it as before: a copy S3
 Replication makes keeps its source's `LastModified`, so dating a copy of
 data the ledger counted elsewhere from it would count that data's past
 twice. A listing that gives no `LastModified` dates it from the snapshot. A
@@ -1263,6 +1278,19 @@ Since v0.54.0, a file is format 2 when it holds any of these entries:
   have been made when the run started: it would book the requests there,
   and `budget reconcile` would take data recorded within its `--min-age`
   for older.
+
+Since v0.57.0, a file is format 3 when it holds an entry `budget reconcile
+--adopt` dated from its data's `LastModified`, before the snapshot that
+opened it ([above](#when-an-upload-s-entry-starts)). Releases before v0.57.0
+read an entry reconcile opened as opened at its start: they would take it
+for older than it is, and close it from a listing or a deletion record made
+before it was opened, which errs low. v0.54.0 through v0.56.0 refuse a
+format-3 file as one a newer cargoship wrote, as v0.52.0 through v0.53.0
+refuse a format-2 one (below): the ledger turns to format 3 with the first
+such adoption, so upgrade every machine that shares the store to v0.57.0
+before any of them runs `budget reconcile --adopt --apply` on data no entry
+of its upload counted. An adoption dated from the snapshot, as one whose
+listing gives no `LastModified` is, doesn't raise the format.
 
 Any other file is format 1, which every release since v0.52.0 reads. A
 build that doesn't know these fields drops them when it saves. Without them

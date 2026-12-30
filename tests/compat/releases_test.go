@@ -40,6 +40,13 @@ var releases = []string{"v0.51.1", "v0.44.0", "v0.14.0"}
 //   - v0.53.0, which added them, and wrote them in format 1.
 var ledgerReleases = []string{"v0.52.2", "v0.53.0"}
 
+// format2Releases are the releases that read and write the accrual ledger
+// in format 2 (#2306), which TestLedgerReleaseRefusesAnAdoptionDatedBeforeItsSnapshot
+// (#3011's review, round 2) runs against this build:
+//   - v0.54.0, the first;
+//   - v0.56.0, the latest.
+var format2Releases = []string{"v0.54.0", "v0.56.0"}
+
 // releaseRepo is where the releases are published.
 const releaseRepo = "scttfrdmn/cargoship"
 

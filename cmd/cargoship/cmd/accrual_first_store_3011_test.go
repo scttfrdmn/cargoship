@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // TestRecordCompletedCost_BooksTheRunsStorageBeforeItsRecord is #3011's
@@ -82,4 +83,88 @@ func TestRecordCompletedCost_BooksTheRunsStorageBeforeItsRecord(t *testing.T) {
 	assert.Zero(t, left, "no reservation is left")
 	assert.InDelta(t, held, recorded, 0.01, "the window's total is the same once the record releases the reservation: "+
 		"neither the six days stored before the record dropped (%.2f then %.2f), nor counted twice", held, recorded)
+}
+
+// TestRecordCompletedCost_BooksAResumesStoredPartAsItsReservationCounted
+// pins #3011's review, round 2, for a resume. The interrupted run's gate let
+// it through six days back, and it left its reservation holding what it
+// stored. The resume's gate, two days back, replaces that reservation,
+// inheriting when its data began to be stored, the interrupted run's gate,
+// and counts the stored part from then. The resume's record books that part
+// from the same time: from the earlier of the state's start, the first run's
+// pipeline, and the reservation's inherited start, so the window's total
+// doesn't drop as the record releases the reservation. Before, it booked the
+// part from the state's start, a day after the first gate here, and with no
+// start saved, not at all before the resume: the window dropped by the part's
+// size over that day, or over the whole interruption, which erred low.
+func TestRecordCompletedCost_BooksAResumesStoredPartAsItsReservationCounted(t *testing.T) {
+	for name, started := range map[string]time.Duration{"the state's start a day after the first gate": 24 * time.Hour, "no start saved": 0} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			store := filepath.Join(t.TempDir(), "budgets.json")
+			var at atomic.Int64
+			now := time.Now().UTC().Truncate(time.Second)
+			first := now.AddDate(0, 0, -6)
+			at.Store(first.UnixNano())
+			clocked := func() *cost.Manager {
+				m := gateManager(t, store)
+				m.SetAccrualClock(func() time.Time { return time.Unix(0, at.Load()).UTC() })
+				return m
+			}
+			usd := 100000.0
+			_, err := clocked().UpdateProjectBudget("a", cost.BudgetLimitsUpdate{MaxBudget: &usd, Window: &cost.WindowSpec{Type: cost.WindowLifetime}})
+			require.NoError(t, err)
+
+			const id, objects = "upload-3011r", 10241
+			part, rest := int64(10)<<40, int64(1)<<30 // what the interrupted run stored, and what the resume stores
+			whole := budgetLoad{sizeGB: float64(part+rest) / (1 << 30), objects: objects, uploadID: id}
+			interrupted, err := enforceBudgetCaps(ctx, io.Discard, clocked(), "a", "STANDARD", "us-east-1", whole)
+			require.NoError(t, err)
+			require.NotNil(t, interrupted)
+			ranBudgetHold(io.Discard, interrupted, storedRun, "")
+			endBudgetHold(io.Discard, interrupted) // stopped, its data counted by no record: left
+			require.Equal(t, []string{id}, heldUploads(t, store), "the interrupted run left its reservation, or the case tests nothing")
+
+			state := &resume.UploadState{UploadID: id, CompletedBytes: part, CompletedFiles: objects - 1}
+			if started > 0 {
+				state.StartTime = first.Add(started)
+			}
+			at.Store(now.AddDate(0, 0, -2).UnixNano())
+			mgr := clocked()
+			hold, err := enforceBudgetCaps(ctx, io.Discard, mgr, "a", "STANDARD", "us-east-1", resumedLoad(whole, state))
+			require.NoError(t, err)
+			require.NotNil(t, hold)
+			ranBudgetHold(io.Discard, hold, storedRun, "")
+
+			tiny := 1e-6
+			_, err = clocked().UpdateProjectBudget("a", cost.BudgetLimitsUpdate{MaxBudget: &tiny})
+			require.NoError(t, err)
+			at.Store(now.UnixNano())
+			est, err := mgr.EstimateOperationCost(ctx, "upload", 1e-6, 1, "STANDARD", "us-east-1")
+			require.NoError(t, err)
+			probe, err := cost.NewUploadOf("STANDARD", 1024, est)
+			require.NoError(t, err)
+			total := func(when string) float64 {
+				t.Helper()
+				_, err := clocked().ReserveWindowBudgets("a", "", []cost.NewUpload{probe})
+				var over *cost.BudgetExceededError
+				require.ErrorAs(t, err, &over, "%s: the probe is refused, so its projection is had", when)
+				return over.Projection.WithoutUpload().Plus(over.Projection.Reserved).NetCost
+			}
+			held := total("held")
+
+			got := recordCompletedCost(ctx, io.Discard, mgr, completedCost{projectID: "a", storageClass: "STANDARD", region: "us-east-1",
+				uploadID: id, bytes: part + rest, stored: part + rest, objects: objects, location: "s3://bucket/prefix",
+				resumed: resumedRunOf(state, nil), hold: hold, completed: true, started: now.AddDate(0, 0, -2)})
+			require.Equal(t, costRecorded, got)
+			endBudgetHold(io.Discard, hold)
+			require.Empty(t, heldUploads(t, store), "its record released the reservation, or the case tests nothing")
+			recorded := total("recorded")
+			// The resume's own GiB was counted from the first gate too, which
+			// erred high by under a cent; the record books it from the
+			// resume's gate.
+			assert.InDelta(t, held, recorded, 0.01, "the window's total is the same once the record releases the reservation (%.2f then %.2f)",
+				held, recorded)
+		})
+	}
 }

@@ -742,10 +742,14 @@ func (e *AccrualEntry) minimumEnd() time.Time {
 	return e.recordedAt().UTC().AddDate(0, 0, min(max(e.MinDays, 0), MaxMinDays))
 }
 
-// recordedAt is when e's upload was recorded: its Start, or, for a resumed
-// upload's entry, the resume's record (Resumed.At), after its Start (#2199).
-// Its minimum storage duration counts from it, its requests are booked at
-// it, and a reconcile or an adoption takes it for when its record was made.
+// recordedAt is when e's upload was recorded: its Start, or, for an entry
+// whose data was stored before its record (Resumed), the record
+// (Resumed.At), after its Start (#2199, #3011). For an entry a reconcile
+// opened, it is when the reconcile opened it, the snapshot, after its Start
+// for an adoption dated from its earliest object's LastModified (#3011
+// review, round 2). Its minimum storage duration counts from it, its
+// requests are booked at it, and a reconcile, an adoption or a deletion
+// takes it for when its record was made, or the entry opened.
 func (e *AccrualEntry) recordedAt() time.Time {
 	if r := e.Resumed; r != nil {
 		return r.At
@@ -811,14 +815,16 @@ func (e *AccrualEntry) storedBefore(from time.Time, u *ResumedUsage) {
 }
 
 // validateResumed reports why e's Resumed can't be booked: on an entry that
-// isn't an upload's record, or a continuation of one; recorded at or before
-// its Start; or of a negative size, or one above e's own.
+// isn't an upload's record, a continuation of one, or one a reconcile
+// opened (an adoption dated before its snapshot, #3011 review, round 2);
+// recorded at or before its Start; or of a negative size, or one above e's
+// own.
 func (e *AccrualEntry) validateResumed() error {
 	r := e.Resumed
 	switch {
 	case r == nil:
 		return nil
-	case e.Origin != AccrualFromRecord && e.Origin != AccrualByHand:
+	case e.Origin != AccrualFromRecord && e.Origin != AccrualByHand && e.Origin != AccrualReconciled:
 		return fmt.Errorf("it records what a resume's interrupted runs stored, but a %s entry records no resume", e.Origin)
 	case !r.At.After(e.Start):
 		return fmt.Errorf("its resume's record at %s isn't after its start (%s)", r.At.UTC().Format(time.RFC3339Nano), e.Start.UTC().Format(time.RFC3339Nano))
@@ -1155,8 +1161,18 @@ func fraction(part, whole int64) float64 {
 // a build of format 1 refuses any re-pricing of a carried entry, so it would
 // find the document corrupt, where format 2 tells it a newer cargoship
 // wrote it. Format 2 is v0.54.0's, which no earlier release reads.
+//
+// An entry a reconcile opened with Resumed, an adoption dated from its
+// earliest object's LastModified (#3011 review, round 2), is 3. A build of
+// format 2 refuses Resumed on such an entry, so it would find the document
+// corrupt; and without it, an entry's Start is when the reconcile opened
+// it, which its --min-age and a deletion's openedSince read, so they would
+// take it for older than it is and close it, erring low. Format 3 is this
+// release's, which no earlier one reads.
 func (e *AccrualEntry) format() int {
 	switch {
+	case e.Resumed != nil && e.Origin == AccrualReconciled:
+		return 3
 	case e.Resumed != nil:
 		return 2
 	case e.Small != nil && pricingfallback.MinBillableObjectBytes(e.Class) == pricingfallback.SmallObjectBytes:

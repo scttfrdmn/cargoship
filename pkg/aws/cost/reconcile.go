@@ -2308,6 +2308,22 @@ func (p *reconcilePlan) openEntry(project, upload, location, region, class strin
 // (ReconcileAttributed), and any other that doesn't start at the snapshot,
 // such as an adoption dated from its first sighting, reports its start (At).
 func (p *reconcilePlan) openFrom(start time.Time, project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string, chunks *ChunkRange) error {
+	return p.openStoredFrom(start, start, project, upload, location, region, class, m, code, detail, chunks)
+}
+
+// openStoredFrom is openFrom, for data stored from stored, before start,
+// when the entry is opened (#3011 review, round 2): an adoption dated from
+// its earliest object's LastModified. The entry starts at stored, and books
+// its whole size from then, with Resumed at start: it was opened then, from
+// the listing made then, which is what asks when it was opened read
+// (recordedAt: --min-age's recentAt, written, a deletion's openedSince), and
+// its minimum counts from then, erring high. Dated from stored alone, those
+// took it for older than it is: a reconcile within --min-age of it closed
+// it as gone from a listing that didn't show it yet, and a deletion dated
+// before it closed data the listing saw stored, both erring low. Such an
+// entry is format 3 (AccrualEntry.format), which no release before this
+// one reads. A stored not before start opens it as openFrom does.
+func (p *reconcilePlan) openStoredFrom(start, stored time.Time, project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string, chunks *ChunkRange) error {
 	c, recorded := config.StorageClassStandard, ""
 	if parsed, err := pricingfallback.ParseStorageClass(class); err == nil {
 		c = parsed
@@ -2328,14 +2344,18 @@ func (p *reconcilePlan) openFrom(start time.Time, project, upload, location, reg
 		Small: p.listedSmall(location, upload, class, m, chunks), // #2275
 	}
 	p.open(&e)
+	if stored.Before(start) {
+		e.Resumed = &AccrualResumed{At: start.UTC(), StoredBytes: e.PricedBytes(), Objects: e.Objects}
+		e.Start, e.AccrueFrom = stored.UTC(), stored.UTC()
+	}
 	if err := e.Validate(); err != nil {
 		return fmt.Errorf("reconcile: open an entry for upload %q in %q: %w", upload, class, err)
 	}
 	p.out.Entries = append(p.out.Entries, e)
 	rate := e.Rate
 	ch := ReconcileChange{ToBytes: m.Bytes, ToObjects: m.Objects, Rate: &rate}
-	if code == ReconcileMovedOpened || code == ReconcileAttributed || !start.Equal(p.at) {
-		ch.At = start
+	if code == ReconcileMovedOpened || code == ReconcileAttributed || !e.Start.Equal(p.at) {
+		ch.At = e.Start
 	}
 	p.change(&e, code, &ch, detail)
 	return nil
@@ -4407,13 +4427,15 @@ func (p *reconcilePlan) untrackedData(li int, upload string, u ListedUpload, s [
 			// that data's past twice. A copy of entries settled away before
 			// any run listed it, or a lifecycle rule's, which keeps
 			// LastModified too, errs high, by when the copy, or the class,
-			// was made.
+			// was made. #3011 review, round 2: it is still opened at the
+			// snapshot, from the listing made then (openStoredFrom).
+			stored := start
 			if oldest := u.Data[class].Oldest.UTC(); !oldest.IsZero() && oldest.Before(start) && !coveredIn[class] && untracked && !sighted {
-				start = oldest
+				stored = oldest
 				detail = adopted + fmt.Sprintf(", from its earliest object's LastModified, %s: when the first of it was stored, as "+
-					"far as the listing can tell", start.Format(time.RFC3339))
+					"far as the listing can tell", stored.Format(time.RFC3339))
 			}
-			if err := p.openFrom(start, p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted, detail, nil); err != nil {
+			if err := p.openStoredFrom(start, stored, p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted, detail, nil); err != nil {
 				return err
 			}
 		}
