@@ -65,7 +65,7 @@ func (e *uploadEmulator) balanceVia(prefix, id string, rt http.RoundTripper) (st
 	c.SetIn(strings.NewReader(""))
 	c.SetOut(&out)
 	c.SetErr(&out)
-	err = runRebalancing(ctx, c, m, src, client, e.kms, e.bucket, prefix, id, false, nil)
+	err = runRebalancing(ctx, c, m, src, client, e.kms, e.bucket, prefix, id, false, nil, nil)
 	return out.String(), err
 }
 

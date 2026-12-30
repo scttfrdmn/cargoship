@@ -581,8 +581,15 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		refused += len(budgets) + len(policies)
 		// #1630: each one is a warning, counted in the summary. They were
 		// listed, then summed up as "Warnings: 0".
+		noted := map[string]bool{} // #3048 review: each merged-in key once
 		for _, k := range settings.Unread {
+			note := mergedInNote(settings, k)
 			switch {
+			case note != "":
+				if !noted[note] {
+					warnings = append(warnings, note)
+				}
+				noted[note] = true
 			case slices.Contains(policies, k):
 				errors = append(errors, k+" sets a security policy CargoShip doesn't enforce, so "+writerCommands+
 					" refuse to run with it: remove it from the file")
@@ -595,6 +602,13 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 			}
 		}
 		for _, k := range settings.CostControl {
+			if note := mergedInNote(settings, k); note != "" && !slices.Contains(budgets, k) {
+				if !noted[note] {
+					warnings = append(warnings, note)
+				}
+				noted[note] = true
+				continue
+			}
 			if slices.Contains(budgets, k) {
 				errors = append(errors, k+" sets a budget, which CargoShip doesn't read from the config file, so "+writerCommands+
 					" refuse to run with it unless given --ignore-budget: set it in the budget store with 'cargoship budget set', "+

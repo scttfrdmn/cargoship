@@ -42,9 +42,26 @@ func TestBudgetStatus_SaysWhenTheBudgetsAreTheMirrors(t *testing.T) {
 	}
 
 	// S3 refuses every connection, so the store's read serves the mirror.
+	// #3025: `budget status` can't read the budget gate's reservations
+	// either, which the mirror doesn't hold, so it can't judge the budget,
+	// and exits 1, still saying where its budgets came from; `budget list`
+	// reads no reservations. No global limit is set, so the global status
+	// has nothing to judge: it warns, and exits 0 (#3051 review).
 	t.Setenv("AWS_ENDPOINT_URL_S3", "http://127.0.0.1:1")
 	for _, args := range commands {
-		stderr := runBudgetStore(t, append(args, "--store", store)...)
+		_, stderr, err := runSplit(t, append(append([]string{"budget"}, args...), "--store", store)...)
+		switch {
+		case args[0] == "status" && args[1] == "--global":
+			require.NoError(t, err, "S3 down: %v: %s", args, stderr)
+			assert.Contains(t, stderr, "the budget gate's reservations can't be read, but no global cost budget or volume ceiling "+
+				"is set", "S3 down: %v", args)
+		case args[0] == "status":
+			require.Error(t, err, "S3 down: %v", args)
+			assert.Equal(t, ExitError, ExitCode(err), "S3 down: %v", args)
+			assert.ErrorContains(t, err, "the budget gate's reservations can't be read, so the budget can't be judged", "S3 down: %v", args)
+		default:
+			require.NoError(t, err, "S3 down: %v: %s", args, stderr)
+		}
 		assert.Contains(t, stderr, note, "S3 down: %v", args)
 		assert.Contains(t, stderr, "an upload a cost budget or volume quota applies to is refused until S3 can be read", "S3 down: %v", args)
 	}

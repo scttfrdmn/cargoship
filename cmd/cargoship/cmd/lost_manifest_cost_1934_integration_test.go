@@ -424,5 +424,7 @@ func TestAgentCycles_AFailedCycleSaysWhyItDidntRecordTheVersion(t *testing.T) {
 	assert.ErrorContains(t, err, "cost tracking skipped: upload "+v2+" is stored, and may be recorded nowhere, but its "+
 		"local resume state, which records the class and project it was stored with, can't be read")
 	assert.ErrorContains(t, err, "cargoship budget reconcile p --location "+cost.UploadLocation(e.bucket, prefix)+" --adopt --apply")
+	assert.ErrorContains(t, err, "If nothing recorded it: `cargoship budget reconcile p --location "+
+		cost.UploadLocation(e.bucket, prefix)+" --adopt` is a dry run of its record", "#3013: its dry run first")
 	assert.Empty(t, ledgerEntriesOf(t, v2))
 }

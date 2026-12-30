@@ -19,6 +19,9 @@ import (
 // counted, for the one chunk read at its prior key, its empty current key
 // too. It counts the objects that existed, as delete (#1310) and prune
 // (#1454) do.
+//
+// #3010 review, round 2: that chunk, read at its key before #1637, outside
+// the upload's own roots, is kept, and named, so none of the one is deleted.
 func TestBalance_CountsOnlyTheVacatedChunksThatExisted(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
@@ -29,6 +32,7 @@ func TestBalance_CountsOnlyTheVacatedChunksThatExisted(t *testing.T) {
 
 	out, err := e.balance(t, prefix, id, nil, "--execute")
 	require.NoError(t, err, out)
-	assert.NotContains(t, e.keys(t, prefix), at, "the vacated chunk is deleted where it was read:\n%s", out)
-	assert.Contains(t, out, "Deleted 1 of 1 vacated chunk(s)", "one chunk object existed, at its prior key")
+	assert.Contains(t, e.keys(t, prefix), at, "the vacated chunk is kept where it was read:\n%s", out)
+	assert.Contains(t, out, "Deleted 0 of 1 vacated chunk(s)", "one chunk object existed, at its prior key")
+	assert.Contains(t, out, "- s3://"+e.bucket+"/"+at+"\n", "named as kept")
 }

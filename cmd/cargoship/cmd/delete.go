@@ -640,7 +640,7 @@ Examples:
 			warnBackupsUnread(cmd.ErrOrStderr(), uploadID, guard.pinUnread, nil) // #2826, in a dry run too
 			// #1561: a fleet writer building on this upload doesn't refuse
 			// the delete, but its operator should stop it first.
-			if w := liveWriterWarning(ctx, s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
+			if w := liveWriterWarning(ctx, termsafe.Stdout(), s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
 				termsafe.Print(w)
 			}
 			// #1940 design, PR 5: nor does the version hold a file a balance
@@ -694,7 +694,7 @@ Examples:
 			// #2567 review: these failures name the upload read, as the
 			// summary does (#2521), not the one a copy's partial manifest
 			// records.
-			named := uploadID + partialCopiedFrom(m.UploadID, uploadID)
+			named := uploadID + partialCopiedFrom(termsafe.Stderr(), m.UploadID, uploadID)
 			found, err := listableCopies(ctx, s3Client, bucket, prefix, allCopies)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", named, err)
@@ -923,15 +923,7 @@ Examples:
 			}
 
 			if relocated {
-				// #2567 review, I2: the upload read, as the summary names it
-				// (#2521); a copy's partial manifest records another's ID.
-				records := fmt.Sprintf("manifest records prefix %q", m.Prefix)
-				if m.UploadID != uploadID {
-					records = fmt.Sprintf("partial manifest records prefix %q and upload %s", m.Prefix, m.UploadID)
-				}
-				termsafe.Printf("\n⚠️  Upload %s's %s, but it was read from %q: it was copied or moved here.\n"+
-					"   Only its objects under %q are deleted; anything still under %q is not touched.\n",
-					uploadID, records, prefix, prefix, m.Prefix)
+				printRelocated(termsafe.Stdout(), uploadID, prefix, m)
 			}
 			if note := relocatedNote(uploadID, src.RelocatedFrom); note != "" {
 				termsafe.Print("\n" + note)
@@ -951,7 +943,7 @@ Examples:
 				// #2521: the upload deleted is the one read, uploadID. A copy's
 				// partial manifest isn't re-keyed (#2514), so m records the
 				// upload it was copied from, which was named here as deleted.
-				termsafe.Printf("\n⚠️  Will delete interrupted upload: %s%s\n", uploadID, partialCopiedFrom(m.UploadID, uploadID))
+				termsafe.Printf("\n⚠️  Will delete interrupted upload: %s%s\n", uploadID, partialCopiedFrom(termsafe.Stdout(), m.UploadID, uploadID))
 				termsafe.Printf("   Final manifest:   none; its partial manifest was saved %s (%s)\n",
 					interrupted.saved.Format(time.RFC3339), humanize.Time(interrupted.saved))
 			default:
@@ -1737,7 +1729,7 @@ func printKeptMergedFiles(w io.Writer, bucket, prefix string, kept []string, mer
 		slices.Sort(ids)
 		of := ""
 		if len(ids) > 0 {
-			of = fmt.Sprintf(" of %s %s", plural(len(ids), "upload", "uploads"), strings.Join(ids, ", "))
+			of = fmt.Sprintf(" of %s %s", plural(len(ids), "upload", "uploads"), linesFor(w, ids)) // #3054
 		}
 		_, _ = fmt.Fprintf(w, "⚠️ Kept:             %d %s%s, which a prune before v0.52.0 merged into a version it "+
 			"compacted, where a direct upload before v0.52.0 stored them, under the prefix with its // or . or .. "+
@@ -1981,7 +1973,7 @@ func printKept(uploadID string, kept, by []string) {
 		return
 	}
 	termsafe.Printf("   Kept:             %d object(s) under uploads/%s/ that other uploads name (%s); not deleted, "+
-		"they are those uploads' data\n", len(kept), uploadID, strings.Join(by, ", "))
+		"they are those uploads' data\n", len(kept), uploadID, linesFor(termsafe.Stdout(), by)) // #3054
 	for i, k := range kept {
 		if i == 10 {
 			termsafe.Printf("     ... and %d more\n", len(kept)-10)
@@ -2000,7 +1992,7 @@ func printKeptAt(w io.Writer, bucket, root string, kept, by []string) {
 		return
 	}
 	_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) under s3://%s/%s that other uploads name (%s); not deleted, "+
-		"they are those uploads' data\n", len(kept), bucket, root, strings.Join(by, ", "))
+		"they are those uploads' data\n", len(kept), bucket, root, linesFor(w, by)) // #3054
 	listObjectURLs(w, bucket, kept)
 }
 
@@ -2173,7 +2165,7 @@ func (c containment) derivedRefusal(bucket, uploadID string, keys []string, allo
 			fmt.Fprintf(&b, "\n  ... and %d more", len(found)-10)
 			break
 		}
-		fmt.Fprintf(&b, "\n  - s3://%s/%s", bucket, k)
+		fmt.Fprintf(&b, "\n  - s3://%s/%s", bucket, termsafe.LineFor(termsafe.Stderr(), k)) // #3054: a row each
 	}
 	return errors.New(b.String())
 }
@@ -2501,7 +2493,7 @@ func (j outsideJudgment) refusal(bucket, uploadID string) error {
 				fmt.Fprintf(&b, "\n  ... and %d more", len(groups)-10)
 				break
 			}
-			fmt.Fprintf(&b, "\n  - s3://%s/%s", bucket, g[0])
+			fmt.Fprintf(&b, "\n  - s3://%s/%s", bucket, termsafe.LineFor(termsafe.Stderr(), g[0])) // #3054: a row each
 		}
 	}
 	fmt.Fprintf(&b, "refusing to delete upload %s, so nothing was deleted, its manifest neither: the manifest names data "+
@@ -3310,27 +3302,32 @@ func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.C
 func (g *deleteGuard) dependents() []string { return unionIDs(g.deps, g.refs) }
 
 // report prints what the guard found about deleting uploadID.
+//
+// #3054: each ID, read from a manifest or a listing, is written on the line
+// that names it, as termsafe.LineFor writes it to stdout.
 func (g *deleteGuard) report(uploadID string, o guardOverrides) {
+	w := termsafe.Stdout()
+	id := termsafe.LineFor(w, uploadID)
 	if len(g.unreadable) > 0 {
 		// #919: an unreadable manifest could belong to a version that chains
 		// through this upload; deleting would strand it.
 		termsafe.Printf("\n⛔ %d upload manifest(s) here exist but could not be read, so whether they depend on %s is unknown:\n   %s\n",
-			len(g.unreadable), uploadID, unreadableSummary(g.unreadable))
+			len(g.unreadable), id, unreadableSummaryFor(w, g.unreadable))
 		if o.unreadable {
 			termsafe.Println("   --allow-unreadable set: proceeding anyway — any of them that depends on this upload WILL be corrupted.")
 		}
 	}
 	if len(g.deps) > 0 {
 		termsafe.Printf("\n⛔ %d newer upload(s) chain through %s and reference its objects:\n   %s\n",
-			len(g.deps), uploadID, strings.Join(g.deps, ", "))
+			len(g.deps), id, linesFor(w, g.deps))
 	}
 	if len(g.refs) > 0 {
 		termsafe.Printf("\n⛔ %d other upload(s) name objects %s stored (a compacted version, or one that reuses its data):\n   %s\n",
-			len(g.refs), uploadID, strings.Join(g.refs, ", "))
+			len(g.refs), id, linesFor(w, g.refs))
 	}
 	if len(g.interrupted) > 0 {
 		termsafe.Printf("   Interrupted:      %s (a partial manifest only; resume would finish it on objects this delete "+
-			"removes, so resume it, or delete it, first)\n", strings.Join(g.interrupted, ", "))
+			"removes, so resume it, or delete it, first)\n", linesFor(w, g.interrupted))
 	}
 	g.reportPin(uploadID, o) // #2826
 	if len(g.dependents()) > 0 {
@@ -3352,20 +3349,22 @@ func (g *deleteGuard) report(uploadID string, o guardOverrides) {
 }
 
 // refusal returns the error that stops deleting uploadID, or nil when nothing
-// blocks it or each guard that does is explicitly overridden.
+// blocks it or each guard that does is explicitly overridden. #3054: each
+// ID in it is as termsafe.LineFor writes it to stderr, which shows it.
 func (g *deleteGuard) refusal(uploadID string, o guardOverrides) error {
+	w := termsafe.Stderr()
 	if deps := g.dependents(); len(deps) > 0 && !o.dependents {
 		interrupted := ""
 		if len(g.interrupted) > 0 {
-			interrupted = fmt.Sprintf(" (interrupted, with a partial manifest only: %s)", strings.Join(g.interrupted, ", "))
+			interrupted = fmt.Sprintf(" (interrupted, with a partial manifest only: %s)", linesFor(w, g.interrupted))
 		}
 		pinned := ""
 		if g.pin != nil { // #2826
 			pinned = "; and " + backupPinned(g.bucket, uploadID, *g.pin)
 		}
 		return fmt.Errorf("refusing to delete %s: %d dependent upload(s) (%s) would be stranded%s%s; "+
-			"re-run with --allow-dependents to delete it anyway", uploadID, len(deps), strings.Join(deps, ", "), interrupted,
-			pinned)
+			"re-run with --allow-dependents to delete it anyway", termsafe.LineFor(w, uploadID), len(deps), linesFor(w, deps),
+			interrupted, pinned)
 	}
 	if g.pin != nil && !o.dependents {
 		// #2826: dataset prune keeps such a version (#1858).
@@ -3376,7 +3375,7 @@ func (g *deleteGuard) refusal(uploadID string, o guardOverrides) error {
 	if len(g.unreadable) > 0 && !o.unreadable {
 		return fmt.Errorf("refusing to delete %s: %d upload manifest(s) under this prefix could not be read, so a version that "+
 			"depends on it can't be ruled out (%s); fix access and retry, or re-run with --allow-unreadable to delete it anyway",
-			uploadID, len(g.unreadable), unreadableSummary(g.unreadable))
+			termsafe.LineFor(w, uploadID), len(g.unreadable), unreadableSummaryFor(w, g.unreadable))
 	}
 	return nil
 }
@@ -3463,7 +3462,9 @@ func deleteS3ObjectsConfirmed(ctx context.Context, s3Client *s3.Client, bucket s
 	if n := manifest.UnconfirmedCount(keys, confirmed, failed); n > 0 {
 		errs := make([]string, 0, len(failed))
 		for _, e := range failed {
-			errs = append(errs, fmt.Sprintf("%s: %s", aws.ToString(e.Key), aws.ToString(e.Message)))
+			// #3054: a key, read from a manifest, as stderr shows it.
+			errs = append(errs, fmt.Sprintf("%s: %s", termsafe.LineFor(termsafe.Stderr(), aws.ToString(e.Key)),
+				aws.ToString(e.Message)))
 		}
 		return len(confirmed), confirmed, fmt.Errorf("%d object(s) failed to delete: %s", n, strings.Join(errs, "; "))
 	}
@@ -3481,14 +3482,19 @@ type unreadableManifest struct {
 }
 
 // unreadableSummary names up to five unreadable uploads with their errors.
-func unreadableSummary(u []unreadableManifest) string {
+func unreadableSummary(u []unreadableManifest) string { return unreadableSummaryFor(nil, u) }
+
+// unreadableSummaryFor is unreadableSummary with each upload's ID and error
+// as termsafe.LineFor writes them to w, so one read from a listing or a
+// manifest stays on the line that names it (#3054).
+func unreadableSummaryFor(w io.Writer, u []unreadableManifest) string {
 	var parts []string
 	for i, m := range u {
 		if i == 5 {
 			parts = append(parts, fmt.Sprintf("and %d more", len(u)-5))
 			break
 		}
-		parts = append(parts, fmt.Sprintf("%s (%v)", m.UploadID, m.Err))
+		parts = append(parts, fmt.Sprintf("%s (%s)", termsafe.LineFor(w, m.UploadID), termsafe.LineFor(w, fmt.Sprint(m.Err))))
 	}
 	return strings.Join(parts, "; ")
 }
@@ -3682,13 +3688,7 @@ func loadInterruptedUpload(ctx context.Context, s3Client *s3.Client, kmsClient *
 	// uploads, under /p/uploads/<id>/, and so did a resume of one until
 	// v0.51.1.
 	if namesOthersRootedRoots(m.UploadID, m.Prefix, prefix, uploadID) {
-		return st, nil, refusedLoad{fmt.Errorf("refusing to delete upload %s: its partial manifest records upload ID %q "+
-			"and the prefix %q, so it is a copy of upload %s, and its keys name that upload's objects and multipart "+
-			"uploads, which may be under s3://%s/%s, where a release before v0.52.0 stored them. Nothing was deleted: "+
-			"--allow-relocated deletes only a copy's own objects, and a partial manifest isn't re-keyed to the copy, as "+
-			"a final one is. %s",
-			uploadID, m.UploadID, m.Prefix, m.UploadID, bucket, recordedRootedRoot(m.Prefix, m.UploadID),
-			rootedCopyRemedy(bucket, prefix, uploadID, m.UploadID))}
+		return st, nil, refusedLoad{rootedCopyRefusal(bucket, prefix, uploadID, m)}
 	}
 	if m.UploadID != uploadID && !allowRelocated {
 		return st, nil, fmt.Errorf("the partial manifest of upload %s records upload ID %q, so it was copied or moved here; "+
@@ -3711,12 +3711,30 @@ func recordedRootedRoot(recorded, uploadID string) string {
 // partialCopiedFrom says, after the ID of upload uploadID in delete's
 // summary, that its partial manifest records upload recorded, when it
 // does: a copy's, which --allow-relocated doesn't re-key (#2514), and whose
-// delete leaves upload recorded's objects (#2521). It is "" otherwise.
-func partialCopiedFrom(recorded, uploadID string) string {
+// delete leaves upload recorded's objects (#2521). It is "" otherwise. It
+// is written to w, with recorded as termsafe.LineFor writes it (#3054).
+func partialCopiedFrom(w io.Writer, recorded, uploadID string) string {
 	if recorded == uploadID {
 		return ""
 	}
-	return fmt.Sprintf(" (its partial manifest was copied or moved from upload %s, which is not touched)", recorded)
+	return fmt.Sprintf(" (its partial manifest was copied or moved from upload %s, which is not touched)",
+		termsafe.LineFor(w, recorded))
+}
+
+// printRelocated says on w that upload uploadID, read under prefix, was
+// copied or moved there: m, its manifest, records another prefix, and a
+// copy's partial manifest another upload ID too, which is as
+// termsafe.LineFor writes it to w (#3054).
+func printRelocated(w io.Writer, uploadID, prefix string, m *manifest.Manifest) {
+	// #2567 review, I2: the upload read, as the summary names it (#2521); a
+	// copy's partial manifest records another's ID.
+	records := fmt.Sprintf("manifest records prefix %q", m.Prefix)
+	if m.UploadID != uploadID {
+		records = fmt.Sprintf("partial manifest records prefix %q and upload %s", m.Prefix, termsafe.LineFor(w, m.UploadID))
+	}
+	_, _ = fmt.Fprintf(w, "\n⚠️  Upload %s's %s, but it was read from %q: it was copied or moved here.\n"+
+		"   Only its objects under %q are deleted; anything still under %q is not touched.\n",
+		uploadID, records, prefix, prefix, m.Prefix)
 }
 
 // namesOthersRootedRoots says whether the manifest of upload uploadID, read
@@ -3738,12 +3756,31 @@ func namesOthersRootedRoots(recorded, recordedPrefix, prefix, uploadID string) b
 // (#2514). Prune's refusal names it too (#2511 review 2, S2). #2511 review 3,
 // W1: first, as until it is gone prune is refused there, and so is the
 // delete of the original, whose guard can't read the copy's partial manifest
-// (readPartialManifests); then the original is deleted.
+// (readPartialManifests); then the original is deleted. It is for an error,
+// with the root and recorded as termsafe.LineFor writes them to stderr
+// (#3054).
 func rootedCopyRemedy(bucket, prefix, uploadID, recorded string) string {
+	w := termsafe.Stderr()
+	recorded = termsafe.LineFor(w, recorded)
 	return fmt.Sprintf("Remove the copy first, by hand: delete the objects under s3://%s/%s. Until they are gone, "+
 		"prune under this prefix is refused, and so is the delete of upload %s there, as the copy's partial manifest "+
 		"is one neither can read. Then, to remove upload %s too, delete it by its own URL", bucket,
-		uploadRoots(prefix, uploadID)[0], recorded, recorded)
+		termsafe.LineFor(w, uploadRoots(prefix, uploadID)[0]), recorded, recorded)
+}
+
+// rootedCopyRefusal is delete's refusal of upload uploadID, read under
+// prefix, whose partial manifest m records another upload ID and the
+// prefix "/p" of p (namesOthersRootedRoots, #2514), with the ID m records
+// and the root as termsafe.LineFor writes them to stderr (#3054).
+func rootedCopyRefusal(bucket, prefix, uploadID string, m *manifest.Manifest) error {
+	w := termsafe.Stderr()
+	return fmt.Errorf("refusing to delete upload %s: its partial manifest records upload ID %q "+
+		"and the prefix %q, so it is a copy of upload %s, and its keys name that upload's objects and multipart "+
+		"uploads, which may be under s3://%s/%s, where a release before v0.52.0 stored them. Nothing was deleted: "+
+		"--allow-relocated deletes only a copy's own objects, and a partial manifest isn't re-keyed to the copy, as "+
+		"a final one is. %s",
+		uploadID, m.UploadID, m.Prefix, termsafe.LineFor(w, m.UploadID), bucket,
+		termsafe.LineFor(w, recordedRootedRoot(m.Prefix, m.UploadID)), rootedCopyRemedy(bucket, prefix, uploadID, m.UploadID))
 }
 
 // refusedLoad is a refusal of the delete found while its manifest was looked
@@ -4083,7 +4120,7 @@ func (o *openUploads) refusal(bucket, uploadID string) error {
 	}
 	where := "under uploads/" + uploadID + "/"
 	if o.activeKey != "" {
-		where = "at s3://" + bucket + "/" + o.activeKey
+		where = "at s3://" + bucket + "/" + termsafe.LineFor(termsafe.Stderr(), o.activeKey) // #3054
 	}
 	return fmt.Errorf("refusing to delete %s: a multipart upload %s received a part %s ago, so a sync or "+
 		"upload storing a chunk there may still be running, and the manifest it writes would name objects that are gone. "+
@@ -4708,7 +4745,11 @@ func isPartialManifestName(name string) bool {
 // its heartbeat, so only a delete under such a prefix looks. "" when there is
 // nothing to say: not a writer's prefix, no heartbeat, a stale one, one that
 // names another upload, or one from before head_upload_id.
-func liveWriterWarning(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, now time.Time) string {
+//
+// It is written to w, with the host and the paths the heartbeat records as
+// termsafe.LineFor writes them there (#3054).
+func liveWriterWarning(ctx context.Context, w io.Writer, client writerStatusAPI, bucket, prefix, uploadID string,
+	now time.Time) string {
 	id, ok := fleet.WriterIDFromPrefix(prefix)
 	if !ok {
 		return ""
@@ -4738,7 +4779,14 @@ func liveWriterWarning(ctx context.Context, client *s3.Client, bucket, prefix, u
 	return fmt.Sprintf("\n⚠️  Writer %s (host %s) checked in %s ago, building on this upload: it is the newest version of "+
 		"the writer's backup of %s.\n   Stop the writer before deleting it. A writer that keeps running finds the "+
 		"upload gone at its next cycle and doesn't build on it; one that can't read its manifests uploads that "+
-		"source again in full.\n", id, orDash(st.Hostname), humanizeAge(age), strings.Join(paths, ", "))
+		"source again in full.\n", id, termsafe.LineFor(w, orDash(st.Hostname)), humanizeAge(age), linesFor(w, paths))
+}
+
+// writerStatusAPI is the S3 calls liveWriterWarning reads a writer's
+// heartbeat with (fleet.ReadWriterStatus); *s3.Client satisfies it.
+type writerStatusAPI interface {
+	ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
+	GetObject(ctx context.Context, in *s3.GetObjectInput, optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error)
 }
 
 // isFinalManifestName reports whether name, an object name inside an upload,
@@ -4889,28 +4937,35 @@ func readPartialManifests(ctx context.Context, s3Client *s3.Client, kmsClient *k
 // for that one it names the removal by hand that delete's refusal names.
 // #2577: and says, as that refusal does, that a release before v0.52.0
 // stored the original's objects there.
+//
+// #3054: each upload ID, the one a partial manifest records, an error and a
+// command are written as termsafe.LineFor writes them to stderr, so a row
+// is one line.
 func unreadablePartialsRefusal(bucket, prefix string, unreadable []unreadableManifest) error {
+	w := termsafe.Stderr()
+	line := func(s string) string { return termsafe.LineFor(w, s) }
 	var b strings.Builder
 	for _, u := range unreadable {
-		url := uploadURL(bucket, prefix, u.UploadID)
+		url, id := uploadURL(bucket, prefix, u.UploadID), line(u.UploadID)
 		var mismatch *manifest.UploadIDMismatchError
 		if errors.As(u.Err, &mismatch) && namesOthersRootedRoots(mismatch.Recorded, u.Prefix, prefix, u.UploadID) {
+			recorded := line(mismatch.Recorded)
 			_, _ = fmt.Fprintf(&b, "\n  - %s: its partial manifest records upload %s and the prefix %q, so it is a copy of "+
 				"upload %s, and its keys name that upload's objects, which may be under s3://%s/%s, where a release "+
-				"before v0.52.0 stored them: `cargoship delete` refuses it (#2514). %s.", u.UploadID, mismatch.Recorded, u.Prefix,
-				mismatch.Recorded, bucket, recordedRootedRoot(u.Prefix, mismatch.Recorded),
+				"before v0.52.0 stored them: `cargoship delete` refuses it (#2514). %s.", id, recorded, u.Prefix,
+				recorded, bucket, line(recordedRootedRoot(u.Prefix, mismatch.Recorded)),
 				rootedCopyRemedy(bucket, prefix, u.UploadID, mismatch.Recorded))
 			continue
 		}
 		if errors.As(u.Err, &mismatch) {
 			_, _ = fmt.Fprintf(&b, "\n  - %s: its partial manifest records upload %s, so it was copied or moved here. "+
 				"Delete the copy: `cargoship delete %s --allow-relocated` removes only the objects under its own uploads/%s/.",
-				u.UploadID, mismatch.Recorded, shellArg(url), u.UploadID)
+				id, line(mismatch.Recorded), line(shellArg(url)), id)
 			continue
 		}
-		_, _ = fmt.Fprintf(&b, "\n  - %s: %v. Fix the access (s3:GetObject, or kms:Decrypt on its key) and run prune "+
+		_, _ = fmt.Fprintf(&b, "\n  - %s: %s. Fix the access (s3:GetObject, or kms:Decrypt on its key) and run prune "+
 			"again, or, if the upload is abandoned, delete it: `cargoship delete %s --allow-unreadable` removes every "+
-			"object under its uploads/%s/.", u.UploadID, u.Err, shellArg(url), u.UploadID)
+			"object under its uploads/%s/.", id, line(fmt.Sprint(u.Err)), line(shellArg(url)), id)
 	}
 	return fmt.Errorf("refusing to prune: %d interrupted upload(s)' partial manifest(s) could not be read, so whether one "+
 		"builds on a version this prune removes can't be ruled out:%s", len(unreadable), b.String())

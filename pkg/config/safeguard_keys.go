@@ -1,0 +1,325 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/scttfrdmn/cargoship/internal/yamlkeys"
+)
+
+// safeguardSection is a section of the config file whose keys turn a
+// safeguard on, so that a misspelled one leaves the safeguard off, or makes
+// it err low, while the run goes on (#3048): it is refused, as a key under
+// cost_control.pricing that CargoShip doesn't read is (#3022).
+type safeguardSection struct {
+	name string
+	// read are the keys of the section the commands read.
+	read []string
+	// unread are the keys of the section that are documented, or that
+	// another reader of such a file takes, and that the commands don't read.
+	// Each is warned about as it was, not refused; a budget among them is
+	// refused by the budget-checked commands (#1694), and a security policy
+	// by the writers (#2318).
+	unread []string
+	// risk ends the refusal: what a misspelled key of the section leaves.
+	risk string
+}
+
+// costControlReadKeys are the cost_control keys the commands read: those
+// readKeys names, and the pricing section (readPricing).
+var costControlReadKeys = []string{"budget_store_location", "require_live_pricing", "upload_history_location", "pricing"}
+
+// costControlUnreadKeys are the keys of cargoship-cost's cost_control
+// (pkg/aws/config.CostControlConfig) that the commands don't read:
+// examples/cost-config.yaml shows them, and docs/reference/configuration.md
+// names the budgets among them. TestCostControlUnreadKeys_AreTheCostTools
+// keeps the two lists the struct's keys.
+var costControlUnreadKeys = []string{"max_monthly_budget", "alert_threshold", "budget_periods",
+	"active_budget_period_index", "project_budgets", "global_budget", "auto_optimize", "require_approval_over",
+	"reporting"}
+
+// legacyCostControlKeys are the cost_control keys CargoShip's own docs once
+// told users to set in ~/.cargoship.yaml, as a global budget, and no release
+// read: docs/guides/config/files.md through v0.45.0 (enabled, max_budget,
+// alert_threshold, max_volume_gb, volume_alert_threshold) and docs/BUDGET.md
+// from v0.7.3 to v0.13.2 (those, and the period and grant keys). A file
+// written from them is warned about, as before, not refused (#3048).
+var legacyCostControlKeys = []string{"enabled", "max_budget", "max_volume_gb", "volume_alert_threshold",
+	"period_type", "period_start", "period_end", "grant_name", "enable_rollover"}
+
+// safeguardSections are the sections whose keys are refused when they aren't
+// theirs (#3048). aws, storage and magika aren't among them: a key there that
+// nothing reads loses a preference, not a safeguard, and is warned about.
+var safeguardSections = []safeguardSection{
+	{
+		name:   costControlSection,
+		read:   costControlReadKeys,
+		unread: append(slices.Clone(costControlUnreadKeys), legacyCostControlKeys...),
+		risk: "a misspelled budget_store_location or require_live_pricing would leave the budget gate enforcing " +
+			"from another store, or on CargoShip's table prices",
+	},
+	{
+		name:   "security",
+		read:   []string{"require_encryption"},
+		unread: securityPolicyNames(),
+		risk:   "a misspelled require_encryption would leave the writers running without a KMS key",
+	},
+}
+
+// securityPolicyNames are securityPolicyKeys' names within security.
+func securityPolicyNames() []string {
+	names := make([]string, 0, len(securityPolicyKeys))
+	for _, k := range securityPolicyKeys {
+		names = append(names, strings.TrimPrefix(k, "security."))
+	}
+	return names
+}
+
+// unknownSafeguardKeyError refuses keys, the keys directly under a
+// safeguardSection a file sets that no section knows, sorted, naming each
+// with its line, and what its section takes.
+func unknownSafeguardKeyError(lv leaves, keys []string) error {
+	first := keys[0]
+	section, _, _ := strings.Cut(first, ".")
+	i := slices.IndexFunc(safeguardSections, func(s safeguardSection) bool { return s.name == section })
+	s := safeguardSections[i]
+	msg := fmt.Sprintf("%s (%s) is not a key CargoShip reads: %s takes %s. Refused, since %s: fix the key or remove it",
+		first, lv.whereKey(first), s.name, joinAnd(s.read), s.risk)
+	if len(keys) > 1 {
+		more := make([]string, 0, len(keys)-1)
+		for _, k := range keys[1:] {
+			more = append(more, fmt.Sprintf("%s (%s)", k, lv.whereKey(k)))
+		}
+		msg += fmt.Sprintf(". Nor is %s", joinAnd(more))
+	}
+	return errors.New(msg)
+}
+
+// whereKey names the line of key itself for a refusal, and the alias's or
+// merge key's when key is reached through one.
+func (l leaves) whereKey(key string) string {
+	k := l.keys[key]
+	if k == nil {
+		return "line unknown"
+	}
+	return l.where(key, k)
+}
+
+// joinAnd joins items as a list in prose: "a", "a and b", "a, b and c".
+func joinAnd(items []string) string {
+	if len(items) < 2 {
+		return strings.Join(items, "")
+	}
+	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+}
+
+// sectionKeys are the keys each section of the config file knows, by
+// section: its Config struct's yaml keys, the keys the commands read there,
+// and for cost_control, which Config doesn't have, its read and unread keys
+// (safeguardSections), cargoship-cost's among them (#3048 review round 3).
+func sectionKeys() map[string][]string {
+	known := map[string][]string{}
+	add := func(section, child string) {
+		if !slices.Contains(known[section], child) {
+			known[section] = append(known[section], child)
+		}
+	}
+	typ := reflect.TypeFor[Config]()
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		section, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+		if section == "" || f.Type.Kind() != reflect.Struct {
+			continue
+		}
+		known[section] = []string{}
+		for j := range f.Type.NumField() {
+			if child, _, _ := strings.Cut(f.Type.Field(j).Tag.Get("yaml"), ","); child != "" && child != "-" {
+				add(section, child)
+			}
+		}
+	}
+	for _, sg := range safeguardSections {
+		for _, child := range append(slices.Clone(sg.read), sg.unread...) {
+			add(sg.name, child)
+		}
+	}
+	for _, k := range readKeys {
+		section, rest, _ := strings.Cut(k, ".")
+		child, _, _ := strings.Cut(rest, ".")
+		add(section, child)
+	}
+	return known
+}
+
+// sectionChild returns the key directly under one of sections that key is
+// set through ("security.x" for "security.x.y"), or "" when key isn't
+// under one.
+func sectionChild(key string, sections []string) string {
+	section, rest, ok := strings.Cut(key, ".")
+	if !ok || !slices.Contains(sections, section) {
+		return ""
+	}
+	child, _, _ := strings.Cut(rest, ".")
+	return section + "." + child
+}
+
+// sectionMappings are, for each section the file sets, its mapping and the
+// mappings it reaches through "<<" merges and merge lists, its own merged
+// mappings' too (#3048 review round 4).
+type sectionMappings struct {
+	own     map[string]*yaml.Node
+	reaches map[string]map[*yaml.Node]bool
+}
+
+// sharedMappings returns lv's sections' mappings, of sections.
+func sharedMappings(lv leaves, sections []string) sectionMappings {
+	m := sectionMappings{own: map[string]*yaml.Node{}, reaches: map[string]map[*yaml.Node]bool{}}
+	for _, section := range sections {
+		if own := lv.maps[section]; own != nil {
+			m.own[section] = own
+			m.reaches[section] = map[*yaml.Node]bool{}
+			reach(own, m.reaches[section])
+		}
+	}
+	return m
+}
+
+// reach adds to set mapping n and each mapping it merges, through "<<" and
+// a merge list, and theirs. A mapping already in set is not walked again,
+// so each is walked once.
+func reach(n *yaml.Node, set map[*yaml.Node]bool) {
+	n = yamlkeys.Deref(n)
+	if n == nil || n.Kind != yaml.MappingNode || set[n] {
+		return
+	}
+	set[n] = true
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if !yamlkeys.IsMergeKey(n.Content[i]) {
+			continue
+		}
+		v := yamlkeys.Deref(n.Content[i+1])
+		if v != nil && v.Kind == yaml.SequenceNode {
+			for _, item := range v.Content {
+				reach(item, set)
+			}
+			continue
+		}
+		reach(v, set)
+	}
+}
+
+// writes reports whether mapping n writes key, not through a merge.
+func writes(n *yaml.Node, key string) bool {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i]; !yamlkeys.IsMergeKey(k) && k.Value == key {
+			return true
+		}
+	}
+	return false
+}
+
+// writesOwn reports whether section's own mapping writes child, not through
+// a merge.
+func (m sectionMappings) writesOwn(section, child string) bool {
+	own := m.own[section]
+	return own != nil && writes(own, child)
+}
+
+// owner returns another section that knows child (known) and has section's
+// own mapping, as its own or by merging or aliasing it (reach), or "": the
+// section a key section's own mapping writes is for, whichever section holds
+// the anchor (#3048 review round 4).
+func (m sectionMappings) owner(section, child string, known map[string][]string) string {
+	own := m.own[section]
+	if own == nil {
+		return ""
+	}
+	for _, other := range slices.Sorted(maps.Keys(m.own)) {
+		if other != section && slices.Contains(known[other], child) && m.reaches[other][own] {
+			return other
+		}
+	}
+	return ""
+}
+
+// knownElsewhere returns the sections, of sections, other than section that
+// know child (known), sorted.
+func knownElsewhere(known map[string][]string, sections []string, section, child string) []string {
+	var knowers []string
+	for _, other := range sections {
+		if other != section && slices.Contains(known[other], child) {
+			knowers = append(knowers, other)
+		}
+	}
+	return knowers
+}
+
+// storageEncryptionKeys are the storage keys security.require_encryption
+// works with: the KMS key it needs, and sse_encryption, which may contradict
+// it (#3048 review round 5).
+var storageEncryptionKeys = []string{"kms_key_id", "sse_encryption"}
+
+// safeguardHome returns, for child under section, a safeguard section,
+// known only by knowers, the section child is for when it is a safeguard
+// there: a key the other safeguard section reads, or storage's encryption
+// keys under security. Set there it is in effect; merged into section it
+// isn't (#3048 review round 5). It returns "" for any other key, a budget or
+// a policy the other section knows but never reads among them: set there,
+// the writers refuse it (#1694, #2318), so it is warned of where it is
+// (review round 6).
+func safeguardHome(section, child string, knowers []string) string {
+	if len(knowers) != 1 {
+		return ""
+	}
+	home := knowers[0]
+	if section == "security" && home == "storage" && slices.Contains(storageEncryptionKeys, child) {
+		return home
+	}
+	if (section == "security" && home == costControlSection) || (section == costControlSection && home == "security") {
+		for _, g := range safeguardSections {
+			if g.name == home && slices.Contains(g.read, child) {
+				return home
+			}
+		}
+	}
+	return ""
+}
+
+// moveUnder says where to move a key of knowers: under the one, or under
+// the section it is for.
+func moveUnder(knowers []string) string {
+	if len(knowers) == 1 {
+		return "move it under " + knowers[0]
+	}
+	return "move it under the section it is for"
+}
+
+// isSet reports whether the file sets key, a leaf or a mapping, by any
+// means, written there, merged in or aliased, to a value its reader takes:
+// not null, an empty string, or an empty mapping or list, which the readers
+// take for unset (#3048 review round 6).
+func (l leaves) isSet(key string) bool {
+	if l.maps[key] != nil {
+		return true
+	}
+	n, ok := l.nodes[key]
+	if !ok || isNull(n) {
+		return false
+	}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		return n.Value != ""
+	case yaml.MappingNode:
+		entries, err := yamlkeys.Entries(n)
+		return err == nil && len(entries) > 0
+	case yaml.SequenceNode:
+		return len(n.Content) > 0
+	}
+	return true
+}
