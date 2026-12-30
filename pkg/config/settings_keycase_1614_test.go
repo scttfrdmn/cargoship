@@ -30,7 +30,8 @@ func viperString(t *testing.T, path, key string) string {
 // matched keys exact-case, read no class, and only warned that the key had
 // no effect. ReadFileSettings now folds case as viper does.
 func TestReadFileSettings_KeyCaseIsFoldedAsViperFoldsIt(t *testing.T) {
-	p := writeSettingsFile(t, "Storage:\n  Default_Storage_Class: glacierr\n  Bogus: 1\nAWS:\n  Region: us-west-2\n"+
+	// #3063: the unread key is under AWS; storage refuses a key it doesn't know.
+	p := writeSettingsFile(t, "Storage:\n  Default_Storage_Class: glacierr\nAWS:\n  Region: us-west-2\n  Bogus: 1\n"+
 		"Security:\n  Require_Encryption: true\nCost_Control:\n  Pricing:\n    Discounts:\n      - Name: EDP\n        Percent: 10\n")
 	if got := viperString(t, p, "storage.default_storage_class"); got != "glacierr" {
 		t.Fatalf("viper reads storage.default_storage_class as %q; the test assumes it folds case", got)
@@ -51,8 +52,8 @@ func TestReadFileSettings_KeyCaseIsFoldedAsViperFoldsIt(t *testing.T) {
 	if len(s.Pricing.Discounts) != 1 || s.Pricing.Discounts[0].Percent != 10 {
 		t.Errorf("Discounts = %+v, want the one 10%% discount", s.Pricing.Discounts)
 	}
-	if strings.Join(s.Unread, ",") != "storage.bogus" {
-		t.Errorf("Unread = %q, want only storage.bogus", s.Unread)
+	if strings.Join(s.Unread, ",") != "aws.bogus" {
+		t.Errorf("Unread = %q, want only aws.bogus", s.Unread)
 	}
 
 	// A key's scalar that an alias uses as a value keeps its case there, and

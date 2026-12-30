@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -377,7 +378,7 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 	if !src.GuardsWriteOf(m, false) {
 		_, _ = fmt.Fprintf(errOut, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so this repair can't check "+
 			"that no other command, such as a balance or a prune, changed it before the repaired one is stored\n",
-			bucket, src.Key)
+			bucket, termsafe.Line(src.Key))
 	}
 	p("📤 Storing the repaired manifest...\n")
 	var sent manifest.SentObject
@@ -457,7 +458,7 @@ func removeLegacyRepairCopies(ctx context.Context, w io.Writer, s3Client *s3.Cli
 	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current, restore,
 		pipeline.KeepLegacyCopiesStoredAfter(&kept), pipeline.RecordCurrentHead(&was))
 	for _, key := range legacy {
-		_, _ = fmt.Fprintf(w, "🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
+		_, _ = fmt.Fprintf(w, "🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, termsafe.Line(key))
 	}
 	for _, k := range kept {
 		when := "S3 gave no LastModified to tell when it stored it"
@@ -467,7 +468,7 @@ func removeLegacyRepairCopies(ctx context.Context, w io.Writer, s3Client *s3.Cli
 		}
 		_, _ = fmt.Fprintf(w, "⚠️  Kept the pre-#1012 manifest s3://%s/%s: %s, and a release before v0.44.0, which "+
 			"reads and writes only that key, may have stored it since, as the only manifest that names its chunks\n",
-			bucket, k.Key, when)
+			bucket, termsafe.Line(k.Key), when)
 	}
 	switch {
 	case lerr == nil:

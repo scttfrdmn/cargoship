@@ -769,7 +769,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		// #1987 review: a load the gate couldn't price is the cycle's
 		// CostNote, for the agent to log, or its refusal's.
 		var gateNote strings.Builder
-		hold, gateErr := enforceBudgetCaps(ctx, &gateNote, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load)
+		// #2987: its read of the store bounded, and ended by the agent's
+		// signal (agentBudget.gateContext).
+		hold, gateErr := enforceBudgetCaps(p.budget.gateContext(ctx), &gateNote, p.costMgr, p.projectID,
+			cargoconfig.StorageClass(p.storageClass), p.region, load)
 		if gateErr != nil {
 			// #2483 review, nit 3: a refused full version says why the
 			// cycle needed one, as the heartbeat of a stored one does.

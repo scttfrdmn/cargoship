@@ -129,7 +129,7 @@ func TestStampVersion_AVersionCopiedToAnotherPrefix(t *testing.T) {
 	require.NoError(t, err)
 
 	var warn strings.Builder
-	stamped, err := stampVersion(context.Background(), &warn, e.s3, e.bucket, to, v4, at, nil)
+	stamped, err := stampVersion(context.Background(), "prune", &warn, e.s3, e.bucket, to, v4, at, nil)
 	require.NoError(t, err, warn.String())
 	assert.True(t, stamped)
 	assert.Empty(t, warn.String())
