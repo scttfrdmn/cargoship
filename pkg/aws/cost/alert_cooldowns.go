@@ -268,11 +268,21 @@ type cooldownRecord struct {
 	Until     time.Time       `json:"until"`
 }
 
+// alertCooldownsKind is an alert cooldowns file, for the message of one
+// over the bound (#3067).
+var alertCooldownsKind = &docKind{of: "an alert cooldowns file", tell: func(limit int64) string {
+	return fmt.Sprintf("To tell whether cargoship wrote it, look at how it starts and at its size: cargoship writes JSON, a "+
+		"few hundred bytes for each alert it holds back, and drops each once its cooldown ends, so one of its own this size "+
+		"holds over %d of them. One that isn't JSON, or holds far fewer, another writer made. It holds no budget data, only "+
+		"when each alert was last sent: until it can be read, each process goes by the cooldowns it holds, so an alert "+
+		"another process sent may repeat, and the next alert delivered replaces it with those", limit/512)
+}}
+
 // read returns the file's entries: none, and the error, when it can't be read
 // or decoded. c.mu is held.
 func (c *alertCooldowns) read() (map[cooldownKey]cooldownEntry, error) {
 	out := map[cooldownKey]cooldownEntry{}
-	b, err := os.ReadFile(c.path)
+	b, err := readFileBoundedAs(c.path, maxStoreDocBytes, alertCooldownsKind) // #3067
 	if errors.Is(err, fs.ErrNotExist) {
 		return out, nil
 	}

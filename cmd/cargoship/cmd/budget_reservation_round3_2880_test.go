@@ -67,9 +67,8 @@ func TestMigrateBudget_WithoutKeepTempSaysDeleteItNotResumeIt(t *testing.T) {
 	cfg.UploadRan(storedRun)
 	b.end()
 	assert.Equal(t, []string{"20261227-migrate01"}, heldUploads(t, store), "left: what it stored no record counts")
-	assert.Contains(t, warn.String(), "It can't be resumed, since its source is gone. To delete what it stored: "+
-		"`cargoship delete s3://b/p/uploads/20261227-migrate01 --dry-run` lists what S3 holds of it; delete that "+
-		deleteRestFor("s3://b/p/uploads/20261227-migrate01", "20261227-migrate01"))
+	assert.Contains(t, warn.String(), "It can't be resumed, since its source is gone. "+
+		ownDeleteWaysFor("s3://b/p", "20261227-migrate01")) // #3067
 	assert.NotContains(t, warn.String(), "cargoship resume")
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(store), "budgets.reservations.json"))
 	require.NoError(t, err)
