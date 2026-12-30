@@ -594,12 +594,15 @@ every other byte, so `created_at` is unchanged, and so are the `bucket` and
 one doesn't know. A read counts the version from the latest of `created_at`,
 `compaction.newest_created_at` and `not_before`.
 
-`delete` of a version that a full version records it replaced stores the full
-version's manifest again the same way, before it deletes anything, when the
-time the full version counted from with that version there is later than what
-it records ([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)). It
-doesn't for a version that builds on the one deleted, which the delete leaves
-unrestorable (`--allow-dependents`).
+`delete` stores a full version's manifest again the same way, before it
+deletes anything, when deleting a version lowers the time the full version
+counts from: a full version that records it replaced the version deleted, or,
+with `--allow-dependents`, one that replaced a version built on it
+([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)). It records the
+time the full version counted from with the version there. It doesn't for a
+version that builds on the one deleted, which the delete leaves unrestorable.
+With `--allow-undated-replacement`, a full version whose manifest delete can't
+store again is left without `not_before`.
 
 The field is additive and omitted when zero, so the format version stays `2.3`
 and it isn't a required feature: a release before v0.57.0 reads the manifest

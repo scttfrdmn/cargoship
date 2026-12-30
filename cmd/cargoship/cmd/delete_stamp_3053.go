@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,76 +16,242 @@ import (
 )
 
 // A delete's stamps (#3053), the rest of #3005. A read by date (restore
-// --as-of, browse --as-of, dataset diff with a date) counts a full version
-// from no earlier than the version it records it replaced (#2886,
-// manifest.EffectiveTimes), while that version is a member of its dataset.
-// Once a delete removed that version, the full version counted from its own
-// time, which a writer whose clock was behind recorded, and a date before
-// the deleted version took it again. So a delete stores such a version again,
-// recording the time it counted from (manifest.Manifest.NotBefore), after
-// every re-check and before it deletes anything, as dataset prune stores a
-// kept version whose version it continues the prune removes
-// (manifest.PrunePlan.StampIDs).
+// --as-of, browse --as-of, dataset diff with a date) counts a version from
+// the newest time of it and the versions it continues
+// (manifest.EffectiveTimes): a full version counts from no earlier than the
+// version it records it replaced (#2886), while that version is a member of
+// its dataset. Once a delete removed a version such a full version counted
+// from, the full version counted from its own time, which a writer whose
+// clock was behind recorded, and a date before the deleted version took it
+// again. So a delete stores such a version again, recording the time it
+// counted from (manifest.Manifest.NotBefore), after every re-check and
+// before it deletes anything, as dataset prune stores a kept version whose
+// version it continues the prune removes (manifest.PrunePlan.StampIDs).
 
-// deleteStamp is a full version that a delete of the version it records it
-// replaced stores again, and at, the time a read by date counts it from
-// while that version is there.
+// allowUndatedReplacementFlag deletes a version though delete can't store a
+// full version that counts from its time again with that time (#3053, the
+// #3076 review, round 1, finding 2).
+const allowUndatedReplacementFlag = "allow-undated-replacement"
+
+// allowUndatedReplacementUsage is the usage of allowUndatedReplacementFlag.
+const allowUndatedReplacementUsage = "Delete the upload even though delete can't store again, with the time --as-of " +
+	"counts it from, a full version (sync --force) that counts from the upload's time: one whose manifest is " +
+	"encrypted (--encrypt-manifest), at a key a release before v0.44.0 wrote, changed since delete read it, or whose " +
+	"write S3 refuses. --as-of, and dataset diff with a date, then count that version from its own time, which may " +
+	"be behind, so a date before the upload can take it, or a version built on it (#3053)"
+
+// deleteStamp is a full version, m, that a delete stores again recording at,
+// the time a read by date counts it from while the upload deleted is there,
+// which is later than from, the time it counts from once the upload is
+// gone.
 type deleteStamp struct {
-	m  *manifest.Manifest
-	at time.Time
+	m        *manifest.Manifest
+	at, from time.Time
 }
 
 // deleteStamps returns the stamps of a delete of upload uploadID, from
 // finals, the versions under the prefix (deleteGuard.finals): each full
-// version, one that builds on no version, that records it replaced
-// uploadID (manifest.ContinuesID), and whose time, as EffectiveTimes counts
-// it over the versions of its dataset with uploadID there, is later than the
-// one it records (manifest.Manifest.NewestCreatedAt). That is dataset
+// version, one that builds on no version, of uploadID's dataset whose time,
+// as EffectiveTimes counts it over the dataset's versions, is later with
+// uploadID there than once the delete removes it and stores the stamps
+// before it. They are taken nearest uploadID first along the versions each
+// continues (manifest.ContinuesID), so a full version that continues one
+// stamped counts from that one's stamp, and needs none. That is dataset
 // prune's rule for a kept version whose version it continues is removed
-// (#3035). A version that builds on uploadID is a dependent, which the
-// delete leaves unrestorable (--allow-dependents), and isn't stamped.
+// (#3035), for a full version that records it replaced uploadID; and, with
+// --allow-dependents, for one that replaced a version built on it (the #3076
+// review, round 1, finding 3). A version that builds on uploadID is a
+// dependent, which the delete leaves unrestorable, and isn't stamped.
 func deleteStamps(ctx context.Context, finals []*manifest.Manifest, uploadID string) []deleteStamp {
-	var replacing []*manifest.Manifest
+	var target *manifest.Manifest
 	for _, m := range finals {
-		if m.UploadID != uploadID && m.PreviousManifestID == "" && manifest.ContinuesID(m) == uploadID {
-			replacing = append(replacing, m)
+		if m.UploadID == uploadID {
+			target = m
 		}
 	}
-	if len(replacing) == 0 {
+	if target == nil {
 		return nil
 	}
 	fetch := inMemoryFetch(finals)
-	dataset := make(map[*manifest.Manifest]string, len(finals))
-	for _, m := range finals {
+	datasetOf := func(m *manifest.Manifest) string {
 		id, err := manifest.DatasetIDOf(ctx, m, fetch)
 		if err != nil {
-			id = m.UploadID // as selectDatasetVersion takes it
+			return m.UploadID // as selectDatasetVersion takes it
 		}
-		dataset[m] = id
+		return id
 	}
-	var stamps []deleteStamp
-	for _, k := range replacing {
-		var members []*manifest.Manifest
-		for _, m := range finals {
-			if dataset[m] == dataset[k] {
-				members = append(members, m)
+	dataset := datasetOf(target)
+	var members, kept []*manifest.Manifest
+	for _, m := range finals {
+		if datasetOf(m) == dataset {
+			members = append(members, m)
+			if m != target {
+				kept = append(kept, m)
 			}
 		}
-		if at := manifest.EffectiveTimes(members)(k); at.After(k.NewestCreatedAt()) {
-			stamps = append(stamps, deleteStamp{m: k, at: at})
+	}
+	with := manifest.EffectiveTimes(members)
+	byID := make(map[string]*manifest.Manifest, len(members))
+	for _, m := range members {
+		byID[m.UploadID] = m
+	}
+	// steps is how many versions k continues before uploadID, or -1 when its
+	// line doesn't reach it.
+	steps := func(k *manifest.Manifest) int {
+		seen := map[string]bool{}
+		for n, cur := 0, k; cur != nil && !seen[cur.UploadID]; n, cur = n+1, byID[manifest.ContinuesID(cur)] {
+			if cur.UploadID == uploadID {
+				return n
+			}
+			seen[cur.UploadID] = true
+		}
+		return -1
+	}
+	type candidate struct {
+		m     *manifest.Manifest
+		steps int
+	}
+	var candidates []candidate
+	for _, k := range kept {
+		if k.PreviousManifestID != "" {
+			continue
+		}
+		if n := steps(k); n > 0 {
+			candidates = append(candidates, candidate{m: k, steps: n})
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].steps < candidates[j].steps })
+	var stamps []deleteStamp
+	stamped := map[string]time.Time{}
+	for _, c := range candidates {
+		after := manifest.EffectiveTimes(withNotBefore(kept, stamped))
+		if at, from := with(c.m), after(c.m); at.After(from) {
+			stamps = append(stamps, deleteStamp{m: c.m, at: at, from: from})
+			stamped[c.m.UploadID] = at
 		}
 	}
 	return stamps
 }
 
-// printDeleteStamps prints, to w, a line of the delete's summary for each of
-// the stamps of a delete of uploadID, in a dry run too.
-func printDeleteStamps(w io.Writer, uploadID string, stamps []deleteStamp) {
-	for _, s := range stamps {
-		_, _ = fmt.Fprintf(w, "   Stamp:            upload %s is stored again recording that --as-of counts it from %s, "+
-			"the time of upload %s, which it records it replaced, and which this delete removes\n",
-			termsafe.LineFor(w, s.m.UploadID), s.at.UTC().Format(time.RFC3339), termsafe.LineFor(w, uploadID))
+// withNotBefore returns ms, with a copy of each in at, by upload ID, that
+// records not_before at that time, as a stamp stores it.
+func withNotBefore(ms []*manifest.Manifest, at map[string]time.Time) []*manifest.Manifest {
+	out := make([]*manifest.Manifest, len(ms))
+	for i, m := range ms {
+		out[i] = m
+		if t, ok := at[m.UploadID]; ok {
+			c := *m
+			c.NotBefore = t
+			out[i] = &c
+		}
 	}
+	return out
+}
+
+// how says how stamp s's version counts from the time of upload uploadID:
+// as the version it records it replaced, or through the version it does.
+func (s deleteStamp) how(uploadID string) string {
+	if via := manifest.ContinuesID(s.m); via != uploadID {
+		return "which it continues through upload " + termsafe.Line(via)
+	}
+	return "which it records it replaced"
+}
+
+// undatedStamp is a stamp a delete can't store, and why.
+type undatedStamp struct {
+	deleteStamp
+	why error
+}
+
+// stampPlan is what a delete stores again before it deletes, as the summary
+// shows it: the stamps it can store, and those it can't (undated), which
+// --allow-undated-replacement leaves the version without.
+type stampPlan struct {
+	store   []deleteStamp
+	undated []undatedStamp
+}
+
+// checkDeleteStamps returns the plan of stamps, of a delete of upload
+// uploadID under prefix in bucket, whose guard is g: which it can store
+// again (unsealedStamp, stampable) before it writes anything, in a dry run
+// too.
+func checkDeleteStamps(ctx context.Context, s3Client *s3.Client, bucket, prefix string, stamps []deleteStamp,
+	g *deleteGuard) stampPlan {
+	var plan stampPlan
+	for _, s := range stamps {
+		err := unsealedStamp(bucket, prefix, s, g.sources)
+		if err == nil {
+			_, err = stampable(ctx, "delete", s3Client, bucket, prefix, s.m.UploadID, g.sources[s.m.UploadID])
+		}
+		if err != nil {
+			plan.undated = append(plan.undated, undatedStamp{deleteStamp: s, why: err})
+			continue
+		}
+		plan.store = append(plan.store, s)
+	}
+	return plan
+}
+
+// print prints, to w, a line of the delete's summary of upload uploadID for
+// each stamp of p, in a dry run too.
+func (p stampPlan) print(w io.Writer, uploadID string) {
+	for _, s := range p.store {
+		_, _ = fmt.Fprintf(w, "   Stamp:            upload %s is stored again recording that --as-of counts it from %s, "+
+			"the time of upload %s, %s, and which this delete removes\n",
+			termsafe.LineFor(w, s.m.UploadID), s.at.UTC().Format(time.RFC3339), termsafe.LineFor(w, uploadID),
+			termsafe.LineFor(w, s.how(uploadID)))
+	}
+	for _, u := range p.undated {
+		_, _ = fmt.Fprintf(w, "   Undated:          upload %s can't be stored again recording that --as-of counts it "+
+			"from %s (%s), so once this delete removes upload %s it counts from %s\n",
+			termsafe.LineFor(w, u.m.UploadID), u.at.UTC().Format(time.RFC3339), termsafe.LineFor(w, u.why.Error()),
+			termsafe.LineFor(w, uploadID), u.fromText())
+	}
+}
+
+// fromText says when s's version counts from once the upload is gone.
+func (s deleteStamp) fromText() string {
+	if s.from.Equal(s.m.NewestCreatedAt()) {
+		return "its own time, " + s.from.UTC().Format(time.RFC3339)
+	}
+	return s.from.UTC().Format(time.RFC3339) + ", the time of the versions it continues that stay"
+}
+
+// refusal returns the error that stops a delete of upload uploadID, with
+// finals its versions, when it can't store a stamp of p and allow
+// (--allow-undated-replacement) isn't set, or nil.
+func (p stampPlan) refusal(uploadID string, finals []*manifest.Manifest, allow bool) error {
+	if allow || len(p.undated) == 0 {
+		return nil
+	}
+	err := deleteStampRefusal(uploadID, p.undated[0].deleteStamp, finals, nil, p.undated[0].why)
+	if len(p.undated) == 1 {
+		return err
+	}
+	var more []string
+	for _, u := range p.undated[1:] {
+		more = append(more, fmt.Sprintf("upload %s (%v)", u.m.UploadID, u.why))
+	}
+	return fmt.Errorf("%w Nor can it store %s", err, termsafe.Line(strings.Join(more, "; ")))
+}
+
+// warn says on w, with --allow-undated-replacement, which versions a delete
+// of upload uploadID leaves counted from an earlier time, in a dry run too.
+func (p stampPlan) warn(w io.Writer, uploadID string) {
+	for _, u := range p.undated {
+		warnUndated(w, uploadID, u)
+	}
+}
+
+// warnUndated says on w that a delete of upload uploadID leaves u's version
+// counted from an earlier time, as --allow-undated-replacement lets it.
+func warnUndated(w io.Writer, uploadID string, u undatedStamp) {
+	_, _ = fmt.Fprintf(w, "⚠️  --%s: this delete leaves upload %s (version %d) counted from %s, not from %s, the time "+
+		"of upload %s, %s, because delete can't store it again with that time: %s. restore --as-of, browse --as-of "+
+		"and dataset diff with a date before upload %s's time can take it, or a version built on it (#3053).\n",
+		allowUndatedReplacementFlag, termsafe.LineFor(w, u.m.UploadID), u.m.VersionOrdinal, u.fromText(),
+		u.at.UTC().Format(time.RFC3339), termsafe.LineFor(w, uploadID), termsafe.LineFor(w, u.how(uploadID)),
+		termsafe.LineFor(w, u.why.Error()), termsafe.LineFor(w, uploadID))
 }
 
 // unsealedStamp returns why delete can't store the manifest of stamp s's
@@ -107,40 +274,62 @@ func unsealedStamp(bucket, prefix string, s deleteStamp, sources map[string]mani
 	return nil
 }
 
-// checkDeleteStamps returns the refusal of a delete of upload uploadID under
-// prefix, whose guard is g, when it can't store a version of stamps again
-// (unsealedStamp, stampable), before it writes anything, in a dry run too.
-func checkDeleteStamps(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string, stamps []deleteStamp,
-	g *deleteGuard) error {
-	for _, s := range stamps {
-		err := unsealedStamp(bucket, prefix, s, g.sources)
-		if err == nil {
-			_, err = stampable(ctx, "delete", s3Client, bucket, prefix, s.m.UploadID, g.sources[s.m.UploadID])
-		}
-		if err != nil {
-			return deleteStampRefusal(uploadID, s, g.finals, nil, err)
-		}
-	}
-	return nil
-}
-
 // storeDeleteStamps stores again each version of the stamps of a delete of
 // upload uploadID under prefix in bucket, as the re-check just before the
 // delete found them (again), recording the time a read by date counts it
-// from, printing each to out, and warnings to warn. A stamp it can't store
-// stops the delete before anything is deleted. One it stored before stands:
-// it records the time the version counts from while uploadID is there.
-func storeDeleteStamps(ctx context.Context, out, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID string,
-	again *deleteGuard) error {
+// from, printing each to out, and warnings to warn. shown is the plan the
+// summary showed: a stamp it didn't show, or showed at another time, stops
+// the delete before anything is written, naming each (the #3076 review,
+// round 1, finding 1), as one it can't store does unless allow
+// (--allow-undated-replacement), which leaves the version without it, and
+// warns. A stamp stored before one that stops the delete stands: it records
+// the time the version counts from while uploadID is there.
+func storeDeleteStamps(ctx context.Context, out, warn io.Writer, s3Client *s3.Client, bucket, prefix,
+	uploadID string, shown stampPlan, again *deleteGuard, allow bool) error {
+	was := map[string]time.Time{}
+	undated := map[string]bool{}
+	for _, s := range shown.store {
+		was[s.m.UploadID] = s.at
+	}
+	for _, u := range shown.undated {
+		was[u.m.UploadID], undated[u.m.UploadID] = u.at, true
+	}
+	now := deleteStamps(ctx, again.finals, uploadID)
+	var unshown []string
+	for _, s := range now {
+		at, ok := was[s.m.UploadID]
+		switch {
+		case !ok:
+			unshown = append(unshown, fmt.Sprintf("upload %s, stored again recording that --as-of counts it from "+
+				"%s, which the summary didn't show", s.m.UploadID, s.at.UTC().Format(time.RFC3339)))
+		case !at.Equal(s.at):
+			unshown = append(unshown, fmt.Sprintf("upload %s, stored again recording that --as-of counts it from "+
+				"%s, where the summary showed %s", s.m.UploadID, s.at.UTC().Format(time.RFC3339),
+				at.UTC().Format(time.RFC3339)))
+		}
+	}
+	if len(unshown) > 0 {
+		return fmt.Errorf("refusing to delete %s, so nothing was deleted: found re-checking just before the delete: "+
+			"the uploads here changed while it waited for confirmation, and it would store again, recording the time "+
+			"--as-of counts them from (#3053), versions the summary didn't show so: %s. To delete it, %s, and shows "+
+			"them", termsafe.Line(uploadID), termsafe.Line(strings.Join(unshown, "; ")), runAgain("delete"))
+	}
 	var done []string
-	for _, s := range deleteStamps(ctx, again.finals, uploadID) {
+	for _, s := range now {
 		id := s.m.UploadID
+		if undated[id] {
+			continue // warned of before the prompt
+		}
 		err := unsealedStamp(bucket, prefix, s, again.sources)
 		stamped := false
 		if err == nil {
 			stamped, err = stampVersion(ctx, "delete", warn, s3Client, bucket, prefix, id, s.at, again.sources)
 		}
 		if err != nil {
+			if allow {
+				warnUndated(warn, uploadID, undatedStamp{deleteStamp: s, why: err})
+				continue
+			}
 			return deleteStampRefusal(uploadID, s, again.finals, done, err)
 		}
 		done = append(done, id)
@@ -157,7 +346,8 @@ func storeDeleteStamps(ctx context.Context, out, warn io.Writer, s3Client *s3.Cl
 
 // deleteStampRefusal is the error of a delete of upload uploadID that can't
 // store stamp s (cause), naming the versions among finals. done are the
-// uploads it stored again before it, which stand.
+// uploads it stored again before it, which stand. It names
+// --allow-undated-replacement, and what it costs.
 func deleteStampRefusal(uploadID string, s deleteStamp, finals []*manifest.Manifest, done []string,
 	cause error) error {
 	what := "upload " + uploadID
@@ -171,16 +361,17 @@ func deleteStampRefusal(uploadID string, s deleteStamp, finals []*manifest.Manif
 		stood = fmt.Sprintf(" What delete stored before it stands: %s, each recording the time it counts from while "+
 			"upload %s is there.", strings.Join(done, ", "), uploadID)
 	}
-	advice := ""
+	advice := fmt.Sprintf(" Re-run with --%s to delete it without storing that time: --as-of then counts version %d "+
+		"(upload %s) from %s, which may be behind, so a date before upload %s's time can take it, or a version built "+
+		"on it.", allowUndatedReplacementFlag, s.m.VersionOrdinal, s.m.UploadID, s.fromText(), uploadID)
 	var u *unstampable
 	if errors.As(cause, &u) && u.then != "" {
-		advice = " To delete it, " + u.then + "."
+		advice = " To delete it with that time stored, " + u.then + "." + advice
 	}
 	return fmt.Errorf("refusing to delete %s, so nothing was deleted: restore --as-of, browse --as-of and dataset "+
-		"diff with a date count version %d (upload %s) from %s, the time of %s, which it records it replaced, and "+
-		"which this delete removes. So delete stores its manifest again recording that time (not_before): without "+
-		"it, they would count the version from its own time, %s, and take it for a date before that one (#3005, "+
-		"#3053). Delete can't store it: %w.%s%s", termsafe.Line(uploadID), s.m.VersionOrdinal,
-		termsafe.Line(s.m.UploadID), s.at.UTC().Format(time.RFC3339), termsafe.Line(what),
-		s.m.CreatedAt.UTC().Format(time.RFC3339), cause, termsafe.Line(stood), advice)
+		"diff with a date count version %d (upload %s) from %s, the time of %s, %s, and which this delete removes. "+
+		"So delete stores its manifest again recording that time (not_before): without it, they would count the "+
+		"version from %s, and take it for a date before that one (#3005, #3053). Delete can't store it: %w.%s%s",
+		termsafe.Line(uploadID), s.m.VersionOrdinal, termsafe.Line(s.m.UploadID), s.at.UTC().Format(time.RFC3339),
+		termsafe.Line(what), s.how(uploadID), s.fromText(), cause, termsafe.Line(stood), termsafe.Line(advice))
 }

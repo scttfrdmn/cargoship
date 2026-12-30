@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"io"
 	"testing"
 	"time"
 
@@ -126,7 +127,10 @@ func TestDeleteStamps_RefusedBeforeAnyWrite(t *testing.T) {
 			g := &deleteGuard{finals: []*manifest.Manifest{v3, v4}, sources: tc.sources}
 			stamps := deleteStamps(context.Background(), g.finals, "v3")
 			require.Len(t, stamps, 1)
-			err := checkDeleteStamps(context.Background(), nil, "b", "p", "v3", stamps, g)
+			plan := checkDeleteStamps(context.Background(), nil, "b", "p", stamps, g)
+			require.Len(t, plan.undated, 1)
+			assert.NoError(t, plan.refusal("v3", g.finals, true), "--allow-undated-replacement")
+			err := plan.refusal("v3", g.finals, false)
 			require.Error(t, err)
 			msg := err.Error()
 			for _, w := range []string{
@@ -135,10 +139,12 @@ func TestDeleteStamps_RefusedBeforeAnyWrite(t *testing.T) {
 					"records it replaced, and which this delete removes",
 				"its own time, 2000-01-01T00:00:00Z",
 				"Delete can't store it: " + tc.why,
+				"Re-run with --allow-undated-replacement to delete it without storing that time: --as-of then " +
+					"counts version 4 (upload v4) from its own time, 2000-01-01T00:00:00Z, which may be behind",
 			} {
 				assert.Contains(t, msg, w)
 			}
-			assert.NotContains(t, msg, "To delete it", "nothing a re-run changes stores it")
+			assert.NotContains(t, msg, "To delete it with that time stored", "nothing a re-run changes stores it")
 			assert.NotContains(t, msg, "prune", "the refusal is delete's")
 		})
 	}
@@ -151,7 +157,7 @@ func TestDeleteStamps_Printed(t *testing.T) {
 	v3 := version3053(t, "ds", "v3", 3, "", "", "2026-03-11T00:30:00Z", "")
 	v4 := version3053(t, "ds", "v4", 4, "", "v3", "2000-01-01T00:00:00Z", "")
 	var out bytes.Buffer
-	printDeleteStamps(&out, "v3", deleteStamps(context.Background(), []*manifest.Manifest{v3, v4}, "v3"))
+	stampPlan{store: deleteStamps(context.Background(), []*manifest.Manifest{v3, v4}, "v3")}.print(&out, "v3")
 	assert.Equal(t, "   Stamp:            upload v4 is stored again recording that --as-of counts it from "+
 		"2026-03-11T00:30:00Z, the time of upload v3, which it records it replaced, and which this delete removes\n",
 		out.String())
@@ -170,20 +176,52 @@ func TestDeleteStamps_StoredAfterTheRecheck(t *testing.T) {
 	t.Run("none to store", func(t *testing.T) {
 		var out bytes.Buffer
 		again := &deleteGuard{finals: []*manifest.Manifest{v3}}
-		require.NoError(t, storeDeleteStamps(context.Background(), &out, &out, nil, "b", "p", "v3", again))
+		require.NoError(t, storeDeleteStamps(context.Background(), &out, &out, nil, "b", "p", "v3", stampPlan{}, again,
+			false))
 		assert.Empty(t, out.String())
 	})
-	t.Run("a version written meanwhile that it can't store", func(t *testing.T) {
-		v4 := version3053(t, "ds", "v4", 4, "", "v3", "2000-01-01T00:00:00Z", "")
-		v4.Encryption = &manifest.EncryptionMetadata{ManifestEncrypted: true}
+	v4 := version3053(t, "ds", "v4", 4, "", "v3", "2000-01-01T00:00:00Z", "")
+	v4.Encryption = &manifest.EncryptionMetadata{ManifestEncrypted: true}
+	again := &deleteGuard{finals: []*manifest.Manifest{v3, v4},
+		sources: map[string]manifest.ManifestSource{"v4": {Key: "p/uploads/v4/manifest.json.gz"}}}
+	shown := stampPlan{store: deleteStamps(context.Background(), again.finals, "v3")}
+	t.Run("one it can't store, sealed meanwhile", func(t *testing.T) {
 		var out bytes.Buffer
-		again := &deleteGuard{finals: []*manifest.Manifest{v3, v4},
-			sources: map[string]manifest.ManifestSource{"v4": {Key: "p/uploads/v4/manifest.json.gz"}}}
-		err := storeDeleteStamps(context.Background(), &out, &out, nil, "b", "p", "v3", again)
+		err := storeDeleteStamps(context.Background(), &out, &out, nil, "b", "p", "v3", shown, again, false)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "refusing to delete v3, so nothing was deleted: ")
 		assert.Contains(t, err.Error(), "its manifest is encrypted")
 		assert.Empty(t, out.String(), "nothing is stored")
+	})
+	t.Run("one it can't store, with --allow-undated-replacement", func(t *testing.T) {
+		var out, warn bytes.Buffer
+		require.NoError(t, storeDeleteStamps(context.Background(), &out, &warn, nil, "b", "p", "v3", shown, again, true))
+		assert.Empty(t, out.String(), "nothing is stored")
+		assert.Contains(t, warn.String(), "--allow-undated-replacement: this delete leaves upload v4 (version 4) "+
+			"counted from its own time, 2000-01-01T00:00:00Z, not from 2026-03-11T00:30:00Z")
+	})
+	t.Run("one the summary showed undated, with the flag", func(t *testing.T) {
+		var out, warn bytes.Buffer
+		undated := stampPlan{undated: []undatedStamp{{deleteStamp: shown.store[0], why: assert.AnError}}}
+		require.NoError(t, storeDeleteStamps(context.Background(), &out, &warn, nil, "b", "p", "v3", undated, again,
+			true))
+		assert.Empty(t, out.String()+warn.String(), "warned of before the prompt")
+	})
+	t.Run("one the summary didn't show, or showed at another time", func(t *testing.T) {
+		v4b := version3053(t, "ds", "v4b", 4, "", "v3", "1999-01-01T00:00:00Z", "")
+		g := &deleteGuard{finals: []*manifest.Manifest{v3, v4, v4b}}
+		earlier := shown.store[0]
+		earlier.at = earlier.at.Add(-time.Hour)
+		err := storeDeleteStamps(context.Background(), io.Discard, io.Discard, nil, "b", "p", "v3",
+			stampPlan{store: []deleteStamp{earlier}}, g, true)
+		require.Error(t, err, "--allow-undated-replacement doesn't let it store what wasn't shown")
+		msg := err.Error()
+		assert.Contains(t, msg, "refusing to delete v3, so nothing was deleted: found re-checking just before the delete")
+		assert.Contains(t, msg, "upload v4, stored again recording that --as-of counts it from 2026-03-11T00:30:00Z, "+
+			"where the summary showed 2026-03-10T23:30:00Z")
+		assert.Contains(t, msg, "upload v4b, stored again recording that --as-of counts it from 2026-03-11T00:30:00Z, "+
+			"which the summary didn't show")
+		assert.Contains(t, msg, "To delete it, run delete again, which checks the versions as they are now, and shows them")
 	})
 }
 
@@ -199,7 +237,8 @@ func TestDeleteStamps_RefusalAdvice(t *testing.T) {
 	assert.Contains(t, msg, "Delete can't store it: its manifest changed.")
 	assert.Contains(t, msg, " What delete stored before it stands: v4b, each recording the time it counts from "+
 		"while upload v3 is there.")
-	assert.Contains(t, msg, " To delete it, run delete again, which checks the versions as they are now.")
+	assert.Contains(t, msg, " To delete it with that time stored, run delete again, which checks the versions as they "+
+		"are now. Re-run with --allow-undated-replacement")
 	var u *unstampable
 	assert.ErrorAs(t, err, &u, "the cause is kept")
 
@@ -222,5 +261,52 @@ func TestStampable_AManifestReadFromAnotherKey(t *testing.T) {
 		require.ErrorAs(t, err, &u)
 		assert.Contains(t, err.Error(), "its manifest was read from s3://b/p//uploads/v4/manifest.json.gz, not from "+
 			"s3://b/p/uploads/v4/manifest.json.gz, where "+by+" stores a manifest")
+	}
+}
+
+// TestDeleteStamps_ATimeTheDeleteWouldLower pins the #3076 review, round 1,
+// finding 3's rule: a delete stamps each full version whose time, as
+// manifest.EffectiveTimes counts it, the delete lowers, and only the nearest
+// one on a line, which the versions after it count from.
+func TestDeleteStamps_ATimeTheDeleteWouldLower(t *testing.T) {
+	const (
+		march = "2026-03-11T00:30:00Z"
+		y2000 = "2000-01-01T00:00:00Z"
+	)
+	v3 := func(t *testing.T) *manifest.Manifest { return version3053(t, "ds", "v3", 3, "", "", march, "") }
+	for _, tc := range []struct {
+		name   string
+		finals func(t *testing.T) []*manifest.Manifest
+		want   map[string]string
+	}{
+		{"a full version that replaced a version built on it", func(t *testing.T) []*manifest.Manifest {
+			return []*manifest.Manifest{v3(t), version3053(t, "ds", "v3i", 4, "v3", "", y2000, ""),
+				version3053(t, "ds", "v4", 5, "", "v3i", "2000-01-02T00:00:00Z", "")}
+		}, map[string]string{"v4": march}},
+		{"the first of two full versions in a row", func(t *testing.T) []*manifest.Manifest {
+			return []*manifest.Manifest{v3(t), version3053(t, "ds", "v4", 4, "", "v3", y2000, ""),
+				version3053(t, "ds", "v5", 5, "", "v4", "2000-01-02T00:00:00Z", "")}
+		}, map[string]string{"v4": march}},
+		{"not the next full version, past an incremental, once the first is stamped", func(t *testing.T) []*manifest.Manifest {
+			return []*manifest.Manifest{version3053(t, "ds", "v2", 2, "", "", "2026-03-12T00:00:00Z", ""),
+				version3053(t, "ds", "v3", 3, "", "", march, ""),
+				version3053(t, "ds", "v4", 4, "", "v3", "2026-03-10T00:00:00Z", ""),
+				version3053(t, "ds", "v4i", 5, "v4", "", y2000, ""),
+				version3053(t, "ds", "v5", 6, "", "v4i", "2000-01-02T00:00:00Z", "")}
+		}, map[string]string{"v4": march}},
+		{"at the time the version deleted counted from", func(t *testing.T) []*manifest.Manifest {
+			return []*manifest.Manifest{version3053(t, "ds", "v2", 2, "", "", "2027-01-01T00:00:00Z", ""),
+				version3053(t, "ds", "v3", 3, "v2", "", march, ""),
+				version3053(t, "ds", "v3i", 4, "v3", "", y2000, ""),
+				version3053(t, "ds", "v4", 5, "", "v3i", y2000, "")}
+		}, map[string]string{"v4": "2027-01-01T00:00:00Z"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := map[string]string{}
+			for _, s := range deleteStamps(context.Background(), tc.finals(t), "v3") {
+				got[s.m.UploadID] = s.at.UTC().Format(time.RFC3339)
+			}
+			assert.Equal(t, tc.want, got)
+		})
 	}
 }
