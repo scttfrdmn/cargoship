@@ -203,7 +203,7 @@ func TestBudgetRelease_Unreadable(t *testing.T) {
 	hold, err := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 	require.NoError(t, err)
 	require.NoError(t, hold.Release())
-	assert.ErrorContains(t, runBudgetReleaseUnreadable(ctx, io.Discard, store), "no budget reservation is unreadable")
+	assert.ErrorContains(t, runBudgetReleaseUnreadable(ctx, io.Discard, io.Discard, store), "no budget reservation is unreadable")
 
 	hold, err = enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 	require.NoError(t, err)
@@ -223,7 +223,7 @@ func TestBudgetRelease_Unreadable(t *testing.T) {
 	_, err = enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 	require.ErrorContains(t, err, "`cargoship budget release --unreadable` removes it")
 	var out bytes.Buffer
-	require.NoError(t, runBudgetReleaseUnreadable(ctx, &out, store))
+	require.NoError(t, runBudgetReleaseUnreadable(ctx, &out, io.Discard, store))
 	assert.Contains(t, out.String(), "✅ Released a reservation with no id")
 	require.NoError(t, enforceAndRelease(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load))
 

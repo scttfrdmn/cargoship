@@ -131,6 +131,12 @@ flag was accepted and dropped without a word:
 - `--direct-upload-threshold-mb` with `--direct-upload` or
   `--force-direct-upload`. Those choose direct mode outright, so the threshold
   for the automatic choice isn't used. `--direct-upload-workers` is.
+- `--direct-upload-workers` with `--direct-upload-threshold-mb 0`, since
+  v0.57.0 ([#3027](https://github.com/scttfrdmn/cargoship/issues/3027)). Threshold 0 turns
+  the automatic choice off, so only `--direct-upload`, `--force-direct-upload`
+  or a `--resume` of a direct upload uses direct mode. Without one of them,
+  every file is packed into chunks, on an `--incremental` of a direct dataset
+  too, and v0.56.0 took the workers and used them nowhere.
 
 A value of `0` is accepted with any of these. `--direct-upload-workers 0` is
 the default, and `--direct-upload-threshold-mb 0` turns the automatic choice

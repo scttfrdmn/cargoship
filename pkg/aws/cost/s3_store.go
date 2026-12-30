@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -720,7 +719,10 @@ func (s *s3Store) getObject(key string) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("get %s: %w", key, err)
 	}
 	defer func() { _ = out.Body.Close() }()
-	body, err := io.ReadAll(out.Body)
+	body, err := readBounded(out.Body, objectSize(out.ContentLength), maxStoreDocBytes)
+	if isStoreDocTooLarge(err) {
+		return nil, "", s.corruptObjectError(key, err)
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("read %s: %w", key, err)
 	}

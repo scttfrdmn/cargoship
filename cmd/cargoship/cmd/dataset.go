@@ -677,6 +677,17 @@ held to the same promise; one built on any other records neither, as before.`,
 			for _, id := range plan.CompactIDs {
 				_, _ = fmt.Fprintf(out, "  Compact: upload %s is rewritten self-contained (backup .pre-compact.bak) before its ancestors are removed.\n", id)
 			}
+			// #3005: and the kept versions it stores again with the time a
+			// read by date counts them from, which it can do, in a dry run
+			// too, before it writes anything.
+			for _, id := range plan.StampIDs {
+				_, _ = fmt.Fprintf(out, "  Stamp: upload %s is stored again recording that --as-of counts it from %s, the "+
+					"time of the version it continues, which this prune removes.\n", id,
+					plan.NotBefore[id].UTC().Format(time.RFC3339))
+			}
+			if err := checkStamps(ctx, s3Client, bucket, prefix, datasetID, plan, members, sources); err != nil {
+				return err
+			}
 			// #1713 review: compaction bakes a chain's roots into one
 			// manifest, where readers can't tell its versions apart.
 			if err := mixedCompactions(ctx, out, plan, fetch, allowMixed); err != nil {
@@ -844,19 +855,57 @@ held to the same promise; one built on any other records neither, as before.`,
 			//    has one per branch (#1019).
 			own := map[string]bool{}
 			var stored []string // compacted on this run, in order
+			var done []string   // compacted or stamped on this run, in order (#3005)
 			for _, id := range plan.CompactIDs {
 				compacted, err := compactVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, datasetID,
-					misbalanced.members, sources, trust)
+					plan.NotBefore[id], misbalanced.members, sources, trust)
 				if err != nil {
 					return compactionFailed(bucket, prefix, id, stored, err)
 				}
 				if !compacted {
 					_, _ = fmt.Fprintf(out, "✅ Upload %s is self-contained already (another prune compacted it meanwhile).\n", id)
+					// The #3035 review, 4: it counts from the time this prune's
+					// compaction would record, too. The other prune's may record
+					// an earlier one: a release before v0.57.0 records none, and
+					// a prune that planned against other versions records
+					// theirs. So it is stamped as a kept version this prune
+					// doesn't compact is, as it is read now: the listing read
+					// it before the other prune stored its compaction.
+					stamped, err := stampVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, plan.NotBefore[id], nil)
+					if err != nil {
+						return stampRefusal(datasetID, id, plan, members, "stopped pruning", "and nothing is deleted", done, err)
+					}
+					if stamped {
+						done = append(done, id)
+						_, _ = fmt.Fprintf(out, "✅ Stored upload %s again, recording that --as-of counts it from %s.\n", id,
+							plan.NotBefore[id].UTC().Format(time.RFC3339))
+					}
 					continue
 				}
 				own[id] = true
 				stored = append(stored, id)
+				done = append(done, id)
 				_, _ = fmt.Fprintf(out, "✅ Compacted upload %s (self-contained).\n", id)
+			}
+			// 2b. #3005: store again each kept version it doesn't compact whose
+			//     version it continues the prune removes, recording the time a
+			//     read by date counted it from, before anything is deleted.
+			//     After the compactions, which check that the versions they
+			//     merge are as listed: a version kept for a backup is one of
+			//     them. A stamp that fails stops the prune before any delete.
+			for _, id := range plan.StampIDs {
+				stamped, err := stampVersion(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, id, plan.NotBefore[id], sources)
+				if err != nil {
+					return stampRefusal(datasetID, id, plan, members, "stopped pruning", "and nothing is deleted", done, err)
+				}
+				done = append(done, id)
+				if !stamped {
+					_, _ = fmt.Fprintf(out, "✅ Upload %s records the time --as-of counts it from already (another prune "+
+						"stored it meanwhile).\n", id)
+					continue
+				}
+				_, _ = fmt.Fprintf(out, "✅ Stored upload %s again, recording that --as-of counts it from %s.\n", id,
+					plan.NotBefore[id].UTC().Format(time.RFC3339))
 			}
 			// 3. Check again: compaction takes time. Aborting here leaves the
 			//    compacted versions, which are valid and keep their dataset.
@@ -1569,7 +1618,7 @@ const preCompactBackupSuffix = manifest.CompactionBackupSuffix
 // stored its manifest at the normalized key and then removed the legacy
 // one, the compaction: neither write saw the other.
 func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID, datasetID string,
-	guarded map[string]*manifest.MemberRebalanceCheck, listed map[string]manifest.ManifestSource,
+	notBefore time.Time, guarded map[string]*manifest.MemberRebalanceCheck, listed map[string]manifest.ManifestSource,
 	trust pruneTrust) (compacted bool, err error) {
 	reads := make(map[string]manifest.ManifestSource)
 	fetch := func(ctx context.Context, id string) (*manifest.Manifest, error) {
@@ -1610,7 +1659,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	if err := recordRealChunkSizes(ctx, s3Client, bucket, prefix, merged); err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}
-	asCompaction(merged, chain, bucket, prefix, uploadID, datasetID)
+	asCompaction(merged, chain, notBefore, bucket, prefix, uploadID, datasetID)
 	merged.RebalanceCheck = manifest.CompactionRebalanceCheck(merged, checks, time.Now(), versionpkg.Version)
 	if err := refuseUnrecordedAccepted(merged, chain, guarded); err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
@@ -1781,12 +1830,21 @@ func unrecordableCompaction(merged *manifest.Manifest, uploadID string) error {
 // CreatedAt, so after a writer's clock stepped back, a compaction of a
 // version recorded before the one it built on was taken by a date between
 // the two, though it holds the later one's changes.
-func asCompaction(merged *manifest.Manifest, chain []*manifest.Manifest, bucket, prefix, uploadID, datasetID string) {
+//
+// #3005: or notBefore, when that is later: the time the version counted
+// from before the prune (manifest.PrunePlan.NotBefore), which follows a
+// full version of chain to the version it replaced, which chain doesn't
+// hold. The zero time adds nothing.
+func asCompaction(merged *manifest.Manifest, chain []*manifest.Manifest, notBefore time.Time, bucket, prefix, uploadID,
+	datasetID string) {
 	newest := merged.NewestCreatedAt()
 	for _, m := range chain {
 		if at := m.NewestCreatedAt(); at.After(newest) {
 			newest = at
 		}
+	}
+	if notBefore.After(newest) {
+		newest = notBefore
 	}
 	merged.PreviousManifestID = ""
 	merged.SyncType = manifest.SyncTypeFull
@@ -2171,7 +2229,7 @@ func (t pruneTrust) judgeKept(ctx context.Context, warn io.Writer, datasetID str
 		// version of through, as that version's manifest is stored, which a
 		// HEAD of it tells (trustedSSE; the #2638 review, round 5, B1).
 		merged := manifest.MergeChain(chain)
-		asCompaction(merged, chain, t.judge.bucket, t.judge.prefix, id, datasetID)
+		asCompaction(merged, chain, time.Time{}, t.judge.bucket, t.judge.prefix, id, datasetID) // its time isn't judged
 		var origKey string
 		var origSSE manifest.StoredSSE
 		if origKey, origSSE, err = compactionSource(ctx, t.judge.s3, t.judge.bucket, t.judge.prefix, id); err == nil {
@@ -3391,7 +3449,7 @@ func plannedCompaction(ctx context.Context, fetch manifest.ChainFetcher, target 
 	if err := unrecordableCompaction(merged, id); err != nil {
 		return nil, err
 	}
-	asCompaction(merged, chain, bucket, prefix, id, datasetID)
+	asCompaction(merged, chain, time.Time{}, bucket, prefix, id, datasetID) // what it names, not its time
 	data, err := merged.ToJSON()
 	if err != nil {
 		return nil, fmt.Errorf("encode the compaction of %s: %w", id, err)
@@ -3863,7 +3921,10 @@ func datasetHead(members []*manifest.Manifest) *manifest.Manifest {
 // version that records no version it replaced (one of a forked dataset, or
 // written before v0.52.0) counts from its own time, as in v0.55.0. The cost:
 // a version recorded with a clock ahead dates every version that continues
-// it, a full version that records it replaced included. In a forked
+// it, a full version that records it replaced included. #3005: and once a
+// prune removed the version a kept version continues, the kept one counts
+// from the time it records the prune found it counted from (its compaction's
+// NewestCreatedAt, or its NotBefore), not from its own clock. In a forked
 // dataset the version on HEAD's line wins, as selectOrdinal picks (#1454,
 // #1621): another branch's version is taken only when no version on HEAD's
 // line is old enough, as for versions that record no parent at all.
@@ -3872,35 +3933,9 @@ func selectAsOf(members []*manifest.Manifest, datasetID string, asOf time.Time) 
 	for _, m := range members {
 		byID[m.UploadID] = m
 	}
-	// effective is memoized, and busy breaks a cycle of malformed links.
-	memo := make(map[*manifest.Manifest]time.Time, len(members))
-	busy := map[*manifest.Manifest]bool{}
-	var effective func(m *manifest.Manifest) time.Time
-	effective = func(m *manifest.Manifest) time.Time {
-		if at, ok := memo[m]; ok {
-			return at
-		}
-		at := m.NewestCreatedAt()
-		if busy[m] {
-			return at
-		}
-		busy[m] = true
-		defer delete(busy, m)
-		// The version it continues: its parent, or, for a full version or
-		// a compaction, the version it records it replaced. One that
-		// members don't hold dates it no further.
-		continues := m.PreviousManifestID
-		if continues == "" {
-			continues = m.ReplacesManifestID
-		}
-		if p := byID[continues]; p != nil {
-			if pat := effective(p); pat.After(at) {
-				at = pat
-			}
-		}
-		memo[m] = at
-		return at
-	}
+	// #3005: the rule dataset prune dates the versions it keeps by, so a
+	// version it compacts or stamps counts from the same time after it.
+	effective := manifest.EffectiveTimes(members)
 	onLine := headLine(members, byID)
 	// newer reports whether m, at its effective time at, is a later version
 	// than best: by time, then, for versions of one time, by version number.
@@ -3931,10 +3966,15 @@ func selectAsOf(members []*manifest.Manifest, datasetID string, asOf time.Time) 
 }
 
 // headLine returns the upload IDs of a dataset's HEAD (datasetHead) and of
-// each ancestor of it among members.
+// each version among members it continues (manifest.ContinuesID), back to
+// the first it can't reach. #3007: it walked parents only, while selectAsOf
+// dates a version through the version a full version replaced too (#2886),
+// so in a fork whose HEAD line crosses a full version, the branch that full
+// version continues was off the line: --as-of took the other branch's
+// version, and --version N refused a number both branches hold.
 func headLine(members []*manifest.Manifest, byID map[string]*manifest.Manifest) map[string]bool {
 	onLine := map[string]bool{}
-	for cur := datasetHead(members); cur != nil && !onLine[cur.UploadID]; cur = byID[cur.PreviousManifestID] {
+	for cur := datasetHead(members); cur != nil && !onLine[cur.UploadID]; cur = byID[manifest.ContinuesID(cur)] {
 		onLine[cur.UploadID] = true
 	}
 	return onLine
@@ -3943,8 +3983,9 @@ func headLine(members []*manifest.Manifest, byID map[string]*manifest.Manifest) 
 // selectOrdinal picks version n of a dataset. In a forked dataset (two syncs
 // built on one version) a version number can name more than one version, and
 // the first one listed used to win, possibly on a branch nothing continued
-// (#1454). Now the one HEAD descends from wins, and when none does (its own
-// was pruned), the selection is refused with every candidate named.
+// (#1454). Now the one HEAD descends from wins (headLine, which crosses a full
+// version to the version it records it replaced, #3007), and when none does
+// (its own was pruned), the selection is refused with every candidate named.
 func selectOrdinal(members []*manifest.Manifest, datasetID string, n int) (*manifest.Manifest, error) {
 	var cands []*manifest.Manifest
 	for _, m := range members {

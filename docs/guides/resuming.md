@@ -1104,7 +1104,11 @@ may have stored`.
   Since v0.53.0 the record's accrual entry starts when the first run did, and
   books what the interrupted runs stored from then, so the storage between
   the interruption and the resume is no longer left out
-  ([Budgets](cost/budgets.md#where-budgets-are-stored)).
+  ([Budgets](cost/budgets.md#where-budgets-are-stored)). Since v0.57.0 it
+  books the whole upload from when the resume itself began storing, not
+  from its record, so the resume's own run isn't left out either
+  ([#3011](https://github.com/scttfrdmn/cargoship/issues/3011),
+  [Budgets](cost/budgets.md#when-an-upload-s-entry-starts)).
   `cargoship resume` finishes an upload started with
   `--auto-tier` tiered, with the thresholds its saved state records. Since
   v0.52.0 it checks the budget at the dearest storage class `--auto-tier` can
@@ -1702,6 +1706,17 @@ Since v0.56.0 it refuses when another upload may be stored inside that root,
 unless `--allow-nested-uploads`, as
 [Clean up](/start/cleanup#delete-one-upload) describes
 ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)).
+
+Under a cost budget (or, since v0.57.0, a volume quota), the interrupted run
+left its budget reservation, which every upload that shares the budget store
+counts for 7 days. A resume records the upload and replaces it. Neither
+`delete` nor `resume clean` removes it: after the delete, once a second dry
+run of the same URL says `nothing else is stored under its
+uploads/<upload-id>/`, after a first that listed the upload's objects,
+`cargoship budget release <upload-id>` does. If the first dry run already says
+nothing is stored, see
+[A run stopped in its first chunk](/guides/cost/budgets#a-run-stopped-in-its-first-chunk)
+before you release anything.
 
 A direct upload that a release from v0.31.0 to v0.51.1 made to a prefix with
 an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), stored its files

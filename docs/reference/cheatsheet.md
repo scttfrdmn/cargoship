@@ -112,10 +112,17 @@ cargoship budget set nsf-grant --cost 90000 --period fixed --start 2026-09-01 --
 # Without --period a new budget's cost is counted per calendar month (UTC)
 cargoship budget status genomics-2026
 cargoship budget status --global                              # the org-wide ceiling
+cargoship budget reconcile genomics-2026 --location s3://my-bucket/archives           # a dry run: what it would change
+cargoship budget reconcile genomics-2026 --location s3://my-bucket/archives --apply   # write it
+cargoship budget release 20261203-9f3a6c2e1b0d4f57   # a stopped run's reservation, once what it stored is deleted or counted
 cargoship cost projects
 cargoship cost forecast --model ensemble
 cargoship analyze s3://my-bucket
 ```
+
+Before a `budget release`, check that what the run stored is deleted or
+counted, as [uploads in flight](/guides/cost/budgets#uploads-in-flight) says:
+a release while it is still stored leaves it counted by no record.
 
 Share one budget store between machines, and price on your contract, in each
 machine's `~/.cargoship.yaml`

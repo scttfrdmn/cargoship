@@ -113,8 +113,7 @@ func TestJudgeReservations_ADuplicateSaysItsReleaseTakesEveryOneWithItsID(t *tes
 			"then, `cargoship budget release "+id+"` removes every reservation with that id, not only this one. Either way, "+
 			"what the others' runs stored, if anything, is then counted by no record, so check `cargoship budget status "+
 			"--global` first, which shows the runs that made them, and whether they left them holding data they stored: once "+
-			"they are gone, resume their uploads, or record what they stored (`cargoship budget reconcile PROJECT --location "+
-			"s3://BUCKET/PREFIX --adopt`, a dry run, and then with --apply)")
+			"they are gone, for each of their uploads: "+ReleasedWaysText("", "", "")) // #2993
 		assert.NotContains(t, text, "only it")
 	}
 	t.Run("its release removes each", func(t *testing.T) {

@@ -429,6 +429,18 @@ project budget exceeded: project "genomics-2026"'s fixed window, 2026-07-01 to 2
   this upload's requests: 0.0041 USD
 ```
 
+The total, the overage and the budget are given to one precision: to the
+cent, or, when one of them is under a cent, to as many decimals as it needs,
+and each term to at least that many (since v0.57.0,
+[#3021](https://github.com/scttfrdmn/cargoship/issues/3021)). A refusal of a
+budget of 0.009 USD, with two uploads of 286 MiB, reads `is projected at
+0.0129 USD with this upload, 0.0039 USD over its budget of 0.0090 USD`,
+where v0.56.0 rounded the total and the budget to `0.01`. An amount is given
+to six decimals at most, so floating-point noise, as an overage of 5.55e-17
+for 0.1 + 0.2 over 0.3, doesn't set the precision, and one that isn't zero
+but reads as zero there reads `less than 0.000001`: an overage never reads
+as none.
+
 When the data already stored reaches the budget by the window's end on its
 own, the refusal says so: every upload is then refused, however small, until
 you delete data past its minimum storage duration or raise the budget, or,
@@ -558,7 +570,41 @@ upload is refused until one of them ends.
   the upload is stored elsewhere, so don't release. `budget status` shows
   the upload's location when the reservation records one; otherwise the
   run's own warning or its log names it. A run's own warning, which names
-  its own upload, gives the dry runs only.
+  its own upload, gives the dry runs, the delete and the release, without
+  the check that the upload is the run's.
+
+  <a id="a-run-stopped-in-its-first-chunk"></a>**A run stopped in its first
+  chunk** may leave nothing in S3: the chunk in flight is aborted, yet the
+  run leaves its reservation as one that stored data, and records no
+  location in it
+  ([#3018](https://github.com/scttfrdmn/cargoship/issues/3018)). So its
+  warning and `budget status` print `s3://BUCKET/PREFIX` for the URL, and
+  the first dry run there says nothing is stored. To tell that from a
+  wrong URL, and release it:
+
+  1. Check that the reservation is your stopped run's. With a shared
+     store it may be another machine's, whose run may still be storing.
+     Your run's own warning must have named the upload, or `budget status`
+     must show it with your run's host and the time it stopped
+     (`upload ID: stopped on HOST at TIME …`). If neither holds, don't
+     release it. One shown `in flight` is a run that still renews it.
+  2. Check that the URL is the run's own: the `Destination:` that
+     `cargoship resume list` shows for the upload, or, with no resume state
+     saved, the destination you gave the command.
+  3. Wait 15 minutes from the stop, so that nothing the run sent is still
+     arriving.
+  4. Run `cargoship delete s3://bucket/prefix/uploads/ID --dry-run` there.
+     It must say `no manifest is stored for upload ID under
+     s3://bucket/prefix, and nothing else is stored under its uploads/ID/;
+     check the upload ID and the prefix`, with no `can't be told`. And
+     `aws s3api list-multipart-uploads --bucket bucket --prefix
+     prefix/uploads/ID/` must list no upload. Then the run stored nothing
+     that stayed.
+  5. If you won't resume it, `cargoship resume clean ID` removes its resume
+     state, if it has one. Then `cargoship budget release ID`.
+
+  A dry run that lists objects, fails, or says it can't tell, or an open
+  multipart upload, is not this case: follow the checks above.
 
   **A run that stored nothing that stayed** (since v0.57.0,
   [#3018](https://github.com/scttfrdmn/cargoship/issues/3018)). Every gate
@@ -587,14 +633,19 @@ upload is refused until one of them ends.
 
   - **A completed upload whose record failed** (twice) has nothing to
     resume. `cargoship budget reconcile PROJECT --location
-    s3://bucket/prefix --adopt --apply` records it, and then `budget
-    release` removes the reservation; the warning and the refusals give
-    both commands.
+    s3://bucket/prefix --adopt` is a dry run of its record, which writes
+    nothing: check that it reports the upload `adopted`, and nothing you
+    don't expect, since `--adopt` opens an entry for every upload under the
+    location that no open entry stands for. Then the same with `--apply`
+    records it, and `budget release` removes the reservation. The warning,
+    `budget status` and the refusals give the three commands in that order
+    (since v0.57.0, [#3013](https://github.com/scttfrdmn/cargoship/issues/3013);
+    v0.56.0 gave the `--apply` alone).
   - **A resume that finds its upload already completed**, by another run
     or on another host, has nothing to resume either. Its reservation
     goes once a record counts the upload, as the run that completed it
     records it. If none does yet, and it counts data the upload's earlier
-    runs stored, it is left as a completed upload's, with the same two
+    runs stored, it is left as a completed upload's, with the same three
     commands; one that counts none is released, since the run that
     completed the upload counts what it stored.
   - **A failed run that wasn't a resume** has its failure's cleanup
@@ -665,7 +716,9 @@ upload is refused until one of them ends.
   share one bound: they end within the cost record's own, 2 minutes, of
   the signal, or within 10 seconds of the run's last cost record's end
   (a `create upload` of several directories makes one for each), if that
-  is later. After a cost record that ran out of its bound, they end
+  is later. After a cost record that ran out of its bound, a `ghostship
+  run` cycle's too, signal or none
+  ([#3028](https://github.com/scttfrdmn/cargoship/issues/3028)), they end
   within those 10 seconds (since v0.57.0), so a store that stopped
   answering doesn't hold the run another minute, and one that still
   answers them takes them. A write cut short leaves the reservation as
@@ -746,7 +799,9 @@ upload is refused until one of them ends.
   counted either, but keeps one with that ID that can be, as a running
   upload's may be, and says so. `cargoship budget release --unreadable`
   removes every reservation that can't be counted, including one that
-  names no id, which the refusal says. A reservation whose ID is that of
+  names no id, which the refusal says. It keeps those whose ID another has,
+  as each can be counted, and names that ID, and its release, after the
+  checks below. A reservation whose ID is that of
   another the gate counts refuses too
   ([#2988](https://github.com/scttfrdmn/cargoship/issues/2988)). A run in
   flight that holds that ID writes its own in place of every reservation
@@ -757,14 +812,18 @@ upload is refused until one of them ends.
   look at `budget status` first, which shows the run that made each and
   whether that run left it holding data it stored, and marks one whose ID
   another has (`"shared_id": true` in `--json`). Once they are released,
-  resume their uploads, or record that data with `budget reconcile
-  --adopt`. One with no expiry this cargoship can read is taken as
+  delete's dry run of each upload tells how it ended, and deletes nothing
+  ([#2993](https://github.com/scttfrdmn/cargoship/issues/2993)): record one
+  that completed with `budget reconcile --adopt`, a dry run and then with
+  `--apply`; resume one that didn't, which `--adopt` can't record (it
+  reports it `no_final_manifest`), or delete it after the checks above.
+  One with no expiry this cargoship can read is taken as
   expired, and the gate says so. A file that can't be read at all refuses
   the same way, naming the reservations, not the ledger. Copy it aside,
   since it names the uploads whose runs left reservations in it, and
   delete it once no budget-checked upload is running against the store;
-  those uploads are then counted by no record until they are resumed, or
-  `budget reconcile --adopt` records them. A read of the file that fails
+  those uploads are then counted by no record until they are resumed, or,
+  for one that completed, `budget reconcile --adopt` records it. A read of the file that fails
   (S3's error, or the disk's), or a gate's write of its own reservation,
   refuses as well, naming the reservations, and says the ledger is fine:
   retry once the store answers.
@@ -774,9 +833,34 @@ upload is refused until one of them ends.
   when it expires and the way on, and each one whose run stopped renewing
   it with data stored, with when it was last renewed, until when it is
   counted, and the way on. Its volume section's `Reserved:` line gives
-  their volume (since v0.57.0). `--json` gives them as `reservations`, a
-  stopped one marked `"stopped": true` with its `"keep"`, each with its
-  `"volume_gb"`.
+  their volume (since v0.57.0). `--json` gives them as `reservations`, each
+  with its `"volume_gb"`, a stopped one marked `"stopped": true`, and each
+  that holds data stored that no record counts, a left or stopped one among
+  them, with its `"keep"`: until when it is kept, and counted, for that data
+  once its run no longer renews it. Since v0.57.0
+  ([#3014](https://github.com/scttfrdmn/cargoship/issues/3014)) they are
+  listed under the limit that counts them: the cost budget's section, or,
+  with no cost budget, the volume quota's. A budget with neither lists them
+  in a `Budget Gate Reservations` section that says what counts them: the
+  global budget, a project's own, or none. They were listed under the cost
+  budget, which may have had no limit.
+- **`budget status` says when it can't read them.** Since v0.57.0
+  ([#3025](https://github.com/scttfrdmn/cargoship/issues/3025)), when the
+  reservations file can't be read, the status starts with `⚠️  RESERVATIONS
+  UNREADABLE: …` and why, each limit's status reads `⚠️  UNKNOWN: the budget
+  gate's reservations can't be read`, `--json` gives why as
+  `reservations_unreadable`, and the command exits 1. Every upload a cost
+  budget or volume quota applies to is refused until the file can be read:
+  see the file that can't be read at all, above. A status that no limit
+  applies to has nothing to judge, and no upload is refused for it: a
+  project's whose own budget has no limit, with no global limit, or
+  `--global`'s with no global limit. It only warns on stderr that the file
+  can't be read (`⚠️  the budget gate's reservations can't be read, but no
+  …`), `--json` still gives why, and it exits 0. One reservation that can't
+  be counted makes the status `UNKNOWN` too, as every gate refuses while it
+  is counted; it is listed, with why, and the command exits 0. Before, the
+  status read `OK`, exited 0, and only stderr said the file couldn't be
+  read.
 - **`budget release` keeps a running upload's.** Given an upload's ID, it
   removes the reservations its runs left, but not one a run still holds,
   as a running resume's is, which counts what the upload stored. It says
@@ -853,7 +937,9 @@ the upload is refused, with exit `1`, and the error names why:
 - **Newer**: a newer cargoship wrote the ledger. Upgrade to read it. v0.52.0
   through v0.53.0 say so of a ledger to which v0.54.0 wrote a resumed
   upload's entry, or the small objects of a `STANDARD_IA`, `ONEZONE_IA` or
-  `GLACIER_IR` upload ([The accrual ledger](#the-accrual-ledger)).
+  `GLACIER_IR` upload ([The accrual ledger](#the-accrual-ledger)), and
+  v0.54.0 through v0.56.0 of one to which v0.57.0's `budget reconcile
+  --adopt` wrote data dated before its snapshot.
 - **Corrupt**: the ledger can't be parsed. It is kept as found.
 - **The mirror**: S3 couldn't be reached, and the ledger was read from its
   local copy, which may be stale. Retry once the store can be reached.
@@ -911,16 +997,25 @@ Window: fixed, 2026-07-01 to 2027-06-30 inclusive (UTC): $310.20 accrued so far
   Daily Burn Rate:   $25.01/day
   Projected in 30d:  $2000.80
   Status:            ✅ OK
+  Reserved:          2 by the budget gate, counted until their records count them
+    upload 20261201-3f9a6c2e1b0d4f57: in flight on host-b since 2026-12-01 09:12 UTC, renewed until 2026-12-01 09:27 UTC
+    ⚠️  upload 20261129-0761351203073b89: stopped on host-a at 2026-11-29 14:02 UTC with data no record counts; held until 2026-12-06 14:02 UTC. Resuming it records it (`cargoship resume 20261129-0761351203073b89`). To delete what it stored, first check that it is your stopped run's: …
 
 === Volume Quota ===
   Maximum Volume:    2000.00 GB
   Current Volume:    480.00 GB
+  Reserved:          31.20 GB, by 2 of the budget gate's reservations, counted beside the volume recorded until their records count them
   Remaining:         1520.00 GB
   Usage:             24.0%
   Daily Rate:        9.60 GB/day
   Projected in 30d:  768.00 GB
   Status:            ✅ OK
 ```
+
+The `Reserved:` lines appear only while the budget gate holds reservations the
+budget counts: here one upload in flight on `host-b`, and one that a stopped run
+on `host-a` left, with its way on ([uploads in flight](#uploads-in-flight)). The volume
+quota's line is new in v0.57.0.
 
 The Window line gives an accrual under $0.01 to four decimals, and one under
 $0.0001 as `< $0.0001` (it read `$0.0000`, as if nothing had accrued, before
@@ -944,7 +1039,11 @@ calendar days of the project's history, from its first record through today.
 **Projected in 30d** carries that rate 30 days forward, so you're warned when
 the *trajectory* will pass a limit even if today's usage is fine. A status can
 read `WILL EXCEED` (the 30-day projection is over the limit), `ALERT TRIGGERED`
-(past the alert threshold), or `OVER BUDGET` (already over).
+(past the alert threshold), or `OVER BUDGET` (already over). It reads `UNKNOWN`
+when the budget gate's reservations can't be read, or one of them can't be
+counted, as every upload the limit applies to is refused then (since v0.57.0,
+[#3025](https://github.com/scttfrdmn/cargoship/issues/3025); see
+[uploads in flight](#uploads-in-flight)).
 
 Add `--json` for programmatic use:
 
@@ -1098,7 +1197,21 @@ error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail wit
 an error that names the file, and no cargoship command overwrites it. Repair the
 JSON, or move the file aside to start over with no budgets. Move its
 [accrual ledger](#the-accrual-ledger) (`budgets.accrual.json` beside it) aside
-with it, or the ledger keeps the spend the old file recorded.
+with it, or the ledger keeps the spend the old file recorded, and the gate's
+reservations (`budgets.reservations.json`), or a reservation a stopped run left
+keeps counting against the same project names for up to 7 days
+([uploads in flight](#uploads-in-flight)).
+
+A store document over 256 MiB is refused the same way, unread (since v0.57.0,
+[#3003](https://github.com/scttfrdmn/cargoship/issues/3003)): the budgets, the
+accrual ledger, its listing record or the budget gate's reservations, a local
+file or an S3 object. Each is read to at most that, so a planted multi-GB one
+can't exhaust a gate's or a fleet agent's memory, and none is served from the
+local mirror in its place. cargoship writes JSON, a kilobyte or less for each
+record, entry, listing or reservation, so one of its own that size holds over
+262,144 of them. Before you move one aside, look at how it starts and at its
+size: one that isn't JSON, or holds far fewer, another writer made. One that is
+cargoship's has outgrown what the release reads: keep it, and report it.
 
 An S3 store keeps each budgeted project in an object of its own,
 `projects/<project-id>.json`. An object whose budget names another project
@@ -1203,6 +1316,82 @@ the AWS Price List for the record's prices, as the upload already does for
 its own. A command that only reads the store, such as `budget status` or
 `cost project`, asks it nothing for the ledger.
 
+#### When an upload's entry starts
+
+Since v0.57.0 an upload's entry books its storage from when its run began
+storing, not from its record
+([#3011](https://github.com/scttfrdmn/cargoship/issues/3011)). S3 bills each
+object from when it is stored, so an upload that ran for days before it
+recorded was billed for those days, and no entry booked them. A cost budget's
+gate counted them while the run held its reservation
+([Uploads in flight](#uploads-in-flight)), so once the record released it, a
+window's total dropped by the upload's size over the run. The run began
+storing no earlier than when its budget gate let it through, or when its
+pipeline started, and the entry starts at whichever of the two is earlier.
+The gate's time is the budget store's clock's, which the reservation was
+counted from, so the record takes over from the reservation without the
+window's total dropping. The entry books the upload's whole size from then,
+which errs high, by what the run stored later, as it went on.
+
+The entry's minimum storage duration and its requests stay at the record.
+S3 counts each object's minimum from when that object was stored, so
+counted from the run's start, data deleted before its minimum ends would
+book the rest of the minimum from too early, which errs low in the window
+that holds the deletion. Counted from the record, an upload in a class with
+a minimum that is deleted before the minimum ends books more than S3 bills,
+by at most its size over the time from the run's start to its record. The
+requests are booked at one time, the record's, so a window that ends while
+the run is still storing holds its storage, not its requests.
+
+This holds for `upload`, `sync`, `resume`, `upload --resume`, `create
+upload` with or without `--resume`, `migrate` and each `ghostship run`
+cycle, and for the record of what a failed or refused run left stored. A
+resume's own run is booked the same way: from the upload's first run's
+start (above) the entry books what the interrupted runs stored until the
+resume began storing, and the whole upload from then. The first run's start
+is the earlier of the start its saved state records and the time the
+interrupted run's gate counted its reservation from, which the resume's
+reservation takes over ([Uploads in flight](#uploads-in-flight)), so a
+state whose start is later than that gate, or that saved none, doesn't
+drop the window's total at the record either. A refused `ghostship run`
+cycle's record of what it left is booked from the cycle's start, as a
+completed cycle's is, whether or not a cost budget held it. A record whose run's
+start isn't known starts at the record, as before v0.57.0: one an earlier
+release wrote, and one whose run's start is no earlier than the record, as
+a clock that went back can give. A resume that finds the upload already
+stored, and a `sync` that records a version it builds on, book the whole
+upload from the first run's start: the earlier of the start its saved state
+records and its manifest's `created_at`, which a resume keeps, and, for
+`cargoship resume`, the time the interrupted run's gate counted its
+reservation from. Before v0.57.0 such a resume booked it from the record
+when the state saved no start time.
+
+`budget reconcile --adopt` dates the data it adopts from its earliest
+object's `LastModified`, when the first of it was stored, rather than from
+the snapshot, where the ledger holds no entry of its upload, open or closed,
+and no first sighting of it. The entry is still opened at the snapshot, and
+what asks when an entry was opened reads that: a later `budget reconcile`
+takes it for recent within its `--min-age` of the snapshot, a deletion
+record dated before the snapshot leaves it open, as it leaves any entry a
+listing measured after the deletion, and its minimum storage duration
+counts from the snapshot, which errs high, as an upload's from its record
+does (above). Otherwise it dates it as before: a copy S3
+Replication makes keeps its source's `LastModified`, so dating a copy of
+data the ledger counted elsewhere from it would count that data's past
+twice. A listing that gives no `LastModified` dates it from the snapshot. A
+copy whose source's entries were settled away before any run listed it, or
+data a lifecycle rule moved into another class, which also keeps its
+`LastModified`, errs high, by the time from when the first of it was stored
+to when the copy, or the class, was made.
+
+Before v0.57.0, every release from v0.52.0 on booked an upload from its
+record, so each window that held part of a run booked less than S3 billed,
+by the upload's size over the part of the run in it. A resume, booked from
+its first run's start since v0.53.0, left out what its own run stored the
+same way.
+Nothing corrects those past entries: a window that held long uploads those
+releases recorded was low by that much.
+
 Each of the ledger's files (and each of an S3 store's objects) names its
 format ([#2306](https://github.com/scttfrdmn/cargoship/issues/2306)).
 Since v0.54.0, a file is format 2 when it holds any of these entries:
@@ -1224,6 +1413,26 @@ Since v0.54.0, a file is format 2 when it holds any of these entries:
 - a carried-forward entry re-priced to its ceiling (below,
   [#2280](https://github.com/scttfrdmn/cargoship/issues/2280)). An older
   build would refuse that re-pricing and take the file for a damaged one.
+- since v0.57.0, an upload's whose run's start is known, which books its
+  storage from then ([above](#when-an-upload-s-entry-starts),
+  [#3011](https://github.com/scttfrdmn/cargoship/issues/3011)): nearly every
+  upload's, in any class. A build that dropped it would take the record to
+  have been made when the run started: it would book the requests there,
+  and `budget reconcile` would take data recorded within its `--min-age`
+  for older.
+
+Since v0.57.0, a file is format 3 when it holds an entry `budget reconcile
+--adopt` dated from its data's `LastModified`, before the snapshot that
+opened it ([above](#when-an-upload-s-entry-starts)). Releases before v0.57.0
+read an entry reconcile opened as opened at its start: they would take it
+for older than it is, and close it from a listing or a deletion record made
+before it was opened, which errs low. v0.54.0 through v0.56.0 refuse a
+format-3 file as one a newer cargoship wrote, as v0.52.0 through v0.53.0
+refuse a format-2 one (below): the ledger turns to format 3 with the first
+such adoption, so upgrade every machine that shares the store to v0.57.0
+before any of them runs `budget reconcile --adopt --apply` on data no entry
+of its upload counted. An adoption dated from the snapshot, as one whose
+listing gives no `LastModified` is, doesn't raise the format.
 
 Any other file is format 1, which every release since v0.52.0 reads. A
 build that doesn't know these fields drops them when it saves. Without them
@@ -1243,6 +1452,16 @@ resumed upload, or one to those three classes, runs `budget reconcile
 too), or saves a store that holds a carried-forward entry v0.52.x priced
 above its ceiling (below). The v0.53.0 machines then refuse their budgeted
 uploads until they are upgraded.
+
+Since v0.57.0 nearly every upload's record is format 2, a `STANDARD`
+upload's included, so v0.52.x and v0.53.0 no longer share a ledger a v0.57.0
+machine writes to. Upgrade them before the first v0.57.0 machine records an
+upload; until then they refuse their budgeted uploads, and record what they
+upload with `--ignore-budget`, or under a volume quota alone, on the store's
+records only, which a later save adopts. v0.54.0 through v0.56.0 read the
+v0.57.0 entries, apart from what a resume's interrupted runs alone stored
+before its own run began (`earlier`): they book the whole upload from the
+first run's start instead, which errs high.
 
 Before v0.54.0 both fields were written in format 1. A v0.52.x save
 rewrote any file that held them, and dropped them for good. An entry they

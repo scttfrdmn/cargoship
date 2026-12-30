@@ -243,19 +243,57 @@ the version, and what to pass once you know it is genuine:
   CloudTrail data events
   ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
 - **Objects outside the versions' roots.** Prune refuses to delete an object a
-  manifest names in no upload root until `--allow-outside-objects`, and never
-  deletes another upload's objects: it lists them as `Not deleted`
+  manifest names in no upload root until `--allow-outside-objects`, and,
+  but with `--allow-nested-uploads` (below), never deletes another upload's
+  objects: it lists them as `Not deleted`
   ([#2662](https://github.com/scttfrdmn/cargoship/issues/2662)). A direct
   upload before v0.31.0 stored its files that way. Pass the flag once you have
   checked who wrote the manifests of the versions it removes, by CloudTrail data
   events against your own record of the uploads
   ([recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
 
+Since v0.56.0 prune also refuses, in a dry run too and with nothing changed,
+while an object it would delete is in, or beside, an upload root nested in
+the root of a version it removes (`uploads/<id>/…/uploads/<other>/`) that
+holds an object named like a manifest, a chunk under `shard-N/`, or a file
+under `files/`, as a direct upload stores before its first manifest
+([#2935](https://github.com/scttfrdmn/cargoship/issues/2935)). Another upload
+or dataset may be stored there, and a version planted or rewritten with
+`s3:PutObject` alone can name its objects. The refusal names each root, the
+first 10, with the commands that check what it holds. `cargoship list` reads
+only a final manifest, so a root it can't read may still hold an upload that
+is running or was interrupted; `aws s3 ls --recursive` lists the objects there
+and when each was written, and `aws s3api list-multipart-uploads` the
+multipart uploads it doesn't show. If anything there is recent, wait and check
+again. Pass `--allow-nested-uploads` only once nothing there is wanted: it
+prunes as v0.55.0 did, and names each root
+([Upgrading](/start/upgrading#v0-56-0-delete-prune-balance-and-scuttle)).
+
 A prune that compacts also HEADs the data the compaction names, to store the
 compaction as that data is stored, so its role needs `s3:GetObject` on the
 data, not only on the manifests. See
 [Upgrading](/start/upgrading#v0-55-0-delete-prune-balance-and-scuttle) for
 every case.
+
+Since v0.57.0, a prune that removes the version a kept version continues, and
+doesn't compact the kept one, stores the kept one's manifest again when a read
+by date (`--as-of`) would count it from an earlier time without that version: a
+full version (`sync --force`) recorded by a writer whose clock was behind
+counts from the version it replaced. The manifest records that time as
+`not_before`, and nothing else changes: prune sets that field in the JSON as
+stored and keeps every other byte, a field a later release recorded included
+([#3005](https://github.com/scttfrdmn/cargoship/issues/3005)). The plan prints a
+`Stamp:` line for each, in a dry run too. A version prune compacts, and that
+another prune compacted meanwhile, is stored again the same way when it would
+count from an earlier time. The write is on condition that the manifest is
+still the one prune read (`If-Match`), and is stored as that manifest is, so
+the role needs `s3:PutObject` on it. Object Lock doesn't stop it, as it doesn't
+stop a compaction: a legal hold or retention keeps the stored version of the
+manifest as it is, and the write stores a new one. Prune refuses before it
+writes anything, in a dry run too, when that manifest isn't the one it listed,
+or is at the key a release before v0.44.0 used. When the write itself fails, it
+stops before any delete. Each refusal names a `--keep-last` that keeps the
+version the kept one continues, so the kept one needs no such write.
 
 Since v0.52.0, the compaction reads the version and the versions it builds on
 again, and stores the self-contained manifest only if the version's manifest is
@@ -545,7 +583,17 @@ it out of there.
 `uploads/<id>/`. Only a compacted version, which lists the entries of the
 versions it merged, and an incremental version, which can list a file in its
 ancestor's chunk, list another upload's entries. So every entry of an upload,
-or of a full version a sync stored, is its own, whatever its key. Since
+or of a full version a sync stored, is its own, whatever its key. But no
+release stores a chunk outside its upload's `uploads/<id>/`, so since v0.57.0
+`balance --execute` and its dry run refuse, before they plan, a chunk the
+manifest takes as its own that is outside it, or whose key balance reads it at
+(its own when S3 lists it there, and otherwise each other key balance may read
+it at) is in the root of another upload stored there, with its manifest or
+still without one, naming each; `--execute` checks again any other key S3 then
+gives a chunk at, before it writes anything. A rewritten manifest can name
+another dataset's chunk so, which a balance deleted once it vacated it
+([#3010](https://github.com/scttfrdmn/cargoship/issues/3010),
+[destructive commands](/reference/commands/destructive)). Since
 v0.55.0 `balance` refuses, before reading a chunk or writing anything, as
 `--execute` and as a dry run, a compacted or an incremental version, or any manifest that
 lists another upload's entries, that names an object whose key names no

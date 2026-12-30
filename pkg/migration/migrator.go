@@ -227,6 +227,7 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	uploadDuration := time.Since(uploadStart)
 
 	result.UploadID = uploadResult.UploadID
+	result.UploadStarted = uploadStart // #3011
 	result.FilesUploaded = uploadResult.FilesUploaded
 	result.BytesUploaded = uploadResult.BytesUploaded
 	result.StoredBytes = uploadResult.StoredBytes

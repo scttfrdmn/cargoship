@@ -57,51 +57,43 @@ func uploadNoMergeWrote(t *testing.T, e *uploadEmulator, prefix string, want map
 	return id, m, moved
 }
 
-// TestBalance_BalancesAnUploadNoMergeWrote pins the review of #2665, round
-// 3, finding 2. An upload that no merge wrote, imbalanced over four shards,
-// as a release before v0.31.0 recorded it (no dataset), whose chunk is
-// keyed outside uploads/<id>/, in a layout EntryOwners doesn't recognize:
-// balance --execute and --dry-run refused it, as they refuse a compacted
-// version with such an entry, with no flag past it. Only a merge of a chain
-// lists another upload's entries, so every entry of this one is its own: it
-// balances, and its files move to new chunks under uploads/<id>/, or stay in
-// the chunk they were in, which is deleted once vacated (#2659).
-func TestBalance_BalancesAnUploadNoMergeWrote(t *testing.T) {
+// TestBalance_AnUploadNoMergeWroteIsItsOwn pins the review of #2665, round
+// 3, finding 2, and #3010. An upload that no merge wrote, imbalanced over
+// four shards, as a release before v0.31.0 recorded it (no dataset), whose
+// chunk is keyed outside uploads/<id>/, in a layout EntryOwners doesn't
+// recognize: balance --execute and --dry-run refused it as they refuse a
+// compacted version with such an entry, one whose upload can't be told.
+// Only a merge of a chain lists another upload's entries, so every entry of
+// this one is its own, and the analysis counts it. But no release stores a
+// chunk outside its upload's root, and a manifest rewritten by anyone who
+// may write under the prefix can name another dataset's object so, which a
+// balance moved files out of and deleted (#3010): --execute and --dry-run
+// refuse it, naming the chunk, and nothing is read or written.
+func TestBalance_AnUploadNoMergeWroteIsItsOwn(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "balance-wholly-own-2665"
 	want := map[string]string{"a.dat": randomText(t, 16<<10), "b.dat": randomText(t, 16<<10)}
 	id, m, moved := uploadNoMergeWrote(t, e, prefix, want)
-	under := "uploads/" + id + "/"
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+	before := e.keys(t, prefix)
 
-	out, err := e.balance(t, prefix, id, nil, "--dry-run", "--threshold", "1.01")
+	out, err := runOut(t, NewBalanceCmd(), url, "--format", "json", "--region", testRegion)
 	require.NoError(t, err, out)
-	assert.NotContains(t, out, "refus", "the dry run plans the balance")
+	assert.Contains(t, out, `"UnattributedEntries": 0`, "the analysis takes every entry for the upload's own")
 
-	out, err = e.balance(t, prefix, id, nil, "--execute", "--yes", "--threshold", "1.01")
-	require.NoError(t, err, out)
-	requireMovedFiles(t, out)
-
-	after := e.manifestOf(t, prefix, id)
-	named := map[string]bool{}
-	for _, f := range after.Files {
-		named[f.S3Key] = true
-		if strings.HasPrefix(f.S3Key, "legacy/") {
-			continue // it stayed in the chunk it was in
+	for _, args := range [][]string{{"--dry-run", "--threshold", "1.01"}, {"--execute", "--yes", "--threshold", "1.01"}} {
+		out, err := e.balance(t, prefix, id, nil, args...)
+		said := out
+		if err != nil {
+			said += err.Error()
 		}
-		assert.True(t, strings.HasPrefix(f.S3Key, under+"shard-") && strings.Contains(f.S3Key, "/chunk-rebalance-"),
-			"%s moved to a new chunk under the upload's root: %s", f.Path, f.S3Key)
-	}
-	keys := e.keys(t, prefix)
-	for to := range named {
-		assert.Contains(t, keys, manifest.ResolveObjectKey(after.Prefix, after.Bucket, to), "the chunk %s is stored", to)
-	}
-	for _, to := range moved {
-		if !named[to] {
-			assert.NotContains(t, keys, manifest.ResolveObjectKey(m.Prefix, m.Bucket, to), "the chunk %s it vacated is deleted", to)
+		require.Error(t, err, "%v: %s", args, out)
+		assert.NotContains(t, said, "can't tell which upload stored", "%v: its entries are its own", args)
+		for _, to := range moved {
+			assert.Contains(t, said, "s3://"+e.bucket+"/"+manifest.ResolveObjectKey(m.Prefix, m.Bucket, to)+
+				": outside this upload's root, in no upload root", "%v names the chunk", args)
 		}
+		assert.Equal(t, before, e.keys(t, prefix), "%v: nothing is written or deleted", args)
 	}
-	r := manifest.NewValidator(after).Validate()
-	assert.True(t, r.Valid, "%v", r.Errors)
 	restoresAll(t, url, want)
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -83,7 +84,7 @@ func unchecked(t *testing.T, parent string) *parentChangedError {
 // with changed (cycleFailure).
 func refuseCycle(t *testing.T, p syncRunParams, id string, changed *parentChangedError) error {
 	t.Helper()
-	err := refusedCycleVersion(context.Background(), p, id, []error{changed})
+	err := refusedCycleVersion(context.Background(), p, id, time.Time{}, []error{changed})
 	require.Error(t, err)
 	t.Log(err)
 	return err

@@ -110,6 +110,17 @@ resumes one without retyping the source and destination. See
   object another upload names, and refuses while the partial manifest is less
   than 5 minutes old, since the upload may still be running. See
   [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
+- **Under a cost budget, the interrupted run leaves its reservation** (since
+  v0.56.0; under a volume quota too, since v0.57.0). Every upload that shares
+  the budget store counts what the run stored for 7 days, or until a resume
+  records it and replaces the reservation. Neither `resume clean` nor
+  `delete` removes it. After you delete the upload instead, `cargoship
+  budget release <upload-id>` does, once a second dry run of the same URL
+  says `nothing else is stored under its uploads/<upload-id>/`, after a first
+  that listed its objects. A run stopped in its first chunk may have stored
+  nothing, so its first dry run says that already: see
+  [A run stopped in its first chunk](/guides/cost/budgets#a-run-stopped-in-its-first-chunk),
+  and [Uploads in flight](/guides/cost/budgets#uploads-in-flight) for the rest.
 
 ### A resume is refused
 
@@ -1664,7 +1675,7 @@ exceeded` or `global volume quota exceeded`, with the limit, the current figure,
 what this run adds, and the overage. With contract pricing set, the spend
 figures are net.
 
-- **Waiting helps only a calendar window.** A monthly, quarterly or yearly cost
+- **Waiting helps only a calendar window** (and uploads in flight, below). A monthly, quarterly or yearly cost
   budget starts again in the next window; a fixed or lifetime one doesn't, and
   the volume quota is cumulative and never resets. Deleting data past its
   minimum storage duration lowers a cost budget's projection, not the volume
@@ -1674,6 +1685,30 @@ figures are net.
   flags you pass change.
 - **Or go ahead once** with `--ignore-budget`. The run is still recorded, so it
   counts toward the next check.
+- **Uploads in flight count too** (since v0.56.0 for a cost budget, v0.57.0
+  for a volume quota). A refusal with the line `N uploads in flight that
+  other gates let through, …` (or `reserved_volume is N uploads in flight
+  …`) counts the other runs that share the budget store, on any machine,
+  until their records count them. Retry once one of them ends: when the data
+  recorded and those uploads reach the limit on their own, the refusal says
+  every upload is refused until then.
+- **A left reservation**, listed under that line, is a stopped run's, counted
+  for 7 days. It starts `upload … was left at …`, `upload … was completed
+  at …`, `upload …, a ghostship cycle that failed, …`, `upload …'s
+  reservation, made by a run …` (one whose run stopped renewing it), or
+  `reservation … was left at …`. What it says next names the way on, which
+  depends on how its run ended. Follow that way, as the table below says. A
+  delete always comes after the checks the message gives: that the upload is
+  your stopped run's, and that its dry run says it didn't complete. See
+  [Uploads in flight](/guides/cost/budgets#uploads-in-flight).
+
+| The message says | The way on |
+|---|---|
+| ``resuming it (`cargoship resume ID` there) records it``, or `once that run is gone, resuming the upload …` | Resume the upload where it ran, which records it and replaces the reservation. Or delete what it stored, after the checks, and then `cargoship budget release ID`, once a second dry run says nothing else is stored, as the message says. |
+| `its source is gone, so it can't be resumed`, `a check refused its version, so no resume may complete it`, or `… failed and may have stored data no record counts, … cleanup removed its resume state, so no resume can finish it` | No resume can finish it. Delete what it stored, after the checks, and then `budget release ID`, once a second dry run says nothing else is stored, as the message says. |
+| `was completed at … by …, but its cost record failed` (or `its upload was completed at …`) | The upload is complete, so don't resume or delete it. Record it with the `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --adopt --apply` the message gives, after a run without `--apply`, a dry run that says what it would record. Then the `budget release ID` it gives removes the reservation. |
+| `a ghostship cycle that failed` (or `it is a ghostship cycle's`) | The writer can't delete. While it holds the cycle's resume state (`HELD` in `fleet status`), `cargoship resume ID` on the writer, with the agent stopped, finishes it. Once the agent retires the state, check that `fleet status --json` names the upload in that writer's `unfinished_uploads`, and delete it with credentials that can, after the checks. If the message says `No resume can finish it`, only that delete is left. |
+| `reservation … was left at …`, which names no upload | Once what its run stored is deleted or counted, `budget release ID` removes it. |
 
 `cargoship budget status P` (or `--global`) shows where the project stands. See
 [Budgets & volume quotas](/guides/cost/budgets).
@@ -1697,8 +1732,13 @@ cached. No cargoship command overwrites a store it can't parse.
 3. **If you can't repair it,** move the file aside to start over with no budgets,
    and set them again with `budget set`. The spend it recorded is then gone from
    every total. Move its accrual ledger (`budgets.accrual.json` beside it, since
-   v0.52.0) aside with it, or the ledger keeps that spend. See
-   [the accrual ledger](/guides/cost/budgets#the-accrual-ledger).
+   v0.52.0) aside with it, or the ledger keeps that spend. Move the budget
+   gate's reservations (`budgets.reservations.json` beside it, since v0.56.0)
+   aside too, or a reservation a stopped run left in them keeps counting
+   against the same project names for up to 7 days; keep that copy, since it
+   names the uploads whose stored data no record counts. See
+   [the accrual ledger](/guides/cost/budgets#the-accrual-ledger) and
+   [uploads in flight](/guides/cost/budgets#uploads-in-flight).
 4. **To keep working meanwhile,** pass `--ignore-budget`. That runs with no budget
    check at all, so nothing stops a run that would pass a limit, and the run isn't
    recorded in a store that can't be loaded. Use it for a run you'd approve anyway.

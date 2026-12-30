@@ -182,7 +182,7 @@ func (e *uploadEmulator) rebalanceWith(t *testing.T, ctx context.Context, f *bal
 	c.SetIn(fileInput(t, ""))
 	c.SetOut(&out)
 	c.SetErr(&out)
-	err = runRebalancing(ctx, c, m, src, client, e.kms, e.bucket, prefix, id, false, nil)
+	err = runRebalancing(ctx, c, m, src, client, e.kms, e.bucket, prefix, id, false, nil, nil)
 	return out.String(), err
 }
 

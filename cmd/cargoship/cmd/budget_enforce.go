@@ -450,9 +450,10 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 			until, cost.ReleaseCommand(hold.ID()))
 	case hold.Completed():
 		// #2880 review, round 3: a completed upload has nothing to resume.
+		// #3013: the dry run first, and what to check in it.
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s is complete, but no record counts it, so its budget reservation "+
-			"stays, and other gates count it, until %s. `%s` records it, and then `%s` removes the reservation\n",
-			termsafe.Line(id), until, cost.ReconcileCommand(hold.Project(), hold.Location()), cost.ReleaseCommand(id))
+			"stays, and other gates count it, until %s. %s\n", termsafe.Line(id), until,
+			cost.AdoptText(hold.Project(), hold.Location(), id, cost.ReleaseCommand(id)))
 	case hold.Series() != "":
 		// #2988: the writer's resume, or, with credentials that can, the delete.
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+

@@ -192,11 +192,22 @@ func (b *agentBudget) record() (end func() (expired bool)) {
 		return func() bool { return false }
 	}
 	ctx := b.ctx
-	t := time.AfterFunc(costRecordBound, b.cancel)
+	stop := recordBoundAfter(costRecordBound, b.cancel)
 	return func() bool {
-		t.Stop()
+		stop()
 		return ctx.Err() != nil
 	}
+}
+
+// recordBoundAfter calls end, which ends the agent's budget store, once d
+// has passed, as the bound of a cycle's record does (agentBudget.record),
+// and returns what stops it. A var, so a test whose store stalls a record
+// ends the bound as the stall begins, with a bound wide enough for the
+// record's calls the store answers (#3050): a short one alone also ended
+// a record whose calls a healthy store, slowed by the race detector on a
+// loaded runner, answered late, before the stall was reached.
+var recordBoundAfter = func(d time.Duration, end func()) (stop func() bool) {
+	return time.AfterFunc(d, end).Stop
 }
 
 // manager is the manager a cycle gates and records with, nil for none, as
@@ -392,8 +403,8 @@ func (b *agentBudget) reload(ctx context.Context, p syncRunParams, warn io.Write
 	if r := (*reloadError)(nil); !errors.As(err, &r) {
 		next = ", and the next cycle loads the budget store again"
 	}
-	_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v, so this cycle's cost isn't recorded%s; `%s` records it\n",
-		err, next, cost.ReconcileCommand(p.projectID, cost.UploadLocation(p.bucket, p.prefix)))
+	_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v, so this cycle's cost isn't recorded%s; %s\n", // #3013
+		err, next, cost.AdoptText(p.projectID, cost.UploadLocation(p.bucket, p.prefix), "", ""))
 	return nil, nil
 }
 

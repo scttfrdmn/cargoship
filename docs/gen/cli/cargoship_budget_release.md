@@ -12,7 +12,9 @@ stopped after it stored data, with no record of it (it was interrupted, it
 failed, or its record did), leaves its reservation for 7 days, and a refusal
 that counts it names it, with the way on. Resuming the upload records it and
 replaces the reservation. A completed upload whose record failed is recorded
-by budget reconcile --adopt. A failed ghostship cycle's data stays in S3, and
+by budget reconcile --adopt: first its dry run, which writes nothing, to check
+that it adopts that upload and nothing you don't expect, and then with
+--apply. A failed ghostship cycle's data stays in S3, and
 the writer's later cycles keep its reservation counted. Once the data is
 deleted instead, or counted otherwise, this removes the reservation. It takes
 the upload's ID, or the reservation's own ID for one that names no upload.
@@ -48,12 +50,16 @@ stayed, as when Ctrl-C stopped it during its first chunk: once a second, 15
 minutes after the run stopped, says it again, release it. For any other, don't
 release: a run S3 confirmed data of stored it, and one that stopped renewing
 its reservation without leaving it may still be storing. A release while the
-data is still stored leaves it counted by no record, until its upload is
-resumed or budget reconcile --adopt records it.
+data is still stored leaves it counted by no record: until its upload is
+resumed, for one that didn't complete, which budget reconcile --adopt can't
+record (it reports it no_final_manifest); or until budget reconcile --adopt
+records it, after its dry run, for one that did.
 
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an
-upload.
+upload. It keeps two whose id is one, which can each be counted, though every
+gate refuses for that id, and names the id and the release by it, after the
+checks budget status gives for them.
 
 An upload's ID doesn't remove a reservation of it that a run still holds, as
 a running resume's: that one counts what the upload stored, so release keeps

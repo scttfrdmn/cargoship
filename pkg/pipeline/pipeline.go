@@ -1330,6 +1330,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 // waitForCompletion waits for all stages to complete and collects results
 func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 	result := &Result{
+		Started: p.runStarted, // #3011
 		Success: true,
 	}
 
