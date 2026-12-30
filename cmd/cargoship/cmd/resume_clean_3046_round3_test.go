@@ -3,9 +3,9 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -39,7 +39,9 @@ func cleanStore(t *testing.T) string {
 }
 
 // cleanID is an upload ID of the test's own.
-func cleanID() string { return fmt.Sprintf("20261230-%016x", time.Now().UnixNano()) }
+// cleanID is a new upload ID. It is random, not the time, as two taken in a
+// row on Windows' coarse clock are the same.
+func cleanID() string { return "20261230-" + rand.Text() }
 
 // savedState saves an unfinished local resume state of upload id, of
 // s3://b/p, in project ("" records none), started at start.
