@@ -1771,7 +1771,9 @@ unattended agents:
 - **Write-only, delete-free per-writer IAM.** Each agent gets `s3:PutObject` (and the
   `s3:PutObjectTagging`, used only for the opt-in lifecycle chunk tag) on its own `writers/<id>/` prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config
   prefix and, since v0.51.0, on its own manifests by exact name
-  ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)), and `kms:GenerateDataKey`
+  ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)), since v0.57.0
+  `s3:GetEncryptionConfiguration` on the bucket, which reads its default encryption and no
+  object data ([#3064](https://github.com/scttfrdmn/cargoship/issues/3064)), and `kms:GenerateDataKey`
   — **no `s3:DeleteObject`, no `kms:Decrypt` of its own (only the one S3 makes on its
   behalf, via `kms:ViaService`: for an SSE-KMS multipart upload, and to decrypt the
   manifests it reads), no access to other writers**. It can list its own prefix and read
@@ -1784,7 +1786,10 @@ unattended agents:
   v0.46.0 lack the `kms:Decrypt`-through-S3 grant, so regenerate them before adding a
   key. A policy made before v0.51.0 lacks the manifest read, so its agent diffs against
   its local manifest cache; regenerate it with `ghostship iam-policy --write-only` and
-  attach it to add the read.
+  attach it to add the read. A policy made before v0.57.0 can't read the bucket's default
+  encryption, so after losing its manifest cache, a writer whose config names no KMS key
+  is refused a cycle over a version stored under a key; regenerating the policy grants the
+  read ([#3064](https://github.com/scttfrdmn/cargoship/issues/3064)).
 - **Fleet data is CMK-encrypted only when the config names the key.** The signed config's
   `s3_config.kms_key_id` (which `ghostship init --kms-key-arn` writes) stores every data
   object and manifest SSE-KMS under the fleet key; `encrypt_manifest: true` also

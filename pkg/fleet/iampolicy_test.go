@@ -37,8 +37,8 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if doc.Version != "2012-10-17" {
 			t.Errorf("Version=%q, want 2012-10-17", doc.Version)
 		}
-		if len(doc.Statement) != 3 {
-			t.Fatalf("want 3 statements (objects, list, kms), got %d", len(doc.Statement))
+		if len(doc.Statement) != 4 {
+			t.Fatalf("want 4 statements (objects, list, bucket encryption, kms), got %d", len(doc.Statement))
 		}
 		obj := doc.Statement[0]
 		if obj.Effect != "Allow" || obj.Resource != "arn:aws:s3:::my-bucket/backups/writers/lab-nas-1/*" {
@@ -56,7 +56,10 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if got := list.Condition["StringLike"]["s3:prefix"]; len(got) != 1 || got[0] != "backups/writers/lab-nas-1/*" {
 			t.Errorf("list s3:prefix condition = %v", got)
 		}
-		kms := doc.Statement[2]
+		if enc := doc.Statement[2]; enc.Resource != "arn:aws:s3:::my-bucket" || strings.Join(enc.Action, ",") != "s3:GetEncryptionConfiguration" {
+			t.Errorf("bucket encryption statement = %+v", enc)
+		}
+		kms := doc.Statement[3]
 		if kms.Resource != "arn:aws:kms:us-west-2:111122223333:key/abcd" {
 			t.Errorf("kms resource = %q", kms.Resource)
 		}
@@ -74,8 +77,8 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if strings.Contains(out, "kms:") {
 			t.Errorf("no-kms policy should not mention kms:\n%s", out)
 		}
-		if n := strings.Count(out, `"Sid"`); n != 2 {
-			t.Errorf("want 2 statements without kms, got %d", n)
+		if n := strings.Count(out, `"Sid"`); n != 3 {
+			t.Errorf("want 3 statements without kms, got %d", n)
 		}
 	})
 
@@ -286,6 +289,75 @@ func TestWriterIAMPolicy(t *testing.T) {
 		}
 	})
 
+	// #3064: a writer whose config names no KMS key stores its data under
+	// the bucket's default encryption. After it loses its manifest cache, a
+	// cycle that would store a version under a weaker key than the watch
+	// path's newest is refused unless the writer shows that the default is
+	// a customer managed key (#3001), which it reads with
+	// s3:GetEncryptionConfiguration. Both policies grant that read, on the
+	// bucket alone: it returns the bucket's encryption configuration, no
+	// object data, and nothing grants a write of it. It has no s3:prefix
+	// condition, as the list has: S3 sets that key on a listing only, so a
+	// statement conditioned on it would grant no read of the default.
+	t.Run("both policies read the bucket's default encryption, and only that (#3064)", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			o    WriterPolicyOptions
+			arn  string
+		}{
+			{"write-only", WriterPolicyOptions{Bucket: bucket, DataPrefix: "backups/writers/w1",
+				ControlPrefix: "backups/fleet/w1", KMSKeyARN: "arn:aws:kms:us-west-2:111122223333:key/abcd", WriteOnly: true},
+				"arn:aws:s3:::my-bucket"},
+			{"read-back", WriterPolicyOptions{Bucket: bucket, DataPrefix: "backups/writers/w1", ControlPrefix: "backups/fleet/w1"},
+				"arn:aws:s3:::my-bucket"},
+			{"write-only at a bucket root", WriterPolicyOptions{Bucket: bucket, WriteOnly: true}, "arn:aws:s3:::my-bucket"},
+			{"write-only in GovCloud", WriterPolicyOptions{Bucket: bucket, DataPrefix: "writers/w1", Region: "us-gov-west-1",
+				WriteOnly: true}, "arn:aws-us-gov:s3:::my-bucket"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				out, err := WriterIAMPolicy(tc.o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertNoDestructive(t, out)
+				var doc struct {
+					Statement []struct {
+						Sid       string
+						Effect    string
+						Action    []string
+						Resource  policyResource
+						Condition map[string]map[string][]string
+					}
+				}
+				if err := json.Unmarshal([]byte(out), &doc); err != nil {
+					t.Fatalf("invalid JSON: %v", err)
+				}
+				found := 0
+				for _, s := range doc.Statement {
+					if !hasAll(s.Action, "s3:GetEncryptionConfiguration") {
+						continue
+					}
+					found++
+					if s.Sid != "WriterBucketEncryptionRead" || s.Effect != "Allow" {
+						t.Errorf("the read of the default is %s %s, want Allow WriterBucketEncryptionRead", s.Effect, s.Sid)
+					}
+					if len(s.Action) != 1 {
+						t.Errorf("%s grants %v, want only s3:GetEncryptionConfiguration", s.Sid, s.Action)
+					}
+					if len(s.Resource) != 1 || s.Resource[0] != tc.arn {
+						t.Errorf("%s is on %v, want only the bucket, %s", s.Sid, s.Resource, tc.arn)
+					}
+					if len(s.Condition) != 0 {
+						t.Errorf("%s has condition %v, which a read of the default never meets", s.Sid, s.Condition)
+					}
+				}
+				if found != 1 {
+					t.Errorf("want one statement that reads the bucket's default encryption, got %d:\n%s", found, out)
+				}
+			})
+		}
+	})
+
 	t.Run("empty bucket errors", func(t *testing.T) {
 		if _, err := WriterIAMPolicy(WriterPolicyOptions{DataPrefix: "p"}); err == nil {
 			t.Error("empty bucket should error")
@@ -380,6 +452,7 @@ func assertNoDestructive(t *testing.T, policy string) {
 	for _, forbidden := range []string{
 		"s3:DeleteObject", "s3:DeleteObjects", "s3:DeleteBucket",
 		"kms:Encrypt", "s3:*", "kms:*",
+		"s3:PutEncryptionConfiguration", // #3064: it reads the bucket's default, and never sets it
 	} {
 		if strings.Contains(policy, forbidden) {
 			t.Errorf("policy must not grant %q; got:\n%s", forbidden, policy)

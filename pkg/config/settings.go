@@ -367,8 +367,10 @@ func spelledBoolHook(_, to reflect.Type, data any) (any, error) {
 }
 
 // EffectiveBatchSize is the number of files the detector gives each Magika
-// run for m: its BatchSize, or, below 1, the default (#2616). config --show
-// shows it (#3027), as it shows each value as the commands take it (#2896).
+// run for m: its BatchSize, or, at 0, the default (#2616). check refuses a
+// negative one (#3027); below 1 is the default here all the same, for an m
+// that wasn't checked. config --show shows it (#3027), as it shows each
+// value as the commands take it (#2896).
 func (m MagikaConfig) EffectiveBatchSize() int {
 	if m.BatchSize < 1 {
 		return DefaultConfig().Magika.BatchSize
@@ -377,10 +379,16 @@ func (m MagikaConfig) EffectiveBatchSize() int {
 }
 
 // check refuses what the upload commands can't use of m (#1464). A
-// batch_size below 1 isn't refused: the detector uses the default (#2616).
+// batch_size of 0 isn't refused: the detector uses the default (#2616). A
+// negative one is (#3027): it was taken for the default too, and reads as a
+// mistake, not a choice.
 func (m MagikaConfig) check() error {
 	if d, err := time.ParseDuration(m.Timeout); err != nil || d <= 0 {
 		return fmt.Errorf("magika.timeout must be a duration above zero, such as 30s, not %q", m.Timeout)
+	}
+	if m.BatchSize < 0 {
+		return fmt.Errorf("magika.batch_size must be 0, for the default of %d, or more, not %d",
+			DefaultConfig().Magika.BatchSize, m.BatchSize)
 	}
 	return nil
 }

@@ -191,7 +191,11 @@ delete any you find.
   when that newest version's plaintext manifest isn't stored the way CargoShip stores one. A
   plaintext manifest that is stored the way CargoShip stores one isn't authenticated, though, so the
   check can't tell one planted with the writer's credentials from a genuine one
-  ([#3001](https://github.com/scttfrdmn/cargoship/issues/3001)). Put the setting back, or, to drop it on
+  ([#3001](https://github.com/scttfrdmn/cargoship/issues/3001)). A writer that can see no version of the
+  watch path, because S3 refuses it the listing of part of its prefix or the read of the watch path's
+  manifests, refuses a config that names `alias/aws/s3`; with no key it goes ahead, and its heartbeat
+  says it couldn't check
+  ([#3062](https://github.com/scttfrdmn/cargoship/issues/3062)). Put the setting back, or, to drop it on
   purpose, set `drop_encryption: true` on the watch path and re-sign the config
   (`--drop-encryption` in flag mode): the next cycle starts a new dataset. See
   [Encryption](/enterprise/ghost-ship#encryption).

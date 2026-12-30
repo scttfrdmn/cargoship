@@ -49,8 +49,10 @@ All settings live in the [configuration schema](/reference/configuration).
 
 A key under `magika:` that isn't one of these, such as a misspelt `enabeld`, has
 no effect, and each run names it on stderr as an unread key. A value of the wrong
-type (`batch_size: lots`), or a `timeout` that isn't a duration above zero, stops
-every command with exit `2`, as a config file that can't be parsed does. Before
+type (`batch_size: lots`), a `timeout` that isn't a duration above zero, or a
+negative `batch_size` (`0` is the default) stops every command with exit `2`, as
+a config file that can't be parsed does; before v0.57.0 a negative `batch_size`
+was taken for the default. Before
 v0.51.0 such a value turned detection off without a word, and a misspelt key
 went unreported. The booleans take `true` or `false`, unquoted (`yes`/`no` and
 `on`/`off` read the same), as the config file's other boolean keys do: a quoted
