@@ -92,8 +92,8 @@ its key.
 
 Since v0.57.0 --execute and --dry-run refuse, before they plan anything, a
 chunk the manifest names as the upload's own that may be another's: one
-outside the upload's own uploads/<id>/; or one whose key the balance reads it
-at is in the root of another upload whose manifest is there, or in, or
+outside the upload's own uploads/<id>/; or one whose key the balance reads
+it at is in the root of another upload whose manifest is there, or in, or
 beside, an upload root nested in the upload's own, or in an upload root
 outside it the chunk is read in, that holds what CargoShip writes in an
 upload's root (a manifest, a chunk, a file under files/, or, outside, a
@@ -103,38 +103,38 @@ root outside holds of what a run writes there, a chunk exactly as a run
 names one (shard-N/chunk-M or shard-N/chunk-rebalance-M, N and M without
 leading zeros, .tar.zst or .tar), or a multipart upload of a balance's
 chunk, may instead be this upload's own leftovers, from a balance that
-failed before #1781, or the chunks a balance since v0.57.0 vacated there
-and kept, which can't be told from another upload's under the same ID. The refusal names every one, with the command
-that checks it, and the keys there this upload reads, to keep. It says to
-keep each chunk too: another upload, or a dataset's compacted version, may
-still name one a balance vacated (#2781), so such an upload isn't balanced
-while they are there. For a multipart upload, it says how to tell it is a
-leftover, and to leave them all if any isn't, or you can't tell; only then
-does it give the command that aborts each, by its exact key and upload ID,
-which removes no stored object (#3079). A file under files/ or a manifest
-there, or a multipart upload of one or of an upload's chunk, which no balance
-writes, is another upload's, and refuses it outright, even where the
-manifest reads a chunk, as no CargoShip manifest does. So does a multipart
-upload open at a key the manifest reads a chunk at, and an object or a
-multipart upload at any other key, or whose key or upload ID holds a control
-character or isn't UTF-8, which the refusal shows escaped, with no command
-(#3079): the refusal names the first ten of those, and gives no command that
-removes them. A multipart upload elsewhere counts as an object at its key does.
-The key a chunk is read at is its own when S3 lists it there; otherwise it
-is each other key a balance may read it at (its pre-#1012 twin under
-PREFIX//, or its key before #1637), and each is checked.
---execute checks again, before it writes anything, any other key S3 then
-gives a chunk at, listing afresh where it is, and refuses as the check before
-the plan does. To tell, they list the
+failed before #1781, or the chunks a balance since v0.57.0 vacated there and
+kept, which can't be told from another upload's under the same ID. The
+refusal names every one, with the command that checks it, and the keys there
+this upload reads, to keep. It says to keep each chunk too: another upload,
+or a dataset's compacted version, may still name one a balance vacated
+(#2781), so such an upload isn't balanced while they are there. For a
+multipart upload, it says how to tell it is a leftover, and to leave them
+all if any isn't, or you can't tell; only then does it give the command that
+aborts each, by its exact key and upload ID, which removes no stored object
+(#3079). A file under files/ or a manifest there, or a multipart upload of
+one or of an upload's chunk, which no balance writes, is another upload's,
+and refuses it outright, even where the manifest reads a chunk, as no
+CargoShip manifest does. So does a multipart upload open at a key the
+manifest reads a chunk at, and an object or a multipart upload at any other
+key, or whose key or upload ID holds a control character or isn't UTF-8,
+which the refusal shows escaped, with no command (#3079): the refusal names
+the first ten of those, and gives no command that removes them. A multipart
+upload elsewhere counts as an object at its key does. The key a chunk is
+read at is its own when S3 lists it there; otherwise it is each other key a
+balance may read it at (its pre-#1012 twin under PREFIX//, or its key before
+#1637), and each is checked. --execute checks again, before it writes
+anything, any other key S3 then gives a chunk at, listing afresh where it
+is, and refuses as the check before the plan does. To tell, they list the
 upload's roots and each root a chunk may be read in (s3:ListBucket, and
 s3:ListBucketMultipartUploads for a root outside the upload's), and refuse
-when they can't, naming the prefixes to allow (#3010). A manifest rewritten by
-anyone who may write under the prefix can name another dataset's chunk, which
-a balance moved into the upload and deleted, exit 0. No flag gets past it.
-Just before --execute deletes the chunks it vacated, it keeps, naming each,
-any outside the upload's own roots, as one it read at its key before #1637
-is, which another upload or a dataset's compacted version may store there,
-and any in, or beside, an upload root nested in them that holds what
+when they can't, naming the prefixes to allow (#3010). A manifest rewritten
+by anyone who may write under the prefix can name another dataset's chunk,
+which a balance moved into the upload and deleted, exit 0. No flag gets past
+it. Just before --execute deletes the chunks it vacated, it keeps, naming
+each, any outside the upload's own roots, as one it read at its key before
+#1637 is, which another upload or a dataset's compacted version may store
+there, and any in, or beside, an upload root nested in them that holds what
 CargoShip writes in one (#2877); and all of them when it can't list those
 roots. The rebalanced manifest names none of them, so no later balance
 deletes them: check each, as the warning says, and remove it by hand.
@@ -2009,7 +2009,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// longer references them is stored.
 	if len(result.ObsoleteChunkKeys) > 0 {
 		all, unreadable, lerr := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
-		deletable, warning := vacatedChunksToDelete(result.ObsoleteChunkKeys, all, unreadable, lerr, uploadID, prefix)
+		deletable, warning := vacatedChunksToDelete(errOut, result.ObsoleteChunkKeys, all, unreadable, lerr, uploadID, prefix)
 		if warning != "" {
 			_, _ = fmt.Fprintf(errOut, "Warning: %s\n", warning)
 		}
@@ -2074,7 +2074,7 @@ func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client
 	sctx, cancel := pipeline.SettleContext(ctx)
 	defer cancel()
 	all, unreadable, lerr := listUploadManifestsChecked(sctx, s3Client, kmsClient, bucket, prefix)
-	deletable, warning := vacatedChunksToDelete(keys, all, unreadable, lerr, uploadID, prefix)
+	deletable, warning := vacatedChunksToDelete(w, keys, all, unreadable, lerr, uploadID, prefix)
 	if warning != "" {
 		_, _ = fmt.Fprintf(w, "Warning: %s\n", warning)
 	}
@@ -2222,15 +2222,16 @@ func (a *putAttempts) refusedEach() bool {
 // compacted names its former ancestors' chunks by key, so deleting a chunk the
 // rebalanced upload no longer needs could still remove data that version reads.
 // all, unreadable and listErr are the listing of the prefix: when it failed, or
-// a manifest could not be read, every vacated chunk stays.
-func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, unreadable []unreadableManifest, listErr error,
-	self, readPrefix string) (deletable []string, warning string) {
+// a manifest could not be read, every vacated chunk stays. The warning is
+// for w, with each upload ID as termsafe.LineFor writes it there (#3071).
+func vacatedChunksToDelete(w io.Writer, keys []string, all []*manifest.Manifest, unreadable []unreadableManifest,
+	listErr error, self, readPrefix string) (deletable []string, warning string) {
 	switch {
 	case listErr != nil:
 		return nil, fmt.Sprintf("could not list the other uploads here (%v); left all %d vacated chunk(s) in place", listErr, len(keys))
 	case len(unreadable) > 0:
 		return nil, fmt.Sprintf("%d upload manifest(s) here could not be read (%s), so another upload may still read "+
-			"the vacated chunks; left all %d in place", len(unreadable), termsafe.Line(unreadableSummary(unreadable)), len(keys))
+			"the vacated chunks; left all %d in place", len(unreadable), unreadableSummaryFor(w, unreadable), len(keys))
 	}
 	holders := manifest.ReferencingUploads(keys, all, readPrefix, self)
 	if len(holders) == 0 {
@@ -2244,7 +2245,7 @@ func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, unreadable [
 	}
 	deletable = keysNotNamedBy(keys, others, nil, readPrefix)
 	return deletable, fmt.Sprintf("upload(s) %s still read some vacated chunks (a compacted version, or one that "+
-		"reuses this upload's data); left %d in place", termsafe.Line(strings.Join(holders, ", ")), len(keys)-len(deletable))
+		"reuses this upload's data); left %d in place", linesFor(w, holders), len(keys)-len(deletable))
 }
 
 // dryRunStorage reports, for a --dry-run, the class --execute would write the

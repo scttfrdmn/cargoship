@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -47,19 +48,19 @@ func TestVacatedChunksToDelete(t *testing.T) {
 	v1, v2, v3, x1 := gcFixture()
 	all := []*manifest.Manifest{v1, v2, v3, x1}
 	keys := []string{"ds/uploads/u1/files/base", "ds/uploads/u1/files/a"}
-	deletable, warning := vacatedChunksToDelete(keys, all, nil, nil, "u1", "ds")
+	deletable, warning := vacatedChunksToDelete(io.Discard, keys, all, nil, nil, "u1", "ds")
 	if !reflect.DeepEqual(deletable, []string{"ds/uploads/u1/files/a"}) || !strings.Contains(warning, "u2") {
 		t.Errorf("vacatedChunksToDelete = %v (%q), want [ds/uploads/u1/files/a] and a warning naming u2", deletable, warning)
 	}
-	deletable, warning = vacatedChunksToDelete(keys, []*manifest.Manifest{v1, x1}, nil, nil, "u1", "ds")
+	deletable, warning = vacatedChunksToDelete(io.Discard, keys, []*manifest.Manifest{v1, x1}, nil, nil, "u1", "ds")
 	if !reflect.DeepEqual(deletable, keys) || warning != "" {
 		t.Errorf("nothing else names them: got %v (%q)", deletable, warning)
 	}
 	unreadable := []unreadableManifest{{UploadID: "u9", Err: errors.New("AccessDenied")}}
-	if deletable, warning = vacatedChunksToDelete(keys, all, unreadable, nil, "u1", "ds"); deletable != nil || !strings.Contains(warning, "u9") {
+	if deletable, warning = vacatedChunksToDelete(io.Discard, keys, all, unreadable, nil, "u1", "ds"); deletable != nil || !strings.Contains(warning, "u9") {
 		t.Errorf("an unreadable manifest must keep every chunk: got %v (%q)", deletable, warning)
 	}
-	if deletable, warning = vacatedChunksToDelete(keys, nil, nil, errors.New("throttled"), "u1", "ds"); deletable != nil || !strings.Contains(warning, "throttled") {
+	if deletable, warning = vacatedChunksToDelete(io.Discard, keys, nil, nil, errors.New("throttled"), "u1", "ds"); deletable != nil || !strings.Contains(warning, "throttled") {
 		t.Errorf("a failed listing must keep every chunk: got %v (%q)", deletable, warning)
 	}
 }
