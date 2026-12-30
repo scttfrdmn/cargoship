@@ -91,7 +91,12 @@ which v0.54.0 to v0.56.0 refuse. What to do for each change is on the upgrading 
   chain with a version held rooted store it as `not_before` when it is later than their own, so the
   full version keeps that time however the replaced version is removed. A fleet writer that can't
   list its manifests takes it from its cache entry (`effective_at`, new), and from an entry v0.56.0
-  wrote it records a lower bound, which the heartbeat note names. v0.56.0 recorded nothing.
+  wrote it records a lower bound, which the heartbeat note names. v0.56.0 recorded nothing. Such an
+  `upload --incremental` now refuses its full version, exit 1, before it uploads anything, when the
+  destination's listing shows, on `--prev-manifest`'s line, a manifest refused as a downgrade, an
+  unclaimed seal, or a plaintext copy of the manifest `--prev-manifest` records as encrypted; a
+  listing or a read that fails only warns that it records no `not_before`. v0.56.0 read none of the
+  destination's manifests there, and stored the full version, exit 0.
 
 ### Fixed: delete, prune, balance and scuttle
 - **`dataset prune` keeps the time `--as-of` counts a kept version from** (#3005, #3035) when it
@@ -139,7 +144,9 @@ which v0.54.0 to v0.56.0 refuse. What to do for each change is on the upgrading 
   Each gate a volume quota applies to reserves the upload at its files' size and counts the other
   gates' reservations; the refusal adds `reserved_volume=` and names each left reservation, and
   `budget status` adds a `Reserved:` line. v0.56.0 counted only the records, so two uploads at once
-  could each fit a quota and together go over it.
+  could each fit a quota and together go over it. Where only a volume quota applies, a reservations
+  file that can't be read, used or written refuses the gate, exit 1, with `the volume quota can't be
+  enforced`, as it does for a cost budget; v0.56.0 read no reservations for a volume quota.
 - **A budget entry books its storage from its run's first store, not its record** (#3011, #3061;
   #3083, #3093): for `upload`, `sync`, `resume`, `create upload`, `migrate`, each `ghostship run`
   cycle and `balance --execute`. The minimum storage duration and the requests still count from the
