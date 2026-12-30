@@ -58,14 +58,31 @@ func stored3002(t *testing.T, store localStore, id string) budgetReservation {
 }
 
 // assertNamed3002 asserts text names res as dated past what a gate writes,
-// with until, when it is counted until, and the ways on.
-func assertNamed3002(t *testing.T, text string, res budgetReservation, until string) {
+// with until, when it is counted until, and what to check before it goes
+// (#3058 review): for one its run holds, held, that run, and no release;
+// for one its run left or stopped renewing, delete's dry run, as `budget
+// status` gives it, before the release, and no reconcile, which lists no
+// failed upload's chunks. Never a URL to fill in.
+func assertNamed3002(t *testing.T, text string, res budgetReservation, until string, held bool) {
 	t.Helper()
-	assert.Contains(t, text, "upload "+res.UploadID+"'s reservation "+res.ID+", made at ")
+	name := "upload " + res.UploadID + "'s reservation " + res.ID + ", made at "
+	require.Contains(t, text, name)
+	text = text[strings.Index(text, name):] // its own line, not another's of it
+	if end := strings.Index(text, "\n"); end >= 0 {
+		text = text[:end]
+	}
 	assert.Contains(t, text, "by a run on other-host, is dated past what a gate writes: it is counted until "+until)
-	assert.Contains(t, text, "It is counted as read, erring high, until it is released")
-	assert.Contains(t, text, "`"+ReconcileDryRunCommand("p", "")+"`, a dry run, lists what is stored there")
-	assert.Contains(t, text, "`"+ReleaseCommand(res.ID)+"`", "released by its own id, held or left")
+	assert.Contains(t, text, "It is counted as read, erring high")
+	assert.NotContains(t, text, "budget reconcile")
+	assert.NotContains(t, text, "s3://BUCKET/PREFIX")
+	if held {
+		assert.Contains(t, text, "Its run holds it and renews it: it is in flight on other-host, so check that run first")
+		assert.Contains(t, text, "Don't release it while that run is in flight")
+		assert.NotContains(t, text, ReleaseCommand(res.ID), "its run's next renewal writes it again")
+		return
+	}
+	assert.Contains(t, text, "until it is released. Release it only once what its run stored is deleted or counted: "+
+		"`cargoship budget status --global` says how to check that with delete's dry run")
 }
 
 func TestJudgeReservations_OneDatedPastWhatAGateWritesIsCountedAndNamed(t *testing.T) {
@@ -104,7 +121,7 @@ func TestJudgeReservations_OneDatedPastWhatAGateWritesIsCountedAndNamed(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			res := planted3002("u-3002", made, smallLoad)
 			tc.edit(&res)
-			live, notes, err := judgeReservations([]budgetReservation{res}, now, true)
+			live, notes, err := judgeReservations([]budgetReservation{res}, now, true, true)
 			require.NoError(t, err)
 			require.Len(t, live, 1, "counted as read, never dropped")
 			assert.Equal(t, res.until(), live[0].until(), "counted until its date, as read")
@@ -116,8 +133,52 @@ func TestJudgeReservations_OneDatedPastWhatAGateWritesIsCountedAndNamed(t *testi
 				return
 			}
 			require.Len(t, notes, 1, "the gate names it: %v", notes)
-			assertNamed3002(t, notes[0], res, res.until().UTC().Format("2006-01-02 15:04 UTC"))
+			assertNamed3002(t, notes[0], res, res.until().UTC().Format("2006-01-02 15:04 UTC"), res.Left.IsZero() && !live[0].stopped)
 			assert.Contains(t, notes[0], "where a gate dates one like it no later than "+tc.beyond.Format("2006-01-02 15:04 UTC"))
+		})
+	}
+}
+
+// TestJudgeReservations_AStoreWithNoClockGivesWritersClocksADay is the
+// #3058 review's: a local or NFS store has no clock of its own, so each
+// writer dates its reservations by its own clock, which may be minutes or
+// hours off this host's. Its slack is a day (unclockedDateSlack), which a
+// clock set to the wrong zone, up to 14 hours off, stays within, and a date
+// damaged or written by hand, as 2099, is still past.
+func TestJudgeReservations_AStoreWithNoClockGivesWritersClocksADay(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	made := now.Add(-time.Hour)
+	for _, tc := range []struct {
+		name   string
+		edit   func(r *budgetReservation)
+		beyond time.Time
+	}{
+		{"a running upload's, by a writer 20 minutes ahead", func(r *budgetReservation) {
+			r.Made, r.Expires = now.Add(20*time.Minute), now.Add(20*time.Minute+ReservationTTL)
+		}, time.Time{}},
+		{"a left one's, by a writer 20 minutes ahead", func(r *budgetReservation) {
+			r.Made, r.Left, r.Stored = now.Add(20*time.Minute), now.Add(20*time.Minute), now.Add(20*time.Minute)
+			r.Expires, r.Keep = r.Left.Add(LeftReservationTTL), r.Left.Add(LeftReservationTTL)
+		}, time.Time{}},
+		{"a running upload's, by a writer 14 hours ahead", func(r *budgetReservation) {
+			r.Made, r.Expires = now.Add(14*time.Hour), now.Add(14*time.Hour+ReservationTTL)
+		}, time.Time{}},
+		{"a running upload's, past the slack", func(r *budgetReservation) {
+			r.Expires = now.Add(ReservationTTL + unclockedDateSlack + time.Minute)
+		}, now.Add(ReservationTTL + unclockedDateSlack)},
+		{"a left one's, in 2099", func(r *budgetReservation) { r.Left, r.Stored, r.Expires, r.Keep = made, made, far, far },
+			now.Add(LeftReservationTTL + unclockedDateSlack)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := planted3002("u-3058", made, smallLoad)
+			tc.edit(&res)
+			live, notes, err := judgeReservations([]budgetReservation{res}, now, true, false)
+			require.NoError(t, err)
+			require.Len(t, live, 1)
+			assert.Equal(t, tc.beyond, live[0].beyond)
+			if tc.beyond.IsZero() {
+				assert.NotContains(t, strings.Join(notes, "\n"), "dated past")
+			}
 		})
 	}
 }
@@ -140,7 +201,7 @@ func TestReserveUploads_ARefusalNamesAReservationDatedPastWhatAGateWrites(t *tes
 	var over *BudgetExceededError
 	require.ErrorAs(t, err, &over)
 	text := err.Error()
-	assertNamed3002(t, text, res, "2099-01-01 00:00 UTC")
+	assertNamed3002(t, text, res, "2099-01-01 00:00 UTC", false)
 	assert.Contains(t, text, "`cargoship budget status --global` shows each, with until when it is counted")
 	require.Len(t, over.Projection.ReservedBeyond, 1)
 	assert.Equal(t, res.ID, over.Projection.ReservedBeyond[0].ID)
@@ -164,7 +225,7 @@ func TestReserveUploads_AGateItLetsThroughNotesAReservationDatedPastWhatAGateWri
 	require.NoError(t, err)
 	defer func() { _ = h.Release() }()
 	notes := strings.Join(h.Notes(), "\n")
-	assertNamed3002(t, notes, res, "2099-01-01 00:00 UTC")
+	assertNamed3002(t, notes, res, "2099-01-01 00:00 UTC", true)
 	assert.True(t, stored3002(t, store, res.ID).Expires.Equal(far), "the gate's write keeps it as read")
 }
 
@@ -177,7 +238,7 @@ func TestReserveUploads_AVolumeQuotaRefusalNamesAReservationDatedPastWhatAGateWr
 
 	_, err := gateVolume(t, store, &pinnedClock{at: time.Now().UTC()}, "p", 1)
 	overVolume(t, err)
-	assertNamed3002(t, err.Error(), res, "2099-01-01 00:00 UTC")
+	assertNamed3002(t, err.Error(), res, "2099-01-01 00:00 UTC", true)
 	assert.Contains(t, err.Error(), "`cargoship budget status --global` shows each, with until when it is counted")
 }
 
@@ -231,5 +292,33 @@ func TestReserveUploads_AResumeOfOneDatedPastWhatAGateWritesIsNamedToo(t *testin
 	notes := strings.Join(h.Notes(), "\n")
 	assert.Contains(t, notes, "upload "+res.UploadID+"'s reservation "+resume.ID()+", made at ")
 	assert.Contains(t, notes, "is dated past what a gate writes: it is counted until 2099-01-01 00:00 UTC")
-	assert.Contains(t, notes, "`"+ReleaseCommand(resume.ID())+"`")
+	assert.Contains(t, notes, "it is in flight on ", "the resume holds it: #3058 review, no release while it runs")
+	assert.NotContains(t, notes, ReleaseCommand(resume.ID()))
+}
+
+// TestReserveUploads_WritersMinutesApartOnALocalStoreArentNamed is the
+// #3058 review's: a local or NFS store has no clock of its own, so each
+// writer dates its reservations by its own clock, and one 20 minutes
+// ahead of this host's was named as dated past what a gate writes, with
+// the commands that release it, while its run held it. Such a store gives
+// a day's slack (unclockedDateSlack).
+func TestReserveUploads_WritersMinutesApartOnALocalStoreArentNamed(t *testing.T) {
+	store := reservedLifetimeBudget(t, 1000)
+	ahead := time.Now().UTC().Add(20 * time.Minute)
+	held := planted3002("u-ahead-held", ahead, smallLoad)
+	put3002(t, store, held)
+	left := planted3002("u-ahead-left", ahead, smallLoad)
+	left.Left, left.Stored, left.Expires, left.Keep = ahead, ahead, ahead.Add(LeftReservationTTL), ahead.Add(LeftReservationTTL)
+	put3002(t, store, left)
+
+	h, err := testManager(t, store, &bytes.Buffer{}).ReserveWindowBudgets("p", "", smallLoad)
+	require.NoError(t, err)
+	defer func() { _ = h.Release() }()
+	assert.NotContains(t, strings.Join(h.Notes(), "\n"), "dated past")
+	rs, err := testManager(t, store, &bytes.Buffer{}).GateReservations("p", false)
+	require.NoError(t, err)
+	require.Len(t, rs, 3)
+	for _, r := range rs {
+		assert.True(t, r.DatedBeyond.IsZero(), "%s is dated as its writer's clock dates it", r.UploadID)
+	}
 }

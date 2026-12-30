@@ -734,21 +734,28 @@ upload is refused until one of them ends.
   --adopt`. One with no expiry this cargoship can read is taken as
   expired, and the gate says so. One dated past what a gate writes
   (since v0.57.0,
-  [#3002](https://github.com/scttfrdmn/cargoship/issues/3002)), one its
-  run holds that expires more than 30 minutes past the store's time, or a
+  [#3002](https://github.com/scttfrdmn/cargoship/issues/3002)) is
+  damaged, or was written by hand or by a writer whose clock is ahead.
+  On an S3 store, whose clock every writer dates by, that is one its run
+  holds that expires more than 30 minutes past the store's time, or a
   left one's expiry, or any one's Keep, more than 7 days and 15 minutes
-  past it, is damaged, or was written by hand or by a writer whose clock
-  is ahead. It is counted as read, until its date, however far
-  ahead, erring high, and never dropped: the gate, its refusal and `budget
-  status` name it (`--json` marks it with `"dated_beyond"`, the latest a
-  gate dates one like it), with that date, the `budget reconcile --adopt` dry run
-  that lists what its run stored, and `cargoship budget release ID`, its
-  own ID, which removes it once that is resumed or recorded, or, if the
-  dry run lists nothing of it, at once. A resume of its upload replaces
-  it, and keeps it counted as long, so the resume's reservation is named
-  so in turn. A refusal that every upload meets until a reservation ends
-  points to `budget status --global`, which shows each, with until when
-  it is counted. A file that can't be read at all refuses
+  past it. A local or NFS store has no clock of its own, so each writer
+  dates by its own clock there, and the slack is a day instead of 15
+  minutes: a clock set to the wrong time zone, up to 14 hours off, isn't
+  taken for a damaged date. It is counted as read, until its date,
+  however far ahead, erring high, and never dropped: the gate, its
+  refusal and `budget status` name it (`--json` marks it with
+  `"dated_beyond"`, the latest a gate dates one like it), with that date.
+  For one its run still holds and renews, they say it is in flight on
+  its host, to check that run first, and not to release it while that
+  run is in flight. For one its run left or stopped renewing, they say to
+  release it (`cargoship budget release ID`, its own ID) only once what
+  its run stored is deleted or counted, which `budget status` says how to
+  check with delete's dry run, beside how its run ended. A resume of its
+  upload replaces it, and keeps it counted as long, so the resume's
+  reservation is named so in turn. A refusal that every upload meets
+  until a reservation ends points to `budget status --global`, which
+  shows each, with until when it is counted. A file that can't be read at all refuses
   the same way, naming the reservations, not the ledger. Copy it aside,
   since it names the uploads whose runs left reservations in it, and
   delete it once no budget-checked upload is running against the store;

@@ -853,6 +853,11 @@ func printGateReservations(held []cost.GateReservation) {
 		}
 		until := r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC") // round 15
 		release := cost.ReleaseCommand(cmp.Or(r.UploadID, r.ID))
+		if !r.DatedBeyond.IsZero() {
+			// #3002: counted as read. #3058 review: and then how its run
+			// ended, with its ways on, which this hid.
+			termsafe.Printf("    ⚠️  %s\n", cost.DatedBeyondText(r))
+		}
 		switch {
 		case r.Unreadable != "":
 			// #2880 review, round 7: by its own id. #2988 review, round 2:
@@ -890,10 +895,6 @@ func printGateReservations(held []cost.GateReservation) {
 				"removes %s; but if its run stored data, a record then counts none of that, so once it is released, "+
 				"resume its upload, or record what it stored (`%s`, a dry run, and then with --apply)\n", name, until,
 				termsafe.Line(r.Unreadable), made, host, left, release, what, cost.ReconcileDryRunCommand(r.Project, r.Location))
-		case !r.DatedBeyond.IsZero():
-			// #3002: counted as read, with the way on, before how its run
-			// ended, which its dates may not say.
-			termsafe.Printf("    ⚠️  %s\n", cost.DatedBeyondText(r))
 		case r.Stopped:
 			// #2880 review, round 15: kept for the data its run stored, its
 			// run having stopped renewing it.

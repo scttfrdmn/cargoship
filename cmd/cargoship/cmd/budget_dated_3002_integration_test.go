@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,17 +85,30 @@ func TestBudgetGate_NamesAReservationDatedPastWhatAGateWrites(t *testing.T) {
 
 			named := func(t *testing.T, text string) {
 				t.Helper()
-				assert.Contains(t, text, "upload upload-3002's reservation "+id+", made at ")
+				name := "upload upload-3002's reservation " + id + ", made at "
+				require.Contains(t, text, name)
+				text = text[strings.Index(text, name):] // its own line, not the others of it
+				if end := strings.Index(text, "\n"); end >= 0 {
+					text = text[:end]
+				}
 				assert.Contains(t, text, "is dated past what a gate writes: it is counted until 2099-01-01 00:00 UTC")
 				assert.Contains(t, text, "It is counted as read, erring high, until it is released")
-				// A gate of this base records no location (#3018 does).
-				assert.Contains(t, text, "`"+cost.ReconcileDryRunCommand("lab", "")+"`, a dry run")
-				assert.Contains(t, text, "`"+cost.ReleaseCommand(id)+"`")
+				// #3058 review: the check before its release is delete's dry
+				// run, which status gives by how its run ended, not a
+				// reconcile's, which lists no failed upload's chunks, and
+				// never a placeholder URL.
+				assert.Contains(t, text, "Release it only once what its run stored is deleted or counted: `cargoship budget "+
+					"status --global` says how to check that with delete's dry run")
+				assert.NotContains(t, text, "budget reconcile")
+				assert.NotContains(t, text, "s3://BUCKET/PREFIX")
 			}
 			t.Run("budget status", func(t *testing.T) {
 				stdout, stderr, err := runSplit(t, "budget", "status", "lab")
 				require.NoError(t, err, stderr)
 				named(t, stdout)
+				// #3058 review: and how its run ended, with its ways on.
+				assert.Contains(t, stdout, "with data no record counts; held until 2099-01-01 00:00 UTC. Resuming it records it")
+				assert.Contains(t, stdout, "--dry-run`", "delete's dry run, the check before a release")
 
 				stdout, stderr, err = runSplit(t, "budget", "status", "lab", "--json")
 				require.NoError(t, err, stderr)

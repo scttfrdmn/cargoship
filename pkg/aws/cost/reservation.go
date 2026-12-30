@@ -80,9 +80,18 @@ const (
 
 	// reservationDateSlack is how far past the latest date a gate writes a
 	// reservation's expiry, or its Keep, may be before the gate says it is
-	// dated past it (datedBeyond, #3002): the skew of the clocks of the
-	// writers that share a store.
+	// dated past it (datedBeyond, #3002), on a store with a clock of its
+	// own, an S3 store, whose Date every writer dates by: the skew of a
+	// writer's clock in the moment between its read and its write.
 	reservationDateSlack = ReservationTTL
+
+	// unclockedDateSlack is reservationDateSlack on a store with no clock of
+	// its own, a local or NFS file (#3058 review): each writer dates its
+	// reservations by its own clock there, which may be minutes or hours off
+	// another's. A day covers a clock set to the wrong time zone, up to 14
+	// hours off, so no running writer's reservation is named for its clock,
+	// while one damaged or written by hand, as 2099, still is.
+	unclockedDateSlack = 24 * time.Hour
 
 	// reservationFormat is the newest format of the reservations document,
 	// the highest this build reads; one above it is a newer cargoship's,
@@ -269,11 +278,20 @@ func ReleaseCommand(id string) string {
 
 // DatedBeyondText is what the budget gate, a refusal and `budget status`
 // say of r, a reservation dated past what a gate writes (DatedBeyond,
-// #3002): whose it is, until when it is counted, and the ways on, each by
-// its own id, which removes it whether its run holds it or left it
-// (Manager.ReleaseReservations). Its upload and host are another writer's,
-// from the shared store, so each is shown as one line of a terminal can
-// show it (termsafe.Line).
+// #3002): whose it is, and until when it is counted. #3058 review: and
+// what to check before it goes, by how its run ended, and never a release
+// without that check. One its run holds and renews is in flight on its
+// host: that run is to be checked first, and the reservation isn't to be
+// released while it runs, since what it stores would then be counted by
+// nothing, and its run's next renewal dates it again in any case. One its
+// run left, or stopped renewing, is to be released only once what its run
+// stored is deleted or counted, which delete's dry run tells: `budget
+// status` gives that by how its run ended, with the upload's location, or
+// where to find it, and a refusal with it. It said a reconcile --adopt dry
+// run, which lists no failed upload's chunks, at s3://BUCKET/PREFIX when r
+// named no location. Its upload and host are another writer's, from the
+// shared store, so each is shown as one line of a terminal can show it
+// (termsafe.Line).
 func DatedBeyondText(r GateReservation) string {
 	name, on := "reservation "+termsafe.Line(r.ID), ""
 	if r.UploadID != "" {
@@ -282,19 +300,17 @@ func DatedBeyondText(r GateReservation) string {
 	if r.Host != "" {
 		on = " on " + termsafe.Line(r.Host)
 	}
-	release := ReleaseCommand(r.ID)
-	ways := fmt.Sprintf("record what it lists with --apply, and then `%s`; if it lists nothing, `%s`", release, release)
-	if r.UploadID != "" {
-		ways = fmt.Sprintf("if it lists upload %s, resuming it (`cargoship resume %s` there) records it and replaces this "+
-			"reservation, or the same command with --apply records it, and then `%s`; if it doesn't list it, `%s`",
-			termsafe.Line(r.UploadID), termsafe.Line(shellarg.Quote(r.UploadID)), release, release)
-	}
-	return fmt.Sprintf("%s, made at %s by a run%s, is dated past what a gate writes: it is counted until %s, where a gate "+
+	text := fmt.Sprintf("%s, made at %s by a run%s, is dated past what a gate writes: it is counted until %s, where a gate "+
 		"dates one like it no later than %s, so it is damaged, or was written by hand or by a writer whose clock is ahead. "+
-		"It is counted as read, erring high, until it is released. First, `%s`, a dry run, lists what is stored there "+
-		"that no record counts: %s, which removes the reservation", name, r.Made.UTC().Format("2006-01-02 15:04 UTC"), on,
-		r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC"), r.DatedBeyond.UTC().Format("2006-01-02 15:04 UTC"),
-		ReconcileDryRunCommand(r.Project, r.Location), ways)
+		"It is counted as read, erring high", name, r.Made.UTC().Format("2006-01-02 15:04 UTC"), on,
+		r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC"), r.DatedBeyond.UTC().Format("2006-01-02 15:04 UTC"))
+	if r.Left.IsZero() && !r.Stopped {
+		return text + fmt.Sprintf(". Its run holds it and renews it: it is in flight%s, so check that run first. Its next "+
+			"renewal dates it again, by that machine's clock, and its end releases it or leaves it. Don't release it while "+
+			"that run is in flight: what it stores would then be counted by nothing", on)
+	}
+	return text + ", until it is released. Release it only once what its run stored is deleted or counted: " +
+		"`cargoship budget status --global` says how to check that with delete's dry run, by how its run ended, first"
 }
 
 // ReconcileCommand is the command that records an upload stored under
@@ -603,10 +619,16 @@ func (r budgetReservation) keptFor(now time.Time) budgetReservation {
 // each from the store's time, so one dated past that, by more than
 // reservationDateSlack, is damaged, or written by hand, or by a writer
 // whose clock is ahead. Such a one was counted until its date, however far
-// ahead, and the refusal it caused didn't name it.
-func (r budgetReservation) datedBeyond(now time.Time) time.Time {
-	kept := now.Add(LeftReservationTTL + reservationDateSlack)
-	held := now.Add(ReservationTTL + reservationDateSlack)
+// ahead, and the refusal it caused didn't name it. #3058 review: clocked
+// is whether the store has a clock of its own; one that hasn't gives a
+// day's slack (unclockedDateSlack), its writers' clocks being their own.
+func (r budgetReservation) datedBeyond(now time.Time, clocked bool) time.Time {
+	slack := reservationDateSlack
+	if !clocked {
+		slack = unclockedDateSlack
+	}
+	kept := now.Add(LeftReservationTTL + slack)
+	held := now.Add(ReservationTTL + slack)
 	switch {
 	case r.Keep.After(kept), !r.Left.IsZero() && r.Expires.After(kept):
 		return kept
@@ -659,7 +681,7 @@ var errSharedReservationID = errors.New("its id is another reservation's too")
 // expired. Every release writes format 1's expiry as RFC 3339, so one
 // without it is damaged, not a later release's, and nothing could tell
 // when it lapses: counted, it blocked every gate for good.
-func judgeReservations(rs []budgetReservation, now time.Time, cost bool) ([]budgetReservation, []string, error) {
+func judgeReservations(rs []budgetReservation, now time.Time, cost, clocked bool) ([]budgetReservation, []string, error) {
 	var live []budgetReservation
 	var notes []string
 	seen := map[string]bool{}
@@ -716,7 +738,7 @@ func judgeReservations(rs []budgetReservation, now time.Time, cost bool) ([]budg
 		seen[r.ID] = true
 		// #3002: counted as read, erring high, and named, so it can be
 		// released: dropped, it would count none of what its run stored.
-		if r.beyond = r.datedBeyond(now); !r.beyond.IsZero() {
+		if r.beyond = r.datedBeyond(now, clocked); !r.beyond.IsZero() {
 			notes = append(notes, DatedBeyondText(gateReservationOf(r)))
 		}
 		if r.high && cost {
@@ -1244,7 +1266,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 				}
 			}
 		}
-		live, notes, err := judgeReservations(others, now, m.WindowBudgetsApply(projectID))
+		live, notes, err := judgeReservations(others, now, m.WindowBudgetsApply(projectID), !r.now.IsZero())
 		if err != nil {
 			// #2988: a refusal on the ledger, or without the reservations
 			// counted, first, as for reservations that can't be read; so
@@ -2811,7 +2833,7 @@ func (m *Manager) GateReservations(projectID string, global bool) ([]GateReserva
 			continue
 		}
 		if jerr == nil && !shared {
-			res.beyond = res.datedBeyond(now) // #3002
+			res.beyond = res.datedBeyond(now, !r.now.IsZero()) // #3002
 		}
 		g := gateReservationOf(res)
 		switch {
