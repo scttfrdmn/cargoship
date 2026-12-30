@@ -84,9 +84,10 @@ or the console. That policy grants exactly: `s3:PutObject` and `s3:PutObjectTagg
 exact key, `nas/fleet/lab-nas-1/config.yaml` and `nas/fleet/lab-nas-1/config.yaml.sig`
 (under the fleet base), and on the writer's own manifests by exact name,
 `writers/lab-nas-1/uploads/*/manifest.json.gz` and the five other manifest names
-(denied on a direct upload's files), and on the fleet key `kms:GenerateDataKey` plus
-`kms:Decrypt` only through S3 (`kms:ViaService`), which AWS requires for an SSE-KMS
-multipart upload. Nothing else. [Ghost Ship](/enterprise/ghost-ship) lists the six names and the
+(denied on a direct upload's files), `s3:GetEncryptionConfiguration` on the bucket, which
+reads its default encryption and no object data, and on the fleet key
+`kms:GenerateDataKey` plus `kms:Decrypt` only through S3 (`kms:ViaService`), which AWS
+requires for an SSE-KMS multipart upload. Nothing else. [Ghost Ship](/enterprise/ghost-ship) lists the six names and the
 only data they still reach: a file of a direct upload made before v0.44.0 whose
 name is exactly one of them.
 

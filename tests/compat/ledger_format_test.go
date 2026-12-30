@@ -34,6 +34,9 @@ func wantFormat(e cost.AccrualEntry) int {
 	if e.Resumed != nil && (e.Origin == cost.AccrualReconciled || e.Origin == cost.AccrualByHand && e.Hand.Op == cost.HandAttribute) {
 		return 3
 	}
+	if e.Resumed != nil && e.Origin == cost.AccrualRebalanced { // #3083: a balance's from its first store
+		return 3
+	}
 	if e.Resumed != nil || e.Small != nil && pricingfallback.MinBillableObjectBytes(e.Class) == pricingfallback.SmallObjectBytes {
 		return 2
 	}

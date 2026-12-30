@@ -571,12 +571,21 @@ func endBudgetHoldBy(hold *cost.BudgetHold, deadline time.Time) {
 // the hold so too (BudgetHold.SentUnanswered, round 8): S3 may store it
 // after a listing, so a refused run's delete of what a listing found, or
 // its record of it, doesn't release the reservation.
+//
+// #3004: the state's removal is marked first, whatever the run stored and
+// its cleanup deleted: a resume that found no partial manifest falls back
+// to a fresh run under its upload's id (#1439), whose hold is storing from
+// the gate, for the earlier runs' data, so a cleanup that deleted all of
+// what that run stored still leaves the reservation. Marked after the
+// return on Cleaned, it said to resume an upload with no state, at a
+// location to fill in. The mark only sets the hold's fields: one that
+// isn't storing is still released as the command returns.
 func ranBudgetHold(warn io.Writer, hold *cost.BudgetHold, result *pipeline.Result, location string) {
+	if result != nil && result.ResumeStateRemoved {
+		hold.ResumeStateRemoved(location)
+	}
 	if result == nil || !result.StoredData && !result.SentUnanswered || result.Cleaned {
 		return
-	}
-	if result.ResumeStateRemoved {
-		hold.ResumeStateRemoved(location)
 	}
 	if err := hold.Stored(); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v\n", err)

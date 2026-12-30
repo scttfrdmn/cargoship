@@ -127,9 +127,8 @@ func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 				assert.Contains(t, gated.Error(), "`cargoship resume upload-11` there")
 				return
 			}
-			assert.Contains(t, warn.String(), "A check refused its version, so no resume may complete it. To delete what "+
-				"it stored: `cargoship delete s3://b/p/uploads/upload-11 --dry-run` lists what S3 holds of it; delete that "+
-				deleteRestFor("s3://b/p/uploads/upload-11", "upload-11"))
+			assert.Contains(t, warn.String(), "A check refused its version, so no resume may complete it. "+
+				ownDeleteWaysFor("s3://b/p", "upload-11")) // #3067
 			assert.NotContains(t, warn.String(), "cargoship resume")
 			data, err := os.ReadFile(filepath.Join(filepath.Dir(store), "budgets.reservations.json"))
 			require.NoError(t, err)

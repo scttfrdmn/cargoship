@@ -759,7 +759,8 @@ func (e *AccrualEntry) recordedAt() time.Time {
 
 // storedBefore makes e, the entry of a record made at its Start, store
 // what was stored before the record: from, when the recording run first
-// stored data (#3011), and u, for a resume's record of a whole upload, what
+// stored data (#3011), or, for a balance's entry, when the balance first
+// stored a new chunk (#3083), and u, for a resume's record of a whole upload, what
 // its interrupted runs stored from u.Since, when its first run started
 // (#2199). Its minimum storage duration and requests stay at the record
 // (recordedAt).
@@ -815,16 +816,16 @@ func (e *AccrualEntry) storedBefore(from time.Time, u *ResumedUsage) {
 }
 
 // validateResumed reports why e's Resumed can't be booked: on an entry that
-// isn't an upload's record, a continuation of one, or one a reconcile
-// opened (an adoption dated before its snapshot, #3011 review, round 2);
-// recorded at or before its Start; or of a negative size, or one above e's
-// own.
+// isn't an upload's record, a continuation of one, one a reconcile opened
+// (an adoption dated before its snapshot, #3011 review, round 2), or a
+// balance's (its new chunks from its first store, #3083); recorded at or
+// before its Start; or of a negative size, or one above e's own.
 func (e *AccrualEntry) validateResumed() error {
 	r := e.Resumed
 	switch {
 	case r == nil:
 		return nil
-	case e.Origin != AccrualFromRecord && e.Origin != AccrualByHand && e.Origin != AccrualReconciled:
+	case e.Origin != AccrualFromRecord && e.Origin != AccrualByHand && e.Origin != AccrualReconciled && e.Origin != AccrualRebalanced:
 		return fmt.Errorf("it records what a resume's interrupted runs stored, but a %s entry records no resume", e.Origin)
 	case !r.At.After(e.Start):
 		return fmt.Errorf("its resume's record at %s isn't after its start (%s)", r.At.UTC().Format(time.RFC3339Nano), e.Start.UTC().Format(time.RFC3339Nano))
@@ -1204,6 +1205,11 @@ func fraction(part, whole int64) float64 {
 func (e *AccrualEntry) format() int {
 	switch {
 	case e.Resumed != nil && e.openedByAListing():
+		return 3
+	case e.Resumed != nil && e.Origin == AccrualRebalanced:
+		// #3083: a balance's new chunks from its first store, before its
+		// record. A build of format 2 refuses Resumed on a balance's entry,
+		// so it would find the document corrupt.
 		return 3
 	case e.Resumed != nil:
 		return 2

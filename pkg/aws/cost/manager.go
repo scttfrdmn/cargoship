@@ -930,7 +930,7 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 
 		// A period MaxBudget of 0 has no cost cap (#1030/#988): report it as not
 		// over budget, matching enforcement, instead of a NaN/Inf ratio.
-		capped := budgetPeriod.MaxBudget > 0
+		capped := limitSet(budgetPeriod.MaxBudget)
 		var budgetUsed, remaining float64
 		willExceed := false
 		if capped {
@@ -970,8 +970,8 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 			"target_daily_rate":   targetDailyRate,
 
 			// Status flags
-			"over_budget":     budgetUsed > 1.0,
-			"alert_triggered": capped && alertsPast(budgetUsed, budgetPeriod.AlertThreshold), // #1609: 0 is no threshold alert
+			"over_budget":     capped && overLimit(currentSpend, budgetPeriod.MaxBudget),                     // #3066
+			"alert_triggered": alertsPast(currentSpend, budgetPeriod.MaxBudget, budgetPeriod.AlertThreshold), // #1609: 0 is no threshold alert
 
 			// Grant-specific information
 			"grant_name":      budgetPeriod.GrantName,
@@ -1021,8 +1021,8 @@ func (m *Manager) addPeriodVolume(status map[string]interface{}, p config.Budget
 	status["volume_remaining"] = p.MaxVolumeGB - volume
 	status["volume_used"] = used
 	status["volume_alert_threshold"] = p.VolumeAlertThreshold
-	status["over_volume"] = volume > p.MaxVolumeGB
-	status["volume_alert_triggered"] = alertsPast(used, p.VolumeAlertThreshold)
+	status["over_volume"] = overLimit(volume, p.MaxVolumeGB) // #3066
+	status["volume_alert_triggered"] = alertsPast(volume, p.MaxVolumeGB, p.VolumeAlertThreshold)
 	// The cost's burn rate and projection, of volume, as a project's volume
 	// is projected (projectBudgetStatusAt).
 	rate, rateErr := p.CalculateBurnRate(volume, now)
@@ -1040,10 +1040,10 @@ func (m *Manager) addPeriodVolume(status map[string]interface{}, p config.Budget
 func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interface{} {
 	var budgetUsed, remaining float64
 	alerting := false
-	if m.config.MaxMonthlyBudget > 0 {
+	if limitSet(m.config.MaxMonthlyBudget) {
 		budgetUsed = currentSpend / m.config.MaxMonthlyBudget
 		remaining = m.config.MaxMonthlyBudget - currentSpend
-		alerting = alertsPast(budgetUsed, m.config.AlertThreshold) // #1609: 0 is no threshold alert
+		alerting = alertsPast(currentSpend, m.config.MaxMonthlyBudget, m.config.AlertThreshold) // #1609: 0 is no threshold alert
 	}
 
 	return map[string]interface{}{
@@ -1054,7 +1054,7 @@ func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interfa
 		"budget_remaining":       remaining,
 		"alert_threshold":        m.config.AlertThreshold,
 		"currency":               m.config.Pricing.Currency,
-		"over_budget":            budgetUsed > 1.0,
+		"over_budget":            limitSet(m.config.MaxMonthlyBudget) && overLimit(currentSpend, m.config.MaxMonthlyBudget), // #3066
 		"alert_triggered":        alerting,
 	}
 }
@@ -1101,7 +1101,13 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 	currentSpend := m.GetCurrentMonthSpend()
 	projectedSpend := currentSpend + additionalCost
 
-	if projectedSpend > m.config.MaxMonthlyBudget {
+	// The #3078 review: what isn't a finite number, or a NaN budget, is
+	// refused, as overLimit judges it, with no overage, which it has none of.
+	if !finiteAmount(projectedSpend) || math.IsNaN(m.config.MaxMonthlyBudget) {
+		return errors.New(unjudgedText("monthly budget", "the operation's spend projected this month", "the budget",
+			projectedSpend, m.config.MaxMonthlyBudget, "USD"))
+	}
+	if overLimit(projectedSpend, m.config.MaxMonthlyBudget) { // #3066
 		over := projectedSpend - m.config.MaxMonthlyBudget
 		at := amountsAt(over, projectedSpend, m.config.MaxMonthlyBudget) // #3021
 		// usd puts the dollar sign on the amount: "less than $0.000001"

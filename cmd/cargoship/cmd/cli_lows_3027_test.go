@@ -87,8 +87,7 @@ func TestCost_BareRefusesItsFlags_3027(t *testing.T) {
 // default, 100, below 1 (#2896: --show gives the value the commands take).
 func TestConfigShow_ShowsTheBatchSizeUsed_3027(t *testing.T) {
 	for _, tc := range []struct{ set, want string }{
-		{"0", "batch_size: 100"},
-		{"-3", "batch_size: 100"},
+		{"0", "batch_size: 100"}, // a negative is refused (TestNegativeBatchSize_StopsEveryCommand_3027)
 		{"7", "batch_size: 7"},
 	} {
 		configHome(t, "magika:\n  batch_size: "+tc.set+"\n")
@@ -128,5 +127,33 @@ func TestConfig_AFileFlagIsConfigsAlone_3027(t *testing.T) {
 			require.Error(t, err, "%v:\n%s", args, out)
 			assert.Contains(t, err.Error(), "every command but config --edit refuses to run with it", "%v", args)
 		}
+	}
+}
+
+// TestNegativeBatchSize_StopsEveryCommand_3027 pins #3027, 3, as decided in
+// review: a negative magika.batch_size was taken for the default, 100, with
+// no word, by every command and by config --validate. It stops each of them
+// now, exit 2, naming the key; 0 still means the default.
+func TestNegativeBatchSize_StopsEveryCommand_3027(t *testing.T) {
+	for _, args := range [][]string{
+		{"config", "--validate"},
+		{"config", "--show"},
+		{"upload", "SRC", "s3://b/p", "--ignore-budget"},
+		{"list", "s3://b/p"},
+	} {
+		t.Run(args[0]+" "+args[1], func(t *testing.T) {
+			src := ignoredFlagsEnv(t)
+			configHome(t, "aws:\n  region: us-east-1\nmagika:\n  batch_size: -1\n")
+			args := slices.Clone(args)
+			for i := range args {
+				if args[i] == "SRC" {
+					args[i] = src
+				}
+			}
+			out, err := runRootAll(t, args...)
+			require.Error(t, err, "%v ran with batch_size: -1:\n%s", args, out)
+			assert.Equal(t, ExitUsage, ExitCode(err), "%v: %v", args, err)
+			assert.Contains(t, err.Error(), "magika.batch_size must be 0, for the default of 100, or more, not -1", "%v", args)
+		})
 	}
 }

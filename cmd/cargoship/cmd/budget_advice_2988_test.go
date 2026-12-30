@@ -60,8 +60,11 @@ func TestPrintGateReservations_ChecksBeforeEachDelete(t *testing.T) {
 		assert.Contains(t, out, "until 2027-01-04 10:00 UTC at the earliest. While the writer holds the cycle's resume state "+
 			"(`cargoship fleet status` counts those under HELD, and `cargoship resume list` on the writer names them), "+
 			"`cargoship resume up-1` there, with the agent stopped, finishes the cycle")
-		assert.Contains(t, out, "names the upload among the writer's `unfinished_uploads`: check that it is there, and then, with "+
-			"credentials that can delete, which the writer's can't, `cargoship delete s3://BUCKET/PREFIX/uploads/up-1 --dry-run`")
+		assert.Contains(t, out, "names the upload among the writer's `unfinished_uploads`: check that it is there. Its "+
+			"reservation records no location, so first find where the upload is stored: the destination its run was given, as "+
+			"that run's command or its log names it. Give its bucket and prefix in place of BUCKET and PREFIX in each command "+
+			"here. Then, with credentials that can delete, which the writer's can't, `cargoship delete "+
+			"s3://BUCKET/PREFIX/uploads/up-1 --dry-run`") // #3067: where to find its location first
 		assert.Contains(t, out, cost.CycleWaysText(r, true)+"\n")
 	})
 }
@@ -85,32 +88,29 @@ func TestPrintGateReservations_OneThatCantBeCountedSaysWhatItsReleaseCosts(t *te
 }
 
 func TestEndBudgetHold_GivesEachDeleteItsDryRunFirst(t *testing.T) {
-	steps := func(url string) string {
-		return "To delete what it stored: `cargoship delete " + url + " --dry-run` lists what S3 holds of it; delete that " +
-			deleteRestFor(url, "upload-9")
-	}
+	steps := func(location string) string { return ownDeleteWaysFor(location, "upload-9") } // #3067
 	for name, tc := range map[string]struct {
 		mark   func(h *cost.BudgetHold)
 		series bool
 		says   string
 	}{
 		"a refused run": {mark: func(h *cost.BudgetHold) { h.Refused("s3://b/p") },
-			says: "A check refused its version, so no resume may complete it. " + steps("s3://b/p/uploads/upload-9") +
+			says: "A check refused its version, so no resume may complete it. " + steps("s3://b/p") +
 				"; running the command that started the upload again stores a new version\n"},
 		"a run whose cleanup removed its resume state": {mark: func(h *cost.BudgetHold) { h.ResumeStateRemoved("s3://b/p") },
 			says: "Its failure's cleanup removed its resume state, so no resume can finish it. " +
-				steps("s3://b/p/uploads/upload-9") + ". Running the same command again stores it afresh\n"},
+				steps("s3://b/p") + ". Running the same command again stores it afresh\n"},
 		"a run with no source": {mark: func(h *cost.BudgetHold) { h.Unresumable("s3://b/p") },
-			says: "It can't be resumed, since its source is gone. " + steps("s3://b/p/uploads/upload-9") +
+			says: "It can't be resumed, since its source is gone. " + steps("s3://b/p") +
 				"; running the same command again stores it afresh\n"},
 		"a resumable run": {says: "Resuming the upload records it and replaces the reservation (`cargoship resume upload-9`). " +
-			steps("s3://BUCKET/PREFIX/uploads/upload-9") + "\n"},
+			resumableOwnDeleteWaysFor("", "upload-9") + "\n"},
 		"a failed cycle": {series: true, says: "so its later cycles of the watch path keep the reservation counted. While the " +
 			"writer holds the cycle's resume state (`cargoship fleet status` counts those under HELD, and `cargoship resume " +
 			"list` on the writer names them), `cargoship resume upload-9` there, with the agent stopped, finishes the cycle"},
 		"a refused cycle": {series: true, mark: func(h *cost.BudgetHold) { h.Refused("s3://b/w") },
 			says: "No resume can finish it, since a check refused its version, or its resume state is gone, and the writer's " +
-				"credentials can't delete, so use credentials that can. " + steps("s3://b/w/uploads/upload-9") + "\n"},
+				"credentials can't delete, so use credentials that can. " + steps("s3://b/w") + "\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, load := sharedCeiling(t)
@@ -128,6 +128,41 @@ func TestEndBudgetHold_GivesEachDeleteItsDryRunFirst(t *testing.T) {
 			endBudgetHold(&warn, hold)
 			assert.Contains(t, warn.String(), tc.says)
 			assert.NotContains(t, warn.String(), "your stopped run's", "the run's own warning names its own upload")
+		})
+	}
+}
+
+// TestPrintGateReservations_ADatedPastOneGivesOneSetOfSteps is the #3058
+// review's, round 5: `budget status` printed DatedBeyondText's record of a
+// left or stopped reservation dated past what a gate writes, whose upload
+// completed, its dry run first and the release by its own id, and then the
+// line of how its run ended, whose record differs (--apply with no dry
+// run, and the release by the upload's id). It prints one set of steps,
+// the dry run first; and one for a reservation whose run named no upload.
+func TestPrintGateReservations_ADatedPastOneGivesOneSetOfSteps(t *testing.T) {
+	far := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, mod := range map[string]func(*cost.GateReservation){
+		"left, completed": func(r *cost.GateReservation) { r.Completed = r.Made },
+		"stopped, completed": func(r *cost.GateReservation) {
+			r.Completed, r.Left, r.Stopped, r.Expires = r.Made, time.Time{}, true, r.Made.Add(time.Minute)
+		},
+		"left, unnamed": func(r *cost.GateReservation) { r.UploadID = "" },
+		"stopped, unnamed": func(r *cost.GateReservation) {
+			r.UploadID, r.Left, r.Stopped, r.Expires = "", time.Time{}, true, r.Made.Add(time.Minute)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := statusAdviceBase()
+			r.Expires, r.Keep, r.DatedBeyond = far, far, r.Made.Add(cost.LeftReservationTTL+cost.ReservationTTL)
+			mod(&r)
+			out := captureStdout(t, func() { printGateReservations([]cost.GateReservation{r}) })
+			if r.UploadID == "" {
+				assert.Equal(t, 1, strings.Count(out, cost.ReleaseCommand(r.ID)), "one release:\n%s", out)
+				return
+			}
+			assert.Equal(t, 2, strings.Count(out, "budget reconcile"), "one record, its dry run and its --apply:\n%s", out)
+			assert.Less(t, strings.Index(out, "--adopt` is a dry run of its record"), strings.Index(out, "--adopt --apply`"))
+			assert.NotContains(t, out, "`"+cost.ReleaseCommand(r.UploadID)+"`", "its own id's release, the one it gives")
 		})
 	}
 }
