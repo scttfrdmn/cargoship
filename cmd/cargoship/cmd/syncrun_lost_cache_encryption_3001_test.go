@@ -129,11 +129,21 @@ func upload3001(id, name string) string {
 var denied3001 = &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 
 // S3's answer to a GET of an object under a KMS key that is disabled, or
-// pending deletion: KMS's code, prefixed.
+// pending deletion: KMS's code, prefixed, with KMS's message. KMS words a key
+// state as the developer guide's "Key states of AWS KMS keys" table does:
+// "<key ARN> is disabled", "<key ARN> is pending deletion (or pending replica
+// deletion)", the latter under KMSInvalidStateException or, for a
+// cryptographic operation, DisabledException. The SDK passes the message
+// through (types.KMSInvalidStateException.Message).
 var (
-	disabled3001 = &smithy.GenericAPIError{Code: "KMS.DisabledException", Message: "The key is disabled."}
-	pending3001  = &smithy.GenericAPIError{Code: "KMS.KMSInvalidStateException", Message: "The key is pending deletion."}
+	disabled3001 = &smithy.GenericAPIError{Code: "KMS.DisabledException", Message: customer3001 + " is disabled."}
+	pending3001  = keyState3001(customer3001 + " is pending deletion.")
 )
+
+// keyState3001 is S3's KMS.KMSInvalidStateException with KMS's message msg.
+func keyState3001(msg string) error {
+	return &smithy.GenericAPIError{Code: "KMS.KMSInvalidStateException", Message: msg}
+}
 
 // since3001 is a time after v0.44.0, since when CargoShip has stored the
 // plaintext manifest of data under a KMS key under a KMS key too.
@@ -218,17 +228,51 @@ func TestJudgePrefix(t *testing.T) {
 			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": pending3001}}, unread: 1},
 		{name: "a manifest under a disabled key, for a customer managed key", key: customer3001,
 			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": disabled3001}}},
+		// Round 5, item 3: KMSInvalidStateException is also a custom key
+		// store that is disconnected, or a multi-Region replica still being
+		// created or updated, which may be readable minutes later. Only a
+		// key pending deletion is counted.
+		{name: "a manifest under a key pending deletion, as DisabledException", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": &smithy.GenericAPIError{
+				Code: "KMS.DisabledException", Message: customer3001 + " is pending deletion."}}}, unread: 1},
+		{name: "a manifest under a replica key pending deletion", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{
+				"u3": keyState3001(customer3001 + " is pending replica deletion.")}}, unread: 1},
+		{name: "a manifest under a key pending deletion, as the emulator words it", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": keyState3001(
+				`the KMS key "1234abcd-12ab-34cd-56ef-1234567890ab" is in state "PendingDeletion", which this ` +
+					"operation does not permit")}}, unread: 1},
+		{name: "a manifest under a key whose custom key store is disconnected", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": keyState3001(
+				customer3001 + " is unavailable: its custom key store cks-1234567890abcdef0 is disconnected.")}},
+			wantErr: "read the manifest of upload u3, s3://b/" + plain + ": api error KMS.KMSInvalidStateException"},
+		{name: "a manifest under a replica key being created", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": keyState3001(
+				`the KMS key "mrk-1234abcd12ab34cd56ef1234567890ab" is in state "Creating", which this operation ` +
+					"does not permit")}},
+			wantErr: "is in state \"Creating\""},
+		{name: "a manifest under a replica key being updated", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": keyState3001(
+				customer3001 + " is updating.")}}, wantErr: "is updating"},
+		{name: "a key not pending deletion", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": keyState3001(
+				customer3001 + " is not pending deletion.")}}, wantErr: "is not pending deletion"},
 		// Item 3: a manifest is judged only when it is stored as CargoShip
 		// stores it (manifest.CheckWrittenManifest).
 		{name: "the watch path's version, recording a KMS key, stored outside KMS", key: "alias/aws/s3",
 			f: &prefix3001{keys: []string{sealed, plain}, written: since3001,
 				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", src, "alias/aws/s3")}},
-			downgrade: true, wantErr: "upload u3's plaintext manifest s3://b/" + plain + " records its data stored with " +
-				"SSE-KMS under alias/aws/s3, but is stored with SSE-S3"},
+			downgrade: true, wantErr: "upload u3's plaintext manifest s3://b/" + plain + ", the newest version of the " +
+				"watch path that this writer can read, records its data stored with SSE-KMS under alias/aws/s3, but is " +
+				"stored with SSE-S3"},
+		// Round 5, item 2: another watch path's is passed over, not refused.
 		{name: "another watch path's version, recording a KMS key, stored outside KMS", key: "alias/aws/s3",
 			f: &prefix3001{keys: []string{sealed, plain}, written: since3001,
-				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", other, customer3001)}},
-			downgrade: true, wantErr: "records its data stored with SSE-KMS under " + customer3001},
+				manifests: map[string]*manifest.Manifest{"u3": version3001("u3", other, customer3001)}}, sealed: "u2"},
+		{name: "another watch path's version stored outside KMS, after the watch path's", key: "alias/aws/s3",
+			f: &prefix3001{keys: []string{plainOlder, plain}, written: since3001, sse: map[string]string{plainOlder: awsS3ARN3001},
+				manifests: map[string]*manifest.Manifest{"u1": version3001("u1", src, "alias/aws/s3"),
+					"u3": version3001("u3", other, customer3001)}}, own: "u1"},
 		{name: "a version recording an encrypted manifest, with none stored", key: "alias/aws/s3",
 			f: &prefix3001{keys: []string{plain}, written: since3001, manifests: map[string]*manifest.Manifest{
 				"u3": {UploadID: "u3", SourcePath: src, Encryption: &manifest.EncryptionMetadata{Enabled: true,
@@ -280,6 +324,7 @@ func TestJudgePrefix(t *testing.T) {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErr)
 				assert.Equal(t, tc.downgrade, errors.Is(err, manifest.ErrManifestDowngrade), "not trusted: %v", err)
+				assert.NotContains(t, err.Error(), "store its objects again", "round 5, item 1: no advice that trusts it")
 				return
 			}
 			require.NoError(t, err)
@@ -545,6 +590,21 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 		})
 	}
 
+	t.Run("a manifest under a key that may be readable again refuses, but for drop_encryption", func(t *testing.T) {
+		f := &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": keyState3001(
+			customer3001 + " is unavailable: its custom key store cks-1234567890abcdef0 is disconnected.")}}
+		_, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, params("alias/aws/s3", false), newDataset)
+		require.Error(t, err, "the next cycle may read it")
+		for _, s := range []string{"is disconnected", "The next cycle checks again",
+			"set drop_encryption: true on this watch path and re-sign the config (--drop-encryption in flag mode)"} {
+			assert.Contains(t, err.Error(), s)
+		}
+		p := params("alias/aws/s3", false)
+		p.dropEncryption = true
+		_, err = refuseNewDatasetDowngradeOn(ctx, f, f.read, p, newDataset)
+		require.NoError(t, err)
+	})
+
 	t.Run("a manifest under a key KMS refuses is counted", func(t *testing.T) {
 		for _, refused := range []error{disabled3001, pending3001} {
 			f := &prefix3001{keys: []string{plain}, readErr: map[string]error{"u3": refused}}
@@ -564,20 +624,50 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 		assert.True(t, errors.Is(err, manifest.ErrManifestDowngrade), "not trusted: %v", err)
 		assert.False(t, errors.Is(err, ErrUsage), "not a config problem: %v", err)
 		for _, s := range []string{"refusing to start a new dataset of the watch path under s3://b/writers/w1",
-			"its manifest cache has no entry for this watch path", "and it doesn't trust what one there records",
-			"upload u3's plaintext manifest s3://b/" + plain + " records its data stored with SSE-KMS under alias/aws/s3",
-			"aws s3api list-object-versions", "publish the current one",
-			"set drop_encryption: true on this watch path and re-sign the config (--drop-encryption in flag mode)"} {
+			"its manifest cache has no entry for this watch path", "and it doesn't trust that manifest (#3001)",
+			"upload u3's plaintext manifest s3://b/" + plain + ", the newest version of the watch path that this writer " +
+				"can read, records its data stored with SSE-KMS under alias/aws/s3",
+			"Before you trust a plaintext manifest that isn't stored the way CargoShip stores one, find out who stored " +
+				"it and how: in a bucket that keeps object versions, aws s3api list-object-versions",
+			// Round 5, item 1: what to do with it either way, and never to
+			// store it again, which would make a plant pass the check.
+			"If it isn't genuine, remove it (`aws s3 rm s3://b/" + plain + "`), and the next cycle judges the prefix again",
+			"If it is genuine, set drop_encryption: true on this watch path and re-sign the config (--drop-encryption " +
+				"in flag mode)",
+			"Don't store it again under a KMS key to get past this", "publish the current one"} {
 			assert.Contains(t, err.Error(), s)
+		}
+		for _, s := range []string{"store its objects again", "--sse-kms-key-id", "KEY)"} {
+			assert.NotContains(t, err.Error(), s, "round 5, item 1: no advice that trusts it")
 		}
 		p := params("alias/aws/s3", false)
 		p.dropEncryption = true
 		w, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, p, newDataset)
 		require.NoError(t, err, "the way past it that the refusal names")
 		assert.Contains(t, w, "drop_encryption is set on this watch path, so this cycle started a new dataset without "+
-			"judging the versions stored under its prefix, s3://b/writers/w1, and it doesn't trust what one there records")
+			"judging the versions stored under its prefix, s3://b/writers/w1, and it doesn't trust the watch path's "+
+			"newest version there")
 		assert.Contains(t, w, "upload u3's plaintext manifest")
 		assert.Contains(t, w, "aws s3api list-object-versions", "how to tell it is genuine")
+		assert.NotContains(t, w, "store its objects again")
+	})
+
+	// Round 5, item 2: another watch path's manifest it doesn't trust is
+	// passed over, and named in the heartbeat.
+	t.Run("another watch path's manifest it doesn't trust is in the heartbeat", func(t *testing.T) {
+		older := upload3001("u1", manifest.ManifestFileNameGZ)
+		f := &prefix3001{keys: []string{older, plain}, written: since3001, sse: map[string]string{older: awsS3ARN3001},
+			manifests: map[string]*manifest.Manifest{"u1": version3001("u1", src, "alias/aws/s3"),
+				"u3": version3001("u3", src+"-other", customer3001)}}
+		w, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, params("alias/aws/s3", false), newDataset)
+		require.NoError(t, err, "the watch path's newest version is under the config's key")
+		for _, s := range []string{"the plaintext manifest of 1 upload stored there, which names another watch path, " +
+			"isn't stored the way CargoShip stores one, so this writer doesn't trust what it records: upload u3, s3://b/" +
+			plain, "after upload u1, the newest version of the watch path it could read",
+			"Before you trust a plaintext manifest that isn't stored the way CargoShip stores one"} {
+			assert.Contains(t, w, s)
+		}
+		assert.NotContains(t, w, "store its objects again")
 	})
 
 	t.Run("nothing stronger is stored", func(t *testing.T) {

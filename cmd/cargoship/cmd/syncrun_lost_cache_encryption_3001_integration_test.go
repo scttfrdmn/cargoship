@@ -555,20 +555,8 @@ func TestRunOneSync_ALostCacheDoesNotJudgeByAManifestItDoesntTrust(t *testing.T)
 	p.enc = syncEncryption{kmsKeyID: e.newKey(t), encryptManifest: true, kmsClient: noDirectDecrypt(e.kms)}
 	_, err := runOneSync(ctx, p)
 	require.NoError(t, err)
-	root, err := manifest.DirectoryRoot(src)
-	require.NoError(t, err)
 	time.Sleep(1100 * time.Millisecond) // S3 times its objects to the second
-	id, err := manifest.NewUploadID(time.Now())
-	require.NoError(t, err)
-	planted := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, SourcePath: root.Resolved,
-		Bucket: e.bucket, Prefix: p.prefix, CreatedAt: time.Now().UTC(),
-		Encryption: &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: "alias/aws/s3"}}
-	body, err := planted.ToJSONCompressed()
-	require.NoError(t, err)
-	at := manifest.UploadKey(p.prefix, id, manifest.ManifestFileNameGZ)
-	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(at),
-		Body: strings.NewReader(string(body))}) // with its encryption left out
-	require.NoError(t, err)
+	id, at := plantOutsideKMS(t, e, p.prefix, src, "alias/aws/s3")
 	touchFile(t, src, "a.txt", "cargoship-test 3001 r5 a, v2\n", time.Now().Add(-time.Hour))
 	before := e.keys(t, p.prefix)
 
@@ -582,10 +570,63 @@ func TestRunOneSync_ALostCacheDoesNotJudgeByAManifestItDoesntTrust(t *testing.T)
 	assert.True(t, errors.Is(err, manifest.ErrManifestDowngrade), "not trusted: %v", err)
 	assert.Contains(t, err.Error(), "upload "+id+"'s plaintext manifest s3://"+e.bucket+"/"+at)
 	assert.Contains(t, err.Error(), "drop_encryption: true", "it names the way past")
+	assert.Contains(t, err.Error(), "remove it (`aws s3 rm s3://"+e.bucket+"/"+at+"`)", "round 5, item 1")
+	assert.NotContains(t, err.Error(), "store its objects again", "round 5, item 1: that makes the plant pass")
 	assert.Empty(t, stored, "nothing is written")
 
 	run.dropEncryption = true
 	res, err := runOneSync(ctx, run)
 	require.NoError(t, err, "drop_encryption says it is meant")
-	assert.Contains(t, res.ParentWarning, "it doesn't trust what one there records")
+	assert.Contains(t, res.ParentWarning, "it doesn't trust the watch path's newest version there")
+}
+
+// plantOutsideKMS stores, as someone who may write to the bucket can, a
+// plaintext manifest of a new upload under prefix, of watch path src,
+// recording its data under KMS key key, with its encryption left out. It
+// returns the upload and the manifest's key.
+func plantOutsideKMS(t *testing.T, e *uploadEmulator, prefix, src, key string) (id, at string) {
+	t.Helper()
+	root, err := manifest.DirectoryRoot(src)
+	require.NoError(t, err)
+	id, err = manifest.NewUploadID(time.Now())
+	require.NoError(t, err)
+	planted := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, SourcePath: root.Resolved,
+		Bucket: e.bucket, Prefix: prefix, CreatedAt: time.Now().UTC(),
+		Encryption: &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: key}}
+	body, err := planted.ToJSONCompressed()
+	require.NoError(t, err)
+	at = manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
+	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(at),
+		Body: strings.NewReader(string(body))})
+	require.NoError(t, err)
+	return id, at
+}
+
+// TestRunOneSync_ALostCacheIsNotRefusedForAnotherWatchPathsManifest pins the
+// #3001 review, round 5, item 2. Every manifest read was checked before its
+// watch path was, so one of watch path B stored outside KMS while it records
+// a KMS key, as a copy, an old binary or a plant stores one, refused A's
+// lost-cache cycles too, though A's config matches what A stores. Only the
+// watch path's own is judged; B's is passed over, and named in the heartbeat.
+func TestRunOneSync_ALostCacheIsNotRefusedForAnotherWatchPathsManifest(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	role := fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1"))
+	a := fleetCycleParams(t, e, writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r6 a\n"}), role)
+	weak := syncEncryption{kmsKeyID: "alias/aws/s3", kmsClient: noDirectDecrypt(e.kms)}
+	_, dropped := sealedThenDropped(t, e, lostCache(t, a), e.newKey(t), weak)
+	time.Sleep(1100 * time.Millisecond)
+	id, at := plantOutsideKMS(t, e, a.prefix, t.TempDir(), e.newKey(t))
+	touchFile(t, a.sourcePath, "a.txt", "cargoship-test 3001 r6 a, v2\n", time.Now().Add(-time.Hour))
+
+	run := lostCache(t, a)
+	run.enc = weak
+	res, err := runOneSync(ctx, run)
+	require.NoError(t, err, "upload %s, the watch path's newest version, is under the config's key; upload %s is "+
+		"another watch path's", dropped, id)
+	t.Log(res.ParentWarning)
+	assert.Contains(t, res.ParentWarning, "the plaintext manifest of 1 upload stored there, which names another watch "+
+		"path, isn't stored the way CargoShip stores one, so this writer doesn't trust what it records: upload "+id+
+		", s3://"+e.bucket+"/"+at)
+	assert.Contains(t, res.ParentWarning, "so this cycle starts a new dataset", "#1939's warning stays")
 }

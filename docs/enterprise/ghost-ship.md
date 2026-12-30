@@ -1491,11 +1491,16 @@ s3_config:
     count, and names each layout of the prefix S3 refused it the listing of. A writer
     whose role may list none of its prefix can't see how its versions are stored, and
     isn't refused.
-  - A plaintext manifest is judged by what it records only when it is stored as CargoShip
-    stores one, as a restore judges it. One that records a KMS key but is stored outside
-    KMS, or records an encrypted manifest when none is stored, refuses the cycle, whichever
-    watch path it names. So does a check that fails, such as a HEAD that times out. The
-    next cycle checks again, and `drop_encryption: true` is the way past either.
+  - The watch path's newest version is judged by what its manifest records only when that
+    manifest is stored as CargoShip stores one, as a restore judges it. One that records a
+    KMS key but is stored outside KMS, or records an encrypted manifest when none is
+    stored, refuses the cycle. The refusal says how to tell whether the manifest is
+    genuine. If it isn't, remove that object, and the next cycle judges the prefix again.
+    If it is, `drop_encryption: true` is the way past. Don't store it again under a KMS key:
+    a manifest stored that way passes the check, whoever wrote it. Another watch path's
+    manifest stored that way doesn't refuse the cycle, and the heartbeat warning names it.
+  - A check that fails, such as a HEAD that times out, refuses the cycle. The next cycle
+    checks again, and `drop_encryption: true` is the way past.
 
   Nothing authenticates a plaintext manifest, though. One stored under `alias/aws/s3` that
   records that key, or one that records no key, is what a `drop_encryption` version looks

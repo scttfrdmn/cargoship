@@ -140,6 +140,11 @@ type prefixJudgment struct {
 	// that S3 or KMS refused the writer, so it can't tell which watch path's
 	// they are, or how they are stored.
 	unread int
+	// untrusted are the plaintext manifests of another watch path, by what
+	// they record, stored after own, or with none, any, that aren't stored
+	// the way CargoShip stores one (manifest.CheckWrittenManifest), so what
+	// they record isn't trusted (#3001 review, round 5, item 2).
+	untrusted []prefixUpload
 	// unlisted are the layouts S3 refused the listing of, when it listed
 	// another.
 	unlisted []string
@@ -159,21 +164,23 @@ func (j prefixJudgment) location(u prefixUpload) string {
 //   - a plaintext manifest is read: one of the watch path is own, which a
 //     weaker setting than an encrypted manifest's, aws/s3 or none, always
 //     stores; one of another watch path is passed over; one S3 or KMS
-//     refuses the writer, or that is under a KMS key whose state refuses its
-//     use (isKeyStateRefusal), is counted in unread, for a config with no
+//     refuses the writer, or that is under a KMS key that won't be usable
+//     again (isKeyStateRefusal), is counted in unread, for a config with no
 //     customer managed key, which a manifest under such a key could be
 //     stronger than.
 //
 // #3001 review, round 4, item 3: nothing authenticates a plaintext manifest,
-// so one is judged by what it records only when it is stored as CargoShip
-// stores one, as the version a cycle builds on is (checkCachedParent,
-// manifest.CheckWrittenManifest): a manifest that records an encrypted one,
-// when none is stored, or that records a KMS key and is stored outside KMS,
-// is refused with manifest.ErrManifestDowngrade, whichever watch path it
-// names. One stored as CargoShip stores one can't be told from one it
-// stored: under the AWS managed key, which anyone who may write to the
-// bucket may use, recording that key or none, as a drop_encryption version
-// is stored.
+// so the watch path's own is judged by what it records only when it is
+// stored as CargoShip stores one, as the version a cycle builds on is
+// (checkCachedParent, manifest.CheckWrittenManifest). One that records an
+// encrypted manifest, when none is stored, or that records a KMS key and is
+// stored outside KMS, is refused with an untrustedOwnError. Round 5, item 2:
+// another watch path's that isn't is passed over, as any other watch path's
+// is, and counted in untrusted: what it records is no version of this one,
+// and a copy, an old binary or a plant can store one. A manifest stored as
+// CargoShip stores one can't be told from a genuine one: under the AWS
+// managed key, which anyone who may write to the bucket may use, recording
+// that key or none, as a drop_encryption version is stored.
 //
 // A layout S3 refuses the listing of is counted in unlisted, and the others
 // are judged. When it refuses every one, the writer can see nothing of how
@@ -216,30 +223,88 @@ func judgePrefix(ctx context.Context, c prefixObjects, read plaintextReader, p s
 		if at != "" {
 			u.key = at // the object read, which a HEAD judges
 		}
-		if err := manifest.CheckWrittenManifest(ctx, c, p.bucket, m, []string{u.key}); err != nil {
-			return j, err
-		}
-		if manifest.LatestForRoot([]*manifest.Manifest{m}, root).Latest != nil {
+		own := manifest.LatestForRoot([]*manifest.Manifest{m}, root).Latest != nil
+		cerr := manifest.CheckWrittenManifest(ctx, c, p.bucket, m, []string{u.key})
+		switch {
+		case own && errors.Is(cerr, manifest.ErrManifestDowngrade):
+			return j, &untrustedOwnError{uploadID: u.id, key: u.key, err: cerr}
+		case own && cerr != nil:
+			return j, cerr
+		case own:
 			j.own, j.ownAt = m, u
 			return j, nil
+		case errors.Is(cerr, manifest.ErrManifestDowngrade):
+			j.untrusted = append(j.untrusted, u)
 		}
 	}
 	return j, nil
 }
 
+// untrustedOwnError is judgePrefix's refusal of the watch path's newest
+// version, whose manifest isn't stored the way CargoShip stores one
+// (manifest.CheckWrittenManifest). It says what the manifest records and how
+// it is stored in its own words (#3001 review, round 5, item 1): the
+// check's UnauthenticatedManifestError says, for a copy, to store its
+// objects again under the key the manifest records, and so stored, a
+// planted manifest passes the check and clears the next cycle.
+type untrustedOwnError struct {
+	uploadID string
+	key      string // its manifest object
+	err      error  // the check's refusal, manifest.ErrManifestDowngrade
+}
+
+func (e *untrustedOwnError) Error() string {
+	var u *manifest.UnauthenticatedManifestError
+	if !errors.As(e.err, &u) {
+		return e.err.Error() // a manifest that records an encrypted one, which isn't stored
+	}
+	return fmt.Sprintf("upload %s's plaintext manifest %s, the newest version of the watch path that this writer can "+
+		"read, records its data stored %s, but is stored %s. CargoShip has stored such a manifest under its data key "+
+		"since v0.44.0, and nothing authenticates a plaintext manifest, so this one may have been planted, or have "+
+		"replaced an encrypted manifest, by someone who can't use the key: it is not trusted", e.uploadID, u.Location,
+		u.Data, u.Manifest)
+}
+
+func (e *untrustedOwnError) Unwrap() error { return e.err }
+
 // isKeyStateRefusal reports whether err is S3's refusal of a GET of an
-// object under a KMS key whose state refuses its use: disabled, pending
-// deletion or import, or deleted. S3 gives KMS's code, with "KMS." before
-// it. Only a customer managed key is in such a state: AWS keeps its managed
-// keys enabled (#3001 review, round 4, item 2).
+// object under a KMS key that won't be usable again without its owner: one
+// that is disabled, deleted, or pending deletion. S3 gives KMS's code, with
+// "KMS." before it. Only a customer managed key is in such a state: AWS
+// keeps its managed keys enabled (#3001 review, round 4, item 2).
+//
+// Round 5, item 3: KMSInvalidStateException is also a key in a custom key
+// store that is disconnected, or a multi-Region replica still being created
+// or updated, which a later request may read. So it counts only when its
+// message says the key is pending deletion (isPendingDeletion); any other is
+// a failure, for the next cycle to check again.
 func isKeyStateRefusal(err error) bool {
 	var apiErr smithy.APIError
 	if !errors.As(err, &apiErr) {
 		return false
 	}
 	switch strings.TrimPrefix(apiErr.ErrorCode(), "KMS.") {
-	case "DisabledException", "KMSInvalidStateException", "NotFoundException":
+	case "DisabledException", "NotFoundException":
 		return true
+	case "KMSInvalidStateException":
+		return isPendingDeletion(apiErr.ErrorMessage())
+	}
+	return false
+}
+
+// isPendingDeletion reports whether msg, KMS's message of a refusal, says
+// the key is pending deletion. KMS words it as the developer guide's "Key
+// states of AWS KMS keys" table does, "<key ARN> is pending deletion (or
+// pending replica deletion)"; the emulator names the state: is in state
+// "PendingDeletion". The SDK passes the message through
+// (types.KMSInvalidStateException).
+func isPendingDeletion(msg string) bool {
+	m := strings.ToLower(msg)
+	for _, s := range []string{"is pending deletion", "is pending replica deletion", `"pendingdeletion"`,
+		`"pendingreplicadeletion"`} {
+		if strings.Contains(m, s) {
+			return true
+		}
 	}
 	return false
 }
@@ -293,20 +358,26 @@ func refuseNewDatasetDowngradeOn(ctx context.Context, c prefixObjects, read plai
 		return "", nil // a key of its own, which seals: another one is a rotation
 	}
 	j, err := judgePrefix(ctx, c, read, p, key)
-	untrusted := errors.Is(err, manifest.ErrManifestDowngrade)
+	var untrusted *untrustedOwnError
 	switch {
-	case untrusted && p.dropEncryption:
+	case errors.As(err, &untrusted) && p.dropEncryption:
 		return fmt.Sprintf("drop_encryption is set on this watch path, so this cycle started a new dataset without "+
-			"judging the versions stored under its prefix, s3://%s/%s, and it doesn't trust what one there records "+
-			"(#3001): %v. %s", p.bucket, p.prefix, err, untrustedWay), nil
+			"judging the versions stored under its prefix, s3://%s/%s, and it doesn't trust the watch path's newest "+
+			"version there (#3001): %v. %s", p.bucket, p.prefix, err, untrustedWay), nil
 	case err != nil && p.dropEncryption:
 		return "", nil
-	case untrusted:
+	case untrusted != nil:
+		// Round 5, item 1: what to do either way, and never to store it
+		// again, which would make a planted one pass the check.
 		return "", fmt.Errorf("refusing to start a new dataset of the watch path under s3://%s/%s: this writer can't "+
-			"read every manifest there, and %s, so it judges the versions stored under its prefix by the encryption "+
-			"their manifests record before it stores one with weaker encryption than theirs, and it doesn't trust what "+
-			"one there records (#3001): %w. %s %s %s", p.bucket, p.prefix, prev.newDataset, err, untrustedWay,
-			lostBaseline, dropUnchecked)
+			"read every manifest there, and %s, so it judges the watch path's newest version stored there by the "+
+			"encryption its manifest records before it stores one with weaker encryption, and it doesn't trust that "+
+			"manifest (#3001): %w. %s. If it isn't genuine, remove it (`aws s3 rm %s`), and the next cycle judges the "+
+			"prefix again. If it is genuine, set drop_encryption: true on this watch path and re-sign the config "+
+			"(--drop-encryption in flag mode): the cycle stores its version under the config's encryption, and the "+
+			"versions stored under the prefix stay as they are. Don't store it again under a KMS key to get past this: "+
+			"a manifest stored that way passes this check, whoever wrote it. %s", p.bucket, p.prefix, prev.newDataset,
+			err, untrustedWay, shellArg("s3://"+p.bucket+"/"+untrusted.key), lostBaseline)
 	case err != nil:
 		return "", fmt.Errorf("refusing to start a new dataset of the watch path under s3://%s/%s: this writer can't "+
 			"read every manifest there, and %s, so it checks how the versions stored under its prefix are encrypted "+
@@ -345,14 +416,14 @@ const dropUnchecked = "To start the new dataset without this check, set drop_enc
 	"re-sign the config (--drop-encryption in flag mode): the cycle stores its version under the config's " +
 	"encryption, even beside a version stored with stronger, and the versions stored under the prefix stay as they are"
 
-// untrustedWay is what a refusal of a cycle over a manifest it doesn't trust
-// says to do before trusting it or storing anything again (#3001 review,
-// round 4, item 3).
-const untrustedWay = "Before you trust that manifest, or store its objects again, find out who stored it and how: " +
-	"in a bucket that keeps object versions, aws s3api list-object-versions on its upload's prefix shows whether it " +
-	"replaced or was stored beside another object, such as an encrypted manifest, and CloudTrail data events, where " +
-	"they are on, show who stored it. A manifest you don't know to be genuine may have been planted by someone who " +
-	"may write to the bucket."
+// untrustedWay is how a cycle that found a manifest it doesn't trust says to
+// tell whether it is genuine (#3001 review, round 4, item 3). It never says
+// to store one again (round 5, item 1).
+const untrustedWay = "Before you trust a plaintext manifest that isn't stored the way CargoShip stores one, find out " +
+	"who stored it and how: in a bucket that keeps object versions, aws s3api list-object-versions on its upload's " +
+	"prefix shows whether it replaced or was stored beside another object, such as an encrypted manifest, and " +
+	"CloudTrail data events, where they are on, show who stored it. One you don't know to be genuine may have been " +
+	"planted by someone who may write to the bucket"
 
 // sealedDowngradeError is refuseNewDatasetDowngrade's refusal of a cycle
 // whose config, with key its KMS key, weakens the encryption of j.sealed, an
@@ -467,6 +538,20 @@ func uncheckedWarning(j prefixJudgment) string {
 		}
 		couldnt = append(couldnt, s)
 	}
+	if n := len(j.untrusted); n > 0 {
+		at := make([]string, 0, n)
+		for _, u := range j.untrusted {
+			at = append(at, "upload "+u.id+", "+j.location(u))
+		}
+		s := fmt.Sprintf("the plaintext %s of %d %s stored there, which %s another watch path, %s stored the way "+
+			"CargoShip stores one, so this writer doesn't trust what %s: %s", plural(n, "manifest", "manifests"), n,
+			plural(n, "upload", "uploads"), plural(n, "names", "name"), plural(n, "isn't", "aren't"),
+			plural(n, "it records", "they record"), strings.Join(at, ", and "))
+		if j.own != nil && j.unread == 0 {
+			s += ", after upload " + j.own.UploadID + ", the newest version of the watch path it could read"
+		}
+		couldnt = append(couldnt, s)
+	}
 	if len(j.unlisted) > 0 {
 		at := make([]string, 0, len(j.unlisted))
 		for _, lp := range j.unlisted {
@@ -477,10 +562,14 @@ func uncheckedWarning(j prefixJudgment) string {
 	if len(couldnt) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("this cycle starts a new dataset of the watch path, and it couldn't check every version stored "+
+	w := fmt.Sprintf("this cycle starts a new dataset of the watch path, and it couldn't check every version stored "+
 		"under its prefix, s3://%s/%s, for stronger encryption than its config names: %s. It refuses only for what it "+
 		"can show, so it went ahead (#3001, #3062). A version there under a customer managed key, or with an encrypted "+
 		"manifest, when this cycle's version has neither, is one this cycle stored weaker encryption beside: aws s3api "+
 		"head-object, as a principal that may, shows the key its manifest is under", j.bucket, j.prefix,
 		strings.Join(couldnt, ", and "))
+	if len(j.untrusted) > 0 {
+		w += ". " + untrustedWay
+	}
+	return w
 }
