@@ -596,8 +596,12 @@ upload is refused until one of them ends.
     earlier runs stored, with its location (since v0.57.0,
     [#3004](https://github.com/scttfrdmn/cargoship/issues/3004)). And
     `cargoship resume clean`, which removes an unfinished upload's state
-    after 24 hours by default, marks the reservation a run on the same
-    machine left for it so too.
+    after 24 hours by default, first marks the reservation a run on the
+    same machine left for it so too, with the state's location. It marks
+    only one the run left, not one whose run stopped renewing it, and only
+    one that names the machine's hostname, so containers that share a
+    hostname are taken as one machine. A clean that can't reach the budget
+    store removes no state, and fails.
   - **A `migrate` without `--keep-temp`** removes the extracted files it
     uploads from, so its upload can't be resumed: delete what it stored
     (`cargoship delete s3://bucket/prefix/uploads/ID`, after its dry run),

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -409,10 +410,15 @@ a refused resume says to. It removes a state file that can't be read too,
 which the other forms skip, and warns that it couldn't be read.
 
 A run that stopped after it stored data leaves a budget reservation, which
-says to resume its upload. Removing an unfinished upload's state marks the
-reservation a run on this machine left for it as one no resume can finish,
-and says so: the refusals and budget status then say to check what it
-stored, delete it, and release the reservation.
+says to resume its upload. Removing an unfinished upload's state first marks
+the reservation a run on this machine left for it as one no resume can
+finish, with where the state says the upload is stored, and says so: the
+refusals and budget status then say to check what it stored, delete it, and
+release the reservation. Only a reservation the run left is marked, not one
+whose run stopped renewing it and may still be storing, and only one that
+names this machine's hostname, so machines that share a hostname, as
+containers can, are taken as one. If the budget store can't be reached to
+mark it, no state is removed, and the command fails.
 
 Examples:
   # Clean states older than 24 hours (default)
@@ -440,9 +446,8 @@ Each file is typically 10-50 KB.
 				return fmt.Errorf("%w: --completed and --older-than each choose which states to remove; give one", ErrUsage)
 			}
 			if len(args) == 1 {
-				removed, err := cleanUploadState(cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], cleanCompleted || olderThan != "")
-				markCleanedStates(cmd.Context(), cmd.ErrOrStderr(), removed) // #3004
-				return err
+				return cleanUploadState(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0],
+					cleanCompleted || olderThan != "")
 			}
 			if olderThan != "" {
 				maxAge, err = parseAge(olderThan)
@@ -470,10 +475,14 @@ Each file is typically 10-50 KB.
 				kind = "completed"
 				count, err = cleanCompletedStates(cmd.ErrOrStderr())
 			} else {
-				unfinished := unfinishedOlderThan(maxAge)
+				// #3004: the reservations of the unfinished states it removes,
+				// which no resume can finish then. #3046 review: marked first,
+				// and none is removed unless they are, so none says to resume
+				// an upload whose state is gone.
+				if err := markRemovedStates(cmd.Context(), cmd.ErrOrStderr(), unfinishedOlderThan(maxAge)); err != nil {
+					return fmt.Errorf("kept every resume state, removing none: %w", err)
+				}
 				count, err = resume.CleanupOldStates(maxAge, cmd.ErrOrStderr())
-				// #3004: those it removed, which no resume can finish now.
-				markCleanedStates(cmd.Context(), cmd.ErrOrStderr(), slices.DeleteFunc(unfinished, resume.StateExists))
 			}
 			switch {
 			case errors.Is(err, resume.ErrNotRemoved):
@@ -507,91 +516,118 @@ Each file is typically 10-50 KB.
 // from then on. The ID is checked first, so only the state directory's file
 // for it is removed.
 //
-// #3004: it returns the upload's id once it removed a state of it that no
-// resume completed (or that can't be read), for markCleanedStates; nil
-// otherwise.
-func cleanUploadState(w, warn io.Writer, id string, filtered bool) ([]string, error) {
+// #3004: a state of an upload no resume completed, or one that can't be
+// read, marks the budget gate's reservation its run left
+// (markRemovedStates). #3046 review: first, and the state is removed only
+// once the mark is made: a mark that fails keeps the state, which its
+// reservation still says to resume, and is the error.
+func cleanUploadState(ctx context.Context, w, warn io.Writer, id string, filtered bool) error {
 	if filtered {
-		return nil, fmt.Errorf("%w: an upload ID names the one state to remove, and --completed and --older-than choose "+
+		return fmt.Errorf("%w: an upload ID names the one state to remove, and --completed and --older-than choose "+
 			"states another way; give one", ErrUsage)
 	}
 	if err := resume.ValidateUploadID(id); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUsage, err)
+		return fmt.Errorf("%w: %w", ErrUsage, err)
 	}
 	state, err := resume.LoadState(id)
 	if err != nil {
 		if errors.Is(err, resume.ErrStateNotFound) {
-			return nil, fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+			return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
 		}
 		_, _ = fmt.Fprintf(warn, "⚠️  The local resume state of upload %s can't be read (%v); removing it anyway\n", id, err)
 	}
+	if state == nil || !state.IsComplete() {
+		if err := markRemovedStates(ctx, warn, []cost.RemovedResumeState{removedStateOf(id, state)}); err != nil {
+			return fmt.Errorf("kept the resume state of upload %s: %w", id, err)
+		}
+	}
 	if err := resume.DeleteState(id); err != nil {
-		return nil, fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+		return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
 	}
 	_, _ = fmt.Fprintf(w, "✅ Removed the resume state of upload %s\n", id)
-	if state != nil && state.IsComplete() {
-		return nil, nil
-	}
-	return []string{id}, nil
+	return nil
 }
 
-// unfinishedOlderThan is the ids of the local resume states, of uploads no
-// resume completed, that resume.CleanupOldStates removes for maxAge: those
-// started before then (#3004). It removes the completed ones too, which no
+// removedStateOf is upload id's resume state, state, as markRemovedStates
+// marks the reservations of (#3046 review): where it says the upload is
+// stored, when its first run started, and its project, when it records
+// the upload's settings. nil, a state that can't be read, says none of it.
+func removedStateOf(id string, state *resume.UploadState) cost.RemovedResumeState {
+	s := cost.RemovedResumeState{UploadID: id}
+	if state == nil {
+		return s
+	}
+	if state.Bucket != "" {
+		s.Location = cost.UploadLocation(state.Bucket, state.Prefix)
+	}
+	s.Started = state.StartTime
+	if state.Settings != nil {
+		s.Project, s.ProjectKnown = state.Settings.ProjectID, true
+	}
+	return s
+}
+
+// unfinishedOlderThan is the local resume states, of uploads no resume
+// completed, that resume.CleanupOldStates removes for maxAge: those started
+// before then (#3004). It removes the completed ones too, which no
 // reservation offers to resume.
-func unfinishedOlderThan(maxAge time.Duration) []string {
+func unfinishedOlderThan(maxAge time.Duration) []cost.RemovedResumeState {
 	states, _, err := resume.ListStates()
 	if err != nil {
 		return nil
 	}
 	cutoff := time.Now().Add(-maxAge)
-	var ids []string
+	var removed []cost.RemovedResumeState
 	for _, s := range states {
 		if !s.IsComplete() && s.StartTime.Before(cutoff) {
-			ids = append(ids, s.UploadID)
+			removed = append(removed, removedStateOf(s.UploadID, s))
 		}
 	}
-	return ids
+	return removed
 }
 
-// markCleanedStates marks the budget gate's reservations of removed, the
-// uploads whose unfinished local resume states `resume clean` removed, as
+// markRemovedStates marks the budget gate's reservations of removed, the
+// uploads whose unfinished local resume states `resume clean` removes, as
 // ones whose resume state is gone (cost.Manager.MarkResumeStatesRemoved,
 // #3004). A run that stopped with data stored left its reservation saying
 // to resume the upload (`cargoship resume ID`), which then fails with no
 // state to load, and every later refusal and `budget status` said it too:
 // they now give the ways on of one no resume can finish, to see what it
-// stored, delete it, and release it. warn says which it marked, and a
-// mark that fails, which leaves them saying to resume. With no budget
-// store there is nothing to mark.
-func markCleanedStates(ctx context.Context, warn io.Writer, removed []string) {
+// stored, delete it, and release it. warn says which it marked. #3046
+// review: a mark that fails is the error, and the caller keeps the states,
+// which those reservations still say to resume. With no budget store there
+// is nothing to mark.
+func markRemovedStates(ctx context.Context, warn io.Writer, removed []cost.RemovedResumeState) error {
 	if len(removed) == 0 || !budgetStoreExists() {
-		return
+		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	failed := func(err error) {
-		_, _ = fmt.Fprintf(warn, "⚠️  budget check: the budget gate's reservations of the uploads whose resume states this "+
-			"removed couldn't be marked as having none, so a reservation one of them left still says to resume it, which "+
-			"now fails: %v\n", err)
+	failed := func(err error) error {
+		ids := make([]string, 0, len(removed))
+		for _, s := range removed {
+			ids = append(ids, termsafe.Line(s.UploadID))
+		}
+		return fmt.Errorf("the budget gate's reservations of upload %s couldn't be marked as having no resume state, so one "+
+			"a stopped run of it left would go on saying to resume it, which fails once its state is gone; run this again "+
+			"once the budget store can be reached: %w", strings.Join(ids, ", "), err)
 	}
 	mgr, err := loadCostManager(ctx)
 	if err != nil {
-		failed(err)
-		return
+		return failed(err)
 	}
 	host, _ := os.Hostname()
 	marked, err := mgr.MarkResumeStatesRemoved(host, removed...)
 	if err != nil {
-		failed(err)
-		return
+		return failed(err)
 	}
 	for _, id := range marked {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s's budget reservation holds data a stopped run of it stored that "+
 			"no record counts, and with its resume state removed, no resume can finish it: `cargoship budget status` says "+
 			"how to check what it stored, delete it, and then release the reservation\n", termsafe.Line(id))
 	}
+	return nil
 }
 
 // resumeFailure is the error of a resume whose upload failed (#1628): it said

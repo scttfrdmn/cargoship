@@ -14,10 +14,15 @@ a refused resume says to. It removes a state file that can't be read too,
 which the other forms skip, and warns that it couldn't be read.
 
 A run that stopped after it stored data leaves a budget reservation, which
-says to resume its upload. Removing an unfinished upload's state marks the
-reservation a run on this machine left for it as one no resume can finish,
-and says so: the refusals and budget status then say to check what it
-stored, delete it, and release the reservation.
+says to resume its upload. Removing an unfinished upload's state first marks
+the reservation a run on this machine left for it as one no resume can
+finish, with where the state says the upload is stored, and says so: the
+refusals and budget status then say to check what it stored, delete it, and
+release the reservation. Only a reservation the run left is marked, not one
+whose run stopped renewing it and may still be storing, and only one that
+names this machine's hostname, so machines that share a hostname, as
+containers can, are taken as one. If the budget store can't be reached to
+mark it, no state is removed, and the command fails.
 
 Examples:
   # Clean states older than 24 hours (default)

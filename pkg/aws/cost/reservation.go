@@ -2700,23 +2700,62 @@ func (m *Manager) releaseWhere(choose func(rs []budgetReservation, now time.Time
 	}
 }
 
+// RemovedResumeState is an upload whose local resume state `cargoship
+// resume clean` removes (MarkResumeStatesRemoved), as its state names it:
+// its id; its project, when the state records the upload's settings
+// (ProjectKnown); where the state says it is stored, in UploadLocation's
+// form ("" not known, as for a state that can't be read); and when its
+// first run started (zero not known).
+type RemovedResumeState struct {
+	UploadID     string
+	Project      string
+	ProjectKnown bool
+	Location     string
+	Started      time.Time
+}
+
+// marks reports whether s, a removed state, can be that of r, a
+// reservation of its host's (MarkResumeStatesRemoved, #3046 review): of its
+// upload, in its project when s records it, at its location when both name
+// one, and made no earlier than ReservationTTL before s's first run
+// started, the slack the gate gives a writer's clock: a reservation's time
+// is the store's, and a state's its host's.
+func (s RemovedResumeState) marks(r budgetReservation) bool {
+	return r.UploadID != "" && r.UploadID == s.UploadID && (!s.ProjectKnown || r.Project == s.Project) &&
+		(r.Location == "" || s.Location == "" || r.Location == s.Location) &&
+		(s.Started.IsZero() || !r.Made.Before(s.Started.Add(-ReservationTTL)))
+}
+
 // MarkResumeStatesRemoved marks, among the budget gate's reservations, those
-// of uploads whose local resume states `cargoship resume clean` on host
-// removed (#3004) as reservations whose upload's resume state is gone
+// of uploads whose local resume states, states, `cargoship resume clean` on
+// host removes (#3004) as reservations whose upload's resume state is gone
 // (StateRemoved): their ways on are then to see what is stored, delete it,
-// and release them, never a resume, which fails with no state to load. It
-// marks only those it can tell were left by a run on host (or that name no
-// host): another host may still hold a state of the upload, which resumes
-// it there. And only those a run left, or stopped renewing, that hold an
-// upload a resume could finish: not a completed upload's, nor one already
-// marked as no resume finishes (NoResume, StateRemoved), nor one a run
-// still holds, which its next write puts back as it holds it. Each is
-// written back as read, with the mark, so a field a later release added
-// stays. It returns the upload ids of those it marked. A store that keeps
-// no reservations has none to mark.
-func (m *Manager) MarkResumeStatesRemoved(host string, uploadIDs ...string) ([]string, error) {
+// and release them, never a resume, which fails with no state to load.
+//
+// #3046 review: it marks only what can be told to be a removed state's,
+// since a mark makes the ways on a delete, and another machine may still
+// hold a state of the upload, which resumes it there:
+//   - a reservation a run on host left, by host's own name: not one that
+//     names no host, nor any when host is "". A machine is told apart by its
+//     hostname, so machines that share one, as containers can, are taken
+//     as one;
+//   - of a state's upload (RemovedResumeState.marks): in its project, when
+//     the state records it, at its location when both name one, and made no
+//     earlier than ReservationTTL before its first run started;
+//   - left (Left), not one whose run only stopped renewing it, which may
+//     still be storing, nor one a run holds, which its next write puts back
+//     as it holds it;
+//   - one a resume could finish: not a completed upload's, nor one already
+//     marked as no resume finishes (NoResume, StateRemoved).
+//
+// The mark records the state's location where the reservation names none,
+// so its ways on name the upload's own URL. Each is written back as read,
+// with the mark, so a field a later release added stays. It returns the
+// upload ids of those it marked. A store that keeps no reservations has
+// none to mark.
+func (m *Manager) MarkResumeStatesRemoved(host string, states ...RemovedResumeState) ([]string, error) {
 	rs := reservationStoreFor(m.store)
-	if rs == nil || len(uploadIDs) == 0 {
+	if rs == nil || len(states) == 0 || host == "" {
 		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.storeContext()), reservationCallBound)
@@ -2726,19 +2765,22 @@ func (m *Manager) MarkResumeStatesRemoved(host string, uploadIDs ...string) ([]s
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", rs.where(), err)
 		}
-		now := r.now
-		if now.IsZero() {
-			now = m.storeNow()
-		}
 		var marked []string
 		keep := slices.Clone(r.doc.Reservations)
 		for i, res := range keep {
-			if res.bad != nil || !slices.Contains(uploadIDs, res.UploadID) || (res.Host != host && res.Host != "") ||
-				(res.Left.IsZero() && !res.stoppedAt(now)) || !res.Completed.IsZero() || res.NoResume || res.StateRemoved {
+			if res.bad != nil || res.Host != host || res.Left.IsZero() || !res.Completed.IsZero() || res.NoResume || res.StateRemoved {
+				continue
+			}
+			j := slices.IndexFunc(states, func(s RemovedResumeState) bool { return s.marks(res) })
+			if j < 0 {
 				continue
 			}
 			keep[i] = res.withField("state_removed", true)
 			keep[i].StateRemoved = true
+			if res.Location == "" && states[j].Location != "" {
+				keep[i] = keep[i].withField("location", states[j].Location)
+				keep[i].Location = states[j].Location
+			}
 			if !slices.Contains(marked, res.UploadID) {
 				marked = append(marked, res.UploadID)
 			}

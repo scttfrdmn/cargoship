@@ -1670,12 +1670,24 @@ with either is refused too.
 A run that stopped after it stored data leaves a budget reservation for 7
 days, saying to resume the upload, and the default clean removes its state
 after 24 hours. Without the state that resume fails. Since v0.57.0, a clean
-that removes the state of an unfinished upload marks the reservation a run on
-this machine left for it as one no resume can finish. It says so on stderr,
-and the refusals and `budget status` then give the ways on of such an upload:
-check what it stored, delete it, and then release the reservation
-([#3004](https://github.com/scttfrdmn/cargoship/issues/3004)). A clean that
-can't reach the budget store warns that the reservation still says to resume.
+that removes the state of an unfinished upload first marks the reservation a
+run on this machine left for it as one no resume can finish, with where the
+state says the upload is stored. It says so on stderr, and the refusals and
+`budget status` then give the ways on of such an upload: check what it
+stored at that location, delete it, and then release the reservation
+([#3004](https://github.com/scttfrdmn/cargoship/issues/3004)). It marks only:
+
+- a reservation the run left, not one whose run stopped renewing it, which
+  may still be storing;
+- one that names this machine's hostname, so machines that share a hostname,
+  as containers can, are taken as one;
+- one in the upload's project and at its location, made after its first run
+  began.
+
+If the budget store can't be reached to make the mark, the clean removes no
+state and fails (exit `1`), since a reservation would otherwise go on saying
+to resume an upload whose state is gone. Run it again once the store can be
+reached.
 
 Since v0.52.0 both also remove an `--incremental` upload's parent snapshot
 (`<upload-id>.parent`) whose state is gone, as when the upload was killed before
