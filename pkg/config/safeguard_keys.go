@@ -266,19 +266,27 @@ func knownElsewhere(known map[string][]string, sections []string, section, child
 var storageEncryptionKeys = []string{"kms_key_id", "sse_encryption"}
 
 // safeguardHome returns, for child under section, a safeguard section,
-// known only by knowers, the section child is for when that is a safeguard:
-// the other safeguard section, or storage for its encryption keys under
-// security. Set there it is in effect; merged into section it isn't
-// (#3048 review round 5). It returns "" for any other key.
+// known only by knowers, the section child is for when it is a safeguard
+// there: a key the other safeguard section reads, or storage's encryption
+// keys under security. Set there it is in effect; merged into section it
+// isn't (#3048 review round 5). It returns "" for any other key, a budget or
+// a policy the other section knows but never reads among them: set there,
+// the writers refuse it (#1694, #2318), so it is warned of where it is
+// (review round 6).
 func safeguardHome(section, child string, knowers []string) string {
 	if len(knowers) != 1 {
 		return ""
 	}
-	switch home := knowers[0]; {
-	case section == "security" && home == costControlSection, section == costControlSection && home == "security":
+	home := knowers[0]
+	if section == "security" && home == "storage" && slices.Contains(storageEncryptionKeys, child) {
 		return home
-	case section == "security" && home == "storage" && slices.Contains(storageEncryptionKeys, child):
-		return home
+	}
+	if (section == "security" && home == costControlSection) || (section == costControlSection && home == "security") {
+		for _, g := range safeguardSections {
+			if g.name == home && slices.Contains(g.read, child) {
+				return home
+			}
+		}
 	}
 	return ""
 }
@@ -293,9 +301,25 @@ func moveUnder(knowers []string) string {
 }
 
 // isSet reports whether the file sets key, a leaf or a mapping, by any
-// means: written there, merged in or aliased.
+// means, written there, merged in or aliased, to a value its reader takes:
+// not null, an empty string, or an empty mapping or list, which the readers
+// take for unset (#3048 review round 6).
 func (l leaves) isSet(key string) bool {
-	_, leaf := l.nodes[key]
-	_, mapping := l.maps[key]
-	return leaf || mapping
+	if l.maps[key] != nil {
+		return true
+	}
+	n, ok := l.nodes[key]
+	if !ok || isNull(n) {
+		return false
+	}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		return n.Value != ""
+	case yaml.MappingNode:
+		entries, err := yamlkeys.Entries(n)
+		return err == nil && len(entries) > 0
+	case yaml.SequenceNode:
+		return len(n.Content) > 0
+	}
+	return true
 }

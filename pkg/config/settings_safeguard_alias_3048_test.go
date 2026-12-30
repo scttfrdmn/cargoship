@@ -304,3 +304,62 @@ func TestReadFileSettings_AMergedInKeyIsDecidedByWhoKnowsIt_3048(t *testing.T) {
 		})
 	}
 }
+
+// TestReadFileSettings_AMisplacedSafeguardIsOneItsSectionReads_3048 pins
+// #3048's sixth review round. A key brought into cost_control or security
+// is refused as the other's only when the other reads it, or it is storage's
+// KMS key or sse_encryption, and the section it is for doesn't set it to a
+// value its reader takes. Round 5 refused a key the other section knows but
+// never reads (a cargoship-cost budget, a security policy), with advice that
+// moved it into a refusal, and took an empty value there for one set.
+func TestReadFileSettings_AMisplacedSafeguardIsOneItsSectionReads_3048(t *testing.T) {
+	for _, tc := range []struct {
+		name, text          string
+		unread, costControl []string
+	}{
+		{"a budget merged into security", "d: &d\n  max_budget: 100\n  require_encryption: true\nsecurity:\n  <<: *d\n",
+			[]string{"d.max_budget", "security.max_budget"}, nil},
+		{"a policy merged into cost_control", "d: &d\n  allowed_regions: [us-east-1]\n  budget_store_location: /b.json\n" +
+			"cost_control:\n  <<: *d\n", []string{"d.allowed_regions"}, []string{"cost_control.allowed_regions"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeSettingsFile(t, tc.text)
+			s, err := ReadFileSettings(path)
+			if err != nil {
+				t.Fatalf("ReadFileSettings = %v, want a key the other section doesn't read warned of", err)
+			}
+			if err := CheckConfigFile(path); err != nil {
+				t.Fatalf("CheckConfigFile = %v, want every command to run", err)
+			}
+			if !slices.Equal(s.Unread, tc.unread) {
+				t.Errorf("Unread = %v, want %v", s.Unread, tc.unread)
+			}
+			if !slices.Equal(s.CostControl, tc.costControl) {
+				t.Errorf("CostControl = %v, want %v", s.CostControl, tc.costControl)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, text, want string }{
+		{"a null budget store", "cost_control:\n  budget_store_location: ~\nd: &d\n  budget_store_location: /b.json\n" +
+			"  require_encryption: true\nsecurity:\n  <<: *d\n",
+			"security.budget_store_location (line 4, through the alias at line 7) is a key of cost_control, not security, " +
+				"and cost_control doesn't set it"},
+		{"an empty KMS key", "storage:\n  kms_key_id: ''\nd: &d\n  kms_key_id: alias/x\n  require_encryption: true\n" +
+			"security:\n  <<: *d\n",
+			"security.kms_key_id (line 4, through the alias at line 7) is a key of storage, not security, and storage doesn't set it"},
+		{"an empty pricing", "cost_control:\n  pricing: {}\nd: &d\n  pricing:\n    discounts:\n      - {name: EDP, percent: 5}\n" +
+			"  require_encryption: true\nsecurity:\n  <<: *d\n",
+			"security.pricing (line 4, through the alias at line 9) is a key of cost_control, not security, " +
+				"and cost_control doesn't set it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := ReadFileSettings(writeSettingsFile(t, tc.text))
+			if err == nil {
+				t.Fatalf("ReadFileSettings took a safeguard whose section sets it to nothing (Unread %v):\n%s", s.Unread, tc.text)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ReadFileSettings = %v, want it to say %q", err, tc.want)
+			}
+		})
+	}
+}

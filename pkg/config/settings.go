@@ -122,10 +122,10 @@ type FileSettings struct {
 	// one written in the section's own mapping that another section merges
 	// or aliases (security: &s {region: …} with aws: *s), and one brought in
 	// only through a merge or an alias (a defaults block merged into
-	// security that sets region), but for a key of the other safeguard
-	// section, or storage's KMS key or sse_encryption under security, that
-	// the section it is for doesn't set: that one is refused. Each is in
-	// Unread or CostControl too.
+	// security that sets region), but for a key the other safeguard section
+	// reads, or storage's KMS key or sse_encryption under security, that the
+	// section it is for doesn't set to a value: that one is refused (review
+	// round 6). Each is in Unread or CostControl too.
 	MergedIn map[string]string
 
 	// OldDefaultStorageClasses is set when the file's
@@ -500,10 +500,12 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 	// cost_control or security it is refused otherwise, as a misspelling or
 	// as another section's key in the wrong place. Brought in only through a
 	// merge or an alias, it is refused under those two when no section knows
-	// it (a misspelling), or when it is the other one's key (or storage's
-	// KMS key or sse_encryption, under security) and that section doesn't
-	// set it, so the safeguard isn't in effect where it seems to be; it is
-	// warned of as another section's otherwise. A defaults block merged into
+	// it (a misspelling), or when it is a key the other one reads (or
+	// storage's KMS key or sse_encryption, under security) and that section
+	// doesn't set it to a value, so the safeguard isn't in effect where it
+	// seems to be (safeguardHome, isSet); it is warned of as another
+	// section's otherwise, a budget or a policy the other knows but doesn't
+	// read among them (review round 6). A defaults block merged into
 	// security that also sets region is warned of, as v0.56.0 ran it.
 	known := sectionKeys()
 	sections := slices.Sorted(maps.Keys(known))

@@ -73,3 +73,24 @@ func TestDefaultsBlock_IsWarnedOfAndRuns_3048(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "security.region (line 2, through the alias at line 5) is ignored here: it is a key of aws")
 }
+
+// TestUnreadKeyOfTheOtherSafeguard_Runs_3048 pins #3048's sixth review
+// round: a budget merged into security, or a policy into cost_control, is
+// warned of and every command runs, as in v0.56.0. Round 5 refused each,
+// saying to set it under the other section, where the writers refuse it.
+func TestUnreadKeyOfTheOtherSafeguard_Runs_3048(t *testing.T) {
+	for _, tc := range []struct{ name, text, want string }{
+		{"a budget into security", "d: &d\n  max_budget: 100\n  require_encryption: true\nsecurity:\n  <<: *d\n",
+			"security.max_budget (line 2, through the alias at line 5) is ignored here: it is a key of cost_control"},
+		{"a policy into cost_control", "d: &d\n  allowed_regions: [us-east-1]\n  budget_store_location: /b.json\n" +
+			"cost_control:\n  <<: *d\n", "cost_control.allowed_regions (line 2, through the alias at line 5) is ignored here: " +
+			"it is a key of security"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configHome(t, tc.text)
+			out, err := runRootAll(t, "config", "--validate")
+			require.NoError(t, err, out)
+			assert.Contains(t, out, tc.want)
+		})
+	}
+}

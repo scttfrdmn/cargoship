@@ -146,13 +146,17 @@ section it is for, or refused, by where it is written:
   section a mapping of its own keys.
 - **Brought in only through `<<`, a `<<` list or an alias**, under
   `cost_control` or `security`, it is refused when no section knows it: a
-  misspelling, in any anchor. It is refused too when it is a key of the other
-  of the two (`budget_store_location` under `security`, `require_encryption`
-  under `cost_control`), or `storage.kms_key_id` or `storage.sse_encryption`
-  under `security`, and the section it is for doesn't set it by any means,
-  since the safeguard isn't in effect where it seems to be: the error names that
-  section, to set it under. Any other such key is warned of: a defaults block
-  merged into `security` that also sets `region`, or
+  misspelling, in any anchor. It is refused too when it is a key the other of
+  the two reads (`budget_store_location`, `require_live_pricing`,
+  `upload_history_location` or `pricing` under `security`;
+  `require_encryption` under `cost_control`), or `storage.kms_key_id` or
+  `storage.sse_encryption` under `security`, and the section it is for doesn't
+  set it, by any means, to a value it takes (a null, an empty string or an empty
+  mapping counts as unset), since the safeguard isn't in effect where it seems
+  to be: the error names that section, to set it under. Any other such key is
+  warned of: a defaults block merged into `security` that also sets `region`; a
+  budget (`max_budget`) merged into `security`, or a policy (`allowed_regions`)
+  into `cost_control`, which the other section knows but doesn't read; or
   `common: &c {region: us-east-1, max_retries: 3, require_encryption: true}`
   merged into both `aws` and `security`, whatever `aws` writes over it. To quiet
   the warning, merge into each section only its own keys, from an anchor of its
