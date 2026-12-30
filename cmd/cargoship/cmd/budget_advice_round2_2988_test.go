@@ -41,7 +41,7 @@ func deleteRestFor(url, id string) string {
 // after its run stopped, release it.
 func deleteRestUnconfirmedFor(url, id string) string {
 	return deleteRestThen(url, id, "If the first dry run already says that, its URL is the run's own, from the location "+
-		"the reservation records, and S3 confirmed none of what its run sent as stored, so the run left nothing stored "+
+		"the reservation records, and S3 confirmed none of its chunks or files as stored, so the run left nothing stored "+
 		"there, unless a write it sent whose answer was lost is still to land: run the dry run again 15 minutes after its "+
 		"run stopped, and if it says that again, `cargoship budget release "+id+"` removes the reservation")
 }

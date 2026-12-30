@@ -33,7 +33,7 @@ func TestDeleteWaysText_ReleasesOnAFirstDryRunThatFindsNothingOnlyForAnUnconfirm
 	}{
 		{"unconfirmed, left", GateReservation{UploadID: "up", Location: "s3://b/p", Left: left, Unconfirmed: true}, true,
 			[]string{"If the first dry run already says that, its URL is the run's own, from the location the reservation " +
-				"records, and S3 confirmed none of what its run sent as stored"}},
+				"records, and S3 confirmed none of its chunks or files as stored"}},
 		{"unconfirmed, its state removed", GateReservation{UploadID: "up", Location: "s3://b/p", Left: left, Unconfirmed: true,
 			StateRemoved: true, NoResume: true}, true, nil},
 		{"confirmed, left", GateReservation{UploadID: "up", Location: "s3://b/p", Left: left}, false,

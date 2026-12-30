@@ -566,19 +566,22 @@ upload is refused until one of them ends.
   so the warning, a refusal and `budget status` name the run's own URL,
   even for a run that was killed. A run whose writes S3 never confirmed as
   a stored chunk or file, as one Ctrl-C stopped during its first chunk,
-  says it *may have* stored data, and so do the refusals and `budget
-  status` for its reservation. Only for such a reservation, once its run
-  has left it, does a first dry run of that URL that already says
-  `nothing else is stored under its uploads/ID/` mean the run left
-  nothing there that stayed. Only a write it sent whose answer was lost
-  can still land. So run the dry run again 15 minutes after the run
-  stopped; the ways on give the time. If it says the same again, `budget
-  release` removes the reservation. For any other reservation, a first
-  dry run that finds nothing means don't release. A run S3 confirmed data
-  of stored it, so the dry run didn't look where it is. A run that stopped
-  renewing its reservation without leaving it may still be storing, which
-  no dry run can tell, so its reservation is counted until it is no
-  longer kept, which errs high, unless the run leaves it first.
+  says *S3 confirmed none of its chunks or files as stored*, and so do the
+  refusals and `budget status` for its reservation; they say it of no
+  other. (They say *may have stored data* of others too, such as a run
+  whose failure's cleanup removed its resume state after S3 confirmed what
+  it stored, so that isn't the mark.) Only for such a reservation, once
+  its run has left it, does a first dry run of that URL that already says
+  `nothing else is stored under its uploads/ID/` mean the run left nothing
+  there that stayed. Only a write it sent whose answer was lost can still
+  land. So run the dry run again 15 minutes after the run stopped; the
+  ways on give the time. If it says the same again, `budget release`
+  removes the reservation. For any other reservation, a first dry run that
+  finds nothing means don't release. A run S3 confirmed data of stored it,
+  so the dry run didn't look where it is. A run that stopped renewing its
+  reservation without leaving it may still be storing, which no dry run
+  can tell, so its reservation is counted until it is no longer kept,
+  which errs high, unless the run leaves it first.
 
   The way on depends on how the run ended:
 

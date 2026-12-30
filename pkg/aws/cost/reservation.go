@@ -431,6 +431,11 @@ func deleteRest(r GateReservation) string {
 // refusal and `budget status` say just before, and a run's own warning
 // says as it stops.
 //
+// #3018 review, round 3: it says S3 confirmed none of its chunks or files
+// as stored, which the lines of no other reservation say, as
+// `budget release`'s help names it by, so a line of one whose failure's
+// cleanup removed its resume state says it too, whatever else it says.
+//
 // #3018 review, round 2: not of any other, which the release erred low
 // for. One not marked Unconfirmed holds for data its run stored, as far as
 // it says, so a dry run that finds nothing didn't look where it is, or it
@@ -458,7 +463,7 @@ func firstDryRunFindsNothing(r GateReservation) string {
 			"tell apart; find where it is stored (the run's own warning or its log names it), and run the dry run there"
 	}
 	return fmt.Sprintf("If the first dry run already says that, its URL is the run's own, from the location the "+
-		"reservation records, and S3 confirmed none of what its run sent as stored, so the run left nothing stored there, "+
+		"reservation records, and S3 confirmed none of its chunks or files as stored, so the run left nothing stored there, "+
 		"unless a write it sent whose answer was lost is still to land: run the dry run again %d minutes after its run "+
 		"stopped, and if it says that again, `%s` removes the reservation", int(LateWriteWait.Minutes()),
 		ReleaseCommand(cmp.Or(r.UploadID, r.ID)))
@@ -1270,6 +1275,12 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			for i, mine := range mines {
 				switch mine.replaces(r) {
 				case replacedSame:
+					// #3018 review, round 3: not one at another location
+					// than one it took in already, as a gate's that records
+					// none may: each is counted, and names its own.
+					if same[i].elsewhere(r) {
+						continue
+					}
 					same[i] = same[i].inheriting(r)
 					replaced = true
 				case replacedHeld:
@@ -1464,7 +1475,9 @@ func (r budgetReservation) elsewhere(other budgetReservation) bool {
 // 2): it names where that data is, and r's own may name only where its
 // run stores the upload. A gate's reservation replaces none that records
 // another location (elsewhere), so a renewal's copy of r itself is the
-// other this can differ from.
+// other this can differ from. Round 3: nor, when it records none, one at
+// another location than one it took in already, so it never takes in
+// others whose locations differ from each other.
 func (r budgetReservation) inheriting(other budgetReservation) budgetReservation {
 	switch mine, theirs := !r.Stored.IsZero(), !other.storedFrom().IsZero(); {
 	case !theirs:
@@ -2456,19 +2469,29 @@ func (g *holdGroup) renewLocked() error {
 				continue
 			}
 			id, upload, res := h.id, h.res.UploadID, h.res
+			// #3018 review, round 3: into is h's with what it takes in so
+			// far, its own copy's first, so one at another location than
+			// one it took in, as a hold that records none may, is kept, and
+			// names its own (elsewhere).
+			into := res
+			if i := slices.IndexFunc(rs, func(r budgetReservation) bool { return r.ID == id }); i >= 0 {
+				into = into.inheriting(rs[i])
+			}
 			rs = slices.DeleteFunc(rs, func(r budgetReservation) bool {
 				if r.ID == id {
 					if !res.inheriting(r).sameMarks(res) {
 						taken[h] = takeIn(taken[h], r)
 					}
+					into = into.inheriting(r)
 					return true
 				}
-				if upload == "" || r.UploadID != upload || res.elsewhere(r) || (r.Left.IsZero() && !r.stoppedAt(now)) {
+				if upload == "" || r.UploadID != upload || into.elsewhere(r) || (r.Left.IsZero() && !r.stoppedAt(now)) {
 					return false // #3018 review, round 2: not one at another location
 				}
 				if t := r.storedFrom(); !t.IsZero() && h.state != holdSettled {
 					taken[h] = takeIn(taken[h], r)
 				}
+				into = into.inheriting(r)
 				return true
 			})
 			for _, r := range taken[h] {
