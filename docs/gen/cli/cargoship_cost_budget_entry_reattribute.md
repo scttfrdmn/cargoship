@@ -13,8 +13,10 @@ projects count what the entry counted alone. A delete within the minimum
 books the rest of it in the project whose data it is then. It is a dry run
 unless --apply is given.
 
---at is bounded as budget entry close's is. --to may name a project with no
-budget set. It is two saves, the continuation first, on either store, since
+--at is bounded as budget entry close's is: storage from before the entry
+was recorded stays with the project it was recorded under, as it does for an
+entry budget reconcile opened at its snapshot and dated before it. --to may
+name a project with no budget set. It is two saves, the continuation first, on either store, since
 on an S3 store the two projects' entries may be in different objects: if
 the second fails, both count the data from --at, which errs high, and every
 other change of the entry is refused until the same command, run again,

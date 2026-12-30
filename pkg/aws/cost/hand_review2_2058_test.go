@@ -132,10 +132,12 @@ func TestPlanReconcile_MovedAtIsBoundedByACloseWhereTheCopyIs(t *testing.T) {
 	booked, rep := planLedger(t, gone, ReconcileRequest{Project: "p", Adopt: true, Listings: listings,
 		MovedAt: map[string]time.Time{"up-a": daysBefore(5)}})
 	require.Equal(t, []ReconcileCode{ReconcileMovedOpened}, codesOf(rep))
-	closedAt := daysBefore(2)
+	// #3065: after the snapshot the copy was booked at, which opened its
+	// entry from a listing that saw it stored.
+	closedAt := reconcileAt.Add(2 * time.Hour)
 	cl := HandRequest{Op: HandClose, Project: "p", UploadID: "up-a", Location: movedTo, Class: "GLACIER_IR", At: closedAt,
 		Note: "closed by hand while still listed"}
-	closed, _, _, err := planHand(booked, cl, reconcileAt, handAll)
+	closed, _, _, err := planHand(booked, cl, closedAt.Add(time.Hour), handAll)
 	require.NoError(t, err)
 
 	snap := reconcileAt.Add(24 * time.Hour)

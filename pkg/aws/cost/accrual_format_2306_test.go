@@ -349,7 +349,11 @@ func TestAccrualFormat_EveryFieldHasAFormatDecision(t *testing.T) {
 // format 3: a build of format 2 refuses it as a part no record resumed, and
 // one that dropped it would read the entry as opened at its start, older
 // than it is, and close it from a listing or a deletion made before it was
-// opened, which bills low.
+// opened, which bills low. AccrualHand.continues_listed (#3088's review,
+// round 7) is format 3: a build of format 2 drops it, and reads the
+// continuation as one of an upload's own entry, which it closes on a
+// deletion dated before the listing that opened the entry it continues,
+// which bills low.
 const accrualDocFields = `
 accrualDoc.closing accrualDoc.digests accrualDoc.entries accrualDoc.format
 accrualDoc.global_period accrualDoc.mirror_of accrualDoc.reattributing
@@ -374,8 +378,8 @@ AccrualDigest.carried AccrualDigest.carried_peak AccrualDigest.days
 AccrualDigest.dropped AccrualDigest.recorded AccrualDigest.settled_through
 AccrualDropped.id AccrualDropped.origin AccrualDropped.raw_bytes
 AccrualDropped.start
-AccrualHand.at AccrualHand.entry AccrualHand.from AccrualHand.note
-AccrualHand.op
+AccrualHand.at AccrualHand.continues_listed AccrualHand.entry
+AccrualHand.from AccrualHand.note AccrualHand.op
 AccrualProvisional.recorded_list
 AccrualRate.discounts AccrualRate.list AccrualRate.monitoring_list
 AccrualRate.monitoring_net AccrualRate.net AccrualRate.priced_at
