@@ -296,9 +296,71 @@ func deletionID(parts ...string) string {
 // an adoption dated from its earliest object's LastModified is after its
 // Start (#3011 review, round 2), and so for one dated from its first
 // sighting, a move dated before its snapshot, and an --attribute entry
-// (#3065), which a reconcile opens from its listing too.
-func (e *AccrualEntry) openedSince(at time.Time) bool {
-	return (e.openedByAListing() || e.Origin == AccrualRebalanced) && !e.recordedAt().Before(at)
+// (#3065), which a reconcile opens from its listing too. A re-attribute's
+// continuation was opened as the entry it continues was (listedFrom), and
+// keeps its record (continuation), so a deletion dated before that listing
+// leaves it as it leaves the entry (#3088 review, round 6).
+func (e *AccrualEntry) openedSince(at time.Time, byID map[string]*AccrualEntry) bool {
+	_, listed := e.listedFrom(byID)
+	return listed && !e.recordedAt().Before(at)
+}
+
+// listedFrom is the entry a reconcile's or a balance's listing opened that
+// e stands for, following a re-attribute's continuation (Hand.Entry) through
+// byID, the ledger's entries by id, to the entry it continues, and so on
+// (#3088 review, round 6); and whether there is one. It is nil and true
+// where a link isn't in byID, as when settlement dropped the entry a
+// continuation continues: e is then taken to be opened by a listing, which
+// errs high, since a deletion dated before its record is left for a
+// reconcile to measure rather than closing what a listing may have seen.
+func (e *AccrualEntry) listedFrom(byID map[string]*AccrualEntry) (*AccrualEntry, bool) {
+	seen := map[string]bool{}
+	for {
+		switch {
+		case e.openedByAListing() || e.Origin == AccrualRebalanced:
+			return e, true
+		case e.Origin != AccrualByHand || e.Hand.Op != HandReattribute || seen[e.ID]:
+			return nil, false // seen: a cycle, which no save writes
+		}
+		seen[e.ID] = true
+		x, ok := byID[e.Hand.Entry]
+		if !ok {
+			return nil, true
+		}
+		e = x
+	}
+}
+
+// ledgerEntriesByID is l's entries by id, the first of each (live).
+func ledgerEntriesByID(l *AccrualLedger) map[string]*AccrualEntry {
+	byID := make(map[string]*AccrualEntry, len(l.Entries))
+	for i := range l.Entries {
+		if _, ok := byID[l.Entries[i].ID]; !ok {
+			byID[l.Entries[i].ID] = &l.Entries[i]
+		}
+	}
+	return byID
+}
+
+// openedBy says what opened e, for a deletion's skip (openedSince): a
+// reconcile or a balance, a reconcile's --attribute (#3065), or, for a
+// re-attribute's continuation, what opened the entry it continues (#3088
+// review, round 6).
+func openedBy(e *AccrualEntry, byID map[string]*AccrualEntry) string {
+	by := func(x *AccrualEntry) string {
+		if x.Origin == AccrualByHand {
+			return "a reconcile's --attribute"
+		}
+		return "a " + string(x.Origin)
+	}
+	x, _ := e.listedFrom(byID)
+	switch x {
+	case e:
+		return by(e) + " opened it"
+	case nil:
+		return "it continues an entry settlement has dropped, taken to be opened by a listing"
+	}
+	return "it continues an entry " + by(x) + " opened, and was opened"
 }
 
 // deletedOf is what a partial deletion that says c of e's class closes of
@@ -417,6 +479,7 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 		entries = append(entries, &out.Entries[i])
 	}
 	parts := splitDeletion(classes, d.Chunks, cohortRanges(entries))
+	byID := ledgerEntriesByID(&out)
 	byGroup := map[classCohort][]int{}
 	for _, i := range matched {
 		e := &out.Entries[i]
@@ -436,12 +499,9 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 		if !deleted {
 			continue
 		}
-		if e.openedSince(at) {
-			by := "a " + string(e.Origin)
-			if e.Origin == AccrualByHand {
-				by = "a reconcile's --attribute" // #3065
-			}
-			skip(e, DeletionMeasured, fmt.Sprintf("%s opened it at %s, at or after this deletion, from a listing that saw what the deletion left", by, e.recordedAt().UTC().Format(time.RFC3339)))
+		if e.openedSince(at, byID) {
+			skip(e, DeletionMeasured, fmt.Sprintf("%s at %s, at or after this deletion, from a listing that saw what the deletion left",
+				openedBy(e, byID), e.recordedAt().UTC().Format(time.RFC3339)))
 			continue
 		}
 		c, none := e.deletedOf(given)

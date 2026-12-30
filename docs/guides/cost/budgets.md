@@ -1372,7 +1372,9 @@ as one of any entry is refused an `--at` before it was recorded. So its
 storage before the snapshot stays with the project the reconcile booked it
 to, as any entry's before its record stays with the project it was
 recorded under: a `reattribute` from the snapshot on moves the rest, and
-the two projects count the data once.
+the two projects count the data once. The continuation it opens was opened
+by the same listing, and a deletion record dated before the snapshot leaves
+it as it leaves the entry, however many times the data is re-attributed.
 
 Before v0.57.0, every release from v0.52.0 on booked an upload from its
 record, so each window that held part of a run booked less than S3 billed,
