@@ -98,7 +98,7 @@ func TestLocalStore_ADocumentOverTheBoundIsRefused(t *testing.T) {
 		var unenforceable *BudgetUnenforceableError
 		require.ErrorAs(t, err, &unenforceable, "the gate refuses")
 		require.ErrorIs(t, err, ErrBudgetStoreCorrupt)
-		assert.Contains(t, err.Error(), path)
+		assert.Contains(t, err.Error(), strconv.Quote(path), "named as it is quoted: on Windows, its backslashes escaped")
 		assert.Contains(t, err.Error(), overBound)
 		_, err = m.ReserveUploads("p", HoldRequest{Loads: [][]NewUpload{smallLoad}})
 		require.ErrorAs(t, err, &unenforceable)
@@ -114,7 +114,7 @@ func TestLocalStore_ADocumentOverTheBoundIsRefused(t *testing.T) {
 		var unenforceable *BudgetUnenforceableError
 		require.ErrorAs(t, err, &unenforceable, "the gate refuses")
 		require.ErrorIs(t, err, ErrBudgetStoreCorrupt)
-		assert.Contains(t, err.Error(), path)
+		assert.Contains(t, err.Error(), strconv.Quote(path), "named as it is quoted: on Windows, its backslashes escaped")
 		assert.Contains(t, err.Error(), overBound)
 		_, err = m.GateReservations("p", false)
 		assert.ErrorContains(t, err, overBound, "budget status can't list them")
@@ -130,7 +130,7 @@ func TestLocalStore_ADocumentOverTheBoundIsRefused(t *testing.T) {
 		require.True(t, ok)
 		_, err := acc.loadListings()
 		require.ErrorIs(t, err, ErrBudgetStoreCorrupt)
-		assert.Contains(t, err.Error(), path)
+		assert.Contains(t, err.Error(), strconv.Quote(path), "named as it is quoted: on Windows, its backslashes escaped")
 		assert.Contains(t, err.Error(), overBound)
 		_, err = acc.recordListings([]listingSeen{{}})
 		require.ErrorIs(t, err, ErrBudgetStoreCorrupt)
