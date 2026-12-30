@@ -78,6 +78,21 @@ const (
 	// third of ReservationTTL, so two renewals can fail before it lapses.
 	reservationRenewEvery = ReservationTTL / 3
 
+	// reservationDateSlack is how far past the latest date a gate writes a
+	// reservation's expiry, or its Keep, may be before the gate says it is
+	// dated past it (datedBeyond, #3002), on a store with a clock of its
+	// own, an S3 store, whose Date every writer dates by: the skew of a
+	// writer's clock in the moment between its read and its write.
+	reservationDateSlack = ReservationTTL
+
+	// unclockedDateSlack is reservationDateSlack on a store with no clock of
+	// its own, a local or NFS file (#3058 review): each writer dates its
+	// reservations by its own clock there, which may be minutes or hours off
+	// another's. A day covers a clock set to the wrong time zone, up to 14
+	// hours off, so no running writer's reservation is named for its clock,
+	// while one damaged or written by hand, as 2099, still is.
+	unclockedDateSlack = 24 * time.Hour
+
 	// reservationFormat is the newest format of the reservations document,
 	// the highest this build reads; one above it is a newer cargoship's,
 	// which this one neither reads nor writes. A change an older build
@@ -208,6 +223,9 @@ type budgetReservation struct {
 	// stopped is set when, as judged, its run holds it but stopped
 	// renewing it, and it is kept for the stored data it holds (stoppedAt).
 	stopped bool
+	// beyond is, when it is dated past what a gate writes, the latest a
+	// gate dates one like it (datedBeyond, #3002); zero otherwise.
+	beyond time.Time
 }
 
 // MarshalJSON writes r as it was read, when it was, so a field a later
@@ -256,6 +274,198 @@ func ReleaseCommand(id string) string {
 		sep = " -- "
 	}
 	return "cargoship budget release" + sep + termsafe.Line(shellarg.Quote(id))
+}
+
+// DatedBeyondText is what the budget gate, a refusal and `budget status`
+// say of r, a reservation dated past what a gate writes (DatedBeyond,
+// #3002): whose it is, and until when it is counted. #3058 review: and
+// what to check before it goes, by how its run ended, and never a release
+// without that check. One its run holds and renews is in flight on its
+// host: that run is to be checked first, and the reservation isn't to be
+// released while it runs, since what it stores would then be counted by
+// nothing until its next renewal writes it back; round 3, once that run is
+// gone, its ways on (heldBeyondText), as nothing else ends it. One its run
+// left, or stopped renewing, is to be released only once what its run
+// stored is deleted or counted, or, for a completed upload, recorded, by
+// the ways on `budget status` gives for how its run ended, with their
+// checks, and a refusal with it. It said a reconcile --adopt dry run,
+// which lists no failed upload's chunks, at s3://BUCKET/PREFIX when r named
+// no location; and, round 2, delete's dry run, which status gives neither
+// a completed upload nor one its run didn't name. Round 4: so each of
+// those has its own ways on, held or not, in status's order, one that
+// names no upload first (unnamedBeyondText), then a completed one's record
+// (completedBeyondText). Its upload and host are
+// another writer's, from the shared store, so each is shown as one line of
+// a terminal can show it (termsafe.Line).
+func DatedBeyondText(r GateReservation) string {
+	name, on := "reservation "+termsafe.Line(r.ID), ""
+	if r.UploadID != "" {
+		name = "upload " + termsafe.Line(r.UploadID) + "'s reservation " + termsafe.Line(r.ID)
+	}
+	if r.Host != "" {
+		on = " on " + termsafe.Line(r.Host)
+	}
+	text := fmt.Sprintf("%s, made at %s by a run%s, is dated past what a gate writes: it is counted until %s, where a gate "+
+		"dates one like it no later than %s, so it is damaged, or was written by hand or by a writer whose clock is ahead. "+
+		"It is counted as read, erring high", name, r.Made.UTC().Format("2006-01-02 15:04 UTC"), on,
+		r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC"), r.DatedBeyond.UTC().Format("2006-01-02 15:04 UTC"))
+	if r.Left.IsZero() && !r.Stopped {
+		return text + heldBeyondText(r, on)
+	}
+	// #3058 review, round 3: by status's ways on for how its run ended,
+	// which for a completed upload are its record, not delete's dry run.
+	// Round 4: in status's order, one that names no upload first, which no
+	// check of status's looks at, and a completed one's record here.
+	text += ", until it is released. "
+	switch {
+	case r.UploadID == "":
+		return text + unnamedBeyondText(r, on)
+	case !r.Completed.IsZero():
+		return text + completedBeyondText(r)
+	}
+	return text + "Release it only once what its run stored is deleted or counted: `cargoship budget status --global` " +
+		"gives the ways on for how its run ended, each with its checks first"
+}
+
+// DatedBeyondGivesWaysOn reports whether DatedBeyondText gives r's ways
+// on itself, in place of those of how its run ended (#3058 review, round
+// 5): for one its run left, or stopped renewing, whose upload completed,
+// whose record it gives its dry run first, and the release by its own id,
+// or whose run named no upload. A refusal and `budget status` then print
+// only it, so they give one set of steps, not two that differ.
+func (r GateReservation) DatedBeyondGivesWaysOn() bool {
+	return !r.DatedBeyond.IsZero() && (!r.Left.IsZero() || r.Stopped) && (r.UploadID == "" || !r.Completed.IsZero())
+}
+
+// heldBeyondText is DatedBeyondText's ways on of r, which its run holds,
+// as the store says, on, its host's " on HOST" ("" for none) (#3058
+// review, round 3). A run that still runs renews it within ReservationTTL,
+// which dates its expiry again. One whose run is gone is never judged
+// stopped, its expiry being ahead, so nothing ends it: a resume of its
+// upload doesn't replace one held (replaces), and a release by the
+// upload's id keeps it (ReleaseReservations). Only a release by its own
+// id removes it, once what its run stored, if anything, is counted,
+// recorded or deleted, or before a resume whose gate it refuses. Round 4:
+// not on one reading of its expiry, which a running one's dated by hand
+// meets. Round 5: nor on a second's, a renewal's time later, which shows
+// the same expiry for a run that can't reach the store as for one that is
+// gone, as its writes don't land: that is a reason to check its host, and
+// only no run there holding it says its run is gone. One that names no upload, or
+// whose upload completed, has its own ways on, and the commands it gives
+// are at its location when it records one.
+func heldBeyondText(r GateReservation, on string) string {
+	runs := "the run that made it still runs"
+	ends := "nothing ends it, its expiry being ahead"
+	if r.UploadID != "" {
+		runs = "cargoship still runs upload " + termsafe.Line(r.UploadID)
+		ends = "nothing ends it: a resume of its upload doesn't replace a reservation dated as held, and a release by the " +
+			"upload's ID keeps it"
+	}
+	check := "on its host"
+	if on != "" {
+		check = strings.TrimPrefix(on, " ")
+	}
+	ttl := int(ReservationTTL / time.Minute)
+	// Round 5: the same expiry a renewal's time later says only that no
+	// renewal landed, as a run that can't reach the store's doesn't: only
+	// its host says its run is gone, and every way on comes after that.
+	text := fmt.Sprintf(". Its run holds it, as the store says. A run that still runs renews it within %d minutes, which dates "+
+		"its expiry again when its write lands, and its end releases it or leaves it: check that run first. While %s%s, "+
+		"don't release it: what that run stores would be counted by nothing until its next renewal writes it back. If "+
+		"`cargoship budget status --global`, %d minutes from now or later, still shows it renewed until %s, no renewal of it "+
+		"has landed: its run is gone, or can't reach the budget store (its writes denied, cut off or failing), which looks "+
+		"the same from here, so go and check %s. Only once no run%s holds it is its run gone, without leaving it, as one "+
+		"that died is, and %s. ", ttl, runs, on, ttl, r.Expires.UTC().Format("2006-01-02 15:04 UTC"), check, on, ends)
+	switch {
+	case r.UploadID == "":
+		return text + unnamedBeyondText(r, on)
+	case !r.Completed.IsZero():
+		return text + completedBeyondText(r)
+	}
+	where := ""
+	if r.Location == "" {
+		where = upperFirst(noLocationLead)
+	}
+	id := termsafe.Line(r.UploadID)
+	ways := where + "If it won't be resumed, "
+	if r.NoResume || r.Refused || r.StateRemoved {
+		ways = where + "It can't be resumed: its source is gone, a check refused its version, or its resume state is gone. So "
+	} else {
+		there := cmp.Or(on, " where it ran")
+		ways = fmt.Sprintf("%sResuming it%s (`cargoship resume %s`) finishes it, and its record counts what it stored; if this "+
+			"reservation is what refuses the resume's gate, release it first, as below. %s", where, there,
+			termsafe.Line(shellarg.Quote(r.UploadID)), ways[len(where):])
+	}
+	return text + fmt.Sprintf("%s`%s` tells whether it completed, reading it as a delete would, and deletes nothing. `Will "+
+		"delete upload: %s` means it did: record it, not delete it: %s. `Will delete interrupted upload: %s` or `Will delete "+
+		"upload with no manifest: %s` means it didn't: delete what it lists (`%s`), after the checks `cargoship budget "+
+		"release --help` gives. A dry run that fails can't tell: find out why first. Once what its run stored is counted, "+
+		"recorded or deleted, `%s`, its own ID, removes the reservation", ways, CheckUploadCommand(r.Location, r.UploadID), id,
+		recordSteps(r), id, id, DeleteUploadCommand(r.Location, r.UploadID), ReleaseCommand(r.ID))
+}
+
+// noLocationLead is where to find what a reservation that records no
+// location stores, before the commands that name s3://BUCKET/PREFIX in its
+// place (#3058 review, round 4, as #3070's): the destination its run was
+// given, which a resumable run's reservation doesn't record.
+const noLocationLead = "its reservation records no location, so first find where the upload is stored: the destination its " +
+	"run was given, as that run's command or its log names it. Give its bucket and prefix in place of BUCKET and PREFIX in " +
+	"each command here. "
+
+// upperFirst is s with its first letter upper-case.
+func upperFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// unnamedBeyondText is the ways on of r, dated past what a gate writes,
+// whose run named no upload, on its host's " on HOST" (#3058 review, round
+// 4): neither a resume nor delete's dry run, nor `budget release --help`'s
+// checks, which each take its upload's ID, can look at what it stored, so
+// only what its run said can tell, and where it was storing, if r records
+// it. As status, and StoppedReservationText, tell it before a completed
+// one.
+func unnamedBeyondText(r GateReservation, on string) string {
+	where := ""
+	if r.Location != "" {
+		where = " (it was storing under " + termsafe.Line(r.Location) + ")"
+	}
+	return fmt.Sprintf("Its run named no upload, so no resume, and no dry run of a delete, can look at what it stored, if "+
+		"anything: only that run's own warning, its output or its log,%s, can tell what it stored and where%s. Once that is "+
+		"deleted or counted, `%s` removes it", cmp.Or(on, " where it ran"), where, ReleaseCommand(r.ID))
+}
+
+// completedBeyondText is the ways on of r, dated past what a gate writes,
+// whose upload completed with no record counting it (#3058 review, rounds
+// 3 and 4): its record, the dry run first, at its location when r records
+// one, and then the release of its own id, which removes it held or not.
+func completedBeyondText(r GateReservation) string {
+	where := ""
+	if r.Location == "" {
+		where = upperFirst(noLocationLead)
+	}
+	return fmt.Sprintf("Its upload completed at %s, but no record counts it: record it, not delete it. %s%s, and then `%s`, "+
+		"its own ID, removes the reservation", r.Completed.UTC().Format("2006-01-02 15:04 UTC"), where,
+		upperFirst(recordSteps(r)), ReleaseCommand(r.ID))
+}
+
+// recordSteps is how to record r's upload, which completed (#3058 review,
+// round 4): `budget reconcile --adopt`'s dry run, which writes nothing,
+// what to check in it, and then the same command with --apply, at r's
+// location, or s3://BUCKET/PREFIX for one it doesn't record (noLocationLead
+// says where to find it), in r's project, or PROJECT for none.
+func recordSteps(r GateReservation) string {
+	location := cmp.Or(r.Location, "s3://BUCKET/PREFIX")
+	project := ""
+	if r.Project == "" {
+		project = "it was checked against no project, so give the project to record it in, in place of PROJECT: "
+	}
+	return fmt.Sprintf("%s`%s` is a dry run of its record, which writes nothing: check that it reports upload %s `adopted`, "+
+		"and nothing you don't expect, as --adopt opens an entry for every upload under the location that no open entry "+
+		"stands for; then `%s` records it", project, reconcileCommand(r.Project, location, " --adopt"),
+		termsafe.Line(r.UploadID), reconcileCommand(r.Project, location, " --adopt --apply"))
 }
 
 // ReconcileCommand is the command that records an upload stored under
@@ -557,6 +767,32 @@ func (r budgetReservation) keptFor(now time.Time) budgetReservation {
 	return r
 }
 
+// datedBeyond is, when r is dated past what a gate writes at now, the
+// store's time, the latest date a gate gives one like it, and zero when r
+// isn't (#3002): a gate dates a running upload's expiry ReservationTTL
+// ahead, and a left one's expiry, and any Keep, LeftReservationTTL ahead,
+// each from the store's time, so one dated past that, by more than
+// reservationDateSlack, is damaged, or written by hand, or by a writer
+// whose clock is ahead. Such a one was counted until its date, however far
+// ahead, and the refusal it caused didn't name it. #3058 review: clocked
+// is whether the store has a clock of its own; one that hasn't gives a
+// day's slack (unclockedDateSlack), its writers' clocks being their own.
+func (r budgetReservation) datedBeyond(now time.Time, clocked bool) time.Time {
+	slack := reservationDateSlack
+	if !clocked {
+		slack = unclockedDateSlack
+	}
+	kept := now.Add(LeftReservationTTL + slack)
+	held := now.Add(ReservationTTL + slack)
+	switch {
+	case r.Keep.After(kept), !r.Left.IsZero() && r.Expires.After(kept):
+		return kept
+	case r.Left.IsZero() && r.Expires.After(held):
+		return held
+	}
+	return time.Time{}
+}
+
 // validate reports why r can't be counted, its loads aside (countable): no
 // id or holder, or an expiry not after it was made, or before it was left.
 func (r budgetReservation) validate() error {
@@ -583,11 +819,13 @@ var errSharedReservationID = errors.New("its id is another reservation's too")
 // counts, each with its loads as the gate counts them (judged), and the
 // notes the gate gives of them: a left reservation that expired, which
 // counts no longer, and so of a held one that was kept for its stored data
-// (Keep); one with no expiry that can be read, which is left out too; and,
-// when cost is set, as when a cost budget applies, a reservation counted
-// high, which only a cost budget counts high (#2947). Each is judged on
-// its own: one neither live nor kept is left out, whatever it holds, and
-// so is dropped by the write that follows. One whose run stopped renewing
+// (Keep); one with no expiry that can be read, which is left out too; one
+// dated past what a gate writes (datedBeyond, #3002), which is counted as
+// read, erring high, and marked so (beyond), with the command that
+// releases it; and, when cost is set, as when a cost budget applies, a
+// reservation counted high, which only a cost budget counts high (#2947).
+// Each is judged on its own: one neither live nor kept is left out,
+// whatever it holds, and so is dropped by the write that follows. One whose run stopped renewing
 // it, which is kept, is counted, and marked stopped (#2880 review, round
 // 15). A kept one that can't be counted at all is an error naming it, with
 // the command that removes it; and so is one whose id is that of another
@@ -598,7 +836,7 @@ var errSharedReservationID = errors.New("its id is another reservation's too")
 // expired. Every release writes format 1's expiry as RFC 3339, so one
 // without it is damaged, not a later release's, and nothing could tell
 // when it lapses: counted, it blocked every gate for good.
-func judgeReservations(rs []budgetReservation, now time.Time, cost bool) ([]budgetReservation, []string, error) {
+func judgeReservations(rs []budgetReservation, now time.Time, cost, clocked bool) ([]budgetReservation, []string, error) {
 	var live []budgetReservation
 	var notes []string
 	seen := map[string]bool{}
@@ -652,6 +890,11 @@ func judgeReservations(rs []budgetReservation, now time.Time, cost bool) ([]budg
 				what, ReleasedWaysText(r.Project, r.Location, r.UploadID)) // #2993
 		}
 		seen[r.ID] = true
+		// #3002: counted as read, erring high, and named, so it can be
+		// released: dropped, it would count none of what its run stored.
+		if r.beyond = r.datedBeyond(now, clocked); !r.beyond.IsZero() {
+			notes = append(notes, DatedBeyondText(gateReservationOf(r)))
+		}
 		if r.high && cost {
 			notes = append(notes, fmt.Sprintf("%s holds a load in a storage class this cargoship doesn't price, or without its prices, "+
 				"so it is counted high: at the highest storage price and the longest minimum storage duration this cargoship knows", r.name()))
@@ -1178,7 +1421,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 				}
 			}
 		}
-		live, notes, err := judgeReservations(others, now, m.WindowBudgetsApply(projectID))
+		live, notes, err := judgeReservations(others, now, m.WindowBudgetsApply(projectID), !r.now.IsZero())
 		if err != nil {
 			// #2988: a refusal on the ledger, or without the reservations
 			// counted, first, as for reservations that can't be read; so
@@ -2778,6 +3021,9 @@ func (m *Manager) GateReservations(projectID string, global bool) ([]GateReserva
 		}
 		if jerr == nil && !shared && !global && res.Project != projectID {
 			continue
+		}
+		if jerr == nil && !shared {
+			res.beyond = res.datedBeyond(now, !r.now.IsZero()) // #3002
 		}
 		g := gateReservationOf(res)
 		switch {

@@ -791,7 +791,51 @@ upload is refused until one of them ends.
   `--apply`; resume one that didn't, which `--adopt` can't record (it
   reports it `no_final_manifest`), or delete it after the checks above.
   One with no expiry this cargoship can read is taken as
-  expired, and the gate says so. A file that can't be read at all refuses
+  expired, and the gate says so. One dated past what a gate writes
+  (since v0.57.0,
+  [#3002](https://github.com/scttfrdmn/cargoship/issues/3002)) is
+  damaged, or was written by hand or by a writer whose clock is ahead.
+  On an S3 store, whose clock every writer dates by, that is one its run
+  holds that expires more than 30 minutes past the store's time, or a
+  left one's expiry, or any one's Keep, more than 7 days and 15 minutes
+  past it. A local or NFS store has no clock of its own, so each writer
+  dates by its own clock there, and the slack is a day instead of 15
+  minutes: a clock set to the wrong time zone, up to 14 hours off, isn't
+  taken for a damaged date. It is counted as read, until its date,
+  however far ahead, erring high, and never dropped: the gate, its
+  refusal and `budget status` name it (`--json` marks it with
+  `"dated_beyond"`, the latest a gate dates one like it), with that date.
+  For one its run holds, as the store says, they say to check that run
+  first: a run that still runs renews it within 15 minutes, which dates
+  its expiry again, so don't release it while that run runs. One dated
+  ahead whose run is gone is never taken for one that stopped, so nothing
+  ends it: a resume of its upload doesn't replace it, and a release of
+  the upload's ID keeps it. If `budget status --global`, 15 minutes or
+  more later, still shows it renewed until the same date, no renewal of
+  it has landed, which they say is a reason to check its host, not that
+  its run is gone: a run that can't reach the store (its writes denied,
+  cut off or failing) keeps running and looks the same. Only once no run
+  on its host holds it is its run gone. Then they give the resume (`cargoship resume ID` where it ran), or delete's
+  dry run at its location, which tells a completed upload, to record,
+  from an interrupted one, to delete after the checks `cargoship budget
+  release --help` gives, and last its release by its own ID (`cargoship
+  budget release ID`). For one its run left or stopped renewing, they say
+  to release it only once what its run stored is deleted or counted, by
+  the ways on `budget status` gives for how its run ended, each with its
+  checks first. Held or not, one whose upload completed is given its
+  record, `budget reconcile --adopt`'s dry run first, at its location,
+  and then its release; one whose run named no upload, which no resume or
+  dry run can look at, says that only that run's output or log, on its
+  host, can tell what it stored, and where it was storing, if it is
+  recorded. For a left or stopped one of those two, these are the only
+  steps given: `budget status` and a refusal don't print how its run
+  ended beside them, whose steps differ. A command for a reservation that records no location gives
+  `s3://BUCKET/PREFIX` only after saying where to find what goes there:
+  the destination its run was given. A resume of its
+  upload replaces it, and keeps it counted as long, so the resume's
+  reservation is named so in turn. A refusal that every upload meets
+  until a reservation ends points to `budget status --global`, which
+  shows each, with until when it is counted. A file that can't be read at all refuses
   the same way, naming the reservations, not the ledger. Copy it aside,
   since it names the uploads whose runs left reservations in it, and
   delete it once no budget-checked upload is running against the store;
