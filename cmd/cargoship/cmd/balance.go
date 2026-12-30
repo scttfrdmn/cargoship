@@ -97,19 +97,24 @@ at is in the root of another upload whose manifest is there, or in, or
 beside, an upload root nested in the upload's own, or in an upload root
 outside it the chunk is read in, that holds what CargoShip writes in an
 upload's root (a manifest, a chunk, a file under files/, or, outside, a
-multipart upload), as an upload still storing there does before it saves its
-manifest. What such a root outside holds of what a balance writes there, a
-chunk under shard-N/ or its multipart upload, may instead be this upload's own
-leftovers, from a balance that failed before #1781, which can't be told from
-another upload's under the same ID: the refusal names them, the first ten,
-each with the command that checks it, and the keys there this upload reads,
-to keep. It gives no command that removes anything: removing one by hand,
-once you have confirmed it is a leftover, is your call, after which the
-balance runs or names the next. A file under files/ or a manifest there, or
-a multipart upload of one, which no balance writes, is another upload's, and
-refuses it outright, even where the manifest reads a chunk, as no CargoShip
-manifest does; so does a multipart upload open at a key the manifest reads a
-chunk at. A multipart upload elsewhere counts as an object at its key does.
+multipart upload, or an object at a key no CargoShip run writes), as an
+upload still storing there does before it saves its manifest. What such a
+root outside holds of what a balance writes there, a chunk under shard-N/ or
+its multipart upload, may instead be this upload's own leftovers, from a
+balance that failed before #1781, or the chunks a balance since v0.57.0
+vacated there and kept, which can't be told from another upload's under the
+same ID. The refusal names every one, with the command that checks it, and
+the keys there this upload reads, to keep. It then says how to tell they are
+leftovers, and to leave them all if any isn't, or you can't tell. Only then
+does it give the command that removes each, by its exact key, after which the
+balance runs (#3079). A file under files/ or a manifest there, or a multipart
+upload of one, which no balance writes, is another upload's, and refuses it
+outright, even where the manifest reads a chunk, as no CargoShip manifest
+does. So does a multipart upload open at a key the manifest reads a chunk at,
+and an object or a multipart upload at a key no CargoShip run writes in an
+upload's root, outside shard-N/, files/ and its manifests (#3079): the
+refusal names the first ten of those, and gives no command that removes them.
+A multipart upload elsewhere counts as an object at its key does.
 The key a chunk is read at is its own when S3 lists it there; otherwise it
 is each other key a balance may read it at (its pre-#1012 twin under
 PREFIX//, or its key before #1637), and each is checked.
@@ -128,6 +133,21 @@ and any in, or beside, an upload root nested in them that holds what
 CargoShip writes in one (#2877); and all of them when it can't list those
 roots. The rebalanced manifest names none of them, so no later balance
 deletes them: check each, as the warning says, and remove it by hand.
+
+The check can't see three things (#3079). The first is a manifest planted
+under the upload's ID that names exactly the chunks an upload still storing
+in a root outside has written there, until that upload stores anything else
+there. The second is something stored where a chunk is read after the check
+lists that root. The third is an upload root nested in the upload's own that
+is beside a read key only once path.Join cleans it, if that root appears
+after the plan. None of them lets it delete another upload's chunk unseen,
+but the rebalanced manifest can then name another dataset's files. So before
+--execute, check that the manifest is genuine: aws s3api head-object on it
+shows when it was last written, and CloudTrail's PutObject events for its key
+show who wrote it, which should be your own upload, sync or balance. Make
+sure nothing else writes under the upload's root while it runs, or under the
+bucket root's uploads/<id>/ for an upload under the prefix uploads. Run
+--dry-run first.
 
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are

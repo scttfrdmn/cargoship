@@ -444,9 +444,11 @@ func TestBalance_RefusesAChunkReadAtAnotherKeyThanItChecked(t *testing.T) {
 // The refusal says so, names each, says how to check it and how to remove
 // it, and once they are removed the balance runs.
 //
-// Round 6: it gives no command that removes anything, only the one that
-// checks each, by its exact key; and it names the chunk the balance reads
-// there as one to keep, so a listing of the root can't be misread.
+// Round 6: it gives the command that checks each, by its exact key; and it
+// names the chunk the balance reads there as one to keep, so a listing of
+// the root can't be misread. It gave no command that removes anything;
+// since #3079, 1, it gives one for each, by its exact key, once it has said
+// how to tell it is a leftover.
 func TestBalance_RefusesAChunkReadInAnUploadRootStillStoring(t *testing.T) {
 	ctx := context.Background()
 	e := newUploadEmulator(t)
@@ -490,9 +492,18 @@ func TestBalance_RefusesAChunkReadInAnUploadRootStillStoring(t *testing.T) {
 	} {
 		assert.Contains(t, msg, want)
 	}
-	for _, rm := range []string{"aws s3 rm", "abort-multipart-upload"} {
-		assert.NotContains(t, msg, rm, "no command that removes anything (the #3010 review, round 6)")
+	// #3079, 1: once it has said how to tell they are leftovers, the
+	// command that removes each, by its exact key, which the round 6 refusal
+	// left out.
+	tell := strings.Index(msg, "To tell whether they are this upload's leftovers")
+	require.GreaterOrEqual(t, tell, 0, msg)
+	for _, rm := range []string{
+		"\n  aws s3 rm s3://" + e.bucket + "/" + orphan + "\n",
+		"\n  aws s3api abort-multipart-upload --bucket " + e.bucket + " --key " + mpuKey + " --upload-id " + mpuID + "\n",
+	} {
+		assert.Greater(t, strings.Index(msg, rm), tell, "removed, once it is told a leftover: %q", rm)
 	}
+	assert.Equal(t, 1, strings.Count(msg, "aws s3 rm"), "and nothing else: %s", msg)
 	assert.Less(t, strings.Index(msg, "Keep these"), strings.Index(msg, "\n  - s3://"+e.bucket+"/"+prior+"\n"),
 		"the chunk the balance reads there is one to keep")
 	assert.Equal(t, 1, listsRun3010(t, msg, false), "a list of the root, which holds no manifest:\n%s", msg)

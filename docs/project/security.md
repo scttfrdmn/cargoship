@@ -1157,17 +1157,23 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   saves its manifest (#2877); outside, a multipart upload counts too. What
   such a root outside holds of what a balance writes there, a chunk under
   `shard-N/` or its multipart upload, may instead be the upload's own
-  leftovers, from a balance that failed before #1781, which can't be told from
-  another upload's under the same ID, so the refusal names them, the first
-  ten, each with the command that checks it, and the keys there the upload
-  reads, to keep. It gives no command that removes anything: removing one by
-  hand, once it is confirmed to be a leftover, is the user's call, after which
-  the balance runs or names the next. A file under `files/` or a manifest
-  there, or a multipart upload of one, which no balance writes, is another
-  upload's, and refuses it outright, even where the manifest reads a chunk, as
-  no CargoShip manifest does; so does a multipart upload open at a key the
-  manifest reads a chunk at. A multipart upload elsewhere counts as an object
-  at its key does. The key
+  leftovers, from a balance that failed before #1781, or the chunks a balance
+  since v0.57.0 vacated there and kept, which can't be told from another
+  upload's under the same ID. So the refusal names every one, with the command
+  that checks it, and the keys there the upload reads, to keep. It then says
+  how to tell they are leftovers (who wrote each, and when, by CloudTrail's
+  `PutObject` and `CreateMultipartUpload` events), and to leave them all if any
+  isn't, or if that can't be told. Only then does it give the command that
+  removes each, by its exact key, after which the balance runs
+  ([#3079](https://github.com/scttfrdmn/cargoship/issues/3079)). A file under
+  `files/` or a manifest there, or a multipart upload of one, which no balance
+  writes, is another upload's, and refuses it outright, even where the
+  manifest reads a chunk, as no CargoShip manifest does. So does a multipart
+  upload open at a key the manifest reads a chunk at, and an object or a
+  multipart upload at a key no CargoShip run writes in an upload's root,
+  outside `shard-N/`, `files/` and its manifests (#3079). The refusal names
+  the first ten of those, and gives no command that removes them. A multipart
+  upload elsewhere counts as an object at its key does. The key
   balance reads a chunk at is its own when S3 lists it there, and otherwise
   each other key it may read it at (its pre-#1012 twin under `p//`, or its key
   before #1637), so what another key's root holds refuses no chunk S3 holds at
@@ -1187,6 +1193,41 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   can't list those roots. It names each, with the commands that check it,
   before any is removed by hand: the rebalanced manifest names none of them,
   so no later balance deletes them.
+- **What that check can't see**
+  ([#3079](https://github.com/scttfrdmn/cargoship/issues/3079)). It judges a
+  chunk by the keys the manifest says it reads, and by what the roots that
+  tell hold when it lists them. So three cases get past it, each a known
+  limit:
+  - A manifest planted under the upload's ID can name exactly the chunks that
+    an upload still storing in a root outside has written there. Those chunks
+    are then the keys it reads. The planted manifest gets past the check
+    until that upload stores anything else there: a manifest, a file outside
+    `shard-N/`, or a multipart upload. Once it does, the balance refuses.
+  - Something stored where a chunk is read after the check lists that root,
+    and before the balance's writes finish, isn't seen. The check before the
+    plan lists once. The check at a read lists again only for a chunk read
+    away from its own key.
+  - The check at the read lists an upload root nested in the upload's own by
+    the read key as it is. It misses one that is beside that key only once
+    `path.Join` cleans the path, if that root appears after the plan. Direct
+    uploads before v0.52.0 stored roots that way. The check before the plan
+    lists the upload's roots whole, so one there by then is seen.
+
+  None of these lets a balance delete another upload's chunk unseen. The look
+  just before the deletes lists the upload's roots whole again, and keeps a
+  vacated chunk in, or beside, a nested root that holds what CargoShip writes
+  in one by then. It also keeps every vacated chunk outside the upload's own
+  roots. What these cases can do is have the rebalanced manifest name another
+  dataset's files as the upload's own. So before `balance --execute`, check
+  three things:
+  - The manifest is genuine. `aws s3api head-object` on it shows when it was
+    last written, and CloudTrail's `PutObject` events show who wrote it. Its
+    last writer should be your own upload, sync or balance.
+  - Nothing else writes while the balance runs, under the upload's root, or,
+    for an upload under the prefix `uploads`, under the bucket root's
+    `uploads/<id>/`. That includes another upload, sync or balance, a release
+    before v0.52.0, and any other tool.
+  - You ran `--dry-run` first.
 - **Data stored over since its manifest.** A version is judged by the first of
   its data objects found (of up to three it samples). One outside KMS shows no
   key. So someone who can write
