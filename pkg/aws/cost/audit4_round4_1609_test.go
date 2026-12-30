@@ -84,7 +84,7 @@ func (m *moveAfterConflictS3) ListObjectsV2(ctx context.Context, in *s3.ListObje
 // TestSaveMerged_ARereadDoesNotNestTheLoadRetries pins point 13's second
 // half: each of saveMerged's attempts re-read the store with a full Load, so
 // a read that met a move retried up to loadAttempts times, with backoffs,
-// inside each of up to maxMergeSaveAttempts attempts. A save's re-read is one
+// inside each of up to minMergeSaveAttempts attempts. A save's re-read is one
 // read now, and a move it meets is another attempt for saveMerged.
 func TestSaveMerged_ARereadDoesNotNestTheLoadRetries(t *testing.T) {
 	f := newFakeS3()
@@ -99,13 +99,14 @@ func TestSaveMerged_ARereadDoesNotNestTheLoadRetries(t *testing.T) {
 	// No project: it goes in global.json, so every attempt writes it.
 	r := CostRecord{Operation: "upload", Cost: 1, Timestamp: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
 	d := ledgerDelta{addedRecords: []CostRecord{r}, baseRecords: map[string]int{recordKey(r): 0}}
-	err := saveMerged(s, d, noWait)
+	c := newTestSaveClock(mergeSaveBudget) // past the bound at the first backoff: the fewest attempts (#3096)
+	err := saveMergedWithin(context.Background(), s, d, c.wait, newMergeSaveDeadline(c.now, nil))
 	require.ErrorIs(t, err, ErrBudgetStoreConflict, "every write of global.json loses")
 
 	assert.Zero(t, innerWaits, "no Load retries inside an attempt")
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	assert.LessOrEqual(t, f.lists, maxMergeSaveAttempts, "one read per attempt")
+	assert.LessOrEqual(t, f.lists, minMergeSaveAttempts, "one read per attempt")
 }
 
 // TestS3Store_WarnsThroughItsLoggerWithQuotedIDs pins point 14: the warning

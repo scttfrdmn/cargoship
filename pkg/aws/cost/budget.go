@@ -1134,7 +1134,22 @@ func (m *Manager) UpdateGlobalBudget(u BudgetLimitsUpdate) (config.GlobalBudget,
 	}
 
 	m.config.GlobalBudget = &g
-	if err := m.saveState(); err != nil {
+	// A global_period with no global budget is ignored, so a new budget's
+	// window replaces whatever one is there.
+	spec := u.Window
+	if spec == nil && created && unusable == nil {
+		spec = &WindowSpec{Type: WindowMonthly}
+	}
+	// #3096 review, rounds 1 and 2: the limits' save and the window's, which
+	// depends on it, are one operation's. With a window to save, the limits'
+	// keeps trying for mergeSaveFirstBudget, and the window's then for
+	// mergeSaveThenBudget of its own.
+	op := m.saveOp()
+	limits := op.deadline(mergeSaveBudget)
+	if spec != nil {
+		limits = op.deadline(mergeSaveFirstBudget)
+	}
+	if _, err := m.saveLedgerWithin(limits); err != nil {
 		return config.GlobalBudget{}, fmt.Errorf("persist global budget: %w", err)
 	}
 
@@ -1144,16 +1159,10 @@ func (m *Manager) UpdateGlobalBudget(u BudgetLimitsUpdate) (config.GlobalBudget,
 		"cost_alert_threshold", g.AlertThreshold,
 		"volume_alert_threshold", g.VolumeAlertThreshold)
 
-	// A global_period with no global budget is ignored, so a new budget's
-	// window replaces whatever one is there.
-	spec := u.Window
-	if spec == nil && created && unusable == nil {
-		spec = &WindowSpec{Type: WindowMonthly}
-	}
 	if spec == nil {
 		return g, nil
 	}
-	if err := book.setGlobalPeriod(spec.budgetPeriod()); err != nil {
+	if err := book.setGlobalPeriod(spec.budgetPeriod(), op.deadline(mergeSaveThenBudget)); err != nil {
 		return g, &GlobalWindowError{Budget: g, Window: *spec, Err: err}
 	}
 	m.logger.Info("Global budget window set", "period", spec.String())

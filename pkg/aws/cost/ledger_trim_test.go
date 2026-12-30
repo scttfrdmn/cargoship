@@ -195,14 +195,14 @@ func TestLedgerTrim_StaleWritersDoNotLoseOrDoubleCount(t *testing.T) {
 // at a load average of 9. A save loses an attempt only to another writer's
 // save made between its read and its write, and its next attempt reads after
 // that save, so it loses at most as many attempts as there are other
-// writers' saves: 15 there. With fewer than maxMergeSaveAttempts, as here,
+// writers' saves: 15 there. With fewer than minMergeSaveAttempts, as here,
 // none runs out, however slow the machine. Every writer's first save reads
 // the store before any of them writes (contendedStore), so every one of them
 // but one conflicts, and retries from a fresh read.
 func TestLedgerTrim_ConcurrentWriters(t *testing.T) {
 	isolateBudgetStore(t)
 	const limit, writers, each = 25, 4, 2
-	require.Less(t, (writers-1)*each, maxMergeSaveAttempts, "no save can lose every attempt")
+	require.Less(t, (writers-1)*each, minMergeSaveAttempts, "no save can lose every attempt")
 	seedLedger(t, localStore{}, limit)
 
 	var loaded sync.WaitGroup

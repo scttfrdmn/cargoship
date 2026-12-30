@@ -46,6 +46,9 @@ type Manager struct {
 	baseline ledgerFingerprint
 	// saveWait backs off between merge-save attempts; nil = jittered backoff.
 	saveWait func(attempt int)
+	// saveClock is the clock that bounds how long an operation's merge
+	// saves keep trying (mergeSaveBudget, saveDeadline); nil is time.Now.
+	saveClock func() time.Time
 	// ledgerCap bounds the persisted ledger; 0 = maxLedgerRecords.
 	ledgerCap int
 
@@ -420,9 +423,21 @@ func (m *Manager) saveState() error {
 	return err
 }
 
+// saveOp is one of m's operations that saves (mergeSaveOp), on saveClock,
+// saying on m's logger when the store is busy (#3096 review, rounds 1 and 2).
+func (m *Manager) saveOp() *mergeSaveOp {
+	return newMergeSaveOp(m.saveClock, busyNotice(m.logger))
+}
+
 // saveLedger is saveState, returning the store's ledger as the save wrote
 // it, or nil when there was nothing to write.
 func (m *Manager) saveLedger() (*LedgerState, error) {
+	return m.saveLedgerWithin(m.saveOp().deadline(mergeSaveBudget))
+}
+
+// saveLedgerWithin is saveLedger within bound, the deadline of the operation
+// it saves for, under the store's context (#3096 review, round 1).
+func (m *Manager) saveLedgerWithin(bound *mergeSaveDeadline) (*LedgerState, error) {
 	if m.store == nil {
 		m.store = localStore{}
 	}
@@ -435,7 +450,8 @@ func (m *Manager) saveLedger() (*LedgerState, error) {
 	}
 	d.maxRecords = m.ledgerCap
 	var saved LedgerState
-	if err := saveMerged(savingStore{BudgetStore: m.store, saved: &saved}, d, m.saveWait); err != nil {
+	if err := saveMergedWithin(m.storeContext(), savingStore{BudgetStore: m.store, saved: &saved}, d, m.saveWait,
+		bound); err != nil {
 		return nil, err
 	}
 	m.adopt(m.withFileBudgets(saved))
@@ -455,15 +471,36 @@ func (m *Manager) saveLedger() (*LedgerState, error) {
 // (CheckWindowBudgets). ctx is the command's: the save's adoption asks the
 // Price List under it.
 func (m *Manager) saveRecorded(ctx context.Context) error {
+	op := m.saveOp()
+	return m.saveRecordedWithin(ctx, op, op.deadline(mergeSaveFirstBudget))
+}
+
+// saveRecordedWithin is saveRecorded as saves of op: the records within
+// records, and then their entries, which depend on them, within a deadline
+// of their own, mergeSaveThenBudget from when that save begins, however long
+// the records' took (#3096 review, round 2).
+func (m *Manager) saveRecordedWithin(ctx context.Context, op *mergeSaveOp, records *mergeSaveDeadline) error {
 	book := m.accrualBook()
 	first, readErr := book.read()
-	saved, err := m.saveLedger()
+	saved, err := m.saveLedgerWithin(records)
 	if err != nil {
 		return err
 	}
-	book.wait = m.saveWait
-	_ = book.save(ctx, first, readErr, saved) // warned of
+	book.wait, book.saveNow = m.saveWait, m.saveClock
+	_ = book.save(ctx, first, readErr, saved, op.deadline(mergeSaveThenBudget)) // warned of
 	return nil
+}
+
+// retrySave reports whether a record's save that failed with err is tried
+// once more (#3096 review, round 2): unless it gave up on other writers'
+// getting in first, which its loop retried until its deadline passed, or
+// the store's context, ctx, has ended. A failure of any other kind, as an
+// S3 503 or a timeout once the SDK's own retries are spent, or a local
+// store's lock that stayed taken, is tried once more however long the first
+// try took, as before v0.57.0: the retry's records save makes
+// minMergeSaveAttempts at least.
+func retrySave(ctx context.Context, err error) bool {
+	return err != nil && !errors.Is(err, ErrBudgetStoreConflict) && ctx.Err() == nil
 }
 
 // recordAccrual keeps the accrual entries of the records an upload recorded,
@@ -859,6 +896,15 @@ func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName str
 // `budget reconcile --adopt` records it. A record that failed added
 // nothing, so it is made again; a save that failed left the records made,
 // so only the save is.
+//
+// #3096 review, rounds 1 and 2: the record's saves are one operation
+// (mergeSaveOp), so a store that kept changing held it about mergeSaveBudget
+// in all, not 30 s in each of four loops, and it says once that the store is
+// busy. The records' save keeps trying for mergeSaveFirstBudget, the retry's
+// with it, and their entries' for mergeSaveThenBudget of its own. The retry
+// is kept, as the saves' loops retry only another writer's getting in
+// first: a read or a write that failed otherwise is tried once more
+// (retrySave).
 func (m *Manager) RecordCompletedUploadPriced(ctx, price context.Context, fileName string, usage []ClassUsage, region, jobID,
 	projectID string, tags map[string]string) error {
 	priced, err := m.reporter.recordArchivalCosts(price, fileName, usage, region, jobID, projectID, tags)
@@ -869,10 +915,12 @@ func (m *Manager) RecordCompletedUploadPriced(ctx, price context.Context, fileNa
 		}
 	}
 	m.recordAccrual(priced)
-	saveErr := m.saveRecorded(price)
-	if saveErr != nil {
+	op := m.saveOp()
+	records := op.deadline(mergeSaveFirstBudget)
+	saveErr := m.saveRecordedWithin(price, op, records)
+	if retrySave(m.storeContext(), saveErr) {
 		m.logger.Warn("budget store: an upload's cost record wasn't saved; saving it once more", "job_id", jobID, "error", saveErr)
-		saveErr = m.saveRecorded(price)
+		saveErr = m.saveRecordedWithin(price, op, records)
 	}
 	if err := m.checkAndSendBudgetAlerts(ctx, projectID); err != nil {
 		m.logger.Error("Failed to check budget alerts", "error", err)
