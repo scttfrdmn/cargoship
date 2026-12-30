@@ -1460,6 +1460,18 @@ s3_config:
   alias ARN) over a version whose data is under another key. Before, it stored the
   version under `aws/s3`, which every principal in the account may use through S3, even
   on a first start, with no saved config to check the move against.
+  Since v0.57.0 ([#3001](https://github.com/scttfrdmn/cargoship/issues/3001)) a writer
+  that can't read its manifests checks its own prefix before a cycle starts a new
+  dataset because its manifest cache has no entry for the watch path, as after its state
+  volume, which holds the config baseline too, is replaced. When the config names no key,
+  `alias/aws/s3`, or no `encrypt_manifest`, and the prefix holds an encrypted manifest,
+  or a manifest S3 refuses the writer but reports under a KMS key, the cycle is refused
+  the same way, naming that version and the key S3 reports. Before, it stored the new
+  dataset under the config's weaker encryption, so an older signed config served again
+  to an agent with a fresh state volume weakened the dataset. A writer whose role may not
+  list its prefix can't see how its versions are stored, and isn't refused. Nor is one
+  whose versions have plaintext manifests under a key, when its role may not HEAD them,
+  as a policy minted before v0.51.0 may not.
   `ghostship validate-config` warns of `kms_key_id: alias/aws/s3` on its own, and fails on
   it with `encrypt_manifest: true`, which can't seal a manifest under that key.
 
