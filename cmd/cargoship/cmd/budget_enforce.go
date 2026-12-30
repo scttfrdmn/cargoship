@@ -475,9 +475,10 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 			"reservation stays, and other gates count it, until %s. Its failure's cleanup removed its resume state, so no "+
 			"resume can finish it. %s. Running the same command again stores it afresh\n", termsafe.Line(id), until,
 			cost.DeleteWaysText(r, false))
-	case hold.Unconfirmed():
+	case hold.Unconfirmed() && hold.Location() != "":
 		// #3018: S3 confirmed none of what it sent as stored, as for a run
-		// stopped during its first chunk.
+		// stopped during its first chunk. Round 4: said only of one that
+		// records its location, as the release's help names it by.
 		way := fmt.Sprintf("Resuming the upload records it, which settles the reservation (`cargoship resume %s`)",
 			termsafe.Line(shellArg(id)))
 		if !hold.Resumable() {

@@ -614,7 +614,7 @@ upload is refused until one of them ends.
   a stored chunk or file, as one Ctrl-C stopped during its first chunk,
   says *S3 confirmed none of its chunks or files as stored*, and so do the
   refusals and `budget status` for its reservation; they say it of no
-  other. (They say *may have stored data* of others too, such as a run
+  other, and only of one that records its location. (They say *may have stored data* of others too, such as a run
   whose failure's cleanup removed its resume state after S3 confirmed what
   it stored, so that isn't the mark.) Only for such a reservation, once
   its run has left it, does a first dry run of that URL that already says
@@ -772,7 +772,12 @@ upload is refused until one of them ends.
   instead of counting it with its own. A run of the upload to another
   location than the one that reservation records replaces nothing (since
   v0.57.0): both are counted, which errs high, and each names its own
-  location, so the dry run its ways on give looks where its data is. One
+  location, so the dry run its ways on give looks where its data is. A
+  reservation that records no location replaces, takes in and deletes
+  none that records one, at its gate or as it renews, even once a record
+  counts its upload, as it can't tell that its run stores the upload
+  there: each stays counted, with its own location, until its own record,
+  resume or release settles it. That over-counts, on purpose. One
   a run still holds, as a run of the same upload on another host does, is
   counted until it expires: that run may be storing still. So a resume
   within 15 minutes of a run that

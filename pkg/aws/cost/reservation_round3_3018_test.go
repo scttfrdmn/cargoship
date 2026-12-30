@@ -20,7 +20,9 @@ import (
 // whose source is gone, didn't say S3 confirmed none of it. And a gate's
 // reservation, or a renewal's, that records no location took in the left
 // ones of its upload at two locations, and named only the last: what the
-// other's run stored was counted, but named where it isn't.
+// other's run stored was counted, but named where it isn't. Round 4 takes
+// none in (reservation_round4_3018_test.go), which supersedes this round's
+// tests of that.
 
 // unconfirmedMark is what a refusal's and `budget status`'s lines say only
 // of a reservation whose run S3 confirmed none of the writes of, and left
@@ -96,61 +98,4 @@ func leftAt3018(t *testing.T, m *Manager, id, location string) *BudgetHold {
 	require.NoError(t, err)
 	require.True(t, left)
 	return h
-}
-
-// assertApart3018 asserts that rs holds mine, the reservation of a run of
-// the upload that records no location of its own, and one of left, the
-// left ones by id and location, which mine didn't take in: each holds
-// data, and names its own location, mine that of the one it took in.
-func assertApart3018(t *testing.T, rs []budgetReservation, mine string, left map[string]string) {
-	t.Helper()
-	locations := map[string]string{}
-	for _, r := range rs {
-		locations[r.ID] = r.Location
-		assert.False(t, r.storedFrom().IsZero(), "%s holds data", r.ID)
-	}
-	require.Len(t, rs, 2, "mine, and the one at the other location: %v", locations)
-	require.Contains(t, locations, mine)
-	kept := ""
-	for id := range left {
-		if _, ok := locations[id]; ok {
-			kept = id
-		}
-	}
-	require.NotEmpty(t, kept, "one left one is kept: %v", locations)
-	assert.Equal(t, left[kept], locations[kept], "the kept one names its own location")
-	assert.NotEqual(t, left[kept], locations[mine], "mine names where what it took in is: %v", locations)
-	assert.Contains(t, []string{"s3://b/p", "s3://b/q"}, locations[mine], "mine names where what it took in is")
-}
-
-func TestReserveUploads_AGateWithNoLocationKeepsLeftReservationsAtTwoLocationsApart(t *testing.T) {
-	eachStore3018(t, func(t *testing.T, next func() *Manager, held func() []budgetReservation) {
-		a := leftAt3018(t, next(), "up-l", "s3://b/p")
-		b := leftAt3018(t, next(), "up-l", "s3://b/q")
-		left := map[string]string{a.ID(): "s3://b/p", b.ID(): "s3://b/q"}
-		require.Len(t, held(), 2, "neither replaced the other")
-
-		holds, err := next().ReserveUploads("p", HoldRequest{UploadID: "up-l", Loads: [][]NewUpload{smallLoad}})
-		require.NoError(t, err)
-		h := holds[0]
-		assertApart3018(t, held(), h.ID(), left)
-		require.NoError(t, h.renew())
-		assertApart3018(t, held(), h.ID(), left)
-	})
-}
-
-func TestRenew_AHoldWithNoLocationKeepsLeftReservationsAtTwoLocationsApart(t *testing.T) {
-	eachStore3018(t, func(t *testing.T, next func() *Manager, held func() []budgetReservation) {
-		holds, err := next().ReserveUploads("p", HoldRequest{UploadID: "up-l", Loads: [][]NewUpload{smallLoad}})
-		require.NoError(t, err)
-		h := holds[0]
-		a := leftAt3018(t, next(), "up-l", "s3://b/p")
-		b := leftAt3018(t, next(), "up-l", "s3://b/q")
-		require.Len(t, held(), 3, "a held one of another run is no gate's to replace")
-
-		require.NoError(t, h.renew())
-		assertApart3018(t, held(), h.ID(), map[string]string{a.ID(): "s3://b/p", b.ID(): "s3://b/q"})
-		require.NoError(t, h.renew())
-		assertApart3018(t, held(), h.ID(), map[string]string{a.ID(): "s3://b/p", b.ID(): "s3://b/q"})
-	})
 }

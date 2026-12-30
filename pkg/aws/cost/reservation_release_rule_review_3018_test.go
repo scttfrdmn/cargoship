@@ -110,19 +110,32 @@ func TestReserveUploads_ALeftReservationAtAnotherLocationIsKept(t *testing.T) {
 		require.NoError(t, h.Release())
 		assert.Equal(t, []string{first.ID()}, heldIDs3018(t, store))
 	})
-	for name, location := range map[string]string{"none": "", "the same": "s3://b/p"} {
-		t.Run(name, func(t *testing.T) {
-			store := reservedLifetimeBudget(t, 10)
-			first := leftWithData(t, store, "up-l", "s3://b/p")
-			holds, err := testManager(t, store, &bytes.Buffer{}).ReserveUploads("p",
-				HoldRequest{UploadID: "up-l", Location: location, Loads: [][]NewUpload{smallLoad}})
-			require.NoError(t, err)
-			h := holds[0]
-			assert.NotContains(t, heldIDs3018(t, store), first.ID(), "the resume replaces it")
-			assert.Equal(t, "s3://b/p", reservationOf3018(t, store, h.ID()).Location, "where the data is")
-			assert.False(t, reservationOf3018(t, store, h.ID()).Stored.IsZero())
-		})
-	}
+	t.Run("the same", func(t *testing.T) {
+		store := reservedLifetimeBudget(t, 10)
+		first := leftWithData(t, store, "up-l", "s3://b/p")
+		holds, err := testManager(t, store, &bytes.Buffer{}).ReserveUploads("p",
+			HoldRequest{UploadID: "up-l", Location: "s3://b/p", Loads: [][]NewUpload{smallLoad}})
+		require.NoError(t, err)
+		h := holds[0]
+		assert.NotContains(t, heldIDs3018(t, store), first.ID(), "the resume replaces it")
+		assert.Equal(t, "s3://b/p", reservationOf3018(t, store, h.ID()).Location, "where the data is")
+		assert.False(t, reservationOf3018(t, store, h.ID()).Stored.IsZero())
+	})
+	// #3018 review, round 4: a gate that records no location takes in none
+	// that records one, erring high: it can't tell that its run stores the
+	// upload there.
+	t.Run("none", func(t *testing.T) {
+		store := reservedLifetimeBudget(t, 10)
+		first := leftWithData(t, store, "up-l", "s3://b/p")
+		holds, err := testManager(t, store, &bytes.Buffer{}).ReserveUploads("p",
+			HoldRequest{UploadID: "up-l", Loads: [][]NewUpload{smallLoad}})
+		require.NoError(t, err)
+		h := holds[0]
+		assert.Contains(t, heldIDs3018(t, store), first.ID(), "kept, and counted")
+		assert.Equal(t, "s3://b/p", reservationOf3018(t, store, first.ID()).Location)
+		assert.Empty(t, reservationOf3018(t, store, h.ID()).Location, "it names no location")
+		assert.True(t, reservationOf3018(t, store, h.ID()).Stored.IsZero(), "it takes in none of the other's data")
+	})
 }
 
 // inheriting: what another reservation of the upload held, stored at its

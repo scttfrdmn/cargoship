@@ -548,8 +548,10 @@ func leftReservationText(r GateReservation) string {
 	case r.NoResume:
 		return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: its source "+
 			"is gone, so it can't be resumed. %s", termsafe.Line(r.UploadID), left, who, until, DeleteWaysText(r, true))
-	case r.Unconfirmed:
-		// #3018: S3 confirmed none of what its run sent as stored.
+	case r.Unconfirmed && r.Location != "":
+		// #3018: S3 confirmed none of what its run sent as stored. Round 4:
+		// said only of one that records its location, as `budget release`'s
+		// help names the one a first dry run that finds nothing releases.
 		return fmt.Sprintf("upload %s was left at %s by %s that may have stored data no record counts (S3 confirmed none of "+
 			"its chunks or files as stored, but it sent writes S3 may hold), and is held until %s: resuming it (`cargoship "+
 			"resume %s` there) records it, which settles the reservation. %s", termsafe.Line(r.UploadID), left, who, until,

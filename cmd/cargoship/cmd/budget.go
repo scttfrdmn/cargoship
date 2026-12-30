@@ -1180,8 +1180,10 @@ func printReservationList(held []cost.GateReservation) {
 			termsafe.Printf("    ⚠️  %s: stopped%s at %s with data no record counts; held until %s. Its source is gone, so it "+
 				"can't be resumed. %s\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until,
 				cost.DeleteWaysText(r, true))
-		case r.Unconfirmed:
-			// #3018: S3 confirmed none of what its run sent as stored.
+		case r.Unconfirmed && r.Location != "":
+			// #3018: S3 confirmed none of what its run sent as stored. Round
+			// 4: said only of one that records its location, as the
+			// release's help names it by.
 			termsafe.Printf("    ⚠️  %s: stopped%s at %s, and may have stored data no record counts (S3 confirmed none of its "+
 				"chunks or files as stored, but it sent writes S3 may hold); held until %s. Resuming it records it "+
 				"(`cargoship resume %s`). %s\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until,

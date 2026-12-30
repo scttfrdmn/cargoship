@@ -1518,12 +1518,6 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			for i, mine := range mines {
 				switch mine.replaces(r) {
 				case replacedSame:
-					// #3018 review, round 3: not one at another location
-					// than one it took in already, as a gate's that records
-					// none may: each is counted, and names its own.
-					if same[i].elsewhere(r) {
-						continue
-					}
 					same[i] = same[i].inheriting(r)
 					replaced = true
 				case replacedHeld:
@@ -1665,11 +1659,11 @@ const (
 // holds, the resume's next renewal replaces it (renew). One of mine's
 // series that a run left isn't replaced (#2880 review, round 3): it holds
 // for a failed cycle's own upload, which stays in S3 (keepsCounted).
-// Nor is one of its upload's that records another location (elsewhere,
-// #3018 review, round 2).
+// Nor is one of its upload's that records a location mine doesn't record
+// (apart, #3018 review, rounds 2 and 4).
 func (mine budgetReservation) replaces(r budgetReservation) replacement {
 	switch {
-	case mine.UploadID != "" && r.UploadID == mine.UploadID && !mine.elsewhere(r) &&
+	case mine.UploadID != "" && r.UploadID == mine.UploadID && !mine.apart(r) &&
 		(!r.Left.IsZero() || r.stopped || r.Holder == mine.Holder):
 		return replacedSame
 	case r.Holder == mine.Holder && r.Left.IsZero() && r.Stored.IsZero():
@@ -1689,16 +1683,26 @@ func (mine budgetReservation) keepsCounted(r budgetReservation) bool {
 	return mine.Series != "" && r.Series == mine.Series && (!r.Left.IsZero() || r.stopped)
 }
 
-// elsewhere reports whether r and other each record where their upload is
-// stored, and not the same place (#3018 review, round 2). A run of an
-// upload's ID at another location, as one resumed to another destination
-// is, stores its data apart from what other's run stored: a reservation
-// that replaced other took on its own location, so every message named
-// where the new run stores the upload, not where other's data is, and a
-// dry run there that found nothing released it. Neither replaces the
-// other: each is counted, erring high, and names its own location.
-func (r budgetReservation) elsewhere(other budgetReservation) bool {
-	return r.Location != "" && other.Location != "" && r.Location != other.Location
+// apart reports whether other, a reservation of r's upload, records where
+// its upload is stored, and r doesn't record the same place (#3018 review,
+// round 2). A run of an upload's ID at another location, as one resumed to
+// another destination is, stores its data apart from what other's run
+// stored: a reservation that replaced other took on its own location, so
+// every message named where the new run stores the upload, not where
+// other's data is, and a dry run there that found nothing released it.
+// Neither replaces the other: each is counted, erring high, and names its
+// own location.
+//
+// #3018 review, round 4: and r records none, as a gate's, or a renewal's,
+// of a run given none may: one that took in the first of two left at p and
+// q took on p, so named p as its run's own URL, and kept q apart, and a
+// settled one, which takes nothing in, learnt p for one renewal only, so
+// deleted q at the next. A reservation that records no location takes in,
+// inherits from and deletes none that records one: each is counted, with
+// its own location, until its own record, resume or release settles it,
+// erring high.
+func (r budgetReservation) apart(other budgetReservation) bool {
+	return other.Location != "" && other.Location != r.Location
 }
 
 // inheriting is r with what of other, a reservation of its upload that it
@@ -1718,9 +1722,8 @@ func (r budgetReservation) elsewhere(other budgetReservation) bool {
 // 2): it names where that data is, and r's own may name only where its
 // run stores the upload. A gate's reservation replaces none that records
 // another location (elsewhere), so a renewal's copy of r itself is the
-// other this can differ from. Round 3: nor, when it records none, one at
-// another location than one it took in already, so it never takes in
-// others whose locations differ from each other.
+// other this can differ from. Round 4: nor, when it records none, one that
+// records one (apart), so it never takes one on from another.
 func (r budgetReservation) inheriting(other budgetReservation) budgetReservation {
 	switch mine, theirs := !r.Stored.IsZero(), !other.storedFrom().IsZero(); {
 	case !theirs:
@@ -2747,29 +2750,21 @@ func (g *holdGroup) renewLocked() error {
 				continue
 			}
 			id, upload, res := h.id, h.res.UploadID, h.res
-			// #3018 review, round 3: into is h's with what it takes in so
-			// far, its own copy's first, so one at another location than
-			// one it took in, as a hold that records none may, is kept, and
-			// names its own (elsewhere).
-			into := res
-			if i := slices.IndexFunc(rs, func(r budgetReservation) bool { return r.ID == id }); i >= 0 {
-				into = into.inheriting(rs[i])
-			}
 			rs = slices.DeleteFunc(rs, func(r budgetReservation) bool {
 				if r.ID == id {
 					if !res.inheriting(r).sameMarks(res) {
 						taken[h] = takeIn(taken[h], r)
 					}
-					into = into.inheriting(r)
 					return true
 				}
-				if upload == "" || r.UploadID != upload || into.elsewhere(r) || (r.Left.IsZero() && !r.stoppedAt(now)) {
-					return false // #3018 review, round 2: not one at another location
+				// #3018 review, rounds 2 and 4: not one that records a
+				// location h's doesn't, settled or not (apart).
+				if upload == "" || r.UploadID != upload || res.apart(r) || (r.Left.IsZero() && !r.stoppedAt(now)) {
+					return false
 				}
 				if t := r.storedFrom(); !t.IsZero() && h.state != holdSettled {
 					taken[h] = takeIn(taken[h], r)
 				}
-				into = into.inheriting(r)
 				return true
 			})
 			for _, r := range taken[h] {
