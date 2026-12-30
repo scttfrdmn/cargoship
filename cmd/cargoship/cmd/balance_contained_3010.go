@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -95,7 +97,7 @@ func counterpartRoot(root, key, at string) string {
 }
 
 // balanceForeignKey is a chunk a manifest names as its upload's own that a
-// balance refuses to move files out of, and why (refuseBalanceForeign).
+// balance refuses to move files out of, and why (chunkReadCheck.check).
 type balanceForeignKey struct {
 	key string
 	// at is the other key a balance may read it at that is another
@@ -108,99 +110,365 @@ type balanceForeignKey struct {
 	// or beside, that holds what CargoShip writes in an upload's root, with
 	// or without a manifest yet (nestedUploads); nil for none.
 	nested *nestedTouch
+	// counterpart is the upload root outside the upload's own that at is
+	// in (counterpartRoot), when it holds what CargoShip writes in an
+	// upload's root other than the chunks the manifest names; nil for none.
+	counterpart *nestedTouch
+}
+
+// chunkReadCheck checks the keys a balance of m, read under prefix in bucket
+// from src, reads the chunks it takes as its upload's own at (#3010): before
+// it plans (refuse), and at a key S3 then gives one at that it didn't check
+// (readElsewhere). It keeps what it listed, so each root is listed once. It
+// is not safe for concurrent use: the balance checks one chunk at a time.
+type chunkReadCheck struct {
+	client         nestedListAPI
+	bucket, prefix string
+	m              *manifest.Manifest
+	src            manifest.ManifestSource
+	own, trees     []string
+	chunks         []balanceChunk
+	stored         *manifest.StoredUploads
+	// srcRoot is the root src is in, which holds a manifest, so
+	// StoredUploads.Holding lists no root of a key beyond it.
+	srcRoot string
+	// present is the roots refuse listed for the chunks at their keys.
+	present []string
+	// objects is the keys of what is under each of listed, the roots
+	// listed whole.
+	objects map[string]bool
+	listed  []string
+	// marks is each counterpart root looked at, to what it holds that
+	// marks it.
+	marks map[string]*nestedTouch
+	// readable is every key a balance may read one of chunks at, which a
+	// counterpart root's mark leaves out: those are the upload's own.
+	readable map[string]bool
+	// clear is each key checked that is no other upload's.
+	clear map[string]bool
+}
+
+// newChunkReadCheck is the chunkReadCheck of a balance of m, read under prefix
+// in bucket from src, that lists with client.
+func newChunkReadCheck(client nestedListAPI, bucket, prefix string, m *manifest.Manifest,
+	src manifest.ManifestSource) *chunkReadCheck {
+	r := &chunkReadCheck{client: client, bucket: bucket, prefix: prefix, m: m, src: src,
+		own: balanceOwnRoots(prefix, m), trees: manifest.UploadsPrefixes(prefix), chunks: balanceReadKeys(m),
+		stored: manifest.NewStoredUploads(client, bucket), objects: map[string]bool{},
+		marks: map[string]*nestedTouch{}, readable: map[string]bool{}, clear: map[string]bool{}}
+	if i := strings.LastIndex(src.Key, "/"); i >= 0 && manifest.IsManifestObjectName(src.Key[i+1:]) {
+		r.srcRoot = src.Key[:i+1]
+	}
+	for _, c := range r.chunks {
+		for _, at := range c.at {
+			r.readable[at] = true
+		}
+	}
+	return r
 }
 
 // refuseBalanceForeign returns the refusal of a balance of m, read under
 // prefix in bucket from src with client, when m names as its upload's own a
 // chunk that may be another upload's (#3010), or that it can't tell is
-// none; nil otherwise. It is checked before the balance plans anything. A
-// balance moved such a chunk's files into the upload, stored the upload's
-// manifest naming them, and deleted the chunk once it was vacated: a
-// manifest planted by anyone who may write under the prefix (#1505) had it
+// none; nil otherwise (chunkReadCheck.refuse).
+func refuseBalanceForeign(ctx context.Context, client nestedListAPI, bucket, prefix string,
+	m *manifest.Manifest, src manifest.ManifestSource) error {
+	return newChunkReadCheck(client, bucket, prefix, m, src).refuse(ctx)
+}
+
+// refuse returns the refusal of the balance when its manifest names as its
+// upload's own a chunk that may be another upload's (#3010), or that it
+// can't tell is none; nil otherwise. It is checked before the balance plans
+// anything. A balance moved such a chunk's files into the upload, stored the
+// upload's manifest naming them, and deleted the chunk once it was vacated:
+// a manifest planted by anyone who may write under the prefix (#1505) had it
 // take another dataset's chunk, silently, exit 0. A chunk is refused:
 //
 //   - when its key is outside the upload's own roots (balanceOwnRoots), as
 //     placeKey places it, as delete and dataset prune place what they remove
 //     (#2653, #2662);
-//   - when its key, or another key the balance may read it at
-//     (balanceReadKeys), is in the root of another upload whose manifest is
-//     stored there (manifest.StoredUploads.Holding);
-//   - when one of them is in, or beside, an upload root nested in the
-//     upload's own, or in the counterpart of one of those at such another
-//     key (counterpartRoot), that holds what CargoShip writes in an
-//     upload's root (nestedUploads, #2877), as an upload still storing its
-//     first chunks holds them before it stores its manifest (the #3010
-//     review, round 2, 2).
+//   - when the key the balance reads it at is in the root of another upload
+//     whose manifest is stored there (manifest.StoredUploads.Holding);
+//   - when that key is in, or beside, an upload root nested in the upload's
+//     own, or in the counterpart of one of those at another key
+//     (counterpartRoot), that holds what CargoShip writes in an upload's
+//     root (nestedUploads, #2877), as an upload still storing its first
+//     chunks holds them before it stores its manifest (the #3010 review,
+//     round 2, 2);
+//   - when that key is in a counterpart root that holds what CargoShip
+//     writes in an upload's root, other than the chunks the manifest
+//     names, or a multipart upload (round 3, 4).
 //
-// A listing that fails refuses it too, naming the prefixes s3:ListBucket
-// must cover for the balance to run (round 2, 5).
-func refuseBalanceForeign(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix string,
-	m *manifest.Manifest, src manifest.ManifestSource) error {
-	own := balanceOwnRoots(prefix, m)
-	trees := manifest.UploadsPrefixes(prefix)
+// The key the balance reads a chunk at is its key, when a listing of the
+// upload's own roots holds it there; and otherwise each key it may read it
+// at (balanceReadKeys), its key and its alternates, as it reads it at the
+// first that S3 holds it at (the #3010 review, round 3, 3). Where S3 then
+// gives it at another, the balance checks that one before it writes
+// anything (readElsewhere). A listing that fails refuses the balance too,
+// naming the prefixes s3:ListBucket must cover for the check to run (round
+// 2, 5; round 3, 2).
+func (r *chunkReadCheck) refuse(ctx context.Context) error {
 	var found []balanceForeignKey
 	var in []balanceChunk
-	var looked []string
-	roots := slices.Clone(own) // the roots the look for a nested upload lists, of those a looked key is under
-	for _, c := range balanceReadKeys(m) {
-		if !placeKey(own, trees, c.key).own {
+	var keys []string
+	for _, c := range r.chunks {
+		if !placeKey(r.own, r.trees, c.key).own {
 			found = append(found, balanceForeignKey{key: c.key})
 			continue
 		}
 		in = append(in, c)
-		root := ownRootOf(own, c.key)
+		keys = append(keys, c.key)
+	}
+	r.present = slices.DeleteFunc(slices.Clone(r.own), func(o string) bool { return !hasKeyUnder(keys, o) })
+	if err := r.list(ctx, r.present); err != nil {
+		return r.unlisted(in, err, false)
+	}
+	read := make([]balanceChunk, len(in))
+	for i, c := range in {
+		read[i] = c
+		if r.objects[c.key] {
+			read[i].at = []string{c.key}
+		}
+	}
+	more, err := r.check(ctx, read)
+	if err != nil {
+		return r.unlisted(read, err, false)
+	}
+	found = append(found, more...)
+	if len(found) > 0 {
+		slices.SortStableFunc(found, func(a, b balanceForeignKey) int { return cmp.Compare(a.key, b.key) })
+		return balanceForeignRefusal(r.bucket, r.m.UploadID, r.own[0], r.src.Key, found, false)
+	}
+	for _, c := range read {
+		for _, at := range c.at {
+			r.clear[at] = true
+		}
+	}
+	return nil
+}
+
+// readElsewhere is pipeline.RebalanceConfig.ReadElsewhere: S3 gave the chunk
+// whose key is key at found, another key. A key refuse checked is no other
+// upload's; any other is checked as refuse checks one, and refused so,
+// before the balance writes anything (the #3010 review, round 3, 3): refuse
+// asks only about the key S3 listed a chunk at, and S3 can answer a HEAD or
+// a GET of it at another, once the chunk is gone from its key, or a read of
+// it there is refused.
+func (r *chunkReadCheck) readElsewhere(ctx context.Context, key, found string) error {
+	if r.clear[found] {
+		return nil
+	}
+	read := []balanceChunk{{key: key, at: []string{found}}}
+	refused, err := r.check(ctx, read)
+	if err != nil {
+		return r.unlisted(read, err, true)
+	}
+	if len(refused) > 0 {
+		return balanceForeignRefusal(r.bucket, r.m.UploadID, r.own[0], r.src.Key, refused, true)
+	}
+	r.clear[found] = true
+	return nil
+}
+
+// plan returns the keys check asks about for read, each chunk with the keys
+// a balance reads it at, and the counterpart roots of those outside the
+// upload's own roots.
+func (r *chunkReadCheck) plan(read []balanceChunk) (looked, counterparts []string) {
+	for _, c := range read {
+		root := ownRootOf(r.own, c.key)
 		for _, at := range c.at {
 			looked = append(looked, at)
-			if ownRootOf(own, at) != "" {
+			if ownRootOf(r.own, at) != "" {
 				continue
 			}
-			if r := counterpartRoot(root, c.key, at); r != "" && !slices.Contains(roots, r) {
-				roots = append(roots, r)
+			if cr := counterpartRoot(root, c.key, at); cr != "" && !slices.Contains(counterparts, cr) {
+				counterparts = append(counterparts, cr)
 			}
 		}
 	}
-	roots = slices.DeleteFunc(roots, func(r string) bool { return !hasKeyUnder(looked, r) })
-	unlisted := func(err error) error { return balanceUnlisted(bucket, m.UploadID, roots, err) }
+	return looked, counterparts
+}
 
-	stored := manifest.NewStoredUploads(client, bucket)
+// nested returns the look for an upload root nested in the upload's own, or
+// in counterparts, for looked, and the roots of its own it lists for them.
+func (r *chunkReadCheck) nested(looked, counterparts []string) (*nestedUploads, []string) {
+	n := newNestedUploads(r.prefix, looked, r.own, counterparts)
+	var roots []string
+	for _, o := range n.own {
+		if hasKeyUnder(looked, o) {
+			roots = append(roots, o)
+		}
+	}
+	return n, roots
+}
+
+// check returns the chunks of read refused at the keys given for each
+// (refuse).
+func (r *chunkReadCheck) check(ctx context.Context, read []balanceChunk) ([]balanceForeignKey, error) {
+	looked, counterparts := r.plan(read)
+	var found []balanceForeignKey
 	refused := map[string]bool{}
-	for _, c := range in {
+	for _, c := range read {
 		for _, at := range c.at {
-			held, err := stored.Holding(ctx, at)
+			held, err := r.stored.Holding(ctx, at)
 			if err != nil {
-				return unlisted(err)
+				return nil, err
 			}
-			if held != "" && !slices.Contains(own, held) {
+			if held != "" && !slices.Contains(r.own, held) {
 				found = append(found, balanceForeignKey{key: c.key, at: otherKey(at, c.key), held: held})
 				refused[c.key] = true
 				break
 			}
 		}
 	}
-	if len(looked) > 0 {
-		n := newNestedUploads(prefix, looked, roots)
-		if err := n.lookObjects(ctx, client, bucket, looked, nestedSeen{}, false); err != nil {
-			return unlisted(err)
+	n, roots := r.nested(looked, counterparts)
+	if err := r.list(ctx, append(roots, counterparts...)); err != nil {
+		return nil, err
+	}
+	seen := nestedSeen{objectRoots: r.listed}
+	for k := range r.objects {
+		if hasPrefixIn(k, roots) {
+			seen.objects = append(seen.objects, k)
 		}
-		if len(n.touching(looked).roots) > 0 {
-			for _, c := range in {
-				if refused[c.key] {
-					continue
-				}
-				for _, at := range c.at {
-					if t := n.touching([]string{at}); len(t.roots) > 0 {
-						found = append(found, balanceForeignKey{key: c.key, at: otherKey(at, c.key), nested: &t.roots[0]})
-						break
-					}
-				}
+	}
+	if err := n.lookObjects(ctx, r.client, r.bucket, looked, seen, false); err != nil {
+		return nil, err
+	}
+	if err := r.mark(ctx, counterparts); err != nil {
+		return nil, err
+	}
+	for _, c := range read {
+		if refused[c.key] {
+			continue
+		}
+		root := ownRootOf(r.own, c.key)
+		for _, at := range c.at {
+			if t := n.touching([]string{at}); len(t.roots) > 0 {
+				found = append(found, balanceForeignKey{key: c.key, at: otherKey(at, c.key), nested: &t.roots[0]})
+				break
+			}
+			if cr := counterpartRoot(root, c.key, at); cr != "" && r.marks[cr] != nil {
+				found = append(found, balanceForeignKey{key: c.key, at: otherKey(at, c.key), counterpart: r.marks[cr]})
+				break
 			}
 		}
 	}
-	if len(found) == 0 {
+	return found, nil
+}
+
+// hasPrefixIn reports whether key is under one of roots.
+func hasPrefixIn(key string, roots []string) bool {
+	return slices.ContainsFunc(roots, func(r string) bool { return strings.HasPrefix(key, r) })
+}
+
+// list lists each of roots whole, unless it is under one listed already.
+func (r *chunkReadCheck) list(ctx context.Context, roots []string) error {
+	var todo []string
+	for _, root := range roots {
+		if !hasPrefixIn(root, r.listed) && !slices.Contains(todo, root) {
+			todo = append(todo, root)
+		}
+	}
+	if len(todo) == 0 {
 		return nil
 	}
-	slices.SortStableFunc(found, func(a, b balanceForeignKey) int { return cmp.Compare(a.key, b.key) })
-	return balanceForeignRefusal(bucket, m.UploadID, own[0], src.Key, found)
+	listed, err := listObjectsUnder(ctx, r.client, r.bucket, todo)
+	if err != nil {
+		return err
+	}
+	for k := range listed {
+		r.objects[k] = true
+	}
+	r.listed = append(r.listed, todo...)
+	return nil
+}
+
+// mark looks at what each of counterparts, roots list listed whole, holds
+// that marks it, and at the multipart uploads under it (the #3010 review,
+// round 3, 4): an object CargoShip writes in an upload's root other than a
+// key the balance may read one of its chunks at (nestedUploadMarker, or a
+// file under its files/), or a multipart upload. An upload still storing its
+// first chunks there holds them before it stores its manifest.
+func (r *chunkReadCheck) mark(ctx context.Context, counterparts []string) error {
+	for _, root := range counterparts {
+		if _, ok := r.marks[root]; ok {
+			continue
+		}
+		t := nestedTouch{root: root}
+		var under []string
+		for k := range r.objects {
+			if strings.HasPrefix(k, root) && !r.readable[k] {
+				under = append(under, k)
+			}
+		}
+		slices.Sort(under)
+		for _, k := range under {
+			rel := k[len(root):]
+			switch {
+			case nestedUploadMarker(rel):
+				t.hold(k, false)
+			case len(rel) > len(nestedFilesDir) && strings.HasPrefix(rel, nestedFilesDir):
+				t.markFile(k, 1)
+			}
+		}
+		p := s3list.NewListMultipartUploadsPaginator(r.client, &s3.ListMultipartUploadsInput{
+			Bucket: aws.String(r.bucket), Prefix: aws.String(root)})
+		for p.HasMorePages() {
+			page, err := p.NextPage(ctx)
+			if err != nil {
+				return fmt.Errorf("list the multipart uploads under s3://%s/%s: %w", r.bucket, root, err)
+			}
+			for _, u := range page.Uploads {
+				if k := aws.ToString(u.Key); strings.HasPrefix(k, root) {
+					t.hold(k, true)
+				}
+			}
+		}
+		r.marks[root] = nil
+		if len(t.objects) > 0 || len(t.multiparts) > 0 || t.file != "" {
+			r.marks[root] = &t
+		}
+	}
+	return nil
+}
+
+// unlisted is the refusal of the balance when a listing that tells whether
+// a chunk of read, each with the keys a balance reads it at, is another
+// upload's failed with err (balanceUnlisted): it names each prefix the
+// check lists for them, and refuse listed, the outermost of them, so that
+// s3:ListBucket on those, and what is under them, lets it run (the #3010
+// review, round 3, 2). late is the check at a key S3 gave a chunk at
+// (readElsewhere).
+func (r *chunkReadCheck) unlisted(read []balanceChunk, err error, late bool) error {
+	looked, counterparts := r.plan(read)
+	_, roots := r.nested(looked, counterparts)
+	if !late {
+		roots = append(slices.Clone(r.present), roots...)
+	}
+	roots = append(roots, counterparts...)
+	for _, at := range looked {
+		for _, root := range manifest.UploadRootsOf(at) {
+			roots = append(roots, root)
+			if root == r.srcRoot {
+				break // it holds the manifest the balance read, so Holding lists no root after it
+			}
+		}
+	}
+	return balanceUnlisted(r.bucket, r.m.UploadID, outermostRoots(roots), len(counterparts) > 0, late, err)
+}
+
+// outermostRoots returns roots, each once, in order, less each under another
+// of them.
+func outermostRoots(roots []string) []string {
+	var out []string
+	for _, r := range roots {
+		if !slices.Contains(out, r) && !slices.ContainsFunc(roots, func(o string) bool {
+			return o != r && strings.HasPrefix(r, o)
+		}) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // otherKey returns at when it isn't key, and "" when it is.
@@ -214,14 +482,25 @@ func otherKey(at, key string) string {
 // balanceUnlisted is the refusal of the balance of upload id in bucket when
 // a listing that tells whether a chunk its manifest names is another
 // upload's failed with err: what to allow, s3:ListBucket on roots, the
-// prefixes it lists, for the balance to run (the #3010 review, round 2, 5).
-func balanceUnlisted(bucket, id string, roots []string, err error) error {
-	return fmt.Errorf("refusing to balance upload %s, so nothing was read or written: unable to tell whether a chunk "+
-		"its manifest names as this upload's own is another upload's (%s): %w. A balance lists each upload root a "+
-		"chunk may be read at, and what is in it, for another upload stored there, before it plans. Allow "+
-		"s3:ListBucket on the prefixes %s, and those under them, and run the balance again, as a dry run first: with "+
-		"that, it goes on unless a chunk is another upload's, and names any that is", id, balanceContainedIssue, err,
-		joinAnd(balanceRootURLs(bucket, roots)))
+// prefixes it lists, and, with multiparts, s3:ListBucketMultipartUploads,
+// for the balance to run (the #3010 review, round 2, 5; round 3, 2). late
+// is the check at a key S3 gave a chunk at, once the balance had read, but
+// not written, anything.
+func balanceUnlisted(bucket, id string, roots []string, multiparts, late bool, err error) error {
+	done, when := "read or written", "before it plans"
+	if late {
+		done, when = "written", "at a key S3 gives a chunk at other than the one it checked before it planned"
+	}
+	also := ""
+	if multiparts {
+		also = ", and s3:ListBucketMultipartUploads on the bucket"
+	}
+	return fmt.Errorf("refusing to balance upload %s, so nothing was %s: unable to tell whether a chunk its manifest "+
+		"names as this upload's own is another upload's (%s): %w. A balance lists each upload root a chunk may be "+
+		"read at, and what is in it, for another upload stored there, %s. Allow s3:ListBucket on the prefixes %s, "+
+		"and those under them%s, and run the balance again, as a dry run first: with that, it goes on unless a "+
+		"chunk is another upload's, and names any that is", id, done, balanceContainedIssue, err, when,
+		joinAnd(balanceRootURLs(bucket, roots)), also)
 }
 
 // balanceForeignRefusal is the refusal of the balance of upload id in
@@ -229,14 +508,25 @@ func balanceUnlisted(bucket, id string, roots []string, err error) error {
 // manifestKey, over found, the chunks its manifest names as its own that
 // may be another upload's: each named, the first ten, with where it is,
 // then how to tell whether the manifest is genuine and whose each root
-// holds, with the commands that check it, and what to do either way.
-func balanceForeignRefusal(bucket, id, root, manifestKey string, found []balanceForeignKey) error {
+// holds, with the commands that check it, and what to do either way. late
+// is the check at a key S3 gave a chunk at (chunkReadCheck.readElsewhere).
+func balanceForeignRefusal(bucket, id, root, manifestKey string, found []balanceForeignKey, late bool) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "refusing to balance upload %s, so nothing was read or written: its manifest names %d chunk(s) as "+
-		"this upload's own, which a balance would move files out of and delete once it vacated them, that may be "+
-		"another upload's. CargoShip stores an upload's chunks in its own root, s3://%s/%s, and in no other upload's "+
-		"root nested in it, and a manifest rewritten by anyone who may write under the prefix can name another "+
-		"dataset's chunks (%s):", id, len(found), bucket, root, balanceContainedIssue)
+	if late {
+		fmt.Fprintf(&b, "refusing to balance upload %s, so nothing was written: S3 gave %d chunk(s) its manifest "+
+			"names as this upload's own at another key than the one the balance checked before it planned, which "+
+			"may be another upload's, whose files a balance would move into this upload. CargoShip stores an "+
+			"upload's chunks in its own root, s3://%s/%s, and in no other upload's root nested in it, and a manifest "+
+			"rewritten by anyone who may write under the prefix can name another dataset's chunks (%s):", id,
+			len(found), bucket, root, balanceContainedIssue)
+	} else {
+		fmt.Fprintf(&b, "refusing to balance upload %s, so nothing was read or written: its manifest names %d "+
+			"chunk(s) as this upload's own, which a balance would move files out of and delete once it vacated "+
+			"them, that may be another upload's. CargoShip stores an upload's chunks in its own root, s3://%s/%s, "+
+			"and in no other upload's root nested in it, and a manifest rewritten by anyone who may write under "+
+			"the prefix can name another dataset's chunks (%s):", id, len(found), bucket, root,
+			balanceContainedIssue)
+	}
 	var checked nestedTouched
 	check := func(r string) {
 		if !slices.ContainsFunc(checked.roots, func(t nestedTouch) bool { return t.root == r }) {
@@ -260,6 +550,11 @@ func balanceForeignRefusal(bucket, id, root, manifestKey string, found []balance
 				"holds %s; an upload still storing there holds its chunks before its manifest", name, bucket,
 				f.nested.root, f.nested.holding())
 			check(f.nested.root)
+		case f.counterpart != nil:
+			fmt.Fprintf(&b, "\n  - %s: that is in s3://%s/%s, an upload root outside this upload's own that holds "+
+				"%s; an upload still storing there holds its chunks before its manifest", name, bucket,
+				f.counterpart.root, f.counterpart.holding())
+			check(f.counterpart.root)
 		case f.held != "":
 			fmt.Fprintf(&b, "\n  - %s: that is in s3://%s/%s, the root of another upload, whose manifest is stored there",
 				name, bucket, f.held)
@@ -293,6 +588,12 @@ func balanceForeignRefusal(bucket, id, root, manifestKey string, found []balance
 		"upload reads as its own: find out who rewrote it, and put back the manifest this upload's run wrote, from a "+
 		"copy or an earlier object version you trust (aws s3api list-object-versions --bucket %s --prefix %s lists "+
 		"those, when the bucket keeps them).", shellarg.Quote(bucket), shellarg.Quote(manifestKey))
+	if late {
+		fmt.Fprintf(&b, " If aws s3api head-object --bucket %s --key %s finds the chunk at its own key now, S3 answered "+
+			"the balance otherwise as it ran: run the balance again, as a dry run first; it reads each chunk at its "+
+			"own key when S3 holds it there, and checks again any other key S3 gives it at.", shellarg.Quote(bucket),
+			shellarg.Quote(found[0].key))
+	}
 	return errors.New(b.String())
 }
 
@@ -346,19 +647,57 @@ func keepVacatedOrSay(ctx context.Context, w io.Writer, client s3.ListObjectsV2A
 	keys []string) []string {
 	rest, outside, kept, touched, err := keepVacated(ctx, client, bucket, prefix, own, keys)
 	if err != nil {
-		var b strings.Builder
-		fmt.Fprintf(&b, "Warning: unable to look for an upload stored inside this upload's root (%s), which may "+
-			"hold some of the %d vacated chunk(s), so each is left in place: %v. Allow s3:ListBucket on the prefixes "+
-			"%s, and those under them, and run the balance again, as a dry run first, to have it delete them; or "+
-			"remove them by hand once you are sure no other upload is stored where they are. The chunk(s) left:",
-			nestedUploadsIssue, len(keys), err, joinAnd(balanceRootURLs(bucket, own)))
-		listVacated(&b, bucket, keys)
-		_, _ = fmt.Fprintln(w, b.String())
+		printKeptUnlooked(w, bucket, own, keys, err)
 		return nil
 	}
 	printKeptOutside(w, bucket, own, outside)
 	printKeptNested(w, bucket, kept, touched)
 	return rest
+}
+
+// printKeptUnlooked warns on w that a balance left keys, the chunks it
+// vacated, in bucket, in place, as the look for an upload stored inside
+// own, the upload's own roots, failed with err (keepVacated): each named,
+// with the commands that check it, and when it may be removed by hand.
+//
+// The #3010 review, round 3, 1: it said to run the balance again, as a dry
+// run first, to have it delete them, once s3:ListBucket was allowed. That
+// can't work: the deletes run once the rebalanced manifest is stored (#903),
+// which no longer names them, so no balance after this one sees them.
+func printKeptUnlooked(w io.Writer, bucket string, own, keys []string, err error) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Warning: unable to look for an upload stored inside this upload's root (%s), which may hold some "+
+		"of the %d vacated chunk(s), so each is left in place: %v. The rebalanced manifest no longer names them, so "+
+		"no balance after this one deletes them, and each is billed until it is removed. The chunk(s) left:",
+		nestedUploadsIssue, len(keys), err)
+	listVacated(&b, bucket, keys)
+	if len(keys) == 0 {
+		_, _ = fmt.Fprintln(w, b.String())
+		return
+	}
+	var roots []string
+	for _, k := range keys {
+		r := ownRootOf(own, k)
+		if r == "" {
+			r = uploadRootIn(k)
+		}
+		if r != "" && !slices.Contains(roots, r) {
+			roots = append(roots, r)
+		}
+	}
+	fmt.Fprintf(&b, "\nCheck each before you remove it: aws s3api head-object --bucket %s --key %s shows when it was "+
+		"written, and CloudTrail's PutObject events say who wrote it, and so for each of the others.",
+		shellarg.Quote(bucket), shellarg.Quote(keys[0]))
+	if len(roots) > 0 {
+		b.WriteString(" aws s3 ls --recursive lists every object in the root each is in, and when each was written, " +
+			"any upload stored inside it, under uploads/<id>/ there, among them:")
+		for _, r := range roots {
+			fmt.Fprintf(&b, "\n  aws s3 ls --recursive %s", shellarg.Quote("s3://"+bucket+"/"+r))
+		}
+	}
+	b.WriteString("\nIf another upload is stored where one is, or it was written after this upload's own chunks were, " +
+		"leave it: it may be that upload's. Only once you are sure none is may you remove each by hand.")
+	_, _ = fmt.Fprintln(w, b.String())
 }
 
 // balanceRootURLs returns the S3 URL of each of roots in bucket.
@@ -370,13 +709,11 @@ func balanceRootURLs(bucket string, roots []string) []string {
 	return urls
 }
 
-// listVacated writes each of keys in bucket, the first ten, a line each.
+// listVacated writes each of keys in bucket, a line each: every one, as
+// once the rebalanced manifest is stored nothing else names them (the #3010
+// review, round 3, 1).
 func listVacated(b *strings.Builder, bucket string, keys []string) {
-	for i, k := range keys {
-		if i == 10 {
-			fmt.Fprintf(b, "\n  ... and %d more", len(keys)-10)
-			break
-		}
+	for _, k := range keys {
 		fmt.Fprintf(b, "\n  - s3://%s/%s", bucket, k)
 	}
 }

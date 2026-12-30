@@ -92,22 +92,29 @@ its key.
 
 Since v0.57.0 --execute and --dry-run refuse, before they plan anything, a
 chunk the manifest names as the upload's own that may be another's: one
-outside the upload's own uploads/<id>/; or one that is, at its key or at any
-other key a balance may read it at (its pre-#1012 twin under PREFIX//, or its
-key before #1637), in the root of another upload whose manifest is there, or
-in, or beside, an upload root nested in the upload's own that holds what
-CargoShip writes in an upload's root (a manifest, a chunk or a file under
-files/), as an upload still storing there does before it saves its manifest.
-To tell, they list the upload's roots and each root a chunk may be read in
-(s3:ListBucket), and refuse when they can't, naming the prefixes to allow
-(#3010). A manifest rewritten by anyone who may write under the prefix can
-name another dataset's chunk, which a balance moved into the upload and
-deleted, exit 0. No flag gets past it.
+outside the upload's own uploads/<id>/; or one whose key the balance reads it
+at is in the root of another upload whose manifest is there, or in, or
+beside, an upload root nested in the upload's own, or in an upload root
+outside it the chunk is read in, that holds what CargoShip writes in an
+upload's root (a manifest, a chunk, a file under files/, or, outside, a
+multipart upload), as an upload still storing there does before it saves its
+manifest. The key a chunk is read at is its own when S3 lists it there;
+otherwise it is each other key a balance may read it at (its pre-#1012 twin
+under PREFIX//, or its key before #1637), and each is checked. --execute
+checks again, before it writes anything, any other key S3 then gives a chunk
+at, and refuses as the check before the plan does. To tell, they list the
+upload's roots and each root a chunk may be read in (s3:ListBucket, and
+s3:ListBucketMultipartUploads for a root outside the upload's), and refuse
+when they can't, naming the prefixes to allow (#3010). A manifest rewritten by
+anyone who may write under the prefix can name another dataset's chunk, which
+a balance moved into the upload and deleted, exit 0. No flag gets past it.
 Just before --execute deletes the chunks it vacated, it keeps, naming each,
 any outside the upload's own roots, as one it read at its key before #1637
 is, which another upload or a dataset's compacted version may store there,
 and any in, or beside, an upload root nested in them that holds what
-CargoShip writes in one (#2877).
+CargoShip writes in one (#2877); and all of them when it can't list those
+roots. The rebalanced manifest names none of them, so no later balance
+deletes them: check each, as the warning says, and remove it by hand.
 
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
@@ -604,8 +611,16 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// a check it couldn't make (the review of #2665, round 5), and so
 		// does a listing that fails. A copy is refused as one
 		// (refuseRelocatedRebalance), which says why.
+		//
+		// The #3010 review, round 3, 3: the key it asks about for a chunk is
+		// the one the balance reads it at: its own, when S3 lists it there,
+		// and otherwise each other key it may read it at. A chunk S3 then
+		// gives at a key it didn't ask about is asked about there, before
+		// anything is written (reads.readElsewhere).
+		var reads *chunkReadCheck
 		if relocated == nil {
-			foreign = refuseBalanceForeign(ctx, s3Client, bucket, prefix, m, src)
+			reads = newChunkReadCheck(s3Client, bucket, prefix, m, src)
+			foreign = reads.refuse(ctx)
 			if balanceExecute && foreign != nil {
 				return foreign
 			}
@@ -628,7 +643,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// rest, exit 1.
 		if backup == nil {
 			if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun,
-				storedAs, store...); err != nil {
+				storedAs, reads, store...); err != nil {
 				var would *balanceWouldRefuse
 				if !errors.As(err, &would) {
 					said()
@@ -1580,10 +1595,17 @@ func copiedUpload(m *manifest.Manifest, relocatedFrom, bucket, prefix string) st
 // write of the manifest is stored: as it was read, by a run a trust flag let
 // it through (balanceStoredAs); none otherwise. storedAs is that, for such a
 // run, which the new chunks must be stored alike with (refuseSplitStorage);
-// nil for a run no trust flag let the manifest through.
+// nil for a run no trust flag let the manifest through. reads is the check
+// of the keys the balance reads its chunks at that ran before it planned,
+// which asks about any other key S3 gives a chunk at before anything is
+// written (chunkReadCheck.readElsewhere, the #3010 review, round 3, 3); nil
+// makes one, which asks about each such key.
 func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifest, src manifest.ManifestSource,
 	s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool,
-	storedAs *manifest.StoredSSE, store ...manifest.WriteOption) (retErr error) {
+	storedAs *manifest.StoredSSE, reads *chunkReadCheck, store ...manifest.WriteOption) (retErr error) {
+	if reads == nil {
+		reads = newChunkReadCheck(s3Client, bucket, prefix, m, src)
+	}
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
 	// #1994: SIGINT or SIGTERM stops an execution as it stops an upload
@@ -1632,7 +1654,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 
 	// Configure rebalancing. #1531: the new chunks get the class of the chunks
 	// they come from, which RebalanceShards finds; they were all STANDARD.
-	var confirmErr error
+	var confirmErr, elsewhereErr error
 	keys := newKeyResolver(describerOf(kmsClient)) // the #2641 review, round 6, 2
 	config := &pipeline.RebalanceConfig{
 		ImbalanceThreshold: balanceThreshold,
@@ -1662,6 +1684,13 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			})
 			return confirmErr
 		},
+		// #3010 review, round 3, 3: a chunk S3 gives at another key than
+		// the one checked before the plan is checked there, before anything
+		// is written.
+		ReadElsewhere: func(ctx context.Context, key, found string) error {
+			elsewhereErr = reads.readElsewhere(ctx, key, found)
+			return elsewhereErr
+		},
 	}
 
 	// Perform rebalancing
@@ -1673,6 +1702,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		// #2038 review, Low 2: only when the signal stopped it. A rebalance
 		// that failed on its own as one arrived reports its own failure.
 		return interruptedBalance(caught(), uploadID, result, err)
+	case elsewhereErr != nil:
+		return elsewhereErr // refused before anything was written
 	case confirmErr != nil, errors.As(err, &refused):
 		return err // refused or declined before anything was written
 	default:

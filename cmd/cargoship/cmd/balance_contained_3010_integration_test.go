@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -329,4 +330,204 @@ func TestBalance_StillDeletesItsOwnVacatedChunks(t *testing.T) {
 		assert.True(t, e.stored3010(t, manifest.ResolveObjectKey(after.Prefix, after.Bucket, c.S3Key)),
 			"the chunk %s the manifest names is stored", c.S3Key)
 	}
+}
+
+// TestBalance_ReadsAChunkAtItsKeyWhateverItsPriorKeyHolds pins the #3010
+// review, round 3, 3: round 2 refused a balance whenever another key a
+// chunk may be read at was in another upload's root, though S3 held the
+// chunk at its own key, the key the balance reads it at, so the other is
+// never read. Under the prefix "uploads" the key before #1637 of a chunk a
+// balance made is in the bucket root's uploads/<id>/, where the same upload
+// copied there stores its manifest; v0.56.0 balanced the original, and so
+// does this one, leaving the copy alone.
+func TestBalance_ReadsAChunkAtItsKeyWhateverItsPriorKeyHolds(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	at := e.rebalancedAtKey(t, m)
+	copies := e.copyToRoot(t, id)
+	require.True(t, e.stored3010(t, at), "the chunk is at its key")
+	require.True(t, e.stored3010(t, strings.TrimPrefix(at, prior1637+"/")), "and its copy at its key before #1637")
+	copied := map[string][]byte{}
+	for _, k := range copies {
+		copied[k] = e.object(t, k)
+	}
+
+	out, err := e.balance(t, prefix, id, nil, "--dry-run")
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "REFUSED")
+	out, err = e.balance(t, prefix, id, nil, "--execute")
+	require.NoError(t, err, out)
+	requireMovedFiles(t, out)
+	assert.False(t, e.stored3010(t, at), "the chunk it vacated, read at its key, is deleted there:\n%s", out)
+	assert.ElementsMatch(t, copies, e.keys(t, "uploads/"+id), "the bucket root's copy is left alone:\n%s", out)
+	for k, body := range copied {
+		assert.Equal(t, body, e.object(t, k), "%s is as it was", k)
+	}
+	out, err = runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--deep")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Deep verification PASS")
+}
+
+// TestBalance_RefusesAChunkReadAtAnotherKeyThanItChecked pins the #3010
+// review, round 3, 3: the check before a balance plans asks only about the
+// key S3 lists a chunk at, the key the balance reads it at. When S3 then
+// answers for it at another key, as when the chunk is gone from its key by
+// the time the balance looks it up, or reads it, the balance checks that
+// key before it writes anything (pipeline.RebalanceConfig.ReadElsewhere):
+// at its key before #1637, in the root of the same upload's copy at the
+// bucket root, it refuses, as the check before the plan refuses a chunk
+// missing at its key, and writes nothing.
+func TestBalance_RefusesAChunkReadAtAnotherKeyThanItChecked(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		methods []string
+	}{
+		{"gone from its key when looked up", []string{http.MethodHead, http.MethodGet}},
+		{"gone from its key when read", []string{http.MethodGet}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
+			m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+			require.NoError(t, err)
+			at := e.rebalancedAtKey(t, m)
+			copies := e.copyToRoot(t, id)
+			prior := strings.TrimPrefix(at, prior1637+"/")
+			require.Contains(t, copies, prior)
+			before := e.keys(t, prefix+"/uploads/"+id)
+			var missed atomic.Int32
+			proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if !slices.Contains(tc.methods, r.Method) || r.URL.Query().Has("list-type") ||
+					r.URL.Path != "/"+e.bucket+"/"+at {
+					return false
+				}
+				missed.Add(1)
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusNotFound)
+				if r.Method != http.MethodHead {
+					_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code>` +
+						`<Message>The specified key does not exist.</Message></Error>`))
+				}
+				return true
+			})
+
+			out, err := e.balance(t, prefix, id, nil, "--execute")
+			t.Log(out, err)
+			assert.Positive(t, missed.Load(), "S3 answered the chunk missing at its key")
+			assert.Equal(t, before, e.keys(t, prefix+"/uploads/"+id), "nothing was written")
+			assert.ElementsMatch(t, copies, e.keys(t, "uploads/"+id), "the bucket root's copy is left alone")
+			assert.NotContains(t, out, "Files moved")
+			require.Error(t, err, out)
+			msg := err.Error()
+			assert.Contains(t, msg, "refusing to balance upload "+id+", so nothing was written")
+			assert.Contains(t, msg, "- s3://"+e.bucket+"/"+at+", which a balance may read at s3://"+e.bucket+"/"+prior+
+				": that is in s3://"+e.bucket+"/uploads/"+id+"/, the root of another upload, whose manifest is stored there")
+			assert.Contains(t, msg, "aws s3api head-object --bucket "+e.bucket+" --key "+at)
+		})
+	}
+}
+
+// TestBalance_RefusesAChunkReadInAnUploadRootStillStoring pins the #3010
+// review, round 3, 4: a balance reads a chunk that is gone from its key, a
+// chunk a balance made before #1637 under the prefix "uploads", at its key
+// before #1637, in the bucket root's uploads/<id>/. That root is no root
+// nested in the upload's own, so round 2's look for an upload root nested
+// there never looked at what it holds itself: an upload still storing its
+// first chunks there, with no manifest yet, was missed. It refuses, naming
+// the root and what it holds, and writes nothing.
+func TestBalance_RefusesAChunkReadInAnUploadRootStillStoring(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	prior := e.rebalanced1637(t, m)
+	own := prior1637 + "/" + prior
+	require.False(t, e.stored3010(t, own), "the chunk is gone from its key")
+	e.put2141(t, "uploads/"+id+"/shard-1/chunk-0.tar.zst", []byte("cargoship-test 3010: another upload's first chunk"))
+	before := e.keys(t, prefix)
+
+	out, err := e.balance(t, prefix, id, nil, "--dry-run")
+	assert.Error(t, err, out)
+	assert.Contains(t, out, "This balance --execute would be REFUSED")
+
+	out, err = e.balance(t, prefix, id, nil, "--execute")
+	t.Log(out, err)
+	assert.Equal(t, before, e.keys(t, prefix), "nothing was written or deleted")
+	assert.NotContains(t, out, "Files moved")
+	require.Error(t, err, out)
+	msg := err.Error()
+	assert.Contains(t, msg, "refusing to balance upload "+id+", so nothing was read or written")
+	assert.Contains(t, msg, "- s3://"+e.bucket+"/"+own+", which a balance may read at s3://"+e.bucket+"/"+prior+
+		": that is in s3://"+e.bucket+"/uploads/"+id+"/, an upload root outside this upload's own that holds "+
+		"shard-1/chunk-0.tar.zst")
+	assert.Contains(t, msg, "aws s3 ls --recursive s3://"+e.bucket+"/uploads/"+id+"/")
+	assert.Equal(t, 1, listsRun3010(t, msg, false), "a list of the root, which holds no manifest:\n%s", msg)
+}
+
+// TestBalance_SaysHowToRemoveWhatItCouldntLookAt pins the #3010 review,
+// round 3, 1: a balance that can't list its upload's root just before it
+// deletes the chunks it vacated, for an upload stored inside it, keeps them,
+// and said to run the balance again to have it delete them. That can't
+// work: the deletes run once the rebalanced manifest is stored, and it no
+// longer names them, so no balance after deletes them. It says how to check
+// each, names each, and says to remove them by hand; and a balance after
+// indeed leaves them.
+func TestBalance_SaysHowToRemoveWhatItCouldntLookAt(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-backstop-3010"
+	a := e.upload3010(t, prefix, 4, twoFiles3010)
+	own := e.manifestOf(t, prefix, a)
+	require.Len(t, own.Chunks, 1, "the upload is stored in one chunk")
+	vacated := manifest.ResolveObjectKey(own.Prefix, own.Bucket, own.Chunks[0].S3Key)
+	root := prefix + "/uploads/" + a + "/"
+	var armed, stored atomic.Bool
+	armed.Store(true)
+	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if !armed.Load() {
+			return false
+		}
+		if r.Method == http.MethodPut && r.URL.Path == "/"+e.bucket+"/"+root+manifest.ManifestFileNameGZ {
+			stored.Store(true)
+			return false
+		}
+		q := r.URL.Query()
+		if !stored.Load() || r.Method != http.MethodGet || !q.Has("list-type") || q.Get("prefix") != root {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+			`<Message>Access Denied</Message></Error>`))
+		return true
+	})
+
+	out, err := e.balance(t, prefix, a, nil, "--execute", "--yes", "--threshold", "1.01")
+	t.Log(out, err)
+	require.NoError(t, err, out)
+	require.True(t, stored.Load(), "the rebalanced manifest was stored")
+	requireMovedFiles(t, out)
+	assert.True(t, e.stored3010(t, vacated), "the vacated chunk is left in place:\n%s", out)
+	for _, want := range []string{
+		"Warning: unable to look for an upload stored inside this upload's root",
+		"The rebalanced manifest no longer names them, so no balance after this one deletes them",
+		"aws s3api head-object --bucket " + e.bucket + " --key " + vacated,
+		"aws s3 ls --recursive s3://" + e.bucket + "/" + root,
+		"remove each by hand",
+		"- s3://" + e.bucket + "/" + vacated + "\n",
+	} {
+		assert.Contains(t, out, want)
+	}
+	assert.NotContains(t, out, "run the balance again")
+	after := e.manifestOf(t, prefix, a)
+	assert.False(t, slices.ContainsFunc(after.Chunks, func(c manifest.ChunkEntry) bool {
+		return manifest.ResolveObjectKey(after.Prefix, after.Bucket, c.S3Key) == vacated
+	}), "the rebalanced manifest no longer names it")
+
+	armed.Store(false)
+	out, err = e.balance(t, prefix, a, nil, "--execute", "--yes", "--threshold", "1.01")
+	t.Log(out, err)
+	assert.True(t, e.stored3010(t, vacated), "a balance after this one doesn't delete it either:\n%s", out)
+	assert.NotContains(t, out, vacated, "nor names it")
 }

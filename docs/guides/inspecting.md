@@ -548,10 +548,12 @@ ancestor's chunk, list another upload's entries. So every entry of an upload,
 or of a full version a sync stored, is its own, whatever its key. But no
 release stores a chunk outside its upload's `uploads/<id>/`, so since v0.57.0
 `balance --execute` and its dry run refuse, before they plan, a chunk the
-manifest takes as its own that is outside it, or that is, at its key or at any
-other key balance may read it at, in the root of another upload stored there,
-with its manifest or still without one, naming each: a rewritten manifest can
-name another dataset's chunk so, which a balance deleted once it vacated it
+manifest takes as its own that is outside it, or whose key balance reads it at
+(its own when S3 lists it there, and otherwise each other key balance may read
+it at) is in the root of another upload stored there, with its manifest or
+still without one, naming each; `--execute` checks again any other key S3 then
+gives a chunk at, before it writes anything. A rewritten manifest can name
+another dataset's chunk so, which a balance deleted once it vacated it
 ([#3010](https://github.com/scttfrdmn/cargoship/issues/3010),
 [destructive commands](/reference/commands/destructive)). Since
 v0.55.0 `balance` refuses, before reading a chunk or writing anything, as
