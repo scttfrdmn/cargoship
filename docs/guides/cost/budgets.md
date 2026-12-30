@@ -807,9 +807,21 @@ upload is refused until one of them ends.
   must be dated after the latest that any run whose reservation it took in
   may have stored. A record of what a listing found, or a listing that
   found nothing, releases it only for what its gate took in from runs that
-  had stopped. Otherwise it says the record doesn't count all its
-  reservation holds, and the reservation stays counted, erring high, with
-  the `budget release` that removes it.
+  had stopped. Otherwise the upload is complete, but its reservation, which
+  holds what its runs stored, stays counted, erring high, as a run of it
+  may have stored data after the record, until it lapses, unless a later
+  run of the upload records it and settles it first. So does one whose
+  record, the one its run made or found, is under another project, or at
+  another location, or one it couldn't read, as no record of the upload
+  that its run could read counts it in its project. The run's warning
+  says only that, why, and when it lapses, and `budget status` lists it
+  so, with `stays_counted` in `--json` (`stored_after_record` or
+  `no_record_in_project`): neither gives a reconcile, an adopt or a
+  release, as each could leave what a run of the upload may still be
+  storing counted by nothing. Each names `budget status` of the project,
+  which needs a budget of the project's own, and `budget status --global`,
+  which lists every reservation, for one with none (since v0.57.0,
+  [#3012](https://github.com/scttfrdmn/cargoship/issues/3012)).
 - **Where they're kept.** An S3 store keeps them in
   `prefix/accrual/v1/reservations.json`, beside the accrual ledger, which the
   `accrual/*` permissions the ledger needs already cover, with the

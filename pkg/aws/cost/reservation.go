@@ -211,6 +211,12 @@ type budgetReservation struct {
 	// lost may be stored after the cleanup. A reservation that replaces it
 	// doesn't inherit it (inheriting).
 	StateRemoved bool `json:"state_removed,omitempty"`
+	// StaysCounted is set when its upload is complete and its run's record
+	// of it didn't settle it, to why (GateReservation.StaysCounted, #3044
+	// review, round 7). A reservation that replaces it doesn't inherit it
+	// (inheriting): that run's own record settles it, or its own end marks
+	// it.
+	StaysCounted string `json:"stays_counted,omitempty"`
 
 	// raw is the reservation as it was read, which a write puts back as it
 	// was, so another release's fields aren't dropped; nil for one this
@@ -484,67 +490,61 @@ func ReconcileDryRunCommand(project, location string) string {
 	return reconcileCommand(project, cmp.Or(location, "s3://BUCKET/PREFIX"), " --adopt")
 }
 
-// RecountText is how to count what runs of upload uploadID, stored under
-// location, s3://bucket/prefix, in project's budget, stored after the record
-// that counts it, and, with release, the command that then removes the
-// reservation that holds it (#3044 review, round 5): `budget reconcile
-// --adopt`'s dry run, which writes nothing, and what to check in it; then
-// the same with --apply, which corrects the upload's entries to what S3
-// holds of it; and only then the release. With no location the reconcile
-// lists the entries' own locations, the record's among them.
-//
-// Round 6: and first, that no run of the upload is still storing it, and
-// how to tell. The reconcile counts only what S3 lists as it runs, so a
-// report of nothing says nothing of what such a run, or a multipart
-// upload's parts it hasn't completed, stores after: released then, that was
-// counted nowhere.
-func RecountText(project, location, uploadID, release string) string {
-	id := termsafe.Line(uploadID)
-	text := fmt.Sprintf("First check that no run of upload %s is still storing it: `cargoship budget status` lists no "+
-		"reservation of it in flight, nor one whose run stopped renewing it without leaving it, as a run still storing it "+
-		"may hold. The reconcile counts only what S3 lists as it runs, so what it reports says nothing of what a run still "+
-		"storing the upload stores after it. Then `%s` is a dry run of the reconcile "+
-		"that counts what S3 holds of it, which writes nothing: what it reports of upload %s, `resized` or `class_opened`, "+
-		"is what a run of it stored after its record, and none of those, that none did; check too that it reports nothing "+
-		"you don't expect, as --adopt opens an entry for every upload under the location that no open entry stands for; "+
-		"then `%s` counts it", id, reconcileCommand(project, location, " --adopt"), id,
-		reconcileCommand(project, location, " --adopt --apply"))
-	if release != "" {
-		text += ", and then `" + release + "` removes the reservation"
-	}
-	return text
-}
+// Why a completed upload's budget reservation that its run's record of it
+// doesn't settle stays counted (GateReservation.StaysCounted, #3044 review,
+// round 7).
+const (
+	// StoredAfterRecord is that a run of the upload may have stored data
+	// after the record that counts it, in its project at its location: its
+	// own run, after another's record, or another run whose reservation it
+	// took in, which may still be storing it (BudgetHold.Uncounted).
+	StoredAfterRecord = "stored_after_record"
+	// NoRecordInProject is that no record of the upload its run could read
+	// counts it in its project at its location (BudgetHold.RecordedApart):
+	// one under another project, at another location, or none.
+	NoRecordInProject = "no_record_in_project"
+)
 
-// RecordApartText is why a run's reservation of upload uploadID, complete,
-// in project's budget, stored under location ("" for none it records),
-// stays, rec, the record of the upload the run made or found, settling none
-// of it (BudgetHold.RecordedApart), and the ways on, with release, the
-// command that then removes the reservation (#3044 review, round 6). Never
-// a resume: the upload is complete. A record under another project, of the
-// upload where the run stored it, counts that data in its own project's
-// budget, so the way on is that project's reconcile, which counts what the
-// record doesn't (RecountText), and then the release. With none in
-// project's at location, the way on is the adopt that records it there
-// (AdoptText), after where to find the location, where the reservation
-// records none (whereFirst).
-func RecordApartText(project, location, uploadID string, rec UploadRecord, release string) (why, ways string) {
-	in := func(p string) string {
-		if p == "" {
-			return "no project"
+// StaysCountedText is what a run's end, `budget status` and a refusal say of
+// the budget reservation of upload uploadID, complete, in project's budget
+// ("" for none), that its run's record of it doesn't settle, why being
+// GateReservation.StaysCounted, and until when it is counted (#3044 review,
+// round 7): what it holds, that it stays counted, erring high, why, the
+// time it lapses at, and the `budget status` that shows it. It gives no way
+// on: a reconcile, an adopt or a release each left a path that counts
+// nothing of what a run of the upload may still be storing. It stays until
+// it lapses, or a later run of the upload records and settles it.
+//
+// `budget status PROJECT` needs a budget of the project's own, so the text
+// names --global too, which lists every reservation, for one with none. The
+// project is quoted for a shell, after "--" when it starts with "-", which
+// would read as a flag, and each value as it can be shown on one line of a
+// terminal.
+func StaysCountedText(project, uploadID, why string, until time.Time) string {
+	switch why {
+	case StoredAfterRecord:
+		why = "a run of it may have stored data after the record that counts it"
+	case NoRecordInProject:
+		why = "no record of it that its run could read counts it"
+		if project != "" {
+			why += " in project " + termsafe.Line(project)
 		}
-		return "project " + termsafe.Line(p)
+	default: // a cause a later release wrote
+		why = "its run's record of it doesn't settle it"
 	}
-	if rec.Found() && rec.UploadID == uploadID && rec.Project != project &&
-		(location == "" || locationKey(location) == rec.Location) {
-		return fmt.Sprintf("a record counts it under %s, not under this run's %s, whose budget this run's reservation "+
-			"counts it in", in(rec.Project), in(project)), RecountText(rec.Project, rec.recorded(), uploadID, release)
+	text := fmt.Sprintf("upload %s is complete, but its budget reservation, which holds what its runs stored, stays counted, "+
+		"erring high, as %s, until it lapses at %s, unless a later run of the upload records it and settles it first. ",
+		termsafe.Line(uploadID), why, until.UTC().Format("2006-01-02 15:04 UTC"))
+	const global = "cargoship budget status --global"
+	if project == "" {
+		return text + "`" + global + "` shows it"
 	}
-	why = "no record of it in this run's " + in(project)
-	if location != "" {
-		why += " at " + termsafe.Line(location)
+	sep := " "
+	if strings.HasPrefix(project, "-") {
+		sep = " -- "
 	}
-	why += " that this run could read counts it"
-	return why, upper(whereFirst(GateReservation{Location: location}, false)) + AdoptText(project, location, uploadID, release)
+	return text + fmt.Sprintf("`%s` shows it, or `%s` where project %s has no budget of its own",
+		termsafe.Line("cargoship budget status"+sep+shellarg.Quote(project)), global, termsafe.Line(project))
 }
 
 // reconcileCommand is `budget reconcile` of project with flags, after
@@ -2129,17 +2129,6 @@ type BudgetHold struct {
 	// run stored data (Stored).
 	taken     []takenIn
 	ownStored bool
-	// uncounted is set once a record of h's upload didn't settle it
-	// (Recorded, CountedByRecord): it holds what may have been stored after
-	// that record (Uncounted, #3044 review, round 4).
-	uncounted bool
-	// apart is set, with apartRec, once the record of h's upload, complete,
-	// that its run made or found didn't settle it, and isn't one of h's
-	// upload in its project at its location: one under another project, at
-	// another location, or none the run could read (RecordedApart, #3044
-	// review, round 6).
-	apart    bool
-	apartRec UploadRecord
 	// recordFrom is when h's run began its record of its upload, as
 	// holdMoments orders it (Recording, #3044 review, round 5); zero before
 	// it did.
@@ -2693,35 +2682,36 @@ func (h *BudgetHold) Cleared() { h.settle(settleCleared, UploadRecord{}) }
 // Uncounted reports whether a record of h's upload, its run's own or one it
 // found, didn't settle h (Recorded, CountedByRecord), as h holds what a run
 // of the upload may have stored after that record (#3044 review, round 4):
-// h, storing, is then left as its command returns, at that record's
-// location (Location), with the reconcile that counts what it holds and
-// then `budget release` as the way on (RecountText, round 5), not a resume:
-// the upload is complete, and its resume state gone. False for a nil h.
-func (h *BudgetHold) Uncounted() bool {
-	if h == nil {
-		return false
-	}
-	h.g.mu.Lock()
-	defer h.g.mu.Unlock()
-	return h.uncounted
-}
+// h, storing, is then left as its command returns, at its run's location,
+// or that record's (Location), marked StoredAfterRecord (StaysCounted), not
+// to be resumed: the upload is complete, and its resume state gone. False
+// for a nil h.
+func (h *BudgetHold) Uncounted() bool { return h.StaysCounted() == StoredAfterRecord }
 
 // RecordedApart reports whether the record that h's run made, or found, of
 // its upload, complete, settled none of h, as no record of the upload in
 // h's project at its location: one under another project, at another
-// location, or none the run could read (the zero UploadRecord), and that
-// record (#3044 review, round 6). Recorded, by a run whose record isn't
-// one, settles h only where h took in nothing that run's record must
-// count; CountedByRecord, never. Its end's way on is RecordApartText, not a
-// resume, as the upload is complete. False for a nil h, and for one a
-// record of its upload marked Uncounted.
-func (h *BudgetHold) RecordedApart() (UploadRecord, bool) {
+// location, or none the run could read (the zero UploadRecord) (#3044
+// review, round 6). Recorded, by a run whose record isn't one, settles h
+// only where h took in nothing that run's record must count;
+// CountedByRecord, never. h is then marked NoRecordInProject
+// (StaysCounted), not to be resumed, as the upload is complete. False for a
+// nil h, and for one a record of its upload marked Uncounted.
+func (h *BudgetHold) RecordedApart() bool { return h.StaysCounted() == NoRecordInProject }
+
+// StaysCounted is why h's upload, complete, isn't settled by its run's
+// record of it, which h's reservation is marked with and stays counted for,
+// erring high, until it lapses or a later run of the upload records it and
+// settles it (GateReservation.StaysCounted, #3044 review, round 7):
+// StoredAfterRecord (Uncounted) or NoRecordInProject (RecordedApart). ""
+// for none, and for a nil h.
+func (h *BudgetHold) StaysCounted() string {
 	if h == nil {
-		return UploadRecord{}, false
+		return ""
 	}
 	h.g.mu.Lock()
 	defer h.g.mu.Unlock()
-	return h.apartRec, h.apart && !h.uncounted
+	return h.res.StaysCounted
 }
 
 // takenIn is a reservation of its upload that a hold took in, holding
@@ -2877,19 +2867,20 @@ func (h *BudgetHold) settle(kind settleKind, rec UploadRecord) bool {
 	if !h.ended && was != holdSettled {
 		if h.settlesOwnLocked(kind, rec) {
 			h.state, h.settleBy = holdSettled, h.settlesLocked(kind, rec)
+			h.res.StaysCounted = "" // #3044 review, round 7: it is settled, should its release fail
 		} else if kind == settleRecorded || kind == settleCounted {
 			if h.recordOfLocked(rec) {
-				// #3044 review, round 4. Round 5: at the record's location,
-				// which its end's way on reconciles (RecountText). Round 6:
-				// as the record's entry spells it, which, for a rooted one,
-				// is the root the reconcile lists, as its key isn't.
-				h.uncounted = true
-				h.res.Location = rec.recorded()
-			} else {
+				// #3044 review, round 4. Round 6: at the record's location,
+				// as its entry spells it, when h's run gave none. Round 7:
+				// one h's run gave is kept: a rooted s3://b//p and s3://b/p
+				// share a key, and are different roots (#2141).
+				h.res.StaysCounted = StoredAfterRecord
+				h.res.Location = cmp.Or(h.res.Location, rec.recorded())
+			} else if h.res.StaysCounted == "" {
 				// #3044 review, round 6: the upload is complete, and this is
 				// no record of it in h's project at its location, so h's end
-				// says so (RecordApartText), not to resume it.
-				h.apart, h.apartRec = true, rec
+				// says so, not to resume it (StaysCountedText, round 7).
+				h.res.StaysCounted = NoRecordInProject
 			}
 		}
 	}

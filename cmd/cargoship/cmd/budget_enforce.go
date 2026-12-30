@@ -456,32 +456,22 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 	// release once a second says nothing is stored.
 	r := cost.GateReservation{UploadID: id, ID: hold.ID(), Project: hold.Project(), Location: hold.Location(),
 		Refused: hold.VersionRefused(), StateRemoved: hold.StateRemoved(), NoResume: !hold.Resumable()}
-	rec, apart := hold.RecordedApart()
 	switch {
 	case id == "":
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this run stored data that no record counts, so its budget reservation stays, "+
 			"and other gates count it, until %s; once that data is deleted or counted, `%s` removes it\n",
 			until, cost.ReleaseCommand(hold.ID()))
-	case hold.Uncounted():
+	case hold.StaysCounted() != "":
 		// #3044 review, round 4: a record counts the upload, complete, so
 		// there is nothing to resume, and its resume state is gone; the
 		// reservation holds what a run of it may have stored after that
-		// record. It said that, and then, as left, that no record counts it
-		// and to resume it. Round 5: the reconcile that counts that data
-		// first, its dry run first, and the release last, which alone left
-		// it counted nowhere.
-		_, _ = fmt.Fprintf(warn, "⚠️  budget check: a record counts upload %s, but this run's budget reservation holds what a "+
-			"run of it may have stored after that record, which no record counts, so the reservation stays, and other gates "+
-			"count it, until %s. %s\n", termsafe.Line(id), until,
-			cost.RecountText(hold.Project(), hold.Location(), id, cost.ReleaseCommand(hold.ID())))
-	case apart:
-		// #3044 review, round 6: complete, and recorded, or found so, by a
-		// record that isn't one of the upload in this run's project at its
-		// location, or none it could read, so no record settled the
-		// reservation. It said to resume the upload.
-		why, ways := cost.RecordApartText(hold.Project(), hold.Location(), id, rec, cost.ReleaseCommand(hold.ID()))
-		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s is complete, so nothing is left to resume, but %s, so this run's "+
-			"budget reservation stays, and other gates count it, until %s. %s\n", termsafe.Line(id), why, until, ways)
+		// record. Round 6: or no record of it in this run's project at its
+		// location settled it. Round 7: it stays counted, erring high, until
+		// it lapses or a later run records it; the reconcile, adopt and
+		// release it gave each left a path that counts nothing of what a
+		// run may still be storing.
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %s\n", cost.StaysCountedText(hold.Project(), id, hold.StaysCounted(),
+			hold.CountedUntil()))
 	case hold.Completed():
 		// #2880 review, round 3: a completed upload has nothing to resume.
 		// #3013: the dry run first, and what to check in it.
@@ -679,9 +669,10 @@ func completedBudgetHold(warn io.Writer, hold *cost.BudgetHold, rec cost.UploadR
 // reservation. #3044 review, round 3: not one that took in what another run
 // of the upload may have stored after rec was made, which rec doesn't
 // count: it is left as it is, marked so (cost.BudgetHold.Uncounted), which
-// its end warns of, with the reconcile that counts what it holds and then
-// the release that removes it (endBudgetHold, rounds 4 and 5). It warned here too, and its end then said to resume the upload, which
-// is complete.
+// its end warns of (endBudgetHold, round 4): round 7, it stays counted
+// until it lapses, or a later run records it (cost.StaysCountedText). It
+// warned here too, and its end then said to resume the upload, which is
+// complete.
 func recordedBudgetHold(hold *cost.BudgetHold, rec cost.UploadRecord) {
 	hold.Recorded(rec)
 }

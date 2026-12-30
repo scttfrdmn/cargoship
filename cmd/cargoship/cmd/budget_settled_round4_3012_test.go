@@ -21,8 +21,7 @@ import (
 // counts it, and `budget release` removes the reservation; and then, as the
 // reservation was left, that no record counts it, and that a resume, which
 // has nothing to resume, records it. Its end says the first only now
-// (round 5: with the reconcile that counts what it holds before the
-// release, TestEndBudgetHold_AnUploadARecordDoesntWhollyCountSaysToCountItFirst).
+// (round 7: that it stays counted, with no way on, StaysCountedText).
 func TestEndBudgetHold_AnUploadARecordDoesntWhollyCountGivesOneWarning(t *testing.T) {
 	const location = "s3://bucket/data"
 	for _, tc := range []struct {
@@ -59,8 +58,9 @@ func TestEndBudgetHold_AnUploadARecordDoesntWhollyCountGivesOneWarning(t *testin
 			tc.settle(&warn, hold, mgr.UploadRecord("a", "upload-1", location))
 			endBudgetHold(&warn, hold)
 			out := warn.String()
-			assert.Contains(t, out, "a record counts upload upload-1", out)
-			assert.Equal(t, 1, strings.Count(out, "budget release"), "one way on: %s", out)
+			assert.Contains(t, out, "a run of it may have stored data after the record that counts it", out)
+			assert.Equal(t, 1, strings.Count(out, "⚠️"), "one warning: %s", out)
+			assert.NotContains(t, out, "budget release", "round 7: no way on but to see it: %s", out)
 			assert.NotContains(t, out, "cargoship resume", "a completed upload has nothing to resume: %s", out)
 			assert.NotContains(t, out, "no record counts it", out)
 			assert.Equal(t, []string{"upload-1"}, heldUploads(t, store))

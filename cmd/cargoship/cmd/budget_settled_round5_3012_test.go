@@ -14,14 +14,16 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
 
-// TestEndBudgetHold_AnUploadARecordDoesntWhollyCountSaysToCountItFirst is
+// TestEndBudgetHold_AnUploadARecordDoesntWhollyCountSaysItStaysCounted is
 // #3044 review, round 5, 2: a completed upload whose record didn't count
 // all its run's reservation held was warned of with `budget release` alone,
 // which removes the reservation and leaves what a run stored after the
-// record counted nowhere. Its end gives the reconcile that counts it now,
-// its dry run first, then its --apply, and the release last; no resume, as
-// the upload is complete.
-func TestEndBudgetHold_AnUploadARecordDoesntWhollyCountSaysToCountItFirst(t *testing.T) {
+// record counted nowhere. Its end gave the reconcile that counts it, its
+// dry run first, then its --apply, and the release last; round 7: none of
+// those, each of which left a path that errs low, only that it stays
+// counted, and `budget status` to see it; no resume, as the upload is
+// complete.
+func TestEndBudgetHold_AnUploadARecordDoesntWhollyCountSaysItStaysCounted(t *testing.T) {
 	const location = "s3://bucket/data"
 	for _, tc := range []struct {
 		name   string
@@ -57,17 +59,10 @@ func TestEndBudgetHold_AnUploadARecordDoesntWhollyCountSaysToCountItFirst(t *tes
 			tc.settle(&warn, hold, mgr.UploadRecord("a", "upload-1", location))
 			endBudgetHold(&warn, hold)
 			out := warn.String()
-			dry := strings.Index(out, "`cargoship budget reconcile a --location "+location+" --adopt`")
-			apply := strings.Index(out, "`cargoship budget reconcile a --location "+location+" --adopt --apply`")
-			release := strings.Index(out, "`"+cost.ReleaseCommand(hold.ID())+"`")
-			require.NotEqual(t, -1, dry, "the reconcile's dry run: %s", out)
-			require.NotEqual(t, -1, apply, "the reconcile: %s", out)
-			require.NotEqual(t, -1, release, "the release: %s", out)
-			assert.Less(t, dry, apply, "the dry run first: %s", out)
-			assert.Less(t, apply, release, "the release last: %s", out)
-			assert.Equal(t, 1, strings.Count(out, "budget release"), out)
-			assert.NotContains(t, out, "cargoship resume", "a completed upload has nothing to resume: %s", out)
-			assert.NotContains(t, out, "s3://BUCKET/PREFIX", "the record's location, not a placeholder: %s", out)
+			// Round 7: no reconcile, nor a release: it stays counted until it
+			// lapses, or a later run records it.
+			assertStaysCounted3012(t, "its end", out)
+			assert.NotContains(t, out, "s3://BUCKET/PREFIX", out)
 			endBudgetHold(io.Discard, first)
 		})
 	}

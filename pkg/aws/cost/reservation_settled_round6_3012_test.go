@@ -1,7 +1,6 @@
 package cost
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,8 +21,8 @@ import (
 // TestBudgetHold_ARecordThatSettlesNoneOfItIsSaidApart pins, on both
 // stores, that a completed upload's record that settles none of its hold,
 // under another project, or none the run could read, whether the hold's
-// run made it or found it, marks the hold so (RecordedApart), with that
-// record, for its end's way on, which isn't a resume.
+// run made it or found it, marks the hold so (RecordedApart), for its
+// end's text, which isn't a resume (round 7: StaysCountedText).
 func TestBudgetHold_ARecordThatSettlesNoneOfItIsSaidApart(t *testing.T) {
 	forEachSettleStore(t, 0, func(t *testing.T, s settleStore) {
 		s.quota(t, 200)
@@ -68,9 +67,8 @@ func TestBudgetHold_ARecordThatSettlesNoneOfItIsSaidApart(t *testing.T) {
 				} else {
 					assert.False(t, h.CountedByRecord(rec), "its run stored data, maybe after the record")
 				}
-				got, apart := h.RecordedApart()
-				assert.True(t, apart, "a record of the upload, complete, that settles none of it")
-				assert.Equal(t, rec, got)
+				assert.True(t, h.RecordedApart(), "a record of the upload, complete, that settles none of it")
+				assert.Equal(t, NoRecordInProject, h.StaysCounted()) // round 7
 				assert.False(t, h.Uncounted(), "not a record of its upload in its project")
 				left, err := h.End()
 				require.NoError(t, err)
@@ -84,53 +82,16 @@ func TestBudgetHold_ARecordThatSettlesNoneOfItIsSaidApart(t *testing.T) {
 	})
 }
 
-// TestRecordApartText_NamesTheRecordsProjectOrRecordsItFirst pins the ways
-// on of a hold apart from its upload's record: under another project, at
-// the hold's location, the reconcile of that project, which counts what
-// that record doesn't, and then the release; otherwise, with no record of
-// the upload in the hold's project at its location, the adopt that records
-// it there, its dry run first. Never a resume: the upload is complete.
-func TestRecordApartText_NamesTheRecordsProjectOrRecordsItFirst(t *testing.T) {
-	q := UploadRecord{Project: "q", UploadID: "up-1", Location: "s3://b/p", at: recordTime{at: adviceBase().Made}}
-	elsewhere := UploadRecord{Project: "p", UploadID: "up-1", Location: "s3://b/o", at: recordTime{at: adviceBase().Made}}
-	const release = "cargoship budget release r1"
-	for _, tc := range []struct {
-		name, location string
-		rec            UploadRecord
-		why            string
-		ways           []string
-	}{
-		{"under another project, at its location", "s3://b/p", q, "a record counts it under project q, not under this run's project p",
-			[]string{"`cargoship budget reconcile q --location s3://b/p --adopt`", "`cargoship budget reconcile q --location s3://b/p --adopt --apply`",
-				"`" + release + "`"}},
-		{"under another project, its own location not known", "", q, "a record counts it under project q, not under this run's project p",
-			[]string{"`cargoship budget reconcile q --location s3://b/p --adopt`", "`cargoship budget reconcile q --location s3://b/p --adopt --apply`",
-				"`" + release + "`"}},
-		{"none it could read", "s3://b/p", UploadRecord{}, "no record of it in this run's project p at s3://b/p",
-			[]string{"`cargoship budget reconcile p --location s3://b/p --adopt`", "`adopted`",
-				"`cargoship budget reconcile p --location s3://b/p --adopt --apply`", "`" + release + "`"}},
-		{"its project's, at another location", "s3://b/p", elsewhere, "no record of it in this run's project p at s3://b/p",
-			[]string{"`cargoship budget reconcile p --location s3://b/p --adopt`", "`adopted`",
-				"`cargoship budget reconcile p --location s3://b/p --adopt --apply`", "`" + release + "`"}},
-		{"none, and no location", "", UploadRecord{}, "no record of it in this run's project p",
-			[]string{"give the bucket and prefix of the destination this run was given in place of BUCKET and PREFIX",
-				"`cargoship budget reconcile p --location s3://BUCKET/PREFIX --adopt`", "`" + release + "`"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			why, ways := RecordApartText("p", tc.location, "up-1", tc.rec, release)
-			assert.True(t, strings.HasPrefix(why, tc.why), why)
-			assertInOrder(t, ways, tc.ways...)
-			assert.NotContains(t, why+ways, "cargoship resume", "the upload is complete")
-			assert.Equal(t, 1, strings.Count(ways, "budget release"), ways)
-		})
-	}
-}
+// Round 7 dropped RecordApartText and RecountText, the reconcile, adopt
+// and release this round gave such an upload, for StaysCountedText, which
+// gives no way on (TestStaysCountedText_SaysItStaysCountedAndWhereToSeeIt).
 
 // TestBudgetHold_UncountedAtARootedLocationKeepsTheRecordsSpelling pins, on
-// both stores, that a hold marked uncounted by its upload's record at a
-// rooted location, s3://b//p, whose data is under /p/uploads/ (#2141),
-// takes that location as the record's entry spells it, which its way on's
-// reconcile lists, not the canonical s3://b/p, another root.
+// both stores, that a hold whose run gave no location, marked uncounted by
+// its upload's record at a rooted location, s3://b//p, whose data is under
+// /p/uploads/ (#2141), takes that location as the record's entry spells it,
+// not the canonical s3://b/p, another root. Round 7: one whose run gave
+// its location keeps it (TestBudgetHold_UncountedKeepsTheLocationItsRunGave).
 func TestBudgetHold_UncountedAtARootedLocationKeepsTheRecordsSpelling(t *testing.T) {
 	forEachSettleStore(t, 0, func(t *testing.T, s settleStore) {
 		s.quota(t, 200)
@@ -142,20 +103,8 @@ func TestBudgetHold_UncountedAtARootedLocationKeepsTheRecordsSpelling(t *testing
 		assert.False(t, h.CountedByRecord(rec), "its run stored data, maybe after the record")
 		require.True(t, h.Uncounted())
 		assert.Equal(t, "s3://b//p", h.Location(), "the entry's own spelling")
-		assert.Contains(t, RecountText(h.Project(), h.Location(), "up-1", ""), "--location s3://b//p --adopt")
 		left, err := h.End()
 		require.NoError(t, err)
 		assert.True(t, left)
 	})
-}
-
-// TestRecountText_ReleasesOnlyOnceNoRunIsStillStoringIt pins that the
-// reconcile, and so the release after it, waits until no run of the upload
-// is still storing it, and says how to tell: its report reads only what S3
-// lists as it runs, so it says nothing of what such a run stores after.
-func TestRecountText_ReleasesOnlyOnceNoRunIsStillStoringIt(t *testing.T) {
-	text := RecountText("p", "s3://b/p", "up-1", "cargoship budget release r1")
-	assertInOrder(t, text, "no run of upload up-1 is still storing it", "`cargoship budget status`", "in flight",
-		"says nothing of what", "`cargoship budget reconcile p --location s3://b/p --adopt`",
-		"`cargoship budget reconcile p --location s3://b/p --adopt --apply`", "`cargoship budget release r1`")
 }

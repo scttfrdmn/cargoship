@@ -524,6 +524,8 @@ func leftReservationText(r GateReservation) string {
 	case r.UploadID == "":
 		return fmt.Sprintf("reservation %s was left at %s by %s that stored data no record counts, and is held until %s: "+
 			"once that data is deleted or counted, `%s` removes it", termsafe.Line(r.ID), left, who, until, ReleaseCommand(r.ID))
+	case r.StaysCounted != "": // #3044 review, round 7
+		return StaysCountedText(r.Project, r.UploadID, r.StaysCounted, r.CountedUntil())
 	case !r.Completed.IsZero():
 		// #3013: the dry run first, and what to check in it.
 		return fmt.Sprintf("upload %s was completed at %s by %s, but its cost record failed, so no record counts it, and it is held "+
@@ -578,6 +580,8 @@ func StoppedReservationText(r GateReservation) string {
 	switch {
 	case r.UploadID == "":
 		return text + fmt.Sprintf("once that data is deleted or counted, `%s` removes it", release)
+	case r.StaysCounted != "": // #3044 review, round 7
+		return text + StaysCountedText(r.Project, r.UploadID, r.StaysCounted, r.CountedUntil())
 	case !r.Completed.IsZero():
 		return text + fmt.Sprintf("its upload was completed at %s, but its cost record failed: %s", // #3013
 			r.Completed.UTC().Format("2006-01-02 15:04 UTC"), AdoptText(r.Project, r.Location, r.UploadID, release))

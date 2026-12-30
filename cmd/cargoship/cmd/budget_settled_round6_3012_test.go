@@ -19,29 +19,26 @@ import (
 // another project than its gate's, as recordFoundCompleted records under
 // the state's, or none it could read, was neither settled nor marked
 // uncounted, and its end said to resume the upload, which is complete and
-// recorded. Its end says it is complete, and gives the reconcile of the
+// recorded. Its end says it is complete, and gave the reconcile of the
 // record's project, or, with no record of the upload in its own, the adopt
-// that records it there, its dry run first, and the release last.
+// that records it there, and the release last; round 7: none of those, only
+// that it stays counted, why, and `budget status` to see it.
 func TestEndBudgetHold_ACompletedUploadsRecordThatSettlesNoneOfItNamesNoResume(t *testing.T) {
 	const location = "s3://bucket/data"
 	for _, tc := range []struct {
 		name    string
 		project string // the record's, "" for none
 		settle  func(w io.Writer, hold *cost.BudgetHold, rec cost.UploadRecord)
-		steps   []string
 	}{
 		{"its run's record, under the state's project", "q", func(_ io.Writer, hold *cost.BudgetHold, rec cost.UploadRecord) {
 			recordedBudgetHold(hold, rec)
-		}, []string{"under project q", "`cargoship budget reconcile q --location " + location + " --adopt`",
-			"`cargoship budget reconcile q --location " + location + " --adopt --apply`"}},
+		}},
 		{"a record its run found, under the state's project", "q", func(w io.Writer, hold *cost.BudgetHold, rec cost.UploadRecord) {
 			completedBudgetHold(w, hold, rec, false, location)
-		}, []string{"under project q", "`cargoship budget reconcile q --location " + location + " --adopt`",
-			"`cargoship budget reconcile q --location " + location + " --adopt --apply`"}},
+		}},
 		{"its run's record, none it could read", "", func(_ io.Writer, hold *cost.BudgetHold, rec cost.UploadRecord) {
 			recordedBudgetHold(hold, rec)
-		}, []string{"no record of it in this run's project a", "`cargoship budget reconcile a --location s3://BUCKET/PREFIX --adopt`",
-			"`adopted`", "`cargoship budget reconcile a --location s3://BUCKET/PREFIX --adopt --apply`"}},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -74,26 +71,10 @@ func TestEndBudgetHold_ACompletedUploadsRecordThatSettlesNoneOfItNamesNoResume(t
 			endBudgetHold(&warn, hold)
 			out := warn.String()
 			t.Log(out)
-			assert.NotContains(t, out, "cargoship resume", "a completed upload has nothing to resume: %s", out)
 			assert.NotContains(t, out, "Resuming", out)
-			assert.Contains(t, out, "upload upload-1 is complete", out)
-			assertInOrder3012(t, out, append(tc.steps, "`"+cost.ReleaseCommand(hold.ID())+"`")...)
-			assert.Equal(t, 1, strings.Count(out, "budget release"), out)
+			assertStaysCounted3012(t, "its end", out) // round 7: no reconcile, adopt or release
+			assert.Contains(t, out, "no record of it that its run could read counts it in project a", out)
 			endBudgetHold(io.Discard, first)
 		})
-	}
-}
-
-// assertInOrder3012 asserts that each of parts is in text, after the one
-// before it.
-func assertInOrder3012(t *testing.T, text string, parts ...string) {
-	t.Helper()
-	at := 0
-	for _, p := range parts {
-		i := strings.Index(text[at:], p)
-		if !assert.GreaterOrEqual(t, i, 0, "%q after %q in\n%s", p, text[:at], text) {
-			return
-		}
-		at += i + len(p)
 	}
 }
