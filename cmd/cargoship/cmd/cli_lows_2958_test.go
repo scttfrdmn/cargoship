@@ -66,7 +66,7 @@ func TestCreateUpload_2958CleanupFlagsAreExclusive(t *testing.T) {
 	out, err := runRootAll(t, "create", "upload", src, "--bucket", "b", "--cleanup-on-failure", "--no-cleanup")
 	require.Error(t, err, out)
 	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
-	assert.Contains(t, err.Error(), "[cleanup-on-failure no-cleanup]")
+	assert.Contains(t, err.Error(), "--cleanup-on-failure and --no-cleanup can't be used together") // #3026: markExclusive's
 }
 
 // TestShardStrategy_2958InAnyCase pins #2958, 4: --shard-strategy was

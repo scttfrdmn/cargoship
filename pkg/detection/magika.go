@@ -119,10 +119,7 @@ func (md *MagikaDetector) DetectBatch(ctx context.Context, paths []string) (map[
 // run (#1322: every path used to go to one run, whatever batch_size said). A
 // batch_size below 1 uses the default. Each run has its own timeout.
 func (md *MagikaDetector) detectUncached(ctx context.Context, paths []string) (map[string]*MagikaResult, error) {
-	size := md.config.BatchSize
-	if size < 1 {
-		size = config.DefaultConfig().Magika.BatchSize
-	}
+	size := md.config.EffectiveBatchSize()
 	resultMap := make(map[string]*MagikaResult, len(paths))
 	for start := 0; start < len(paths); start += size {
 		if err := md.runBatch(ctx, paths[start:min(start+size, len(paths))], resultMap); err != nil {
