@@ -292,9 +292,11 @@ func deletionID(parts ...string) string {
 }
 
 // openedSince reports whether a reconcile or a balance opened e at or after
-// at, from a listing made then.
+// at, from a listing made then: when it was opened (recordedAt), which for
+// an adoption dated from its earliest object's LastModified is after its
+// Start (#3011 review, round 2).
 func (e *AccrualEntry) openedSince(at time.Time) bool {
-	return (e.Origin == AccrualReconciled || e.Origin == AccrualRebalanced) && !e.Start.Before(at)
+	return (e.Origin == AccrualReconciled || e.Origin == AccrualRebalanced) && !e.recordedAt().Before(at)
 }
 
 // deletedOf is what a partial deletion that says c of e's class closes of
@@ -433,7 +435,7 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 			continue
 		}
 		if e.openedSince(at) {
-			skip(e, DeletionMeasured, fmt.Sprintf("a %s opened it at %s, at or after this deletion, from a listing that saw what the deletion left", e.Origin, e.Start.UTC().Format(time.RFC3339)))
+			skip(e, DeletionMeasured, fmt.Sprintf("a %s opened it at %s, at or after this deletion, from a listing that saw what the deletion left", e.Origin, e.recordedAt().UTC().Format(time.RFC3339)))
 			continue
 		}
 		c, none := e.deletedOf(given)

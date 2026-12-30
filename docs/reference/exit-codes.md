@@ -159,6 +159,17 @@ restore again later. See
   ([#2352](https://github.com/scttfrdmn/cargoship/issues/2352)).
   `fleet status` exits `1` only for a heartbeat it can't read: an unhealthy writer shows `HEALTHY NO` and leaves the exit code
   `0`.
+- **`budget status` exits `1` when the budget gate's reservations can't be
+  read** (since v0.57.0,
+  [#3025](https://github.com/scttfrdmn/cargoship/issues/3025)), with or
+  without `--global`: the budget can't be judged, and every upload a cost
+  budget or volume quota applies to is refused until they can be. It prints
+  the status all the same, each limit's status `UNKNOWN`, and `--json` gives
+  why as `reservations_unreadable`. It read `OK` and exited `0`. A status no
+  limit applies to has nothing to judge, and exits `0` with a warning on
+  stderr: a project's, when neither its own budget nor the global one has a
+  limit, and `--global`'s, when the global one has none. One reservation that
+  can't be counted reads `UNKNOWN` too, and exits `0`: it is listed, with why.
 - **`config --validate` exits `2` for a setting the writers refuse** (since
   v0.54.0, [#2330](https://github.com/scttfrdmn/cargoship/issues/2330)): a
   `security` policy key nothing enforces, a budget under `cost_control`, and
@@ -304,9 +315,10 @@ row says.
   from a key ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936),
   [#2884](https://github.com/scttfrdmn/cargoship/issues/2884);
   [Fleet](/start/upgrading#v0-56-0-fleet)).
-- `upload`, `sync` and a fleet cycle of a source that holds nothing but the
-  probe files a stopped restore leaves in its destination (`nothing to
-  upload: …`). They stored those files as source files
+- `upload`, `sync`, `create upload` and a fleet cycle of a source that holds
+  nothing but the probe files a stopped restore leaves in its destination
+  (`nothing to upload: …`, or `pipeline failed for …: nothing to upload: …`
+  from `create upload`). They stored those files as source files
   ([#2888](https://github.com/scttfrdmn/cargoship/issues/2888);
   [Uploads](/start/upgrading#v0-56-0-uploads)).
 - `config --edit` on Windows, with a `.cmd` or `.bat` editor, of a config

@@ -286,7 +286,7 @@ Examples:
 					uploadID: result.UploadID, bytes: result.BytesUploaded, stored: result.StoredBytes, objects: result.ObjectsStored,
 					usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.BytesUploaded,
 						StoredBytes: result.StoredBytes, Objects: result.ObjectsStored, Small: result.SmallObjects}},
-					location: cost.UploadLocation(destBucket, destPrefix), gate: gate, hold: budget.hold, completed: true,
+					location: cost.UploadLocation(destBucket, destPrefix), gate: gate, hold: budget.hold, completed: true, started: result.UploadStarted, // #3011
 				})
 			}
 			// #2710: recorded. #2754 review: a signal caught since the

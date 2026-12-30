@@ -66,7 +66,7 @@ Examples:
   cargoship cost estimate --size 100GB --region us-west-2
 
   # Show budget status
-  cargoship cost budget
+  cargoship cost budget status
 
   # Get current pricing
   cargoship cost pricing --region us-west-2
@@ -75,7 +75,13 @@ Examples:
   cargoship cost report --period month
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// If no subcommand, show help
+			// #3027: with no subcommand, only the help, so --json and --region
+			// ask for what it never gives; they printed the help, exit 0, as
+			// cost budget did (#2958). Set to false or "", they ask for nothing.
+			if set := askingFlags(cmd, "json", "region"); len(set) > 0 {
+				return fmt.Errorf("%w: %s only prints its help, so --%s can't apply; give a subcommand, such as "+
+					"cost estimate or cost budget status", ErrUsage, cmd.CommandPath(), strings.Join(set, " and --"))
+			}
 			return cmd.Help()
 		},
 	}

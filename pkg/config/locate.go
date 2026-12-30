@@ -561,9 +561,12 @@ func unopenedReason(p string, link os.FileInfo, openErr error) string {
 // data, the program an upload runs and the budgets, as
 // docs/guides/config/files.md lists them. They named the bucket and the
 // endpoint, which no command reads, and missed all of those but the KMS key
-// and security.* (#2898 review, after #2912).
-const checkedSettings = "its AWS profile and region, storage.kms_key_id, security.*, magika.binary_path and " +
-	"cost_control.* settings"
+// and security.* (#2898 review, after #2912). #3020: and the storage class
+// and SSE setting, which the commands read too. Every key the commands read
+// (readKeys) is named here, but the magika keys other than binary_path,
+// which choose how Magika runs (TestCheckedSettings_NameTheReadKeys_3020).
+const checkedSettings = "its AWS profile and region, storage.default_storage_class, storage.kms_key_id, " +
+	"storage.sse_encryption, security.*, magika.binary_path and cost_control.* settings"
 
 // ownerCheck ends the reason the search skips a config file someone else
 // owns (#2898).

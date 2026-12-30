@@ -90,6 +90,45 @@ bucket, so a role that balances such a version needs s3:ListBucket. Every
 entry of an upload, or of a full version a sync stored, is its own, whatever
 its key.
 
+Since v0.57.0 --execute and --dry-run refuse, before they plan anything, a
+chunk the manifest names as the upload's own that may be another's: one
+outside the upload's own uploads/<id>/; or one whose key the balance reads it
+at is in the root of another upload whose manifest is there, or in, or
+beside, an upload root nested in the upload's own, or in an upload root
+outside it the chunk is read in, that holds what CargoShip writes in an
+upload's root (a manifest, a chunk, a file under files/, or, outside, a
+multipart upload), as an upload still storing there does before it saves its
+manifest. What such a root outside holds of what a balance writes there, a
+chunk under shard-N/ or its multipart upload, may instead be this upload's own
+leftovers, from a balance that failed before #1781, which can't be told from
+another upload's under the same ID: the refusal names them, the first ten,
+each with the command that checks it, and the keys there this upload reads,
+to keep. It gives no command that removes anything: removing one by hand,
+once you have confirmed it is a leftover, is your call, after which the
+balance runs or names the next. A file under files/ or a manifest there, or
+a multipart upload of one, which no balance writes, is another upload's, and
+refuses it outright, even where the manifest reads a chunk, as no CargoShip
+manifest does; so does a multipart upload open at a key the manifest reads a
+chunk at. A multipart upload elsewhere counts as an object at its key does.
+The key a chunk is read at is its own when S3 lists it there; otherwise it
+is each other key a balance may read it at (its pre-#1012 twin under
+PREFIX//, or its key before #1637), and each is checked.
+--execute checks again, before it writes anything, any other key S3 then
+gives a chunk at, listing afresh where it is, and refuses as the check before
+the plan does. To tell, they list the
+upload's roots and each root a chunk may be read in (s3:ListBucket, and
+s3:ListBucketMultipartUploads for a root outside the upload's), and refuse
+when they can't, naming the prefixes to allow (#3010). A manifest rewritten by
+anyone who may write under the prefix can name another dataset's chunk, which
+a balance moved into the upload and deleted, exit 0. No flag gets past it.
+Just before --execute deletes the chunks it vacated, it keeps, naming each,
+any outside the upload's own roots, as one it read at its key before #1637
+is, which another upload or a dataset's compacted version may store there,
+and any in, or beside, an upload root nested in them that holds what
+CargoShip writes in one (#2877); and all of them when it can't list those
+roots. The rebalanced manifest names none of them, so no later balance
+deletes them: check each, as the warning says, and remove it by hand.
+
 --execute writes the new chunks in the storage class of the chunks they come
 from. It refuses, before writing anything, an upload whose chunks it reads are
 in GLACIER, DEEP_ARCHIVE or an INTELLIGENT_TIERING archive tier (restore them
@@ -306,7 +345,7 @@ Examples:
 	cmd.Flags().BoolVar(&balanceAccept, "accept-unresolved", false, "With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version, and balance rebalance it. With --execute or --dry-run, rebalance an upload with moved files whose order can't be told (ORDER UNKNOWN)")
 
 	// Mark execute and dry-run as mutually exclusive
-	cmd.MarkFlagsMutuallyExclusive("execute", "dry-run")
+	markExclusive(cmd, "execute", "dry-run") // #3026: --execute=false is no use of it
 
 	return cmd
 }
@@ -568,12 +607,36 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// --execute would refuse before any error it then fails with, which
 		// returned before it, unsaid. --execute returns each as it finds it,
 		// so it has none to say.
-		var refusal, moved, encrypted error
+		var refusal, moved, encrypted, foreign error
 		// Round 6, nit: with the backup unknown, a plan takes every entry
 		// for the upload's own, which may be wrong, so none is shown.
 		backup := errOrNil(unknown) // round 5: --execute refuses it
 		said := func() bool {
-			return sayRefused(relocated, refusal, backup, untrusted, unstorable, moved, encrypted)
+			return sayRefused(relocated, foreign, refusal, backup, untrusted, unstorable, moved, encrypted)
+		}
+		// #3010: and no chunk the manifest names as the upload's own may be
+		// another's, at its key or any other key a balance may read it at:
+		// outside its roots, in the root of an upload whose manifest is
+		// stored there, or in, or beside, a nested upload root that holds
+		// what CargoShip writes in one, before anything is planned. A
+		// planted manifest had --execute move such a chunk's files and
+		// delete it. --execute refuses; a dry run says it would, as it says
+		// a check it couldn't make (the review of #2665, round 5), and so
+		// does a listing that fails. A copy is refused as one
+		// (refuseRelocatedRebalance), which says why.
+		//
+		// The #3010 review, round 3, 3: the key it asks about for a chunk is
+		// the one the balance reads it at: its own, when S3 lists it there,
+		// and otherwise each other key it may read it at. A chunk S3 then
+		// gives at a key it didn't ask about is asked about there, before
+		// anything is written (reads.readElsewhere).
+		var reads *chunkReadCheck
+		if relocated == nil {
+			reads = newChunkReadCheck(s3Client, bucket, prefix, m, src)
+			foreign = reads.refuse(ctx)
+			if balanceExecute && foreign != nil {
+				return foreign
+			}
 		}
 		// #2450: checked as prune and delete check a version (#2432), before
 		// anything is written. --execute refuses; a dry run shows its plan,
@@ -593,7 +656,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// rest, exit 1.
 		if backup == nil {
 			if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun,
-				storedAs, store...); err != nil {
+				storedAs, reads, store...); err != nil {
 				var would *balanceWouldRefuse
 				if !errors.As(err, &would) {
 					said()
@@ -1545,10 +1608,17 @@ func copiedUpload(m *manifest.Manifest, relocatedFrom, bucket, prefix string) st
 // write of the manifest is stored: as it was read, by a run a trust flag let
 // it through (balanceStoredAs); none otherwise. storedAs is that, for such a
 // run, which the new chunks must be stored alike with (refuseSplitStorage);
-// nil for a run no trust flag let the manifest through.
+// nil for a run no trust flag let the manifest through. reads is the check
+// of the keys the balance reads its chunks at that ran before it planned,
+// which asks about any other key S3 gives a chunk at before anything is
+// written (chunkReadCheck.readElsewhere, the #3010 review, round 3, 3); nil
+// makes one, which asks about each such key.
 func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifest, src manifest.ManifestSource,
 	s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool,
-	storedAs *manifest.StoredSSE, store ...manifest.WriteOption) (retErr error) {
+	storedAs *manifest.StoredSSE, reads *chunkReadCheck, store ...manifest.WriteOption) (retErr error) {
+	if reads == nil {
+		reads = newChunkReadCheck(s3Client, bucket, prefix, m, src)
+	}
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
 	// #1994: SIGINT or SIGTERM stops an execution as it stops an upload
@@ -1597,7 +1667,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 
 	// Configure rebalancing. #1531: the new chunks get the class of the chunks
 	// they come from, which RebalanceShards finds; they were all STANDARD.
-	var confirmErr error
+	var confirmErr, elsewhereErr error
 	keys := newKeyResolver(describerOf(kmsClient)) // the #2641 review, round 6, 2
 	config := &pipeline.RebalanceConfig{
 		ImbalanceThreshold: balanceThreshold,
@@ -1627,6 +1697,13 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			})
 			return confirmErr
 		},
+		// #3010 review, round 3, 3: a chunk S3 gives at another key than
+		// the one checked before the plan is checked there, before anything
+		// is written.
+		ReadElsewhere: func(ctx context.Context, key, found string) error {
+			elsewhereErr = reads.readElsewhere(ctx, key, found)
+			return elsewhereErr
+		},
 	}
 
 	// Perform rebalancing
@@ -1638,6 +1715,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		// #2038 review, Low 2: only when the signal stopped it. A rebalance
 		// that failed on its own as one arrived reports its own failure.
 		return interruptedBalance(caught(), uploadID, result, err)
+	case elsewhereErr != nil:
+		return elsewhereErr // refused before anything was written
 	case confirmErr != nil, errors.As(err, &refused):
 		return err // refused or declined before anything was written
 	default:
@@ -1873,7 +1952,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 				len(result.ObsoleteChunkKeys))
 		} else if len(result.ObsoleteChunkKeys) > 0 {
 			orphanedVacatedChunks(ctx, errOut, s3Client, kmsClient, bucket, prefix, uploadID,
-				strings.TrimSuffix(current, "/"+manifest.ManifestFileNameGZ), result.ObsoleteChunkKeys)
+				strings.TrimSuffix(current, "/"+manifest.ManifestFileNameGZ), balanceOwnRoots(prefix, m),
+				result.ObsoleteChunkKeys)
 		}
 		switch {
 		case errors.Is(lerr, manifest.ErrManifestChanged) && manifest.IsNotFound(lerr):
@@ -1915,6 +1995,12 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		} else {
 			vacated, deletable = present.only(vacated), present.only(deletable)
 		}
+		// #3010: nor one outside the upload's own roots, as one read at its
+		// key before #1637 is, nor one in, or beside, an upload root nested
+		// in them that holds what CargoShip writes in one (#2877), looked
+		// for just before the deletes: either may be another upload's, and
+		// each is kept, named.
+		deletable = keepVacatedOrSay(ctx, errOut, s3Client, bucket, prefix, balanceOwnRoots(prefix, m), deletable)
 		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, deletable)
 		p("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(vacated))
 		failed := map[string]bool{}
@@ -1949,10 +2035,12 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 // built from one that didn't name them either. They are billed until deleted,
 // so the warning lists those that are stored and no other upload names
 // (vacatedChunksToDelete), and says when they can be deleted: once the
-// upload's manifest, at upload, is settled. It reads on
+// upload's manifest, at upload, is settled. Not one outside own, the
+// upload's own roots, nor one in, or beside, an upload root nested in them,
+// which may be another upload's (#3010). It reads on
 // pipeline.SettleContext, as the balance is failing.
 func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client, kmsClient *kms.Client,
-	bucket, prefix, uploadID, upload string, keys []string) {
+	bucket, prefix, uploadID, upload string, own, keys []string) {
 	sctx, cancel := pipeline.SettleContext(ctx)
 	defer cancel()
 	all, unreadable, lerr := listUploadManifestsChecked(sctx, s3Client, kmsClient, bucket, prefix)
@@ -1963,6 +2051,7 @@ func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client
 	if present, _, perr := existingObjects(sctx, s3Client, bucket, prefix, deletable, nil); perr == nil {
 		deletable = present.only(deletable)
 	}
+	deletable = keepVacatedOrSay(sctx, w, s3Client, bucket, prefix, own, deletable) // #3010
 	_, _ = fmt.Fprintf(w, "Warning: left the %d vacated chunk(s) in place. No manifest of this upload names them now "+
 		"that its pre-#1012 copy is removed, so they are billed until deleted. Once the upload's manifest is settled "+
 		"(`cargoship verify %s --deep` passes), delete these %d, which no other upload names either:\n",

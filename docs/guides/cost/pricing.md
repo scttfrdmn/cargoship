@@ -244,12 +244,19 @@ A value CargoShip can't use stops every command with exit `2`, naming the key:
 - a missing name or percent;
 - an unknown storage class or component;
 - a negative rate;
-- a value of the wrong type.
+- a value of the wrong type;
+- a key CargoShip doesn't read, in `cost_control.pricing`, a discount, an
+  override or `egress_waiver` (a misspelled `storage_classes`, say).
 
-An unknown key inside a discount or an override is named on stderr, as any key
-CargoShip doesn't read. The older discount keys under `cost_control.pricing`
-(`global_discount`, `service_discounts`, `custom_pricing`, and the rest) were never
-read, and each run names them with what replaces them. See
+Before v0.57.0 such a key was dropped, and only `config --validate` named it
+([#3022](https://github.com/scttfrdmn/cargoship/issues/3022)). So a discount
+whose `storage_classes` was misspelled applied to every class, and the budget
+gate counted less than the file said. The older discount keys under
+`cost_control.pricing` (`global_discount`, `service_discounts`, `custom_pricing`,
+and the rest) were never read, and each run names them with what replaces them.
+So are `use_aws_pricing_api`, `currency` and `pricing_cache_duration`, the
+`cargoship-cost` tool's keys, which the CLI doesn't read. None of these is
+refused. See
 [`cost_control.pricing`](/reference/configuration#cost-control-pricing) for the
 full schema.
 

@@ -188,6 +188,11 @@ func TestAccrualFormat_OnlyWhatAnOlderBuildWouldBillLow(t *testing.T) {
 		return &s
 	}
 	resumed := resumedEntry(config.StorageClassStandard, gib, 10, gib/2, 5, start, start.Add(10*24*time.Hour))
+	// An adoption a reconcile opened at its snapshot and dated before it
+	// from its LastModified, #3011's review, round 2.
+	adopted := entry(config.StorageClassStandard, large, nil)
+	adopted.Origin = AccrualReconciled
+	adopted.Resumed = &AccrualResumed{At: start.Add(10 * 24 * time.Hour), StoredBytes: adopted.PricedBytes(), Objects: adopted.Objects}
 	for _, tt := range []struct {
 		name string
 		e    AccrualEntry
@@ -206,6 +211,7 @@ func TestAccrualFormat_OnlyWhatAnOlderBuildWouldBillLow(t *testing.T) {
 		// listing that found more objects.
 		{"STANDARD_IA, with no small objects", entry(config.StorageClassStandardIA, large, of(large)), 2},
 		{"resumed", resumed, 2},
+		{"reconciled, opened after its start", adopted, 3},
 	} {
 		require.NoError(t, tt.e.Validate(), tt.name)
 		assert.Equal(t, tt.want, tt.e.format(), tt.name)
@@ -335,6 +341,15 @@ func TestAccrualFormat_EveryFieldHasAFormatDecision(t *testing.T) {
 // build that drops them bills nothing differently, and budget reconcile
 // then lists the upload's rooted roots again, and holds its entry under a
 // denial, which errs high, never closes it (TestAccrualDoc_RecordedStaysFormat1).
+// AccrualResumed.earlier and AccrualEarlier's (#3011) need no format of
+// their own: only an entry with Resumed, format 2, holds them, and a build
+// that drops them books Resumed's size, the whole upload's, from Start,
+// which bills high, never low (TestAccrualFormat_EarlierBillsNoLowerWithout).
+// AccrualResumed on an entry reconcile opened (#3011's review, round 2) is
+// format 3: a build of format 2 refuses it as a part no record resumed, and
+// one that dropped it would read the entry as opened at its start, older
+// than it is, and close it from a listing or a deletion made before it was
+// opened, which bills low.
 const accrualDocFields = `
 accrualDoc.closing accrualDoc.digests accrualDoc.entries accrualDoc.format
 accrualDoc.global_period accrualDoc.mirror_of accrualDoc.reattributing
@@ -371,7 +386,9 @@ AccrualReattributing.from AccrualReattributing.project
 AccrualReattributing.to
 AccrualRecorded.location AccrualRecorded.upload_id
 AccrualRepricing.at AccrualRepricing.id AccrualRepricing.rate
-AccrualResumed.at AccrualResumed.objects AccrualResumed.stored_bytes
+AccrualResumed.at AccrualResumed.earlier AccrualResumed.objects
+AccrualResumed.stored_bytes
+AccrualEarlier.objects AccrualEarlier.stored_bytes AccrualEarlier.until
 AccrualSeen.bytes AccrualSeen.first AccrualSeen.last AccrualSeen.records
 AccrualSighting.at AccrualSighting.class AccrualSighting.location
 AccrualSighting.upload_id

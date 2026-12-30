@@ -51,6 +51,19 @@ type RebalanceConfig struct {
 	// class is the one the new chunks are written in, sources the chunks they
 	// come from. An error from it cancels the rebalance and is returned as is.
 	Confirm func(class types.StorageClass, sources []SourceChunk) error
+
+	// ReadElsewhere, if set, is called on execution for each source chunk
+	// S3 holds at another key than its own, key, the one its manifest
+	// records, resolved: found, one of its alternates
+	// (manifest.ObjectKeys.Alternates), where the rebalance reads it, and
+	// deletes it once it vacates it. It is called once the source chunks
+	// are inspected, before Confirm, for each HeadObject found elsewhere,
+	// and again as each is read, for each GetObject found elsewhere, before
+	// anything is written. An error from it cancels the rebalance, with
+	// nothing written: once inspected, it is returned as it is, and as read,
+	// wrapped (#3010 review, round 3, 3). A caller that checked a chunk's
+	// key before it planned learns of any other key S3 answers for it at.
+	ReadElsewhere func(ctx context.Context, key, found string) error
 }
 
 // SourceChunk is a chunk a rebalance reads files from, as HeadObject found it
@@ -72,6 +85,10 @@ type SourceChunk struct {
 	SSE         types.ServerSideEncryption
 	SSEKMSKeyID string
 	Headed      bool
+	// Resolved is the key its manifest records, resolved
+	// (manifest.ResolveObjectKey): Key differs when S3 held it at another
+	// (InspectSourceChunks).
+	Resolved string
 }
 
 // Archived reports whether c can't be read until it is restored: a GLACIER or
@@ -843,6 +860,9 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 	if err != nil {
 		return nil, err
 	}
+	if err := readElsewhere(ctx, config, sources); err != nil {
+		return nil, err
+	}
 	class, err := RebalanceStorageClass(sources)
 	if err != nil {
 		return nil, err
@@ -988,6 +1008,23 @@ func getChunkObject(ctx context.Context, s3Client *s3.Client, bucket, key string
 	return out, found, nil
 }
 
+// readElsewhere calls config.ReadElsewhere for each of sources that S3 held
+// at another key than its own (SourceChunk.Resolved), and returns its first
+// error.
+func readElsewhere(ctx context.Context, config *RebalanceConfig, sources []SourceChunk) error {
+	if config.ReadElsewhere == nil {
+		return nil
+	}
+	for _, s := range sources {
+		if s.Resolved != "" && s.Key != s.Resolved {
+			if err := config.ReadElsewhere(ctx, s.Resolved, s.Key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // InspectSourceChunks returns the chunks plan reads files from, in the order
 // of the keys they record, as HeadObject finds them (#1531): each the chunk
 // a moved file's entry names (sourceChunkKey, #1930). Each is marked Vacated
@@ -1044,6 +1081,7 @@ func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, 
 			SSE:           head.ServerSideEncryption,
 			SSEKMSKeyID:   aws.ToString(head.SSEKMSKeyId),
 			Headed:        true,
+			Resolved:      key,
 		}
 		if sc.Class == "" {
 			sc.Class = types.StorageClassStandard // S3 reports no class for STANDARD
@@ -1389,6 +1427,13 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 			key, at.Alternates(key), filesToExtract, config.CompressionType, bounds.Of(chunk.S3Key))
 		if err != nil {
 			return fmt.Errorf("failed to extract files from chunk %s: %w", key, err)
+		}
+		// #3010 review, round 3, 3: S3 can answer the GET at another key
+		// than the HEAD did.
+		if found != key && config.ReadElsewhere != nil {
+			if err := config.ReadElsewhere(ctx, key, found); err != nil {
+				return err
+			}
 		}
 		for _, ef := range extracted {
 			if err := checkRecordedChecksum(m, found, ef); err != nil {

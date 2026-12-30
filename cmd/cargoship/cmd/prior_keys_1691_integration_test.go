@@ -18,6 +18,10 @@ import (
 // to the bucket root). It said nothing, so the chunk was left unreferenced by
 // the rebalanced upload, and still billed, without a word. It is now listed as
 // Kept, as delete and prune list theirs.
+//
+// #3010 review, round 2, 3: the balance now refuses it before it plans,
+// naming that key and the root, as it asks about each key a chunk may be
+// read at (manifest.StoredUploads.Holding): it moved the copy's files.
 func TestBalance_ReportsAKeptPriorKeySource(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
@@ -31,8 +35,8 @@ func TestBalance_ReportsAKeptPriorKeySource(t *testing.T) {
 	require.Contains(t, e.keys(t, "uploads/"+id), prior, "the copy's chunk is at the original's prior key")
 
 	out, err := e.balance(t, prefix, id, nil, "--execute")
-	require.NoError(t, err, out)
+	require.Error(t, err, out)
 	assert.Contains(t, e.keys(t, "uploads/"+id), prior, "the copy's chunk stays")
-	assert.Contains(t, out, "Kept:", "balance must say it left the chunk it read in place:\n%s", out)
-	assert.Contains(t, out, prior)
+	assert.Contains(t, err.Error(), "which a balance may read at s3://"+e.bucket+"/"+prior+": that is in s3://"+e.bucket+
+		"/uploads/"+id+"/, the root of another upload", "the refusal names it, and the root it is in")
 }

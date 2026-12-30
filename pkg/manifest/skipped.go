@@ -220,9 +220,12 @@ func (e *NothingToUploadError) Error() string {
 	// source holds nothing else, not "no regular files".
 	skipped = append(skipped, countNoun(e.RestoreTemps, "temporary file of a stopped restore or download",
 		"temporary files of a stopped restore or download"))
-	why := "A file named as a restore's temporary file (.cargoship-restore-<24 hex digits>.tmp) isn't backed up " +
-		"(#2660): delete them once no restore or download into the directory is running, or rename one that is " +
-		"yours to back it up"
+	// #3019: and each form of a probe's name (#2888), which it named none of.
+	why := fmt.Sprintf("A file named as a restore's temporary file (%s<%d hex digits>.tmp, #2660) or one of its probes "+
+		"(%s<%d hex digits>.tmp, %s<%d hex digits>%s or %s<%d hex digits>%s, #2888) isn't backed up: delete them once "+
+		"no restore or download into the directory is running, or rename one that is yours to back it up",
+		restoreTempPrefix, restoreTempHexDigits, shortNameProbePrefix, restoreTempHexDigits,
+		caseProbePrefix, probeHexDigits, caseProbeSuffix, normProbePrefix, probeHexDigits, normProbeNFC)
 	if e.Symlinks+e.NonRegular > 0 {
 		why = links + ". " + why
 	}

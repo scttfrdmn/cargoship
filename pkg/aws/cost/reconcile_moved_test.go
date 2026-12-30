@@ -653,6 +653,8 @@ func TestPlanReconcile_AnAmbiguousEntryDoesntHideMoreThanItCounts(t *testing.T) 
 			assert.Equal(t, `data no open entry stood for in full, adopted into project "p": `+named+`, so part of it may be counted twice, which errs high`,
 				adopted.Changes[0].Detail)
 			assert.Empty(t, entryByID(t, out, "u0").Closes, "it stays open")
+			assert.Equal(t, reconcileAt, entryByID(t, out, adopted.Changes[0].EntryID).Start,
+				"from the snapshot, not its earliest object's LastModified: entries of its upload count its past elsewhere (#3011)")
 		})
 	}
 	t.Run("a copy it counts", func(t *testing.T) {

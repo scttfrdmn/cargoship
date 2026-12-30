@@ -1137,6 +1137,56 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   KMS and the rest under a key, as a resume before v0.51.0 that added the key
   left one (#1527), had the rest rewritten outside the key, and the originals
   deleted.
+- **Chunks that aren't the upload's.** A manifest rewritten with
+  `s3:PutObject` alone, as the #1505 gap lets a plaintext one through the
+  guard, can name as the upload's own a chunk of another dataset: one at a
+  deeper prefix, or one in the root of an upload stored inside this upload's
+  root. Before v0.57.0 `balance --execute` moved that chunk's files into the
+  upload and deleted it once it was vacated, exit `0`, and the other dataset
+  could no longer be restored
+  ([#3010](https://github.com/scttfrdmn/cargoship/issues/3010)). Since
+  v0.57.0, before it plans, it places each chunk the manifest names as the
+  upload's own as `delete` and `dataset prune` place what they remove (#2653,
+  #2662), and refuses, exit `1`, nothing read or written, one outside the
+  upload's own `uploads/<id>/` (in either spelling, or the rooted one a release
+  before v0.44.0 stored it in). It refuses one in it too whose key balance
+  reads it at is in the root of another upload whose manifest is stored there,
+  or in, or beside, an upload root nested in the upload's own, or in an upload
+  root outside it that the chunk is read in, that holds what CargoShip writes
+  in one, as an upload still storing its first chunks there does before it
+  saves its manifest (#2877); outside, a multipart upload counts too. What
+  such a root outside holds of what a balance writes there, a chunk under
+  `shard-N/` or its multipart upload, may instead be the upload's own
+  leftovers, from a balance that failed before #1781, which can't be told from
+  another upload's under the same ID, so the refusal names them, the first
+  ten, each with the command that checks it, and the keys there the upload
+  reads, to keep. It gives no command that removes anything: removing one by
+  hand, once it is confirmed to be a leftover, is the user's call, after which
+  the balance runs or names the next. A file under `files/` or a manifest
+  there, or a multipart upload of one, which no balance writes, is another
+  upload's, and refuses it outright, even where the manifest reads a chunk, as
+  no CargoShip manifest does; so does a multipart upload open at a key the
+  manifest reads a chunk at. A multipart upload elsewhere counts as an object
+  at its key does. The key
+  balance reads a chunk at is its own when S3 lists it there, and otherwise
+  each other key it may read it at (its pre-#1012 twin under `p//`, or its key
+  before #1637), so what another key's root holds refuses no chunk S3 holds at
+  its own. `--execute` checks again, before it writes anything, any other key
+  S3 then gives a chunk at, as when the chunk is gone from its key by then,
+  listing afresh the roots that tell. It
+  lists those roots to tell. Its dry run says `--execute` would refuse, and
+  exits `1`. A listing that fails refuses too, naming the prefixes
+  `s3:ListBucket` must cover. The refusal names each chunk and the root it is
+  in, and says how to tell whether the manifest is genuine, and what each root
+  holds. No flag gets past it: no upload needs a balance. And just before it
+  deletes the chunks it vacated, it keeps any outside the upload's own roots,
+  as one it read at its key before #1637 is, where another upload or a
+  dataset's compacted version may store an object (#2781), and any in, or
+  beside, an upload root nested in them that holds what CargoShip writes in an
+  upload's root, as `delete` and `dataset prune` do, and all of them when it
+  can't list those roots. It names each, with the commands that check it,
+  before any is removed by hand: the rebalanced manifest names none of them,
+  so no later balance deletes them.
 - **Data stored over since its manifest.** A version is judged by the first of
   its data objects found (of up to three it samples). One outside KMS shows no
   key. So someone who can write
@@ -1780,6 +1830,23 @@ unattended agents:
   on, and the estimates that size the upload still read by path; none of them
   decides what bytes are stored. See
   [A watch path that is a symbolic link](/enterprise/ghost-ship#a-watch-path-that-is-a-symbolic-link).
+- **A writer that shares a budget store can write it.** To cap writers from the control
+  machine, each writer's identity is granted `s3:PutObject` on the store's `accrual/*`
+  ([Budgets for a fleet](/enterprise/ghost-ship#budgets-for-a-fleet)). A writer that can
+  write the store can rewrite every budget and record in it, other writers' included.
+  Since v0.56.0 the same grant covers the budget gate's reservations,
+  `accrual/v1/reservations.json`, which every gated upload and `budget release` write
+  ([#2880](https://github.com/scttfrdmn/cargoship/issues/2880)). Any writer of the store
+  can plant one there:
+  - one that can't be counted, which refuses every gate on the store until
+    `cargoship budget release` removes it;
+  - a left one that names another upload, whose way on then points an operator at
+    deleting that upload. The checks the refusal and `budget status` give before any
+    delete stop that: the upload must be your stopped run's, and a dry run that reads
+    it as the delete would says `Will delete upload: <id>` of a completed one
+    ([#2988](https://github.com/scttfrdmn/cargoship/issues/2988)).
+
+  Weigh the cap against that, as against the store's budgets and records.
 - **Break-glass restore is separate.** Recovery uses a distinct role with bucket read +
   `kms:Decrypt`, never the write-only agent identity — so decryption capability isn't sitting
   on the backup boxes.

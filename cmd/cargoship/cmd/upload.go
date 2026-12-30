@@ -399,7 +399,7 @@ Examples:
 			}
 			if err := directTuningRefusal(cmd, directTuning{directUpload: directUpload, forceDirect: forceDirectUpload,
 				noDirect: noDirectUpload, encryptManifest: encryptManifest, incremental: incrementalMode,
-				chunkFlags: chunkFlags}); err != nil { // #2895
+				resume: resumeFlag || interrupted, chunkFlags: chunkFlags}); err != nil { // #2895, #3027
 				return err
 			}
 
@@ -1811,7 +1811,7 @@ Examples:
 				// upload is below (recordUploadCost).
 				held := completedCost{projectID: dvcProject, storageClass: storageClass, region: region,
 					uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
-					resumed: resumedRunOf(resumed, result), hold: budgetHold} // #2199, #2880 review
+					resumed: resumedRunOf(resumed, result), hold: budgetHold, started: result.Started} // #2199, #2880 review, #3011
 				if dvcProject != "" {
 					held.tags = uploadTagMap
 				}
@@ -4330,7 +4330,7 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 	return recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
 		region: region, uploadID: result.UploadID, bytes: bytes, stored: stored, objects: result.StoredObjects(),
 		usage: uploadClassUsage(storageClass, result, bytes, stored), tags: tags, location: location, resumed: resumed,
-		hold: hold}, result)
+		hold: hold, started: result.Started}, result) // #3011
 }
 
 // uploadClassUsage is what the budget ledger records for a completed upload:
@@ -4977,11 +4977,12 @@ func directObjectsStored(m *manifest.Manifest, result *pipeline.Result) int64 {
 
 // directTuning is what directTuningRefusal judges upload's direct-mode
 // tuning flags against: --direct-upload, --force-direct-upload,
-// --direct-upload=false (noDirect), --encrypt-manifest, --incremental, and
-// the chunk flags set (chunkFlagsSet).
+// --direct-upload=false (noDirect), --encrypt-manifest, --incremental, the
+// chunk flags set (chunkFlagsSet), and whether the run may resume an
+// upload (resume: --resume, or an interrupted upload of the source found).
 type directTuning struct {
-	directUpload, forceDirect, noDirect, encryptManifest, incremental bool
-	chunkFlags                                                        []string
+	directUpload, forceDirect, noDirect, encryptManifest, incremental, resume bool
+	chunkFlags                                                                []string
 }
 
 // directTuningRefusal refuses upload's direct-mode tuning flags where they
@@ -5003,10 +5004,18 @@ type directTuning struct {
 // leaves off too (#1243 pins --direct-upload over threshold 0). Where the
 // mode is found only at run time, as an incremental's from its dataset or a
 // resume's from its upload, the flags are left as they were.
+//
+// #3027: but threshold 0 leaves nothing to choose direct mode but
+// --direct-upload, --force-direct-upload or a resume of a direct upload, so
+// beside the workers and none of those it packs every file into chunks, as
+// --direct-upload=false does: the workers were accepted, and used nowhere.
+// An incremental's dataset doesn't keep it direct past threshold 0, which
+// chooses the mode outright there (the mode switch in upload's RunE).
 func directTuningRefusal(cmd *cobra.Command, d directTuning) error {
 	workers, _ := cmd.Flags().GetInt("direct-upload-workers")
 	threshold, _ := cmd.Flags().GetInt("direct-upload-threshold-mb")
 	thresholdSet := cmd.Flags().Changed("direct-upload-threshold-mb") && threshold != 0
+	thresholdZero := cmd.Flags().Changed("direct-upload-threshold-mb") && threshold == 0
 	var set []string
 	if cmd.Flags().Changed("direct-upload-workers") && workers != 0 {
 		set = append(set, fmt.Sprintf("--direct-upload-workers %d", workers))
@@ -5017,7 +5026,7 @@ func directTuningRefusal(cmd *cobra.Command, d directTuning) error {
 	if len(set) == 0 {
 		return nil
 	}
-	var packs string
+	var packs, or string
 	switch {
 	case d.noDirect:
 		packs = "--direct-upload=false packs every file into chunks"
@@ -5026,14 +5035,16 @@ func directTuningRefusal(cmd *cobra.Command, d directTuning) error {
 	case len(d.chunkFlags) > 0 && !d.incremental:
 		packs = fmt.Sprintf("%s %s chunks, so every file is packed into chunks",
 			strings.Join(d.chunkFlags, ", "), shapesVerb(d.chunkFlags))
+	case thresholdZero && !d.directUpload && !d.forceDirect && !d.resume: // #3027
+		packs, or = "--direct-upload-threshold-mb 0 turns its automatic choice off", ", or give --direct-upload"
 	}
 	if packs != "" {
 		verb, them := "tunes", "it"
 		if len(set) > 1 {
 			verb, them = "tune", "them"
 		}
-		return fmt.Errorf("%w: %s %s direct mode, and %s, so direct mode isn't used; leave %s off",
-			ErrUsage, strings.Join(set, ", "), verb, packs, them)
+		return fmt.Errorf("%w: %s %s direct mode, and %s, so direct mode isn't used; leave %s off%s",
+			ErrUsage, strings.Join(set, ", "), verb, packs, them, or)
 	}
 	if thresholdSet && (d.directUpload || d.forceDirect) {
 		var forced []string

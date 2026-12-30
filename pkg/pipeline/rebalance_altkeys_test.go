@@ -193,3 +193,92 @@ func TestExecuteRebalancing_UnlistableRootStopsTheBalance(t *testing.T) {
 	assert.Contains(t, err.Error(), "InternalError")
 	assert.Empty(t, puts, "nothing is written")
 }
+
+// TestReadElsewhere pins the #3010 review, round 3, 3: a caller that
+// checked the key a chunk's manifest records before it planned learns of
+// each source chunk S3 held at another key, from the HEAD that inspects it
+// (InspectSourceChunks, SourceChunk.Resolved) and from the GET that reads it
+// (executeRebalancing), before anything is written; its refusal stops the
+// rebalance there.
+func TestReadElsewhere(t *testing.T) {
+	const key, prior = "uploads/uploads/u/shard-0/chunk-rebalance-0.tar", "uploads/u/shard-0/chunk-rebalance-0.tar"
+	file := manifest.FileEntry{Path: "a.txt", Size: 1, S3Key: prior}
+	m := &manifest.Manifest{
+		Version: manifest.ManifestVersion, UploadID: "u", Bucket: "b", Prefix: "uploads", ShardCount: 2,
+		Shards: []manifest.ShardEntry{{ID: 0}, {ID: 1}},
+		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: prior, FileCount: 1, FilePaths: []string{"a.txt"}}},
+		Files:  []manifest.FileEntry{file}, TotalChunks: 1, TotalFiles: 1,
+	}
+	plan := &RebalancePlan{Moves: []FileMove{{File: file, SourceShard: 0, TargetShard: 1, SourceChunk: 0}}}
+
+	var asked []string
+	sources, err := InspectSourceChunks(context.Background(), deniedS3(t, map[string]string{prior: "chunk"}, &asked),
+		"b", m, plan)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	assert.Equal(t, prior, sources[0].Key, "found at its key before #1637")
+	assert.Equal(t, key, sources[0].Resolved, "the key its manifest records, resolved")
+
+	refusal := errors.New("cargoship-test 3010: another upload's")
+	var calls [][2]string
+	config := &RebalanceConfig{ReadElsewhere: func(_ context.Context, key, found string) error {
+		calls = append(calls, [2]string{key, found})
+		return refusal
+	}}
+	assert.ErrorIs(t, readElsewhere(context.Background(), config, sources), refusal)
+	assert.Equal(t, [][2]string{{key, prior}}, calls)
+	calls = nil
+	assert.NoError(t, readElsewhere(context.Background(), config, []SourceChunk{{Key: key, Resolved: key}, {Key: key}}),
+		"one at its key, or one not inspected, is no other key")
+	assert.Empty(t, calls)
+	assert.NoError(t, readElsewhere(context.Background(), &RebalanceConfig{}, sources), "unset, nothing is asked")
+
+	// As read: S3 answers the GET at the other key, and the refusal stops
+	// the rebalance before it writes anything.
+	body := []byte("cargoship-test 3010 balance\n")
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "a.txt", Mode: 0o644, Size: int64(len(body))}))
+	_, err = tw.Write(body)
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	var puts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		k := strings.TrimPrefix(r.URL.Path, "/b/")
+		switch {
+		case r.URL.Query().Get("list-type") == "2":
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>b</Name>`+
+				`<KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>`)
+		case r.Method == http.MethodPut || r.Method == http.MethodPost:
+			puts = append(puts, k)
+			w.WriteHeader(http.StatusOK)
+		case k == prior:
+			w.Header().Set("Content-Length", strconv.Itoa(tarBuf.Len()))
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(tarBuf.Bytes())
+			}
+		default:
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusNotFound)
+			if r.Method != http.MethodHead {
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code>`+
+					`<Message>The specified key does not exist.</Message></Error>`)
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	config.S3Client = s3.New(s3.Options{
+		Region: "us-east-1", BaseEndpoint: aws.String(srv.URL), UsePathStyle: true, RetryMaxAttempts: 1,
+		Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""),
+	})
+	config.Bucket, config.Prefix, config.UploadID, config.CompressionType = "b", "uploads", "u", "none"
+	m.Files[0].Size = int64(len(body))
+	plan.Moves[0].File = m.Files[0]
+	calls = nil
+	err = executeRebalancing(context.Background(), m, plan, &RebalanceResult{}, config, "")
+	assert.ErrorIs(t, err, refusal)
+	assert.Equal(t, [][2]string{{key, prior}}, calls)
+	assert.Empty(t, puts, "nothing is written")
+}

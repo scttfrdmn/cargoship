@@ -350,6 +350,20 @@ type ClassUsage struct {
 	// from the record's time, the storage between the interruption and the
 	// resume was never booked.
 	Resumed *ResumedUsage
+	// StoredFrom is when the run that records the class first stored data
+	// of the upload, or a time before that and after the run started, on
+	// the record's clock, this host's (#3011): when the run's budget gate
+	// let it through, or when its pipeline started. Recorded from the
+	// record's time, the run's own storage until its record was never
+	// booked. The class's accrual entry then stores its whole size from
+	// StoredFrom, which errs high by what the run stored later, and its
+	// minimum storage duration and requests count from the record
+	// (AccrualEntry.Resumed). For a resume's record (Resumed), it is when
+	// the resume's own run began storing: until then the entry stores what
+	// the interrupted runs stored, from Resumed.Since. Zero is not known,
+	// and the class is recorded from the record's time, as before #3011;
+	// so is one at or after it, as a clock that has gone back can give.
+	StoredFrom time.Time
 }
 
 // ResumedUsage is what a resumed upload's interrupted runs stored of a class
@@ -388,10 +402,11 @@ func (cr *CostReporter) RecordArchivalCosts(ctx context.Context, fileName string
 // it was priced from and the location its usage gave, which its accrual
 // entry is made from (#1472).
 type pricedRecord struct {
-	record   CostRecord
-	estimate *CostEstimate
-	location string
-	resumed  *ResumedUsage // #2199
+	record     CostRecord
+	estimate   *CostEstimate
+	location   string
+	resumed    *ResumedUsage // #2199
+	storedFrom time.Time     // #3011
 }
 
 // recordArchivalCosts is RecordArchivalCosts, returning what it recorded.
@@ -408,7 +423,8 @@ func (cr *CostReporter) recordArchivalCosts(ctx context.Context, fileName string
 			return nil, err
 		}
 		record.OperationID = opID
-		records = append(records, pricedRecord{record: record, estimate: estimate, location: u.Location, resumed: u.Resumed})
+		records = append(records, pricedRecord{record: record, estimate: estimate, location: u.Location, resumed: u.Resumed,
+			storedFrom: u.StoredFrom})
 	}
 	for _, r := range records {
 		cr.RecordCost(r.record) // keeps its identity: it has a time
