@@ -28,6 +28,26 @@ accrual ledger gains format 3 entries, written by a balance and by some `budget 
 which v0.54.0 to v0.56.0 refuse. What to do for each change is in the upgrading page's
 [v0.57.0 section](https://cargoship.app/start/upgrading#v0-57-0).
 
+### Known issues
+Found after the release candidate, by an external formal-assurance review. Each is in v0.56.0 too,
+and v0.58.0 fixes them first.
+- **A fresh upload whose final manifest write goes unanswered can lose its data** (#3136). When
+  every attempt ends in a timeout, a lost response or a 5xx, and reading the key back finds no
+  manifest, the run deletes what it stored. But S3 can still store that write afterwards,
+  publishing a manifest that names deleted chunks. If `upload` exits 1 saying the final manifest
+  wasn't written, run the upload again, and don't rely on the earlier upload.
+- **Two runs of one upload at once can delete each other's data** (#3137). Nothing stops two
+  `upload --resume` or `resume` runs of the same upload, and one run's failure cleanup can delete
+  chunks the other's manifest names. Run one at a time.
+- **On an S3-compatible store without conditional writes, manifest writes fall back to plain
+  writes** (#3138). On such a store, don't run `balance --execute` or `dataset prune` while another
+  command writes to the same dataset. AWS S3 is not affected.
+- **`delete` and `dataset prune --keep-last` don't fence a version being published while they run**
+  (#3139). Don't run them while an upload or sync builds on a version they remove.
+- **A file can span several zstd frames, though the format docs say a file lies within one**
+  (#3140). CargoShip's own readers handle it. A third-party reader built from the format docs does
+  not.
+
 ### Security
 - **A safeguard key outside its own section is refused when it would set another value** (#3072,
   #3077). `security.require_encryption`, `storage.kms_key_id` or `sse_encryption`, or
