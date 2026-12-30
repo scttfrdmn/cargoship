@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -124,12 +123,7 @@ func (s *budgetStore) balance(t *testing.T, bin, id string) string {
 // as recent.
 func (s *budgetStore) reconcile(t *testing.T, args ...string) cost.ReconcileReport {
 	t.Helper()
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1100 * time.Millisecond)))
-	out := s.run(t, currentBin, append([]string{"budget", "reconcile", "p", "--json", "--min-age", "0s", "--region", "us-east-1",
-		"--location", "s3://" + s.data + "/" + balancedPrefix}, args...)...)
-	var rep cost.ReconcileReport
-	require.NoError(t, decodeJSON(out, &rep), out)
-	return rep
+	return s.reconcileOf(t, "p", "s3://"+s.data+"/"+balancedPrefix, args...)
 }
 
 // assertNoSharedClass checks rep leaves no entry open as sharing its class

@@ -2303,26 +2303,31 @@ func (p *reconcilePlan) openEntry(project, upload, location, region, class strin
 	return p.openFrom(p.at, project, upload, location, region, class, m, code, detail, chunks)
 }
 
-// openFrom is openEntry, the entry starting at start, written at the
+// openFrom is openEntry, the entry starting at start, opened at the
 // snapshot. A move's entry (ReconcileMovedOpened), an attribution's
 // (ReconcileAttributed), and any other that doesn't start at the snapshot,
 // such as an adoption dated from its first sighting, reports its start (At).
+// #3065: one that starts before the snapshot, a move dated from its copy's
+// LastModified or by --moved-at, or an --attribute entry, was opened then,
+// from the listing made then (openStoredFrom), not at its start.
 func (p *reconcilePlan) openFrom(start time.Time, project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string, chunks *ChunkRange) error {
-	return p.openStoredFrom(start, start, project, upload, location, region, class, m, code, detail, chunks)
+	return p.openStoredFrom(p.at, start, project, upload, location, region, class, m, code, detail, chunks)
 }
 
 // openStoredFrom is openFrom, for data stored from stored, before start,
 // when the entry is opened (#3011 review, round 2): an adoption dated from
-// its earliest object's LastModified. The entry starts at stored, and books
-// its whole size from then, with Resumed at start: it was opened then, from
-// the listing made then, which is what asks when it was opened read
-// (recordedAt: --min-age's recentAt, written, a deletion's openedSince), and
-// its minimum counts from then, erring high. Dated from stored alone, those
+// its earliest object's LastModified, or, since #3065, from its first
+// sighting, a move dated before its snapshot, and an --attribute entry
+// (openFrom). The entry starts at stored, and books its whole size from
+// then, with Resumed at start: it was opened then, from the listing made
+// then, which is what asks when it was opened read (recordedAt: --min-age's
+// recentAt, written, a deletion's openedSince), and its minimum counts from
+// then, erring high. Dated from stored alone, those
 // took it for older than it is: a reconcile within --min-age of it closed
 // it as gone from a listing that didn't show it yet, and a deletion dated
 // before it closed data the listing saw stored, both erring low. Such an
-// entry is format 3 (AccrualEntry.format), which no release before this
-// one reads. A stored not before start opens it as openFrom does.
+// entry is format 3 (AccrualEntry.format), which no release before v0.57.0
+// reads. A stored not before start opens it at start, with no Resumed.
 func (p *reconcilePlan) openStoredFrom(start, stored time.Time, project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string, chunks *ChunkRange) error {
 	c, recorded := config.StorageClassStandard, ""
 	if parsed, err := pricingfallback.ParseStorageClass(class); err == nil {
@@ -4435,7 +4440,9 @@ func (p *reconcilePlan) untrackedData(li int, upload string, u ListedUpload, s [
 				detail = adopted + fmt.Sprintf(", from its earliest object's LastModified, %s: when the first of it was stored, as "+
 					"far as the listing can tell", stored.Format(time.RFC3339))
 			}
-			if err := p.openStoredFrom(start, stored, p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted, detail, nil); err != nil {
+			// #3065: and one dated from its first sighting, which started it
+			// then, was opened at the snapshot too.
+			if err := p.openStoredFrom(p.at, stored, p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted, detail, nil); err != nil {
 				return err
 			}
 		}

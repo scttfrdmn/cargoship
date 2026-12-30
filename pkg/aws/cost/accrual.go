@@ -851,6 +851,13 @@ func (e *AccrualEntry) validateResumed() error {
 	return nil
 }
 
+// openedByAListing reports whether a reconcile opened e from its listing:
+// an entry it opened (AccrualReconciled), or an --attribute entry
+// (HandAttribute, #3065), which it opens by hand.
+func (e *AccrualEntry) openedByAListing() bool {
+	return e.Origin == AccrualReconciled || e.Origin == AccrualByHand && e.Hand.Op == HandAttribute
+}
+
 // standsForARecord reports whether e is the entry of one legacy record (its
 // id the record's AccrualID): one written with its record or adopted from
 // it, not a carried or reconciled one.
@@ -1162,16 +1169,21 @@ func fraction(part, whole int64) float64 {
 // find the document corrupt, where format 2 tells it a newer cargoship
 // wrote it. Format 2 is v0.54.0's, which no earlier release reads.
 //
-// An entry a reconcile opened with Resumed, an adoption dated from its
-// earliest object's LastModified (#3011 review, round 2), is 3. A build of
-// format 2 refuses Resumed on such an entry, so it would find the document
-// corrupt; and without it, an entry's Start is when the reconcile opened
-// it, which its --min-age and a deletion's openedSince read, so they would
-// take it for older than it is and close it, erring low. Format 3 is this
-// release's, which no earlier one reads.
+// An entry a reconcile opened with Resumed, dated before the snapshot that
+// opened it (openedByAListing), is 3: an adoption dated from its earliest
+// object's LastModified (#3011 review, round 2) or, since #3065, from its
+// first sighting, a move dated from its copy's LastModified or by
+// --moved-at, or an --attribute entry. A build of format 2 refuses Resumed
+// on an entry a reconcile opened, so it would find the document corrupt;
+// and without it, an entry's Start is when the reconcile opened it, which
+// its --min-age and a deletion's openedSince read, so they would take it
+// for older than it is and close it, erring low. A build of format 2 reads
+// an --attribute entry's Resumed as a resumed upload's, but its deletions
+// still close data the listing saw stored. Format 3 is v0.57.0's, which no
+// earlier release reads.
 func (e *AccrualEntry) format() int {
 	switch {
-	case e.Resumed != nil && e.Origin == AccrualReconciled:
+	case e.Resumed != nil && e.openedByAListing():
 		return 3
 	case e.Resumed != nil:
 		return 2

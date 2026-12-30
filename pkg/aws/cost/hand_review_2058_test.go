@@ -410,16 +410,18 @@ func TestPlanReconcile_AttributeIsBoundedByACloseWhereTheCopyIs(t *testing.T) {
 	seen, _ := planLedger(t, AccrualLedger{Entries: entries}, ReconcileRequest{Project: "q", Listings: listings})
 	attributed, rep := planLedger(t, seen, attributeReq(listings, daysBefore(5)))
 	require.Equal(t, []ReconcileCode{ReconcileAttributed}, codesOf(rep))
-	closedAt := daysBefore(2)
+	// #3065: after the snapshot it was attributed at, which opened its
+	// entry from a listing that saw it stored.
+	closedAt := reconcileAt.Add(2 * time.Hour)
 	cl := HandRequest{Op: HandClose, Project: "p", UploadID: "up-a", Location: movedTo, Class: "GLACIER_IR", At: closedAt, Note: "not p's after all"}
-	closed, _, _, err := planHand(attributed, cl, reconcileAt, handAll)
+	closed, _, _, err := planHand(attributed, cl, closedAt.Add(time.Hour), handAll)
 	require.NoError(t, err)
 
 	snap := reconcileAt.Add(24 * time.Hour)
 	again, rep := planLedger(t, closed, ReconcileRequest{At: snap, Project: "q", Listings: listings})
 	require.Len(t, rep.Untracked, 1)
 	require.NotNil(t, rep.Untracked[0].Uncounted, "counted by no project's budget again, or the case tests nothing")
-	assert.Contains(t, rep.Untracked[0].Reason, "TIME being when the copy here was made, between 2027-02-27T12:00:00Z and ",
+	assert.Contains(t, rep.Untracked[0].Reason, "TIME being when the copy here was made, between "+closedAt.Format(time.RFC3339)+" and ",
 		"from the close here")
 	for name, tc := range map[string]struct {
 		at time.Time
@@ -437,7 +439,7 @@ func TestPlanReconcile_AttributeIsBoundedByACloseWhereTheCopyIs(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, ErrAttribute)
-			assert.Contains(t, err.Error(), `it isn't between 2027-02-27T12:00:00Z, the latest close of its upload's entries here in "GLACIER_IR"`)
+			assert.Contains(t, err.Error(), `it isn't between `+closedAt.Format(time.RFC3339)+`, the latest close of its upload's entries here in "GLACIER_IR"`)
 		})
 	}
 }
