@@ -21,7 +21,8 @@ import (
 // interruption and the resume was never booked. The entry now starts when
 // the first run did (the state's start time, set ten days back here), and
 // books what that run stored, at what S3 stores of it, from then until the
-// resume's record, and the whole upload from the record on.
+// resume's own run began storing, and the whole upload from then (#3011),
+// its minimum and requests from the record.
 func TestResumes_BookWhatTheInterruptedRunStoredFromItsStart(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -66,20 +67,35 @@ func TestResumes_BookWhatTheInterruptedRunStoredFromItsStart(t *testing.T) {
 			assert.True(t, en.Start.Equal(started), "the entry starts when the first run did, %s, not at %s", started, en.Start)
 			require.NotNil(t, en.Resumed, "and books what that run stored from then")
 			assert.False(t, en.Resumed.At.Before(before), "until the resume's record")
-			assert.Equal(t, stored, en.Resumed.StoredBytes, "what S3 stores of the chunk the first run stored")
-			assert.Equal(t, objects, en.Resumed.Objects)
-			assert.Less(t, en.Resumed.StoredBytes, en.PricedBytes(), "the resume stored the rest")
+			// #3011: and the whole upload from when the resume's own run
+			// began storing, before its record.
+			assert.Equal(t, en.PricedBytes(), en.Resumed.StoredBytes, "the whole upload, from the resume's own run")
+			assert.Equal(t, en.Objects, en.Resumed.Objects)
+			x := en.Resumed.Earlier
+			require.NotNil(t, x, "what the first run alone stored, until the resume began storing")
+			assert.Equal(t, stored, x.StoredBytes, "what S3 stores of the chunk the first run stored")
+			assert.Equal(t, objects, x.Objects)
+			assert.Less(t, x.StoredBytes, en.PricedBytes(), "the resume stored the rest")
+			assert.False(t, x.Until.Before(before), "the resume's own run began storing once it was run")
+			assert.True(t, x.Until.Before(en.Resumed.At), "and before its record")
 
 			// The window from the first run's start books that chunk's
-			// storage until the record, and the whole upload from it.
+			// storage until the resume began storing, and the whole upload
+			// from then.
 			part := en
 			part.Resumed, part.Start, part.AccrueFrom = nil, started, started
 			part.RawBytes, part.StoredBytes, part.Objects = stored, stored, objects
-			want := part.Cost(started, en.Resumed.At).Storage
+			want := part.Cost(started, x.Until).Storage
 			require.Positive(t, want.ListCost)
-			got := en.Cost(started, en.Resumed.At).Storage
-			assert.InDelta(t, want.ListCost, got.ListCost, 1e-15, "the first run's chunk, from its start to the record")
+			got := en.Cost(started, x.Until).Storage
+			assert.InDelta(t, want.ListCost, got.ListCost, 1e-15, "the first run's chunk, from its start to the resume's own run")
 			assert.InDelta(t, want.NetCost, got.NetCost, 1e-15)
+			full := en
+			full.Resumed, full.Start, full.AccrueFrom = nil, x.Until, x.Until
+			own := en.Cost(x.Until, en.Resumed.At).Storage
+			assert.InDelta(t, full.Cost(x.Until, en.Resumed.At).Storage.ListCost, own.ListCost, 1e-15,
+				"the whole upload, from the resume's own run to its record")
+			got = got.Plus(own)
 			now := time.Now()
 			whole := en.Cost(en.Resumed.At, now).Storage
 			assert.InDelta(t, got.ListCost+whole.ListCost, en.Cost(started, now).Storage.ListCost, 1e-15)

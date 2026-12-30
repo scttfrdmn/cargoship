@@ -61,8 +61,8 @@ func TestPrintGateReservations_SaysWhatAnIDsReleaseTakes(t *testing.T) {
 			"2026-12-28 10:15 UTC. A run in flight that holds that id writes its own in place of every reservation with it at "+
 			"its next renewal, within 5 minutes; if the gate still refuses then, `cargoship budget release r9` removes every "+
 			"reservation with that id, not only this one. Either way, what the others' runs stored, if anything, is then "+
-			"counted by no record, so once they are gone, resume their uploads, or record what they stored (`cargoship budget "+
-			"reconcile PROJECT --location s3://BUCKET/PREFIX --adopt`, a dry run, and then with --apply)\n")
+			"counted by no record, so once they are gone, for each of their uploads: "+cost.ReleasedWaysText("", "", "")+
+			"\n") // #2993
 		assert.NotContains(t, out, "keeping each that can be")
 	})
 }
