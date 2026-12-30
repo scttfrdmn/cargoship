@@ -271,3 +271,42 @@ func TestUnmarkResumeStatesRemoved_ClearsOnlyItsOwnMarks(t *testing.T) {
 	assert.True(t, by[otherwise].StateRemoved, "not this clean's mark")
 	assert.NoError(t, m.UnmarkResumeStatesRemoved(got.Marked...), "nothing left to clear")
 }
+
+// TestUnmarkResumeStatesRemoved_LeavesATwinsOwnMark is the #3046 review,
+// round 4, 2: the clear matched a mark by the reservation's own id and its
+// upload's, and the store can hold twins with one id. A twin its own run's
+// cleanup had marked was cleared with the one this clean marked, and said
+// to resume an upload with no state. Only the reservation this clean
+// marked, as it was then, is cleared.
+func TestUnmarkResumeStatesRemoved_LeavesATwinsOwnMark(t *testing.T) {
+	store, _ := localTestStore(t)
+	m := testManager(t, store, &bytes.Buffer{})
+	host, _ := os.Hostname()
+	at := time.Now().UTC().Add(-time.Hour)
+	id := leftBy(t, store, "up-1", host, at, nil)
+	leftBy(t, store, "up-1", host, at.Add(-10*time.Minute), func(r *budgetReservation) {
+		r.ID, r.StateRemoved, r.Location = id, true, "s3://b/up-1" // its run's cleanup marked it
+	})
+
+	got, err := m.MarkResumeStatesRemoved(host, RemovedResumeState{UploadID: "up-1", Location: "s3://b/up-1"})
+	require.NoError(t, err)
+	require.Len(t, got.Marked, 1, "the twin its run marked is marked already")
+	require.NoError(t, m.UnmarkResumeStatesRemoved(got.Marked...))
+
+	var twins []budgetReservation
+	for _, r := range storedReservations(t, store) {
+		if r.ID == id {
+			twins = append(twins, r)
+		}
+	}
+	require.Len(t, twins, 2)
+	for _, r := range twins {
+		if r.Left.Equal(at) {
+			assert.False(t, r.StateRemoved, "this clean's mark is cleared")
+			assert.Empty(t, r.Location, "with the location it recorded")
+		} else {
+			assert.True(t, r.StateRemoved, "the twin its own run's cleanup marked is left marked")
+			assert.Equal(t, "s3://b/up-1", r.Location)
+		}
+	}
+}

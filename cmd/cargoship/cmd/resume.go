@@ -555,9 +555,9 @@ func cleanUploadState(ctx context.Context, w, warn io.Writer, hostname func() (s
 	}
 	if err := resume.DeleteState(id); err != nil {
 		err = fmt.Errorf("remove the resume state of upload %s: %w", id, err)
-		return errors.Join(err, marks.settle(warn))
+		return errors.Join(err, marks.settle(warn, nil))
 	}
-	if err := marks.settle(warn); err != nil {
+	if err := marks.settle(warn, []string{id}); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(w, "✅ Removed the resume state of upload %s\n", id)
@@ -629,8 +629,8 @@ func cleanOldStates(ctx context.Context, warn io.Writer, hostname func() (string
 		}
 		remove = append(remove, s.UploadID)
 	}
-	n, err := resume.RemoveStates(remove, maxAge, warn)
-	return n, errors.Join(err, marks.settle(warn))
+	removed, err := resume.RemoveStates(remove, maxAge, warn)
+	return len(removed), errors.Join(err, marks.settle(warn, removed))
 }
 
 // keptStatesError is the error of a clean that removed no state.
@@ -674,15 +674,17 @@ func heldStateText(id string, r cost.MarkedReservation) string {
 
 // settle clears the marks of the states the clean couldn't remove after
 // all (#3046 review, round 3), which their reservations say to resume
-// again, and says, on warn, which it marked of those it removed. A mark
-// left on a state still there said no resume could finish its upload, and
-// to delete what it stored and release it. A clear that fails is the
-// error.
-func (m stateMarks) settle(warn io.Writer) error {
+// again, and says, on warn, which it marked of those it removed, the ids
+// of the states whose removal returned. A mark left on a state still there
+// said no resume could finish its upload, and to delete what it stored and
+// release it. A clear that fails is the error. Round 4: gone is what
+// removed says, not a look for the file, which a state directory that
+// can't be searched fails, as it fails the removal.
+func (m stateMarks) settle(warn io.Writer, removed []string) error {
 	var still []cost.MarkedReservation
 	var ids []string
 	for _, r := range m.marked.Marked {
-		if resume.StateExists(r.UploadID) {
+		if !slices.Contains(removed, r.UploadID) {
 			still = append(still, r)
 			if id := termsafe.Line(r.UploadID); !slices.Contains(ids, id) {
 				ids = append(ids, id)
@@ -690,7 +692,7 @@ func (m stateMarks) settle(warn io.Writer) error {
 		}
 	}
 	for _, id := range m.marked.MarkedUploads() {
-		if !resume.StateExists(id) {
+		if slices.Contains(removed, id) {
 			_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s's budget reservation holds data a stopped run of it stored that "+
 				"no record counts, and with its resume state removed, no resume can finish it: `cargoship budget status` says "+
 				"how to check what it stored, delete it, and then release the reservation\n", termsafe.Line(id))

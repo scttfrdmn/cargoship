@@ -37,6 +37,7 @@ package cost
 // must be counted otherwise needs reservationFormat bumped.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -2753,6 +2754,10 @@ type MarkedReservation struct {
 	Until time.Time
 	// Location is set where the mark recorded the state's location.
 	Location bool
+	// was is a marked one as it was read before the mark (unmarked), so a
+	// clear of the mark finds it, not a twin with its id (#3046 review,
+	// round 4); nil for a held one.
+	was []byte
 }
 
 // MarkedUploads is the upload ids of the reservations m marked, each once.
@@ -2848,6 +2853,9 @@ func (m *Manager) MarkResumeStatesRemoved(host string, states ...RemovedResumeSt
 				keep[i].Location = states[j].Location
 				mark.Location = true
 			}
+			if mark.was, err = unmarked(res, mark.Location); err != nil {
+				return ResumeStatesMarked{}, fmt.Errorf("read %s: %s: %w", rs.where(), res.name(), err)
+			}
 			out.Marked = append(out.Marked, mark)
 		}
 		if len(out.Marked) == 0 {
@@ -2869,7 +2877,12 @@ func (m *Manager) MarkResumeStatesRemoved(host string, states ...RemovedResumeSt
 // review, round 3): their reservations say to resume their uploads again,
 // which their states are there for. It clears the location a mark recorded
 // too. A reservation since released, or marked otherwise, is left as it is.
-// Each is written back as read, without the mark.
+// Each is written back as read, without the mark. Round 4: a mark is
+// cleared only from the reservation it was made on, as it was then but
+// for the mark, each once: the store can hold twins with one id, and one
+// its own run's cleanup marked (BudgetHold.ResumeStateRemoved) was cleared
+// with it, saying to resume an upload with no state. One changed since is
+// left marked.
 func (m *Manager) UnmarkResumeStatesRemoved(marked ...MarkedReservation) error {
 	rs := reservationStoreFor(m.store)
 	if rs == nil || len(marked) == 0 {
@@ -2884,11 +2897,25 @@ func (m *Manager) UnmarkResumeStatesRemoved(marked ...MarkedReservation) error {
 		}
 		keep := slices.Clone(r.doc.Reservations)
 		changed := false
+		cleared := make([]bool, len(marked))
 		for i, res := range keep {
-			j := slices.IndexFunc(marked, func(x MarkedReservation) bool { return x.ID == res.ID && x.UploadID == res.UploadID })
-			if j < 0 || res.bad != nil || !res.StateRemoved {
+			if res.bad != nil || !res.StateRemoved {
 				continue
 			}
+			j := -1
+			for k, x := range marked {
+				if cleared[k] || x.was == nil || x.ID != res.ID || x.UploadID != res.UploadID {
+					continue
+				}
+				if was, err := unmarked(res, x.Location); err == nil && bytes.Equal(was, x.was) {
+					j = k
+					break
+				}
+			}
+			if j < 0 {
+				continue
+			}
+			cleared[j] = true
 			keep[i] = res.withoutField("state_removed")
 			keep[i].StateRemoved = false
 			if marked[j].Location {
@@ -2909,6 +2936,26 @@ func (m *Manager) UnmarkResumeStatesRemoved(marked ...MarkedReservation) error {
 		}
 		waitReservation(ctx, attempt)
 	}
+}
+
+// unmarked is r's JSON, as read, without the mark MarkResumeStatesRemoved
+// makes, state_removed, and, where it recorded it, the location, in one
+// form, so a reservation as it was read before a mark, and as read after,
+// are the same bytes (UnmarkResumeStatesRemoved).
+func unmarked(r budgetReservation, location bool) ([]byte, error) {
+	raw, err := r.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "state_removed")
+	if location {
+		delete(fields, "location")
+	}
+	return json.Marshal(fields)
 }
 
 // withoutField is r, as read, without its JSON field, so a write puts back

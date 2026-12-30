@@ -625,25 +625,29 @@ func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 			ids = append(ids, state.UploadID)
 		}
 	}
-	return RemoveStates(ids, maxAge, warn)
+	removed, err := RemoveStates(ids, maxAge, warn)
+	return len(removed), err
 }
 
 // RemoveStates removes the state files of the uploads ids, as
 // CleanupOldStates removes those it chose, then the parent snapshots no
 // state is left for, last written more than maxAge ago, and writes a
-// warning line on warn for each it couldn't remove. It returns how many
-// states it removed, and, when it couldn't remove one, an error that
-// matches ErrNotRemoved. A caller that marks what it removes chooses the
-// ids once, and removes exactly those (#3046 review, round 3).
-func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) (int, error) {
-	deletedCount, failed := 0, 0
+// warning line on warn for each it couldn't remove. It returns the ids
+// of the states it removed, and, when it couldn't remove one, an error
+// that matches ErrNotRemoved. A caller that marks what it removes chooses
+// the ids once, and removes exactly those (#3046 review, round 3), and
+// takes as gone exactly the ones returned (round 4): a state directory
+// that can't be searched fails both a removal and a look for the file.
+func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) ([]string, error) {
+	var removed []string
+	failed := 0
 	for _, id := range ids {
 		if err := DeleteState(id); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  Warning: failed to delete old state %s: %v\n", id, err)
 			failed++
 			continue
 		}
-		deletedCount++
+		removed = append(removed, id)
 	}
 	// #1625: and the parent snapshots no state is left for.
 	if _, err := CleanupOrphanedParentSnapshots(maxAge); err != nil {
@@ -658,7 +662,7 @@ func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) (int, erro
 		failed += len(errs)
 	}
 
-	return deletedCount, NotRemovedError(failed)
+	return removed, NotRemovedError(failed)
 }
 
 // ErrNotRemoved marks a cleanup that removed what it could, but not every
