@@ -398,7 +398,14 @@ Since v0.52.0 ([#1475](https://github.com/scttfrdmn/cargoship/issues/1475)),
 before an upload writes anything the gate projects the total of each cost
 budget that applies, the project's and the global one, each in its own
 [window](#budget-windows), and refuses the upload if that total, with it,
-would be over the budget. The projected total is the sum of:
+would be over the budget. Over is by more than the rounding of the sums: by
+more than a billionth of the budget, and always when by more than a millionth
+of a dollar, so a total equal to the budget passes. The volume quotas, `budget
+status` and the alerts judge over the same way, in GB for a quota. Before
+v0.57.0 they compared exactly, so $0.10 recorded and an upload of $0.20, which
+add up to 0.30000000000000004, were refused as over a budget of $0.30
+([#3066](https://github.com/scttfrdmn/cargoship/issues/3066)). The projected
+total is the sum of:
 
 - **accrued so far**: what the [accrual ledger](#the-accrual-ledger) accrued
   in the window up to now: storage, requests and early deletions;

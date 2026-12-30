@@ -968,8 +968,8 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 			"target_daily_rate":   targetDailyRate,
 
 			// Status flags
-			"over_budget":     budgetUsed > 1.0,
-			"alert_triggered": capped && alertsPast(budgetUsed, budgetPeriod.AlertThreshold), // #1609: 0 is no threshold alert
+			"over_budget":     capped && overLimit(currentSpend, budgetPeriod.MaxBudget),                     // #3066
+			"alert_triggered": alertsPast(currentSpend, budgetPeriod.MaxBudget, budgetPeriod.AlertThreshold), // #1609: 0 is no threshold alert
 
 			// Grant-specific information
 			"grant_name":      budgetPeriod.GrantName,
@@ -1019,8 +1019,8 @@ func (m *Manager) addPeriodVolume(status map[string]interface{}, p config.Budget
 	status["volume_remaining"] = p.MaxVolumeGB - volume
 	status["volume_used"] = used
 	status["volume_alert_threshold"] = p.VolumeAlertThreshold
-	status["over_volume"] = volume > p.MaxVolumeGB
-	status["volume_alert_triggered"] = alertsPast(used, p.VolumeAlertThreshold)
+	status["over_volume"] = overLimit(volume, p.MaxVolumeGB) // #3066
+	status["volume_alert_triggered"] = alertsPast(volume, p.MaxVolumeGB, p.VolumeAlertThreshold)
 	// The cost's burn rate and projection, of volume, as a project's volume
 	// is projected (projectBudgetStatusAt).
 	rate, rateErr := p.CalculateBurnRate(volume, now)
@@ -1041,7 +1041,7 @@ func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interfa
 	if m.config.MaxMonthlyBudget > 0 {
 		budgetUsed = currentSpend / m.config.MaxMonthlyBudget
 		remaining = m.config.MaxMonthlyBudget - currentSpend
-		alerting = alertsPast(budgetUsed, m.config.AlertThreshold) // #1609: 0 is no threshold alert
+		alerting = alertsPast(currentSpend, m.config.MaxMonthlyBudget, m.config.AlertThreshold) // #1609: 0 is no threshold alert
 	}
 
 	return map[string]interface{}{
@@ -1052,7 +1052,7 @@ func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interfa
 		"budget_remaining":       remaining,
 		"alert_threshold":        m.config.AlertThreshold,
 		"currency":               m.config.Pricing.Currency,
-		"over_budget":            budgetUsed > 1.0,
+		"over_budget":            m.config.MaxMonthlyBudget > 0 && overLimit(currentSpend, m.config.MaxMonthlyBudget), // #3066
 		"alert_triggered":        alerting,
 	}
 }
@@ -1099,7 +1099,7 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 	currentSpend := m.GetCurrentMonthSpend()
 	projectedSpend := currentSpend + additionalCost
 
-	if projectedSpend > m.config.MaxMonthlyBudget {
+	if overLimit(projectedSpend, m.config.MaxMonthlyBudget) { // #3066
 		return fmt.Errorf("operation would exceed monthly budget by $%s: projected $%s, budget $%s",
 			smallAmount(projectedSpend-m.config.MaxMonthlyBudget), smallAmount(projectedSpend),
 			smallAmount(m.config.MaxMonthlyBudget))

@@ -685,11 +685,11 @@ func (w *BudgetWindowStatus) holds(t time.Time) bool {
 // what was booked in its window, and whether it is one: booked something,
 // and its window's accrued total over its cost limit.
 func overrunOf(project string, limit float64, accrued *pricelist.Amount, booked pricelist.Amount) (BudgetOverrun, bool) {
-	if booked.NetCost <= 0 || limit <= 0 || accrued == nil || accrued.NetCost <= limit {
+	if booked.NetCost <= 0 || limit <= 0 || accrued == nil || !overLimit(accrued.NetCost, limit) { // as the gate judges it (#3066)
 		return BudgetOverrun{}, false
 	}
 	return BudgetOverrun{
 		Project: project, Limit: limit, Booked: booked, Accrued: *accrued,
-		Crossed: accrued.NetCost-booked.NetCost <= limit,
+		Crossed: !overLimit(accrued.NetCost-booked.NetCost, limit),
 	}, true
 }

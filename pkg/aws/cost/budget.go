@@ -229,7 +229,7 @@ func (e *VolumeQuotaExceededError) inFlightText() string {
 	for _, r := range e.ReservedLeft {
 		fmt.Fprintf(&b, "\n    %s", leftReservationText(r))
 	}
-	if held := e.CurrentVolumeGB + e.ReservedGB; e.CurrentVolumeGB <= e.MaxVolumeGB && held > e.MaxVolumeGB {
+	if held := e.CurrentVolumeGB + e.ReservedGB; !overLimit(e.CurrentVolumeGB, e.MaxVolumeGB) && overLimit(held, e.MaxVolumeGB) { // #3066
 		fmt.Fprintf(&b, "\nthe volume recorded and the uploads in flight reach %s GB, so every upload is refused until one of them "+
 			"ends and its record counts what it stored, or its reservation expires; retry then", smallAmount(held))
 	}
@@ -262,10 +262,10 @@ func volumeInFlightOf(rs []budgetReservation) volumeInFlight {
 
 // exceeded is the refusal of additionalGB against a quota of maxGB with
 // currentGB recorded and in, the uploads in flight, counted; nil when they
-// fit it.
+// fit it, as overLimit judges it (#3066).
 func (in volumeInFlight) exceeded(projectID, quotaType string, maxGB, currentGB, additionalGB float64) error {
 	projected := currentGB + in.gb + additionalGB
-	if projected <= maxGB {
+	if !overLimit(projected, maxGB) {
 		return nil
 	}
 	return &VolumeQuotaExceededError{
@@ -299,8 +299,9 @@ func (m *Manager) CheckProjectBudget(projectID string, additionalCost float64) e
 	currentSpend := m.reporter.GetProjectCosts(projectID)
 	projectedSpend := currentSpend + additionalCost
 
-	// Check if projected spend would exceed project budget
-	if projectedSpend > projectBudget.MaxBudget {
+	// Check if projected spend would exceed project budget (#3066: by more
+	// than its rounding)
+	if overLimit(projectedSpend, projectBudget.MaxBudget) {
 		overage := projectedSpend - projectBudget.MaxBudget
 		return &BudgetExceededError{
 			ProjectID:      projectID,
@@ -419,7 +420,7 @@ func (m *Manager) checkGlobalBudget(additionalCost float64) error {
 	currentSpend := m.GetCurrentMonthSpend()
 	projectedSpend := currentSpend + additionalCost
 
-	if projectedSpend > m.config.MaxMonthlyBudget {
+	if overLimit(projectedSpend, m.config.MaxMonthlyBudget) { // #3066
 		overage := projectedSpend - m.config.MaxMonthlyBudget
 		return &BudgetExceededError{
 			BudgetType:     "global",
@@ -449,7 +450,7 @@ func (m *Manager) checkBudgetPeriod(additionalCost float64) error {
 	currentSpend := m.GetCurrentMonthSpend() // TODO: Should filter by period, not just month
 	projectedSpend := currentSpend + additionalCost
 
-	if projectedSpend > budgetPeriod.MaxBudget {
+	if overLimit(projectedSpend, budgetPeriod.MaxBudget) { // #3066
 		overage := projectedSpend - budgetPeriod.MaxBudget
 		return &BudgetExceededError{
 			BudgetType:     "global",
@@ -532,9 +533,9 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 	if projectBudget.MaxVolumeGB > 0 {
 		volumeUsed = currentVolumeGB / projectBudget.MaxVolumeGB
 		volumeRemaining = projectBudget.MaxVolumeGB - currentVolumeGB
-		overVolume = volumeUsed > 1.0
+		overVolume = overLimit(currentVolumeGB, projectBudget.MaxVolumeGB) // #3066
 		// #1609: a threshold of 0 is no threshold alert, as for the ceiling.
-		volumeAlertTriggered = alertsPast(volumeUsed, projectBudget.VolumeAlertThreshold)
+		volumeAlertTriggered = alertsPast(currentVolumeGB, projectBudget.MaxVolumeGB, projectBudget.VolumeAlertThreshold)
 		if historyDays > 0 {
 			dailyVolumeBurnRate = currentVolumeGB / float64(historyDays)
 		}
@@ -592,8 +593,8 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 		TargetDailyRate:   targetDailyRate,
 		ProjectionDays:    projectionDays,
 
-		OverBudget:     budgetUsed > 1.0,
-		AlertTriggered: projectBudget.MaxBudget > 0 && alertsPast(budgetUsed, alertThreshold),
+		OverBudget:     projectBudget.MaxBudget > 0 && overLimit(currentSpend, projectBudget.MaxBudget), // #3066
+		AlertTriggered: alertsPast(currentSpend, projectBudget.MaxBudget, alertThreshold),
 
 		// Volume quota fields
 		MaxVolumeGB:          projectBudget.MaxVolumeGB,
@@ -786,12 +787,28 @@ func (u BudgetLimitsUpdate) apply(maxBudget, maxVolumeGB, alert, volumeAlert *fl
 	}
 }
 
-// alertsPast reports whether used (a fraction of a limit) is past an alert
-// threshold. A threshold of 0 is no threshold alert, for every budget (#1609):
-// it meant "never" for the global ceiling and "on any usage" for a project's
-// cost and volume and the budget periods. Being over the limit alerts apart.
-func alertsPast(used, threshold float64) bool {
-	return threshold > 0 && used > threshold
+// alertsPast reports whether amount, of a limit, is past an alert threshold,
+// a fraction of it: over threshold × limit, as overLimit judges it (#3066).
+// A threshold of 0 is no threshold alert, for every budget (#1609): it meant
+// "never" for the global ceiling and "on any usage" for a project's cost and
+// volume and the budget periods. Nor is a limit of 0, which is none. Being
+// over the limit alerts apart.
+func alertsPast(amount, limit, threshold float64) bool {
+	return threshold > 0 && limit > 0 && overLimit(amount, threshold*limit)
+}
+
+// overLimit reports whether amount, a sum or a projection worked in
+// floating point, is over limit, a budget or a quota, by more than its last
+// bits: by more than a billionth of limit, and always when by more than a
+// millionth of a dollar or a GB, the precision a refusal gives its amounts.
+// It is config.ProjectionExceeds, which the forecasts are judged on (#2556's
+// review). An amount equal to its limit isn't over it.
+//
+// #3066: the gates, the texts that explain a refusal, and the statuses the
+// alerts are raised on compared their sums exactly, so 0.1 + 0.2, at run
+// time 0.30000000000000004, was refused as over a budget of 0.3.
+func overLimit(amount, limit float64) bool {
+	return config.ProjectionExceeds(amount, limit)
 }
 
 // validateBudgetLimits checks a budget's limits: each is finite, maxima are 0
@@ -1054,11 +1071,11 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 	if gb.MaxBudget > 0 {
 		status.BudgetRemaining = gb.MaxBudget - status.CurrentSpend
 		status.BudgetUsed = status.CurrentSpend / gb.MaxBudget
-		status.OverBudget = status.CurrentSpend > gb.MaxBudget
+		status.OverBudget = overLimit(status.CurrentSpend, gb.MaxBudget) // #3066
 		// #1609: past the threshold, as a project's alert (projectBudgetStatusAt)
 		// and the budgets guide have it. It was >=, so at the threshold the
 		// global budget alerted and a project didn't.
-		status.AlertTriggered = alertsPast(status.BudgetUsed, gb.AlertThreshold)
+		status.AlertTriggered = alertsPast(status.CurrentSpend, gb.MaxBudget, gb.AlertThreshold)
 	}
 	// #1079: the volume ceiling too, which checkGlobalVolumeCeiling enforces
 	// but the status (and so the global alert) never reported.
@@ -1068,8 +1085,8 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 		status.CurrentVolumeGB = m.totalVolumeGB()
 		status.VolumeRemaining = gb.MaxVolumeGB - status.CurrentVolumeGB
 		status.VolumeUsed = status.CurrentVolumeGB / gb.MaxVolumeGB
-		status.OverVolume = status.CurrentVolumeGB > gb.MaxVolumeGB
-		status.VolumeAlertTriggered = alertsPast(status.VolumeUsed, gb.VolumeAlertThreshold)
+		status.OverVolume = overLimit(status.CurrentVolumeGB, gb.MaxVolumeGB) // #3066
+		status.VolumeAlertTriggered = alertsPast(status.CurrentVolumeGB, gb.MaxVolumeGB, gb.VolumeAlertThreshold)
 	}
 	return status
 }
@@ -1097,7 +1114,7 @@ func (m *Manager) checkGlobalBudgetCeiling(additionalCost float64) error {
 	}
 	current := m.totalSpend()
 	projected := current + additionalCost
-	if projected > gb.MaxBudget {
+	if overLimit(projected, gb.MaxBudget) { // #3066
 		return &BudgetExceededError{
 			BudgetType:     "global",
 			MaxBudget:      gb.MaxBudget,
