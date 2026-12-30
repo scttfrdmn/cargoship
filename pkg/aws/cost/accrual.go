@@ -959,7 +959,8 @@ type accrualCharge struct {
 // re-attribute's close of it dated before the record takes effect when it
 // is dated, so the continuation books the data from then (#3088 review,
 // round 2); any other close of it takes effect no earlier than the record,
-// as the listing then saw the data stored (round 3).
+// as the listing then saw the data stored (round 3). Where each close takes
+// effect from is takesEffectFrom, which settle reads too (round 4).
 //
 // Known, and accepted because it errs high: a late prune dated before a
 // settled prune applies before it, by their At, though its charge is booked
@@ -969,6 +970,15 @@ type accrualCharge struct {
 // (GLACIER_IR, 10 GiB: $0.127134 against $0.121290). It takes another
 // writer's clock and a merge after a settlement.
 func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
+	return e.replay(nil)
+}
+
+// replay is timeline. Where took isn't nil, it is given each of e's closes,
+// in the order they apply (orderedCloses), with where it takes effect: a
+// close the timeline doesn't apply, one after the close that closes the
+// entry, or one that lists nothing, where it would. settle marks a close
+// settled by it (#3088 review, round 4).
+func (e *AccrualEntry) replay(took func(c AccrualClose, at time.Time)) ([]accrualSpan, []accrualCharge) {
 	var spans []accrualSpan
 	var charges []accrualCharge
 	cur := accrualSpan{from: e.Start.UTC(), bytes: e.PricedBytes(), objects: e.Objects}
@@ -993,14 +1003,15 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 	}
 	lo := e.accrueFrom().UTC()
 	minEnd := e.minimumEnd()
-	for _, c := range e.orderedCloses() {
+	closes := e.orderedCloses()
+	for i, c := range closes {
+		at := latest(e.takesEffectFrom(c, lo), cur.from)
+		if took != nil {
+			took(c, at)
+		}
 		closedBytes, closedObjects, leftBytes, leftObjects, ok := c.split(cur.bytes, cur.objects)
 		if !ok {
 			continue
-		}
-		at := latest(c.At.UTC(), lo, cur.from)
-		if wholeFromStart && !c.transfers() {
-			at = latest(at, r.At.UTC()) // round 3: only a re-attribute's is before the record
 		}
 		if at.After(cur.from) {
 			spans = e.atRates(spans, accrualSpan{from: cur.from, to: at, bytes: cur.bytes, objects: cur.objects})
@@ -1013,11 +1024,35 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 			})
 		}
 		if leftBytes <= 0 && leftObjects <= 0 {
+			for _, d := range closes[i+1:] {
+				if took != nil {
+					took(d, latest(e.takesEffectFrom(d, lo), at))
+				}
+			}
 			return spans, charges // fully closed at at
 		}
 		cur = accrualSpan{from: at, bytes: leftBytes, objects: leftObjects, listed: cur.listed || c.listedRemainder()}
 	}
 	return e.atRates(spans, cur), charges
+}
+
+// takesEffectFrom is the earliest c takes effect in e, whose accrual is
+// settled until lo: c's At, no earlier than lo, and no earlier than e's
+// record (recordedAt), which the listing or the run that made it saw stored
+// (#2199, #3065). A re-attribute's close of an entry that stores its whole
+// size from its Start (accruesWholeFromStart) is the exception: it takes
+// effect when it is dated, as early as that Start (#3088 review, rounds 2
+// and 3). The timeline applies a close no earlier than this, nor than where
+// the close before it took effect; orderedCloses places an unsettled whole
+// close by it; and settle marks a close settled only where the timeline
+// applies it before the boundary (round 4). This is the one rule all three
+// read.
+func (e *AccrualEntry) takesEffectFrom(c AccrualClose, lo time.Time) time.Time {
+	at := latest(c.At.UTC(), lo.UTC())
+	if c.transfers() && e.accruesWholeFromStart() {
+		return at
+	}
+	return latest(at, e.recordedAt().UTC())
 }
 
 // listedRemainder reports whether what c leaves open is what a listing
@@ -1084,7 +1119,10 @@ func (e *AccrualEntry) rateAt(t time.Time) *AccrualRate {
 
 // orderedCloses is e's closes in the order they apply, each id once (Validate
 // refuses an id twice): by their At, except that an unsettled whole close is
-// placed where it takes effect, latest(At, accrueFrom); at one instant,
+// placed where it takes effect from (takesEffectFrom: no earlier than
+// accrueFrom, nor than the record, but for a re-attribute's of an entry that
+// stores its whole size from its Start), so that settling the accrual
+// before it, which leaves it unsettled, doesn't move it; at one instant,
 // partial closes before whole ones, and a duplicate's (Duplicate) before
 // the rest; then by ID.
 //
@@ -1102,7 +1140,7 @@ func (e *AccrualEntry) orderedCloses() []AccrualClose {
 	lo := e.accrueFrom().UTC()
 	order := func(c AccrualClose) time.Time {
 		if c.Whole && !c.Settled {
-			return latest(c.At.UTC(), lo)
+			return e.takesEffectFrom(c, lo)
 		}
 		return c.At.UTC()
 	}
@@ -1872,9 +1910,11 @@ func SettlementBoundary(now time.Time) time.Time {
 // with it, is in the digest. An open entry is never dropped. No window
 // bounded by UTC midnights changes its total.
 //
-// Each close folded is marked Settled, so the entry doesn't book its early
-// deletion again, with where the entry's accrual was settled from then
-// (SettledFrom).
+// Each close folded, one the timeline applies before the boundary, is
+// marked Settled, so the entry doesn't book its early deletion again, with
+// where the entry's accrual was settled from then (SettledFrom). A close
+// dated before the boundary that takes effect at or after it, as a deletion
+// dated before an entry's record does, is left for a later settlement.
 //
 // Settle is a pure function of l and boundary: it doesn't change l, and
 // settling again at the same boundary changes nothing. It refuses a ledger
@@ -1934,8 +1974,17 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 				d.Recorded = append(d.Recorded, AccrualRecorded{UploadID: e.UploadID, Location: e.Location})
 			}
 		} else {
+			// #3088 review, round 4: a close is folded where the timeline
+			// applies it, not where it is dated. A whole deletion dated
+			// before the record of an entry opened at a later snapshot takes
+			// effect at the record, and books its early deletion there: by
+			// its date, a boundary between the two would mark it settled, and
+			// its charge, which the days folded don't hold, would be booked
+			// in no window.
+			took := make(map[string]time.Time, len(e.Closes))
+			e.replay(func(c AccrualClose, at time.Time) { took[c.ID] = at })
 			for j := range e.Closes {
-				if c := &e.Closes[j]; c.At.Before(boundary) && !c.Settled {
+				if c := &e.Closes[j]; !c.Settled && tookEffectBefore(took, c.ID, boundary) {
 					c.Settled, c.SettledFrom = true, lo.UTC() // takes effect before the boundary (timeline)
 				}
 			}
@@ -1964,6 +2013,14 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	}
 	out.Closing = slices.Clone(l.Closing)
 	return out
+}
+
+// tookEffectBefore reports whether the close of id takes effect before
+// boundary, by took, where replay put each close's: one it doesn't name
+// (none) isn't.
+func tookEffectBefore(took map[string]time.Time, id string, boundary time.Time) bool {
+	at, ok := took[id]
+	return ok && at.Before(boundary)
 }
 
 // keepRecorded sorts each digest's Recorded of l, each once, and keeps of it
