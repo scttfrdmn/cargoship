@@ -1147,10 +1147,33 @@ cargoship restore jobs download JOB_ID
 cargoship restore jobs clean --older-than 72h
 ```
 
+Since v0.57.0 each save writes the job to a temp file, syncs it and renames it
+into place, so a crash or a power loss leaves the job as it was or as saved
+([#3006](https://github.com/scttfrdmn/cargoship/issues/3006)). On Windows, where
+that rename is refused while another process has the job file open, a save
+waits for it to close, for up to 2 seconds. A release before that wrote the job
+file in place, which could tear it, and then `restore jobs list`, `check` and
+`clean` left the job out without a word, with exit 0. Now each names a job file
+it can't read and its path, does what it does for the other jobs, and exits 1:
+`list` lists it as `unreadable`, `check` counts it as a check that failed, and
+`clean` leaves it. What to do depends on why:
+
+- **The file isn't a whole job** (the error says so, with its size and the time
+  it was last written): a save a crash cut short tore it. The restore that saved
+  the job printed `Restore job saved: ID`, and the file's start may still show
+  its `s3_url`. The Glacier retrieval such a job tracks may have been requested,
+  and billed. Run that restore again, which saves a new job and requests the
+  retrieval only of the objects S3 has neither restored nor under way, then
+  remove the file.
+- **The file can't be read** (the error is the system's, such as `permission
+  denied`): don't remove it, as it may be a valid pending job's. A restore run as
+  another user, as with `sudo`, saves its job readable by that user alone (mode
+  0600). Read its jobs as that user, or make the file yours.
+
 `restore jobs check` accepts an optional job ID to poll just one job. It exits 0
 when every job it checked is ready (or none is pending), 75 while a job still
-waits on its retrieval, as `restore` exits, and 1 when a job couldn't be checked,
-or its download would be refused (see
+waits on its retrieval, as `restore` exits, and 1 when a job couldn't be checked
+or read, or its download would be refused (see
 [Refused before any retrieval](#refused-before-any-retrieval)).
 Before v0.51.0 it exited 0 in every case.
 `restore jobs download` takes `--output` to restore somewhere other than the

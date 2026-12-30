@@ -411,27 +411,28 @@ Examples:
 						}
 						// The keys where the pre-flight found the chunks, so
 						// `restore jobs check` looks there too (#1105).
+						// #3006: filled in before its one save. A second save
+						// that failed left a job that would download the
+						// version the S3 URL names, under none of these.
 						job, jobErr := jobStore.NewJob(s3URL, outputDir, cargoconfig.ClientBucketRegion(s3Client, bucket),
 							string(restoreTier), restoreDays, bucket, report.Keys(), sel,
-							report.EstimatedCostUSD)
-						if jobErr == nil {
-							// #917: the download repeats THIS restore: the resolved
-							// upload (a --dataset-id version) and its options.
-							job.Prefix, job.UploadID = prefix, uploadID
-							job.Flatten, job.NoVerify = flatten, noVerify
-							job.NewestNameWins = existing.newestNameWins // #1433
-							job.KeepCopies = existing.keepCopies         // #1972
-							job.AllowRelocated = allowRelocated          // #1619
-							job.AllowMixedRoots = allowMixed             // #1713 review
-							job.TrustPlaintext = trustPlaintext          // #2214
-							job.TrustManifestKeys = trustKeys            // #2300
-							job.RefusedChunkKeys = report.RefusedKeys()  // #2148
-							job.ReadClasses = report.Classes()           // #2465 review, N3
-							job.MaxRestoreCost = maxRestoreCost          // round 2's N1: 0 is no cap
-							// #2128: the policy the pre-flight passed this restore under.
-							job.Overwrite, job.SkipExisting = existing.overwrite, existing.skip
-							jobErr = jobStore.Save(job)
-						}
+							report.EstimatedCostUSD, func(job *restore.Job) {
+								// #917: the download repeats THIS restore: the resolved
+								// upload (a --dataset-id version) and its options.
+								job.Prefix, job.UploadID = prefix, uploadID
+								job.Flatten, job.NoVerify = flatten, noVerify
+								job.NewestNameWins = existing.newestNameWins // #1433
+								job.KeepCopies = existing.keepCopies         // #1972
+								job.AllowRelocated = allowRelocated          // #1619
+								job.AllowMixedRoots = allowMixed             // #1713 review
+								job.TrustPlaintext = trustPlaintext          // #2214
+								job.TrustManifestKeys = trustKeys            // #2300
+								job.RefusedChunkKeys = report.RefusedKeys()  // #2148
+								job.ReadClasses = report.Classes()           // #2465 review, N3
+								job.MaxRestoreCost = maxRestoreCost          // round 2's N1: 0 is no cap
+								// #2128: the policy the pre-flight passed this restore under.
+								job.Overwrite, job.SkipExisting = existing.overwrite, existing.skip
+							})
 						if jobErr == nil {
 							jobID = job.ID
 							if !jsonOutput {

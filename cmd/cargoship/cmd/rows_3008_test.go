@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -110,6 +113,64 @@ func TestPrinters_ANewlineInANameStaysInItsRow(t *testing.T) {
 		out := terminalStdout3008(t, func() { require.NoError(t, cmd.RunE(cmd, nil)) })
 		assertOneRow2879(t, out, escaped2879, "restore jobs list")
 		assert.Equal(t, 4, strings.Count(out, escaped2879), "the source, stage, commit and file")
+	})
+
+	t.Run("restore jobs of a job file they can't read", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("a file name can't hold a newline or a tab on Windows")
+		}
+		// #3006's rows and errors, of a job file whose name and directory
+		// hold the name: the list's row and the check's, and the error
+		// each command returns, which stderr shows: list's, check's,
+		// clean's, and check's and download's of the job by its ID. And
+		// check's row of a pending job it reads, whose ID holds the name:
+		// its AWS config can't be loaded, so nothing is asked of S3.
+		t.Setenv("XDG_DATA_HOME", filepath.Join(t.TempDir(), fakeRow2879))
+		empty := filepath.Join(t.TempDir(), "aws-config")
+		require.NoError(t, os.WriteFile(empty, nil, 0o600))
+		t.Setenv("AWS_CONFIG_FILE", empty)
+		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", empty)
+		t.Setenv("AWS_PROFILE", "cargoship-test-no-such-profile")
+		t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1")
+		store, err := restore.NewDefaultStore()
+		require.NoError(t, err)
+		dir, err := restore.DefaultStoreDir()
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, fakeRow2879+".json"), []byte(`{"id": "torn`), 0o600))
+		require.NoError(t, store.Save(&restore.Job{ID: fakeRow2879 + "-pending", Status: restore.JobStatusPendingGlacier,
+			S3URL: "s3://b/p/uploads/u", OutputDir: t.TempDir(), Region: "us-east-1", Bucket: "b",
+			Tier: "Standard", RestoreDays: 7, CreatedAt: time.Now()}))
+		for _, tc := range []struct {
+			what string
+			cmd  *cobra.Command
+			args []string
+			// rows counts the name on stdout: the torn job's ID, and its
+			// path, which holds the name twice, and the pending job's ID.
+			rows int
+		}{
+			{"restore jobs list", newRestoreJobsListCmd(), nil, 4},
+			{"restore jobs check", newRestoreJobsCheckCmd(), nil, 4},
+			{"restore jobs check ID", newRestoreJobsCheckCmd(), []string{fakeRow2879}, 0},
+			{"restore jobs download ID", newRestoreJobsDownloadCmd(), []string{fakeRow2879}, 0},
+			{"restore jobs clean", newRestoreJobsCleanCmd(), nil, 0},
+		} {
+			var runErr error
+			out := terminalStdout3008(t, func() {
+				defer termsafe.Filter(os.Stderr)()
+				runErr = tc.cmd.RunE(tc.cmd, tc.args)
+			})
+			if tc.rows > 0 {
+				assertOneRow2879(t, out, escaped2879, tc.what)
+			}
+			assert.Equal(t, tc.rows, strings.Count(out, escaped2879), tc.what)
+			require.Error(t, runErr, tc.what)
+			var bad *restore.UnreadableJobsError
+			require.ErrorAs(t, runErr, &bad, tc.what)
+			msg := runErr.Error()
+			assertOneRow2879(t, msg, escaped2879, tc.what+"'s error, which stderr shows")
+			assert.NotContains(t, msg, fakeRow2879, "%s's error: the name, escaped, wherever it names it", tc.what)
+			assert.Contains(t, bad.Error(), fakeRow2879, "%s: the error, as a library caller reads it, keeps the bytes", tc.what)
+		}
 	})
 
 	t.Run("verify --deep's rows", func(t *testing.T) {
