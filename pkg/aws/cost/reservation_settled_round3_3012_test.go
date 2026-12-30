@@ -64,6 +64,14 @@ func forEachSettleStore(t *testing.T, from time.Duration, test func(t *testing.T
 // test's, and this host's isn't.
 func clockedS3Store(t *testing.T, clock *pinnedClock) BudgetStore {
 	t.Helper()
+	return clockedS3StoreThen(t, clock, nil)
+}
+
+// clockedS3StoreThen is clockedS3Store with then, when not nil, run on each
+// response after its Date is set (#3044 review, round 5), as a test's that
+// answers a write that landed as one that failed.
+func clockedS3StoreThen(t *testing.T, clock *pinnedClock, then func(*http.Response) error) BudgetStore {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("the Substrate emulator: not in -short")
 	}
@@ -74,6 +82,9 @@ func clockedS3Store(t *testing.T, clock *pinnedClock) BudgetStore {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.ModifyResponse = func(r *http.Response) error {
 		r.Header.Set("Date", clock.now().UTC().Format(http.TimeFormat))
+		if then != nil {
+			return then(r)
+		}
 		return nil
 	}
 	ps := httptest.NewServer(proxy)
@@ -220,6 +231,7 @@ func TestBudgetHold_AHoldSettledByAnEarlierRecordKeepsAReservationLeftAfterIt(t 
 // renewal took it in, C's run having left it, before B's process recorded
 // the upload, which that process's own clock orders. A record there is
 // taken as made a day before its host's time, so it wasn't, erring high.
+// Round 5: before B's run began its record (BudgetHold.Recording).
 func TestBudgetHold_ARecordBeforeARenewalTookAReservationInDoesntReleaseIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -250,6 +262,7 @@ func TestBudgetHold_ARecordBeforeARenewalTookAReservationInDoesntReleaseIt(t *te
 					leave()
 					s.clock.add(10 * time.Minute)
 				}
+				b.Recording()                              // round 5: B's run begins its record
 				rec := s.record(t, "up-1", 60, "s3://b/p") // B's run's
 				s.clock.add(2 * time.Minute)
 				if !tc.leftBefore {

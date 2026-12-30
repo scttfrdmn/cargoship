@@ -14,14 +14,16 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
 
-// TestEndBudgetHold_AnUploadARecordDoesntWhollyCountSaysOnlyToRelease is
+// TestEndBudgetHold_AnUploadARecordDoesntWhollyCountGivesOneWarning is
 // #3044 review, round 4, 4: a completed upload whose record didn't count
 // all its run's reservation held, as one whose gate took in a reservation
 // of the upload that a run still held, was warned of twice: that a record
 // counts it, and `budget release` removes the reservation; and then, as the
 // reservation was left, that no record counts it, and that a resume, which
-// has nothing to resume, records it. Its end says the first only now.
-func TestEndBudgetHold_AnUploadARecordDoesntWhollyCountSaysOnlyToRelease(t *testing.T) {
+// has nothing to resume, records it. Its end says the first only now
+// (round 5: with the reconcile that counts what it holds before the
+// release, TestEndBudgetHold_AnUploadARecordDoesntWhollyCountSaysToCountItFirst).
+func TestEndBudgetHold_AnUploadARecordDoesntWhollyCountGivesOneWarning(t *testing.T) {
 	const location = "s3://bucket/data"
 	for _, tc := range []struct {
 		name   string

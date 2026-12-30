@@ -451,10 +451,13 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 		// there is nothing to resume, and its resume state is gone; the
 		// reservation holds what a run of it may have stored after that
 		// record. It said that, and then, as left, that no record counts it
-		// and to resume it.
+		// and to resume it. Round 5: the reconcile that counts that data
+		// first, its dry run first, and the release last, which alone left
+		// it counted nowhere.
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: a record counts upload %s, but this run's budget reservation holds what a "+
 			"run of it may have stored after that record, which no record counts, so the reservation stays, and other gates "+
-			"count it, until %s, or until `%s` removes it\n", termsafe.Line(id), until, cost.ReleaseCommand(hold.ID()))
+			"count it, until %s. %s\n", termsafe.Line(id), until,
+			cost.RecountText(hold.Project(), hold.Location(), id, cost.ReleaseCommand(hold.ID())))
 	case hold.Completed():
 		// #2880 review, round 3: a completed upload has nothing to resume.
 		// #3013: the dry run first, and what to check in it.
@@ -652,8 +655,8 @@ func completedBudgetHold(warn io.Writer, hold *cost.BudgetHold, rec cost.UploadR
 // reservation. #3044 review, round 3: not one that took in what another run
 // of the upload may have stored after rec was made, which rec doesn't
 // count: it is left as it is, marked so (cost.BudgetHold.Uncounted), which
-// its end warns of, with the release that removes it (endBudgetHold, round
-// 4). It warned here too, and its end then said to resume the upload, which
+// its end warns of, with the reconcile that counts what it holds and then
+// the release that removes it (endBudgetHold, rounds 4 and 5). It warned here too, and its end then said to resume the upload, which
 // is complete.
 func recordedBudgetHold(hold *cost.BudgetHold, rec cost.UploadRecord) {
 	hold.Recorded(rec)

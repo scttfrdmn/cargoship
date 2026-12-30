@@ -484,6 +484,26 @@ func ReconcileDryRunCommand(project, location string) string {
 	return reconcileCommand(project, cmp.Or(location, "s3://BUCKET/PREFIX"), " --adopt")
 }
 
+// RecountText is how to count what runs of upload uploadID, stored under
+// location, s3://bucket/prefix, in project's budget, stored after the record
+// that counts it, and, with release, the command that then removes the
+// reservation that holds it (#3044 review, round 5): `budget reconcile
+// --adopt`'s dry run, which writes nothing, and what to check in it; then
+// the same with --apply, which corrects the upload's entries to what S3
+// holds of it; and only then the release. With no location the reconcile
+// lists the entries' own locations, the record's among them.
+func RecountText(project, location, uploadID, release string) string {
+	text := fmt.Sprintf("`%s` is a dry run of the reconcile that counts what S3 holds of it, which writes nothing: what it "+
+		"reports of upload %s, `resized` or `class_opened`, is what a run of it stored after its record, and none of those, "+
+		"that none did; check too that it reports nothing you don't expect, as --adopt opens an entry for every upload under "+
+		"the location that no open entry stands for; then `%s` counts it", reconcileCommand(project, location, " --adopt"),
+		termsafe.Line(uploadID), reconcileCommand(project, location, " --adopt --apply"))
+	if release != "" {
+		text += ", and then `" + release + "` removes the reservation"
+	}
+	return text
+}
+
 // reconcileCommand is `budget reconcile` of project with flags, after
 // --location location when there is one.
 func reconcileCommand(project, location, flags string) string {
@@ -1000,23 +1020,16 @@ type UploadRecord struct {
 	// it; Location in UploadLocation's form.
 	Project, UploadID, Location string
 	at                          recordTime
-	// here is when the Manager that gave it last recorded the upload at
-	// that location itself, as holdMoments orders it; zero for never
-	// (#3044 review, round 4). A hold's run that recorded its upload is
-	// settled by it for what its hold took in before then
-	// (BudgetHold.Recorded).
-	here uint64
 }
 
 // holdMoments orders, within this process, what each hold takes in and
-// each record a Manager makes (#3044 review, round 4): each takes the next
-// of it (takenIn.at, recordMoment.here), so one taken in before a record
-// was made is ordered before it. A logical clock, as no wall clock is, and
-// as a monotonic one isn't either where it ticks coarsely, as Windows' does,
-// so two readings a few milliseconds apart are equal. It is the package's
-// one counter, shared by every Manager of the process, as a hold's gate and
-// the record of its run may be different Managers'; it holds no other
-// state, and only ever grows.
+// when each hold's run begins its record (#3044 review, round 4): each
+// takes the next of it (takenIn.at, BudgetHold.Recording), so one taken in
+// before the record began is ordered before it. A logical clock, as no wall
+// clock is, and as a monotonic one isn't either where it ticks coarsely, as
+// Windows' does, so two readings a few milliseconds apart are equal. It is
+// the package's one counter, shared by every hold of the process; it holds
+// no other state, and only ever grows.
 var holdMoments atomic.Uint64
 
 // Found reports whether r is a record, not the zero UploadRecord.
@@ -1037,8 +1050,7 @@ func (m *Manager) UploadRecord(project, uploadID, location string) UploadRecord 
 	if t.at.IsZero() {
 		return UploadRecord{}
 	}
-	return UploadRecord{Project: project, UploadID: uploadID, Location: loc, at: t,
-		here: m.accrualBook().madeHere(project, uploadID, location)}
+	return UploadRecord{Project: project, UploadID: uploadID, Location: loc, at: t}
 }
 
 // keptUntil is how long what r holds stays counted, its run having
@@ -1679,6 +1691,9 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 	for _, mine := range fresh {
 		ids[mine.ID] = true
 	}
+	// #3044 review, round 5: what each of mine took in, at the attempts
+	// whose writes may have landed (took), which a landed copy of it holds.
+	earlier := make([][]takenIn, len(fresh))
 	for attempt := 0; ; attempt++ {
 		// #2880 review, round 7: each attempt's from fresh, so what one
 		// took of a reservation it replaced isn't kept by the next, whose
@@ -1724,7 +1739,10 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 		// (BudgetHold.CountedByRecord). Round 4: and whether each run had
 		// stopped writing it (over): left, or not live as read; and a
 		// landed write of mine, what an earlier attempt took in, or the
-		// data its run stored before this gate.
+		// data its run stored before this gate. Round 5: that write's is
+		// over only where all an earlier attempt took in was (earlier): what
+		// it took in of a run still writing, which its copy now holds, that
+		// run goes on storing.
 		took := make([][]takenIn, len(mines))
 		take := func(i int, r budgetReservation, over bool) {
 			same[i] = same[i].inheriting(r)
@@ -1740,7 +1758,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			}
 			for i, mine := range mines {
 				if r.ID == mine.ID {
-					take(i, r, true)
+					take(i, r, !slices.ContainsFunc(earlier[i], func(t takenIn) bool { return !t.over }))
 				}
 			}
 		}
@@ -1800,8 +1818,9 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			return holds, nil
 		}
 		if !deniedWrite(err) {
-			for _, mine := range mines {
+			for i, mine := range mines {
 				landed[mine.ID] = true
+				earlier[i] = append(earlier[i], took[i]...)
 			}
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
@@ -2060,6 +2079,10 @@ type BudgetHold struct {
 	// (Recorded, CountedByRecord): it holds what may have been stored after
 	// that record (Uncounted, #3044 review, round 4).
 	uncounted bool
+	// recordFrom is when h's run began its record of its upload, as
+	// holdMoments orders it (Recording, #3044 review, round 5); zero before
+	// it did.
+	recordFrom uint64
 	// waiting is how many of h's calls wait for a write of its group in
 	// flight to end (holdGroup.lockWrites).
 	waiting int
@@ -2551,10 +2574,27 @@ func (h *BudgetHold) Project() string {
 // was made (#3044 review, round 3), which rec counts none of, so h is left
 // as it is, holding it, erring high (Uncounted). #3044 review, round 4: one
 // whose run had stopped writing it, left or no longer renewed, as h took it
-// in, at its gate or after it but before this process recorded the upload,
-// rec counts; one still held, by the store's clock (settlesOwnLocked). A nil
-// h does nothing, and reports true.
+// in, at its gate or after it but before h's run began rec (Recording, round
+// 5), rec counts; one still held, by the store's clock (settlesOwnLocked). A
+// nil h does nothing, and reports true.
 func (h *BudgetHold) Recorded(rec UploadRecord) bool { return h.settle(settleRecorded, rec) }
+
+// Recording marks that h's run begins its record of its upload now, which
+// it then gives to Recorded (#3044 review, round 5): that record counts
+// what h's renewals took in before now, in this process's order of them
+// (holdMoments), of runs that had stopped writing it, and not what they
+// take in after now. Only its first call marks h, which errs high for a
+// run that records again. A nil h does nothing.
+func (h *BudgetHold) Recording() {
+	if h == nil {
+		return
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	if h.recordFrom == 0 {
+		h.recordFrom = holdMoments.Add(1)
+	}
+}
 
 // CountedByRecord marks that rec, a record of h's upload another run made,
 // counts what the upload stored, h's run having found it completed (#3044
@@ -2592,9 +2632,10 @@ func (h *BudgetHold) Cleared() { h.settle(settleCleared, UploadRecord{}) }
 // Uncounted reports whether a record of h's upload, its run's own or one it
 // found, didn't settle h (Recorded, CountedByRecord), as h holds what a run
 // of the upload may have stored after that record (#3044 review, round 4):
-// h, storing, is then left as its command returns, with `budget release`
-// as the way on, not a resume: the upload is complete, and its resume state
-// gone. False for a nil h.
+// h, storing, is then left as its command returns, at that record's
+// location (Location), with the reconcile that counts what it holds and
+// then `budget release` as the way on (RecountText, round 5), not a resume:
+// the upload is complete, and its resume state gone. False for a nil h.
 func (h *BudgetHold) Uncounted() bool {
 	if h == nil {
 		return false
@@ -2679,8 +2720,10 @@ func (h *BudgetHold) settlesOwnLocked(kind settleKind, rec UploadRecord) bool {
 // records its upload, or lists it, after its gate and its marks (early),
 // and this process orders the rest (holdMoments), which no clock's step,
 // skew or coarse tick moves. So its own record (Recorded), and its listing, count
-// one taken in so early; that record, one a renewal took in so before this
-// process made it (UploadRecord.here). A record dated after when t's run
+// one taken in so early; that record, one a renewal took in before its run
+// began it (Recording, #3044 review, round 5): not before the latest record
+// this process made of the upload, which may be another run's, made after
+// that renewal took in what h's own record doesn't count. A record dated after when t's run
 // may have stored until (storedUntil), by the store's clock, as early as
 // the record's time allows (recordTime.floor), counts it too: one another
 // run made (CountedByRecord) is ordered only so. A listing has no such
@@ -2693,7 +2736,7 @@ func (h *BudgetHold) countsLocked(kind settleKind, rec UploadRecord, t takenIn) 
 	if (kind != settleRecorded && kind != settleCounted) || !h.recordOfLocked(rec) {
 		return false
 	}
-	if kind == settleRecorded && t.over && rec.here != 0 && t.at < rec.here {
+	if kind == settleRecorded && t.over && h.recordFrom != 0 && t.at < h.recordFrom {
 		return true
 	}
 	return rec.at.floor().After(t.until)
@@ -2755,8 +2798,11 @@ func (h *BudgetHold) settle(kind settleKind, rec UploadRecord) bool {
 	if !h.ended && was != holdSettled {
 		if h.settlesOwnLocked(kind, rec) {
 			h.state, h.settleBy = holdSettled, h.settlesLocked(kind, rec)
-		} else if kind == settleRecorded || kind == settleCounted {
-			h.uncounted = true // #3044 review, round 4
+		} else if (kind == settleRecorded || kind == settleCounted) && h.recordOfLocked(rec) {
+			// #3044 review, round 4. Round 5: at the record's location, which
+			// its end's way on reconciles (RecountText).
+			h.uncounted = true
+			h.res.Location = cmp.Or(h.res.Location, rec.Location)
 		}
 	}
 	settled := h.ended || h.state == holdSettled

@@ -1292,11 +1292,6 @@ type accrualBook struct {
 	// (#3044 review, round 4): the store's time since is readStore and the
 	// time mono says has gone by (storeClock).
 	readStore, readMono time.Time
-	// here is when this process last recorded each upload, by project and
-	// id and the location its record names, in UploadLocation's form, as
-	// holdMoments orders it, which an UploadRecord of it gives
-	// (UploadRecord.here, #3044 review, round 4). A read keeps it.
-	here map[uploadKey]map[string]uint64
 
 	// problem is why the store's ledger couldn't be read, at the last read,
 	// or nil (isAccrualProblem). While it is set the budget gate refuses an
@@ -1548,32 +1543,6 @@ func (b *accrualBook) monoNow() time.Time {
 		return b.clock()
 	}
 	return time.Now() // with its monotonic reading, which Sub takes
-}
-
-// recordedHere notes that this process recorded project's upload upload at
-// location at here, as holdMoments orders it (here, #3044 review, round 4).
-func (b *accrualBook) recordedHere(project, upload, location string, here uint64) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	k := uploadKey{project, upload}
-	if b.here == nil {
-		b.here = map[uploadKey]map[string]uint64{}
-	}
-	if b.here[k] == nil {
-		b.here[k] = map[string]uint64{}
-	}
-	loc := locationKey(location)
-	if here > b.here[k][loc] {
-		b.here[k][loc] = here
-	}
-}
-
-// madeHere is when this process last recorded project's upload upload at
-// location (recordedHere); zero for never.
-func (b *accrualBook) madeHere(project, upload, location string) uint64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.here[uploadKey{project, upload}][locationKey(location)]
 }
 
 // usable is why the store's ledger can't be written now, or nil: a ledger

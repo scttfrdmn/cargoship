@@ -942,6 +942,7 @@ func recordCycleCost(ctx context.Context, p syncRunParams, id string, usage []co
 	store, price, done := costRecordContexts(ctx)
 	defer done()
 	end := p.budget.record()
+	p.hold.Recording() // #3044 review, round 5: as recordCompletedCost marks it
 	err := p.costMgr.RecordCompletedUploadPriced(store, price, id, usage, p.region, id, p.projectID, nil)
 	expired := end()
 	if err != nil && (expired || store.Err() != nil) {

@@ -52,6 +52,7 @@ func TestBudgetHold_AResumeAfterACrashIsReleasedByItsRecord(t *testing.T) {
 				require.NotContains(t, s.held(t), a.ID())
 
 				s.clock.add(4 * time.Minute)
+				r.Recording()                                     // round 5: its run begins its record
 				recordUploadAt(t, m, "p", "up-1", 60, "s3://b/p") // the resume completes, 20 minutes after A died
 				assert.True(t, r.Recorded(m.UploadRecord("p", "up-1", "s3://b/p")), "its record counts what A stored")
 				left, err := r.End()

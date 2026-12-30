@@ -482,10 +482,9 @@ func (m *Manager) saveRecorded(ctx context.Context) error {
 // (ClassUsage.StoredFrom), from when the entry accrues its whole size
 // (AccrualEntry.storedBefore).
 //
-// #3044 review, round 4: each entry is dated at, when its record was made,
-// taken before it was priced (recordingAt), and this process notes when it
-// recorded the upload (accrualBook.recordedHere).
-func (m *Manager) recordAccrual(priced []pricedRecord, at recordMoment) {
+// #3044 review, round 4: each entry is dated at, when its record was made
+// by the store's clock, taken before it was priced (recordingAt).
+func (m *Manager) recordAccrual(priced []pricedRecord, at time.Time) {
 	for _, p := range priced {
 		e, err := recordedEntry(p.record, p.estimate)
 		if err != nil {
@@ -505,7 +504,7 @@ func (m *Manager) recordAccrual(priced []pricedRecord, at recordMoment) {
 		}
 		// #3044 review, round 3: dated by the store's clock where it has one,
 		// as the reservations a record settles are (recordTime).
-		e.StoreAt = at.store
+		e.StoreAt = at
 		// #2141: a rooted location, s3://b//p, is kept as given, so reconcile
 		// lists where the upload's data is (recordedLocation).
 		if e.Location, err = recordedLocation(p.location); err != nil {
@@ -516,26 +515,16 @@ func (m *Manager) recordAccrual(priced []pricedRecord, at recordMoment) {
 				"job_id", p.record.JobID, "storage_class", p.record.StorageClass)
 		}
 		m.accrualBook().record(e)
-		if e.UploadID != "" && e.Location != "" {
-			m.accrualBook().recordedHere(e.Project, e.UploadID, e.Location, at.here)
-		}
 	}
 }
 
-// recordMoment is when a record is made (#3044 review, round 4): by the
-// store's clock, where the book has it (accrualBook.storeClock), and in
-// this process's order of what its holds take in (here, holdMoments). It
-// is taken before the record is priced, which may ask the Price List for
-// many seconds: a record dated after that settled what was written while
-// it was priced.
-type recordMoment struct {
-	store time.Time
-	here  uint64
-}
-
-// recordingAt is when m makes a record now (recordMoment).
-func (m *Manager) recordingAt() recordMoment {
-	return recordMoment{store: m.accrualBook().storeClock(), here: holdMoments.Add(1)}
+// recordingAt is when m makes a record now, by the store's clock, where the
+// book has it (accrualBook.storeClock), zero where it hasn't (#3044 review,
+// round 4). It is taken before the record is priced, which may ask the
+// Price List for many seconds: a record dated after that settled what was
+// written while it was priced.
+func (m *Manager) recordingAt() time.Time {
+	return m.accrualBook().storeClock()
 }
 
 // savingStore is a BudgetStore that keeps the last state it saved in *saved.
