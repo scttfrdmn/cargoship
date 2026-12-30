@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -136,7 +137,7 @@ func stampVersion(ctx context.Context, by string, warn io.Writer, s3Client *s3.C
 	}
 	if src.ETag == "" {
 		_, _ = fmt.Fprintf(warn, "Warning: S3 gave no ETag for the manifest of %s, so storing it again can't check that "+
-			"no other command, such as balance, changed it meanwhile\n", id)
+			"no other command, such as balance, changed it meanwhile\n", termsafe.LineFor(warn, id))
 	}
 	_, err = manifest.StoreNotBefore(ctx, s3Client, bucket, prefix, id, src, at, manifest.IfUnchanged(src),
 		manifest.StoredUnder(sse))

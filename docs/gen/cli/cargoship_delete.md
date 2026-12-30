@@ -224,18 +224,19 @@ manifest again recording the time it counted from (not_before), after every
 check and before it deletes anything, as dataset prune does for a version it
 keeps (#3005, #3053); without it, a date before the upload would take such a
 version once the upload is gone. The summary names each such version, in a
-dry run too, and one only the check after the prompt finds, or at another
-time, refuses the delete before anything is written: run it again. Delete
-refuses (exit 1, in a dry run too) when it can't store one: a manifest that
-is encrypted (--encrypt-manifest), one at a key a release before v0.44.0
-wrote, or one another command stored again since it was read; and a write S3
-refuses stops the delete before anything is deleted.
---allow-undated-replacement deletes it anyway, leaving each such version
-counted from its own time, which it names on stderr. A version after it that
-then needs a time the summary didn't show is left so too, and named: delete
-writes nothing the summary didn't show. Object Lock doesn't
-stop the write, as it doesn't stop dataset prune. A release before v0.57.0
-doesn't store it.
+dry run too. A stamp that only the check after the prompt finds, or finds at
+another time, refuses the delete before anything is written, with
+--allow-undated-replacement too: run it again. Delete refuses (exit 1, in a
+dry run too) when it can't store one: a manifest that is encrypted
+(--encrypt-manifest), one at a key a release before v0.44.0 wrote, or one
+another command stored again since it was read; and a write S3 refuses stops
+the delete before anything is deleted. --allow-undated-replacement deletes
+it anyway, leaving each such version counted from its own time, which it
+names on stderr. When a write fails after the prompt, a version after it
+that then needs a time the summary didn't show, or a time other than the one
+it showed, is left so too and named, and the delete goes on: delete writes
+nothing the summary didn't show. Object Lock doesn't stop the write, as it
+doesn't stop dataset prune. A release before v0.57.0 doesn't store it.
 
 An upload under a fleet writer's prefix, [BASE/]writers/&lt;id&gt;/, may be the
 version that writer builds on. When the writer's heartbeat there checked in

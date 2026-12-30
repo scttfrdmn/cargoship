@@ -486,5 +486,18 @@ func deleteStampRefusal(uploadID string, s deleteStamp, finals []*manifest.Manif
 		"So delete stores its manifest again recording that time (not_before): without it, they would count the "+
 		"version from %s, and take it for a date before that one (#3005, #3053). Delete can't store it: %w.%s%s",
 		termsafe.Line(uploadID), s.m.VersionOrdinal, termsafe.Line(s.m.UploadID), s.at.UTC().Format(time.RFC3339),
-		termsafe.Line(what), s.how(uploadID), s.fromText(), cause, termsafe.Line(stood), termsafe.Line(advice))
+		termsafe.Line(what), s.how(uploadID), s.fromText(), lineError{cause}, termsafe.Line(stood),
+		termsafe.Line(advice))
 }
+
+// lineError is err with its text made safe to show as one line
+// (termsafe.Line), as a refusal quotes it: it may quote a key or an ETag a
+// listing or a read gave verbatim (the #3076 review, round 6). It unwraps
+// to err, so errors.As still finds what err holds.
+type lineError struct{ err error }
+
+// Error implements error.
+func (e lineError) Error() string { return termsafe.Line(e.err.Error()) }
+
+// Unwrap returns err.
+func (e lineError) Unwrap() error { return e.err }

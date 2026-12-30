@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -387,4 +388,26 @@ func TestDeleteStamps_PlannedWithoutTheUndated(t *testing.T) {
 	plan.warn(&warn, "v3")
 	assert.Contains(t, warn.String(), "leaves upload v4 (version 4) counted from its own time, 2000-01-01T00:00:00Z")
 	assert.Contains(t, warn.String(), "leaves upload v5 (version 5) counted from its own time, 2000-01-02T00:00:00Z")
+}
+
+// TestDeleteStampRefusal_EscapesWhatS3Gave pins the #3076 review, round 6,
+// finding 2: the refusal quotes why the stamp can't be stored, which may
+// hold a key or an ETag a listing or a read gave verbatim, and printed it
+// raw on stderr. It is now escaped as one line, and still unwraps to why.
+func TestDeleteStampRefusal_EscapesWhatS3Gave(t *testing.T) {
+	v4 := version3053(t, "ds", "v4", 4, "", "v3", "2000-01-01T00:00:00Z", "")
+	key := "p/uploads/v4/\x1b[2Jmanifest.json\nversion 9 (upload v9) is stored"
+	cause := &unstampable{why: "its manifest isn't the one delete checked (listed at " + key + " with ETag \"e\x07\")",
+		then: "run delete again"}
+	err := deleteStampRefusal("v3", deleteStamp{m: v4, at: v4.CreatedAt.Add(time.Hour), from: v4.CreatedAt},
+		[]*manifest.Manifest{v4}, nil, cause)
+	require.Error(t, err)
+	msg := err.Error()
+	assert.NotContains(t, msg, "\x1b", "no raw ESC")
+	assert.NotContains(t, msg, "\x07", "no raw BEL")
+	assert.NotContains(t, msg, "\n", "one line")
+	assert.Contains(t, msg, termsafe.Line(key), "the key, escaped")
+	var u *unstampable
+	require.ErrorAs(t, err, &u, "it still unwraps to why")
+	assert.Same(t, cause, u)
 }
