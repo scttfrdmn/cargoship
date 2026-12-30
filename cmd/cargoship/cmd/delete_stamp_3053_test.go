@@ -160,3 +160,67 @@ func TestDeleteStamps_Printed(t *testing.T) {
 	assert.NotContains(t, err.Error(), "\n", "every ID stays on its line")
 	assert.NotContains(t, err.Error(), "\t")
 }
+
+// TestDeleteStamps_StoredAfterTheRecheck pins that the stamps delete stores
+// after the re-check are those of the versions as re-checked, and that one
+// it can tell it can't store stops the delete there, with no request to S3,
+// naming what it stored before it.
+func TestDeleteStamps_StoredAfterTheRecheck(t *testing.T) {
+	v3 := version3053(t, "ds", "v3", 3, "", "", "2026-03-11T00:30:00Z", "")
+	t.Run("none to store", func(t *testing.T) {
+		var out bytes.Buffer
+		again := &deleteGuard{finals: []*manifest.Manifest{v3}}
+		require.NoError(t, storeDeleteStamps(context.Background(), &out, &out, nil, "b", "p", "v3", again))
+		assert.Empty(t, out.String())
+	})
+	t.Run("a version written meanwhile that it can't store", func(t *testing.T) {
+		v4 := version3053(t, "ds", "v4", 4, "", "v3", "2000-01-01T00:00:00Z", "")
+		v4.Encryption = &manifest.EncryptionMetadata{ManifestEncrypted: true}
+		var out bytes.Buffer
+		again := &deleteGuard{finals: []*manifest.Manifest{v3, v4},
+			sources: map[string]manifest.ManifestSource{"v4": {Key: "p/uploads/v4/manifest.json.gz"}}}
+		err := storeDeleteStamps(context.Background(), &out, &out, nil, "b", "p", "v3", again)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "refusing to delete v3, so nothing was deleted: ")
+		assert.Contains(t, err.Error(), "its manifest is encrypted")
+		assert.Empty(t, out.String(), "nothing is stored")
+	})
+}
+
+// TestDeleteStamps_RefusalAdvice pins what the refusal says lets a later
+// delete store the stamp, and what stands of the stamps stored before it.
+func TestDeleteStamps_RefusalAdvice(t *testing.T) {
+	v3 := version3053(t, "ds", "v3", 3, "", "", "2026-03-11T00:30:00Z", "")
+	v4 := version3053(t, "ds", "v4", 4, "", "v3", "2000-01-01T00:00:00Z", "")
+	cause := &unstampable{why: "its manifest changed", then: runAgain("delete")}
+	err := deleteStampRefusal("v3", deleteStamp{m: v4, at: v3.CreatedAt}, []*manifest.Manifest{v3, v4},
+		[]string{"v4b"}, cause)
+	msg := err.Error()
+	assert.Contains(t, msg, "Delete can't store it: its manifest changed.")
+	assert.Contains(t, msg, " What delete stored before it stands: v4b, each recording the time it counts from "+
+		"while upload v3 is there.")
+	assert.Contains(t, msg, " To delete it, run delete again, which checks the versions as they are now.")
+	var u *unstampable
+	assert.ErrorAs(t, err, &u, "the cause is kept")
+
+	err = deleteStampRefusal("v3", deleteStamp{m: v4, at: v3.CreatedAt}, []*manifest.Manifest{v4}, nil, cause)
+	assert.Contains(t, err.Error(), "the time of upload v3, which it records it replaced",
+		"a version deleted that wasn't read as a version is named by its upload ID")
+
+	assert.Equal(t, "run prune again to plan against the versions as they are now", runAgain("prune"),
+		"prune's advice is as before")
+}
+
+// TestStampable_AManifestReadFromAnotherKey pins that a stamp is refused,
+// before any request, for a manifest read from a key other than the one a
+// stamp stores, naming the command that would store it.
+func TestStampable_AManifestReadFromAnotherKey(t *testing.T) {
+	for _, by := range []string{"prune", "delete"} {
+		_, err := stampable(context.Background(), by, nil, "b", "p", "v4",
+			manifest.ManifestSource{Key: "p//uploads/v4/manifest.json.gz"})
+		var u *unstampable
+		require.ErrorAs(t, err, &u)
+		assert.Contains(t, err.Error(), "its manifest was read from s3://b/p//uploads/v4/manifest.json.gz, not from "+
+			"s3://b/p/uploads/v4/manifest.json.gz, where "+by+" stores a manifest")
+	}
+}
