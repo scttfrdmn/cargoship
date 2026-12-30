@@ -3,6 +3,7 @@ package cost
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -305,22 +307,40 @@ func TestSaveMerged_StopsWhenItsContextEnds(t *testing.T) {
 	})
 }
 
-// contendedRecordStore is a local store whose ledger's first losses saves
-// lose to another writer's, and, with accrualLoses, every save of its
-// accrual ledger does.
-type contendedRecordStore struct {
-	localStore
-	losses       int
-	saves        int
-	accrualLoses bool
-	accrualSaves int
+// errSlowDown is an S3 503 the SDK's own retries didn't clear.
+var errSlowDown = errors.New("api error SlowDown: Please reduce your request rate, StatusCode: 503")
+
+// losing is a contendedRecordStore's ledger whose first n saves lose to
+// another writer's, each taking takes.
+func losing(n int, takes time.Duration) func(int) (time.Duration, error) {
+	return func(save int) (time.Duration, error) {
+		if save <= n {
+			return takes, fmt.Errorf("save budget store: %w", ErrBudgetStoreConflict)
+		}
+		return 0, nil
+	}
 }
 
-// Save conflicts for the first losses saves, and then saves.
+// contendedRecordStore is a local store whose ledger's saves do what ledger
+// says of each, by its number from 1: how long it takes, on clock, and the
+// error it fails with, nil to save. The first accrualLosses saves of its
+// accrual ledger lose to another writer's.
+type contendedRecordStore struct {
+	localStore
+	clock         *testSaveClock
+	ledger        func(save int) (time.Duration, error)
+	saves         int
+	accrualLosses int
+	accrualSaves  int
+}
+
+// Save does what s.ledger says of it.
 func (s *contendedRecordStore) Save(state LedgerState, tok Token) error {
 	s.saves++
-	if s.saves <= s.losses {
-		return fmt.Errorf("save budget store: %w", ErrBudgetStoreConflict)
+	takes, err := s.ledger(s.saves)
+	s.clock.at = s.clock.at.Add(takes)
+	if err != nil {
+		return err
 	}
 	return s.localStore.Save(state, tok)
 }
@@ -336,40 +356,62 @@ type contendedAccrual struct {
 	s *contendedRecordStore
 }
 
-// saveAccrual conflicts when the store's accrual saves lose, and saves
-// otherwise.
+// saveAccrual conflicts for the store's first accrualLosses saves, and saves
+// then.
 func (a *contendedAccrual) saveAccrual(l AccrualLedger, tok Token) error {
 	a.s.accrualSaves++
-	if a.s.accrualLoses {
+	if a.s.accrualSaves <= a.s.accrualLosses {
 		return fmt.Errorf("save accrual ledger: %w", ErrBudgetStoreConflict)
 	}
 	return a.accrualStore.saveAccrual(l, tok)
 }
 
-// TestRecordCompletedUpload_SavesWithinOneDeadline pins the #3096 review,
-// round 1, 2: a record saves its ledger and then its accrual entries, each
-// for up to 30 s, and tries the two once more when the first fails, so a
-// store that kept changing held it for up to 2 minutes, saying nothing. Its
-// saves share one deadline, and say once that the store is busy.
-func TestRecordCompletedUpload_SavesWithinOneDeadline(t *testing.T) {
+// TestRecordCompletedUpload_SavesWithinItsDeadlines pins the #3096 review,
+// rounds 1 and 2. A record saves its records and then their entries, each
+// for up to 30 s, and tried the two once more when the first failed, so a
+// store that kept changing held it for up to 2 minutes, saying nothing
+// (round 1). With one 30 s for all its saves, records saved in 28.5 s left
+// their entries only their 8 attempts, and a failure other than a conflict
+// was no longer retried once 30 s had passed (round 2). The records' save
+// keeps trying for 20 s, a failure other than a conflict is tried once
+// more however long it took, their entries' save gets 10 s of its own, and
+// it says once that the store is busy.
+func TestRecordCompletedUpload_SavesWithinItsDeadlines(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name                string
-		losses              int
-		accrualLoses        bool
+		step                time.Duration
+		ledger              func(int) (time.Duration, error)
+		accrualLosses       int
 		saves, accrualSaves int
+		took                time.Duration
+		busy                int
 		err                 string
 	}{
-		{"its ledger's save keeps losing", 1 << 30, false, 31, 0, "kept changing across 31 save attempts in 30s"},
-		// 11 attempts take the first 10 s, and its entries' save the rest.
-		{"its entries' save keeps losing", 10, true, 11, 21, ""},
+		{name: "its records' save keeps losing, and isn't retried", step: time.Second, ledger: losing(1<<30, 0),
+			saves: 21, took: 20 * time.Second, busy: 1, err: "kept changing across 21 save attempts in 20s"},
+		// The records take the first 10 s, and their entries 10 s of their own.
+		{name: "its entries' save keeps losing", step: time.Second, ledger: losing(10, 0), accrualLosses: 1 << 30,
+			saves: 11, accrualSaves: 11, took: 20 * time.Second, busy: 1},
+		// Three slow attempts lose, the fourth is written at 28.5 s, and the
+		// entries lose 10 times, at 500 ms each.
+		{name: "its records take 28.5 s, and then its entries 5 s", step: mergeSaveMaxWait, ledger: losing(3, 9*time.Second),
+			accrualLosses: 10, saves: 4, accrualSaves: 11, took: 33500 * time.Millisecond, busy: 1},
+		{name: "its records' save fails with a 503 after 30 s, and is retried", step: time.Second,
+			ledger: func(save int) (time.Duration, error) {
+				if save == 1 {
+					return 30 * time.Second, errSlowDown
+				}
+				return 0, nil
+			},
+			saves: 2, accrualSaves: 1, took: 30 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			base, _ := localTestStore(t)
-			store := &contendedRecordStore{localStore: base, losses: tc.losses, accrualLoses: tc.accrualLoses}
+			base, accrualPath := localTestStore(t)
+			c := newTestSaveClock(tc.step)
+			store := &contendedRecordStore{localStore: base, clock: c, ledger: tc.ledger, accrualLosses: tc.accrualLosses}
 			var log bytes.Buffer
 			m := testManager(t, store, &log)
-			c := newTestSaveClock(time.Second)
 			start := c.now()
 			m.saveWait, m.saveClock = c.wait, c.now
 			err := m.RecordCompletedUploadPriced(ctx, ctx, "up-1", []ClassUsage{{StorageClass: config.StorageClassStandard,
@@ -379,10 +421,65 @@ func TestRecordCompletedUpload_SavesWithinOneDeadline(t *testing.T) {
 			} else {
 				require.NoError(t, err, "an entries' save that fails is warned of")
 			}
-			assert.Equal(t, mergeSaveBudget, c.now().Sub(start), "it tried for one deadline in all")
+			assert.Equal(t, tc.took, c.now().Sub(start))
 			assert.Equal(t, tc.saves, store.saves)
 			assert.Equal(t, tc.accrualSaves, store.accrualSaves)
-			assert.Equal(t, 1, strings.Count(log.String(), "budget store is busy"), "it said once that the store was busy")
+			if tc.accrualSaves > tc.accrualLosses {
+				assert.NotEmpty(t, readAccrualDoc(t, accrualPath).Entries, "the entries were saved")
+			}
+			assert.Equal(t, tc.busy, strings.Count(log.String(), "budget store is busy"), "it said so once, if at all")
 		})
 	}
+}
+
+// refusedPuts is an S3 client whose every put fails with errSlowDown, and
+// ends the store's context first, as a signal or a caller that gives up
+// does while S3 fails the save.
+type refusedPuts struct {
+	*fakeS3
+	cancel context.CancelFunc
+	puts   *int
+}
+
+// PutObject ends the context, and fails.
+func (f refusedPuts) PutObject(context.Context, *s3.PutObjectInput, ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
+	f.cancel()
+	*f.puts++
+	return nil, errSlowDown
+}
+
+// TestRecordCompletedUpload_AStoreWhoseContextEndedIsNotRetried pins the
+// #3096 review, round 2: the record's one retry of a failed save is made
+// only while the store's context hasn't ended.
+func TestRecordCompletedUpload_AStoreWhoseContextEndedIsNotRetried(t *testing.T) {
+	isolateBudgetStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var puts int
+	m := testManager(t, newS3Store(ctx, refusedPuts{fakeS3: newFakeS3(), cancel: cancel, puts: &puts}, "test-bucket",
+		".cargoship/", nil), nil)
+	err := m.RecordCompletedUploadPriced(context.Background(), context.Background(), "up-1", []ClassUsage{{
+		StorageClass: config.StorageClassStandard, SizeBytes: 10 * gib, Objects: 1, Location: "s3://b/p"}},
+		"us-east-1", "up-1", "p", nil)
+	require.ErrorContains(t, err, "the upload's cost was not saved")
+	assert.Equal(t, 1, puts, "no retry once the store's context ended")
+}
+
+// TestUpdateGlobalBudget_ItsWindowGetsTimeOfItsOwn pins the #3096 review,
+// round 2: a global budget's limits saved in 28.5 s left the window's save,
+// which shared the 30 s, only its 8 attempts, so the limits were saved and
+// the window not. The window's save gets 10 s of its own.
+func TestUpdateGlobalBudget_ItsWindowGetsTimeOfItsOwn(t *testing.T) {
+	base, _ := localTestStore(t)
+	c := newTestSaveClock(mergeSaveMaxWait)
+	store := &contendedRecordStore{localStore: base, clock: c, ledger: losing(3, 9*time.Second), accrualLosses: 10}
+	m := testManager(t, store, nil)
+	m.saveWait, m.saveClock = c.wait, c.now
+	b := m.accrualBook()
+	b.wait, b.saveNow = c.wait, c.now
+	limit := 100.0
+	_, err := m.UpdateGlobalBudget(BudgetLimitsUpdate{MaxBudget: &limit, Window: &WindowSpec{Type: WindowMonthly}})
+	require.NoError(t, err, "the limits and the window are both saved")
+	assert.Equal(t, 4, store.saves)
+	assert.Equal(t, 11, store.accrualSaves)
 }
