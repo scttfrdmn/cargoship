@@ -199,6 +199,7 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 		DeletedPaths:       append([]string(nil), existing.DeletedPaths...),
 		TrackDeletes:       cloneBool(existing.TrackDeletes), // #1757
 		ReplacesManifestID: existing.ReplacesManifestID,      // #1890 review round 3
+		NotBefore:          existing.NotBefore,               // #3053
 		Encryption:         cloneEncryption(existing.Encryption),
 		Deduplication:      existing.Deduplication,
 		// #2297: so a resumed run records how its source compares names.
@@ -783,6 +784,22 @@ func (b *Builder) SetReplaces(uploadID string) {
 	defer b.mu.Unlock()
 
 	b.manifest.ReplacesManifestID = uploadID
+}
+
+// SetNotBefore records at as the earliest time a read by date counts the
+// version from (Manifest.NotBefore, #3053), when it is later than the
+// version's CreatedAt and than what it records. A full version records the
+// time a read counts the version it replaced from (LineTime). A read counts
+// it from that time only while that version is stored, so a full version
+// that a writer whose clock was behind stored would otherwise count from
+// its own time once that version is deleted or pruned. Thread-safe.
+func (b *Builder) SetNotBefore(at time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if at.After(b.manifest.CreatedAt) && at.After(b.manifest.NotBefore) {
+		b.manifest.NotBefore = at.UTC()
+	}
 }
 
 // SetDatasetInfo records the dataset-versioning identity (Issue #521): the

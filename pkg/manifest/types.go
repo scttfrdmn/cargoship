@@ -101,8 +101,13 @@ type Manifest struct {
 	// removes the version that one continues, and delete on a full version
 	// when it deletes the version that one records it replaced (#3053): the
 	// time that version counted from, never earlier than CreatedAt, and never
-	// lowered. Zero, and omitted, on every other manifest and on every
-	// manifest written before v0.57.0. Omitempty and inert; a reader that doesn't know it ignores it, and a
+	// lowered. A writer records it on a full version it stores
+	// (Builder.SetNotBefore, #3053): the time a read counts the version it
+	// replaced from, by EffectiveTimes over the dataset's members in the
+	// listing a read reads, which the full version keeps once that version is
+	// gone; none when it can't list and read them. Zero, and omitted, on every other manifest and on
+	// every manifest written before v0.57.0. Omitempty and inert; a reader
+	// that doesn't know it ignores it, and a
 	// writer that doesn't know it drops it when it rewrites the manifest.
 	NotBefore time.Time `json:"not_before,omitzero"`
 

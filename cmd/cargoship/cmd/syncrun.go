@@ -683,7 +683,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			res.Result.Errors = []error{err}
 			return res, err
 		}
-		cacheEffective(ctx, p, res, m, previousManifest, stamp, emptied, kms.reported())
+		cacheEffective(ctx, p, res, m, previousManifest, stamp, emptied, kms.reported(), listed)
 		res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		return res, nil
 	}
@@ -711,16 +711,24 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// an older schema gives only the dataset's identity, and a cycle of a
 	// chain with legacy chunks lists none, so either records none, and the
 	// full version continues nothing.
+	// #3053: it records the time a read counts that version from, as
+	// not_before, when it is later than its own: a read counts it from
+	// there only while that version is stored. A cycle that didn't list its
+	// manifests takes it from its cache entry. An entry written before
+	// v0.57.0 records none, so the note says it records a lower bound.
 	var replaces string
+	var notBefore time.Time
 	if id, ord, ok := manifest.NextFullVersion(ctx, prev.identity, listed); previousManifest == nil && ok {
 		datasetID, versionOrdinal = id, ord
 		if prev.own || listed != nil && manifest.OnlyHead(ctx, prev.identity, listed) {
-			replaces = prev.identity.UploadID
+			var note string
+			notBefore, note = replacedTime(ctx, prev.identity, datasetID, listed, prev.recorded)
+			replaces, parentNote = prev.identity.UploadID, joinWarnings(parentNote, note)
 		}
 	}
 
 	pp := ghostshipPipelineParams(p, includeFiles, syncType, previousUploadID, delta.Deleted, datasetID, versionOrdinal)
-	pp.replaces = replaces
+	pp.replaces, pp.notBefore = replaces, notBefore
 	pp.parentMode = parentTransferMode(previousManifest) // #1798 review round 1: kept
 	// #1897: the state names the writer, the cycle's project, so a `cargoship
 	// resume` of an interrupted cycle gates and records under it. Only when a
@@ -916,7 +924,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// not fail a cycle whose bytes are already safely in S3.
 	if p.manifestCache != nil {
 		if m := pipe.GetManifest(); m != nil {
-			cacheEffective(ctx, p, res, m, previousManifest, result.ManifestStamp, emptied, kms.reported())
+			cacheEffective(ctx, p, res, m, previousManifest, result.ManifestStamp, emptied, kms.reported(), listed)
 		} else {
 			res.CacheNote = "pipeline reported success but exposed no manifest to cache"
 		}
@@ -1305,8 +1313,15 @@ func scanDropWarning(e *manifest.DeletionCapError) string {
 // cycle judged emptied by a balance, or that the entry before recorded so
 // (cachedParentCheck.emptied); the entry records those the dataset as of m
 // still reads files from.
+//
+// #3053: listed, every manifest the cycle listed, when it listed them, gives
+// the time a read counts m from, which the entry records (Entry.EffectiveAt):
+// an entry before it may record none (the #3089 review, round 1). A listing
+// the cycle has is complete: it read every manifest it listed, or it would
+// have none (findSyncVersions), so the time it counts is the time a read
+// counts, earlier than the entry before's when that is stale (round 4).
 func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m, previous *manifest.Manifest,
-	stamp *manifest.ObjectStamp, emptied []string, kms bool) {
+	stamp *manifest.ObjectStamp, emptied []string, kms bool, listed []*manifest.Manifest) {
 	if p.manifestCache == nil {
 		return
 	}
@@ -1315,6 +1330,21 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 		effective = manifest.MergeView([]*manifest.Manifest{m, previous}) // #2728 review round 6
 	}
 	opts := []manifestcache.SaveOption{manifestcache.WithKMS(kms)} // #1952 review G3
+	if listed != nil {
+		// complete: the #3089 review, round 5. A read by date counts over
+		// the versions ListAllManifests* lists (selectAsOf takes only
+		// members, through EffectiveTimes: readCountedTime), as this listing does
+		// (findSyncVersions), and it fails on any listed version it can't
+		// read. A version held rooted, behind a full version, isn't listed
+		// (no lister walks rootedUploadsPrefix), so a read doesn't count it
+		// either, save through the not_before of the listed full version
+		// that replaced it, which EffectiveTimes counts here too. A chain the
+		// cycle reads that holds one has no listing (#2141, the legacy path).
+		// Round 7: over the members of m's dataset, as a read of it counts.
+		all := append(slices.Clone(listed), m)
+		opts = append(opts, manifestcache.WithEffectiveAt(readCountedTime(ctx, all, m.UploadID,
+			readDatasetOf(ctx, m, inMemoryFetch(all))), true))
+	}
 	if stamp != nil {
 		opts = append(opts, manifestcache.WithStamp(*stamp))
 		if previous != nil {

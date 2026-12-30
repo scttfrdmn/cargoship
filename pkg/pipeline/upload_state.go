@@ -75,6 +75,7 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 		AllowEmptySource:     config.AllowEmptySource,           // #1959 review round 2
 		MaxDeletePercent:     config.MaxDeletePercent,           // #1959 review round 2
 		Replaces:             config.Replaces,                   // #1890 review round 3
+		NotBefore:            config.NotBefore,                  // #3053
 		AllowMixedRoots:      cloneBool(config.AllowMixedRoots), // #1827
 		DatasetID:            config.DatasetID,
 		VersionOrdinal:       config.VersionOrdinal,
@@ -127,6 +128,7 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings, warn 
 	config.AllowEmptySource = s.AllowEmptySource          // #1959 review round 2
 	config.MaxDeletePercent = s.MaxDeletePercent          // #1959 review round 2
 	config.Replaces = s.Replaces                          // #1890 review round 3
+	config.NotBefore = s.NotBefore                        // #3053
 	config.AllowMixedRoots = cloneBool(s.AllowMixedRoots) // #1827
 	config.DatasetID = s.DatasetID
 	config.VersionOrdinal = s.VersionOrdinal

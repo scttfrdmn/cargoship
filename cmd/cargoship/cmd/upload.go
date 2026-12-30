@@ -567,6 +567,10 @@ Examples:
 			// continues, as an incremental of it would have (#2483 review,
 			// nit 5: Manifest.ReplacesManifestID).
 			var replaces string
+			// notBefore is the time a read by date counts replaces from,
+			// which such a full version records when it is later than its
+			// own (#3053, Manifest.NotBefore).
+			var notBefore time.Time
 			// keepsDeleted is set when the version an incremental builds on
 			// records that it doesn't track deletes (#2483 review round 2,
 			// I3), as a full version in place of a chain with a version held
@@ -1189,6 +1193,21 @@ Examples:
 					if otherRoots != "" {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", otherRoots)
 					}
+					// #3053: and it records the time a read counts
+					// --prev-manifest's version from: a read counts it from
+					// there only while that version is stored. The #3089
+					// review, round 6: as the read counts it, over the
+					// destination's listing, read as the read reads it, and
+					// none when that can't be listed or read. Round 7: as a
+					// read of the full version's dataset counts it, over its
+					// members.
+					if notBefore, err = listedReplacedTime(ctx, cmd.ErrOrStderr(),
+						func(lctx context.Context) ([]*manifest.Manifest, []unreadableManifest,
+							map[string]manifest.ManifestSource, error) {
+							return listUploadManifestSources(lctx, s3Client, readKMS, bucket, prefix)
+						}, plan.prev, plan.datasetID, absPath); err != nil {
+						return err
+					}
 				}
 				// #1562, #1652 review: its stored state is recorded before it's
 				// judged, so a change after the judgment is seen when the new
@@ -1376,6 +1395,7 @@ Examples:
 				// files it leaves out by them (descendantIndex, KeepsDeletedFiles).
 				keeps := false
 				pipelineConfig.Replaces, pipelineConfig.TrackDeletes = replaces, &keeps
+				pipelineConfig.NotBefore = notBefore // #3053
 			} else if keepsDeleted {
 				// #2483 review round 2, I3: as the version it builds on records.
 				// Only then: an upload --incremental on a version that records

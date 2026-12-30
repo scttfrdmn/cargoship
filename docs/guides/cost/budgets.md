@@ -1478,6 +1478,34 @@ data a lifecycle rule moved into another class, which also keeps its
 `LastModified`, errs high, by the time from when the first of it was stored
 to when the copy, or the class, was made.
 
+Since v0.57.0 the same holds for every other entry `budget reconcile` opens
+from a time before its snapshot
+([#3065](https://github.com/scttfrdmn/cargoship/issues/3065)): an adoption
+dated from the data's first sighting, a move dated from its copy's
+`LastModified` or by `--moved-at`, and an entry `--attribute` opens from
+TIME. Each starts then, and is opened at the snapshot. Before, each was
+taken for opened at its start: a reconcile within its `--min-age` of the
+run that opened it judged it, and could close it as gone from a listing
+that missed it, and a deletion record dated before that run closed data
+the run listed as stored, both erring low. A `budget entry close` or
+`reattribute` of such an entry is refused an `--at` before that snapshot,
+as one of any entry is refused an `--at` before it was recorded. So its
+storage before the snapshot stays with the project the reconcile booked it
+to, as any entry's before its record stays with the project it was
+recorded under: a `reattribute` from the snapshot on moves the rest, and
+the two projects count the data once. The continuation it opens, as the
+one of any entry `budget reconcile` or `balance --execute` opened, was
+opened by the same listing, and a deletion record dated before that
+listing leaves it as it leaves the entry, however many times the data is
+re-attributed. The continuation records that itself, so this holds once
+settlement has dropped the entry it continues, and it makes its file
+format 3 (below). A continuation a release before v0.57.0 opened records
+nothing of the kind. While the entry it continues is in the ledger, it is
+read from that entry, so such a deletion record leaves it too, and a
+`reattribute` of it records it again on the next continuation. Once
+settlement has dropped that entry, such a deletion record closes it, as
+those releases did.
+
 Before v0.57.0, every release from v0.52.0 on booked an upload from its
 record, so each window that held part of a run booked less than S3 billed,
 by the upload's size over the part of the run in it. A resume, booked from
@@ -1515,18 +1543,47 @@ Since v0.54.0, a file is format 2 when it holds any of these entries:
   and `budget reconcile` would take data recorded within its `--min-age`
   for older.
 
-Since v0.57.0, a file is format 3 when it holds an entry `budget reconcile
---adopt` dated from its data's `LastModified`, before the snapshot that
-opened it ([above](#when-an-upload-s-entry-starts)). Releases before v0.57.0
-read an entry reconcile opened as opened at its start: they would take it
-for older than it is, and close it from a listing or a deletion record made
-before it was opened, which errs low. v0.54.0 through v0.56.0 refuse a
-format-3 file as one a newer cargoship wrote, as v0.52.0 through v0.53.0
-refuse a format-2 one (below): the ledger turns to format 3 with the first
-such adoption, so upgrade every machine that shares the store to v0.57.0
-before any of them runs `budget reconcile --adopt --apply` on data no entry
-of its upload counted. An adoption dated from the snapshot, as one whose
-listing gives no `LastModified` is, doesn't raise the format.
+Since v0.57.0, a file is format 3 when it holds any of these entries:
+
+- one `budget reconcile` opened at its snapshot and dated before it
+  ([above](#when-an-upload-s-entry-starts)): an adoption `--adopt` dated
+  from its data's `LastModified` or from its first sighting, a move dated
+  from its copy's `LastModified` or by `--moved-at`, or an entry
+  `--attribute` opened from TIME
+  ([#3065](https://github.com/scttfrdmn/cargoship/issues/3065)). Releases
+  before v0.57.0 read such an entry as opened at its start: they would take
+  it for older than it is, and close it from a listing or a deletion record
+  made before it was opened, which errs low. An entry dated from the
+  snapshot, as an adoption whose listing gives no `LastModified` is, or a
+  move `--moved-at` dates at it, doesn't raise the format;
+- the one `balance --execute` opens for its new chunks, booked from when it
+  stored the first of them
+  ([Balancing data opens a cohort](#balancing-data-opens-a-cohort),
+  [#3083](https://github.com/scttfrdmn/cargoship/issues/3083)). Releases
+  before v0.57.0 refuse such an entry. One booked from the balance's record,
+  as one whose first store isn't known is, isn't format 3;
+- the continuation `budget entry reattribute` opens of an entry `budget
+  reconcile` or `balance --execute` opened, whether that entry is dated
+  before its snapshot or not, and the continuation of such a continuation,
+  however many times the data is re-attributed, including one of a
+  continuation a release before v0.57.0 opened, while the entry that one
+  continues is in the ledger
+  ([above](#when-an-upload-s-entry-starts),
+  [#3065](https://github.com/scttfrdmn/cargoship/issues/3065)). Releases
+  before v0.57.0 read it as a continuation of an upload's own entry, and
+  would close it from a deletion record dated before the listing that
+  opened the entry, which errs low. An S3 store keeps it with its own
+  project's entries, so its object is format 3 when nothing else in it is,
+  and stays so once settlement has dropped the entry it continues. A
+  continuation of an upload's own entry isn't format 3.
+
+v0.54.0 through v0.56.0 refuse a format-3 file as one a newer cargoship
+wrote, as v0.52.0 through v0.53.0 refuse a format-2 one (below): the ledger
+turns to format 3 with the first such entry, so upgrade every machine that
+shares the store to v0.57.0 before any of them runs `budget reconcile
+--adopt --apply`, which adopts, books moves and attributes data, `balance
+--execute`, or `budget entry reattribute --apply` of an entry a reconcile
+or a balance opened.
 
 Any other file is format 1, which every release since v0.52.0 reads. A
 build that doesn't know these fields drops them when it saves. Without them
@@ -3662,7 +3719,13 @@ to run twice.
   PROJECT to `--at`, and OTHER from it. OTHER needs no budget set. The
   continuation is an open entry like any other, which reconcile moves,
   corrects, re-prices and closes; whichever project's it is when its data is
-  deleted pays the early deletion.
+  deleted pays the early deletion. Since v0.57.0, a continuation of an
+  entry `budget reconcile` or `balance --execute` opened, or of such a
+  continuation, records that, so a deletion record dated before the listing
+  that opened the entry leaves it as it leaves the entry
+  ([#3065](https://github.com/scttfrdmn/cargoship/issues/3065)); it makes
+  the ledger format 3, which releases before v0.57.0 refuse
+  ([the accrual ledger](#the-accrual-ledger)).
 
 **Only cost moves.** Volume quotas count the legacy records, which keep
 their project, so a re-attribute doesn't change either project's volume.
@@ -3720,7 +3783,9 @@ It exits 2, changing nothing, when:
 - no entry of the project matches, or the one that matches isn't open, or
   more than one does and `--entry` isn't given (the message lists them);
 - `--at` is missing or malformed, after now (the budget store's time), or
-  before the entry was recorded, before a continuation took its data over,
+  before the entry was recorded (for one `budget reconcile` opened, the
+  snapshot that opened it; its storage before then stays with the project
+  it was recorded under), before a continuation took its data over,
   before where the ledger has settled its accrual into the project's digest,
   or before a close a reconcile listing made of it (the command that
   finishes a re-attribute or a close under way is exempt from these last
