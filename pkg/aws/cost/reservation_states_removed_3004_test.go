@@ -68,7 +68,9 @@ func TestMarkResumeStatesRemoved_MarksOnlyTheLeftReservationsOfThisHostsStates(t
 
 	marked, err := m.MarkResumeStatesRemoved(host, removedStates("up-1", "up-2", "up-3", "up-5")...)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"up-1"}, marked)
+	assert.ElementsMatch(t, []string{"up-1"}, marked.MarkedUploads())
+	require.Len(t, marked.Held, 1, "round 3: the run that holds up-5's says to resume it, so its state is to be kept")
+	assert.Equal(t, held, marked.Held[0].ID)
 
 	by := map[string]budgetReservation{}
 	for _, r := range storedReservations(t, store) {
@@ -94,7 +96,7 @@ func TestMarkResumeStatesRemoved_MarksOnlyTheLeftReservationsOfThisHostsStates(t
 
 	again, err := m.MarkResumeStatesRemoved(host, removedStates("up-1")...)
 	require.NoError(t, err)
-	assert.Empty(t, again, "it is marked already")
+	assert.Empty(t, again.Marked, "it is marked already")
 }
 
 // TestMarkResumeStatesRemoved_OnlyWhatTheRemovedStateCanBe is the #3046
@@ -127,15 +129,20 @@ func TestMarkResumeStatesRemoved_OnlyWhatTheRemovedStateCanBe(t *testing.T) {
 	for _, id := range []string{"up-1", "up-2", "up-3", "up-4", "up-5", "up-6", "up-7"} {
 		states = append(states, state(id))
 	}
-	_, err := m.MarkResumeStatesRemoved("", states...)
+	none, err := m.MarkResumeStatesRemoved("", states...)
 	require.NoError(t, err)
+	assert.Empty(t, none.Marked)
+	assert.Empty(t, none.Held)
 	for _, r := range storedReservations(t, store) {
 		assert.False(t, r.StateRemoved, "no host name: nothing is this host's")
 	}
 
 	marked, err := m.MarkResumeStatesRemoved(host, states...)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"up-1", "up-5"}, marked)
+	assert.ElementsMatch(t, []string{"up-1", "up-5"}, marked.MarkedUploads())
+	require.Len(t, marked.Held, 1, "round 3: the stopped run's says to resume up-3, so its state is to be kept")
+	assert.Equal(t, stopped, marked.Held[0].ID)
+	assert.True(t, marked.Held[0].Stopped)
 	by := map[string]budgetReservation{}
 	for _, r := range storedReservations(t, store) {
 		by[r.ID] = r
@@ -150,4 +157,117 @@ func TestMarkResumeStatesRemoved_OnlyWhatTheRemovedStateCanBe(t *testing.T) {
 	assert.False(t, by[elsewhere].StateRemoved, "another location's upload")
 	assert.False(t, by[otherProject].StateRemoved, "another project's")
 	assert.False(t, by[before].StateRemoved, "made before the state's upload began")
+}
+
+// TestMarkResumeStatesRemoved_KeepsTheStatesOfReservationsARunHolds is the
+// #3046 review's, round 3: a run on this host that holds a reservation of
+// a state's upload, renewing it or having stopped, as a crashed run's
+// does, kept for what it stored, says to resume the upload. Its state is
+// the caller's to keep (Held), and no reservation of its upload is marked,
+// a left one included. Another host's, and one that lapsed, keep nothing.
+func TestMarkResumeStatesRemoved_KeepsTheStatesOfReservationsARunHolds(t *testing.T) {
+	store, _ := localTestStore(t)
+	m := testManager(t, store, &bytes.Buffer{})
+	host, _ := os.Hostname()
+	at := time.Now().UTC().Add(-time.Hour)
+	left := leftBy(t, store, "up-1", host, at, nil)
+	stopped := leftBy(t, store, "up-1", host, at, func(r *budgetReservation) {
+		r.Left, r.Expires, r.Keep = time.Time{}, at.Add(ReservationTTL), at.Add(LeftReservationTTL)
+	})
+	renewing := leftBy(t, store, "up-2", host, at, func(r *budgetReservation) {
+		r.Left, r.Expires = time.Time{}, time.Now().Add(ReservationTTL)
+	})
+	leftBy(t, store, "up-3", "another-host", at, func(r *budgetReservation) {
+		r.Left, r.Expires = time.Time{}, time.Now().Add(ReservationTTL)
+	})
+	mine3 := leftBy(t, store, "up-3", host, at, nil)
+	leftBy(t, store, "up-4", host, at, func(r *budgetReservation) { // lapsed: neither live nor kept
+		r.Left, r.Expires, r.Keep = time.Time{}, at.Add(time.Minute), time.Time{}
+	})
+	mine4 := leftBy(t, store, "up-4", host, at, nil)
+
+	got, err := m.MarkResumeStatesRemoved(host, removedStates("up-1", "up-2", "up-3", "up-4")...)
+	require.NoError(t, err)
+	held := map[string]MarkedReservation{}
+	for _, r := range got.Held {
+		held[r.ID] = r
+	}
+	assert.Len(t, held, 2)
+	assert.True(t, held[stopped].Stopped, "its run stopped renewing it")
+	assert.Equal(t, at.Add(LeftReservationTTL), held[stopped].Until.UTC(), "kept for what it stored until then")
+	assert.False(t, held[renewing].Stopped, "its run renews it")
+	assert.True(t, got.HeldUpload("up-1"))
+	assert.True(t, got.HeldUpload("up-2"))
+	assert.ElementsMatch(t, []string{"up-3", "up-4"}, got.MarkedUploads())
+	by := map[string]budgetReservation{}
+	for _, r := range storedReservations(t, store) {
+		by[r.ID] = r
+	}
+	assert.False(t, by[left].StateRemoved, "a run of up-1 on this host holds it, so its state is kept, and a resume can finish it")
+	assert.True(t, by[mine3].StateRemoved, "another host's run holds nothing of this host's state")
+	assert.True(t, by[mine4].StateRemoved, "a lapsed reservation holds nothing")
+}
+
+// TestMarkResumeStatesRemoved_AStateWithNoProjectMatchesOnUploadHostAndLocation
+// is the #3046 review's, round 3: a state that records the upload's
+// settings but no project, as one resumed with --project X does, says
+// nothing of its project, so a reservation in X is marked, by its upload,
+// host and location.
+func TestMarkResumeStatesRemoved_AStateWithNoProjectMatchesOnUploadHostAndLocation(t *testing.T) {
+	store, _ := localTestStore(t)
+	m := testManager(t, store, &bytes.Buffer{})
+	host, _ := os.Hostname()
+	at := time.Now().UTC().Add(-time.Hour)
+	inX := func(location string) func(*budgetReservation) {
+		return func(r *budgetReservation) { r.Project, r.Location = "x", location }
+	}
+	here := leftBy(t, store, "up-1", host, at, inX("s3://b/up-1"))
+	unlocated := leftBy(t, store, "up-1", host, at, inX(""))
+	elsewhere := leftBy(t, store, "up-1", host, at, inX("s3://b/elsewhere"))
+	otherHost := leftBy(t, store, "up-1", "another-host", at, inX("s3://b/up-1"))
+	otherUpload := leftBy(t, store, "up-2", host, at, inX("s3://b/up-1"))
+
+	_, err := m.MarkResumeStatesRemoved(host, RemovedResumeState{UploadID: "up-1", Location: "s3://b/up-1", Started: at.Add(-time.Hour)})
+	require.NoError(t, err)
+	by := map[string]budgetReservation{}
+	for _, r := range storedReservations(t, store) {
+		by[r.ID] = r
+	}
+	assert.True(t, by[here].StateRemoved, "of its upload, on this host, at its location, in any project")
+	assert.True(t, by[unlocated].StateRemoved, "one that names no location")
+	assert.False(t, by[elsewhere].StateRemoved, "at another location")
+	assert.False(t, by[otherHost].StateRemoved, "another host's")
+	assert.False(t, by[otherUpload].StateRemoved, "another upload's")
+}
+
+// TestUnmarkResumeStatesRemoved_ClearsOnlyItsOwnMarks is the #3046
+// review's, round 3: `resume clean` marks a state's reservations before it
+// removes the state, so a removal that fails clears them again, and the
+// location a mark recorded, written back as read. A reservation marked
+// otherwise, as a fallback resume's cleanup marks its own, is left marked.
+func TestUnmarkResumeStatesRemoved_ClearsOnlyItsOwnMarks(t *testing.T) {
+	store, _ := localTestStore(t)
+	m := testManager(t, store, &bytes.Buffer{})
+	host, _ := os.Hostname()
+	at := time.Now().UTC().Add(-time.Hour)
+	mine := leftBy(t, store, "up-1", host, at, nil)
+	otherwise := leftBy(t, store, "up-2", host, at, func(r *budgetReservation) { r.StateRemoved, r.Location = true, "s3://b/p" })
+
+	got, err := m.MarkResumeStatesRemoved(host, RemovedResumeState{UploadID: "up-1", Location: "s3://b/up-1"},
+		RemovedResumeState{UploadID: "up-2"})
+	require.NoError(t, err)
+	require.Len(t, got.Marked, 1)
+	assert.True(t, got.Marked[0].Location, "it recorded the state's location")
+	require.NoError(t, m.UnmarkResumeStatesRemoved(got.Marked...))
+
+	by := map[string]budgetReservation{}
+	for _, r := range storedReservations(t, store) {
+		by[r.ID] = r
+	}
+	assert.False(t, by[mine].StateRemoved, "its state is there, so a resume can finish it")
+	assert.Empty(t, by[mine].Location, "as it was")
+	assert.NotContains(t, string(by[mine].raw), "state_removed")
+	assert.Regexp(t, `"later_field":\s*"kept"`, string(by[mine].raw), "written back as read")
+	assert.True(t, by[otherwise].StateRemoved, "not this clean's mark")
+	assert.NoError(t, m.UnmarkResumeStatesRemoved(got.Marked...), "nothing left to clear")
 }

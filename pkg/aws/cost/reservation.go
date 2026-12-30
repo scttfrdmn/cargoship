@@ -2719,11 +2719,57 @@ type RemovedResumeState struct {
 // upload, in its project when s records it, at its location when both name
 // one, and made no earlier than ReservationTTL before s's first run
 // started, the slack the gate gives a writer's clock: a reservation's time
-// is the store's, and a state's its host's.
+// is the store's, and a state's its host's. A state that records no
+// project, as one resumed with --project does (round 3), matches on its
+// upload, host and location alone.
 func (s RemovedResumeState) marks(r budgetReservation) bool {
 	return r.UploadID != "" && r.UploadID == s.UploadID && (!s.ProjectKnown || r.Project == s.Project) &&
 		(r.Location == "" || s.Location == "" || r.Location == s.Location) &&
 		(s.Started.IsZero() || !r.Made.Before(s.Started.Add(-ReservationTTL)))
+}
+
+// ResumeStatesMarked is what MarkResumeStatesRemoved found of the states it
+// was given (#3046 review, round 3).
+type ResumeStatesMarked struct {
+	// Marked is the reservations it marked, each a run on the host left.
+	Marked []MarkedReservation
+	// Held is the reservations of the states' uploads that a run on the
+	// host holds, renewing them or having stopped (a run that crashed, or
+	// can't reach the store), kept for what it stored. Each says to resume
+	// its upload, and its run may still be storing, so its state is to be
+	// kept: no reservation of its upload is marked.
+	Held []MarkedReservation
+}
+
+// MarkedReservation is a reservation MarkResumeStatesRemoved marked, or
+// found held (ResumeStatesMarked).
+type MarkedReservation struct {
+	// ID is the reservation's own; UploadID its upload's.
+	ID, UploadID string
+	// Stopped is set for a held one whose run stopped renewing it.
+	Stopped bool
+	// Until is when a held one stops being counted unless it is written
+	// again: its expiry, or how long it is kept for what its run stored.
+	Until time.Time
+	// Location is set where the mark recorded the state's location.
+	Location bool
+}
+
+// MarkedUploads is the upload ids of the reservations m marked, each once.
+func (m ResumeStatesMarked) MarkedUploads() []string {
+	var ids []string
+	for _, r := range m.Marked {
+		if !slices.Contains(ids, r.UploadID) {
+			ids = append(ids, r.UploadID)
+		}
+	}
+	return ids
+}
+
+// HeldUpload reports whether a reservation of upload id is held
+// (ResumeStatesMarked.Held).
+func (m ResumeStatesMarked) HeldUpload(id string) bool {
+	return slices.ContainsFunc(m.Held, func(r MarkedReservation) bool { return r.UploadID == id })
 }
 
 // MarkResumeStatesRemoved marks, among the budget gate's reservations, those
@@ -2748,55 +2794,142 @@ func (s RemovedResumeState) marks(r budgetReservation) bool {
 //   - one a resume could finish: not a completed upload's, nor one already
 //     marked as no resume finishes (NoResume, StateRemoved).
 //
+// Round 3: a state whose upload has a reservation a run on host holds, or
+// stopped renewing and is kept for what it stored (Held), is the caller's
+// to keep: that reservation says to resume the upload, which a run that
+// crashed is most often left to. None of its upload's reservations is
+// marked then.
+//
 // The mark records the state's location where the reservation names none,
 // so its ways on name the upload's own URL. Each is written back as read,
-// with the mark, so a field a later release added stays. It returns the
-// upload ids of those it marked. A store that keeps no reservations has
-// none to mark.
-func (m *Manager) MarkResumeStatesRemoved(host string, states ...RemovedResumeState) ([]string, error) {
+// with the mark, so a field a later release added stays. A store that
+// keeps no reservations has none to mark, and a call with no host marks
+// none.
+func (m *Manager) MarkResumeStatesRemoved(host string, states ...RemovedResumeState) (ResumeStatesMarked, error) {
 	rs := reservationStoreFor(m.store)
 	if rs == nil || len(states) == 0 || host == "" {
-		return nil, nil
+		return ResumeStatesMarked{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.storeContext()), reservationCallBound)
 	defer cancel()
 	for attempt := 0; ; attempt++ {
 		r, err := rs.loadReservations(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", rs.where(), err)
+			return ResumeStatesMarked{}, fmt.Errorf("read %s: %w", rs.where(), err)
 		}
-		var marked []string
+		now := r.now
+		if now.IsZero() {
+			now = m.storeNow()
+		}
+		var out ResumeStatesMarked
+		of := func(res budgetReservation) int {
+			if res.bad != nil || res.Host != host || !res.Completed.IsZero() || res.NoResume || res.StateRemoved {
+				return -1
+			}
+			return slices.IndexFunc(states, func(s RemovedResumeState) bool { return s.marks(res) })
+		}
+		for _, res := range r.doc.Reservations {
+			if res.Left.IsZero() && res.kept(now) && of(res) >= 0 {
+				out.Held = append(out.Held, MarkedReservation{ID: res.ID, UploadID: res.UploadID, Stopped: res.stoppedAt(now),
+					Until: res.until()})
+			}
+		}
 		keep := slices.Clone(r.doc.Reservations)
 		for i, res := range keep {
-			if res.bad != nil || res.Host != host || res.Left.IsZero() || !res.Completed.IsZero() || res.NoResume || res.StateRemoved {
-				continue
-			}
-			j := slices.IndexFunc(states, func(s RemovedResumeState) bool { return s.marks(res) })
-			if j < 0 {
+			j := of(res)
+			if j < 0 || res.Left.IsZero() || out.HeldUpload(res.UploadID) {
 				continue
 			}
 			keep[i] = res.withField("state_removed", true)
 			keep[i].StateRemoved = true
+			mark := MarkedReservation{ID: res.ID, UploadID: res.UploadID}
 			if res.Location == "" && states[j].Location != "" {
 				keep[i] = keep[i].withField("location", states[j].Location)
 				keep[i].Location = states[j].Location
+				mark.Location = true
 			}
-			if !slices.Contains(marked, res.UploadID) {
-				marked = append(marked, res.UploadID)
-			}
+			out.Marked = append(out.Marked, mark)
 		}
-		if len(marked) == 0 {
-			return nil, nil
+		if len(out.Marked) == 0 {
+			return out, nil
 		}
 		err = rs.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)
 		if err == nil {
-			return marked, nil
+			return out, nil
 		}
 		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
-			return nil, fmt.Errorf("write %s: %w", rs.where(), err)
+			return ResumeStatesMarked{}, fmt.Errorf("write %s: %w", rs.where(), err)
 		}
 		waitReservation(ctx, attempt)
 	}
+}
+
+// UnmarkResumeStatesRemoved clears the marks MarkResumeStatesRemoved made,
+// marked, of the states `resume clean` couldn't remove after all (#3046
+// review, round 3): their reservations say to resume their uploads again,
+// which their states are there for. It clears the location a mark recorded
+// too. A reservation since released, or marked otherwise, is left as it is.
+// Each is written back as read, without the mark.
+func (m *Manager) UnmarkResumeStatesRemoved(marked ...MarkedReservation) error {
+	rs := reservationStoreFor(m.store)
+	if rs == nil || len(marked) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(m.storeContext()), reservationCallBound)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		r, err := rs.loadReservations(ctx)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", rs.where(), err)
+		}
+		keep := slices.Clone(r.doc.Reservations)
+		changed := false
+		for i, res := range keep {
+			j := slices.IndexFunc(marked, func(x MarkedReservation) bool { return x.ID == res.ID && x.UploadID == res.UploadID })
+			if j < 0 || res.bad != nil || !res.StateRemoved {
+				continue
+			}
+			keep[i] = res.withoutField("state_removed")
+			keep[i].StateRemoved = false
+			if marked[j].Location {
+				keep[i] = keep[i].withoutField("location")
+				keep[i].Location = ""
+			}
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+		err = rs.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, ErrBudgetStoreConflict) || attempt+1 >= reservationAttempts || ctx.Err() != nil {
+			return fmt.Errorf("write %s: %w", rs.where(), err)
+		}
+		waitReservation(ctx, attempt)
+	}
+}
+
+// withoutField is r, as read, without its JSON field, so a write puts back
+// what a later release added (withField).
+func (r budgetReservation) withoutField(field string) budgetReservation {
+	if r.raw == nil {
+		return r
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(r.raw, &fields) != nil {
+		r.raw = nil
+		return r
+	}
+	delete(fields, field)
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		r.raw = nil
+		return r
+	}
+	r.raw = raw
+	return r
 }
 
 // withField is r, as read, with its JSON field set to v, so a write puts

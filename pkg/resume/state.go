@@ -618,18 +618,32 @@ func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 	}
 
 	cutoffTime := time.Now().Add(-maxAge)
-	deletedCount, failed := 0, 0
-
+	var ids []string
 	for _, state := range states {
 		// Delete if older than cutoff OR already complete
 		if state.StartTime.Before(cutoffTime) || state.IsComplete() {
-			if err := DeleteState(state.UploadID); err != nil {
-				_, _ = fmt.Fprintf(warn, "⚠️  Warning: failed to delete old state %s: %v\n", state.UploadID, err)
-				failed++
-				continue
-			}
-			deletedCount++
+			ids = append(ids, state.UploadID)
 		}
+	}
+	return RemoveStates(ids, maxAge, warn)
+}
+
+// RemoveStates removes the state files of the uploads ids, as
+// CleanupOldStates removes those it chose, then the parent snapshots no
+// state is left for, last written more than maxAge ago, and writes a
+// warning line on warn for each it couldn't remove. It returns how many
+// states it removed, and, when it couldn't remove one, an error that
+// matches ErrNotRemoved. A caller that marks what it removes chooses the
+// ids once, and removes exactly those (#3046 review, round 3).
+func RemoveStates(ids []string, maxAge time.Duration, warn io.Writer) (int, error) {
+	deletedCount, failed := 0, 0
+	for _, id := range ids {
+		if err := DeleteState(id); err != nil {
+			_, _ = fmt.Fprintf(warn, "⚠️  Warning: failed to delete old state %s: %v\n", id, err)
+			failed++
+			continue
+		}
+		deletedCount++
 	}
 	// #1625: and the parent snapshots no state is left for.
 	if _, err := CleanupOrphanedParentSnapshots(maxAge); err != nil {
