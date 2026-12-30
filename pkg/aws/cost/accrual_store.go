@@ -26,7 +26,8 @@ package cost
 // know (docFormat, #2306), or would refuse (a carried entry's re-pricing,
 // #2280), or 3 for one that holds an entry a build of format 2 would refuse
 // or misread (an adoption opened at its snapshot and dated before it,
-// #3011). A document of a format above accrualFormat was written by a newer
+// #3011, or a continuation of an entry a listing opened, #3088 review,
+// round 7). A document of a format above accrualFormat was written by a newer
 // cargoship, and this one neither reads nor writes it (R4).
 
 import (

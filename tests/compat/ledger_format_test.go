@@ -3,9 +3,12 @@
 package compat
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,12 +17,14 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // wantFormat is the format of the accrual document e makes (#2306): 2 for
@@ -29,12 +34,18 @@ import (
 // at 128 KB, which a build of format 1 would bill low without them; 3 for
 // an entry a reconcile opened at its snapshot and dated before it, an
 // adoption (#3011's review, round 2), a move, or, since #3065, an
-// --attribute entry, which a build of format 2 refuses; 1 for any other.
+// --attribute entry, which a build of format 2 refuses, a balance's from its
+// first store (#3083), or a continuation of an entry a listing opened
+// (#3088's review, round 7), which a build of format 2 would close on a
+// deletion dated before that listing; 1 for any other.
 func wantFormat(e cost.AccrualEntry) int {
 	if e.Resumed != nil && (e.Origin == cost.AccrualReconciled || e.Origin == cost.AccrualByHand && e.Hand.Op == cost.HandAttribute) {
 		return 3
 	}
 	if e.Resumed != nil && e.Origin == cost.AccrualRebalanced { // #3083: a balance's from its first store
+		return 3
+	}
+	if e.Origin == cost.AccrualByHand && e.Hand.ContinuesListed {
 		return 3
 	}
 	if e.Resumed != nil || e.Small != nil && pricingfallback.MinBillableObjectBytes(e.Class) == pricingfallback.SmallObjectBytes {
@@ -366,6 +377,132 @@ func TestLedgerReleaseRefusesAnAttributionDatedBeforeItsSnapshot(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLedgerReleaseRefusesAContinuationOfAnEntryAReconcileOpened pins
+// #3088's review, round 7, against the releases that read and write the
+// accrual ledger in format 2 (format2Releases). This build's budget entry
+// reattribute of an entry budget reconcile opened records, on the
+// continuation, that a listing opened the entry it continues
+// (AccrualHand.ContinuesListed), so a deletion dated before that listing
+// leaves it, as it leaves the entry. Those releases read the continuation as
+// one of an upload's own entry, and would close it from such a deletion,
+// which errs low; so its document is format 3, and neither release reads or
+// writes the ledger. The entry here was opened at its snapshot, for its
+// upload's data in a class none of its entries is in, which raises no
+// format: the continuation alone makes the ledger format 3, and on an S3
+// store it is the only entry of its document, its project's shard, as it is
+// once settlement has dropped an entry it continues that is format 3 too.
+func TestLedgerReleaseRefusesAContinuationOfAnEntryAReconcileOpened(t *testing.T) {
+	for _, version := range format2Releases {
+		t.Run(version, func(t *testing.T) {
+			old := releasedBinary(t, version)
+			for _, kind := range []string{"local", "s3"} {
+				t.Run(kind, func(t *testing.T) {
+					s := newBudgetStore(t, kind)
+					s.run(t, currentBin, "budget", "set", "p", "--cost", "1000", "--volume", "1000")
+					s.upload(t, currentBin, "p")
+					prefix := fmt.Sprintf("up-%d", s.uploads)
+					loc := "s3://" + s.data + "/" + prefix
+					var upload string
+					for _, e := range s.storedAccrual(t) {
+						upload = e.UploadID
+					}
+					require.NotEmpty(t, upload)
+
+					s.rewriteClass(t, prefix, upload, types.StorageClassGlacier)
+					rep := s.reconcileOf(t, "p", loc, "--apply")
+					require.ElementsMatch(t, []cost.ReconcileCode{cost.ReconcileClassClosed, cost.ReconcileClassOpened}, changeCodes(rep), "%+v", rep)
+					var opened string
+					for _, c := range rep.Changes {
+						if c.Code == cost.ReconcileClassOpened {
+							opened = c.EntryID
+						}
+					}
+					stored := s.storedAccrual(t) // each object of its format, or it fails
+					p, ok := stored[opened]
+					require.True(t, ok, "the reconcile's entry is stored")
+					require.Equal(t, cost.AccrualReconciled, p.Origin)
+					require.Nil(t, p.Resumed, "opened at its snapshot, or the case tests nothing")
+					for _, e := range stored {
+						require.LessOrEqual(t, wantFormat(e), 2, "nothing but the continuation makes the ledger format 3: %+v", e)
+					}
+
+					nextSecond() // at or after the entry's record, its snapshot
+					at := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
+					s.run(t, currentBin, "budget", "entry", "reattribute", "p", "--to", "q", "--upload", upload, "--location", loc,
+						"--class", "GLACIER", "--at", at, "--note", "q took it over", "--apply")
+					var q cost.AccrualEntry
+					for _, e := range s.storedAccrual(t) {
+						if e.Origin == cost.AccrualByHand && e.Hand.Entry == opened {
+							q = e
+						}
+					}
+					require.Equal(t, "q", q.Project, "the continuation is stored")
+					assert.Nil(t, q.Resumed, "it records no resume: what it records of the entry it continues alone makes it format 3")
+					assert.Equal(t, 3, wantFormat(q))
+					if kind == "s3" {
+						assert.Equal(t, []string{q.ID}, s.entriesOfFormat(t, 3), "the continuation, alone in its document, is format 3")
+					}
+
+					s.assertReleaseLeavesAFormat3Ledger(t, old)
+				})
+			}
+		})
+	}
+}
+
+// rewriteClass rewrites every data object of upload id under prefix in s's
+// data bucket in class, as a lifecycle transition leaves it. Its manifest
+// stays as it was, as cargoship reads it.
+func (s *budgetStore) rewriteClass(t *testing.T, prefix, id string, class types.StorageClass) {
+	t.Helper()
+	ctx := context.Background()
+	var n int
+	for _, k := range s.dataKeys(t) {
+		if !strings.HasPrefix(k, manifest.UploadsPrefix(prefix)+id+"/") {
+			continue
+		}
+		switch path.Base(k) {
+		case manifest.ManifestFileName, manifest.ManifestFileNameGZ, manifest.EncryptedManifestFileName, manifest.EncryptedManifestFileNameGZ:
+			continue
+		}
+		got, err := s3Client().GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(s.data), Key: aws.String(k)})
+		require.NoError(t, err)
+		body, err := io.ReadAll(got.Body)
+		require.NoError(t, got.Body.Close())
+		require.NoError(t, err)
+		_, err = s3Client().PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(s.data), Key: aws.String(k), Body: bytes.NewReader(body), StorageClass: class})
+		require.NoError(t, err)
+		n++
+	}
+	require.Positive(t, n, "data objects of upload %s under %s", id, prefix)
+}
+
+// entriesOfFormat is the ids of the entries s's accrual documents of format
+// f hold, sorted.
+func (s *budgetStore) entriesOfFormat(t *testing.T, f int) []string {
+	t.Helper()
+	var out []string
+	for k, data := range s.accrualObjects(t) {
+		if strings.HasSuffix(k, ".lock") {
+			continue
+		}
+		var doc struct {
+			Format  int `json:"format"`
+			Entries []struct {
+				ID string `json:"id"`
+			} `json:"entries"`
+		}
+		require.NoError(t, json.Unmarshal(data, &doc), k)
+		if doc.Format == f {
+			for _, e := range doc.Entries {
+				out = append(out, e.ID)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // nextSecond waits for a later second than now's: S3 dates an object's

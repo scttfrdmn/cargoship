@@ -859,6 +859,14 @@ func (e *AccrualEntry) openedByAListing() bool {
 	return e.Origin == AccrualReconciled || e.Origin == AccrualByHand && e.Hand.Op == HandAttribute
 }
 
+// listed reports whether a listing opened e: a reconcile (openedByAListing)
+// or a balance (AccrualRebalanced), or, for a re-attribute's continuation,
+// the entry it continues (AccrualHand.ContinuesListed, #3088 review, round
+// 7).
+func (e *AccrualEntry) listed() bool {
+	return e.openedByAListing() || e.Origin == AccrualRebalanced || e.Origin == AccrualByHand && e.Hand.ContinuesListed
+}
+
 // standsForARecord reports whether e is the entry of one legacy record (its
 // id the record's AccrualID): one written with its record or adopted from
 // it, not a carried or reconciled one.
@@ -1202,6 +1210,14 @@ func fraction(part, whole int64) float64 {
 // an --attribute entry's Resumed as a resumed upload's, but its deletions
 // still close data the listing saw stored. Format 3 is v0.57.0's, which no
 // earlier release reads.
+//
+// So is a re-attribute's continuation of an entry a listing opened, or of
+// such a continuation (AccrualHand.ContinuesListed, #3088 review, round 7),
+// whether or not that entry was dated before its snapshot. A build of
+// format 2 reads it as a continuation of an upload's own entry, and closes
+// it on a deletion dated before the listing, erring low. On an S3 store it
+// is in its own project's shard, which need hold nothing else of format 3,
+// and settlement drops the entry it continues.
 func (e *AccrualEntry) format() int {
 	switch {
 	case e.Resumed != nil && e.openedByAListing():
@@ -1210,6 +1226,8 @@ func (e *AccrualEntry) format() int {
 		// #3083: a balance's new chunks from its first store, before its
 		// record. A build of format 2 refuses Resumed on a balance's entry,
 		// so it would find the document corrupt.
+		return 3
+	case e.Origin == AccrualByHand && e.Hand.ContinuesListed:
 		return 3
 	case e.Resumed != nil:
 		return 2

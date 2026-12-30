@@ -50,8 +50,8 @@ func TestPlanRebalance_BooksTheNewChunksFromTheirFirstStore(t *testing.T) {
 	assertAmount(t, month.ListCost*months, month.NetCost*months, e.Cost(first, at).Storage, "the new chunks' storage before the record")
 	assert.Zero(t, e.Cost(first, at).Requests.ListCost, "no requests before the record")
 	assert.Equal(t, e.OneTime, e.Cost(at, at.Add(time.Hour)).Requests, "the balance's requests at the record")
-	assert.True(t, e.openedSince(at, nil), "opened at the record, from the listing after the balance")
-	assert.False(t, e.openedSince(at.Add(time.Second), nil))
+	assert.True(t, e.openedSince(at), "opened at the record, from the listing after the balance")
+	assert.False(t, e.openedSince(at.Add(time.Second)))
 
 	p := entryByID(t, l, primary.ID)
 	require.Len(t, p.Closes, 1, "the chunk it vacated closes as before")

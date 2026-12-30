@@ -143,7 +143,8 @@ func (c AccrualClose) transfers() bool {
 
 // validateHand reports why c's Hand doesn't fit it: a close of reason hand
 // is a whole close by hand of op close, or of op reattribute naming its
-// continuation, with no From; a close of any other reason has no Hand.
+// continuation, with no From and nothing of what it continues
+// (ContinuesListed); a close of any other reason has no Hand.
 func (c AccrualClose) validateHand() error {
 	h := c.Hand
 	if c.Reason != CloseHand {
@@ -159,6 +160,8 @@ func (c AccrualClose) validateHand() error {
 		return errors.New("a close by hand is a whole close")
 	case !h.From.IsZero():
 		return errors.New("a close says when it took data over, which only a continuation does")
+	case h.ContinuesListed:
+		return errors.New("a close says it continues an entry a listing opened, which only a continuation does")
 	case h.Op == HandClose && h.Entry != "":
 		return fmt.Errorf("a close by hand names a continuation (%q), which only a re-attribute's has", h.Entry)
 	case h.Op == HandReattribute && h.Entry == "":
@@ -170,9 +173,10 @@ func (c AccrualClose) validateHand() error {
 // validateHand reports why e's Hand doesn't fit it. An entry of origin
 // AccrualByHand is a continuation (HandReattribute), naming the entry it
 // continues and when it took that entry's data over (From), no earlier than
-// its Start, with its accrual from no earlier than then; or an attribution
-// (HandAttribute), which names neither and, standing for no legacy record,
-// has no raw bytes. Neither books requests: a continuation's were its
+// its Start, with its accrual from no earlier than then, and whether a
+// listing opened that entry (ContinuesListed); or an attribution
+// (HandAttribute), which says none of these and, standing for no legacy
+// record, has no raw bytes. Neither books requests: a continuation's were its
 // entry's, and an attribution's data was stored by something the ledger has
 // no record of. An entry of any other origin has no Hand.
 func (e *AccrualEntry) validateHand() error {
@@ -203,6 +207,8 @@ func (e *AccrualEntry) validateHand() error {
 			return fmt.Errorf("an attribution names an entry (%q), which only a continuation does", h.Entry)
 		case !h.From.IsZero():
 			return errors.New("an attribution says when it took data over, which only a continuation does")
+		case h.ContinuesListed:
+			return errors.New("an attribution says it continues an entry a listing opened, which only a continuation does")
 		case e.RawBytes != 0:
 			return fmt.Errorf("an attribution of %d raw bytes: it stands for no legacy record, so it counts none", e.RawBytes)
 		}
@@ -228,7 +234,8 @@ func (e *AccrualEntry) settledSince() time.Time {
 // sameHand reports whether a and b are the same change by hand, their times
 // compared as instants.
 func sameHand(a, b AccrualHand) bool {
-	return a.Op == b.Op && a.Note == b.Note && a.Entry == b.Entry && a.At.Equal(b.At) && a.From.Equal(b.From)
+	return a.Op == b.Op && a.Note == b.Note && a.Entry == b.Entry && a.At.Equal(b.At) && a.From.Equal(b.From) &&
+		a.ContinuesListed == b.ContinuesListed
 }
 
 // HandOp is what a change by hand did (AccrualHand.Op).
@@ -271,6 +278,16 @@ type AccrualHand struct {
 	// entry's close. It accrues from then (AccrueFrom), and its entry until
 	// then. Zero otherwise.
 	From time.Time `json:"from,omitzero"`
+	// ContinuesListed is, on a continuation, that a listing opened the entry
+	// it continues: a reconcile (openedByAListing) or a balance, or that the
+	// entry is itself such a continuation (#3088 review, round 7). It was
+	// opened from the same listing, and keeps its record (continuation), so
+	// a deletion dated before that listing leaves it as it leaves the entry
+	// (openedSince), with or without the entry in the ledger, which
+	// settlement drops. False otherwise. A continuation that says so is
+	// format 3 (AccrualEntry.format): a build of format 2 reads it as one of
+	// an upload's own entry, and closes it on such a deletion, erring low.
+	ContinuesListed bool `json:"continues_listed,omitempty"`
 }
 
 // ErrHandChange is a change by hand that can't be made (HandRequest): no
@@ -1014,7 +1031,8 @@ func handTimeFits(e *AccrualEntry, req HandRequest, at time.Time) error {
 // so it is priced, and reconciled, as x was), with the small objects that
 // bill it as x bills it (openSmall, #2608); the rate in force at at, and
 // x's re-pricings after it; accruing from at, and booking no requests,
-// which x booked.
+// which x booked; and whether a listing opened x (ContinuesListed, #3088
+// review, round 7), which a continuation of it keeps in turn.
 func continuation(x AccrualEntry, req HandRequest, id string, at, now time.Time) AccrualEntry {
 	bytes, objects, _ := x.openSize()
 	y := AccrualEntry{
@@ -1022,7 +1040,7 @@ func continuation(x AccrualEntry, req HandRequest, id string, at, now time.Time)
 		Class: x.Class, RecordedClass: x.RecordedClass, Region: x.Region,
 		Objects: objects, Rate: *x.rateAt(at), MinDays: x.MinDays,
 		Start: x.Start, AccrueFrom: at, Origin: AccrualByHand,
-		Hand: AccrualHand{Op: HandReattribute, At: now.UTC(), Note: req.Note, Entry: x.ID, From: at},
+		Hand: AccrualHand{Op: HandReattribute, At: now.UTC(), Note: req.Note, Entry: x.ID, From: at, ContinuesListed: x.listed()},
 	}
 	y.Rate.Discounts = slices.Clone(y.Rate.Discounts)
 	if x.measured() {

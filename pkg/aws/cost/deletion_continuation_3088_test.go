@@ -16,7 +16,8 @@ import (
 // by the same listing. A deletion dated before that listing, which measured
 // what the deletion left, closed the continuation all the same, so q booked
 // nothing for data the listing saw stored, which errs low. It is left now,
-// as the entry is (openedSince, listedFrom).
+// as the entry is (openedSince), by what the continuation records of the
+// entry it continues (round 7, continuation_listed_3088_test.go).
 
 // deletionOfAll is a deletion of all e is open for, in e's class, as a
 // prune whose listing found nothing left gives it.
@@ -42,9 +43,10 @@ func reattributeAt(t *testing.T, l AccrualLedger, id, to string, at time.Time) (
 
 // TestPlanDeletion_AContinuationOfAnEntryOpenedAtASnapshotIsMeasured: the
 // reviewer's probe, for each entry a reconcile opens at its snapshot and
-// dates before it, and through a second re-attribute (p to q to r). A
-// deletion dated the day before the snapshot leaves the continuation, which
-// keeps its storage, and its skip says what opened it.
+// dates before it, and through a second re-attribute (p to q to r), with
+// the entries it continues in the ledger and once settlement has dropped
+// them (round 7). A deletion dated the day before the snapshot leaves the
+// continuation, which keeps its storage, and its skip says what opened it.
 func TestPlanDeletion_AContinuationOfAnEntryOpenedAtASnapshotIsMeasured(t *testing.T) {
 	for name, open := range openedBeforeTheSnapshot(t) {
 		t.Run(name, func(t *testing.T) {
@@ -55,7 +57,10 @@ func TestPlanDeletion_AContinuationOfAnEntryOpenedAtASnapshotIsMeasured(t *testi
 				name string
 				l    AccrualLedger
 				x    AccrualEntry
-			}{{"q, p's continuation", once, q}, {"r, q's", twice, r}} {
+			}{
+				{"q, p's continuation", once, q}, {"r, q's", twice, r},
+				{"q, p settled away", without(once, o.id), q}, {"r, p and q settled away", without(twice, o.id, q.ID), r},
+			} {
 				from := c.x.accrueFrom()
 				month := c.x.Cost(from, from.AddDate(0, 1, 0)).Storage
 				require.Positive(t, month.ListCost, "or the case tests nothing")
@@ -94,19 +99,33 @@ func TestPlanDeletion_AContinuationOfAnUnlistedEntryIsClosed(t *testing.T) {
 	}
 }
 
-// TestPlanDeletion_AContinuationWhoseEntryIsGoneIsTakenForListed: where the
+// without is l without the entries ids, as once settlement dropped them.
+func without(l AccrualLedger, ids ...string) AccrualLedger {
+	l.Entries = slices.DeleteFunc(slices.Clone(l.Entries), func(e AccrualEntry) bool { return slices.Contains(ids, e.ID) })
+	return l
+}
+
+// TestPlanDeletion_AContinuationWhoseEntryIsGoneIsJudgedAsItWas: where the
 // entry a continuation continues isn't in the ledger, as when settlement
-// dropped it, the continuation is taken to be opened by a listing, which
-// errs high: a deletion dated before its record is left for a reconcile.
-func TestPlanDeletion_AContinuationWhoseEntryIsGoneIsTakenForListed(t *testing.T) {
+// dropped it, the continuation is judged by what it records of that entry
+// (round 7), as it is while the entry is there: one of an entry a listing
+// opened is left by a deletion dated before its record, and one of an
+// upload's own entry is closed by it. Round 6 took every continuation whose
+// entry was gone for one a listing opened, which erred high for the second.
+func TestPlanDeletion_AContinuationWhoseEntryIsGoneIsJudgedAsItWas(t *testing.T) {
+	o := openedBeforeTheSnapshot(t)["an adoption dated from its earliest LastModified"](t)
+	listed, ql := reattributeAt(t, o.out, o.id, "q", o.snap.Add(24*time.Hour))
 	x := locatedEntry("x", "p", config.StorageClassGlacierIR, 10*gib, 10*gib, 10)
 	x.Resumed = &AccrualResumed{At: recordedAt.Add(time.Hour), StoredBytes: x.PricedBytes(), Objects: x.Objects}
-	once, q := reattributeAt(t, AccrualLedger{Entries: []AccrualEntry{x}}, "x", "q", day(2027, 2, 1))
-	gone := once
-	gone.Entries = slices.DeleteFunc(slices.Clone(once.Entries), func(e AccrualEntry) bool { return e.ID == "x" })
-	_, rep, err := planDeletion(gone, deletionOfAll(q), recordedAt.Add(30*time.Minute))
+	own, qo := reattributeAt(t, AccrualLedger{Entries: []AccrualEntry{x}}, "x", "q", day(2027, 2, 1))
+
+	_, rep, err := planDeletion(without(listed, o.id), deletionOfAll(ql), o.snap.AddDate(0, 0, -1))
 	require.NoError(t, err)
-	if assert.Equal(t, []DeletionCode{DeletionMeasured}, leftCodes(rep)) {
-		assert.Contains(t, rep.Skipped[0].Reason, "settlement has dropped")
+	if assert.Equal(t, []DeletionCode{DeletionMeasured}, leftCodes(rep), "a continuation of an entry a listing opened") {
+		assert.Contains(t, rep.Skipped[0].Reason, "it continues an entry")
 	}
+	deleted, rep, err := planDeletion(without(own, "x"), deletionOfAll(qo), recordedAt.Add(30*time.Minute))
+	require.NoError(t, err)
+	assert.Empty(t, rep.Skipped, "a continuation of an upload's own entry")
+	assert.Len(t, entryByID(t, deleted, qo.ID).Closes, 1, "closed, as it is with its entry there")
 }
