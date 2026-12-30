@@ -337,7 +337,7 @@ func gateBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, proj
 	if mgr == nil {
 		return nil, nil
 	}
-	if err := mgr.Reload(); err != nil {
+	if err := reloadGate(ctx, mgr); err != nil {
 		return nil, fmt.Errorf("refusing: budgets can't be enforced because the budget store could not be re-read: %w "+
 			"(repair the store, or pass --ignore-budget to skip the budget check)", err)
 	}
