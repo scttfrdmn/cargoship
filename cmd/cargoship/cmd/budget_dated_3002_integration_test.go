@@ -195,6 +195,20 @@ func datedReservation3002(t *testing.T, s3Store bool, kind string) {
 			assert.Equal(t, 2, strings.Count(err.Error(), "budget reconcile"), "one record:\n%s", err.Error())
 		}
 	})
+	if kind == "completed" {
+		// Round 6: and a volume quota's, which gave leftReservationText's
+		// record too, --apply with no dry run.
+		t.Run("a volume quota's refusal", func(t *testing.T) {
+			runBudgetCmd(t, "set", "lab", "--cost", "1000", "--volume", "1")
+			defer runBudgetCmd(t, "set", "lab", "--cost", "1", "--volume", "0")
+			out, err := gatedUpload(t, e, budgetSource(t), "dated-3002-volume", "--project", "lab")
+			require.Error(t, err, out)
+			require.Contains(t, err.Error(), "volume quota exceeded")
+			named(t, err.Error()+out)
+			assert.Equal(t, 2, strings.Count(err.Error(), "budget reconcile"), "one record:\n%s", err.Error())
+			assert.NotContains(t, err.Error(), "`cargoship budget release upload-3002`", "its own id's release, the one it gives")
+		})
+	}
 	if held {
 		t.Run("its upload's id keeps it", func(t *testing.T) { // as the text says: its own id removes it
 			_, stderr, err := runSplit(t, "budget", "release", "upload-3002")

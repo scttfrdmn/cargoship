@@ -502,3 +502,42 @@ func TestReserveUploads_ARefusalGivesADatedPastCompletedOneOneRecord(t *testing.
 		})
 	}
 }
+
+// TestReserveUploads_AVolumeRefusalGivesEachDatedPastOneOneSetOfSteps is
+// the #3058 review's, round 6: a volume quota's refusal, as a cost
+// budget's did before round 5, gave a left or stopped reservation dated
+// past what a gate writes, of an upload that completed or of a run that
+// named no upload, leftReservationText's ways on as well as
+// DatedBeyondText's (for the completed one, --apply with no dry run, and
+// the release by the upload's id). It gives each one set: the completed
+// one's record, its dry run first, and the unnamed one's release.
+func TestReserveUploads_AVolumeRefusalGivesEachDatedPastOneOneSetOfSteps(t *testing.T) {
+	for _, kind := range []string{"left", "stopped"} {
+		t.Run(kind, func(t *testing.T) {
+			store := volumeQuota(t, 100, 10)
+			made := time.Now().UTC().Add(-time.Hour)
+			done := planted3002("u-done-3002", made, volumeLoad(50))
+			done.VolumeBytes, done.Completed, done.Location = 50*gib, made, "s3://b/p"
+			unnamed := planted3002("", made, volumeLoad(40))
+			unnamed.VolumeBytes = 40 * gib
+			for _, r := range []*budgetReservation{&done, &unnamed} {
+				r.Stored, r.Keep = made, far
+				if kind == "left" {
+					r.Left, r.Expires = made, far
+				}
+				put3002(t, store, *r)
+			}
+
+			_, err := gateVolume(t, store, &pinnedClock{at: time.Now().UTC()}, "p", 1)
+			overVolume(t, err)
+			text := err.Error()
+			assert.Equal(t, 2, strings.Count(text, "budget reconcile"), "one record, its dry run and its --apply:\n%s", text)
+			assertInOrder(t, text, "`"+reconcileCommand("p", "s3://b/p", " --adopt")+"` is a dry run of its record",
+				"then `"+reconcileCommand("p", "s3://b/p", " --adopt --apply")+"` records it")
+			assert.NotContains(t, text, "`"+ReleaseCommand(done.UploadID)+"`", "its own id's release, the one it gives")
+			assert.Equal(t, 1, strings.Count(text, ReleaseCommand(done.ID)), "the completed one's one release:\n%s", text)
+			assert.Equal(t, 1, strings.Count(text, ReleaseCommand(unnamed.ID)), "the unnamed one's one release:\n%s", text)
+			assert.Contains(t, text, "Its run named no upload")
+		})
+	}
+}

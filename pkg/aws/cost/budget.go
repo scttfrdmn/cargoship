@@ -214,7 +214,9 @@ func (e *VolumeQuotaExceededError) Error() string {
 }
 
 // inFlightText is what a refusal says of the uploads in flight it counted
-// (#2947), as a cost budget's does: how many, each left one's way on, and,
+// (#2947), as a cost budget's does: how many, each left one's way on (one
+// dated past what a gate writes that DatedBeyondText gives the ways on of,
+// only those: #3058 review, round 6), and,
 // when the volume recorded is under the quota but it and they alone are
 // over it, that every upload is refused until one of them ends. "" for
 // none.
@@ -229,6 +231,9 @@ func (e *VolumeQuotaExceededError) inFlightText() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n  reserved_volume is %d %s", e.ReservedUploads, uploads)
 	for _, r := range e.ReservedLeft {
+		if r.DatedBeyondGivesWaysOn() {
+			continue // #3058 review, round 6: its DatedBeyondText, below, gives its ways on
+		}
 		fmt.Fprintf(&b, "\n    %s", leftReservationText(r))
 	}
 	for _, r := range e.ReservedBeyond {
