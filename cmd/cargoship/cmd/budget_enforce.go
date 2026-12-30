@@ -441,6 +441,7 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 	// release once a second says nothing is stored.
 	r := cost.GateReservation{UploadID: id, ID: hold.ID(), Project: hold.Project(), Location: hold.Location(),
 		Refused: hold.VersionRefused(), StateRemoved: hold.StateRemoved(), NoResume: !hold.Resumable()}
+	rec, apart := hold.RecordedApart()
 	switch {
 	case id == "":
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this run stored data that no record counts, so its budget reservation stays, "+
@@ -458,6 +459,14 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 			"run of it may have stored after that record, which no record counts, so the reservation stays, and other gates "+
 			"count it, until %s. %s\n", termsafe.Line(id), until,
 			cost.RecountText(hold.Project(), hold.Location(), id, cost.ReleaseCommand(hold.ID())))
+	case apart:
+		// #3044 review, round 6: complete, and recorded, or found so, by a
+		// record that isn't one of the upload in this run's project at its
+		// location, or none it could read, so no record settled the
+		// reservation. It said to resume the upload.
+		why, ways := cost.RecordApartText(hold.Project(), hold.Location(), id, rec, cost.ReleaseCommand(hold.ID()))
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s is complete, so nothing is left to resume, but %s, so this run's "+
+			"budget reservation stays, and other gates count it, until %s. %s\n", termsafe.Line(id), why, until, ways)
 	case hold.Completed():
 		// #2880 review, round 3: a completed upload has nothing to resume.
 		// #3013: the dry run first, and what to check in it.

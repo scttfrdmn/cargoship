@@ -492,16 +492,59 @@ func ReconcileDryRunCommand(project, location string) string {
 // the same with --apply, which corrects the upload's entries to what S3
 // holds of it; and only then the release. With no location the reconcile
 // lists the entries' own locations, the record's among them.
+//
+// Round 6: and first, that no run of the upload is still storing it, and
+// how to tell. The reconcile counts only what S3 lists as it runs, so a
+// report of nothing says nothing of what such a run, or a multipart
+// upload's parts it hasn't completed, stores after: released then, that was
+// counted nowhere.
 func RecountText(project, location, uploadID, release string) string {
-	text := fmt.Sprintf("`%s` is a dry run of the reconcile that counts what S3 holds of it, which writes nothing: what it "+
-		"reports of upload %s, `resized` or `class_opened`, is what a run of it stored after its record, and none of those, "+
-		"that none did; check too that it reports nothing you don't expect, as --adopt opens an entry for every upload under "+
-		"the location that no open entry stands for; then `%s` counts it", reconcileCommand(project, location, " --adopt"),
-		termsafe.Line(uploadID), reconcileCommand(project, location, " --adopt --apply"))
+	id := termsafe.Line(uploadID)
+	text := fmt.Sprintf("First check that no run of upload %s is still storing it: `cargoship budget status` lists no "+
+		"reservation of it in flight, nor one whose run stopped renewing it without leaving it, as a run still storing it "+
+		"may hold. The reconcile counts only what S3 lists as it runs, so what it reports says nothing of what a run still "+
+		"storing the upload stores after it. Then `%s` is a dry run of the reconcile "+
+		"that counts what S3 holds of it, which writes nothing: what it reports of upload %s, `resized` or `class_opened`, "+
+		"is what a run of it stored after its record, and none of those, that none did; check too that it reports nothing "+
+		"you don't expect, as --adopt opens an entry for every upload under the location that no open entry stands for; "+
+		"then `%s` counts it", id, reconcileCommand(project, location, " --adopt"), id,
+		reconcileCommand(project, location, " --adopt --apply"))
 	if release != "" {
 		text += ", and then `" + release + "` removes the reservation"
 	}
 	return text
+}
+
+// RecordApartText is why a run's reservation of upload uploadID, complete,
+// in project's budget, stored under location ("" for none it records),
+// stays, rec, the record of the upload the run made or found, settling none
+// of it (BudgetHold.RecordedApart), and the ways on, with release, the
+// command that then removes the reservation (#3044 review, round 6). Never
+// a resume: the upload is complete. A record under another project, of the
+// upload where the run stored it, counts that data in its own project's
+// budget, so the way on is that project's reconcile, which counts what the
+// record doesn't (RecountText), and then the release. With none in
+// project's at location, the way on is the adopt that records it there
+// (AdoptText), after where to find the location, where the reservation
+// records none (whereFirst).
+func RecordApartText(project, location, uploadID string, rec UploadRecord, release string) (why, ways string) {
+	in := func(p string) string {
+		if p == "" {
+			return "no project"
+		}
+		return "project " + termsafe.Line(p)
+	}
+	if rec.Found() && rec.UploadID == uploadID && rec.Project != project &&
+		(location == "" || locationKey(location) == rec.Location) {
+		return fmt.Sprintf("a record counts it under %s, not under this run's %s, whose budget this run's reservation "+
+			"counts it in", in(rec.Project), in(project)), RecountText(rec.Project, rec.recorded(), uploadID, release)
+	}
+	why = "no record of it in this run's " + in(project)
+	if location != "" {
+		why += " at " + termsafe.Line(location)
+	}
+	why += " that this run could read counts it"
+	return why, upper(whereFirst(GateReservation{Location: location}, false)) + AdoptText(project, location, uploadID, release)
 }
 
 // reconcileCommand is `budget reconcile` of project with flags, after
@@ -838,6 +881,11 @@ const recordHostSlack = 24 * time.Hour
 type recordTime struct {
 	at    time.Time
 	store bool
+	// location is where the record's entry records the upload is stored,
+	// as it spells it (recordedLocation): a rooted location keeps the
+	// slash after its bucket (#2141), which its canonical key, which
+	// records are found by, drops (#3044 review, round 6).
+	location string
 }
 
 // recordTimeOf is when e's record was made: its StoreAt, by the store's
@@ -1004,6 +1052,7 @@ func (m *Manager) uploadRecords() uploadRecords {
 			records[k] = map[string]recordTime{}
 		}
 		if t := recordTimeOf(e); t.floor().After(records[k][loc].floor()) {
+			t.location = e.Location // #3044 review, round 6: as the entry spells it
 			records[k][loc] = t
 		}
 	}
@@ -1034,6 +1083,11 @@ var holdMoments atomic.Uint64
 
 // Found reports whether r is a record, not the zero UploadRecord.
 func (r UploadRecord) Found() bool { return !r.at.at.IsZero() }
+
+// recorded is where r's entry records the upload is stored, as it spells
+// it, a rooted location's slash after its bucket kept (#3044 review, round
+// 6): what a reconcile of it lists. Location where r doesn't say.
+func (r UploadRecord) recorded() string { return cmp.Or(r.at.location, r.Location) }
 
 // UploadRecord is the latest record of project's upload uploadID at
 // location, s3://bucket/prefix, in the ledger as m last read it (#3044
@@ -2079,6 +2133,13 @@ type BudgetHold struct {
 	// (Recorded, CountedByRecord): it holds what may have been stored after
 	// that record (Uncounted, #3044 review, round 4).
 	uncounted bool
+	// apart is set, with apartRec, once the record of h's upload, complete,
+	// that its run made or found didn't settle it, and isn't one of h's
+	// upload in its project at its location: one under another project, at
+	// another location, or none the run could read (RecordedApart, #3044
+	// review, round 6).
+	apart    bool
+	apartRec UploadRecord
 	// recordFrom is when h's run began its record of its upload, as
 	// holdMoments orders it (Recording, #3044 review, round 5); zero before
 	// it did.
@@ -2645,6 +2706,24 @@ func (h *BudgetHold) Uncounted() bool {
 	return h.uncounted
 }
 
+// RecordedApart reports whether the record that h's run made, or found, of
+// its upload, complete, settled none of h, as no record of the upload in
+// h's project at its location: one under another project, at another
+// location, or none the run could read (the zero UploadRecord), and that
+// record (#3044 review, round 6). Recorded, by a run whose record isn't
+// one, settles h only where h took in nothing that run's record must
+// count; CountedByRecord, never. Its end's way on is RecordApartText, not a
+// resume, as the upload is complete. False for a nil h, and for one a
+// record of its upload marked Uncounted.
+func (h *BudgetHold) RecordedApart() (UploadRecord, bool) {
+	if h == nil {
+		return UploadRecord{}, false
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.apartRec, h.apart && !h.uncounted
+}
+
 // takenIn is a reservation of its upload that a hold took in, holding
 // stored data, as a record, or a listing, of the upload is judged to count
 // it by (settlesOwnLocked, #3044 review, round 4).
@@ -2798,11 +2877,20 @@ func (h *BudgetHold) settle(kind settleKind, rec UploadRecord) bool {
 	if !h.ended && was != holdSettled {
 		if h.settlesOwnLocked(kind, rec) {
 			h.state, h.settleBy = holdSettled, h.settlesLocked(kind, rec)
-		} else if (kind == settleRecorded || kind == settleCounted) && h.recordOfLocked(rec) {
-			// #3044 review, round 4. Round 5: at the record's location, which
-			// its end's way on reconciles (RecountText).
-			h.uncounted = true
-			h.res.Location = cmp.Or(h.res.Location, rec.Location)
+		} else if kind == settleRecorded || kind == settleCounted {
+			if h.recordOfLocked(rec) {
+				// #3044 review, round 4. Round 5: at the record's location,
+				// which its end's way on reconciles (RecountText). Round 6:
+				// as the record's entry spells it, which, for a rooted one,
+				// is the root the reconcile lists, as its key isn't.
+				h.uncounted = true
+				h.res.Location = rec.recorded()
+			} else {
+				// #3044 review, round 6: the upload is complete, and this is
+				// no record of it in h's project at its location, so h's end
+				// says so (RecordApartText), not to resume it.
+				h.apart, h.apartRec = true, rec
+			}
 		}
 	}
 	settled := h.ended || h.state == holdSettled

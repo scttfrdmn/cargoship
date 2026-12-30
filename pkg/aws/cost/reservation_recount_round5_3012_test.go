@@ -37,7 +37,7 @@ func TestRecountText_CountsWhatWasStoredAfterTheRecordBeforeItsRelease(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := RecountText(tc.project, tc.location, "up-1", tc.release)
-			assert.True(t, strings.HasPrefix(text, tc.dryRun+" is a dry run of the reconcile"), text)
+			assert.Contains(t, text, ". Then "+tc.dryRun+" is a dry run of the reconcile", text) // round 6: after the check that no run is still storing it
 			assertInOrder(t, text, tc.dryRun, "which writes nothing", "upload up-1, `resized` or `class_opened`",
 				"nothing you don't expect", tc.apply)
 			assert.NotContains(t, text, "BUCKET", "it gives no placeholder of a location")
