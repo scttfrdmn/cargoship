@@ -1821,6 +1821,25 @@ budget store the agent loads
   ledger has every cycle under a cost budget refused. Weigh the cap against
   what it costs the write-only design: a writer that can write the store can
   rewrite every budget and record in it, other writers' included.
+- **Writers that share one store are capped together** (since v0.56.0; a
+  volume quota since v0.57.0). Each cycle's gate reserves what it projects,
+  in the store's `accrual/v1/reservations.json`, and every other writer's
+  gate counts that until the cycle's record does
+  ([Uploads in flight](/guides/cost/budgets#uploads-in-flight)). A failed
+  cycle's reservation stays, and each later cycle of its watch path extends
+  it to 7 days from then, so failed cycles add up until the budget refuses
+  every cycle. Clear them as
+  [What a failed cycle leaves](#what-a-failed-cycle-leaves) says.
+- **A cycle's cost record is bounded at 2 minutes** (since v0.56.0,
+  [#2956](https://github.com/scttfrdmn/cargoship/issues/2956)). One that
+  gives up logs `cost tracking failed`, its `err` holding `(the budget store
+  didn't answer within 2m0s, …)`, and the agent loads the store again before
+  it next gates or records. A load that fails refuses the cycle, or, under
+  `--ignore-budget`, logs `cost tracking skipped: …` and records no cycle's
+  cost until a later load succeeds. Each line names the `budget reconcile`
+  command that records what went unrecorded:
+  [Troubleshooting](/reference/troubleshooting#fleet-mode) says how to check
+  it first.
 - **What a refused cycle looks like.** The cycle uploads nothing, and the
   source's `last_error` is the refusal (`project budget exceeded: project
   "<writer-id>"'s … window, …`). `fleet status` shows the writer `HEALTHY NO`
@@ -1955,6 +1974,18 @@ cargoship delete s3://my-bucket/writers/lab-nas-1/uploads/<upload-id>
 while anything there was written in the last 15 minutes. On a versioned bucket, the delete
 leaves the objects' noncurrent versions, which stay billed until a lifecycle rule expires
 them. Expire noncurrent versions under `writers/` with a `NoncurrentVersionExpiration` rule.
+
+Under a budget in a store the writers share, each failed cycle also left its reservation,
+which every gate counts, and each later cycle of its watch path extends 7 days
+([Budgets for a fleet](#budgets-for-a-fleet)). A cycle you resume (`HELD`, above) is
+recorded, and its reservation replaced. For one you delete (`UNFINISHED`), check first that
+`fleet status --json` names it in that writer's `unfinished_uploads`, and go on only when
+its dry run says `Will delete interrupted upload:` or `Will delete upload with no
+manifest:`, with no line marked `⚠️` but that one. After the delete, once a second dry run
+of the same URL says `nothing else is stored under its uploads/<upload-id>/`, run
+`cargoship budget release <upload-id>` on the control machine, against the same store
+(`CARGOSHIP_BUDGET_STORE`). The failed cycle's error, in the agent's log, gives these ways
+on too ([Uploads in flight](/guides/cost/budgets#uploads-in-flight)).
 
 The agent checks the list at its first cycle and once a day after, 25 uploads a check, in
 turn. It lists each with its own credentials, in whatever bucket the upload is in, so an

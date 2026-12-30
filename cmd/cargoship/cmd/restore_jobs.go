@@ -62,17 +62,20 @@ func newRestoreJobsListCmd() *cobra.Command {
 			}
 			termsafe.Printf("%-18s  %-16s  %-10s  %s\n", "JOB ID", "STATUS", "AGE", "SOURCE")
 			termsafe.Println(strings.Repeat("─", 80))
+			// #3008: each name on its row. A job of `restore --all` records
+			// every path of its version.
+			w := termsafe.Stdout()
 			for _, j := range jobs {
 				age := humanize.RelTime(j.CreatedAt, time.Now(), "ago", "from now")
-				termsafe.Printf("%-18s  %-16s  %-10s  %s\n", j.ID, j.Status, age, j.S3URL)
+				termsafe.Printf("%-18s  %-16s  %-10s  %s\n", termsafe.LineFor(w, j.ID), j.Status, age, termsafe.LineFor(w, j.S3URL))
 				if j.Selection.DVCStage != "" {
-					termsafe.Printf("    stage: %s\n", j.Selection.DVCStage)
+					termsafe.Printf("    stage: %s\n", termsafe.LineFor(w, j.Selection.DVCStage))
 				}
 				if j.Selection.GitCommit != "" {
-					termsafe.Printf("    commit: %s\n", j.Selection.GitCommit)
+					termsafe.Printf("    commit: %s\n", termsafe.LineFor(w, j.Selection.GitCommit))
 				}
 				if len(j.Selection.FilePaths) > 0 {
-					termsafe.Printf("    files: %s\n", strings.Join(j.Selection.FilePaths, ", "))
+					termsafe.Printf("    files: %s\n", linesFor(w, j.Selection.FilePaths))
 				}
 				if j.EstimatedCostUSD > 0 {
 					termsafe.Printf("    est. cost: $%.4f USD\n", j.EstimatedCostUSD)

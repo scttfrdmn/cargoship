@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -256,9 +257,7 @@ Examples:
 				len(filesToDownload), humanize.Bytes(uint64(totalSize)))
 			// #983: --verbose was accepted and never read.
 			if verbose && !dryRun {
-				for _, file := range filesToDownload {
-					termsafe.Printf("   %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
-				}
+				printDownloadList(termsafe.Stdout(), "   ", filesToDownload)
 				termsafe.Println()
 			}
 
@@ -516,8 +515,10 @@ func splitByStorage(m *manifest.Manifest, files []manifest.FileEntry) (chunkFile
 }
 
 // printDownloadPlan prints what a download would fetch: each chunk with its
-// files, then the direct-upload objects.
+// files, then the direct-upload objects. Each key and path is on its row
+// (#3008).
 func printDownloadPlan(m *manifest.Manifest, bucket string, chunkFiles map[string][]manifest.FileEntry, direct []manifest.FileEntry) {
+	w := termsafe.Stdout()
 	if len(chunkFiles) > 0 {
 		termsafe.Println("🔍 Dry run - would download:")
 		printed := make(map[string]bool, len(chunkFiles))
@@ -529,16 +530,20 @@ func printDownloadPlan(m *manifest.Manifest, bucket string, chunkFiles map[strin
 			}
 			printed[chunk.S3Key] = true
 			termsafe.Printf("\n  Chunk %d (s3://%s/%s, %s compressed):\n",
-				chunk.ID, bucket, chunk.S3Key, humanize.Bytes(uint64(chunk.CompressedSize)))
-			for _, file := range files {
-				termsafe.Printf("    - %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
-			}
+				chunk.ID, bucket, termsafe.LineFor(w, chunk.S3Key), humanize.Bytes(uint64(chunk.CompressedSize)))
+			printDownloadList(w, "    - ", files)
 		}
 	}
 	if len(direct) > 0 {
 		termsafe.Println("🔍 Dry run - would download (direct-upload objects):")
-		for _, file := range direct {
-			termsafe.Printf("    - %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
-		}
+		printDownloadList(w, "    - ", direct)
+	}
+}
+
+// printDownloadList prints to w each file's path and size, on a row of its
+// own that starts with indent (#3008).
+func printDownloadList(w io.Writer, indent string, files []manifest.FileEntry) {
+	for _, file := range files {
+		_, _ = fmt.Fprintf(w, "%s%s (%s)\n", indent, termsafe.LineFor(w, file.Path), humanize.Bytes(uint64(file.Size)))
 	}
 }

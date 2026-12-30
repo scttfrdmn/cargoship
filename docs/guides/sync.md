@@ -83,7 +83,10 @@ It matches by path, not by machine or dataset name, which has consequences:
   HEAD descends from; when neither is (HEAD's was pruned), they refuse and list
   both upload IDs. Name one by its upload (`s3://BUCKET/PREFIX/uploads/UPLOAD_ID`
   for `restore` and `browse`, the upload ID for `dataset diff --from/--to`).
-  Before, the first one listed was used, with no warning.
+  Before, the first one listed was used, with no warning. Since v0.57.0, HEAD
+  descends from a version through a full version (`sync --force`) that records
+  it replaced that version, too
+  ([#3007](https://github.com/scttfrdmn/cargoship/issues/3007)).
 
 If a matching manifest exists but can't be read, sync fails rather than starting
 over; see [Forcing a full re-sync](#forcing-a-full-re-sync).
@@ -1500,6 +1503,16 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   A [`ghostship`](/enterprise/ghost-ship#encryption) cycle refuses the same since v0.52.0
   ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)); its watch path's
   `drop_encryption: true` starts a new dataset instead.
+- Since v0.56.0 a sync is refused, exit `2`, when its `--kms-key-id` (or
+  `storage.kms_key_id`) is the AWS managed key `alias/aws/s3`, or its alias
+  ARN, and the previous version's data is under another key: every principal
+  in the account may use `aws/s3` through S3, so `s3:GetObject` alone would
+  read the new version
+  ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936)). Nothing is
+  written. Pass the customer managed key the data is under, or `--force` to
+  start a full version under `aws/s3` on purpose. A fleet cycle refuses the
+  same. See
+  [Resume, sync and fleet agents](/guides/features/encryption#resume-sync-and-fleet-agents).
 - Since v0.52.0 a sync checks the versions it builds on as `restore` checks them
   ([#1629](https://github.com/scttfrdmn/cargoship/issues/1629), see
   [A plaintext manifest beside KMS-encrypted data](/guides/verifying#a-plaintext-manifest-beside-kms-encrypted-data)).

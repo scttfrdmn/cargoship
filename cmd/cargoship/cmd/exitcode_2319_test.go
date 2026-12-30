@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -47,8 +49,8 @@ func TestExitCode_APathIsNotAUsageError(t *testing.T) {
 
 // TestCobraUsageErrors_AreMarkedWhereRaised: an argument count, a missing
 // required flag and a flag group are usage errors (ErrUsage) as cobra
-// returns them through the root, not by their text (#2319), and their
-// messages are cobra's own.
+// returns them through the root (a flag group, through the root's marking),
+// not by their text (#2319), and their messages are cobra's own.
 func TestCobraUsageErrors_AreMarkedWhereRaised(t *testing.T) {
 	unparseableConfigHome(t, "")
 	for _, tc := range []struct {
@@ -58,7 +60,6 @@ func TestCobraUsageErrors_AreMarkedWhereRaised(t *testing.T) {
 		{"wrong arg count", "accepts 1 arg(s), received 0", []string{"estimate"}},
 		{"too few args", "requires at least 1 arg(s)", []string{"create", "upload"}},
 		{"missing required flag", `required flag(s) "name"`, []string{"create", "keys"}},
-		{"flag group", "if any flags in the group [", []string{"balance", "s3://b/p/uploads/u1", "--execute", "--dry-run"}},
 		{"unknown command", `unknown command "not-a-command" for "cargoship"`, []string{"not-a-command"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,6 +72,23 @@ func TestCobraUsageErrors_AreMarkedWhereRaised(t *testing.T) {
 			assert.True(t, strings.HasPrefix(err.Error(), tc.prefix), "cobra's message, unchanged: %q", err)
 		})
 	}
+	// #3026: no command holds a cobra flag group now (markExclusive), so a
+	// group's error is marked on a command built here, as the root marks its
+	// own.
+	t.Run("flag group", func(t *testing.T) {
+		c := &cobra.Command{Use: "x", RunE: func(*cobra.Command, []string) error { return nil }}
+		c.Flags().String("a", "", "")
+		c.Flags().String("b", "", "")
+		c.MarkFlagsMutuallyExclusive("a", "b")
+		markCobraUsageErrors(c)
+		c.SetArgs([]string{"--a", "1", "--b", "2"})
+		c.SetOut(io.Discard)
+		c.SetErr(io.Discard)
+		err := c.Execute()
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrUsage, "%v", err)
+		assert.True(t, strings.HasPrefix(err.Error(), "if any flags in the group ["), "cobra's message, unchanged: %q", err)
+	})
 }
 
 // TestResume_ABadUploadIDIsAUsageError pins #2319 item 2: `resume

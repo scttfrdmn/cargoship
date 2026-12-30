@@ -11,6 +11,7 @@ import (
 	"os"
 	"runtime/debug"
 	"runtime/pprof"
+	"strings"
 	"sync"
 	"time"
 
@@ -119,6 +120,9 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 			makeGradientText(lipgloss.NewStyle(), "cargoship"),
 		)),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseProfileAliasWord(cmd, os.Args[1:]); err != nil { // #3023
+				return err
+			}
 			if err := refuseUnreadableConfig(cmd); err != nil {
 				return err
 			}
@@ -411,6 +415,52 @@ func refuseUnreadableConfig(cmd *cobra.Command) error {
 		return fmt.Errorf("%w: refusing to run: %w. Every setting in it would be ignored, security.require_encryption "+
 			"and the budget store included; fix it ('cargoship config --validate' shows the problem, 'config --edit' opens it) "+
 			"or move it aside", ErrUsage, err)
+	}
+	return nil
+}
+
+// refuseProfileAliasWord refuses, as a usage error, a word after the root's
+// deprecated --profile on cmd, a command with no AWS --profile of its own
+// (#3023). There --profile is --cpu-profile (#2722), a switch, so the word
+// became one of cmd's arguments: `download s3://B/P --profile prod`
+// downloaded into ./prod with the default credentials, and `create upload
+// SRC ... --profile prod` uploaded ./prod as a second source. The word after
+// it may still be the command it is given before (`--profile upload SRC
+// DST`), a flag, or nothing.
+//
+// line is the command line cobra parsed: os.Args[1:], as nothing in the CLI
+// calls SetArgs (TestProfileAlias_LineIsMains_3023). The parse itself can't
+// tell `--profile info X` from `info --profile X`: the command's name is
+// taken out of what its flags are parsed from.
+func refuseProfileAliasWord(cmd *cobra.Command, line []string) error {
+	f := cmd.Flags().Lookup("profile")
+	if f == nil || !f.Changed || f.Value.Type() != "bool" { // not given, or the command's AWS --profile
+		return nil
+	}
+	var path []*cobra.Command // the commands the line names, the root's first child first
+	for c := cmd; c.HasParent(); c = c.Parent() {
+		path = append([]*cobra.Command{c}, path...)
+	}
+	names := func(c *cobra.Command, w string) bool { return w == c.Name() || c.HasAlias(w) }
+	next := 0 // the first command of path the line hasn't named yet
+	for i, w := range line {
+		switch {
+		case w == "--":
+			return nil
+		case next < len(path) && names(path[next], w):
+			next++
+			continue
+		case w != "--profile" || i+1 == len(line):
+			continue
+		}
+		word := line[i+1]
+		if strings.HasPrefix(word, "-") || (next < len(path) && names(path[next], word)) {
+			continue
+		}
+		return fmt.Errorf("%w: %q after --profile: %s has no AWS --profile, so --profile is the deprecated --cpu-profile, "+
+			"a switch, and %q would be one of its arguments. If %q is an AWS profile, run the command with "+
+			"AWS_PROFILE=%s (or set aws.profile in the config file); for CPU profiling, use --cpu-profile",
+			ErrUsage, word, cmd.CommandPath(), word, word, word)
 	}
 	return nil
 }
