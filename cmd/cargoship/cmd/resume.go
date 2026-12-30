@@ -702,10 +702,15 @@ func (m stateMarks) settle(warn io.Writer, removed []string) error {
 		return nil
 	}
 	if err := m.mgr.UnmarkResumeStatesRemoved(still...); err != nil {
+		// Round 5: a mark the clear couldn't find is no store's failure, so
+		// running this again doesn't clear it.
+		again := "; run this again once the budget store can be reached"
+		if errors.Is(err, cost.ErrMarkNotCleared) {
+			again = ""
+		}
 		return fmt.Errorf("the resume state of upload %s is still here, but the mark on its budget reservation that says "+
 			"no resume can finish it couldn't be cleared: it says to delete what the upload stored and release it, though "+
-			"`cargoship resume` can finish it; run this again once the budget store can be reached: %w",
-			strings.Join(ids, ", "), err)
+			"`cargoship resume` can finish it%s: %w", strings.Join(ids, ", "), again, err)
 	}
 	return nil
 }

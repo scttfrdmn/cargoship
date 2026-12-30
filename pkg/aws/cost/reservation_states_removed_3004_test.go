@@ -310,3 +310,95 @@ func TestUnmarkResumeStatesRemoved_LeavesATwinsOwnMark(t *testing.T) {
 		}
 	}
 }
+
+// rewrite has store's reservations with own id, of upload uploadID, made
+// at made, written again with mod applied, as another writer would, field
+// by field, keeping the fields it doesn't know.
+func rewrite(t *testing.T, store localStore, id, uploadID string, made time.Time, mod func(fields map[string]any)) {
+	t.Helper()
+	rs := store.reservationStore()
+	r, err := rs.loadReservations(context.Background())
+	require.NoError(t, err)
+	n := 0
+	for i, res := range r.doc.Reservations {
+		if res.ID != id || res.UploadID != uploadID || !res.Made.Equal(made) {
+			continue
+		}
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(res.raw, &fields))
+		mod(fields)
+		raw, err := json.Marshal(fields)
+		require.NoError(t, err)
+		var again budgetReservation
+		require.NoError(t, json.Unmarshal(raw, &again))
+		again.raw = raw
+		r.doc.Reservations[i] = again
+		n++
+	}
+	require.Equal(t, 1, n)
+	require.NoError(t, rs.saveReservations(context.Background(), r.doc, r.token))
+}
+
+// TestUnmarkResumeStatesRemoved_ClearsAMarkOnAReservationWrittenSince is
+// the #3046 review, round 5: the clear took the mark off only a reservation
+// the same as it was read before the mark, byte for byte. One written again
+// since, as a renewal writes its expiry, matched none, the mark stayed, and
+// nothing said so. A mark is found by what tells twins apart and a write
+// doesn't change: the reservation's own id, its upload's, its host, and
+// when it was made. A twin its own run's cleanup marked keeps its mark.
+func TestUnmarkResumeStatesRemoved_ClearsAMarkOnAReservationWrittenSince(t *testing.T) {
+	store, _ := localTestStore(t)
+	m := testManager(t, store, &bytes.Buffer{})
+	host, _ := os.Hostname()
+	at := time.Now().UTC().Add(-time.Hour)
+	id := leftBy(t, store, "up-1", host, at, nil)
+	leftBy(t, store, "up-1", host, at.Add(-10*time.Minute), func(r *budgetReservation) {
+		r.ID, r.StateRemoved, r.Location = id, true, "s3://b/up-1" // its run's cleanup marked it
+	})
+
+	got, err := m.MarkResumeStatesRemoved(host, RemovedResumeState{UploadID: "up-1", Location: "s3://b/up-1"})
+	require.NoError(t, err)
+	require.Len(t, got.Marked, 1)
+	rewrite(t, store, id, "up-1", at, func(f map[string]any) {
+		f["expires"] = at.Add(LeftReservationTTL + time.Hour).Format(time.RFC3339Nano)
+		f["note_a_later_release_wrote"] = "kept"
+	})
+	require.NoError(t, m.UnmarkResumeStatesRemoved(got.Marked...))
+
+	for _, r := range storedReservations(t, store) {
+		if r.ID != id {
+			continue
+		}
+		if r.Made.Equal(at) {
+			assert.False(t, r.StateRemoved, "this clean's mark is cleared, though its reservation was written since")
+			assert.Empty(t, r.Location, "with the location it recorded")
+			assert.Contains(t, string(r.raw), "note_a_later_release_wrote", "written back as read")
+		} else {
+			assert.True(t, r.StateRemoved, "the twin its own run's cleanup marked is left marked")
+			assert.Equal(t, "s3://b/up-1", r.Location)
+		}
+	}
+}
+
+// TestUnmarkResumeStatesRemoved_SaysWhenAMarkCantBeFound is the review's
+// round 5's last: a mark whose reservation can't be told apart any more,
+// while one with its ids is still marked, isn't cleared, and the error
+// names it, so a false mark is never silent.
+func TestUnmarkResumeStatesRemoved_SaysWhenAMarkCantBeFound(t *testing.T) {
+	store, _ := localTestStore(t)
+	m := testManager(t, store, &bytes.Buffer{})
+	host, _ := os.Hostname()
+	at := time.Now().UTC().Add(-time.Hour)
+	id := leftBy(t, store, "up-1", host, at, nil)
+
+	got, err := m.MarkResumeStatesRemoved(host, RemovedResumeState{UploadID: "up-1"})
+	require.NoError(t, err)
+	require.Len(t, got.Marked, 1)
+	rewrite(t, store, id, "up-1", at, func(f map[string]any) {
+		f["made"] = at.Add(-time.Minute).Format(time.RFC3339Nano) // another reservation with its ids, in its place
+	})
+	err = m.UnmarkResumeStatesRemoved(got.Marked...)
+	require.ErrorIs(t, err, ErrMarkNotCleared)
+	assert.ErrorContains(t, err, id, "it names the reservation")
+	assert.True(t, storedReservations(t, store)[0].StateRemoved)
+}

@@ -1702,9 +1702,12 @@ and then couldn't remove has its mark cleared again, so its reservation says
 to resume it; if the clear fails too, the clean says so. A state counts as
 removed only once its removal succeeded, so a state directory the clean
 can't search keeps its marks cleared. The clear takes off only the marks
-this clean made. Another reservation with the same ID, marked earlier by its
-own run's cleanup, keeps its mark. The states it marks are exactly the ones
-it removes, chosen once.
+this clean made. It finds each reservation by its ID, its upload's, its
+host and when it was made, which a renewal doesn't change. Another
+reservation with the same ID, marked earlier by its own run's cleanup, keeps
+its mark. If the reservation it marked can't be found, but one with its ID is
+still marked, the clean fails and names that reservation. The states it marks
+are exactly the ones it removes, chosen once.
 
 Since v0.52.0 both also remove an `--incremental` upload's parent snapshot
 (`<upload-id>.parent`) whose state is gone, as when the upload was killed before
