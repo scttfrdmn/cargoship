@@ -434,7 +434,7 @@ Exit Codes:
 	cmd.Flags().BoolVar(&deep, "deep", false, "Deep verification: re-download stored objects and recompute checksums against the manifest (data-level integrity)")
 	// #2213: --deep downloaded everything while --quick weakened its
 	// structural check, and both were accepted.
-	cmd.MarkFlagsMutuallyExclusive("quick", "deep")
+	markExclusive(cmd, "quick", "deep") // #3026: --quick=false is no use of it
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
 	addTrustManifestKeyFlag(cmd, &trustKeys)

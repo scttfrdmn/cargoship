@@ -29,12 +29,32 @@ func TestExistingFileFlags(t *testing.T) {
 		}
 	}
 
-	var f existingFileFlags
-	c := &cobra.Command{Use: "x", RunE: func(*cobra.Command, []string) error { return nil }}
-	f.add(c)
-	c.SetArgs([]string{"--overwrite", "--skip-existing"})
-	c.SilenceErrors, c.SilenceUsage = true, true
-	if err := c.Execute(); err == nil {
-		t.Error("--overwrite and --skip-existing must be mutually exclusive")
+	// markExclusive's pair is refused where the root marks its commands
+	// (markCobraUsageErrors), so this command is marked as they are. Set to
+	// false, either asks for nothing (#3026).
+	for _, tc := range []struct {
+		args    []string
+		refused bool
+		want    manifest.ExistingFilePolicy
+	}{
+		{[]string{"--overwrite", "--skip-existing"}, true, 0},
+		{[]string{"--overwrite=false", "--skip-existing"}, false, manifest.ExistingSkip},
+		{[]string{"--overwrite", "--skip-existing=false"}, false, manifest.ExistingOverwrite},
+	} {
+		var f existingFileFlags
+		c := &cobra.Command{Use: "x", RunE: func(*cobra.Command, []string) error { return nil }}
+		f.add(c)
+		markCobraUsageErrors(c)
+		c.SetArgs(tc.args)
+		c.SilenceErrors, c.SilenceUsage = true, true
+		err := c.Execute()
+		switch {
+		case tc.refused && err == nil:
+			t.Errorf("%v: --overwrite and --skip-existing must be mutually exclusive", tc.args)
+		case !tc.refused && err != nil:
+			t.Errorf("%v: %v", tc.args, err)
+		case !tc.refused && f.policy() != tc.want:
+			t.Errorf("%v: policy = %v, want %v", tc.args, f.policy(), tc.want)
+		}
 	}
 }

@@ -24,19 +24,19 @@ func TestExitCode_1463UsageErrors(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(src, "f.txt"), []byte("x"), 0o600))
 	out := t.TempDir()
 	upload := "s3://b/p/uploads/u1"
-	const exclusive = "if any flags in the group [overwrite skip-existing] are set none of the others can be"
+	const exclusive = "--overwrite and --skip-existing can't be used together" // #3026: markExclusive's
 
 	tests := []struct {
 		name string
 		args []string
 		want string
 	}{
-		// Cobra's flag-group errors.
+		// Mutually exclusive flags (markExclusive, #3026).
 		{"restore --overwrite with --skip-existing", []string{"restore", upload, out, "--all", "--overwrite", "--skip-existing"}, exclusive},
 		{"download --overwrite with --skip-existing", []string{"download", upload, out, "--overwrite", "--skip-existing"}, exclusive},
 		{"browse --overwrite with --skip-existing", []string{"browse", upload, out, "--overwrite", "--skip-existing"}, exclusive},
 		{"restore jobs download --overwrite with --skip-existing", []string{"restore", "jobs", "download", "j1", "--overwrite", "--skip-existing"}, exclusive},
-		{"balance --execute with --dry-run", []string{"balance", upload, "--execute", "--dry-run"}, "[execute dry-run] are set none of the others can be"},
+		{"balance --execute with --dry-run", []string{"balance", upload, "--execute", "--dry-run"}, "--execute and --dry-run can't be used together"},
 
 		{"create upload without --bucket", []string{"create", "upload", src}, "--bucket is required"},
 		{"create upload --progress-format bogus", []string{"create", "upload", src, "--bucket", "b", "--progress-format", "bogus"}, `invalid --progress-format "bogus"`},
