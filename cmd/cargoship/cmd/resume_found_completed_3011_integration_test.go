@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
-	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -52,15 +51,11 @@ func TestResume_AFoundCompletedUploadIsBookedAsItsReservationCounted(t *testing.
 			if state.Settings != nil {
 				project = state.Settings.ProjectID
 			}
-			// Its gate recorded where the upload is stored, as a run's
-			// does: the resume replaces only a reservation at its own
-			// location (#3018).
-			location := cost.UploadLocation(state.Bucket, state.Prefix)
 			interrupted, err := enforceBudgetCaps(ctx, io.Discard, m, project, cargoconfig.StorageClass(state.StorageClass), state.Region,
-				budgetLoad{sizeGB: float64(state.TotalBytes) / (1 << 30), objects: state.TotalFiles, uploadID: id, location: location})
+				budgetLoad{sizeGB: float64(state.TotalBytes) / (1 << 30), objects: state.TotalFiles, uploadID: id})
 			require.NoError(t, err)
 			require.NotNil(t, interrupted)
-			ranBudgetHold(io.Discard, interrupted, storedRun, location)
+			ranBudgetHold(io.Discard, interrupted, storedRun, "")
 			endBudgetHold(io.Discard, interrupted)
 			require.Equal(t, []string{id}, heldUploads(t, storeOf(t)), "the interrupted run left its reservation, or the case tests nothing")
 

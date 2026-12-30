@@ -592,22 +592,6 @@ func uploadURL(location, uploadID string) string {
 	return shellarg.Quote(strings.TrimRight(location, "/") + "/uploads/" + uploadID)
 }
 
-// resumeSettles is what a resume of r's upload does with r, as its ways on
-// say (#3018 review, round 5): it records the upload, and replaces r when r
-// records its location, as every gate the CLI makes does. The resume's own
-// reservation records where the upload is stored, so one that records none,
-// as each v0.56.0 left, stays apart from it (apart): both are counted until
-// r is released, so once the resume completes, and its own reservation is
-// gone, r's release is the way on.
-func resumeSettles(r GateReservation) string {
-	if r.Location != "" {
-		return "records it and replaces the reservation"
-	}
-	return fmt.Sprintf("records it, but doesn't replace the reservation, which records no location, so both are counted "+
-		"until this one is released: once that resume has completed, and `cargoship budget status` shows this as the "+
-		"upload's only reservation, `%s` removes it", r.ReleaseCommand())
-}
-
 // DeleteWaysText is how to delete what r's upload stored that no record
 // counts, and then remove r (#2988): delete's dry run first, the delete,
 // and the release only once a second dry run of the URL a first listed
@@ -805,11 +789,10 @@ func CycleWaysText(r GateReservation, shared bool) string {
 	}
 	return fmt.Sprintf("While the writer holds the cycle's resume state (`cargoship fleet status` counts those under HELD, "+
 		"and `cargoship resume list` on the writer names them), `cargoship resume %s` there, with the agent stopped, finishes "+
-		"the cycle, %s. Once the agent retires the state, as it does when a later cycle "+
+		"the cycle, records it and replaces the reservation. Once the agent retires the state, as it does when a later cycle "+
 		"of the watch path completes or more than a few have failed in a row, `cargoship fleet status --json` names the "+
 		"upload among the writer's `unfinished_uploads`: check that it is there. %sThen, with credentials that can delete, "+
-		"which the writer's can't, %s", termsafe.Line(shellarg.Quote(r.UploadID)), resumeSettles(r), upper(whereFirst(r, shared)),
-		deleteSteps(r))
+		"which the writer's can't, %s", termsafe.Line(shellarg.Quote(r.UploadID)), upper(whereFirst(r, shared)), deleteSteps(r))
 }
 
 // storedFrom is when what r holds for began to be stored, as far as the
@@ -1631,7 +1614,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			for i, mine := range mines {
 				switch mine.replaces(r) {
 				case replacedSame:
-					same[i] = same[i].inheriting(r)
+					same[i] = same[i].inheriting(r.asTakenBy(mine))
 					replaced = true
 				case replacedHeld:
 					// #2880 review, round 3: not one this process knows
@@ -1778,8 +1761,8 @@ const (
 // holds, the resume's next renewal replaces it (renew). One of mine's
 // series that a run left isn't replaced (#2880 review, round 3): it holds
 // for a failed cycle's own upload, which stays in S3 (keepsCounted).
-// Nor is one of its upload's whose location isn't mine's, either recording
-// none where the other records one (apart, #3018 review, rounds 2, 4 and 5).
+// Nor is one of its upload's that records another location than mine's,
+// or one where mine records none (apart, #3018 review, rounds 2, 4 and 6).
 func (mine budgetReservation) replaces(r budgetReservation) replacement {
 	switch {
 	case mine.UploadID != "" && r.UploadID == mine.UploadID && !mine.apart(r) &&
@@ -1821,13 +1804,16 @@ func (mine budgetReservation) keepsCounted(r budgetReservation) bool {
 // its own location, until its own record, resume or release settles it,
 // erring high.
 //
-// Round 5: and the other way about: other records none, and r records one.
-// A gate at p replaced a left reservation that records none, took on its
-// Unconfirmed, and said S3 confirmed none of the chunks at p of data that
-// is wherever other's run stored it. Two reservations of an upload are
-// apart unless both record the same location, or neither records one.
+// Round 6: not the other way about. other records none, as every one
+// v0.56.0 left does, and r records one: r replaces and takes other in, as
+// v0.56.0's gate did, and so as a resume's must, which counts what its
+// upload's earlier runs stored as its own (#2199): kept apart, as round 5
+// had it, that data was counted twice, and near its cap the resume was
+// refused, its ways on saying to resume it. What r takes on of other
+// depends on nothing of where other's data is (inheriting): it counts as
+// stored, S3 confirmed, erring high, until r's own record settles it.
 func (r budgetReservation) apart(other budgetReservation) bool {
-	return other.Location != r.Location
+	return other.Location != "" && other.Location != r.Location
 }
 
 // inheriting is r with what of other, a reservation of its upload that it
@@ -1850,14 +1836,21 @@ func (r budgetReservation) apart(other budgetReservation) bool {
 // this can differ from. Round 4: nor, when it records none, one that
 // records one, so it never takes one on from another. Round 5: nor, when it
 // records one, one that records none, so it never takes on the Unconfirmed
-// of data stored who knows where.
+// of data stored who knows where. Round 6: it does take one that records
+// none in (apart), and, where r records one, what that one holds counts as
+// stored, S3 confirmed, whatever its Unconfirmed: a dry run at r's location
+// can't tell what is stored where its run stored it, so none may release
+// it, nor say S3 confirmed none of it. A gate gathers what it replaces
+// before it takes it on, so it judges each so as it gathers it
+// (asTakenBy).
 func (r budgetReservation) inheriting(other budgetReservation) budgetReservation {
+	unconfirmed := other.Unconfirmed && (other.Location != "" || r.Location == "")
 	switch mine, theirs := !r.Stored.IsZero(), !other.storedFrom().IsZero(); {
 	case !theirs:
 	case !mine:
-		r.Unconfirmed = other.Unconfirmed
+		r.Unconfirmed = unconfirmed
 	default:
-		r.Unconfirmed = r.Unconfirmed && other.Unconfirmed
+		r.Unconfirmed = r.Unconfirmed && unconfirmed
 	}
 	r.Stored = earliest(r.Stored, other.storedFrom())
 	r.Keep = latest(r.Keep, other.keptUntil())
@@ -1869,6 +1862,18 @@ func (r budgetReservation) inheriting(other budgetReservation) budgetReservation
 	}
 	r.NoResume = r.NoResume || other.NoResume
 	r.Refused = r.Refused || other.Refused
+	return r
+}
+
+// asTakenBy is r as mine, which replaces it, takes it in (#3018 review,
+// round 6): where mine records a location and r records none, as every
+// reservation v0.56.0 left, what r holds counts as stored, S3 confirmed,
+// erring high (inheriting), as it is wherever r's run stored it, which no
+// dry run at mine's location tells.
+func (r budgetReservation) asTakenBy(mine budgetReservation) budgetReservation {
+	if mine.Location != "" && r.Location == "" {
+		r.Unconfirmed = false
+	}
 	return r
 }
 

@@ -364,11 +364,7 @@ quota's does too, so other uploads count it until its record does. A run that
 stopped after it stored data, with no record of it (it was interrupted, it
 failed, or its record did), leaves its reservation for 7 days, and a refusal
 that counts it names it, with the way on. Resuming the upload records it and
-replaces the reservation, when that records where the upload is stored, as
-every one since v0.57.0 does. One that records nowhere, as each v0.56.0 left,
-stays counted beside the resume's: once the resume has completed, and budget
-status shows it as the upload's only reservation, release it. A completed
-upload whose record failed is recorded
+replaces the reservation. A completed upload whose record failed is recorded
 by budget reconcile --adopt: first its dry run, which writes nothing, to check
 that it adopts that upload and nothing you don't expect, and then with
 --apply. A failed ghostship cycle's data stays in S3, and

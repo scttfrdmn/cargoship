@@ -151,19 +151,17 @@ func TestWriters_ARunThatLeavesNothingInS3ReleasesItsReservation(t *testing.T) {
 	})
 }
 
-// #3018 review, round 5: the left reservation records where the upload is
-// stored, as a run's since v0.57.0 does, and the resume's gate, which
-// records the same, replaces it. One that records no location, as a
-// v0.56.0 run's, it keeps, and counts: it can't tell that data is there.
+// #3018 review, round 6: the left reservation records where the upload is
+// stored, as a run's since v0.57.0 does, or none, as a v0.56.0 run's, and
+// the resume's gate, which records its location, replaces either.
 func TestCreateUploadResume_WithNoLocalStateReplacesItsOwnLeftReservation(t *testing.T) {
 	e := newUploadEmulator(t)
 	for _, tc := range []struct {
-		name     string
-		located  bool
-		replaced bool
+		name    string
+		located bool
 	}{
-		{"at its location", true, true},
-		{"with no location, as v0.56.0's", false, false},
+		{"at its location", true},
+		{"with no location, as v0.56.0's", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			useBudgetStore(t)
@@ -183,13 +181,8 @@ func TestCreateUploadResume_WithNoLocalStateReplacesItsOwnLeftReservation(t *tes
 			out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--project", "resv")
 			var be *cost.BudgetExceededError
 			require.ErrorAs(t, err, &be, out)
-			if tc.replaced {
-				assert.NotContains(t, err.Error(), "upload "+id+" was left at", "the resume's gate replaces its own upload's reservation")
-				assert.NotContains(t, err.Error(), "upload in flight", "and counts no other")
-			} else {
-				assert.Contains(t, err.Error(), "upload "+id+" was left at", "kept, and counted")
-				assert.Contains(t, err.Error(), "1 upload in flight", "and no other")
-			}
+			assert.NotContains(t, err.Error(), "upload "+id+" was left at", "the resume's gate replaces its own upload's reservation")
+			assert.NotContains(t, err.Error(), "upload in flight", "and counts no other")
 		})
 	}
 }

@@ -558,8 +558,8 @@ func leftReservationText(r GateReservation) string {
 			termsafe.Line(shellarg.Quote(r.UploadID)), DeleteWaysText(r, true))
 	}
 	return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: "+
-		"resuming it (`cargoship resume %s` there) %s. %s", termsafe.Line(r.UploadID), left, who, until,
-		termsafe.Line(shellarg.Quote(r.UploadID)), resumeSettles(r), DeleteWaysText(r, true)) // #3018 review, round 5
+		"resuming it (`cargoship resume %s` there) records it and replaces the reservation. %s",
+		termsafe.Line(r.UploadID), left, who, until, termsafe.Line(shellarg.Quote(r.UploadID)), DeleteWaysText(r, true))
 }
 
 // StoppedReservationText is what a refusal, and `budget status`, say of r,
@@ -606,6 +606,6 @@ func StoppedReservationText(r GateReservation) string {
 	if r.Host != "" {
 		there = " there"
 	}
-	return text + fmt.Sprintf("once that run is gone, resuming the upload (`cargoship resume %s`%s) %s. %s",
-		termsafe.Line(shellarg.Quote(r.UploadID)), there, resumeSettles(r), DeleteWaysText(r, true)) // #3018 review, round 5
+	return text + fmt.Sprintf("once that run is gone, resuming the upload (`cargoship resume %s`%s) records it and replaces "+
+		"the reservation. %s", termsafe.Line(shellarg.Quote(r.UploadID)), there, DeleteWaysText(r, true))
 }

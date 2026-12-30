@@ -109,10 +109,7 @@ func TestLeftReservationText_AFailedCyclesWaysOn(t *testing.T) {
 			text := leftReservationText(r)
 			assert.Contains(t, text, "While the writer holds the cycle's resume state (`cargoship fleet status` counts those under "+
 				"HELD, and `cargoship resume list` on the writer names them), `cargoship resume up-1` there, with the agent "+
-				"stopped, finishes the cycle, records it, but doesn't replace the reservation, which records no location, so "+
-				"both are counted until this one is released: once that resume has completed, and `cargoship budget status` "+
-				"shows this as the upload's only reservation, `cargoship budget release up-1` removes it. Once the agent "+ // #3018 review, round 5
-				"retires the state, as it "+
+				"stopped, finishes the cycle, records it and replaces the reservation. Once the agent retires the state, as it "+
 				"does when a later cycle of the watch path completes or more than a few have failed in a row, `cargoship fleet "+
 				"status --json` names the upload among the writer's `unfinished_uploads`: check that it is there. Its reservation "+
 				"records no location, so first find where the upload is stored: the destination its run was given, as that "+
