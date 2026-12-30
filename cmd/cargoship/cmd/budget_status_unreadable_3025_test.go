@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -69,8 +70,10 @@ func TestBudgetStatus_UnreadableReservationsAreNotOK(t *testing.T) {
 			var unenforceable *cost.BudgetUnenforceableError
 			require.True(t, errors.As(err, &unenforceable), "the gate refuses: %v", err)
 
-			requireStatusUnjudged(t, store, where, "a")
-			requireStatusUnjudged(t, store, where, "--global")
+			// Named as the error quotes it: on Windows, with its
+			// backslashes escaped.
+			requireStatusUnjudged(t, store, strconv.Quote(where), "a")
+			requireStatusUnjudged(t, store, strconv.Quote(where), "--global")
 		})
 	}
 }
