@@ -28,9 +28,12 @@ A few commands (`analyze`, `balance`, `access-check`, `dashboard`, the `fleet`
 commands, `ghostship init` and `ghostship scuttle`) also take `--profile NAME`.
 Use `AWS_PROFILE` to pick a profile on every other command. CPU profiling is the
 global `--cpu-profile`, which takes no value. Before v0.56.0 it was the global
-`--profile`, which still turns it on in v0.56.0, with a warning that it is
+`--profile`, which still turns it on, with a warning that it is
 deprecated, on every command but those nine
-([#2722](https://github.com/scttfrdmn/cargoship/issues/2722)).
+([#2722](https://github.com/scttfrdmn/cargoship/issues/2722)). There it
+takes no word: since v0.57.0, `cargoship download s3://b/p --profile prod`
+is refused, exit `2`, where before it downloaded into `./prod` with the default
+credentials ([#3023](https://github.com/scttfrdmn/cargoship/issues/3023)).
 
 The quickest way to get set up locally:
 
