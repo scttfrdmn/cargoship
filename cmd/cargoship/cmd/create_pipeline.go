@@ -127,7 +127,7 @@ is set, worker counts are sized from the first directory. --resume and
 	// Cleanup flags (Issue #158)
 	cmd.Flags().Bool("cleanup-on-failure", true, "Automatically delete partial uploads on error")
 	cmd.Flags().Bool("no-cleanup", false, "Disable automatic cleanup on failure (for debugging); not with --cleanup-on-failure")
-	cmd.MarkFlagsMutuallyExclusive("cleanup-on-failure", "no-cleanup") // #2958: --no-cleanup won, silently
+	markExclusive(cmd, "cleanup-on-failure", "no-cleanup") // #2958: --no-cleanup won, silently; #3026
 
 	// #1249: the budget options upload has.
 	cmd.Flags().String("project", "",

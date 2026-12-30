@@ -91,6 +91,8 @@ var usagePatterns = []string{
 	"requires at least", // args.go MinimumNArgs
 	// flag_groups.go: MarkFlagsMutuallyExclusive and MarkFlagsRequiredTogether
 	// ("if any flags in the group [...] are set ..."), and MarkFlagsOneRequired.
+	// No command puts a boolean flag in one of these groups, which count
+	// --x=false as a use of x: markExclusive does instead (#3026).
 	"if any flags in the group [",
 	"at least one of the flags in the group [",
 }
@@ -175,6 +177,9 @@ func markCobraUsageErrors(c *cobra.Command) {
 		}
 		if err := cmd.ValidateRequiredFlags(); err != nil {
 			return asUsage(err)
+		}
+		if err := refuseExclusiveFlags(cmd); err != nil { // #3026: markExclusive's groups
+			return err
 		}
 		return asUsage(cmd.ValidateFlagGroups())
 	}

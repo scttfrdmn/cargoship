@@ -1703,6 +1703,17 @@ unless `--allow-nested-uploads`, as
 [Clean up](/start/cleanup#delete-one-upload) describes
 ([#2877](https://github.com/scttfrdmn/cargoship/issues/2877)).
 
+Under a cost budget (or, since v0.57.0, a volume quota), the interrupted run
+left its budget reservation, which every upload that shares the budget store
+counts for 7 days. A resume records the upload and replaces it. Neither
+`delete` nor `resume clean` removes it: after the delete, once a second dry
+run of the same URL says `nothing else is stored under its
+uploads/<upload-id>/`, after a first that listed the upload's objects,
+`cargoship budget release <upload-id>` does. If the first dry run already says
+nothing is stored, see
+[A run stopped in its first chunk](/guides/cost/budgets#a-run-stopped-in-its-first-chunk)
+before you release anything.
+
 A direct upload that a release from v0.31.0 to v0.51.1 made to a prefix with
 an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), stored its files
 under the prefix as `path.Join` cleaned it, under `x/y/uploads/<upload-id>/`

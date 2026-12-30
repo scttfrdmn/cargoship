@@ -307,10 +307,35 @@ func ReadMagika(v *viper.Viper) (*MagikaConfig, error) {
 		return nil, nil
 	}
 	m := DefaultConfig().Magika
-	if err := v.UnmarshalKey("magika", &m, viper.DecodeHook(spelledBoolHook)); err != nil {
+	if err := v.UnmarshalKey("magika", &m, viper.DecodeHook(magikaValueHook)); err != nil {
 		return nil, fmt.Errorf("magika: %w", err)
 	}
 	return &m, nil
+}
+
+// magikaValueHook is the magika section's decode hook: its booleans by
+// spelledBoolHook, and its batch_size by wholeNumberHook.
+func magikaValueHook(from, to reflect.Type, data any) (any, error) {
+	if to.Kind() == reflect.Int {
+		return wholeNumberHook(from, to, data)
+	}
+	return spelledBoolHook(from, to, data)
+}
+
+// wholeNumberHook is a decode hook that takes, for an int, only a YAML
+// integer (#3027): viper's loose decode read magika.batch_size: 1.5 as 1, a
+// quoted "100" as 100, and true as 1, with no word.
+func wholeNumberHook(_, to reflect.Type, data any) (any, error) {
+	if to.Kind() != reflect.Int {
+		return data, nil
+	}
+	switch d := data.(type) {
+	case int, int64, uint64:
+		return d, nil
+	case string:
+		return nil, fmt.Errorf("must be a whole number, unquoted, such as 100, not the string %q", d)
+	}
+	return nil, fmt.Errorf("must be a whole number, such as 100, not %v", data)
 }
 
 // spelledBoolHook is a decode hook that reads a value decoded into a
@@ -328,6 +353,16 @@ func spelledBoolHook(_, to reflect.Type, data any) (any, error) {
 		return spelledBool(d)
 	}
 	return nil, fmt.Errorf("must be true or false, not %v", data)
+}
+
+// EffectiveBatchSize is the number of files the detector gives each Magika
+// run for m: its BatchSize, or, below 1, the default (#2616). config --show
+// shows it (#3027), as it shows each value as the commands take it (#2896).
+func (m MagikaConfig) EffectiveBatchSize() int {
+	if m.BatchSize < 1 {
+		return DefaultConfig().Magika.BatchSize
+	}
+	return m.BatchSize
 }
 
 // check refuses what the upload commands can't use of m (#1464). A

@@ -437,3 +437,38 @@ func TestRootedRootsNotes_AreWrittenTerminalSafe(t *testing.T) {
 	assert.NotContains(t, out, "\x1b", "an escape sequence reached the terminal")
 	assert.NotContains(t, out, "\a")
 }
+
+// TestRootedReadRefusals_SayADryRunFirst pins #2994. Each refusal whose way
+// on is a role that may read under an upload's rooted root said to run
+// delete again with it, and no more. With that read, delete reads a final
+// manifest of the upload there, when one is there, and plans the delete of
+// the completed upload, which nothing then refuses: run again with --yes, as
+// a script retries, it deleted that upload. Each says to run it as a dry run
+// first, and which of the plan's lines says the upload is complete.
+func TestRootedReadRefusals_SayADryRunFirst(t *testing.T) {
+	ctx := context.Background()
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	rr := &manifest.RootedReadRefusedError{NotFound: errors.New("not found"), Bucket: "b", Prefix: "p", UploadID: "u",
+		Err: denied}
+	unseen, err := probeUnseenRootedManifest(ctx, &fakeLister{err: denied}, "b", "p", "u", rr)
+	require.NoError(t, err)
+	require.NotNil(t, unseen)
+	var w bytes.Buffer
+	why := rootedEvidence("u", nil)
+	require.NotEmpty(t, why, "u may be an ID a release before v0.51.0 made")
+
+	for name, err := range map[string]error{
+		"unseen": unseen.judge(&w, "b", "p", "u", why),
+		"there":  rootedManifestThereError("b", "p", "u", "/p/uploads/u/", "/p/uploads/u/manifest.json.gz", rr),
+	} {
+		require.Error(t, err, name)
+		msg := err.Error()
+		grant := strings.Index(msg, "Run delete with a role that may read there: s3:GetObject on arn:aws:s3:::b//p/uploads/*")
+		require.GreaterOrEqual(t, grant, 0, "%s: %s", name, msg)
+		assert.Contains(t, msg[grant:], "Run it as a dry run first (--dry-run). If it says `Will delete upload: u`, it "+
+			"read the upload's final manifest there: the upload is complete, and a version built on it may be there "+
+			"too, so don't delete it unless you mean to remove that completed upload. Only `Will delete interrupted "+
+			"upload:` or `Will delete upload with no manifest:` is of one that didn't complete", name)
+		assert.Empty(t, w.String(), "%s: a refusal, no note", name)
+	}
+}

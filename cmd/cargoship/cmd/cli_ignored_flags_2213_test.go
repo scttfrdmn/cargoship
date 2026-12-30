@@ -60,7 +60,7 @@ func TestIgnoredFlags_2213AreUsageErrors(t *testing.T) {
 		{"restore jobs check --job-id A B", []string{"restore", "jobs", "check", "--job-id", "A", "B"}, `--job-id "A" and the job ID "B" disagree`},
 
 		// verify: --deep downloads everything, and --quick weakened the structural check.
-		{"verify --quick --deep", []string{"verify", upload, "--quick", "--deep"}, "if any flags in the group [quick deep] are set none of the others can be"},
+		{"verify --quick --deep", []string{"verify", upload, "--quick", "--deep"}, "--quick and --deep can't be used together"},
 
 		// balance: --yes and --tag-chunks are --execute's.
 		{"balance --yes", []string{"balance", upload, "--yes"}, "--yes applies only with --execute"},
