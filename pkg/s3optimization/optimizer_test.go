@@ -3,6 +3,11 @@ package s3optimization
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,10 +108,7 @@ func TestS3OptimizerInterface(t *testing.T) {
 	// Test that our S3Optimizer implements the OptimizedS3Client interface
 	ctx := context.Background()
 
-	// Create a real S3 client (this won't actually make requests in the test)
-	s3Client := s3.NewFromConfig(aws.Config{
-		Region: "us-east-1",
-	})
+	s3Client := createTestS3Client(t)
 
 	optimizer, err := NewS3Optimizer(ctx, s3Client, nil, nil)
 	if err != nil {
@@ -204,19 +206,54 @@ func TestModularizationStructure(t *testing.T) {
 	t.Log("Ready for ObjectFS integration with CargoShip's proven performance improvements")
 }
 
-// Test helper functions
-func createTestS3Client() *s3.Client {
-	// Create a mock S3 client for testing (will not make real calls due to configuration)
-	cfg := aws.Config{
-		Region:      "us-east-1",
-		Credentials: aws.AnonymousCredentials{},
-	}
-	return s3.NewFromConfig(cfg)
+// createTestS3Client returns an S3 client for this package's tests that
+// sends each request to a local server, which answers every one with S3's
+// 403 AccessDenied: the tests reach the optimizer's error paths, and never
+// real S3 (#3074). It sent them, anonymously, to a bucket named test-bucket
+// that a stranger owns. Its HTTP client dials only that server, and the test
+// fails at its end if the client was asked to dial anything else.
+func createTestS3Client(tb testing.TB) *s3.Client {
+	tb.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>`+
+			`<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`)
+	}))
+	tb.Cleanup(srv.Close)
+	local := srv.Listener.Addr().String()
+	var mu sync.Mutex
+	var elsewhere []string
+	dialer := &net.Dialer{}
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != local {
+			mu.Lock()
+			elsewhere = append(elsewhere, addr)
+			mu.Unlock()
+			return nil, fmt.Errorf("dial %s: this package's tests reach only their local S3 server (#3074)", addr)
+		}
+		return dialer.DialContext(ctx, network, addr)
+	}}
+	tb.Cleanup(func() {
+		transport.CloseIdleConnections()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(elsewhere) > 0 {
+			tb.Errorf("the S3 client was asked to dial %q, not its local server %s (#3074)", elsewhere, local)
+		}
+	})
+	return s3.NewFromConfig(aws.Config{
+		Region:       "us-east-1",
+		Credentials:  aws.AnonymousCredentials{},
+		BaseEndpoint: aws.String(srv.URL),
+		HTTPClient:   &http.Client{Transport: transport},
+	}, func(o *s3.Options) { o.UsePathStyle = true })
 }
 
 func TestS3OptimizerInitialization(t *testing.T) {
 	ctx := context.Background()
-	testClient := createTestS3Client()
+	testClient := createTestS3Client(t)
 
 	// Test successful initialization
 	t.Run("SuccessfulInit", func(t *testing.T) {
@@ -263,47 +300,43 @@ func TestS3OptimizerInitialization(t *testing.T) {
 
 func TestS3OptimizerBatchOperations(t *testing.T) {
 	ctx := context.Background()
-	testClient := createTestS3Client()
+	testClient := createTestS3Client(t)
 
 	optimizer, err := NewS3Optimizer(ctx, testClient, nil, nil)
 	if err != nil {
 		t.Fatalf("Failed to create optimizer: %v", err)
 	}
 
-	// Test GetObjectsBatch interface (without actual S3 calls)
+	// The local server answers each request 403 (createTestS3Client), so
+	// each batch fails, through the optimizer's error path.
 	t.Run("GetObjectsBatch", func(t *testing.T) {
 		requests := []*s3.GetObjectInput{
 			{Bucket: aws.String("test-bucket"), Key: aws.String("key1")},
 			{Bucket: aws.String("test-bucket"), Key: aws.String("key2")},
 		}
 
-		// This will fail with network error, but tests the interface
 		_, err := optimizer.GetObjectsBatch(ctx, requests)
-		// Expect error since we're not connecting to real S3
 		if err == nil {
-			t.Error("Expected error when calling real S3 without credentials")
+			t.Error("Expected the local server's 403 to fail the batch")
 		}
 	})
 
-	// Test PutObjectsBatch interface (without actual S3 calls)
 	t.Run("PutObjectsBatch", func(t *testing.T) {
 		requests := []*s3.PutObjectInput{
 			{Bucket: aws.String("test-bucket"), Key: aws.String("key1")},
 			{Bucket: aws.String("test-bucket"), Key: aws.String("key2")},
 		}
 
-		// This will fail with network error, but tests the interface
 		_, err := optimizer.PutObjectsBatch(ctx, requests)
-		// Expect error since we're not connecting to real S3
 		if err == nil {
-			t.Error("Expected error when calling real S3 without credentials")
+			t.Error("Expected the local server's 403 to fail the batch")
 		}
 	})
 }
 
 func TestS3OptimizerConfigurationMethods(t *testing.T) {
 	ctx := context.Background()
-	testClient := createTestS3Client()
+	testClient := createTestS3Client(t)
 
 	optimizer, err := NewS3Optimizer(ctx, testClient, nil, nil)
 	if err != nil {
@@ -398,48 +431,48 @@ func TestS3OptimizerErrorCases(t *testing.T) {
 
 	// Test S3 operation error handling
 	t.Run("S3OperationErrors", func(t *testing.T) {
-		testClient := createTestS3Client()
+		testClient := createTestS3Client(t)
 		optimizer, err := NewS3Optimizer(ctx, testClient, nil, nil)
 		if err != nil {
 			t.Fatalf("Failed to create optimizer: %v", err)
 		}
 
-		// Test GET operation (will fail with network error - expected)
+		// The local server answers 403 (createTestS3Client).
 		_, err = optimizer.GetObjectOptimized(ctx, &s3.GetObjectInput{
 			Bucket: aws.String("test-bucket"),
 			Key:    aws.String("test-key"),
 		})
 		if err == nil {
-			t.Error("Expected error when calling real S3 without proper setup")
+			t.Error("Expected the local server's 403 to fail the GET")
 		}
 
-		// Test PUT operation (will fail with network error - expected)
 		_, err = optimizer.PutObjectOptimized(ctx, &s3.PutObjectInput{
 			Bucket: aws.String("test-bucket"),
 			Key:    aws.String("test-key"),
 		})
 		if err == nil {
-			t.Error("Expected error when calling real S3 without proper setup")
+			t.Error("Expected the local server's 403 to fail the PUT")
 		}
 	})
 }
 
 func TestS3OptimizerMetricsRecording(t *testing.T) {
 	ctx := context.Background()
-	testClient := createTestS3Client()
+	testClient := createTestS3Client(t)
 
 	optimizer, err := NewS3Optimizer(ctx, testClient, nil, nil)
 	if err != nil {
 		t.Fatalf("Failed to create optimizer: %v", err)
 	}
 
-	// Perform operations to generate metrics (they will fail but should be recorded)
+	// Perform operations to generate metrics: the local server refuses each
+	// (createTestS3Client), and each is recorded.
 	for i := 0; i < 3; i++ {
 		_, _ = optimizer.GetObjectOptimized(ctx, &s3.GetObjectInput{
 			Bucket: aws.String("test-bucket"),
 			Key:    aws.String(fmt.Sprintf("test-key-%d", i)),
 		})
-		// Ignore errors since we expect them without real S3 setup
+		// Each fails with the local server's 403.
 	}
 
 	// Check metrics were recorded
@@ -447,7 +480,7 @@ func TestS3OptimizerMetricsRecording(t *testing.T) {
 	if metrics.TotalRequests != 3 {
 		t.Errorf("Expected 3 total requests, got %d", metrics.TotalRequests)
 	}
-	// All requests should have failed due to no real S3 connection
+	// The local server refused every request.
 	if metrics.FailedRequests != 3 {
 		t.Errorf("Expected 3 failed requests, got %d", metrics.FailedRequests)
 	}
