@@ -3,11 +3,14 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/scttfrdmn/cargoship/internal/yamlkeys"
 )
 
 // safeguardSection is a section of the config file whose keys turn a
@@ -183,26 +186,91 @@ func sectionChild(key string, sections []string) string {
 	return section + "." + child
 }
 
-// node returns the value node of key, a leaf or a mapping, or nil.
-func (l leaves) node(key string) *yaml.Node {
-	if n, ok := l.nodes[key]; ok {
-		return n
-	}
-	return l.maps[key]
+// sectionMappings are, for each section the file sets, its mapping and the
+// mappings it reaches through "<<" merges and merge lists, its own merged
+// mappings' too (#3048 review round 4).
+type sectionMappings struct {
+	own     map[string]*yaml.Node
+	reaches map[string]map[*yaml.Node]bool
 }
 
-// sharedWith returns the key of another of sections, as section.child, that
-// has sc's child with the same node as sc, so through the same anchor, and
-// that knows it (known), or "" (#3048 review round 3).
-func (l leaves) sharedWith(sc string, sections []string, known map[string][]string) string {
-	n := l.node(sc)
-	if n == nil {
+// sharedMappings returns lv's sections' mappings, of sections.
+func sharedMappings(lv leaves, sections []string) sectionMappings {
+	m := sectionMappings{own: map[string]*yaml.Node{}, reaches: map[string]map[*yaml.Node]bool{}}
+	for _, section := range sections {
+		if own := lv.maps[section]; own != nil {
+			m.own[section] = own
+			m.reaches[section] = map[*yaml.Node]bool{}
+			reach(own, m.reaches[section])
+		}
+	}
+	return m
+}
+
+// reach adds to set mapping n and each mapping it merges, through "<<" and
+// a merge list, and theirs. A mapping already in set is not walked again,
+// so each is walked once.
+func reach(n *yaml.Node, set map[*yaml.Node]bool) {
+	n = yamlkeys.Deref(n)
+	if n == nil || n.Kind != yaml.MappingNode || set[n] {
+		return
+	}
+	set[n] = true
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if !yamlkeys.IsMergeKey(n.Content[i]) {
+			continue
+		}
+		v := yamlkeys.Deref(n.Content[i+1])
+		if v != nil && v.Kind == yaml.SequenceNode {
+			for _, item := range v.Content {
+				reach(item, set)
+			}
+			continue
+		}
+		reach(v, set)
+	}
+}
+
+// writes reports whether mapping n writes key, not through a merge.
+func writes(n *yaml.Node, key string) bool {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i]; !yamlkeys.IsMergeKey(k) && k.Value == key {
+			return true
+		}
+	}
+	return false
+}
+
+// owner returns another section that knows child (known) and has a mapping
+// section's child sits in, or "" (#3048 review round 4). The mapping it sits
+// in is section's own when that writes it; otherwise each mapping section
+// merges or aliases that writes it, the one whose value is read and any a
+// merge list's earlier item writes over. A section has a mapping when the
+// mapping is its own or it reaches it (reach), so a shared anchor's key is
+// another section's whatever that section writes over it, and whichever
+// section holds the anchor.
+func (m sectionMappings) owner(section, child string, known map[string][]string) string {
+	own := m.own[section]
+	if own == nil {
 		return ""
 	}
-	section, child, _ := strings.Cut(sc, ".")
-	for _, other := range sections {
-		if other != section && l.node(other+"."+child) == n && slices.Contains(known[other], child) {
-			return other + "." + child
+	sits := []*yaml.Node{own}
+	if !writes(own, child) {
+		sits = sits[:0]
+		for n := range m.reaches[section] {
+			if writes(n, child) {
+				sits = append(sits, n)
+			}
+		}
+	}
+	for _, other := range slices.Sorted(maps.Keys(m.own)) {
+		if other == section || !slices.Contains(known[other], child) {
+			continue
+		}
+		for _, n := range sits {
+			if m.reaches[other][n] {
+				return other
+			}
 		}
 	}
 	return ""

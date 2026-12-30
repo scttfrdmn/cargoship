@@ -170,3 +170,70 @@ func TestReadFileSettings_AMergedInKeyIsAnothersOnlyThroughTheSameAnchor_3048(t 
 		})
 	}
 }
+
+// TestReadFileSettings_AKeyIsAnothersByTheMappingItSitsIn_3048 pins #3048's
+// fourth review round. A key of cost_control or security the section doesn't
+// know is another section's, and warned of as ignored here, when a mapping it
+// sits in, the section's own or one it merges or aliases, is one another
+// section has too and that section knows the key. Round 3 matched the key's
+// value node, so a section that overrode the shared value (aws: {<<: *c,
+// region: eu-west-1}), or took it from another merge item, or held the
+// anchor itself while aws aliased it, made a file v0.56.0 took stop every
+// command. A key no section that has its mapping knows is refused.
+func TestReadFileSettings_AKeyIsAnothersByTheMappingItSitsIn_3048(t *testing.T) {
+	for _, tc := range []struct {
+		name, text          string
+		unread, costControl []string
+		region, budgetStore string
+	}{
+		{"aws overrides the shared value", "common: &c\n  region: us-east-1\n  require_encryption: true\n" +
+			"aws:\n  <<: *c\n  region: eu-west-1\nsecurity:\n  <<: *c\n",
+			[]string{"aws.require_encryption", "common.region", "security.region"}, nil, "eu-west-1", ""},
+		{"cost_control overrides the shared value", "common: &c\n  budget_store_location: /shared.json\n" +
+			"  require_encryption: true\ncost_control:\n  <<: *c\n  budget_store_location: /real.json\nsecurity:\n  <<: *c\n",
+			[]string{"common.budget_store_location", "security.budget_store_location"},
+			[]string{"cost_control.require_encryption"}, "", "/real.json"},
+		{"a merge list's other item", "a: &a\n  region: us-east-1\n  require_encryption: true\nb: &b\n  region: eu-west-1\n" +
+			"aws:\n  <<: [*a]\nsecurity:\n  <<: [*b, *a]\n",
+			[]string{"aws.require_encryption", "b.region", "security.region"}, nil, "us-east-1", ""},
+		{"the anchor on security, aliased by aws", "security: &s\n  require_encryption: true\n  region: us-east-1\naws: *s\n",
+			[]string{"aws.require_encryption", "security.region"}, nil, "us-east-1", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := ReadFileSettings(writeSettingsFile(t, tc.text))
+			if err != nil {
+				t.Fatalf("ReadFileSettings = %v, want the shared mapping's keys warned of", err)
+			}
+			if !s.RequireEncryption || s.Region != tc.region || s.BudgetStore != tc.budgetStore {
+				t.Errorf("RequireEncryption %v, Region %q, BudgetStore %q: want true, %q, %q",
+					s.RequireEncryption, s.Region, s.BudgetStore, tc.region, tc.budgetStore)
+			}
+			if !slices.Equal(s.Unread, tc.unread) {
+				t.Errorf("Unread = %v, want %v", s.Unread, tc.unread)
+			}
+			if !slices.Equal(s.CostControl, tc.costControl) {
+				t.Errorf("CostControl = %v, want %v", s.CostControl, tc.costControl)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, text, want string }{
+		{"a misspelled key in a shared anchor", "common: &c\n  region: us-east-1\n  require_encrypton: true\n" +
+			"aws:\n  <<: *c\n  region: eu-west-1\nsecurity:\n  <<: *c\n",
+			"security.require_encrypton (line 3, through the alias at line 8) is not a key CargoShip reads"},
+		{"a safeguard key no section sharing its anchor knows", "common: &c\n  region: us-east-1\n" +
+			"  budget_store_location: /b.json\naws:\n  <<: *c\nsecurity:\n  <<: *c\n",
+			"security.budget_store_location (line 3, through the alias at line 7) is not a key CargoShip reads"},
+		{"a shared key written over in security's own mapping", "common: &c\n  region: us-east-1\naws:\n  <<: *c\n" +
+			"security:\n  <<: *c\n  region: eu-west-1\n", "security.region (line 7) is not a key CargoShip reads"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := ReadFileSettings(writeSettingsFile(t, tc.text))
+			if err == nil {
+				t.Fatalf("ReadFileSettings took a key no section sharing its mapping knows (Unread %v):\n%s", s.Unread, tc.text)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ReadFileSettings = %v, want it to say %q", err, tc.want)
+			}
+		})
+	}
+}

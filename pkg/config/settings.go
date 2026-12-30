@@ -116,12 +116,15 @@ type FileSettings struct {
 	// upload_history_location and the contract pricing. Budgets are kept in the budget store (`cargoship budget set`),
 	// not read from here.
 	CostControl []string
-	// MergedIn names, by section.child, the keys a "<<" merge or an alias of
-	// a section's mapping brings into a section that doesn't know them, and
-	// that another section has with the same node, through the same anchor,
-	// and knows: region merged into security from an anchor aws merges too
-	// (#3048 review rounds 2 and 3). Each says so, with its line, and is in
-	// Unread or CostControl too. Such a key isn't refused as a misspelling.
+	// MergedIn names, by section.child, the keys of a section that the
+	// section doesn't know, sitting in a mapping that another section, which
+	// knows them, has too: region in an anchor aws and security both merge,
+	// whatever aws writes over it, or in security's own mapping when aws
+	// aliases it (#3048 review rounds 2 to 4). The mapping a key sits in is
+	// the section's own, when it writes the key, or else each one it merges
+	// or aliases that writes it. Each is said to be ignored there, with its
+	// line, and is in Unread or CostControl too. Such a key isn't refused as
+	// a misspelling.
 	MergedIn map[string]string
 
 	// OldDefaultStorageClasses is set when the file's
@@ -489,31 +492,34 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			used[n] = true
 		}
 	}
-	// #3048 review rounds 2 and 3: a key a merge or an alias of a section's
-	// mapping brings into a section that doesn't know it is another
-	// section's, and warned of as ignored here, not refused as a misspelling,
-	// only when that section has the same key with the same node, through
-	// the same anchor, and knows it (sectionKeys). A shared anchor merged
-	// into aws and security gives each the other's keys that way. A key no
-	// such section has is refused, as written in place: security: *sec
-	// holding storage's keys, with no storage section that has them, sets
-	// nothing storage reads.
+	// #3048 review rounds 2 to 4: a key of a section that the section
+	// doesn't know is another section's, and warned of as ignored here, not
+	// refused as a misspelling, when a mapping it sits in is one another
+	// section has too, its own or merged or aliased, and that section knows
+	// the key (sharedMappings). A shared anchor merged into aws and security
+	// gives each the other's keys that way, whatever either writes over
+	// them. A key no such section knows is refused, as written in place:
+	// security: *sec holding storage's keys, with no storage section that
+	// has sec, sets nothing storage reads.
 	known := sectionKeys()
 	sections := slices.Sorted(maps.Keys(known))
+	shared := sharedMappings(lv, sections)
+	checked := map[string]bool{} // each section.child once, however many leaves it has
 	for key := range leaves {
 		sc := sectionChild(key, sections)
-		if sc == "" || !lv.merged[sc] || s.MergedIn[sc] != "" {
+		if sc == "" || checked[sc] {
 			continue
 		}
+		checked[sc] = true
 		section, child, _ := strings.Cut(sc, ".")
 		if slices.Contains(known[section], child) {
 			continue
 		}
-		if owner := lv.sharedWith(sc, sections, known); owner != "" {
+		if owner := shared.owner(section, child, known); owner != "" {
 			if s.MergedIn == nil {
 				s.MergedIn = map[string]string{}
 			}
-			s.MergedIn[sc] = fmt.Sprintf("%s (%s) is %s, merged in from the same anchor: it is ignored here",
+			s.MergedIn[sc] = fmt.Sprintf("%s (%s) is ignored here: it is a key of %s, in a mapping both sections share",
 				sc, lv.whereKey(sc), owner)
 		}
 	}
@@ -691,11 +697,6 @@ type leaves struct {
 	// keys are the key nodes of the leaves and the maps: where each key is
 	// written, for a refusal of the key itself (#3048).
 	keys map[string]*yaml.Node
-	// merged is set for each key, of a leaf or a map, whose name a "<<"
-	// merge or an alias of the mapping it's in brought in, not written
-	// there: security.region for security: {<<: *c} or security: *c, but
-	// not security.x for security: {x: *t} (#3048 review).
-	merged map[string]bool
 }
 
 // where names the line of key's value n for a refusal: the anchor's line
@@ -711,7 +712,7 @@ func (l leaves) where(key string, n *yaml.Node) string {
 func leafKeys(r *yamlkeys.Reader, m *yaml.Node) (leaves, error) {
 	f := flattener{
 		leaves: leaves{nodes: map[string]*yaml.Node{}, maps: map[string]*yaml.Node{}, via: map[string]int{},
-			keys: map[string]*yaml.Node{}, merged: map[string]bool{}},
+			keys: map[string]*yaml.Node{}},
 		inside: map[*yaml.Node]bool{},
 		r:      r,
 	}
@@ -765,7 +766,6 @@ func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entr
 			at = e.Value.Line
 		}
 		f.keys[key] = e.Key
-		f.merged[key] = via != 0 || e.Merge != nil
 		if val.Kind == yaml.MappingNode && depth < yamlkeys.MaxDepth {
 			if f.inside[val] {
 				return fmt.Errorf("%s: the alias at line %d names a mapping it's inside (a recursive alias)", key, e.Value.Line)
