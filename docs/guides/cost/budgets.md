@@ -740,7 +740,8 @@ upload is refused until one of them ends.
   past it, is damaged, or was written by hand or by a writer whose clock
   is ahead. It is counted as read, until its date, however far
   ahead, erring high, and never dropped: the gate, its refusal and `budget
-  status` name it, with that date, the `budget reconcile --adopt` dry run
+  status` name it (`--json` marks it with `"dated_beyond"`, the latest a
+  gate dates one like it), with that date, the `budget reconcile --adopt` dry run
   that lists what its run stored, and `cargoship budget release ID`, its
   own ID, which removes it once that is resumed or recorded, or, if the
   dry run lists nothing of it, at once. A resume of its upload replaces
@@ -763,9 +764,8 @@ upload is refused until one of them ends.
   it with data stored, with when it was last renewed, until when it is
   counted, and the way on. Its volume section's `Reserved:` line gives
   their volume (since v0.57.0). `--json` gives them as `reservations`, a
-  stopped one marked `"stopped": true` with its `"keep"`, one dated past
-  what a gate writes with `"dated_beyond"`, the latest a gate dates one
-  like it (since v0.57.0), each with its `"volume_gb"`.
+  stopped one marked `"stopped": true` with its `"keep"`, each with its
+  `"volume_gb"`.
 - **`budget release` keeps a running upload's.** Given an upload's ID, it
   removes the reservations its runs left, but not one a run still holds,
   as a running resume's is, which counts what the upload stored. It says
