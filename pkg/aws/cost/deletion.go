@@ -298,7 +298,9 @@ func deletionID(parts ...string) string {
 // sighting, a move dated before its snapshot, and an --attribute entry
 // (#3065), which a reconcile opens from its listing too.
 func (e *AccrualEntry) openedSince(at time.Time) bool {
-	return (e.openedByAListing() || e.Origin == AccrualRebalanced) && !e.recordedAt().Before(at)
+	// #3088 review, round 3: and a continuation of an entry a reconcile
+	// opened at its snapshot, which keeps its record (accruesWholeFromStart).
+	return (e.openedByAListing() || e.Origin == AccrualRebalanced || e.accruesWholeFromStart()) && !e.recordedAt().Before(at)
 }
 
 // deletedOf is what a partial deletion that says c of e's class closes of
@@ -438,7 +440,10 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 		}
 		if e.openedSince(at) {
 			by := "a " + string(e.Origin)
-			if e.Origin == AccrualByHand {
+			switch {
+			case e.Origin == AccrualByHand && e.Hand.Op == HandReattribute: // #3088 review, round 3
+				by = "the reconcile that opened the entry it continues"
+			case e.Origin == AccrualByHand:
 				by = "a reconcile's --attribute" // #3065
 			}
 			skip(e, DeletionMeasured, fmt.Sprintf("%s opened it at %s, at or after this deletion, from a listing that saw what the deletion left", by, e.recordedAt().UTC().Format(time.RFC3339)))

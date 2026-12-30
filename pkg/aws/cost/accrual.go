@@ -373,6 +373,13 @@ type AccrualResumed struct {
 	// entry stores StoredBytes from Start. A build that doesn't read it
 	// books StoredBytes from Start, which errs high.
 	Earlier *AccrualEarlier `json:"earlier,omitempty"`
+	// Listed is, on a continuation (HandReattribute), that the entry it
+	// continues was opened by a reconcile's listing at At and stored its
+	// whole size from its Start (accruesWholeFromStart, #3088 review, round
+	// 3): so does the continuation, a re-attribute of it may go back to its
+	// Start, and it isn't closed before At otherwise. It makes the document
+	// format 3, so no release that would drop it rewrites it.
+	Listed bool `json:"listed,omitempty"`
 }
 
 // AccrualEarlier is what a resumed upload's interrupted runs alone had
@@ -826,6 +833,8 @@ func (e *AccrualEntry) validateResumed() error {
 		return nil
 	case e.Origin != AccrualFromRecord && e.Origin != AccrualByHand && e.Origin != AccrualReconciled:
 		return fmt.Errorf("it records what a resume's interrupted runs stored, but a %s entry records no resume", e.Origin)
+	case r.Listed && (e.Origin != AccrualByHand || e.Hand.Op != HandReattribute):
+		return fmt.Errorf("it records that a reconcile's listing opened the entry it continues, but a %s entry continues none", e.Origin)
 	case !r.At.After(e.Start):
 		return fmt.Errorf("its resume's record at %s isn't after its start (%s)", r.At.UTC().Format(time.RFC3339Nano), e.Start.UTC().Format(time.RFC3339Nano))
 	case r.StoredBytes < 0 || r.Objects < 0:
@@ -858,12 +867,33 @@ func (e *AccrualEntry) openedByAListing() bool {
 	return e.Origin == AccrualReconciled || e.Origin == AccrualByHand && e.Hand.Op == HandAttribute
 }
 
-// openedAtASnapshot reports whether a reconcile opened e from its listing at
-// its snapshot and dated it before then (Resumed, #3011 review, round 2,
-// #3065): its data was stored from its Start, and the listing saw it stored
-// at the snapshot (recordedAt).
-func (e *AccrualEntry) openedAtASnapshot() bool {
-	return e.Resumed != nil && e.openedByAListing()
+// accruesWholeFromStart reports whether e stores its whole size from its
+// Start, though it was recorded later (Resumed, recordedAt), at a snapshot
+// whose listing saw its data stored: an entry a reconcile opened at its
+// snapshot and dated before it (openedByAListing; #3011 review, round 2,
+// #3065), or a continuation of one (Resumed.Listed), whose Resumed is its
+// own size and objects, with no Earlier. A re-attribute of it may go back
+// to its Start, and its re-attribute's close takes effect when it is dated;
+// any other close takes effect no earlier than its record (timeline), and
+// a deletion dated before its record leaves it (openedSince). The handling
+// by hand, the timeline and the continuation's marker all read this one
+// predicate (#3088 review, round 3).
+func (e *AccrualEntry) accruesWholeFromStart() bool {
+	r := e.Resumed
+	switch {
+	case r == nil || r.Earlier != nil || !r.At.After(e.Start):
+		return false
+	case !e.openedByAListing() && !e.continuesAListing():
+		return false
+	}
+	return r.StoredBytes == e.PricedBytes() && r.Objects == e.Objects
+}
+
+// continuesAListing reports whether e is a re-attribute's continuation of
+// an entry a reconcile's listing opened (Resumed.Listed, #3088 review,
+// round 3).
+func (e *AccrualEntry) continuesAListing() bool {
+	return e.Resumed != nil && e.Resumed.Listed && e.Origin == AccrualByHand && e.Hand.Op == HandReattribute
 }
 
 // standsForARecord reports whether e is the entry of one legacy record (its
@@ -924,11 +954,12 @@ type accrualCharge struct {
 // was stored then from Start until its record, and its own size from then
 // (#2199, #3011): what a resume's interrupted runs alone stored until its
 // own run began storing (Earlier), and then Resumed's size. A close dated
-// before the record takes effect there. An entry a reconcile opened at its
-// snapshot and dated before it (openedAtASnapshot) stores its whole size
-// from Start, so nothing splits it there, and a close dated before the
-// snapshot, which only a re-attribute writes, takes effect when it is
-// dated: the continuation books the data from then (#3088 review, round 2).
+// before the record takes effect there. An entry that stores its whole
+// size from Start (accruesWholeFromStart) isn't split there, and a
+// re-attribute's close of it dated before the record takes effect when it
+// is dated, so the continuation books the data from then (#3088 review,
+// round 2); any other close of it takes effect no earlier than the record,
+// as the listing then saw the data stored (round 3).
 //
 // Known, and accepted because it errs high: a late prune dated before a
 // settled prune applies before it, by their At, though its charge is booked
@@ -942,7 +973,7 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 	var charges []accrualCharge
 	cur := accrualSpan{from: e.Start.UTC(), bytes: e.PricedBytes(), objects: e.Objects}
 	r := e.Resumed
-	wholeFromStart := e.openedAtASnapshot() && r.Earlier == nil && r.StoredBytes == cur.bytes && r.Objects == cur.objects
+	wholeFromStart := e.accruesWholeFromStart()
 	if r != nil && r.At.After(e.Start) && !wholeFromStart {
 		// #2199: what the interrupted runs stored, until the resume's
 		// record, and the whole upload from it. A close dated before the
@@ -968,6 +999,9 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 			continue
 		}
 		at := latest(c.At.UTC(), lo, cur.from)
+		if wholeFromStart && !c.transfers() {
+			at = latest(at, r.At.UTC()) // round 3: only a re-attribute's is before the record
+		}
 		if at.After(cur.from) {
 			spans = e.atRates(spans, accrualSpan{from: cur.from, to: at, bytes: cur.bytes, objects: cur.objects})
 		}
@@ -1197,7 +1231,7 @@ func fraction(part, whole int64) float64 {
 // earlier release reads.
 func (e *AccrualEntry) format() int {
 	switch {
-	case e.Resumed != nil && e.openedByAListing():
+	case e.Resumed != nil && (e.openedByAListing() || e.Resumed.Listed):
 		return 3
 	case e.Resumed != nil:
 		return 2

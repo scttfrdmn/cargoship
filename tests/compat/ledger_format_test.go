@@ -29,9 +29,11 @@ import (
 // at 128 KB, which a build of format 1 would bill low without them; 3 for
 // an entry a reconcile opened at its snapshot and dated before it, an
 // adoption (#3011's review, round 2), a move, or, since #3065, an
-// --attribute entry, which a build of format 2 refuses; 1 for any other.
+// --attribute entry, or a continuation of one of them (Resumed.Listed,
+// #3088's review, round 3), which a build of format 2 refuses; 1 for any
+// other.
 func wantFormat(e cost.AccrualEntry) int {
-	if e.Resumed != nil && (e.Origin == cost.AccrualReconciled || e.Origin == cost.AccrualByHand && e.Hand.Op == cost.HandAttribute) {
+	if e.Resumed != nil && (e.Origin == cost.AccrualReconciled || e.Origin == cost.AccrualByHand && e.Hand.Op == cost.HandAttribute || e.Resumed.Listed) {
 		return 3
 	}
 	if e.Resumed != nil || e.Small != nil && pricingfallback.MinBillableObjectBytes(e.Class) == pricingfallback.SmallObjectBytes {

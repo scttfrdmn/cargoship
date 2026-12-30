@@ -976,14 +976,17 @@ func notOpen(e *AccrualEntry) string {
 // dated before it would be taken there without saying so), or before its
 // latest close, whose listing measured what it left.
 //
-// #3088 review, round 2: an entry a reconcile opened at its snapshot and
-// dated before it (openedAtASnapshot) is recorded at the snapshot, whose
-// listing saw its data stored, so it isn't closed before then. It may be
-// re-attributed from as early as its start: that moves whose its data was,
-// which the listing doesn't contradict, and its storage from its start to
-// the snapshot would otherwise stay booked to the wrong project for good.
+// #3088 review, round 2: an entry that stores its whole size from its
+// start, recorded at a snapshot whose listing saw its data stored (a
+// reconcile's dated before its snapshot, or a continuation of one, round 3:
+// accruesWholeFromStart), isn't closed before then. It may be re-attributed
+// from as early as its start: that moves whose its data was, which the
+// listing doesn't contradict, and its storage from its start to the
+// snapshot would otherwise stay booked to the wrong project for good. Any
+// other entry, or one whose record stores less, isn't changed before it was
+// recorded.
 func handTimeFits(e *AccrualEntry, req HandRequest, at time.Time) error {
-	opened := e.openedAtASnapshot()
+	opened := e.accruesWholeFromStart()
 	switch {
 	case e.Origin == AccrualCarried:
 		return refuseHand("entry %q is a carried entry: it stands for the totals of records trimmed from the legacy ledger, not an upload's data", e.ID)
@@ -1043,7 +1046,9 @@ func continuation(x AccrualEntry, req HandRequest, id string, at, now time.Time)
 	if r := x.Resumed; r != nil {
 		// #2199: its minimum counts from x's record, at or before at
 		// (handTimeFits), and it stores at at what it stores from then.
-		y.Resumed = &AccrualResumed{At: r.At, StoredBytes: y.PricedBytes(), Objects: objects}
+		// #3088 review, round 3: where x stores its whole size from its
+		// Start, so does y, and it says so (Listed).
+		y.Resumed = &AccrualResumed{At: r.At, StoredBytes: y.PricedBytes(), Objects: objects, Listed: x.accruesWholeFromStart()}
 	}
 	if x.Chunks != nil {
 		c := *x.Chunks

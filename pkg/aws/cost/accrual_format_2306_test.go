@@ -349,7 +349,11 @@ func TestAccrualFormat_EveryFieldHasAFormatDecision(t *testing.T) {
 // format 3: a build of format 2 refuses it as a part no record resumed, and
 // one that dropped it would read the entry as opened at its start, older
 // than it is, and close it from a listing or a deletion made before it was
-// opened, which bills low.
+// opened, which bills low. AccrualResumed.listed (#3088's review, round 3)
+// is format 3 too: a continuation that holds it continues such an entry,
+// and a build that dropped it would refuse re-attributing it back before
+// the snapshot, and split it there, so a re-attribute's close would apply
+// at the snapshot and the data be counted twice.
 const accrualDocFields = `
 accrualDoc.closing accrualDoc.digests accrualDoc.entries accrualDoc.format
 accrualDoc.global_period accrualDoc.mirror_of accrualDoc.reattributing
@@ -386,8 +390,8 @@ AccrualReattributing.from AccrualReattributing.project
 AccrualReattributing.to
 AccrualRecorded.location AccrualRecorded.upload_id
 AccrualRepricing.at AccrualRepricing.id AccrualRepricing.rate
-AccrualResumed.at AccrualResumed.earlier AccrualResumed.objects
-AccrualResumed.stored_bytes
+AccrualResumed.at AccrualResumed.earlier AccrualResumed.listed
+AccrualResumed.objects AccrualResumed.stored_bytes
 AccrualEarlier.objects AccrualEarlier.stored_bytes AccrualEarlier.until
 AccrualSeen.bytes AccrualSeen.first AccrualSeen.last AccrualSeen.records
 AccrualSighting.at AccrualSighting.class AccrualSighting.location

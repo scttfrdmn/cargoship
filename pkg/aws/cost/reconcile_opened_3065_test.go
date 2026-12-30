@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -152,6 +153,112 @@ func TestPlanReconcile_AnEntryDatedBeforeItsSnapshotIsOpenedAtIt(t *testing.T) {
 			if assert.Error(t, err, "a re-attribute from before its start") {
 				assert.Contains(t, err.Error(), "before entry "+`"`+o.id+`"`+" starts ("+o.start.Format(time.RFC3339)+")")
 			}
+		})
+	}
+}
+
+// TestPlanHand_AContinuationOfAnEntryOpenedAtASnapshotMovesBack pins #3088's
+// review, round 3, 1: a mistaken re-attribute to q is undone by one of q's
+// continuation back to p from the entry's start, which books the data in p
+// from then, once; q's continuation, like the entry, isn't closed before the
+// snapshot, nor closed by a deletion dated before it, and is of a format no
+// earlier release reads.
+func TestPlanHand_AContinuationOfAnEntryOpenedAtASnapshotMovesBack(t *testing.T) {
+	for name, open := range openedBeforeTheSnapshot(t) {
+		t.Run(name, func(t *testing.T) {
+			o := open(t)
+			e := entryByID(t, o.out, o.id)
+			ran := o.snap.Add(time.Hour)
+			ra := HandRequest{Op: HandReattribute, Project: e.Project, To: "q", UploadID: e.UploadID, Location: e.Location,
+				Class: e.listedClass(), Entry: e.ID, At: o.start, Note: "q's, by mistake"}
+			once, _, _, err := planHand(o.out, ra, ran, handAll)
+			require.NoError(t, err)
+			q := reattributedTo(t, once, o.id)
+			assert.Equal(t, 3, q.format(), "which no earlier release reads")
+
+			back := HandRequest{Op: HandReattribute, Project: "q", To: e.Project, UploadID: e.UploadID, Location: e.Location,
+				Class: e.listedClass(), Entry: q.ID, At: o.start, Note: "p's after all"}
+			twice, _, _, err := planHand(once, back, ran.Add(time.Minute), handAll)
+			if assert.NoError(t, err, "q's continuation moves back from the entry's start") {
+				require.NoError(t, twice.Validate())
+				bytes, objects, _ := e.openSize()
+				month := e.monthly(bytes, objects)
+				months := storageMonths(o.start, o.snap)
+				var total AccrualCost
+				for _, x := range twice.Entries {
+					if x.UploadID == e.UploadID {
+						total.Storage = total.Storage.Plus(x.Cost(o.start, o.snap).Storage)
+					}
+				}
+				assertAmount(t, month.ListCost*months, month.NetCost*months, total.Storage, "the data once, from its start")
+				p := reattributedTo(t, twice, q.ID)
+				assert.Equal(t, e.Project, p.Project)
+				assertAmount(t, month.ListCost*months, month.NetCost*months, p.Cost(o.start, o.snap).Storage, "in p")
+			}
+
+			cl := back
+			cl.Op, cl.To, cl.At, cl.Note = HandClose, "", o.snap.Add(-time.Minute), "deleted by hand"
+			_, _, _, err = planHand(once, cl, ran, handAll)
+			if assert.Error(t, err, "q's continuation isn't closed before the snapshot, whose listing saw its data stored") {
+				assert.Contains(t, err.Error(), "budget entry reattribute")
+			}
+
+			d := AccrualDeletion{UploadID: e.UploadID, Location: e.Location, Reason: ClosePrune, Classes: map[string]DeletedClass{
+				e.listedClass(): {DeletedBytes: q.PricedBytes(), DeletedObjects: q.Objects},
+			}}
+			deleted, drep, err := planDeletion(once, d, o.snap.AddDate(0, 0, -1))
+			require.NoError(t, err)
+			assert.Equal(t, []DeletionCode{DeletionMeasured}, leftCodes(drep), "a listing after the deletion measured it")
+			assert.Empty(t, entryByID(t, deleted, q.ID).Closes, "the data the listing saw stored is left")
+		})
+	}
+}
+
+// TestPlanHand_AnEntryNotStoredWholeFromItsStartIsntMovedBeforeItsRecord
+// pins #3088's review, round 3, 2: a re-attribute may go back before an
+// entry's record only where its timeline stores its whole size from its
+// start. One a reconcile opened whose record (Resumed) stores less before
+// it, as no reconcile writes but a ledger may hold, is refused, as any entry
+// is, before its record.
+func TestPlanHand_AnEntryNotStoredWholeFromItsStartIsntMovedBeforeItsRecord(t *testing.T) {
+	o := openedBeforeTheSnapshot(t)["an --attribute entry"](t)
+	i := slices.IndexFunc(o.out.Entries, func(e AccrualEntry) bool { return e.ID == o.id })
+	require.GreaterOrEqual(t, i, 0)
+	e := &o.out.Entries[i]
+	e.Resumed.StoredBytes = e.PricedBytes() / 2
+	require.NoError(t, e.Validate())
+	ra := HandRequest{Op: HandReattribute, Project: e.Project, To: "q", UploadID: e.UploadID, Location: e.Location,
+		Class: e.listedClass(), Entry: e.ID, At: o.start, Note: "q's"}
+	_, _, _, err := planHand(o.out, ra, o.snap.Add(time.Hour), handAll)
+	if assert.Error(t, err) {
+		assert.Contains(t, err.Error(), "was recorded ("+o.snap.Format(time.RFC3339)+")")
+	}
+}
+
+// TestPlanDeletion_AWholeDeletionBeforeTheSnapshotClosesAtIt pins #3088's
+// review, round 3, 3: only a re-attribute's close of an entry a reconcile
+// opened at its snapshot takes effect before the snapshot. A whole deletion
+// dated before it, which closes every entry of the upload there, takes
+// effect at the snapshot, as before: the entry books its storage until then,
+// and no early deletion before it.
+func TestPlanDeletion_AWholeDeletionBeforeTheSnapshotClosesAtIt(t *testing.T) {
+	for name, open := range openedBeforeTheSnapshot(t) {
+		t.Run(name, func(t *testing.T) {
+			o := open(t)
+			e := entryByID(t, o.out, o.id)
+			at := o.snap.AddDate(0, 0, -1)
+			require.True(t, o.start.Before(at), "or the case tests nothing")
+			deleted, _, err := planDeletion(o.out, AccrualDeletion{UploadID: e.UploadID, Location: e.Location, Reason: ClosePrune, Whole: true}, at)
+			require.NoError(t, err)
+			x := entryByID(t, deleted, o.id)
+			require.NotEmpty(t, x.Closes, "closed whole")
+			bytes, objects, _ := e.openSize()
+			month := e.monthly(bytes, objects)
+			months := storageMonths(o.start, o.snap)
+			c := x.Cost(o.start, o.snap)
+			assertAmount(t, month.ListCost*months, month.NetCost*months, c.Storage, "its storage until the snapshot")
+			assert.Zero(t, c.EarlyDeletion.ListCost, "no early deletion before the snapshot")
+			assert.Zero(t, x.Cost(o.snap, o.snap.AddDate(1, 0, 0)).Storage.ListCost, "and none after it")
 		})
 	}
 }

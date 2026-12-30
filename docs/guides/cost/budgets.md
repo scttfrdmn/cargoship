@@ -1372,7 +1372,15 @@ such an entry, or of an adoption dated from `LastModified`, is refused an
 before it was recorded: the listing saw its data stored then. A `budget
 entry reattribute` of it may be dated as early as its start, so storage
 booked to the wrong project from then moves to the project whose data it
-is ([changing an entry by hand](#changing-an-accrual-entry-by-hand)).
+is ([changing an entry by hand](#changing-an-accrual-entry-by-hand)). The
+continuation that opens is such an entry too: it may be re-attributed
+again from that start, back or on, and each day of storage is booked
+once. Only a re-attribute takes effect before the snapshot: a deletion
+record of such an entry's whole data, dated before it, closes it at the
+snapshot, as a deletion record dated before any entry was recorded closes
+it then. An entry whose listing saw only part of what it stores, since it
+can't be said to have stored the rest from its start, keeps every entry's
+bound: nothing closes or moves it before it was recorded.
 
 Before v0.57.0, every release from v0.52.0 on booked an upload from its
 record, so each window that held part of a run booked less than S3 billed,
@@ -1416,7 +1424,8 @@ opened at its snapshot and dated before it
 ([above](#when-an-upload-s-entry-starts)): an adoption `--adopt` dated
 from its data's `LastModified` or from its first sighting, a move dated
 from its copy's `LastModified` or by `--moved-at`, or an entry
-`--attribute` opened from TIME
+`--attribute` opened from TIME, or the continuation `budget entry
+reattribute` opens of one
 ([#3065](https://github.com/scttfrdmn/cargoship/issues/3065)). Releases
 before v0.57.0 read such an entry as opened at its start: they would take
 it for older than it is, and close it from a listing or a deletion record
