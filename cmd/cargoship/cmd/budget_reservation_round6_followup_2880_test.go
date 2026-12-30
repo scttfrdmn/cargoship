@@ -20,9 +20,8 @@ import (
 // its resume state gives no resume as the way on.
 
 func TestRanBudgetHold_ARunThatMayHaveStoredData(t *testing.T) {
-	noState := "Its failure's cleanup removed its resume state, so no resume can finish it. To delete what it stored: " +
-		"`cargoship delete s3://b/p/uploads/upload-9 --dry-run` lists what S3 holds of it; delete that " +
-		deleteRestFor("s3://b/p/uploads/upload-9", "upload-9")
+	noState := "Its failure's cleanup removed its resume state, so no resume can finish it. " +
+		ownDeleteWaysFor("s3://b/p", "upload-9") // #3067
 	for name, tc := range map[string]struct {
 		result *pipeline.Result
 		left   bool

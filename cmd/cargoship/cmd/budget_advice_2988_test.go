@@ -60,8 +60,11 @@ func TestPrintGateReservations_ChecksBeforeEachDelete(t *testing.T) {
 		assert.Contains(t, out, "until 2027-01-04 10:00 UTC at the earliest. While the writer holds the cycle's resume state "+
 			"(`cargoship fleet status` counts those under HELD, and `cargoship resume list` on the writer names them), "+
 			"`cargoship resume up-1` there, with the agent stopped, finishes the cycle")
-		assert.Contains(t, out, "names the upload among the writer's `unfinished_uploads`: check that it is there, and then, with "+
-			"credentials that can delete, which the writer's can't, `cargoship delete s3://BUCKET/PREFIX/uploads/up-1 --dry-run`")
+		assert.Contains(t, out, "names the upload among the writer's `unfinished_uploads`: check that it is there. Its "+
+			"reservation records no location, so first find where the upload is stored: the destination its run was given, as "+
+			"that run's command or its log names it. Give its bucket and prefix in place of BUCKET and PREFIX in each command "+
+			"here. Then, with credentials that can delete, which the writer's can't, `cargoship delete "+
+			"s3://BUCKET/PREFIX/uploads/up-1 --dry-run`") // #3067: where to find its location first
 		assert.Contains(t, out, cost.CycleWaysText(r, true)+"\n")
 	})
 }
@@ -85,32 +88,29 @@ func TestPrintGateReservations_OneThatCantBeCountedSaysWhatItsReleaseCosts(t *te
 }
 
 func TestEndBudgetHold_GivesEachDeleteItsDryRunFirst(t *testing.T) {
-	steps := func(url string) string {
-		return "To delete what it stored: `cargoship delete " + url + " --dry-run` lists what S3 holds of it; delete that " +
-			deleteRestFor(url, "upload-9")
-	}
+	steps := func(location string) string { return ownDeleteWaysFor(location, "upload-9") } // #3067
 	for name, tc := range map[string]struct {
 		mark   func(h *cost.BudgetHold)
 		series bool
 		says   string
 	}{
 		"a refused run": {mark: func(h *cost.BudgetHold) { h.Refused("s3://b/p") },
-			says: "A check refused its version, so no resume may complete it. " + steps("s3://b/p/uploads/upload-9") +
+			says: "A check refused its version, so no resume may complete it. " + steps("s3://b/p") +
 				"; running the command that started the upload again stores a new version\n"},
 		"a run whose cleanup removed its resume state": {mark: func(h *cost.BudgetHold) { h.ResumeStateRemoved("s3://b/p") },
 			says: "Its failure's cleanup removed its resume state, so no resume can finish it. " +
-				steps("s3://b/p/uploads/upload-9") + ". Running the same command again stores it afresh\n"},
+				steps("s3://b/p") + ". Running the same command again stores it afresh\n"},
 		"a run with no source": {mark: func(h *cost.BudgetHold) { h.Unresumable("s3://b/p") },
-			says: "It can't be resumed, since its source is gone. " + steps("s3://b/p/uploads/upload-9") +
+			says: "It can't be resumed, since its source is gone. " + steps("s3://b/p") +
 				"; running the same command again stores it afresh\n"},
 		"a resumable run": {says: "Resuming the upload records it and replaces the reservation (`cargoship resume upload-9`). " +
-			steps("s3://BUCKET/PREFIX/uploads/upload-9") + "\n"},
+			resumableOwnDeleteWaysFor("", "upload-9") + "\n"},
 		"a failed cycle": {series: true, says: "so its later cycles of the watch path keep the reservation counted. While the " +
 			"writer holds the cycle's resume state (`cargoship fleet status` counts those under HELD, and `cargoship resume " +
 			"list` on the writer names them), `cargoship resume upload-9` there, with the agent stopped, finishes the cycle"},
 		"a refused cycle": {series: true, mark: func(h *cost.BudgetHold) { h.Refused("s3://b/w") },
 			says: "No resume can finish it, since a check refused its version, or its resume state is gone, and the writer's " +
-				"credentials can't delete, so use credentials that can. " + steps("s3://b/w/uploads/upload-9") + "\n"},
+				"credentials can't delete, so use credentials that can. " + steps("s3://b/w") + "\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, load := sharedCeiling(t)

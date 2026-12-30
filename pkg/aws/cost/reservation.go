@@ -485,21 +485,16 @@ func recordSteps(r GateReservation) string {
 		termsafe.Line(r.UploadID), reconcileCommand(r.Project, location, " --adopt --apply"))
 }
 
-// ReconcileCommand is the command that records an upload stored under
-// location, s3://bucket/prefix, which no record counts, in project's budget
-// (#2880 review, round 3): `budget reconcile --adopt`, which opens entries
-// for data no entry stands for. With no project it names one to give;
-// with no location, the entries' own are listed. Each value is quoted for
-// a shell, as it can be shown on one line of a terminal.
-func ReconcileCommand(project, location string) string {
-	return reconcileCommand(project, location, " --adopt --apply")
-}
-
-// ReconcileDryRunCommand is ReconcileCommand's dry run, without --apply,
-// which says what it would record and writes nothing (#2988). With no
-// location it names one to give, as a left upload's ways on need one: a
-// listing of the entries' own locations finds no upload that none of them
-// stands for.
+// ReconcileDryRunCommand is the dry run of the command that records an
+// upload stored under location, s3://bucket/prefix, which no record
+// counts, in project's budget (#2880 review, round 3; #2988): `budget
+// reconcile --adopt`, which opens entries for data no entry stands for,
+// without --apply, so it says what it would record and writes nothing.
+// AdoptText gives it, what to check in it, and the --apply. With no
+// project it names one to give; with no location, one to give too, as a
+// left upload's ways on need one: a listing of the entries' own locations
+// finds no upload that none of them stands for. Each value is quoted for a
+// shell, as it can be shown on one line of a terminal.
 func ReconcileDryRunCommand(project, location string) string {
 	return reconcileCommand(project, cmp.Or(location, "s3://BUCKET/PREFIX"), " --adopt")
 }
@@ -558,35 +553,80 @@ func uploadURL(location, uploadID string) string {
 // interrupted, or with no manifest, is of one that didn't; one that fails
 // says nothing of it, as `cargoship list`'s failure didn't, which the text
 // took for one that didn't. A run's own warning of its own upload needs
-// neither. It is for a reservation that names its upload, each command
-// quoted for a shell, as it can be shown on one line of a terminal. For
-// one whose run stopped renewing it (Stopped), the delete waits until that
-// run is gone, as its resume does.
+// no check that it is the run's; one that a resume can finish tells one
+// that completed by the same dry run (#3067), as the resume the warning
+// names may have completed it, and recorded it, by the time the delete is
+// run. The shared one records one that completed as AdoptText says, its
+// dry run's check first. One with no location says where to find it
+// before any command that needs it (whereFirst). It is for a reservation
+// that names its upload, each command quoted for a shell, as it can be
+// shown on one line of a terminal. For one whose run stopped renewing it
+// (Stopped), the delete waits until that run is gone, as its resume does.
 //
 // #3018: for one whose run stored nothing S3 confirmed (Unconfirmed), it is
 // what it may have stored.
 func DeleteWaysText(r GateReservation, shared bool) string {
+	id := termsafe.Line(r.UploadID)
 	what := "what it stored"
 	if r.Unconfirmed {
 		what = "what it may have stored"
 	}
-	if !shared {
-		return "To delete " + what + ": " + deleteSteps(r)
+	switch {
+	case !shared && (r.NoResume || r.Refused || r.StateRemoved):
+		return "To delete " + what + ": " + whereFirst(r, false) + deleteSteps(r)
+	case !shared:
+		// #3067: the resume its run's own warning names may have completed
+		// it, and recorded it, by the time the delete is run: delete's dry
+		// run tells, as the shared one's does.
+		return fmt.Sprintf("To delete %s: %s`%s` lists what S3 holds of it, and deletes nothing. If it says `Will "+
+			"delete upload: %s`, it read the upload's final manifest, so a resume completed it: don't delete it, as that "+
+			"resume's record counts it, or its own warning says how to record it. A dry run that fails can't tell: find out "+
+			"why first. Otherwise delete what it lists %s", what, whereFirst(r, false), CheckUploadCommand(r.Location, r.UploadID),
+			id, deleteRest(r))
 	}
 	gone := ""
 	if r.Stopped { // its run may still be storing (StoppedReservationText)
 		gone = " once that run is gone,"
 	}
-	id := termsafe.Line(r.UploadID)
 	return fmt.Sprintf("To delete %s,%s first check that it is your stopped run's: that run's own warning named "+
-		"the upload, or `cargoship budget status` shows that run's host and when it stopped. Then `%s` reads it as the delete "+
-		"would, and deletes nothing. If it says `Will delete upload: %s`, it read the upload's final manifest, so the upload "+
-		"completed: don't delete it; ask whoever stored it, or record it (`%s`, a dry run, and then with --apply), and then "+
-		"`%s` removes the reservation. Only `Will delete interrupted upload: %s` or `Will delete upload with no manifest: %s` "+
-		"is of one that didn't complete, and a dry run that fails can't tell (an encrypted manifest read without its key, a "+
-		"denied read, a network failure): stop, and find out why with the uploader's key or credentials. For one that didn't "+
-		"complete, delete what it lists %s", what, gone, CheckUploadCommand(r.Location, r.UploadID), id,
-		ReconcileDryRunCommand(r.Project, r.Location), ReleaseCommand(cmp.Or(r.UploadID, r.ID)), id, id, deleteRest(r))
+		"the upload, or `cargoship budget status` shows that run's host and when it stopped. %sThen `%s` reads it as the "+
+		"delete would, and deletes nothing. If it says `Will delete upload: %s`, it read the upload's final manifest, so the "+
+		"upload completed: don't delete it; ask whoever stored it, or record it: %s. Only `Will delete interrupted upload: "+
+		"%s` or `Will delete upload with no manifest: %s` is of one that didn't complete, and a dry run that fails can't tell "+
+		"(an encrypted manifest read without its key, a denied read, a network failure): stop, and find out why with the "+
+		"uploader's key or credentials. For one that didn't complete, delete what it lists %s", what, gone, upper(whereFirst(r, true)),
+		CheckUploadCommand(r.Location, r.UploadID), id,
+		// #3067: recorded after AdoptText's check of the dry run, as #3013
+		// has it, not "a dry run, and then with --apply".
+		AdoptText(r.Project, r.Location, r.UploadID, ReleaseCommand(cmp.Or(r.UploadID, r.ID))), id, id, deleteRest(r))
+}
+
+// whereFirst is, for r, which records no location, where to find it before
+// the commands that name s3://BUCKET/PREFIX in its place (#3067): they gave
+// that before saying where to find what goes there. A run that stored data
+// and can be resumed records none, so its own warning names none either:
+// it is the destination the run was given, which, with shared, a reader
+// other than the run finds in that run's command or its log. "" for one
+// that records it.
+func whereFirst(r GateReservation, shared bool) string {
+	switch {
+	case r.Location != "":
+		return ""
+	case shared:
+		return "its reservation records no location, so first find where the upload is stored: the destination its run " +
+			"was given, as that run's command or its log names it. Give its bucket and prefix in place of BUCKET and " +
+			"PREFIX in each command here. "
+	}
+	return "this run's reservation records no location, so give the bucket and prefix of the destination this run was " +
+		"given in place of BUCKET and PREFIX in each command here. "
+}
+
+// upper is s with its first letter upper-case.
+func upper(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // deleteSteps is the dry run, the delete and the release of DeleteWaysText.
@@ -686,7 +726,8 @@ func firstDryRunFindsNothing(r GateReservation) string {
 // resume` finishes it there, and replaces r (resumeGateLoad names the
 // upload); once the agent retires the state, `fleet status --json` names
 // the upload among the writer's unfinished_uploads, which is the check
-// before the delete, made with credentials that can. One whose version a
+// before the delete, made with credentials that can, after where to find
+// its location for one that records none (whereFirst, #3067). One whose version a
 // check refused, or whose resume state is gone, no resume can finish: it
 // is deleted as DeleteWaysText says, with shared as there.
 func CycleWaysText(r GateReservation, shared bool) string {
@@ -698,8 +739,8 @@ func CycleWaysText(r GateReservation, shared bool) string {
 		"and `cargoship resume list` on the writer names them), `cargoship resume %s` there, with the agent stopped, finishes "+
 		"the cycle, records it and replaces the reservation. Once the agent retires the state, as it does when a later cycle "+
 		"of the watch path completes or more than a few have failed in a row, `cargoship fleet status --json` names the "+
-		"upload among the writer's `unfinished_uploads`: check that it is there, and then, with credentials that can delete, "+
-		"which the writer's can't, %s", termsafe.Line(shellarg.Quote(r.UploadID)), deleteSteps(r))
+		"upload among the writer's `unfinished_uploads`: check that it is there. %sThen, with credentials that can delete, "+
+		"which the writer's can't, %s", termsafe.Line(shellarg.Quote(r.UploadID)), upper(whereFirst(r, shared)), deleteSteps(r))
 }
 
 // storedFrom is when what r holds for began to be stored, as far as the
@@ -1107,9 +1148,11 @@ func (e *reservationsError) Error() string {
 		"reservations, none of the accrual ledger's records: those of uploads in flight, and of those whose runs stopped "+
 		"before a record counted what they stored. Once no budget-checked upload is running against the store, it can be "+
 		"deleted, and the next gate starts it afresh; but what each of those stopped runs stored is then counted by no "+
-		"record, until its upload is resumed, or, for one that completed, `%s`, a dry run, and then with --apply, records it "+
-		"(it can't record one that didn't complete, which it reports `no_final_manifest`: `cargoship budget release --help` "+
-		"says how to tell which). So copy it aside first: it names those uploads)", e.where, e.err, ReconcileDryRunCommand("", "")) // #2993
+		"record, until its upload is resumed, or, for one that completed, `%s` is a dry run of its record, which writes "+
+		"nothing: check that it reports the upload `adopted`, and nothing you don't expect, and then the same command with "+
+		"--apply records it (it can't record one that didn't complete, which it reports `no_final_manifest`: `cargoship "+
+		"budget release --help` says how to tell which). So copy it aside first: it names those uploads)", e.where, e.err,
+		ReconcileDryRunCommand("", "")) // #2993; #3067: what to check in the dry run first, as AdoptText says
 }
 
 // Is reports whether target is ErrBudgetStoreCorrupt, which e matches for
