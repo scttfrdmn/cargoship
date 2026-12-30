@@ -33,19 +33,17 @@ const endSlack = 5 * time.Second
 // hungStore is a local store whose reservation writes, while hang is set,
 // and reads, while hangReads is, never answer, as a stalled S3 request's:
 // each returns, with nothing done, only as its context ends, or goes on
-// once unhang is closed. While slow is set, each write it answers takes
-// that long first, as a slow runner's local store does (#3055).
+// once unhang is closed.
 type hungStore struct {
 	localStore
 	hang, hangReads *atomic.Bool
 	hung            *atomic.Int64 // the calls it held
-	slow            *atomic.Int64 // how long each write takes, in nanoseconds
 	unhang          chan struct{}
 }
 
 func newHungStore(base localStore) hungStore {
 	return hungStore{localStore: base, hang: &atomic.Bool{}, hangReads: &atomic.Bool{}, hung: &atomic.Int64{},
-		slow: &atomic.Int64{}, unhang: make(chan struct{})}
+		unhang: make(chan struct{})}
 }
 
 func (s hungStore) reservationStore() reservationStore {
@@ -86,13 +84,6 @@ func (c hungCalls) loadReservations(ctx context.Context) (reservationRead, error
 func (c hungCalls) saveReservations(ctx context.Context, d reservationDoc, tok Token) error {
 	if err := c.wait(ctx, c.s.hang, "put"); err != nil {
 		return err
-	}
-	if slow := time.Duration(c.s.slow.Load()); slow > 0 {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("put the reservations: %w", ctx.Err())
-		case <-time.After(slow):
-		}
 	}
 	return c.reservationStore.saveReservations(ctx, d, tok)
 }
@@ -299,13 +290,15 @@ func TestBudgetHold_ARecordsEndPastTheDeadlineGivesItsWritesOneBound(t *testing.
 // group, from the latest one's: an earlier directory's record, which ended
 // before the deadline, doesn't stand for it.
 //
-// #3101: the test let first's bound, 2 s, lapse before ran's record ended,
-// to tell the two records' bounds apart, which left ran's settle and the
-// two releases 2 s of wall clock: a loaded runner's store took longer
-// (#3055 had widened it from 200 ms for one). It reads each hold's bound
-// from the group's record ends instead (endsAt), so the bound tells them
-// apart however fast the runner is, and can be long enough for any
-// runner's store to answer the writes in.
+// #3101: ran's record ended just after first's bound lapsed, and ran's
+// settle and the two releases had to land in what was left of a 2 s bound,
+// with each write slowed to 150 ms (#3055): a loaded runner's store took
+// longer. Now first's bound lapses, and its timers fire, before any of
+// ran's writes begin, so a bound taken from first's record cuts each of
+// them at once, however fast the runner; ran's own bound gives them after,
+// 3 s, five times the slowest the writes took on a loaded runner. A
+// renewal, as the group's ticker makes, is in flight as those timers fire:
+// a timer cuts only the write of a hold past its bound, so it lands.
 func TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds(t *testing.T) {
 	base := reservedLifetimeBudget(t, 10)
 	s := newHungStore(base)
@@ -315,10 +308,7 @@ func TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds(t *testing.T) {
 	// directories that completed, the second as the signal came, and one the
 	// signal kept from starting
 	first, ran, unstarted := holds[0], holds[1], holds[2]
-	// What tells the records' bounds apart is read below, not timed, so the
-	// bound only has to outlast the three writes from ran's record's end,
-	// each of which reservationCallBound bounds anyway.
-	const after = time.Minute
+	const after = 3 * time.Second
 	deadline := time.Now().Add(50 * time.Millisecond) // the signal's
 	for _, h := range holds {
 		h.EndBy(deadline, after)
@@ -329,22 +319,36 @@ func TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds(t *testing.T) {
 	firstEnded := groupRecordEnd(first)
 	_, err = first.End()
 	require.NoError(t, err)
+
+	s.hang.Store(true)
+	renewed := make(chan error, 1)
+	go func() { renewed <- ran.g.renew() }()
+	require.Eventually(t, func() bool { return s.hung.Load() == 1 }, endSlack, time.Millisecond,
+		"the renewal is in flight")
+	// No hook tells when a timer has fired: this waits past the deadline's
+	// and first's bound's, with the renewal in flight.
+	time.Sleep(time.Until(firstEnded.Add(after)) + 250*time.Millisecond)
+	s.hang.Store(false)
+	close(s.unhang)
+	require.NoError(t, <-renewed, "a timer cut a renewal that no hold past its bound waits for")
+	assert.True(t, holdEndsAt(ran).Equal(firstEnded.Add(after)), "first's record's end bounds the group") // supplementary
+	require.False(t, time.Now().Before(firstEnded.Add(after)),
+		"first's bound has lapsed: a write of ran's bounded by it is cut at once")
+
 	require.NoError(t, ran.Name("up-2"))
 	require.NoError(t, ran.Stored())
-	time.Sleep(time.Until(deadline) + 10*time.Millisecond) // ran's record ends past the deadline
-	// #3055: from ran's record's end, the release follows ran's settle,
-	// each a write, which a slow runner's local store takes its time over.
-	s.slow.Store(int64(150 * time.Millisecond))
-	ran.Recorded()
+	ran.Recorded() // past the deadline, and past first's bound
 	ranEnded := groupRecordEnd(ran)
-	require.True(t, ranEnded.After(firstEnded), "ran's record ended after first's")
+	// Supplementary to the releases below, which tell the two bounds apart
+	// by whether they land: the bound each hold's cut reads (endsAt).
+	assert.True(t, ranEnded.After(firstEnded), "ran's record's end is the group's latest")
 	for _, h := range []*BudgetHold{ran, unstarted} {
 		assert.True(t, holdEndsAt(h).Equal(ranEnded.Add(after)),
 			"its writes are bounded from the latest record's end, not first's, nor the deadline: %v, want %v",
 			holdEndsAt(h), ranEnded.Add(after))
 	}
 	_, err = ran.End()
-	require.NoError(t, err)
+	require.NoError(t, err, "ran's release is tried within its own record's end's bound, and the store answers it")
 	left, err := unstarted.End()
 	t.Logf("the release returned %v after ran's record ended, within a bound of %v", time.Since(ranEnded), after)
 	require.NoError(t, err, "the release is tried within the latest record's end's bound, and the store answers it")
