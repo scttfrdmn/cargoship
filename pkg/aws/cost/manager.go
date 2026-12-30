@@ -477,7 +477,9 @@ func (m *Manager) saveRecorded(ctx context.Context) error {
 //
 // #2199: a resume's record of the whole upload gives what its interrupted
 // runs stored, and since when (ClassUsage.Resumed), which the entry accrues
-// from then (AccrualEntry.resumedFrom).
+// from then. #3011: and a record of when its run first stored data
+// (ClassUsage.StoredFrom), from when the entry accrues its whole size
+// (AccrualEntry.storedBefore).
 func (m *Manager) recordAccrual(priced []pricedRecord) {
 	for _, p := range priced {
 		e, err := recordedEntry(p.record, p.estimate)
@@ -486,11 +488,11 @@ func (m *Manager) recordAccrual(priced []pricedRecord) {
 				"job_id", p.record.JobID, "storage_class", p.record.StorageClass, "error", err)
 			continue
 		}
-		if p.resumed != nil { // #2199
+		if p.resumed != nil || !p.storedFrom.IsZero() { // #2199, #3011
 			r := e
-			r.resumedFrom(p.resumed)
+			r.storedBefore(p.storedFrom, p.resumed)
 			if err := r.Validate(); err != nil {
-				m.logger.Warn("budget store: a resumed upload's accrual entry can't book what its interrupted runs stored; it accrues from its record",
+				m.logger.Warn("budget store: an upload's accrual entry can't book what was stored before its record; it accrues from its record",
 					"job_id", p.record.JobID, "storage_class", p.record.StorageClass, "error", err)
 			} else {
 				e = r
@@ -1100,9 +1102,18 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 	projectedSpend := currentSpend + additionalCost
 
 	if projectedSpend > m.config.MaxMonthlyBudget {
-		return fmt.Errorf("operation would exceed monthly budget by $%s: projected $%s, budget $%s",
-			smallAmount(projectedSpend-m.config.MaxMonthlyBudget), smallAmount(projectedSpend),
-			smallAmount(m.config.MaxMonthlyBudget))
+		over := projectedSpend - m.config.MaxMonthlyBudget
+		at := amountsAt(over, projectedSpend, m.config.MaxMonthlyBudget) // #3021
+		// usd puts the dollar sign on the amount: "less than $0.000001"
+		// for one that reads as zero (#3059 review).
+		usd := func(v float64) string {
+			if rest, ok := strings.CutPrefix(at(v), "less than "); ok {
+				return "less than $" + rest
+			}
+			return "$" + at(v)
+		}
+		return fmt.Errorf("operation would exceed monthly budget by %s: projected %s, budget %s",
+			usd(over), usd(projectedSpend), usd(m.config.MaxMonthlyBudget))
 	}
 
 	return nil

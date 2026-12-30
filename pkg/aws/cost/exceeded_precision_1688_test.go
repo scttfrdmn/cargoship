@@ -18,15 +18,18 @@ func TestBudgetExceededError_ShowsASubCentOverage(t *testing.T) {
 		AdditionalCost: 0.006, ProjectedSpend: 1.004, Overage: 0.004, Currency: "USD"}
 	msg := e.Error()
 	assert.Contains(t, msg, "overage=0.0040 USD")
-	assert.Contains(t, msg, "additional_cost=0.01 USD", "a cent or more reads to the cent")
-	assert.Contains(t, msg, "projected_spend=1.00 USD")
+	// #3021: every amount at the overage's precision, so the projection
+	// and the budget it is over read apart.
+	assert.Contains(t, msg, "additional_cost=0.0060 USD")
+	assert.Contains(t, msg, "projected_spend=1.0040 USD")
+	assert.Contains(t, msg, "max_budget=1.0000 USD")
 	assert.NotContains(t, msg, "=0.00 ")
 
 	global := (&BudgetExceededError{BudgetType: "global", MaxBudget: 0.01, CurrentSpend: 0.0099,
 		AdditionalCost: 0.00012, ProjectedSpend: 0.01002, Overage: 0.00002, Currency: "USD"}).Error()
-	assert.Contains(t, global, "current_spend=0.01 USD", "0.0099 is a cent, to the cent")
-	assert.Contains(t, global, "additional_cost=0.00012 USD")
-	assert.Contains(t, global, "overage=0.000020 USD")
+	assert.Contains(t, global, "current_spend=0.009900 USD", "#3021: at the overage's precision")
+	assert.Contains(t, global, "additional_cost=0.000120 USD")
+	assert.Contains(t, global, "projected_spend=0.010020 USD, overage=0.000020 USD")
 }
 
 // TestVolumeQuotaExceededError_ShowsASmallOverage: the volume refusal had the
@@ -51,7 +54,7 @@ func TestCheckCostApproval_LegacyMonthlyRefusalShowsASubCentOverage(t *testing.T
 	_, err = m.CheckCostApproval(context.Background(), "upload", 1.004)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "by $0.0040")
-	assert.Contains(t, err.Error(), "projected $1.00, budget $1.00")
+	assert.Contains(t, err.Error(), "projected $1.0040, budget $1.0000", "#3021: at the overage's precision")
 }
 
 // TestSmallAmount: to two decimals, unless that reads zero for an amount

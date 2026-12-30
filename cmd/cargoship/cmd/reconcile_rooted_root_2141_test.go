@@ -33,6 +33,12 @@ func originAs2141(t *testing.T, ledger, id string, origin cost.AccrualOrigin) {
 	for _, e := range entries {
 		if e["upload_id"] == id {
 			e["origin"] = string(origin)
+			// #3011: an entry of another origin records no resume, and an
+			// adoption of a release's record accrues from the record.
+			if r, ok := e["resumed"].(map[string]any); ok && origin != cost.AccrualFromRecord {
+				e["start"], e["accrue_from"] = r["at"], r["at"]
+				delete(e, "resumed")
+			}
 			n++
 		}
 	}

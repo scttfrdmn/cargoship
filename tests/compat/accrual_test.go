@@ -592,7 +592,7 @@ func TestThisBuildLeavesALedgerItCantRead(t *testing.T) {
 		for _, tt := range []struct {
 			name, object, body, warn string
 		}{
-			{"a newer format", "meta.json", `{"format": 3, "entries": "a shape this build doesn't know"}`, "a newer cargoship wrote the accrual ledger"},
+			{"a newer format", "meta.json", `{"format": 4, "entries": "a shape this build doesn't know"}`, "a newer cargoship wrote the accrual ledger"},
 			{"unparseable", "shard-00.json", `{"format": 1, "entries": [`, "the accrual ledger can't be read"},
 		} {
 			t.Run(kind+"/"+tt.name, func(t *testing.T) {
