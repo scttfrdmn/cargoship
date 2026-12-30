@@ -2143,6 +2143,22 @@ v0.52.0, once the balance's manifest is stored, the ledger records both
   of the object it touched: the chunks' class, or STANDARD for the
   manifests it writes and reads. It adds nothing to the volume quota: the
   upload's data is no larger.
+- Since v0.57.0 that entry books the new chunks' storage from when the
+  balance stored the first of them, not from its record
+  ([#3083](https://github.com/scttfrdmn/cargoship/issues/3083)), as an
+  upload's entry does from its run's first store
+  ([above](#when-an-upload-s-entry-starts)). That is when `balance
+  --execute` sent its first request storing a new chunk, by this host's
+  clock, moved onto the budget store's clock, which dates the record. The
+  entry books their whole size from then, which errs high by what the
+  balance stored later. Its minimum storage duration and requests stay at
+  the record. Before, the storage S3 billed over the balance's run, from
+  the first new chunk to the record, was booked by no entry, which erred
+  low. Such an entry is accrual-ledger format 3, which releases before
+  v0.57.0 don't read: v0.54.0 through v0.56.0 refuse such a ledger as one
+  a newer cargoship wrote ([the accrual ledger](#the-accrual-ledger)), so
+  upgrade every machine that shares the budget store before any of them
+  runs `balance --execute`.
 - What S3 confirmed deleted of the vacated chunks closes the entry each was
   in, as a deletion does ([above](#deleting-data-closes-its-entries)), with
   any early deletion, and the warning when that takes or keeps a cost budget
