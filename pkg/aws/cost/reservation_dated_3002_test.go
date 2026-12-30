@@ -59,10 +59,15 @@ func stored3002(t *testing.T, store localStore, id string) budgetReservation {
 
 // assertNamed3002 asserts text names res as dated past what a gate writes,
 // with until, when it is counted until, and what to check before it goes
-// (#3058 review): for one its run holds, held, that run, and no release;
-// for one its run left or stopped renewing, delete's dry run, as `budget
-// status` gives it, before the release, and no reconcile, which lists no
-// failed upload's chunks. Never a URL to fill in.
+// (#3058 review): for one its run holds, held, that run, and no release
+// while it runs; then, round 3, once no run holds it, as no gate ends it
+// (a resume doesn't replace it, and its upload's id keeps it), the checks
+// `budget release --help` gives, and its release by its own id. For one
+// its run left or stopped renewing, the ways on `budget status` gives for
+// how its run ended, with their checks, before the release, and, round 3,
+// never delete's dry run by name, which a completed one's aren't. No
+// reconcile, which lists no failed upload's chunks, and never a URL to
+// fill in.
 func assertNamed3002(t *testing.T, text string, res budgetReservation, until string, held bool) {
 	t.Helper()
 	name := "upload " + res.UploadID + "'s reservation " + res.ID + ", made at "
@@ -75,14 +80,21 @@ func assertNamed3002(t *testing.T, text string, res budgetReservation, until str
 	assert.Contains(t, text, "It is counted as read, erring high")
 	assert.NotContains(t, text, "budget reconcile")
 	assert.NotContains(t, text, "s3://BUCKET/PREFIX")
+	assert.NotContains(t, text, "delete's dry run")
 	if held {
-		assert.Contains(t, text, "Its run holds it and renews it: it is in flight on other-host, so check that run first")
-		assert.Contains(t, text, "Don't release it while that run is in flight")
-		assert.NotContains(t, text, ReleaseCommand(res.ID), "its run's next renewal writes it again")
+		assert.Contains(t, text, "Its run holds it, as the store says. A run that still runs renews it within 15 minutes, "+
+			"which dates its expiry again, and its end releases it or leaves it: check that run first. While cargoship still "+
+			"runs upload "+res.UploadID+" on other-host, don't release it")
+		assertInOrder(t, text, "check that run first", "If no run on other-host holds it",
+			"its run is gone without leaving it, as one that died is, and nothing ends it: a resume of its upload doesn't "+
+				"replace a reservation dated as held, and a release by the upload's ID keeps it",
+			"after the checks `cargoship budget release --help` gives",
+			"then `"+ReleaseCommand(res.ID)+"`, its own ID, removes it")
+		assert.NotContains(t, text, "`"+ReleaseCommand(res.UploadID)+"`", "a release by its upload's id keeps it")
 		return
 	}
 	assert.Contains(t, text, "until it is released. Release it only once what its run stored is deleted or counted: "+
-		"`cargoship budget status --global` says how to check that with delete's dry run")
+		"`cargoship budget status --global` gives the ways on for how its run ended, each with its checks first")
 }
 
 func TestJudgeReservations_OneDatedPastWhatAGateWritesIsCountedAndNamed(t *testing.T) {
@@ -292,8 +304,10 @@ func TestReserveUploads_AResumeOfOneDatedPastWhatAGateWritesIsNamedToo(t *testin
 	notes := strings.Join(h.Notes(), "\n")
 	assert.Contains(t, notes, "upload "+res.UploadID+"'s reservation "+resume.ID()+", made at ")
 	assert.Contains(t, notes, "is dated past what a gate writes: it is counted until 2099-01-01 00:00 UTC")
-	assert.Contains(t, notes, "it is in flight on ", "the resume holds it: #3058 review, no release while it runs")
-	assert.NotContains(t, notes, ReleaseCommand(resume.ID()))
+	// The resume holds it: #3058 review, no release while it runs; round 3,
+	// its own id's release only once no run holds it.
+	assertInOrder(t, notes, "While cargoship still runs upload "+res.UploadID+" on ", "don't release it",
+		"If no run on ", "`"+ReleaseCommand(resume.ID())+"`, its own ID, removes it")
 }
 
 // TestReserveUploads_WritersMinutesApartOnALocalStoreArentNamed is the
@@ -321,4 +335,64 @@ func TestReserveUploads_WritersMinutesApartOnALocalStoreArentNamed(t *testing.T)
 	for _, r := range rs {
 		assert.True(t, r.DatedBeyond.IsZero(), "%s is dated as its writer's clock dates it", r.UploadID)
 	}
+}
+
+// TestDatedBeyondText_EachWayOnWorksInItsState is the #3058 review's,
+// round 3. A reservation its run holds, dated far ahead, never stops
+// being held, so it never became a stopped one, nor did a resume of its
+// upload replace it, nor a release of the upload's id remove it: it said
+// to check its run, and not to release it while that run runs, and gave no
+// way on once that run was gone. And one its run left or stopped renewing
+// was said to be checked "with delete's dry run, by how its run ended",
+// which `budget status` gives neither a completed upload, whose way on is
+// its record, nor one whose run named no upload.
+func TestDatedBeyondText_EachWayOnWorksInItsState(t *testing.T) {
+	at := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	base := GateReservation{UploadID: "up-1", ID: "r1", Project: "p", Host: "h", Made: at, Expires: far,
+		DatedBeyond: at.Add(ReservationTTL + reservationDateSlack)}
+	t.Run("held, its run gone", func(t *testing.T) {
+		text := DatedBeyondText(base)
+		assertInOrder(t, text, "While cargoship still runs upload up-1 on h, don't release it",
+			"If no run on h holds it, or, on an S3 store, whose clock each renewal dates by, it is still renewed until a date "+
+				"past what a gate writes 15 minutes from now, its run is gone without leaving it",
+			"`cargoship budget release r1`, its own ID, removes it")
+		assert.NotContains(t, text, "`cargoship budget release up-1`")
+	})
+	t.Run("held, named no upload", func(t *testing.T) {
+		r := base
+		r.UploadID = ""
+		assertInOrder(t, DatedBeyondText(r), "While the run that made it still runs on h, don't release it",
+			"If no run on h holds it", "`cargoship budget release r1`, its own ID, removes it")
+	})
+	t.Run("held, its upload completed", func(t *testing.T) {
+		r := base
+		r.Completed, r.Location = at, "s3://b/p"
+		text := DatedBeyondText(r)
+		assertInOrder(t, text, "its run is gone without leaving it", "Its upload completed at 2026-12-29 12:00 UTC, but no "+
+			"record counts it: record it, not delete it,", "`cargoship budget release r1`, its own ID, removes it")
+	})
+	left := base
+	left.Left, left.Expires, left.Keep = at, far, far
+	left.DatedBeyond = at.Add(LeftReservationTTL + reservationDateSlack)
+	for name, mod := range map[string]func(*GateReservation){
+		"left":    func(*GateReservation) {},
+		"stopped": func(r *GateReservation) { r.Left, r.Stopped, r.Expires = time.Time{}, true, at.Add(-time.Minute) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := left
+			mod(&r)
+			text := DatedBeyondText(r)
+			assert.Contains(t, text, "Release it only once what its run stored is deleted or counted: `cargoship budget "+
+				"status --global` gives the ways on for how its run ended, each with its checks first")
+			assert.NotContains(t, text, "dry run", "status gives a completed one's record, and an unnamed one's release")
+		})
+	}
+	t.Run("left, its upload completed", func(t *testing.T) {
+		r := left
+		r.Completed = at
+		text := DatedBeyondText(r)
+		assert.Contains(t, text, "Release it only once its upload, which completed, is recorded: `cargoship budget status "+
+			"--global` gives the ways on for how its run ended, each with its checks first")
+		assert.NotContains(t, text, "delete", "it completed: its way on is its record")
+	})
 }

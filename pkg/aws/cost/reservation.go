@@ -283,15 +283,17 @@ func ReleaseCommand(id string) string {
 // without that check. One its run holds and renews is in flight on its
 // host: that run is to be checked first, and the reservation isn't to be
 // released while it runs, since what it stores would then be counted by
-// nothing, and its run's next renewal dates it again in any case. One its
-// run left, or stopped renewing, is to be released only once what its run
-// stored is deleted or counted, which delete's dry run tells: `budget
-// status` gives that by how its run ended, with the upload's location, or
-// where to find it, and a refusal with it. It said a reconcile --adopt dry
-// run, which lists no failed upload's chunks, at s3://BUCKET/PREFIX when r
-// named no location. Its upload and host are another writer's, from the
-// shared store, so each is shown as one line of a terminal can show it
-// (termsafe.Line).
+// nothing until its next renewal writes it back; round 3, once that run is
+// gone, its ways on (heldBeyondText), as nothing else ends it. One its run
+// left, or stopped renewing, is to be released only once what its run
+// stored is deleted or counted, or, for a completed upload, recorded, by
+// the ways on `budget status` gives for how its run ended, with their
+// checks, and a refusal with it. It said a reconcile --adopt dry run,
+// which lists no failed upload's chunks, at s3://BUCKET/PREFIX when r named
+// no location; and, round 2, delete's dry run, which status gives neither
+// a completed upload nor one its run didn't name. Its upload and host are
+// another writer's, from the shared store, so each is shown as one line of
+// a terminal can show it (termsafe.Line).
 func DatedBeyondText(r GateReservation) string {
 	name, on := "reservation "+termsafe.Line(r.ID), ""
 	if r.UploadID != "" {
@@ -305,12 +307,48 @@ func DatedBeyondText(r GateReservation) string {
 		"It is counted as read, erring high", name, r.Made.UTC().Format("2006-01-02 15:04 UTC"), on,
 		r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC"), r.DatedBeyond.UTC().Format("2006-01-02 15:04 UTC"))
 	if r.Left.IsZero() && !r.Stopped {
-		return text + fmt.Sprintf(". Its run holds it and renews it: it is in flight%s, so check that run first. Its next "+
-			"renewal dates it again, by that machine's clock, and its end releases it or leaves it. Don't release it while "+
-			"that run is in flight: what it stores would then be counted by nothing", on)
+		return text + heldBeyondText(r, on)
 	}
-	return text + ", until it is released. Release it only once what its run stored is deleted or counted: " +
-		"`cargoship budget status --global` says how to check that with delete's dry run, by how its run ended, first"
+	// #3058 review, round 3: by status's ways on for how its run ended,
+	// which for a completed upload are its record, not delete's dry run.
+	what := "what its run stored is deleted or counted"
+	if !r.Completed.IsZero() {
+		what = "its upload, which completed, is recorded"
+	}
+	return text + ", until it is released. Release it only once " + what + ": `cargoship budget status --global` gives " +
+		"the ways on for how its run ended, each with its checks first"
+}
+
+// heldBeyondText is DatedBeyondText's ways on of r, which its run holds,
+// as the store says, on, its host's " on HOST" ("" for none) (#3058
+// review, round 3). A run that still runs renews it within ReservationTTL,
+// which dates its expiry again. One whose run is gone is never judged
+// stopped, its expiry being ahead, so nothing ends it: a resume of its
+// upload doesn't replace one held (replaces), and a release by the
+// upload's id keeps it (ReleaseReservations). Only a release by its own
+// id removes it, after the checks of what its run stored, if anything,
+// which `budget release --help` gives, or before a resume whose gate it
+// refuses.
+func heldBeyondText(r GateReservation, on string) string {
+	runs := "the run that made it still runs"
+	if r.UploadID != "" {
+		runs = "cargoship still runs upload " + termsafe.Line(r.UploadID)
+	}
+	ways := " Tell what it is, and record, resume or delete it, after the checks `cargoship budget release --help` gives; " +
+		"then `%s`, its own ID, removes it (release it first if it is what refuses the resume's gate)"
+	if !r.Completed.IsZero() {
+		ways = " Its upload completed at " + r.Completed.UTC().Format("2006-01-02 15:04 UTC") + ", but no record counts it: " +
+			"record it, not delete it, after the checks `cargoship budget release --help` gives; then `%s`, its own ID, " +
+			"removes it"
+	}
+	ttl := int(ReservationTTL / time.Minute)
+	return fmt.Sprintf(". Its run holds it, as the store says. A run that still runs renews it within %d minutes, which dates "+
+		"its expiry again, and its end releases it or leaves it: check that run first. While %s%s, don't release it: what "+
+		"that run stores would be counted by nothing until its next renewal writes it back. If no run%s holds it, or, on an "+
+		"S3 store, whose clock each renewal dates by, it is still renewed until a date past what a gate writes %d minutes "+
+		"from now, its run is gone without leaving it, as one that died is, and nothing ends it: a resume of its upload "+
+		"doesn't replace a reservation dated as held, and a release by the upload's ID keeps it. What its run stored, if "+
+		"anything, only this reservation counts."+ways, ttl, runs, on, on, ttl, ReleaseCommand(r.ID))
 }
 
 // ReconcileCommand is the command that records an upload stored under

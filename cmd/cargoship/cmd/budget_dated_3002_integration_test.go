@@ -61,77 +61,115 @@ func datedStore3002(t *testing.T, e *uploadEmulator, s3Store bool) (edit func(fu
 
 func TestBudgetGate_NamesAReservationDatedPastWhatAGateWrites(t *testing.T) {
 	for _, s3Store := range []bool{false, true} {
-		t.Run(fmt.Sprintf("S3 store %v", s3Store), func(t *testing.T) {
-			e := newUploadEmulator(t)
-			edit := datedStore3002(t, e, s3Store)
-			runBudgetCmd(t, "set", "lab", "--cost", "1000")
-
-			// A run that stored data leaves its reservation, which is then
-			// dated 2099, as a damaged store or a hand's edit dates it.
-			ctx := context.Background()
-			mgr, err := loadCostManager(ctx)
-			require.NoError(t, err)
-			hold, err := enforceBudgetCaps(ctx, io.Discard, mgr, "lab", "STANDARD", testRegion,
-				budgetLoad{sizeGB: gibFor(2), objects: 1})
-			require.NoError(t, err)
-			nameBudgetHold(io.Discard, hold, "upload-3002")
-			ranBudgetHold(io.Discard, hold, storedRun, cost.UploadLocation(e.bucket, "dated-3002"))
-			endBudgetHold(io.Discard, hold)
-			id := hold.ID()
-			const far = "2099-01-01T00:00:00Z"
-			edit(func(r map[string]any) { r["expires"], r["keep"] = far, far })
-			// The reservation alone, a month of 87 GB, about $2, is over it.
-			runBudgetCmd(t, "set", "lab", "--cost", "1", "--period", "lifetime")
-
-			named := func(t *testing.T, text string) {
-				t.Helper()
-				name := "upload upload-3002's reservation " + id + ", made at "
-				require.Contains(t, text, name)
-				text = text[strings.Index(text, name):] // its own line, not the others of it
-				if end := strings.Index(text, "\n"); end >= 0 {
-					text = text[:end]
-				}
-				assert.Contains(t, text, "is dated past what a gate writes: it is counted until 2099-01-01 00:00 UTC")
-				assert.Contains(t, text, "It is counted as read, erring high, until it is released")
-				// #3058 review: the check before its release is delete's dry
-				// run, which status gives by how its run ended, not a
-				// reconcile's, which lists no failed upload's chunks, and
-				// never a placeholder URL.
-				assert.Contains(t, text, "Release it only once what its run stored is deleted or counted: `cargoship budget "+
-					"status --global` says how to check that with delete's dry run")
-				assert.NotContains(t, text, "budget reconcile")
-				assert.NotContains(t, text, "s3://BUCKET/PREFIX")
-			}
-			t.Run("budget status", func(t *testing.T) {
-				stdout, stderr, err := runSplit(t, "budget", "status", "lab")
-				require.NoError(t, err, stderr)
-				named(t, stdout)
-				// #3058 review: and how its run ended, with its ways on.
-				assert.Contains(t, stdout, "with data no record counts; held until 2099-01-01 00:00 UTC. Resuming it records it")
-				assert.Contains(t, stdout, "--dry-run`", "delete's dry run, the check before a release")
-
-				stdout, stderr, err = runSplit(t, "budget", "status", "lab", "--json")
-				require.NoError(t, err, stderr)
-				var status struct {
-					Reservations []cost.GateReservation `json:"reservations"`
-				}
-				require.NoError(t, json.Unmarshal([]byte(stdout), &status))
-				require.Len(t, status.Reservations, 1)
-				assert.False(t, status.Reservations[0].DatedBeyond.IsZero(), "--json marks it")
-				assert.True(t, status.Reservations[0].CountedUntil().Equal(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)),
-					"counted as read")
+		// #3058 review, round 3: and one its run holds, as the store says,
+		// dated far ahead, which never stops being held, whose run is gone.
+		for _, held := range []bool{false, true} {
+			t.Run(fmt.Sprintf("S3 store %v, held %v", s3Store, held), func(t *testing.T) {
+				datedReservation3002(t, s3Store, held)
 			})
-			t.Run("the refusal", func(t *testing.T) {
-				out, err := gatedUpload(t, e, budgetSource(t), "dated-3002-refused", "--project", "lab")
-				require.Error(t, err, out)
-				named(t, err.Error()+out)
-				assert.Contains(t, err.Error()+out, "`cargoship budget status --global` shows each, with until when it is counted")
-			})
-			t.Run("its release lets the gate through", func(t *testing.T) {
-				runBudgetCmd(t, "release", id)
-				out, err := gatedUpload(t, e, budgetSource(t), "dated-3002-through", "--project", "lab")
-				require.NoError(t, err, out)
-			})
+		}
+	}
+}
+
+// datedReservation3002 is TestBudgetGate_NamesAReservationDatedPastWhatAGateWrites
+// for a local store, or an s3:// one, of a reservation its run left, or,
+// with held, one its run holds, as the store says.
+func datedReservation3002(t *testing.T, s3Store, held bool) {
+	e := newUploadEmulator(t)
+	edit := datedStore3002(t, e, s3Store)
+	runBudgetCmd(t, "set", "lab", "--cost", "1000")
+
+	// A run that stored data leaves its reservation, which is then dated
+	// 2099, as a damaged store or a hand's edit dates it; held, it is
+	// unleft too, as a run that died holding it leaves it.
+	ctx := context.Background()
+	mgr, err := loadCostManager(ctx)
+	require.NoError(t, err)
+	hold, err := enforceBudgetCaps(ctx, io.Discard, mgr, "lab", "STANDARD", testRegion,
+		budgetLoad{sizeGB: gibFor(2), objects: 1})
+	require.NoError(t, err)
+	nameBudgetHold(io.Discard, hold, "upload-3002")
+	ranBudgetHold(io.Discard, hold, storedRun, cost.UploadLocation(e.bucket, "dated-3002"))
+	endBudgetHold(io.Discard, hold)
+	id := hold.ID()
+	const far = "2099-01-01T00:00:00Z"
+	edit(func(r map[string]any) {
+		r["expires"], r["keep"] = far, far
+		if held {
+			delete(r, "left")
+		}
+	})
+	// The reservation alone, a month of 87 GB, about $2, is over it.
+	runBudgetCmd(t, "set", "lab", "--cost", "1", "--period", "lifetime")
+
+	named := func(t *testing.T, text string) {
+		t.Helper()
+		name := "upload upload-3002's reservation " + id + ", made at "
+		require.Contains(t, text, name)
+		text = text[strings.Index(text, name):] // its own line, not the others of it
+		if end := strings.Index(text, "\n"); end >= 0 {
+			text = text[:end]
+		}
+		assert.Contains(t, text, "is dated past what a gate writes: it is counted until 2099-01-01 00:00 UTC")
+		assert.Contains(t, text, "It is counted as read, erring high")
+		// #3058 review: the checks before its release are those status
+		// gives for how its run ended, not a reconcile's, which lists no
+		// failed upload's chunks, and never a placeholder URL. Round 3:
+		// nor delete's dry run by name, which a completed one's aren't;
+		// and one its run holds has its ways on once that run is gone,
+		// with the release of its own id, as its upload's keeps it.
+		assert.NotContains(t, text, "delete's dry run")
+		assert.NotContains(t, text, "budget reconcile")
+		assert.NotContains(t, text, "s3://BUCKET/PREFIX")
+		if held {
+			assert.Contains(t, text, "don't release it: what that run stores would be counted by nothing until its next "+
+				"renewal writes it back. If no run on ")
+			assert.Contains(t, text, "after the checks `cargoship budget release --help` gives; then `"+
+				cost.ReleaseCommand(id)+"`, its own ID, removes it")
+			return
+		}
+		assert.Contains(t, text, "until it is released. Release it only once what its run stored is deleted or counted: "+
+			"`cargoship budget status --global` gives the ways on for how its run ended, each with its checks first")
+	}
+	t.Run("budget status", func(t *testing.T) {
+		stdout, stderr, err := runSplit(t, "budget", "status", "lab")
+		require.NoError(t, err, stderr)
+		named(t, stdout)
+		if held {
+			assert.Contains(t, stdout, "in flight on ")
+		} else {
+			// #3058 review: and how its run ended, with its ways on.
+			assert.Contains(t, stdout, "with data no record counts; held until 2099-01-01 00:00 UTC. Resuming it records it")
+			assert.Contains(t, stdout, "--dry-run`", "delete's dry run, the check before a release")
+		}
+
+		stdout, stderr, err = runSplit(t, "budget", "status", "lab", "--json")
+		require.NoError(t, err, stderr)
+		var status struct {
+			Reservations []cost.GateReservation `json:"reservations"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(stdout), &status))
+		require.Len(t, status.Reservations, 1)
+		assert.False(t, status.Reservations[0].DatedBeyond.IsZero(), "--json marks it")
+		assert.True(t, status.Reservations[0].CountedUntil().Equal(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)),
+			"counted as read")
+	})
+	t.Run("the refusal", func(t *testing.T) {
+		out, err := gatedUpload(t, e, budgetSource(t), "dated-3002-refused", "--project", "lab")
+		require.Error(t, err, out)
+		named(t, err.Error()+out)
+		assert.Contains(t, err.Error()+out, "`cargoship budget status --global` shows each, with until when it is counted")
+	})
+	if held {
+		t.Run("its upload's id keeps it", func(t *testing.T) { // as the text says: its own id removes it
+			_, stderr, err := runSplit(t, "budget", "release", "upload-3002")
+			require.Error(t, err)
+			assert.Contains(t, stderr, "`"+cost.ReleaseCommand(id)+"` removes it all the same")
 		})
 	}
+	t.Run("its release lets the gate through", func(t *testing.T) {
+		runBudgetCmd(t, "release", id)
+		out, err := gatedUpload(t, e, budgetSource(t), "dated-3002-through", "--project", "lab")
+		require.NoError(t, err, out)
+	})
 }

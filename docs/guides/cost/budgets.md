@@ -746,12 +746,20 @@ upload is refused until one of them ends.
   however far ahead, erring high, and never dropped: the gate, its
   refusal and `budget status` name it (`--json` marks it with
   `"dated_beyond"`, the latest a gate dates one like it), with that date.
-  For one its run still holds and renews, they say it is in flight on
-  its host, to check that run first, and not to release it while that
-  run is in flight. For one its run left or stopped renewing, they say to
-  release it (`cargoship budget release ID`, its own ID) only once what
-  its run stored is deleted or counted, which `budget status` says how to
-  check with delete's dry run, beside how its run ended. A resume of its
+  For one its run holds, as the store says, they say to check that run
+  first: a run that still runs renews it within 15 minutes, which dates
+  its expiry again, so don't release it while that run runs. One dated
+  ahead whose run is gone is never taken for one that stopped, so nothing
+  ends it: a resume of its upload doesn't replace it, and a release of
+  the upload's ID keeps it. So once no run on its host holds it (or, on
+  an S3 store, it is still renewed until a date past what a gate writes
+  15 minutes later), they say to record, resume or delete what its run
+  stored, after the checks `cargoship budget release --help` gives, and
+  then to release it by its own ID (`cargoship budget release ID`). For
+  one its run left or stopped renewing, they say to release it only once
+  what its run stored is deleted or counted, or, for an upload that
+  completed, recorded, by the ways on `budget status` gives for how its
+  run ended, each with its checks first. A resume of its
   upload replaces it, and keeps it counted as long, so the resume's
   reservation is named so in turn. A refusal that every upload meets
   until a reservation ends points to `budget status --global`, which
