@@ -267,6 +267,47 @@ func (e *untrustedOwnError) Error() string {
 
 func (e *untrustedOwnError) Unwrap() error { return e.err }
 
+// notGenuineWay is what to do with u's manifest, under bucket, when it isn't
+// genuine (#3001 review, round 6). A plaintext manifest stored where its
+// upload's encrypted one was deleted leaves the upload with no manifest when
+// it is removed, so the next cycle judges an older version of the watch
+// path, which may be weaker: the downgrade #3001 refuses, reached by
+// following the refusal. So what it replaced is put back first, by removing
+// the delete marker over it, which makes that version current again as it
+// was stored, under its key and at its time; a copy would store it again.
+// The manifest itself is removed by its version, so that an earlier one at
+// its key, which it may have replaced too, is current again. With nothing
+// to put back, it stays. refused says the cycle was refused, which the next
+// one checks again; otherwise drop_encryption let it go ahead.
+func notGenuineWay(bucket string, u *untrustedOwnError, refused bool) string {
+	dir := u.key[:strings.LastIndex(u.key, "/")+1]
+	sealed := dir + manifest.EncryptedManifestFileNameGZ
+	del := func(key, version string) string {
+		return fmt.Sprintf("`aws s3api delete-object --bucket %s --key %s --version-id %s`", shellArg(bucket),
+			shellArg(key), version)
+	}
+	then, stays := "the upload is then as it was", ""
+	if refused {
+		then, stays = "the next cycle then judges the prefix again", ", and the cycle stays refused"
+	}
+	return fmt.Sprintf("If it isn't genuine, don't remove it until you know what it replaced: upload %s without it "+
+		"may leave an older version of the watch path, maybe a weaker one, as the newest. `aws s3api "+
+		"list-object-versions --bucket %s --prefix %s` lists every version of the upload's objects, and the delete "+
+		"markers over them. If its encrypted manifest, s3://%s/%s, shows a delete marker over an earlier version, put "+
+		"that version back first, by removing the delete marker, which makes it current again as it was stored, "+
+		"under its key and at its time, as a copy wouldn't: %s, with the VersionId of the delete marker. Then remove "+
+		"this manifest by its own version, the one the listing marks IsLatest, which makes an earlier version at its "+
+		"key current again, if there is one: %s. The order matters: removed first, it leaves the upload with no "+
+		"manifest until the encrypted one is back, and a cycle in between judges an older version. Object Lock may "+
+		"refuse that removal until the manifest's retention ends; with the encrypted manifest back, a cycle judges "+
+		"the upload by it anyway. Remove it the "+
+		"same way when the listing shows an earlier version at its key and no encrypted manifest, or shows no other "+
+		"object of the upload, no earlier version and no delete marker, so that it replaced nothing. Either way, %s. Otherwise, "+
+		"as in a bucket that keeps no object versions, there is nothing to put back: leave it in place%s",
+		u.uploadID, shellArg(bucket), shellArg(dir), bucket, sealed, del(sealed, "DELETE_MARKER_VERSION_ID"),
+		del(u.key, "MANIFEST_VERSION_ID"), then, stays)
+}
+
 // isKeyStateRefusal reports whether err is S3's refusal of a GET of an
 // object under a KMS key that won't be usable again without its owner: one
 // that is disabled, deleted, or pending deletion. S3 gives KMS's code, with
@@ -363,7 +404,8 @@ func refuseNewDatasetDowngradeOn(ctx context.Context, c prefixObjects, read plai
 	case errors.As(err, &untrusted) && p.dropEncryption:
 		return fmt.Sprintf("drop_encryption is set on this watch path, so this cycle started a new dataset without "+
 			"judging the versions stored under its prefix, s3://%s/%s, and it doesn't trust the watch path's newest "+
-			"version there (#3001): %v. %s", p.bucket, p.prefix, err, untrustedWay), nil
+			"version there (#3001): %v. %s. %s", p.bucket, p.prefix, err, untrustedWay,
+			notGenuineWay(p.bucket, untrusted, false)), nil
 	case err != nil && p.dropEncryption:
 		return "", nil
 	case untrusted != nil:
@@ -372,12 +414,12 @@ func refuseNewDatasetDowngradeOn(ctx context.Context, c prefixObjects, read plai
 		return "", fmt.Errorf("refusing to start a new dataset of the watch path under s3://%s/%s: this writer can't "+
 			"read every manifest there, and %s, so it judges the watch path's newest version stored there by the "+
 			"encryption its manifest records before it stores one with weaker encryption, and it doesn't trust that "+
-			"manifest (#3001): %w. %s. If it isn't genuine, remove it (`aws s3 rm %s`), and the next cycle judges the "+
-			"prefix again. If it is genuine, set drop_encryption: true on this watch path and re-sign the config "+
-			"(--drop-encryption in flag mode): the cycle stores its version under the config's encryption, and the "+
-			"versions stored under the prefix stay as they are. Don't store it again under a KMS key to get past this: "+
-			"a manifest stored that way passes this check, whoever wrote it. %s", p.bucket, p.prefix, prev.newDataset,
-			err, untrustedWay, shellArg("s3://"+p.bucket+"/"+untrusted.key), lostBaseline)
+			"manifest (#3001): %w. %s. %s. Set drop_encryption: true on this watch path and re-sign the config "+
+			"(--drop-encryption in flag mode) only if it is genuine, or if you accept what it costs: the cycle stores "+
+			"its new dataset under the config's encryption, beside upload %s, which may have been stronger, and puts "+
+			"nothing back. Don't store it again under a KMS key to get past this: a manifest stored that way passes "+
+			"this check, whoever wrote it. %s", p.bucket, p.prefix, prev.newDataset, err, untrustedWay,
+			notGenuineWay(p.bucket, untrusted, true), untrusted.uploadID, lostBaseline)
 	case err != nil:
 		return "", fmt.Errorf("refusing to start a new dataset of the watch path under s3://%s/%s: this writer can't "+
 			"read every manifest there, and %s, so it checks how the versions stored under its prefix are encrypted "+

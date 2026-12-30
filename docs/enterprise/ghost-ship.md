@@ -1495,8 +1495,15 @@ s3_config:
     manifest is stored as CargoShip stores one, as a restore judges it. One that records a
     KMS key but is stored outside KMS, or records an encrypted manifest when none is
     stored, refuses the cycle. The refusal says how to tell whether the manifest is
-    genuine. If it isn't, remove that object, and the next cycle judges the prefix again.
-    If it is, `drop_encryption: true` is the way past. Don't store it again under a KMS key:
+    genuine. If it isn't, don't just remove it: it may have taken the place of its upload's
+    encrypted manifest, and without either, the next cycle judges an older, maybe weaker,
+    version. `aws s3api list-object-versions` on the upload's prefix shows what it
+    replaced. Put that back first, by removing the delete marker over the encrypted
+    manifest, then remove the plaintext one by its version; the refusal gives both
+    commands. The next cycle then judges the prefix again. With nothing to put back, as in
+    a bucket that keeps no object versions, leave it, and the cycle stays refused. Set
+    `drop_encryption: true` only if the manifest is genuine, or if you accept a new dataset
+    under the config's encryption beside that upload. Don't store it again under a KMS key:
     a manifest stored that way passes the check, whoever wrote it. Another watch path's
     manifest stored that way doesn't refuse the cycle, and the heartbeat warning names it.
   - A check that fails, such as a HEAD that times out, refuses the cycle. The next cycle

@@ -616,41 +616,79 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 
 	// Item 3: a manifest stored as CargoShip doesn't store one isn't judged
 	// by what it records.
-	t.Run("a manifest it doesn't trust refuses the cycle, but for drop_encryption", func(t *testing.T) {
-		f := &prefix3001{keys: []string{sealed, plain}, written: since3001,
-			manifests: map[string]*manifest.Manifest{"u3": version3001("u3", src, "alias/aws/s3")}}
-		_, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, params("alias/aws/s3", false), newDataset)
-		require.Error(t, err, "a plaintext manifest outside KMS that records a KMS key isn't one CargoShip stored")
-		assert.True(t, errors.Is(err, manifest.ErrManifestDowngrade), "not trusted: %v", err)
-		assert.False(t, errors.Is(err, ErrUsage), "not a config problem: %v", err)
-		for _, s := range []string{"refusing to start a new dataset of the watch path under s3://b/writers/w1",
-			"its manifest cache has no entry for this watch path", "and it doesn't trust that manifest (#3001)",
-			"upload u3's plaintext manifest s3://b/" + plain + ", the newest version of the watch path that this writer " +
-				"can read, records its data stored with SSE-KMS under alias/aws/s3",
-			"Before you trust a plaintext manifest that isn't stored the way CargoShip stores one, find out who stored " +
-				"it and how: in a bucket that keeps object versions, aws s3api list-object-versions",
-			// Round 5, item 1: what to do with it either way, and never to
-			// store it again, which would make a plant pass the check.
-			"If it isn't genuine, remove it (`aws s3 rm s3://b/" + plain + "`), and the next cycle judges the prefix again",
-			"If it is genuine, set drop_encryption: true on this watch path and re-sign the config (--drop-encryption " +
-				"in flag mode)",
-			"Don't store it again under a KMS key to get past this", "publish the current one"} {
-			assert.Contains(t, err.Error(), s)
-		}
-		for _, s := range []string{"store its objects again", "--sse-kms-key-id", "KEY)"} {
-			assert.NotContains(t, err.Error(), s, "round 5, item 1: no advice that trusts it")
-		}
-		p := params("alias/aws/s3", false)
-		p.dropEncryption = true
-		w, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, p, newDataset)
-		require.NoError(t, err, "the way past it that the refusal names")
-		assert.Contains(t, w, "drop_encryption is set on this watch path, so this cycle started a new dataset without "+
-			"judging the versions stored under its prefix, s3://b/writers/w1, and it doesn't trust the watch path's "+
-			"newest version there")
-		assert.Contains(t, w, "upload u3's plaintext manifest")
-		assert.Contains(t, w, "aws s3api list-object-versions", "how to tell it is genuine")
-		assert.NotContains(t, w, "store its objects again")
-	})
+	// Round 6: removing a plant that replaced the upload's encrypted
+	// manifest leaves the upload with no manifest, so the next cycle judges
+	// an older, maybe weaker, version: the #3001 downgrade, reached by the
+	// refusal's advice. What it replaced is put back first, or, with nothing
+	// to put back, it stays.
+	sealedU3 := upload3001("u3", manifest.EncryptedManifestFileNameGZ)
+	restore := "`aws s3api delete-object --bucket b --key " + sealedU3 + " --version-id DELETE_MARKER_VERSION_ID`"
+	remove := "`aws s3api delete-object --bucket b --key " + plain + " --version-id MANIFEST_VERSION_ID`"
+	for _, tc := range []struct {
+		name, says string
+		m          *manifest.Manifest
+	}{
+		{name: "one that records a KMS key, stored outside KMS", m: version3001("u3", src, "alias/aws/s3"),
+			says: "upload u3's plaintext manifest s3://b/" + plain + ", the newest version of the watch path that this " +
+				"writer can read, records its data stored with SSE-KMS under alias/aws/s3"},
+		{name: "one that records an encrypted manifest, with none stored", m: &manifest.Manifest{UploadID: "u3",
+			SourcePath: src, Encryption: &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: customer3001,
+				ManifestEncrypted: true}},
+			says: "upload u3 was written with an encrypted manifest, but s3://b holds only a plaintext one"},
+	} {
+		t.Run("a manifest it doesn't trust refuses the cycle, but for drop_encryption: "+tc.name, func(t *testing.T) {
+			f := &prefix3001{keys: []string{sealed, plain}, written: since3001,
+				manifests: map[string]*manifest.Manifest{"u3": tc.m}}
+			_, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, params("alias/aws/s3", false), newDataset)
+			require.Error(t, err, "a plaintext manifest CargoShip didn't store that way")
+			assert.True(t, errors.Is(err, manifest.ErrManifestDowngrade), "not trusted: %v", err)
+			assert.False(t, errors.Is(err, ErrUsage), "not a config problem: %v", err)
+			msg := err.Error()
+			for _, s := range []string{"refusing to start a new dataset of the watch path under s3://b/writers/w1",
+				"its manifest cache has no entry for this watch path", "and it doesn't trust that manifest (#3001)",
+				tc.says,
+				"Before you trust a plaintext manifest that isn't stored the way CargoShip stores one, find out who " +
+					"stored it and how: in a bucket that keeps object versions, aws s3api list-object-versions",
+				"If it isn't genuine, don't remove it until you know what it replaced",
+				"`aws s3api list-object-versions --bucket b --prefix writers/w1/uploads/u3/`",
+				"If its encrypted manifest, s3://b/" + sealedU3 + ", shows a delete marker over an earlier version, put " +
+					"that version back first, by removing the delete marker",
+				restore, remove, "The order matters",
+				"Otherwise, as in a bucket that keeps no object versions, there is nothing to put back: leave it in " +
+					"place, and the cycle stays refused",
+				"Set drop_encryption: true on this watch path and re-sign the config (--drop-encryption in flag mode) " +
+					"only if it is genuine, or if you accept what it costs",
+				"beside upload u3, which may have been stronger, and puts nothing back",
+				"Don't store it again under a KMS key to get past this", "publish the current one"} {
+				assert.Contains(t, msg, s)
+			}
+			for _, s := range []string{"store its objects again", "--sse-kms-key-id", "KEY)", "aws s3 rm"} {
+				assert.NotContains(t, msg, s, "no advice that trusts it, nor a removal without putting back")
+			}
+			// What it replaced is put back before it is removed, and the
+			// next cycle judges again only after that.
+			assertBefore3001(t, msg, restore, remove)
+			assertBefore3001(t, msg, "If it isn't genuine, don't remove it until you know", restore)
+			assertBefore3001(t, msg, restore, "the next cycle then judges the prefix again")
+
+			p := params("alias/aws/s3", false)
+			p.dropEncryption = true
+			w, err := refuseNewDatasetDowngradeOn(ctx, f, f.read, p, newDataset)
+			require.NoError(t, err, "the way past it that the refusal names")
+			assert.Contains(t, w, "drop_encryption is set on this watch path, so this cycle started a new dataset "+
+				"without judging the versions stored under its prefix, s3://b/writers/w1, and it doesn't trust the "+
+				"watch path's newest version there")
+			for _, s := range []string{tc.says, "aws s3api list-object-versions", restore, remove,
+				"there is nothing to put back: leave it in place"} {
+				assert.Contains(t, w, s)
+			}
+			for _, s := range []string{"store its objects again", "aws s3 rm", "the cycle stays refused",
+				"the next cycle then judges the prefix again"} {
+				assert.NotContains(t, w, s)
+			}
+			assertBefore3001(t, w, restore, remove)
+		})
+	}
 
 	// Round 5, item 2: another watch path's manifest it doesn't trust is
 	// passed over, and named in the heartbeat.
@@ -676,6 +714,14 @@ func TestRefuseNewDatasetDowngrade(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, w)
 	})
+}
+
+// assertBefore3001 checks that s says first before then.
+func assertBefore3001(t *testing.T, s, first, then string) {
+	t.Helper()
+	i, j := strings.Index(s, first), strings.Index(s, then)
+	require.True(t, i >= 0 && j >= 0, "%q and %q are both said: %s", first, then, s)
+	assert.Less(t, i, j, "%q is said before %q", first, then)
 }
 
 // TestIsCustomerAlias: an alias outside alias/aws/, which AWS keeps for its

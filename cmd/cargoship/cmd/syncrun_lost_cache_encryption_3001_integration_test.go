@@ -570,7 +570,13 @@ func TestRunOneSync_ALostCacheDoesNotJudgeByAManifestItDoesntTrust(t *testing.T)
 	assert.True(t, errors.Is(err, manifest.ErrManifestDowngrade), "not trusted: %v", err)
 	assert.Contains(t, err.Error(), "upload "+id+"'s plaintext manifest s3://"+e.bucket+"/"+at)
 	assert.Contains(t, err.Error(), "drop_encryption: true", "it names the way past")
-	assert.Contains(t, err.Error(), "remove it (`aws s3 rm s3://"+e.bucket+"/"+at+"`)", "round 5, item 1")
+	sealedAt := path.Dir(at) + "/" + manifest.EncryptedManifestFileNameGZ
+	restore := "`aws s3api delete-object --bucket " + e.bucket + " --key " + sealedAt +
+		" --version-id DELETE_MARKER_VERSION_ID`"
+	remove := "`aws s3api delete-object --bucket " + e.bucket + " --key " + at + " --version-id MANIFEST_VERSION_ID`"
+	i, j := strings.Index(err.Error(), restore), strings.Index(err.Error(), remove)
+	assert.True(t, i >= 0 && j > i, "round 6: what it replaced is put back before it is removed: %v", err)
+	assert.NotContains(t, err.Error(), "aws s3 rm", "round 6: no removal without putting back")
 	assert.NotContains(t, err.Error(), "store its objects again", "round 5, item 1: that makes the plant pass")
 	assert.Empty(t, stored, "nothing is written")
 
