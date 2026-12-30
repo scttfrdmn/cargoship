@@ -210,6 +210,9 @@ func TestRunOneSync_CachedParentDeletedMidCycleIsRefused(t *testing.T) {
 // its own prefix (a policy written by hand without s3:ListBucket) can't
 // confirm the cached version is still stored. The cycle goes ahead on the
 // cache as before, and says so for the heartbeat, with what to do (#1561).
+// #3062: nor can it check how the versions stored there are encrypted
+// before it starts a new dataset. With no key it goes ahead, and says that
+// too, and why.
 func TestRunOneSync_UnlistableParentWarns(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -226,6 +229,10 @@ func TestRunOneSync_UnlistableParentWarns(t *testing.T) {
 		", and its manifest cache has no entry for this watch path, so this cycle starts a new dataset")
 	assert.Contains(t, first.ParentWarning, "S3 denied this writer the listing of its prefix")
 	assert.Contains(t, first.ParentWarning, "ghostship iam-policy --write-only", "it says how to grant the listing")
+	assert.Contains(t, first.ParentWarning, "it couldn't check any version stored under its prefix, s3://"+e.bucket+"/"+
+		p.prefix+", for stronger encryption than its config names: S3 refused it the listing of s3://"+e.bucket+"/"+
+		manifest.UploadsPrefix(p.prefix)+" and s3://"+e.bucket+"/"+manifest.UploadsPrefixes(p.prefix)[1]+
+		". It refuses only for what it can show, so it went ahead (#3001, #3062)", "#3062: and that it couldn't check")
 	touchFile(t, src, "a.txt", "cargoship-test a, v2\n", time.Now().Add(-time.Hour))
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err, "a parent that can't be confirmed doesn't fail the cycle")
@@ -234,6 +241,7 @@ func TestRunOneSync_UnlistableParentWarns(t *testing.T) {
 	assert.Equal(t, first.Result.UploadID, res.PrevUploadID)
 	assert.Contains(t, res.ParentWarning, first.Result.UploadID)
 	assert.Contains(t, res.ParentWarning, "ghostship iam-policy --write-only", "it says how to grant the listing")
+	assert.NotContains(t, res.ParentWarning, "#3062", "it builds on its cache, so it starts no new dataset")
 	vs := deletionTestVersions(t, e, p.prefix)
 	require.Len(t, vs, 2)
 	assert.Equal(t, first.Result.UploadID, vs[1].PreviousManifestID, "it chains to the cached version, as before")

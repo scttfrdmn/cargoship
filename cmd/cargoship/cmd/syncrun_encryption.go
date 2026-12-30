@@ -145,9 +145,16 @@ type prefixJudgment struct {
 	// the way CargoShip stores one (manifest.CheckWrittenManifest), so what
 	// they record isn't trusted (#3001 review, round 5, item 2).
 	untrusted []prefixUpload
-	// unlisted are the layouts S3 refused the listing of, when it listed
-	// another.
+	// unlisted are the layouts S3 refused the listing of.
 	unlisted []string
+	// read is the count of plaintext manifests read, and denied of those S3
+	// refused the writer, for a config with no customer managed key.
+	read, denied int
+	// blind is set when the writer can see nothing of how the versions
+	// stored under its prefix are encrypted (#3062): S3 refused it the
+	// listing of every layout, or it listed uploads but read no manifest,
+	// S3 refusing it one, and none is encrypted.
+	blind bool
 }
 
 // location is the S3 URL of u's manifest object under j's bucket.
@@ -183,9 +190,10 @@ func (j prefixJudgment) location(u prefixUpload) string {
 // that key or none, as a drop_encryption version is stored.
 //
 // A layout S3 refuses the listing of is counted in unlisted, and the others
-// are judged. When it refuses every one, the writer can see nothing of how
-// its versions are stored (#3062), and nothing is returned. Any other
-// failure is returned: the cycle can't tell.
+// are judged. When it refuses every one, or the writer reads no manifest
+// and S3 refuses it one, the writer can see nothing of how its versions are
+// stored, and the judgment is blind (#3062). Any other failure is returned:
+// the cycle can't tell.
 func judgePrefix(ctx context.Context, c prefixObjects, read plaintextReader, p syncRunParams,
 	key string) (prefixJudgment, error) {
 	j := prefixJudgment{bucket: p.bucket, prefix: p.prefix}
@@ -194,10 +202,14 @@ func judgePrefix(ctx context.Context, c prefixObjects, read plaintextReader, p s
 		return j, fmt.Errorf("resolve the watch path %s: %w", p.sourcePath, err)
 	}
 	ups, unlisted, err := listPrefixUploads(ctx, c, p.bucket, p.prefix)
-	if err != nil || len(unlisted) == len(manifest.UploadsPrefixes(p.prefix)) {
+	if err != nil {
 		return j, err
 	}
 	j.unlisted = unlisted
+	if len(unlisted) == len(manifest.UploadsPrefixes(p.prefix)) {
+		j.blind = true
+		return j, nil
+	}
 	customer := key != "" && !encryption.IsAWSManagedS3Key(key)
 	for i, u := range ups {
 		if u.sealed {
@@ -215,11 +227,15 @@ func judgePrefix(ctx context.Context, c prefixObjects, read plaintextReader, p s
 		case isAccessDenied(err) || isKeyStateRefusal(err):
 			if !customer {
 				j.unread++
+				if isAccessDenied(err) {
+					j.denied++
+				}
 			}
 			continue
 		case err != nil:
 			return j, fmt.Errorf("read the manifest of upload %s, %s: %w", u.id, j.location(u), err)
 		}
+		j.read++
 		if at != "" {
 			u.key = at // the object read, which a HEAD judges
 		}
@@ -237,6 +253,7 @@ func judgePrefix(ctx context.Context, c prefixObjects, read plaintextReader, p s
 			j.untrusted = append(j.untrusted, u)
 		}
 	}
+	j.blind = j.read == 0 && j.denied > 0
 	return j, nil
 }
 
@@ -372,7 +389,9 @@ func isPendingDeletion(msg string) bool {
 // stores one, isn't refused, so a deliberate move stays made. A manifest
 // stored as CargoShip doesn't store one isn't judged by what it records, and
 // refuses the cycle (judgePrefix), as does a check that fails. drop_encryption
-// is the way past a refusal, as there, and each refusal names it. It returns
+// is the way past a refusal, as there, and each refusal names it. A writer
+// that can see nothing of how its versions are stored (#3062) is refused a
+// config that names the AWS managed key (blindDowngradeError). It returns
 // the heartbeat warning of a cycle that goes past one with drop_encryption,
 // or that couldn't look at everything stored there (uncheckedWarning).
 func refuseNewDatasetDowngrade(ctx context.Context, p syncRunParams, prev previousManifestResolution) (string, error) {
@@ -432,6 +451,13 @@ func refuseNewDatasetDowngradeOn(ctx context.Context, c prefixObjects, read plai
 			j.sealed.id), nil
 	case j.sealed != nil:
 		return "", sealedDowngradeError(p, prev, j, key)
+	case j.blind && encryption.IsAWSManagedS3Key(key) && p.dropEncryption:
+		return fmt.Sprintf("drop_encryption is set on this watch path, so this cycle started a new dataset under %s, "+
+			"the AWS managed key, though it could see nothing of how the versions stored under its prefix, s3://%s/%s, "+
+			"are encrypted: %s (#3062). The versions stored there stay as they are, and the new dataset doesn't build "+
+			"on them", key, p.bucket, p.prefix, blindWhy(j)), nil
+	case j.blind && encryption.IsAWSManagedS3Key(key):
+		return "", blindDowngradeError(p, prev, j, key)
 	}
 	if j.own != nil {
 		if err := ownDowngradeError(ctx, c, p, prev, j, key); err != nil {
@@ -443,6 +469,58 @@ func refuseNewDatasetDowngradeOn(ctx context.Context, c prefixObjects, read plai
 		}
 	}
 	return uncheckedWarning(j), nil
+}
+
+// blindDowngradeError is refuseNewDatasetDowngrade's refusal of a cycle
+// whose config names key, the AWS managed key, by a writer that can see
+// nothing of how the versions under its prefix are encrypted (j.blind,
+// #3062). Every principal in the account may use that key through S3, so a
+// version under it is no stronger than its s3:GetObject; a config that names
+// it, which validate-config warns of, is rare, and may be an older one served
+// again. A config with no key, or no encrypt_manifest, goes ahead, and
+// uncheckedWarning says why it couldn't check.
+func blindDowngradeError(p syncRunParams, prev previousManifestResolution, j prefixJudgment, key string) error {
+	return fmt.Errorf("refusing to start a new dataset of the watch path under s3://%s/%s with %s, the AWS managed "+
+		"key, which every principal in the account may use through S3. This writer can't read every manifest there, "+
+		"and %s, so it checks how the versions stored under its prefix are encrypted before it stores one under that "+
+		"key, and it can see none of them: %s (#3062). That includes a first cycle of the watch path, which it can't "+
+		"tell from one after its manifest cache was lost. %s, and the next cycle checks again. %s %s", p.bucket,
+		p.prefix, key, prev.newDataset, blindWhy(j), blindGrant(j), lostBaseline, dropUnchecked)
+}
+
+// blindWhy is what kept a blind writer (j.blind) from seeing how the
+// versions under its prefix are encrypted.
+func blindWhy(j prefixJudgment) string {
+	var why []string
+	if j.read == 0 && j.denied > 0 {
+		why = append(why, fmt.Sprintf("S3 refused it the plaintext %s of the %s stored there",
+			plural(j.unread, "manifest", "manifests"), plural(j.unread, "upload", fmt.Sprintf("%d uploads", j.unread))))
+	}
+	if len(j.unlisted) > 0 {
+		at := make([]string, 0, len(j.unlisted))
+		for _, lp := range j.unlisted {
+			at = append(at, "s3://"+j.bucket+"/"+lp)
+		}
+		why = append(why, "S3 refused it the listing of "+strings.Join(at, " and "))
+	}
+	return strings.Join(why, ", and ")
+}
+
+// blindGrant says what a blind writer's role needs for it to see how the
+// versions under its prefix are encrypted.
+func blindGrant(j prefixJudgment) string {
+	var grant []string
+	if j.read == 0 && j.denied > 0 {
+		grant = append(grant, "S3 refuses that read to a writer policy made before v0.51.0, which has no "+
+			"s3:GetObject on its manifests (#1561), and to one that doesn't name the KMS key a manifest is stored "+
+			"under: give its role the policy `cargoship ghostship iam-policy --write-only` prints, with --kms-key-arn "+
+			"for the key its versions are stored under")
+	}
+	if len(j.unlisted) > 0 {
+		grant = append(grant, "Its role needs s3:ListBucket on its own prefix: the policy `cargoship ghostship "+
+			"iam-policy --write-only` prints grants it, as the one `ghostship init --mint` attaches does")
+	}
+	return strings.Join(grant, ". ")
 }
 
 // lostBaseline is what a refusal of a cycle that starts a new dataset says
@@ -604,12 +682,19 @@ func uncheckedWarning(j prefixJudgment) string {
 	if len(couldnt) == 0 {
 		return ""
 	}
-	w := fmt.Sprintf("this cycle starts a new dataset of the watch path, and it couldn't check every version stored "+
-		"under its prefix, s3://%s/%s, for stronger encryption than its config names: %s. It refuses only for what it "+
-		"can show, so it went ahead (#3001, #3062). A version there under a customer managed key, or with an encrypted "+
+	which := "every version"
+	if j.blind {
+		which = "any version" // #3062
+	}
+	w := fmt.Sprintf("this cycle starts a new dataset of the watch path, and it couldn't check %s stored under its "+
+		"prefix, s3://%s/%s, for stronger encryption than its config names: %s. It refuses only for what it can show, "+
+		"so it went ahead (#3001, #3062). A version there under a customer managed key, or with an encrypted "+
 		"manifest, when this cycle's version has neither, is one this cycle stored weaker encryption beside: aws s3api "+
-		"head-object, as a principal that may, shows the key its manifest is under", j.bucket, j.prefix,
+		"head-object, as a principal that may, shows the key its manifest is under", which, j.bucket, j.prefix,
 		strings.Join(couldnt, ", and "))
+	if j.blind {
+		w += ". " + blindGrant(j)
+	}
 	if len(j.untrusted) > 0 {
 		w += ". " + untrustedWay
 	}

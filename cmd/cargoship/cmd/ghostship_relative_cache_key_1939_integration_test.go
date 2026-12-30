@@ -162,7 +162,10 @@ func TestGhostshipRun_ARelativeWatchPathKeepsItsDatasetAfterTheUpgrade(t *testin
 // after its entry was lost. It did that without a word, so a lost entry
 // forked the dataset unseen. The heartbeat says so, and why. A writer with
 // nothing stored has nothing to fork, and a cycle that continues the dataset
-// says nothing of it.
+// says nothing of it. #3062: the writer, as one whose policy is from before
+// v0.51.0, can list its prefix but read none of its manifests, so it can't
+// check how the versions stored there are encrypted either. With no key it
+// goes ahead, and the heartbeat says that too, and what its role lacks.
 func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 	clearCache := func(t *testing.T, cache string) {
 		require.NoError(t, os.RemoveAll(cache), "the cache directory cleared")
@@ -223,7 +226,12 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 			assert.Equal(t, manifest.SyncTypeFull, vs[1].SyncType)
 			assert.Contains(t, ss.Warning, "this writer can't read its manifests under s3://"+e.bucket+"/"+prefix+
 				", and "+tc.why+", so this cycle starts a new dataset", "the heartbeat says so, and why")
-			assert.NotContains(t, ss.Warning, "iam-policy", "it lists its prefix, so its role needs nothing more")
+			assert.NotContains(t, ss.Warning, "S3 denied this writer the listing", "it lists its prefix")
+			assert.Contains(t, ss.Warning, "it couldn't check any version stored under its prefix, s3://"+e.bucket+"/"+
+				prefix+", for stronger encryption than its config names: S3 refused this writer the plaintext manifest "+
+				"of 1 upload stored there. It refuses only for what it can show, so it went ahead (#3001, #3062)")
+			assert.Contains(t, ss.Warning, "S3 refuses that read to a writer policy made before v0.51.0, which has no "+
+				"s3:GetObject on its manifests (#1561)", "#3062: and what its role lacks")
 
 			ss, vs = cycle("cargoship-test 1939 a, v3\n")
 			require.Len(t, vs, 3)
