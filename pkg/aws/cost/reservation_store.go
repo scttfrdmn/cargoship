@@ -73,6 +73,9 @@ func readReservationFile(path string) (reservationRead, error) {
 	if os.IsNotExist(err) {
 		return reservationRead{token: localTokenAbsent}, nil
 	}
+	if isStoreDocTooLarge(err) {
+		return reservationRead{}, reservationsDocError(fmt.Sprintf("%q", path), err)
+	}
 	if err != nil {
 		return reservationRead{}, fmt.Errorf("read budget gate reservations %q: %w", path, err)
 	}
@@ -214,11 +217,14 @@ func (s *s3ReservationStore) read(out *s3.GetObjectOutput, err error) (reservati
 		return reservationRead{}, fmt.Errorf("read %s: %w", s.where(), err)
 	}
 	defer func() { _ = out.Body.Close() }()
-	var buf bytes.Buffer
-	if _, err := buf.ReadFrom(out.Body); err != nil {
+	data, err := readBounded(out.Body, objectSize(out.ContentLength), maxStoreDocBytes)
+	if isStoreDocTooLarge(err) {
+		return reservationRead{}, reservationsDocError(s.where(), err)
+	}
+	if err != nil {
 		return reservationRead{}, fmt.Errorf("read %s: %w", s.where(), err)
 	}
-	d, err := decodeReservationDoc(buf.Bytes())
+	d, err := decodeReservationDoc(data)
 	if err != nil {
 		return reservationRead{}, reservationsDocError(s.where(), err)
 	}

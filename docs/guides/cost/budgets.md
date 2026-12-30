@@ -1123,6 +1123,17 @@ reservations (`budgets.reservations.json`), or a reservation a stopped run left
 keeps counting against the same project names for up to 7 days
 ([uploads in flight](#uploads-in-flight)).
 
+A store document over 256 MiB is refused the same way, unread (since v0.57.0,
+[#3003](https://github.com/scttfrdmn/cargoship/issues/3003)): the budgets, the
+accrual ledger, its listing record or the budget gate's reservations, a local
+file or an S3 object. Each is read to at most that, so a planted multi-GB one
+can't exhaust a gate's or a fleet agent's memory, and none is served from the
+local mirror in its place. cargoship writes JSON, a kilobyte or less for each
+record, entry, listing or reservation, so one of its own that size holds over
+262,144 of them. Before you move one aside, look at how it starts and at its
+size: one that isn't JSON, or holds far fewer, another writer made. One that is
+cargoship's has outgrown what the release reads: keep it, and report it.
+
 An S3 store keeps each budgeted project in an object of its own,
 `projects/<project-id>.json`. An object whose budget names another project
 (its `budget.project_id`), as a hand edit or a copy can leave it, is refused the
