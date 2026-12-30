@@ -1159,9 +1159,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   `shard-N/` or its multipart upload, may instead be the upload's own
   leftovers, from a balance that failed before #1781, which can't be told from
   another upload's under the same ID, so the refusal names them, the first
-  ten, with how to check them and remove each by hand, after which the balance
-  runs or names the next. A file under `files/` or a manifest there, which no
-  balance writes, is another upload's, and refuses it outright. The key
+  ten, each with the command that checks it, and the keys there the upload
+  reads, to keep. It gives no command that removes anything: removing one by
+  hand, once it is confirmed to be a leftover, is the user's call, after which
+  the balance runs or names the next. A file under `files/` or a manifest
+  there, or a multipart upload of one, which no balance writes, is another
+  upload's, and refuses it outright; a multipart upload elsewhere counts as an
+  object at its key does. The key
   balance reads a chunk at is its own when S3 lists it there, and otherwise
   each other key it may read it at (its pre-#1012 twin under `p//`, or its key
   before #1637), so what another key's root holds refuses no chunk S3 holds at

@@ -443,6 +443,10 @@ func TestBalance_RefusesAChunkReadAtAnotherKeyThanItChecked(t *testing.T) {
 // left, which a balance can't tell from another upload's under the same ID.
 // The refusal says so, names each, says how to check it and how to remove
 // it, and once they are removed the balance runs.
+//
+// Round 6: it gives no command that removes anything, only the one that
+// checks each, by its exact key; and it names the chunk the balance reads
+// there as one to keep, so a listing of the root can't be misread.
 func TestBalance_RefusesAChunkReadInAnUploadRootStillStoring(t *testing.T) {
 	ctx := context.Background()
 	e := newUploadEmulator(t)
@@ -477,19 +481,23 @@ func TestBalance_RefusesAChunkReadInAnUploadRootStillStoring(t *testing.T) {
 		"- s3://" + e.bucket + "/" + own + ", which a balance may read at s3://" + e.bucket + "/" + prior + ": that is in " +
 			root + ", an upload root outside this upload's own that holds what CargoShip writes in one, besides the " +
 			"chunks this manifest names",
-		"may be this upload's own leftovers",
-		"\n  - s3://" + e.bucket + "/" + orphan + "\n",
-		"\n  - a multipart upload at s3://" + e.bucket + "/" + mpuKey + ", upload ID " + mpuID + "\n",
-		"aws s3 ls --recursive s3://" + e.bucket + "/uploads/" + id + "/shard-",
-		"aws s3api list-multipart-uploads --bucket " + e.bucket + " --prefix uploads/" + id + "/",
-		"\n  aws s3 rm s3://" + e.bucket + "/" + orphan + "\n",
-		"\n  aws s3api abort-multipart-upload --bucket " + e.bucket + " --key " + mpuKey + " --upload-id " + mpuID + "\n",
+		"may be this upload's own leftovers, or another upload's under this upload's ID: CargoShip can't tell which",
+		"\n  - s3://" + e.bucket + "/" + orphan + ": aws s3api head-object --bucket " + e.bucket + " --key " + orphan + "\n",
+		"\n  - a multipart upload at s3://" + e.bucket + "/" + mpuKey + ", upload ID " + mpuID +
+			": aws s3api list-multipart-uploads --bucket " + e.bucket + " --prefix " + mpuKey + "\n",
+		"Keep these: this upload reads them",
+		"\n  - s3://" + e.bucket + "/" + prior + "\n",
 	} {
 		assert.Contains(t, msg, want)
 	}
+	for _, rm := range []string{"aws s3 rm", "abort-multipart-upload"} {
+		assert.NotContains(t, msg, rm, "no command that removes anything (the #3010 review, round 6)")
+	}
+	assert.Less(t, strings.Index(msg, "Keep these"), strings.Index(msg, "\n  - s3://"+e.bucket+"/"+prior+"\n"),
+		"the chunk the balance reads there is one to keep")
 	assert.Equal(t, 1, listsRun3010(t, msg, false), "a list of the root, which holds no manifest:\n%s", msg)
 
-	// Once each is removed, as the refusal says, the balance runs.
+	// Once each is confirmed and removed by hand, the balance runs.
 	e.deleteKeys(t, orphan)
 	_, err = e.s3.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: aws.String(e.bucket),
 		Key: aws.String(mpuKey), UploadId: aws.String(mpuID)})
@@ -541,7 +549,8 @@ func TestBalance_RefusesWhatTheRootItReadsInGainsAfterItsCheck(t *testing.T) {
 	require.Error(t, err, out)
 	assert.Contains(t, err.Error(), "refusing to balance upload "+id+", so nothing was written")
 	assert.Contains(t, err.Error(), "- s3://"+e.bucket+"/"+own+", which a balance may read at s3://"+e.bucket+"/"+prior)
-	assert.Contains(t, err.Error(), "\n  - s3://"+e.bucket+"/"+later+"\n")
+	assert.Contains(t, err.Error(), "\n  - s3://"+e.bucket+"/"+later+": aws s3api head-object --bucket "+e.bucket+
+		" --key "+later+"\n")
 }
 
 // TestBalance_SaysHowToRemoveWhatItCouldntLookAt pins the #3010 review,

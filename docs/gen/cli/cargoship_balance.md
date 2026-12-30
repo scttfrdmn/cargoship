@@ -49,9 +49,13 @@ manifest. What such a root outside holds of what a balance writes there, a
 chunk under shard-N/ or its multipart upload, may instead be this upload's own
 leftovers, from a balance that failed before #1781, which can't be told from
 another upload's under the same ID: the refusal names them, the first ten,
-with how to check them and remove each by hand, after which the balance runs
-or names the next. A file under files/ or a manifest there, which no balance
-writes, is another upload's, and refuses it outright. The key a chunk is
+each with the command that checks it, and the keys there this upload reads,
+to keep. It gives no command that removes anything: removing one by hand,
+once you have confirmed it is a leftover, is your call, after which the
+balance runs or names the next. A file under files/ or a manifest there, or
+a multipart upload of one, which no balance writes, is another upload's, and
+refuses it outright; a multipart upload elsewhere counts as an object at its
+key does. The key a chunk is
 read at is its own when S3 lists it there; otherwise it is each other key a
 balance may read it at (its pre-#1012 twin under PREFIX//, or its key before
 #1637), and each is checked.
