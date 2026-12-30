@@ -480,7 +480,7 @@ func TestBalance_RefusesAChunkReadInAnUploadRootStillStoring(t *testing.T) {
 		"may be this upload's own leftovers",
 		"\n  - s3://" + e.bucket + "/" + orphan + "\n",
 		"\n  - a multipart upload at s3://" + e.bucket + "/" + mpuKey + ", upload ID " + mpuID + "\n",
-		"aws s3api head-object --bucket " + e.bucket + " --key " + orphan,
+		"aws s3 ls --recursive s3://" + e.bucket + "/uploads/" + id + "/shard-",
 		"aws s3api list-multipart-uploads --bucket " + e.bucket + " --prefix uploads/" + id + "/",
 		"\n  aws s3 rm s3://" + e.bucket + "/" + orphan + "\n",
 		"\n  aws s3api abort-multipart-upload --bucket " + e.bucket + " --key " + mpuKey + " --upload-id " + mpuID + "\n",

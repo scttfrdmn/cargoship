@@ -124,15 +124,33 @@ type balanceForeignKey struct {
 // be the upload's own leftover, which a balance can't tell from another
 // upload's under the same ID, so the refusal names each, with how to check
 // it and how to remove it.
+//
+// Round 5, 1: only what a balance writes there may be a leftover, a chunk
+// under shard-N/ or a multipart upload of one (chunks, multiparts). What
+// else marks it, a file under files/, a manifest, or a multipart upload of
+// anything else (others, otherUploads), no balance writes, and an upload
+// does: that is another upload's, which nothing is to remove.
 type counterpartMark struct {
-	root       string
-	objects    []string
-	multiparts []counterpartUpload
+	root                     string
+	chunks, others           []string
+	multiparts, otherUploads []counterpartUpload
 }
 
 // counterpartUpload is a multipart upload in a counterpart root: its key and
 // its upload ID.
 type counterpartUpload struct{ key, id string }
+
+// balanceWrites reports whether rel, a key in an upload root, is where a
+// balance writes there: a chunk under shard-N/.
+func balanceWrites(rel string) bool {
+	return strings.Contains(rel, "/") && strings.HasPrefix(rel, "shard-")
+}
+
+// another reports whether c's root holds what no balance writes there, so
+// another upload's.
+func (c *counterpartMark) another() bool {
+	return len(c.others) > 0 || len(c.otherUploads) > 0
+}
 
 // chunkReadCheck checks the keys a balance of m, read under prefix in bucket
 // from src, reads the chunks it takes as its upload's own at (#3010): before
@@ -470,7 +488,8 @@ func (r *chunkReadCheck) list(ctx context.Context, roots []string) error {
 // key the balance may read one of its chunks at (nestedUploadMarker, or a
 // file under its files/), or a multipart upload. An upload still storing its
 // first chunks there holds them before it stores its manifest; and so may
-// this upload's own leftovers there (counterpartMark).
+// this upload's own leftovers there, of what a balance writes there
+// (counterpartMark).
 func (r *chunkReadCheck) mark(ctx context.Context, counterparts []string) error {
 	for _, root := range counterparts {
 		if _, ok := r.marks[root]; ok {
@@ -482,8 +501,11 @@ func (r *chunkReadCheck) mark(ctx context.Context, counterparts []string) error 
 			if !ok || r.readable[k] {
 				continue
 			}
-			if nestedUploadMarker(rel) || len(rel) > len(nestedFilesDir) && strings.HasPrefix(rel, nestedFilesDir) {
-				t.objects = append(t.objects, k)
+			switch {
+			case balanceWrites(rel):
+				t.chunks = append(t.chunks, k)
+			case nestedUploadMarker(rel) || len(rel) > len(nestedFilesDir) && strings.HasPrefix(rel, nestedFilesDir):
+				t.others = append(t.others, k)
 			}
 		}
 		p := s3list.NewListMultipartUploadsPaginator(r.client, &s3.ListMultipartUploadsInput{
@@ -494,13 +516,20 @@ func (r *chunkReadCheck) mark(ctx context.Context, counterparts []string) error 
 				return fmt.Errorf("list the multipart uploads under s3://%s/%s: %w", r.bucket, root, err)
 			}
 			for _, u := range page.Uploads {
-				if k := aws.ToString(u.Key); strings.HasPrefix(k, root) {
+				k := aws.ToString(u.Key)
+				rel, ok := strings.CutPrefix(k, root)
+				if !ok {
+					continue
+				}
+				if balanceWrites(rel) {
 					t.multiparts = append(t.multiparts, counterpartUpload{key: k, id: aws.ToString(u.UploadId)})
+				} else {
+					t.otherUploads = append(t.otherUploads, counterpartUpload{key: k, id: aws.ToString(u.UploadId)})
 				}
 			}
 		}
 		r.marks[root] = nil
-		if len(t.objects) > 0 || len(t.multiparts) > 0 {
+		if len(t.chunks)+len(t.others)+len(t.multiparts)+len(t.otherUploads) > 0 {
 			r.marks[root] = &t
 		}
 	}
@@ -601,6 +630,13 @@ func balanceForeignRefusal(bucket, id, root, manifestKey string, found []balance
 	}
 	elsewhere := false
 	var leftovers []*counterpartMark
+	for _, f := range found {
+		if f.counterpart != nil && !slices.ContainsFunc(leftovers, func(c *counterpartMark) bool {
+			return c.root == f.counterpart.root
+		}) {
+			leftovers = append(leftovers, f.counterpart)
+		}
+	}
 	for i, f := range found {
 		if i == 10 {
 			fmt.Fprintf(&b, "\n  ... and %d more", len(found)-10)
@@ -622,9 +658,6 @@ func balanceForeignRefusal(bucket, id, root, manifestKey string, found []balance
 				"CargoShip writes in one, besides the chunks this manifest names (below)", name, bucket,
 				f.counterpart.root)
 			check(f.counterpart.root)
-			if !slices.ContainsFunc(leftovers, func(c *counterpartMark) bool { return c.root == f.counterpart.root }) {
-				leftovers = append(leftovers, f.counterpart)
-			}
 		case f.held != "":
 			fmt.Fprintf(&b, "\n  - %s: that is in s3://%s/%s, the root of another upload, whose manifest is stored there",
 				name, bucket, f.held)
@@ -656,9 +689,10 @@ func balanceForeignRefusal(bucket, id, root, manifestKey string, found []balance
 		c.say(&b, bucket)
 	}
 	unless := ""
-	if len(leftovers) > 0 && !slices.ContainsFunc(found, func(f balanceForeignKey) bool { return f.counterpart == nil }) {
-		unless = "unless each object and multipart upload named above, in an upload root outside this upload's own, " +
-			"is confirmed to be this upload's leftover and removed, as said above, "
+	if len(leftovers) > 0 && !slices.ContainsFunc(found, func(f balanceForeignKey) bool { return f.counterpart == nil }) &&
+		!slices.ContainsFunc(leftovers, (*counterpartMark).another) {
+		unless = "unless each chunk and multipart upload said above to be in an upload root outside this upload's own " +
+			"is confirmed to be this upload's leftover and removed, as said there, "
 	}
 	fmt.Fprintf(&b, "\nWhat to do: %sdon't balance this upload; no flag makes balance take those chunks, and nothing "+
 		"needs a balance, which only evens out how an upload's files are spread over its shards. If the manifest "+
@@ -675,39 +709,77 @@ func balanceForeignRefusal(bucket, id, root, manifestKey string, found []balance
 	return errors.New(b.String())
 }
 
-// say writes what c's root holds that refused the balance, each named, the
-// commands that check it, and how to remove it once it is confirmed to be
-// the upload's own leftover, after which the balance runs (the #3010 review,
-// round 4, 1).
+// counterpartNamed is how many of what a counterpart root holds its refusal
+// names (counterpartMark.say), and gives a command that removes: the #3010
+// review, round 5, 2, as a root may hold any number.
+const counterpartNamed = 10
+
+// say writes what c's root holds that refused the balance, how many, the
+// first counterpartNamed named. When it is all what a balance writes there,
+// it may be the upload's own leftovers: say writes the commands that check
+// it, and how to remove each named once it is confirmed to be one, after
+// which the balance runs, or names the next (the #3010 review, round 4, 1;
+// round 5, 2). Otherwise it is another upload's, and say writes no command
+// that removes any of it (round 5, 1).
 func (c *counterpartMark) say(b *strings.Builder, bucket string) {
 	url := "s3://" + bucket + "/" + c.root
-	fmt.Fprintf(b, "\nWhat %s holds besides the chunks this manifest names may be this upload's own leftovers: a "+
-		"balance before #1637 stored this upload's chunks there, and one that failed before #1781 left there the "+
-		"chunks it wrote, and its multipart uploads. Or another upload stored under this upload's ID may be "+
-		"storing there; a balance can't tell which. Each of them:", url)
-	for _, k := range c.objects {
-		fmt.Fprintf(b, "\n  - s3://%s/%s", bucket, k)
+	// Each object, then each multipart upload, what no balance writes first;
+	// an object's id is "".
+	var items []counterpartUpload
+	for _, k := range append(slices.Clone(c.others), c.chunks...) {
+		items = append(items, counterpartUpload{key: k})
 	}
-	for _, u := range c.multiparts {
-		fmt.Fprintf(b, "\n  - a multipart upload at s3://%s/%s, upload ID %s", bucket, u.key, u.id)
+	objects := len(items)
+	items = append(append(items, c.otherUploads...), c.multiparts...)
+	if c.another() {
+		fmt.Fprintf(b, "\nWhat %s holds besides the chunks this manifest names is another upload's, stored under this "+
+			"upload's ID: a balance writes there only chunks under shard-N/, and their multipart uploads, and a file "+
+			"under files/, a manifest, or a multipart upload at any other key, is an upload's, as one still storing "+
+			"there, or interrupted, holds them before its final manifest. It holds %d object(s) and %d multipart "+
+			"upload(s) besides those this manifest names, those no balance writes first:", url, objects,
+			len(items)-objects)
+	} else {
+		fmt.Fprintf(b, "\nWhat %s holds besides the chunks this manifest names may be this upload's own leftovers: a "+
+			"balance before #1637 stored this upload's chunks there, and one that failed before #1781 left there the "+
+			"chunks it wrote, and its multipart uploads. Or another upload stored under this upload's ID may be "+
+			"storing there; a balance can't tell which. It holds %d chunk(s) and %d multipart upload(s) besides those "+
+			"this manifest names:", url, objects, len(items)-objects)
 	}
-	b.WriteString("\nTo tell: ")
-	if len(c.objects) > 0 {
-		fmt.Fprintf(b, "aws s3api head-object --bucket %s --key %s shows when it was written (LastModified), and so "+
-			"for each object; ", shellarg.Quote(bucket), shellarg.Quote(c.objects[0]))
+	named := items[:min(len(items), counterpartNamed)]
+	for _, u := range named {
+		if u.id == "" {
+			fmt.Fprintf(b, "\n  - s3://%s/%s", bucket, u.key)
+		} else {
+			fmt.Fprintf(b, "\n  - a multipart upload at s3://%s/%s, upload ID %s", bucket, u.key, u.id)
+		}
 	}
-	fmt.Fprintf(b, "aws s3api list-multipart-uploads --bucket %s --prefix %s shows when each multipart upload began. "+
-		"No manifest is stored in %s, and this upload's names none of them. A leftover was written while an earlier "+
-		"balance of this upload ran: your records, or CloudTrail's PutObject and CreateMultipartUpload events, say "+
-		"when, and who wrote it. Once you have confirmed that each is this upload's leftover, remove it by hand, then "+
-		"run the balance again, as a dry run first: it goes on unless something else keeps it from balancing:",
-		shellarg.Quote(bucket), shellarg.Quote(c.root), url)
-	for _, k := range c.objects {
-		fmt.Fprintf(b, "\n  aws s3 rm %s", shellarg.Quote("s3://"+bucket+"/"+k))
+	more := len(items) - len(named)
+	if more > 0 {
+		fmt.Fprintf(b, "\n  ... and %d more", more)
 	}
-	for _, u := range c.multiparts {
-		fmt.Fprintf(b, "\n  aws s3api abort-multipart-upload --bucket %s --key %s --upload-id %s", shellarg.Quote(bucket),
-			shellarg.Quote(u.key), shellarg.Quote(u.id))
+	if c.another() {
+		b.WriteString("\nLeave all of it where it is: that upload's data is there, and nothing needs a balance.")
+		return
+	}
+	fmt.Fprintf(b, "\nTo tell: aws s3 ls --recursive %s lists each chunk there, with when it was written, and aws s3api "+
+		"list-multipart-uploads --bucket %s --prefix %s each multipart upload, with when it began. No manifest is "+
+		"stored in %s, and this upload's names none of them. A leftover was written while an earlier balance of this "+
+		"upload ran: your records, or CloudTrail's PutObject and CreateMultipartUpload events, say when, and who wrote "+
+		"it. Once you have confirmed that each is this upload's leftover, remove it by hand, by its key, and not by a "+
+		"prefix with --recursive, which removes too any object there a balance reads this manifest's chunks at; then "+
+		"run the balance again, as a dry run first: it goes on unless something else keeps it from balancing. For "+
+		"each named above:", shellarg.Quote(url+"shard-"), shellarg.Quote(bucket), shellarg.Quote(c.root), url)
+	for _, u := range named {
+		if u.id == "" {
+			fmt.Fprintf(b, "\n  aws s3 rm %s", shellarg.Quote("s3://"+bucket+"/"+u.key))
+		} else {
+			fmt.Fprintf(b, "\n  aws s3api abort-multipart-upload --bucket %s --key %s --upload-id %s",
+				shellarg.Quote(bucket), shellarg.Quote(u.key), shellarg.Quote(u.id))
+		}
+	}
+	if more > 0 {
+		fmt.Fprintf(b, "\nThat leaves %d more: once those are removed, it names the next, with the commands that "+
+			"remove them.", more)
 	}
 	b.WriteString("\nIf any was written by something else, or you can't tell, leave them all: another upload may be " +
 		"storing there, and nothing needs a balance.")

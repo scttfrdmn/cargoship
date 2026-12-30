@@ -1155,11 +1155,13 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   root outside it that the chunk is read in, that holds what CargoShip writes
   in one, as an upload still storing its first chunks there does before it
   saves its manifest (#2877); outside, a multipart upload counts too. What
-  such a root outside holds may instead be the upload's own leftovers, a chunk
-  a balance that failed before #1781 left there or a multipart upload, which
-  can't be told from another upload's under the same ID, so the refusal names
-  each, with how to check it and remove it by hand, after which the balance
-  runs. The key
+  such a root outside holds of what a balance writes there, a chunk under
+  `shard-N/` or its multipart upload, may instead be the upload's own
+  leftovers, from a balance that failed before #1781, which can't be told from
+  another upload's under the same ID, so the refusal names them, the first
+  ten, with how to check them and remove each by hand, after which the balance
+  runs or names the next. A file under `files/` or a manifest there, which no
+  balance writes, is another upload's, and refuses it outright. The key
   balance reads a chunk at is its own when S3 lists it there, and otherwise
   each other key it may read it at (its pre-#1012 twin under `p//`, or its key
   before #1637), so what another key's root holds refuses no chunk S3 holds at

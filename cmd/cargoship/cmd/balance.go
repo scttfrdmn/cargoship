@@ -98,13 +98,16 @@ beside, an upload root nested in the upload's own, or in an upload root
 outside it the chunk is read in, that holds what CargoShip writes in an
 upload's root (a manifest, a chunk, a file under files/, or, outside, a
 multipart upload), as an upload still storing there does before it saves its
-manifest. What such a root outside holds may instead be this upload's own
-leftovers, a chunk a balance that failed before #1781 left there or a
-multipart upload, which can't be told from another upload's under the same
-ID: the refusal names each, with how to check it and remove it by hand, after
-which the balance runs. The key a chunk is read at is its own when S3 lists
-it there; otherwise it is each other key a balance may read it at (its
-pre-#1012 twin under PREFIX//, or its key before #1637), and each is checked.
+manifest. What such a root outside holds of what a balance writes there, a
+chunk under shard-N/ or its multipart upload, may instead be this upload's own
+leftovers, from a balance that failed before #1781, which can't be told from
+another upload's under the same ID: the refusal names them, the first ten,
+with how to check them and remove each by hand, after which the balance runs
+or names the next. A file under files/ or a manifest there, which no balance
+writes, is another upload's, and refuses it outright. The key a chunk is
+read at is its own when S3 lists it there; otherwise it is each other key a
+balance may read it at (its pre-#1012 twin under PREFIX//, or its key before
+#1637), and each is checked.
 --execute checks again, before it writes anything, any other key S3 then
 gives a chunk at, listing afresh where it is, and refuses as the check before
 the plan does. To tell, they list the
