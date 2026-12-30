@@ -179,8 +179,7 @@ func TestJudgeReservations_OneThatCantBeCountedIsNoCorruptLedger(t *testing.T) {
 	assert.Contains(t, text, "`cargoship budget release "+dead.res.ID+"` removes it, and any other with its id that can't be "+
 		"counted either, keeping each that can be; but if its run stored data, a "+
 		"record then counts none of that, so check `cargoship budget status` first, which shows the run that made it, and "+
-		"whether that run left it holding data it stored: once it is released, resume its upload, if it names one, or record "+
-		"what it stored (`cargoship budget reconcile p --location s3://BUCKET/PREFIX --adopt`, a dry run, and then with --apply)")
+		"whether that run left it holding data it stored: once it is released: "+ReleasedWaysText("p", "", "up-9")) // #2993
 }
 
 // TestJudgeReservations_ALedgerThatCantBeUsedIsSaidFirst: a refusal for a
@@ -217,8 +216,10 @@ func TestReserveWindowBudgets_ReservationsThatCantBeReadAreNoCorruptLedger(t *te
 				"records: those of uploads in flight, and of those whose runs stopped before a record counted what they stored. " +
 				"Once no budget-checked upload is running against the store, it can be deleted, and the next gate starts it " +
 				"afresh; but what each of those stopped runs stored is then counted by no record, until its upload is resumed, " +
-				"or `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --adopt`, a dry run, and then with " +
-				"--apply, records it. So copy it aside first: it names those uploads)"},
+				"or, for one that completed, `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --adopt`, a dry " +
+				"run, and then with --apply, records it (it can't record one that didn't complete, which it reports " +
+				"`no_final_manifest`: `cargoship budget release --help` says how to tell which). So copy it aside first: it " +
+				"names those uploads)"}, // #2993
 			not: []string{"accrual ledger is corrupt", "budget store is unreadable"}},
 		"a newer format": {doc: `{"format": 2}`, says: []string{
 			"the cost budget can't be enforced: the budget gate's reservations can't be used, but the accrual ledger itself " +

@@ -81,7 +81,7 @@ func unusableLedgers() []unusableLedger {
 		{
 			name: "a newer format",
 			open: func(t *testing.T, set func(*Manager)) (*Manager, *Manager) {
-				return localPair(t, `{"format": 3}`, set)
+				return localPair(t, `{"format": 4}`, set)
 			},
 			cause: errAccrualNewerFormat,
 			says:  []string{"upgrade cargoship"},

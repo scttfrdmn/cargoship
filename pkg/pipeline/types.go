@@ -755,6 +755,10 @@ type ProgressTracker struct {
 
 // Result represents the final result of a pipeline execution
 type Result struct {
+	// Started is when Run started, by the local clock: the run stores
+	// nothing before it, so its cost record books its storage from then
+	// (cost.ClassUsage.StoredFrom, #3011). Zero for a result no Run made.
+	Started        time.Time
 	Success        bool
 	TotalFiles     int64
 	TotalBytes     int64

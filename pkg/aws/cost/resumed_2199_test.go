@@ -101,8 +101,8 @@ func TestAccrualEntry_ValidateRefusesAResumedPartItCantBook(t *testing.T) {
 		assert.Error(t, e.Validate(), name)
 	}
 	e := resumedEntry(std, 1000*gib, 1000, 900*gib, 900, start, at)
-	e.Origin = AccrualReconciled
-	assert.Error(t, e.Validate(), "only an upload's record is resumed")
+	e.Origin = AccrualAdopted
+	assert.Error(t, e.Validate(), "only an upload's record, its continuation, or a reconcile's adoption dated before its snapshot, is resumed")
 }
 
 // TestManager_RecordsAResumedUploadFromItsFirstRun pins #2199 at the record:

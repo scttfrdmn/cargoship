@@ -103,6 +103,8 @@ func TestCompletedResumes_SettleTheirReservations(t *testing.T) {
 				assert.Equal(t, []string{id}, heldUploads(t, storeOf(t)), "no record counts it, so it stays")
 				assert.Contains(t, out, "upload "+id+" is complete, but no record counts it")
 				assert.Contains(t, out, "--adopt --apply` records it, and then `cargoship budget release "+id+"`")
+				assert.Contains(t, out, "--adopt` is a dry run of its record, which writes nothing: check that it reports "+
+					"upload "+id+" `adopted`", "#3013: its dry run first")
 			})
 		}
 	}
