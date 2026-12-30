@@ -342,19 +342,20 @@ func TestRunOneSync_ALostCacheCountsTheManifestsItCantRead(t *testing.T) {
 			if tc.key != "" {
 				_, err := runOneSync(ctx, run)
 				require.Error(t, err, "#3062: it can see none of the versions stored there")
-				assert.Contains(t, err.Error(), "it can see none of them: S3 refused it the plaintext manifest of the "+
-					"upload stored there (#3062)")
+				assert.Contains(t, err.Error(), "it can see no version of the watch path there: S3 refused it the "+
+					"plaintext manifest of 1 upload stored there (#3062)")
 				run.dropEncryption = true
 			}
 			res, err := runOneSync(ctx, run)
 			require.NoError(t, err, "a HEAD's key ARN shows no customer managed key")
 			if tc.key != "" {
 				assert.Contains(t, res.ParentWarning, "drop_encryption is set on this watch path, so this cycle started "+
-					"a new dataset under alias/aws/s3, the AWS managed key, though it could see nothing")
+					"a new dataset under alias/aws/s3, the AWS managed key, though it couldn't check the encryption of any "+
+					"version of the watch path")
 				assert.Contains(t, res.ParentWarning, "so this cycle starts a new dataset", "#1939's warning stays")
 				return
 			}
-			assert.Contains(t, res.ParentWarning, "it couldn't check any version stored under its prefix")
+			assert.Contains(t, res.ParentWarning, "it couldn't check any version of the watch path stored under its prefix")
 			assert.Contains(t, res.ParentWarning, "S3 refused this writer the plaintext manifest of 1 upload stored there")
 			assert.Contains(t, res.ParentWarning, "It refuses only for what it can show, so it went ahead (#3001, #3062)")
 			assert.Contains(t, res.ParentWarning, "so this cycle starts a new dataset", "#1939's warning stays")
@@ -542,15 +543,56 @@ func TestRunOneSync_ALostCacheJudgesTheLayoutItMayList(t *testing.T) {
 	t.Run("nothing stronger in the other", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r4 b\n"})
-		p := fleetCycleParams(t, e, src, listDenied(fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")), legacy))
+		role := fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1"))
+		p := fleetCycleParams(t, e, src, role)
 		p.enc = weak(e)
 		_, err := runOneSync(ctx, p)
 		require.NoError(t, err)
 		touchFile(t, src, "a.txt", "cargoship-test 3001 r4 b, v2\n", time.Now().Add(-time.Hour))
 		run := lostCache(t, p)
+		run.s3Client = listDenied(role, legacy)
 		res, err := runOneSync(ctx, run)
-		require.NoError(t, err)
+		require.NoError(t, err, "the layout it may list shows the watch path's newest version")
 		assert.Contains(t, res.ParentWarning, "S3 refused it the listing of s3://"+e.bucket+"/"+legacy)
+	})
+
+	// #3081 review, item 2: with nothing of the watch path in the layout it
+	// may list, the one it may not may hold its versions, as the legacy
+	// layout holds an upload made before v0.44.0. It went ahead.
+	t.Run("a stronger version in the one it may not list", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		key := e.newKey(t)
+		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3081 r1 a\n"})
+		role := fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1"))
+		p := fleetCycleParams(t, e, src, role)
+		p.enc = syncEncryption{kmsKeyID: key, kmsClient: noDirectDecrypt(e.kms)}
+		_, err := runOneSync(ctx, p)
+		require.NoError(t, err)
+		// The version moves to the legacy layout, as one made then is stored.
+		current := manifest.UploadsPrefix("writers/w1")
+		for _, k := range e.keys(t, p.prefix) {
+			rest, ok := strings.CutPrefix(k, current)
+			if !ok {
+				continue
+			}
+			_, err := e.s3.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(legacy + rest),
+				CopySource: aws.String(e.bucket + "/" + k), ServerSideEncryption: s3types.ServerSideEncryptionAwsKms,
+				SSEKMSKeyId: aws.String(key)})
+			require.NoError(t, err)
+			_, err = e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
+			require.NoError(t, err)
+		}
+		touchFile(t, src, "a.txt", "cargoship-test 3081 r1 a, v2\n", time.Now().Add(-time.Hour))
+		run := lostCache(t, p)
+		run.s3Client = listDenied(role, legacy)
+		run.enc = weak(e)
+		before := e.keys(t, p.prefix)
+		_, err = runOneSync(ctx, run)
+		stored := newKeys(before, e.keys(t, p.prefix))
+		require.Error(t, err, "the cycle stored:\n%s", strings.Join(storedSSE(t, e, stored), "\n"))
+		assert.Contains(t, err.Error(), "S3 refused it the listing of s3://"+e.bucket+"/"+legacy+" (#3062)")
+		assert.Contains(t, err.Error(), "Its role needs s3:ListBucket on its own prefix, which covers s3://"+e.bucket+"/"+legacy)
+		assert.Empty(t, stored, "nothing is written")
 	})
 }
 
@@ -709,8 +751,47 @@ func TestRunOneSync_AWriterThatSeesNothingIsRefusedTheAWSManagedKey(t *testing.T
 			run.enc = syncEncryption{kmsClient: noDirectDecrypt(e.kms)}
 			res, err = runOneSync(ctx, run)
 			require.NoError(t, err)
-			assert.Contains(t, res.ParentWarning, "it couldn't check any version stored under its prefix")
+			assert.Contains(t, res.ParentWarning, "it couldn't check any version of the watch path stored under its prefix")
 			assert.Contains(t, res.ParentWarning, tc.says)
 		})
 	}
+}
+
+// TestRunOneSync_AnotherWatchPathsManifestDoesntClearABlindWriter pins the
+// #3081 review, item 1. A writer that read no manifest of its prefix was
+// taken as blind only when it read none at all, so a manifest of another
+// watch path under the same prefix, genuine or planted, cleared a writer
+// that could read none of the watch path's own, as when they are under a
+// key its role doesn't name. A config that names the AWS managed key stored
+// the new dataset beside them.
+func TestRunOneSync_AnotherWatchPathsManifestDoesntClearABlindWriter(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	key := e.newKey(t)
+	full := fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1"))
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3081 r1 a\n"})
+	p := fleetCycleParams(t, e, src, full)
+	p.enc = syncEncryption{kmsKeyID: key, kmsClient: noDirectDecrypt(e.kms)}
+	_, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	other := fleetCycleParams(t, e, writeSourceTree(t, map[string]string{"b.txt": "cargoship-test 3081 r1 b\n"}), full)
+	b, err := runOneSync(ctx, other)
+	require.NoError(t, err)
+
+	// The writer may read the other watch path's manifests, and none of
+	// this one's.
+	readable := manifestObjectsOnly("writers/w1")
+	touchFile(t, src, "a.txt", "cargoship-test 3081 r1 a, v2\n", time.Now().Add(-time.Hour))
+	run := lostCache(t, p)
+	run.s3Client = fleetRoleS3(e.s3, "writers/w1", func(k string) bool {
+		return readable(k) && strings.Contains(k, "/"+b.Result.UploadID+"/")
+	})
+	run.enc = syncEncryption{kmsKeyID: "alias/aws/s3", kmsClient: noDirectDecrypt(e.kms)}
+	before := e.keys(t, p.prefix)
+	_, err = runOneSync(ctx, run)
+	stored := newKeys(before, e.keys(t, p.prefix))
+	require.Error(t, err, "the cycle stored:\n%s", strings.Join(storedSSE(t, e, stored), "\n"))
+	assert.Contains(t, err.Error(), "S3 refused it the plaintext manifest of 1 upload stored there, and no manifest it "+
+		"read is the watch path's (#3062)")
+	assert.Empty(t, stored, "nothing is written")
 }

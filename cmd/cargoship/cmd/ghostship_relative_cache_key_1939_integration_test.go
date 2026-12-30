@@ -227,7 +227,7 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 			assert.Contains(t, ss.Warning, "this writer can't read its manifests under s3://"+e.bucket+"/"+prefix+
 				", and "+tc.why+", so this cycle starts a new dataset", "the heartbeat says so, and why")
 			assert.NotContains(t, ss.Warning, "S3 denied this writer the listing", "it lists its prefix")
-			assert.Contains(t, ss.Warning, "it couldn't check any version stored under its prefix, s3://"+e.bucket+"/"+
+			assert.Contains(t, ss.Warning, "it couldn't check any version of the watch path stored under its prefix, s3://"+e.bucket+"/"+
 				prefix+", for stronger encryption than its config names: S3 refused this writer the plaintext manifest "+
 				"of 1 upload stored there. It refuses only for what it can show, so it went ahead (#3001, #3062)")
 			assert.Contains(t, ss.Warning, "S3 refuses that read to a writer policy made before v0.51.0, which has no "+
