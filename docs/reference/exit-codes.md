@@ -304,9 +304,10 @@ row says.
   from a key ([#2936](https://github.com/scttfrdmn/cargoship/issues/2936),
   [#2884](https://github.com/scttfrdmn/cargoship/issues/2884);
   [Fleet](/start/upgrading#v0-56-0-fleet)).
-- `upload`, `sync` and a fleet cycle of a source that holds nothing but the
-  probe files a stopped restore leaves in its destination (`nothing to
-  upload: …`). They stored those files as source files
+- `upload`, `sync`, `create upload` and a fleet cycle of a source that holds
+  nothing but the probe files a stopped restore leaves in its destination
+  (`nothing to upload: …`, or `pipeline failed for …: nothing to upload: …`
+  from `create upload`). They stored those files as source files
   ([#2888](https://github.com/scttfrdmn/cargoship/issues/2888);
   [Uploads](/start/upgrading#v0-56-0-uploads)).
 - `config --edit` on Windows, with a `.cmd` or `.bat` editor, of a config

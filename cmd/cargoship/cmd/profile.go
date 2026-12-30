@@ -2,12 +2,15 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
 	runtimetrace "runtime/trace"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -163,90 +166,155 @@ func runProfileCollect(o *profileCollectOptions) error {
 
 	slog.Info("Profile output directory", "path", outDir)
 
-	// Collect enabled profiles
-	var collected []string
-
-	// CPU profile
-	if o.cpu {
-		if err := collectCPUProfile(outDir, o.duration); err != nil {
-			slog.Error("Failed to collect CPU profile", "error", err)
-		} else {
-			collected = append(collected, "CPU")
+	// #3024: a profile that fails is an error, exit 1, named. Each was
+	// logged and the command went on to exit 0, and with all of them failed
+	// said "No profile types selected".
+	collectors := []struct {
+		on      bool
+		name    string
+		collect func() error
+	}{
+		{o.cpu, "CPU", func() error { return collectCPUProfile(outDir, o.duration) }},
+		{o.memory, "Memory", func() error { return collectMemoryProfile(outDir) }},
+		{o.goroutine, "Goroutine", func() error { return collectGoroutineProfile(outDir) }},
+		{o.block, "Block", func() error { return collectBlockProfile(outDir) }},
+		{o.mutex, "Mutex", func() error { return collectMutexProfile(outDir) }},
+		{o.trace, "Trace", func() error { return collectExecutionTrace(outDir, o.duration) }},
+		{o.allocs, "Allocs", func() error { return collectAllocProfile(outDir) }},
+	}
+	var collected, failed []string
+	for _, c := range collectors {
+		if !c.on {
+			continue
 		}
+		if err := c.collect(); err != nil {
+			slog.Error("Failed to collect a profile", "profile", c.name, "error", err)
+			failed = append(failed, fmt.Sprintf("%s (%v)", c.name, err))
+			continue
+		}
+		collected = append(collected, c.name)
 	}
 
-	// Memory profile
-	if o.memory {
-		if err := collectMemoryProfile(outDir); err != nil {
-			slog.Error("Failed to collect memory profile", "error", err)
-		} else {
-			collected = append(collected, "Memory")
-		}
-	}
-
-	// Goroutine profile
-	if o.goroutine {
-		if err := collectGoroutineProfile(outDir); err != nil {
-			slog.Error("Failed to collect goroutine profile", "error", err)
-		} else {
-			collected = append(collected, "Goroutine")
-		}
-	}
-
-	// Block profile
-	if o.block {
-		if err := collectBlockProfile(outDir); err != nil {
-			slog.Error("Failed to collect block profile", "error", err)
-		} else {
-			collected = append(collected, "Block")
-		}
-	}
-
-	// Mutex profile
-	if o.mutex {
-		if err := collectMutexProfile(outDir); err != nil {
-			slog.Error("Failed to collect mutex profile", "error", err)
-		} else {
-			collected = append(collected, "Mutex")
-		}
-	}
-
-	// Execution trace
-	if o.trace {
-		if err := collectExecutionTrace(outDir, o.duration); err != nil {
-			slog.Error("Failed to collect execution trace", "error", err)
-		} else {
-			collected = append(collected, "Trace")
-		}
-	}
-
-	// Allocation profile
-	if o.allocs {
-		if err := collectAllocProfile(outDir); err != nil {
-			slog.Error("Failed to collect allocation profile", "error", err)
-		} else {
-			collected = append(collected, "Allocs")
-		}
-	}
-
-	// Check if any profiles were collected
-	if len(collected) == 0 {
+	if len(collected) == 0 && len(failed) == 0 {
 		termsafe.Println("No profile types selected. Use --cpu, --memory, --goroutine, etc.")
 		termsafe.Println("Run 'cargoship profile collect --help' for more information.")
 		return nil
 	}
 
-	termsafe.Println("\n╔══════════════════════════════════════════════════════════════╗")
-	termsafe.Println("║           Profile Collection Complete                       ║")
-	termsafe.Println("╚══════════════════════════════════════════════════════════════╝")
-	termsafe.Printf("\nCollected profiles: %v\n", collected)
-	termsafe.Printf("Output directory: %s\n", outDir)
-	termsafe.Println("\nAnalyze with:")
-	termsafe.Printf("  go tool pprof %s/<profile-file>\n", outDir)
-	termsafe.Printf("  go tool trace %s/<trace-file>\n", outDir)
-	termsafe.Println()
-
+	if len(collected) > 0 {
+		termsafe.Println("\n╔══════════════════════════════════════════════════════════════╗")
+		termsafe.Println("║           Profile Collection Complete                       ║")
+		termsafe.Println("╚══════════════════════════════════════════════════════════════╝")
+		termsafe.Printf("\nCollected profiles: %v\n", collected)
+		termsafe.Printf("Output directory: %s\n", outDir)
+		termsafe.Println("\nAnalyze with:")
+		termsafe.Printf("  go tool pprof %s/<profile-file>\n", outDir)
+		termsafe.Printf("  go tool trace %s/<trace-file>\n", outDir)
+		termsafe.Println()
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%d of the %d profiles asked for couldn't be collected: %s", len(failed),
+			len(failed)+len(collected), strings.Join(failed, "; "))
+	}
 	return nil
+}
+
+// writeProfile creates filename, for its owner alone, and writes a profile
+// into it with write, then closes it. On any error, a failed write or close
+// included, it removes the file, so a profile that failed leaves no empty or
+// partial file to be taken for one (#3024).
+//
+// #3024 review: the file is 0600. A profile holds what the process held (a
+// heap profile, its allocations' stacks; a trace, its goroutines), and
+// os.Create made it 0666 less the umask, 0644 under the usual 022.
+func writeProfile(filename string, write func(w io.Writer) error) error {
+	f, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	return finishProfile(filename, f, write)
+}
+
+// finishProfile writes a profile into f, the file filename it created, with
+// write, then closes f; on any error it removes filename.
+//
+// #3024 review: write goes through a firstErrWriter, and its first write
+// error fails the profile. pprof.StopCPUProfile and trace.Stop return
+// nothing, and the runtime drops the errors of the writes they make, so a
+// CPU profile or trace cut short by a full disk was kept, and the command
+// exited 0. Each returns once its last write is made.
+func finishProfile(filename string, f io.WriteCloser, write func(w io.Writer) error) (err error) {
+	defer func() {
+		if cerr := f.Close(); err == nil && cerr != nil {
+			err = fmt.Errorf("close %s: %w", filename, cerr)
+		}
+		if err != nil {
+			_ = os.Remove(filename)
+		}
+	}()
+	w := &firstErrWriter{w: f}
+	if err := write(w); err != nil {
+		return err
+	}
+	if err := w.Err(); err != nil {
+		return fmt.Errorf("write %s: %w", filename, err)
+	}
+	return nil
+}
+
+// firstErrWriter is a writer that keeps the first error a write to w
+// returns, and once it has one, writes nothing more and returns it. It is
+// safe to use from several goroutines, as the runtime's profile writers do.
+type firstErrWriter struct {
+	mu  sync.Mutex
+	w   io.Writer
+	err error
+}
+
+// Write writes p to w, unless an earlier write failed.
+func (e *firstErrWriter) Write(p []byte) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.err != nil {
+		return 0, e.err
+	}
+	n, err := e.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	e.err = err
+	return n, err
+}
+
+// Err is the first write error, or nil.
+func (e *firstErrWriter) Err() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.err
+}
+
+// cpuProfileWrite is the write of a CPU profile of the next d.
+func cpuProfileWrite(d time.Duration) func(w io.Writer) error {
+	return func(w io.Writer) error {
+		if err := pprof.StartCPUProfile(w); err != nil {
+			return fmt.Errorf("failed to start CPU profile: %w", err)
+		}
+		time.Sleep(d)
+		pprof.StopCPUProfile()
+		return nil
+	}
+}
+
+// executionTraceWrite is the write of an execution trace of the next d.
+func executionTraceWrite(d time.Duration) func(w io.Writer) error {
+	return func(w io.Writer) error {
+		if err := runtimetrace.Start(w); err != nil {
+			return fmt.Errorf("failed to start trace: %w", err)
+		}
+		time.Sleep(d)
+		runtimetrace.Stop()
+		return nil
+	}
 }
 
 func collectCPUProfile(outDir string, duration int) error {
@@ -255,19 +323,9 @@ func collectCPUProfile(outDir string, duration int) error {
 	slog.Info("Collecting CPU profile", "duration", duration, "file", filename)
 	termsafe.Printf("Collecting CPU profile for %d seconds...\n", duration)
 
-	f, err := os.Create(filename)
-	if err != nil {
-		return fmt.Errorf("failed to create CPU profile: %w", err)
+	if err := writeProfile(filename, cpuProfileWrite(time.Duration(duration)*time.Second)); err != nil {
+		return fmt.Errorf("CPU profile: %w", err)
 	}
-	defer func() { _ = f.Close() }()
-
-	if err := pprof.StartCPUProfile(f); err != nil {
-		return fmt.Errorf("failed to start CPU profile: %w", err)
-	}
-
-	time.Sleep(time.Duration(duration) * time.Second)
-
-	pprof.StopCPUProfile()
 
 	slog.Info("CPU profile collected", "file", filename)
 	termsafe.Printf("✅ CPU profile saved: %s\n", filename)
@@ -283,14 +341,8 @@ func collectMemoryProfile(outDir string) error {
 	// Force GC to get accurate stats
 	runtime.GC()
 
-	f, err := os.Create(filename)
-	if err != nil {
-		return fmt.Errorf("failed to create memory profile: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-
-	if err := pprof.WriteHeapProfile(f); err != nil {
-		return fmt.Errorf("failed to write memory profile: %w", err)
+	if err := writeProfile(filename, pprof.WriteHeapProfile); err != nil {
+		return fmt.Errorf("memory profile: %w", err)
 	}
 
 	slog.Info("Memory profile collected", "file", filename)
@@ -304,14 +356,8 @@ func collectGoroutineProfile(outDir string) error {
 	slog.Info("Collecting goroutine profile", "file", filename)
 	termsafe.Println("Collecting goroutine profile...")
 
-	f, err := os.Create(filename)
-	if err != nil {
-		return fmt.Errorf("failed to create goroutine profile: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-
-	if err := pprof.Lookup("goroutine").WriteTo(f, 0); err != nil {
-		return fmt.Errorf("failed to write goroutine profile: %w", err)
+	if err := writeProfile(filename, func(w io.Writer) error { return pprof.Lookup("goroutine").WriteTo(w, 0) }); err != nil {
+		return fmt.Errorf("goroutine profile: %w", err)
 	}
 
 	slog.Info("Goroutine profile collected", "file", filename)
@@ -329,14 +375,8 @@ func collectBlockProfile(outDir string) error {
 	runtime.SetBlockProfileRate(1)
 	defer runtime.SetBlockProfileRate(0)
 
-	f, err := os.Create(filename)
-	if err != nil {
-		return fmt.Errorf("failed to create block profile: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-
-	if err := pprof.Lookup("block").WriteTo(f, 0); err != nil {
-		return fmt.Errorf("failed to write block profile: %w", err)
+	if err := writeProfile(filename, func(w io.Writer) error { return pprof.Lookup("block").WriteTo(w, 0) }); err != nil {
+		return fmt.Errorf("block profile: %w", err)
 	}
 
 	slog.Info("Block profile collected", "file", filename)
@@ -354,14 +394,8 @@ func collectMutexProfile(outDir string) error {
 	runtime.SetMutexProfileFraction(1)
 	defer runtime.SetMutexProfileFraction(0)
 
-	f, err := os.Create(filename)
-	if err != nil {
-		return fmt.Errorf("failed to create mutex profile: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-
-	if err := pprof.Lookup("mutex").WriteTo(f, 0); err != nil {
-		return fmt.Errorf("failed to write mutex profile: %w", err)
+	if err := writeProfile(filename, func(w io.Writer) error { return pprof.Lookup("mutex").WriteTo(w, 0) }); err != nil {
+		return fmt.Errorf("mutex profile: %w", err)
 	}
 
 	slog.Info("Mutex profile collected", "file", filename)
@@ -375,19 +409,9 @@ func collectExecutionTrace(outDir string, duration int) error {
 	slog.Info("Collecting execution trace", "duration", duration, "file", filename)
 	termsafe.Printf("Collecting execution trace for %d seconds...\n", duration)
 
-	f, err := os.Create(filename)
-	if err != nil {
-		return fmt.Errorf("failed to create trace file: %w", err)
+	if err := writeProfile(filename, executionTraceWrite(time.Duration(duration)*time.Second)); err != nil {
+		return fmt.Errorf("execution trace: %w", err)
 	}
-	defer func() { _ = f.Close() }()
-
-	if err := runtimetrace.Start(f); err != nil {
-		return fmt.Errorf("failed to start trace: %w", err)
-	}
-
-	time.Sleep(time.Duration(duration) * time.Second)
-
-	runtimetrace.Stop()
 
 	slog.Info("Execution trace collected", "file", filename)
 	termsafe.Printf("✅ Execution trace saved: %s\n", filename)
@@ -403,14 +427,8 @@ func collectAllocProfile(outDir string) error {
 	// Force GC to get accurate stats
 	runtime.GC()
 
-	f, err := os.Create(filename)
-	if err != nil {
-		return fmt.Errorf("failed to create allocation profile: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-
-	if err := pprof.Lookup("allocs").WriteTo(f, 0); err != nil {
-		return fmt.Errorf("failed to write allocation profile: %w", err)
+	if err := writeProfile(filename, func(w io.Writer) error { return pprof.Lookup("allocs").WriteTo(w, 0) }); err != nil {
+		return fmt.Errorf("allocation profile: %w", err)
 	}
 
 	slog.Info("Allocation profile collected", "file", filename)

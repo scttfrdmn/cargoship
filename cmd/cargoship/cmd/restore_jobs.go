@@ -52,27 +52,33 @@ func newRestoreJobsListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// #3006: a job file it can't read is listed, and fails the
+			// list. It was dropped without a word, with exit 0.
 			jobs, err := store.List()
-			if err != nil {
+			var unreadable *restore.UnreadableJobsError
+			if err != nil && !errors.As(err, &unreadable) {
 				return err
 			}
-			if len(jobs) == 0 {
+			if len(jobs) == 0 && unreadable == nil {
 				termsafe.Println("No restore jobs found.")
 				return nil
 			}
 			termsafe.Printf("%-18s  %-16s  %-10s  %s\n", "JOB ID", "STATUS", "AGE", "SOURCE")
 			termsafe.Println(strings.Repeat("─", 80))
+			// #3008: each name on its row. A job of `restore --all` records
+			// every path of its version.
+			w := termsafe.Stdout()
 			for _, j := range jobs {
 				age := humanize.RelTime(j.CreatedAt, time.Now(), "ago", "from now")
-				termsafe.Printf("%-18s  %-16s  %-10s  %s\n", j.ID, j.Status, age, j.S3URL)
+				termsafe.Printf("%-18s  %-16s  %-10s  %s\n", termsafe.LineFor(w, j.ID), j.Status, age, termsafe.LineFor(w, j.S3URL))
 				if j.Selection.DVCStage != "" {
-					termsafe.Printf("    stage: %s\n", j.Selection.DVCStage)
+					termsafe.Printf("    stage: %s\n", termsafe.LineFor(w, j.Selection.DVCStage))
 				}
 				if j.Selection.GitCommit != "" {
-					termsafe.Printf("    commit: %s\n", j.Selection.GitCommit)
+					termsafe.Printf("    commit: %s\n", termsafe.LineFor(w, j.Selection.GitCommit))
 				}
 				if len(j.Selection.FilePaths) > 0 {
-					termsafe.Printf("    files: %s\n", strings.Join(j.Selection.FilePaths, ", "))
+					termsafe.Printf("    files: %s\n", linesFor(w, j.Selection.FilePaths))
 				}
 				if j.EstimatedCostUSD > 0 {
 					termsafe.Printf("    est. cost: $%.4f USD\n", j.EstimatedCostUSD)
@@ -82,12 +88,30 @@ func newRestoreJobsListCmd() *cobra.Command {
 						j.FilesRestored, humanize.Bytes(uint64(j.BytesWritten)))
 				}
 			}
-			return nil
+			if unreadable == nil {
+				return nil
+			}
+			for _, f := range unreadable.Files {
+				termsafe.Printf("%-18s  %-16s  %-10s  %s\n", termsafe.LineFor(w, f.ID), "unreadable", "-",
+					termsafe.LineFor(w, f.Path))
+			}
+			return unreadable.On(termsafe.Stderr())
 		},
 	}
 }
 
 // newRestoreJobsCheckCmd polls S3 and updates status for pending jobs.
+// onStderr is err as stderr shows it: a restore.UnreadableJobsError, which
+// names job files, with each name on one line (UnreadableJobsError.On,
+// #3008), and any other error as it is.
+func onStderr(err error) error {
+	var unreadable *restore.UnreadableJobsError
+	if errors.As(err, &unreadable) {
+		return unreadable.On(termsafe.Stderr())
+	}
+	return err
+}
+
 func newRestoreJobsCheckCmd() *cobra.Command {
 	var jobID string
 	var existing existingFileFlags // #2128 review, Low 2
@@ -154,10 +178,13 @@ or its download would be refused.`,
 			}
 
 			var jobs []*restore.Job
+			// #3006: a job file it can't read may be a pending job's, so
+			// it is a check that failed. It was dropped without a word.
+			var unreadable *restore.UnreadableJobsError
 			if jobID != "" {
 				j, err := store.Load(jobID)
 				if err != nil {
-					return err
+					return onStderr(err)
 				}
 				if len(given) > 0 {
 					if err := recordCheckFlags(termsafe.Stdout(), store, j, existing, given); err != nil {
@@ -167,7 +194,7 @@ or its download would be refused.`,
 				jobs = []*restore.Job{j}
 			} else {
 				jobs, err = store.List()
-				if err != nil {
+				if err != nil && !errors.As(err, &unreadable) {
 					return err
 				}
 			}
@@ -179,18 +206,21 @@ or its download would be refused.`,
 				}
 			}
 
-			if len(pending) == 0 {
+			if len(pending) == 0 && unreadable == nil {
 				termsafe.Println("No pending Glacier restore jobs.")
 				return nil
 			}
 
-			termsafe.Printf("Checking %d pending job(s)…\n", len(pending))
+			if len(pending) > 0 {
+				termsafe.Printf("Checking %d pending job(s)…\n", len(pending))
+			}
 
 			var failed, stillPending int
 			for _, j := range pending {
+				id := termsafe.LineFor(termsafe.Stdout(), j.ID) // #3008: on its rows, as list shows it
 				cfg, err := loadAWSConfig(context.Background(), j.Region, j.Bucket)
 				if err != nil {
-					termsafe.Printf("  [%s] ⚠️  could not load AWS config: %v\n", j.ID, err)
+					termsafe.Printf("  [%s] ⚠️  could not load AWS config: %v\n", id, err)
 					failed++
 					continue
 				}
@@ -214,12 +244,12 @@ or its download would be refused.`,
 					// The job stays pending, for a check once the destination
 					// allows it, or one with the flag the refusal names. One
 					// whose refusal no flag lifts fails (failUnliftable).
-					termsafe.Printf("  [%s] ⚠️  %v%s\n", j.ID, err, failUnliftable(store, j, refused))
+					termsafe.Printf("  [%s] ⚠️  %v%s\n", id, err, failUnliftable(store, j, refused))
 					failed++
 					continue
 				}
 				if err != nil {
-					termsafe.Printf("  [%s] ⚠️  check failed: %v\n", j.ID, err)
+					termsafe.Printf("  [%s] ⚠️  check failed: %v\n", id, err)
 					failed++
 					continue
 				}
@@ -229,18 +259,29 @@ or its download would be refused.`,
 					j.Status = restore.JobStatusReady
 					j.ReadyAt = &now
 					if saveErr := store.Save(j); saveErr != nil {
-						termsafe.Printf("  [%s] ⚠️  could not save status: %v\n", j.ID, saveErr)
+						termsafe.Printf("  [%s] ⚠️  could not save status: %v\n", id, saveErr)
 						failed++
 					} else {
-						termsafe.Printf("  [%s] ✅ ready — run: cargoship restore jobs download %s\n", j.ID, shellArg(j.ID))
+						termsafe.Printf("  [%s] ✅ ready — run: cargoship restore jobs download %s\n", id, shellArg(j.ID))
 					}
 				} else {
 					inProg := len(report.InProgress) + len(report.Frozen)
-					termsafe.Printf("  [%s] ⏳ %d chunk(s) still pending (%s tier)\n", j.ID, inProg, j.Tier)
+					termsafe.Printf("  [%s] ⏳ %d chunk(s) still pending (%s tier)\n", id, inProg, j.Tier)
 					stillPending++
 				}
 			}
-			return restoreJobsCheckOutcome(len(pending), failed, stillPending)
+			if unreadable == nil {
+				return restoreJobsCheckOutcome(len(pending), failed, stillPending)
+			}
+			// #3008: each name on its row.
+			w := termsafe.Stdout()
+			for _, f := range unreadable.Files {
+				termsafe.Printf("  [%s] ⚠️  can't be read, so it isn't checked: %s\n", termsafe.LineFor(w, f.ID),
+					termsafe.LineFor(w, f.Path))
+			}
+			n := len(unreadable.Files)
+			return fmt.Errorf("%w: %w", restoreJobsCheckOutcome(len(pending)+n, failed+n, stillPending),
+				unreadable.On(termsafe.Stderr()))
 		},
 	}
 
@@ -952,7 +993,8 @@ func requestAgain(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, j
 			return nil, &downloadRefusedError{job: j.ID, frozen: len(report.Frozen), refusal: refusal}
 		}
 		if unchecked != nil {
-			_, _ = fmt.Fprintf(w, "  [%s] ⚠️  couldn't check its download before requesting its retrieval again: %v\n", j.ID, unchecked)
+			_, _ = fmt.Fprintf(w, "  [%s] ⚠️  couldn't check its download before requesting its retrieval again: %v\n",
+				termsafe.LineFor(w, j.ID), unchecked)
 		}
 	}
 	if err := gr.RequestRestore(ctx, j.Bucket, report, tier); err != nil {
@@ -1036,7 +1078,7 @@ again once the destination can be written, or to another destination with
 				return err
 			}
 			if job, err = store.Load(jobID); err != nil {
-				return err
+				return onStderr(err)
 			}
 
 			switch job.Status {
@@ -1297,14 +1339,20 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// #3006: a job file it can't read is left, and fails the clean.
 			removed, err := store.CleanCompleted(age)
-			if err != nil {
+			var unreadable *restore.UnreadableJobsError
+			if err != nil && !errors.As(err, &unreadable) {
 				return err
 			}
 			if removed == 0 {
 				termsafe.Println("No jobs to clean.")
 			} else {
 				termsafe.Printf("Removed %d job(s).\n", removed)
+			}
+			if unreadable != nil {
+				termsafe.Printf("Left %d job file(s) that can't be read, as each may be a pending job's.\n", len(unreadable.Files))
+				return unreadable.On(termsafe.Stderr())
 			}
 			return nil
 		},

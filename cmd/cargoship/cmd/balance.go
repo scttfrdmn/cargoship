@@ -306,7 +306,7 @@ Examples:
 	cmd.Flags().BoolVar(&balanceAccept, "accept-unresolved", false, "With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved; the mark also lets dataset prune and delete remove the version, and balance rebalance it. With --execute or --dry-run, rebalance an upload with moved files whose order can't be told (ORDER UNKNOWN)")
 
 	// Mark execute and dry-run as mutually exclusive
-	cmd.MarkFlagsMutuallyExclusive("execute", "dry-run")
+	markExclusive(cmd, "execute", "dry-run") // #3026: --execute=false is no use of it
 
 	return cmd
 }

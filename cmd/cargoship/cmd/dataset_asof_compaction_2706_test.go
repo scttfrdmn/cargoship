@@ -43,7 +43,7 @@ func TestSelectAsOf_AfterACompaction(t *testing.T) {
 	compact := func(t *testing.T, chain ...*manifest.Manifest) *manifest.Manifest {
 		t.Helper()
 		merged := manifest.MergeView(chain)
-		asCompaction(merged, chain, "b", "p", chain[0].UploadID, "ds")
+		asCompaction(merged, chain, time.Time{}, "b", "p", chain[0].UploadID, "ds")
 		data, err := merged.ToJSON()
 		require.NoError(t, err)
 		c, err := manifest.FromJSON(data)

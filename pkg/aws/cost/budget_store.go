@@ -178,6 +178,9 @@ func readLocalStore(path string) (LedgerState, Token, error) {
 		if os.IsNotExist(err) {
 			return LedgerState{Version: StoreVersion, ProjectBudgets: map[string]config.ProjectBudget{}}, localTokenAbsent, nil
 		}
+		if isStoreDocTooLarge(err) {
+			return LedgerState{}, "", corruptStoreError(path, err)
+		}
 		return LedgerState{}, "", fmt.Errorf("read budget store %q: %w", path, err)
 	}
 	state, err := decodeLedgerState(data)

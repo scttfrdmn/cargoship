@@ -54,7 +54,9 @@ func TestCPUProfile_2722(t *testing.T) {
 		{name: "--cpu-profile before the command", args: []string{"--cpu-profile", "info", "not-a-url"}},
 		{name: "--cpu-profile after the command", args: []string{"info", "--cpu-profile", "not-a-url"}},
 		{name: "the deprecated --profile", args: []string{"--profile", "info", "not-a-url"}, deprecated: true},
-		{name: "the deprecated --profile, after the command", args: []string{"info", "--profile", "not-a-url"},
+		// #3023: last, as a word after it, on a command with no AWS
+		// --profile, is refused (TestProfileAlias_WordAfterItRefused_3023).
+		{name: "the deprecated --profile, after the command", args: []string{"info", "not-a-url", "--profile"},
 			deprecated: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

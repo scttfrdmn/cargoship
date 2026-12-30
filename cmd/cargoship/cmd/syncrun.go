@@ -929,13 +929,21 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 // nothing times out, so a store that took its save and never answered held
 // the agent past the signal, and its alerts went under the context the
 // signal cancels. It returns the record's error, which says when the bound
-// ended it.
+// ended it. A record that failed once its bound ended it bounds the final
+// writes of p's hold, its unrecorded mark and its leave, by its own end
+// (#3028), as completedCost.outOfTime does an upload's: they share
+// costEndBound from it, where a store that stopped answering held each for
+// its own 30 s.
 func recordCycleCost(ctx context.Context, p syncRunParams, id string, usage []cost.ClassUsage) error {
 	store, price, done := costRecordContexts(ctx)
 	defer done()
 	end := p.budget.record()
 	err := p.costMgr.RecordCompletedUploadPriced(store, price, id, usage, p.region, id, p.projectID, nil)
-	if expired := end(); expired && err != nil {
+	expired := end()
+	if err != nil && (expired || store.Err() != nil) {
+		endBudgetHoldBy(p.hold, time.Now())
+	}
+	if expired && err != nil {
 		err = fmt.Errorf("%w (the budget store didn't answer within %v, the bound of a cycle's cost record)", err, costRecordBound)
 	}
 	return err

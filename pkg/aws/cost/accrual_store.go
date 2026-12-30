@@ -300,6 +300,9 @@ func readAccrualFile(path string) (AccrualLedger, string, Token, error) {
 	if os.IsNotExist(err) {
 		return AccrualLedger{}, "", localTokenAbsent, nil
 	}
+	if isStoreDocTooLarge(err) {
+		return AccrualLedger{}, "", "", accrualDocError(fmt.Sprintf("%q", path), err)
+	}
 	if err != nil {
 		return AccrualLedger{}, "", "", fmt.Errorf("read accrual ledger %q: %w", path, err)
 	}
@@ -423,6 +426,9 @@ func (s *s3AccrualStore) loadAccrual() (accrualRead, error) {
 		if isAccessDenied(o.err) {
 			return accrualRead{}, s.accessError(keys[i], "s3:GetObject", o.err)
 		}
+		if isStoreDocTooLarge(o.err) { // #3003: not served from the mirror
+			return accrualRead{}, accrualDocError(fmt.Sprintf("s3://%s/%s", s.bucket, keys[i]), o.err)
+		}
 		if s.mirror != nil && !errors.Is(o.err, context.Canceled) && !errors.Is(o.err, context.DeadlineExceeded) {
 			if r, err := s.mirror.loadAccrual(); err == nil && r.token != localTokenAbsent {
 				return accrualRead{ledger: r.ledger, mirror: true}, nil
@@ -513,11 +519,11 @@ func (s *s3AccrualStore) getObject(key string) accrualObject {
 		return accrualObject{err: err}
 	}
 	defer func() { _ = out.Body.Close() }()
-	var buf bytes.Buffer
-	if _, err := buf.ReadFrom(out.Body); err != nil {
+	body, err := readBounded(out.Body, objectSize(out.ContentLength), maxStoreDocBytes)
+	if err != nil {
 		return accrualObject{err: err}
 	}
-	return accrualObject{body: buf.Bytes(), etag: aws.ToString(out.ETag), date: responseDate(out.ResultMetadata)}
+	return accrualObject{body: body, etag: aws.ToString(out.ETag), date: responseDate(out.ResultMetadata)}
 }
 
 // saveAccrual writes each object of l that changed since the read tok came
