@@ -401,6 +401,7 @@ func gateBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, proj
 		}
 		q := &reqs[len(reqs)-1]
 		q.UploadID, q.Series = cmp.Or(q.UploadID, l.uploadID), cmp.Or(q.Series, l.series)
+		q.Location = cmp.Or(q.Location, l.location) // #3018
 		for _, part := range []*budgetLoad{&l, l.stored} {
 			if part == nil {
 				continue
@@ -454,8 +455,11 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 	// #2988: the ways on of its own upload, which this run names, so with
 	// no check that it is the run's: a delete's dry run first, and the
 	// release once a second says nothing is stored.
+	// #3018 review, round 5: by its own id where a release by the
+	// upload's would remove another reservation of it too.
 	r := cost.GateReservation{UploadID: id, ID: hold.ID(), Project: hold.Project(), Location: hold.Location(),
-		Refused: hold.VersionRefused(), StateRemoved: hold.StateRemoved(), NoResume: !hold.Resumable()}
+		Refused: hold.VersionRefused(), StateRemoved: hold.StateRemoved(), NoResume: !hold.Resumable(),
+		Unconfirmed: hold.Unconfirmed(), SharedUpload: hold.SharedUpload()} // #3018
 	switch {
 	case id == "":
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: this run stored data that no record counts, so its budget reservation stays, "+
@@ -466,7 +470,7 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 		// #3013: the dry run first, and what to check in it.
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s is complete, but no record counts it, so its budget reservation "+
 			"stays, and other gates count it, until %s. %s\n", termsafe.Line(id), until,
-			cost.AdoptText(hold.Project(), hold.Location(), id, cost.ReleaseCommand(id)))
+			cost.AdoptText(hold.Project(), hold.Location(), id, r.ReleaseCommand()))
 	case hold.Series() != "":
 		// #2988: the writer's resume, or, with credentials that can, the delete.
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s stored data that no record counts, so its budget reservation stays, "+
@@ -488,6 +492,18 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 			"reservation stays, and other gates count it, until %s. Its failure's cleanup removed its resume state, so no "+
 			"resume can finish it. %s. Running the same command again stores it afresh\n", termsafe.Line(id), until,
 			cost.DeleteWaysText(r, false))
+	case hold.Unconfirmed() && hold.Location() != "":
+		// #3018: S3 confirmed none of what it sent as stored, as for a run
+		// stopped during its first chunk. Round 4: said only of one that
+		// records its location, as the release's help names it by.
+		way := fmt.Sprintf("Resuming the upload records it, which settles the reservation (`cargoship resume %s`)",
+			termsafe.Line(shellArg(id)))
+		if !hold.Resumable() {
+			way = "It can't be resumed, since its source is gone; running the same command again stores it afresh"
+		}
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: upload %s may have stored data that no record counts: S3 confirmed none of "+
+			"its chunks or files as stored, but it sent writes S3 may hold, so its budget reservation stays, and other gates "+
+			"count it, until %s. %s. %s\n", termsafe.Line(id), until, way, cost.DeleteWaysText(r, false))
 	case !hold.Resumable():
 		// #2880 review, round 3: its source is gone (a migration's
 		// extracted files, without --keep-temp), so no resume can finish it.
@@ -499,6 +515,49 @@ func endBudgetHold(warn io.Writer, hold *cost.BudgetHold) {
 			"and other gates count it, until %s. Resuming the upload records it and replaces the reservation (`cargoship resume %s`). "+
 			"%s\n", termsafe.Line(id), until, termsafe.Line(shellArg(id)), cost.DeleteWaysText(r, false))
 	}
+}
+
+// warnReleasedApart warns on warn when a release by upload id's id removed
+// reservations of it at different locations, or one with none (#3018
+// review, round 5): round 4 keeps those side by side, and the ways on of
+// each check only where it records the upload is stored, and give its own
+// id, which removes it alone. It names each one removed, by id and
+// location, and how to see what is still stored of each, which no record
+// counts, and now no gate either. A release by a reservation's own id
+// removes only those with that id, and isn't warned of.
+func warnReleasedApart(warn io.Writer, id string, gone []cost.ReleasedReservation) {
+	if len(gone) < 2 || slices.ContainsFunc(gone, func(r cost.ReleasedReservation) bool { return r.ID == id }) {
+		return
+	}
+	at := map[string]bool{}
+	for _, r := range gone {
+		at[r.Location] = true
+	}
+	if len(at) < 2 && !at[""] {
+		return
+	}
+	names := make([]string, 0, len(gone))
+	var checks []string
+	for _, r := range gone {
+		where := "with no location"
+		if r.Location != "" {
+			where = "at " + termsafe.Line(r.Location)
+			if check := "`" + cost.CheckUploadCommand(r.Location, id) + "`"; !slices.Contains(checks, check) {
+				checks = append(checks, check)
+			}
+		}
+		names = append(names, "reservation "+termsafe.Line(r.ID)+" "+where)
+	}
+	see := "Run `cargoship delete` with --dry-run at the destination each run was given, as that run's command or its log names it"
+	if len(checks) > 0 {
+		see = strings.Join(checks, ", ") + " lists what is stored of it where a reservation recorded it; for one with no location, " +
+			"run the same at the destination its run was given, as that run's command or its log names it"
+	}
+	_, _ = fmt.Fprintf(warn, "⚠️  Released %d reservations of upload %s that don't record one location: %s. Each one's ways on "+
+		"(`cargoship budget status`) give its own id, which removes it alone, once the checks where it is stored pass; the "+
+		"upload's id removes them all. What any of them held that is still stored is now counted by no record and no gate. "+
+		"%s, and `cargoship budget release --help` says what to do with what it finds\n", len(gone), termsafe.Line(id),
+		strings.Join(names, ", "), see)
 }
 
 // nameBudgetHold names hold for uploadID, the upload the pipeline made,
@@ -602,7 +661,13 @@ func ranBudgetHold(warn io.Writer, hold *cost.BudgetHold, result *pipeline.Resul
 	if result == nil || !result.StoredData && !result.SentUnanswered || result.Cleaned {
 		return
 	}
-	if err := hold.Stored(); err != nil {
+	// #3018: a run that stored nothing S3 confirmed, as one stopped during
+	// its first chunk, may have stored data, not stored it.
+	mark := hold.Stored
+	if !result.StoredData {
+		mark = hold.MayHaveStored
+	}
+	if err := mark(); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v\n", err)
 	}
 	if result.SentUnanswered {
@@ -698,6 +763,11 @@ type budgetLoad struct {
 	// or a part of a resume's files: it is priced on the average object
 	// size, which bills a mix of small and large objects low.
 	small *pricingfallback.SmallObjects
+	// location is where the upload is stored, s3://bucket/prefix
+	// (cost.UploadLocation), which its reservation records from the gate on
+	// (#3018), so every message of it names the upload's own URL, a killed
+	// run's included. "" for none.
+	location string
 }
 
 // smallObjects is l.small, of l's objects priced at bytes, where it fits
@@ -781,7 +851,7 @@ func resumedLoad(load budgetLoad, state *resume.UploadState) budgetLoad {
 	}
 	stored.since = state.StartTime
 	left.stored = &stored
-	left.uploadID = load.uploadID
+	left.uploadID, left.location = load.uploadID, load.location
 	return left
 }
 

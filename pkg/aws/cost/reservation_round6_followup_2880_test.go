@@ -47,8 +47,11 @@ func TestBudgetHold_AReservationWhoseResumeStateWasRemovedNamesNoResume(t *testi
 	// A resume of it (create upload --resume --upload-id, from what S3 holds
 	// of it) replaces it, and ends by what its own run's cleanup does.
 	clock.add(time.Hour)
-	resumed, err := ms[1].ReserveWindowBudgets("p", "up-1", bigLoad)
+	// #3018 review, round 4: at the location its run recorded, as a
+	// resume's gate gives it; one that gives none replaces none that names one.
+	holds, err := ms[1].ReserveUploads("p", HoldRequest{UploadID: "up-1", Location: "s3://b/p", Loads: [][]NewUpload{bigLoad}})
 	require.NoError(t, err, "the resume replaces it")
+	resumed := holds[0]
 	assert.False(t, resumed.StateRemoved(), "a resume ran, so the mark isn't inherited")
 	assert.True(t, resumed.Resumable())
 	assert.Equal(t, "s3://b/p", resumed.Location())

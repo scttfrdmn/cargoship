@@ -76,12 +76,12 @@ func isChunkWrite(r *http.Request) bool {
 // leaveReservation makes a reservation for upload id, of a run that stored
 // data and stopped with no record of it, in the test's budget store under
 // project, as a stopped run leaves it.
-func leaveReservation(t *testing.T, project, id string) {
+func leaveReservation(t *testing.T, project, id, location string) {
 	t.Helper()
 	mgr, err := loadCostManager(context.Background())
 	require.NoError(t, err)
 	hold, err := enforceBudgetCaps(context.Background(), io.Discard, mgr, project, "STANDARD", testRegion,
-		budgetLoad{sizeGB: 0.001, objects: 1})
+		budgetLoad{sizeGB: 0.001, objects: 1, location: location})
 	require.NoError(t, err)
 	nameBudgetHold(io.Discard, hold, id)
 	ranBudgetHold(io.Discard, hold, storedRun, "")
@@ -151,23 +151,40 @@ func TestWriters_ARunThatLeavesNothingInS3ReleasesItsReservation(t *testing.T) {
 	})
 }
 
+// #3018 review, round 6: the left reservation records where the upload is
+// stored, as a run's since v0.57.0 does, or none, as a v0.56.0 run's, and
+// the resume's gate, which records its location, replaces either.
 func TestCreateUploadResume_WithNoLocalStateReplacesItsOwnLeftReservation(t *testing.T) {
 	e := newUploadEmulator(t)
-	useBudgetStore(t)
-	runBudgetCmd(t, "set", "resv", "--cost", "1000")
-	src := interruptedSource(t)
-	prefix := fmt.Sprintf("resv-nostate-%d", time.Now().UnixNano())
-	id := fmt.Sprintf("20261227-%016x", time.Now().UnixNano())
-	e.interruptedPipelineUpload(t, src, prefix, id, "resv")
-	require.NoError(t, resume.DeleteState(id), "this host has no state of it: the partial manifest in S3 is all")
-	leaveReservation(t, "resv", id)
-	runBudgetCmd(t, "set", "resv", "--cost", "0.000001")
+	for _, tc := range []struct {
+		name    string
+		located bool
+	}{
+		{"at its location", true},
+		{"with no location, as v0.56.0's", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useBudgetStore(t)
+			runBudgetCmd(t, "set", "resv", "--cost", "1000")
+			src := interruptedSource(t)
+			prefix := fmt.Sprintf("resv-nostate-%d", time.Now().UnixNano())
+			id := fmt.Sprintf("20261227-%016x", time.Now().UnixNano())
+			e.interruptedPipelineUpload(t, src, prefix, id, "resv")
+			require.NoError(t, resume.DeleteState(id), "this host has no state of it: the partial manifest in S3 is all")
+			location := ""
+			if tc.located {
+				location = cost.UploadLocation(e.bucket, prefix)
+			}
+			leaveReservation(t, "resv", id, location)
+			runBudgetCmd(t, "set", "resv", "--cost", "0.000001")
 
-	out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--project", "resv")
-	var be *cost.BudgetExceededError
-	require.ErrorAs(t, err, &be, out)
-	assert.NotContains(t, err.Error(), "upload "+id+" was left at", "the resume's gate replaces its own upload's reservation")
-	assert.NotContains(t, err.Error(), "upload in flight", "and counts no other")
+			out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--project", "resv")
+			var be *cost.BudgetExceededError
+			require.ErrorAs(t, err, &be, out)
+			assert.NotContains(t, err.Error(), "upload "+id+" was left at", "the resume's gate replaces its own upload's reservation")
+			assert.NotContains(t, err.Error(), "upload in flight", "and counts no other")
+		})
+	}
 }
 
 // TestGhostshipCycles_AFailedCyclesDataStaysCounted pins #2880 review,

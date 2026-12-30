@@ -93,6 +93,15 @@ const (
 	// while one damaged or written by hand, as 2099, still is.
 	unclockedDateSlack = 24 * time.Hour
 
+	// LateWriteWait is how long after its run stopped a write it sent may
+	// still land in S3, its answer lost (#3018): delete takes a multipart
+	// upload that received a part in the last 15 minutes as one a run may
+	// still be storing (#2568). A dry run at the recorded location of a
+	// reservation S3 confirmed none of the writes of (Unconfirmed), which
+	// its run left, that finds nothing stored once it has passed lets the
+	// reservation go (firstDryRunFindsNothing).
+	LateWriteWait = 15 * time.Minute
+
 	// reservationFormat is the newest format of the reservations document,
 	// the highest this build reads; one above it is a newer cargoship's,
 	// which this one neither reads nor writes. A change an older build
@@ -209,6 +218,14 @@ type budgetReservation struct {
 	// lost may be stored after the cleanup. A reservation that replaces it
 	// doesn't inherit it (inheriting).
 	StateRemoved bool `json:"state_removed,omitempty"`
+	// Unconfirmed is set when, as far as is known, all it holds for is
+	// writes its run sent that S3 may hold but never confirmed as a stored
+	// chunk or file (BudgetHold.MayHaveStored, #3018): one whose answer
+	// was lost, or that was cancelled, as a run stopped during its first
+	// chunk sends. Its run stored nothing it knows of, so the ways on say
+	// it may have stored data, not that it did. A reservation that replaces
+	// it inherits it, unless it holds data of its own (inheriting).
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
 
 	// raw is the reservation as it was read, which a write puts back as it
 	// was, so another release's fields aren't dropped; nil for one this
@@ -226,6 +243,47 @@ type budgetReservation struct {
 	// beyond is, when it is dated past what a gate writes, the latest a
 	// gate dates one like it (datedBeyond, #3002); zero otherwise.
 	beyond time.Time
+	// sharedUpload is set when, as read, a release by its upload's id
+	// removes another reservation of that upload too (markSharedUploads,
+	// #3018 review, round 5).
+	sharedUpload bool
+}
+
+// releasedByUpload reports whether a release by r's upload's id removes r
+// (ReleaseReservations): one its run left, or no longer renews; not one a
+// run holds, live, as a running resume's is.
+func (r budgetReservation) releasedByUpload(now time.Time) bool {
+	return !r.Left.IsZero() || !r.live(now)
+}
+
+// sharesUpload reports whether rs, as read at now, holds a reservation of
+// r's upload but r that a release by the upload's id removes, as it does r
+// once r is left (markSharedUploads).
+func sharesUpload(r budgetReservation, rs []budgetReservation, now time.Time) bool {
+	return r.UploadID != "" && slices.ContainsFunc(rs, func(o budgetReservation) bool {
+		return o.ID != r.ID && o.UploadID == r.UploadID && !o.Expires.IsZero() && o.kept(now) && o.releasedByUpload(now)
+	})
+}
+
+// markSharedUploads marks each of rs, as read at now, that a release by its
+// upload's id removes beside another of rs it removes too (sharedUpload,
+// #3018 review, round 5): the ways on of each give its own id, as that
+// release, which they gave, removed the other's too, at another location
+// or none, whose data its checks never looked at. Only those still
+// counted (kept) are, as the rest a gate counts no longer.
+func markSharedUploads(rs []budgetReservation, now time.Time) {
+	n := map[string]int{}
+	removed := func(r budgetReservation) bool {
+		return r.UploadID != "" && !r.Expires.IsZero() && r.kept(now) && r.releasedByUpload(now)
+	}
+	for _, r := range rs {
+		if removed(r) {
+			n[r.UploadID]++
+		}
+	}
+	for i := range rs {
+		rs[i].sharedUpload = removed(rs[i]) && n[rs[i].UploadID] > 1
+	}
 }
 
 // MarshalJSON writes r as it was read, when it was, so a field a later
@@ -262,6 +320,17 @@ func (r budgetReservation) releaseCommand() string {
 		return ReleaseCommand(r.ID)
 	}
 	return "cargoship budget release --unreadable"
+}
+
+// ReleaseCommand is the command that removes r (#3018 review, round 5): a
+// release by its upload's id, as its ways on gave, or, where that would
+// remove another reservation of its upload too (SharedUpload), or it has
+// none, by its own id, which removes it alone.
+func (r GateReservation) ReleaseCommand() string {
+	if r.UploadID == "" || (r.SharedUpload && r.ID != "") {
+		return ReleaseCommand(cmp.Or(r.ID, r.UploadID))
+	}
+	return ReleaseCommand(r.UploadID)
 }
 
 // ReleaseCommand is the command that removes the budget gate's reservation
@@ -545,36 +614,43 @@ func uploadURL(location, uploadID string) string {
 // that names its upload, each command quoted for a shell, as it can be
 // shown on one line of a terminal. For one whose run stopped renewing it
 // (Stopped), the delete waits until that run is gone, as its resume does.
+//
+// #3018: for one whose run stored nothing S3 confirmed (Unconfirmed), it is
+// what it may have stored.
 func DeleteWaysText(r GateReservation, shared bool) string {
 	id := termsafe.Line(r.UploadID)
+	what := "what it stored"
+	if r.Unconfirmed {
+		what = "what it may have stored"
+	}
 	switch {
 	case !shared && (r.NoResume || r.Refused || r.StateRemoved):
-		return "To delete what it stored: " + whereFirst(r, false) + deleteSteps(r)
+		return "To delete " + what + ": " + whereFirst(r, false) + deleteSteps(r)
 	case !shared:
 		// #3067: the resume its run's own warning names may have completed
 		// it, and recorded it, by the time the delete is run: delete's dry
 		// run tells, as the shared one's does.
-		return fmt.Sprintf("To delete what it stored: %s`%s` lists what S3 holds of it, and deletes nothing. If it says `Will "+
+		return fmt.Sprintf("To delete %s: %s`%s` lists what S3 holds of it, and deletes nothing. If it says `Will "+
 			"delete upload: %s`, it read the upload's final manifest, so a resume completed it: don't delete it, as that "+
 			"resume's record counts it, or its own warning says how to record it. A dry run that fails can't tell: find out "+
-			"why first. Otherwise delete what it lists %s", whereFirst(r, false), CheckUploadCommand(r.Location, r.UploadID),
+			"why first. Otherwise delete what it lists %s", what, whereFirst(r, false), CheckUploadCommand(r.Location, r.UploadID),
 			id, deleteRest(r))
 	}
 	gone := ""
 	if r.Stopped { // its run may still be storing (StoppedReservationText)
 		gone = " once that run is gone,"
 	}
-	return fmt.Sprintf("To delete what it stored,%s first check that it is your stopped run's: that run's own warning named "+
+	return fmt.Sprintf("To delete %s,%s first check that it is your stopped run's: that run's own warning named "+
 		"the upload, or `cargoship budget status` shows that run's host and when it stopped. %sThen `%s` reads it as the "+
 		"delete would, and deletes nothing. If it says `Will delete upload: %s`, it read the upload's final manifest, so the "+
 		"upload completed: don't delete it; ask whoever stored it, or record it: %s. Only `Will delete interrupted upload: "+
 		"%s` or `Will delete upload with no manifest: %s` is of one that didn't complete, and a dry run that fails can't tell "+
 		"(an encrypted manifest read without its key, a denied read, a network failure): stop, and find out why with the "+
-		"uploader's key or credentials. For one that didn't complete, delete what it lists %s", gone, upper(whereFirst(r, true)),
+		"uploader's key or credentials. For one that didn't complete, delete what it lists %s", what, gone, upper(whereFirst(r, true)),
 		CheckUploadCommand(r.Location, r.UploadID), id,
 		// #3067: recorded after AdoptText's check of the dry run, as #3013
 		// has it, not "a dry run, and then with --apply".
-		AdoptText(r.Project, r.Location, r.UploadID, ReleaseCommand(cmp.Or(r.UploadID, r.ID))), id, id, deleteRest(r))
+		AdoptText(r.Project, r.Location, r.UploadID, r.ReleaseCommand()), id, id, deleteRest(r))
 }
 
 // whereFirst is, for r, which records no location, where to find it before
@@ -627,6 +703,10 @@ func deleteSteps(r GateReservation) string {
 // the user gives when r records no location, so a mistyped prefix said it
 // on the first dry run, and the release left the upload's data stored and
 // uncounted.
+//
+// #3018: but a run stopped during its first chunk stores nothing, and was
+// told the URL was wrong, with no way out but a resume, which uploads the
+// whole source, or 7 days (firstDryRunFindsNothing).
 func deleteRest(r GateReservation) string {
 	return fmt.Sprintf("(`%s`). If the dry run says `⛔ This delete would be REFUSED`, don't delete: it refuses one written to in "+
 		"the last few minutes, as a run still storing it may be, so wait, and run the dry run again; any other refusal says "+
@@ -636,10 +716,59 @@ func deleteRest(r GateReservation) string {
 		"keeps what other uploads name, which their records count. Release the reservation only once a "+
 		"dry run of that URL listed objects of the upload, and then, after the delete, a second dry run of that same URL "+
 		"says `nothing else is stored under its uploads/%s/; check the upload ID and the prefix`: then `%s` removes the "+
-		"reservation. If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored "+
-		"elsewhere: don't release; find where it is stored (`cargoship budget status` shows its location when the "+
-		"reservation records one; otherwise the run's own warning or its log names it), and run the dry run there",
-		DeleteUploadCommand(r.Location, r.UploadID), termsafe.Line(r.UploadID), ReleaseCommand(cmp.Or(r.UploadID, r.ID)))
+		"reservation. %s", DeleteUploadCommand(r.Location, r.UploadID), termsafe.Line(r.UploadID),
+		r.ReleaseCommand(), firstDryRunFindsNothing(r))
+}
+
+// firstDryRunFindsNothing is what deleteRest says of a first dry run that
+// already says nothing of r's upload is stored, with nothing listed to
+// delete. Of a URL to fill in, as one that records no location gives,
+// that it is wrong, or the upload is stored elsewhere: don't release.
+//
+// #3018: of the URL r's recorded location builds, which its gate records
+// from v0.57.0 on, the run's own, that the run left nothing stored there,
+// when S3 confirmed none of what it sent as stored (Unconfirmed), and it
+// left r: only a write it sent whose answer was lost can still land, so the
+// release waits for a dry run LateWriteWait after the run stopped, which a
+// refusal and `budget status` say just before, and a run's own warning
+// says as it stops.
+//
+// #3018 review, round 3: it says S3 confirmed none of its chunks or files
+// as stored, which the lines of no other reservation say, as
+// `budget release`'s help names it by, so a line of one whose failure's
+// cleanup removed its resume state says it too, whatever else it says.
+//
+// #3018 review, round 2: not of any other, which the release erred low
+// for. One not marked Unconfirmed holds for data its run stored, as far as
+// it says, so a dry run that finds nothing didn't look where it is, or it
+// was deleted another way, and a dry run can't tell those apart: don't
+// release. And a run that stopped renewing r
+// without leaving it (Stopped) may still be storing, which no dry run
+// tells, and nothing said when "that run is gone": don't release while it
+// is so; it is counted until it is no longer kept (CountedUntil), erring
+// high, unless its run leaves it first, when `budget status` gives a left
+// one's ways on.
+func firstDryRunFindsNothing(r GateReservation) string {
+	switch {
+	case r.Location == "":
+		return "If the first dry run already says nothing is stored, that URL is wrong, or the upload is stored " +
+			"elsewhere: don't release; find where it is stored (`cargoship budget status` shows its location when the " +
+			"reservation records one; otherwise the run's own warning or its log names it), and run the dry run there"
+	case r.Stopped:
+		return fmt.Sprintf("If the first dry run already says that, don't release: its run stopped renewing the reservation "+
+			"without leaving it, so it may still be storing, which no dry run can tell. It is counted until %s, erring "+
+			"high, unless that run leaves it first, and `cargoship budget status` then says what to do",
+			r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC"))
+	case !r.Unconfirmed:
+		return "If the first dry run already says that, don't release: its run stored data, as far as the reservation " +
+			"says, so it is stored where that dry run didn't look, or it was deleted another way, which a dry run can't " +
+			"tell apart; find where it is stored (the run's own warning or its log names it), and run the dry run there"
+	}
+	return fmt.Sprintf("If the first dry run already says that, its URL is the run's own, from the location the "+
+		"reservation records, and S3 confirmed none of its chunks or files as stored, so the run left nothing stored there, "+
+		"unless a write it sent whose answer was lost is still to land: run the dry run again %d minutes after its run "+
+		"stopped, and if it says that again, `%s` removes the reservation", int(LateWriteWait.Minutes()),
+		r.ReleaseCommand())
 }
 
 // CycleWaysText is the ways on of r, a reservation a failed ghostship
@@ -1282,6 +1411,11 @@ type HoldRequest struct {
 	// are priced on, each load at its largest class's, which errs high by
 	// an archive's allowance. A negative size refuses.
 	VolumeBytes int64
+	// Location is where the upload is stored, s3://bucket/prefix, as its
+	// run gives it before it starts (#3018): the reservation records it
+	// from the gate on, so every message of it, a killed run's included,
+	// names the upload's own URL, not one to fill in. "" for none.
+	Location string
 }
 
 // volume is q's size as a volume quota counts it (VolumeBytes).
@@ -1396,7 +1530,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			}
 		}
 		fresh[i] = budgetReservation{ID: newReservationID(), Holder: m.holderID(), Project: projectID, UploadID: q.UploadID,
-			Series: q.Series, Host: host, Loads: reserved, VolumeBytes: q.volume()}
+			Series: q.Series, Host: host, Loads: reserved, VolumeBytes: q.volume(), Location: q.Location}
 	}
 	// #2880 review, round 11: the ids of the reservations of the writes
 	// that failed but may have landed, as one whose answer was lost, its
@@ -1464,6 +1598,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 				}
 			}
 		}
+		markSharedUploads(others, now) // #3018 review, round 5: for the ways on a refusal gives
 		live, notes, err := judgeReservations(others, now, m.WindowBudgetsApply(projectID), !r.now.IsZero())
 		if err != nil {
 			// #2988: a refusal on the ledger, or without the reservations
@@ -1479,7 +1614,7 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 			for i, mine := range mines {
 				switch mine.replaces(r) {
 				case replacedSame:
-					same[i] = same[i].inheriting(r)
+					same[i] = same[i].inheriting(r.asTakenBy(mine))
 					replaced = true
 				case replacedHeld:
 					// #2880 review, round 3: not one this process knows
@@ -1500,7 +1635,10 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 		for i := range mines {
 			mines[i].Made, mines[i].Expires = now, now.Add(ReservationTTL)
 			mines[i] = mines[i].inheriting(same[i])
-			mines[i].Stored = earliest(mines[i].Stored, storedSince(reqs[i].Loads))
+			if since := storedSince(reqs[i].Loads); !since.IsZero() {
+				mines[i].Stored = earliest(mines[i].Stored, since)
+				mines[i].Unconfirmed = false // #3018: its own earlier runs' data is stored
+			}
 			mines[i] = mines[i].keptFor(now) // round 15
 		}
 		err = rs.saveReservations(ctx, reservationDoc{Reservations: append(keep, mines...)}, r.token)
@@ -1510,7 +1648,13 @@ func (m *Manager) ReserveUploads(projectID string, reqs ...HoldRequest) (holds [
 					m.storing.add(mine.ID)
 				}
 			}
-			return newHoldGroup(rs, ctx, m.storeNow, m.logger.Warn, reservationRenewEvery, mines, notes, &m.storing), nil
+			holds := newHoldGroup(rs, ctx, m.storeNow, m.logger.Warn, reservationRenewEvery, mines, notes, &m.storing)
+			for i, h := range holds {
+				h.g.mu.Lock()
+				h.beside = sharesUpload(mines[i], keep, now) // #3018 review, round 5
+				h.g.mu.Unlock()
+			}
+			return holds, nil
 		}
 		if !deniedWrite(err) {
 			for _, mine := range mines {
@@ -1617,9 +1761,12 @@ const (
 // holds, the resume's next renewal replaces it (renew). One of mine's
 // series that a run left isn't replaced (#2880 review, round 3): it holds
 // for a failed cycle's own upload, which stays in S3 (keepsCounted).
+// Nor is one of its upload's that records another location than mine's,
+// or one where mine records none (apart, #3018 review, rounds 2, 4 and 6).
 func (mine budgetReservation) replaces(r budgetReservation) replacement {
 	switch {
-	case mine.UploadID != "" && r.UploadID == mine.UploadID && (!r.Left.IsZero() || r.stopped || r.Holder == mine.Holder):
+	case mine.UploadID != "" && r.UploadID == mine.UploadID && !mine.apart(r) &&
+		(!r.Left.IsZero() || r.stopped || r.Holder == mine.Holder):
 		return replacedSame
 	case r.Holder == mine.Holder && r.Left.IsZero() && r.Stored.IsZero():
 		return replacedHeld
@@ -1638,6 +1785,37 @@ func (mine budgetReservation) keepsCounted(r budgetReservation) bool {
 	return mine.Series != "" && r.Series == mine.Series && (!r.Left.IsZero() || r.stopped)
 }
 
+// apart reports whether other, a reservation of r's upload, records where
+// its upload is stored, and r doesn't record the same place (#3018 review,
+// round 2). A run of an upload's ID at another location, as one resumed to
+// another destination is, stores its data apart from what other's run
+// stored: a reservation that replaced other took on its own location, so
+// every message named where the new run stores the upload, not where
+// other's data is, and a dry run there that found nothing released it.
+// Neither replaces the other: each is counted, erring high, and names its
+// own location.
+//
+// #3018 review, round 4: and r records none, as a gate's, or a renewal's,
+// of a run given none may: one that took in the first of two left at p and
+// q took on p, so named p as its run's own URL, and kept q apart, and a
+// settled one, which takes nothing in, learnt p for one renewal only, so
+// deleted q at the next. A reservation that records no location takes in,
+// inherits from and deletes none that records one: each is counted, with
+// its own location, until its own record, resume or release settles it,
+// erring high.
+//
+// Round 6: not the other way about. other records none, as every one
+// v0.56.0 left does, and r records one: r replaces and takes other in, as
+// v0.56.0's gate did, and so as a resume's must, which counts what its
+// upload's earlier runs stored as its own (#2199): kept apart, as round 5
+// had it, that data was counted twice, and near its cap the resume was
+// refused, its ways on saying to resume it. What r takes on of other
+// depends on nothing of where other's data is (inheriting): it counts as
+// stored, S3 confirmed, erring high, until r's own record settles it.
+func (r budgetReservation) apart(other budgetReservation) bool {
+	return other.Location != "" && other.Location != r.Location
+}
+
 // inheriting is r with what of other, a reservation of its upload that it
 // replaces, its run's: when its data began to be stored, and how its run
 // ended, completed with no record (Completed, Location), with no source
@@ -1647,13 +1825,55 @@ func (mine budgetReservation) keepsCounted(r budgetReservation) bool {
 // removes says whether one still can. And for how long what other holds is
 // kept (keptUntil, #2880 review, round 15): r keeps it as long, should its
 // own run stop.
+//
+// #3018: and whether all it holds for is unconfirmed (Unconfirmed): r's
+// is other's when r holds nothing yet, and stays r's when other holds
+// nothing; when both hold data, only both unconfirmed is. And its Location
+// is other's when other holds data and records one (#3018 review, round
+// 2): it names where that data is, and r's own may name only where its
+// run stores the upload. A gate's reservation replaces none that records
+// another location (apart), so a renewal's copy of r itself is the other
+// this can differ from. Round 4: nor, when it records none, one that
+// records one, so it never takes one on from another. Round 5: nor, when it
+// records one, one that records none, so it never takes on the Unconfirmed
+// of data stored who knows where. Round 6: it does take one that records
+// none in (apart), and, where r records one, what that one holds counts as
+// stored, S3 confirmed, whatever its Unconfirmed: a dry run at r's location
+// can't tell what is stored where its run stored it, so none may release
+// it, nor say S3 confirmed none of it. A gate gathers what it replaces
+// before it takes it on, so it judges each so as it gathers it
+// (asTakenBy).
 func (r budgetReservation) inheriting(other budgetReservation) budgetReservation {
+	unconfirmed := other.Unconfirmed && (other.Location != "" || r.Location == "")
+	switch mine, theirs := !r.Stored.IsZero(), !other.storedFrom().IsZero(); {
+	case !theirs:
+	case !mine:
+		r.Unconfirmed = unconfirmed
+	default:
+		r.Unconfirmed = r.Unconfirmed && unconfirmed
+	}
 	r.Stored = earliest(r.Stored, other.storedFrom())
 	r.Keep = latest(r.Keep, other.keptUntil())
 	r.Completed = earliest(r.Completed, other.Completed)
-	r.Location = cmp.Or(r.Location, other.Location)
+	if other.Location != "" && !other.storedFrom().IsZero() {
+		r.Location = other.Location
+	} else {
+		r.Location = cmp.Or(r.Location, other.Location)
+	}
 	r.NoResume = r.NoResume || other.NoResume
 	r.Refused = r.Refused || other.Refused
+	return r
+}
+
+// asTakenBy is r as mine, which replaces it, takes it in (#3018 review,
+// round 6): where mine records a location and r records none, as every
+// reservation v0.56.0 left, what r holds counts as stored, S3 confirmed,
+// erring high (inheriting), as it is wherever r's run stored it, which no
+// dry run at mine's location tells.
+func (r budgetReservation) asTakenBy(mine budgetReservation) budgetReservation {
+	if mine.Location != "" && r.Location == "" {
+		r.Unconfirmed = false
+	}
 	return r
 }
 
@@ -1748,6 +1968,10 @@ type BudgetHold struct {
 	// unanswered is set once h's run sent a write it never got an answer
 	// to (SentUnanswered).
 	unanswered bool
+	// beside is set when, as h's gate or its group's last write left the
+	// store, a release by its upload's id removes another reservation of
+	// that upload too (SharedUpload, #3018 review, round 5).
+	beside bool
 	// unsettledInStore is set once settle's write of h's reservation
 	// failed (#2880 review, round 17): the store may then still hold it as
 	// kept for stored data, which release's error says.
@@ -2063,7 +2287,23 @@ func (h *BudgetHold) Name(uploadID string) error {
 // the error, and h is storing all the same: this process counts it so, and
 // its End leaves the reservation. A nil h, and a settled or ended one, do
 // nothing.
-func (h *BudgetHold) Stored() error {
+func (h *BudgetHold) Stored() error { return h.stored(true) }
+
+// MayHaveStored marks that h's run sent writes of its upload that S3 may
+// hold but never confirmed as a stored chunk or file, and stored none it
+// knows of (#3018): its only chunk write was cancelled as a signal stopped
+// it, or its answer was lost (pipeline.Result.SentUnanswered with no
+// StoredData). h is storing from now on, as Stored makes it, erring high;
+// but, unless it was storing already, for data stored before its gate, its
+// reservation is marked unconfirmed (Unconfirmed), so the ways on say the
+// run may have stored data, not that it did. The mark is written at once,
+// as Stored's is, and a write that fails is the error. A nil h, and a
+// settled or ended one, do nothing.
+func (h *BudgetHold) MayHaveStored() error { return h.stored(false) }
+
+// stored is Stored, when confirmed, and MayHaveStored otherwise. A
+// confirmed mark clears an unconfirmed one: the run stored data.
+func (h *BudgetHold) stored(confirmed bool) error {
 	if h == nil {
 		return nil
 	}
@@ -2072,12 +2312,19 @@ func (h *BudgetHold) Stored() error {
 		h.g.mu.Unlock()
 		return nil
 	}
-	was := h.state
+	was, unconfirmed := h.state, h.res.Unconfirmed
 	h.state = holdStoring
 	h.res.Stored = earliest(h.res.Stored, h.res.Made)
+	switch {
+	case confirmed:
+		h.res.Unconfirmed = false
+	case was != holdStoring:
+		h.res.Unconfirmed = true
+	}
+	changed := h.res.Unconfirmed != unconfirmed
 	h.g.mu.Unlock()
 	h.g.storing.add(h.id)
-	if was == holdStoring {
+	if was == holdStoring && !changed {
 		return nil // its gate wrote it storing
 	}
 	if err := h.g.mark(); err != nil {
@@ -2222,6 +2469,20 @@ func (h *BudgetHold) VersionRefused() bool {
 	return h.res.Refused
 }
 
+// SharedUpload reports whether a release by h's upload's id removes
+// another reservation of that upload too, as h's gate, or its last write,
+// left the store (#3018 review, round 5): one at another location, or with
+// none, which round 4 keeps beside it. Its ways on then give its own id
+// (cost.GateReservation.SharedUpload). False for a nil h.
+func (h *BudgetHold) SharedUpload() bool {
+	if h == nil {
+		return false
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.beside
+}
+
 // Location is where h's upload is stored, as its run gave it (Unrecorded,
 // Unresumable, Refused); "" for none, or a nil h.
 func (h *BudgetHold) Location() string {
@@ -2336,6 +2597,18 @@ func (h *BudgetHold) SentUnanswered() {
 	h.g.mu.Lock()
 	defer h.g.mu.Unlock()
 	h.unanswered = true
+}
+
+// Unconfirmed reports whether all h's reservation holds for, as far as is
+// known, is writes its run sent that S3 never confirmed as stored
+// (MayHaveStored, #3018); false for a nil h.
+func (h *BudgetHold) Unconfirmed() bool {
+	if h == nil {
+		return false
+	}
+	h.g.mu.Lock()
+	defer h.g.mu.Unlock()
+	return h.res.Unconfirmed
 }
 
 // Unanswered reports whether h's run sent a write S3 never answered as
@@ -2634,7 +2907,9 @@ func (g *holdGroup) renewLocked() error {
 					}
 					return true
 				}
-				if upload == "" || r.UploadID != upload || (r.Left.IsZero() && !r.stoppedAt(now)) {
+				// #3018 review, rounds 2 and 4: not one that records a
+				// location h's doesn't, settled or not (apart).
+				if upload == "" || r.UploadID != upload || res.apart(r) || (r.Left.IsZero() && !r.stoppedAt(now)) {
 					return false
 				}
 				if t := r.storedFrom(); !t.IsZero() && h.state != holdSettled {
@@ -2693,7 +2968,7 @@ func takeIn(in []budgetReservation, r budgetReservation) []budgetReservation {
 // takes in: when data began to be stored, and how the run ended.
 func (r budgetReservation) sameMarks(other budgetReservation) bool {
 	return r.Stored.Equal(other.Stored) && r.Completed.Equal(other.Completed) && r.Location == other.Location &&
-		r.NoResume == other.NoResume && r.Refused == other.Refused
+		r.NoResume == other.NoResume && r.Refused == other.Refused && r.Unconfirmed == other.Unconfirmed
 }
 
 // callContext is a context for one of g's reads or writes: g's, without its
@@ -2824,11 +3099,16 @@ func (g *holdGroup) rewriteLocked(with func(rs []budgetReservation, now time.Tim
 			return !res.Expires.IsZero() && !res.live(now) && res.Left.IsZero() && res.Keep.IsZero()
 		})
 		keep = with(keep, now)
+		g.mu.Lock()
+		for _, h := range g.holds {
+			h.beside = sharesUpload(h.res, keep, now) // #3018 review, round 5: as the write leaves the store
+		}
+		g.mu.Unlock()
 		held := slices.EqualFunc(keep, r.doc.Reservations, func(a, b budgetReservation) bool {
 			return a.ID == b.ID && a.Expires.Equal(b.Expires) && a.Keep.Equal(b.Keep) && a.UploadID == b.UploadID && a.Left.Equal(b.Left) &&
 				a.Stored.Equal(b.Stored) && a.VolumeBytes == b.VolumeBytes &&
 				a.Completed.Equal(b.Completed) && a.Location == b.Location && a.NoResume == b.NoResume &&
-				a.Refused == b.Refused && a.StateRemoved == b.StateRemoved
+				a.Refused == b.Refused && a.StateRemoved == b.StateRemoved && a.Unconfirmed == b.Unconfirmed
 		})
 		if !held { // else nothing to write: the store holds it
 			err = g.store.saveReservations(ctx, reservationDoc{Reservations: keep}, r.token)
@@ -2878,6 +3158,9 @@ type ReleasedReservation struct {
 	// Project is the project it was checked against ("" for none), and
 	// Host the host whose gate made it.
 	Project, Host string
+	// Location is where its upload is stored, as it records it ("" for
+	// none, #3018 review, round 5).
+	Location string
 	// Made is when it was made, Left when its run left it (zero while a
 	// run held it), and Expires when it would have expired.
 	Made, Left, Expires time.Time
@@ -2999,7 +3282,7 @@ func (m *Manager) releaseWhere(choose func(rs []budgetReservation, now time.Time
 				continue
 			}
 			it := ReleasedReservation{ID: res.ID, UploadID: res.UploadID, Project: res.Project, Host: res.Host,
-				Made: res.Made, Left: res.Left, Expires: res.Expires, Countable: c == releaseCountable}
+				Location: res.Location, Made: res.Made, Left: res.Left, Expires: res.Expires, Countable: c == releaseCountable}
 			if c != releaseGone {
 				keep = append(keep, res)
 				kept = append(kept, it)
@@ -3396,7 +3679,8 @@ func (m *Manager) GateReservations(projectID string, global bool) ([]GateReserva
 		now = m.storeNow()
 	}
 	var out []GateReservation
-	seen := map[string]bool{} // as judgeReservations sees them
+	seen := map[string]bool{}                  // as judgeReservations sees them
+	markSharedUploads(r.doc.Reservations, now) // #3018 review, round 5
 	for _, res := range r.doc.Reservations {
 		if res.Expires.IsZero() || !res.kept(now) {
 			continue

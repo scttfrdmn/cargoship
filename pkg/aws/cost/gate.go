@@ -15,7 +15,6 @@ package cost
 // records', as before (#1702, P6).
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"strings"
@@ -528,7 +527,7 @@ func leftReservationText(r GateReservation) string {
 		// #3013: the dry run first, and what to check in it.
 		return fmt.Sprintf("upload %s was completed at %s by %s, but its cost record failed, so no record counts it, and it is held "+
 			"until %s: %s", termsafe.Line(r.UploadID), r.Completed.UTC().Format("2006-01-02 15:04 UTC"), who, until,
-			AdoptText(r.Project, r.Location, r.UploadID, ReleaseCommand(r.UploadID)))
+			AdoptText(r.Project, r.Location, r.UploadID, r.ReleaseCommand())) // #3018 review, round 5
 	case r.Series:
 		// #2988: its writer may resume it, and can't delete it.
 		return fmt.Sprintf("upload %s, a ghostship cycle that failed, was left at %s by %s, and is held until %s: what it stored is "+
@@ -549,6 +548,14 @@ func leftReservationText(r GateReservation) string {
 	case r.NoResume:
 		return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: its source "+
 			"is gone, so it can't be resumed. %s", termsafe.Line(r.UploadID), left, who, until, DeleteWaysText(r, true))
+	case r.Unconfirmed && r.Location != "":
+		// #3018: S3 confirmed none of what its run sent as stored. Round 4:
+		// said only of one that records its location, as `budget release`'s
+		// help names the one a first dry run that finds nothing releases.
+		return fmt.Sprintf("upload %s was left at %s by %s that may have stored data no record counts (S3 confirmed none of "+
+			"its chunks or files as stored, but it sent writes S3 may hold), and is held until %s: resuming it (`cargoship "+
+			"resume %s` there) records it, which settles the reservation. %s", termsafe.Line(r.UploadID), left, who, until,
+			termsafe.Line(shellarg.Quote(r.UploadID)), DeleteWaysText(r, true))
 	}
 	return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: "+
 		"resuming it (`cargoship resume %s` there) records it and replaces the reservation. %s",
@@ -570,10 +577,14 @@ func StoppedReservationText(r GateReservation) string {
 	if r.Host != "" {
 		on = " on " + termsafe.Line(r.Host)
 	}
-	release := ReleaseCommand(cmp.Or(r.UploadID, r.ID))
-	text := fmt.Sprintf("%s, made by a run%s that stored data no record counts, was last renewed until %s: the run "+
+	release := r.ReleaseCommand() // #3018 review, round 5
+	stored := "stored data"
+	if r.Unconfirmed { // #3018
+		stored = "may have stored data"
+	}
+	text := fmt.Sprintf("%s, made by a run%s that %s no record counts, was last renewed until %s: the run "+
 		"stopped renewing it, as one that died or couldn't write to the budget store does, without leaving it. It is "+
-		"counted, as a left reservation is, until %s: ", name, on, r.Expires.UTC().Format("2006-01-02 15:04 UTC"),
+		"counted, as a left reservation is, until %s: ", name, on, stored, r.Expires.UTC().Format("2006-01-02 15:04 UTC"),
 		r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC"))
 	switch {
 	case r.UploadID == "":

@@ -810,6 +810,7 @@ version instead.
 						objects: gateObjects(ctx, pipelineConfig, absPath, len(changedFiles))}
 					load.small = smallFiles(load.objects, changedFiles)                             // #2198
 					load.members = gateMembers(load.objects, pipelineConfig, absPath, changedFiles) // #1970
+					load.location = cost.UploadLocation(bucket, prefix)                             // #3018
 					hold, err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass),
 						cargoconfig.ClientBucketRegion(s3Client, bucket), load)
 					if err != nil {

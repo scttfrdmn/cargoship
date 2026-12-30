@@ -194,6 +194,11 @@ type GateReservation struct {
 	// failure's cleanup removed the upload's local resume state (#2880
 	// review, round 6).
 	StateRemoved bool `json:"state_removed,omitempty"`
+	// Unconfirmed is set when, as far as is known, all its run stored is
+	// writes S3 may hold but never confirmed as a stored chunk or file, as
+	// a run stopped during its first chunk sends (#3018): its ways on say
+	// it may have stored data, not that it did.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
 	// VolumeGB is what a volume quota counts it at, in GB (#2947): its
 	// upload's size, or, for one a gate before v0.57.0 made, which holds
 	// none, the bytes its loads were priced on.
@@ -213,6 +218,11 @@ type GateReservation struct {
 	// as read, until it is released (DatedBeyondText). Zero for one that
 	// isn't, and for one that can't be counted.
 	DatedBeyond time.Time `json:"dated_beyond,omitzero"`
+	// SharedUpload is set when a release by its upload's id would remove
+	// another reservation of that upload too (#3018 review, round 5): at
+	// another location, or with none, whose data its own checks don't look
+	// at. Its ways on give its own id (ReleaseCommand).
+	SharedUpload bool `json:"shared_upload,omitempty"`
 }
 
 // CountedUntil is when the budget gate stops counting r, should it not be
@@ -225,8 +235,8 @@ func (r GateReservation) CountedUntil() time.Time { return latest(r.Expires, r.K
 func gateReservationOf(r budgetReservation) GateReservation {
 	return GateReservation{UploadID: r.UploadID, ID: r.ID, Project: r.Project, Host: r.Host, Made: r.Made, Left: r.Left,
 		Expires: r.Expires, Keep: r.Keep, Stopped: r.stopped, Series: r.Series != "", Completed: r.Completed, Location: r.Location,
-		NoResume: r.NoResume || r.StateRemoved, Refused: r.Refused, StateRemoved: r.StateRemoved, VolumeGB: r.volumeGB(),
-		DatedBeyond: r.beyond}
+		NoResume: r.NoResume || r.StateRemoved, Refused: r.Refused, StateRemoved: r.StateRemoved, Unconfirmed: r.Unconfirmed,
+		VolumeGB: r.volumeGB(), DatedBeyond: r.beyond, SharedUpload: r.sharedUpload}
 }
 
 // Total is the projected window total: Accrued, Existing, Reserved, New and
