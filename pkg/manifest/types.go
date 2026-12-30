@@ -95,13 +95,14 @@ type Manifest struct {
 	// Such a read counts a version from the newest CreatedAt of it and of the
 	// versions it continues (#1640, #2886), so a full version a writer whose
 	// clock was behind recorded counts from the version it replaced. Once
-	// `dataset prune` removed that version, the full version's own CreatedAt
-	// dated it again, and a date before the version it replaced took it.
-	// Prune records it on a kept version it doesn't compact when it removes
-	// the version that one continues: the time that version counted from,
-	// never earlier than CreatedAt, and never lowered. Zero, and omitted, on
-	// every other manifest and on every manifest written before v0.57.0.
-	// Omitempty and inert; a reader that doesn't know it ignores it, and a
+	// `dataset prune`, or `delete`, removed that version, the full version's
+	// own CreatedAt dated it again, and a date before the version it replaced
+	// took it. Prune records it on a kept version it doesn't compact when it
+	// removes the version that one continues, and delete on a full version
+	// when it deletes the version that one records it replaced (#3053): the
+	// time that version counted from, never earlier than CreatedAt, and never
+	// lowered. Zero, and omitted, on every other manifest and on every
+	// manifest written before v0.57.0. Omitempty and inert; a reader that doesn't know it ignores it, and a
 	// writer that doesn't know it drops it when it rewrites the manifest.
 	NotBefore time.Time `json:"not_before,omitzero"`
 

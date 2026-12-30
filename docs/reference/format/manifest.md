@@ -122,7 +122,8 @@ type Manifest struct {
 	// NotBefore is the earliest time a read by date counts this version as
 	// made, when that is later than its CreatedAt (since v0.57.0): `dataset
 	// prune` records it on a kept version it doesn't compact when it removes
-	// the version that one continues. Omitted when zero; see below.
+	// the version that one continues, and `delete` on a full version when it
+	// deletes the version that one replaced. Omitted when zero; see below.
 	NotBefore time.Time `json:"not_before,omitzero"`
 
 	// RebalanceCheck records that a check of this manifest's balanced files
@@ -577,9 +578,9 @@ versions it continues: its parent (`previous_manifest_id`), or, for a full
 version, the version it records it replaced (`replaces_manifest_id`,
 [#2886](https://github.com/scttfrdmn/cargoship/issues/2886)). A full version
 that a writer whose clock was behind recorded counts from the version it
-replaced. Once `dataset prune` removed that version, the full version counted
-from its own `created_at` again, and a date before the version it replaced took
-it, or a version built on it.
+replaced. Once `dataset prune` or `delete` removed that version, the full
+version counted from its own `created_at` again, and a date before the version
+it replaced took it, or a version built on it.
 
 So when `dataset prune` removes the version that a kept version continues, and
 doesn't compact the kept one, it stores the kept version's manifest again with
@@ -592,6 +593,13 @@ every other byte, so `created_at` is unchanged, and so are the `bucket` and
 `prefix` the manifest records and a field a later release recorded that this
 one doesn't know. A read counts the version from the latest of `created_at`,
 `compaction.newest_created_at` and `not_before`.
+
+`delete` of a version that a full version records it replaced stores the full
+version's manifest again the same way, before it deletes anything, when the
+time the full version counted from with that version there is later than what
+it records ([#3053](https://github.com/scttfrdmn/cargoship/issues/3053)). It
+doesn't for a version that builds on the one deleted, which the delete leaves
+unrestorable (`--allow-dependents`).
 
 The field is additive and omitted when zero, so the format version stays `2.3`
 and it isn't a required feature: a release before v0.57.0 reads the manifest
