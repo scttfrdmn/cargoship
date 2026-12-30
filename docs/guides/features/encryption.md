@@ -185,8 +185,9 @@ delete any you find.
   Since v0.52.0 a cycle also refuses to write the next version of an encrypted
   dataset with weaker encryption than that dataset's newest version, as `sync`
   does ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). Since v0.57.0 a write-only
-  writer that has lost its manifest cache, and so starts a new dataset, refuses the same way when the
-  newest version its own prefix shows is stored with stronger encryption than its config's
+  writer that has lost its manifest cache, and so starts a new dataset, refuses the same way when its own
+  prefix shows an encrypted manifest stored after every version of the watch path it can read, or
+  that watch path's newest version records stronger encryption than its config's
   ([#3001](https://github.com/scttfrdmn/cargoship/issues/3001)). Put the setting back, or, to drop it on
   purpose, set `drop_encryption: true` on the watch path and re-sign the config
   (`--drop-encryption` in flag mode): the next cycle starts a new dataset. See

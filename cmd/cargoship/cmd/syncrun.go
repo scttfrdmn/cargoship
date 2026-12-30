@@ -4444,10 +4444,6 @@ type previousManifestResolution struct {
 	// so a first cycle, which has nothing to fork, can't be told from one
 	// that does (#1961 review): newDatasetWarning says how to grant it.
 	unlisted bool
-	// refused are the uploads under the prefix whose manifests S3 or KMS
-	// refused the writer (manifest.UnreadableManifestsError), for the check
-	// of a new dataset's encryption against what is stored (#3001).
-	refused []string
 	// expired is an entry refused only for its age, read whole, and the
 	// chain of versions it records (#1757): revalidateExpired lists what it
 	// names before the cycle diffs against it. nil otherwise.
@@ -4565,10 +4561,10 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 			"cannot read the previous backup state under s3://%s/%s: %w; refusing to back up on top of it "+
 				"(the manifest cache stands in only when S3 denies access). %s", p.bucket, p.prefix, err, way)}
 	}
-	unlisted, refused := listingDenied(err), refusedUploads(err)
+	unlisted := listingDenied(err)
 	if p.manifestCache == nil {
 		return previousManifestResolution{source: deltaSourceNone,
-			newDataset: "it keeps no manifest cache (--no-manifest-cache)", unlisted: unlisted, refused: refused}
+			newDataset: "it keeps no manifest cache (--no-manifest-cache)", unlisted: unlisted}
 	}
 	pm, rec, err := p.manifestCache.LoadRecorded(cacheKeyFor(p), p.manifestCacheMaxAge)
 	switch {
@@ -4579,9 +4575,9 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// #1939: but after one the entry was lost, and the new dataset forks
 		// the path's, so the heartbeat says so.
 		return previousManifestResolution{source: deltaSourceNone,
-			newDataset: "its manifest cache has no entry for this watch path", unlisted: unlisted, refused: refused}
+			newDataset: "its manifest cache has no entry for this watch path", unlisted: unlisted}
 	default:
-		res := previousManifestResolution{source: deltaSourceNone, note: err.Error(), unlisted: unlisted, refused: refused}
+		res := previousManifestResolution{source: deltaSourceNone, note: err.Error(), unlisted: unlisted}
 		// #1454: an entry refused only for its age still names the dataset, so
 		// the full re-upload continues it instead of starting a new one. So
 		// does an entry at an older schema (#1586).

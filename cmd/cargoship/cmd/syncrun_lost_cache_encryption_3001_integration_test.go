@@ -234,107 +234,37 @@ func noManifestGet(c *s3.Client) *s3.Client {
 	})
 }
 
-// TestRunOneSync_ALostCacheSeesAPlaintextManifestUnderAKey: a dataset kept
-// under a customer key with plaintext manifests that the writer can't read,
-// as when its role no longer names that key, is shown by a HEAD of a
-// manifest, which uses no key. A lost cache doesn't store the next version
-// under the AWS managed key, or with no key (#3001).
-func TestRunOneSync_ALostCacheSeesAPlaintextManifestUnderAKey(t *testing.T) {
-	e := newUploadEmulator(t)
-	ctx := context.Background()
-	key := e.newKey(t)
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 p a\n", "b.txt": "cargoship-test 3001 p b\n"})
-	p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")))
-	p.enc = syncEncryption{kmsKeyID: key, kmsClient: noDirectDecrypt(e.kms)}
-	first, err := runOneSync(ctx, p)
-	require.NoError(t, err)
-	before := e.keys(t, p.prefix)
-	assertStoredUnder(t, e, before, key, false)
-	touchFile(t, src, "a.txt", "cargoship-test 3001 p a, v2\n", time.Now().Add(-time.Hour))
+// awsS3KeyARN3001 stands in for the key ARN of an account's AWS managed key
+// aws/s3, as S3 reports it. The emulator reports the alias an object was
+// stored under as it was given; S3 reports the key's ARN, which only KMS
+// tells from a customer managed key's.
+const awsS3KeyARN3001 = "arn:aws:kms:us-east-1:123456789012:key/0a5b3c1d-0000-4000-8000-00000000a053"
 
-	for _, tc := range []struct {
-		name string
-		enc  syncEncryption
-		says string
-	}{
-		{name: "the AWS managed key", enc: syncEncryption{kmsKeyID: "alias/aws/s3", kmsClient: noDirectDecrypt(e.kms)},
-			says: "alias/aws/s3, the AWS managed key"},
-		{name: "no key", enc: syncEncryption{kmsClient: noDirectDecrypt(e.kms)}, says: "the bucket's default encryption"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			run := lostCache(t, p)
-			run.s3Client = noManifestGet(p.s3Client)
-			run.enc = tc.enc
-			_, err := runOneSync(ctx, run)
-			stored := newKeys(before, e.keys(t, p.prefix))
-			require.Error(t, err, "a lost cache must not weaken the dataset's encryption; the cycle stored:\n%s",
-				strings.Join(storedSSE(t, e, stored), "\n"))
-			t.Log(err)
-			assert.True(t, errors.Is(err, ErrUsage), "a config problem: %v", err)
-			assert.Contains(t, err.Error(), "upload "+first.Result.UploadID)
-			assert.Contains(t, err.Error(), key, "it names the key S3 reports the manifest under")
-			assert.Contains(t, err.Error(), tc.says)
-			assert.Contains(t, err.Error(), "drop_encryption: true")
-			assert.Empty(t, stored, "nothing is written")
-		})
-	}
-}
-
-// TestRunOneSync_ALostCacheAfterADeliberateDropIsNotRefused pins the #3001
-// review, item 1. The check took the newest sealed manifest anywhere under
-// the prefix, past newer versions already stored with the config's weaker
-// setting, as a drop_encryption cycle stores them. So after a deliberate
-// move, each later cycle with a lost cache, and the first cycle of each new
-// watch path, was refused until drop_encryption was put back for good. It
-// is judged against the newest version stored now.
-func TestRunOneSync_ALostCacheAfterADeliberateDropIsNotRefused(t *testing.T) {
-	for _, weaker := range []string{"alias/aws/s3", ""} {
-		t.Run("to "+weaker, func(t *testing.T) {
-			e := newUploadEmulator(t)
-			ctx := context.Background()
-			key := e.newKey(t)
-			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r1 a\n", "b.txt": "cargoship-test 3001 r1 b\n"})
-			p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")))
-			p.enc = syncEncryption{kmsKeyID: key, encryptManifest: true, kmsClient: noDirectDecrypt(e.kms)}
-			_, err := runOneSync(ctx, p)
-			require.NoError(t, err)
-
-			// The deliberate move: drop_encryption, with the cache lost.
-			time.Sleep(1100 * time.Millisecond) // S3 times its objects to the second
-			weak := syncEncryption{kmsKeyID: weaker, kmsClient: noDirectDecrypt(e.kms)}
-			drop := lostCache(t, p)
-			drop.enc, drop.dropEncryption = weak, true
-			_, err = runOneSync(ctx, drop)
-			require.NoError(t, err)
-
-			// drop_encryption taken out again: a later lost cache, and a new
-			// watch path, build on nothing weaker than the newest version.
-			touchFile(t, src, "a.txt", "cargoship-test 3001 r1 a, v2\n", time.Now().Add(-time.Hour))
-			again := lostCache(t, p)
-			again.enc = weak
-			res, err := runOneSync(ctx, again)
-			require.NoError(t, err, "the newest version is already under the config's encryption")
-			assert.Contains(t, res.ParentWarning, "so this cycle starts a new dataset", "#1939's warning stays")
-
-			other := writeSourceTree(t, map[string]string{"c.txt": "cargoship-test 3001 r1 c\n"})
-			path := fleetCycleParams(t, e, other, p.s3Client)
-			path.enc = weak
-			_, err = runOneSync(ctx, path)
-			require.NoError(t, err, "a new watch path's first cycle")
-		})
-	}
-}
-
-// headDenied is c with S3 refusing the HEAD of any key that holds one of ids.
-func headDenied(c *s3.Client, ids ...string) *s3.Client {
-	deny := middleware.InitializeMiddlewareFunc("headDenied", func(ctx context.Context, in middleware.InitializeInput,
+// realS3KeyIDs is c with a HEAD reporting the key ARN of aws/s3, as S3
+// reports it, where the emulator reports the alias.
+func realS3KeyIDs(c *s3.Client) *s3.Client {
+	arn := middleware.InitializeMiddlewareFunc("realS3KeyIDs", func(ctx context.Context, in middleware.InitializeInput,
 		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
-		if h, ok := in.Parameters.(*s3.HeadObjectInput); ok {
-			for _, id := range ids {
-				if strings.Contains(aws.ToString(h.Key), "/"+id+"/") {
-					return middleware.InitializeOutput{}, middleware.Metadata{}, &smithy.GenericAPIError{Code: "Forbidden"}
-				}
-			}
+		out, md, err := next.HandleInitialize(ctx, in)
+		if h, ok := out.Result.(*s3.HeadObjectOutput); ok && err == nil && aws.ToString(h.SSEKMSKeyId) == "alias/aws/s3" {
+			h.SSEKMSKeyId = aws.String(awsS3KeyARN3001)
+		}
+		return out, md, err
+	})
+	return s3.New(c.Options(), func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
+			return st.Initialize.Add(arn, middleware.After)
+		})
+	})
+}
+
+// listDenied is c with S3 refusing the listing of exactly prefix.
+func listDenied(c *s3.Client, prefix string) *s3.Client {
+	deny := middleware.InitializeMiddlewareFunc("listDenied", func(ctx context.Context, in middleware.InitializeInput,
+		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+		if l, ok := in.Parameters.(*s3.ListObjectsV2Input); ok && aws.ToString(l.Prefix) == prefix {
+			return middleware.InitializeOutput{}, middleware.Metadata{},
+				&smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 		}
 		return next.HandleInitialize(ctx, in)
 	})
@@ -345,93 +275,8 @@ func headDenied(c *s3.Client, ids ...string) *s3.Client {
 	})
 }
 
-// TestRunOneSync_ALostCacheLooksPastAManifestItMayNotHead pins the #3001
-// review, item 4. One HEAD that S3 refused ended the check, which then
-// refused nothing, though an older manifest showed the customer key. The
-// check goes past it now, and a cycle that goes ahead with manifests it
-// couldn't check says how many in the heartbeat.
-func TestRunOneSync_ALostCacheLooksPastAManifestItMayNotHead(t *testing.T) {
-	e := newUploadEmulator(t)
-	ctx := context.Background()
-	key := e.newKey(t)
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r4 a\n", "b.txt": "cargoship-test 3001 r4 b\n"})
-	p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")))
-	p.enc = syncEncryption{kmsKeyID: key, kmsClient: noDirectDecrypt(e.kms)}
-	first, err := runOneSync(ctx, p)
-	require.NoError(t, err)
-	time.Sleep(1100 * time.Millisecond)
-	touchFile(t, src, "a.txt", "cargoship-test 3001 r4 a, v2\n", time.Now().Add(-time.Hour))
-	second, err := runOneSync(ctx, p)
-	require.NoError(t, err)
-	touchFile(t, src, "b.txt", "cargoship-test 3001 r4 b, v2\n", time.Now().Add(-time.Hour))
-	before := e.keys(t, p.prefix)
-
-	run := lostCache(t, p)
-	run.s3Client = headDenied(noManifestGet(p.s3Client), second.Result.UploadID)
-	run.enc = syncEncryption{kmsKeyID: "alias/aws/s3", kmsClient: noDirectDecrypt(e.kms)}
-	_, err = runOneSync(ctx, run)
-	stored := newKeys(before, e.keys(t, p.prefix))
-	require.Error(t, err, "the HEAD it may make shows the customer key; the cycle stored:\n%s",
-		strings.Join(storedSSE(t, e, stored), "\n"))
-	assert.True(t, errors.Is(err, ErrUsage), "a config problem: %v", err)
-	assert.Contains(t, err.Error(), "upload "+first.Result.UploadID)
-	assert.Contains(t, err.Error(), key)
-	assert.Empty(t, stored, "nothing is written")
-
-	// Every HEAD refused: the cycle can't tell, and says so.
-	run.s3Client = headDenied(noManifestGet(p.s3Client), first.Result.UploadID, second.Result.UploadID)
-	res, err := runOneSync(ctx, run)
-	require.NoError(t, err)
-	assert.Contains(t, res.ParentWarning, "S3 refused this writer the HEAD of 2 of the manifests stored under its "+
-		"prefix", "the heartbeat names how many it couldn't check")
-}
-
-// TestRunOneSync_ALostCacheUnderTheBucketsDefaultKey pins the #3001 review,
-// item 2. A config with no key stores under the bucket's default
-// encryption, and with a default under customer key K, every lost-cache
-// cycle was refused for the manifests S3 reports under K, though its data
-// lands under K too. The bucket's default is read, where the writer may
-// read it; where it may not, the cycle is refused, and says so.
-func TestRunOneSync_ALostCacheUnderTheBucketsDefaultKey(t *testing.T) {
-	e := newUploadEmulator(t)
-	ctx := context.Background()
-	key := e.newKey(t)
-	_, err := e.s3.PutBucketEncryption(ctx, &s3.PutBucketEncryptionInput{Bucket: aws.String(e.bucket),
-		ServerSideEncryptionConfiguration: &s3types.ServerSideEncryptionConfiguration{Rules: []s3types.ServerSideEncryptionRule{{
-			ApplyServerSideEncryptionByDefault: &s3types.ServerSideEncryptionByDefault{
-				SSEAlgorithm: s3types.ServerSideEncryptionAwsKms, KMSMasterKeyID: aws.String(key)}}}}})
-	require.NoError(t, err)
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r2 a\n", "b.txt": "cargoship-test 3001 r2 b\n"})
-	p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")))
-	p.enc = syncEncryption{kmsClient: noDirectDecrypt(e.kms)}
-	_, err = runOneSync(ctx, p)
-	require.NoError(t, err)
-	for _, s := range storedSSE(t, e, e.keys(t, p.prefix)) {
-		require.Contains(t, s, key, "stored under the bucket's default key")
-	}
-	touchFile(t, src, "a.txt", "cargoship-test 3001 r2 a, v2\n", time.Now().Add(-time.Hour))
-	before := e.keys(t, p.prefix)
-
-	// A role that may not read the bucket's default can't tell.
-	run := lostCache(t, p)
-	run.s3Client = noBucketEncryptionRead(noManifestGet(p.s3Client))
-	_, err = runOneSync(ctx, run)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "s3:GetEncryptionConfiguration", "it says what it couldn't read")
-	assert.Empty(t, newKeys(before, e.keys(t, p.prefix)), "nothing is written")
-
-	// One that may: its data lands under the key the manifests are under.
-	run.s3Client = noManifestGet(p.s3Client)
-	res, err := runOneSync(ctx, run)
-	require.NoError(t, err, "the bucket's default is the key the stored versions are under")
-	assert.Empty(t, res.PrevUploadID, "a new dataset, as #1939 says")
-	for _, s := range storedSSE(t, e, newKeys(before, e.keys(t, p.prefix))) {
-		assert.Contains(t, s, key, "stored under the bucket's default key")
-	}
-}
-
 // noBucketEncryptionRead is c with S3 refusing GetBucketEncryption, as it
-// refuses a role without s3:GetEncryptionConfiguration.
+// refuses a role without s3:GetEncryptionConfiguration, a minted one too.
 func noBucketEncryptionRead(c *s3.Client) *s3.Client {
 	deny := middleware.InitializeMiddlewareFunc("noBucketEncryptionRead", func(ctx context.Context, in middleware.InitializeInput,
 		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
@@ -445,5 +290,249 @@ func noBucketEncryptionRead(c *s3.Client) *s3.Client {
 		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
 			return st.Initialize.Add(deny, middleware.After)
 		})
+	})
+}
+
+// sealedThenDropped stores a sealed version of src under key, then, a second
+// later, a full version with drop_encryption under weaker, with its cache, as
+// a deliberate move stores it (#1641). It returns the two uploads.
+func sealedThenDropped(t *testing.T, e *uploadEmulator, p syncRunParams, key string, weaker syncEncryption) (sealed,
+	dropped string) {
+	t.Helper()
+	ctx := context.Background()
+	p.enc = syncEncryption{kmsKeyID: key, encryptManifest: true, kmsClient: noDirectDecrypt(e.kms)}
+	first, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	time.Sleep(1100 * time.Millisecond) // S3 times its objects to the second
+	touchFile(t, p.sourcePath, "a.txt", "cargoship-test 3001 dropped "+t.Name()+"\n", time.Now().Add(-time.Hour))
+	p.enc, p.dropEncryption = weaker, true
+	second, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	require.Contains(t, second.ParentWarning, "drop_encryption is set on this watch path")
+	return first.Result.UploadID, second.Result.UploadID
+}
+
+// TestRunOneSync_ALostCacheCountsTheManifestsItCantRead: a dataset kept
+// under a customer key with plaintext manifests that the writer can't read,
+// as when its role no longer names that key. A HEAD of such a manifest
+// shows a key ARN, which S3 reports for the AWS managed key too, so it is no
+// evidence of a customer managed key, and the manifest names no watch path
+// the writer can read. The cycle goes ahead, and says in its heartbeat how
+// many it couldn't read (#3001 review, round 3).
+func TestRunOneSync_ALostCacheCountsTheManifestsItCantRead(t *testing.T) {
+	for _, tc := range []struct {
+		name, key string
+	}{{name: "the AWS managed key", key: "alias/aws/s3"}, {name: "no key"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 p a\n", "b.txt": "cargoship-test 3001 p b\n"})
+			p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")))
+			p.enc = syncEncryption{kmsKeyID: e.newKey(t), kmsClient: noDirectDecrypt(e.kms)}
+			_, err := runOneSync(ctx, p)
+			require.NoError(t, err)
+			touchFile(t, src, "a.txt", "cargoship-test 3001 p a, v2\n", time.Now().Add(-time.Hour))
+
+			run := lostCache(t, p)
+			run.s3Client = realS3KeyIDs(noManifestGet(p.s3Client))
+			run.enc = syncEncryption{kmsKeyID: tc.key, kmsClient: noDirectDecrypt(e.kms)}
+			res, err := runOneSync(ctx, run)
+			require.NoError(t, err, "a HEAD's key ARN shows no customer managed key")
+			assert.Contains(t, res.ParentWarning, "S3 refused this writer the plaintext manifest of 1 upload stored there")
+			assert.Contains(t, res.ParentWarning, "It refuses only for what it can show, so it went ahead (#3001, #3062)")
+			assert.Contains(t, res.ParentWarning, "so this cycle starts a new dataset", "#1939's warning stays")
+		})
+	}
+}
+
+// TestRunOneSync_ALostCacheAfterADeliberateDropIsNotRefused pins the #3001
+// review, item 1, as S3 reports keys (round 3). The check took the newest
+// encrypted manifest anywhere under the prefix, past newer versions already
+// stored with the config's weaker setting, as a drop_encryption cycle stores
+// them, and then the newest manifest by the key a HEAD showed, which S3
+// reports as an ARN for aws/s3 too. So after a deliberate move, each later
+// cycle with a lost cache was refused, until drop_encryption was put back
+// for good. The watch path's newest version is read, and judged by the
+// encryption it records.
+func TestRunOneSync_ALostCacheAfterADeliberateDropIsNotRefused(t *testing.T) {
+	for _, weaker := range []string{"alias/aws/s3", ""} {
+		t.Run("to "+weaker, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r1 a\n", "b.txt": "cargoship-test 3001 r1 b\n"})
+			p := fleetCycleParams(t, e, src, realS3KeyIDs(fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1"))))
+			weak := syncEncryption{kmsKeyID: weaker, kmsClient: noDirectDecrypt(e.kms)}
+			_, dropped := sealedThenDropped(t, e, lostCache(t, p), e.newKey(t), weak)
+
+			// drop_encryption taken out again: a later lost cache builds on
+			// nothing weaker than the watch path's newest version.
+			touchFile(t, src, "b.txt", "cargoship-test 3001 r1 b, v2\n", time.Now().Add(-time.Hour))
+			again := lostCache(t, p)
+			again.enc = weak
+			res, err := runOneSync(ctx, again)
+			require.NoError(t, err, "upload %s, the watch path's newest version, is under the config's encryption", dropped)
+			assert.Contains(t, res.ParentWarning, "so this cycle starts a new dataset", "#1939's warning stays")
+			assert.NotContains(t, res.ParentWarning, "couldn't check", "it could read everything it needed")
+		})
+	}
+}
+
+// TestRunOneSync_ALostCacheOfAnotherWatchPathIsRefused pins the #3001
+// review, round 3, item 3. Watch paths share their writer's prefix, so a
+// version that one of them stored weaker on purpose, the newest there,
+// cleared a cycle of another with a lost cache, whose encrypted dataset it
+// then weakened. The writer can't tell which watch path's an encrypted
+// manifest is, so one stored after every version of the watch path it can
+// read refuses the cycle, as it does a new watch path's first one.
+func TestRunOneSync_ALostCacheOfAnotherWatchPathIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wrap func(*s3.Client) *s3.Client
+	}{
+		{name: "S3 reports the alias", wrap: func(c *s3.Client) *s3.Client { return c }},
+		{name: "S3 reports a key ARN", wrap: realS3KeyIDs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			key := e.newKey(t)
+			role := tc.wrap(fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")))
+			b := fleetCycleParams(t, e, writeSourceTree(t, map[string]string{"b.txt": "cargoship-test 3001 r3 b\n"}), role)
+			b.enc = syncEncryption{kmsKeyID: key, encryptManifest: true, kmsClient: noDirectDecrypt(e.kms)}
+			bFirst, err := runOneSync(ctx, b)
+			require.NoError(t, err)
+			time.Sleep(1100 * time.Millisecond)
+			a := fleetCycleParams(t, e, writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r3 a\n"}), role)
+			weak := syncEncryption{kmsKeyID: "alias/aws/s3", kmsClient: noDirectDecrypt(e.kms)}
+			aSealed, _ := sealedThenDropped(t, e, a, key, weak)
+			touchFile(t, b.sourcePath, "b.txt", "cargoship-test 3001 r3 b, v2\n", time.Now().Add(-time.Hour))
+			before := e.keys(t, b.prefix)
+
+			for _, run := range []syncRunParams{lostCache(t, b),
+				fleetCycleParams(t, e, writeSourceTree(t, map[string]string{"c.txt": "cargoship-test 3001 r3 c\n"}), role)} {
+				run.enc = weak
+				_, err := runOneSync(ctx, run)
+				stored := newKeys(before, e.keys(t, b.prefix))
+				require.Error(t, err, "%s: another watch path's version is no version of this one; the cycle stored:\n%s",
+					run.sourcePath, strings.Join(storedSSE(t, e, stored), "\n"))
+				assert.True(t, errors.Is(err, ErrUsage), "a config problem: %v", err)
+				assert.Contains(t, err.Error(), "encrypted manifest")
+				assert.True(t, strings.Contains(err.Error(), "upload "+aSealed) ||
+					strings.Contains(err.Error(), "upload "+bFirst.Result.UploadID), "it names an encrypted version: %v", err)
+				assert.Contains(t, err.Error(), "drop_encryption: true", "it names the way past")
+				assert.Empty(t, stored, "nothing is written")
+			}
+		})
+	}
+}
+
+// TestRunOneSync_ALostCacheUnderTheBucketsDefaultKey pins the #3001 review,
+// items 2 (round 2) and 2 (round 3). A config with no key stores its data
+// under the bucket's default encryption. That clears a version of the watch
+// path under a key only when the writer can show the default is a customer
+// managed key, as an alias outside alias/aws/ is, or the key the version is
+// under. A default set to a key ARN that isn't, as the key ARN of aws/s3 is,
+// was taken as a customer managed key, and the cycle weakened the dataset.
+func TestRunOneSync_ALostCacheUnderTheBucketsDefaultKey(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	key := e.newKey(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r2 a\n", "b.txt": "cargoship-test 3001 r2 b\n"})
+	p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")))
+	// The watch path's newest version records the key, with a plaintext
+	// manifest, stored after its sealed one, which the writer can't read.
+	_, dropped := sealedThenDropped(t, e, lostCache(t, p), key, syncEncryption{kmsKeyID: key, kmsClient: noDirectDecrypt(e.kms)})
+	touchFile(t, src, "b.txt", "cargoship-test 3001 r2 b, v2\n", time.Now().Add(-time.Hour))
+	bucketDefault := func(k string) {
+		t.Helper()
+		_, err := e.s3.PutBucketEncryption(ctx, &s3.PutBucketEncryptionInput{Bucket: aws.String(e.bucket),
+			ServerSideEncryptionConfiguration: &s3types.ServerSideEncryptionConfiguration{Rules: []s3types.ServerSideEncryptionRule{{
+				ApplyServerSideEncryptionByDefault: &s3types.ServerSideEncryptionByDefault{
+					SSEAlgorithm: s3types.ServerSideEncryptionAwsKms, KMSMasterKeyID: aws.String(k)}}}}})
+		require.NoError(t, err)
+	}
+	noKey := func(c *s3.Client) syncRunParams { // a lost cache, each time
+		run := lostCache(t, p)
+		run.s3Client, run.enc = c, syncEncryption{kmsClient: noDirectDecrypt(e.kms)}
+		return run
+	}
+
+	for _, tc := range []struct {
+		name, bucketKey string
+		client          *s3.Client
+		says            string
+	}{
+		{name: "a default under the key ARN of aws/s3", bucketKey: awsS3KeyARN3001, client: p.s3Client,
+			says: "which S3 reports as SSE-KMS under " + awsS3KeyARN3001 + ", and this writer can't show that that is a " +
+				"customer managed key"},
+		{name: "a default the writer may not read", bucketKey: key, client: noBucketEncryptionRead(p.s3Client),
+			says: "s3:GetEncryptionConfiguration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bucketDefault(tc.bucketKey)
+			before := e.keys(t, p.prefix)
+			_, err := runOneSync(ctx, noKey(tc.client))
+			stored := newKeys(before, e.keys(t, p.prefix))
+			require.Error(t, err, "the cycle stored:\n%s", strings.Join(storedSSE(t, e, stored), "\n"))
+			assert.True(t, errors.Is(err, ErrUsage), "a config problem: %v", err)
+			assert.Contains(t, err.Error(), "upload "+dropped)
+			assert.Contains(t, err.Error(), tc.says)
+			assert.Empty(t, stored, "nothing is written")
+		})
+	}
+
+	// A default under the key itself: the cycle's data lands under it.
+	bucketDefault(key)
+	before := e.keys(t, p.prefix)
+	res, err := runOneSync(ctx, noKey(p.s3Client))
+	require.NoError(t, err, "the bucket's default is the key the watch path's version is under")
+	assert.Empty(t, res.PrevUploadID, "a new dataset, as #1939 says")
+	for _, s := range storedSSE(t, e, newKeys(before, e.keys(t, p.prefix))) {
+		assert.Contains(t, s, key, "stored under the bucket's default key")
+	}
+}
+
+// TestRunOneSync_ALostCacheJudgesTheLayoutItMayList pins the #3001 review,
+// round 3, item 4. A writer lists the uploads of its prefix in two layouts,
+// and S3 refusing it the listing of one ended the check with nothing found,
+// though the other showed an encrypted manifest. The layout it may list is
+// judged, and the heartbeat names the one it may not.
+func TestRunOneSync_ALostCacheJudgesTheLayoutItMayList(t *testing.T) {
+	ctx := context.Background()
+	legacy := manifest.UploadsPrefixes("writers/w1")[1]
+	weak := func(e *uploadEmulator) syncEncryption {
+		return syncEncryption{kmsKeyID: "alias/aws/s3", kmsClient: noDirectDecrypt(e.kms)}
+	}
+
+	t.Run("an encrypted manifest in the other", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r4 a\n"})
+		p := fleetCycleParams(t, e, src, listDenied(fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")), legacy))
+		p.enc = syncEncryption{kmsKeyID: e.newKey(t), encryptManifest: true, kmsClient: noDirectDecrypt(e.kms)}
+		first, err := runOneSync(ctx, p)
+		require.NoError(t, err)
+		touchFile(t, src, "a.txt", "cargoship-test 3001 r4 a, v2\n", time.Now().Add(-time.Hour))
+		before := e.keys(t, p.prefix)
+		run := lostCache(t, p)
+		run.enc = weak(e)
+		_, err = runOneSync(ctx, run)
+		stored := newKeys(before, e.keys(t, p.prefix))
+		require.Error(t, err, "the cycle stored:\n%s", strings.Join(storedSSE(t, e, stored), "\n"))
+		assert.Contains(t, err.Error(), "upload "+first.Result.UploadID+" stored an encrypted manifest")
+		assert.Empty(t, stored, "nothing is written")
+	})
+
+	t.Run("nothing stronger in the other", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3001 r4 b\n"})
+		p := fleetCycleParams(t, e, src, listDenied(fleetRoleS3(e.s3, "writers/w1", manifestObjectsOnly("writers/w1")), legacy))
+		p.enc = weak(e)
+		_, err := runOneSync(ctx, p)
+		require.NoError(t, err)
+		touchFile(t, src, "a.txt", "cargoship-test 3001 r4 b, v2\n", time.Now().Add(-time.Hour))
+		run := lostCache(t, p)
+		res, err := runOneSync(ctx, run)
+		require.NoError(t, err)
+		assert.Contains(t, res.ParentWarning, "S3 refused it the listing of s3://"+e.bucket+"/"+legacy)
 	})
 }
