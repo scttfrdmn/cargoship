@@ -855,8 +855,12 @@ func printGateReservations(held []cost.GateReservation) {
 		release := cost.ReleaseCommand(cmp.Or(r.UploadID, r.ID))
 		if !r.DatedBeyond.IsZero() {
 			// #3002: counted as read. #3058 review: and then how its run
-			// ended, with its ways on, which this hid.
+			// ended, with its ways on, which this hid. Round 5: unless it
+			// gives them itself, which differ, so one set of steps is printed.
 			termsafe.Printf("    ⚠️  %s\n", cost.DatedBeyondText(r))
+			if r.DatedBeyondGivesWaysOn() {
+				continue
+			}
 		}
 		switch {
 		case r.Unreadable != "":

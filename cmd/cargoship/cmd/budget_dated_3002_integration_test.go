@@ -63,18 +63,22 @@ func TestBudgetGate_NamesAReservationDatedPastWhatAGateWrites(t *testing.T) {
 	for _, s3Store := range []bool{false, true} {
 		// #3058 review, round 3: and one its run holds, as the store says,
 		// dated far ahead, which never stops being held, whose run is gone.
-		for _, held := range []bool{false, true} {
-			t.Run(fmt.Sprintf("S3 store %v, held %v", s3Store, held), func(t *testing.T) {
-				datedReservation3002(t, s3Store, held)
+		// Round 5: and a left one whose upload completed, whose record
+		// status gave twice, differently.
+		for _, kind := range []string{"left", "held", "completed"} {
+			t.Run(fmt.Sprintf("S3 store %v, %s", s3Store, kind), func(t *testing.T) {
+				datedReservation3002(t, s3Store, kind)
 			})
 		}
 	}
 }
 
 // datedReservation3002 is TestBudgetGate_NamesAReservationDatedPastWhatAGateWrites
-// for a local store, or an s3:// one, of a reservation its run left, or,
-// with held, one its run holds, as the store says.
-func datedReservation3002(t *testing.T, s3Store, held bool) {
+// for a local store, or an s3:// one, of a reservation of kind: one its
+// run left, "left", or holds, as the store says, "held", or left with its
+// upload completed, "completed".
+func datedReservation3002(t *testing.T, s3Store bool, kind string) {
+	held := kind == "held"
 	e := newUploadEmulator(t)
 	edit := datedStore3002(t, e, s3Store)
 	runBudgetCmd(t, "set", "lab", "--cost", "1000")
@@ -96,11 +100,14 @@ func datedReservation3002(t *testing.T, s3Store, held bool) {
 	location := cost.UploadLocation(e.bucket, "dated-3002")
 	edit(func(r map[string]any) {
 		r["expires"], r["keep"] = far, far
-		if held {
+		switch kind {
+		case "held":
 			// Round 4: with its location recorded, so its ways on give
 			// the commands at it.
 			delete(r, "left")
 			r["location"] = location
+		case "completed":
+			r["completed"], r["location"] = r["made"], location
 		}
 	})
 	// The reservation alone, a month of 87 GB, about $2, is over it.
@@ -125,17 +132,27 @@ func datedReservation3002(t *testing.T, s3Store, held bool) {
 		assert.NotContains(t, text, "delete's dry run")
 		assert.NotContains(t, text, "s3://BUCKET/PREFIX")
 		if held {
+			// Round 4: a second reading's same expiry; round 5, which only
+			// sends the user to its host, as a run that can't reach the
+			// store looks the same. Its ways on at its recorded location,
+			// its release by its own id.
 			assert.Contains(t, text, "don't release it: what that run stores would be counted by nothing until its next "+
-				"renewal writes it back. If no run on ")
-			// Round 4: gone only by a second reading's same expiry, and its
-			// ways on at its recorded location, its release by its own id.
-			assert.Contains(t, text, "15 minutes from now or later, still shows it renewed until 2099-01-01 00:00 UTC, "+
-				"not dated again")
+				"renewal writes it back. If `cargoship budget status --global`, 15 minutes from now or later, still shows "+
+				"it renewed until 2099-01-01 00:00 UTC, no renewal of it has landed: its run is gone, or can't reach the "+
+				"budget store")
+			assert.Contains(t, text, ". Only once no run on ")
 			assert.Contains(t, text, "(`cargoship resume upload-3002`) finishes it")
 			assert.Contains(t, text, "`"+cost.CheckUploadCommand(location, "upload-3002")+"` tells whether it completed")
 			assert.Contains(t, text, "after the checks `cargoship budget release --help` gives. A dry run that fails "+
 				"can't tell: find out why first. Once what its run stored is counted, recorded or deleted, `"+
 				cost.ReleaseCommand(id)+"`, its own ID, removes the reservation")
+			return
+		}
+		if kind == "completed" {
+			requireInOrder(t, text, "Its upload completed at ", "record it, not delete it",
+				"`cargoship budget reconcile lab --location "+location+" --adopt` is a dry run of its record",
+				"`cargoship budget reconcile lab --location "+location+" --adopt --apply` records it",
+				"`"+cost.ReleaseCommand(id)+"`, its own ID, removes the reservation")
 			return
 		}
 		assert.NotContains(t, text, "budget reconcile")
@@ -146,9 +163,13 @@ func datedReservation3002(t *testing.T, s3Store, held bool) {
 		stdout, stderr, err := runSplit(t, "budget", "status", "lab")
 		require.NoError(t, err, stderr)
 		named(t, stdout)
-		if held {
+		switch kind {
+		case "held":
 			assert.Contains(t, stdout, "in flight on ")
-		} else {
+		case "completed": // round 5: one record, its dry run first, and one release
+			assert.Equal(t, 2, strings.Count(stdout, "budget reconcile"), "its dry run and its --apply:\n%s", stdout)
+			assert.NotContains(t, stdout, "`cargoship budget release upload-3002`")
+		default:
 			// #3058 review: and how its run ended, with its ways on.
 			assert.Contains(t, stdout, "with data no record counts; held until 2099-01-01 00:00 UTC. Resuming it records it")
 			assert.Contains(t, stdout, "--dry-run`", "delete's dry run, the check before a release")
@@ -170,6 +191,9 @@ func datedReservation3002(t *testing.T, s3Store, held bool) {
 		require.Error(t, err, out)
 		named(t, err.Error()+out)
 		assert.Contains(t, err.Error()+out, "`cargoship budget status --global` shows each, with until when it is counted")
+		if kind == "completed" {
+			assert.Equal(t, 2, strings.Count(err.Error(), "budget reconcile"), "one record:\n%s", err.Error())
+		}
 	})
 	if held {
 		t.Run("its upload's id keeps it", func(t *testing.T) { // as the text says: its own id removes it

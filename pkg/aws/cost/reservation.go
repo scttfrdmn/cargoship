@@ -327,6 +327,16 @@ func DatedBeyondText(r GateReservation) string {
 		"gives the ways on for how its run ended, each with its checks first"
 }
 
+// DatedBeyondGivesWaysOn reports whether DatedBeyondText gives r's ways
+// on itself, in place of those of how its run ended (#3058 review, round
+// 5): for one its run left, or stopped renewing, whose upload completed,
+// whose record it gives its dry run first, and the release by its own id,
+// or whose run named no upload. A refusal and `budget status` then print
+// only it, so they give one set of steps, not two that differ.
+func (r GateReservation) DatedBeyondGivesWaysOn() bool {
+	return !r.DatedBeyond.IsZero() && (!r.Left.IsZero() || r.Stopped) && (r.UploadID == "" || !r.Completed.IsZero())
+}
+
 // heldBeyondText is DatedBeyondText's ways on of r, which its run holds,
 // as the store says, on, its host's " on HOST" ("" for none) (#3058
 // review, round 3). A run that still runs renews it within ReservationTTL,
@@ -336,10 +346,11 @@ func DatedBeyondText(r GateReservation) string {
 // upload's id keeps it (ReleaseReservations). Only a release by its own
 // id removes it, once what its run stored, if anything, is counted,
 // recorded or deleted, or before a resume whose gate it refuses. Round 4:
-// its run is gone once no run on its host holds it, or once a reading a
-// renewal's time later still shows the expiry it shows now, which a
-// running one's renewal would have changed; not on one reading, which a
-// running one's expiry dated by hand meets. One that names no upload, or
+// not on one reading of its expiry, which a running one's dated by hand
+// meets. Round 5: nor on a second's, a renewal's time later, which shows
+// the same expiry for a run that can't reach the store as for one that is
+// gone, as its writes don't land: that is a reason to check its host, and
+// only no run there holding it says its run is gone. One that names no upload, or
 // whose upload completed, has its own ways on, and the commands it gives
 // are at its location when it records one.
 func heldBeyondText(r GateReservation, on string) string {
@@ -350,13 +361,21 @@ func heldBeyondText(r GateReservation, on string) string {
 		ends = "nothing ends it: a resume of its upload doesn't replace a reservation dated as held, and a release by the " +
 			"upload's ID keeps it"
 	}
+	check := "on its host"
+	if on != "" {
+		check = strings.TrimPrefix(on, " ")
+	}
 	ttl := int(ReservationTTL / time.Minute)
+	// Round 5: the same expiry a renewal's time later says only that no
+	// renewal landed, as a run that can't reach the store's doesn't: only
+	// its host says its run is gone, and every way on comes after that.
 	text := fmt.Sprintf(". Its run holds it, as the store says. A run that still runs renews it within %d minutes, which dates "+
-		"its expiry again, and its end releases it or leaves it: check that run first. While %s%s, don't release it: what "+
-		"that run stores would be counted by nothing until its next renewal writes it back. If no run%s holds it, or "+
-		"`cargoship budget status --global`, %d minutes from now or later, still shows it renewed until %s, not dated again "+
-		"as a running one's renewal would, its run is gone without leaving it, as one that died is, and %s. ", ttl, runs, on,
-		on, ttl, r.Expires.UTC().Format("2006-01-02 15:04 UTC"), ends)
+		"its expiry again when its write lands, and its end releases it or leaves it: check that run first. While %s%s, "+
+		"don't release it: what that run stores would be counted by nothing until its next renewal writes it back. If "+
+		"`cargoship budget status --global`, %d minutes from now or later, still shows it renewed until %s, no renewal of it "+
+		"has landed: its run is gone, or can't reach the budget store (its writes denied, cut off or failing), which looks "+
+		"the same from here, so go and check %s. Only once no run%s holds it is its run gone, without leaving it, as one "+
+		"that died is, and %s. ", ttl, runs, on, ttl, r.Expires.UTC().Format("2006-01-02 15:04 UTC"), check, on, ends)
 	switch {
 	case r.UploadID == "":
 		return text + unnamedBeyondText(r, on)

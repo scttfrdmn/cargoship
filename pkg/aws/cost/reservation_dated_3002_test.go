@@ -93,10 +93,10 @@ func assertNamed3002(t *testing.T, text string, res budgetReservation, until str
 	}
 	if held {
 		assert.Contains(t, text, "Its run holds it, as the store says. A run that still runs renews it within 15 minutes, "+
-			"which dates its expiry again, and its end releases it or leaves it: check that run first. While cargoship still "+
-			"runs upload "+res.UploadID+" on other-host, don't release it")
-		assertInOrder(t, text, "check that run first", "If no run on other-host holds it",
-			"its run is gone without leaving it, as one that died is, and nothing ends it: a resume of its upload doesn't "+
+			"which dates its expiry again when its write lands, and its end releases it or leaves it: check that run first. "+
+			"While cargoship still runs upload "+res.UploadID+" on other-host, don't release it")
+		assertInOrder(t, text, "check that run first", "Only once no run on other-host holds it",
+			"is its run gone, without leaving it, as one that died is, and nothing ends it: a resume of its upload doesn't "+
 				"replace a reservation dated as held, and a release by the upload's ID keeps it",
 			"after the checks `cargoship budget release --help` gives",
 			"`"+ReleaseCommand(res.ID)+"`, its own ID, removes the reservation")
@@ -317,7 +317,7 @@ func TestReserveUploads_AResumeOfOneDatedPastWhatAGateWritesIsNamedToo(t *testin
 	// The resume holds it: #3058 review, no release while it runs; round 3,
 	// its own id's release only once no run holds it.
 	assertInOrder(t, notes, "While cargoship still runs upload "+res.UploadID+" on ", "don't release it",
-		"If no run on ", "`"+ReleaseCommand(resume.ID())+"`, its own ID, removes the reservation")
+		"Only once no run on ", "`"+ReleaseCommand(resume.ID())+"`, its own ID, removes the reservation")
 }
 
 // TestReserveUploads_WritersMinutesApartOnALocalStoreArentNamed is the
@@ -401,11 +401,22 @@ func TestDatedBeyondText_EveryStepItNamesCanRun(t *testing.T) {
 							assert.Less(t, lead, first, "where to find it, before a command to put it in")
 						}
 						if state == "held" {
-							// Round 4: gone only once a renewal would have dated it again, by the date it shows.
-							assert.Contains(t, text, "or `cargoship budget status --global`, 15 minutes from now or later, "+
-								"still shows it renewed until 2099-01-01 00:00 UTC, not dated again as a running one's renewal "+
-								"would, its run is gone")
+							// Round 4: by the date it shows a renewal's time later. Round 5: which
+							// only says no renewal landed, as a run that can't reach the store's
+							// doesn't: only its host says its run is gone, and every way on is
+							// after that.
+							assertInOrder(t, text, "If `cargoship budget status --global`, 15 minutes from now or later, "+
+								"still shows it renewed until 2099-01-01 00:00 UTC, no renewal of it has landed: its run is "+
+								"gone, or can't reach the budget store (its writes denied, cut off or failing), which looks the "+
+								"same from here, so go and check on h. Only once no run on h holds it is its run gone",
+								"`cargoship budget release r1`")
+							assert.NotContains(t, text, ", or `cargoship budget status --global`", "not a way on of its own")
 							assert.NotContains(t, text, "on an S3 store")
+							for _, step := range []string{"cargoship resume", "--dry-run", "budget reconcile", "budget release r1"} {
+								if i := strings.Index(text, step); i >= 0 {
+									assert.Greater(t, i, strings.Index(text, "Only once no run on h holds it"), step)
+								}
+							}
 						}
 						switch {
 						case !named:
@@ -454,4 +465,40 @@ func TestDatedBeyondText_EveryStepItNamesCanRun(t *testing.T) {
 		assertInOrder(t, DatedBeyondText(r), "t was checked against no project, so give the project to record it in, in "+
 			"place of PROJECT", "`cargoship budget reconcile PROJECT --location s3://b/p --adopt`")
 	})
+}
+
+// TestReserveUploads_ARefusalGivesADatedPastCompletedOneOneRecord is the
+// #3058 review's, round 5: for a left reservation dated past what a gate
+// writes, of an upload that completed, the refusal gave DatedBeyondText's
+// record, its dry run first, and then leftReservationText's, whose way
+// on differs (on this branch, --apply with no dry run, and the release by
+// the upload's id). It gives one, the dry run first, and so for one whose
+// run named no upload, one release.
+func TestReserveUploads_ARefusalGivesADatedPastCompletedOneOneRecord(t *testing.T) {
+	for name, mod := range map[string]func(*budgetReservation){
+		"completed": func(r *budgetReservation) { r.Completed, r.Location = r.Made, "s3://b/p" },
+		"unnamed":   func(r *budgetReservation) { r.UploadID = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := reservedLifetimeBudget(t, 5)
+			made := time.Now().UTC().Add(-time.Hour)
+			res := planted3002("u-done-3002", made, bigLoad)
+			res.Left, res.Stored, res.Expires, res.Keep = made, made, far, far
+			mod(&res)
+			put3002(t, store, res)
+
+			_, err := testManager(t, store, &bytes.Buffer{}).ReserveWindowBudgets("p", "", smallLoad)
+			require.Error(t, err)
+			text := err.Error()
+			if name == "unnamed" {
+				assert.Equal(t, 1, strings.Count(text, ReleaseCommand(res.ID)), "one release:\n%s", text)
+				assert.Contains(t, text, "Its run named no upload")
+				return
+			}
+			assert.Equal(t, 2, strings.Count(text, "budget reconcile"), "one record, its dry run and its --apply:\n%s", text)
+			assertInOrder(t, text, "`"+reconcileCommand("p", "s3://b/p", " --adopt")+"` is a dry run of its record",
+				"then `"+reconcileCommand("p", "s3://b/p", " --adopt --apply")+"` records it")
+			assert.NotContains(t, text, "`"+ReleaseCommand(res.UploadID)+"`", "its own id's release, the one it gives")
+		})
+	}
 }

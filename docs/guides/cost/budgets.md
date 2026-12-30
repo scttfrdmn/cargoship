@@ -751,11 +751,12 @@ upload is refused until one of them ends.
   its expiry again, so don't release it while that run runs. One dated
   ahead whose run is gone is never taken for one that stopped, so nothing
   ends it: a resume of its upload doesn't replace it, and a release of
-  the upload's ID keeps it. Its run is gone once no run on its host holds
-  it, or once `budget status --global`, 15 minutes or more later, still
-  shows it renewed until the same date: one reading isn't enough, as a
-  running upload's expiry dated by hand looks the same at first. Then
-  they give the resume (`cargoship resume ID` where it ran), or delete's
+  the upload's ID keeps it. If `budget status --global`, 15 minutes or
+  more later, still shows it renewed until the same date, no renewal of
+  it has landed, which they say is a reason to check its host, not that
+  its run is gone: a run that can't reach the store (its writes denied,
+  cut off or failing) keeps running and looks the same. Only once no run
+  on its host holds it is its run gone. Then they give the resume (`cargoship resume ID` where it ran), or delete's
   dry run at its location, which tells a completed upload, to record,
   from an interrupted one, to delete after the checks `cargoship budget
   release --help` gives, and last its release by its own ID (`cargoship
@@ -767,7 +768,9 @@ upload is refused until one of them ends.
   and then its release; one whose run named no upload, which no resume or
   dry run can look at, says that only that run's output or log, on its
   host, can tell what it stored, and where it was storing, if it is
-  recorded. A command for a reservation that records no location gives
+  recorded. For a left or stopped one of those two, these are the only
+  steps given: `budget status` and a refusal don't print how its run
+  ended beside them, whose steps differ. A command for a reservation that records no location gives
   `s3://BUCKET/PREFIX` only after saying where to find what goes there:
   the destination its run was given. A resume of its
   upload replaces it, and keeps it counted as long, so the resume's

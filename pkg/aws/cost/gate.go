@@ -460,6 +460,9 @@ func (e *BudgetExceededError) projectionText() string {
 				"at the highest storage price and the longest minimum storage duration it knows", p.ReservedHigh)
 		}
 		for _, r := range p.ReservedLeft {
+			if r.DatedBeyondGivesWaysOn() {
+				continue // #3058 review, round 5: its DatedBeyondText, below, gives its ways on
+			}
 			fmt.Fprintf(&b, "\n    %s", leftReservationText(r))
 		}
 		for _, r := range p.ReservedBeyond {
