@@ -856,6 +856,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			// without a local state, so the gate replaces the reservation its
 			// stopped run left rather than counting it too.
 			load.uploadID = pipelineConfig.ResumeUploadID
+			load.location = cost.UploadLocation(bucket, prefix) // #3018
 			loads = append(loads, resumedLoad(load, found.gateState(resumed)))
 		}
 		holds, err := enforceBudgetCapsEach(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), region, loads...)

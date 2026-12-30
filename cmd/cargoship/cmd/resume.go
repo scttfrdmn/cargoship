@@ -110,6 +110,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			if err := refuseRootedPrefix(state); err != nil {
 				return err
 			}
+			if err := refuseBucketless(state); err != nil { // #3018 review, round 5: before its gate
+				return err
+			}
 			// #2318 review round 3: the class the upload started in, which
 			// the resume stores the rest in. refuseFilePolicies, above, comes
 			// before the state that records it is loaded.
@@ -2057,6 +2060,23 @@ func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback
 	return n
 }
 
+// refuseBucketless refuses state when it names no bucket (#3018 review,
+// round 5). Every state an upload saves records its bucket (#119), so only
+// a damaged or edited one names none, and it can't say where the upload is
+// stored, which its resume would store the rest beside. Its gate would
+// record no location, so it would count the reservation the upload's run
+// left where the upload is stored beside its own, as it no longer replaces
+// one at a location it doesn't record, and its first write to S3 would go
+// to no bucket.
+func refuseBucketless(state *resume.UploadState) error {
+	if state.Bucket != "" {
+		return nil
+	}
+	return fmt.Errorf("refusing to resume upload %s: its local resume state names no bucket, so it can't say where the "+
+		"upload is stored; the state is damaged, or was edited. If its run left a budget reservation, `cargoship budget "+
+		"status` shows where that one records the upload is stored, and its ways on", termsafe.Line(state.UploadID))
+}
+
 // resumeGateLoad is the load the budget gate prices a resume of state on
 // (#991): the bytes left to upload. The files left are one object each when
 // the upload stores them directly (#1294; the plan needs no clients), and
@@ -2123,6 +2143,13 @@ func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 	}
 	load := part(leftBytes, left)
 	load.uploadID = state.UploadID // #2880: it replaces the reservation of the run it resumes
+	// #3018: and its reservation names where the upload is stored. Round 5:
+	// a state that names no bucket is refused before the gate
+	// (refuseBucketless); this keeps a caller that skips that from naming
+	// a location with no bucket.
+	if state.Bucket != "" {
+		load.location = cost.UploadLocation(state.Bucket, state.Prefix)
+	}
 	if done := max(state.CompletedBytes, 0); done > 0 {
 		stored := part(done, max(state.CompletedFiles, 0))
 		stored.since = state.StartTime

@@ -616,6 +616,29 @@ upload is refused until one of them ends.
   A dry run that lists objects, fails, or says it can't tell, or an open
   multipart upload, is not this case: follow the checks above.
 
+  **A run that stored nothing that stayed** (since v0.57.0,
+  [#3018](https://github.com/scttfrdmn/cargoship/issues/3018)). Every gate
+  records the upload's location in its reservation before the run starts,
+  so the warning, a refusal and `budget status` name the run's own URL,
+  even for a run that was killed. A run whose writes S3 never confirmed as
+  a stored chunk or file, as one Ctrl-C stopped during its first chunk,
+  says *S3 confirmed none of its chunks or files as stored*, and so do the
+  refusals and `budget status` for its reservation; they say it of no
+  other, and only of one that records its location. (They say *may have stored data* of others too, such as a run
+  whose failure's cleanup removed its resume state after S3 confirmed what
+  it stored, so that isn't the mark.) Only for such a reservation, once
+  its run has left it, does a first dry run of that URL that already says
+  `nothing else is stored under its uploads/ID/` mean the run left nothing
+  there that stayed. Only a write it sent whose answer was lost can still
+  land. So run the dry run again 15 minutes after the run stopped; the
+  ways on give the time. If it says the same again, `budget release`
+  removes the reservation. For any other reservation, a first dry run that
+  finds nothing means don't release. A run S3 confirmed data of stored it,
+  so the dry run didn't look where it is. A run that stopped renewing its
+  reservation without leaving it may still be storing, which no dry run
+  can tell, so its reservation is counted until it is no longer kept,
+  which errs high, unless the run leaves it first.
+
   The way on depends on how the run ended:
 
   - **A completed upload whose record failed** (twice) has nothing to
@@ -756,9 +779,32 @@ upload is refused until one of them ends.
   once the upload has an id, and a resume's (`resume`, `upload --resume`,
   `create upload --resume`) names the upload it resumes. So a resume of an
   upload whose run left its reservation replaces that run's reservation
-  instead of counting it with its own. One a run still holds, as a run of
-  the same upload on another host does, is counted until it expires: that
-  run may be storing still. So a resume within 15 minutes of a run that
+  instead of counting it with its own. A run of the upload to another
+  location than the one that reservation records replaces nothing (since
+  v0.57.0): both are counted, which errs high, and each names its own
+  location, so the dry run its ways on give looks where its data is. A
+  reservation that records no location replaces, takes in and deletes
+  none that records one, at its gate or as it renews, even once a record
+  counts its upload, as it can't tell that its run stores the upload
+  there: each stays counted, with its own location, until its own record,
+  resume or release settles it. That over-counts, on purpose. One that
+  records a location does replace a left one of its upload that records
+  none, as every one v0.56.0 left does, so a resume counts that run's data
+  once. It holds that data as stored, S3 confirmed, so a first dry run
+  that finds nothing doesn't release it, and it is counted until the
+  resume's own record counts the upload (since v0.57.0, #3018). After a
+  resume to another destination than the earlier run's, though, neither
+  that record nor the resume's ways on count the earlier run's data at
+  its old location: the record counts only what the resume stored at its
+  own, and the ways on name only that, so the earlier run's data, still
+  stored, stops being counted once the record is made
+  ([#3105](https://github.com/scttfrdmn/cargoship/issues/3105)).
+  While an upload has two left reservations counted apart, a release by
+  the upload's id removes both, so the ways on of each give its own id
+  instead, which removes it alone. One
+  a run still holds, as a run of the same upload on another host does, is
+  counted until it expires: that run may be storing still. So a resume
+  within 15 minutes of a run that
   died (`SIGKILL`, a crash) counts both until the dead run's expires,
   which errs high, and only until then: once it has, the resume's next
   renewal replaces it, within 5 minutes, and counts what it held. A

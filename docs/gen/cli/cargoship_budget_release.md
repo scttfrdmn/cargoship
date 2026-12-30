@@ -40,12 +40,20 @@ of that same URL, after the delete, says nothing else is stored under its
 uploads/ID/. Delete says that of a wrong bucket or prefix too: if the first
 dry run already says it, the URL is wrong or the upload is stored elsewhere,
 so don't release; budget status shows the upload's location when the
-reservation records one, and otherwise the run's own warning or its log
-names it. A release while the data is still stored leaves it counted by no
-record: until its upload is resumed, for one that didn't complete, which
-budget reconcile --adopt can't record (it reports it no_final_manifest); or
-until budget reconcile --adopt records it, after its dry run, for one that
-did.
+reservation records one, and otherwise the run's own warning or its log names
+it. A reservation a gate of v0.57.0 or later made records it from the start
+(#3018). Only for one whose line in budget status, or a refusal, says S3
+confirmed none of its chunks or files as stored, which they say of no other,
+and which that run left, does a first dry run of that location's URL that
+already says nothing else is stored mean the run left nothing there that
+stayed, as when Ctrl-C stopped it during its first chunk: once a second, 15
+minutes after the run stopped, says it again, release it. For any other, don't
+release: a run S3 confirmed data of stored it, and one that stopped renewing
+its reservation without leaving it may still be storing. A release while the
+data is still stored leaves it counted by no record: until its upload is
+resumed, for one that didn't complete, which budget reconcile --adopt can't
+record (it reports it no_final_manifest); or until budget reconcile --adopt
+records it, after its dry run, for one that did.
 
 --unreadable removes every reservation that can't be counted at all, whatever
 names it: one a gate refuses for, as damaged, that names neither an id nor an
@@ -59,7 +67,14 @@ it and says so, with its own ID. Giving that ID removes it all the same, and
 other gates then leave the upload out until its next renewal puts it back,
 within 5 minutes. One whose run stopped renewing it without leaving it, as a
 killed run does, is no longer held once it expires: it is kept 7 days for
-the data that run stored, and the upload's ID removes it.
+the data that run stored, and the upload's ID removes it. The upload's ID
+removes every other reservation of the upload that no run holds too,
+wherever each records the upload is stored, or if it records nowhere. When
+budget status gives a reservation's own ID as the way to release it, the
+upload has another reservation beside it: give that ID, which removes that
+one alone, and release each other one only once its own checks pass. A
+release by the upload's ID that removes reservations at different locations,
+or one with no location, names each one it removed.
 
 An ID that is a reservation's own names the reservations with that ID, and no
 upload's, whatever its ID. When one of them can't be counted, only those that
