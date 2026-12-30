@@ -1460,6 +1460,62 @@ s3_config:
   alias ARN) over a version whose data is under another key. Before, it stored the
   version under `aws/s3`, which every principal in the account may use through S3, even
   on a first start, with no saved config to check the move against.
+  Since v0.57.0 ([#3001](https://github.com/scttfrdmn/cargoship/issues/3001)) a writer
+  that can't read every manifest under its prefix checks the prefix before a cycle starts
+  a new dataset because its manifest cache has no entry for the watch path, as after its
+  state volume, which holds the config baseline too, is replaced. Before, the cycle
+  stored the new dataset under the config's weaker encryption, so an older signed config
+  served again to an agent with a fresh state volume weakened the dataset. The check runs
+  when the config names no key, `alias/aws/s3`, or no `encrypt_manifest`. It takes the
+  uploads under the prefix newest first, and reads their plaintext manifests, as a
+  write-only role may since v0.51.0. It refuses only for what it can show:
+  - An encrypted manifest doesn't show which watch path it belongs to, but only a customer
+    managed key with `encrypt_manifest` seals one. One stored after every version of the
+    watch path the writer can read refuses the cycle, which names it and the key S3
+    reports. That includes another watch path's encrypted versions, and a new watch path's
+    first cycle: set `drop_encryption: true` on a watch path that is meant to be weaker.
+  - The watch path's newest version, stored after every encrypted manifest, is judged by
+    the encryption its manifest records, as the version a cycle builds on is. A move from
+    its key to `alias/aws/s3`, or to no key, is refused. A version already stored with the
+    config's setting, as a `drop_encryption` cycle stores one, isn't, so a deliberate move
+    stays made.
+  - A config with no key stores its data under the bucket's default encryption. That
+    clears a version under a key only when the writer can show that the default is a
+    customer managed key: an alias outside `alias/aws/`, or the key the version is stored
+    under. Another key ARN shows neither, since only KMS tells the ARN of `aws/s3` from a
+    customer managed key's. A minted role may not read the default (`s3:GetEncryptionConfiguration`), so
+    the cycle is refused; naming the key in `s3_config.kms_key_id` ends that.
+  - A plaintext manifest the writer can't read, under a key its role doesn't name, shows
+    neither its watch path nor how it is stored: the key ARN a HEAD reports is no proof of
+    a customer managed key. The cycle goes ahead, and its heartbeat warning gives the
+    count, and names each layout of the prefix S3 refused it the listing of. A writer
+    whose role may list none of its prefix can't see how its versions are stored, and
+    isn't refused.
+  - The watch path's newest version is judged by what its manifest records only when that
+    manifest is stored as CargoShip stores one, as a restore judges it. One that records a
+    KMS key but is stored outside KMS, or records an encrypted manifest when none is
+    stored, refuses the cycle. The refusal says how to tell whether the manifest is
+    genuine. If it isn't, don't just remove it: it may have taken the place of its upload's
+    encrypted manifest, and without either, the next cycle judges an older, maybe weaker,
+    version. `aws s3api list-object-versions` on the upload's prefix shows what it
+    replaced. Put that back first, by removing the delete marker over the encrypted
+    manifest, then remove the plaintext one by its version; the refusal gives both
+    commands. The next cycle then judges the prefix again. With nothing to put back, as in
+    a bucket that keeps no object versions, leave it, and the cycle stays refused. Set
+    `drop_encryption: true` only if the manifest is genuine, or if you accept a new dataset
+    under the config's encryption beside that upload. Don't store it again under a KMS key:
+    a manifest stored that way passes the check, whoever wrote it. Another watch path's
+    manifest stored that way doesn't refuse the cycle, and the heartbeat warning names it.
+  - A check that fails, such as a HEAD that times out, refuses the cycle. The next cycle
+    checks again, and `drop_encryption: true` is the way past.
+
+  Nothing authenticates a plaintext manifest, though. One stored under `alias/aws/s3` that
+  records that key, or one that records no key, is what a `drop_encryption` version looks
+  like. Anyone who may write under the writer's prefix can store one, and so can anyone
+  holding the writer's own credentials. So the check doesn't stop someone with those
+  credentials who also gets an older signed config served again. A manifest they plant for
+  the watch path, stored after its encrypted versions, clears the weaker config.
+
   `ghostship validate-config` warns of `kms_key_id: alias/aws/s3` on its own, and fails on
   it with `encrypt_manifest: true`, which can't seal a manifest under that key.
 

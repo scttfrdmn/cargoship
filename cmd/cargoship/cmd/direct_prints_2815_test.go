@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	homedir "github.com/mitchellh/go-homedir"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -120,6 +121,14 @@ func TestDirectPrints_AreTheSameBytesForOrdinaryText(t *testing.T) {
 		}
 		t.Run(strings.Join(name, " "), func(t *testing.T) {
 			configHome(t, "aws:\n  region: us-east-1\nunread_key_2815: 1\n")
+			// go-homedir caches the first home the process sees, so the
+			// context file was under another test's, and whether the first
+			// run made the default context, and said so, and the next didn't,
+			// was that test's doing (#3018's CI): under this home, and made
+			// before the runs compared.
+			homedir.Reset()
+			t.Cleanup(homedir.Reset)
+			_, _, _ = runAsMain(t, printsRaw, args...)
 			out, errOut, err := runAsMain(t, printsRaw, args...)
 			printed += len(out) + len(errOut)
 			for _, mode := range []printMode{printsPiped, printsTerminal} {

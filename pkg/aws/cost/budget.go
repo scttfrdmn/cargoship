@@ -235,10 +235,12 @@ type VolumeQuotaExceededError struct {
 	// budget gate's reservations in the quota's scope, which
 	// ProjectedVolume counts too. ReservedUploads is how many uploads it
 	// is of, and ReservedLeft, of them, those whose runs left them, or
-	// stopped renewing them, with data stored that no record counts.
+	// stopped renewing them, with data stored that no record counts, and
+	// ReservedBeyond those dated past what a gate writes (#3002).
 	ReservedGB      float64
 	ReservedUploads int
 	ReservedLeft    []GateReservation
+	ReservedBeyond  []GateReservation
 	AdditionalGB    float64
 	ProjectedVolume float64
 	Overage         float64
@@ -277,7 +279,9 @@ func (e *VolumeQuotaExceededError) Error() string {
 }
 
 // inFlightText is what a refusal says of the uploads in flight it counted
-// (#2947), as a cost budget's does: how many, each left one's way on, and,
+// (#2947), as a cost budget's does: how many, each left one's way on (one
+// dated past what a gate writes that DatedBeyondText gives the ways on of,
+// only those: #3058 review, round 6), and,
 // when the volume recorded is under the quota but it and they alone are
 // over it, that every upload is refused until one of them ends. "" for
 // none.
@@ -292,23 +296,31 @@ func (e *VolumeQuotaExceededError) inFlightText() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n  reserved_volume is %d %s", e.ReservedUploads, uploads)
 	for _, r := range e.ReservedLeft {
+		if r.DatedBeyondGivesWaysOn() {
+			continue // #3058 review, round 6: its DatedBeyondText, below, gives its ways on
+		}
 		fmt.Fprintf(&b, "\n    %s", leftReservationText(r))
+	}
+	for _, r := range e.ReservedBeyond {
+		fmt.Fprintf(&b, "\n    %s", DatedBeyondText(r)) // #3002
 	}
 	if held := e.CurrentVolumeGB + e.ReservedGB; !overLimit(e.CurrentVolumeGB, e.MaxVolumeGB) && overLimit(held, e.MaxVolumeGB) { // #3066
 		fmt.Fprintf(&b, "\nthe volume recorded and the uploads in flight reach %s GB, so every upload is refused until one of them "+
-			"ends and its record counts what it stored, or its reservation expires; retry then", smallAmount(held))
+			"ends and its record counts what it stored, or its reservation expires; retry then. `cargoship budget status "+
+			"--global` shows each, with until when it is counted", smallAmount(held))
 	}
 	return b.String()
 }
 
 // volumeInFlight is what a volume quota counts of the uploads in flight
 // (#2947): the volume of the budget gate's reservations in its scope, how
-// many uploads they are, and those whose runs left them, or stopped
-// renewing them.
+// many uploads they are, those whose runs left them, or stopped renewing
+// them, and those dated past what a gate writes (#3002).
 type volumeInFlight struct {
 	gb      float64
 	uploads int
 	left    []GateReservation
+	beyond  []GateReservation
 }
 
 // volumeInFlightOf is what a volume quota counts of rs, the gate's judged
@@ -320,6 +332,9 @@ func volumeInFlightOf(rs []budgetReservation) volumeInFlight {
 		in.uploads++
 		if !r.Left.IsZero() || r.stopped {
 			in.left = append(in.left, gateReservationOf(r))
+		}
+		if !r.beyond.IsZero() {
+			in.beyond = append(in.beyond, gateReservationOf(r)) // #3002
 		}
 	}
 	return in
@@ -341,6 +356,7 @@ func (in volumeInFlight) exceeded(projectID, quotaType string, maxGB, currentGB,
 		ReservedGB:      in.gb,
 		ReservedUploads: in.uploads,
 		ReservedLeft:    in.left,
+		ReservedBeyond:  in.beyond,
 		AdditionalGB:    additionalGB,
 		ProjectedVolume: projected,
 		Overage:         projected - maxGB,

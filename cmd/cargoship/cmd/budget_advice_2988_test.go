@@ -131,3 +131,38 @@ func TestEndBudgetHold_GivesEachDeleteItsDryRunFirst(t *testing.T) {
 		})
 	}
 }
+
+// TestPrintGateReservations_ADatedPastOneGivesOneSetOfSteps is the #3058
+// review's, round 5: `budget status` printed DatedBeyondText's record of a
+// left or stopped reservation dated past what a gate writes, whose upload
+// completed, its dry run first and the release by its own id, and then the
+// line of how its run ended, whose record differs (--apply with no dry
+// run, and the release by the upload's id). It prints one set of steps,
+// the dry run first; and one for a reservation whose run named no upload.
+func TestPrintGateReservations_ADatedPastOneGivesOneSetOfSteps(t *testing.T) {
+	far := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, mod := range map[string]func(*cost.GateReservation){
+		"left, completed": func(r *cost.GateReservation) { r.Completed = r.Made },
+		"stopped, completed": func(r *cost.GateReservation) {
+			r.Completed, r.Left, r.Stopped, r.Expires = r.Made, time.Time{}, true, r.Made.Add(time.Minute)
+		},
+		"left, unnamed": func(r *cost.GateReservation) { r.UploadID = "" },
+		"stopped, unnamed": func(r *cost.GateReservation) {
+			r.UploadID, r.Left, r.Stopped, r.Expires = "", time.Time{}, true, r.Made.Add(time.Minute)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := statusAdviceBase()
+			r.Expires, r.Keep, r.DatedBeyond = far, far, r.Made.Add(cost.LeftReservationTTL+cost.ReservationTTL)
+			mod(&r)
+			out := captureStdout(t, func() { printGateReservations([]cost.GateReservation{r}) })
+			if r.UploadID == "" {
+				assert.Equal(t, 1, strings.Count(out, cost.ReleaseCommand(r.ID)), "one release:\n%s", out)
+				return
+			}
+			assert.Equal(t, 2, strings.Count(out, "budget reconcile"), "one record, its dry run and its --apply:\n%s", out)
+			assert.Less(t, strings.Index(out, "--adopt` is a dry run of its record"), strings.Index(out, "--adopt --apply`"))
+			assert.NotContains(t, out, "`"+cost.ReleaseCommand(r.UploadID)+"`", "its own id's release, the one it gives")
+		})
+	}
+}

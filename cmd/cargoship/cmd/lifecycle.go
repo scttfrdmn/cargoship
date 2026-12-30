@@ -1434,7 +1434,7 @@ func tagExistingError(r *tagExistingReport, unreadable []unreadableManifest) err
 	}
 	if len(unreadable) > 0 {
 		parts = append(parts, fmt.Sprintf("%d manifest(s) could not be read, so their objects were not tagged: %s",
-			len(unreadable), unreadableSummary(unreadable)))
+			len(unreadable), unreadableSummaryFor(termsafe.Stderr(), unreadable))) // #3071
 	}
 	// #2126: a root S3 denied is said, and fails nothing. #2147 review: nor
 	// is it counted among those that couldn't be listed.
