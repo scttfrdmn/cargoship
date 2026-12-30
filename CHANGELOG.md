@@ -7,6 +7,276 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-3X
+
+**CargoShip is alpha.** v0.58.0 will be an alpha reset (#3111): it removes compatibility code, and
+refuses data, state and stores written by v0.57.0 and older, with a message naming the release.
+Restore such data with v0.57.0's signed binary. The budget subsystem is frozen while it is
+redesigned (#3109), and the manifest format will be redesigned once before beta (#3112).
+
+The fixes from audit 9 (#2999) and docs review 9 (#3000). A key CargoShip doesn't know under
+`cost_control`, `security`, `storage` or `cost_control.pricing`, a safeguard key outside its own
+section that would set another value than that section reads, and the global budget keys older docs
+showed now stop every command, exit 2 (#3022, #3048, #3063, #3072). `balance` refuses a chunk its
+manifest names that may be another upload's (#3010, #3079), and a fleet writer that lost its
+manifest cache no longer stores a dataset under weaker encryption than its prefix shows (#3001,
+#3062). A volume quota counts the uploads in flight (#2947), a budget entry books its storage from
+its run's first store (#3011, #3083), and every read of a budget store document is bounded (#3003,
+#3067). `dataset prune`, `delete` and a new full version keep the time `--as-of` counts a version
+from, in a new manifest field, `not_before` (#3005, #3053); the manifest format stays 2.3. The
+accrual ledger gains format 3 entries, written by a balance and by some `budget reconcile` entries,
+which v0.54.0 to v0.56.0 refuse. What to do for each change is on the upgrading page
+(`docs/start/upgrading.md`), in its v0.57.0 section.
+
+### Security
+- **A safeguard key outside its own section is refused when it would set another value** (#3072,
+  #3077). `security.require_encryption`, `storage.kms_key_id` or `sse_encryption`, or
+  `cost_control`'s `budget_store_location`, `require_live_pricing`, `upload_history_location` or
+  `pricing`, written in or merged into another section, stops every command, exit 2, when the value
+  it would set differs from the one its own section reads, its own or else the default. v0.56.0
+  only warned, so `aws: {<<: *defaults}` with `require_encryption: true` in the defaults and no
+  `security` section uploaded with no KMS key. One at the value read, or that sets nothing, is only
+  warned of, and a quoted boolean is compared by its spelling.
+- **A key under `cost_control` or `security` that CargoShip doesn't know is refused** (#3048,
+  #3052): every command exits 2, naming the key, its line and the keys the section takes, even when
+  a read key aliases its value. v0.56.0 named it on stderr and went on, so
+  `security.require_encrypton: true` left the writers running with no KMS key, and
+  `cost_control.budget_stor_location` left the gate on the default store.
+- **A key under `storage` that CargoShip doesn't know is refused too** (#3063, #3077), so a
+  misspelled `kms_key_id` no longer leaves uploads on S3's default encryption, nor a misspelled
+  `default_storage_class` in `STANDARD`; so are an old plan's `lifecycle_enabled` and
+  `replication`. The older user guide's `storage.storage_class` is refused, with the rename, when
+  its class isn't the one the writers use. `StorageConfig`'s unread keys are still only warned of.
+- **The global budget older docs showed under `cost_control` is refused** (#3063, #3077):
+  `enabled`, `max_budget`, `max_volume_gb`, `volume_alert_threshold`, `period_type`,
+  `period_start`, `period_end`, `grant_name` and `enable_rollover` stop `upload`, `create upload`,
+  `sync`, `resume`, `migrate` and `ghostship run`, exit 2, naming `cargoship budget set` and
+  `--ignore-budget`. No release read them, so that budget was never enforced; v0.56.0 only warned.
+- **A key under `cost_control.pricing` that nothing reads is refused** (#3022, #3030): every
+  command exits 2, naming the key, its line and the keys allowed there, in the section, a discount,
+  a price override or `egress_waiver`. v0.56.0 dropped it, so a misspelled `storage_classes`
+  applied a discount to every class and the budget gate under-projected. The old discount keys and
+  the cost tool's own keys are still only warned of.
+- **`balance` refuses a chunk its manifest names that may be another upload's** (#3010, #3079;
+  #3033, #3087): one outside the upload's `uploads/<id>/`, read in another upload's root, in or
+  beside a nested upload root, or in the bucket root's `uploads/<id>/` (its key before #1637) when
+  that root holds anything besides the manifest's chunks. `--execute` exits 1; `--dry-run` prints
+  its plan, says `--execute` would be refused, and exits 1. A listing of those roots that fails
+  refuses too, and a vacated chunk outside the upload's roots is kept and named. v0.56.0 moved such
+  a chunk's files into the upload and deleted it, exit 0.
+- **A fleet writer that lost its manifest cache doesn't store a dataset weaker than its prefix
+  shows** (#3001, #3060). A write-only writer with no usable cache entry for the watch path (a
+  replaced state volume, `--no-manifest-cache`) lists its prefix and reads its plaintext manifests,
+  unless its config names a customer key with `encrypt_manifest`. It refuses the cycle, writing
+  nothing, when its config would store less than an encrypted manifest stored after every version
+  it can read, or than the path's newest version records, and on a plaintext manifest not stored as
+  CargoShip stores one; `drop_encryption: true` goes past. v0.56.0 stored the dataset under the
+  weaker setting, with only a warning.
+- **A fleet writer that can see no version of its watch path is refused `alias/aws/s3`** (#3062,
+  #3081), after it loses its manifest cache, where S3 refused it a listing or a manifest read and
+  it found neither a version of the path nor an encrypted manifest. The refusal names the grant its
+  role lacks; with no key or no `encrypt_manifest` the cycle goes ahead, and the heartbeat says it
+  couldn't check. v0.56.0 stored the dataset under `aws/s3`.
+- **`profile collect` creates each profile file `0600`** (#3024, #3036), readable by its owner
+  only. v0.56.0 created them `0666` less the umask, so others could read a heap profile or trace.
+
+### Fixed: uploads
+- **`upload` refuses `--direct-upload-workers` after `--direct-upload-threshold-mb 0`** (#3027,
+  #3045), exit 2, unless `--direct-upload`, `--force-direct-upload` or a resume applies; an
+  `--incremental` is refused too. v0.56.0 stored every file in chunks and used the workers nowhere.
+
+### Fixed: sync and ghostship
+- **A full version records the time `--as-of` counts the version it replaced from** (#3053,
+  #3089). `sync --force`, a fleet cycle's full version and an `upload --incremental` in place of a
+  chain with a version held rooted store it as `not_before` when it is later than their own, so the
+  full version keeps that time however the replaced version is removed. A fleet writer that can't
+  list its manifests takes it from its cache entry (`effective_at`, new), and from an entry v0.56.0
+  wrote it records a lower bound, which the heartbeat note names. v0.56.0 recorded nothing.
+
+### Fixed: delete, prune, balance and scuttle
+- **`dataset prune` keeps the time `--as-of` counts a kept version from** (#3005, #3035) when it
+  removes the version that one continues. A compaction records it in `newest_created_at`, and a kept
+  full version is stored again with `not_before`, shown as a `Stamp:` line in the plan, in a dry run
+  too. A stamp it can't store refuses the prune, exit 1, before any delete. v0.56.0 let such a
+  version count from its own clock, so a date before the removed version took it.
+- **`delete` keeps the `--as-of` time of a full version that replaced what it deletes** (#3053,
+  #3076), storing it again with `not_before`, shown as a `Stamp:` line, in a dry run too. Where it
+  can't (an encrypted manifest, a key from before v0.44.0, a manifest changed since it was read, a
+  HEAD or a write that fails), it refuses, exit 1, unless the new `--allow-undated-replacement`,
+  which deletes as v0.56.0 did and names each version it leaves undated. A dry run checks all of
+  this but the write.
+- **`delete`'s rooted-read refusals say to dry-run first once the reads are granted** (#2994,
+  #3037), and that `Will delete upload: <id>` in that plan means the upload is complete; `delete
+  --help` says the same. v0.56.0 named only the grants, after which a retry with `--yes` deleted a
+  completed upload.
+- **`delete` writes each upload ID and key it read from S3 on the line that names it** (#3054,
+  #3068): on a terminal and in its errors, a newline or tab shows as `\n` or `\t`, in the dependency
+  guard's report, the `Kept:`, copy and live-writer lines, the refusals' rows and the keys S3
+  didn't delete, in `dataset prune` and `ghostship scuttle` too. v0.56.0 started a line for it.
+
+### Fixed: restore and the other readers
+- **In a forked dataset, `--as-of` and `--version N` follow the latest version's line across a
+  full version** (#3007, #3029), to the version it records it replaced, in `restore`, `browse` and
+  `dataset diff`. v0.56.0 ended the line there: a date before it took the other branch's version,
+  and `--version N` refused a number both branches hold, exit 1.
+- **Restore jobs are saved atomically, and a job file that can't be read is named** (#3006,
+  #3039): `restore jobs list` shows it as `unreadable`, `check` counts it as failed and `clean`
+  leaves it, each exiting 1. v0.56.0 left such a file out and exited 0, though it may track a
+  billed Glacier retrieval.
+- **On a terminal, `restore`, `download`, `restore jobs list` and `verify --deep` keep each name on
+  its row** (#3008, #3043): a newline or tab shows as `\n` or `\t` in their lists of names, in
+  `browse` and `restore jobs download` too. v0.56.0 started a row for it. Piped stdout is unchanged.
+- **`restore` refuses an empty mode** (#3027, #3043), exit 2, before any AWS call and before it
+  creates the output directory: `--file ""`, `--hash ""`, `--git-commit ""` or `--dvc-stage ""`.
+  v0.56.0 created the directory and exited 1 for an empty `--file`, and ignored another empty mode
+  given beside a mode.
+- **`verify --deep` of a direct upload finds each object's files once** (#3009, #3041), so its
+  time grows with the number of files, not their square: 100,000 files take about 0.3 s, where
+  v0.56.0 hadn't finished in 20 s. What it reports is unchanged.
+
+### Fixed: budgets and cost
+- **A volume quota counts the uploads in flight, as a cost budget does** (#2947, #2991; #2989).
+  Each gate a volume quota applies to reserves the upload at its files' size and counts the other
+  gates' reservations; the refusal adds `reserved_volume=` and names each left reservation, and
+  `budget status` adds a `Reserved:` line. v0.56.0 counted only the records, so two uploads at once
+  could each fit a quota and together go over it.
+- **A budget entry books its storage from its run's first store, not its record** (#3011, #3061;
+  #3083, #3093): for `upload`, `sync`, `resume`, `create upload`, `migrate`, each `ghostship run`
+  cycle and `balance --execute`. The minimum storage duration and the requests still count from the
+  record. v0.56.0 booked from the record, so a window holding part of a long run was low.
+- **A budget store document over 256 MiB is refused unread** (#3003, #3056; #3067, #3069): the
+  budgets, the accrual ledger, its listing record, the reservations, the upload history and the
+  alert cooldowns, local or in S3. The writers and `budget` commands exit 1 on one, and `cost
+  history` on such a history; `upload` warns and records no history. v0.56.0 read each whole, so a
+  multi-GB object planted in the store could exhaust a gate's memory.
+- **An amount is over its budget or quota only by more than float rounding** (#3066, #3078), in
+  every gate, `budget status`, the alerts and the warnings: so $0.10 recorded plus a $0.20 upload
+  passes a $0.30 budget, which v0.56.0 refused, exit 1. An amount that isn't finite counts as over,
+  and its refusal says the budget can't be judged.
+- **`budget status` says when the gate's reservations can't be read** (#3025, #3014; #3051): it
+  starts `⚠️  RESERVATIONS UNREADABLE`, each limit reads `UNKNOWN` (`reservations_unreadable` in
+  `--json`), and it exits 1 where a limit applies. v0.56.0 printed `✅ OK`, exit 0, while every gate
+  refused. Reservations are listed under the limit that counts them.
+- **A reservation dated past what a gate writes is named, with its date and its release** (#3002,
+  #3058), in the gate's notes, its refusals and `budget status` (`dated_beyond` in `--json`), and
+  is still counted. v0.56.0 counted it until its date, however far ahead, and said only to retry
+  then.
+- **No left reservation says to resume an upload whose resume state is gone** (#3004, #3046):
+  after a fallback resume's cleanup or a `resume clean`, its advice gives the check, the delete and
+  the release. `resume clean` keeps every state, exit 1, when it can't mark their reservations, and
+  keeps one a run on this machine holds. v0.56.0 removed them, exit 0.
+- **Reservation advice gives each way on with its check first** (#3013, #2993, #3021, #3027;
+  #3059; #3067, #3069): a completed upload's left reservation gives `budget reconcile … --adopt`'s
+  dry run, and what it must report, before `--apply` and the release; a reservation that can't be
+  counted says `delete`'s dry run tells a completed upload from an interrupted one; and a resumable
+  run's own warning has you check `delete --dry-run` before you delete. Refusals give their amounts
+  at one precision, and `budget release ''` is a usage error, exit 2, where v0.56.0 exited 1.
+- **A ghostship cycle's budget gate gives up on its read of the store after 2 minutes, or at a stop
+  signal** (#2987, #3090), and the cycle is refused. In v0.56.0 a store that never answered held
+  the agent past SIGTERM.
+- **`create upload`'s cost record, and that of an upload a `--resume` finds completed, are
+  bounded** (#2992, #3090): an `s3://` store's calls give up after 2 minutes with `cost tracking
+  failed`, leaving the reservation, and the run names the `budget reconcile … --adopt` and `budget
+  release` commands. v0.56.0 hung after the upload, printing nothing.
+- **A ghostship cycle whose cost record gave up ends its reservation within 10 s of the record's
+  end** (#3028, #3050; #3049), against an `s3://` store that stopped answering; v0.56.0 waited 30 s
+  for its mark and 30 s for its leave. A write cut short leaves the reservation counted, and the log
+  names `budget release`.
+- **A budget store save that other writers keep beating retries for a set time, not 8 attempts**
+  (#3096, #3097): 30 s, and at least 8 attempts, logging once after 5 s that the store is busy.
+  v0.56.0 gave up after about 1 to 2 s, so 16 or more uploads finishing at once on one store could
+  fail to record their cost.
+- **`budget reconcile` opens each entry it dates before its snapshot at the snapshot** (#3065,
+  #3088): an adoption dated from its first sighting, a move dated by its copy or `--moved-at`, and
+  an `--attribute` entry, so `--min-age`, a deletion's date and the minimum storage duration count
+  from the snapshot. v0.56.0 could close such an entry as gone within `--min-age`. `budget entry
+  close` and `reattribute` refuse an `--at` before that snapshot, exit 2. Settlement keeps the
+  early-deletion charge of a deletion dated before its entry's record, which v0.56.0 dropped.
+
+### Fixed: the CLI
+- **A word after the deprecated `--profile` is refused on a command with no AWS `--profile`**
+  (#3023, #3032), exit 2, before anything runs, with the advice to use `AWS_PROFILE` or
+  `--cpu-profile`. v0.56.0 took the word as an argument, so `download s3://B/P --profile prod`
+  downloaded into `./prod` with the default credentials, and `create upload … --profile prod`
+  uploaded `./prod` as a second source.
+- **`profile collect` exits 1 when a profile it was asked for fails** (#3024, #3036), naming each
+  with its reason, and keeps no file for it, a CPU profile or trace cut short by a failed write
+  included. v0.56.0 logged the failure and exited 0, leaving an empty or truncated file.
+- **An explicit `=false` beside its mutually exclusive flag is taken** (#3026, #3040):
+  `verify --quick=false --deep`, `balance --execute=false --dry-run`,
+  `create upload --cleanup-on-failure=false --no-cleanup`, and `--overwrite`/`--skip-existing` on
+  `restore`, `download`, `browse` and `restore jobs`. v0.56.0 refused them, exit 2. Two flags that
+  each ask are still refused, now with `--quick and --deep can't be used together; give one`.
+- **The bare `cost` refuses `--json` and `--region`** (#3027, #3045), exit 2, naming a subcommand;
+  v0.56.0 printed its help, exit 0. Its help's budget example is now `cost budget status`.
+- **`magika.batch_size` takes only a whole number of 0 or more** (#3027, #3045, #3092): a
+  fraction, a quoted number, a boolean or a negative value stops every command, exit 2. v0.56.0
+  read `1.5` as 1, `"100"` as 100, `true` as 1 and `-1` as the default. `config --show` gives the
+  batch size used, 100 for 0, where v0.56.0 gave the value set.
+- **`config --show` and `config --validate` of a `--file` no other command reads say so** (#3027,
+  #3045): `only config refuses --file PATH`, where v0.56.0 said every command but `config --edit`
+  refused to run with it.
+- **The warning for a skipped `./.cargoship.yaml` names every setting to check** (#3020, #3042),
+  `storage.default_storage_class` and `storage.sse_encryption` among them, which v0.56.0 left out.
+- **A source holding only a restore's temporary files is refused with all four of their forms
+  named** (#3019, #3042), the temporary file's and the three probes'; v0.56.0 named only the first.
+- **A chain's errors and the lists of unreadable manifests keep each ID on its line** (#3071,
+  #3073): the `resolve chain: …` errors, and those lists in `balance`, `dataset prune`, `list` and
+  `versions`, `restore`, `browse`, `dataset diff` and `lifecycle`'s tagging, escape a newline, tab
+  or control character. v0.56.0 started a line for it.
+
+### Changed
+- **A manifest can record `not_before`** (#3005, #3035; #3053, #3076, #3089), the time `--as-of`
+  counts the version from when it is later than its own; the format stays 2.3. The fleet manifest
+  cache records `effective_at` (#3089).
+- **The accrual ledger gains format 3 entries** (#3011, #3061; #3083, #3093; #3065, #3088),
+  written by a balance, by `budget reconcile`'s adoptions dated by their objects or first sighting,
+  its moves and `--attribute` entries, and by a re-attribute of an entry a reconcile or balance
+  opened. v0.54.0 to v0.56.0 refuse a ledger that holds one, and then refuse uploads under a cost
+  budget, exit 1; v0.52.x and v0.53.0 also refuse this release's format 2 upload entries. Upgrade
+  every machine that shares a budget store first.
+- **The fleet writer policy may read the bucket's default encryption** (#3064, #3080): the policy
+  `ghostship init` (with `--mint` too) and `ghostship iam-policy` emit grants
+  `s3:GetEncryptionConfiguration` on the bucket, in a new `WriterBucketEncryptionRead` statement,
+  so a writer with no `kms_key_id` that lost its cache can show the bucket's default is the
+  dataset's key. A writer keeps its old policy until it is applied again.
+- **Go API:** `restore.Store.NewJob` takes a `fill` argument, and `List`, `Load` and
+  `CleanCompleted` return a `*restore.UnreadableJobsError` for a job file they can't read (#3039).
+
+### Added
+- **`delete --allow-undated-replacement`** (#3053, #3076) deletes as v0.56.0 did where `delete`
+  can't keep a replacing full version's `--as-of` time, naming each version it leaves undated.
+
+### Documentation
+- **Docs review 9** (#3000): the nested-upload and rooted refusals, budget reservations (a run
+  stopped in its first chunk), the fleet cost record's bound, and v0.56.0's `aws/s3` and fsync
+  guarantees on the pages a reader opens (#3016, #3034); `config --validate`'s report of a skipped
+  file, the probe names, the `aws/s3` sync refusal, the rooted delete refusal and reservations in
+  the glossary, the `budget status` sample, recovery and security pages (#2997, #3017, #3038); and
+  Check once rows for #2988 and #2936, and for four older fixes a widened release-prep grep found
+  (#3015, #3031).
+- **v0.56.0's real-AWS report row** in the verification report (#2998).
+
+### Testing
+- **`pkg/s3optimization`'s unit tests no longer send requests to S3** (#3074, #3075). Their client
+  goes to a local server that answers S3's 403 and dials nothing else; v0.56.0's sent GETs and PUTs
+  to a bucket named `test-bucket` that someone else owns. A new guard in `internal/testenv` fails a
+  test S3 client built with no endpoint of its own.
+- **Flaky tests fixed:** a record's end bound gives a slow runner's local store 2 s (#3055, #3057),
+  and the group-bound test tells the bounds apart by their bound, not the wall clock (#3101,
+  #3102); the ledger trim's concurrent writers can't run out of save attempts (#3091, #3095); the
+  signal-during-reload test signals from the read that counts a load (#3050, #3082); and the #1965
+  state-directory tests lock the directory only once the cycle's state is saved (#3098, #3103).
+
+### Dependencies
+- **`klauspost/compress` 1.21.0** (#3086, #3094), with `--compression-level` 18 and up kept at
+  the library's best level, as before; unpinned, 1.21.0 would send them to its new ultra level, 5
+  to 40 times slower and about 100 MB for each encoder. What each level writes is unchanged.
+- **Go modules** (#3084): grpc 1.86.0, `x/net` 0.65.0 with `x/crypto` 0.61.0, grpc-gateway
+  2.35.0, mapstructure 2.6.0, objx 0.9.0, `modernc.org/libc` 1.83.3 and otlp 1.12.0, with the
+  genproto pins they need. The AWS SDK and smithy-go bumps (#2968, #2969), which move S3's requests
+  onto smithy-go's new schema serialization, are held for a real-AWS check.
+
 ## [0.56.0] - 2026-12-29
 
 The fixes from audit 8 (#2875) and docs review 8 (#2876). A cost budget is a cap across every
