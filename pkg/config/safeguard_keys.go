@@ -48,14 +48,16 @@ var costControlUnreadKeys = []string{"max_monthly_budget", "alert_threshold", "b
 // told users to set in ~/.cargoship.yaml, as a global budget, and no release
 // read: docs/guides/config/files.md through v0.45.0 (enabled, max_budget,
 // alert_threshold, max_volume_gb, volume_alert_threshold) and docs/BUDGET.md
-// from v0.7.3 to v0.13.2 (those, and the period and grant keys). A file
-// written from them is warned about, as before, not refused (#3048).
+// from v0.7.3 to v0.13.2 (those, and the period and grant keys). They are
+// keys cost_control knows, so not refused as misspelled (#3048); the
+// budget-checked commands refuse them as budgets (#3063).
 var legacyCostControlKeys = []string{"enabled", "max_budget", "max_volume_gb", "volume_alert_threshold",
 	"period_type", "period_start", "period_end", "grant_name", "enable_rollover"}
 
 // safeguardSections are the sections whose keys are refused when they aren't
 // theirs (#3048). aws, storage and magika aren't among them: a key there that
-// nothing reads loses a preference, not a safeguard, and is warned about.
+// nothing reads loses a preference, not a safeguard, and is warned about, but
+// for another section's safeguard key that isn't in effect (#3072).
 var safeguardSections = []safeguardSection{
 	{
 		name:   costControlSection,
@@ -265,27 +267,26 @@ func knownElsewhere(known map[string][]string, sections []string, section, child
 // it (#3048 review round 5).
 var storageEncryptionKeys = []string{"kms_key_id", "sse_encryption"}
 
-// safeguardHome returns, for child under section, a safeguard section,
-// known only by knowers, the section child is for when it is a safeguard
-// there: a key the other safeguard section reads, or storage's encryption
-// keys under security. Set there it is in effect; merged into section it
-// isn't (#3048 review round 5). It returns "" for any other key, a budget or
-// a policy the other section knows but never reads among them: set there,
-// the writers refuse it (#1694, #2318), so it is warned of where it is
-// (review round 6).
-func safeguardHome(section, child string, knowers []string) string {
+// safeguardHome returns, for child, a key of a section that doesn't know it
+// and that only knowers know, the section child is for when it is a
+// safeguard key there: one a safeguard section reads, or storage's
+// encryption keys. Set there it is in effect; brought into or written in
+// another section it isn't (#3048 review round 5, #3072). It returns "" for
+// any other key, a budget or a policy the other section knows but never
+// reads among them: set there, the writers refuse it (#1694, #2318), so it
+// is warned of where it is (review round 6); and "" for a key more than one
+// other section knows, such as enabled, which is no section's safeguard.
+func safeguardHome(child string, knowers []string) string {
 	if len(knowers) != 1 {
 		return ""
 	}
 	home := knowers[0]
-	if section == "security" && home == "storage" && slices.Contains(storageEncryptionKeys, child) {
+	if home == "storage" && slices.Contains(storageEncryptionKeys, child) {
 		return home
 	}
-	if (section == "security" && home == costControlSection) || (section == costControlSection && home == "security") {
-		for _, g := range safeguardSections {
-			if g.name == home && slices.Contains(g.read, child) {
-				return home
-			}
+	for _, g := range safeguardSections {
+		if g.name == home && slices.Contains(g.read, child) {
+			return home
 		}
 	}
 	return ""

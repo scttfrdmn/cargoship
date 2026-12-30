@@ -64,8 +64,11 @@ A file that sets a budget is refused by the commands that check budgets
 (`upload`, `create upload`, `sync`, `resume`, `migrate` and `ghostship run`),
 with exit `2`. A budget there would never be enforced. The keys are
 `cost_control.project_budgets`, `global_budget`, `budget_periods`,
-`max_monthly_budget` and `alert_threshold`. The error names the keys the file
-sets. Set each budget with `cargoship budget set`, which still runs, then
+`max_monthly_budget` and `alert_threshold`, and the global budget this page
+showed through v0.45.0: `enabled`, `max_budget`, `max_volume_gb`,
+`volume_alert_threshold`, `period_type`, `period_start`, `period_end`,
+`grant_name` and `enable_rollover` (refused since v0.57.0). The error names the
+keys the file sets. Set each budget with `cargoship budget set`, which still runs, then
 remove the keys from the file. Or pass `--ignore-budget` to run without the
 budget check. Every other command only warns about the keys.
 

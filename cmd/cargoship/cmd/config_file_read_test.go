@@ -281,16 +281,17 @@ func TestConfigFile_RequireEncryptionRefuses(t *testing.T) {
 
 // TestConfigValidate_ListsUnreadKeys pins #989: `config --validate` lists the
 // keys the file sets that CargoShip doesn't read, and still exits 0, so an
-// existing config isn't broken.
+// existing config isn't broken. #3063: its cost_control key sets no budget;
+// max_budget, the old docs' global budget, is refused as one, exit 2.
 func TestConfigValidate_ListsUnreadKeys(t *testing.T) {
 	configHome(t, "aws:\n  region: eu-west-1\n  max_retries: 5\nupload:\n  chunk_size: 32MB\n"+
-		"cost_control:\n  max_budget: 100\n")
+		"cost_control:\n  auto_optimize: true\n")
 	prev := configValidate
 	t.Cleanup(func() { configValidate = prev })
 	var err error
 	out := captureStdout(t, func() { _, err = runWithConfig(t, "config", "--validate") })
 	require.NoError(t, err, "unread keys must not fail validation; output:\n%s", out)
-	for _, key := range []string{"aws.max_retries", "upload.chunk_size", "cost_control.max_budget", "budget set"} {
+	for _, key := range []string{"aws.max_retries", "upload.chunk_size", "cost_control.auto_optimize", "budget set"} {
 		assert.Contains(t, out, key)
 	}
 	assert.NotContains(t, out, "aws.region (not read")

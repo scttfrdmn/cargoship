@@ -90,9 +90,16 @@ that isn't valid (an `upload.max_concurrency` of `0`, a `logging.level` of
 before v0.55.0 `config --validate` failed on it, exit `1`, while the commands ran. The rest of `cost_control` isn't read: budgets live in the
 budget store (`cargoship budget set`). A file that sets a budget there
 (`cost_control.project_budgets`, `global_budget`, `budget_periods`,
-`max_monthly_budget` or `alert_threshold`) is refused by every budget-checked
-command with exit `2`, unless `--ignore-budget` is passed, since that budget
-would never be enforced. The old discount keys under
+`max_monthly_budget` or `alert_threshold`, or the global budget older releases'
+docs showed: `enabled`, `max_budget`, `max_volume_gb`, `volume_alert_threshold`,
+`period_type`, `period_start`, `period_end`, `grant_name` or `enable_rollover`)
+is refused by every budget-checked command with exit `2`, unless
+`--ignore-budget` is passed, since that budget would never be enforced. Before
+v0.57.0 the older docs' keys were only named on stderr
+([#3063](https://github.com/scttfrdmn/cargoship/issues/3063)). An `enabled` that
+`cost_control` gets only through `<<` or an alias, from a block `magika` or
+`metrics` takes it from too, is that block's: it is named on stderr as ignored
+there, and not refused. The old discount keys under
 `cost_control.pricing` (`global_discount`, `service_discounts`, `custom_pricing`,
 `reserved_instance_discounts`, `savings_plans_discounts`, `enterprise_discount`)
 were never read either, and each run names them with what replaces them.
@@ -109,8 +116,10 @@ above, the other keys of `cargoship-cost`'s `cost_control` (`auto_optimize`,
 `require_approval_over`, `reporting`, `active_budget_period_index`) and the
 budget keys older releases' docs showed (`enabled`, `max_budget`,
 `max_volume_gb`, `volume_alert_threshold`, `period_type`, `period_start`,
-`period_end`, `grant_name`, `enable_rollover`) are named on stderr, not refused
-for that. A key nothing reads in another section is named on stderr.
+`period_end`, `grant_name`, `enable_rollover`) aren't refused for that, though
+the budget-checked commands refuse the budgets among them, as above. A key
+nothing reads in another section is named on stderr, but for a safeguard key
+that isn't in effect there (below).
 
 YAML anchors, aliases (`*name`) and `<<` merge keys work for every key above, as
 in any YAML reader: `security: *common` reads the keys `common` sets. Before
@@ -142,25 +151,37 @@ section it is for, or refused, by where it is written:
   section holds the anchor: `security: &s {require_encryption: true, region: us-east-1}`
   with `aws: *s`. Under `cost_control` or `security` it is refused otherwise,
   as a misspelling, or as another section's key to move there
-  (`security: {<<: *c, region: eu-west-1}`). To quiet the warning, give each
-  section a mapping of its own keys.
+  (`security: {<<: *c, region: eu-west-1}`). Under any other section, a
+  safeguard key (below) is refused otherwise when the section it is for doesn't
+  set it (`aws: {kms_key_id: alias/lab}` with no `storage.kms_key_id`), and
+  named on stderr when it does. To quiet the warning, give each section a
+  mapping of its own keys.
 - **Brought in only through `<<`, a `<<` list or an alias**, under
   `cost_control` or `security`, it is refused when no section knows it: a
-  misspelling, in any anchor. It is refused too when it is a key the other of
-  the two reads (`budget_store_location`, `require_live_pricing`,
-  `upload_history_location` or `pricing` under `security`;
-  `require_encryption` under `cost_control`), or `storage.kms_key_id` or
-  `storage.sse_encryption` under `security`, and the section it is for doesn't
-  set it, by any means, to a value it takes (a null, an empty string or an empty
-  mapping counts as unset), since the safeguard isn't in effect where it seems
-  to be: the error names that section, to set it under. Any other such key is
-  warned of: a defaults block merged into `security` that also sets `region`; a
-  budget (`max_budget`) merged into `security`, or a policy (`allowed_regions`)
-  into `cost_control`, which the other section knows but doesn't read; or
+  misspelling, in any anchor. Under any section, it is refused too when it is a
+  safeguard key and the section it is for doesn't set it, by any means, to a
+  value it takes (a null, an empty string or an empty mapping counts as unset),
+  since the safeguard isn't in effect where it seems to be: the error names that
+  section, to set it under. So `defaults: &d {region: us-east-1,
+  require_encryption: true}` with `aws: {<<: *d}` and no `security` section is
+  refused. Any other such key is warned of: a defaults block merged into
+  `security` that also sets `region`; a budget (`max_budget`) merged into
+  `security`, or a policy (`allowed_regions`) into `cost_control`, which the
+  other section knows but doesn't read; an `enabled` merged into `aws`, a key
+  more than one section knows; or
   `common: &c {region: us-east-1, max_retries: 3, require_encryption: true}`
   merged into both `aws` and `security`, whatever `aws` writes over it. To quiet
   the warning, merge into each section only its own keys, from an anchor of its
   own.
+
+A safeguard key is one `security` or `cost_control` reads (`require_encryption`;
+`budget_store_location`, `require_live_pricing`, `upload_history_location` and
+`pricing`), or `storage.kms_key_id` or `storage.sse_encryption`. Before v0.57.0
+one brought into or written in another section was only named on stderr
+([#3072](https://github.com/scttfrdmn/cargoship/issues/3072)), so
+`storage: {require_encryption: true}` left the writers running without a KMS
+key. A key outside the nine sections, in an anchor such as `defaults:`, isn't in
+a section, and is named on stderr.
 
 A section knows a key it reads, or documents in its table below (for
 `cost_control`, the keys above).
