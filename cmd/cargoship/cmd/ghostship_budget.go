@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
 
@@ -43,6 +44,10 @@ type agentBudget struct {
 	// (readStore), for the errors of the load again to name; "" when the
 	// bound of a cost record ended it (endedBy).
 	gaveUp string
+	// stranded is, by store (agentStore), the read or load of it that was
+	// given up on and hasn't returned (strand): while it is out, no other
+	// is started (strandedErr, #3090 review, round 3).
+	stranded map[string]strandedCall
 
 	// now reads the agent's clocks (systemClock), which a test replaces;
 	// started is when the agent's latest cycle began (beginCycle); and, of
@@ -260,13 +265,23 @@ func reloadGate(ctx context.Context, mgr *cost.Manager) error {
 // write to, is loaded again before a cycle uses one again (manager). Only
 // the read is bounded: the gate's live prices keep their own bound, and its
 // read and write of its reservation theirs (cost.Manager.ReserveUploads).
-// A nil b is mgr.Reload.
+// One given up on that doesn't return within giveUpGrace is stranded: until
+// it returns, each cycle is refused at once, with no read of its own
+// (strandedErr), so a hung mount holds one call of the store, not one more
+// each cycle. A nil b is mgr.Reload.
 func (b *agentBudget) readStore(ctx context.Context, mgr *cost.Manager) error {
 	if b == nil {
 		return mgr.Reload()
 	}
+	if err := b.strandedErr(); err != nil {
+		return err
+	}
 	read := make(chan error, 1)
-	go func() { read <- mgr.Reload() }()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		read <- mgr.Reload()
+	}()
 	bound := make(chan struct{})
 	var once sync.Once
 	stop := recordBoundAfter(cycleGateBound, func() { once.Do(func() { close(bound) }) })
@@ -275,11 +290,13 @@ func (b *agentBudget) readStore(ctx context.Context, mgr *cost.Manager) error {
 	case err := <-read:
 		return err
 	case <-ctx.Done():
-		b.giveUp(read)
+		b.cancel()
+		b.giveUp(returned, "read", "as the agent was stopping")
 		b.gaveUp = "a budget gate's read of it that the agent's stop signal cut short"
 		return fmt.Errorf("its read was cut short, as the agent is stopping (%v): %w", context.Cause(ctx), ctx.Err())
 	case <-bound:
-		b.giveUp(read)
+		b.cancel()
+		b.giveUp(returned, "read", fmt.Sprintf("after %v", cycleGateBound))
 		b.gaveUp = fmt.Sprintf("a budget gate's read of it that didn't finish within %v", cycleGateBound)
 		return fmt.Errorf("the budget store didn't answer within %v, the bound of a cycle's budget gate; the agent's "+
 			"next cycle loads it again", cycleGateBound)
@@ -292,16 +309,79 @@ func (b *agentBudget) readStore(ctx context.Context, mgr *cost.Manager) error {
 // within it, and a local store's, which takes none, may not end at all.
 const giveUpGrace = time.Second
 
-// giveUp ends b's store's context, which read, a read of it that a bound
-// or the signal ended, is under, and waits up to giveUpGrace for it. What
-// the read returns is dropped: the gate has given up on it.
-func (b *agentBudget) giveUp(read <-chan error) {
-	b.cancel()
+// giveUp waits up to giveUpGrace for a read or load of b's store, what,
+// that a bound or the signal ended, how, to return, as returned is closed.
+// What it returns is dropped, then too: it was given up on. One that
+// doesn't return is stranded (strand).
+func (b *agentBudget) giveUp(returned <-chan struct{}, what, how string) {
 	select {
-	case err := <-read:
-		_ = err
+	case <-returned:
 	case <-time.After(giveUpGrace):
+		b.strand(returned, what, how)
 	}
+}
+
+// strandedCall is a read or a load of the agent's budget store that was
+// given up on, and that hadn't returned within giveUpGrace (giveUp). On a
+// hung NFS mount it may not return for as long as the mount hangs, holding
+// a goroutine, and the OS thread it blocks in the kernel, until it does.
+type strandedCall struct {
+	returned <-chan struct{} // closed as it returns
+	what     string          // "read" or "load"
+	how      string          // how it was given up on: "after 2m0s", or as the agent was stopping
+	at       time.Time       // when, on the wall clock
+	store    string          // the store's location, made safe to show (termsafe)
+}
+
+// agentStore is the agent's budget store's location, by which a call of it
+// that is stranded is known, and the location made safe to show in an
+// error; the store's spec where it can't be resolved.
+func agentStore() (key, shown string) {
+	gate, err := gateBudgetStore()
+	if err != nil {
+		return "", "the budget store"
+	}
+	where, err := cost.StoreLocation(gate.spec)
+	if err != nil {
+		where = gate.spec
+	}
+	return where, termsafe.Line(where)
+}
+
+// strand notes a read or load of b's store, what, given up on, how, that
+// hasn't returned, as returned is closed: until it does, b starts no other
+// call of the store (strandedErr). #3090 review, round 3: each cycle
+// started one more on a hung mount, each holding an OS thread, until the
+// agent reached Go's limit of 10,000 and crashed, in days.
+func (b *agentBudget) strand(returned <-chan struct{}, what, how string) {
+	key, shown := agentStore()
+	if b.stranded == nil {
+		b.stranded = map[string]strandedCall{}
+	}
+	b.stranded[key] = strandedCall{returned: returned, what: what, how: how, at: b.now().wall, store: shown}
+}
+
+// strandedErr is the error of a read or load of b's store that b would
+// start while one given up on hasn't returned (strand), nil when none is
+// out. One that has returned is forgotten, and what it returned dropped, so
+// the next call of the store is made as before. So no more than one call
+// of a store is stranded at a time.
+func (b *agentBudget) strandedErr() error {
+	for key, c := range b.stranded {
+		select {
+		case <-c.returned:
+			delete(b.stranded, key)
+		default:
+		}
+	}
+	key, _ := agentStore()
+	c, ok := b.stranded[key]
+	if !ok {
+		return nil
+	}
+	return fmt.Errorf("the budget store's previous %s, given up on %s at %s, hasn't returned, so the store \"%s\" may "+
+		"be hung: the agent starts no other read or load of it until that one returns", c.what, c.how,
+		c.at.UTC().Format(time.RFC3339), c.store)
 }
 
 // endedBy is what ended the context b's manager was loaded under, as the
@@ -334,7 +414,9 @@ var recordBoundAfter = func(d time.Duration, end func()) (stop func() bool) {
 // load, as costRecordBound does: the store that didn't answer a record's
 // call may not answer the load either, and the cycle has stored nothing yet.
 // A load either ends is given up on, a local store's too, whose load takes
-// no context (#3090 review, 1). A load either ended, or that failed, is the
+// no context (#3090 review, 1); while a read or load given up on hasn't
+// returned, none is started (strandedErr). A load either ended, or that
+// failed, is the
 // error, as is one that returned no manager (errNoManagerAgain), and none of
 // them is kept, so a later cycle loads again. #2986 review, round 3: one
 // that returned none was kept under a live context, so a quick failure of
@@ -354,6 +436,9 @@ func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget 
 	if b.waits() {
 		return nil, b.waiting()
 	}
+	if err := b.strandedErr(); err != nil {
+		return nil, err
+	}
 	lctx, cancel := context.WithCancel(context.WithoutCancel(b.parent))
 	unlink := context.AfterFunc(ctx, cancel)
 	bound := time.AfterFunc(costRecordBound, cancel)
@@ -367,7 +452,9 @@ func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget 
 		said string
 	}
 	got := make(chan loaded, 1)
+	returned := make(chan struct{})
 	go func() {
+		defer close(returned)
 		var said strings.Builder
 		mgr, err := b.load(lctx, &said, ignoreBudget)
 		got <- loaded{mgr: mgr, err: err, said: said.String()}
@@ -376,10 +463,11 @@ func (b *agentBudget) manager(ctx context.Context, warn io.Writer, ignoreBudget 
 	select {
 	case l = <-got:
 	case <-lctx.Done():
-		select { // giveUp's wait
-		case l = <-got:
-		case <-time.After(giveUpGrace):
+		how := fmt.Sprintf("after %v", costRecordBound)
+		if ctx.Err() != nil {
+			how = "as the agent was stopping"
 		}
+		b.giveUp(returned, "load", how) // what it returns is dropped
 	}
 	bound.Stop()
 	unlink()

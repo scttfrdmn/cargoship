@@ -1910,8 +1910,14 @@ budget store the agent loads
   stops with nothing stored: a `--once` run exits `143` or `130`. That holds
   for a local or NFS store too, whose reads take no deadline: the agent
   gives up on the gate's read, and on its load of the store again at the
-  next cycle, when either doesn't return, and neither writes anything. Only
-  the read is bounded. The gate's live prices keep their own 30-second bound,
+  next cycle, when either doesn't return, and neither writes anything. One
+  it gave up on that is still blocked holds a thread until the mount
+  answers, so the agent starts no other read or load of that store until it
+  returns: each cycle is refused at once (`the budget store's previous
+  read, given up on after 2m0s at …, hasn't returned, so the store "…" may
+  be hung: …`). A hung mount therefore holds at most one stranded read per
+  store, not one more each cycle; once it returns, the next cycle reads the
+  store as before. Only the read is bounded. The gate's live prices keep their own 30-second bound,
   then the dated built-in table, so a slow Price List doesn't refuse a
   cycle. Its read and write of its reservation wait up to 30 seconds each
   on an `s3://` store, which the signal doesn't cut short, and on a local or

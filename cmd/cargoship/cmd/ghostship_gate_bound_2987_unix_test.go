@@ -5,9 +5,11 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
 
@@ -203,8 +206,11 @@ func TestAgentBudget_TheLoadAgainNamesTheGateThatGaveUp(t *testing.T) {
 
 	errLoad := errors.New("cargoship-test: the load again")
 	b.load = func(context.Context, io.Writer, bool) (*cost.Manager, error) { return nil, errLoad }
-	_, err := b.manager(context.Background(), io.Discard, false)
-	require.ErrorIs(t, err, errLoad)
+	var err error
+	require.Eventually(t, func() bool { // once the read given up on returns (strandedErr)
+		_, err = b.manager(context.Background(), io.Discard, false)
+		return errors.Is(err, errLoad)
+	}, 5*time.Second, 5*time.Millisecond, "the load again: %v", err)
 	assert.Contains(t, err.Error(), "loading the budget store again, after a budget gate's read of it that didn't "+
 		"finish within 100ms: ")
 
@@ -216,4 +222,65 @@ func TestAgentBudget_TheLoadAgainNamesTheGateThatGaveUp(t *testing.T) {
 	_, err = b.manager(context.Background(), io.Discard, false)
 	require.ErrorIs(t, err, errLoad)
 	assert.Contains(t, err.Error(), "after a cost record that didn't finish within", "a record's bound again")
+}
+
+// TestAgentBudget_AStrandedReadIsTheStoresOnlyCall pins the #3090 review,
+// round 3. A gate's read of a local store given up on, which a hung NFS
+// mount doesn't return, left its goroutine, and the OS thread it blocks, and
+// each later cycle's load of the store again was given up on and left one
+// more, until the agent reached Go's limit of 10,000 threads and crashed.
+// While the read is out, no other call of the store is started: cycles 2
+// and 3 are refused at once, saying why, and naming the store, made safe to
+// show. Once the read returns, given nothing, the next cycle loads the
+// store, and its gate reads it.
+func TestAgentBudget_AStrandedReadIsTheStoresOnlyCall(t *testing.T) {
+	for _, name := range []string{"budgets.json", "budgets\x1b[2J.json"} {
+		t.Run(termsafe.Line(name), func(t *testing.T) {
+			shortGateBound(t, 100*time.Millisecond)
+			shortBound(t, 100*time.Millisecond) // a load again's, were one started
+			path := filepath.Join(t.TempDir(), name)
+			t.Setenv("CARGOSHIP_BUDGET_STORE", path)
+			body := []byte(fmt.Sprintf(`{"version": %d, "project_budgets": {}}`, cost.StoreVersion))
+			require.NoError(t, os.WriteFile(path, body, 0o600))
+			b, mgr := localGatedBudget(t, path)
+			var loads, loading atomic.Int64
+			load := b.load
+			b.load = func(ctx context.Context, warn io.Writer, ignore bool) (*cost.Manager, error) {
+				loads.Add(1)
+				loading.Add(1)
+				defer loading.Add(-1)
+				return load(ctx, warn, ignore)
+			}
+			_, release := stallLocalStore(t, path, body)
+
+			err := b.readStore(context.Background(), mgr) // cycle 1's gate
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "didn't answer within 100ms")
+			for cycle := 2; cycle <= 3; cycle++ {
+				start := time.Now()
+				_, err := b.manager(context.Background(), io.Discard, false)
+				took := time.Since(start)
+				require.Error(t, err, "cycle %d", cycle)
+				assert.Contains(t, err.Error(), "the budget store's previous read, given up on after 100ms at ",
+					"cycle %d", cycle)
+				assert.Contains(t, err.Error(), "hasn't returned, so the store \""+termsafe.Line(path)+"\" may be hung",
+					"cycle %d", cycle)
+				assert.NotContains(t, err.Error(), "\x1b", "no escape reaches the terminal")
+				assert.Less(t, took, 500*time.Millisecond, "cycle %d is refused at once", cycle)
+			}
+			assert.Zero(t, loads.Load(), "no load of the store started while the read was out")
+			assert.Zero(t, loading.Load(), "none is out")
+
+			release()
+			var got *cost.Manager
+			require.Eventually(t, func() bool { // once the read given up on returns
+				got, err = b.manager(context.Background(), io.Discard, false)
+				return err == nil
+			}, 5*time.Second, 5*time.Millisecond, "the next cycle loads the store: %v", err)
+			require.NotNil(t, got)
+			assert.NotSame(t, mgr, got, "a manager of its own: the read's late result isn't used")
+			require.NoError(t, b.readStore(context.Background(), got), "and its gate reads it")
+			assert.EqualValues(t, 1, loads.Load())
+		})
+	}
 }
