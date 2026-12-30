@@ -93,9 +93,11 @@ func TestCheckConfigFile_MergeChainDoesNotHang(t *testing.T) {
 	// before viper's read of the file refuses the aliasing. So there the
 	// chain's one key is one the section takes (pricingUnreadKeys).
 	pricingChain := strings.Replace(chain, "{z: 1}", "{currency: 1}", 1)
+	// #3048: and one cost_control doesn't read, before the aliasing too.
+	costChain := strings.Replace(chain, "{z: 1}", "{auto_optimize: 1}", 1)
 	for _, tc := range []struct{ name, chain, use string }{
 		{"merged at the top level", chain, "<<: *m1\n"},
-		{"merged into cost_control", chain, "cost_control:\n  <<: *m1\n"},
+		{"merged into cost_control", costChain, "cost_control:\n  <<: *m1\n"},
 		{"merged into cost_control.pricing", pricingChain, "cost_control:\n  pricing:\n    <<: *m1\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

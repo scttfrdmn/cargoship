@@ -31,9 +31,9 @@ metrics:
 logging:
   level: warn
 cost_control:
-  budgets:
-    - project: genome
-      cost_usd: 1000
+  project_budgets:
+    genome:
+      max_budget: 1000
 `
 
 // stubSetupAWS keeps setup's credential and bucket checks off the network.

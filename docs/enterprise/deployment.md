@@ -71,8 +71,11 @@ Without a region from `--region`, the environment or your profile, CargoShip use
 config file's `aws.region`, then the bucket's own region.
 
 The config file is read for only a few keys: `aws.region`, `aws.profile`,
-`storage.default_storage_class`, `storage.kms_key_id`, `security.require_encryption`
-and `magika.*`. [`cargoship setup`](/guides/config/setup) writes them, or start from
+`storage.default_storage_class`, `storage.kms_key_id`, `storage.sse_encryption`,
+`security.require_encryption`, `cost_control.budget_store_location`,
+`cost_control.require_live_pricing`, `cost_control.upload_history_location`,
+`cost_control.pricing` and `magika.*`. See
+[Which keys are read](/reference/configuration#which-keys-are-read). [`cargoship setup`](/guides/config/setup) writes them, or start from
 `cargoship config --generate > new.yaml` (don't redirect it over an existing file).
 See [Config files & precedence](/guides/config/files).
 
