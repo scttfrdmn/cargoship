@@ -92,14 +92,26 @@ func newRestoreJobsListCmd() *cobra.Command {
 				return nil
 			}
 			for _, f := range unreadable.Files {
-				termsafe.Printf("%-18s  %-16s  %-10s  %s\n", f.ID, "unreadable", "-", f.Path)
+				termsafe.Printf("%-18s  %-16s  %-10s  %s\n", termsafe.LineFor(w, f.ID), "unreadable", "-",
+					termsafe.LineFor(w, f.Path))
 			}
-			return unreadable
+			return unreadable.On(termsafe.Stderr())
 		},
 	}
 }
 
 // newRestoreJobsCheckCmd polls S3 and updates status for pending jobs.
+// onStderr is err as stderr shows it: a restore.UnreadableJobsError, which
+// names job files, with each name on one line (UnreadableJobsError.On,
+// #3008), and any other error as it is.
+func onStderr(err error) error {
+	var unreadable *restore.UnreadableJobsError
+	if errors.As(err, &unreadable) {
+		return unreadable.On(termsafe.Stderr())
+	}
+	return err
+}
+
 func newRestoreJobsCheckCmd() *cobra.Command {
 	var jobID string
 	var existing existingFileFlags // #2128 review, Low 2
@@ -172,7 +184,7 @@ or its download would be refused.`,
 			if jobID != "" {
 				j, err := store.Load(jobID)
 				if err != nil {
-					return err
+					return onStderr(err)
 				}
 				if len(given) > 0 {
 					if err := recordCheckFlags(termsafe.Stdout(), store, j, existing, given); err != nil {
@@ -260,11 +272,15 @@ or its download would be refused.`,
 			if unreadable == nil {
 				return restoreJobsCheckOutcome(len(pending), failed, stillPending)
 			}
+			// #3008: each name on its row.
+			w := termsafe.Stdout()
 			for _, f := range unreadable.Files {
-				termsafe.Printf("  [%s] ⚠️  can't be read, so it isn't checked: %s\n", f.ID, f.Path)
+				termsafe.Printf("  [%s] ⚠️  can't be read, so it isn't checked: %s\n", termsafe.LineFor(w, f.ID),
+					termsafe.LineFor(w, f.Path))
 			}
 			n := len(unreadable.Files)
-			return fmt.Errorf("%w: %w", restoreJobsCheckOutcome(len(pending)+n, failed+n, stillPending), unreadable)
+			return fmt.Errorf("%w: %w", restoreJobsCheckOutcome(len(pending)+n, failed+n, stillPending),
+				unreadable.On(termsafe.Stderr()))
 		},
 	}
 
@@ -1060,7 +1076,7 @@ again once the destination can be written, or to another destination with
 				return err
 			}
 			if job, err = store.Load(jobID); err != nil {
-				return err
+				return onStderr(err)
 			}
 
 			switch job.Status {
@@ -1334,7 +1350,7 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 			}
 			if unreadable != nil {
 				termsafe.Printf("Left %d job file(s) that can't be read, as each may be a pending job's.\n", len(unreadable.Files))
-				return unreadable
+				return unreadable.On(termsafe.Stderr())
 			}
 			return nil
 		},

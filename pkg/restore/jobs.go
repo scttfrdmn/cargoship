@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/scttfrdmn/cargoship/internal/fsync"
+	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
 
 // JobStatus represents the lifecycle state of a restore job.
@@ -185,9 +187,37 @@ type UnreadableJobsError struct {
 
 // Error names each file and why it can't be read, and says what to do.
 func (e *UnreadableJobsError) Error() string {
+	return e.text(func(s string) string { return s })
+}
+
+// On returns e as it is shown on w, where the CLI prints it: each file's ID
+// and path, and the error it got reading it, which an OS error names the
+// path in, as termsafe.LineFor(w, ...) returns them (#3008). Where w is
+// terminal-safe, as stderr always is, a newline or a tab in a name is
+// written as an escape, and starts no line of its own. errors.As finds e in
+// it.
+func (e *UnreadableJobsError) On(w io.Writer) error {
+	return &shownJobsError{e: e, w: w}
+}
+
+// shownJobsError is UnreadableJobsError.On's error.
+type shownJobsError struct {
+	e *UnreadableJobsError
+	w io.Writer
+}
+
+func (s *shownJobsError) Error() string {
+	return s.e.text(func(v string) string { return termsafe.LineFor(s.w, v) })
+}
+
+func (s *shownJobsError) Unwrap() error { return s.e }
+
+// text is Error's text, with each name, and each error, which may hold one,
+// as name returns it.
+func (e *UnreadableJobsError) text(name func(string) string) string {
 	descs := make([]string, len(e.Files))
 	for i, f := range e.Files {
-		descs[i] = f.describe()
+		descs[i] = f.describe(name)
 	}
 	if len(descs) == 1 {
 		return descs[0]
@@ -195,20 +225,22 @@ func (e *UnreadableJobsError) Error() string {
 	return fmt.Sprintf("%d restore jobs can't be read. %s", len(descs), strings.Join(descs, ". "))
 }
 
-// describe says why f can't be read and what to do. Only a torn file is
-// blamed on a torn write, with advice to remove it once its restore is
-// saved again (#3006 review, item 2). Every file was, so one the user may
-// not read, as `sudo cargoship restore` saves it, was to be removed, a
-// valid pending job with it, and its retrieval paid for again.
-func (f UnreadableJob) describe() string {
+// describe says why f can't be read and what to do, with its ID, its path
+// and its error as name returns them. Only a torn file is blamed on a torn
+// write, with advice to remove it once its restore is saved again (#3006
+// review, item 2). Every file was, so one the user may not read, as `sudo
+// cargoship restore` saves it, was to be removed, a valid pending job with
+// it, and its retrieval paid for again.
+func (f UnreadableJob) describe(name func(string) string) string {
+	why := name(fmt.Sprint(f.Err))
 	if !f.Torn {
-		return fmt.Sprintf("restore job %s can't be read from %s: %v. Don't remove it: it may be a pending job's, "+
+		return fmt.Sprintf("restore job %s can't be read from %s: %s. Don't remove it: it may be a pending job's, "+
 			"whose Glacier retrieval was requested, and billed. Check the file's owner and permissions: a restore run "+
 			"as another user, as with sudo, saves its job readable by that user alone (mode 0600), so read the job "+
-			"as that user, or make the file yours", f.ID, f.Path, f.Err)
+			"as that user, or make the file yours", name(f.ID), name(f.Path), why)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "restore job %s can't be read from %s, which isn't a whole job (%v)", f.ID, f.Path, f.Err)
+	fmt.Fprintf(&b, "restore job %s can't be read from %s, which isn't a whole job (%s)", name(f.ID), name(f.Path), why)
 	if !f.ModTime.IsZero() {
 		fmt.Fprintf(&b, ": %d bytes, last written %s", f.Size, f.ModTime.UTC().Format("2006-01-02 15:04:05 UTC"))
 	}
@@ -216,7 +248,7 @@ func (f UnreadableJob) describe() string {
 		"saved one could tear it (#3006). To tell which restore it tracked: that restore printed \"Restore job "+
 		"saved: %s\", and the file's start may still show its s3_url and output_dir. The Glacier retrieval such a "+
 		"job tracks may have been requested, and billed: run that restore again, which saves a new job and "+
-		"requests the retrieval only of the objects S3 has neither restored nor under way, then remove the file", f.ID)
+		"requests the retrieval only of the objects S3 has neither restored nor under way, then remove the file", name(f.ID))
 	return b.String()
 }
 
