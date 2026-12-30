@@ -334,6 +334,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}
 		prev = previousManifestResolution{source: deltaSourceNone, note: prev.note, dropped: dropped}
 		expiry = expiredCheck{} // a new dataset: it leaves nothing of the old one out
+	} else if dropWarning, err = refuseNewDatasetDowngrade(ctx, p, prev); err != nil {
+		// #3001: and a cycle that starts a new dataset, with no version to
+		// judge, doesn't weaken what its prefix shows is stored there.
+		return nil, err
 	}
 	previousManifest := prev.manifest
 	datasetFetch := store.fetcherFor(previousManifest) // for NextVersion below
