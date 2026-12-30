@@ -18,8 +18,8 @@ import (
 // v0.54.0 to v0.56.0 read the continuation, and closed it on a deletion
 // dated before the listing, which errs low. The continuation records that
 // the entry it continues was opened by a listing (AccrualHand's
-// continues_listed), which makes its document format 3; and that, not the
-// entry it continues, is what a deletion's openedSince reads.
+// continues_listed), which makes its document format 3; and that is what a
+// deletion's openedSince reads once settlement has dropped the entry.
 
 // continuesListed reports whether e's change by hand records, as its
 // document holds it, that the entry it continues was opened by a listing.
@@ -175,6 +175,82 @@ func TestAccrualLedger_OnlyAContinuationContinuesAListedEntry(t *testing.T) {
 			if assert.Error(t, err) {
 				assert.Contains(t, err.Error(), c.refused)
 			}
+		})
+	}
+}
+
+// #3088's review, round 8: a continuation a release before v0.57.0 wrote
+// records nothing of the entry it continues. Read by its marker alone, a
+// deletion dated before the listing that opened that entry closed it while
+// the entry was still in the ledger, and a re-attribute of it wrote the next
+// continuation unmarked, at format 2, for good. Where the entry it continues
+// is in the ledger, it is listed as that entry is (listedIn).
+
+// unmarkedIn is l with entry id's record of what it continues dropped, as a
+// release before v0.57.0 wrote it.
+func unmarkedIn(t *testing.T, l AccrualLedger, id string) AccrualLedger {
+	t.Helper()
+	l.Entries = append([]AccrualEntry(nil), l.Entries...)
+	for i := range l.Entries {
+		if l.Entries[i].ID == id {
+			require.True(t, continuesListed(t, l.Entries[i]), "or the case tests nothing")
+			l.Entries[i].Hand.ContinuesListed = false
+		}
+	}
+	require.NoError(t, l.Validate())
+	return l
+}
+
+// TestPlanDeletion_AnUnmarkedContinuationOfAListedEntryIsMeasured: the
+// reviewer's scenario. v0.56.0 re-attributes an entry a reconcile opened, p
+// to q, with no marker; p is still in the ledger, unsettled, when a deletion
+// dated the day before p's snapshot arrives. q is left, as p is, and keeps
+// its storage.
+func TestPlanDeletion_AnUnmarkedContinuationOfAListedEntryIsMeasured(t *testing.T) {
+	for name, open := range listedSources(t) {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			if entryByID(t, s.l, s.id).Origin == AccrualRebalanced {
+				t.Skip("a balance's chunks need a deletion that names them; TestReattribute_AnUnmarkedContinuationsContinuationIsMarked covers its marker")
+			}
+			once, q := reattributeAt(t, s.l, s.id, "q", s.from.Add(24*time.Hour))
+			old := unmarkedIn(t, once, q.ID)
+			from := q.accrueFrom()
+			month := q.Cost(from, from.AddDate(0, 1, 0)).Storage
+			require.Positive(t, month.ListCost, "or the case tests nothing")
+			deleted, rep, err := planDeletion(old, deletionOfAll(q), s.from.AddDate(0, 0, -1))
+			require.NoError(t, err)
+			if assert.Equal(t, []DeletionCode{DeletionMeasured}, leftCodes(rep), "a listing after the deletion measured it") {
+				assert.Contains(t, rep.Skipped[0].Reason, "it continues an entry")
+			}
+			x := entryByID(t, deleted, q.ID)
+			assert.Empty(t, x.Closes, "the data the listing saw stored is left")
+			got := x.Cost(from, from.AddDate(0, 1, 0)).Storage
+			assertAmount(t, month.ListCost, month.NetCost, got, "its storage")
+		})
+	}
+}
+
+// TestReattribute_AnUnmarkedContinuationsContinuationIsMarked: q, written
+// with no marker, re-attributed to r: r records that a listing opened what
+// it continues, from p in the ledger, and is format 3, so a marker lost in
+// an older write is restored. Once settlement has dropped p and q, a
+// deletion dated the day before p's snapshot leaves r.
+func TestReattribute_AnUnmarkedContinuationsContinuationIsMarked(t *testing.T) {
+	for name, open := range listedSources(t) {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			once, q := reattributeAt(t, s.l, s.id, "q", s.from.Add(24*time.Hour))
+			twice, r := reattributeAt(t, unmarkedIn(t, once, q.ID), q.ID, "r", s.from.Add(48*time.Hour))
+			assert.True(t, continuesListed(t, r), "it records that a listing opened what it continues")
+			assert.Equal(t, 3, docFormat(accrualDoc{Entries: []AccrualEntry{r}}), "alone in its document")
+			if entryByID(t, s.l, s.id).Origin == AccrualRebalanced {
+				return // a balance's chunks need a deletion that names them
+			}
+			deleted, rep, err := planDeletion(without(twice, s.id, q.ID), deletionOfAll(r), s.from.AddDate(0, 0, -1))
+			require.NoError(t, err)
+			assert.Equal(t, []DeletionCode{DeletionMeasured}, leftCodes(rep), "p and q settled away")
+			assert.Empty(t, entryByID(t, deleted, r.ID).Closes)
 		})
 	}
 }

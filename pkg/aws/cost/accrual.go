@@ -859,12 +859,47 @@ func (e *AccrualEntry) openedByAListing() bool {
 	return e.Origin == AccrualReconciled || e.Origin == AccrualByHand && e.Hand.Op == HandAttribute
 }
 
-// listed reports whether a listing opened e: a reconcile (openedByAListing)
-// or a balance (AccrualRebalanced), or, for a re-attribute's continuation,
-// the entry it continues (AccrualHand.ContinuesListed, #3088 review, round
-// 7).
-func (e *AccrualEntry) listed() bool {
-	return e.openedByAListing() || e.Origin == AccrualRebalanced || e.Origin == AccrualByHand && e.Hand.ContinuesListed
+// listedIn reports whether a listing opened e: a reconcile
+// (openedByAListing) or a balance (AccrualRebalanced), or, for a
+// re-attribute's continuation, the entry it continues. A continuation says
+// so itself (AccrualHand.ContinuesListed, #3088 review, round 7); one that
+// doesn't, as a release before v0.57.0 wrote it, is listed as the entry it
+// continues is, found in byID, the ledger's entries by id, and so on through
+// a chain of re-attributes (round 8). Where that entry isn't in byID, as
+// once settlement dropped it, the continuation's own record alone says. A
+// nil byID reads each record alone.
+func (e *AccrualEntry) listedIn(byID map[string]*AccrualEntry) bool {
+	seen := map[string]bool{}
+	for {
+		switch {
+		case e.openedByAListing() || e.Origin == AccrualRebalanced:
+			return true
+		case e.Origin != AccrualByHand || e.Hand.Op != HandReattribute:
+			return false
+		case e.Hand.ContinuesListed:
+			return true
+		case seen[e.ID]:
+			return false // a cycle, which no save writes
+		}
+		seen[e.ID] = true
+		x, ok := byID[e.Hand.Entry]
+		if !ok {
+			return false
+		}
+		e = x
+	}
+}
+
+// ledgerEntriesByID is l's entries by id, the first of each (live), for
+// listedIn.
+func ledgerEntriesByID(l *AccrualLedger) map[string]*AccrualEntry {
+	byID := make(map[string]*AccrualEntry, len(l.Entries))
+	for i := range l.Entries {
+		if _, ok := byID[l.Entries[i].ID]; !ok {
+			byID[l.Entries[i].ID] = &l.Entries[i]
+		}
+	}
+	return byID
 }
 
 // standsForARecord reports whether e is the entry of one legacy record (its

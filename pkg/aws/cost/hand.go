@@ -284,7 +284,9 @@ type AccrualHand struct {
 	// opened from the same listing, and keeps its record (continuation), so
 	// a deletion dated before that listing leaves it as it leaves the entry
 	// (openedSince), with or without the entry in the ledger, which
-	// settlement drops. False otherwise. A continuation that says so is
+	// settlement drops. A continuation a release before v0.57.0 wrote says
+	// nothing of it, and is read by the entry it continues while that is in
+	// the ledger (listedIn, round 8). False otherwise. A continuation that says so is
 	// format 3 (AccrualEntry.format): a build of format 2 reads it as one of
 	// an upload's own entry, and closes it on such a deletion, erring low.
 	ContinuesListed bool `json:"continues_listed,omitempty"`
@@ -791,7 +793,7 @@ func planHand(l AccrualLedger, req HandRequest, now time.Time, phase handPhase) 
 
 	changed := false
 	if req.Op == HandReattribute && !rep.Opened && phase != handFinish {
-		out.Entries = append(out.Entries, continuation(was, req, yID, at, now))
+		out.Entries = append(out.Entries, continuation(was, ledgerEntriesByID(&out), req, yID, at, now))
 		x = &out.Entries[i] // the append may have moved it
 		if phase == handOpen && mark < 0 {
 			// Under way until the second save closes the entry (M1).
@@ -1032,15 +1034,17 @@ func handTimeFits(e *AccrualEntry, req HandRequest, at time.Time) error {
 // bill it as x bills it (openSmall, #2608); the rate in force at at, and
 // x's re-pricings after it; accruing from at, and booking no requests,
 // which x booked; and whether a listing opened x (ContinuesListed, #3088
-// review, round 7), which a continuation of it keeps in turn.
-func continuation(x AccrualEntry, req HandRequest, id string, at, now time.Time) AccrualEntry {
+// review, round 7), read from x and byID, the ledger's entries by id, as a
+// deletion reads it (listedIn, round 8), so a continuation of one a release
+// before v0.57.0 wrote, which records nothing of it, records it again.
+func continuation(x AccrualEntry, byID map[string]*AccrualEntry, req HandRequest, id string, at, now time.Time) AccrualEntry {
 	bytes, objects, _ := x.openSize()
 	y := AccrualEntry{
 		ID: id, Project: req.To, UploadID: x.UploadID, Location: x.Location,
 		Class: x.Class, RecordedClass: x.RecordedClass, Region: x.Region,
 		Objects: objects, Rate: *x.rateAt(at), MinDays: x.MinDays,
 		Start: x.Start, AccrueFrom: at, Origin: AccrualByHand,
-		Hand: AccrualHand{Op: HandReattribute, At: now.UTC(), Note: req.Note, Entry: x.ID, From: at, ContinuesListed: x.listed()},
+		Hand: AccrualHand{Op: HandReattribute, At: now.UTC(), Note: req.Note, Entry: x.ID, From: at, ContinuesListed: x.listedIn(byID)},
 	}
 	y.Rate.Discounts = slices.Clone(y.Rate.Discounts)
 	if x.measured() {

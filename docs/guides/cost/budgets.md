@@ -1444,8 +1444,11 @@ listing leaves it as it leaves the entry, however many times the data is
 re-attributed. The continuation records that itself, so this holds once
 settlement has dropped the entry it continues, and it makes its file
 format 3 (below). A continuation a release before v0.57.0 opened records
-nothing of the kind, and such a deletion record closes it, as those
-releases did.
+nothing of the kind. While the entry it continues is in the ledger, it is
+read from that entry, so such a deletion record leaves it too, and a
+`reattribute` of it records it again on the next continuation. Once
+settlement has dropped that entry, such a deletion record closes it, as
+those releases did.
 
 Before v0.57.0, every release from v0.52.0 on booked an upload from its
 record, so each window that held part of a run booked less than S3 billed,
@@ -1506,7 +1509,9 @@ Since v0.57.0, a file is format 3 when it holds any of these entries:
 - the continuation `budget entry reattribute` opens of an entry `budget
   reconcile` or `balance --execute` opened, whether that entry is dated
   before its snapshot or not, and the continuation of such a continuation,
-  however many times the data is re-attributed
+  however many times the data is re-attributed, including one of a
+  continuation a release before v0.57.0 opened, while the entry that one
+  continues is in the ledger
   ([above](#when-an-upload-s-entry-starts),
   [#3065](https://github.com/scttfrdmn/cargoship/issues/3065)). Releases
   before v0.57.0 read it as a continuation of an upload's own entry, and

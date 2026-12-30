@@ -120,7 +120,7 @@ func closedOf(t *testing.T, l AccrualLedger, id string) (time.Time, bool) {
 // as a re-attribute's first save leaves them.
 func halfDone(x AccrualEntry) AccrualLedger {
 	req := handReq(HandReattribute)
-	y := continuation(x, req, continuationID(x.ID, req.To, req.At), req.At, handRan)
+	y := continuation(x, nil, req, continuationID(x.ID, req.To, req.At), req.At, handRan)
 	return AccrualLedger{Entries: []AccrualEntry{x, y}}
 }
 
@@ -239,7 +239,7 @@ func TestPlanHand_AClosedContinuationIsntHalfDone(t *testing.T) {
 	x := girEntry()
 	stray := handReq(HandReattribute)
 	stray.To = "r"
-	yr := continuation(x, stray, continuationID("x", "r", stray.At), stray.At, handRan)
+	yr := continuation(x, nil, stray, continuationID("x", "r", stray.At), stray.At, handRan)
 	yr.Closes = []AccrualClose{{ID: "stray", At: stray.At, Whole: true, Reason: CloseHand,
 		Hand: AccrualHand{Op: HandClose, At: handRan, Note: "a stray continuation"}}}
 	later := handTime.AddDate(0, 0, 1)
@@ -266,7 +266,7 @@ func TestPlanHand_AClosedContinuationFinishesNothing(t *testing.T) {
 	x := girEntry()
 	stray := handReq(HandReattribute)
 	stray.To = "r"
-	yr := continuation(x, stray, continuationID("x", "r", stray.At), stray.At, handRan)
+	yr := continuation(x, nil, stray, continuationID("x", "r", stray.At), stray.At, handRan)
 	yr.Closes = []AccrualClose{{ID: "stray", At: stray.At, Whole: true, Reason: CloseHand,
 		Hand: AccrualHand{Op: HandClose, At: handRan, Note: "a stray continuation"}}}
 	l := AccrualLedger{Entries: []AccrualEntry{x, yr}}

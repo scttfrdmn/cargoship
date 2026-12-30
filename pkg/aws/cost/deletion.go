@@ -299,12 +299,12 @@ func deletionID(parts ...string) string {
 // (#3065), which a reconcile opens from its listing too. A re-attribute's
 // continuation of such an entry was opened as that entry was, and keeps its
 // record (continuation), so a deletion dated before that listing leaves it
-// as it leaves the entry (#3088 review, round 6), by what it records of the
-// entry (AccrualHand.ContinuesListed, round 7), which settlement may have
-// dropped. A continuation a release before v0.57.0 wrote records nothing
-// of it, and is closed, as that release closes it.
-func (e *AccrualEntry) openedSince(at time.Time) bool {
-	return e.listed() && !e.recordedAt().Before(at)
+// as it leaves the entry (#3088 review, round 6): by what it records of the
+// entry (AccrualHand.ContinuesListed, round 7), or, for one a release
+// before v0.57.0 wrote, which records nothing, by the entry in byID, the
+// ledger's entries by id (listedIn, round 8).
+func (e *AccrualEntry) openedSince(at time.Time, byID map[string]*AccrualEntry) bool {
+	return e.listedIn(byID) && !e.recordedAt().Before(at)
 }
 
 // openedBy says what opened e, for a deletion's skip (openedSince): a
@@ -437,6 +437,7 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 		entries = append(entries, &out.Entries[i])
 	}
 	parts := splitDeletion(classes, d.Chunks, cohortRanges(entries))
+	byID := ledgerEntriesByID(&out)
 	byGroup := map[classCohort][]int{}
 	for _, i := range matched {
 		e := &out.Entries[i]
@@ -456,7 +457,7 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 		if !deleted {
 			continue
 		}
-		if e.openedSince(at) {
+		if e.openedSince(at, byID) {
 			skip(e, DeletionMeasured, fmt.Sprintf("%s at %s, at or after this deletion, from a listing that saw what the deletion left",
 				openedBy(e), e.recordedAt().UTC().Format(time.RFC3339)))
 			continue
