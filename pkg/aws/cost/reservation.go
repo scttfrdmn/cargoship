@@ -50,6 +50,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
@@ -1000,12 +1001,23 @@ type UploadRecord struct {
 	Project, UploadID, Location string
 	at                          recordTime
 	// here is when the Manager that gave it last recorded the upload at
-	// that location itself, by this process's monotonic clock; zero for
-	// never (#3044 review, round 4). A hold's run that recorded its
-	// upload is settled by it for what its hold took in before then
+	// that location itself, as holdMoments orders it; zero for never
+	// (#3044 review, round 4). A hold's run that recorded its upload is
+	// settled by it for what its hold took in before then
 	// (BudgetHold.Recorded).
-	here time.Time
+	here uint64
 }
+
+// holdMoments orders, within this process, what each hold takes in and
+// each record a Manager makes (#3044 review, round 4): each takes the next
+// of it (takenIn.at, recordMoment.here), so one taken in before a record
+// was made is ordered before it. A logical clock, as no wall clock is, and
+// as a monotonic one isn't either where it ticks coarsely, as Windows' does,
+// so two readings a few milliseconds apart are equal. It is the package's
+// one counter, shared by every Manager of the process, as a hold's gate and
+// the record of its run may be different Managers'; it holds no other
+// state, and only ever grows.
+var holdMoments atomic.Uint64
 
 // Found reports whether r is a record, not the zero UploadRecord.
 func (r UploadRecord) Found() bool { return !r.at.at.IsZero() }
@@ -2608,10 +2620,10 @@ type takenIn struct {
 	// early is set for one taken in at the hold's gate, before its run
 	// began, or at its own Name or Stored mark, which its run makes before
 	// it records or lists its upload, once the run that stored it returns.
-	// at is when this process took it in, by its monotonic clock
-	// (time.Now), for the rest, a renewal's, which may be after either.
+	// at is when this process took it in, as holdMoments orders it, for the
+	// rest, a renewal's, which may be after either.
 	early bool
-	at    time.Time
+	at    uint64
 }
 
 // settleKind is what settles a hold (settle).
@@ -2665,8 +2677,8 @@ func (h *BudgetHold) settlesOwnLocked(kind settleKind, rec UploadRecord) bool {
 // h took in, holds (#3044 review, round 4). Its run stored all it holds by
 // then when it had stopped writing it as h took it in (over). h's run
 // records its upload, or lists it, after its gate and its marks (early),
-// and this process orders the rest by its monotonic clock, which no clock's
-// step or skew moves. So its own record (Recorded), and its listing, count
+// and this process orders the rest (holdMoments), which no clock's step,
+// skew or coarse tick moves. So its own record (Recorded), and its listing, count
 // one taken in so early; that record, one a renewal took in so before this
 // process made it (UploadRecord.here). A record dated after when t's run
 // may have stored until (storedUntil), by the store's clock, as early as
@@ -2681,7 +2693,7 @@ func (h *BudgetHold) countsLocked(kind settleKind, rec UploadRecord, t takenIn) 
 	if (kind != settleRecorded && kind != settleCounted) || !h.recordOfLocked(rec) {
 		return false
 	}
-	if kind == settleRecorded && t.over && !rec.here.IsZero() && t.at.Before(rec.here) {
+	if kind == settleRecorded && t.over && rec.here != 0 && t.at < rec.here {
 		return true
 	}
 	return rec.at.floor().After(t.until)
@@ -3106,9 +3118,9 @@ func (g *holdGroup) renewAs(final, marked *BudgetHold) error {
 // left or stopped (over); for marked, the hold whose Name or Stored mark it
 // is, as taken in before its run records or lists its upload, which it
 // does once the run that stored it returns, as at its gate (early); for
-// the rest, as by a renewal, when this process took it in, by its
-// monotonic clock, which a record this process makes of the upload after
-// that counts it by (settlesOwnLocked).
+// the rest, as by a renewal, when this process took it in (holdMoments),
+// which a record this process makes of the upload after that counts it by
+// (settlesOwnLocked).
 func (g *holdGroup) renewLocked(marked *BudgetHold) error {
 	g.mu.Lock()
 	held := slices.ContainsFunc(g.holds, func(h *BudgetHold) bool { return !h.ended })
@@ -3159,7 +3171,7 @@ func (g *holdGroup) renewLocked(marked *BudgetHold) error {
 		}
 		return rs
 	}, func(landed bool) {
-		at := time.Now() // after the read that found each over: #3044 review, round 4
+		at := holdMoments.Add(1) // after the read that found each over: #3044 review, round 4
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		for h, in := range taken {

@@ -523,15 +523,19 @@ func (m *Manager) recordAccrual(priced []pricedRecord, at recordMoment) {
 }
 
 // recordMoment is when a record is made (#3044 review, round 4): by the
-// store's clock, where the book has it (accrualBook.storeClock), and by
-// this process's monotonic clock (here). It is taken before the record is
-// priced, which may ask the Price List for many seconds: a record dated
-// after that settled what was written while it was priced.
-type recordMoment struct{ store, here time.Time }
+// store's clock, where the book has it (accrualBook.storeClock), and in
+// this process's order of what its holds take in (here, holdMoments). It
+// is taken before the record is priced, which may ask the Price List for
+// many seconds: a record dated after that settled what was written while
+// it was priced.
+type recordMoment struct {
+	store time.Time
+	here  uint64
+}
 
 // recordingAt is when m makes a record now (recordMoment).
 func (m *Manager) recordingAt() recordMoment {
-	return recordMoment{store: m.accrualBook().storeClock(), here: time.Now()}
+	return recordMoment{store: m.accrualBook().storeClock(), here: holdMoments.Add(1)}
 }
 
 // savingStore is a BudgetStore that keeps the last state it saved in *saved.
