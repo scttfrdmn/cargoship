@@ -1098,6 +1098,15 @@ func printReservationList(held []cost.GateReservation) {
 		}
 		until := r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC") // round 15
 		release := cost.ReleaseCommand(cmp.Or(r.UploadID, r.ID))
+		if !r.DatedBeyond.IsZero() {
+			// #3002: counted as read. #3058 review: and then how its run
+			// ended, with its ways on, which this hid. Round 5: unless it
+			// gives them itself, which differ, so one set of steps is printed.
+			termsafe.Printf("    ⚠️  %s\n", cost.DatedBeyondText(r))
+			if r.DatedBeyondGivesWaysOn() {
+				continue
+			}
+		}
 		switch {
 		case r.Unreadable != "":
 			// #2880 review, round 7: by its own id. #2988 review, round 2:

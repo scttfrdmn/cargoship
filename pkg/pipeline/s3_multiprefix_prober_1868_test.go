@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/require"
 
@@ -22,7 +23,10 @@ func TestS3MultiPrefixUploaderStage_StopsItsProberWithItsWorkers(t *testing.T) {
 		t.Helper()
 		in, out := make(chan *Job), make(chan *Job)
 		s, err := NewS3MultiPrefixUploaderStage(&S3UploaderConfig{
-			S3Client: s3.New(s3.Options{Region: "us-east-1"}), Bucket: "b",
+			// It sends nothing; were it to, a closed local port refuses it
+			// rather than real S3 taking it (#3074).
+			S3Client: s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String("http://127.0.0.1:0"),
+				UsePathStyle: true}), Bucket: "b",
 			EnableOptimization: true, CongestionControl: "bbr",
 		}, map[string]<-chan *Job{"shard-0": in}, out, 1, nil, nil)
 		require.NoError(t, err)

@@ -84,9 +84,9 @@ func eachStore3018(t *testing.T, fn func(t *testing.T, next func() *Manager, hel
 	})
 }
 
-// leftBy is a reservation of upload id at location that a run of m left
+// leftAt3018 is a reservation of upload id at location that a run of m left
 // with data stored.
-func leftBy(t *testing.T, m *Manager, id, location string) *BudgetHold {
+func leftAt3018(t *testing.T, m *Manager, id, location string) *BudgetHold {
 	t.Helper()
 	holds, err := m.ReserveUploads("p", HoldRequest{UploadID: id, Location: location, Loads: [][]NewUpload{smallLoad}})
 	require.NoError(t, err)
@@ -125,8 +125,8 @@ func assertApart3018(t *testing.T, rs []budgetReservation, mine string, left map
 
 func TestReserveUploads_AGateWithNoLocationKeepsLeftReservationsAtTwoLocationsApart(t *testing.T) {
 	eachStore3018(t, func(t *testing.T, next func() *Manager, held func() []budgetReservation) {
-		a := leftBy(t, next(), "up-l", "s3://b/p")
-		b := leftBy(t, next(), "up-l", "s3://b/q")
+		a := leftAt3018(t, next(), "up-l", "s3://b/p")
+		b := leftAt3018(t, next(), "up-l", "s3://b/q")
 		left := map[string]string{a.ID(): "s3://b/p", b.ID(): "s3://b/q"}
 		require.Len(t, held(), 2, "neither replaced the other")
 
@@ -144,8 +144,8 @@ func TestRenew_AHoldWithNoLocationKeepsLeftReservationsAtTwoLocationsApart(t *te
 		holds, err := next().ReserveUploads("p", HoldRequest{UploadID: "up-l", Loads: [][]NewUpload{smallLoad}})
 		require.NoError(t, err)
 		h := holds[0]
-		a := leftBy(t, next(), "up-l", "s3://b/p")
-		b := leftBy(t, next(), "up-l", "s3://b/q")
+		a := leftAt3018(t, next(), "up-l", "s3://b/p")
+		b := leftAt3018(t, next(), "up-l", "s3://b/q")
 		require.Len(t, held(), 3, "a held one of another run is no gate's to replace")
 
 		require.NoError(t, h.renew())

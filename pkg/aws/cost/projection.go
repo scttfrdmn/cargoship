@@ -138,6 +138,9 @@ type Projection struct {
 	// renewing them (GateReservation.Stopped, round 15): each stored data
 	// that no record counts yet (#2880 review).
 	ReservedLeft []GateReservation
+	// ReservedBeyond is, of them, those dated past what a gate writes
+	// (GateReservation.DatedBeyond, #3002), which the refusal names.
+	ReservedBeyond []GateReservation
 }
 
 // GateReservation is a reservation the budget gate counts (#2880): one an
@@ -208,6 +211,13 @@ type GateReservation struct {
 	// that id removes both, and a run that holds it replaces both at its
 	// next renewal.
 	SharedID bool `json:"shared_id,omitempty"`
+	// DatedBeyond is set when it is dated past what a gate writes, from the
+	// store's time it was read at (#3002): the latest a gate dates one like
+	// it, which its expiry, or its Keep, is past. It is damaged, or was
+	// written by hand, or by a writer whose clock is ahead, and is counted
+	// as read, until it is released (DatedBeyondText). Zero for one that
+	// isn't, and for one that can't be counted.
+	DatedBeyond time.Time `json:"dated_beyond,omitzero"`
 }
 
 // CountedUntil is when the budget gate stops counting r, should it not be
@@ -221,7 +231,7 @@ func gateReservationOf(r budgetReservation) GateReservation {
 	return GateReservation{UploadID: r.UploadID, ID: r.ID, Project: r.Project, Host: r.Host, Made: r.Made, Left: r.Left,
 		Expires: r.Expires, Keep: r.Keep, Stopped: r.stopped, Series: r.Series != "", Completed: r.Completed, Location: r.Location,
 		NoResume: r.NoResume || r.StateRemoved, Refused: r.Refused, StateRemoved: r.StateRemoved, Unconfirmed: r.Unconfirmed,
-		VolumeGB: r.volumeGB()}
+		VolumeGB: r.volumeGB(), DatedBeyond: r.beyond}
 }
 
 // Total is the projected window total: Accrued, Existing, Reserved, New and

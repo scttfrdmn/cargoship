@@ -1979,7 +1979,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// longer references them is stored.
 	if len(result.ObsoleteChunkKeys) > 0 {
 		all, unreadable, lerr := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
-		deletable, warning := vacatedChunksToDelete(result.ObsoleteChunkKeys, all, unreadable, lerr, uploadID, prefix)
+		deletable, warning := vacatedChunksToDelete(errOut, result.ObsoleteChunkKeys, all, unreadable, lerr, uploadID, prefix)
 		if warning != "" {
 			_, _ = fmt.Fprintf(errOut, "Warning: %s\n", warning)
 		}
@@ -2044,7 +2044,7 @@ func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client
 	sctx, cancel := pipeline.SettleContext(ctx)
 	defer cancel()
 	all, unreadable, lerr := listUploadManifestsChecked(sctx, s3Client, kmsClient, bucket, prefix)
-	deletable, warning := vacatedChunksToDelete(keys, all, unreadable, lerr, uploadID, prefix)
+	deletable, warning := vacatedChunksToDelete(w, keys, all, unreadable, lerr, uploadID, prefix)
 	if warning != "" {
 		_, _ = fmt.Fprintf(w, "Warning: %s\n", warning)
 	}
@@ -2192,15 +2192,16 @@ func (a *putAttempts) refusedEach() bool {
 // compacted names its former ancestors' chunks by key, so deleting a chunk the
 // rebalanced upload no longer needs could still remove data that version reads.
 // all, unreadable and listErr are the listing of the prefix: when it failed, or
-// a manifest could not be read, every vacated chunk stays.
-func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, unreadable []unreadableManifest, listErr error,
-	self, readPrefix string) (deletable []string, warning string) {
+// a manifest could not be read, every vacated chunk stays. The warning is
+// for w, with each upload ID as termsafe.LineFor writes it there (#3071).
+func vacatedChunksToDelete(w io.Writer, keys []string, all []*manifest.Manifest, unreadable []unreadableManifest,
+	listErr error, self, readPrefix string) (deletable []string, warning string) {
 	switch {
 	case listErr != nil:
 		return nil, fmt.Sprintf("could not list the other uploads here (%v); left all %d vacated chunk(s) in place", listErr, len(keys))
 	case len(unreadable) > 0:
 		return nil, fmt.Sprintf("%d upload manifest(s) here could not be read (%s), so another upload may still read "+
-			"the vacated chunks; left all %d in place", len(unreadable), unreadableSummary(unreadable), len(keys))
+			"the vacated chunks; left all %d in place", len(unreadable), unreadableSummaryFor(w, unreadable), len(keys))
 	}
 	holders := manifest.ReferencingUploads(keys, all, readPrefix, self)
 	if len(holders) == 0 {
@@ -2214,7 +2215,7 @@ func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, unreadable [
 	}
 	deletable = keysNotNamedBy(keys, others, nil, readPrefix)
 	return deletable, fmt.Sprintf("upload(s) %s still read some vacated chunks (a compacted version, or one that "+
-		"reuses this upload's data); left %d in place", strings.Join(holders, ", "), len(keys)-len(deletable))
+		"reuses this upload's data); left %d in place", linesFor(w, holders), len(keys)-len(deletable))
 }
 
 // dryRunStorage reports, for a --dry-run, the class --execute would write the
