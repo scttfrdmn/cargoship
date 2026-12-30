@@ -1164,8 +1164,10 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   hand, once it is confirmed to be a leftover, is the user's call, after which
   the balance runs or names the next. A file under `files/` or a manifest
   there, or a multipart upload of one, which no balance writes, is another
-  upload's, and refuses it outright; a multipart upload elsewhere counts as an
-  object at its key does. The key
+  upload's, and refuses it outright, even where the manifest reads a chunk, as
+  no CargoShip manifest does; so does a multipart upload open at a key the
+  manifest reads a chunk at. A multipart upload elsewhere counts as an object
+  at its key does. The key
   balance reads a chunk at is its own when S3 lists it there, and otherwise
   each other key it may read it at (its pre-#1012 twin under `p//`, or its key
   before #1637), so what another key's root holds refuses no chunk S3 holds at

@@ -463,6 +463,102 @@ func TestCounterpartMark_NamesTen(t *testing.T) {
 	})
 }
 
+// TestRefuseBalanceForeign_AMultipartUploadAtAKeyItReads pins the #3010
+// review, round 7, 2: a multipart upload open at the key a balance reads a
+// chunk at, in the bucket root's uploads/A/, was named as a possible
+// leftover while the object at that key was named to keep. A balance writes
+// only new chunk-rebalance-M keys, never one the manifest names, so it is
+// another upload's: the refusal is outright, with no "unless".
+func TestRefuseBalanceForeign_AMultipartUploadAtAKeyItReads(t *testing.T) {
+	ctx := context.Background()
+	m, chunk := priorKeys3010()
+	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
+	srv := s3listtest.NewServer(t, s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk),
+		[]s3listtest.Upload{{Key: chunk, UploadID: "mpu-r"}})
+	err := refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src)
+	require.Error(t, err)
+	msg := err.Error()
+	t.Log(msg)
+	assert.Contains(t, msg, "is another upload's, stored under this upload's ID")
+	assert.Contains(t, msg, multipart3010(chunk, "mpu-r"))
+	requireKept3010(t, msg, chunk)
+	assert.NotContains(t, msg, "leftover")
+	assert.NotContains(t, msg, "unless")
+	requireNoRemoval3010(t, msg)
+}
+
+// TestCounterpartMark_ListsShareNoKey pins the #3010 review, round 7, over
+// each layout of a counterpart root's objects and multipart uploads, with
+// keys a balance reads chunks at, under shard-N/, under files/ and at a
+// partial manifest:
+//
+//   - 1: a key the manifest's chunks are read at under files/, or at a
+//     manifest, is another upload's, read or not: no CargoShip chunk is
+//     stored there, so the manifest that reads one there isn't one
+//     CargoShip wrote. Round 6 named it to keep, and it marked nothing.
+//   - 2: no key is named both as a possible leftover and to keep; a
+//     multipart upload at a key the manifest reads is another upload's.
+func TestCounterpartMark_ListsShareNoKey(t *testing.T) {
+	ctx := context.Background()
+	m, _ := priorKeys3010()
+	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
+	const root = "uploads/A/"
+	const (
+		readChunk = root + "shard-0/chunk-rebalance-0.tar.zst"
+		readFile  = root + "files/x.dat"
+		readMan   = root + "manifest.partial.json"
+		orphan    = root + "shard-1/chunk-rebalance-7.tar.zst"
+		open      = root + "shard-2/chunk-rebalance-8.tar.zst"
+	)
+	reads := []string{readChunk, readFile, readMan}
+	objects := []string{readChunk, readFile, readMan, orphan}
+	uploads := []string{readChunk, open, readFile}
+	n := len(objects) + len(uploads)
+	for set := range 1 << n {
+		var objs []string
+		var ups []s3listtest.Upload
+		for i, k := range objects {
+			if set&(1<<i) != 0 {
+				objs = append(objs, k)
+			}
+		}
+		for i, k := range uploads {
+			if set&(1<<(len(objects)+i)) != 0 {
+				ups = append(ups, s3listtest.Upload{Key: k, UploadID: fmt.Sprintf("mpu-%d", i)})
+			}
+		}
+		srv := s3listtest.NewServer(t, s3listtest.Keys(objs...), ups)
+		r := newChunkReadCheck(srv.Client(), "b", "uploads", m, src)
+		for _, k := range reads {
+			r.readable[k] = true
+		}
+		require.NoError(t, r.list(ctx, []string{root}))
+		require.NoError(t, r.mark(ctx, []string{root}))
+		c := r.marks[root]
+		layout := fmt.Sprintf("objects %q, multipart uploads %q", objs, ups)
+		readOther := slices.Contains(objs, readFile) || slices.Contains(objs, readMan)
+		uploadRead := slices.ContainsFunc(ups, func(u s3listtest.Upload) bool { return slices.Contains(reads, u.Key) })
+		if readOther || uploadRead {
+			require.NotNil(t, c, "refused: %s", layout)
+			assert.True(t, c.another(), "outright, as another upload's: %s", layout)
+		}
+		if c == nil {
+			continue
+		}
+		leftovers := slices.Clone(c.chunks)
+		for _, u := range c.multiparts {
+			leftovers = append(leftovers, u.key)
+		}
+		for _, k := range leftovers {
+			assert.NotContains(t, c.reads, k, "named both as a possible leftover and to keep: %s", layout)
+			assert.NotContains(t, reads, k, "a key it reads, named as a possible leftover: %s", layout)
+		}
+		for _, k := range c.reads {
+			assert.Equal(t, readChunk, k, "only a key under shard-N/ is named to keep: %s", layout)
+		}
+	}
+}
+
 // TestRefuseBalanceForeign_NamesWhatItLists pins the #3010 review, round 3,
 // 2: the refusal of a listing that failed names the prefixes the check
 // lists, so a role allowed s3:ListBucket on exactly those, and those under

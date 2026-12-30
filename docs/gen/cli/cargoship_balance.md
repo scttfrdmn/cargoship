@@ -54,11 +54,12 @@ to keep. It gives no command that removes anything: removing one by hand,
 once you have confirmed it is a leftover, is your call, after which the
 balance runs or names the next. A file under files/ or a manifest there, or
 a multipart upload of one, which no balance writes, is another upload's, and
-refuses it outright; a multipart upload elsewhere counts as an object at its
-key does. The key a chunk is
-read at is its own when S3 lists it there; otherwise it is each other key a
-balance may read it at (its pre-#1012 twin under PREFIX//, or its key before
-#1637), and each is checked.
+refuses it outright, even where the manifest reads a chunk, as no CargoShip
+manifest does; so does a multipart upload open at a key the manifest reads a
+chunk at. A multipart upload elsewhere counts as an object at its key does.
+The key a chunk is read at is its own when S3 lists it there; otherwise it
+is each other key a balance may read it at (its pre-#1012 twin under
+PREFIX//, or its key before #1637), and each is checked.
 --execute checks again, before it writes anything, any other key S3 then
 gives a chunk at, listing afresh where it is, and refuses as the check before
 the plan does. To tell, they list the
