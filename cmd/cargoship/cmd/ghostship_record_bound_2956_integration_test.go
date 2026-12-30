@@ -232,9 +232,9 @@ func TestAgentCycles_AReloadThatFailsIsTriedAgain(t *testing.T) {
 	assert.Contains(t, said, "cost tracking skipped", "the cycle it didn't record says so")
 	assert.Contains(t, said, "it is loaded again at the agent's first cycle that starts at or after ",
 		"and when it is loaded again")
-	assert.Contains(t, said, "so this cycle's cost isn't recorded; `"+
-		cost.ReconcileCommand("p", cost.UploadLocation(e.bucket, prefix))+"` records it",
-		"with the command that records it")
+	assert.Contains(t, said, "so this cycle's cost isn't recorded; "+
+		cost.AdoptText("p", cost.UploadLocation(e.bucket, prefix), "", ""),
+		"with the command that records it, after its dry run (#3013)")
 	assert.Empty(t, ledgerEntriesOf(t, first), "the cycle ran unrecorded")
 
 	second, _ := cycle(2)
