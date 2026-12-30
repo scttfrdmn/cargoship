@@ -91,45 +91,58 @@ func stalledGateRead(t *testing.T, storePrefix string, onHold func()) (held *ato
 
 // stalledLocalGateRead makes the local budget store's document at path a
 // FIFO, which serves body to the agent's first read of it, as it starts,
-// and holds each read of it from the next on, as a cycle's gate reads it
-// again, in its read, as a hung NFS mount does, whatever a context says: a
-// local store's reads take none (#3090 review, 1). onHold, when not nil, is
-// called as the first is held. Once release is called, each read held gets
-// nothing, and the store is a file of body again. It returns how many reads
-// it held.
+// and holds the next, as a cycle's gate reads it again, in its open, as a
+// hung NFS mount does, whatever a context says: a local store's reads take
+// none (#3090 review, 1). onHold, when not nil, is called as the read is
+// held. Once release is called, the read held gets nothing, and the store
+// is a file of body again. It returns how many reads it held.
+//
+// The first read is served from a FIFO of its own: once it has opened it,
+// another is put in its place, which the next read opens. One FIFO for
+// both had a writer's second open succeed while the first read still had
+// it open, on Linux, so the start's load was held, not the gate's.
 func stalledLocalGateRead(t *testing.T, path string, body []byte, onHold func()) (held *atomic.Int64, release func()) {
 	t.Helper()
 	require.NoError(t, os.Remove(path))
 	require.NoError(t, syscall.Mkfifo(path, 0o600))
+	next := path + ".next"
+	require.NoError(t, syscall.Mkfifo(next, 0o600))
 	held = new(atomic.Int64)
 	done := make(chan struct{})
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		for reads := 0; ; reads++ {
-			w, err := os.OpenFile(path, os.O_WRONLY, 0) // blocks until a read opens it
-			if err != nil {
-				return
-			}
-			select {
-			case <-done: // release's own reader
-				_ = w.Close()
-				return
-			default:
-			}
-			if reads == 0 {
-				_, _ = w.Write(body)
-				_ = w.Close()
-				continue
-			}
+		w, err := os.OpenFile(path, os.O_WRONLY, 0) // blocks until the start's load opens it
+		if err != nil {
+			return
+		}
+		select {
+		case <-done: // release's own reader: the start read nothing
+			_ = w.Close()
+			return
+		default:
+		}
+		// The next read opens the FIFO put in its place.
+		if err := os.Rename(next, path); err != nil {
+			_ = w.Close()
+			return
+		}
+		_, _ = w.Write(body)
+		_ = w.Close()
+		w, err = os.OpenFile(path, os.O_WRONLY, 0) // blocks until the gate's read opens it
+		if err != nil {
+			return
+		}
+		select {
+		case <-done: // release's own reader
+		default:
 			held.Add(1)
 			if onHold != nil {
 				onHold()
 			}
 			<-done
-			_ = w.Close() // the reads held get nothing: EOF
-			return
 		}
+		_ = w.Close() // the read held gets nothing: EOF
 	}()
 	var once sync.Once
 	release = func() {
@@ -137,13 +150,15 @@ func stalledLocalGateRead(t *testing.T, path string, body []byte, onHold func())
 			close(done)
 			// A reader of its own, so a write's open waiting for one returns.
 			r, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-			require.NoError(t, err)
+			if err == nil {
+				defer func() { _ = r.Close() }()
+			}
 			select {
 			case <-served:
 			case <-time.After(5 * time.Second):
 				t.Error("the FIFO's writer never ended")
 			}
-			_ = r.Close()
+			_ = os.Remove(next)
 			require.NoError(t, os.Remove(path))
 			require.NoError(t, os.WriteFile(path, body, 0o600))
 		})
