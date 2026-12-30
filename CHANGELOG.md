@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.57.0] - 2026-12-3X
+## [0.57.0] - 2026-12-30
 
 **CargoShip is alpha.** v0.58.0 will be an alpha reset (#3111): it removes compatibility code, and
 refuses data, state and stores written by v0.57.0 and older, with a message naming the release.
@@ -25,8 +25,8 @@ its run's first store (#3011, #3083), and every read of a budget store document 
 #3067). `dataset prune`, `delete` and a new full version keep the time `--as-of` counts a version
 from, in a new manifest field, `not_before` (#3005, #3053); the manifest format stays 2.3. The
 accrual ledger gains format 3 entries, written by a balance and by some `budget reconcile` entries,
-which v0.54.0 to v0.56.0 refuse. What to do for each change is on the upgrading page
-(`docs/start/upgrading.md`), in its v0.57.0 section.
+which v0.54.0 to v0.56.0 refuse. What to do for each change is in the upgrading page's
+[v0.57.0 section](https://cargoship.app/start/upgrading#v0-57-0).
 
 ### Security
 - **A safeguard key outside its own section is refused when it would set another value** (#3072,
@@ -199,6 +199,22 @@ which v0.54.0 to v0.56.0 refuse. What to do for each change is on the upgrading 
   from the snapshot. v0.56.0 could close such an entry as gone within `--min-age`. `budget entry
   close` and `reattribute` refuse an `--at` before that snapshot, exit 2. Settlement keeps the
   early-deletion charge of a deletion dated before its entry's record, which v0.56.0 dropped.
+- **A run stopped in its first chunk says it may have stored data, at its own URL** (#3018,
+  #3047). Every gate records the upload's location in its reservation, so the run's warning,
+  `budget status` and every refusal name the run's own URL, a killed run's included, and a run whose
+  writes S3 never confirmed as a stored chunk or file says it *may have* stored data. For that
+  reservation only, once its run left it, the ways on release it when `delete --dry-run` at that URL
+  finds nothing, and again 15 minutes after the run stopped. v0.56.0 said it "stored data" at
+  `s3://BUCKET/PREFIX`, and took a dry run that found nothing to mean the URL was wrong.
+- **A run of an upload to another location doesn't replace the reservation its earlier run left**
+  (#3018, #3047): both are counted, each names its own location, and their ways on give
+  `budget release` with the reservation's own ID. `budget release UPLOAD_ID` warns on stderr when
+  it removes two or more of the upload's reservations at different locations, or one of them with
+  none. v0.56.0's gate replaced any left reservation of the upload; a v0.57.0 gate still replaces
+  one that records no location, as every one v0.56.0 left does.
+- **`resume` refuses a local state that names no bucket** (#3018, #3047), exit 1, once the state is
+  loaded, before its budget gate and any S3 call; only a damaged or edited state names none. v0.56.0
+  went through the gate and failed at its first S3 call.
 
 ### Fixed: the CLI
 - **A word after the deprecated `--profile` is refused on a command with no AWS `--profile`**

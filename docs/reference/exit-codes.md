@@ -273,8 +273,8 @@ restore again later. See
   runs as a service.
 
 ::: warning Changed in v0.57.0
-Each change below has a row in [Upgrading](/start/upgrading), which says what
-to do. Before you pass a flag a refusal names, or delete or release what it
+What to do for each change below is in [Upgrading](/start/upgrading#v0-57-0).
+Before you pass a flag a refusal names, or delete or release what it
 names, check that the data it names is genuine, as that row says.
 
 **New exit `1`s.** Each refuses where v0.56.0 went on:
