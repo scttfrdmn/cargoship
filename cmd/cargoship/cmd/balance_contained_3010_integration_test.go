@@ -444,9 +444,12 @@ func TestBalance_RefusesAChunkReadAtAnotherKeyThanItChecked(t *testing.T) {
 // The refusal says so, names each, says how to check it and how to remove
 // it, and once they are removed the balance runs.
 //
-// Round 6: it gives no command that removes anything, only the one that
-// checks each, by its exact key; and it names the chunk the balance reads
-// there as one to keep, so a listing of the root can't be misread.
+// Round 6: it gives the command that checks each, by its exact key; and it
+// names the chunk the balance reads there as one to keep, so a listing of
+// the root can't be misread. It gave no command that removes anything;
+// since #3079, 1, it gives the one that aborts the multipart upload, by its
+// exact key and upload ID, once it has said how to tell it is a leftover,
+// and still none for the chunk, which is to be kept (its review, round 2).
 func TestBalance_RefusesAChunkReadInAnUploadRootStillStoring(t *testing.T) {
 	ctx := context.Background()
 	e := newUploadEmulator(t)
@@ -490,9 +493,17 @@ func TestBalance_RefusesAChunkReadInAnUploadRootStillStoring(t *testing.T) {
 	} {
 		assert.Contains(t, msg, want)
 	}
-	for _, rm := range []string{"aws s3 rm", "abort-multipart-upload"} {
-		assert.NotContains(t, msg, rm, "no command that removes anything (the #3010 review, round 6)")
-	}
+	// #3079, 1, and its review, round 2, 3: the chunk is to be kept, as one
+	// a balance vacated there may be, with no command that removes it; the
+	// multipart upload, once it has said how to tell it is a leftover, has
+	// the command that aborts it, by its exact key and upload ID.
+	assert.NotContains(t, msg, "aws s3 rm", "no command that removes a chunk")
+	assert.Contains(t, msg, "Keep each chunk named here where it is")
+	tell := strings.Index(msg, "To tell whether a multipart upload named here is a leftover")
+	require.GreaterOrEqual(t, tell, 0, msg)
+	abort := "\n  aws s3api abort-multipart-upload --bucket " + e.bucket + " --key " + mpuKey + " --upload-id " + mpuID + "\n"
+	assert.Greater(t, strings.Index(msg, abort), tell, "aborted, once it is told a leftover")
+	assert.Equal(t, 1, strings.Count(msg, "abort-multipart-upload"), "and nothing else: %s", msg)
 	assert.Less(t, strings.Index(msg, "Keep these"), strings.Index(msg, "\n  - s3://"+e.bucket+"/"+prior+"\n"),
 		"the chunk the balance reads there is one to keep")
 	assert.Equal(t, 1, listsRun3010(t, msg, false), "a list of the root, which holds no manifest:\n%s", msg)
