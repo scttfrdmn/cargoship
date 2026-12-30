@@ -258,10 +258,20 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 		StoredBytes: c.stored, Objects: c.objects, Small: manifestSmall(m)}}
 	// #2199: runs before this one stored all of it, from when the first
 	// started, which errs high by what the later ones stored. Booked from
-	// now, none of its storage until now was.
-	if !state.StartTime.IsZero() {
-		c.resumed = &resumedRun{since: state.StartTime, state: state, whole: true}
+	// now, none of its storage until now was. #3011 review, round 3: and
+	// from no later than when c's hold's gate counted it from, the
+	// reservation the interrupted run left (resumedRun.from), with no start
+	// saved too: booked from the record then, the window's total dropped
+	// as the record released the reservation. And from no later than m's
+	// CreatedAt, when its first run began, which a resume keeps
+	// (manifest.NewBuilderFromExisting): a run that holds no gate yet, or
+	// none of its upload's, has only that where the state saved no start,
+	// or a later one, and booked the upload from the record, or from then.
+	since := state.StartTime
+	if at := m.CreatedAt; !at.IsZero() && (since.IsZero() || at.Before(since)) {
+		since = at
 	}
+	c.resumed = &resumedRun{since: since, state: state, whole: true}
 	c.location = foundLocation(c.location, m)
 	return recordCompletedCost(ctx, warn, mgr, c) == costRecorded
 }

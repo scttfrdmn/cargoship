@@ -1221,8 +1221,12 @@ completed cycle's is, whether or not a cost budget held it. A record whose run's
 start isn't known starts at the record, as before v0.57.0: one an earlier
 release wrote, and one whose run's start is no earlier than the record, as
 a clock that went back can give. A resume that finds the upload already
-stored books it as before (above): from the first run's start, or from the
-record when the state saved no start time.
+stored, and a `sync` that records a version it builds on, book the whole
+upload from the first run's start: the earlier of the start its saved state
+records and its manifest's `created_at`, which a resume keeps, and, for
+`cargoship resume`, the time the interrupted run's gate counted its
+reservation from. Before v0.57.0 such a resume booked it from the record
+when the state saved no start time.
 
 `budget reconcile --adopt` dates the data it adopts from its earliest
 object's `LastModified`, when the first of it was stored, rather than from

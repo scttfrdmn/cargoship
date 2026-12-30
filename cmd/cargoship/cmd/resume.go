@@ -208,7 +208,11 @@ Each state file contains upload progress, configuration, and file hashes.
 					counted := recordFoundCompleted(ctx, cmd.ErrOrStderr(), costMgr, done.UploadID,
 						func() (*manifest.Manifest, error) { return storedFinal(ctx, store, done) },
 						completedCost{projectID: projectID, storageClass: state.StorageClass, region: state.Region, tags: tags,
-							location: cost.UploadLocation(state.Bucket, state.Prefix)})
+							location: cost.UploadLocation(state.Bucket, state.Prefix),
+							// #3011 review, round 3: booked from no later than the
+							// hold's gate counted the upload, which took over the
+							// reservation the interrupted run left.
+							hold: budgetHold})
 					// #2880 review, round 5: nothing is left to resume.
 					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, counted, cost.UploadLocation(state.Bucket, state.Prefix))
 					return nil

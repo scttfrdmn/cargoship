@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -165,6 +168,39 @@ func TestRecordCompletedCost_BooksAResumesStoredPartAsItsReservationCounted(t *t
 			// resume's gate.
 			assert.InDelta(t, held, recorded, 0.01, "the window's total is the same once the record releases the reservation (%.2f then %.2f)",
 				held, recorded)
+		})
+	}
+}
+
+// TestRecordFoundCompleted_BooksAnUploadWithNoStartSavedFromItsManifest
+// pins #3011's review, round 3, where no gate held the upload: `upload
+// --resume` and `create upload --resume` find an upload completed before
+// they gate it, and a sync or a cycle records a version it builds on. With
+// no start its state saved, the record books the upload from when its
+// first run began, its manifest's CreatedAt, which a resume keeps
+// (manifest.NewBuilderFromExisting); where the state's start is later, from
+// the manifest's. Before, with no start saved it booked it from the
+// record: the storage from the first run on was in no window.
+func TestRecordFoundCompleted_BooksAnUploadWithNoStartSavedFromItsManifest(t *testing.T) {
+	created := time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Second)
+	for name, start := range map[string]time.Time{"no start saved": {}, "a start after the manifest's": created.Add(24 * time.Hour)} {
+		t.Run(name, func(t *testing.T) {
+			reconcileStore(t)
+			id := fmt.Sprintf("20261230-%016x", time.Now().UnixNano())
+			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: "b", Prefix: "p", CreatedAt: created,
+				Files:       []manifest.FileEntry{{Path: "/src/a", Size: 1 << 30}},
+				TotalChunks: 1, Chunks: []manifest.ChunkEntry{{S3Key: "p/uploads/" + id + "/shard-0/chunk-0.tar.zst", CompressedSize: 1 << 30}}}
+			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StorageClass: "STANDARD", TotalBytes: 1 << 30,
+				StartTime: start, Settings: &resume.UploadSettings{ProjectID: "p"}}))
+			t.Cleanup(func() { _ = resume.DeleteState(id) })
+
+			var warn strings.Builder
+			require.True(t, recordFoundCompleted(context.Background(), &warn, nil, id, func() (*manifest.Manifest, error) { return m, nil },
+				completedCost{region: "us-east-1", location: "s3://b/p"}), warn.String())
+			entries := accrualEntryOf(t, id)
+			require.Len(t, entries, 1, warn.String())
+			assert.True(t, entries[0].Start.Equal(created), "from its first run's start, its manifest's %s, not %s",
+				created.Format(time.RFC3339), entries[0].Start.UTC().Format(time.RFC3339))
 		})
 	}
 }
