@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -44,4 +45,19 @@ func TestUnknownSafeguardKey_StopsEveryCommand_3048(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestSharedAnchor_IsWarnedOfAndRuns_3048 pins #3048's review: a mapping
+// merged into aws and security brings security the key region, which aws
+// reads. #3048 as first written refused it, so every command stopped on a
+// file with no typo. It is named as merged in and ignored there, by each
+// run and by config --validate, which passes the file.
+func TestSharedAnchor_IsWarnedOfAndRuns_3048(t *testing.T) {
+	configHome(t, "common: &c\n  region: us-east-1\n  require_encryption: true\naws:\n  <<: *c\nsecurity:\n  <<: *c\n")
+	out, err := runRootAll(t, "config", "--validate")
+	require.NoError(t, err, out)
+	note := "security.region (line 2, through the alias at line 7) is merged in from an anchor, and only aws.region reads it: it is ignored here"
+	assert.Equal(t, 2, strings.Count(out, note), "the run's warning and the report each say so:\n%s", out)
+	assert.Contains(t, out, "aws.require_encryption (line 3, through the alias at line 5) is merged in from an anchor, "+
+		"and only security.require_encryption reads it")
 }

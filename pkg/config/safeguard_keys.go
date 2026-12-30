@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -128,4 +129,44 @@ func joinAnd(items []string) string {
 		return strings.Join(items, "")
 	}
 	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+}
+
+// fileSections are the config file's sections: Config's, and cost_control.
+func fileSections() []string {
+	sections := []string{costControlSection}
+	typ := reflect.TypeFor[Config]()
+	for i := range typ.NumField() {
+		if name, _, _ := strings.Cut(typ.Field(i).Tag.Get("yaml"), ","); name != "" {
+			sections = append(sections, name)
+		}
+	}
+	return sections
+}
+
+// sectionChild returns the key directly under one of sections that key is
+// set through ("security.x" for "security.x.y"), or "" when key isn't
+// under one.
+func sectionChild(key string, sections []string) string {
+	section, rest, ok := strings.Cut(key, ".")
+	if !ok || !slices.Contains(sections, section) {
+		return ""
+	}
+	child, _, _ := strings.Cut(rest, ".")
+	return section + "." + child
+}
+
+// readersElsewhere returns the read keys, as section.child, of sections
+// other than sc's that have sc's child: aws.region for security.region.
+func readersElsewhere(sc string) []string {
+	section, child, _ := strings.Cut(sc, ".")
+	var readers []string
+	for _, k := range readKeys {
+		s, rest, _ := strings.Cut(k, ".")
+		c, _, _ := strings.Cut(rest, ".")
+		if c == child && s != section && !slices.Contains(readers, s+"."+c) {
+			readers = append(readers, s+"."+c)
+		}
+	}
+	slices.Sort(readers)
+	return readers
 }

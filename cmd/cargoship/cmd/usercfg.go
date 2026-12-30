@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -110,19 +111,35 @@ func warnUnreadConfigKeys(w io.Writer, s *config.FileSettings) {
 	if refused := filePolicyKeys(s); len(refused) > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: %s.\n", refusedPolicyNote(s.Path, refused))
 	}
-	unread := slices.DeleteFunc(inertUnreadKeys(s), func(k string) bool { return slices.Contains(s.InertPolicyKeys, k) })
+	unread := slices.DeleteFunc(inertUnreadKeys(s), func(k string) bool {
+		return slices.Contains(s.InertPolicyKeys, k) || mergedInNote(s, k) != ""
+	})
 	if len(unread) > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: %s sets %d key(s) CargoShip doesn't read, so they have no effect: %s. "+
 			"'cargoship config --validate' lists them.\n", s.Path, len(unread), summarizeKeys(unread))
 	}
 	// #3022: naming the keys. The note alone named none, so a misspelled
 	// cost_control key (budget_store_locaton) was said of only as "not read".
-	if len(s.CostControl) > 0 {
-		_, _ = fmt.Fprintf(w, "Warning: %s sets %s: %s\n", s.Path, summarizeKeys(s.CostControl), costControlNote)
+	costControl := slices.DeleteFunc(slices.Clone(s.CostControl), func(k string) bool { return mergedInNote(s, k) != "" })
+	if len(costControl) > 0 {
+		_, _ = fmt.Fprintf(w, "Warning: %s sets %s: %s\n", s.Path, summarizeKeys(costControl), costControlNote)
 	}
-	if legacy := config.LegacyPricingKeys(s.CostControl); len(legacy) > 0 {
+	if legacy := config.LegacyPricingKeys(costControl); len(legacy) > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: %s sets %s: %s\n", s.Path, summarizeKeys(legacy), legacyPricingNote)
 	}
+	// #3048 review: a key a shared anchor brings into a section that another
+	// section reads is said to be ignored there, not that it has no effect.
+	for _, sc := range slices.Sorted(maps.Keys(s.MergedIn)) {
+		_, _ = fmt.Fprintf(w, "Warning: %s: %s.\n", s.Path, s.MergedIn[sc])
+	}
+}
+
+// mergedInNote returns s.MergedIn's note of the key directly under a
+// section that key is set through, or "" (#3048 review).
+func mergedInNote(s *config.FileSettings, key string) string {
+	section, rest, _ := strings.Cut(key, ".")
+	child, _, _ := strings.Cut(rest, ".")
+	return s.MergedIn[section+"."+child]
 }
 
 // inertUnreadKeys are the keys of s that nothing reads and that have no

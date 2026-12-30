@@ -84,7 +84,7 @@ func TestReadFileSettings_KnownSafeguardKeysStay_3048(t *testing.T) {
 			"  allowed_storage_classes: [STANDARD]\n  max_file_size: 1GB\n  blocked_extensions: [.exe]\n", nil,
 			[]string{"security.allowed_regions", "security.allowed_storage_classes", "security.blocked_extensions",
 				"security.max_file_size"}},
-		{"an anchor a read key uses", "security:\n  enc: &e true\n  require_encryption: *e\n", nil, nil},
+		{"an anchor a read key uses", "common:\n  enc: &e true\nsecurity:\n  require_encryption: *e\n", nil, nil},
 		{"empty sections", "security:\ncost_control: {}\n", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

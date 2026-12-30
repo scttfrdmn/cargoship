@@ -116,6 +116,12 @@ type FileSettings struct {
 	// upload_history_location and the contract pricing. Budgets are kept in the budget store (`cargoship budget set`),
 	// not read from here.
 	CostControl []string
+	// MergedIn names, by section.child, the keys a "<<" merge or an alias of
+	// a section's mapping brings into a section that doesn't read them but
+	// another section does: region merged into security from an anchor aws
+	// merges too (#3048 review). Each says so, with its line, and is in
+	// Unread or CostControl too. Such a key isn't refused as a misspelling.
+	MergedIn map[string]string
 
 	// OldDefaultStorageClasses is set when the file's
 	// security.allowed_storage_classes is oldSetupStorageClasses, in any
@@ -482,10 +488,43 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			used[n] = true
 		}
 	}
+	// #3048 review: a key of a section whose name a merge or an alias of the
+	// section's mapping brings in, and that another section reads, is
+	// another section's, as a shared anchor merged into both gives it: it is
+	// warned of as ignored here, not refused as a misspelling.
+	sections := fileSections()
+	for key := range leaves {
+		sc := sectionChild(key, sections)
+		if sc == "" || !lv.merged[sc] || isReadKey(key) || pricing.read[key] || s.MergedIn[sc] != "" {
+			continue
+		}
+		if readers := readersElsewhere(sc); len(readers) > 0 {
+			if s.MergedIn == nil {
+				s.MergedIn = map[string]string{}
+			}
+			verb := "reads"
+			if len(readers) > 1 {
+				verb = "read"
+			}
+			s.MergedIn[sc] = fmt.Sprintf("%s (%s) is merged in from an anchor, and only %s %s it: it is ignored here",
+				sc, lv.whereKey(sc), joinAnd(readers), verb)
+		}
+	}
 	var unknown []string // #3048: keys of cost_control and security that aren't theirs
 	for key := range leaves {
+		// #3048 review: before the anchor exemption below, which took a
+		// misspelled key whose value a read key aliases (require_encrypton:
+		// &t true, then sse_encryption: *t) for an anchor, so it was neither
+		// refused nor warned of.
+		if k := unknownSafeguardKey(key); k != "" && s.MergedIn[k] == "" {
+			unknown = append(unknown, k)
+		}
 		switch {
-		case lv.via[key] == 0 && used[leaves[key]] && !isReadKey(key) && !pricing.read[key] && !securityPolicyKey(key):
+		// The exemption is for an anchor outside the sections (common:),
+		// there for a read key to alias. A key of a section is that
+		// section's, read or not, whatever aliases its value.
+		case sectionChild(key, sections) == "" && lv.via[key] == 0 && used[leaves[key]] && !isReadKey(key) &&
+			!pricing.read[key] && !securityPolicyKey(key):
 		case key == pricingSection || strings.HasPrefix(key, pricingSection+"."):
 			if !pricing.read[key] {
 				s.CostControl = append(s.CostControl, key)
@@ -493,14 +532,8 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 		case isReadKey(key):
 		case key == costControlSection || strings.HasPrefix(key, costControlSection+"."):
 			s.CostControl = append(s.CostControl, key)
-			if k := unknownSafeguardKey(key); k != "" {
-				unknown = append(unknown, k)
-			}
 		default:
 			s.Unread = append(s.Unread, key)
-			if k := unknownSafeguardKey(key); k != "" {
-				unknown = append(unknown, k)
-			}
 		}
 	}
 	if len(unknown) > 0 {
@@ -651,6 +684,11 @@ type leaves struct {
 	// keys are the key nodes of the leaves and the maps: where each key is
 	// written, for a refusal of the key itself (#3048).
 	keys map[string]*yaml.Node
+	// merged is set for each key, of a leaf or a map, whose name a "<<"
+	// merge or an alias of the mapping it's in brought in, not written
+	// there: security.region for security: {<<: *c} or security: *c, but
+	// not security.x for security: {x: *t} (#3048 review).
+	merged map[string]bool
 }
 
 // where names the line of key's value n for a refusal: the anchor's line
@@ -666,7 +704,7 @@ func (l leaves) where(key string, n *yaml.Node) string {
 func leafKeys(r *yamlkeys.Reader, m *yaml.Node) (leaves, error) {
 	f := flattener{
 		leaves: leaves{nodes: map[string]*yaml.Node{}, maps: map[string]*yaml.Node{}, via: map[string]int{},
-			keys: map[string]*yaml.Node{}},
+			keys: map[string]*yaml.Node{}, merged: map[string]bool{}},
 		inside: map[*yaml.Node]bool{},
 		r:      r,
 	}
@@ -720,6 +758,7 @@ func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entr
 			at = e.Value.Line
 		}
 		f.keys[key] = e.Key
+		f.merged[key] = via != 0 || e.Merge != nil
 		if val.Kind == yaml.MappingNode && depth < yamlkeys.MaxDepth {
 			if f.inside[val] {
 				return fmt.Errorf("%s: the alias at line %d names a mapping it's inside (a recursive alias)", key, e.Value.Line)

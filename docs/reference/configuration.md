@@ -124,7 +124,18 @@ reports it with exit `2` too. So does an alias of a mapping it's inside (`a: &a 
 which YAML readers refuse too, and a file that expands to more than 10,000 keys,
 merged mappings and list items, counting what an alias names at each use. An
 anchor's key that a read key uses through an alias (`common.require_encryption`
-above) isn't listed as having no effect.
+above) isn't listed as having no effect, when the anchor is outside the nine
+sections. A key of a section is that section's whatever aliases its value: a
+misspelled `security.require_encrypton: &t true` is refused, as above, even
+when `storage.sse_encryption: *t` reads its value (before v0.57.0 it was
+neither refused nor named, so nothing enforced encryption), and under `aws`,
+`storage` or `magika` such a key is named on stderr. A mapping merged or
+aliased into more than one section brings each the other's keys: with
+`common: &c {region: us-east-1, require_encryption: true}`, `aws: {<<: *c}` and
+`security: {<<: *c}`, `security.region` and `aws.require_encryption` are each
+named on stderr as merged in from an anchor and ignored there, since another
+section reads them, and aren't refused. A key no section reads, merged in so,
+is refused under `cost_control` or `security` all the same.
 
 ## Schema
 
