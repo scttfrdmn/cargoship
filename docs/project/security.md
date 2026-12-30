@@ -1154,12 +1154,18 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   or in, or beside, an upload root nested in the upload's own, or in an upload
   root outside it that the chunk is read in, that holds what CargoShip writes
   in one, as an upload still storing its first chunks there does before it
-  saves its manifest (#2877); outside, a multipart upload counts too. The key
+  saves its manifest (#2877); outside, a multipart upload counts too. What
+  such a root outside holds may instead be the upload's own leftovers, a chunk
+  a balance that failed before #1781 left there or a multipart upload, which
+  can't be told from another upload's under the same ID, so the refusal names
+  each, with how to check it and remove it by hand, after which the balance
+  runs. The key
   balance reads a chunk at is its own when S3 lists it there, and otherwise
   each other key it may read it at (its pre-#1012 twin under `p//`, or its key
   before #1637), so what another key's root holds refuses no chunk S3 holds at
   its own. `--execute` checks again, before it writes anything, any other key
-  S3 then gives a chunk at, as when the chunk is gone from its key by then. It
+  S3 then gives a chunk at, as when the chunk is gone from its key by then,
+  listing afresh the roots that tell. It
   lists those roots to tell. Its dry run says `--execute` would refuse, and
   exits `1`. A listing that fails refuses too, naming the prefixes
   `s3:ListBucket` must cover. The refusal names each chunk and the root it is
