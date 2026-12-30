@@ -176,9 +176,23 @@ func (s *UploadHistoryStore) LoadOutcomes() ([]*UploadOutcome, error) {
 	return s.loadLocked()
 }
 
+// uploadHistoryKind is the upload history, for the message of one over the
+// bound (#3067): its path is configured, so one that isn't cargoship's is
+// most likely a path that names another file.
+var uploadHistoryKind = &docKind{of: "an upload history", tell: func(limit int64) string {
+	return fmt.Sprintf("To tell whether cargoship wrote it, look at how it starts and at its size: cargoship writes JSON, a "+
+		"record of a kilobyte or a few for each upload, and keeps only the last %d, so one of its own this size has records "+
+		"of over %d KiB each. One that isn't JSON, or holds far fewer records, isn't an upload history: check that %s or "+
+		"cost_control.upload_history_location names the file you mean. Until it can be read, no upload is recorded in it, "+
+		"and `cargoship cost history` fails. One that is cargoship's has outgrown what this release reads: report it "+
+		"(https://github.com/scttfrdmn/cargoship/issues), and move it aside, keeping it; the next upload then starts a new "+
+		"history", defaultUploadHistoryMax, limit/defaultUploadHistoryMax>>10, UploadHistoryEnv)
+}}
+
 // loadLocked reads and parses the store. Caller must hold s.mu.
 func (s *UploadHistoryStore) loadLocked() ([]*UploadOutcome, error) {
-	data, err := os.ReadFile(s.path) //nolint:gosec // path is env/config-configured (opt-in) or derived from home/XDG, not attacker input
+	// #3067: to at most the bound, as a budget store's documents are read.
+	data, err := readFileBoundedAs(s.path, maxStoreDocBytes, uploadHistoryKind)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
