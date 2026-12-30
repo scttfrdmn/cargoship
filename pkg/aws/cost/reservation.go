@@ -78,6 +78,12 @@ const (
 	// third of ReservationTTL, so two renewals can fail before it lapses.
 	reservationRenewEvery = ReservationTTL / 3
 
+	// reservationDateSlack is how far past the latest date a gate writes a
+	// reservation's expiry, or its Keep, may be before the gate says it is
+	// dated past it (datedBeyond, #3002): the skew of the clocks of the
+	// writers that share a store.
+	reservationDateSlack = ReservationTTL
+
 	// reservationFormat is the newest format of the reservations document,
 	// the highest this build reads; one above it is a newer cargoship's,
 	// which this one neither reads nor writes. A change an older build
@@ -208,6 +214,9 @@ type budgetReservation struct {
 	// stopped is set when, as judged, its run holds it but stopped
 	// renewing it, and it is kept for the stored data it holds (stoppedAt).
 	stopped bool
+	// beyond is, when it is dated past what a gate writes, the latest a
+	// gate dates one like it (datedBeyond, #3002); zero otherwise.
+	beyond time.Time
 }
 
 // MarshalJSON writes r as it was read, when it was, so a field a later
@@ -256,6 +265,36 @@ func ReleaseCommand(id string) string {
 		sep = " -- "
 	}
 	return "cargoship budget release" + sep + termsafe.Line(shellarg.Quote(id))
+}
+
+// DatedBeyondText is what the budget gate, a refusal and `budget status`
+// say of r, a reservation dated past what a gate writes (DatedBeyond,
+// #3002): whose it is, until when it is counted, and the ways on, each by
+// its own id, which removes it whether its run holds it or left it
+// (Manager.ReleaseReservations). Its upload and host are another writer's,
+// from the shared store, so each is shown as one line of a terminal can
+// show it (termsafe.Line).
+func DatedBeyondText(r GateReservation) string {
+	name, on := "reservation "+termsafe.Line(r.ID), ""
+	if r.UploadID != "" {
+		name = "upload " + termsafe.Line(r.UploadID) + "'s reservation " + termsafe.Line(r.ID)
+	}
+	if r.Host != "" {
+		on = " on " + termsafe.Line(r.Host)
+	}
+	release := ReleaseCommand(r.ID)
+	ways := fmt.Sprintf("record what it lists with --apply, and then `%s`; if it lists nothing, `%s`", release, release)
+	if r.UploadID != "" {
+		ways = fmt.Sprintf("if it lists upload %s, resuming it (`cargoship resume %s` there) records it and replaces this "+
+			"reservation, or the same command with --apply records it, and then `%s`; if it doesn't list it, `%s`",
+			termsafe.Line(r.UploadID), termsafe.Line(shellarg.Quote(r.UploadID)), release, release)
+	}
+	return fmt.Sprintf("%s, made at %s by a run%s, is dated past what a gate writes: it is counted until %s, where a gate "+
+		"dates one like it no later than %s, so it is damaged, or was written by hand or by a writer whose clock is ahead. "+
+		"It is counted as read, erring high, until it is released. First, `%s`, a dry run, lists what is stored there "+
+		"that no record counts: %s, which removes the reservation", name, r.Made.UTC().Format("2006-01-02 15:04 UTC"), on,
+		r.CountedUntil().UTC().Format("2006-01-02 15:04 UTC"), r.DatedBeyond.UTC().Format("2006-01-02 15:04 UTC"),
+		ReconcileDryRunCommand(r.Project, r.Location), ways)
 }
 
 // ReconcileCommand is the command that records an upload stored under
@@ -557,6 +596,26 @@ func (r budgetReservation) keptFor(now time.Time) budgetReservation {
 	return r
 }
 
+// datedBeyond is, when r is dated past what a gate writes at now, the
+// store's time, the latest date a gate gives one like it, and zero when r
+// isn't (#3002): a gate dates a running upload's expiry ReservationTTL
+// ahead, and a left one's expiry, and any Keep, LeftReservationTTL ahead,
+// each from the store's time, so one dated past that, by more than
+// reservationDateSlack, is damaged, or written by hand, or by a writer
+// whose clock is ahead. Such a one was counted until its date, however far
+// ahead, and the refusal it caused didn't name it.
+func (r budgetReservation) datedBeyond(now time.Time) time.Time {
+	kept := now.Add(LeftReservationTTL + reservationDateSlack)
+	held := now.Add(ReservationTTL + reservationDateSlack)
+	switch {
+	case r.Keep.After(kept), !r.Left.IsZero() && r.Expires.After(kept):
+		return kept
+	case r.Left.IsZero() && r.Expires.After(held):
+		return held
+	}
+	return time.Time{}
+}
+
 // validate reports why r can't be counted, its loads aside (countable): no
 // id or holder, or an expiry not after it was made, or before it was left.
 func (r budgetReservation) validate() error {
@@ -583,11 +642,13 @@ var errSharedReservationID = errors.New("its id is another reservation's too")
 // counts, each with its loads as the gate counts them (judged), and the
 // notes the gate gives of them: a left reservation that expired, which
 // counts no longer, and so of a held one that was kept for its stored data
-// (Keep); one with no expiry that can be read, which is left out too; and,
-// when cost is set, as when a cost budget applies, a reservation counted
-// high, which only a cost budget counts high (#2947). Each is judged on
-// its own: one neither live nor kept is left out, whatever it holds, and
-// so is dropped by the write that follows. One whose run stopped renewing
+// (Keep); one with no expiry that can be read, which is left out too; one
+// dated past what a gate writes (datedBeyond, #3002), which is counted as
+// read, erring high, and marked so (beyond), with the command that
+// releases it; and, when cost is set, as when a cost budget applies, a
+// reservation counted high, which only a cost budget counts high (#2947).
+// Each is judged on its own: one neither live nor kept is left out,
+// whatever it holds, and so is dropped by the write that follows. One whose run stopped renewing
 // it, which is kept, is counted, and marked stopped (#2880 review, round
 // 15). A kept one that can't be counted at all is an error naming it, with
 // the command that removes it; and so is one whose id is that of another
@@ -653,6 +714,11 @@ func judgeReservations(rs []budgetReservation, now time.Time, cost bool) ([]budg
 				ReconcileDryRunCommand(r.Project, r.Location))
 		}
 		seen[r.ID] = true
+		// #3002: counted as read, erring high, and named, so it can be
+		// released: dropped, it would count none of what its run stored.
+		if r.beyond = r.datedBeyond(now); !r.beyond.IsZero() {
+			notes = append(notes, DatedBeyondText(gateReservationOf(r)))
+		}
 		if r.high && cost {
 			notes = append(notes, fmt.Sprintf("%s holds a load in a storage class this cargoship doesn't price, or without its prices, "+
 				"so it is counted high: at the highest storage price and the longest minimum storage duration this cargoship knows", r.name()))
@@ -2743,6 +2809,9 @@ func (m *Manager) GateReservations(projectID string, global bool) ([]GateReserva
 		}
 		if jerr == nil && !shared && !global && res.Project != projectID {
 			continue
+		}
+		if jerr == nil && !shared {
+			res.beyond = res.datedBeyond(now) // #3002
 		}
 		g := gateReservationOf(res)
 		switch {

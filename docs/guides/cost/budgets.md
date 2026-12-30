@@ -732,7 +732,22 @@ upload is refused until one of them ends.
   another has (`"shared_id": true` in `--json`). Once they are released,
   resume their uploads, or record that data with `budget reconcile
   --adopt`. One with no expiry this cargoship can read is taken as
-  expired, and the gate says so. A file that can't be read at all refuses
+  expired, and the gate says so. One dated past what a gate writes
+  (since v0.57.0,
+  [#3002](https://github.com/scttfrdmn/cargoship/issues/3002)), one its
+  run holds that expires more than 30 minutes past the store's time, or a
+  left one's expiry, or any one's Keep, more than 7 days and 15 minutes
+  past it, is damaged, or was written by hand or by a writer whose clock
+  is ahead. It is counted as read, until its date, however far
+  ahead, erring high, and never dropped: the gate, its refusal and `budget
+  status` name it, with that date, the `budget reconcile --adopt` dry run
+  that lists what its run stored, and `cargoship budget release ID`, its
+  own ID, which removes it once that is resumed or recorded, or, if the
+  dry run lists nothing of it, at once. A resume of its upload replaces
+  it, and keeps it counted as long, so the resume's reservation is named
+  so in turn. A refusal that every upload meets until a reservation ends
+  points to `budget status --global`, which shows each, with until when
+  it is counted. A file that can't be read at all refuses
   the same way, naming the reservations, not the ledger. Copy it aside,
   since it names the uploads whose runs left reservations in it, and
   delete it once no budget-checked upload is running against the store;
@@ -748,8 +763,9 @@ upload is refused until one of them ends.
   it with data stored, with when it was last renewed, until when it is
   counted, and the way on. Its volume section's `Reserved:` line gives
   their volume (since v0.57.0). `--json` gives them as `reservations`, a
-  stopped one marked `"stopped": true` with its `"keep"`, each with its
-  `"volume_gb"`.
+  stopped one marked `"stopped": true` with its `"keep"`, one dated past
+  what a gate writes with `"dated_beyond"`, the latest a gate dates one
+  like it (since v0.57.0), each with its `"volume_gb"`.
 - **`budget release` keeps a running upload's.** Given an upload's ID, it
   removes the reservations its runs left, but not one a run still holds,
   as a running resume's is, which counts what the upload stored. It says
