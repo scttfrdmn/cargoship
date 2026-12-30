@@ -449,6 +449,33 @@ func ContinuesID(m *Manifest) string {
 	return m.ReplacesManifestID
 }
 
+// LineTime returns the time a read by date counts m from, as EffectiveTimes
+// counts it over the versions stored (#3053): the newest NewestCreatedAt of
+// m and of each version it continues (ContinuesID), read with fetch, back to
+// the first that isn't stored. A writer that stores a full version in place
+// of m records it on the full version (Builder.SetNotBefore). When fetch
+// fails for a version for any other reason, LineTime returns the time of
+// the versions read before it, a lower bound, and the error.
+func LineTime(ctx context.Context, m *Manifest, fetch ChainFetcher) (time.Time, error) {
+	at := m.NewestCreatedAt()
+	seen := map[string]bool{m.UploadID: true}
+	for id := ContinuesID(m); id != "" && !seen[id]; id = ContinuesID(m) {
+		seen[id] = true
+		next, err := fetch(ctx, id)
+		switch {
+		case err != nil && IsNotFound(err):
+			return at, nil // not stored: a read counts nothing from it either
+		case err != nil:
+			return at, fmt.Errorf("read upload %s, a version upload %s continues: %w", id, m.UploadID, err)
+		}
+		if t := next.NewestCreatedAt(); t.After(at) {
+			at = t
+		}
+		m = next
+	}
+	return at, nil
+}
+
 // EffectiveTimes returns the time a read by date (dataset --as-of) counts
 // each of members, the versions of a dataset, from (#1640): the newest time
 // it records a change of (NewestCreatedAt) and that of each version it

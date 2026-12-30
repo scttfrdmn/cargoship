@@ -711,16 +711,24 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// an older schema gives only the dataset's identity, and a cycle of a
 	// chain with legacy chunks lists none, so either records none, and the
 	// full version continues nothing.
+	// #3053: it records the time a read counts that version from, as
+	// not_before, when it is later than its own: a read counts it from
+	// there only while that version is stored. A cycle that didn't list its
+	// manifests takes it from its cache entry. An entry written before
+	// v0.57.0 records none, so the note says it records a lower bound.
 	var replaces string
+	var notBefore time.Time
 	if id, ord, ok := manifest.NextFullVersion(ctx, prev.identity, listed); previousManifest == nil && ok {
 		datasetID, versionOrdinal = id, ord
 		if prev.own || listed != nil && manifest.OnlyHead(ctx, prev.identity, listed) {
-			replaces = prev.identity.UploadID
+			var note string
+			notBefore, note = replacedTime(prev.identity, listed, prev.recorded)
+			replaces, parentNote = prev.identity.UploadID, joinWarnings(parentNote, note)
 		}
 	}
 
 	pp := ghostshipPipelineParams(p, includeFiles, syncType, previousUploadID, delta.Deleted, datasetID, versionOrdinal)
-	pp.replaces = replaces
+	pp.replaces, pp.notBefore = replaces, notBefore
 	pp.parentMode = parentTransferMode(previousManifest) // #1798 review round 1: kept
 	// #1897: the state names the writer, the cycle's project, so a `cargoship
 	// resume` of an interrupted cycle gates and records under it. Only when a

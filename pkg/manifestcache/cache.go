@@ -190,11 +190,24 @@ type Entry struct {
 	// Chain ends at it, and so does Save. A full version clears it. It is
 	// optional, as Chain is: an entry without it is checked as before.
 	Compacted string `json:"compacted,omitempty"`
+	// EffectiveAt is the time a read by date (`restore --as-of`) counts the
+	// entry's version from (manifest.EffectiveTimes, #3053): the newest time
+	// of it and of the versions it continues, back to its full version, and
+	// the time that full version records, with its not_before. A writer
+	// that can't read its manifests records it as not_before on the full
+	// version it stores in place of the entry's, which a read counts from
+	// the entry's version only while that is stored. Save extends it from
+	// the entry before. It is zero when that entry didn't record it, as one
+	// written before v0.57.0 doesn't, until the writer's next full version,
+	// which records the entry's version's own time, a lower bound. It is
+	// optional, as Chain is.
+	EffectiveAt time.Time `json:"effective_at,omitzero"`
 }
 
 // Recorded is what an entry records of the dataset it describes, besides its
 // manifest: Entry.Chain, Entry.Stamps, Entry.Listed, Entry.Emptied,
-// Entry.KMS, Entry.ChainUnread, Entry.Pruned and Entry.Compacted.
+// Entry.KMS, Entry.ChainUnread, Entry.Pruned, Entry.Compacted and
+// Entry.EffectiveAt.
 type Recorded struct {
 	Chain       []string
 	Stamps      map[string]manifest.ObjectStamp
@@ -204,12 +217,13 @@ type Recorded struct {
 	ChainUnread string
 	Pruned      []string
 	Compacted   string
+	EffectiveAt time.Time
 }
 
 // recorded returns what e records besides its manifest.
 func (e Entry) recorded() Recorded {
 	return Recorded{Chain: e.Chain, Stamps: e.Stamps, Listed: e.Listed, Emptied: e.Emptied, KMS: e.KMS,
-		ChainUnread: e.ChainUnread, Pruned: e.Pruned, Compacted: e.Compacted}
+		ChainUnread: e.ChainUnread, Pruned: e.Pruned, Compacted: e.Compacted, EffectiveAt: e.EffectiveAt}
 }
 
 // CompactedOf is the Compacted of an entry whose Chain becomes chain, given
@@ -384,6 +398,7 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 		Listed:           o.listed.UTC(),
 		KMS:              o.kms,
 		Pruned:           prunedOf(before, beforeErr, m),
+		EffectiveAt:      effectiveOf(before, beforeErr, m), // #3053
 	}
 	if beforeErr == nil {
 		e.Compacted = CompactedOf(chain, "", before.Compacted) // #2078
@@ -407,6 +422,26 @@ func prunedOf(before Entry, err error, m *manifest.Manifest) []string {
 		return nil
 	}
 	return slices.Clone(before.Pruned)
+}
+
+// effectiveOf is the EffectiveAt of the entry Save writes for m, given
+// before, the entry it replaces, and the error reading it (#3053): for a
+// full version, the time it records, with the not_before that records the
+// time of the version it replaced; for a version built on before's, or
+// before's saved again, the later of its own and before's, when before
+// records it; zero otherwise.
+func effectiveOf(before Entry, err error, m *manifest.Manifest) time.Time {
+	at := m.NewestCreatedAt().UTC()
+	switch {
+	case m.PreviousManifestID == "":
+		return at
+	case err != nil || before.EffectiveAt.IsZero() ||
+		before.UploadID != m.PreviousManifestID && before.UploadID != m.UploadID:
+		return time.Time{}
+	case before.EffectiveAt.After(at):
+		return before.EffectiveAt.UTC()
+	}
+	return at
 }
 
 // chainOf is the Chain of the entry Save writes for m, given before, the entry
