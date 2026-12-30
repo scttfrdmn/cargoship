@@ -1155,24 +1155,33 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   root outside it that the chunk is read in, that holds what CargoShip writes
   in one, as an upload still storing its first chunks there does before it
   saves its manifest (#2877); outside, a multipart upload counts too. What
-  such a root outside holds of what a balance writes there, a chunk under
-  `shard-N/` or its multipart upload, may instead be the upload's own
-  leftovers, from a balance that failed before #1781, or the chunks a balance
-  since v0.57.0 vacated there and kept, which can't be told from another
-  upload's under the same ID. So the refusal names every one, with the command
-  that checks it, and the keys there the upload reads, to keep. It then says
-  how to tell they are leftovers (who wrote each, and when, by CloudTrail's
-  `PutObject` and `CreateMultipartUpload` events), and to leave them all if any
+  such a root outside holds of what a run writes there, a chunk exactly as a
+  run names one (`shard-N/chunk-M` or `shard-N/chunk-rebalance-M`, `.tar.zst`
+  or `.tar`), or a multipart upload of a balance's chunk, may instead be the
+  upload's own leftovers, from a balance that failed before #1781, or the
+  chunks a balance since v0.57.0 vacated there and kept, which can't be told
+  from another upload's under the same ID. So the refusal names every one,
+  with the command that checks it, and the keys there the upload reads, to
+  keep ([#3079](https://github.com/scttfrdmn/cargoship/issues/3079)). It says
+  to keep each chunk too, with no command that removes it: another upload, or
+  a dataset's compacted version, may still name one a balance vacated there
+  (#2781), so such an upload isn't balanced while they are there. Only for a
+  multipart upload of a balance's chunk does it give a command. Only a balance
+  writes such a key, and since #1637 in its own root, so one there was begun
+  by a release before #1637. The refusal says how to tell it is a leftover
+  (when it began, and who began it, by `list-multipart-uploads` and
+  CloudTrail's `CreateMultipartUpload` events), and to leave them all if any
   isn't, or if that can't be told. Only then does it give the command that
-  removes each, by its exact key, after which the balance runs
-  ([#3079](https://github.com/scttfrdmn/cargoship/issues/3079)). A file under
-  `files/` or a manifest there, or a multipart upload of one, which no balance
-  writes, is another upload's, and refuses it outright, even where the
-  manifest reads a chunk, as no CargoShip manifest does. So does a multipart
-  upload open at a key the manifest reads a chunk at, and an object or a
-  multipart upload at a key no CargoShip run writes in an upload's root,
-  outside `shard-N/`, `files/` and its manifests (#3079). The refusal names
-  the first ten of those, and gives no command that removes them. A multipart
+  aborts each, by its exact key and upload ID; an abort removes no stored
+  object. A file under `files/` or a manifest there, or a multipart upload of
+  one or of an upload's chunk, which no balance writes, is another upload's,
+  and refuses it outright, even where the manifest reads a chunk, as no
+  CargoShip manifest does. So does a multipart upload open at a key the
+  manifest reads a chunk at, and an object or a multipart upload at any other
+  key, or whose key or upload ID holds a control character or isn't UTF-8,
+  which the refusal shows escaped, on one line, with no command (#3079). The
+  refusal names the first ten of those, and gives no command that removes
+  them. A multipart
   upload elsewhere counts as an object at its key does. The key
   balance reads a chunk at is its own when S3 lists it there, and otherwise
   each other key it may read it at (its pre-#1012 twin under `p//`, or its key

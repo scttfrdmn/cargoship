@@ -14,18 +14,17 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// tell3079 begins what a counterpart root's refusal says to tell this
-// upload's leftovers from another upload's (#3079, 1).
-const tell3079 = "To tell whether they are this upload's leftovers"
+// tell3079 begins what a counterpart root's refusal says to tell a
+// multipart upload a balance of this upload left there from one that isn't
+// (#3079, 1).
+const tell3079 = "To tell whether a multipart upload named here is a leftover"
 
-// remove3079 begins the commands that remove them, which follow it.
-const remove3079 = "these commands remove them"
+// abortLead3079 begins the commands that abort them, which follow it.
+const abortLead3079 = "these commands abort them"
 
-// rm3079 is the command the refusal gives that removes the object at key in
-// the bucket b.
-func rm3079(key string) string {
-	return "\n  aws s3 rm s3://b/" + key + "\n"
-}
+// keep3079 begins what the refusal says of the chunks there that may be
+// this upload's leftovers: keep them (#3079 review, round 2, 3).
+const keep3079 = "Keep each chunk named here where it is"
 
 // abort3079 is the command the refusal gives that aborts the multipart upload
 // id at key in the bucket b.
@@ -33,46 +32,69 @@ func abort3079(key, id string) string {
 	return "\n  aws s3api abort-multipart-upload --bucket b --key " + key + " --upload-id " + id + "\n"
 }
 
-// requireRecipe3079 fails unless msg says how to tell its possible leftovers
-// from another upload's, then to leave them all unless each is confirmed,
-// then gives the commands that remove them: one for each of keys and
-// uploads, each by its exact key, and none for anything else (#3079, 1).
+// requireRecipe3079 fails unless msg names each of keys, chunks in a
+// counterpart root that may be this upload's leftovers, with the command
+// that checks it and no command that removes it, and says to keep them, as
+// a balance since #3010 leaves a chunk it vacated there that another upload
+// or a dataset's compacted version may still name (#2781); and, for uploads,
+// the multipart uploads there of a chunk a balance writes, names each, says
+// how to tell it is a leftover, and to leave them all unless each is
+// confirmed, and only then gives the command that aborts each, by its exact
+// key and upload ID (#3079, 1, and its review, round 2, 3).
 func requireRecipe3079(t *testing.T, msg string, keys []string, uploads []s3listtest.Upload) {
 	t.Helper()
-	tell := strings.Index(msg, tell3079)
-	require.GreaterOrEqual(t, tell, 0, "it says how to tell they are leftovers")
-	leave := strings.Index(msg, "leave them all")
-	assert.Greater(t, leave, tell, "then to leave them all unless each is confirmed")
-	remove := strings.Index(msg, remove3079)
-	require.Greater(t, remove, leave, "and only then how to remove them")
+	assert.NotContains(t, msg, "aws s3 rm", "no command that removes a chunk")
 	for _, k := range keys {
 		assert.Contains(t, msg, headObject3010(k), "each is named, with the command that checks it")
-		assert.Greater(t, strings.Index(msg, rm3079(k)), remove, "and the command that removes it: %s", k)
 	}
-	for _, u := range uploads {
-		assert.Contains(t, msg, multipart3010(u.Key, u.UploadID))
-		assert.Greater(t, strings.Index(msg, abort3079(u.Key, u.UploadID)), remove, "aborted: %s", u.Key)
-	}
-	assert.Equal(t, len(keys), strings.Count(msg, "\n  aws s3 rm "), "one rm a leftover, and no other")
-	assert.Equal(t, len(uploads), strings.Count(msg, "abort-multipart-upload"), "one abort a leftover, and no other")
-	for _, line := range strings.Split(msg, "\n") {
-		if strings.Contains(line, "aws s3 rm") {
-			assert.NotContains(t, line, "--recursive", "by its exact key")
-			assert.NotContains(t, line, "<", "no placeholder")
-		}
+	if len(keys) > 0 {
+		keep := strings.Index(msg, keep3079)
+		require.GreaterOrEqual(t, keep, 0, "it says to keep them")
+		assert.Contains(t, msg[keep:], "#2781", "as another upload, or a compacted version, may still name one")
 	}
 	assert.NotContains(t, msg, "\n  ... and ", "every one is named")
 	assert.NotContains(t, msg, "names the next")
+	if len(uploads) == 0 {
+		assert.NotContains(t, msg, "abort-multipart-upload")
+		return
+	}
+	tell := strings.Index(msg, tell3079)
+	require.GreaterOrEqual(t, tell, 0, "it says how to tell a multipart upload is a leftover")
+	leave := strings.Index(msg, "leave them all")
+	assert.Greater(t, leave, tell, "then to leave them all unless each is confirmed")
+	abort := strings.Index(msg, abortLead3079)
+	require.Greater(t, abort, leave, "and only then how to abort them")
+	for _, u := range uploads {
+		assert.Contains(t, msg, multipart3010(u.Key, u.UploadID))
+		assert.Greater(t, strings.Index(msg, abort3079(u.Key, u.UploadID)), abort, "aborted: %s", u.Key)
+	}
+	assert.Equal(t, len(uploads), strings.Count(msg, "abort-multipart-upload"), "one abort a leftover, and no other")
+}
+
+// requireWhatToDo3079 fails unless msg's What to do says the balance runs
+// once its possible leftovers are confirmed and aborted only when they are
+// all multipart uploads (unless): with a chunk among them, nothing it says
+// gets past the refusal.
+func requireWhatToDo3079(t *testing.T, msg string, chunks bool) {
+	t.Helper()
+	if chunks {
+		assert.Contains(t, msg, "What to do: don't balance this upload")
+		assert.NotContains(t, msg, "unless")
+		return
+	}
+	assert.Contains(t, msg, "What to do: unless you confirm that each multipart upload said above")
 }
 
 // TestCounterpartMark_NamesEveryLeftover pins #3079, 1: a counterpart root
 // whose possible leftovers a genuine upload must remove by hand named ten a
 // run, and gave no command that removes one, so with thousands it took
-// hundreds of runs, each key copied by hand. It names every one, says first
-// how to tell they are this upload's leftovers and not another upload's,
-// and only then gives, for each, the command that removes it by its exact
-// key; never one for a key this upload reads there. Once they are gone the
-// balance runs.
+// hundreds of runs, each key copied by hand. It names every one. Its review,
+// round 2, 3: a chunk there may be one a balance since #3010 vacated and
+// kept, which another upload, or a dataset's compacted version, may still
+// name (#2781), so it is to be kept, with no command that removes it; only a
+// multipart upload of a chunk a balance writes, which an abort leaves no
+// object of, gets the command that aborts it, once the refusal has said how
+// to tell it is a leftover. Once they are gone the balance runs.
 func TestCounterpartMark_NamesEveryLeftover(t *testing.T) {
 	ctx := context.Background()
 	m, chunk := priorKeys3010()
@@ -107,13 +129,159 @@ func TestCounterpartMark_NamesEveryLeftover(t *testing.T) {
 			assert.Contains(t, msg, fmt.Sprintf("%d chunk(s) and %d multipart upload(s)", tc.chunks, tc.uploads))
 			requireRecipe3079(t, msg, keys, uploads)
 			requireKept3010(t, msg, chunk)
-			assert.NotContains(t, msg, rm3079(chunk), "never a key this upload reads")
-			assert.Contains(t, msg, "What to do: unless you confirm that each chunk and multipart upload said above")
+			requireWhatToDo3079(t, msg, tc.chunks > 0)
 
 			srv = s3listtest.NewServer(t, stored, nil)
 			assert.NoError(t, refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src),
 				"once they are gone, the balance runs")
 		})
+	}
+}
+
+// refuseOutright3079 fails unless err refuses the balance of upload A
+// outright, over what no CargoShip run writes in its counterpart root
+// uploads/A/, naming named, with no command that removes or aborts
+// anything (#3079, 2, and its review, round 2).
+func refuseOutright3079(t *testing.T, err error, named string) string {
+	t.Helper()
+	require.Error(t, err, "refused")
+	msg := err.Error()
+	assert.Contains(t, msg, "refusing to balance upload A, so nothing was read or written")
+	assert.Contains(t, msg, named)
+	assert.Contains(t, msg, "Leave all of it where it is")
+	assert.Contains(t, msg, "What to do: don't balance this upload")
+	assert.NotContains(t, msg, "unless")
+	assert.NotContains(t, msg, "leftover")
+	requireNoRemoval3010(t, msg)
+	return msg
+}
+
+// TestCounterpartMark_OnlyWhatARunWritesMayBeALeftover pins the #3079
+// review, round 2, 1: any key under a shard- directory was a possible
+// leftover, each given the command that removes it, though a balance writes
+// only shard-N/chunk-rebalance-M.tar.zst (or .tar) there, and an upload
+// shard-N/chunk-M. A key of any other shape, as shard-backup/db.sqlite, a
+// file or a nested root's manifest under shard-1/, a dot segment, an empty
+// one, or another extension, is no CargoShip run's: it refuses outright,
+// with no command. So does a multipart upload at one, and a multipart upload
+// of an upload's chunk, shard-N/chunk-M, which no balance writes: another
+// upload's still storing there.
+func TestCounterpartMark_OnlyWhatARunWritesMayBeALeftover(t *testing.T) {
+	ctx := context.Background()
+	m, chunk := priorKeys3010()
+	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
+	stored := s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk)
+	const root = "uploads/A/"
+	for _, k := range []string{
+		root + "shard-backup/db.sqlite",
+		root + "shard-1/files/x",
+		root + "shard-1/x/uploads/B/manifest.json",
+		root + "shard-1/../notes.txt",
+		root + "shard-1/./chunk-7.tar.zst",
+		root + "shard-1//chunk-7.tar.zst",
+		root + "shard-1/chunk-7.tar.gz",
+		root + "shard-1/chunk-rebalance-7.tar.zst.bak",
+		root + "shard-x/chunk-7.tar.zst",
+		root + "shard-1/chunk-rebalance-.tar.zst",
+	} {
+		t.Run(k, func(t *testing.T) {
+			srv := s3listtest.NewServer(t, append(slices.Clone(stored), s3listtest.Keys(k)...), nil)
+			msg := refuseOutright3079(t, refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src), headObject3010(k))
+			assert.Contains(t, msg, "at keys no CargoShip run writes in an upload's root")
+
+			srv = s3listtest.NewServer(t, stored, []s3listtest.Upload{{Key: k, UploadID: "mpu-k"}})
+			msg = refuseOutright3079(t, refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src),
+				multipart3010(k, "mpu-k"))
+			assert.Contains(t, msg, "at keys no CargoShip run writes in an upload's root")
+		})
+	}
+
+	t.Run("a multipart upload of an upload's chunk", func(t *testing.T) {
+		const k = root + "shard-2/chunk-3.tar.zst"
+		srv := s3listtest.NewServer(t, stored, []s3listtest.Upload{{Key: k, UploadID: "mpu-u"}})
+		msg := refuseOutright3079(t, refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src),
+			multipart3010(k, "mpu-u"))
+		assert.Contains(t, msg, "is another upload's, stored under this upload's ID")
+	})
+}
+
+// TestCounterpartMark_AKeyThatWouldBreakItsLine pins the #3079 review, round
+// 2, 2: a key, or an upload ID, with a newline in it wrote a line of its own
+// into the refusal, both in the list and in a command, which could name a
+// key this upload reads in a command that removes it. One with a control
+// character, or that isn't UTF-8, refuses outright, with no command for it,
+// and is shown escaped, on its own line.
+func TestCounterpartMark_AKeyThatWouldBreakItsLine(t *testing.T) {
+	ctx := context.Background()
+	m, chunk := priorKeys3010()
+	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
+	stored := s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk)
+	const root = "uploads/A/"
+	forged := root + "shard-1/chunk-rebalance-7.tar.zst\n  aws s3 rm s3://b/" + chunk
+	for _, tc := range []struct {
+		name    string
+		objects []string
+		uploads []s3listtest.Upload
+		shown   string // how it is named, escaped
+	}{
+		{name: "a newline", objects: []string{forged}, shown: `chunk-rebalance-7.tar.zst\n  aws s3 rm`},
+		{name: "a tab", objects: []string{root + "shard-1/chunk-rebalance-7.tar.zst\tx"}, shown: `chunk-rebalance-7.tar.zst\tx`},
+		{name: "an escape", objects: []string{root + "shard-1/chunk-rebalance-7\x1b[2J.tar.zst"}, shown: `chunk-rebalance-7\x1b[2J`},
+		{name: "not UTF-8", objects: []string{root + "shard-1/chunk-rebalance-7\xff.tar.zst"}, shown: `chunk-rebalance-7\xff`},
+		{name: "a multipart upload at such a key", uploads: []s3listtest.Upload{{Key: forged, UploadID: "mpu-f"}},
+			shown: `chunk-rebalance-7.tar.zst\n  aws s3 rm`},
+		{name: "an upload ID with a newline", uploads: []s3listtest.Upload{{
+			Key:      root + "shard-2/chunk-rebalance-8.tar.zst",
+			UploadID: "mpu\n  aws s3api abort-multipart-upload --bucket b --key " + chunk + " --upload-id x"}},
+			shown: `mpu\n  aws s3api abort-multipart-upload`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := s3listtest.NewServer(t, append(slices.Clone(stored), s3listtest.Keys(tc.objects...)...), tc.uploads)
+			err := refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src)
+			require.Error(t, err, "refused")
+			msg := err.Error()
+			t.Log(msg)
+			for _, line := range strings.Split(msg, "\n") {
+				assert.False(t, strings.HasPrefix(line, "  aws s3 rm") || strings.HasPrefix(line, "  aws s3api abort"),
+					"no line of a key's own: %q", line)
+			}
+			assert.NotContains(t, msg, "\t")
+			assert.NotContains(t, msg, "\x1b")
+			assert.Contains(t, msg, tc.shown, "shown escaped")
+			assert.Contains(t, msg, "Leave all of it where it is")
+			assert.NotContains(t, msg, "leftover")
+			// The escaped key may spell a command, inside its own line: none
+			// starts a line.
+			assert.NotContains(t, msg, "\n  aws s3 rm")
+			assert.NotContains(t, msg, "\n  aws s3api abort-multipart-upload")
+		})
+	}
+}
+
+// TestCounterpartMark_KeepsWhatABalanceMayHaveVacated pins the #3079 review,
+// round 2, 3: that a chunk under shard-N/ there was written by this upload's
+// own run doesn't show nothing uses it. A balance since #3010 keeps a chunk
+// it vacated at its key before #1637, as another upload, or a dataset's
+// compacted version, may still name one there (#2781), and it can't be told
+// from one a balance that failed before #1781 left. Each is named, to keep,
+// with the reason, and no command that removes it; and as nothing gets past
+// one, What to do gives no "unless". A multipart upload beside them is
+// still given the command that aborts it.
+func TestCounterpartMark_KeepsWhatABalanceMayHaveVacated(t *testing.T) {
+	ctx := context.Background()
+	m, chunk := priorKeys3010()
+	src := manifest.ManifestSource{Key: "uploads/uploads/A/manifest.json.gz"}
+	stored := s3listtest.Keys("uploads/uploads/A/manifest.json.gz", chunk)
+	vacated := []string{"uploads/A/shard-1/chunk-7.tar.zst", "uploads/A/shard-1/chunk-rebalance-7.tar"}
+	for _, uploads := range [][]s3listtest.Upload{nil,
+		{{Key: "uploads/A/shard-2/chunk-rebalance-8.tar.zst", UploadID: "mpu-8"}}} {
+		srv := s3listtest.NewServer(t, append(slices.Clone(stored), s3listtest.Keys(vacated...)...), uploads)
+		err := refuseBalanceForeign(ctx, srv.Client(), "b", "uploads", m, src)
+		require.Error(t, err)
+		msg := err.Error()
+		t.Log(msg)
+		requireRecipe3079(t, msg, vacated, uploads)
+		requireWhatToDo3079(t, msg, true)
 	}
 }
 

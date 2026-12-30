@@ -297,8 +297,9 @@ func requireKept3010(t *testing.T, msg string, keys ...string) {
 // object at its key does. And the keys under the root this manifest's
 // chunks are read at are named as keys to keep, so a listing of the root
 // can't be misread. It gave no command that removes anything; since #3079,
-// 1, it gives one for each possible leftover, once it has said how to tell
-// it is one (requireRecipe3079), and still none for another upload's. One
+// 1, it gives the one that aborts each multipart upload a balance may have
+// left, once it has said how to tell it is one, and still none for a chunk,
+// which is to be kept, nor for another upload's (requireRecipe3079). One
 // at a key no run writes, which refused nothing, refuses outright since
 // #3079, 2 (TestRefuseBalanceForeign_AKeyNoRunWritesInACounterpartRoot).
 func TestRefuseBalanceForeign_CounterpartRoot(t *testing.T) {
@@ -365,7 +366,7 @@ func TestRefuseBalanceForeign_CounterpartRoot(t *testing.T) {
 			requireRecipe3079(t, msg, tc.objects, tc.uploads)
 			assert.Contains(t, msg, "may be this upload's own leftovers, or another upload's under this upload's ID: "+
 				"CargoShip can't tell which")
-			assert.Contains(t, msg, "What to do: unless you confirm that each chunk and multipart upload said above")
+			requireWhatToDo3079(t, msg, len(tc.objects) > 0)
 
 			// Once they are gone, the balance runs.
 			srv = s3listtest.NewServer(t, slices.Clone(stored), nil)
