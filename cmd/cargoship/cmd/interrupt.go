@@ -239,6 +239,31 @@ func cancelOnSignal(parent context.Context) (ctx context.Context, caught func() 
 	return cancelOnSignals(parent, ch, func() { signal.Stop(ch) })
 }
 
+// stopSignal is the cause of a run's context that a stop signal, SIGINT or
+// SIGTERM, cancelled, as context.Cause reports it (#2991): the budget
+// gate's holds then bound their final writes from it (boundBudgetHolds),
+// where a stop of the handler, the run done, cancels it without one. It
+// reads as signal.NotifyContext's cause does, and is context.Canceled, as
+// the context's own error is.
+type stopSignal struct{ sig os.Signal }
+
+// Error says which signal was received.
+func (s *stopSignal) Error() string { return fmt.Sprintf("%v signal received", s.sig) }
+
+// Unwrap is context.Canceled.
+func (s *stopSignal) Unwrap() error { return context.Canceled }
+
+// stopSignalOf is the stop signal that cancelled ctx, a context of
+// cancelOnSignal's or notifyContext's or one of its children; nil while ctx
+// is live, or when something else ended it.
+func stopSignalOf(ctx context.Context) os.Signal {
+	var s *stopSignal
+	if errors.As(context.Cause(ctx), &s) {
+		return s.sig
+	}
+	return nil
+}
+
 // notifyContext is signal.NotifyContext for SIGINT and SIGTERM, which
 // `ghostship run` stops on, with the default handling back once ctx is done,
 // as cancelOnSignal's is: a second signal ends the agent at once if its
@@ -263,8 +288,8 @@ func notifyContext(parent context.Context) (ctx context.Context, caught func() o
 			mu.Lock()
 			got = sig
 			mu.Unlock()
-			// signal.NotifyContext's cause reads so.
-			cancel(fmt.Errorf("%v signal received", sig))
+			// signal.NotifyContext's cause reads so. #2991: a stopSignal.
+			cancel(&stopSignal{sig})
 		case <-ctx.Done():
 			signal.Stop(ch)
 		}
@@ -286,10 +311,12 @@ func notifyContext(parent context.Context) (ctx context.Context, caught func() o
 
 // cancelOnSignals is cancelOnSignal for the signals delivered to ch, which
 // release stops delivering: signal.Stop for cancelOnSignal, and a test's own
-// channel for a test.
+// channel for a test. A signal cancels ctx with a *stopSignal as its cause
+// (#2991), as the one stop finds still in ch does; stop otherwise cancels it
+// with none.
 func cancelOnSignals(parent context.Context, ch chan os.Signal, release func()) (ctx context.Context,
 	caught func() os.Signal, stop func()) {
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancelCause(parent)
 
 	var mu sync.Mutex
 	var got os.Signal
@@ -307,7 +334,7 @@ func cancelOnSignals(parent context.Context, ch chan os.Signal, release func()) 
 		case sig := <-ch:
 			release()
 			record(sig)
-			cancel()
+			cancel(&stopSignal{sig})
 		case <-done:
 		}
 	}()
@@ -327,9 +354,10 @@ func cancelOnSignals(parent context.Context, ch chan os.Signal, release func()) 
 			select {
 			case sig := <-ch:
 				record(sig)
+				cancel(&stopSignal{sig})
 			default:
 			}
-			cancel()
+			cancel(nil)
 		})
 	}
 	caught = func() os.Signal {

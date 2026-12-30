@@ -147,7 +147,12 @@ records the version it replaced since v0.52.0, when that is known. One that
 records none, in a forked dataset or from an earlier release, counts from its own
 time: a version numbered below it may be another branch's, written after it. In
 a forked dataset (two syncs built on one version), `--as-of` takes the version
-on the branch the latest version continues, as `--version` does.
+on the branch the latest version continues, as `--version` does. Since v0.57.0
+that branch is followed across a full version to the version it records it
+replaced ([#3007](https://github.com/scttfrdmn/cargoship/issues/3007)). Before,
+a full version on the latest version's line ended it there: `--as-of` a day
+before the full version took the other branch's version, and `--version N`
+refused a number both branches hold.
 `browse --as-of` and `dataset diff` with a date select the same way. Before
 v0.52.0 they took the newest version recorded on or before the day, whatever it
 built on.

@@ -779,7 +779,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		// a failed cycle (recordCycleFailure), so it went unseen in the
 		// CostNote of a cycle whose pipeline returned its failure in Errors.
 		budgetHold, p.hold = hold, hold
+		// #2991: a signal to the agent bounds the hold's end, as a command's
+		// does; ctx, the agent's, outlives the cycle, so the cycle undoes it.
+		unbound := boundBudgetHolds(ctx, hold)
 		defer func() {
+			defer unbound()
 			var note strings.Builder
 			endBudgetHold(&note, hold)
 			switch n := noteText(note.String()); {

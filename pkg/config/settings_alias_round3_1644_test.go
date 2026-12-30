@@ -89,14 +89,18 @@ func mergeFanIn(n, k int) string {
 // levels of it took 0.33 s at that load, so 30 take some 20 s.
 func TestCheckConfigFile_MergeChainDoesNotHang(t *testing.T) {
 	chain := mergeChain(30)
-	for _, tc := range []struct{ name, use string }{
-		{"merged at the top level", "<<: *m1\n"},
-		{"merged into cost_control", "cost_control:\n  <<: *m1\n"},
-		{"merged into cost_control.pricing", "cost_control:\n  pricing:\n    <<: *m1\n"},
+	// #3022: the settings refuse a key cost_control.pricing doesn't read,
+	// before viper's read of the file refuses the aliasing. So there the
+	// chain's one key is one the section takes (pricingUnreadKeys).
+	pricingChain := strings.Replace(chain, "{z: 1}", "{currency: 1}", 1)
+	for _, tc := range []struct{ name, chain, use string }{
+		{"merged at the top level", chain, "<<: *m1\n"},
+		{"merged into cost_control", chain, "cost_control:\n  <<: *m1\n"},
+		{"merged into cost_control.pricing", pricingChain, "cost_control:\n  pricing:\n    <<: *m1\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
-			err := checkConfigWithin(t, chain+tc.use, 5*time.Second)
+			err := checkConfigWithin(t, tc.chain+tc.use, 5*time.Second)
 			t.Logf("refused in %s", time.Since(start))
 			if !errors.Is(err, ErrUnreadableConfig) || !strings.Contains(err.Error(), "excessive aliasing") {
 				t.Errorf("CheckConfigFile = %v, want ErrUnreadableConfig (exit 2) for excessive aliasing", err)

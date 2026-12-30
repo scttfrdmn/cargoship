@@ -496,7 +496,6 @@ func ParseFileSettings(path string, data []byte) (*FileSettings, error) {
 			s.Unread = append(s.Unread, key)
 		}
 	}
-	s.CostControl = append(s.CostControl, pricing.unread...)
 	s.OldDefaultStorageClasses = isOldDefaultStorageClasses(leaves[allowedStorageClassesKey])
 	for _, key := range securityPolicyKeys {
 		if n, ok := leaves[key]; ok && inertPolicy(key, n) {

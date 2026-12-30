@@ -2,7 +2,6 @@ package config
 
 import (
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -10,17 +9,18 @@ import (
 )
 
 // TestReadFileSettings_EgressWaiver: cost_control.pricing.egress_waiver is
-// read (#1391), percent 100 by default, and only its unknown keys are unread.
+// read (#1391), percent 100 by default. A key in it that nothing reads, such
+// as cap_percent, is refused (#3022): unread, a cap waived more than it allows.
 func TestReadFileSettings_EgressWaiver(t *testing.T) {
-	s, err := readSettingsFromText(t, "cost_control:\n  pricing:\n    egress_waiver:\n      program: GDEW\n      cap_percent: 15\n")
+	s, err := readSettingsFromText(t, "cost_control:\n  pricing:\n    egress_waiver:\n      program: GDEW\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if w := s.Pricing.EgressWaiver; w == nil || w.Program != awsconfig.EgressWaiverGDEW || w.Percent != nil || w.WaivedPercent() != 100 {
 		t.Errorf("EgressWaiver = %+v", w)
 	}
-	if want := []string{"cost_control.pricing.egress_waiver.cap_percent"}; !reflect.DeepEqual(s.CostControl, want) {
-		t.Errorf("CostControl = %v, want %v", s.CostControl, want)
+	if len(s.CostControl) != 0 {
+		t.Errorf("CostControl = %v, want none", s.CostControl)
 	}
 	if !strings.Contains(strings.Join(ReadKeys(), ","), "cost_control.pricing.egress_waiver") {
 		t.Errorf("ReadKeys() = %v", ReadKeys())
@@ -41,6 +41,7 @@ func TestReadFileSettings_EgressWaiver(t *testing.T) {
 		{head + " {program: free-egress}\n", `cost_control.pricing.egress_waiver.program must be gdew or none, not "free-egress"`},
 		{head + " {program: gdew, percent: 150}\n", "cost_control.pricing.egress_waiver.percent must be from 0 to 100, not 150"},
 		{head + " {program: gdew, percent: \"half\"}\n", `cost_control.pricing.egress_waiver.percent must be a number from 0 to 100, not "half"`},
+		{head + "\n      program: GDEW\n      cap_percent: 15\n", "cost_control.pricing.egress_waiver.cap_percent (line 5) is not a key CargoShip reads"},
 	} {
 		p := writeSettingsFile(t, tt.text)
 		if _, err := ReadFileSettings(p); err == nil || !strings.Contains(err.Error(), tt.want) {
