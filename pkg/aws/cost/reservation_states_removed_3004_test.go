@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -401,4 +403,41 @@ func TestUnmarkResumeStatesRemoved_SaysWhenAMarkCantBeFound(t *testing.T) {
 	require.ErrorIs(t, err, ErrMarkNotCleared)
 	assert.ErrorContains(t, err, id, "it names the reservation")
 	assert.True(t, storedReservations(t, store)[0].StateRemoved)
+}
+
+// TestUnmarkResumeStatesRemoved_AMarkWhoseReservationIsGoneIsNoError is the
+// #3046 review, round 6: the look for a mark left over, by a mark whose
+// reservation is gone, found the twin another of the call's marks clears,
+// still marked as it hadn't been yet, and the clear failed though each mark
+// still there was cleared. A mark whose reservation is gone has nothing to
+// clear.
+func TestUnmarkResumeStatesRemoved_AMarkWhoseReservationIsGoneIsNoError(t *testing.T) {
+	// 0: the first the clear looks for is gone, so its look for a mark
+	// left over comes before the other's is cleared; 1: the last.
+	for _, first := range []int{0, 1} {
+		t.Run(fmt.Sprintf("mark %d gone", first), func(t *testing.T) {
+			store, _ := localTestStore(t)
+			m := testManager(t, store, &bytes.Buffer{})
+			host, _ := os.Hostname()
+			at := time.Now().UTC().Add(-time.Hour)
+			id := leftBy(t, store, "up-1", host, at, nil)
+			leftBy(t, store, "up-1", host, at.Add(-10*time.Minute), func(r *budgetReservation) { r.ID = id })
+
+			got, err := m.MarkResumeStatesRemoved(host, RemovedResumeState{UploadID: "up-1"})
+			require.NoError(t, err)
+			require.Len(t, got.Marked, 2, "this clean marked both twins")
+			rs := store.reservationStore()
+			r, err := rs.loadReservations(context.Background())
+			require.NoError(t, err)
+			gone := slices.IndexFunc(r.doc.Reservations, func(res budgetReservation) bool { return got.Marked[first].is(res) })
+			require.GreaterOrEqual(t, gone, 0)
+			require.NoError(t, rs.saveReservations(context.Background(),
+				reservationDoc{Reservations: slices.Delete(slices.Clone(r.doc.Reservations), gone, gone+1)}, r.token)) // released
+
+			require.NoError(t, m.UnmarkResumeStatesRemoved(got.Marked...), "every mark still there is cleared")
+			left := storedReservations(t, store)
+			require.Len(t, left, 1)
+			assert.False(t, left[0].StateRemoved, "the twin still there is cleared")
+		})
+	}
 }

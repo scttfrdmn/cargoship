@@ -2914,7 +2914,8 @@ var ErrMarkNotCleared = errors.New("a mark on a budget reservation couldn't be f
 // since matched none, its mark stayed, and nothing said so. A mark with no
 // such reservation, while one with its ids that wasn't marked before it is
 // still marked, is left, and the error names it (ErrMarkNotCleared), so a
-// false mark is never silent.
+// false mark is never silent. Round 6: one whose reservation is gone, with
+// no other's mark left over, has nothing to clear, and is no error.
 func (m *Manager) UnmarkResumeStatesRemoved(marked ...MarkedReservation) error {
 	rs := reservationStoreFor(m.store)
 	if rs == nil || len(marked) == 0 {
@@ -2930,7 +2931,7 @@ func (m *Manager) UnmarkResumeStatesRemoved(marked ...MarkedReservation) error {
 		keep := slices.Clone(r.doc.Reservations)
 		used := make([]bool, len(keep))
 		changed := false
-		var lost []string
+		var unfound []MarkedReservation
 		for _, x := range marked {
 			if x.made.IsZero() {
 				continue
@@ -2943,13 +2944,7 @@ func (m *Manager) UnmarkResumeStatesRemoved(marked ...MarkedReservation) error {
 				}
 			}
 			if i < 0 {
-				for _, res := range keep {
-					if res.bad == nil && res.ID == x.ID && res.UploadID == x.UploadID && res.StateRemoved && !x.markedBefore(res) {
-						lost = append(lost, fmt.Sprintf("reservation %s of upload %s, made at %s", termsafe.Line(res.ID),
-							termsafe.Line(res.UploadID), res.Made.UTC().Format(time.RFC3339)))
-						break
-					}
-				}
+				unfound = append(unfound, x)
 				continue
 			}
 			used[i] = true
@@ -2964,6 +2959,21 @@ func (m *Manager) UnmarkResumeStatesRemoved(marked ...MarkedReservation) error {
 				keep[i].Location = ""
 			}
 			changed = true
+		}
+		// Round 6: once the marks found are cleared, and past each
+		// reservation another of marked was made on, which isn't one left
+		// over: a twin it clears was found still marked, before it was.
+		var lost []string
+		for _, x := range unfound {
+			for k, res := range keep {
+				if used[k] || res.bad != nil || res.ID != x.ID || res.UploadID != x.UploadID || !res.StateRemoved ||
+					x.markedBefore(res) || slices.ContainsFunc(marked, func(o MarkedReservation) bool { return o.is(res) }) {
+					continue
+				}
+				lost = append(lost, fmt.Sprintf("reservation %s of upload %s, made at %s", termsafe.Line(res.ID),
+					termsafe.Line(res.UploadID), res.Made.UTC().Format(time.RFC3339)))
+				break
+			}
 		}
 		if !changed {
 			return lostMarks(lost)
