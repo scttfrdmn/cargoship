@@ -68,7 +68,7 @@ func recordedMidWrite(t *testing.T, store localStore, clock *pinnedClock, upload
 	hold.Store(false)
 	recorded := make(chan struct{})
 	go func() {
-		h.Recorded()
+		h.Recorded(UploadRecord{})
 		close(recorded)
 	}()
 	select {
@@ -117,7 +117,7 @@ func TestBudgetHold_AReleaseErrorSaysSettlesWriteFailedOnlyWhenItDid(t *testing.
 	clock := &pinnedClock{at: time.Now().UTC().Truncate(time.Second)}
 	h, err := clockedManager(t, flakyReservations{localStore: base, fail: &fail}, clock).ReserveWindowBudgets("p", "", smallLoad)
 	require.NoError(t, err)
-	h.Recorded() // nothing stored: nothing to write
+	h.Recorded(UploadRecord{}) // nothing stored: nothing to write
 	h.g.mu.Lock()
 	kept := h.res.Expires.Add(LeftReservationTTL)
 	h.res.Keep = kept // as a Keep a write whose answer was lost took in

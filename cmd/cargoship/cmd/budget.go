@@ -1146,6 +1146,10 @@ func printReservationList(held []cost.GateReservation) {
 		case r.UploadID == "":
 			termsafe.Printf("    ⚠️  %s: a run%s stopped at %s with data no record counts; held until %s; once that data is deleted "+
 				"or counted, `%s` removes it\n", name, host, r.Left.UTC().Format("2006-01-02 15:04 UTC"), until, release)
+		case r.StaysCounted != "":
+			// #3044 review, round 7: complete, and its run's record of it
+			// didn't settle it, so it stays counted until it lapses.
+			termsafe.Printf("    ⚠️  %s\n", cost.StaysCountedText(r.Project, r.UploadID, r.StaysCounted, r.CountedUntil()))
 		case !r.Completed.IsZero():
 			// #2880 review, round 3: complete, so no resume settles it.
 			// #3013: the dry run first, and what to check in it.

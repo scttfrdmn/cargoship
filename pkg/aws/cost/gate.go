@@ -524,6 +524,8 @@ func leftReservationText(r GateReservation) string {
 	case r.UploadID == "":
 		return fmt.Sprintf("reservation %s was left at %s by %s that stored data no record counts, and is held until %s: "+
 			"once that data is deleted or counted, `%s` removes it", termsafe.Line(r.ID), left, who, until, ReleaseCommand(r.ID))
+	case r.StaysCounted != "": // #3044 review, round 7
+		return StaysCountedText(r.Project, r.UploadID, r.StaysCounted, r.CountedUntil())
 	case !r.Completed.IsZero():
 		// #3013: the dry run first, and what to check in it.
 		return fmt.Sprintf("upload %s was completed at %s by %s, but its cost record failed, so no record counts it, and it is held "+
@@ -551,7 +553,7 @@ func leftReservationText(r GateReservation) string {
 			"is gone, so it can't be resumed. %s", termsafe.Line(r.UploadID), left, who, until, DeleteWaysText(r, true))
 	}
 	return fmt.Sprintf("upload %s was left at %s by %s that stored data no record counts, and is held until %s: "+
-		"resuming it (`cargoship resume %s` there) records it and replaces the reservation. %s",
+		"resuming it (`cargoship resume %s` there) records it, which settles the reservation. %s",
 		termsafe.Line(r.UploadID), left, who, until, termsafe.Line(shellarg.Quote(r.UploadID)), DeleteWaysText(r, true))
 }
 
@@ -578,6 +580,8 @@ func StoppedReservationText(r GateReservation) string {
 	switch {
 	case r.UploadID == "":
 		return text + fmt.Sprintf("once that data is deleted or counted, `%s` removes it", release)
+	case r.StaysCounted != "": // #3044 review, round 7
+		return text + StaysCountedText(r.Project, r.UploadID, r.StaysCounted, r.CountedUntil())
 	case !r.Completed.IsZero():
 		return text + fmt.Sprintf("its upload was completed at %s, but its cost record failed: %s", // #3013
 			r.Completed.UTC().Format("2006-01-02 15:04 UTC"), AdoptText(r.Project, r.Location, r.UploadID, release))
@@ -595,6 +599,6 @@ func StoppedReservationText(r GateReservation) string {
 	if r.Host != "" {
 		there = " there"
 	}
-	return text + fmt.Sprintf("once that run is gone, resuming the upload (`cargoship resume %s`%s) records it and replaces "+
-		"the reservation. %s", termsafe.Line(shellarg.Quote(r.UploadID)), there, DeleteWaysText(r, true))
+	return text + fmt.Sprintf("once that run is gone, resuming the upload (`cargoship resume %s`%s) records it, which "+
+		"settles the reservation. %s", termsafe.Line(shellarg.Quote(r.UploadID)), there, DeleteWaysText(r, true))
 }

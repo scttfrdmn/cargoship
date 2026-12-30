@@ -204,7 +204,7 @@ func TestBudgetHold_ARecordsMarkIsCutAtTheDeadlineAndItsReleaseToo(t *testing.T)
 	s.hang.Store(true)
 	start := time.Now()
 	h.EndBy(start.Add(200*time.Millisecond), 50*time.Millisecond) // the record ends before it: the deadline stands
-	h.Recorded()
+	h.Recorded(UploadRecord{})
 	left, err := h.End()
 	took := time.Since(start)
 	assert.Less(t, took, endSlack, "the mark and the release waited for the store")
@@ -222,7 +222,7 @@ func TestBudgetHold_ARecordThatEndsPastTheDeadlineSettlesAndReleases(t *testing.
 	require.False(t, requireHeldAsItWas(t, base, h).Keep.IsZero(), "kept for its stored data while it runs")
 	h.EndBy(time.Now().Add(50*time.Millisecond), time.Minute) // a signal's
 	time.Sleep(100 * time.Millisecond)                        // a record that lands inside its own bound, past the signal's
-	h.Recorded()
+	h.Recorded(UploadRecord{})
 	assert.NotContains(t, log.String(), "couldn't be marked as one a record counts", "the settle was cut")
 	r := requireHeldAsItWas(t, base, h)
 	assert.True(t, r.Keep.IsZero(), "the record counts its data: it isn't kept beside it")
@@ -259,7 +259,7 @@ func TestBudgetHold_ARecordsEndPastTheDeadlineGivesItsWritesOneBound(t *testing.
 			settled := make(chan struct{})
 			go func() {
 				defer close(settled)
-				h.Recorded()
+				h.Recorded(UploadRecord{})
 			}()
 			if tc.earlier {
 				require.Eventually(t, func() bool { return s.hung.Load() == 1 }, endSlack, time.Millisecond,
@@ -268,7 +268,7 @@ func TestBudgetHold_ARecordsEndPastTheDeadlineGivesItsWritesOneBound(t *testing.
 			}
 			<-settled
 			if tc.again {
-				h.Recorded()
+				h.Recorded(UploadRecord{})
 			}
 			left, err := h.End()
 			requireSharedBound(t, time.Since(start))
@@ -315,7 +315,7 @@ func TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds(t *testing.T) {
 	}
 	require.NoError(t, first.Name("up-1"))
 	require.NoError(t, first.Stored())
-	first.Recorded() // before the deadline
+	first.Recorded(UploadRecord{}) // before the deadline
 	firstEnded := groupRecordEnd(first)
 	_, err = first.End()
 	require.NoError(t, err)
@@ -337,7 +337,7 @@ func TestBudgetHold_ARecordsEndBoundsItsGroupsOtherHolds(t *testing.T) {
 
 	require.NoError(t, ran.Name("up-2"))
 	require.NoError(t, ran.Stored())
-	ran.Recorded() // past the deadline, and past first's bound
+	ran.Recorded(UploadRecord{}) // past the deadline, and past first's bound
 	ranEnded := groupRecordEnd(ran)
 	// Supplementary to the releases below, which tell the two bounds apart
 	// by whether they land: the bound each hold's cut reads (endsAt).
@@ -384,7 +384,7 @@ func TestBudgetHold_AGroupsHoldsShareTheirRecordsEndsBound(t *testing.T) {
 	unstarted.EndBy(deadline, endAfter)
 	s.hang.Store(true)
 	start := time.Now()
-	ran.Recorded()
+	ran.Recorded(UploadRecord{})
 	_, ranErr := ran.End()
 	left, err := unstarted.End()
 	requireSharedBound(t, time.Since(start))

@@ -912,7 +912,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 					result.UploadID, cost.AdoptText(p.projectID, cost.UploadLocation(p.bucket, p.prefix), result.UploadID, "")))
 			}
 		} else {
-			p.hold.Recorded() // #2880 review: the reservation may go
+			// #2880 review: the reservation may go. #3044 review, round 4:
+			// unless the record doesn't count all it holds, which the
+			// cycle's end says (endBudgetHold).
+			recordedBudgetHold(p.hold, p.costMgr.UploadRecord(p.projectID, result.UploadID, cost.UploadLocation(p.bucket, p.prefix)))
 		}
 	}
 
@@ -950,6 +953,7 @@ func recordCycleCost(ctx context.Context, p syncRunParams, id string, usage []co
 	store, price, done := costRecordContexts(ctx)
 	defer done()
 	end := p.budget.record()
+	p.hold.Recording() // #3044 review, round 5: as recordCompletedCost marks it
 	err := p.costMgr.RecordCompletedUploadPriced(store, price, id, usage, p.region, id, p.projectID, nil)
 	expired := end()
 	if err != nil && (expired || store.Err() != nil) {
@@ -2165,7 +2169,7 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 			counts = fmt.Sprintf(", and the budget doesn't count %s: cost tracking failed: %v", pronoun(len(left)), rerr)
 			counted = false
 		} else {
-			p.hold.RecordedListed() // #2880 review: what is left is counted, so the reservation may go (round 8: unless a write may land after)
+			p.hold.RecordedListed(p.costMgr.UploadRecord(p.projectID, uploadID, cost.UploadLocation(p.bucket, p.prefix))) // #2880 review: what is left is counted, so the reservation may go (round 8: unless a write may land after)
 		}
 	}
 	return fmt.Errorf("sync failed: %w. %s%s", changed, heldLeft(p.bucket, root, "this cycle", left, counts),

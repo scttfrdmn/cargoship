@@ -160,7 +160,7 @@ func TestEnforceBudgetCapsEach_GivesEachUploadItsOwnReservation(t *testing.T) {
 	require.Len(t, holds, 2)
 	nameBudgetHold(io.Discard, holds[0], "dir-1")
 	ranBudgetHold(io.Discard, holds[0], storedRun, "")
-	holds[0].Recorded()
+	holds[0].Recorded(cost.UploadRecord{})
 	endBudgetHold(io.Discard, holds[0])
 	nameBudgetHold(io.Discard, holds[1], "dir-2")
 	ranBudgetHold(io.Discard, holds[1], storedRun, "")

@@ -1706,8 +1706,8 @@ Examples:
 				if done := (*pipeline.CompletedUploadError)(nil); errors.As(err, &done) {
 					// #2880 review, round 5: by the run that completed it,
 					// which records it, so nothing is left to resume.
-					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, ledgerRecords(cmd.ErrOrStderr(), gateMgr, done.UploadID),
-						cost.UploadLocation(bucket, prefix))
+					completedBudgetHold(cmd.ErrOrStderr(), budgetHold, ledgerRecord(cmd.ErrOrStderr(), gateMgr,
+						budgetHold.Project(), done.UploadID, cost.UploadLocation(bucket, prefix)), false, cost.UploadLocation(bucket, prefix))
 					store := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
 					if err := completedSinceCheck(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), store, done, resumed, absPath); err != nil {
 						return err
@@ -1893,10 +1893,10 @@ Examples:
 				recorded = recordUploadCost(runCtx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored,
 					nil, run, budgetHold)
 			}
-			if recorded == costRecorded {
-				budgetHold.Recorded() // #2880 review: the reservation may go
-			} else {
-				// #2880 review, round 3: complete, and no record counts it.
+			// #2880 review: a record marks the reservation counted, so it may
+			// go (recordCompletedCost). Round 3: complete, and no record
+			// counts it, otherwise.
+			if recorded != costRecorded {
 				unrecordedBudgetHold(cmd.ErrOrStderr(), budgetHold, location)
 			}
 			// #1279: the result object --json prints.

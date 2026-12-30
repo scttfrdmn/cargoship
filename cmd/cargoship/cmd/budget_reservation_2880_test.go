@@ -133,7 +133,7 @@ func TestEnforceBudgetCaps_AResumeReplacesTheReservationOfTheRunItResumes(t *tes
 	again, err := enforceBudgetCaps(ctx, io.Discard, clocked(), "a", "STANDARD", "us-east-1", resumed)
 	require.NoError(t, err, "a resume replaces a reservation its run left")
 	assert.Equal(t, []string{"upload-1"}, heldUploads(t, store))
-	again.Recorded()
+	again.Recorded(cost.UploadRecord{})
 	endBudgetHold(io.Discard, again)
 	assert.Empty(t, heldUploads(t, store))
 }

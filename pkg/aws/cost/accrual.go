@@ -269,6 +269,16 @@ type AccrualEntry struct {
 	// recording run first stored data (#3011). The minimum storage duration
 	// counts from the record (recordedAt).
 	Start time.Time `json:"start"`
+	// StoreAt is when the record was made by the budget store's clock, as
+	// the recording host's book reckoned it from the store's own time, an S3
+	// response's Date header (accrualBook.storeClock, #3044 review, round
+	// 3). It is zero when that wasn't known: a local store, which has no
+	// clock of its own; a book that hadn't read the store's time; an
+	// adopted entry; one a build before v0.57.0 wrote. A reservation's
+	// times are the store's, so the gate judges whether a record settles one
+	// by StoreAt, and by its host's clock, with a day's slack, without it
+	// (recordTime).
+	StoreAt time.Time `json:"store_at,omitzero"`
 	// AccrueFrom is where the entry's unsettled accrual starts: Start, or the
 	// settlement boundary once its past is in its project's digest.
 	AccrueFrom time.Time      `json:"accrue_from"`

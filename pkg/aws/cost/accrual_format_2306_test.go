@@ -354,6 +354,10 @@ func TestAccrualFormat_EveryFieldHasAFormatDecision(t *testing.T) {
 // continuation as one of an upload's own entry, which it closes on a
 // deletion dated before the listing that opened the entry it continues,
 // which bills low.
+// AccrualEntry.store_at (#3044 review, round 3) stays format 1: a build
+// that drops it bills nothing differently, and the gate then judges whether
+// the record settles a reservation by its host's clock, with a day's slack,
+// which settles fewer, and later, erring high, never low.
 const accrualDocFields = `
 accrualDoc.closing accrualDoc.digests accrualDoc.entries accrualDoc.format
 accrualDoc.global_period accrualDoc.mirror_of accrualDoc.reattributing
@@ -365,7 +369,7 @@ AccrualEntry.one_time AccrualEntry.origin AccrualEntry.project
 AccrualEntry.provisional AccrualEntry.rate AccrualEntry.raw_bytes
 AccrualEntry.recorded_class AccrualEntry.region AccrualEntry.repricings
 AccrualEntry.resumed AccrualEntry.small_objects AccrualEntry.start
-AccrualEntry.stored_bytes AccrualEntry.upload_id
+AccrualEntry.store_at AccrualEntry.stored_bytes AccrualEntry.upload_id
 AccrualClose.at AccrualClose.by AccrualClose.duplicate AccrualClose.hand
 AccrualClose.id AccrualClose.objects AccrualClose.raw AccrualClose.reason
 AccrualClose.remaining_bytes AccrualClose.remaining_objects

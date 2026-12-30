@@ -69,7 +69,7 @@ func TestLeftReservationText_ChecksBeforeItsDelete(t *testing.T) {
 		{"refused", func(r *GateReservation) { r.Refused, r.NoResume = true, true }, "so no resume may complete it. "},
 		{"state removed", func(r *GateReservation) { r.StateRemoved, r.NoResume = true, true }, "so no resume can finish it. "},
 		{"no resume", func(r *GateReservation) { r.NoResume = true }, "so it can't be resumed. "},
-		{"resumable", func(*GateReservation) {}, "records it and replaces the reservation. "},
+		{"resumable", func(*GateReservation) {}, "records it, which settles the reservation. "},
 	} {
 		for _, stopped := range []bool{false, true} {
 			r := adviceBase()

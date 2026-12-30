@@ -385,8 +385,9 @@ func (m *Manager) SetAccrualClock(clock func() time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.clock = clock
+	b.readStore, b.readMono = time.Time{}, time.Time{} // by the clock it was read on (storeClock)
 	if s, ok := b.store.(*localAccrualStore); ok {
-		s.clock, b.skew = clock, 0
+		s.clock, b.skew, b.clocked = clock, 0, false
 	}
 }
 
@@ -517,7 +518,10 @@ func retrySave(ctx context.Context, err error) bool {
 // from then. #3011: and a record of when its run first stored data
 // (ClassUsage.StoredFrom), from when the entry accrues its whole size
 // (AccrualEntry.storedBefore).
-func (m *Manager) recordAccrual(priced []pricedRecord) {
+//
+// #3044 review, round 4: each entry is dated at, when its record was made
+// by the store's clock, taken before it was priced (recordingAt).
+func (m *Manager) recordAccrual(priced []pricedRecord, at time.Time) {
 	for _, p := range priced {
 		e, err := recordedEntry(p.record, p.estimate)
 		if err != nil {
@@ -535,6 +539,9 @@ func (m *Manager) recordAccrual(priced []pricedRecord) {
 				e = r
 			}
 		}
+		// #3044 review, round 3: dated by the store's clock where it has one,
+		// as the reservations a record settles are (recordTime).
+		e.StoreAt = at
 		// #2141: a rooted location, s3://b//p, is kept as given, so reconcile
 		// lists where the upload's data is (recordedLocation).
 		if e.Location, err = recordedLocation(p.location); err != nil {
@@ -546,6 +553,15 @@ func (m *Manager) recordAccrual(priced []pricedRecord) {
 		}
 		m.accrualBook().record(e)
 	}
+}
+
+// recordingAt is when m makes a record now, by the store's clock, where the
+// book has it (accrualBook.storeClock), zero where it hasn't (#3044 review,
+// round 4). It is taken before the record is priced, which may ask the
+// Price List for many seconds: a record dated after that settled what was
+// written while it was priced.
+func (m *Manager) recordingAt() time.Time {
+	return m.accrualBook().storeClock()
 }
 
 // savingStore is a BudgetStore that keeps the last state it saved in *saved.
@@ -817,12 +833,13 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 	}
 
 	// Both checks passed, record cost with reporter
+	at := m.recordingAt()
 	priced, err := m.reporter.recordArchivalCosts(ctx, fileName, []ClassUsage{{StorageClass: storageClass, SizeBytes: sizeBytes, Objects: objects}},
 		region, jobID, projectID, tags)
 	if err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
 	}
-	m.recordAccrual(priced)
+	m.recordAccrual(priced, at)
 
 	// Persist the recorded ledger so `budget status` reflects this upload across
 	// process restarts (#246). Best-effort.
@@ -907,6 +924,7 @@ func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName str
 // (retrySave).
 func (m *Manager) RecordCompletedUploadPriced(ctx, price context.Context, fileName string, usage []ClassUsage, region, jobID,
 	projectID string, tags map[string]string) error {
+	at := m.recordingAt()
 	priced, err := m.reporter.recordArchivalCosts(price, fileName, usage, region, jobID, projectID, tags)
 	if err != nil {
 		m.logger.Warn("budget store: an upload's cost record failed; trying it once more", "job_id", jobID, "error", err)
@@ -914,7 +932,7 @@ func (m *Manager) RecordCompletedUploadPriced(ctx, price context.Context, fileNa
 			return fmt.Errorf("failed to record cost: %w", err)
 		}
 	}
-	m.recordAccrual(priced)
+	m.recordAccrual(priced, at)
 	op := m.saveOp()
 	records := op.deadline(mergeSaveFirstBudget)
 	saveErr := m.saveRecordedWithin(price, op, records)

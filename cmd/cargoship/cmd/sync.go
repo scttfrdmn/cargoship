@@ -1547,7 +1547,10 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	usage = c.resumed.from(c.hold).usage(locatedUsage(usage, c.location)) // #2199, #3011 review, round 2
 	usage = storedFromUsage(usage, storedFrom(c.hold, c.started))         // #3011
 	// #2754 review, round 3, 3: its budget alerts under store, which the
-	// signal and the prices' bound don't end.
+	// signal and the prices' bound don't end. #3044 review, round 5: the
+	// hold marks when its run's record began, which the record counts what
+	// it took in before (cost.BudgetHold.Recording).
+	c.hold.Recording()
 	if err := mgr.RecordCompletedUploadPriced(store, price, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
 		c.outOfTime(store)
@@ -1560,9 +1563,9 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		printOverruns(warn, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")
 	}
 	if c.listed {
-		c.hold.RecordedListed() // #2880 review, round 8: unless a write it sent may land after the listing
+		c.hold.RecordedListed(mgr.UploadRecord(c.projectID, c.uploadID, c.location)) // #2880 review, round 8: unless a write it sent may land after the listing
 	} else {
-		c.hold.Recorded() // #2880 review: the run's reservation may go
+		recordedBudgetHold(c.hold, mgr.UploadRecord(c.projectID, c.uploadID, c.location)) // #2880 review: the run's reservation may go
 	}
 	return costRecorded
 }

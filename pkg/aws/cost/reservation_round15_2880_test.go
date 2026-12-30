@@ -418,7 +418,7 @@ func TestBudgetHold_ASettledHoldsRenewalDoesntKeepItLonger(t *testing.T) {
 	require.NoError(t, h.renew())
 	kept := storedReservations(t, base)[0].Keep
 	require.True(t, kept.Equal(clock.now().Add(LeftReservationTTL)), "a storing one's renewal keeps it on")
-	h.Recorded()
+	h.Recorded(UploadRecord{})
 	assert.True(t, storedReservations(t, base)[0].Keep.IsZero(), "settling writes it with no Keep, at once")
 	clock.add(time.Hour)
 	require.NoError(t, h.renew())

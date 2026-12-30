@@ -195,8 +195,9 @@ func TestRecordFoundCompleted_BooksAnUploadWithNoStartSavedFromItsManifest(t *te
 			t.Cleanup(func() { _ = resume.DeleteState(id) })
 
 			var warn strings.Builder
-			require.True(t, recordFoundCompleted(context.Background(), &warn, nil, id, func() (*manifest.Manifest, error) { return m, nil },
-				completedCost{region: "us-east-1", location: "s3://b/p"}), warn.String())
+			rec, _ := recordFoundCompleted(context.Background(), &warn, nil, id, func() (*manifest.Manifest, error) { return m, nil },
+				completedCost{region: "us-east-1", location: "s3://b/p"})
+			require.True(t, rec.Found(), warn.String())
 			entries := accrualEntryOf(t, id)
 			require.Len(t, entries, 1, warn.String())
 			assert.True(t, entries[0].Start.Equal(created), "from its first run's start, its manifest's %s, not %s",

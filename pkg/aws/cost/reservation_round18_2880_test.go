@@ -99,7 +99,7 @@ func TestBudgetHold_AnEndBetweenSettlesDecisionAndItsWriteWaitsForIt(t *testing.
 				case <-time.After(time.Second): // it waits for the write
 				}
 			}
-			h.Recorded()
+			h.Recorded(UploadRecord{})
 			err = <-ended
 			require.Error(t, err, "its release failed")
 			rs := storedReservations(t, base)

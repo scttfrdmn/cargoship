@@ -143,7 +143,7 @@ func TestJudgeReservations_OneDatedPastWhatAGateWritesIsCountedAndNamed(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			res := planted3002("u-3002", made, smallLoad)
 			tc.edit(&res)
-			live, notes, err := judgeReservations([]budgetReservation{res}, now, true, true)
+			live, notes, err := judgeReservations([]budgetReservation{res}, now, true, true, nil)
 			require.NoError(t, err)
 			require.Len(t, live, 1, "counted as read, never dropped")
 			assert.Equal(t, res.until(), live[0].until(), "counted until its date, as read")
@@ -194,7 +194,7 @@ func TestJudgeReservations_AStoreWithNoClockGivesWritersClocksADay(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			res := planted3002("u-3058", made, smallLoad)
 			tc.edit(&res)
-			live, notes, err := judgeReservations([]budgetReservation{res}, now, true, false)
+			live, notes, err := judgeReservations([]budgetReservation{res}, now, true, false, nil)
 			require.NoError(t, err)
 			require.Len(t, live, 1)
 			assert.Equal(t, tc.beyond, live[0].beyond)

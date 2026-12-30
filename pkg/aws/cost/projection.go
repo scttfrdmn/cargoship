@@ -213,6 +213,14 @@ type GateReservation struct {
 	// as read, until it is released (DatedBeyondText). Zero for one that
 	// isn't, and for one that can't be counted.
 	DatedBeyond time.Time `json:"dated_beyond,omitzero"`
+	// StaysCounted is set on a completed upload's that its run's record of
+	// it doesn't settle, to why (#3044 review, round 7): StoredAfterRecord,
+	// as a run of the upload may have stored data after the record that
+	// counts it, or NoRecordInProject, as no record its run could read
+	// counts it in Project. It stays counted, erring high, until it lapses,
+	// or a later run of the upload records it and settles it
+	// (StaysCountedText). "" for none.
+	StaysCounted string `json:"stays_counted,omitempty"`
 }
 
 // CountedUntil is when the budget gate stops counting r, should it not be
@@ -226,7 +234,7 @@ func gateReservationOf(r budgetReservation) GateReservation {
 	return GateReservation{UploadID: r.UploadID, ID: r.ID, Project: r.Project, Host: r.Host, Made: r.Made, Left: r.Left,
 		Expires: r.Expires, Keep: r.Keep, Stopped: r.stopped, Series: r.Series != "", Completed: r.Completed, Location: r.Location,
 		NoResume: r.NoResume || r.StateRemoved, Refused: r.Refused, StateRemoved: r.StateRemoved, VolumeGB: r.volumeGB(),
-		DatedBeyond: r.beyond}
+		DatedBeyond: r.beyond, StaysCounted: r.StaysCounted}
 }
 
 // Total is the projected window total: Accrued, Existing, Reserved, New and

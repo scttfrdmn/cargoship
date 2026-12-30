@@ -103,7 +103,7 @@ func TestEndBudgetHold_GivesEachDeleteItsDryRunFirst(t *testing.T) {
 		"a run with no source": {mark: func(h *cost.BudgetHold) { h.Unresumable("s3://b/p") },
 			says: "It can't be resumed, since its source is gone. " + steps("s3://b/p") +
 				"; running the same command again stores it afresh\n"},
-		"a resumable run": {says: "Resuming the upload records it and replaces the reservation (`cargoship resume upload-9`). " +
+		"a resumable run": {says: "Resuming the upload records it, which settles the reservation (`cargoship resume upload-9`). " +
 			resumableOwnDeleteWaysFor("", "upload-9") + "\n"},
 		"a failed cycle": {series: true, says: "so its later cycles of the watch path keep the reservation counted. While the " +
 			"writer holds the cycle's resume state (`cargoship fleet status` counts those under HELD, and `cargoship resume " +
