@@ -313,7 +313,8 @@ type SelectiveExtractor struct {
 	// os.Stderr, and a test sets it.
 	warn io.Writer
 
-	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
+	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to,
+	// and the warnings of the temporary files their failures left (warnTempsLeft).
 	errMu sync.Mutex
 
 	// pubs is what the publishes into each destination, by its root's
@@ -334,11 +335,6 @@ type SelectiveExtractor struct {
 	// bounds is the bound on the decode of each of the manifest's chunks
 	// (#2701), built on first use.
 	bounds chunkBounds
-
-	// members is the manifest's file of each member of its chunks, by the
-	// chunk's key and the member's name (memberEntry), built on first use.
-	membersOnce sync.Once
-	members     map[memberKey]*FileEntry
 
 	// verify enables restore-time integrity checking: each restored file's
 	// content is hashed and compared to the manifest's recorded checksum, and a
@@ -1378,7 +1374,7 @@ func (l *tempLeft) Error() string {
 
 // withLeft is err, a file's failure, and then left, what discarding its
 // temporary file left there (discard), when it left one; left is said, not
-// wrapped, so it doesn't change what err is.
+// wrapped, so it doesn't change what err is (leftBehind).
 func withLeft(err, left error) error {
 	if left == nil {
 		return err
@@ -1386,7 +1382,54 @@ func withLeft(err, left error) error {
 	if err == nil {
 		return left
 	}
-	return fmt.Errorf("%w; %v", err, left)
+	return &leftBehind{err: err, left: left}
+}
+
+// leftBehind is withLeft's error: err, and then left, which is said in it,
+// and found by tempsLeftIn, but isn't unwrapped, so errors.Is and As judge
+// err alone.
+type leftBehind struct{ err, left error }
+
+func (e *leftBehind) Error() string { return e.err.Error() + "; " + e.left.Error() }
+
+// Unwrap returns err, the failure.
+func (e *leftBehind) Unwrap() error { return e.err }
+
+// tempsLeftIn returns, after out, each temporary file err says is left
+// there (withLeft), however deep in it.
+func tempsLeftIn(err error, out []*tempLeft) []*tempLeft {
+	switch e := err.(type) {
+	case nil:
+	case *tempLeft:
+		out = append(out, e)
+	case *leftBehind:
+		out = tempsLeftIn(e.left, tempsLeftIn(e.err, out))
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			out = tempsLeftIn(inner, out)
+		}
+	case interface{ Unwrap() error }:
+		out = tempsLeftIn(e.Unwrap(), out)
+	}
+	return out
+}
+
+// warnTempsLeft says on the restore's warnings each temporary file err, a
+// failure, says is left there. The #3179 review, round 3, finding 2: a
+// failure's entry of RestoreStats.Errors said it, and a failure no entry
+// records whole, as those a walk's summary folds in (moreNotRestored), and
+// those past the entries' cap (maxRecordedErrors), said it nowhere.
+func (se *SelectiveExtractor) warnTempsLeft(err error) {
+	left := tempsLeftIn(err, nil)
+	if len(left) == 0 {
+		return
+	}
+	se.errMu.Lock() // groups fail concurrently
+	defer se.errMu.Unlock()
+	for _, l := range left {
+		_, _ = fmt.Fprintf(se.warnings(), "⚠️  Couldn't remove %q, a temporary file holding bytes the restore wrote "+
+			"(not a restored copy), so it is left there (%v): %s\n", l.path, l.why, deleteLeftOnce)
+	}
 }
 
 // writeContained writes data to relPath inside root with mode's permission
@@ -3097,6 +3140,7 @@ func (se *SelectiveExtractor) noteFailure(stats *RestoreStats, n int64, err erro
 	if err == nil {
 		return
 	}
+	se.warnTempsLeft(err)
 	se.errMu.Lock()
 	if len(stats.Errors) < maxRecordedErrors {
 		for len(stats.errorFiles) < len(stats.Errors) {
@@ -3151,8 +3195,10 @@ func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup,
 //
 // The #3179 review, round 2, C: so a walk's files that failed one by one
 // take maxWalkEntries entries, one a file, and those after them one more
-// (moreNotRestored). Past a member the walk doubts, each file nothing proves
-// fails alone, and a chunk of them filled the cap the same way.
+// (moreNotRestored): a chunk of files whose members don't match their
+// checksums filled the cap the same way. Round 3: the temporary file each
+// failure left is said on the warnings (warnTempsLeft), those of the
+// failures the one more folds in too.
 func (se *SelectiveExtractor) noteGroupFailure(stats *RestoreStats, n int64, err error) {
 	var refusals *writeRefusals
 	if !errors.As(err, &refusals) {
@@ -3167,6 +3213,9 @@ func (se *SelectiveExtractor) noteGroupFailure(stats *RestoreStats, n int64, err
 		se.noteFailure(stats, 1, r)
 	}
 	if more := refusals.refused[len(own):]; len(more) > 0 {
+		for _, r := range more[1:] { // the first is the summary's cause, which noteFailure says
+			se.warnTempsLeft(r)
+		}
 		se.noteFailure(stats, int64(len(more)), moreNotRestored(refusals.walked, more, refusals.files[len(own):]))
 	}
 	rest, cause := n-int64(len(refusals.refused)), refusals.rest
@@ -4671,21 +4720,20 @@ func duplicateHash(f *FileEntry) string {
 // alone, and the chunk's other files are written; the error is then
 // writeRefusals, which noteGroupFailure counts file by file.
 //
-// #3165: so does a file whose member doesn't match the manifest, in its size
-// or its checksum (memberMismatch). The walk reads that member in full, or
-// skips it unread by its header's size, and goes on. It stops only where the
-// stream breaks, as a header that claims more than the stream holds (#985)
-// breaks it at the next member. Each file it hadn't restored then fails with
-// what stopped it (writeRefusals.left), those after that point and those held
-// for the chunk's checksum before it, in one entry that names a few of them
-// (leftUnrestored). Past a member of the wrong size, a file whose bytes
-// nothing proves fails alone (wanted), and so does a file refused for its
-// path before its member is read (failsAlone): the #3179 review, round 1.
-// Round 2: the member that breaks the walk's trust may be any the manifest
-// records in the chunk, asked for or not (memberDoubt); a duplicate refused
-// for its path fails alone too; and a walk's files that fail alone take a
-// few entries of RestoreStats.Errors, and one more for the rest
-// (noteGroupFailure).
+// #3165: so does a file whose member doesn't match the manifest, in its
+// checksum, or, where something proves each of the walk's files (wanted), in
+// its type or its size (memberMismatch). The walk reads that member in full,
+// or skips it unread by its header, and goes on. It stops where the stream
+// breaks, as a header that claims more than the stream holds (#985) breaks
+// it at the next member, and at a member of the wrong type or size where a
+// file nothing proves could be restored with another's bytes past it (the
+// #3179 review, round 3). Each file it hadn't restored then fails with what
+// stopped it (writeRefusals.left), those after that point and those held for
+// the chunk's checksum before it, in one entry that names a few of them
+// (leftUnrestored). A file refused for its path before its member is read
+// fails alone (failsAlone, round 1), a duplicate too (round 2), and a walk's
+// files that fail alone take a few entries of RestoreStats.Errors, and one
+// more for the rest (noteGroupFailure).
 func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files []*FileEntry, root *os.Root, destDir string) (int, int64, error) {
 	ws := walkState{failing: se.failing}
 	restored, written, err := se.extractChunk(r, s3Key, files, root, destDir, &ws)
@@ -4714,10 +4762,6 @@ type walkState struct {
 	failedFiles []*FileEntry // the file each of failed is of
 	done        map[*FileEntry]bool
 	failing     func() // SelectiveExtractor.failing
-	// doubted is why the walk can't trust its stream past a member whose
-	// header disagreed with the manifest, once one did (memberDoubt), or
-	// nil.
-	doubted error
 }
 
 // fail fails f alone, with err.
@@ -4780,88 +4824,69 @@ func refusedUnread(err error) bool {
 }
 
 // wanted returns the file the walk wants of the member hdr, if any. With
-// verification on, a file whose member's size isn't the one the manifest
-// records fails alone, unread, and is no longer wanted (#3165): the tar reader
-// skips the member by its header's size, and the walk reads its bytes only
-// for a duplicate they match.
+// verification on, a file whose member doesn't have the shape the manifest
+// records, its type or its size (checkMember), is no longer wanted: the tar
+// reader skips the member by its header, which may be the corrupt part.
 //
-// The #3179 review, round 1, 1: that skip trusts the header the walk has
-// just doubted. When the header's size is the corrupt part, the skip lands
-// inside the member's data, and a member that is itself a tar of the tree
-// holds a header for any file of it. So from the first such member on
-// (ws.doubted), a file is wanted only when its own bytes are proved: by its
-// own checksum, or by the chunk's proof (proved, the held path, #978). Any
-// other fails alone, unread, named with the member that broke the walk's
-// trust. A duplicate is matched by its content hash, which proves it. Round
-// 2, A: any member the manifest records in the chunk breaks that trust when
-// its header disagrees, wanted or not (memberDoubt).
+// The #3179 review, round 3: what then depends on allProved, whether
+// something proves each file of the chunk the walk reads a member for, its
+// own checksum or the chunk's proof (#978). Where it does, the file fails
+// alone, and the walk goes on: a skip that desynced the stream can only make
+// a file past it fail its proof, loudly, and never be restored with another's
+// bytes. Where it doesn't, the mismatch is returned, and stops the walk, as
+// before #3165. Rounds 1 and 2 failed alone each unproved file past such a
+// member, which took checking every member of the chunk, asked for or not,
+// against its file: one of a split file, or of a path the chunk holds twice,
+// was judged against the wrong entry. A member not asked for is checked by
+// nothing, as before #3165.
 func (se *SelectiveExtractor) wanted(want map[string]*FileEntry, hdr *tar.Header, s3Key string, ws *walkState,
-	proved bool) (*FileEntry, bool) {
+	allProved bool) (*FileEntry, bool, error) {
 	entry, ok := want[hdr.Name]
-	if !se.verify {
-		return entry, ok
+	if !ok || !se.verify {
+		return entry, ok, nil
 	}
-	if ws.doubted == nil {
-		ws.doubted = se.memberDoubt(hdr, s3Key, entry)
-	}
-	if !ok {
-		return nil, false
-	}
-	err := checkMemberSize(hdr, entry, s3Key)
-	if err == nil && ws.doubted != nil && entry.Checksum == "" && !proved {
-		err = &integrityError{fmt.Errorf("%s: not restored: %w", entry.Path, ws.doubted)}
-	}
-	if err != nil {
+	if err := checkMember(hdr, entry, s3Key); err != nil {
+		if !allProved {
+			return nil, false, err
+		}
 		ws.fail(entry, err)
 		delete(want, hdr.Name)
-		return nil, false
+		return nil, false, nil
 	}
-	return entry, true
+	return entry, true, nil
 }
 
-// memberDoubt is why a walk of the chunk at s3Key can't trust its stream
-// past the member hdr, or nil. The #3179 review, round 2, A: whenever the
-// member is of a file the manifest records in that chunk (entry, the file
-// the walk wants of it, else memberEntry), asked for or not, and its header
-// disagrees with the manifest: it claims another size, or a type with no
-// data, which the tar reader skips by none whatever size it claims. The
-// walk doubted only a member it wanted, so one not asked for was skipped by
-// its header unchecked. A member the manifest records no file for, as a
-// chunk's padding, or an older version's member of a path a newer one
-// stores, is nothing to check.
-func (se *SelectiveExtractor) memberDoubt(hdr *tar.Header, s3Key string, entry *FileEntry) error {
-	if entry == nil {
-		if entry = se.memberEntry(s3Key, hdr.Name); entry == nil {
-			return nil
-		}
+// walkProof returns r, teed into the proof the walk of files from the chunk
+// at s3Key must pass (restoreProof), if it must pass one, with that proof,
+// and whether something proves each of files (allProved).
+func (se *SelectiveExtractor) walkProof(r io.Reader, s3Key string, files []*FileEntry) (io.Reader, *chunkProof, bool) {
+	proof := se.restoreProof(s3Key, files)
+	if proof != nil {
+		r = io.TeeReader(r, proof)
 	}
-	if hdr.Typeflag != tar.TypeReg {
-		return fmt.Errorf("%s's header in chunk %q isn't a regular file's, as the manifest records it, so what "+
-			"follows can't be trusted", entry.Path, s3Key)
-	}
-	if memberSizeMismatch(hdr.Size, entry) != "" {
-		return fmt.Errorf("%s's size in chunk %q disagreed with the manifest, so what follows can't be trusted",
-			entry.Path, s3Key)
-	}
-	return nil
+	return r, proof, se.allProved(files, proof)
 }
 
-// memberKey is a member of a chunk: the chunk's key and the member's name.
-type memberKey struct{ s3Key, name string }
+// allProved is whether something proves each of files, a walk's, by the
+// time the walk is done: a duplicate its content hash (#970), a file with a
+// checksum that, and any other the chunk's proof, which a walk has when
+// proof is set (restoreProof). Only with verification on.
+func (se *SelectiveExtractor) allProved(files []*FileEntry, proof *chunkProof) bool {
+	if !se.verify {
+		return false
+	}
+	return proof != nil || !needsChunkProof(files)
+}
 
-// memberEntry returns the file of se's manifest the member name of the chunk
-// at s3Key holds, or nil. A duplicate has no member (#970).
-func (se *SelectiveExtractor) memberEntry(s3Key, name string) *FileEntry {
-	se.membersOnce.Do(func() {
-		se.members = make(map[memberKey]*FileEntry, len(se.manifest.Files))
-		for i := range se.manifest.Files {
-			f := &se.manifest.Files[i]
-			if k := (memberKey{f.S3Key, f.Path}); f.S3Key != "" && !f.IsDuplicate && se.members[k] == nil {
-				se.members[k] = f
-			}
+// needsChunkProof is whether any of files has nothing but its chunk's proof
+// to check it: no checksum of its own, and not a duplicate.
+func needsChunkProof(files []*FileEntry) bool {
+	for _, f := range files {
+		if f.Checksum == "" && duplicateHash(f) == "" {
+			return true
 		}
-	})
-	return se.members[memberKey{s3Key, name}]
+	}
+	return false
 }
 
 // extractChunk is extractFromChunk, adding to ws each file it fails alone,
@@ -4884,10 +4909,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 	// the whole-object checksum, or a framed chunk's frame checksums (#1167).
 	// Such files are written and held, and published only once every byte of
 	// the object has gone through the proof and it holds.
-	proof := se.restoreProof(s3Key, files)
-	if proof != nil {
-		r = io.TeeReader(r, proof)
-	}
+	r, proof, allProved := se.walkProof(r, s3Key, files)
 	var held []heldFile
 	defer func() {
 		for _, h := range held {
@@ -4950,7 +4972,10 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 			// only "tar read: window size exceeded", naming no chunk.
 			return restored, totalBytes, fmt.Errorf("tar read of chunk %q: %w", s3Key, err)
 		}
-		entry, ok := se.wanted(want, hdr, s3Key, ws, proof != nil)
+		entry, ok, err := se.wanted(want, hdr, s3Key, ws, allProved)
+		if err != nil {
+			return restored, totalBytes, err
+		}
 		dupCandidate := len(dups) > 0 && dupSizes[hdr.Size] && hdr.Typeflag == tar.TypeReg
 		if !ok && !dupCandidate {
 			continue
@@ -5053,14 +5078,7 @@ func (se *SelectiveExtractor) restoreProof(s3Key string, files []*FileEntry) *ch
 	if !se.verify || se.manifest.ChecksumAlgorithm != ChecksumAlgorithmSHA256 {
 		return nil
 	}
-	need := false
-	for _, f := range files {
-		if f.Checksum == "" && duplicateHash(f) == "" {
-			need = true
-			break
-		}
-	}
-	if !need {
+	if !needsChunkProof(files) {
 		return nil
 	}
 	for i := range se.manifest.Chunks {
@@ -5423,6 +5441,21 @@ func openRestored(root *os.Root, src string) (*os.File, error) {
 		return nil, fmt.Errorf("restore the mode of %s: %w", src, cerr)
 	}
 	return in, err
+}
+
+// checkMember is checkMemberSize, for a member that is a regular file, as
+// the manifest records each: one of another type is a member that doesn't
+// match the manifest (memberMismatch) too. The #3179 review, round 3,
+// finding 4: a wanted member of a type with no data, such as a directory's,
+// was read for the size its header claims, which the tar reader gives none
+// of, and failed as a truncated archive, a read error, which stopped the
+// walk.
+func checkMember(hdr *tar.Header, entry *FileEntry, s3Key string) error {
+	if hdr.Typeflag != tar.TypeReg {
+		return &memberMismatch{&integrityError{fmt.Errorf("%s in chunk %q: its member is of tar type %q, not a regular "+
+			"file, as the manifest records it (the chunk is corrupt)", entry.Path, s3Key, string(rune(hdr.Typeflag)))}}
+	}
+	return checkMemberSize(hdr, entry, s3Key)
 }
 
 // checkMemberSize rejects a tar member whose header declares a size other than

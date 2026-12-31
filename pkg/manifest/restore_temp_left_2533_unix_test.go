@@ -180,4 +180,43 @@ func TestRestore_NamesATemporaryFileItCouldntRemove(t *testing.T) {
 			"chunk member the restore read to match a duplicate, so it is left there (%s): %s\n", path, reason,
 			deleteLeftOnce)), "it is said once, on the warnings: %s", warned.String())
 	})
+
+	// The #3179 review, round 3, finding 2: a walk's files that fail alone
+	// take three entries of RestoreStats.Errors, and the rest share one more,
+	// which said only the first of theirs. So the temporary files of the
+	// fifth and on were said nowhere. Each temporary file a failure leaves is
+	// said on the warnings now, those of the failures the entries fold in
+	// too.
+	t.Run("the files a walk fails alone", func(t *testing.T) {
+		const key = "backups/uploads/20260909-frame/shard-0/chunk-0.tar.zst"
+		var files []framedFile
+		for i := range 5 {
+			files = append(files, framedFile{fmt.Sprintf("f%d.txt", i), []byte(fmt.Sprintf("cargoship-test 3179 temp %d|", i))})
+		}
+		m := framedManifest(key, files, nil, nil)
+		m.ChecksumAlgorithm = ChecksumAlgorithmSHA256
+		for i := range m.Files {
+			m.Files[i].Checksum = sha256hex([]byte("cargoship-test 3179: not this file's bytes"))
+		}
+		dest, reason := noRemoval2490(t, "temp-walk")
+		var warned bytes.Buffer
+		se := NewSelectiveExtractor(m, &rangeDownloader{object: plainTarZst(t, files), honorRange: true}, 0)
+		se.warn = &warned
+
+		var targets []string
+		for _, f := range files {
+			targets = append(targets, f.name)
+		}
+		stats, err := se.BatchRestore(restoreCtx(t), targets, dest)
+		require.NoError(t, err)
+		assert.Equal(t, int64(5), stats.Failed, "%v", stats.Errors)
+		require.Len(t, stats.Errors, 4, "three, and one for the rest: %v", stats.Errors)
+		left := tempsIn2533(t, dest)
+		require.Len(t, left, 5, "each file's temporary file is left: %v", stats.Errors)
+		for _, name := range left {
+			assert.Equal(t, 1, strings.Count(warned.String(), fmt.Sprintf("⚠️  Couldn't remove %q, a temporary file "+
+				"holding bytes the restore wrote (not a restored copy), so it is left there (%s): %s\n",
+				filepath.Join(dest, name), reason, deleteLeftOnce)), "each is said once, on the warnings: %s", warned.String())
+		}
+	})
 }

@@ -304,35 +304,36 @@ error ([#910](https://github.com/scttfrdmn/cargoship/issues/910),
 frames, too, it reads the whole chunk, and finds the member by the file's
 `Path`, or a duplicate's by content.
 
-On that walk, with verification on, a member whose size isn't *len* fails only
-that file, as an integrity error, and so does a member whose bytes don't match
-the file's `Checksum`. The walk reads such a member in full, or skips it by its
-header's size, and goes on to the chunk's other files
-([#3165](https://github.com/scttfrdmn/cargoship/issues/3165)). Past a member
-whose header disagreed with the manifest, the size the walk skipped it by can't
-be trusted, so a later file is restored only where its own `Checksum`, or the
-chunk's, proves its bytes. That is any member of a file the `Manifest` records
-in the chunk, asked for or not, whose header gives another size or a type that
-isn't `tar.TypeReg`. A file that neither proves fails, named with the member
-whose header disagreed. A duplicate of a file whose bytes don't match its
-`Checksum` fails with it, named. A file or a duplicate refused for what is at
-its path, as a directory made there during the restore, fails alone too, and
-the member is still read for the other duplicates. The first three files a walk
-fails this way take an entry of `RestoreStats.Errors` each, and the rest one
-more, which gives the chunk's key, their count, up to three of their names, and
-the first one's cause. The walk stops only where the stream itself breaks, as a
-header that claims more bytes than the stream holds
-([#985](https://github.com/scttfrdmn/cargoship/issues/985)) breaks it at the
-next member. The files it hasn't restored by then fail with what stopped it:
-those after that point in the chunk, and those before it still held for the
-chunk's checksum. They take one entry of `RestoreStats.Errors`, which gives
-what stopped the walk, their count, and up to three of their names, so one
-broken chunk can't fill the entries' cap and crowd out another chunk's error;
-`Failed` counts each of them. The files restored before it stay restored.
-Before that fix, such a member stopped the walk, and those files failed with
-its error, counted with it and unnamed.
-`SetVerify(false)` skips the check, and writes the member as the archive holds
-it.
+On that walk, with verification on, a member whose bytes don't match the
+file's `Checksum` fails only that file, as an integrity error. The walk has
+read the member in full, so it goes on to the chunk's other files
+([#3165](https://github.com/scttfrdmn/cargoship/issues/3165)). A member whose
+size isn't *len*, or whose type isn't `tar.TypeReg`, fails only its file too
+where something proves every file the walk restores from the chunk: its own
+`Checksum`, or the chunk's. The walk skips that member by its header and goes
+on. If the header was the corrupt part, a file past it can only fail its proof,
+and is never restored with another file's bytes. Where something doesn't prove
+every file, such a member stops the walk there. A duplicate of a file whose
+bytes don't match its `Checksum` fails with it, named. A file or a duplicate
+refused for what is at its path, as a directory made there during the restore,
+fails alone too, and the member is still read for the other duplicates. The
+first three files a walk fails this way take an entry of `RestoreStats.Errors`
+each, and the rest one more, which gives the chunk's key, their count, up to
+three of their names, and the first one's cause. Each temporary file a
+failure leaves, as in a directory that lets a file be made and none be
+removed, is named on stderr, whether or not an entry names it. The walk also
+stops where the stream itself breaks, as a header that claims more bytes than
+the stream holds ([#985](https://github.com/scttfrdmn/cargoship/issues/985))
+breaks it at the next member. The files a stopped walk hasn't restored fail
+with what stopped it: those from where it stopped on in the chunk, and those
+before it still held for the chunk's checksum. They take one entry
+of `RestoreStats.Errors`, which gives what stopped the walk, their count, and
+up to three of their names, so one broken chunk can't fill the entries' cap
+and crowd out another chunk's error; `Failed` counts each of them. The files
+restored before it stay restored. Before that fix, a member of the wrong size
+stopped every walk, and those files failed with its error, counted with it and
+unnamed. A member of a file the restore didn't ask for is skipped by its
+header, unchecked.
 
 A file whose `S3Key` is empty it reads as a direct upload's object, at the key
 the read prefix alone names. With no object there, the file fails as a failed
