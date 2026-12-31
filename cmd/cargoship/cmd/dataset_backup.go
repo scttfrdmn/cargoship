@@ -280,10 +280,12 @@ func backupRule(bucket, key, bakKey, keep string, seen ...seenObject) string {
 
 // backupNamedAgain is what a prune run again does of a backup another's
 // advice named (backupRule): every prune, and its dry run, names each
-// backup its listing finds beside a version of the dataset that it keeps,
-// with what to do with it by what it reads of the version's manifest then
-// (sayBackups, the #3201 review, round 2).
-const backupNamedAgain = "reads the manifest again, and names the backup with what to do with it"
+// backup its listing finds beside a version of the dataset that it keeps
+// (sayBackups, the #3201 review, round 2), and says what to do with one
+// only where the backup stops what that prune does, by what it reads of
+// the version's manifest then (round 3).
+const backupNamedAgain = "reads the manifest again, and names the backup, with what to do with it where the " +
+	"backup stops what that prune does"
 
 // seenBranch returns what seen is of a version's manifest, as backupRule
 // says it, and what to do with the backup at bakKey beside it: keep it, as

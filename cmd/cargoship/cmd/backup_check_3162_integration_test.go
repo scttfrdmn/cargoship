@@ -130,6 +130,10 @@ func TestPrune_ALeftoverBackupsDryRunExitsAsTheRunDoes_3162(t *testing.T) {
 	read := etagCheck3162(e.bucket, key, e.manifestETag3162(t, prefix, kept))
 	del := "If it matches, the backup marks no compaction: delete it (`aws s3api delete-object --bucket " + shellArg(e.bucket) +
 		" --key " + shellArg(bak) + "`)"
+	// The #3201 review, round 3: the backup may be the one a prune running
+	// meanwhile stored, which its undo reads.
+	wait := "Don't act on this while another prune of this dataset may be running: the backup may be the one it " +
+		"stored, which its undo reads. If none is running, the backup is left over"
 
 	stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 1, "--dry-run")
 	require.Error(t, err, "a dry run exits 1, as the prune does:\n%s%s", stdout, stderr)
@@ -139,6 +143,7 @@ func TestPrune_ALeftoverBackupsDryRunExitsAsTheRunDoes_3162(t *testing.T) {
 	assert.Contains(t, stdout, "s3://"+e.bucket+"/"+bak)
 	assert.Contains(t, stdout, read)
 	assert.Contains(t, stdout, del)
+	assert.Contains(t, stdout, wait)
 	assertNoManifestParse3162(t, stdout+stderr)
 	assert.Equal(t, before, e.keys(t, prefix), "the dry run changes nothing")
 
@@ -148,6 +153,7 @@ func TestPrune_ALeftoverBackupsDryRunExitsAsTheRunDoes_3162(t *testing.T) {
 	assert.Contains(t, err.Error(), "another prune is compacting upload "+kept)
 	assert.Contains(t, err.Error(), read)
 	assert.Contains(t, err.Error(), del)
+	assert.Contains(t, err.Error(), wait)
 	assertNoManifestParse3162(t, err.Error())
 	assert.Equal(t, before, e.keys(t, prefix), "nor does the prune")
 

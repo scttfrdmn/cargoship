@@ -38,7 +38,8 @@ func TestBackupAdvice_ChecksTheObjectPruneReadWithPlainCommands_3162(t *testing.
 	drops := "If it matches, the backup marks no compaction: delete it (`aws s3api delete-object --bucket " +
 		shellArg(bucket) + " --key " + shellArg(bak) + "`)"
 	changed := "If it doesn't match, the manifest changed since: neither mark the backup nor delete it, and run " +
-		"prune again, which reads the manifest again, and names the backup with what to do with it"
+		"prune again, which reads the manifest again, and names the backup, with what to do with it where the " +
+		"backup stops what that prune does"
 	noETag := "but S3 gave no ETag for it, so nothing tells whether the manifest there now is that object. So neither " +
 		"mark the backup nor delete it"
 	unknown := "which prune can't tell: neither mark the backup nor delete it, and run prune again once the manifest " +

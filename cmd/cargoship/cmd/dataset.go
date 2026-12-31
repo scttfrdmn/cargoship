@@ -1668,10 +1668,13 @@ func backupStoredBy(run string, at time.Time) string {
 // leftoverBackupAdvice says what to do with the backup at bakKey, beside
 // a version whose manifest at origKey prune read, with the ETag etag, as one
 // that builds on the version before it, when no prune is running
-// (leftoverBackupError).
+// (leftoverBackupError). The #3201 review, round 3: it says first not to
+// act while another prune of the dataset may be running, as that prune's
+// undo reads the backup it stored.
 func leftoverBackupAdvice(bucket, origKey, bakKey, etag string) string {
-	return fmt.Sprintf("If none is running, the backup is left over: one whose %s a failed prune's error named as its "+
-		"own is that prune's. %s. Then run prune again", compactionRunMetaKey,
+	return fmt.Sprintf("Don't act on this while another prune of this dataset may be running: the backup may be the "+
+		"one it stored, which its undo reads. If none is running, the backup is left over: one whose %s a failed "+
+		"prune's error named as its own is that prune's. %s. Then run prune again", compactionRunMetaKey,
 		backupRule(bucket, origKey, bakKey, "", seenRead(seenParent, bucket, origKey, etag)))
 }
 

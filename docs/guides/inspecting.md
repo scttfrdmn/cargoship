@@ -474,21 +474,29 @@ compaction the store gave no ETag for, it is the manifest's SHA-256: a download
 to a file, and the platform's hash of it (`shasum -a 256` on Unix,
 `Get-FileHash -Algorithm SHA256` in PowerShell). If it matches, take its
 branch. If it doesn't, the manifest changed since: neither mark the backup nor delete it,
-and run prune again, which reads the manifest again, and names the backup with
-what to do with it. So too if the check can't be made (S3 refuses the read, or
+and run prune again, which reads the manifest again, and names the backup, with
+what to do with it where the backup stops what that prune does. So too if the check can't be made (S3 refuses the read, or
 the key is gone), or where prune couldn't tell. Where the store gave no ETag
 for the manifest prune read, nothing tells that it is still that object, and
 the message takes no branch.
 
 Every prune, and its dry run, names each `.pre-compact.bak` its listing finds
-beside a version it keeps, with what to do with it, and exits `1`: one beside a
-version that builds on the version before it, which it doesn't compact, and
-one beside a compaction that records no check, whether or not it keeps a
-version the prune would remove. A backup beside a version it compacts is named
-where it stops that compaction, and one beside a version it removes is beside
-no version once that is removed. Before v0.58.0 prune named a backup only where
-it kept a version or stopped a compaction, so one beside a version it kept and
-didn't compact was never named again.
+beside a version it keeps, in an `ℹ️` note on stderr: the backup's key, the
+version it is beside, and the ETag of the version's manifest prune read, or
+that S3 gave none. That is one beside a version that builds on the version
+before it, which it doesn't compact (a prune that compacts the version stops on
+the backup, and says then what to do with it), and one beside a compaction that
+records no check, whether or not it keeps a version the prune would remove
+(while it records no check, a prune keeps the versions it builds on, and one
+that would remove such a version says so). A note asks for no write, and
+doesn't change the exit code: it comes before prune has checked the versions it
+keeps, and the backup may be one a prune running meanwhile has just stored.
+What to do with a backup is said only where it stops what that prune does. A
+backup beside a version it compacts is named where it stops that compaction,
+and one beside a version it removes is beside no version once that is removed.
+Before v0.58.0 prune named a backup only where it kept a version or stopped a
+compaction, so one beside a version it kept and didn't compact was never named
+again.
 
 Each check is a plain command, quoted for the platform's shell, that runs as
 it is in a POSIX shell and in PowerShell. Before v0.58.0 the check read the
@@ -501,7 +509,9 @@ the manifest is still that object.
 A `prune --dry-run` that finds a backup beside a version the prune would
 compact says so, with the same rule, and exits `1`, as the prune does: the
 prune stores its own backup only where there is none, and stops on that one.
-Before v0.58.0 the dry run didn't look, and exited `0`.
+Before v0.58.0 the dry run didn't look, and exited `0`. Both say first not to
+act on the backup while another prune of the dataset may be running, as it may
+be the one that prune stored, which its undo reads.
 
 Before v0.55.0 that advice, and that of the errors of a compaction prune can't
 check or undo, was to copy the backup elsewhere and delete it. A compaction

@@ -86,8 +86,8 @@ func TestBackupAdvice_NamesTheBranchOfTheVersionsManifest(t *testing.T) {
 			case tc.branch == "":
 				assert.Contains(t, tc.msg, "Whether the backup marks a compaction depends on the version's manifest, "+
 					"s3://bk/"+key+", which prune can't tell: neither mark the backup nor delete it, and run prune again "+
-					"once the manifest can be read, which reads the manifest again, and names the backup with what to "+
-					"do with it")
+					"once the manifest can be read, which reads the manifest again, and names the backup, with what to "+
+					"do with it where the backup stops what that prune does")
 				assert.NotContains(t, tc.msg, keep)
 				assert.NotContains(t, tc.msg, drop)
 			default:
@@ -95,8 +95,8 @@ func TestBackupAdvice_NamesTheBranchOfTheVersionsManifest(t *testing.T) {
 					"head-object --bucket bk --key "+key+" --query ETag --output text`), and compare it to \"etag-")
 				assert.Contains(t, tc.msg, tc.branch)
 				assert.Contains(t, tc.msg, "If it doesn't match, the manifest changed since: neither mark the "+
-					"backup nor delete it, and run prune again, which reads the manifest again, and names the backup "+
-					"with what to do with it")
+					"backup nor delete it, and run prune again, which reads the manifest again, and names the backup, "+
+					"with what to do with it where the backup stops what that prune does")
 				other := map[bool]string{true: drop, false: keep}[tc.branch != drop]
 				assert.NotContains(t, tc.msg, other, "only the branch of the object prune read or sent")
 			}
