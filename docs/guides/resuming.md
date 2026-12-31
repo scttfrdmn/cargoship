@@ -897,7 +897,9 @@ S3 held; before, it also counted a chunk whose upload never landed
 refuses to delete is still named. One that the upload's listing didn't show,
 such as a chunk whose upload landed after it, is counted apart: `S3 refused to
 delete <n> more that its listing didn't show, which a PUT that landed since
-may have stored`.
+may have stored`. Since v0.58.0 the cleanup deletes nothing when a final
+manifest of the upload is stored, or when S3 won't say whether one is (see
+[One run of an upload at a time](#one-run-of-an-upload-at-a-time)).
 :::
 
 ### What a resume keeps
@@ -1583,6 +1585,53 @@ Before v0.52.0, `cargoship resume` and `create upload --resume` recorded the
 version chained to one that was gone, or numbered as another version already
 was, and exited 0. Neither judged the chain. `upload --resume` took a new
 snapshot of the version, so it missed a change made before the resume.
+
+## One run of an upload at a time
+
+Two runs of one upload store at the same keys, so one's failure cleanup could
+delete chunks the other's manifest names: the other run reported success, and
+its upload couldn't be restored. Since v0.58.0 two rules keep that from
+happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
+
+- **A lock on each upload, per machine.** A run of an upload holds a lock on
+  it, `~/.cargoship/state/<upload-id>.lock`, for as long as it runs. A second
+  run of the same upload on this machine, an `upload --resume` or a
+  `cargoship resume` started while the first still runs, is refused, exit
+  `1`, before it reads or stores anything:
+  `upload <upload-id> is already running on this machine: another process (pid <n> on host <host>, started <time>) holds its lock, <path>. …`.
+  Let that run finish, or stop it, and run the command again. A run that
+  crashed or was killed holds no lock, since the system releases it as the
+  process exits. It may leave the lock file, which is a few bytes and is
+  taken by the next run of that upload. If the message names a process that
+  isn't running, the state directory is on a file system that keeps a lock
+  past its process, as some network file systems do: remove the file, as the
+  message says, and run the command again. When the state directory can't
+  be written, a new upload runs without the lock, and warns
+  `⚠️  Upload <upload-id> runs without the lock that keeps a second run of it on this machine out (#3137): …`;
+  a resume is refused.
+- **A failed run's cleanup checks for a final manifest first.** Before it
+  deletes anything, a failed upload's cleanup checks whether a final
+  manifest of the upload is stored. If one is, another run of the upload,
+  from any host, completed it while this one ran, and its objects are at
+  this run's keys: the cleanup deletes nothing, and says
+  `cleanup skipped: a final manifest of upload <upload-id> is stored, …`.
+  That run may be a resume on another host, or one that found no saved
+  progress and started the upload again under its ID while the interrupted
+  run still went on. If S3 refuses or fails the check, as it refuses a
+  `HeadObject` of a missing key to a role without `s3:ListBucket`, the
+  cleanup deletes nothing either. It keeps the partial manifest and the
+  local state, and says
+  `cleanup skipped: whether a final manifest of upload <upload-id> is stored can't be told (…)`,
+  naming the `cargoship resume` that continues the upload and the
+  `cargoship delete` that removes it.
+
+The lock is per machine: it doesn't stop a run of the same upload on another
+host. Don't run one upload from two hosts at once. Runs on two hosts are
+fenced in S3 from v0.59.0
+([#3112](https://github.com/scttfrdmn/cargoship/issues/3112)). Until then,
+the final-manifest check above keeps a failed run on one host from deleting
+what a completed run on another stored, except when the other completes
+between the check and the cleanup's deletes.
 
 ## Managing saved states
 

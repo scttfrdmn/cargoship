@@ -1,6 +1,6 @@
 //go:build unix
 
-package fleet
+package filelock
 
 import (
 	"errors"
@@ -29,7 +29,7 @@ func TestOpenLock_ReadOnlyDoesNotWaitOnANamedPipe(t *testing.T) {
 	}()
 	select {
 	case err := <-done:
-		if err != nil && !errors.Is(err, ErrBaselineLockNotRegular) {
+		if err != nil && !errors.Is(err, ErrNotRegular) {
 			t.Errorf("openLock(read-only) of a named pipe = %v; want it opened, or refused as not a regular file", err)
 		}
 	case <-time.After(5 * time.Second):

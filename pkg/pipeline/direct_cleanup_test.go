@@ -142,6 +142,10 @@ func deleteObjectsServer(t *testing.T, status int, code string, refuse map[strin
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/xml")
+		if r.Method == http.MethodHead { // #3137: cleanup asks first whether a final manifest is stored
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if r.Method != http.MethodPost || !r.URL.Query().Has("delete") {
 			w.WriteHeader(http.StatusNotImplemented)
 			return

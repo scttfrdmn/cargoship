@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -204,7 +205,7 @@ func TestBaselineStore_ReadOnlyLockQuotesNoHolder(t *testing.T) {
 	for name, record := range map[string]string{
 		"a bare pid":    "99999\n",
 		"a full record": "host=elsewhere pid=99999 started=2026-01-01T00:00:00Z\n",
-		"a live pid":    string(lockRecord(time.Now())), // this process's own
+		"a live pid":    fmt.Sprintf("pid=%d started=%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339)), // this process's own
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, err := NewBaselineStore(filepath.Join(t.TempDir(), "99999"))
@@ -242,38 +243,6 @@ func TestBaselineStore_ReadOnlyLockQuotesNoHolder(t *testing.T) {
 				t.Errorf("second Lock = %q\nwant %q: no holder quoted from a lock file its holder couldn't write", err, want)
 			}
 		})
-	}
-}
-
-// TestParseLockRecord: only a whole record names a holder. Anything else,
-// including a hostname with characters a hostname doesn't have, names none,
-// so a refusal never quotes what a damaged or planted file says.
-func TestParseLockRecord(t *testing.T) {
-	started := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		body string
-		want *lockHolderRecord
-	}{
-		{"host=nas-1.lab pid=4242 started=2026-12-06T10:00:00Z\n", &lockHolderRecord{Host: "nas-1.lab", PID: 4242, Started: started}},
-		{"pid=4242 started=2026-12-06T10:00:00Z\n", &lockHolderRecord{PID: 4242, Started: started}},
-		{"", nil},
-		{"x\n", nil},
-		{"4242\n", nil},
-		{"-4\n", nil},
-		{"host=nas pid=-4 started=2026-12-06T10:00:00Z\n", nil},
-		{"host=nas pid=4242\n", nil},
-		{"host=nas pid=4242 started=yesterday\n", nil},
-		{"host=nas pid=4242 started=2026-12-06T10:00:00Z extra=1\n", nil},
-		{"host=nas\x1b[2J pid=4242 started=2026-12-06T10:00:00Z\n", nil},
-		{"host=nas pid=4242 started=2026-12-06T10:00:00Z\nhost=b pid=1 started=2026-12-06T10:00:00Z\n", nil},
-	} {
-		got := parseLockRecord([]byte(tc.body))
-		switch {
-		case tc.want == nil && got != nil:
-			t.Errorf("parseLockRecord(%q) = %+v, want none", tc.body, got)
-		case tc.want != nil && (got == nil || got.Host != tc.want.Host || got.PID != tc.want.PID || !got.Started.Equal(tc.want.Started)):
-			t.Errorf("parseLockRecord(%q) = %+v, want %+v", tc.body, got, tc.want)
-		}
 	}
 }
 

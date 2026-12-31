@@ -948,7 +948,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		}
 
 		if sig := caughtSignal(); sig != nil {
-			return notStartedDir(sig, args, i, dirConfig.ResumeUploadID)
+			return notStartedDir(sig, args, i, dirConfig.ResumeUploadID, pipe)
 		}
 		running = "upload " + dirConfig.UploadID
 		nameBudgetHold(cmd.ErrOrStderr(), budgetHold, dirConfig.UploadID) // #2880 review
@@ -1188,8 +1188,10 @@ func interruptedDir(stopped *InterruptedError, args []string, i int) error {
 // upload is as it was, so the error is the one a stop of its run gives, which
 // says to run the command again with --resume and names it, in a --json
 // error too. It said to upload the directory without --resume, which starts
-// another upload and leaves that one's stored chunks behind.
-func notStartedDir(sig os.Signal, args []string, i int, resumeID string) error {
+// another upload and leaves that one's stored chunks behind. It closes pipe,
+// the run's pipeline, which holds its upload's lock (#3137); pipe may be nil.
+func notStartedDir(sig os.Signal, args []string, i int, resumeID string, pipe *pipeline.Pipeline) error {
+	_ = pipe.Close() // #3137: the lock of its upload's runs, which it took
 	if resumeID != "" {
 		return interruptedDir(&InterruptedError{Signal: sig, UploadID: resumeID}, args, i)
 	}

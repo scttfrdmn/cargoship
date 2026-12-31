@@ -14,6 +14,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // Job represents a unit of work flowing through the pipeline
@@ -403,6 +404,10 @@ type Pipeline struct {
 	uploadedKeys   []string     // All uploaded S3 keys for cleanup on failure
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
 	uploadIDTaken  bool         // #1436: the final manifest's key was taken by another upload; set and read on Run's goroutine
+	// uploadLocks are the locks of this run's upload's runs on this machine
+	// (#3137, lockUpload): taken in NewPipeline, released as Run returns or
+	// by Close.
+	uploadLocks []*resume.UploadLock
 	// cleanedStored is set when a fresh run's cleanup confirmed every
 	// delete of what it stored (cleanupPartialUpload, Result.Cleaned); set
 	// and read on Run's goroutine.

@@ -192,14 +192,15 @@ func TestResume_ALosingRunsCleanupKeepsTheWinnersChunks(t *testing.T) {
 		len(missing), named)
 }
 
-// TestResume_WithNoSavedProgressStartsUnderANewID pins #3137 (b): a resume
-// that found no saved progress in S3 ran as a fresh upload under the
-// interrupted run's ID, which is exempt from the check that the ID is
+// TestResume_WithNoSavedProgressKeepsTheOriginalRunsChunks pins #3137 (b):
+// a resume that found no saved progress in S3 runs as a fresh upload under
+// the interrupted run's ID, which is exempt from the check that the ID is
 // unused. The original run (O) may still be going, as it is before its first
-// partial-manifest save, so the two stored at the same keys, and the fresh
+// partial-manifest save, so the two store at the same keys, and the fresh
 // run's failure cleanup (F) deleted every key it sent: chunks O's manifest
-// names. The resume starts under a new ID now. O runs as on another host.
-func TestResume_WithNoSavedProgressStartsUnderANewID(t *testing.T) {
+// names. The cleanup finds O's final manifest first now, and deletes
+// nothing. O runs as on another host, past the lock.
+func TestResume_WithNoSavedProgressKeepsTheOriginalRunsChunks(t *testing.T) {
 	f := newOneRunFixture(t, "b")
 	st := NewUploadState(&f.base) // O's state, saved before its first partial manifest
 	require.NoError(t, resume.SaveState(st))
@@ -226,7 +227,6 @@ func TestResume_WithNoSavedProgressStartsUnderANewID(t *testing.T) {
 	missing, named := f.missingChunks(t, f.id)
 	assert.Empty(t, missing, "O's published manifest names %d of %d chunk(s) F's failure cleanup deleted",
 		len(missing), named)
-	assert.NotEqual(t, f.id, res.UploadID, "a resume with no saved progress must start under a new upload ID")
 }
 
 // TestUpload_ASecondRunOfAnUploadOnThisMachineIsRefused pins #3137's local
