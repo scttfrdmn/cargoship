@@ -1873,8 +1873,12 @@ const compactionRunMetaKey = "cargoship-compaction-run"
 // while the first could still undo its compaction. So a prune that finds a
 // backup there doesn't compact the version, and one removes only a backup it
 // stored. A backup that records this compaction is an earlier attempt of
-// this copy, whose answer was lost. A store that doesn't implement the
-// condition (NotImplemented) gets the copy as before.
+// this copy, whose answer was lost.
+//
+// #3138: a store that doesn't implement the condition (NotImplemented)
+// fails the backup with manifest.ErrConditionalWritesUnsupported, and the
+// prune compacts nothing. It got the copy without the condition, so a second
+// prune's backup replaced the first's.
 func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, id, origKey, bakKey string,
 	src manifest.ManifestSource, sse manifest.StoredSSE) (string, error) {
 	run := rand.Text()
@@ -1897,8 +1901,8 @@ func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	copied, err := s3Client.CopyObject(ctx, backup)
 	var apiErr smithy.APIError
 	if err != nil && errors.As(err, &apiErr) && apiErr.ErrorCode() == "NotImplemented" {
-		backup.IfNoneMatch = nil
-		copied, err = s3Client.CopyObject(ctx, backup)
+		return "", fmt.Errorf("back up manifest before compaction: %w: nothing was stored at s3://%s/%s: %w",
+			manifest.ErrConditionalWritesUnsupported, bucket, bakKey, err)
 	}
 	if err == nil {
 		if copied.CopyObjectResult == nil {

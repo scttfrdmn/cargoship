@@ -62,18 +62,20 @@ func storeClient(t *testing.T, h http.Handler) *s3.Client {
 // TestUploadToS3_CreateOnly pins #1436's conditional manifest write: with
 // CreateOnly the manifest is sent with If-None-Match: *, a 412 (or a 409
 // ConditionalRequestConflict) is ErrManifestExists, and a store that doesn't
-// implement conditional writes gets the same bytes in a plain write.
+// implement conditional writes fails it with ErrConditionalWritesUnsupported,
+// sending nothing again (#3138: it got the same bytes in a plain write).
 func TestUploadToS3_CreateOnly(t *testing.T) {
 	m := &Manifest{UploadID: "20261203-0123456789abcdef", Bucket: "b", Prefix: "p", Version: "2.0"}
 	for _, tc := range []struct {
-		name       string
-		status     int
-		code       string
-		opts       []WriteOption
-		wantExists bool
-		wantErr    bool
-		wantPuts   int
-		wantCond   bool
+		name            string
+		status          int
+		code            string
+		opts            []WriteOption
+		wantExists      bool
+		wantUnsupported bool
+		wantErr         bool
+		wantPuts        int
+		wantCond        bool
 	}{
 		{name: "plain write", opts: nil, wantPuts: 1},
 		{name: "key is free", opts: []WriteOption{CreateOnly()}, wantPuts: 1, wantCond: true},
@@ -82,7 +84,7 @@ func TestUploadToS3_CreateOnly(t *testing.T) {
 		{name: "a conditional write in progress", status: http.StatusConflict, code: "ConditionalRequestConflict",
 			opts: []WriteOption{CreateOnly()}, wantExists: true, wantErr: true, wantPuts: 1, wantCond: true},
 		{name: "no conditional writes", status: http.StatusNotImplemented, code: "NotImplemented",
-			opts: []WriteOption{CreateOnly()}, wantPuts: 2, wantCond: true},
+			opts: []WriteOption{CreateOnly()}, wantUnsupported: true, wantErr: true, wantPuts: 1, wantCond: true},
 		{name: "another error", status: http.StatusForbidden, code: "AccessDenied",
 			opts: []WriteOption{CreateOnly()}, wantErr: true, wantPuts: 1, wantCond: true},
 	} {
@@ -94,6 +96,9 @@ func TestUploadToS3_CreateOnly(t *testing.T) {
 			}
 			if got := errors.Is(err, ErrManifestExists); got != tc.wantExists {
 				t.Fatalf("errors.Is(err, ErrManifestExists) = %v, want %v (err %v)", got, tc.wantExists, err)
+			}
+			if got := errors.Is(err, ErrConditionalWritesUnsupported); got != tc.wantUnsupported {
+				t.Fatalf("errors.Is(err, ErrConditionalWritesUnsupported) = %v, want %v (err %v)", got, tc.wantUnsupported, err)
 			}
 			store.mu.Lock()
 			defer store.mu.Unlock()

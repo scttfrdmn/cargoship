@@ -776,8 +776,13 @@ Error: another balance, or another writer, changed the manifest of 20261203-9f3a
 Run `balance` again to rebalance the upload as the other run left it. Before,
 both runs stored their manifest, and the one stored last named none of the
 other run's new chunks, which were left in place, billed, with nothing naming
-them, and neither run said so. An S3-compatible store that doesn't implement
-conditional writes gets a plain write, as before. Since v0.52.0, a manifest read with no
+them, and neither run said so. Since v0.58.0, on an S3-compatible store that
+doesn't implement conditional writes (it answers `NotImplemented`), the write
+fails and nothing is stored. `balance` deletes no vacated chunk and exits `1`
+with `this S3-compatible store doesn't support conditional writes (If-None-Match / If-Match), which CargoShip requires so that two writers can't silently overwrite a manifest`.
+Before, such a store got a plain write, so the last of two overlapping runs won
+([#3138](https://github.com/scttfrdmn/cargoship/issues/3138); see
+[S3-compatible stores](/reference/limits#s3-compatible-stores)). Since v0.52.0, a manifest read with no
 ETag, which a store or proxy may drop, leaves nothing to condition the write on,
 so it is a plain one, and `balance`, `dataset prune` and `upload --dvc-auto`
 print a warning that says so. A write whose condition can't apply, because the

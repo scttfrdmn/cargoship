@@ -37,6 +37,16 @@ var ErrManifestChanged = errors.New("the manifest changed since it was read")
 // was there, in a bucket the caller hadn't read.
 var ErrConditionNotApplicable = errors.New("the write can't be on condition that the manifest read is unchanged")
 
+// ErrConditionalWritesUnsupported is the error UploadToS3,
+// UploadToS3WithEncryption, UploadObjectToS3 and StoreNotBefore return,
+// wrapped, when the store answers a CreateOnly or IfUnchanged write
+// NotImplemented: it doesn't support S3's conditional writes (#3138).
+// Nothing is stored. The write isn't sent again without its condition: such
+// a write let two rewriters from one read both store theirs, the last one
+// winning, and a CreateOnly write replace the manifest at its key.
+var ErrConditionalWritesUnsupported = errors.New("this S3-compatible store doesn't support conditional writes " +
+	"(If-None-Match / If-Match), which CargoShip requires so that two writers can't silently overwrite a manifest")
+
 // WriteOption changes how UploadToS3 and UploadToS3WithEncryption store a
 // manifest.
 type WriteOption func(*writeOptions)
@@ -107,7 +117,8 @@ func StoredUnder(sse StoredSSE) WriteOption {
 // ErrManifestChanged, unless the object there is byte for byte the one this
 // write sent: an attempt whose response was lost stored it (#1515). As with
 // CreateOnly, a store that doesn't implement conditional writes
-// (NotImplemented) gets a plain write.
+// (NotImplemented) fails it with ErrConditionalWritesUnsupported, and nothing
+// is stored (#3138).
 func IfUnchanged(src ManifestSource) WriteOption {
 	return func(o *writeOptions) { o.unchanged = &src }
 }
@@ -119,8 +130,9 @@ func IfUnchanged(src ManifestSource) WriteOption {
 // this write sent: an attempt whose response was lost stored it (#1515). That
 // read-back needs s3:GetObject on the key; without it the write fails as
 // before. A store that doesn't implement conditional writes
-// (NotImplemented) gets a plain write: the caller's check that the upload ID
-// was unused is then the only guard.
+// (NotImplemented) fails it with ErrConditionalWritesUnsupported, and nothing
+// is stored (#3138). It got a plain write, which replaced the manifest at the
+// key, another upload's included.
 func CreateOnly() WriteOption {
 	return func(o *writeOptions) { o.createOnly = true }
 }
@@ -333,6 +345,9 @@ func putManifestBody(ctx context.Context, client *s3.Client, in, cond *s3.PutObj
 	if !errors.As(err, &apiErr) {
 		return "", err
 	}
+	if apiErr.ErrorCode() == "NotImplemented" {
+		return "", conditionalWritesUnsupported(in, err)
+	}
 	if !o.createOnly {
 		return unchangedWriteFailed(ctx, client, in, body, err, apiErr.ErrorCode())
 	}
@@ -355,21 +370,19 @@ func putManifestBody(ctx context.Context, client *s3.Client, in, cond *s3.PutObj
 			o.sent.Taken = true
 		}
 		return "", exists
-	case "NotImplemented":
-		s, ok := in.Body.(io.Seeker)
-		if !ok {
-			return "", err // the first attempt read the body; a retry would store it empty
-		}
-		if _, serr := s.Seek(0, io.SeekStart); serr != nil {
-			return "", fmt.Errorf("rewind manifest body: %w", serr)
-		}
-		out, err := client.PutObject(ctx, in)
-		if err != nil {
-			return "", err
-		}
-		return aws.ToString(out.ETag), nil
 	}
 	return "", err
+}
+
+// conditionalWritesUnsupported is the error of a conditional write of in
+// that the store answered err, NotImplemented: it doesn't support
+// conditional writes (#3138). Nothing was stored, and the write isn't sent
+// again without its condition. It was, as a plain PutObject, so that two
+// rewriters from one read both stored theirs, the last one winning, and a
+// CreateOnly write replaced the manifest at its key.
+func conditionalWritesUnsupported(in *s3.PutObjectInput, err error) error {
+	return fmt.Errorf("%w: nothing was stored at s3://%s/%s: %w", ErrConditionalWritesUnsupported,
+		aws.ToString(in.Bucket), aws.ToString(in.Key), err)
 }
 
 // unchangedWriteFailed is the error of an IfUnchanged write of body, in, that
@@ -382,7 +395,9 @@ func putManifestBody(ctx context.Context, client *s3.Client, in, cond *s3.PutObj
 //     can't be stored after this: its precondition fails too.
 //   - 404 NoSuchKey, to If-Match: the manifest was deleted. That fails with
 //     ErrManifestChanged too.
-//   - NotImplemented: a plain write, as CreateOnly's.
+//
+// NotImplemented doesn't reach it: putManifestBody fails it with
+// ErrConditionalWritesUnsupported (#3138), as it does CreateOnly's.
 //
 // Anything else is err, as is a 412 whose read-back fails: whether an earlier
 // attempt stored body isn't known. So is 409 ConditionalRequestConflict,
@@ -404,19 +419,6 @@ func unchangedWriteFailed(ctx context.Context, client *s3.Client, in *s3.PutObje
 		return "", fmt.Errorf("%w: %s: %w", ErrManifestChanged, where, err)
 	case "NoSuchKey":
 		return "", fmt.Errorf("%w: %s was deleted: %w", ErrManifestChanged, where, err)
-	case "NotImplemented":
-		s, ok := in.Body.(io.Seeker)
-		if !ok {
-			return "", err // the first attempt read the body; a retry would store it empty
-		}
-		if _, serr := s.Seek(0, io.SeekStart); serr != nil {
-			return "", fmt.Errorf("rewind manifest body: %w", serr)
-		}
-		out, perr := client.PutObject(ctx, in)
-		if perr != nil {
-			return "", perr
-		}
-		return aws.ToString(out.ETag), nil
 	}
 	return "", err
 }
