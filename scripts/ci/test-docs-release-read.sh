@@ -168,19 +168,29 @@ tag_case "two tags"            2 v0.58.0 v0.58.1
 # and none of them, nor any other workflow or CI script, keeps a copy of an
 # anchored tag pattern (^v<major>.<minor>.<patch>). Version strings matched
 # inside other text, as check-doc-versions.sh does, aren't tag checks.
+#
+# A call is a line that runs the script, not a comment naming it: lines that
+# start with # (after leading space) don't count.
 repo=$(cd "$here/../.." && pwd)
-for caller in scripts/ci/docs-release-read.sh .github/workflows/release.yml .github/workflows/real-aws-integration.yml; do
-  if ! grep -q 'release-tag-ok\.sh' "$repo/$caller"; then
-    echo "FAIL: ${caller} doesn't call release-tag-ok.sh"
+# calls FILE ERE: how many non-comment lines of FILE match ERE.
+calls() {
+  awk -v re="$2" '/^[[:space:]]*#/ { next } $0 ~ re { n++ } END { print n + 0 }' "$1"
+}
+# check_calls FILE ERE WANT
+check_calls() {
+  local got
+  got=$(calls "$repo/$1" "$2")
+  if [ "$got" -ne "$3" ]; then
+    echo "FAIL: ${1} runs release-tag-ok.sh ${got} times (want ${3})"
     failed=1
+  else
+    echo "ok: ${1} runs release-tag-ok.sh ${3} time(s)"
   fi
-done
-want_calls=3 # the guard, attach-report's release_tag, and a re-attach's ref
-got_calls=$(grep -c 'bash scripts/ci/release-tag-ok\.sh' "$repo/.github/workflows/real-aws-integration.yml" || true)
-if [ "$got_calls" -ne "$want_calls" ]; then
-  echo "FAIL: real-aws-integration.yml runs release-tag-ok.sh ${got_calls} times (want ${want_calls})"
-  failed=1
-fi
+}
+check_calls scripts/ci/docs-release-read.sh 'bash "[$]here/release-tag-ok[.]sh"' 1
+check_calls .github/workflows/release.yml 'bash scripts/ci/release-tag-ok[.]sh' 1
+# the guard, attach-report's release_tag, and a re-attach's ref
+check_calls .github/workflows/real-aws-integration.yml 'bash scripts/ci/release-tag-ok[.]sh' 3
 if copies=$(grep -rlF -- '^v[0-9]+\.[0-9]+\.[0-9]+' "$repo/.github/workflows" "$repo/scripts/ci" | grep -v '/release-tag-ok\.sh$' | grep -v '/test-docs-release-read\.sh$'); then
   echo "FAIL: a copy of the release-tag pattern outside release-tag-ok.sh: $(echo "$copies" | tr '\n' ' ')"
   failed=1
@@ -189,13 +199,14 @@ else
 fi
 
 # release.yml checks the tag before anything builds: in the goreleaser job,
-# the check comes before every step that uses an action other than checkout,
-# goreleaser's among them.
+# the check's call comes before every step that uses an action other than
+# checkout, goreleaser's among them. Comment lines don't count.
 order=$(awk '
   /^  goreleaser:$/ { injob = 1; next }
   injob && /^  [A-Za-z0-9_-]+:$/ { injob = 0 }
   !injob { next }
-  /release-tag-ok\.sh/ && !check { check = NR }
+  /^[[:space:]]*#/ { next }
+  /bash scripts\/ci\/release-tag-ok\.sh/ && !check { check = NR }
   /uses: / && !/uses: actions\/checkout@/ && !first { first = NR }
   /uses: goreleaser\/goreleaser-action@/ && !gr { gr = NR }
   END { printf "%d %d %d\n", check, first, gr }

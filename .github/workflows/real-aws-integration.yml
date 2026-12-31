@@ -114,8 +114,11 @@ jobs:
       tests_outcome: ${{ steps.tests.outcome }}
     steps:
       # First, so the guard can run the release-tag check from the checkout.
+      # Nothing here pushes, so the token isn't left in .git/config.
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # A release can't be verified without the role, so a release's run fails
       # rather than skipping: a skipped suite would let the draft be published
@@ -374,9 +377,12 @@ jobs:
       contents: write # upload the release asset, to a draft too
       actions: read   # read the report artifact (and, to re-attach, the earlier run)
     steps:
-      # For the release-tag check, release-tag-ok.sh.
+      # For the release-tag check, release-tag-ok.sh. This job's token can
+      # write contents, and nothing here pushes, so it isn't left in .git/config.
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Resolve the run and tag
         id: target
