@@ -42,7 +42,9 @@ func (f *lostManifestFixture) interruptAtTheFinalWrite(t *testing.T, u lostManif
 // resumeAsTheWriteLands resumes upload u, and lands held, the interrupted
 // run's final manifest write, just before the resume's own is sent, so the
 // resume's CreateOnly write finds it at the key (#3154). It returns the
-// resume's result and its pipeline, whose records say what it sent.
+// resume's result and its pipeline, whose records say what it sent. The
+// pipeline is closed once it has run, so a later run of the upload takes
+// the lock of its runs (#3137).
 func (f *lostManifestFixture) resumeAsTheWriteLands(t *testing.T, u lostManifestUpload, held *heldPut) (*Result,
 	*Pipeline) {
 	t.Helper()
@@ -68,7 +70,7 @@ func (f *lostManifestFixture) resumeAsTheWriteLands(t *testing.T, u lostManifest
 	}
 	done := make(chan ran, 1)
 	go func() {
-		r, err := p.Run(f.ctx, u.src)
+		r, err := runClosed(f.ctx, p, u.src)
 		done <- ran{r, err}
 	}()
 	select {
