@@ -1189,7 +1189,8 @@ func firstRefusal(refusals ...error) error {
 // run of the upload here stores, or the objects a manifest that run is about
 // to write names, and no run of it starts here until the delete is done. A
 // run on another host isn't under the lock; #3112 fences those. A dataset
-// prune takes them too, of the versions it prunes (#3186, pruneScope).
+// prune takes them too, of the versions whose manifests it removes or
+// stores again (#3186, lockedVersions).
 type deleteLocks struct {
 	warn    io.Writer
 	scope   lockScope
@@ -1208,6 +1209,10 @@ type lockScope struct {
 	// name is how a refusal names upload id, whose lock a run holds (held)
 	// or can't be taken.
 	name func(id string, held bool) string
+	// rewrites ends what a run that holds a lock refuses it for, after what
+	// it removes: "" for the delete; for a prune, that it stores again the
+	// manifest that run writes (#3202 review, round 2).
+	rewrites string
 }
 
 // deleteScope is the scope of the locks of the delete of upload uploadID:
@@ -1245,11 +1250,21 @@ func lockDelete(warn io.Writer, uploadID string, nested ...string) (*deleteLocks
 // (deleteLockRefusal). It goes on without the lock, with a warning on
 // l.warn, only for an ID no run takes a lock of, as a run refuses it
 // (resume.ValidateUploadID).
+//
+// #3202 review, round 2: it takes them in one order, sorted by upload ID,
+// so two commands that take overlapping sets, two prunes or a prune and a
+// delete, take the locks they share in the same order. Each lock is tried
+// without waiting (resume.LockUpload), so neither waits on the other: of
+// two that run together, one takes the first lock they share and goes on,
+// and the other is refused there, holding none of the locks they share.
+// Taken in turn, the two could each take one and both be refused. A second
+// call, as the re-check just before the deletes takes the nested uploads
+// touched since, sorts its own.
 func (l *deleteLocks) take(uploads ...string) error {
 	if l.held == nil {
 		l.held = map[string]func(){}
 	}
-	for _, id := range uploads {
+	for _, id := range slices.Sorted(slices.Values(uploads)) {
 		if _, ok := l.held[id]; ok {
 			continue
 		}
@@ -1310,8 +1325,8 @@ func (l *deleteLocks) release() {
 // directory, can't tell whether a run holds it, as one another user
 // started. It goes on without the lock only for an ID no run takes a lock
 // of, as a run refuses it (resume.ErrInvalidUploadID), with a warning on
-// warn. A dataset prune takes the locks of the versions it prunes the same
-// way (#3186).
+// warn. A dataset prune takes the locks of the versions whose manifests it
+// removes or stores again the same way (#3186).
 func deleteLockRefusal(warn io.Writer, s lockScope, id string, err error) error {
 	of := s.name(id, false)
 	var held *resume.UploadLockedError
@@ -1375,8 +1390,9 @@ func nestedLocks(allowed bool, touched nestedTouched) []string {
 // lockedDeleteError is a delete of upload deleting refused as a run on this
 // machine of an upload whose objects it removes, its own or a nested one,
 // holds the lock of its runs (#3155 review, rounds 3 and 4), or a dataset
-// prune refused as one of a version it prunes, or of a nested upload, does
-// (#3186): its scope says which. It unwraps to the lock's
+// prune refused as one of a version whose manifest it removes or stores
+// again, or of a nested upload, does (#3186): its scope says which. It
+// unwraps to the lock's
 // *resume.UploadLockedError.
 type lockedDeleteError struct {
 	scope lockScope
@@ -1387,9 +1403,9 @@ type lockedDeleteError struct {
 // records them, and the way on.
 func (e *lockedDeleteError) Error() string {
 	return fmt.Sprintf("%s: a run of %s on this machine is going, as %s holds the lock of its runs, %s, and what this "+
-		"%s removes is what that run stores, or what the manifest it writes names (#3137). Let that run finish, or "+
+		"%s removes is what that run stores, or what the manifest it writes names%s (#3137). Let that run finish, or "+
 		"stop it, and run the %s's dry run again. %s", e.scope.refusing, e.scope.name(e.held.UploadID, true),
-		e.held.Holder(), e.held.Path, e.scope.verb, e.scope.verb, e.held.StaleLock())
+		e.held.Holder(), e.held.Path, e.scope.verb, e.scope.rewrites, e.scope.verb, e.held.StaleLock())
 }
 
 // Unwrap returns the lock's refusal.

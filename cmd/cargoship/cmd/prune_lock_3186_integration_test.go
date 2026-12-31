@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,8 +187,15 @@ func TestPrune_DryRunOnAFreshHomeCreatesNothing(t *testing.T) {
 
 	stdout, stderr, err := e.pruneSplit(t, prefix, v2.DatasetID, 1, "--dry-run")
 	require.NoError(t, err, "%s\n%s", stdout, stderr)
-	assert.Contains(t, stdout, "No lock file of upload "+v1.UploadID+"'s runs was found on this machine: "+state+
+	// #3202 review, round 2: of v1, which it prunes, and v2, which it
+	// compacts, it tries the lesser ID's lock first, and says so once.
+	first := v1.UploadID
+	if v2.UploadID < first {
+		first = v2.UploadID
+	}
+	assert.Contains(t, stdout, "No lock file of upload "+first+"'s runs was found on this machine: "+state+
 		" doesn't exist. The prune would create it, then create the lock file there and take the lock")
+	assert.Equal(t, 1, strings.Count(stdout, "No lock file of upload"), "once:\n%s", stdout)
 	_, err = os.Lstat(filepath.Join(home, ".cargoship"))
 	assert.True(t, errors.Is(err, fs.ErrNotExist), "a dry run must create nothing:\n%s", stdout)
 
@@ -214,6 +222,13 @@ func TestPrune_ADanglingStateDirectoryLinkRefusesTheDryRunToo(t *testing.T) {
 		t.Skipf("can't make a symbolic link here: %v", err)
 	}
 
-	e.refusedPrune3186(t, prefix, v2.DatasetID, nil, "the lock of the runs of upload "+v1.UploadID+
-		", a version it prunes, on this machine can't be taken", "isn't a directory")
+	// #3202 review, round 2: it takes the locks sorted by upload ID, of v1,
+	// which it prunes, and of v2, which it compacts, so the first it can't
+	// take is the lesser ID's.
+	first := "upload " + v1.UploadID + ", a version it prunes,"
+	if v2.UploadID < v1.UploadID {
+		first = "upload " + v2.UploadID + ", a version it keeps, which it compacts,"
+	}
+	e.refusedPrune3186(t, prefix, v2.DatasetID, nil, "the lock of the runs of "+first+" on this machine can't be taken",
+		"isn't a directory")
 }

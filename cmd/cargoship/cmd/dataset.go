@@ -360,7 +360,7 @@ func newDatasetPruneCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer nested.release() // #3186: the locks of the runs of what it deletes, in a dry run too
+			defer nested.release() // #3186: the locks of the runs of what it deletes or stores again, in a dry run too
 			if err := nested.lock(out, "nothing was changed"); err != nil {
 				return err
 			}
