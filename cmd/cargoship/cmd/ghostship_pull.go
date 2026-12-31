@@ -195,6 +195,21 @@ func unrunnableBaselineNote(why string) string {
 		"for a rollback, a return to an unbound signature and a scope widening (#1337)"
 }
 
+// stoppedPullNote is what a refresh logs when the agent stopped during its
+// pull (pullStopped).
+const stoppedPullNote = "the agent stopped during the config pull; keeping the running config and the last config error"
+
+// pullStopped reports whether err, a config pull's error, is the pull ending
+// because ctx, the agent's, is done: the agent is stopping (#3161). That
+// says nothing of the config, so a refresh doesn't record it as the
+// writer's config_error: it replaced the last refusal in the heartbeat the
+// stopped cycle writes, and fleet status showed the stop as the writer's
+// config error. A refusal, or a failure the pull met before the stop, is
+// still one.
+func pullStopped(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() != nil && errors.Is(err, context.Canceled)
+}
+
 // pull fetches, verifies and validates the writer's config, then checks it
 // against prev, the reference of the config the writer runs or last adopted
 // (nil only on a first start). An error means the config must not be adopted.
