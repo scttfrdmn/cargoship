@@ -11,13 +11,16 @@ feedback and development progress.
 
 ## Guiding goal
 
-CargoShip aims to be **the fastest and most efficient — in both S3 operations
-and dollars — way to move data into and out of S3**, without compromising the
-first priority: trust (byte-exact, verifiable round-trips). Every performance and
-cost feature is measured against `aws s3 cp` / `s5cmd` / `rclone` and only
-claimed where the evidence supports it — see the
-[capability matrix](https://cargoship.app/project/verification). Ordering:
-(1) trust, (2) speed, (3) cost efficiency.
+CargoShip's first priority is trust: byte-exact, verifiable round-trips, and
+data that can be recovered without CargoShip. Speed and cost in S3 requests and
+dollars come after that. Every performance and cost feature is measured against
+`aws s3 cp` / `s5cmd` / `rclone`, and each claim is scoped to what was measured;
+see the [capability matrix](https://cargoship.app/project/verification) and the
+[benchmarks](https://cargoship.app/reference/benchmarks). On a many-small-file
+corpus (5,000 files, 9.9 MB, one run on 2026-09-11) CargoShip was the fastest
+tool tested and made about 700× fewer S3 requests than `s5cmd`. **On a few large
+files, `s5cmd` is faster.** A larger benchmark series will replace that one run.
+Ordering: (1) trust, (2) speed, (3) cost efficiency.
 
 ---
 
