@@ -295,6 +295,19 @@ func parentSnapshotPath(stateDir, uploadID string) (string, error) {
 	return strings.TrimSuffix(path, StateFileExtension) + ParentSnapshotExtension, nil
 }
 
+// MarkManifestMayLand records, in uploadID's state, that its run ended at
+// at with its final manifest's write one S3 may yet store
+// (UploadState.ManifestMayLandAt, the #3177 review, round 2). An error
+// wraps ErrStateNotFound when there is no state.
+func MarkManifestMayLand(uploadID string, at time.Time) error {
+	state, err := LoadState(uploadID)
+	if err != nil {
+		return err
+	}
+	state.ManifestMayLandAt = at
+	return SaveState(state)
+}
+
 // LoadState loads an upload state from disk
 func LoadState(uploadID string) (*UploadState, error) {
 	if uploadID == "" {
@@ -426,6 +439,9 @@ type StateSummary struct {
 	Bucket    string    `json:"bucket"`
 	Prefix    string    `json:"prefix"`
 	Completed bool      `json:"completed,omitempty"`
+	// ManifestMayLandAt is UploadState's: when a run ended whose final
+	// manifest's write S3 may yet store, zero for none.
+	ManifestMayLandAt time.Time `json:"manifest_may_land_at,omitzero"`
 	// Cycle and WriterID are UploadSettings', empty in a state saved
 	// without them.
 	Cycle    string `json:"-"`

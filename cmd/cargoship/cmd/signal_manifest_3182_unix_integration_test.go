@@ -165,9 +165,11 @@ func TestRunOneSync_ASIGTERMAsTheFinalManifestIsWritten(t *testing.T) {
 			held.s3Client = writeOnlyOver(e, endpoint, p.prefix)
 			runCtx, caught, stop := notifyContext(ctx)
 			defer stop()
+			written := make(chan time.Time, 1)
 			go func() {
 				select {
 				case <-h.held:
+					written <- time.Now()
 					_ = syscall.Kill(syscall.Getpid(), syscall.SIGTERM)
 				case <-runCtx.Done():
 				}
@@ -191,6 +193,19 @@ func TestRunOneSync_ASIGTERMAsTheFinalManifestIsWritten(t *testing.T) {
 			assert.NotContains(t, err.Error(), "backs up the changes again as a new upload")
 			assert.ErrorContains(t, err, "the next cycle lists s3://"+e.bucket+"/"+p.prefix+"/uploads/"+v2+"/",
 				"the version is recorded for the next cycle to look for")
+			// The #3177 review, round 2, 6: the state records when the cycle
+			// ended, after the write began, and the agent times its 15 minutes
+			// from then, as the error says, not from the last save before it.
+			s, serr := resume.LoadStateSummary(v2)
+			require.NoError(t, serr)
+			var at time.Time
+			select {
+			case at = <-written:
+			default:
+			}
+			require.False(t, at.IsZero(), "the write was held")
+			assert.False(t, s.ManifestMayLandAt.Before(at), "recorded at the cycle's end (%v), not before the write "+
+				"(%v)", s.ManifestMayLandAt, at)
 			n := len(deletionTestVersions(t, e, p.prefix))
 
 			if tc.lands {

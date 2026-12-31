@@ -870,7 +870,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		// #1952: a cycle that can't read its manifests looks for one that may
 		// be stored first. #3182: one a signal stopped the write of, too.
 		if u := pendingManifest(result); u != nil {
-			err = withNote(err, recordPending(p, deltaSource, pipe.GetManifest(), u, &kms))
+			err = withNote(err, mayLandNotes(p, deltaSource, pipe.GetManifest(), u, &kms, result.UploadID))
 		}
 		if !resumable && saveNote != "" {
 			// #1965 review N2: nothing resumes this cycle either, and the

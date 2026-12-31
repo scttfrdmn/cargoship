@@ -461,8 +461,8 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 		return nil, nil
 	}
 	for _, s := range failed[keep:] {
-		if now.Sub(s.LastSave) < retireQuietPeriod {
-			continue // a resume of it may be running
+		if now.Sub(quietSince(s)) < retireQuietPeriod {
+			continue // a resume of it may be running, or its manifest's write land
 		}
 		// A cycle that stored nothing leaves nothing to delete. One whose
 		// listing fails is recorded, and checked again later (recheck).
@@ -482,7 +482,7 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 		// its upload was listed and recorded, so its last save is read again
 		// just before the removal. One saved since within retireQuietPeriod is
 		// kept, and its upload isn't recorded.
-		if fresh, ferr := resume.LoadStateSummary(s.UploadID); ferr == nil && now.Sub(fresh.LastSave) < retireQuietPeriod {
+		if fresh, ferr := resume.LoadStateSummary(s.UploadID); ferr == nil && now.Sub(quietSince(fresh)) < retireQuietPeriod {
 			if added {
 				if err := unfinished.drop(up); err != nil {
 					errs = append(errs, fmt.Errorf("the upload of failed cycle %s, whose state a resume saved since, stays "+
@@ -496,11 +496,43 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 			continue
 		}
 		states.forget(s.UploadID)
-		if recorded {
+		if recorded && !landedSince(ctx, r.p.s3Client, up, unfinished, &errs) {
 			retired = append(retired, up)
 		}
 	}
 	return retired, errs
+}
+
+// quietSince is when s, a failed cycle's state, last showed a sign of life:
+// its last save, or the end of the cycle whose final manifest's write S3 may
+// yet store, whichever is later (the #3177 review, round 2, 6). LastSave
+// comes before that write, so a write that began after it and landed after
+// retireQuietPeriod of it had its upload recorded as unfinished, and a delete
+// of it advised, before its manifest was stored.
+func quietSince(s resume.StateSummary) time.Time {
+	if s.ManifestMayLandAt.After(s.LastSave) {
+		return s.ManifestMayLandAt
+	}
+	return s.LastSave
+}
+
+// landedSince reports whether upload up, whose state retireCycleStates just
+// retired, has had its final manifest stored since it was checked, as a
+// write S3 got and stored late does (the #3177 review, round 2, 6). It is
+// checked just before up is retired with a delete advised for it. One that
+// is complete now is dropped from unfinished, and a drop that fails is
+// added to errs; a check that fails leaves it recorded, as recheck does.
+func landedSince(ctx context.Context, client objectLister, up unfinishedUpload, unfinished *unfinishedUploads,
+	errs *[]error) bool {
+	left, err := leftUnder(ctx, client, up.Bucket, up.Prefix, up.UploadID)
+	if err != nil || left {
+		return false
+	}
+	if derr := unfinished.drop(up); derr != nil {
+		*errs = append(*errs, fmt.Errorf("the upload of failed cycle %s, whose manifest was stored since, stays "+
+			"recorded as unfinished: %w", up.UploadID, derr))
+	}
+	return true
 }
 
 // retireFailedCycles runs retireCycleStates for each of a cycle's runs, logs
