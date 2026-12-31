@@ -113,3 +113,40 @@ func TestDelete_WithNestedUploadsIsRefusedWhileARunOfOneHoldsItsLock(t *testing.
 	deletedWithFlag2877(t, n.url(e.bucket), e.bucket, n.bRoot())
 	assert.Empty(t, keysUnder2877(e.keys(t, n.prefix), n.aRoot()))
 }
+
+// TestDelete_IsRefusedWhenItCantTellWhetherARunHoldsTheLock pins #3155
+// review, round 6, item 1: with a state directory this user can't search,
+// as one a run under sudo made root's, 0700, `cargoship delete` went on
+// without the lock of the upload's runs, and deleted the upload, though a
+// run of it as root may have held the lock. It is refused now, in a dry run
+// too, and deletes nothing, naming the directory and its fix; once the
+// directory is this user's again, the delete goes on.
+func TestDelete_IsRefusedWhenItCantTellWhetherARunHoldsTheLock(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("cargoship-test 3155 can't tell\n"), 0o600))
+	prefix := fmt.Sprintf("delete-untold-3155-%d", time.Now().UnixNano())
+	id := e.uploadedIDWith(t, src, prefix)
+	before := e.keys(t, prefix)
+	require.NotEmpty(t, before)
+	dir := stateDirOfMode(t, 0)
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+
+	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
+	require.Error(t, err, "the dry run of a delete that would be refused exits 1: %s", out)
+	assert.Contains(t, out, "⛔ This delete would be REFUSED")
+	assert.Contains(t, out, "can't be told")
+
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	require.Error(t, err, "a delete that can't tell whether a run holds the lock must be refused: %s", out)
+	t.Log(err)
+	assert.ErrorContains(t, err, "nothing was deleted")
+	assert.ErrorContains(t, err, dir, "it names the directory")
+	assert.ErrorContains(t, err, "no cargoship process of upload "+id+" is running")
+	assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing may be deleted")
+
+	require.NoError(t, os.Chmod(dir, 0o700))
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	require.NoError(t, err, "with the directory this user's again, the delete goes on: %s", out)
+	assert.Empty(t, e.keys(t, prefix))
+}

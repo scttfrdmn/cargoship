@@ -1622,11 +1622,26 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   With `--allow-nested-uploads` it also takes the lock of each upload
   stored in a root nested in its own, whose objects it deletes with its
   own. A dry run only looks at each lock, with a shared lock it releases at
-  once: it creates no state directory or lock file, and removes none. A lock file that is there but
+  once: it creates no state directory or lock file, and removes none.
+  A delete goes on without a lock it can't take only when it can tell that
+  no run holds it: no lock file is in a state directory it can search but
+  not write, or there is no state directory, and it can't make one. It
+  warns `⚠️  The delete of upload <upload-id> goes on without the lock that keeps a run of it on this machine out (#3137), which no run holds: …`.
+  In every other case where it can't take the lock, even where a new
+  upload would go on without it, the delete and its dry run are refused,
+  exit `1`: when the state directory is there but can't be searched, as
+  when a run under `sudo` made it root's, when whether it is there can't be
+  told, when there is no home directory, or on any other fault:
+  `refusing to delete upload <upload-id>, so nothing was deleted: whether a run of it on this machine holds the lock of its runs can't be told: … Check that no cargoship process of upload <upload-id> is running, as any user, and run the delete again once that is fixed`.
+  The message names the directory and its fix, or says to set `HOME`. A lock file that is there but
   can't be opened, as one left by a run of the upload as root under `sudo`,
-  refuses the run or the delete, because such a run may still be going.
+  refuses the run, the resume or the delete, because such a run may still be going.
   Check that no cargoship process of the upload is running, as any user,
-  then remove the file, as the message says. A dry run and the delete reach
+  then remove the file, as the message says. A lock file that this user
+  can't open, and that is gone when it looks again, is one a run released
+  as it looked: the run or the delete tries the lock once more, and when
+  that finds the same, it is refused and says to run it again in a moment.
+  A dry run and the delete reach
   the same verdict on the same file: a lock file that a run left empty when
   it crashed, which no process holds, refuses neither.
 - **A failed run's cleanup checks for a final manifest first.** Before it

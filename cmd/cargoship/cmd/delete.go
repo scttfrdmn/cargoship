@@ -1543,10 +1543,10 @@ func lockDelete(warn io.Writer, uploadID string, nested ...string) (*deleteLocks
 // take takes the lock of the runs of each of uploads it doesn't hold yet. A
 // run that holds one refuses the delete (lockedDeleteError), naming that
 // upload; a lock file that can't be opened refuses it too, with the way on
-// (resume.LockUnopenableError). It goes on without the lock, with a warning
-// on l.warn, when the local resume state directory can't be written, as a
-// run that can't write it does (pipeline.lockUpload), and for an ID no run
-// takes a lock of, as a run refuses it (resume.ValidateUploadID).
+// (resume.LockUnopenableError), and so does any lock whose holder can't be
+// told (deleteLockRefusal). It goes on without the lock, with a warning on
+// l.warn, only where no run can hold it (resume.ErrNoLockHeld), and for an
+// ID no run takes a lock of, as a run refuses it (resume.ValidateUploadID).
 func (l *deleteLocks) take(uploads ...string) error {
 	if l.held == nil {
 		l.held = map[string]func(){}
@@ -1579,12 +1579,19 @@ func (l *deleteLocks) release() {
 // of upload id's runs (resume.LockUpload, resume.ProbeUpload), does to the
 // delete of upload deleting: nil, to go on, with a warning on warn for a lock
 // it goes on without, or its refusal.
+//
+// #3155 review, round 6: it goes on without the lock only where it can tell
+// that no run holds it (resume.ErrNoLockHeld): no lock file is in a state
+// directory it can search, or there is no state directory. Where a run goes
+// on without it (resume.ErrLockUnwritable), as in a state directory this
+// user can't search, or with no home directory, the delete is refused.
 func deleteLockRefusal(warn io.Writer, deleting, id string, err error) error {
 	of := "it"
 	if id != deleting {
 		of = "upload " + id + ", which it deletes with it"
 	}
 	var held *resume.UploadLockedError
+	var unopenable *resume.LockUnopenableError
 	switch {
 	case err == nil:
 		return nil
@@ -1594,12 +1601,16 @@ func deleteLockRefusal(warn io.Writer, deleting, id string, err error) error {
 		_, _ = fmt.Fprintf(warn, "⚠️  The delete of upload %s goes on without the lock of the runs of %s on this "+
 			"machine: no run takes a lock of that ID, as a run refuses it (%v)\n", deleting, of, err)
 		return nil
-	case errors.Is(err, resume.ErrLockUnwritable):
+	case errors.Is(err, resume.ErrNoLockHeld):
 		_, _ = fmt.Fprintf(warn, "⚠️  The delete of upload %s goes on without the lock that keeps a run of %s on this "+
-			"machine out (#3137): %v\n", deleting, of, err)
+			"machine out (#3137), which no run holds: %v\n", deleting, of, err)
 		return nil
+	case errors.As(err, &unopenable):
+		return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: %w", deleting, err)
 	}
-	return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: %w", deleting, err)
+	return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: whether a run of %s on this machine "+
+		"holds the lock of its runs can't be told: %w. Check that no cargoship process of upload %s is running, as "+
+		"any user, and run the delete again once that is fixed", deleting, of, err, id)
 }
 
 // deleteLocked is the refusal a dry run of upload uploadID's delete says the
