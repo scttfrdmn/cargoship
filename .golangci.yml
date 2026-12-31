@@ -1,0 +1,44 @@
+# golangci-lint v2 configuration (#3114). CI pins v2.16.0 (the Lint job in
+# .github/workflows/test.yml), as do `make install-tools` and
+# .pre-commit-config.yaml; the pre-commit hook uses the golangci-lint on PATH.
+version: "2"
+
+linters:
+  default: none
+  # golangci-lint's default set, named so that adding the config changes
+  # nothing it already caught. A bare `golangci-lint run` runs these over the
+  # whole tree, as CI's Lint job and the pre-commit hook do.
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+  settings:
+    # The complexity ratchet's thresholds. These linters aren't enabled above:
+    # the grandfathered functions would fail every whole-tree run.
+    # scripts/ci/complexity-ratchet.sh reads these four numbers and runs the
+    # three linters with a config of its own, so no exclusion here applies to
+    # them. The thresholds tighten as the reset (#3111) and the redesigns
+    # split the big functions.
+    gocognit:
+      min-complexity: 30
+    nestif:
+      min-complexity: 5
+    funlen:
+      lines: 100
+      statements: 60
+  exclusions:
+    # Skip only files with the standard "// Code generated ... DO NOT EDIT."
+    # header (v2's default, named so it can't change unseen). "lax" would also
+    # skip any file whose comments say "do not edit" or "code generated".
+    generated: strict
+
+issues:
+  # Show every finding: the defaults (50 a linter, 3 of the same text) cut a
+  # report short.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # Two linters can report on one line (govet and staticcheck on a Printf
+  # call), and the default (one finding a line) drops one of the two.
+  uniq-by-line: false
