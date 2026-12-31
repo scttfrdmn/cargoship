@@ -105,7 +105,7 @@ func (f *oneRunFixture) interrupted(t *testing.T) {
 	first.S3Client = f.client(hold)
 	p, err := NewPipeline(&first)
 	require.NoError(t, err)
-	interruptAfterFirst(t, p, hold, f.src)
+	interruptAfterFirstRecorded(t, p, hold, f.src) // so the interrupt's partial manifest records the chunk
 	partial, err := manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, f.prefix, f.id)
 	require.NoError(t, err, "the stopped run must have saved its partial manifest")
 	require.NotEmpty(t, partial.Chunks, "the stopped run must have recorded a chunk")
@@ -290,4 +290,7 @@ func TestCleanup_DeletesNothingWhenTheFinalManifestCantBeChecked(t *testing.T) {
 		"stored chunk was deleted")
 	assert.False(t, res.Cleaned, "a cleanup that deleted nothing isn't one")
 	assert.True(t, resume.StateExists(f.id), "and the local resume state is kept, for a resume to finish the upload")
+	pm, err := manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, f.prefix, f.id)
+	require.NoError(t, err, "and the partial manifest, which a resume reads")
+	assert.NotEmpty(t, pm.Chunks, "it records the chunk the run stored")
 }

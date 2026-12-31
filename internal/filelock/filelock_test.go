@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +160,9 @@ func TestTryLock_AKilledHolderLeavesNoLock(t *testing.T) {
 // process that creates the file afresh. Remove relies on it: a process that
 // opened the file before Remove removed it is refused once it has the lock.
 func TestTryLock_ChecksTheFileAgainOnceLocked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows doesn't remove a file a handle holds open, so the file can't go between the open and the lock")
+	}
 	path := filepath.Join(t.TempDir(), "a.lock")
 	o := testOptions
 	o.BeforeLock = func(p string) {

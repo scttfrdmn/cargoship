@@ -89,6 +89,7 @@ func (p *Pipeline) refuseCleanupOverManifest(ctx context.Context, client headObj
 				"of the upload wrote while this one ran; its objects are at this run's keys, so nothing was deleted "+
 				"(#3137)", id, bucket, key)
 		case !isNoSuchKeyErr(err):
+			p.keepForResume(ctx)
 			root := "s3://" + bucket + "/" + strings.TrimSuffix(manifest.UploadKey(p.config.S3Prefix, id, ""), "/")
 			return fmt.Errorf("cleanup skipped: whether a final manifest of upload %s is stored can't be told (HEAD "+
 				"s3://%s/%s: %w). A final manifest another run of the upload wrote would name objects at this run's keys, "+
@@ -98,6 +99,27 @@ func (p *Pipeline) refuseCleanupOverManifest(ctx context.Context, client headObj
 		}
 	}
 	return nil
+}
+
+// keepForResume saves what a resume of the upload reads, its partial
+// manifest and its local resume state, for a cleanup that deleted nothing as
+// it can't tell whether a final manifest is stored (#3137). The run's objects
+// stay, and `cargoship resume` continues the upload from them. A fresh run
+// with a cleanup saves neither as it fails (keepResumeState), and may not
+// have saved them yet, as it saves them on an interval.
+func (p *Pipeline) keepForResume(ctx context.Context) {
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
+	defer cancel()
+	if p.config.EnablePartialManifest && p.manifestBuilder != nil {
+		if err := p.savePartialManifest(saveCtx); err != nil {
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: failed to save the partial manifest for resume: %v\n", err)
+		}
+	}
+	if p.config.EnableLocalState && p.uploadState != nil {
+		if err := p.saveLocalState(); err != nil {
+			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: failed to save the local resume state: %v\n", err)
+		}
+	}
 }
 
 // printKept says what a resumed run's cleanup keeps: the chunks and files
