@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,8 +15,8 @@ import (
 // create-only write of the final manifest found a final manifest stored at
 // the upload's key while it ran (#3154). That one may be an earlier run's
 // write that S3 got without answering and stored late (#3136), another run
-// of the upload, or another writer's. The run keeps it and deletes nothing
-// in S3, and leaves the local state as it found it (leaveStateAsFound).
+// of the upload, or another writer's. The run keeps it and deletes
+// nothing, its local state included (the #3154 review, round 5, 1).
 //
 // The #3154 review, round 2: a resume never judges a final manifest it
 // didn't write. Round 0 said the upload ID was taken by another upload;
@@ -51,36 +52,40 @@ type ManifestStoredWhileResumingError struct {
 	// not restoring. Round 4, 1: they are the run's own
 	// (PipelineConfig.TrustFlags), so each print of the error names them.
 	Flags string
-	// Local is whether this host had a local resume state of the upload
-	// when the run started, which the run keeps (the #3154 review, round
-	// 4, 2). With one, a verify --deep that passes is followed by the
+	// Local is whether this host has a local resume state of the upload as
+	// the error is built, or can't tell (localState): the #3154 review,
+	// round 5, 2. With one, a verify --deep that passes is followed by the
 	// `cargoship resume` that reads it, which records the upload as
-	// complete. With none, the run leaves none, and nothing more needs
-	// running.
+	// complete. With none, nothing more needs running.
 	Local bool
-	// Remedy is what to do when verify --deep fails, so the files won't
-	// restore from this upload (remedy): store the source anew, with
-	// the command and the flags that keep its encryption, after removing
-	// the local state the run kept.
+	// Remedy is what to do when verify --deep reports chunks or files
+	// corrupted or missing, so the files won't restore from this upload
+	// (remedy): store the source anew, with the command and the flags that
+	// keep its encryption, once the local state is removed. A ghostship
+	// cycle's has no command to name.
 	Remedy string
 }
 
 // Error says a final manifest was stored, that it is kept and the run
-// deletes nothing in S3, what the run sent, and how to judge the upload:
-// verify --deep, and then, by whether it passes and the host had a local
-// state of the upload (Local), what to run.
+// deletes nothing, what the run sent, and how to judge the upload: verify
+// --deep, and what to run by what it reports and whether the host has a
+// local state of the upload (Local). The #3154 review, round 5, 3: only a
+// verify that reports chunks or files that don't restore, or the manifest
+// invalid, is followed by Remedy. One that fails as S3 or KMS refuses a
+// read, a request is throttled or a trust flag is missing judges no file.
 func (e *ManifestStoredWhileResumingError) Error() string {
-	deletes := "nothing"
+	local := ""
 	passes := fmt.Sprintf("`cargoship resume %s%s` records the upload as complete", shellarg.Quote(e.UploadID), e.Flags)
 	if !e.Local {
-		deletes = "nothing in S3. This host had no local resume state of the upload, and the run leaves none"
+		local = " This host has no local resume state of the upload."
 		passes = "the upload is complete as stored, and nothing more needs running"
 	}
 	return fmt.Sprintf("%s: a final manifest was stored at upload %s's key while this resume ran: an earlier run's "+
 		"write that S3 stored late, another run of this upload, or another writer. It is kept, and this run deletes "+
-		"%s. %s Check it with `cargoship verify --deep %s%s`: if that passes, %s; if it fails, the files it names "+
-		"won't restore from this upload, so %s: %v", e.What, e.UploadID, deletes, e.sent(), shellarg.Quote(e.Upload),
-		e.Flags, passes, e.Remedy, e.Err)
+		"nothing.%s %s Check it with `cargoship verify --deep %s%s`. If that passes, %s. If it reports chunks or "+
+		"files corrupted or missing, or the manifest invalid, %s. If it fails any other way, as when S3 or KMS "+
+		"refuses a read, a request is throttled, or a trust flag is missing, fix that and run the verify again: %v",
+		e.What, e.UploadID, local, e.sent(), shellarg.Quote(e.Upload), e.Flags, passes, e.Remedy, e.Err)
 }
 
 // sent says what the run sent. The #3154 review, round 3, 3: those of
@@ -107,13 +112,14 @@ func (e *ManifestStoredWhileResumingError) Unwrap() error { return e.Err }
 // storedWhileResuming is manifestWriteError's error for a resume whose
 // write of the final manifest, what, failed with err, as a final manifest
 // was stored at the key (ManifestStoredWhileResumingError). The #3154
-// review, round 4: complete as it is built, with the run's trust flags and
-// whether the host had a local state of the upload, so each print of it is
-// the same.
+// review, round 4: complete as it is built, with the run's trust flags, so
+// each print of it is the same. Round 5, 2: and with what to run by the
+// local state there is as it is built (localState).
 func (p *Pipeline) storedWhileResuming(what string, err error) error {
+	local := localState(p.config.UploadID)
 	e := &ManifestStoredWhileResumingError{What: what, UploadID: p.config.UploadID, Err: err,
 		Upload: "s3://" + p.config.S3Bucket + "/" + manifest.UploadsPrefix(p.config.S3Prefix) + p.config.UploadID,
-		Flags:  p.config.TrustFlags, Local: p.stateBefore, Remedy: p.remedy()}
+		Flags:  p.config.TrustFlags, Local: local, Remedy: p.remedy(local)}
 	sizes := recordedSizes(p.GetManifest(), p.config.S3Prefix, p.config.S3Bucket)
 	dir := "uploads/" + p.config.UploadID + "/"
 	for _, key := range p.sentObjectKeys() {
@@ -135,37 +141,55 @@ func (p *Pipeline) storedWhileResuming(what string, err error) error {
 	return e
 }
 
+// localState reports whether this host has a local resume state of upload
+// id, or can't tell (the #3154 review, round 5, 2). Only a read that finds
+// no file says it has none: one that fails any other way, as on a state
+// directory it may not read, says nothing of whether one is there.
+// resume.StateExists, false on any error of its stat, would take that for
+// none.
+func localState(id string) bool {
+	_, err := resume.LoadState(id)
+	return !errors.Is(err, resume.ErrStateNotFound)
+}
+
 // remedy is what a resume whose upload doesn't restore from the final
 // manifest stored at its key does instead (ManifestStoredWhileResumingError.
 // Remedy): store the source anew, with the flags that keep its encryption.
 // An upload's is a new `cargoship upload`, and a sync's a `cargoship sync
 // --force`, which reuses nothing stored before, with the trust flags its
-// version chain takes. A ghostship cycle's is the agent's next cycle (as
-// namedRemedy says). The local state the run kept goes first, by `cargoship
-// resume clean`: a run that found it would resume the upload, and say it
-// already completed.
-func (p *Pipeline) remedy() string {
+// version chain takes: the next sync builds on the version it stores, the
+// newest, which it reads from S3. The local state, when the host has one
+// (local), goes first, by `cargoship resume clean`: a run that found it
+// would resume the upload, and say it already completed.
+//
+// The #3154 review, round 5, 4: a ghostship cycle's names no command. The
+// agent's next cycle builds on the version stored at the key (its pending
+// version, settlePendingVersion), and an agent that can't read the dataset
+// builds on its manifest cache, which a sync run beside it doesn't move.
+func (p *Pipeline) remedy(local bool) string {
 	c := p.config
+	const wont = "the files won't restore from this upload"
 	dest := "s3://" + c.S3Bucket
 	if c.S3Prefix != "" {
 		dest += "/" + c.S3Prefix
 	}
 	at := shellarg.Quote(c.SourcePath) + " " + shellarg.Quote(dest)
-	var remedy string
+	var store string
 	switch c.SyncCycle {
 	case resume.CycleGhostship:
-		remedy = "the agent's next cycle starts afresh"
+		return wont + ", and the agent's later cycles may build on this version, so the files they leave unchanged " +
+			"stay unrestorable"
 	case resume.CycleSync:
-		remedy = "store the source as a full version with `cargoship sync " + at + " --force" + c.encryptionFlags() +
+		store = "store the source as a full version with `cargoship sync " + at + " --force" + c.encryptionFlags() +
 			c.TrustFlags + "`"
 	default:
-		remedy = "store the source as a new upload with `cargoship upload " + at + c.encryptionFlags() + "`"
+		store = "store the source as a new upload with `cargoship upload " + at + c.encryptionFlags() + "`"
 	}
-	if p.stateBefore {
-		remedy = "remove its local resume state with `cargoship resume clean " + shellarg.Quote(c.UploadID) + "`, and " +
-			remedy
+	if local {
+		store = "remove its local resume state with `cargoship resume clean " + shellarg.Quote(c.UploadID) + "`, and " +
+			store
 	}
-	return remedy
+	return wont + ": " + store
 }
 
 // encryptionFlags are the flags, each with a leading space, that store an

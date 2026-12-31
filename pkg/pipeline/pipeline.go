@@ -176,8 +176,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			},
 		},
 
-		errors:      []error{},
-		stateBefore: resume.StateExists(config.ResumeUploadID), // #3154 review, round 4: before this run saves one
+		errors: []error{},
+
 		firstStored: make(chan struct{}),
 		saversStop:  make(chan struct{}),
 	}
@@ -1917,32 +1917,13 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	// #1899: every file was stored, and nothing is at the manifest's key, so
 	// the run keeps what a resume needs to write it, as a failed chunk's run
 	// does. Not under another upload's ID (storedOther): its partial manifest
-	// and local state are that upload's. The #3154 review, round 4, 2: a
-	// resume's ID is its upload's own, and it leaves the local state as it
-	// found it (leaveStateAsFound).
-	switch {
-	case stored == storedNone:
+	// and local state are that upload's. The #3154 review, round 5, 1: nor
+	// a resume's that found a final manifest stored at the key. Its local
+	// state is what its savers left, and it deletes none: its error names
+	// what to run by the state it finds (storedWhileResuming).
+	if stored == storedNone {
 		p.keepResumeState(ctx, true)
-	case errors.As(err, new(*ManifestStoredWhileResumingError)):
-		p.leaveStateAsFound(result)
 	}
-}
-
-// leaveStateAsFound leaves the local state of a resume whose final
-// manifest's write found one stored at the upload's key
-// (ManifestStoredWhileResumingError) as it was before the run (the #3154
-// review, round 4, 2). One that was on this host is kept, and the error
-// names the `cargoship resume <id>` that reads it. On a host that had none,
-// the state this run's savers saved is removed, as a fresh run's cleanup
-// removes its own (#1244, Result.ResumeStateRemoved): an `upload --resume`
-// that found it said the upload "already completed", which only verify
-// --deep can say. Round 3 saved one there, so that it did.
-func (p *Pipeline) leaveStateAsFound(result *Result) {
-	if p.stateBefore || p.uploadState == nil {
-		return
-	}
-	p.deleteLocalState()
-	p.resumeStateRemoved, result.ResumeStateRemoved = true, true
 }
 
 // manifestWriteStored is what is at the final manifest's key after its

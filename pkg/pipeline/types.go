@@ -412,11 +412,6 @@ type Pipeline struct {
 	// resume state (Result.ResumeStateRemoved); set and read on Run's
 	// goroutine.
 	resumeStateRemoved bool
-	// stateBefore is set when a local resume state of the upload a resume
-	// continues was on this host when the run started (#3154 review, round
-	// 4), whatever it records: the run keeps it, so the `cargoship resume`
-	// a ManifestStoredWhileResumingError names reads one.
-	stateBefore bool
 	// #1440: stored chunks a resume uploaded again, left out of the final
 	// manifest and deleted once it is stored. #1959: and those holding only
 	// files the source no longer has, and the direct files' entries it left
@@ -832,10 +827,7 @@ type Result struct {
 	// ResumeStateRemoved is set when the run's failure cleanup removed the
 	// upload's local resume state, as a fresh run's does (#1244), so no
 	// `cargoship resume` can continue the upload (#2880 review, round 6). A
-	// resumed run's cleanup keeps it. #3154 review, round 4: also when a
-	// resume on a host that had no local state of the upload found a final
-	// manifest stored at its key while it ran, and removed the state it saved
-	// itself (ManifestStoredWhileResumingError).
+	// resumed run's cleanup keeps it.
 	ResumeStateRemoved bool
 	// StoredByClass is what the run stored in each storage class, counting what
 	// a resume found already stored (#1497). With --auto-tier the chunks, or the
