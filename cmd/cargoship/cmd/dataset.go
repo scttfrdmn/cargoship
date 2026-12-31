@@ -1897,10 +1897,10 @@ func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		// The #3146 review, round 2: the 501 is the answer to the copy's
 		// last attempt only. An earlier one, whose answer was lost, may have
 		// stored the backup, which marks no compaction and stops the next
-		// prune, so this run's own goes.
+		// prune, so this run's own goes. Round 3: and one may land after
+		// that, so the error names this run's, and how to delete it.
 		removeOwnBackup(ctx, warn, s3Client, bucket, bakKey, run)
-		return "", fmt.Errorf("back up manifest before compaction: %w: the store refused the conditional copy to "+
-			"s3://%s/%s: %w", manifest.ErrConditionalWritesUnsupported, bucket, bakKey, err)
+		return "", unsupportedBackupCopy(bucket, bakKey, run, err)
 	}
 	if err == nil {
 		if copied.CopyObjectResult == nil {
@@ -1942,7 +1942,34 @@ func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	case head.Metadata[compactionRunMetaKey] == run:
 		return aws.ToString(head.ETag), nil
 	}
-	return "", leftoverBackupError(id, bucket, origKey, bakKey, aws.ToTime(head.LastModified), failed)
+	return "", leftoverBackupError(id, bucket, origKey, bakKey, head.Metadata[compactionRunMetaKey],
+		aws.ToTime(head.LastModified), failed)
+}
+
+// unsupportedBackupCopy is the error of the backup copy to bakKey of prune
+// run, run, that the store answered 501 (err): it doesn't support the
+// copy's If-None-Match (#3138). The 501 answers only the copy's last
+// attempt, and an earlier one, whose answer was lost, can land after it,
+// and after removeOwnBackup (the #3146 review, round 3). Such a backup marks
+// no compaction, as this prune compacted none, and while it is there no
+// prune compacts the version. So the error names it by the run it records,
+// and gives the command that deletes it only if it records this run.
+func unsupportedBackupCopy(bucket, bakKey, run string, err error) error {
+	return fmt.Errorf("back up manifest before compaction: %w: the store refused the conditional copy to s3://%s/%s, "+
+		"but that answers only its last attempt, and an earlier one, whose answer was lost, may have stored the "+
+		"backup, or may yet: this prune removed what it found of its own, but a backup that records %s=%s, this "+
+		"prune's, may still appear there. It marks no compaction, as this prune compacted nothing, and while it is "+
+		"there no prune compacts the version. Delete it if it does: `%s`, which deletes the backup only if it "+
+		"records this prune's %s: %w", manifest.ErrConditionalWritesUnsupported, bucket, bakKey,
+		compactionRunMetaKey, run, ownBackupDeleteCommand(bucket, bakKey, run), compactionRunMetaKey, err)
+}
+
+// ownBackupDeleteCommand is the command that deletes the backup at bakKey
+// only if its metadata records run, a prune's (compactionRunMetaKey).
+func ownBackupDeleteCommand(bucket, bakKey, run string) string {
+	return fmt.Sprintf(`[ "$(aws s3api head-object --bucket %s --key %s --query 'Metadata."%s"' --output text)" = %s ] `+
+		`&& aws s3api delete-object --bucket %s --key %s`, shellArg(bucket), shellArg(bakKey), compactionRunMetaKey,
+		shellArg(run), shellArg(bucket), shellArg(bakKey))
 }
 
 // leftoverBackupError is the error of a prune that finds the backup at
@@ -1951,12 +1978,21 @@ func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 // (the backup's copy failed, failed): another prune is compacting it, or
 // one left the backup, which then marks no compaction (backupRule, the
 // review of #2665, round 7). It said to copy the backup elsewhere and
-// delete it whatever the manifest there.
-func leftoverBackupError(id, bucket, origKey, bakKey string, at time.Time, failed error) error {
+// delete it whatever the manifest there. run is the prune run the backup
+// records (compactionRunMetaKey), which the error names, so that a backup a
+// failed prune's error named as its own, which may land after it (the
+// #3146 review, round 3), is told by it.
+func leftoverBackupError(id, bucket, origKey, bakKey, run string, at time.Time, failed error) error {
+	by := ""
+	if run != "" {
+		by = fmt.Sprintf(", %s=%s", compactionRunMetaKey, run)
+	}
 	return fmt.Errorf("another prune is compacting upload %s: the backup it stores first, s3://%s/%s, is there "+
-		"(LastModified %s), so this prune doesn't compact the version, and deletes nothing. Run prune again once "+
-		"that prune is done. If none is running, the backup is left over. %s. Then run prune again: %w", id, bucket,
-		bakKey, at.UTC().Format(time.RFC3339), backupRule(bucket, origKey, bakKey, seenParent, ""), failed)
+		"(LastModified %s%s), so this prune doesn't compact the version, and deletes nothing. Run prune again once "+
+		"that prune is done. If none is running, the backup is left over: one whose %s a failed prune's error named "+
+		"as its own is that prune's. %s. Then run prune again: %w", id, bucket, bakKey,
+		at.UTC().Format(time.RFC3339), by, compactionRunMetaKey, backupRule(bucket, origKey, bakKey, seenParent, ""),
+		failed)
 }
 
 // removeOwnBackup removes the backup at bakKey if this run, run, stored it,
@@ -2750,7 +2786,7 @@ func compactedWriteFailed(ctx context.Context, warn io.Writer, s3Client *s3.Clie
 		removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
 		return compactionChanged(id, err)
 	case errors.Is(err, manifest.ErrConditionalWritesUnsupported):
-		return unsupportedCompactedWrite(ctx, warn, s3Client, bucket, bakKey, id, src, sent, err)
+		return unsupportedCompactedWrite(ctx, s3Client, bucket, bakKey, id, src, sent, err)
 	}
 	return fmt.Errorf("write compacted manifest: %w", err)
 }
@@ -2760,62 +2796,71 @@ func compactedWriteFailed(ctx context.Context, warn io.Writer, s3Client *s3.Clie
 // answered 501 (err). The 501 is the answer to the write's last attempt
 // only (the #3146 review, round 2): an earlier one, whose answer was lost,
 // may have stored the compaction, which the backup at bakKey then marks.
-// So the backup goes only once the version's manifest reads back as prune
-// read it (stillAsRead). When it reads back as the compaction sent, the
-// compaction is stored, unchecked (compactionUnchecked). Otherwise, or when
-// it can't be read, the backup is kept, and the error says how to tell
-// whether it marks a compaction, and that one may be this prune's, unchecked.
-func unsupportedCompactedWrite(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, id string,
+// Round 3: and one can still land after any read, so the backup is never
+// removed here. A read of the version's manifest chooses only what the error
+// says: where it is the compaction sent, the compaction is stored,
+// unchecked (compactionUnchecked); otherwise compactedWriteState says what
+// was read, and the advice to follow once no attempt can still land.
+func unsupportedCompactedWrite(ctx context.Context, s3Client *s3.Client, bucket, bakKey, id string,
 	src manifest.ManifestSource, sent *manifest.SentObject, err error) error {
-	key := strings.TrimSuffix(bakKey, preCompactBackupSuffix)
 	failed := fmt.Errorf("write compacted manifest: %w", err)
-	why := stillAsRead(ctx, s3Client, bucket, key, src)
-	if why == nil {
-		removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
-		return failed
-	}
 	ours, serr := sent.Stored(ctx, s3Client)
-	switch {
-	case ours:
+	if ours {
 		return compactionUnchecked(id, bucket, bakKey, sent, fmt.Errorf("an earlier attempt of the compacted "+
 			"manifest's write, whose answer was lost, stored it, and the store refused the next: %w", failed))
-	case serr != nil:
-		why = fmt.Errorf("%w; and reading it, to tell whether it is the compaction, failed: %v", why, serr)
 	}
+	state, advice := compactedWriteState(ctx, s3Client, bucket, bakKey, src, sent, serr)
+	return fmt.Errorf("upload %s may be compacted: the store refused the compacted manifest's conditional write, "+
+		"but that answers only its last attempt, and an earlier one, whose answer was lost, may have stored it, or "+
+		"may yet: the store can commit an attempt after it answers a later one. So the compaction's backup, "+
+		"s3://%s/%s, is kept, and nothing is deleted. %s. Wait a few minutes, so that no attempt the store hasn't "+
+		"answered can still land, and then follow this. %s. Then run prune again: %w", id, bucket, bakKey, state,
+		advice, failed)
+}
+
+// compactedWriteState reads back the version's manifest, beside the backup
+// at bakKey, of a compaction read at src whose write, sent, the store
+// answered 501, and which isn't the compaction sent (serr, the error of
+// that read). It returns what it found, and the advice that takes the
+// backup from that state, by backupRule: where the version's manifest is
+// gone, as another command removed the version meanwhile, seenGone, as
+// compactionNotRestored and undoFailed say (the #3146 review, round 3); and
+// otherwise seenUnknown, whose compaction may be this prune's, unchecked.
+func compactedWriteState(ctx context.Context, s3Client *s3.Client, bucket, bakKey string, src manifest.ManifestSource,
+	sent *manifest.SentObject, serr error) (state, advice string) {
+	key := strings.TrimSuffix(bakKey, preCompactBackupSuffix)
 	keep := fmt.Sprintf("it may be this prune's compaction, and whether another command, such as balance, "+
 		"rewrote a version it merges while prune ran can't be told. If one was, and the manifest is this "+
 		"compaction (%s), store the backup there again: the version is then as it was before the compaction, and "+
 		"the backup marks no compaction, so delete it. Otherwise %s", compactionCheck(bucket, key, sent),
 		markCheckedAdvice(bucket, bakKey))
-	return fmt.Errorf("upload %s may be compacted: the store refused the compacted manifest's conditional write, "+
-		"but that is the answer to its last attempt, and an earlier one, whose answer was lost, may have stored it "+
-		"(%v). So the compaction's backup, s3://%s/%s, is kept. %s. Then run prune again: %w", id, why, bucket,
-		bakKey, backupRule(bucket, key, bakKey, seenUnknown, keep), failed)
-}
-
-// stillAsRead returns nil when the object at key, where a compaction of the
-// version read at src is stored, is still as prune read it: the object src
-// names, at the ETag it was read at, or, for a version read at another key
-// (the legacy one, #1858 review round 5), none. Otherwise, or when key can't
-// be read, it says what it found (the #3146 review, round 2).
-func stillAsRead(ctx context.Context, s3Client *s3.Client, bucket, key string, src manifest.ManifestSource) error {
-	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	rule := backupRule(bucket, key, bakKey, seenUnknown, keep)
+	absent := fmt.Sprintf("Check that `aws s3api head-object --bucket %s --key %s` still answers Not Found",
+		shellArg(bucket), shellArg(key))
+	head, herr := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	switch {
-	case src.Key != key && manifest.IsNotFound(err):
-		return nil
-	case err != nil:
-		return fmt.Errorf("reading s3://%s/%s again, to tell, failed: %w", bucket, key, err)
-	case src.Key != key:
-		return fmt.Errorf("an object is at s3://%s/%s now, and prune read the version's manifest at s3://%s/%s",
-			bucket, key, bucket, src.Key)
-	case src.ETag == "":
-		return fmt.Errorf("S3 gave no ETag for s3://%s/%s when prune read it, so whether it changed can't be told",
-			bucket, key)
-	case aws.ToString(head.ETag) == src.ETag:
-		return nil
+	case manifest.IsNotFound(herr) && src.Key == key:
+		return fmt.Sprintf("Its manifest, s3://%s/%s, is gone: another command, such as delete, removed the version "+
+				"while prune ran", bucket, key),
+			fmt.Sprintf("%s. If it does: %s. If a manifest is there: %s", absent,
+				backupRule(bucket, key, bakKey, seenGone, ""), rule)
+	case manifest.IsNotFound(herr):
+		return fmt.Sprintf("No object is at s3://%s/%s, where the compaction is stored, as none was when prune read "+
+				"the version's manifest at s3://%s/%s", bucket, key, bucket, src.Key),
+			fmt.Sprintf("%s. If it does, the compaction isn't stored, and the backup marks none: delete it (`aws "+
+				"s3api delete-object --bucket %s --key %s`). If a manifest is there: %s", absent, shellArg(bucket),
+				shellArg(bakKey), rule)
+	case herr != nil:
+		return fmt.Sprintf("Reading s3://%s/%s again, to tell, failed: %v", bucket, key, herr), rule
+	case serr != nil:
+		return fmt.Sprintf("Reading s3://%s/%s again, to tell whether it is the compaction, failed: %v", bucket, key,
+			serr), rule
+	case src.Key == key && src.ETag != "" && aws.ToString(head.ETag) == src.ETag:
+		return fmt.Sprintf("When prune read it again, s3://%s/%s was still the manifest it read (ETag %s)", bucket,
+			key, src.ETag), rule
 	}
-	return fmt.Errorf("s3://%s/%s is at ETag %s now, and prune read it at ETag %s", bucket, key,
-		aws.ToString(head.ETag), src.ETag)
+	return fmt.Sprintf("s3://%s/%s is neither the manifest prune read nor the compaction it sent: another command, "+
+		"such as balance, stored it", bucket, key), rule
 }
 
 // compactionChanged is the error of a compaction of upload id whose manifest
