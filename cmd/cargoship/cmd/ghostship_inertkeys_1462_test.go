@@ -110,7 +110,7 @@ func TestGhostshipSignConfig_RefusesLegacyDaemonKeys(t *testing.T) {
 func TestConfigPullerPlan_LegacyDaemonKeys(t *testing.T) {
 	p := &configPuller{bucket: "my-bucket", controlPrefix: fleet.ControlPrefix("nas", "box-1"), writerID: "box-1",
 		defaults: runDefaults{storageClass: "STANDARD", shardCount: 10, shardStrategy: "round-robin"}}
-	a, err := p.plan([]byte(legacyKeysBox), fleet.ConfigSignature{})
+	a, err := p.plan([]byte(floored(legacyKeysBox)), fleet.ConfigSignature{})
 	if err != nil {
 		t.Fatalf("plan refused a verified config: %v", err)
 	}
@@ -123,12 +123,12 @@ func TestConfigPullerPlan_LegacyDaemonKeys(t *testing.T) {
 	// #1493: a legacy config that asked for Transfer Acceleration is refused,
 	// not adopted without it.
 	accel := strings.Replace(legacyKeysBox, "use_transfer_acceleration: false", "use_transfer_acceleration: true", 1)
-	if _, err := p.plan([]byte(accel), fleet.ConfigSignature{}); err == nil ||
+	if _, err := p.plan([]byte(floored(accel)), fleet.ConfigSignature{}); err == nil ||
 		!strings.Contains(err.Error(), "use_transfer_acceleration is not supported") {
 		t.Errorf("plan adopted use_transfer_acceleration: true: %v", err)
 	}
 	p.strict = true
-	if _, err := p.plan([]byte(legacyKeysBox), fleet.ConfigSignature{}); err == nil ||
+	if _, err := p.plan([]byte(floored(legacyKeysBox)), fleet.ConfigSignature{}); err == nil ||
 		!strings.Contains(err.Error(), "10 unimplemented key(s)") {
 		t.Errorf("plan under --strict: %v, want a refusal counting 10 keys", err)
 	}

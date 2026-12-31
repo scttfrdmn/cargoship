@@ -12,8 +12,8 @@ import (
 
 // TestJob_TrustPlaintextJSON pins how a job records the restore's
 // --trust-plaintext-manifest (#2214): under its own key, only when it was
-// given, so a job saved without it, or before v0.53.0, loads as not trusting
-// a plaintext manifest.
+// given, so a job saved without it loads as not trusting a plaintext
+// manifest.
 func TestJob_TrustPlaintextJSON(t *testing.T) {
 	data, err := json.Marshal(Job{TrustPlaintext: true})
 	require.NoError(t, err)
@@ -31,13 +31,13 @@ func TestJob_TrustPlaintextJSON(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, loaded.TrustPlaintext, "the flag survives a save")
 
-	// A job file an earlier version wrote, without the key.
-	const old = `{"id":"a3f2c1d4e5b6a7f8","status":"ready","s3_url":"s3://b/p","output_dir":"/out",` +
+	// A job file saved without the key.
+	const old = `{"format_floor":"v0.58","id":"a3f2c1d4e5b6a7f8","status":"ready","s3_url":"s3://b/p","output_dir":"/out",` +
 		`"allow_relocated":true,"region":"us-west-2","selection":{},"tier":"bulk","restore_days":3,` +
 		`"chunk_keys":["k"],"bucket":"b","created_at":"2026-12-01T00:00:00Z"}`
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "a3f2c1d4e5b6a7f8.json"), []byte(old), 0o600))
 	loaded, err = s.Load("a3f2c1d4e5b6a7f8")
 	require.NoError(t, err)
 	assert.True(t, loaded.AllowRelocated)
-	assert.False(t, loaded.TrustPlaintext, "an older job doesn't trust a plaintext manifest")
+	assert.False(t, loaded.TrustPlaintext, "a job without the key doesn't trust a plaintext manifest")
 }

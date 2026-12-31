@@ -24,6 +24,7 @@ import (
 	smithy "github.com/aws/smithy-go"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -79,14 +80,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	if config == nil {
 		return nil, fmt.Errorf("pipeline config cannot be nil")
 	}
-	// #1628: the chunker splits a file larger than a chunk into parts, but
-	// the archiver stores each file whole, so every part's chunk failed with
-	// "changed size since the scan" and no version holding a split file was
-	// stored. Balance and restore don't read parts either. No CargoShip
-	// command sets it; a library caller is told.
-	if config.ChunkingConfig != nil && config.ChunkingConfig.EnableFileSplitting {
-		return nil, fmt.Errorf("file splitting isn't supported: ChunkingConfig.EnableFileSplitting is set, and an " +
-			"upload stores each file whole, in one chunk (#1628)")
+	if err := refuseConfig(config); err != nil {
+		return nil, err
 	}
 
 	// Apply defaults if not specified
@@ -294,6 +289,39 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	}
 
 	return p, nil
+}
+
+// refuseConfig is NewPipeline's refusal of config, before it applies a
+// default or opens the upload.
+//
+// #1628: the chunker splits a file larger than a chunk into parts, but the
+// archiver stores each file whole, so every part's chunk failed with
+// "changed size since the scan" and no version holding a split file was
+// stored. Balance and restore don't read parts either. No CargoShip command
+// sets it; a library caller is told.
+func refuseConfig(config *PipelineConfig) error {
+	if config.ChunkingConfig != nil && config.ChunkingConfig.EnableFileSplitting {
+		return fmt.Errorf("file splitting isn't supported: ChunkingConfig.EnableFileSplitting is set, and an " +
+			"upload stores each file whole, in one chunk (#1628)")
+	}
+	return refusedLocalState(config)
+}
+
+// refusedLocalState is the format floor's refusal (#3166) of the local
+// resume state of the upload config resumes, when a release before v0.58.0,
+// or a later one, saved it: `cargoship resume` refuses it, and a new state
+// this run saved over it, as a fresh start under the upload's ID or
+// localUploadState saves over one it can't read, would lose what that
+// release resumes the upload from. The run keeps a local state whenever it
+// stores to S3.
+func refusedLocalState(config *PipelineConfig) error {
+	if !config.UseRealS3 || !config.ResumeMode || config.ResumeUploadID == "" {
+		return nil
+	}
+	if _, err := resume.LoadState(config.ResumeUploadID); errors.Is(err, floor.ErrBelow) || errors.Is(err, floor.ErrNewer) {
+		return fmt.Errorf("refusing to resume upload %s: %w", config.ResumeUploadID, err)
+	}
+	return nil
 }
 
 // localUploadState returns the local resume state this run saves (#119). A

@@ -255,8 +255,7 @@ func TestSelectiveExtractor_ChecksAMergedFileWithVerificationOff(t *testing.T) {
 // TestMergedFileCount pins the count verify without --deep gives of the
 // files a prune before v0.52.0 merged into a version from other uploads
 // (#2689 review round 6): those its read marked, and none of a version
-// unmarked. The chain's merged view keeps the marks (MergeChain), as
-// TestVerify_ChecksTheMergedFilesOfAChainOnlyWithDeep shows through verify.
+// unmarked. The chain's merged view keeps the marks (MergeChain).
 func TestMergedFileCount(t *testing.T) {
 	ctx := context.Background()
 	m := pruned2689()

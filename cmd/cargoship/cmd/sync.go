@@ -21,6 +21,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -4073,12 +4074,16 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 // manifest.MaxNamedSkipped uploads a way, and five ways. It builds only
 // what it names now, and counts the rest.
 func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) string {
-	var newer []string
+	var newer, below []string
 	var others int
 	var givesUp, mayGiveUp waysNamed
 	for _, m := range u.Manifests {
 		if errors.Is(m.Err, manifest.ErrNeedsNewerCargoship) {
 			newer = append(newer, m.UploadID)
+			continue
+		}
+		if errors.Is(m.Err, floor.ErrBelow) { // #3166: not damaged, but no longer read
+			below = append(below, m.UploadID)
 			continue
 		}
 		others++
@@ -4116,11 +4121,16 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 				"read, those it may also give up.")
 		}
 	}
+	if len(below) > 0 {
+		fmt.Fprintf(&b, " A release before %s wrote the manifest of %s, as the error above says, and this "+
+			"release doesn't read it: restore with that release, and remove the upload with its `cargoship delete`, "+
+			"before a sync here.", floor.Release, uploadsNamed(below))
+	}
 	if others == 0 {
 		return strings.TrimSuffix(b.String(), ".")
 	}
 	each := "each one"
-	if len(newer) > 0 {
+	if len(newer) > 0 || len(below) > 0 {
 		each = "each of the others"
 	}
 	fmt.Fprintf(&b, " Make %s readable: fix what refuses the read, as the error above says, or put back a readable "+

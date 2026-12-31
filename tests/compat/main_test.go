@@ -25,6 +25,14 @@
 // (#1444's PR 7), this build warns of such a document and carries on with
 // the records; from PR 7 it refuses.
 //
+// Since the format floor (#3166) the lane also checks the floor both ways
+// (floor_test.go): this build refuses every upload, chain and config file a
+// release before v0.58.0 wrote, with the one message and exit code 1, and
+// changes nothing; such a release refuses every upload this build writes,
+// as needing a newer cargoship; and this build reads its own, an encrypted
+// manifest and a compaction included. The budget store isn't under the
+// floor, so its cases stand.
+//
 // Run with:
 //
 //	go test -tags compat -v ./tests/compat/ -timeout 15m
@@ -35,8 +43,8 @@
 // to fail instead. Downloads are cached by version in $CARGOSHIP_COMPAT_CACHE
 // (default: cargoship-compat-releases under the temp directory).
 //
-// CI runs the lane in .github/workflows/compat.yml, on a change to the budget
-// store's code, the budget commands or the lane.
+// CI runs the lane in .github/workflows/compat.yml, on a change to the code
+// the build under test is made from or to the lane.
 package compat
 
 import (

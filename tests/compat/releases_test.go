@@ -47,6 +47,14 @@ var ledgerReleases = []string{"v0.52.2", "v0.53.0"}
 //   - v0.56.0, the latest.
 var format2Releases = []string{"v0.54.0", "v0.56.0"}
 
+// floorReleases are the releases the format floor's cases (#3166,
+// floor_test.go) run against this build:
+//   - v0.57.0, the last release before the floor;
+//   - v0.51.1, of v0.51.0, the first minor whose readers refuse a manifest
+//     that requires a format feature they don't know (#1504), as the floor's
+//     marker is to them.
+var floorReleases = []string{"v0.57.0", "v0.51.1"}
+
 // releaseRepo is where the releases are published.
 const releaseRepo = "scttfrdmn/cargoship"
 

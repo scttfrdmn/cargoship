@@ -1243,7 +1243,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 		return false, nil
 	}
 	// The manifest as read, to store again if the compaction is undone:
-	// MergeChain and recordRealChunkSizes may change target.
+	// MergeChain may change target.
 	original, err := target.ToJSON()
 	if err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
@@ -1261,9 +1261,6 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	merged := manifest.MergeView(chain) // #2728 review round 6, #2747
 	if err := unrecordableCompaction(merged, uploadID); err != nil {
 		return false, err
-	}
-	if err := recordRealChunkSizes(ctx, s3Client, bucket, prefix, merged); err != nil {
-		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}
 	asCompaction(merged, chain, notBefore, bucket, prefix, uploadID, datasetID)
 	merged.RebalanceCheck = manifest.CompactionRebalanceCheck(merged, checks, time.Now(), versionpkg.Version)
@@ -4681,9 +4678,6 @@ unreadable manifests names it with its error.`,
 					ver = "—" // legacy upload without a recorded ordinal
 				}
 				st := v.SyncType
-				if st == "" {
-					st = "full"
-				}
 				files, size, created := strconv.FormatInt(v.Files, 10), humanize.Bytes(uint64(v.Bytes)), humanize.Time(v.CreatedAt)
 				if !v.Readable {
 					ver, st, files, size, created = "—", "—", "—", "—", "—" // #1937: not known

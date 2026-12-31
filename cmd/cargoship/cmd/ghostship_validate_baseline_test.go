@@ -22,9 +22,9 @@ func TestGhostshipValidateConfig_BaselineRefusals(t *testing.T) {
 	priv, _ := fleetKey(t)
 	control := fleet.ControlLocation("my-bucket", fleet.ControlPrefix("nas", "box-1"))
 	box := func(version int, extra string) string {
-		return fmt.Sprintf("id: box-1\nversion: %d\n%ss3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n", version, extra)
+		return floored(fmt.Sprintf("id: box-1\nversion: %d\n%ss3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n", version, extra))
 	}
-	const unversioned = "id: box-1\ns3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n"
+	unversioned := floored("id: box-1\ns3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n")
 	bound := func(body string) []byte {
 		data, err := fleet.SignBoundConfig(priv, []byte(body), "box-1", control).Marshal()
 		require.NoError(t, err)
@@ -95,7 +95,7 @@ func TestGhostshipValidateConfig_BaselineRefusals(t *testing.T) {
 // there but doesn't parse is an error, not a skipped check.
 func TestGhostshipValidateConfig_BaselineSignatureUnreadable(t *testing.T) {
 	dir := t.TempDir()
-	body := "id: box-1\nversion: 5\ns3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n"
+	body := floored("id: box-1\nversion: 5\ns3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n")
 	base, next := filepath.Join(dir, "deployed.yaml"), filepath.Join(dir, "new.yaml")
 	require.NoError(t, os.WriteFile(base, []byte(body), 0o600))
 	require.NoError(t, os.WriteFile(base+".sig", []byte("{not json"), 0o600))
@@ -125,7 +125,7 @@ func TestGhostshipValidateConfig_BaselineWithVerifiedSignature(t *testing.T) {
 	require.NoError(t, os.WriteFile(pub, pubPEM, 0o600))
 	control := fleet.ControlLocation("my-bucket", fleet.ControlPrefix("nas", "box-1"))
 	body := func(v int) string {
-		return fmt.Sprintf("id: box-1\nversion: %d\ns3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n", v)
+		return floored(fmt.Sprintf("id: box-1\nversion: %d\ns3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n", v))
 	}
 	write := func(name, b string, sig fleet.ConfigSignature) string {
 		p := filepath.Join(dir, name)
@@ -162,8 +162,8 @@ func TestGhostshipSignConfig_WarnsWhenUnversioned(t *testing.T) {
 			key := filepath.Join(dir, "key.pem")
 			require.NoError(t, os.WriteFile(key, privPEM, 0o600))
 			cfg := filepath.Join(dir, "box.yaml")
-			require.NoError(t, os.WriteFile(cfg, []byte("id: box-1\n"+tc.version+
-				"s3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n"), 0o600))
+			require.NoError(t, os.WriteFile(cfg, []byte(floored("id: box-1\n"+tc.version+
+				"s3_config:\n  bucket: my-bucket\nwatch_paths:\n  - path: /data\n")), 0o600))
 			out, err := runGhostship(t, "sign-config", cfg, "--key", key, "--config-url", "s3://my-bucket/nas")
 			require.NoError(t, err, "an unversioned config is still signed:\n%s", out)
 			_, err = os.Stat(cfg + ".sig")

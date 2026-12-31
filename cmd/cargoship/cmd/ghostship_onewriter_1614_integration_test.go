@@ -76,7 +76,7 @@ func TestGhostshipRun_ReloadsANewerBaseline(t *testing.T) {
 	pub, err := fleet.LoadConfigPublicKey(pubPEM)
 	require.NoError(t, err)
 	control := fleet.ControlLocation(f.e.bucket, fleet.ControlPrefix(f.base, "w1"))
-	v3 := []byte(f.config("w1", 3, "", src))
+	v3 := []byte(floored(f.config("w1", 3, "", src)))
 	store, err := fleet.NewBaselineStore(f.baselineDir)
 	require.NoError(t, err)
 	require.NoError(t, store.Save(fleet.Baseline{Control: control, WriterID: "w1", Version: 3, Config: v3,

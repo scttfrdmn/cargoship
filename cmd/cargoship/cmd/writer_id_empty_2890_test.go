@@ -26,7 +26,7 @@ func TestWriterIDFlag_EmptyWithTheVariableSetIsRefused(t *testing.T) {
 	t.Setenv("CARGOSHIP_WRITER_ID", "lab-1")
 	dir := t.TempDir()
 	box := filepath.Join(t.TempDir(), "box.yaml")
-	require.NoError(t, os.WriteFile(box, []byte("id: box-1\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: "+dir+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(box, []byte(floored("id: box-1\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: "+dir+"\n")), 0o600))
 
 	for _, tc := range []struct {
 		name string

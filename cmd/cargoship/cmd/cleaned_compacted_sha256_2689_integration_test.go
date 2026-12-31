@@ -178,34 +178,3 @@ func TestReaders_CheckAMergedFilesSHA256WithVerificationOff(t *testing.T) {
 		assert.Zero(t, gets.Load(), "verify read the victim")
 	})
 }
-
-// TestReaders_ReadTheMergedFilesOfTheV0511Fixtures pins that the real
-// v0.51.1 fixtures, whose entries record each file's SHA-256, still read:
-// the head of each restores every file with --no-verify, each with its own
-// bytes, and verify and verify --deep pass it. verify without --deep says
-// how many files the prune merged into the dataset, which only their
-// SHA-256 binds to it, and reads none (#2689 review round 6).
-func TestReaders_ReadTheMergedFilesOfTheV0511Fixtures(t *testing.T) {
-	for _, tc := range []struct {
-		dir    string
-		merged int
-	}{{cleanedCompacted2689, 1}, {cleanedCompactedHead2689, 2}} {
-		t.Run(filepath.Base(tc.dir), func(t *testing.T) {
-			e := newUploadEmulator(t)
-			prefix, ids := e.replayCleanedFixture2689(t, tc.dir)
-			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + ids[2]
-			out, err := runOut(t, NewVerifyCmd(), url, "--region", testRegion)
-			require.NoError(t, err, out)
-			assert.Contains(t, out, mergedFilesNote(tc.merged))
-			out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
-			require.NoError(t, err, out)
-
-			want := restoredTree(t, e, prefix, ids[2])
-			dest := t.TempDir()
-			out, err = runOut(t, NewRestoreCmd(), url, dest, "--all", "--no-verify", "--region", testRegion)
-			require.NoError(t, err, out)
-			assert.Equal(t, want, snapshotTree(t, dest))
-			assert.Len(t, want["data.bin"], 4096, "the root's file")
-		})
-	}
-}

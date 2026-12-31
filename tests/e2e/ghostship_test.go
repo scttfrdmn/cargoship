@@ -326,7 +326,7 @@ func TestGhostshipRun_ConfigPull(t *testing.T) {
 	writeFile(t, filepath.Join(src, "a.txt"), "hello pull")
 
 	client := e2eS3Client(t)
-	cfgYAML := fmt.Sprintf("id: pull-box\nwriter_id: pull-1\nversion: 5\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src)
+	cfgYAML := fmt.Sprintf("format_floor: v0.58\nid: pull-box\nwriter_id: pull-1\nversion: 5\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src)
 	pub := signAndUploadConfig(t, client, bucket, "nas", "pull-1", cfgYAML)
 
 	runCargoship(t, "ghostship", "run", "--config-url", "s3://"+bucket+"/nas",
@@ -352,11 +352,11 @@ func TestGhostshipRun_ConfigPull_RejectsTampered(t *testing.T) {
 	writeFile(t, filepath.Join(src, "a.txt"), "hello")
 
 	client := e2eS3Client(t)
-	good := fmt.Sprintf("id: pull-box\nwriter_id: pull-1\nversion: 1\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src)
+	good := fmt.Sprintf("format_floor: v0.58\nid: pull-box\nwriter_id: pull-1\nversion: 1\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src)
 	pub := signAndUploadConfig(t, client, bucket, "nas", "pull-1", good)
 
 	// Overwrite the config object with different bytes; the signature no longer matches.
-	tampered := fmt.Sprintf("id: evil\nwriter_id: pull-1\nversion: 99\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src)
+	tampered := fmt.Sprintf("format_floor: v0.58\nid: evil\nwriter_id: pull-1\nversion: 99\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src)
 	putObjectBytes(t, client, bucket, "nas/fleet/pull-1/config.yaml", []byte(tampered))
 
 	out, err := runCargoshipAllowErr(t, "ghostship", "run", "--config-url", "s3://"+bucket+"/nas",
@@ -449,7 +449,7 @@ func TestGhostshipRun_ConfigPull_RefusesSilentScopeWidening(t *testing.T) {
 	client := e2eS3Client(t)
 	priv, pub := fleetKeypair(t)
 
-	v1 := fmt.Sprintf("id: sc\nwriter_id: sc-1\nversion: 1\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src1)
+	v1 := fmt.Sprintf("format_floor: v0.58\nid: sc\nwriter_id: sc-1\nversion: 1\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src1)
 	signUploadConfig(t, client, bucket, "nas", "sc-1", priv, v1)
 
 	waitFor := startPullDaemon(t, client, bucket, "nas", "sc-1", pub)
@@ -458,7 +458,7 @@ func TestGhostshipRun_ConfigPull_RefusesSilentScopeWidening(t *testing.T) {
 	})
 
 	// v2 adds a second watch path but does NOT set allow_scope_expansion → refused.
-	v2 := fmt.Sprintf("id: sc\nwriter_id: sc-1\nversion: 2\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n  - path: %s\n", bucket, src1, src2)
+	v2 := fmt.Sprintf("format_floor: v0.58\nid: sc\nwriter_id: sc-1\nversion: 2\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n  - path: %s\n", bucket, src1, src2)
 	signUploadConfig(t, client, bucket, "nas", "sc-1", priv, v2)
 	st := waitFor("silent scope-widening refused (still v1)", func(st fleet.WriterStatus) bool {
 		return st.ConfigError != "" && st.ConfigVersion == 1
@@ -471,7 +471,7 @@ func TestGhostshipRun_ConfigPull_RefusesSilentScopeWidening(t *testing.T) {
 	}
 
 	// v3 adds the same path WITH allow_scope_expansion: true → adopted.
-	v3 := fmt.Sprintf("id: sc\nwriter_id: sc-1\nversion: 3\nallow_scope_expansion: true\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n  - path: %s\n", bucket, src1, src2)
+	v3 := fmt.Sprintf("format_floor: v0.58\nid: sc\nwriter_id: sc-1\nversion: 3\nallow_scope_expansion: true\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n  - path: %s\n", bucket, src1, src2)
 	signUploadConfig(t, client, bucket, "nas", "sc-1", priv, v3)
 	waitFor("scope widening adopted with allow_scope_expansion", func(st fleet.WriterStatus) bool {
 		return st.ConfigVersion == 3 && st.ConfigError == "" && len(st.Sources) == 2
@@ -491,7 +491,7 @@ func TestGhostshipRun_ConfigPull_KeepLastGood(t *testing.T) {
 	writeFile(t, filepath.Join(src, "a.txt"), "one")
 
 	client := e2eS3Client(t)
-	good := fmt.Sprintf("id: kl\nwriter_id: kl-1\nversion: 1\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src)
+	good := fmt.Sprintf("format_floor: v0.58\nid: kl\nwriter_id: kl-1\nversion: 1\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src)
 	pub := signAndUploadConfig(t, client, bucket, "nas", "kl-1", good)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -543,7 +543,7 @@ func TestGhostshipRun_ConfigPull_KeepLastGood(t *testing.T) {
 
 	// 2) Replace the config object with tampered bytes (the signature no longer matches),
 	//    and change a source file so a backup under the last-good config is observable.
-	tampered := fmt.Sprintf("id: evil\nwriter_id: kl-1\nversion: 99\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src)
+	tampered := fmt.Sprintf("format_floor: v0.58\nid: evil\nwriter_id: kl-1\nversion: 99\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\n", bucket, src)
 	putObjectBytes(t, client, bucket, "nas/fleet/kl-1/config.yaml", []byte(tampered))
 	writeFile(t, filepath.Join(src, "a.txt"), "two")
 
@@ -580,7 +580,8 @@ func TestGhostshipRun_ConfigMultiSource(t *testing.T) {
 	writeFile(t, filepath.Join(src2, "b.txt"), "bravo")
 
 	box := filepath.Join(t.TempDir(), "box.yaml")
-	writeFile(t, box, fmt.Sprintf(`id: fleet-box
+	writeFile(t, box, fmt.Sprintf(`format_floor: v0.58
+id: fleet-box
 writer_id: fleet-box
 version: 42
 s3_config:
@@ -604,7 +605,8 @@ watch_paths:
 
 	// archival_rules are advisory in sync mode: present → run warns but still succeeds.
 	boxRules := filepath.Join(t.TempDir(), "box-rules.yaml")
-	writeFile(t, boxRules, fmt.Sprintf(`id: rules-box
+	writeFile(t, boxRules, fmt.Sprintf(`format_floor: v0.58
+id: rules-box
 writer_id: rules-box
 s3_config:
   bucket: %s
@@ -939,7 +941,8 @@ func TestGhostshipRun_ConfigExcludePatterns(t *testing.T) {
 	writeFile(t, filepath.Join(src, "work", "scratch.tmp"), "scratch")
 
 	box := filepath.Join(t.TempDir(), "box.yaml")
-	writeFile(t, box, fmt.Sprintf(`id: excl-box
+	writeFile(t, box, fmt.Sprintf(`format_floor: v0.58
+id: excl-box
 writer_id: excl-box
 version: 1
 s3_config:

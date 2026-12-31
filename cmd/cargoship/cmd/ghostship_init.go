@@ -248,6 +248,7 @@ func initConfigYAML(id, bucket, base, kmsKeyARN string) string {
 # 3. Sign it:   cargoship ghostship sign-config config.yaml --key <your-private-key.pem> --config-url s3://%[2]s/%[3]s
 # 4. Upload it: aws s3 cp config.yaml     s3://%[2]s/%[3]s/fleet/%[4]s/config.yaml
 #               aws s3 cp config.yaml.sig s3://%s/%s/fleet/%s/config.yaml.sig
+format_floor: v0.58   # every config for v0.58.0 and later carries this line
 id: %s
 writer_id: %s
 version: 1

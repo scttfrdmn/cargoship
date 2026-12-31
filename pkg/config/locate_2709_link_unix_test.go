@@ -184,7 +184,7 @@ func TestWriteFileAtomic_KeepsTheOwnerOfTheFileItReplaces(t *testing.T) {
 		uid, gid int
 	}
 	p := filepath.Join(t.TempDir(), ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	require.NoError(t, os.WriteFile(p, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 	prior, err := os.Stat(p)
 	require.NoError(t, err)
 	st := prior.Sys().(*syscall.Stat_t)
@@ -198,7 +198,7 @@ func TestWriteFileAtomic_KeepsTheOwnerOfTheFileItReplaces(t *testing.T) {
 	}
 
 	var got []chowned
-	w, err := writeFileAtomicAs(p, []byte("aws:\n  region: ap-south-1\n"), 0o640, prior, 0, record(&got))
+	w, err := writeFileAtomicAs(p, []byte(floored("aws:\n  region: ap-south-1\n")), 0o640, prior, 0, record(&got))
 	require.NoError(t, err)
 	assert.Empty(t, w)
 	require.Len(t, got, 1, "run as root, the file renamed into place isn't given the old one's owner")
@@ -270,9 +270,9 @@ func TestConfigEdit_SaysOfALinkPutWhereItEditedInPlace(t *testing.T) {
 			_, cwd := isolate(t)
 			t.Cleanup(UnpinConfigFile)
 			p := filepath.Join(cwd, ".cargoship.yaml")
-			require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+			require.NoError(t, os.WriteFile(p, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 			victim := filepath.Join(t.TempDir(), "victim.yaml")
-			require.NoError(t, os.WriteFile(victim, []byte("aws:\n  region: us-west-2\n"), 0o600))
+			require.NoError(t, os.WriteFile(victim, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 
 			e, err := StartConfigEdit("", "")
 			require.NoError(t, err)
@@ -291,9 +291,9 @@ func TestConfigEdit_SaysOfALinkPutWhereItEditedInPlace(t *testing.T) {
 	home, _ := isolate(t)
 	t.Cleanup(UnpinConfigFile)
 	p := filepath.Join(home, ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	require.NoError(t, os.WriteFile(p, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 	victim := filepath.Join(t.TempDir(), "victim.yaml")
-	require.NoError(t, os.WriteFile(victim, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	require.NoError(t, os.WriteFile(victim, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 	e, err := StartConfigEdit("", "")
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(p))
@@ -314,12 +314,12 @@ func TestConfigEdit_SaysWhenCommandsWillSkipTheSave(t *testing.T) {
 	_, cwd := isolate(t)
 	t.Cleanup(UnpinConfigFile)
 	p := filepath.Join(cwd, ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+	require.NoError(t, os.WriteFile(p, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 	e, err := StartConfigEdit("", "")
 	require.NoError(t, err)
 
 	// The editor saves it so that others can write to it.
-	require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: eu-west-1\n"), 0o600))
+	require.NoError(t, os.WriteFile(p, []byte(floored("aws:\n  region: eu-west-1\n")), 0o600))
 	require.NoError(t, os.Chmod(p, 0o646))
 	_, err = e.Finish(time.Minute)
 	require.Error(t, err)
@@ -394,7 +394,7 @@ func TestSkippedCwdConfig(t *testing.T) {
 		home, cwd := isolate(t)
 		t.Cleanup(UnpinConfigFile)
 		target := filepath.Join(home, "victim.yaml")
-		require.NoError(t, os.WriteFile(target, []byte("aws:\n  region: us-west-2\n"), 0o600))
+		require.NoError(t, os.WriteFile(target, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 		require.NoError(t, os.Symlink(target, filepath.Join(cwd, ".cargoship.yaml")))
 		planted := theCwdSearch()
 		planted.linkReason = func(string, os.FileInfo) string { return linkOwnerReason(1001, identity{uid: 1000}) }
@@ -411,7 +411,7 @@ func TestSkippedCwdConfig(t *testing.T) {
 		home, cwd := isolate(t)
 		t.Cleanup(UnpinConfigFile)
 		p := filepath.Join(cwd, ".cargoship.yaml")
-		require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+		require.NoError(t, os.WriteFile(p, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 		require.NoError(t, os.Chmod(p, 0o666))
 		homeFile := filepath.Join(home, ".cargoship.yaml")
 

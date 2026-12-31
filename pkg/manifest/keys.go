@@ -223,18 +223,6 @@ func RootedCleanedAtBucketRoot(prefix string) bool {
 	return IsRootedPrefix(prefix) && path.Join(prefix, uploadsDir) == path.Join("/", uploadsDir)
 }
 
-// MayPredateV044 reports whether a release before v0.44.0 may have written
-// m. Such a release stored an upload to s3://b//p under /p/uploads/<id>/
-// (#2132), and could build one there on a version under p/uploads/, as
-// `upload --incremental --prev-manifest` builds one on any parent. A
-// manifest records its format version, not the release that wrote it, and
-// every release before v0.51.0 wrote a format before 2.3 (#1504): v0.43.1's
-// and v0.44.0's manifests are both 2.2, with the same fields. So m may be
-// one when its format is before 2.3, or not recorded (#2141).
-func MayPredateV044(m *Manifest) bool {
-	return m != nil && !manifestAtLeast(m.Version, 2, 3)
-}
-
 // IsRootedPrefix reports whether prefix is "/p", the prefix a release before
 // v0.44.0 recorded for an upload to s3://b//p, and stored it under
 // (rootedUploadsPrefix, #2132), or "/p/", the one such a release's sync

@@ -11,13 +11,14 @@ import (
 )
 
 // caseVersion1982 is a version uploaded from root whose files are stored in
-// one chunk, chunk, for #1982's restores.
+// one chunk, chunk, for #1982's restores. Its checksums are SHA-256, as this
+// build records them.
 func caseVersion1982(id, prev, root, chunk string, files ...FileEntry) *Manifest {
 	for i := range files {
 		files[i].S3Key = chunk
 	}
 	return &Manifest{Version: ManifestVersion, UploadID: id, PreviousManifestID: prev, Bucket: "b", CompressionType: "zstd",
-		SourcePath: root, Chunks: []ChunkEntry{{ID: 0, S3Key: chunk}}, Files: files}
+		ChecksumAlgorithm: ChecksumAlgorithmSHA256, SourcePath: root, Chunks: []ChunkEntry{{ID: 0, S3Key: chunk}}, Files: files}
 }
 
 // sizesAt returns the sizes of the entries of m named base, under any

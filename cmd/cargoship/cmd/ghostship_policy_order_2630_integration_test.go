@@ -30,7 +30,7 @@ func TestGhostshipRun_AnUnenforcedPolicyRefusesBeforeAConfigIsAdopted(t *testing
 		require.NoError(t, err, "run 1, on v1: %s", out)
 		saved := f.savedBaseline(t, "w1")
 
-		require.NoError(t, os.WriteFile(path, []byte(policyFile2630), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(floored(policyFile2630)), 0o600))
 		f.publish(t, "w1", "w1", f.config("w1", 2, "", src))
 		out, err = f.runOnce(t, "w1")
 		require.Error(t, err, out)
@@ -43,7 +43,7 @@ func TestGhostshipRun_AnUnenforcedPolicyRefusesBeforeAConfigIsAdopted(t *testing
 		path := unparseableConfigHome(t, "")
 		f := newFleetPull(t)
 		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test order 2630\n"})
-		require.NoError(t, os.WriteFile(path, []byte(policyFile2630), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(floored(policyFile2630)), 0o600))
 		f.publish(t, "w1", "w1", f.config("w1", 1, "", src))
 		out, err := f.runOnce(t, "w1")
 		require.Error(t, err, out)

@@ -62,7 +62,6 @@
     "deduplication": { "type": ["object", "null"] },
     "version_info": { "type": ["object", "null"] },
     "git_metadata": { "type": ["object", "null"] },
-    "dvc_compatibility": { "type": ["object", "null"] },
     "dvc_pipeline": { "type": ["object", "null"] },
     "files": { "type": "array", "items": { "$ref": "#/definitions/fileEntry" } },
     "unstored_files": { "type": "array", "items": { "$ref": "#/definitions/fileEntry" } },

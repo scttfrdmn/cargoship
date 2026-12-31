@@ -97,7 +97,7 @@ func TestAncestorModeReason(t *testing.T) {
 // the file is there and when a link to it is, and opens when /shared is
 // sticky, or when only its group can write to it.
 func TestStartConfigEdit_RefusesAnAncestorOthersCanRenameEntriesIn(t *testing.T) {
-	const body = "aws:\n  region: us-west-2\n"
+	const body = "aws:\n  region: us-west-2\n" + FloorLine + "\n"
 	layout := func(t *testing.T, mode os.FileMode) (shared, path string) {
 		t.Helper()
 		// Without links, as the refusal names it: a TMPDIR under /var is
@@ -191,7 +191,7 @@ func TestStartConfigEdit_RefusesASharedDirectory(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "cargoship.yaml")
 			if tc.exists {
-				require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: us-west-2\n"), 0o600))
+				require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 			}
 			require.NoError(t, os.Chmod(dir, tc.mode))
 			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
@@ -214,7 +214,7 @@ func TestStartConfigEdit_RefusesASharedDirectory(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.Chmod(dir, 0o700))
 		path := filepath.Join(dir, "cargoship.yaml")
-		require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: us-west-2\n"), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 		e, err := StartConfigEdit(path, "")
 		require.NoError(t, err)
 		assert.Equal(t, path, e.Path)
@@ -230,7 +230,7 @@ func TestStartConfigEdit_RefusesASharedDirectory(t *testing.T) {
 // it ends at, is judged now, and the first others can create entries in is
 // named.
 func TestStartConfigEdit_RefusesALinkIntoASharedDirectory(t *testing.T) {
-	const body = "aws:\n  region: us-west-2\n"
+	const body = "aws:\n  region: us-west-2\n" + FloorLine + "\n"
 	private := func(t *testing.T) string {
 		t.Helper()
 		dir := t.TempDir()
@@ -311,7 +311,7 @@ func TestStartConfigEdit_RefusesALinkIntoASharedDirectory(t *testing.T) {
 // component now, as the kernel resolves it: the directory holding each link
 // it resolves through is judged, and the one the file ends in.
 func TestStartConfigEdit_ResolvesThePathAsTheKernelDoes(t *testing.T) {
-	const body = "aws:\n  region: us-west-2\n"
+	const body = "aws:\n  region: us-west-2\n" + FloorLine + "\n"
 	private := func(t *testing.T) string {
 		t.Helper()
 		dir := t.TempDir()

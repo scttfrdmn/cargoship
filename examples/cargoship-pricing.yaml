@@ -12,6 +12,10 @@
 # cargoship-cost tool's config. Most of that file's cost_control keys aren't read
 # by the CLI.
 
+# Every config file for v0.58.0 and later carries this line (#3166); one
+# without it is refused, as a file a release before v0.58.0 read.
+format_floor: v0.58
+
 cost_control:
   # The budget store that upload, create upload, migrate, sync, resume and
   # ghostship run enforce budgets from, and that `cargoship budget`, the cost

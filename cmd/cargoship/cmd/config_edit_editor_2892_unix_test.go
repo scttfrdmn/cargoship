@@ -40,7 +40,7 @@ func TestConfigEdit_RunsAnEditorWithArguments(t *testing.T) {
 	// A file name the shell would split, expand and unquote, as an
 	// argument of the command line, were it not "$1".
 	path := filepath.Join(t.TempDir(), "my $HOME 'cfg' `x`.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: eu-west-1\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: eu-west-1\n")), 0o600))
 
 	for _, tc := range []struct {
 		name, visual, editor string

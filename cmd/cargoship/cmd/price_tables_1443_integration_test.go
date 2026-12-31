@@ -57,7 +57,7 @@ func TestCostUpload_PricesTheStoredClass(t *testing.T) {
 	assert.Equal(t, pricingfallback.SourceTable, got["price_sources"].(map[string]any)["storage"].(map[string]any)["DEEP_ARCHIVE"])
 
 	// Net of the config file's contract pricing, as the budgets are.
-	require.NoError(t, os.WriteFile(home, []byte("aws:\n  region: "+testRegion+"\n"+edpConfig), 0o600))
+	require.NoError(t, os.WriteFile(home, []byte(floored("aws:\n  region: "+testRegion+"\n"+edpConfig)), 0o600))
 	out, err = runRootOut(t, "cost", "upload", "--bucket", e.bucket, "--prefix", "costed", "--upload-id", id, "--region", testRegion, "--json")
 	require.NoError(t, err)
 	got = nil

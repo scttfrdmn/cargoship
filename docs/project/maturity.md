@@ -55,7 +55,7 @@ it (and CI enforces those citations resolve) on the
 
 | Capability | Status | What that means |
 |-----------|--------|-----------------|
-| **Archive & manifest format** | **Stable** | Documented in the [format spec](/reference/format/). Manifest is `v2.3`; `v2.2`/`v2.1`/`v2.0` remain readable. Backward-readable across the versions the spec states — your archives don't become unreadable on upgrade. |
+| **Archive & manifest format** | **Stable** | Documented in the [format spec](/reference/format/). Manifest is `v2.3`. v0.58.0, the alpha reset, set a [format floor](/reference/format/#format-floor-since-v0-58-0): it reads only what v0.58.0 or a later release wrote, and refuses older archives, which the signed binary of the release that wrote them still restores. Archives from v0.58.0 on are backward-readable across the versions the spec states. |
 | **Core upload / verify / restore** | **Stable** | The canonical `cargoship upload`, `verify`, `download`, and `restore` paths are covered by integration + regression tests. |
 | **Cost, budget & lifecycle** | **Stable** | Estimation, budgets/quotas, and lifecycle commands are established. |
 | **Pricing: contract pricing, GDEW, net enforcement** | **Beta** | New in v0.49.0: discounts, price overrides and the GDEW egress waiver under `cost_control.pricing`, with budgets enforced on net. `cost benchmark-compare` has applied the contract to storage and PUT requests since v0.51.0 ([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)). The keys may change between minor releases. See [How CargoShip prices](/guides/cost/pricing). |
@@ -70,10 +70,12 @@ it (and CI enforces those citations resolve) on the
 
 ## Guarantees
 
-- **Archive compatibility** — archives written by a given release stay readable by
-  later releases within the format-version guarantees in the spec. This is the
-  guarantee that matters most for archival software, and it's the one we hold
-  most firmly.
+- **Archive compatibility** — archives written by v0.58.0 or a later release stay
+  readable by later releases within the format-version guarantees in the spec. This
+  is the guarantee that matters most for archival software, and it's the one we hold
+  most firmly. v0.58.0, the alpha reset, set a [format floor](/reference/format/#format-floor-since-v0-58-0): it
+  refuses the archives, local state and config files that earlier releases wrote,
+  which the release that wrote them still restores.
 - **Versioning** — while pre-1.0, a minor release (`0.Y.0`) may change behaviour;
   each change is listed under "Behaviour changes" in the changelog and on the
   [upgrading page](/start/upgrading). A patch release (`0.Y.Z`) carries fixes, but

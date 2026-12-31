@@ -20,20 +20,21 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
-// TestUploadResume_KeepsAndReportsTheCopiesADirectRunBefore1020Left is
-// #2312 through the CLI: `upload --resume` of a direct upload a v0.43.x run
-// stopped, with the local state that release saved, which records no
-// settings (settleResume, modelessResumeMode). That release stored each file
-// at uploads/<id>/<path> and saved no partial manifest, so the resume finds
-// no saved progress and stores every file again. It keeps the stopped run's
-// copies, says them on stderr, lists their keys in a file, and gives them in
-// the --json result as legacy_kept. It deletes none of them (review round
-// 2), and the upload restores.
-func TestUploadResume_KeepsAndReportsTheCopiesADirectRunBefore1020Left(t *testing.T) {
+// TestUploadResume_RefusesAStateADirectRunBefore1020Saved is #2312 through
+// the CLI, since the format floor (#3166): `upload --resume` of a direct
+// upload a v0.43.x run stopped, with the local state that release saved.
+// That release stored each file at uploads/<id>/<path> and saved no partial
+// manifest; before the floor the resume stored every file again and kept
+// and reported the stopped run's copies. The state carries no format floor,
+// so the resume is refused, exit 1, naming the state and the floor's one
+// message, before anything is uploaded: the copies are left, no manifest is
+// written, and the state is left as it was for that release to resume.
+func TestUploadResume_RefusesAStateADirectRunBefore1020Saved(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
 	src := t.TempDir()
@@ -80,53 +81,28 @@ func TestUploadResume_KeepsAndReportsTheCopiesADirectRunBefore1020Left(t *testin
 		"completed_files": len(copies), "completed_bytes": copyBytes,
 	})
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(stateDir, id+resume.StateFileExtension), state, 0o600))
+	statePath := filepath.Join(stateDir, id+resume.StateFileExtension)
+	require.NoError(t, os.WriteFile(statePath, state, 0o600))
 
 	var out, stdout string
 	stderr := captureStderr(t, func() {
 		stdout = captureStdout(t, func() { out, err = e.upload(t, src, prefix, "--resume", "--json") })
 	})
-	require.NoError(t, err, "%s\n%s\n%s", out, stdout, stderr)
-	assert.Contains(t, out+stdout+stderr, "No saved progress for "+id)
-	root := manifest.UploadKey(prefix, id, "")
-	assert.Contains(t, stderr, fmt.Sprintf("⚠️  Kept 2 objects (%d B in STANDARD) under s3://%s/%s at keys a direct "+
-		"upload before v0.44.0 stored its files at, which no manifest names (#2312).", copyBytes, e.bucket, root))
-
-	var res struct {
-		UploadID   string `json:"upload_id"`
-		LegacyKept *struct {
-			Objects int64 `json:"objects"`
-			Bytes   int64 `json:"bytes"`
-			ByClass map[string]struct {
-				Objects int64 `json:"objects"`
-				Bytes   int64 `json:"bytes"`
-			} `json:"by_class"`
-			KeysFile string `json:"keys_file"`
-		} `json:"legacy_kept"`
-	}
-	start := strings.LastIndex(out, "{\n  \"upload_id\"")
-	require.GreaterOrEqual(t, start, 0, "the JSON result is printed:\n%s", out)
-	require.NoError(t, json.Unmarshal([]byte(out[start:]), &res), out)
-	assert.Equal(t, id, res.UploadID, "the resume kept the upload's ID")
-	require.NotNil(t, res.LegacyKept, "the result gives what it kept:\n%s", out[start:])
-	assert.Equal(t, int64(2), res.LegacyKept.Objects)
-	assert.Equal(t, copyBytes, res.LegacyKept.Bytes)
-	assert.Equal(t, int64(2), res.LegacyKept.ByClass["STANDARD"].Objects)
-	assert.Equal(t, copyBytes, res.LegacyKept.ByClass["STANDARD"].Bytes)
-	require.NotEmpty(t, res.LegacyKept.KeysFile)
-	listed, err := os.ReadFile(res.LegacyKept.KeysFile)
-	require.NoError(t, err)
-	assert.Equal(t, strings.Join(copies, "\n")+"\n", string(listed))
+	require.Error(t, err, "%s\n%s\n%s", out, stdout, stderr)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	all := out + stdout + stderr
+	assert.Contains(t, all, "the resume state of upload "+id+": "+floor.Message)
+	assert.Contains(t, all, statePath, "the refusal names the state")
+	assert.Contains(t, err.Error(), "Nothing was uploaded")
 
 	for _, k := range copies {
 		_, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
-		assert.NoError(t, err, "%s is kept", k)
+		assert.NoError(t, err, "%s is left", k)
 	}
-	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
-	require.NoError(t, err)
-	assert.Len(t, m.Files, len(files), "the resume stored every file")
-	for _, fe := range m.Files {
-		assert.False(t, slices.Contains(copies, fe.S3Key), "%s isn't read from a copy", fe.Path)
-	}
-	assert.Equal(t, files, restoredTree(t, e, prefix, id), "the upload restores the source")
+	assert.Equal(t, copies, e.keys(t, prefix), "nothing was uploaded")
+	_, err = manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+	assert.Error(t, err, "no manifest is written")
+	saved, err := os.ReadFile(statePath)
+	require.NoError(t, err, "the state is left")
+	assert.Equal(t, string(state), string(saved), "the state is left as that release saved it")
 }

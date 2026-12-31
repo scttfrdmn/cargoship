@@ -23,7 +23,7 @@ func encryptionConfigHome(t *testing.T, text string) {
 	t.Setenv("USERPROFILE", home)
 	useBudgetStore(t)
 	t.Chdir(t.TempDir())
-	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"), []byte(text), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"), []byte(floored(text)), 0o600))
 }
 
 // TestWriters_ApplyTheKMSKey pins #1459 against the emulator: create upload and

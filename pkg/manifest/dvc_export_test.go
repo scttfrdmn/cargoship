@@ -228,17 +228,20 @@ func TestGenerateDVCFiles_PathInDVCIsBasenameOnly(t *testing.T) {
 // --- The manifest is not modified ---
 
 // TestGenerateDVCFiles_LeavesManifestUnchanged pins #1188: GenerateDVCFiles
-// set DVCCompatibility on the manifest it was given, which neither caller
-// stores, so the record (and the --cache-dir it carried) never left memory.
+// doesn't change the manifest it was given, which neither caller stores.
 func TestGenerateDVCFiles_LeavesManifestUnchanged(t *testing.T) {
 	for _, files := range [][]FileEntry{
 		{{Path: "f.txt", Size: 1, ContentHash: "abc"}},
 		{{Path: "x.bin", Size: 5, ContentHash: ""}}, // nothing written
 	} {
 		m := makeTestManifest(files)
-		_, err := m.GenerateDVCFiles(t.TempDir(), nil)
+		before, err := m.ToJSON()
 		require.NoError(t, err)
-		assert.Nil(t, m.DVCCompatibility)
+		_, err = m.GenerateDVCFiles(t.TempDir(), nil)
+		require.NoError(t, err)
+		after, err := m.ToJSON()
+		require.NoError(t, err)
+		assert.Equal(t, string(before), string(after))
 	}
 }
 

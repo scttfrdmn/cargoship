@@ -3996,37 +3996,19 @@ func (se *SelectiveExtractor) expectedObjectBytes(s3Key string) int64 {
 // trustedChunkSize returns the chunk object's recorded CompressedSize when it is
 // known to be the true size of the uploaded bytes, else 0 (unknown), as
 // recordedChunkSize judges it. It is a lower bound for the stored object only
-// when:
-//   - the manifest is format 2.1 or later: before #445 (first released with 2.1,
-//     in v0.24.0) CompressedSize held the UNCOMPRESSED estimate, so a v0.16-v0.18
-//     chunk records 12 MiB for an 1.8 KB object; and
-//   - the size was counted from the written bytes, which a whole-object checksum
-//     or a frame index proves. Without either, the writer fell back to the
-//     uncompressed estimate.
+// when the size was counted from the written bytes, which a whole-object
+// checksum or a frame index proves. Without either, the writer fell back to the
+// uncompressed estimate.
 //
 // Direct-upload objects are not covered here; writeDirectFiles checks their size
 // against FileEntry.Size, under verification so --no-verify keeps its meaning.
-//
-// #971: the version is the one that wrote the chunk, not the manifest's. A
-// merged chain carries the newest manifest's Version, and judging an old root's
-// chunk by it trusted that chunk's 12 MiB estimate and failed the restore.
 func (se *SelectiveExtractor) trustedChunkSize(s3Key string) int64 {
 	for i := range se.manifest.Chunks {
 		if c := &se.manifest.Chunks[i]; c.S3Key == s3Key {
-			return recordedChunkSize(c, se.manifest.Version)
+			return recordedChunkSize(c)
 		}
 	}
 	return 0
-}
-
-// manifestAtLeast reports whether a "major.minor" manifest version is at least
-// major.minor. An unparseable version is treated as older (no new guarantees).
-func manifestAtLeast(version string, major, minor int) bool {
-	var gotMajor, gotMinor int
-	if _, err := fmt.Sscanf(version, "%d.%d", &gotMajor, &gotMinor); err != nil {
-		return false
-	}
-	return gotMajor > major || (gotMajor == major && gotMinor >= minor)
 }
 
 // ChunkCompression is the exported entry point to chunkCompression, for callers

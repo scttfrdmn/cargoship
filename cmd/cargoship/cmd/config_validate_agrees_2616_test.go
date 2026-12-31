@@ -181,7 +181,7 @@ func TestConfigEdit_OpensABrokenFile(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
 			path := filepath.Join(t.TempDir(), "cargoship.yaml")
-			require.NoError(t, os.WriteFile(path, []byte(broken), 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(floored(broken)), 0o600))
 			t.Setenv("EDITOR", writeEditor(t, "aws:\n  region: eu-west-1\n"))
 			t.Setenv("VISUAL", "")
 
@@ -189,7 +189,7 @@ func TestConfigEdit_OpensABrokenFile(t *testing.T) {
 			require.NoError(t, err, "the editor opens on the file, and its fix is taken:\n%s", out)
 			got, err := os.ReadFile(path)
 			require.NoError(t, err)
-			assert.Equal(t, "aws:\n  region: eu-west-1\n", string(got), "the editor ran")
+			assert.Equal(t, floored("aws:\n  region: eu-west-1\n"), string(got), "the editor ran")
 		})
 	}
 }

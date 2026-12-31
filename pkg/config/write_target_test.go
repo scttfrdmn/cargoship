@@ -76,7 +76,7 @@ func TestWriteConfigSections_ThroughSymlinks(t *testing.T) {
 	t.Run("chain of links", func(t *testing.T) {
 		dir := t.TempDir()
 		real := filepath.Join(dir, "real.yaml")
-		if err := os.WriteFile(real, []byte("# keep me\naws:\n  region: us-west-2\n"), 0o600); err != nil {
+		if err := os.WriteFile(real, []byte(floored("# keep me\naws:\n  region: us-west-2\n")), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		link(t, real, filepath.Join(dir, "mid.yaml"))

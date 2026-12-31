@@ -54,9 +54,6 @@ type resumeIndex struct {
 	// what the budget counts of one a resume couldn't delete (#1959).
 	perChunkBytes map[string]int64
 	chunks        map[string]manifest.ChunkEntry // uploaded chunks by S3Key
-	// version is the format of the manifest the chunks are read from, which
-	// says whether a chunk's CompressedSize is its object's (#1702).
-	version string
 	// nextChunkID is above every chunk ID the stored state uses, so a new chunk's
 	// key (derived from its ID) can never overwrite a stored chunk object.
 	nextChunkID int
@@ -108,7 +105,6 @@ func newResumeIndex(m *manifest.Manifest) *resumeIndex {
 
 		perChunkBytes: make(map[string]int64),
 		chunks:        make(map[string]manifest.ChunkEntry, len(m.Chunks)),
-		version:       m.Version,
 		prefix:        m.Prefix,
 	}
 	maxID := -1
@@ -221,7 +217,7 @@ func (p *Pipeline) alreadyStored(ctx context.Context, job *Job, client storedObj
 	if !stored {
 		return false, nil // recorded but gone: upload it again
 	}
-	if n := manifest.StoredChunkSize(&chunk, p.resumeIdx.version); n > 0 && size != n {
+	if n := manifest.StoredChunkSize(&chunk); n > 0 && size != n {
 		return false, nil
 	}
 	// #2369 review: last, each checksummed file is still the one the

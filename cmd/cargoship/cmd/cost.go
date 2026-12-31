@@ -1109,12 +1109,7 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 	if uncompressedSizeGB > 0 {
 		effectiveCostPerGB = monthlyCost / uncompressedSizeGB
 	}
-	// #1447: the ratio the upload achieved, not a pre-v0.51.0 placeholder.
-	// Without chunk sizes to work it out from, the files are stored as they are.
-	ratio, ok := m.AchievedCompressionRatio()
-	if !ok {
-		ratio = 1.0
-	}
+	ratio := m.CompressionRatio // #1447: the ratio the upload achieved
 
 	if jsonOutput {
 		output := map[string]interface{}{

@@ -8,9 +8,10 @@ import (
 
 // uncheckedReadKeys are the read keys a skipped config file's warning
 // doesn't name: they choose how Magika runs, not which program, account,
-// region, encryption, storage class or budget the commands use.
+// region, encryption, storage class or budget the commands use; and the
+// format floor (#3166), which only says the file is for this release.
 var uncheckedReadKeys = []string{"magika.enabled", "magika.batch_size", "magika.timeout", "magika.enable_cache",
-	"magika.use_mime_type", "magika.include_scores"}
+	"magika.use_mime_type", "magika.include_scores", "format_floor"}
 
 // TestCheckedSettings_NameTheReadKeys_3020 pins #3020: the skip warning of
 // a ./.cargoship.yaml that isn't the user's alone listed the settings to

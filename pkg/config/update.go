@@ -22,6 +22,9 @@ func ReadConfigFile(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
+	if err := checkFloorData(path, data); err != nil { // #3166
+		return nil, err
+	}
 	cfg := DefaultConfig()
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
@@ -185,11 +188,8 @@ func writeMerged(path string, full *yaml.Node, want map[string]bool, header stri
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return "", fmt.Errorf("%s is not a YAML mapping (left unchanged)", path)
 	}
-	top := doc.Content[0]
-	for i := 0; i+1 < len(full.Content); i += 2 {
-		if want[full.Content[i].Value] {
-			mergeKey(top, full.Content[i], full.Content[i+1])
-		}
+	if err := mergeInto(path, doc.Content[0], full, want); err != nil {
+		return "", err
 	}
 
 	var buf bytes.Buffer
@@ -225,6 +225,23 @@ func writeMerged(path string, full *yaml.Node, want map[string]bool, header stri
 	}
 	UnpinConfigFile() // a reader after this reads what was written (#2709 review round 4)
 	return backup, nil
+}
+
+// mergeInto merges the keys of full that want names into top, the
+// top-level mapping of the config file at path, with the format floor
+// (#3166): a file a release before v0.58.0 read isn't written into, and
+// every file written meets the floor.
+func mergeInto(path string, top, full *yaml.Node, want map[string]bool) error {
+	if err := checkFloor(path, top); err != nil {
+		return fmt.Errorf("%w (left unchanged)", err)
+	}
+	withFloor(top)
+	for i := 0; i+1 < len(full.Content); i += 2 {
+		if want[full.Content[i].Value] {
+			mergeKey(top, full.Content[i], full.Content[i+1])
+		}
+	}
+	return nil
 }
 
 // mergeKey sets key to val in the mapping node m. A mapping merges into an

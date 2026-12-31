@@ -188,36 +188,28 @@ func TestDelete_AbortsAMultipartUploadOpenUnderTheRootedRoot(t *testing.T) {
 // other side of TestDelete_AbortsAMultipartUploadOpenUnderTheRootedRoot (#2484):
 // when S3 refuses the listing of the multipart uploads under
 // /x/uploads/<id>/, delete says so, as it says of a refused listing of the
-// objects there, and goes on, for a dataset every version of which this
-// build wrote. Under one with an older version it refuses, naming the root
-// and the permission. A refused listing of the objects there still has the
-// multipart uploads listed, and aborted.
+// objects there, and goes on. A refused listing of the objects there still
+// has the multipart uploads listed, and aborted.
 //
 // #2988 review, round 4: what it says is a note, not a warning, as no
 // release that made an ID like this one (16 hex digits) stores or opens
 // anything of an upload there; the one this test opens there is one opened
-// by hand, which the note names, and which stays open. An upload whose ID a
-// release before v0.51.0 may have made is refused, as such a release may
-// have left one open there.
+// by hand, which the note names, and which stays open. (The refusal of one
+// a version before format 2.3, or an ID a release before v0.51.0 made, said
+// a release may have opened there is gone: neither is read below the format
+// floor, #3166.)
 func TestDelete_AnUploadWithNoManifestWhoseRootedMultipartListingFails(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
-		old          bool // a version of the dataset is format 2.2
-		legacy       bool // the upload's ID is one a release before v0.51.0 made
 		denyObjects  bool
 		denyUploads  bool
 		nothingElse  bool // nothing is stored under x/uploads/<id>/
-		wantRefused  bool
 		wantNote     string
 		wantNotFound bool
 	}{
 		{name: "the objects' listing refused", denyObjects: true, wantNote: "   Rooted roots:     s3://"},
 		{name: "the multipart uploads' listing refused", denyUploads: true,
 			wantNote: "   Rooted roots:     the multipart uploads open under s3://"},
-		{name: "the multipart uploads' listing refused, a version before format 2.3", old: true, denyUploads: true,
-			wantRefused: true},
-		{name: "the multipart uploads' listing refused, an ID a release before v0.51.0 made", legacy: true,
-			denyUploads: true, wantRefused: true},
 		{name: "the multipart uploads' listing refused, nothing else stored", denyUploads: true, nothingElse: true,
 			wantNotFound: true},
 	} {
@@ -227,41 +219,21 @@ func TestDelete_AnUploadWithNoManifestWhoseRootedMultipartListingFails(t *testin
 			_, err := e.upload(t, src, "x", "--direct-upload=false")
 			require.NoError(t, err)
 			v1 := e.newUploadID(t, "x")
-			if tc.old {
-				e.formatBefore2141(t, "x", v1)
-			}
 			touchFile(t, src, "b.txt", "cargoship-test 2484 b\n", time.Now().Add(-time.Hour))
 			_, err = e.upload(t, src, "x", "--direct-upload=false")
 			require.NoError(t, err)
 			id := e.newUploadID(t, "x", v1)
 			e.orphanUpload(t, "x", id)
-			if tc.legacy {
-				e.copyUploadAs(t, "x", id, legacyUploadID2988)
-				e.deleteKeys(t, e.keysUnder(t, "x", id)...)
-				id = legacyUploadID2988
-			}
 			if tc.nothingElse {
 				e.deleteKeys(t, e.keys(t, "x/uploads/"+id)...)
 			}
 			e.openRootedMPU2484(t, id)
 			rootedMPUEndpoint2484(t, tc.denyObjects, tc.denyUploads)
-			before := e.bucketState(t, "x")
 			root := "s3://" + e.bucket + "//x/uploads/" + id + "/"
 
 			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/x/uploads/"+id, "--region", testRegion, "--yes")
 			t.Log(out)
 			switch {
-			case tc.wantRefused:
-				require.Error(t, err, "it went on without looking for multipart uploads under %s:\n%s", root, out)
-				t.Log(err)
-				assert.Contains(t, err.Error(), "multipart uploads of it are open under "+root)
-				assert.Contains(t, err.Error(), "s3:ListBucketMultipartUploads")
-				assert.Contains(t, err.Error(), "Nothing was deleted")
-				if tc.legacy {
-					assert.Contains(t, err.Error(), "as its ID, "+id+", may be one a release before v0.51.0 made")
-				}
-				assert.Equal(t, before, e.bucketState(t, "x"))
-				assert.Len(t, e.openMultipartKeys(t, "/x/uploads/"+id), 1)
 			case tc.wantNotFound:
 				require.Error(t, err, out)
 				t.Log(err)

@@ -212,7 +212,9 @@ Full documentation lives at **[cargoship.app](https://cargoship.app)**.
 ## Project status and license
 
 CargoShip is at **v0.57.0**. It is pre-1.0 and hasn't yet been declared beta. The
-archive format is stable, and archives stay readable when you upgrade, but CLI
+archive format is stable, but v0.58.0, the alpha reset, reads only what v0.58.0 or a
+later release wrote: restore older archives with the release that wrote them (the
+[format floor](https://cargoship.app/reference/format/#format-floor-since-v0-58-0)). CLI
 behaviour can still change between minor releases (see
 [Upgrading](https://cargoship.app/start/upgrading)). The
 [maturity page](https://cargoship.app/project/maturity) says what is stable and

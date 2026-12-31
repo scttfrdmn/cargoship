@@ -57,7 +57,7 @@ func TestGhostshipValidateConfigCmd(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte(floored(body)), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return p

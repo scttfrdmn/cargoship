@@ -1,4 +1,7 @@
 # CargoShip Ghost Ship Configuration for Astrapi QNAP Production
+# Every config for v0.58.0 and later carries this line (#3166).
+format_floor: v0.58
+
 id: "astrapi-ghost-ship"
 name: "Astrapi QNAP Ghost Ship"
 description: "Production autonomous archival for astrapi.local QNAP system"

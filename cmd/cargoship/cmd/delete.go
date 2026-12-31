@@ -3123,8 +3123,7 @@ type guardOverrides struct {
 //
 // #2141: and every manifest under /p/uploads/, where a release before v0.44.0
 // stored an upload to s3://b//p, when target, the upload's final manifest,
-// or a version the listing under p found records "/p", or when target, or a
-// version under p that depends on it, may have been written by such a release
+// or a version the listing under p found records "/p"
 // (rootedListingTrigger). Such a release built a
 // version there on one under it or under p/uploads/, so a guard that listed
 // only p/uploads/ didn't see it, and the delete stranded it (the #2139
@@ -3141,7 +3140,7 @@ func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.C
 	// names its objects as a final one does, and resume finishes the upload
 	// on them, so it is a dependent too.
 	partials, unreadablePartials := readPartialManifests(ctx, s3Client, kmsClient, bucket, prefix, interruptedIDs)
-	if why := rootedListingTrigger(prefix, uploadID, target, keys, append(slices.Clip(all), partials...)); why != "" {
+	if why := rootedListingTrigger(prefix, uploadID, target, append(slices.Clip(all), partials...)); why != "" {
 		rootedAll, rootedPartials, rootedUnreadable, err := readRootedManifests(ctx, s3Client, kmsClient, bucket, prefix,
 			uploadID, why, slices.Concat(ids, interruptedIDs))
 		if err != nil {

@@ -31,7 +31,7 @@ func budgetStoreHome(t *testing.T, store string) string {
 	t.Chdir(t.TempDir())
 	if store != "" {
 		yaml := fmt.Sprintf("cost_control:\n  budget_store_location: '%s'\n", store)
-		require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"), []byte(yaml), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"), []byte(floored(yaml)), 0o600))
 	}
 	return filepath.Join(home, "data", "cargoship", "budgets.json")
 }

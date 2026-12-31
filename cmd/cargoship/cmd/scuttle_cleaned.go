@@ -1148,7 +1148,7 @@ func rootedNamedBy(m *manifest.Manifest, root string, listed map[string]rootedLi
 			// it records, as a copy of an upload before format 2.1 records it,
 			// is judged by that size, which shows no less than the residual
 			// one who knows the sizes can give; held only when it records none.
-			n := manifest.StoredChunkSize(c, m.Version)
+			n := manifest.StoredChunkSize(c)
 			if n == 0 {
 				n = c.CompressedSize
 			}

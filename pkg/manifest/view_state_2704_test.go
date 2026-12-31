@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 
@@ -12,10 +11,11 @@ import (
 )
 
 // readBackView is view as a reader of its JSON gets it back, with what
-// MarshalViewState encoded of it set on it.
+// MarshalViewState encoded of it set on it. The JSON is the manifest
+// cache's, ToCompactJSON, which records the format floor (#3166).
 func readBackView(t *testing.T, view *Manifest) *Manifest {
 	t.Helper()
-	raw, err := json.Marshal(view)
+	raw, err := view.ToCompactJSON()
 	require.NoError(t, err)
 	state, err := MarshalViewState(view)
 	require.NoError(t, err)
@@ -73,8 +73,7 @@ func TestViewState_AViewReadBackReadsItsKeysAsItDid(t *testing.T) {
 }
 
 // TestViewState_KeepsWhatTheViewKnows pins that every field of the view
-// that its JSON doesn't keep is set again on the manifest read back, and a
-// chunk's writer's format with them (#2704).
+// that its JSON doesn't keep is set again on the manifest read back (#2704).
 func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 	view := &Manifest{Version: ManifestVersion, UploadID: "v3", Bucket: "b", Prefix: "/p", SourcePath: "/src",
 		Files:  []FileEntry{{Path: "/src/a", S3Key: "k/a"}, {Path: "/src/b", S3Key: "k/b"}, {Path: "/src/c", S3Key: "k/c"}},
@@ -84,7 +83,7 @@ func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 	a.chainDepth, a.fullKey, a.cleanedKey, a.recordedIn = 2, true, true, entryPrefix{prefix: "q", bucket: "o", set: true}
 	c.chainDepth, c.ancestorKey, c.ancestorOf = 1, true, ancestorRoot{version: "v2", root: "v1"}
 	view.Files[1].ancestorErr, view.Files[1].ancestorOf = errors.New("S3 denied the listing"), ancestorRoot{version: "v2", root: "v1"}
-	view.Chunks[1].writerVersion, view.Chunks[1].recordedIn = "2.0", entryPrefix{prefix: "q", set: true}
+	view.Chunks[1].recordedIn = entryPrefix{prefix: "q", set: true}
 
 	back := readBackView(t, view)
 	assert.False(t, back.readUnrooted, "the #2704 review, round 2, 3: a listing's verdict, never kept")
@@ -103,10 +102,8 @@ func TestViewState_KeepsWhatTheViewKnows(t *testing.T) {
 		assert.NoError(t, g.ancestorErr, "file %d", i)
 	}
 	for i := range view.Chunks {
-		assert.Equal(t, view.Chunks[i].writerVersion, back.Chunks[i].writerVersion, "chunk %d", i)
 		assert.Equal(t, view.Chunks[i].recordedIn, back.Chunks[i].recordedIn, "chunk %d", i)
 	}
-	assert.Equal(t, "2.0", back.Chunks[1].WriterVersion(back.Version))
 
 	own := &Manifest{Version: ManifestVersion, UploadID: "v1", Files: []FileEntry{{Path: "/src/a", S3Key: "k/a"}}}
 	state, err := MarshalViewState(own)
@@ -137,8 +134,8 @@ func TestViewState_RefusesAStateOfAnotherManifest(t *testing.T) {
 		{"a merged file of no version", `{"version":2,"files":[{"index":0,"path":"/src/a","s3_key":"k/a","ancestor_of":{"version":"","root":"v1"}}]}`},
 		{"a merged file of a root that isn't an upload ID", `{"version":2,"files":[{"index":0,"path":"/src/a","s3_key":"k/a",` +
 			`"ancestor_of":{"version":"v2","root":"v/1"}}]}`},
-		{"a chunk it doesn't hold", `{"version":2,"chunks":[{"index":1,"s3_key":"c/1","writer_version":"2.0"}]}`},
-		{"another chunk key", `{"version":2,"chunks":[{"index":0,"s3_key":"c/1","writer_version":"2.0"}]}`},
+		{"a chunk it doesn't hold", `{"version":2,"chunks":[{"index":1,"s3_key":"c/1"}]}`},
+		{"another chunk key", `{"version":2,"chunks":[{"index":0,"s3_key":"c/1"}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := m()

@@ -45,18 +45,14 @@ func TestCrossVersionRootedSlashSync_IsWhatV0431Stored(t *testing.T) {
 	}
 }
 
-// TestCrossVersionRootedSlashSync_Delete pins #2545's delete on what v0.43.1's
-// sync stored for s3://b//archives/: three uploads, every object of each under
-// /archives//uploads/<id>/. The bucket is versioned, which the emulator needed
-// before v0.136.0 to keep "/k" and "k" apart (#2142); it keeps them apart in
-// any bucket now, as S3 does. delete read the manifest only under
-// archives/uploads/<id>/ and /archives/uploads/<id>/, so it said none was
-// stored, and deleted nothing.
-//
-// The delete of one, by the URL every release since v0.44.0 prints and by
-// the one typed for the sync, deletes every object under its root and none
-// of the others', which still verify.
-func TestCrossVersionRootedSlashSync_Delete(t *testing.T) {
+// TestCrossVersionRootedSlashSync_DeleteIsRefused pins the format floor
+// (#3166) on delete, over what v0.43.1's sync stored for s3://b//archives/:
+// three uploads, every object of each under /archives//uploads/<id>/. #2545's
+// delete read such an upload by the URL every release since v0.44.0 prints
+// and by the one typed for the sync. Both are refused now with the one
+// message, and the bucket is left as it was. The bucket is versioned, which
+// the emulator needed before v0.136.0 to keep "/k" and "k" apart (#2142).
+func TestCrossVersionRootedSlashSync_DeleteIsRefused(t *testing.T) {
 	dir := filepath.Join(archivesDir, "v0.43.1", "rooted-slash-sync")
 	fm := loadFixtureManifest(t, dir)
 	for i, url := range []func(bucket, id string) string{
@@ -75,26 +71,10 @@ func TestCrossVersionRootedSlashSync_Delete(t *testing.T) {
 				t.Fatalf("enable versioning: %v", err)
 			}
 			restoreObjectTree(t, bucket, dir)
-			gone := fm.UploadIDs[i]
-			root := fm.Prefix + "/uploads/" + gone + "/"
-			var kept []string
-			for _, k := range listKeys(t, bucket, "") {
-				if !strings.HasPrefix(k, root) {
-					kept = append(kept, k)
-				}
-			}
-
-			out := runCargoship(t, "delete", url(bucket, gone), "--region", "us-east-1", "--yes")
-			if left := listKeys(t, bucket, root); len(left) > 0 {
-				t.Errorf("the delete of %s left %q:\n%s", gone, left, out)
-			}
-			if after := listKeys(t, bucket, ""); !slices.Equal(after, kept) {
-				t.Errorf("the delete of %s changed the other uploads' keys:\nwant %q\ngot  %q", gone, kept, after)
-			}
-			for _, id := range fm.UploadIDs {
-				if id != gone {
-					runCargoship(t, "verify", url(bucket, id), "--deep", "--region", "us-east-1")
-				}
+			before := listKeys(t, bucket, "")
+			runRefused(t, "delete", url(bucket, fm.UploadIDs[i]), "--region", "us-east-1", "--yes")
+			if after := listKeys(t, bucket, ""); !slices.Equal(after, before) {
+				t.Errorf("the refused delete changed the bucket:\nbefore %q\nafter  %q", before, after)
 			}
 		})
 	}

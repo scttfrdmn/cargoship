@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -46,8 +47,22 @@ func (e *UnreadableHeartbeatsError) Error() string {
 	for _, id := range ids {
 		parts = append(parts, fmt.Sprintf("%s: %v", id, e.Writers[id]))
 	}
-	return fmt.Sprintf("could not read the heartbeat of %d writer(s) (a fleet with a KMS key needs kms:Decrypt on it to read them): %s",
-		len(ids), strings.Join(parts, "; "))
+	hint := " (a fleet with a KMS key needs kms:Decrypt on it to read them)"
+	if e.floorOnly() {
+		hint = "" // #3166: each was read, and is refused for what wrote it
+	}
+	return fmt.Sprintf("could not read the heartbeat of %d writer(s)%s: %s", len(ids), hint, strings.Join(parts, "; "))
+}
+
+// floorOnly reports whether every heartbeat e names was refused by the
+// format floor (#3166): floor.ErrBelow or floor.ErrNewer.
+func (e *UnreadableHeartbeatsError) floorOnly() bool {
+	for _, err := range e.Writers {
+		if !errors.Is(err, floor.ErrBelow) && !errors.Is(err, floor.ErrNewer) {
+			return false
+		}
+	}
+	return len(e.Writers) > 0
 }
 
 // SilentWriter is a writer with objects under writers/<id>/ but no usable
@@ -185,6 +200,10 @@ type SourceStatus struct {
 // (`cargoship fleet status`, and the stale-writer monitor). InstanceID is per-boot: two
 // distinct instance ids observed under one writer id indicate a cloned-VM collision.
 type WriterStatus struct {
+	// Floor is the format floor the heartbeat meets (#3166): floor.Mark,
+	// which WriteStatus writes. A heartbeat without it, as an agent before
+	// v0.58.0 wrote one, is refused with floor.Message.
+	Floor            string `json:"format_floor,omitempty"`
 	WriterID         string `json:"writer_id"`
 	Hostname         string `json:"hostname"`
 	InstanceID       string `json:"instance_id"`
@@ -402,6 +421,7 @@ func StatusKey(writerPrefix string) string {
 // is stored SSE-KMS under it too, not under the bucket default (#1212). The writer
 // policy's kms:GenerateDataKey on that key already covers this PUT.
 func WriteStatus(ctx context.Context, api s3PutAPI, bucket, writerPrefix string, st WriterStatus, kmsKeyID string) error {
+	st.Floor = floor.Mark // #3166
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal writer status: %w", err)
@@ -590,6 +610,12 @@ func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix st
 	defer func() { _ = obj.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(obj.Body, maxStatusBytes))
 	if err != nil {
+		return WriterStatus{}, err
+	}
+	// #3166: an agent before v0.58.0 wrote one without the format floor. It
+	// is refused, so ListWriterStatuses reports it as a heartbeat that can't
+	// be read (UnreadableHeartbeatsError), and fleet monitor alerts on it.
+	if err := floor.CheckJSON("heartbeat s3://"+bucket+"/"+StatusKey(writerPrefix), data); err != nil {
 		return WriterStatus{}, err
 	}
 	var st WriterStatus

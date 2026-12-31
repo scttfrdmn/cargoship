@@ -20,7 +20,8 @@ import (
 // version that names none of its dataset's older versions' objects (#2141,
 // option (c)): it builds on nothing, every key it names is under its own
 // x/uploads/<id>/, it records the prefix as this build does, and it needs no
-// feature a v0.53.0 reader lacks. It returns its manifest.
+// feature a v0.53.0 reader lacks but the format floor (#3166). It returns its
+// manifest.
 func (e *uploadEmulator) requireStandalone2141(t *testing.T, prefix, id string, older ...string) *manifest.Manifest {
 	t.Helper()
 	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
@@ -28,13 +29,16 @@ func (e *uploadEmulator) requireStandalone2141(t *testing.T, prefix, id string, 
 	assert.Empty(t, m.PreviousManifestID, "a full version builds on nothing")
 	assert.Equal(t, manifest.SyncTypeFull, m.SyncType)
 	assert.Equal(t, prefix, m.Prefix, "it records the prefix as this build does")
-	// No format marker (option (c)): a v0.53.0 reader reads it. These are
-	// the features v0.53.0 knows (git show v0.53.0:pkg/manifest/manifest.go).
-	v053 := []string{manifest.FormatFeatureFrames, manifest.FormatFeatureDirect, manifest.FormatFeatureEncryptedManifest,
-		manifest.FormatFeatureVersioning, manifest.FormatFeatureWriters}
+	// No format marker for the layout (option (c)). These are the features
+	// v0.53.0 knows (git show v0.53.0:pkg/manifest/manifest.go), and the
+	// format floor, which every manifest since v0.58.0 requires so that
+	// such a reader refuses it (#3166).
+	known := []string{manifest.FormatFeatureFrames, manifest.FormatFeatureDirect, manifest.FormatFeatureEncryptedManifest,
+		manifest.FormatFeatureVersioning, manifest.FormatFeatureWriters, manifest.FormatFeatureFloor}
 	for _, f := range m.RequiredFeatures {
-		assert.Contains(t, v053, f, "a v0.53.0 reader knows feature %q", f)
+		assert.Contains(t, known, f, "feature %q is a v0.53.0 reader's or the floor's", f)
 	}
+	assert.Contains(t, m.RequiredFeatures, manifest.FormatFeatureFloor)
 	assert.Equal(t, manifest.ManifestVersion, m.Version)
 	own := manifest.UploadsPrefix(prefix) + id + "/"
 	at := manifest.NewObjectKeys(m, prefix) // a chunked version's keys are relative to its prefix

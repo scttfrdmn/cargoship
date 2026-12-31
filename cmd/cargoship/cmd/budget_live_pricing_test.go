@@ -66,7 +66,7 @@ func TestRequireLivePricing_ReadFromTheConfigFile(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("CARGOSHIP_BUDGET_STORE", filepath.Join(t.TempDir(), "budgets.json"))
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"),
-		[]byte("cost_control:\n  require_live_pricing: true\n  max_monthly_budget: 5\n"), 0o600))
+		[]byte(floored("cost_control:\n  require_live_pricing: true\n  max_monthly_budget: 5\n")), 0o600))
 
 	s := userSettings()
 	assert.True(t, s.RequireLivePricing)
@@ -84,7 +84,7 @@ func TestRequireLivePricing_ReadFromTheConfigFile(t *testing.T) {
 // ignoring it would enforce budgets on the prices the user said not to trust.
 func TestRequireLivePricing_NotABoolIsRefused(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("cost_control:\n  require_live_pricing: sometimes\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored("cost_control:\n  require_live_pricing: sometimes\n")), 0o600))
 	err := config.CheckConfigFile(path)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, config.ErrUnreadableConfig)

@@ -117,5 +117,7 @@ not as a public issue.
 
 There is no support SLA, no recovery-time objective, and this is pre-1.0 software whose
 components marked Beta or Experimental may change shape between minor releases. The thing we hold most firmly is
-the [archive-compatibility guarantee](/project/maturity#guarantees): archives written by one
-release stay readable by later ones within the documented format versions.
+the [archive-compatibility guarantee](/project/maturity#guarantees): archives written by
+v0.58.0 or a later release stay readable by later ones within the documented format
+versions. v0.58.0, the alpha reset, set a [format floor](/reference/format/#format-floor-since-v0-58-0): it refuses what earlier
+releases wrote.

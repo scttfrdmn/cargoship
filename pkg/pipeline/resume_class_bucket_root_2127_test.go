@@ -58,7 +58,6 @@ func TestDeleteReplaced_BooksABucketRootFileAtTheClassItsHeadReturns(t *testing.
 				sizes: map[string]int64{file: 25}}
 			p := replacedPipeline(t, store, prefix, "GLACIER_IR", nil)
 			p.config.TierSelector = &StorageTierSelector{Enabled: true}
-			p.resumeIdx.version = manifest.ManifestVersion
 			p.replacedFiles = []manifest.FileEntry{{Path: "gone.txt", S3Key: file, Size: 30}}
 			_ = captureStderr(t, func() { _ = captureStdout2004(t, func() { p.deleteReplaced(context.Background()) }) })
 			_, stays := store.class(file)

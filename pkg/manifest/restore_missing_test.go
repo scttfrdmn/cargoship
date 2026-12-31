@@ -122,34 +122,32 @@ func TestNoteFailure_CapsRecordedErrors(t *testing.T) {
 }
 
 // TestTrustedChunkSize pins when a recorded CompressedSize may be used as a lower
-// bound: v0.16-v0.18 manifests (format 2.0) stored the uncompressed estimate, and
-// an unhashed chunk may still carry it, so neither is trusted.
+// bound: only when a whole-object checksum or a frame index proves it was counted
+// from the written bytes; an unhashed, unframed chunk may carry the estimate.
+// (Format 2.0's uncompressed estimates are below the format floor, #3166.)
 func TestTrustedChunkSize(t *testing.T) {
-	mk := func(version, checksum string, frames int) *SelectiveExtractor {
+	mk := func(checksum string, frames int) *SelectiveExtractor {
 		c := ChunkEntry{S3Key: "k", CompressedSize: 100, Checksum: checksum}
 		for i := 0; i < frames; i++ {
 			c.Frames = append(c.Frames, FrameEntry{})
 		}
-		return &SelectiveExtractor{manifest: &Manifest{Version: version, Chunks: []ChunkEntry{c}}}
+		return &SelectiveExtractor{manifest: &Manifest{Version: ManifestVersion, Chunks: []ChunkEntry{c}}}
 	}
 	tests := []struct {
 		name string
 		se   *SelectiveExtractor
 		want int64
 	}{
-		{"2.0 with checksum (pre-#445)", mk("2.0", "abc", 0), 0},
-		{"2.1 with checksum", mk("2.1", "abc", 0), 100},
-		{"2.2 framed", mk("2.2", "", 2), 100},
-		{"2.2 neither (estimate fallback)", mk("2.2", "", 0), 0},
-		{"3.0 with checksum", mk("3.0", "abc", 0), 100},
-		{"garbage version", mk("x", "abc", 0), 0},
+		{"with checksum", mk("abc", 0), 100},
+		{"framed", mk("", 2), 100},
+		{"neither (estimate fallback)", mk("", 0), 0},
 	}
 	for _, tt := range tests {
 		if got := tt.se.trustedChunkSize("k"); got != tt.want {
 			t.Errorf("%s: got %d, want %d", tt.name, got, tt.want)
 		}
 	}
-	if got := mk("2.2", "abc", 0).trustedChunkSize("other"); got != 0 {
+	if got := mk("abc", 0).trustedChunkSize("other"); got != 0 {
 		t.Errorf("unknown key: got %d", got)
 	}
 }

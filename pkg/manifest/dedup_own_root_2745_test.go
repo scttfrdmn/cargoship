@@ -89,14 +89,6 @@ func TestObjectKeys_ADedupDuplicateInItsOwnRoot_2745(t *testing.T) {
 		dup := entry2745(t, view, "/src/b.txt")
 		assert.Equal(t, "x//y/"+stored, NewObjectKeys(view, "x//y").Key(dup.S3Key), "it is read as typed, as before")
 	})
-	t.Run("the v0.31.0 to v0.43.x root", func(t *testing.T) {
-		const rootKey = "x/y/uploads/u/a.txt"
-		m := dedupDirect2745(sum2745)
-		m.Version = "2.2"
-		m.Files = m.Files[1:]
-		m.Files[0].S3Key = rootKey
-		assert.Equal(t, rootKey, NewObjectKeys(m, "x//y").Key(rootKey))
-	})
 	t.Run("another upload's root", func(t *testing.T) {
 		const other = "x/y/uploads/w/files/a.txt"
 		m := dedupDirect2745(sum2745)
@@ -161,8 +153,7 @@ func TestUnrecordableCleanedKeys_ADuplicateByItsUploadsKey_2745(t *testing.T) {
 // --no-verify. A duplicate with no SHA-256 beside one with it read the
 // original's object unchecked, and a manifest planted under x//y with a
 // duplicate given any 64 hex digits beside one with none read any plain key
-// in the upload's root unchecked, a chunk's or a manifest's of a root of
-// the v0.31.0 to v0.43.x layout too. A key an entry with no binding of its
+// in the upload's root unchecked. A key an entry with no binding of its
 // own also records is read as typed for each of them, where nothing was
 // stored, as a merged file's is (sharedAncestorKeys).
 func TestObjectKeys_ADuplicatesKeyAnUnboundEntrySharesIsReadAsTyped(t *testing.T) {
@@ -186,21 +177,13 @@ func TestObjectKeys_ADuplicatesKeyAnUnboundEntrySharesIsReadAsTyped(t *testing.T
 				unbound(dedupDirect2745(sum2745), FileEntry{Path: "/src/d.txt", S3Key: stored, Size: 4})}),
 			key: stored,
 		},
-		"a plant naming a manifest in a root of the v0.31.0 to v0.43.x layout": {
-			m: &Manifest{Version: "2.2", UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
+		"a plant giving any 64 hex digits beside a duplicate with none": {
+			m: &Manifest{Version: ManifestVersion, UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
 				ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
-					{Path: "/src/b.txt", S3Key: "x/y/uploads/u/manifest.json.gz", Size: 4, IsDuplicate: true, Checksum: bogus},
-					{Path: "/src/c.txt", S3Key: "x/y/uploads/u/manifest.json.gz", Size: 4, IsDuplicate: true},
+					{Path: "/src/b.txt", S3Key: stored, Size: 4, IsDuplicate: true, Checksum: bogus},
+					{Path: "/src/c.txt", S3Key: stored, Size: 4, IsDuplicate: true},
 				}},
-			key: "x/y/uploads/u/manifest.json.gz",
-		},
-		"a plant naming a chunk in a root of the v0.31.0 to v0.43.x layout": {
-			m: &Manifest{Version: "2.2", UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
-				ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
-					{Path: "/src/b.txt", S3Key: "x/y/uploads/u/shard-0/chunk-0.tar.zst", Size: 4, IsDuplicate: true, Checksum: bogus},
-					{Path: "/src/c.txt", S3Key: "x/y/uploads/u/shard-0/chunk-0.tar.zst", Size: 4, IsDuplicate: true},
-				}},
-			key: "x/y/uploads/u/shard-0/chunk-0.tar.zst",
+			key: stored,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -224,10 +207,10 @@ func TestObjectKeys_ADuplicatesKeyAnUnboundEntrySharesIsReadAsTyped(t *testing.T
 // x/y upload's ID could name x/y/uploads/<id>/manifest.json.gz as a
 // duplicate, which readers GET and plain verify HEADs, whether it holds
 // the planted SHA-256 or not. A duplicate is read there now only by the
-// layout a release that wrote its format stored a file at: the root's own
-// level for format 2.2 (v0.31.0 to v0.43.x), files/ for 2.2 and 2.3
-// (v0.44.0 to v0.51.1), and never at a key shaped like a chunk, a manifest
-// or a control object, in the root or in an upload root below it.
+// layout a release that wrote its format stored a file at: files/ for 2.3,
+// never a later format, and never at a key shaped like a chunk, a manifest
+// or a control object, in the root or in an upload root below it. The
+// formats before 2.3 are below the format floor (#3166).
 func TestObjectKeys_ADuplicateIsReadInItsRootByItsFormatsLayoutAlone(t *testing.T) {
 	dup := func(version, key string) *Manifest {
 		return &Manifest{Version: version, UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
@@ -240,16 +223,11 @@ func TestObjectKeys_ADuplicateIsReadInItsRootByItsFormatsLayoutAlone(t *testing.
 		read         bool
 	}{
 		"format 2.3 naming the manifest at the cleaned prefix":         {version: "2.3", key: "x/y/uploads/u/manifest.json.gz"},
-		"format 2.2 naming the manifest at the cleaned prefix":         {version: "2.2", key: "x/y/uploads/u/manifest.json.gz"},
-		"format 2.2 naming a partial manifest at the cleaned prefix":   {version: "2.2", key: "x/y/uploads/u/manifest.partial.json"},
-		"format 2.2 naming a chunk at the cleaned prefix":              {version: "2.2", key: "x/y/uploads/u/shard-0/chunk-0.tar.zst"},
 		"format 2.3 naming a file in the root, not files/":             {version: "2.3", key: "x/y/uploads/u/a.txt"},
 		"format 2.4 naming a file in files/":                           {version: "2.4", key: "x/y/uploads/u/files/a.txt"},
 		"format 2.3 naming the manifest of an upload nested in files/": {version: "2.3", key: "x/y/uploads/u/files/d/uploads/w/manifest.json.gz"},
-		"format 2.2 naming a chunk of an upload nested in files/":      {version: "2.2", key: "x/y/uploads/u/files/d/uploads/w/shard-1/chunk-3.tar.zst"},
-		"format 2.2, a file in the root (v0.31.0 to v0.43.x)":          {version: "2.2", key: "x/y/uploads/u/a.txt", read: true},
-		"format 2.2, a file in files/ (v0.44.0 to v0.50.x)":            {version: "2.2", key: "x/y/uploads/u/files/a.txt", read: true},
-		"format 2.3, a file in files/ (v0.51.0 and v0.51.1)":           {version: "2.3", key: "x/y/uploads/u/files/a.txt", read: true},
+		"format 2.3 naming a chunk of an upload nested in files/":      {version: "2.3", key: "x/y/uploads/u/files/d/uploads/w/shard-1/chunk-3.tar.zst"},
+		"format 2.3, a file in files/":                                 {version: "2.3", key: "x/y/uploads/u/files/a.txt", read: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := dup(tc.version, tc.key)

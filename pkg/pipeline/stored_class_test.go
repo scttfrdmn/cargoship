@@ -116,7 +116,6 @@ func TestPipeline_ResumedChunkBytes(t *testing.T) {
 		{"2.1, its frames sum to its size", &Pipeline{resumeIdx: newResumeIndex(framed())}, files(a, b), 100, false},
 		{"2.1, its frames don't sum to its size", &Pipeline{resumeIdx: newResumeIndex(forged())}, files(a, b), 3, true},
 		{"2.1, no checksum or frames", &Pipeline{resumeIdx: newResumeIndex(state("2.1"))}, files(c), 3, true},
-		{"before 2.1", &Pipeline{resumeIdx: newResumeIndex(state("2.0"))}, files(a, b), 3, true},
 		{"--auto-tier: the listing's size", listed(forged(), chunk3), files(a, b), 77, false},
 		{"--auto-tier, the listing doesn't show it", listed(state("2.1")), files(a, b), 100, false},
 		{"no stored chunk holds them", &Pipeline{resumeIdx: newResumeIndex(state("2.1"))}, files(a), 1, true},

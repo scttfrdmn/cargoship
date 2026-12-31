@@ -2,18 +2,20 @@ package manifest
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
-// TestManifestVersion verifies the current format version. The reader stays
-// version-tolerant (validateVersion only warns on a mismatch), so older
-// manifests still parse — but new manifests are written at this version.
+// TestManifestVersion verifies the current format version, and its parts.
 func TestManifestVersion(t *testing.T) {
 	assert.Equal(t, "2.3", ManifestVersion)
+	assert.Equal(t, ManifestVersion, fmt.Sprintf("%d.%d", supportedMajorVersion, currentMinorVersion))
 }
 
 // TestManifestV2Fields verifies new v2 fields round-trip through JSON.
@@ -32,12 +34,6 @@ func TestManifestV2Fields(t *testing.T) {
 			Tag:    "v1.0.0",
 			Remote: "https://github.com/org/repo.git",
 			Dirty:  false,
-		},
-		DVCCompatibility: &DVCCompatibility{
-			Enabled:           true,
-			DVCVersion:        "3.51.2",
-			CacheDir:          ".dvc/cache",
-			DVCFilesGenerated: true,
 		},
 	}
 
@@ -58,12 +54,6 @@ func TestManifestV2Fields(t *testing.T) {
 	assert.Equal(t, "v1.0.0", decoded.GitMetadata.Tag)
 	assert.Equal(t, "https://github.com/org/repo.git", decoded.GitMetadata.Remote)
 	assert.False(t, decoded.GitMetadata.Dirty)
-
-	require.NotNil(t, decoded.DVCCompatibility)
-	assert.True(t, decoded.DVCCompatibility.Enabled)
-	assert.Equal(t, "3.51.2", decoded.DVCCompatibility.DVCVersion)
-	assert.Equal(t, ".dvc/cache", decoded.DVCCompatibility.CacheDir)
-	assert.True(t, decoded.DVCCompatibility.DVCFilesGenerated)
 }
 
 // TestFileEntryV2Fields verifies ContentHash and DVCMetadata round-trip through JSON.
@@ -108,8 +98,9 @@ func TestFileEntryV2OmitEmpty(t *testing.T) {
 	assert.NotContains(t, string(data), "dvc_metadata")
 }
 
-// TestManifestV1BackwardCompat verifies a v1.0 manifest (no v2 fields) unmarshals cleanly.
-func TestManifestV1BackwardCompat(t *testing.T) {
+// TestManifestV1IsRefused verifies a v1.0 manifest is refused with the format
+// floor's one message (#3166): a release before v0.58.0 wrote it.
+func TestManifestV1IsRefused(t *testing.T) {
 	v1JSON := `{
 		"version": "1.0",
 		"upload_id": "old-upload-abc",
@@ -137,23 +128,9 @@ func TestManifestV1BackwardCompat(t *testing.T) {
 	}`
 
 	m, err := FromJSON([]byte(v1JSON))
-	require.NoError(t, err, "v1.0 manifest must unmarshal without error")
-
-	assert.Equal(t, "1.0", m.Version)
-	assert.Equal(t, "old-upload-abc", m.UploadID)
-	assert.Equal(t, int64(3), m.TotalFiles)
-	assert.Len(t, m.Files, 3)
-
-	// v2 fields must be nil — not present in v1 JSON
-	assert.Nil(t, m.VersionInfo, "VersionInfo should be nil for v1 manifest")
-	assert.Nil(t, m.GitMetadata, "GitMetadata should be nil for v1 manifest")
-	assert.Nil(t, m.DVCCompatibility, "DVCCompatibility should be nil for v1 manifest")
-
-	// Per-file v2 fields must be zero-valued
-	for _, f := range m.Files {
-		assert.Empty(t, f.ContentHash, "ContentHash should be empty for v1 file entries")
-		assert.Nil(t, f.DVCMetadata, "DVCMetadata should be nil for v1 file entries")
-	}
+	require.ErrorIs(t, err, floor.ErrBelow)
+	assert.Nil(t, m)
+	assert.Equal(t, "manifest: "+floor.Message, err.Error())
 }
 
 // TestManifestV2OmitEmpty verifies new Manifest-level v2 fields are omitted when nil.
@@ -189,10 +166,6 @@ func TestNewBuilderFromExistingCopiesV2Fields(t *testing.T) {
 			Commit: "deadbeef",
 			Branch: "feature/dvc",
 		},
-		DVCCompatibility: &DVCCompatibility{
-			Enabled:    true,
-			DVCVersion: "3.50.0",
-		},
 		Files:  []FileEntry{},
 		Chunks: []ChunkEntry{},
 		Shards: []ShardEntry{},
@@ -210,10 +183,6 @@ func TestNewBuilderFromExistingCopiesV2Fields(t *testing.T) {
 	require.NotNil(t, cloned.GitMetadata)
 	assert.Equal(t, "deadbeef", cloned.GitMetadata.Commit)
 	assert.Equal(t, "feature/dvc", cloned.GitMetadata.Branch)
-
-	require.NotNil(t, cloned.DVCCompatibility)
-	assert.True(t, cloned.DVCCompatibility.Enabled)
-	assert.Equal(t, "3.50.0", cloned.DVCCompatibility.DVCVersion)
 }
 
 // TestDVCMetadataZeroValue verifies DVCMetadata with only zero fields serializes cleanly.

@@ -55,10 +55,10 @@ func TestConfigValidate_CountsAWorkingDirConfigItSkipped(t *testing.T) {
 			isolatedHome(t)
 			p, err := filepath.Abs(".cargoship.yaml")
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(p, []byte("aws:\n  region: us-west-2\n"), 0o600))
+			require.NoError(t, os.WriteFile(p, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 			require.NoError(t, os.Chmod(p, tc.mode))
 			if tc.other != "" {
-				require.NoError(t, os.WriteFile(tc.other, []byte("aws:\n  region: eu-west-2\n"), 0o600))
+				require.NoError(t, os.WriteFile(tc.other, []byte(floored("aws:\n  region: eu-west-2\n")), 0o600))
 			}
 
 			out, stderr, err := runConfigValidate(t, "config", "--validate")

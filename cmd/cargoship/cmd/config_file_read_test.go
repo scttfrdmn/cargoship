@@ -63,7 +63,7 @@ func (f *recordingS3) seen() []recordedReq {
 
 // configHome isolates HOME, the data directory (and so the default budget
 // store) and the working directory, writes ~/.cargoship.yaml with yamlText,
-// and points the SDK at a fresh recordingS3 with every region source cleared.
+// with the format floor's line (floored, #3166), and points the SDK at a fresh recordingS3 with every region source cleared.
 func configHome(t *testing.T, yamlText string) *recordingS3 {
 	t.Helper()
 	home := t.TempDir()
@@ -71,7 +71,7 @@ func configHome(t *testing.T, yamlText string) *recordingS3 {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Chdir(t.TempDir())
-	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"), []byte(yamlText), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"), []byte(floored(yamlText)), 0o600))
 
 	fake := &recordingS3{}
 	srv := httptest.NewServer(fake)

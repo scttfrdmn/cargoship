@@ -17,13 +17,13 @@ import (
 // comments survive, and the original is kept as .bak.
 func TestWriteConfigSections_MergesAndKeeps(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.yaml")
-	orig := `# top comment
+	orig := floored(`# top comment
 aws:
   region: eu-west-1 # keep this note
   custom_endpoint_note: lab   # not a Config field
 cost_control:
   budgets: [genome]
-`
+`)
 	require.NoError(t, os.WriteFile(path, []byte(orig), 0o640))
 
 	cfg := DefaultConfig()
@@ -43,6 +43,7 @@ cost_control:
 	assert.Contains(t, s, "cost_control:")
 	assert.Contains(t, s, "level: debug", "a missing section is added")
 	assert.NotContains(t, s, "storage:", "sections not named are not written")
+	assert.Equal(t, 1, strings.Count(s, FloorLine), "the format floor is kept, once (#3166)")
 
 	bak, err := os.ReadFile(backup)
 	require.NoError(t, err)
@@ -103,7 +104,7 @@ func TestWriteConfigSections_EmptyFileAndNewFile(t *testing.T) {
 
 func TestReadConfigFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: ap-south-1\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: ap-south-1\n")), 0o600))
 	t.Setenv("CARGOSHIP_AWS_REGION", "from-env")
 	cfg, err := ReadConfigFile(path)
 	require.NoError(t, err)
@@ -140,14 +141,15 @@ func TestWriteConfigSections_FilesystemErrors(t *testing.T) {
 	ro := filepath.Join(dir, "ro")
 	require.NoError(t, os.Mkdir(ro, 0o755))
 	existing := filepath.Join(ro, "c.yaml")
-	require.NoError(t, os.WriteFile(existing, []byte("aws:\n  region: x\n"), 0o600))
+	was := floored("aws:\n  region: x\n")
+	require.NoError(t, os.WriteFile(existing, []byte(was), 0o600))
 	require.NoError(t, os.Chmod(ro, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
 	_, err = WriteConfigSections(existing, DefaultConfig(), []string{"aws"})
 	require.Error(t, err)
 	got, rerr := os.ReadFile(existing)
 	require.NoError(t, rerr)
-	assert.Equal(t, "aws:\n  region: x\n", string(got))
+	assert.Equal(t, was, string(got))
 }
 
 func TestWriteFileAtomic_RenameOntoDirectoryFails(t *testing.T) {
@@ -180,7 +182,7 @@ func TestReadConfigFile_InvalidYAML(t *testing.T) {
 // after it returns leaves your save unchecked. A new file is created, from
 // the initial text, before the editor runs.
 func TestConfigEdit_EditsTheFileItself(t *testing.T) {
-	const original, edited = "aws:\n  region: us-west-2\n", "aws:\n  region: ap-south-1\n"
+	const original, edited = "aws:\n  region: us-west-2\n" + FloorLine + "\n", "aws:\n  region: ap-south-1\n" + FloorLine + "\n"
 	start := func(t *testing.T, text string) (*ConfigEdit, string) {
 		t.Helper()
 		home, _ := isolate(t)

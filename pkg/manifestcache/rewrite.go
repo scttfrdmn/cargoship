@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // Rewrite is what a write-only writer's cycle found stored of a version
@@ -75,6 +77,7 @@ type Rewrite struct {
 
 // rewritesFile is a source's Rewrites as stored.
 type rewritesFile struct {
+	Floor    string    `json:"format_floor"` // floor.Mark (#3166)
 	Key      Key       `json:"key"`
 	Rewrites []Rewrite `json:"rewrites"`
 }
@@ -125,6 +128,9 @@ func (s *Store) LoadRewrites(k Key) ([]Rewrite, error) {
 	case len(data) > maxRewritesBytes:
 		return nil, fmt.Errorf("manifestcache: rewrites %s is larger than %d bytes, so it isn't read", path, maxRewritesBytes)
 	}
+	if err := floor.CheckJSON("manifestcache: rewrites "+path, data); err != nil { // #3166
+		return nil, err
+	}
 	var f rewritesFile
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, fmt.Errorf("manifestcache: rewrites %s is corrupt: %w", path, err)
@@ -158,7 +164,7 @@ func (s *Store) SaveRewrites(k Key, rs []Rewrite) error {
 		r.Objects = slices.Sorted(slices.Values(r.Objects))
 		out[i] = r
 	}
-	data, err := json.Marshal(rewritesFile{Key: k, Rewrites: out})
+	data, err := json.Marshal(rewritesFile{Floor: floor.Mark, Key: k, Rewrites: out})
 	if err != nil {
 		return fmt.Errorf("manifestcache: marshal rewrites: %w", err)
 	}

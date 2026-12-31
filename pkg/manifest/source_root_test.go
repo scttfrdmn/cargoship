@@ -1,12 +1,11 @@
 package manifest
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // TestOutsideSourceRoot: the files a restore writes under their whole path
@@ -67,20 +66,15 @@ func TestOutsideSourceRoot(t *testing.T) {
 }
 
 // TestOutsideSourceRoot_ReleasedFixtures: no released manifest the
-// cross-version fixtures hold (v0.14.0 onward, chunked and direct) has a file
-// outside its root, so restore's refusal can't fire on one (#1713 review).
+// cross-version fixtures hold (v0.14.0 onward, chunked and direct) reaches
+// restore's refusal of a file outside its root (#1713 review): each is
+// refused at the format floor first (#3166), with the one message.
 func TestOutsideSourceRoot_ReleasedFixtures(t *testing.T) {
-	paths, err := filepath.Glob(filepath.Join("..", "..", "tests", "e2e", "testdata", "archives", "*", "*", "objects",
-		"archives", "uploads", "*", "manifest.json.gz"))
-	require.NoError(t, err)
-	require.NotEmpty(t, paths, "the fixtures are found")
-	for _, p := range paths {
-		data, err := os.ReadFile(p)
-		require.NoError(t, err)
-		m, err := FromJSONAuto(data)
-		require.NoError(t, err, p)
-		require.NotEmpty(t, m.SourcePath, p)
-		require.NotEmpty(t, m.Files, p)
-		assert.Zero(t, OutsideSourceRoot(m).Files, "%s (%s)", p, m.Version)
+	for path, data := range releasedManifests(t) {
+		t.Run(path, func(t *testing.T) {
+			m, err := FromJSONAuto(data)
+			assert.Nil(t, m)
+			requireFloorRefusal(t, err, "manifest: "+floor.Message)
+		})
 	}
 }

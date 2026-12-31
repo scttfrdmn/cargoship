@@ -44,7 +44,7 @@ func TestConfigEdit_ChecksWhatTheEditorSaved(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := editPinnedRun2709(t)
-			require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: us-west-2\n"), 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 			t.Setenv("EDITOR", writeEditor(t, tc.saved))
 
 			out, err := runRoot(t, "config", "--edit", "--file", path)
@@ -97,9 +97,9 @@ func TestConfigEdit_SaysOfALinkPutThereWhileTheEditorRuns(t *testing.T) {
 			cwd, err := os.Getwd()
 			require.NoError(t, err)
 			path := filepath.Join(cwd, ".cargoship.yaml")
-			require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: us-west-2\n"), 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 			victim := filepath.Join(t.TempDir(), "victim.yaml")
-			require.NoError(t, os.WriteFile(victim, []byte("aws:\n  region: us-west-2\n"), 0o600))
+			require.NoError(t, os.WriteFile(victim, []byte(floored("aws:\n  region: us-west-2\n")), 0o600))
 			editor := filepath.Join(t.TempDir(), "editor.sh")
 			script := "#!/bin/sh\n" + fmt.Sprintf(tc.swap, path, victim) + " && printf 'aws:\\n  region: eu-west-1\\n' > \"$1\"\n"
 			require.NoError(t, os.WriteFile(editor, []byte(script), 0o700))

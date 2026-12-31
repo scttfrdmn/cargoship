@@ -22,6 +22,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/s3list"
 	"github.com/scttfrdmn/cargoship/internal/sourcefs"
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
@@ -4672,16 +4673,30 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 				res.expired, res.expiredChain, res.expiredStamps, res.recorded = m, rec.Chain, rec.Stamps, rec
 			}
 		}
-		// #1582: so does an entry a newer cargoship wrote, but this build can't
-		// read it, nor the dataset in S3, so the full sync would start a new
-		// dataset beside it. LoadIdentity also finds an expired entry too new.
-		for _, e := range []error{err, idErr} {
-			if errors.Is(e, manifestcache.ErrWrittenByNewerCargoship) {
-				return previousManifestResolution{source: deltaSourceNone, err: newerCacheEntryError(p, e)}
-			}
+		if rerr := refusedCacheEntry(p, err, idErr); rerr != nil {
+			return previousManifestResolution{source: deltaSourceNone, err: rerr}
 		}
 		return res
 	}
+}
+
+// refusedCacheEntry is the refusal of p's manifest cache entry that one of
+// errs, the reads of it, says. #1582: an entry a newer cargoship wrote names
+// a dataset, but this build can't read it, nor the dataset in S3, so the
+// full sync would start a new dataset beside it; LoadIdentity also finds an
+// expired entry too new. #3166: one a release before v0.58.0 wrote names a
+// dataset this build reads none of either (the format floor). nil when
+// neither does, and the full sync goes on.
+func refusedCacheEntry(p syncRunParams, errs ...error) error {
+	for _, e := range errs {
+		if errors.Is(e, manifestcache.ErrWrittenByNewerCargoship) {
+			return newerCacheEntryError(p, e)
+		}
+		if errors.Is(e, floor.ErrBelow) {
+			return fmt.Errorf("can't use the manifest cache entry for s3://%s/%s: %w", p.bucket, p.prefix, e)
+		}
+	}
+	return nil
 }
 
 // markCachedViews judges again, in the views of the dataset prev read from

@@ -10,6 +10,10 @@
 #
 # Guide: https://cargoship.app/guides/features/magika
 
+# Every config file for v0.58.0 and later carries this line (#3166); one
+# without it is refused, as a file a release before v0.58.0 read.
+format_floor: v0.58
+
 magika:
   # Master switch (default: false; detection is opt-in).
   enabled: true

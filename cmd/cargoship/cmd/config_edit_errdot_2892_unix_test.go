@@ -30,7 +30,7 @@ import (
 func TestConfigEdit_RunsNoEditorFoundInTheWorkingDirectory(t *testing.T) {
 	isolatedHome(t)
 	path := filepath.Join(t.TempDir(), "cfg.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: eu-west-1\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: eu-west-1\n")), 0o600))
 	marker := filepath.Join(t.TempDir(), "ran")
 	cwd := t.TempDir()
 	t.Chdir(cwd)
@@ -80,7 +80,7 @@ func TestConfigEdit_RunsNoEditorFoundInTheWorkingDirectory(t *testing.T) {
 func TestConfigEdit_RunsAnEditorNamedByItsPath(t *testing.T) {
 	isolatedHome(t)
 	path := filepath.Join(t.TempDir(), "cfg.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: eu-west-1\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: eu-west-1\n")), 0o600))
 	planted, good := filepath.Join(t.TempDir(), "planted-ran"), filepath.Join(t.TempDir(), "good-ran")
 	cwd := t.TempDir()
 	t.Chdir(cwd)
@@ -177,7 +177,7 @@ func wordSafeDir(t *testing.T) string {
 func TestConfigEdit_NothingTheEditorStartsReachesTheWorkingDirectory(t *testing.T) {
 	isolatedHome(t)
 	path := filepath.Join(t.TempDir(), "cfg.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: eu-west-1\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: eu-west-1\n")), 0o600))
 	planted := filepath.Join(t.TempDir(), "planted-ran")
 	cwd := t.TempDir()
 	t.Chdir(cwd)
@@ -271,7 +271,7 @@ func TestConfigEdit_NothingTheEditorStartsReachesTheWorkingDirectory(t *testing.
 func TestConfigEdit_LooksTheEditorUpAsItRuns(t *testing.T) {
 	isolatedHome(t)
 	path := filepath.Join(t.TempDir(), "cfg.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: eu-west-1\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: eu-west-1\n")), 0o600))
 	planted, good := filepath.Join(t.TempDir(), "planted-ran"), filepath.Join(t.TempDir(), "good-ran")
 	cwd, err := os.Getwd()
 	require.NoError(t, err)

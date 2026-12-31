@@ -207,7 +207,7 @@ func TestPrivateGroupReason(t *testing.T) {
 func TestLoadConfigFile_AFileItsOwnGroupCanWrite(t *testing.T) {
 	_, cwd := isolate(t)
 	p := filepath.Join(cwd, ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(p, []byte("security:\n  require_encryption: true\n"), 0o600))
+	require.NoError(t, os.WriteFile(p, []byte(floored("security:\n  require_encryption: true\n")), 0o600))
 	require.NoError(t, os.Chmod(p, 0o664))
 	info, err := os.Stat(p)
 	require.NoError(t, err)
@@ -470,7 +470,7 @@ func TestModeReason_UnderSudo(t *testing.T) {
 func TestLoadConfigFile_UnderSudo(t *testing.T) {
 	_, cwd := isolate(t)
 	p := filepath.Join(cwd, ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(p, []byte("security:\n  require_encryption: true\n"), 0o600))
+	require.NoError(t, os.WriteFile(p, []byte(floored("security:\n  require_encryption: true\n")), 0o600))
 	me := os.Geteuid()
 	search := func(id identity) cwdSearch {
 		s := theCwdSearch()

@@ -119,9 +119,6 @@ func (opts *DVCGenerateOptions) warnings() io.Writer {
 // refused before anything is written, naming both files (#2413).
 //
 // The function returns the number of .dvc files written. It does not modify m.
-// It used to set m.DVCCompatibility (files generated, the DVC cache directory),
-// but neither caller writes the manifest back afterwards, so that record was
-// never stored (#1188).
 func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) (int, error) {
 	if opts == nil {
 		opts = &DVCGenerateOptions{}

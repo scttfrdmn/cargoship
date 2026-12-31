@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/launch"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -677,6 +678,11 @@ func unmarshalGhostshipConfig(raw []byte) (*launch.GhostShipConfig, []fleet.Unkn
 	var cfg launch.GhostShipConfig
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		return nil, nil, fmt.Errorf("parse config: %w", err)
+	}
+	// #3166: one for a release before v0.58.0, which carries no format floor,
+	// is refused, wherever it is read: a file, a pull, a baseline.
+	if err := floor.Check("fleet config", cfg.FormatFloor); err != nil {
+		return nil, nil, err
 	}
 	unknown, err := fleet.UnknownKeys(raw, &cfg)
 	if err != nil {

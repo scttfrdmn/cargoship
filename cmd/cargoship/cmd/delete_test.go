@@ -126,10 +126,8 @@ func TestUploadObjectKeyGroups_PriorKeys(t *testing.T) {
 	assert.Empty(t, uploadPriorKeys(chunked, "uploads"))
 
 	const shaped = "uploads/d/shard-0/chunk-7.bin"
-	direct := &manifest.Manifest{Version: "2.1", Prefix: "uploads", Bucket: "b", Files: []manifest.FileEntry{{S3Key: shaped}}}
-	assert.Equal(t, [][]string{{shaped}}, uploadObjectKeyGroups(direct, "uploads"),
-		"a direct upload before v0.31.0 recorded the full key, and has no other")
-	direct.Version = manifest.ManifestVersion
+	direct := &manifest.Manifest{Version: manifest.ManifestVersion, Prefix: "uploads", Bucket: "b",
+		Files: []manifest.FileEntry{{S3Key: shaped}}}
 	assert.Equal(t, [][]string{{"uploads/" + shaped}}, uploadObjectKeyGroups(direct, "uploads"),
 		"a direct upload has no pre-#1012 twin, and its files no prior key")
 }

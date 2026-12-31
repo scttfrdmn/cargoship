@@ -41,7 +41,7 @@ func TestCompactionRecord_NewestCreatedAt(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got.Compaction)
 	assert.True(t, got.Compaction.NewestCreatedAt.Equal(t0.Add(5*time.Hour)), "it survives a write and a read")
-	assert.Empty(t, got.RequiredFeatures, "no reader must know it")
+	assert.Equal(t, []string{FormatFeatureFloor}, got.RequiredFeatures, "no reader must know it: the floor's marker alone (#3166)")
 	violations, err := ValidateAgainstSchema(data)
 	require.NoError(t, err)
 	for _, v := range violations {

@@ -137,7 +137,7 @@ func TestGhostshipRun_ConfigKMSKeyEncryptsData(t *testing.T) {
 	abs, err := filepath.Abs(src)
 	require.NoError(t, err)
 	cfgPath := filepath.Join(t.TempDir(), "box.yaml")
-	require.NoError(t, os.WriteFile(cfgPath, []byte(fmt.Sprintf(`id: box
+	require.NoError(t, os.WriteFile(cfgPath, []byte(floored(fmt.Sprintf(`id: box
 writer_id: w-kms
 version: 1
 encrypt_manifest: true
@@ -147,7 +147,7 @@ s3_config:
   storage_class: STANDARD_IA
 watch_paths:
   - path: %s
-`, e.bucket, key, abs)), 0o600))
+`, e.bucket, key, abs))), 0o600))
 
 	var out bytes.Buffer
 	c := NewGhostshipCmd()
@@ -216,7 +216,7 @@ func TestGhostshipRun_HeartbeatUsesFleetKMSKey(t *testing.T) {
 	abs, err := filepath.Abs(src)
 	require.NoError(t, err)
 	cfgPath := filepath.Join(t.TempDir(), "box.yaml")
-	require.NoError(t, os.WriteFile(cfgPath, []byte(fmt.Sprintf(`id: box
+	require.NoError(t, os.WriteFile(cfgPath, []byte(floored(fmt.Sprintf(`id: box
 writer_id: w-hb
 version: 1
 s3_config:
@@ -224,7 +224,7 @@ s3_config:
   kms_key_id: %s
 watch_paths:
   - path: %s
-`, e.bucket, key, abs)), 0o600))
+`, e.bucket, key, abs))), 0o600))
 
 	var out bytes.Buffer
 	c := NewGhostshipCmd()

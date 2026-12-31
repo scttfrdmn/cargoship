@@ -99,7 +99,7 @@ func analyzeJSON(t *testing.T, bucket string) analyzeTotals {
 func TestAnalyze_NetOfTheContract(t *testing.T) {
 	bucket, configPath := analyzeHome(t)
 	list := analyzeJSON(t, bucket)
-	require.NoError(t, os.WriteFile(configPath, []byte(edpConfig), 0o600))
+	require.NoError(t, os.WriteFile(configPath, []byte(floored(edpConfig)), 0o600))
 	net := analyzeJSON(t, bucket)
 
 	require.Positive(t, list.CurrentCosts.RequestCosts)
@@ -141,7 +141,7 @@ func TestDashboardAnalyze_NetOfTheContract(t *testing.T) {
 		return monthly
 	}
 	list := analyze()
-	require.NoError(t, os.WriteFile(configPath, []byte(edpConfig), 0o600))
+	require.NoError(t, os.WriteFile(configPath, []byte(floored(edpConfig)), 0o600))
 	net := analyze()
 	require.Positive(t, list)
 	assert.InDelta(t, 0.9*list, net, 1e-12, "the dashboard's current monthly cost is net of the 10% EDP")
@@ -168,7 +168,7 @@ type analyzeListNet struct {
 // and savings beside each net figure.
 func TestAnalyze_ListNetJSONAndText(t *testing.T) {
 	bucket, configPath := analyzeHome(t)
-	require.NoError(t, os.WriteFile(configPath, []byte(edpConfig), 0o600))
+	require.NoError(t, os.WriteFile(configPath, []byte(floored(edpConfig)), 0o600))
 	out, stderr, err := runAnalyzeCmd(t, "s3://"+bucket+"/data", "--region", testRegion, "--format", "json", "--progress=false")
 	require.NoError(t, err, stderr)
 	var got analyzeListNet
@@ -205,7 +205,7 @@ func TestAnalyze_ListNetJSONAndText(t *testing.T) {
 // stderr.
 func TestDashboardAnalyze_ListNetAndPriceNotes(t *testing.T) {
 	bucket, configPath := analyzeHome(t)
-	require.NoError(t, os.WriteFile(configPath, []byte(edpConfig), 0o600))
+	require.NoError(t, os.WriteFile(configPath, []byte(floored(edpConfig)), 0o600))
 	ctx := context.Background()
 	analyze := func() *tui.AnalyzeResult {
 		t.Helper()

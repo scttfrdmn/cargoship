@@ -14,7 +14,7 @@ import (
 func TestManager_LoadConfig_EnvironmentSetsNoKey(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cargoship.yaml")
-	if err := os.WriteFile(path, []byte("aws:\n  region: us-west-2\n  max_retries: 5\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(floored("aws:\n  region: us-west-2\n  max_retries: 5\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CARGOSHIP_AWS.REGION", "eu-west-1")

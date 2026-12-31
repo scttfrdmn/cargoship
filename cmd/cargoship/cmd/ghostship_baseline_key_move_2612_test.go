@@ -62,8 +62,8 @@ func TestGhostshipValidateConfig_BaselineKeyMove(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			base, next := filepath.Join(dir, "deployed.yaml"), filepath.Join(dir, "new.yaml")
-			require.NoError(t, os.WriteFile(base, []byte(tc.base), 0o600))
-			require.NoError(t, os.WriteFile(next, []byte(tc.next), 0o600))
+			require.NoError(t, os.WriteFile(base, []byte(floored(tc.base)), 0o600))
+			require.NoError(t, os.WriteFile(next, []byte(floored(tc.next)), 0o600))
 
 			out, err := runGhostship(t, "validate-config", next, "--baseline", base, "--strict")
 			if tc.note {

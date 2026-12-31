@@ -381,39 +381,16 @@ func finalManifestRoot(ctx context.Context, c s3.ListObjectsV2APIClient, bucket 
 // stored for s3://b//p that may build on upload uploadID, which it deletes
 // (#2141), and "" when it doesn't. It does when target, the upload's final
 // manifest, or a version the listing under p found, in all, records the
-// prefix "/p"; or when target, or a version in all that depends on it
-// (manifest.DependentUploads, transitively) or names its objects (keys,
-// manifest.ReferencingUploads), may have been written by such a release
-// (manifest.MayPredateV044). target is nil for an upload with no final
-// manifest, which no version builds on.
-//
-// A version such a release stored under /p/uploads/ that builds on the
-// upload, directly or through others, has one such a release, or a release
-// before v0.51.0, wrote between them and the upload, or is built on the
-// upload itself, which one wrote. So the format is judged only on the upload
-// and those that depend on it (the #2472 review): a dataset whose newest
-// version a release since v0.51.0 wrote is deleted from the newest down, by
-// a role whose policy covers only p/*, as before, whatever its older
-// versions' formats. The residual is a version a release before v0.44.0
-// stored under /p/uploads/ on one a release since v0.51.0 wrote: a binary of
-// such a release run on the dataset after v0.51.0. Its delete lists nothing
-// under /p/, and strands it.
-func rootedListingTrigger(prefix, uploadID string, target *manifest.Manifest, keys []string, all []*manifest.Manifest) string {
+// prefix "/p". target is nil for an upload with no final manifest, which no
+// version builds on. No manifest a release before v0.58.0 wrote is read (the
+// format floor, #3166), so none is judged by its format.
+func rootedListingTrigger(prefix, uploadID string, target *manifest.Manifest, all []*manifest.Manifest) string {
 	if manifest.RootedUploadsPrefix(prefix) == "" {
 		return ""
 	}
 	for _, m := range append([]*manifest.Manifest{target}, all...) {
 		if m != nil && manifest.IsRootedPrefix(m.Prefix) {
 			return fmt.Sprintf("upload %s records the prefix %q", recordedOrRead(m, target, uploadID), m.Prefix)
-		}
-	}
-	if manifest.MayPredateV044(target) {
-		return formatClause(uploadID, target)
-	}
-	deps := unionIDs(manifest.DependentUploads(uploadID, all), manifest.ReferencingUploads(keys, all, prefix, uploadID))
-	for _, m := range all {
-		if m.UploadID != uploadID && slices.Contains(deps, m.UploadID) && manifest.MayPredateV044(m) {
-			return formatClause(m.UploadID, m)
 		}
 	}
 	return ""
@@ -428,27 +405,13 @@ func recordedOrRead(m, target *manifest.Manifest, uploadID string) string {
 	return m.UploadID
 }
 
-// formatClause says why upload id, of manifest m, may have been written by
-// a release before v0.44.0 (manifest.MayPredateV044).
-func formatClause(id string, m *manifest.Manifest) string {
-	if m.Version == "" {
-		return fmt.Sprintf("upload %s records no manifest format, as a release before v0.51.0 may have written it", id)
-	}
-	return fmt.Sprintf("upload %s records manifest format %s, which every release before v0.51.0 wrote", id, m.Version)
-}
-
 // olderVersionClause returns why one of all, the versions under a prefix,
-// may have been written by a release before v0.44.0, or records the prefix
-// "/p" such a release saved, and "" when none does.
+// records the prefix "/p" a release before v0.44.0 saved, and "" when none
+// does.
 func olderVersionClause(all []*manifest.Manifest) string {
 	for _, m := range all {
 		if manifest.IsRootedPrefix(m.Prefix) {
 			return fmt.Sprintf("upload %s records the prefix %q", m.UploadID, m.Prefix)
-		}
-	}
-	for _, m := range all {
-		if manifest.MayPredateV044(m) {
-			return formatClause(m.UploadID, m)
 		}
 	}
 	return ""
@@ -730,15 +693,9 @@ func probeRootedOrphan(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 // #2484: each listing is judged so, the objects' and the multipart
 // uploads'.
 //
-// #2988 review, round 4: it refuses too when the upload's ID is one a
-// release before v0.51.0 may have made (rootedEvidence), as only such a
-// release began an upload that stored anything there. So when it goes on,
-// no release stored anything of the upload there, but one before v0.51.0
-// given the ID by hand in the shape since (MayPredateV051UploadID, round 5),
-// and what it prints is a note: it warned that anything there wasn't
-// deleted, and an open multipart upload not aborted, and the advice on a
-// left reservation stops at any warning. The upload a release before v0.51.0
-// was given such an ID is deleted, as v0.55.0 deleted it.
+// When it goes on, what it prints is a note: it warned that anything there
+// wasn't deleted, and an open multipart upload not aborted, and the advice
+// on a left reservation stops at any warning.
 func (p *rootedOrphanProbe) judge(w io.Writer, bucket, prefix, uploadID string, all []*manifest.Manifest) error {
 	if p == nil {
 		return nil
@@ -987,21 +944,13 @@ func (u *unseenRootedManifest) judge(w io.Writer, bucket, prefix, uploadID, why 
 // rootedEvidence says why what is under the rooted roots of upload
 // uploadID may be the upload's (#2988 review, round 4): a version of all,
 // the versions under the prefix and, for an interrupted upload, its partial
-// manifest, that records the prefix "/p" or may have been written by a
-// release before v0.44.0 (olderVersionClause), or the upload's ID, which a
-// release before v0.51.0 may have made (manifest.MayPredateV051UploadID).
-// Only such a release began an upload that stored anything there. "" says
-// nothing of the upload is there, unless a release before v0.51.0 was given
-// its ID by hand in the shape each since makes (round 5).
-func rootedEvidence(uploadID string, all []*manifest.Manifest) string {
-	if why := olderVersionClause(all); why != "" {
-		return why
-	}
-	if manifest.MayPredateV051UploadID(uploadID) {
-		return fmt.Sprintf("its ID, %s, may be one a release before v0.51.0 made (each since makes one that ends in 16 "+
-			"hex digits)", uploadID)
-	}
-	return ""
+// manifest, that records the prefix "/p" (olderVersionClause). Only a
+// release before v0.44.0 stored anything there. "" says nothing of the
+// upload is there. Neither a manifest nor a resume state a release before
+// v0.58.0 wrote is read (the format floor, #3166), so an upload's ID isn't
+// judged by its shape.
+func rootedEvidence(_ string, all []*manifest.Manifest) string {
+	return olderVersionClause(all)
 }
 
 // noneRootedClause says why nothing of an upload is under its rooted roots,

@@ -272,10 +272,8 @@ func (e *uploadEmulator) openSiblings2511(t *testing.T, keys ...string) []string
 func TestDelete_ARefusedListPartsUnderTheRootedRootRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		old  bool // a version of the dataset is format 2.2
 	}{
 		{name: "a dataset this build wrote"},
-		{name: "a version before format 2.3", old: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
@@ -283,9 +281,6 @@ func TestDelete_ARefusedListPartsUnderTheRootedRootRefuses(t *testing.T) {
 			_, err := e.upload(t, src, "x", "--direct-upload=false")
 			require.NoError(t, err)
 			v1 := e.newUploadID(t, "x")
-			if tc.old {
-				e.formatBefore2141(t, "x", v1)
-			}
 			touchFile(t, src, "b.txt", "cargoship-test 2511 b\n", time.Now().Add(-time.Hour))
 			_, err = e.upload(t, src, "x", "--direct-upload=false")
 			require.NoError(t, err)

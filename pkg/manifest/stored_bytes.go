@@ -11,8 +11,8 @@ package manifest
 // for a chunk with a checksum and no frame index, as one stored uncompressed
 // or with --frame-size 0 is: nothing in its entry checks its recorded size,
 // which is trusted as it is (#2094 review, a residual).
-func StoredChunkSize(c *ChunkEntry, manifestVersion string) int64 {
-	n := recordedChunkSize(c, manifestVersion)
+func StoredChunkSize(c *ChunkEntry) int64 {
+	n := recordedChunkSize(c)
 	if n == 0 || len(c.Frames) == 0 {
 		return n
 	}
@@ -27,16 +27,11 @@ func StoredChunkSize(c *ChunkEntry, manifestVersion string) int64 {
 }
 
 // recordedChunkSize returns c's CompressedSize when its writer recorded the
-// bytes it wrote, else 0. It is only when the writer's format, WriterVersion of
-// manifestVersion, is 2.1 or later, since before #445 CompressedSize held the
-// uncompressed estimate, and the size was counted from the bytes written,
-// which a whole-object checksum or a frame index proves; without either, the
-// writer fell back to the estimate (#971). A restore trusts it
-// (trustedChunkSize), which refuses an object shorter than it.
-func recordedChunkSize(c *ChunkEntry, manifestVersion string) int64 {
-	if !manifestAtLeast(c.WriterVersion(manifestVersion), 2, 1) {
-		return 0
-	}
+// bytes it wrote, else 0: the size was counted from the bytes written, which a
+// whole-object checksum or a frame index proves; without either, the writer
+// fell back to an estimate (#971). A restore trusts it (trustedChunkSize),
+// which refuses an object shorter than it.
+func recordedChunkSize(c *ChunkEntry) int64 {
 	if c.Checksum == "" && len(c.Frames) == 0 {
 		return 0
 	}
@@ -61,7 +56,7 @@ func UploadStoredBytes(m *Manifest) int64 {
 	}
 	var total int64
 	for i := range m.Chunks {
-		n := StoredChunkSize(&m.Chunks[i], m.Version)
+		n := StoredChunkSize(&m.Chunks[i])
 		if n <= 0 {
 			return 0
 		}

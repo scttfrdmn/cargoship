@@ -15,6 +15,11 @@ const (
 )
 
 type UploadState struct {
+	// Floor is the format floor's marker (#3166): SaveState writes
+	// floor.Mark, and LoadState refuses a state without it, which a release
+	// before v0.58.0 saved.
+	Floor string `json:"format_floor"`
+
 	// Upload identification
 	UploadID  string    `json:"upload_id"`
 	StartTime time.Time `json:"start_time"`

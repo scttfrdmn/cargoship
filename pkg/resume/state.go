@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -72,6 +73,7 @@ func saveState(state *UploadState, modes fileModes) error {
 
 	// Update last save time
 	state.LastSave = time.Now()
+	state.Floor = floor.Mark // #3166
 
 	// Marshal state to JSON. #1851: compact, as a run saves it every 30 s and
 	// the access records of a large source take a line each indented.
@@ -181,6 +183,8 @@ const ParentSnapshotExtension = ".parent"
 // so a delete or a rewrite of the version between the interruption and the
 // resume is seen.
 type ParentSnapshot struct {
+	// Floor is the format floor's marker (#3166), as UploadState's.
+	Floor    string            `json:"format_floor"`
 	UploadID string            `json:"upload_id"`
 	Objects  map[string]string `json:"objects"`
 	// TakenByResume is set on a snapshot a resume took, of an upload that had
@@ -234,6 +238,7 @@ func saveParentSnapshot(uploadID string, snap *ParentSnapshot, modes fileModes) 
 	}
 	modes.dir, modes.upload, modes.warned = stateDir, uploadID, new(bool)
 	dirErr := modes.chmod(stateDir, 0o700)
+	snap.Floor = floor.Mark // #3166
 	data, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal parent snapshot to JSON: %w", err)
@@ -261,8 +266,15 @@ func LoadParentSnapshot(uploadID string) (*ParentSnapshot, error) {
 		return nil, fmt.Errorf("failed to read parent snapshot: %w", err)
 	}
 	var snap ParentSnapshot
+	what := fmt.Sprintf("the parent snapshot of upload %s", uploadID)
 	if err := json.Unmarshal(data, &snap); err != nil {
+		if ferr := floor.CheckJSON(what, data); ferr != nil {
+			return nil, ferr
+		}
 		return nil, fmt.Errorf("failed to parse parent snapshot (may be corrupted): %w", err)
+	}
+	if err := floor.Check(what, snap.Floor); err != nil {
+		return nil, err
 	}
 	return &snap, nil
 }
@@ -333,10 +345,18 @@ func LoadState(uploadID string) (*UploadState, error) {
 		return nil, fmt.Errorf("failed to read state file: %w", err)
 	}
 
-	// Unmarshal JSON
+	// Unmarshal JSON. #3166: a state a release before v0.58.0 saved is
+	// refused, before anything in it is trusted (the format floor).
 	var state UploadState
+	what := stateWhat(uploadID)
 	if err := json.Unmarshal(data, &state); err != nil {
+		if ferr := floor.CheckJSON(what, data); ferr != nil {
+			return nil, ferr
+		}
 		return nil, fmt.Errorf("failed to parse state file (may be corrupted): %w", err)
+	}
+	if err := floor.Check(what, state.Floor); err != nil {
+		return nil, err
 	}
 
 	// Validate basic fields
@@ -345,6 +365,11 @@ func LoadState(uploadID string) (*UploadState, error) {
 	}
 
 	return &state, nil
+}
+
+// stateWhat names the resume state of upload uploadID in a refusal of it.
+func stateWhat(uploadID string) string {
+	return fmt.Sprintf("the resume state of upload %s", uploadID)
 }
 
 // SkippedState is a state file ListStates or ListStateSummaries skipped:
@@ -509,14 +534,22 @@ func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
 		return StateSummary{}, fmt.Errorf("failed to read state file: %w", err)
 	}
 	var s struct {
+		Floor string `json:"format_floor"`
 		StateSummary
 		Settings *struct {
 			Cycle    string `json:"cycle,omitempty"`
 			WriterID string `json:"writer_id,omitempty"`
 		} `json:"settings,omitempty"`
 	}
+	what := stateWhat(uploadID)
 	if err := json.Unmarshal(data, &s); err != nil {
+		if ferr := floor.CheckJSON(what, data); ferr != nil {
+			return StateSummary{}, ferr
+		}
 		return StateSummary{}, fmt.Errorf("failed to parse state file (may be corrupted): %w", err)
+	}
+	if err := floor.Check(what, s.Floor); err != nil {
+		return StateSummary{}, err
 	}
 	if s.UploadID != uploadID {
 		return StateSummary{}, fmt.Errorf("upload ID mismatch: file says %s, expected %s", s.UploadID, uploadID)

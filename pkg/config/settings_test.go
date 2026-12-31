@@ -8,10 +8,12 @@ import (
 	"testing"
 )
 
+// writeSettingsFile writes content as a config file for this release
+// (floored, #3166) and returns its path.
 func writeSettingsFile(t *testing.T, content string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), ".cargoship.yaml")
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(floored(content)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -99,7 +101,7 @@ func TestLoadFileSettings_UsesTheResolvedFile(t *testing.T) {
 		t.Fatalf("no config: %+v, %v", s, err)
 	}
 	p := filepath.Join(home, ".cargoship.yml")
-	if err := os.WriteFile(p, []byte("aws:\n  region: sa-east-1\n"), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(floored("aws:\n  region: sa-east-1\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s, err = LoadFileSettings("")

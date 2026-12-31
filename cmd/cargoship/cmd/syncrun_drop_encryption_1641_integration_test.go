@@ -86,7 +86,7 @@ func TestGhostshipRun_DropEncryptionStartsANewDataset(t *testing.T) {
 					enc, kms = "encrypt_manifest: true\n", "  kms_key_id: "+key+"\n"
 				}
 				raw := fmt.Sprintf("id: w1\n%ss3_config:\n  bucket: %s\n%swatch_paths:\n  - path: %q\n%s", enc, e.bucket, kms, abs, wp)
-				cfg, unknown, err := unmarshalGhostshipConfig([]byte(raw))
+				cfg, unknown, err := unmarshalGhostshipConfig([]byte(floored(raw)))
 				require.NoError(t, err)
 				require.Empty(t, unknown, "every key is read")
 				_, srcs, _, err := buildRunPlan(cfg, "", false, runDefaults{region: testRegion, storageClass: "STANDARD",

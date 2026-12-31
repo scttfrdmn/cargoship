@@ -107,7 +107,7 @@ func TestShardStrategy_2958InAnyCase(t *testing.T) {
 func TestConfigValidate_2958ShardStrategyInAnyCase(t *testing.T) {
 	isolatedHome(t)
 	path := filepath.Join(t.TempDir(), "cfg.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("cargohold:\n  shard_strategy: HASH\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored("cargohold:\n  shard_strategy: HASH\n")), 0o600))
 	out, err := runRootAll(t, "config", "--validate", "--file", path)
 	require.NoError(t, err, out)
 	assert.NotContains(t, out, "Invalid shard strategy")

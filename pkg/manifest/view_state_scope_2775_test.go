@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,7 +50,6 @@ func TestViewState_ADuplicatesBindingIsHeldToTheUploadThatRecordedIt(t *testing.
 		ok                    bool
 	}{
 		{name: "in the root of the upload that recorded it", key: "x/y/uploads/u/files/a.txt", id: "u", format: "2.3", ok: true},
-		{name: "of format 2.2, in its root", key: "x/y/uploads/u/a.txt", id: "u", format: "2.2", ok: true},
 		{name: "in another upload's root", key: "x/y/uploads/w/files/a.txt", id: "u", format: "2.3"},
 		{name: "of the layout another format wrote", key: "x/y/uploads/u/a.txt", id: "u", format: "2.3"},
 		{name: "of a format no release that stored a file there wrote", key: "x/y/uploads/u/files/a.txt", id: "u", format: "2.4"},
@@ -68,67 +66,6 @@ func TestViewState_ADuplicatesBindingIsHeldToTheUploadThatRecordedIt(t *testing.
 			}
 			require.Error(t, err, "a state bound %s, recorded by %q of format %q", tc.key, tc.id, tc.format)
 			assert.False(t, m.Files[0].dupKey, "and nothing is set")
-		})
-	}
-}
-
-// TestViewState_ADuplicateAtAStoredObjectsNameIsReadAsTheChainReadsIt pins
-// the #2775 review, round 5, 1 (#2830). A duplicate a 2.2 direct upload
-// recorded directly in its root, at the name of a file of the source's that
-// starts like a name an upload stores an object of its own by, such as
-// manifest.yaml or shard-notes, wasn't bound by MergeChain
-// (ownDuplicateKey): storedObjectShaped refused any name in the root that
-// starts "manifest.", or any key under a shard-… directory, as delete's
-// and prune's guard does (ownObjectShaped). So it was read under the prefix
-// as typed, where nothing is stored. Only the names an upload stores are
-// refused now: a manifest object's (IsManifestObjectName), a partial
-// manifest's, and a chunk's, shard-<n>/chunk-<m>.tar… or a balance's
-// chunk-rebalance-<m>.tar…. The rest are bound by the chain, read in the
-// root, and a view's state that binds them is taken, so a view read back
-// reads them where the view built from S3 does.
-func TestViewState_ADuplicateAtAStoredObjectsNameIsReadAsTheChainReadsIt(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		bound bool
-	}{
-		{name: "manifest.yaml", bound: true},
-		{name: "shard-notes", bound: true},
-		{name: "manifest.txt", bound: true},
-		{name: "shard-1/notes.txt", bound: true},
-		{name: "shard-1/chunk-notes.txt", bound: true},
-		{name: "shard-x/chunk-0.tar.zst", bound: true},
-		{name: ManifestFileNameGZ},
-		{name: EncryptedManifestFileNameGZ},
-		{name: ManifestFileNameGZ + CompactionBackupSuffix},
-		{name: PartialManifestFileNameGZ},
-		{name: "manifest.partial"},
-		{name: "shard-0/chunk-0.tar"},
-		{name: "shard-0/chunk-0.tar.zst"},
-		{name: "shard-12/chunk-rebalance-3.tar.zst"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			key := "x/y/uploads/u/" + tc.name
-			v1 := &Manifest{Version: "2.2", UploadID: "u", DatasetID: "u", Prefix: "x//y", Bucket: "b", SourcePath: "/src",
-				ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{
-					{Path: "/src/" + tc.name, S3Key: key, Size: 4, Checksum: sum2745},
-					{Path: "/src/b.txt", S3Key: key, Size: 4, IsDuplicate: true, Checksum: sum2745, DuplicateOfHash: sum2745}}}
-			assert.Equal(t, tc.bound, ownDuplicateKey(v1, &v1.Files[1]), "the chain's binding")
-			view := MergeView([]*Manifest{{Version: "2.4", UploadID: "v2", DatasetID: "u", Prefix: "x//y", Bucket: "b",
-				SourcePath: "/src", PreviousManifestID: "u", SyncType: "incremental", DeletedPaths: []string{"/src/" + tc.name},
-				Files: []FileEntry{{Path: "/src/c.txt", S3Key: "uploads/v2/files/c.txt", Size: 1}}}, v1})
-			read := NewObjectKeys(view, "x//y").Key(key)
-
-			m := dupView2775(key)
-			err := UnmarshalViewState(m, dupState2775(key, "u", "2.2"))
-			if tc.bound {
-				assert.Equal(t, key, read, "the view reads it where it is stored")
-				require.NoError(t, err)
-				assert.True(t, m.Files[0].dupKey)
-				return
-			}
-			require.True(t, strings.HasPrefix(read, "x//y/"), "the view reads it under the prefix as typed: %s", read)
-			require.Error(t, err, "a state bound it")
-			assert.False(t, m.Files[0].dupKey)
 		})
 	}
 }

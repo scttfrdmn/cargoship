@@ -27,7 +27,7 @@ func TestLoadFileSettings_2708RefusesARegionThatIsntText(t *testing.T) {
 	} {
 		t.Run(tc.value, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "c.yaml")
-			if err := os.WriteFile(path, []byte("aws:\n  region: "+tc.value+"\n"), 0o600); err != nil {
+			if err := os.WriteFile(path, []byte(floored("aws:\n  region: "+tc.value+"\n")), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			s, err := LoadFileSettings(path)

@@ -162,7 +162,7 @@ logging:
   structured: true
 `
 
-	err = os.WriteFile(configFile, []byte(configContent), 0644)
+	err = os.WriteFile(configFile, []byte(floored(configContent)), 0644)
 	if err != nil {
 		t.Fatalf("Failed to write config file: %v", err)
 	}
@@ -280,7 +280,7 @@ logging:
 			defer func() { _ = os.RemoveAll(tempDir) }()
 
 			configFile := filepath.Join(tempDir, "test_config.yaml")
-			err = os.WriteFile(configFile, []byte(tt.configContent), 0644)
+			err = os.WriteFile(configFile, []byte(floored(tt.configContent)), 0644)
 			if err != nil {
 				t.Fatalf("Failed to write config file: %v", err)
 			}
@@ -850,7 +850,7 @@ cargohold:
 	// Create temp file
 	tempDir := t.TempDir()
 	configPath := filepath.Join(tempDir, "test-config.yaml")
-	if err := os.WriteFile(configPath, []byte(yaml), 0644); err != nil {
+	if err := os.WriteFile(configPath, []byte(floored(yaml)), 0644); err != nil {
 		t.Fatalf("Failed to write test config: %v", err)
 	}
 

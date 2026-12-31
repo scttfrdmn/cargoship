@@ -25,7 +25,7 @@ func TestConfigEdit_RunsAValueWithShellSyntaxThroughTheShell(t *testing.T) {
 	home := wordSafeDir(t)
 	t.Setenv("HOME", home)
 	path := filepath.Join(t.TempDir(), "cfg.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("aws:\n  region: eu-west-1\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored("aws:\n  region: eu-west-1\n")), 0o600))
 	good, planted := filepath.Join(t.TempDir(), "good-ran"), filepath.Join(t.TempDir(), "planted-ran")
 	require.NoError(t, os.Mkdir(filepath.Join(home, "bin"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(home, "bin", "x"),

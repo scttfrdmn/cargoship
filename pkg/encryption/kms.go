@@ -14,6 +14,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // Binding scheme constants (CSH-SEC-004). CurrentBindingVersion is stamped into
@@ -107,8 +109,8 @@ type EncryptedManifest struct {
 
 	// BindingVersion is nonzero when the manifest is cryptographically bound to
 	// its archive identity via KMS EncryptionContext + GCM AAD (CSH-SEC-004).
-	// Absent/0 marks a legacy unbound manifest, decrypted without a context so
-	// archives written before this scheme remain readable.
+	// Absent/0 marks an unbound manifest, which a release before v0.30.0
+	// wrote: it is refused (the format floor, #3166).
 	BindingVersion int `json:"binding_version,omitempty"`
 }
 
@@ -212,19 +214,21 @@ func (e *KMSEncryptor) DecryptManifestWithKey(ctx context.Context, encrypted *En
 		return nil, "", fmt.Errorf("unsupported encryption algorithm: %s (expected AES-256-GCM)", encrypted.Algorithm)
 	}
 
+	// #3166: an unbound manifest (binding_version 0), which a release before
+	// v0.30.0 wrote, is refused, as everything a release before v0.58.0 wrote
+	// is (the format floor). It was decrypted with no context, so nothing
+	// bound it to the upload it claims.
+	if encrypted.BindingVersion < 1 {
+		return nil, "", floor.Refusal("encrypted manifest with no identity binding (binding_version 0)")
+	}
 	// CSH-SEC-004: a bound manifest is decrypted only under the identity the
 	// caller independently expects (the upload it is fetching). A bound manifest
-	// with no expected upload_id can't be verified — fail closed rather than fall
-	// back to an unbound decrypt.
-	var kmsContext map[string]string
-	var aad []byte
-	if encrypted.BindingVersion >= 1 {
-		if expected.UploadID == "" {
-			return nil, "", fmt.Errorf("encrypted manifest is identity-bound (v%d) but no expected upload identity was provided", encrypted.BindingVersion)
-		}
-		kmsContext = expected.encryptionContext()
-		aad = expected.aad()
+	// with no expected upload_id can't be verified — fail closed.
+	if expected.UploadID == "" {
+		return nil, "", fmt.Errorf("encrypted manifest is identity-bound (v%d) but no expected upload identity was provided", encrypted.BindingVersion)
 	}
+	kmsContext := expected.encryptionContext()
+	aad := expected.aad()
 
 	// Decode base64-encoded fields
 	encryptedDEK, err := base64.StdEncoding.DecodeString(encrypted.EncryptedDEK)
@@ -276,9 +280,8 @@ func (e *KMSEncryptor) DecryptManifestWithKey(ctx context.Context, encrypted *En
 		return nil, "", fmt.Errorf("failed to create GCM mode: %w", err)
 	}
 
-	// Decrypt and authenticate. aad is nil for a legacy (unbound) manifest and
-	// the identity AAD for a bound one; a mismatch fails authentication here even
-	// if the DEK unwrapped.
+	// Decrypt and authenticate under the identity AAD; a mismatch fails
+	// authentication here even if the DEK unwrapped.
 	manifestJSON, err := gcm.Open(nil, iv, encryptedData, aad)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to decrypt manifest data (authentication failed): %w", err)

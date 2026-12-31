@@ -37,7 +37,7 @@ func TestGhostshipRun_ConfigFileRefusesAPublicKey(t *testing.T) {
 			cfg := filepath.Join(t.TempDir(), "box.yaml")
 			body := "id: box-2208\nwriter_id: " + tc.writer + "\nversion: 1\ns3_config:\n  bucket: " + e.bucket +
 				"\nwatch_paths:\n  - path: " + src + "\n"
-			require.NoError(t, os.WriteFile(cfg, []byte(body), 0o600))
+			require.NoError(t, os.WriteFile(cfg, []byte(floored(body)), 0o600))
 			out, err := runGhostship(t, append([]string{"run", "--config", cfg, "--once", "--ignore-budget",
 				"--region", testRegion, "--manifest-cache-dir", t.TempDir()}, tc.args...)...)
 			assert.Empty(t, e.keys(t, "writers/"+tc.writer), "nothing may be backed up:\n%s", out)

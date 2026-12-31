@@ -35,7 +35,7 @@ func runGhostship(t *testing.T, args ...string) (string, error) {
 func TestGhostshipConfigSign_VerifyRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "box.yaml")
-	if err := os.WriteFile(cfgPath, []byte(minimalValidBox), 0o644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(floored(minimalValidBox)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -77,7 +77,7 @@ func TestGhostshipConfigSign_VerifyRoundTrip(t *testing.T) {
 func TestGhostshipValidateConfig_TamperedFailsSignature(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "box.yaml")
-	if err := os.WriteFile(cfgPath, []byte(minimalValidBox), 0o644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(floored(minimalValidBox)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runGhostship(t, "config-keygen", "--out", dir); err != nil {
@@ -90,7 +90,7 @@ func TestGhostshipValidateConfig_TamperedFailsSignature(t *testing.T) {
 	}
 
 	// Tamper the config after signing (widen scope: add a watch path).
-	tampered := minimalValidBox + "  - path: /etc\n"
+	tampered := floored(minimalValidBox + "  - path: /etc\n")
 	if err := os.WriteFile(cfgPath, []byte(tampered), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestGhostshipConfigKeygen_CreatesOutDir(t *testing.T) {
 func TestGhostshipSignConfig_BindsWriterAndControl(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "box.yaml")
-	if err := os.WriteFile(cfgPath, []byte(minimalValidBox), 0o644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(floored(minimalValidBox)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runGhostship(t, "config-keygen", "--out", dir); err != nil {

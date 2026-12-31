@@ -23,9 +23,9 @@ func TestShowConfig_PrintsNoSecret(t *testing.T) {
 	)
 	isolatedHome(t)
 	path := filepath.Join(t.TempDir(), ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(
+	require.NoError(t, os.WriteFile(path, []byte(floored(
 		"aws:\n  region: us-east-1\n  access_key_id: AKIACARGOSHIPTEST\n"+
-			"  secret_access_key: "+secret+"\n  session_token: "+session+"\n"), 0o600))
+			"  secret_access_key: "+secret+"\n  session_token: "+session+"\n")), 0o600))
 
 	for _, format := range []string{"yaml", "json"} {
 		t.Run(format, func(t *testing.T) {

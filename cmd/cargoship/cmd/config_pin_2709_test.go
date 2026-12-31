@@ -50,7 +50,7 @@ func runConfigInCwd2709(t *testing.T) string {
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	p := filepath.Join(cwd, ".cargoship.yaml")
-	require.NoError(t, os.WriteFile(p, []byte(runConfig2709), 0o600))
+	require.NoError(t, os.WriteFile(p, []byte(floored(runConfig2709)), 0o600))
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 	t.Cleanup(config.UnpinConfigFile)
@@ -61,7 +61,7 @@ func runConfigInCwd2709(t *testing.T) string {
 func swapConfig(t *testing.T, p string) {
 	t.Helper()
 	require.NoError(t, os.Rename(p, p+".aside"))
-	require.NoError(t, os.WriteFile(p, []byte(swappedConfig2709), 0o600))
+	require.NoError(t, os.WriteFile(p, []byte(floored(swappedConfig2709)), 0o600))
 }
 
 // TestInitConfig_EveryReaderOfTheRunReadsOneFile pins #2709 review round 4:
@@ -105,5 +105,5 @@ func TestRun_AConfigFileSwappedMidRunIsNotRead(t *testing.T) {
 	cf, _, err := config.LoadConfigFile(cfgFile)
 	require.NoError(t, err)
 	require.NotNil(t, cf)
-	assert.Equal(t, swappedConfig2709, string(cf.Data), "the run's pin outlived it")
+	assert.Equal(t, floored(swappedConfig2709), string(cf.Data), "the run's pin outlived it")
 }

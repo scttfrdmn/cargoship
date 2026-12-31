@@ -22,10 +22,12 @@ watch_paths:
 track_deletes: true
 `
 
+// writeTypoBox writes body, a fleet config, with its format floor (#3166) to a
+// box.yaml and returns its path.
 func writeTypoBox(t *testing.T, body string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "box.yaml")
-	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte(floored(body)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -127,7 +129,7 @@ func TestGhostshipRunConfig_UnknownKeys(t *testing.T) {
 func TestConfigPullerPlan_UnknownKeys(t *testing.T) {
 	p := &configPuller{bucket: "my-bucket", controlPrefix: fleet.ControlPrefix("nas", "box-1"), writerID: "box-1",
 		defaults: runDefaults{storageClass: "STANDARD", shardCount: 10, shardStrategy: "round-robin"}}
-	a, err := p.plan([]byte(typoBox), fleet.ConfigSignature{})
+	a, err := p.plan([]byte(floored(typoBox)), fleet.ConfigSignature{})
 	if err != nil {
 		t.Fatalf("plan refused a verified config with unknown keys: %v", err)
 	}
@@ -139,7 +141,7 @@ func TestConfigPullerPlan_UnknownKeys(t *testing.T) {
 func TestConfigPullerPlan_StrictRefusesUnknownKeys(t *testing.T) {
 	p := &configPuller{bucket: "my-bucket", controlPrefix: fleet.ControlPrefix("nas", "box-1"), writerID: "box-1",
 		defaults: runDefaults{storageClass: "STANDARD", shardCount: 10, shardStrategy: "round-robin"}, strict: true}
-	_, err := p.plan([]byte(typoBox), fleet.ConfigSignature{})
+	_, err := p.plan([]byte(floored(typoBox)), fleet.ConfigSignature{})
 	if err == nil {
 		t.Fatal("plan under --strict adopted a config with unknown keys")
 	}
@@ -150,7 +152,7 @@ func TestConfigPullerPlan_StrictRefusesUnknownKeys(t *testing.T) {
 		}
 	}
 	// A config with no unknown keys is adopted under --strict.
-	if _, err := p.plan([]byte(minimalValidBox), fleet.ConfigSignature{}); err != nil {
+	if _, err := p.plan([]byte(floored(minimalValidBox)), fleet.ConfigSignature{}); err != nil {
 		t.Errorf("plan under --strict refused a clean config: %v", err)
 	}
 }

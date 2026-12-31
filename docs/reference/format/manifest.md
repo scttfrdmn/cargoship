@@ -19,8 +19,11 @@ reader in any language.
 - **Encryption:** optionally KMS-envelope-encrypted into a
   `manifest.encrypted.json[.gz]` wrapper — see
   [Encryption](/reference/format/encryption).
-- **Version:** the top-level `version` is `"2.3"` for current uploads; the
-  reader is additive/version-tolerant and still parses older manifests. See
+- **Version:** the top-level `version` is `"2.3"` for current uploads, and
+  `required_features` lists `floor-v0.58`, the
+  [format floor](/reference/format/#format-floor-since-v0-58-0)'s marker. Since
+  v0.58.0 CargoShip refuses a manifest without it, of any version, as one a
+  release before v0.58.0 wrote. See
   [format versioning](/reference/format/#format-versioning). A reader refuses a
   manifest whose `required_features` names a feature it doesn't know; see
   [format features](/reference/format/#format-features).
@@ -68,7 +71,7 @@ type Manifest struct {
 
 	// Sync information (Issue #148)
 	PreviousManifestID string `json:"previous_manifest_id,omitempty"` // For version chain in incremental syncs
-	SyncType           string `json:"sync_type,omitempty"`            // "full" or "incremental" (empty = full for backwards compat)
+	SyncType           string `json:"sync_type,omitempty"`            // "full" or "incremental"
 
 	// Dataset versioning (Issue #521). DatasetID names the version chain this
 	// upload belongs to — it defaults to the chain root's UploadID (see
@@ -163,9 +166,10 @@ type Manifest struct {
 	CompressionLevel int     `json:"compression_level"` // Compression level used
 	CompressionRatio float64 `json:"compression_ratio"` // Actual compression ratio achieved
 
-	// ChecksumAlgorithm names the hash used for chunk (and per-file) checksums,
-	// e.g. "sha256" (#271). Empty on manifests written before checksum capture
-	// existed; verify --deep treats those as unverifiable rather than assuming.
+	// ChecksumAlgorithm names the hash used for chunk (and per-file) checksums:
+	// "sha256" (#271), which every upload records. Any other value, none
+	// included, names a hash this build can't recompute, so verify --deep and
+	// restore treat the checksums as unverifiable rather than assuming one.
 	ChecksumAlgorithm string `json:"checksum_algorithm,omitempty"`
 
 	// FormatFeatures lists the optional format capabilities present in this
@@ -177,9 +181,11 @@ type Manifest struct {
 
 	// RequiredFeatures lists the features in FormatFeatures that a reader must
 	// understand to read this manifest correctly (format 2.3, #1504): frames,
-	// direct and encrypted-manifest today. A reader refuses a manifest that
-	// requires a feature it doesn't know ("this archive needs a newer
-	// cargoship"). ToJSON adds each one the manifest uses, so a writer needn't.
+	// direct and encrypted-manifest when the manifest uses them, and
+	// floor-v0.58, the format floor's marker, always (#3166). A reader refuses
+	// a manifest that requires a feature it doesn't know ("this archive needs a
+	// newer cargoship"), and one without floor-v0.58. ToJSON adds each one, so
+	// a writer needn't.
 	RequiredFeatures []string `json:"required_features,omitempty"`
 
 	// Encryption (Issue #163)
@@ -189,10 +195,9 @@ type Manifest struct {
 	Deduplication *ManifestDeduplication `json:"deduplication,omitempty"` // Deduplication metadata if enabled
 
 	// DVC integration (Issue #172) — all omitempty for v1.0 backward compatibility
-	VersionInfo      *VersionInfo      `json:"version_info,omitempty"`      // Dataset version and experiment metadata
-	GitMetadata      *GitMetadata      `json:"git_metadata,omitempty"`      // Git repository state at upload time
-	DVCCompatibility *DVCCompatibility `json:"dvc_compatibility,omitempty"` // DVC remote compatibility settings
-	DVCPipeline      *DVCPipeline      `json:"dvc_pipeline,omitempty"`      // DVC pipeline provenance (Issue #185)
+	VersionInfo *VersionInfo `json:"version_info,omitempty"` // Dataset version and experiment metadata
+	GitMetadata *GitMetadata `json:"git_metadata,omitempty"` // Git repository state at upload time
+	DVCPipeline *DVCPipeline `json:"dvc_pipeline,omitempty"` // DVC pipeline provenance (Issue #185)
 
 	// Files - array of all files with their locations
 	Files []FileEntry `json:"files"`
@@ -864,17 +869,6 @@ type GitMetadata struct {
 	Tag    string `json:"tag,omitempty"`    // nearest annotated tag (git describe --tags)
 	Remote string `json:"remote,omitempty"` // fetch URL of "origin"
 	Dirty  bool   `json:"dirty,omitempty"`  // true if working tree had uncommitted changes
-}
-```
-
-### `DVCCompatibility`
-
-```go
-type DVCCompatibility struct {
-	Enabled           bool   `json:"enabled"`
-	DVCVersion        string `json:"dvc_version,omitempty"`         // e.g. "3.51.2"
-	CacheDir          string `json:"cache_dir,omitempty"`           // resolved DVC cache dir
-	DVCFilesGenerated bool   `json:"dvc_files_generated,omitempty"` // .dvc sidecars written
 }
 ```
 

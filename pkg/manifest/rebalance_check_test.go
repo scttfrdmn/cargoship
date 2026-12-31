@@ -152,6 +152,7 @@ const (
 func compacted(rebalanceKey string, at time.Time) *Manifest {
 	return &Manifest{
 		Version: ManifestVersion, UploadID: "v2", Bucket: "b", Prefix: "p", ShardCount: 2,
+		ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{
 			{ID: 0, ShardID: 0, S3Key: v1Chunk, FilePaths: []string{"a.txt", "c.txt"}},
 			{ID: 0, ShardID: 0, S3Key: v2Chunk, FilePaths: []string{"a.txt"}},
@@ -184,8 +185,9 @@ func storeBackup(t *testing.T, s *checkStore, key string, m *Manifest, at time.T
 // when it was balanced before.
 func plainV2(withR bool) *Manifest {
 	m := &Manifest{Version: ManifestVersion, UploadID: "v2", Bucket: "b", Prefix: "p",
-		Chunks: []ChunkEntry{{ID: 0, S3Key: v2Chunk, FilePaths: []string{"a.txt"}}},
-		Files:  []FileEntry{{Path: "a.txt", Size: int64(len(aV2)), S3Key: v2Chunk}}}
+		ChecksumAlgorithm: ChecksumAlgorithmSHA256,
+		Chunks:            []ChunkEntry{{ID: 0, S3Key: v2Chunk, FilePaths: []string{"a.txt"}}},
+		Files:             []FileEntry{{Path: "a.txt", Size: int64(len(aV2)), S3Key: v2Chunk}}}
 	if withR {
 		m.Chunks = append(m.Chunks, ChunkEntry{ID: 7, ShardID: 1, S3Key: v2Rebal, FilePaths: []string{"a.txt"}})
 		m.Files[0].S3Key = v2Rebal
@@ -197,7 +199,8 @@ func plainV2(withR bool) *Manifest {
 // backup holds it: its own chunk, and v1Rebal when it was balanced before.
 func plainV1(withR bool) *Manifest {
 	m := &Manifest{Version: ManifestVersion, UploadID: "v1", Bucket: "b", Prefix: "p",
-		Chunks: []ChunkEntry{{ID: 0, S3Key: v1Chunk, FilePaths: []string{"a.txt", "c.txt"}}},
+		ChecksumAlgorithm: ChecksumAlgorithmSHA256,
+		Chunks:            []ChunkEntry{{ID: 0, S3Key: v1Chunk, FilePaths: []string{"a.txt", "c.txt"}}},
 		Files: []FileEntry{{Path: "a.txt", Size: int64(len(aV1)), ModTime: v1Time, S3Key: v1Chunk},
 			{Path: "c.txt", Size: int64(len(cBody)), ModTime: v1Time, S3Key: v1Chunk}}}
 	if withR {

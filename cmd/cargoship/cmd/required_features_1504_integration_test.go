@@ -100,7 +100,8 @@ func TestReaders_RefuseAnUnknownRequiredFeature(t *testing.T) {
 		require.NoError(t, err, out)
 		ms := e.manifestsUnder(t, prefix)
 		require.Len(t, ms, 1)
-		assert.Equal(t, []string{manifest.FormatFeatureFrames}, ms[0].RequiredFeatures)
+		assert.Equal(t, []string{manifest.FormatFeatureFrames, manifest.FormatFeatureFloor}, ms[0].RequiredFeatures,
+			"frames, and the format floor every manifest requires (#3166)")
 	})
 
 	t.Run("an encrypted manifest requires encrypted-manifest", func(t *testing.T) {

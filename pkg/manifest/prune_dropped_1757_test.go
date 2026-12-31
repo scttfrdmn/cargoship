@@ -2,14 +2,13 @@ package manifest
 
 import (
 	"context"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // tracked returns a *bool of v.
@@ -70,48 +69,43 @@ func TestKeepsDeletedFiles(t *testing.T) {
 	}
 }
 
-// TestTrackDeletes_AgainstTheReleasedFixtures checks the field against
-// manifests real releases wrote (tests/e2e/testdata/archives, #322): each
-// reads as recording nothing, so prune only warns for it, and a manifest
-// that records the field adds no format feature, so a release that doesn't
-// know it still reads it (#1757). Through JSON the field keeps all three
-// states.
+// TestTrackDeletes_AgainstTheReleasedFixtures: no manifest a real release
+// wrote (tests/e2e/testdata/archives, #322) reaches prune: each is refused
+// at the format floor (#3166), with the one message, so none is judged as
+// recording no track_deletes.
 func TestTrackDeletes_AgainstTheReleasedFixtures(t *testing.T) {
-	root := filepath.Join("..", "..", "tests", "e2e", "testdata", "archives")
-	var found int
-	require.NoError(t, filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Name() != ManifestFileNameGZ {
-			return err
-		}
-		found++
-		raw, err := os.ReadFile(path)
-		require.NoError(t, err)
-		m, err := FromJSONAuto(raw)
-		require.NoError(t, err, path)
-		assert.Nil(t, m.TrackDeletes, "%s records no track_deletes", path)
-		assert.False(t, (&PrunePlan{Keep: []*Manifest{m}}).KeepsDeletedFiles(), path)
+	for path, raw := range releasedManifests(t) {
+		t.Run(path, func(t *testing.T) {
+			m, err := FromJSONAuto(raw)
+			assert.Nil(t, m)
+			requireFloorRefusal(t, err, "manifest: "+floor.Message)
+		})
+	}
+}
 
-		for _, td := range []*bool{nil, tracked(false), tracked(true)} {
-			c := *m
-			c.TrackDeletes = td
-			plain := *m
-			plain.TrackDeletes = nil
-			data, err := c.ToJSON()
-			require.NoError(t, err)
-			base, err := plain.ToJSON()
-			require.NoError(t, err)
-			assert.Equal(t, td != nil, strings.Contains(string(data), `"track_deletes"`), path)
-			back, err := FromJSON(data)
-			require.NoError(t, err, path)
-			assert.Equal(t, td, back.TrackDeletes, path)
-			ref, err := FromJSON(base)
-			require.NoError(t, err)
-			assert.Equal(t, ref.RequiredFeatures, back.RequiredFeatures, "%s: no feature a reader must know", path)
-			assert.Equal(t, ref.FormatFeatures, back.FormatFeatures, path)
-		}
-		return nil
-	}))
-	require.NotZero(t, found, "the fixtures are under %s", root)
+// TestTrackDeletes_ThroughJSON: through JSON the field keeps all three
+// states, and a manifest that records it adds no format feature, so a
+// release that doesn't know it still reads it (#1757).
+func TestTrackDeletes_ThroughJSON(t *testing.T) {
+	m := floorManifest(false)
+	assert.Nil(t, m.TrackDeletes)
+	assert.False(t, (&PrunePlan{Keep: []*Manifest{m}}).KeepsDeletedFiles())
+	base, err := m.ToJSON()
+	require.NoError(t, err)
+	ref, err := FromJSON(base)
+	require.NoError(t, err)
+	for _, td := range []*bool{nil, tracked(false), tracked(true)} {
+		c := *m
+		c.TrackDeletes = td
+		data, err := c.ToJSON()
+		require.NoError(t, err)
+		assert.Equal(t, td != nil, strings.Contains(string(data), `"track_deletes"`))
+		back, err := FromJSON(data)
+		require.NoError(t, err)
+		assert.Equal(t, td, back.TrackDeletes)
+		assert.Equal(t, ref.RequiredFeatures, back.RequiredFeatures, "no feature a reader must know")
+		assert.Equal(t, ref.FormatFeatures, back.FormatFeatures)
+	}
 }
 
 // TestNewBuilderFromExisting_KeepsTrackDeletes: a resumed upload's builder

@@ -231,7 +231,7 @@ func TestGhostshipRun_ConfigFileFollowsRootSymlink(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "box.yaml")
 	body := "id: box-file\nwriter_id: wf\nversion: 1\ns3_config:\n  bucket: " + e.bucket + "\nwatch_paths:\n" +
 		"  - path: " + latest + "\n    follow_root_symlink: true\n"
-	require.NoError(t, os.WriteFile(cfg, []byte(body), 0o600))
+	require.NoError(t, os.WriteFile(cfg, []byte(floored(body)), 0o600))
 
 	out, err := runGhostship(t, "run", "--config", cfg, "--once", "--ignore-budget", "--region", testRegion,
 		"--manifest-cache-dir", t.TempDir(), "--strict")

@@ -498,37 +498,24 @@ func parseVersionedTarget(s3URL, datasetID string) (bucket, prefix, uploadID str
 }
 
 // compressionShareText is m's stored size as a share of its files' size, such
-// as "27.0% of original" (#1447). A manifest written before v0.51.0 recorded a
-// placeholder ratio, so the share comes from its chunk sizes.
+// as "27.0% of original" (#1447).
 func compressionShareText(m *manifest.Manifest) string {
-	r, ok := m.AchievedCompressionRatio()
-	if !ok {
-		return "share of original not recorded"
-	}
-	return fmt.Sprintf("%.1f%% of original", r*100)
+	return fmt.Sprintf("%.1f%% of original", m.CompressionRatio*100)
 }
 
 // compressionRatioText is m's compression as "3.70:1 (27.0% of original)"
 // (#1447).
 func compressionRatioText(m *manifest.Manifest) string {
-	r, ok := m.AchievedCompressionRatio()
-	switch {
-	case !ok:
-		return "not recorded (written before v0.51.0)"
-	case r <= 0:
+	if m.CompressionRatio <= 0 {
 		return compressionShareText(m)
 	}
-	return fmt.Sprintf("%.2f:1 (%s)", 1/r, compressionShareText(m))
+	return fmt.Sprintf("%.2f:1 (%s)", 1/m.CompressionRatio, compressionShareText(m))
 }
 
 // compressionLevelText is m's compression_level as info shows it (#1447): the
-// level most chunks were compressed at, "none" when no chunk was, and "not
-// recorded" for the placeholder a writer before v0.51.0 left.
+// level most chunks were compressed at, and "none" when no chunk was.
 func compressionLevelText(m *manifest.Manifest) string {
-	switch {
-	case m.PlaceholderCompression():
-		return "not recorded (written before v0.51.0)"
-	case m.CompressionLevel <= 0:
+	if m.CompressionLevel <= 0 {
 		return "none (no chunk was compressed)"
 	}
 	return fmt.Sprintf("%d (the level most chunks were compressed at)", m.CompressionLevel)

@@ -397,7 +397,7 @@ Exit Codes:
 						return nil
 					}
 					if direct {
-						termsafe.Printf("   💡 Run with --deep to download each file's object and check it against its %s checksum\n", checksumName(m))
+						termsafe.Printf("   💡 Run with --deep to download each file's object and check it against its %s checksum\n", m.ChecksumAlgorithm)
 						return nil
 					}
 					termsafe.Printf("   💡 Run with --deep to download the stored data and check it against the manifest's checksums\n")
@@ -518,12 +518,7 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, storage 
 		termsafe.Printf("❌ Deep verification FAIL — %s, so there is no stored data to check\n", emptyUploadReason)
 		return fmt.Errorf("deep verification failed: %s", emptyUploadReason)
 	}
-	if m.ChecksumAlgorithm == "" {
-		termsafe.Printf("⚠️  This manifest predates checksum capture (no algorithm recorded).\n")
-		termsafe.Printf("    Deep verify cannot confirm data integrity for it.\n\n")
-	} else {
-		termsafe.Printf("   Algorithm: %s | Chunks: %d\n\n", m.ChecksumAlgorithm, len(m.Chunks))
-	}
+	termsafe.Printf("   Algorithm: %s | Chunks: %d\n\n", m.ChecksumAlgorithm, len(m.Chunks))
 
 	verifier := manifest.NewDeepVerifier(m, s3Client).SetBucket(bucket).SetPrefix(prefix)
 	result, err := verifier.VerifyChunks(ctx)
@@ -1197,15 +1192,6 @@ func warnManifestKeys(w io.Writer, notes []string, err error) {
 		"   restore, download, browse, shell, dvc and verify --deep refuse it.\n   💡 %s\n", err, keyTrustHint(err))
 }
 
-// checksumName names m's checksum algorithm for output: "sha256", or
-// "recorded" for a manifest that predates the field.
-func checksumName(m *manifest.Manifest) string {
-	if m.ChecksumAlgorithm == "" {
-		return "recorded"
-	}
-	return m.ChecksumAlgorithm
-}
-
 // directChecksumCoverage says how many of a direct upload's files carry their
 // own checksum, which is what verify --deep checks each object against (#1310).
 func directChecksumCoverage(m *manifest.Manifest) string {
@@ -1213,7 +1199,7 @@ func directChecksumCoverage(m *manifest.Manifest) string {
 	if c.FilesWithChecksum == 0 {
 		return "none recorded, so verify --deep can't check the files"
 	}
-	return fmt.Sprintf("%s for %s of %s files", checksumName(m), comma(c.FilesWithChecksum), comma(c.Files))
+	return fmt.Sprintf("%s for %s of %s files", m.ChecksumAlgorithm, comma(c.FilesWithChecksum), comma(c.Files))
 }
 
 // chunkedChecksumCoverage says what checksums a chunked upload records, which
@@ -1233,7 +1219,7 @@ func chunkedChecksumCoverage(m *manifest.Manifest) string {
 	case c.ChunksFramed > 0:
 		how = " (per frame)"
 	}
-	return fmt.Sprintf("%s for %s of %s chunks%s, %s of %s files", checksumName(m),
+	return fmt.Sprintf("%s for %s of %s chunks%s, %s of %s files", m.ChecksumAlgorithm,
 		comma(c.ChunksWithChecksum()), comma(c.Chunks), how, comma(c.FilesWithChecksum), comma(c.Files))
 }
 

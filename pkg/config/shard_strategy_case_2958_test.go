@@ -19,7 +19,7 @@ func TestLoadConfig_2958ShardStrategyInAnyCase(t *testing.T) {
 	} {
 		t.Run(tc.in, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "cfg.yaml")
-			require.NoError(t, os.WriteFile(path, []byte("cargohold:\n  shard_strategy: "+tc.in+"\n"), 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(floored("cargohold:\n  shard_strategy: "+tc.in+"\n")), 0o600))
 			m := NewManager()
 			require.NoError(t, m.LoadConfig(path))
 			assert.Equal(t, tc.want, m.GetConfig().CargoHold.ShardStrategy)
@@ -27,7 +27,7 @@ func TestLoadConfig_2958ShardStrategyInAnyCase(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "cfg.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("cargohold:\n  shard_strategy: Bogus\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(floored("cargohold:\n  shard_strategy: Bogus\n")), 0o600))
 	err := NewManager().LoadConfig(path)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid cargohold.shard_strategy")

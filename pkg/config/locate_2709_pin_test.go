@@ -12,10 +12,12 @@ import (
 
 // pinnedConfig2709 is the config file a run pins, in these tests, and
 // swappedConfig2709 the one put at its path after: other settings, and a
-// magika.timeout every command refuses (CheckConfigFile).
+// magika.timeout every command refuses (CheckConfigFile). Both are for this
+// release (FloorLine, #3166), so the swapped one is refused for its timeout.
 const (
-	pinnedConfig2709  = "aws:\n  region: eu-north-1\nsecurity:\n  require_encryption: true\n"
-	swappedConfig2709 = "aws:\n  region: us-west-2\nsecurity:\n  require_encryption: false\nmagika:\n  timeout: 0s\n"
+	pinnedConfig2709  = "aws:\n  region: eu-north-1\nsecurity:\n  require_encryption: true\n" + FloorLine + "\n"
+	swappedConfig2709 = "aws:\n  region: us-west-2\nsecurity:\n  require_encryption: false\nmagika:\n  timeout: 0s\n" +
+		FloorLine + "\n"
 )
 
 // swapConfig2709 moves the file at p aside and puts one holding data at p.
@@ -197,7 +199,7 @@ func TestPinConfigFile_AWriteUnpins(t *testing.T) {
 		{name: "ConfigEdit.Finish, config --edit's", write: func(t *testing.T, p string) error {
 			e, err := StartConfigEdit("", "")
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(e.Path, []byte("aws:\n  region: ap-south-1\n"), 0o600))
+			require.NoError(t, os.WriteFile(e.Path, []byte(floored("aws:\n  region: ap-south-1\n")), 0o600))
 			_, err = e.Finish(time.Minute)
 			return err
 		}},

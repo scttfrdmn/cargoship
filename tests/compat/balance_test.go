@@ -149,9 +149,11 @@ func (s *budgetStore) assertReconcilesClean(t *testing.T, did string) {
 // #1473 keeps its balance's chunks in the upload's own entry, as nothing
 // recorded them apart. This build reconciles it without leaving an entry
 // open as sharing its class with another: it counts them in the upload's
-// own, and says so. A balance of this build then opens its cohort, and a
-// release's balance after that, which records nothing, is reconciled the
-// same way.
+// own, and says so. Since the format floor (#3166) this build's balance of
+// the release's upload, which opened its cohort, is refused with the one
+// message, and writes no chunk, so the ledger still reconciles clean; a
+// balance of this build's own upload opening its cohort is
+// TestLedgerReleaseRefusesABalanceBookedFromItsFirstStore's.
 func TestOldBinaryBalanceIsTheUploadsOwn(t *testing.T) {
 	old := releasedBinary(t, balanceRelease)
 	for _, kind := range []string{"local", "s3"} {
@@ -174,22 +176,13 @@ func TestOldBinaryBalanceIsTheUploadsOwn(t *testing.T) {
 				assert.Nil(t, e.Chunks, "%s's balance chunks are the upload's own", binName(old))
 			}
 
-			out := s.balance(t, currentBin, id)
-			assert.Contains(t, out, "Budget store: opened an accrual entry for the", out)
-			s.assertReconcilesClean(t, "this build's balance")
-			cohorts := 0
-			for _, e := range s.storedAccrual(t) {
-				if e.Origin == cost.AccrualRebalanced {
-					cohorts++
-					assert.NotNil(t, e.Chunks)
-				}
-			}
-			assert.Equal(t, 1, cohorts, "this build's balance opened its cohort")
-
-			s.balance(t, old, id)
-			assertNoSharedClass(t, s.reconcile(t), binName(old)+"'s balance after this build's")
-			s.reconcile(t, "--apply")
-			s.assertReconcilesClean(t, binName(old)+"'s balance after this build's")
+			before := s.balanceChunkKeys(t)
+			out, _, _, err := s.try(currentBin, "balance", "s3://"+s.data+"/"+balancedPrefix+"/uploads/"+id,
+				"--region", "us-east-1", "--execute", "--yes", "--threshold", "1.01")
+			assertFloorRefusal(t, "this build's balance of "+binName(old)+"'s upload", out, err)
+			assert.Equal(t, before, s.balanceChunkKeys(t), "the refused balance wrote no chunk")
+			s.assertReconcilesClean(t, "this build's refused balance")
+			assert.Len(t, s.storedAccrual(t), 1, "and opened no cohort")
 		})
 	}
 }

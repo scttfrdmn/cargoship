@@ -13,6 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/internal/floor"
 )
 
 // putHeartbeat stores writer w1's heartbeat under prefix as an agent writes
@@ -32,7 +34,8 @@ func putHeartbeatWith(t *testing.T, e *uploadEmulator, prefix string, updated ti
 		src["head_upload_id"] = head
 	}
 	hb := map[string]any{"writer_id": "w1", "hostname": "nas-1", "instance_id": "i-1",
-		"cargoship_version": "0.51.0", "updated_at": updated.UTC(), "sources": []any{src}}
+		"cargoship_version": "0.58.0", "updated_at": updated.UTC(), "sources": []any{src},
+		"format_floor": floor.Mark}
 	for k, v := range extra {
 		hb[k] = v
 	}

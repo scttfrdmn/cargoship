@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 )
@@ -49,6 +50,10 @@ type SelectionCriteria struct {
 // Job represents a single restore operation, including its Glacier state and
 // the information needed to resume or download it later.
 type Job struct {
+	// Floor is the format floor's marker (#3166): Save writes floor.Mark,
+	// and a job without it, which a release before v0.58.0 saved, is
+	// refused.
+	Floor string `json:"format_floor"`
 	// ID is a random 8-hex-byte identifier, e.g. "a3f2c1d4e5b6a7f8".
 	ID string `json:"id"`
 	// Status is the current lifecycle state.
@@ -233,6 +238,9 @@ func (e *UnreadableJobsError) text(name func(string) string) string {
 // it, and its retrieval paid for again.
 func (f UnreadableJob) describe(name func(string) string) string {
 	why := name(fmt.Sprint(f.Err))
+	if errors.Is(f.Err, floor.ErrBelow) || errors.Is(f.Err, floor.ErrNewer) {
+		return why // #3166: it names the job and its file
+	}
 	if !f.Torn {
 		return fmt.Sprintf("restore job %s can't be read from %s: %s. Don't remove it: it may be a pending job's, "+
 			"whose Glacier retrieval was requested, and billed. Check the file's owner and permissions: a restore run "+
@@ -375,6 +383,7 @@ func isLegacyJob(p, id string) bool {
 // job file in place, so a crash or a power loss during a save could leave
 // it torn. A save now leaves the job file as it was, or as saved.
 func (s *Store) Save(job *Job) error {
+	job.Floor = floor.Mark // #3166
 	data, err := json.MarshalIndent(job, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal job %s: %w", job.ID, err)
@@ -423,8 +432,9 @@ func (s *Store) Load(id string) (*Job, error) {
 }
 
 // read reads and parses the job file of id. Bytes that aren't a job's JSON
-// are a *notAJobError. The read waits out a transient sharing error, as a
-// save's rename on Windows makes for a moment.
+// are a *notAJobError, and a job a release before v0.58.0 saved is refused
+// (floor.ErrBelow, the format floor, #3166). The read waits out a transient
+// sharing error, as a save's rename on Windows makes for a moment.
 func (s *Store) read(id string) (*Job, error) {
 	var data []byte
 	err := retryTransient(func() error {
@@ -436,8 +446,15 @@ func (s *Store) read(id string) (*Job, error) {
 		return nil, err
 	}
 	var job Job
+	what := fmt.Sprintf("restore job %s at %s", id, s.jobPath(id))
 	if err := json.Unmarshal(data, &job); err != nil {
+		if ferr := floor.CheckJSON(what, data); ferr != nil {
+			return nil, ferr
+		}
 		return nil, &notAJobError{err: err}
+	}
+	if err := floor.Check(what, job.Floor); err != nil {
+		return nil, err
 	}
 	return &job, nil
 }

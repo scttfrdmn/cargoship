@@ -105,10 +105,9 @@ type ancestorState struct {
 
 // chunkState is what viewState keeps of the ChunkEntry at Index of Chunks.
 type chunkState struct {
-	Index         int            `json:"index"`
-	S3Key         string         `json:"s3_key"`
-	WriterVersion string         `json:"writer_version,omitempty"`
-	RecordedIn    *recordedState `json:"recorded_in,omitempty"`
+	Index      int            `json:"index"`
+	S3Key      string         `json:"s3_key"`
+	RecordedIn *recordedState `json:"recorded_in,omitempty"`
 }
 
 // recordedState is an entryPrefix that is set.
@@ -192,8 +191,8 @@ func MarshalViewState(m *Manifest) (json.RawMessage, error) {
 	}
 	for i := range m.Chunks {
 		c := &m.Chunks[i]
-		cs := chunkState{Index: i, S3Key: c.S3Key, WriterVersion: c.writerVersion, RecordedIn: recordedOf(c.recordedIn)}
-		if cs.WriterVersion != "" || cs.RecordedIn != nil {
+		cs := chunkState{Index: i, S3Key: c.S3Key, RecordedIn: recordedOf(c.recordedIn)}
+		if cs.RecordedIn != nil {
 			s.Chunks = append(s.Chunks, cs)
 		}
 	}
@@ -284,7 +283,7 @@ func UnmarshalViewState(m *Manifest, data []byte) error {
 	}
 	for _, cs := range s.Chunks {
 		c := &m.Chunks[cs.Index]
-		c.writerVersion, c.recordedIn = cs.WriterVersion, cs.RecordedIn.entryPrefix()
+		c.recordedIn = cs.RecordedIn.entryPrefix()
 	}
 	return nil
 }

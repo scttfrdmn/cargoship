@@ -37,6 +37,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/fsync"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -104,6 +105,10 @@ func sha256Hex(b []byte) string {
 // Entry is one cached manifest together with everything needed to decide whether it
 // can still be trusted.
 type Entry struct {
+	// Floor is the format floor the entry meets (#3166): floor.Mark, which
+	// Save writes. An entry without it, as one a release before v0.58.0
+	// wrote, is refused with floor.Message by every read.
+	Floor            string          `json:"format_floor"`
 	SchemaVersion    int             `json:"schema_version"`
 	Key              Key             `json:"key"`
 	CachedAt         time.Time       `json:"cached_at"`
@@ -374,7 +379,7 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 	if m == nil {
 		return errors.New("manifestcache: save: nil manifest")
 	}
-	raw, err := json.Marshal(m)
+	raw, err := m.ToCompactJSON() // #3166: with the format floor
 	if err != nil {
 		return fmt.Errorf("manifestcache: marshal manifest: %w", err)
 	}
@@ -405,6 +410,7 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 		cachedAt = before.CachedAt
 	}
 	e := Entry{
+		Floor:            floor.Mark,
 		SchemaVersion:    SchemaVersion,
 		Key:              k,
 		CachedAt:         cachedAt,
@@ -576,7 +582,8 @@ func (s *Store) install(k Key, data []byte) error {
 // its age is an error that wraps ErrExpired.
 //
 // Callers must treat any error as "no previous manifest" and fall back to a full sync,
-// except ErrWrittenByNewerCargoship (#1582) and ErrExpired (#1757): see there. Load
+// except ErrWrittenByNewerCargoship (#1582), ErrExpired (#1757) and floor.ErrBelow,
+// an entry a release before v0.58.0 wrote (#3166): see there. Load
 // never returns a partially validated manifest: the entry must parse, declare the
 // current schema, carry the requested key, be within maxAge, and have a manifest whose
 // SHA-256 matches the digest recorded when it was written. The manifest is the view
@@ -809,6 +816,9 @@ func (s *Store) entry(k Key) (Entry, error) {
 		}
 		return Entry{}, fmt.Errorf("manifestcache: read entry: %w", err)
 	}
+	if err := entryFloor(filepath.Join(s.dir, k.filename()), data); err != nil {
+		return Entry{}, err
+	}
 	var e Entry
 	switch err := json.Unmarshal(data, &e); {
 	case err != nil:
@@ -874,6 +884,9 @@ func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Mani
 			return nil, Entry{}, ErrNotFound
 		}
 		return nil, Entry{}, fmt.Errorf("manifestcache: read entry: %w", err)
+	}
+	if err := entryFloor(path, data); err != nil { // #3166: before anything it records is read
+		return nil, Entry{}, err
 	}
 
 	var e Entry
@@ -1010,6 +1023,21 @@ func (e *newerEntryError) Error() string {
 }
 
 func (e *newerEntryError) Unwrap() []error { return []error{ErrWrittenByNewerCargoship, e.cause} }
+
+// entryFloor refuses data, the entry at path, without this release's format
+// floor (#3166), as a release before v0.58.0 wrote one, with floor.Message:
+// floor.ErrBelow, which, as ErrWrittenByNewerCargoship, is no reason for a
+// full sync. One that a later release's floor marks is a newer cargoship's
+// entry (newerEntry). data that isn't a JSON object is left to the decode.
+func entryFloor(path string, data []byte) error {
+	err := floor.CheckJSON("manifestcache: the entry "+path, data)
+	if errors.Is(err, floor.ErrNewer) {
+		var e Entry
+		_ = json.Unmarshal(data, &e) // who wrote it, when that decodes
+		return newerEntry(e, err)
+	}
+	return err
+}
 
 // olderIdentity reads the dataset identity, and nothing else, from raw, the
 // manifest of an entry at an older schema (#1586). ok is false unless

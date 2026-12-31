@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/internal/floor"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -63,7 +64,7 @@ func TestDeleteRows_AnIDReadFromS3StaysOnItsLine(t *testing.T) {
 	})
 
 	now := time.Now()
-	status, err := json.Marshal(fleet.WriterStatus{Hostname: id("host"), UpdatedAt: now.Add(-time.Minute),
+	status, err := json.Marshal(fleet.WriterStatus{Floor: floor.Mark, Hostname: id("host"), UpdatedAt: now.Add(-time.Minute),
 		Sources: []fleet.SourceStatus{{Path: "/src/" + fakeRow2879, HeadUploadID: "u"}}})
 	require.NoError(t, err)
 	toWriter := []struct {

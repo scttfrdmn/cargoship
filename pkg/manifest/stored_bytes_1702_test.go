@@ -8,8 +8,8 @@ import (
 
 // TestUploadStoredBytes (#1702): what S3 stores of an upload, which the budget
 // prices its storage on, is each chunk's object, at the size its manifest
-// entry records where its writer recorded the bytes it wrote: format 2.1 or
-// later, with a whole-object checksum or frames that sum to it. Elsewhere the
+// entry records where its writer recorded the bytes it wrote: with a
+// whole-object checksum or frames that sum to it. Elsewhere the
 // size is an estimate (#971), and #2094's review: so is the upload's, 0, not
 // known, so the budget records it on its raw bytes, which reconcile measures.
 // A direct upload's objects are its files, at their sizes.
@@ -42,9 +42,6 @@ func TestUploadStoredBytes(t *testing.T) {
 			m: &Manifest{Version: ManifestVersion, Files: files, Chunks: chunks(ChunkEntry{CompressedSize: 1,
 				Frames: []FrameEntry{{CompressedSize: 60}, {CompressedOffset: 60, CompressedSize: 40}}})},
 		},
-		"before format 2.1: not known": {
-			m: &Manifest{Version: "2.0", Files: files, Chunks: chunks(ChunkEntry{CompressedSize: 100, Checksum: "sum0"})},
-		},
 		"a direct upload's objects are its files": {
 			m: &Manifest{Version: ManifestVersion, Files: []FileEntry{
 				{Path: "a", Size: 1000, S3Key: "p/uploads/u/files/a"}, {Path: "b", Size: 500, S3Key: "p/uploads/u/files/b"}}},
@@ -68,12 +65,11 @@ func TestUploadStoredBytes(t *testing.T) {
 // which this doesn't change.
 func TestStoredChunkSize(t *testing.T) {
 	frames := []FrameEntry{{CompressedSize: 60}, {CompressedOffset: 60, CompressedSize: 40}}
-	assert.Equal(t, int64(100), StoredChunkSize(&ChunkEntry{CompressedSize: 100, Checksum: "sum"}, ManifestVersion))
-	assert.Equal(t, int64(100), StoredChunkSize(&ChunkEntry{CompressedSize: 100, Frames: frames}, "2.1"))
-	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 1, Frames: frames}, "2.1"), "frames that don't sum to it")
-	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 1, Frames: frames, Checksum: "sum"}, "2.1"),
+	assert.Equal(t, int64(100), StoredChunkSize(&ChunkEntry{CompressedSize: 100, Checksum: "sum"}))
+	assert.Equal(t, int64(100), StoredChunkSize(&ChunkEntry{CompressedSize: 100, Frames: frames}))
+	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 1, Frames: frames}), "frames that don't sum to it")
+	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 1, Frames: frames, Checksum: "sum"}),
 		"frames that don't sum to it, with a checksum")
-	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 100}, ManifestVersion), "no checksum, no frames")
-	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 100, Checksum: "sum"}, "2.0"), "before format 2.1")
-	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 0, Checksum: "sum"}, ManifestVersion), "no size")
+	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 100}), "no checksum, no frames")
+	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 0, Checksum: "sum"}), "no size")
 }

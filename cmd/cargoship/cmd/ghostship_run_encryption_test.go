@@ -20,7 +20,7 @@ func ghostshipBox(t *testing.T, dir, kmsLine string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "box.yaml")
 	body := "id: box-1\nversion: 1\ns3_config:\n  bucket: bkt\n" + kmsLine + "watch_paths:\n  - path: " + dir + "\n"
-	require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+	require.NoError(t, os.WriteFile(p, []byte(floored(body)), 0o600))
 	return p
 }
 
@@ -114,7 +114,7 @@ func TestGhostshipRun_FileKMSKeyIsTheDefault(t *testing.T) {
 // names none, and security.require_encryption refuses a pulled config that
 // leaves the run with no key (it falls back to the last-good config).
 func TestConfigPullerPlan_FileEncryptionSettings(t *testing.T) {
-	const box = "id: box-1\nversion: 1\ns3_config:\n  bucket: bkt\nwatch_paths:\n  - path: /data\n"
+	box := floored("id: box-1\nversion: 1\ns3_config:\n  bucket: bkt\nwatch_paths:\n  - path: /data\n")
 	p := &configPuller{bucket: "bkt", controlPrefix: fleet.ControlPrefix("nas", "box-1"), writerID: "box-1",
 		defaults: runDefaults{storageClass: "STANDARD", shardCount: 10, shardStrategy: "round-robin",
 			settings: &config.FileSettings{Path: "/home/u/.cargoship.yaml", RequireEncryption: true}}}
