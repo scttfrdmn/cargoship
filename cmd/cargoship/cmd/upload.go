@@ -1946,7 +1946,7 @@ Examples:
 					if kmsClient != nil {
 						mk = kmsClient
 					}
-					if rerr := rewriteFinalManifest(ctx, cmd.ErrOrStderr(), s3Client, mk, m, encryptManifest, stored); rerr != nil {
+					if rerr := rewriteFinalManifest(ctx, s3Client, mk, m, encryptManifest, stored); rerr != nil {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC annotation manifest re-upload failed: %v\n", rerr)
 						dvcFailed = fmt.Errorf("--dvc-auto failed: the stage annotations weren't stored: %w", rerr)
@@ -3692,7 +3692,7 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 		again := &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, objects: now}
 		if err := again.checkData(m); !errors.As(err, &lost) {
 			if err == nil {
-				if src.ETag == "" {
+				if !manifest.ETagGiven(src.ETag) {
 					return fmt.Errorf("no ETag was reported for s3://%s/%s, the manifest of %s, when it was read to "+
 						"check that its data objects are stored, so a rewrite of it after the read can't be told (#1796). "+
 						"Its data objects changed between a listing of them and the read, as a `cargoship balance "+
@@ -3736,7 +3736,7 @@ func holdIncrementalRead(ctx context.Context, p *syncParent, role parentRole, sr
 	if listed, ok := p.objects[src.Key]; !ok || listed != "" {
 		return nil
 	}
-	if src.ETag == "" {
+	if !manifest.ETagGiven(src.ETag) {
 		return fmt.Errorf("no ETag was reported for s3://%s/%s, the manifest of %s, when it was read to check "+
 			"that its data objects are stored, and the listing of its objects gave none either, so a rewrite of it "+
 			"after the read can't be told (#2026), and this run stored nothing. S3 reports one for every read; an "+
@@ -3810,7 +3810,7 @@ func dropStoredSinceTheRead(now, first map[string]string, order []string, read s
 // other (manifest.ObjectStamp.SameObject). The check at the write compares
 // listings, so a rewrite between the read and the listing is seen there.
 func readETag(listed, read string) string {
-	if strings.Trim(listed, `"`) == strings.Trim(read, `"`) {
+	if manifest.SameETag(listed, read) {
 		return listed
 	}
 	return read
@@ -4481,9 +4481,11 @@ func formatDuration(d time.Duration) string {
 // upload in between, which stores its rebalanced manifest and deletes the
 // chunks it vacated, was overwritten by a manifest that named them. When
 // another command changed it, the manifest is left as that command stored
-// it, and the error says so. warn gets the warning that the read gave no
-// ETag, which leaves the rewrite a plain one.
-func rewriteFinalManifest(ctx context.Context, warn io.Writer, s3Client *s3.Client, kmsClient encryption.KMSClient,
+// it, and the error says so. #3150: a read that gave no ETag leaves the
+// rewrite nothing to be on condition of, so it is refused, and the manifest
+// is left as the upload stored it. It was a plain write, of which a warning
+// said so, and it replaced a manifest another command stored since.
+func rewriteFinalManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient,
 	m *manifest.Manifest, encryptManifest bool, stored manifest.SentObject) error {
 	if encryptManifest {
 		if kmsClient == nil {
@@ -4503,11 +4505,11 @@ func rewriteFinalManifest(ctx context.Context, warn io.Writer, s3Client *s3.Clie
 	if !ours {
 		return manifestRewrittenSince(m.UploadID, nil)
 	}
-	// #1858 review round 2: as balance and prune say, a read that gave no
-	// ETag leaves the rewrite nothing to condition on, so it is a plain one.
-	if !src.GuardsWriteOf(m, encryptManifest) {
-		_, _ = fmt.Fprintf(warn, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so the --dvc-auto rewrite can't "+
-			"check that no other command, such as balance, changed it since this upload stored it\n", src.Bucket, src.Key)
+	// #3150: as balance and prune refuse it, a rewrite that can't be on
+	// condition that the manifest is the one read, as when the read gave no
+	// ETag, is refused before anything is sent.
+	if err := src.CheckRewrite(m, encryptManifest); err != nil {
+		return fmt.Errorf("manifest %s was not rewritten: %w", m.UploadID, err)
 	}
 	var write error
 	if encryptManifest {

@@ -5,6 +5,7 @@ package manifest
 import (
 	"bytes"
 	"context"
+	"io"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -29,7 +30,7 @@ func TestSentObjectSource(t *testing.T) {
 	require.True(t, ok, "the object at the key is the one the write sent")
 	assert.Equal(t, sent.Key, src.Key)
 	assert.NotEmpty(t, src.ETag)
-	require.True(t, src.GuardsWriteOf(m, false))
+	require.NoError(t, src.CheckRewrite(m, false))
 
 	// A rewrite on that source is stored while the object is there...
 	m.SourcePath = "/cargoship-test-1853/annotated"
@@ -49,10 +50,13 @@ func TestSentObjectSource(t *testing.T) {
 	assert.True(t, IsNotFound(err), "no object at the key: %v", err)
 }
 
-// TestGuardsWriteOf pins #1852's first nit: a rewrite on a read with no ETag
-// is a plain write, which a caller says it can't check. A read at a legacy
-// key needs none: the write goes where the read found nothing.
-func TestGuardsWriteOf(t *testing.T) {
+// TestCheckRewrite pins #3150. A rewrite on a read of the key it stores
+// that got no ETag was a plain write, of which a caller warned (#1852), and
+// it replaced another writer's manifest. CheckRewrite says why such a write
+// is refused, as it says of one whose condition can't apply (#2090), and the
+// write is refused before anything is sent. A read at a legacy key needs no
+// ETag: the write goes where the read found nothing.
+func TestCheckRewrite(t *testing.T) {
 	bucket, client := newPrefixKeysBucket(t)
 	ctx := context.Background()
 	m := &Manifest{Version: ManifestVersion, UploadID: "u-guard", Bucket: bucket, Prefix: "p"}
@@ -61,30 +65,51 @@ func TestGuardsWriteOf(t *testing.T) {
 		name      string
 		src       ManifestSource
 		encrypted bool
-		want      bool
+		refused   string // what the refusal says; "" for none
 	}{
-		{"read at the key, with its ETag", ManifestSource{Bucket: bucket, Key: current, ETag: `"e"`}, false, true},
-		{"read at the key, with no ETag", ManifestSource{Bucket: bucket, Key: current}, false, false},
-		{"read at a legacy key, with no ETag", ManifestSource{Bucket: bucket, Key: "p//uploads/u-guard/" + ManifestFileNameGZ}, false, true},
-		// #2090: the write isn't sent (ErrConditionNotApplicable), so it
-		// isn't a plain one.
-		{"read in another bucket", ManifestSource{Bucket: "other", Key: current, ETag: `"e"`}, false, true},
-		{"read at another upload's key", ManifestSource{Bucket: bucket, Key: UploadKey("p", "u-other", ManifestFileNameGZ)}, false, true},
+		{"read at the key, with its ETag", ManifestSource{Bucket: bucket, Key: current, ETag: `"e"`}, false, ""},
+		{"read at the key, with no ETag", ManifestSource{Bucket: bucket, Key: current}, false,
+			"the write stores s3://" + bucket + "/" + current + ", where the manifest was read, but the store gave no " +
+				"ETag for it when it was read"},
+		{"read at a legacy key, with no ETag", ManifestSource{Bucket: bucket, Key: "p//uploads/u-guard/" + ManifestFileNameGZ}, false, ""},
+		// #2090: the write isn't sent either.
+		{"read in another bucket", ManifestSource{Bucket: "other", Key: current, ETag: `"e"`}, false, "in another bucket"},
+		{"read at another upload's key", ManifestSource{Bucket: bucket, Key: UploadKey("p", "u-other", ManifestFileNameGZ)}, false,
+			"which a read of it doesn't try after that key"},
 		// The read tried the encrypted key first and found nothing there.
-		{"an encrypted write where the read found a plaintext manifest", ManifestSource{Bucket: bucket, Key: current}, true, true},
+		{"an encrypted write where the read found a plaintext manifest", ManifestSource{Bucket: bucket, Key: current}, true, ""},
 		{"an encrypted read and write, with its ETag",
-			ManifestSource{Bucket: bucket, Key: UploadKey("p", "u-guard", EncryptedManifestFileNameGZ), ETag: `"e"`}, true, true},
+			ManifestSource{Bucket: bucket, Key: UploadKey("p", "u-guard", EncryptedManifestFileNameGZ), ETag: `"e"`}, true, ""},
+		{"an encrypted read and write, with no ETag",
+			ManifestSource{Bucket: bucket, Key: UploadKey("p", "u-guard", EncryptedManifestFileNameGZ)}, true,
+			"but the store gave no ETag for it when it was read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, tc.src.GuardsWriteOf(m, tc.encrypted))
+			err := tc.src.CheckRewrite(m, tc.encrypted)
+			if tc.refused == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrConditionNotApplicable)
+			assert.Contains(t, err.Error(), tc.refused)
 		})
 	}
-	// What GuardsWriteOf says false of is a plain write: it replaces another
-	// writer's manifest.
+	// What CheckRewrite refuses isn't sent: another writer's object stays.
 	require.NoError(t, m.UploadToS3(ctx, client, true))
 	other := *m
-	other.SourcePath = "/cargoship-test-1853/other"
-	_, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(current), Body: bytes.NewReader([]byte("cargoship-test"))})
+	other.SourcePath = "/cargoship-test-3150/other"
+	theirs := []byte("cargoship-test 3150 another writer's manifest")
+	_, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(current), Body: bytes.NewReader(theirs)})
 	require.NoError(t, err)
-	require.NoError(t, other.UploadToS3(ctx, client, true, IfUnchanged(ManifestSource{Bucket: bucket, Key: current})))
+	var sent SentObject
+	err = other.UploadToS3(ctx, client, true, IfUnchanged(ManifestSource{Bucket: bucket, Key: current}), RecordSent(&sent))
+	require.ErrorIs(t, err, ErrConditionNotApplicable)
+	assert.Contains(t, err.Error(), "gave no ETag")
+	assert.Empty(t, sent.Key, "nothing was sent")
+	got, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(current)})
+	require.NoError(t, err)
+	defer func() { _ = got.Body.Close() }()
+	body, err := io.ReadAll(got.Body)
+	require.NoError(t, err)
+	assert.Equal(t, theirs, body, "the other writer's object is the one there")
 }

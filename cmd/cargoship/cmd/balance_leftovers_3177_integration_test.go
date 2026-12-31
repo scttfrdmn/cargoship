@@ -91,9 +91,10 @@ func (l *lateBalanceManifest) write(t *testing.T) *http.Request {
 // Round 3, 1: a balance again is the way on at once only when the write
 // was conditional on the manifest the run read, as S3 then refuses it once
 // that balance has stored its own, so it can't name the chunks that one
-// deleted. A plain write, as a store that gave no ETag for the read makes,
-// may land over it, so the error says to wait until it can't land first.
-// Round 3, 2: what the run vacated is said as what the delete after a
+// deleted. A plain write, as a store that gave no ETag for the read made,
+// may land over it, so the error said to wait until it can't land first.
+// #3150 makes none: such a read refuses the balance before it writes
+// anything, and the test of it says so. Round 3, 2: what the run vacated is said as what the delete after a
 // stored manifest would remove, so a chunk another upload names, as a
 // version a prune compacted does, isn't said to be named by none.
 func TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves(t *testing.T) {
@@ -103,13 +104,13 @@ func TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves(t *testing.T) {
 		// landsAfter has the write land once a balance again has stored its
 		// manifest.
 		landsAfter bool
-		plain      bool // the read gives no ETag, so the write is a plain one
+		plain      bool // the read gives no ETag, so the balance is refused (#3150)
 		shared     bool // another upload names the chunk the run vacates
 	}{
 		{name: "the write lands after the run", lands: true},
 		{name: "the write never lands"},
 		{name: "the write lands after a balance again", landsAfter: true},
-		{name: "a plain write", lands: true, plain: true},
+		{name: "a read with no ETag", plain: true},
 		{name: "another upload names the chunk the run vacates", lands: true, shared: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -136,6 +137,18 @@ func TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves(t *testing.T) {
 			out, err := e.rebalanceThrough(t, &balanceFaults{next: late, noReadETag: tc.plain}, prefix, id)
 			require.Error(t, err, out)
 			t.Logf("error: %v", err)
+			if tc.plain {
+				// #3150: a read that gave no ETag leaves the write nothing to
+				// be on condition of, so the balance is refused before it
+				// writes anything, and no plain write is sent to land late.
+				assert.ErrorContains(t, err, "refusing to balance "+id+", so nothing was changed")
+				assert.ErrorContains(t, err, "the store gave no ETag for it when it was read")
+				late.mu.Lock()
+				assert.Nil(t, late.held, "no manifest write is sent")
+				late.mu.Unlock()
+				assert.Equal(t, before, e.keys(t, prefix), "nothing is written")
+				return
+			}
 			assertKeptChunksWayOn(t, err)
 			newChunks := rebalanceChunks(e.keys(t, prefix))
 			require.NotEmpty(t, newChunks)
@@ -157,19 +170,9 @@ func TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves(t *testing.T) {
 			}
 			conditional := "Run balance again to rebalance the upload from the manifest stored then: this write " +
 				"was conditional on the manifest this run read"
-			wait := "Run balance again once nothing under " + root + " has been written for 15 minutes, when " +
-				"the write has landed or never will"
-			if tc.plain {
-				assert.Empty(t, late.write(t).Header.Get("If-Match"), "the write is a plain one")
-				assert.ErrorContains(t, err, "This write was a plain one, as S3 gave no ETag for the manifest this "+
-					"run read, so it may still land and replace the manifest a balance again stores")
-				assert.ErrorContains(t, err, wait)
-				assert.NotContains(t, err.Error(), conditional)
-			} else {
-				assert.NotEmpty(t, late.write(t).Header.Get("If-Match"), "the write is conditional")
-				assert.ErrorContains(t, err, conditional)
-				assert.NotContains(t, err.Error(), "Run balance again once")
-			}
+			assert.NotEmpty(t, late.write(t).Header.Get("If-Match"), "the write is conditional")
+			assert.ErrorContains(t, err, conditional)
+			assert.NotContains(t, err.Error(), "Run balance again once", "nor is the wait a plain write needs")
 			assert.Subset(t, e.keys(t, prefix), append(chunks, newChunks...), "the run deleted nothing")
 
 			if tc.lands {

@@ -12,7 +12,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
-	"github.com/scttfrdmn/cargoship/internal/termsafe"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -53,6 +52,10 @@ func runAgain(by string) string {
 //   - It must be at the key a stamp stores (manifest.json.gz at the
 //     normalized key, which every release since v0.44.0 writes, #1012): one
 //     read from another key would be left there beside the stamp.
+//   - It must have been read with its ETag, which the stamp is stored on
+//     condition of (manifest.IfUnchanged), and which tells whether it is
+//     the object by listed (#3150). With none, the stamp was a plain write,
+//     of which by warned, over what another command stored meanwhile.
 //   - It must be the object by listed: another command stored it again
 //     since, and the stamp would replace what that command stored.
 //
@@ -70,11 +73,17 @@ func stampable(ctx context.Context, by string, s3Client *s3.Client, bucket, pref
 			"s3://%s/%s, where %s stores a manifest, and a stamp stored there would leave the one read beside it",
 			bucket, src.Key, bucket, key, by)}
 	}
+	if !manifest.ETagGiven(src.ETag) {
+		return manifest.StoredSSE{}, &unstampable{why: fmt.Sprintf("the store gave no ETag for its manifest s3://%s/%s "+
+			"when %s read it, so a stamp can't be stored on condition that it is still the manifest read. S3 gives an "+
+			"ETag for every read; an endpoint in front of it that drops the ETag header, as a proxy or an "+
+			"S3-compatible store may, has to pass it on", bucket, key, by)}
+	}
 	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	if err != nil {
 		return manifest.StoredSSE{}, fmt.Errorf("read how its manifest s3://%s/%s is stored: %w", bucket, key, err)
 	}
-	if src.ETag != "" && aws.ToString(head.ETag) != src.ETag {
+	if !manifest.SameETag(aws.ToString(head.ETag), src.ETag) {
 		return manifest.StoredSSE{}, &unstampable{why: fmt.Sprintf("its manifest s3://%s/%s isn't the one %s "+
 			"checked (ETag %s when listed, %s now): another command, such as balance, stored it again meanwhile",
 			bucket, key, by, src.ETag, aws.ToString(head.ETag)), then: runAgain(by)}
@@ -86,19 +95,37 @@ func stampable(ctx context.Context, by string, s3Client *s3.Client, bucket, pref
 	return sse, nil
 }
 
-// checkStamps returns the refusal of a prune of dataset datasetID under
+// checkPruneRewrites returns the refusal of a prune of dataset datasetID under
 // prefix, of plan, made from members, the dataset's versions, as listed
 // (listed, by upload ID), when it can't store one of the kept versions it
-// stamps (plan.StampIDs, stampable), before it writes anything, in a dry
-// run too.
-func checkStamps(ctx context.Context, s3Client *s3.Client, bucket, prefix, datasetID string, plan *manifest.PrunePlan,
+// compacts (plan.CompactIDs, compactionUnguarded, #3150) or stamps
+// (plan.StampIDs, stampable), or can't tell is unchanged before it deletes
+// (keptListedWithNoETag), before it writes anything, in a dry run too.
+func checkPruneRewrites(ctx context.Context, s3Client *s3.Client, bucket, prefix, datasetID string, plan *manifest.PrunePlan,
 	members []*manifest.Manifest, listed map[string]manifest.ManifestSource) error {
+	fetch := inMemoryFetch(members)
+	for _, id := range plan.CompactIDs {
+		target, err := fetch(ctx, id)
+		var chain []*manifest.Manifest
+		if err == nil {
+			chain, err = manifest.ResolveChain(ctx, target, fetch)
+		}
+		if err == nil {
+			err = compactionUnguarded(chain, listed, bucket, prefix)
+		}
+		if err != nil {
+			return fmt.Errorf("refusing to prune dataset %s, so nothing was changed: %w", datasetID, err)
+		}
+	}
 	for _, id := range plan.StampIDs {
 		if _, err := stampable(ctx, "prune", s3Client, bucket, prefix, id, listed[id]); err != nil {
 			return stampRefusal(datasetID, id, plan, members, "refusing to prune", "so nothing was changed", nil, err)
 		}
 	}
-	return nil
+	// The #3184 review, round 2, 2: and a kept version that --execute's
+	// check before the deletes (keptChainsRefusal) refuses, as it was listed
+	// with no ETag. A dry run exited 0 for a prune --execute refused.
+	return keptListedWithNoETag(plan.Keep, listed, bucket)
 }
 
 // stampVersion stores kept version id's manifest under prefix in bucket
@@ -123,7 +150,15 @@ func stampVersion(ctx context.Context, by string, warn io.Writer, s3Client *s3.C
 	if err != nil {
 		return false, fmt.Errorf("read its manifest: %w", err)
 	}
-	if was, ok := listed[id]; ok && (was.Key != src.Key || was.ETag != "" && src.ETag != "" && was.ETag != src.ETag) {
+	if was, ok := listed[id]; ok && !manifest.ETagGiven(was.ETag) {
+		// The #3184 review, round 2, 1: two reads are of one object only by
+		// ETags given and equal. With none for the listing, it was taken for
+		// the one read.
+		return false, &unstampable{why: fmt.Sprintf("the store gave no ETag for its manifest s3://%s/%s when %s "+
+			"listed it, so whether the manifest read now is the one %s checked can't be told", bucket, was.Key, by, by)}
+	}
+	if was, ok := listed[id]; ok && (was.Key != src.Key ||
+		manifest.ETagGiven(src.ETag) && !manifest.SameETag(was.ETag, src.ETag)) {
 		return false, &unstampable{why: fmt.Sprintf("its manifest isn't the one %s checked (listed at %s with ETag "+
 			"%s, read at %s with ETag %s): another command, such as balance, stored it again meanwhile", by, was.Key,
 			was.ETag, src.Key, src.ETag), then: runAgain(by)}
@@ -134,10 +169,6 @@ func stampVersion(ctx context.Context, by string, warn io.Writer, s3Client *s3.C
 	sse, err := stampable(ctx, by, s3Client, bucket, prefix, id, src)
 	if err != nil {
 		return false, err
-	}
-	if src.ETag == "" {
-		_, _ = fmt.Fprintf(warn, "Warning: S3 gave no ETag for the manifest of %s, so storing it again can't check that "+
-			"no other command, such as balance, changed it meanwhile\n", termsafe.LineFor(warn, id))
 	}
 	_, err = manifest.StoreNotBefore(ctx, s3Client, bucket, prefix, id, src, at, manifest.IfUnchanged(src),
 		manifest.StoredUnder(sse))

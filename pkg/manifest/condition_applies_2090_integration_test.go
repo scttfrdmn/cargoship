@@ -45,6 +45,9 @@ func TestIfUnchanged_AConditionThatCantApplyFails(t *testing.T) {
 			ManifestSource{Bucket: bucket, Key: UploadKey("p", "u-2090-other", ManifestFileNameGZ), ETag: read.ETag}},
 		{"a read of a key a read of the manifest tries before the one stored", bucket,
 			ManifestSource{Bucket: bucket, Key: UploadKey("p", id, EncryptedManifestFileNameGZ), ETag: read.ETag}},
+		// #3150: and a read of the key the write stores that got no ETag,
+		// which left the write nothing to be on condition of.
+		{"a read of the key the write stores, with no ETag", bucket, ManifestSource{Bucket: bucket, Key: current}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Another writer's manifest is at the key the write stores.
@@ -64,7 +67,8 @@ func TestIfUnchanged_AConditionThatCantApplyFails(t *testing.T) {
 			assert.Contains(t, err.Error(), "s3://"+tc.at+"/"+current, "the error names the key the write stores")
 			assert.Contains(t, err.Error(), "s3://"+tc.src.Bucket+"/"+tc.src.Key, "and the read")
 			assert.Empty(t, sent.Key, "nothing was sent, so RecordSent records nothing")
-			assert.True(t, tc.src.GuardsWriteOf(&ours, false), "the write isn't a plain one: it isn't sent")
+			assert.ErrorIs(t, tc.src.CheckRewrite(&ours, false), ErrConditionNotApplicable,
+				"a caller is told before it does the work the write records")
 		})
 	}
 }
