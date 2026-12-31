@@ -439,7 +439,11 @@ func (f *failedCycleStates) forget(id string) {
 // A state saved within retireQuietPeriod of now is kept. The upload of each
 // that stored anything is added to unfinished, since what is left under it
 // is billed until it is deleted, and it returns those it retired. A state it can't
-// remove is kept, and named in errs; its upload stays recorded. A dry run
+// remove is kept, and named in errs; its upload stays recorded. An upload a
+// listing of which fails, before the state is removed or after, stays
+// recorded, isn't among those it returns, which retireFailedCycles advises a
+// delete of, and the failure is named in errs (the #3177 review, round 3,
+// 3). A dry run
 // retires nothing: it stores nothing, so its completing says nothing of the
 // failed cycles before it.
 //
@@ -461,13 +465,16 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 		return nil, nil
 	}
 	for _, s := range failed[keep:] {
-		if now.Sub(s.LastSave) < retireQuietPeriod {
-			continue // a resume of it may be running
+		if now.Sub(quietSince(s)) < retireQuietPeriod {
+			continue // a resume of it may be running, or its manifest's write land
 		}
 		// A cycle that stored nothing leaves nothing to delete. One whose
-		// listing fails is recorded, and checked again later (recheck).
+		// listing fails is recorded, and checked again later (recheck). The
+		// #3177 review, round 3, 3: with no delete advised for it, as no
+		// listing has seen what it left, and the failure named in errs.
 		left, lerr := leftUnder(ctx, r.p.s3Client, s.Bucket, s.Prefix, s.UploadID)
 		recorded := lerr != nil || left
+		errs = appendUnchecked(errs, s.UploadID, lerr)
 		up := unfinishedUpload{UploadID: s.UploadID, Bucket: s.Bucket, Prefix: s.Prefix, WriterID: s.WriterID,
 			Source: s.SourceDir, RetiredAt: now}
 		added := recorded && !unfinished.has(up)
@@ -482,7 +489,7 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 		// its upload was listed and recorded, so its last save is read again
 		// just before the removal. One saved since within retireQuietPeriod is
 		// kept, and its upload isn't recorded.
-		if fresh, ferr := resume.LoadStateSummary(s.UploadID); ferr == nil && now.Sub(fresh.LastSave) < retireQuietPeriod {
+		if fresh, ferr := resume.LoadStateSummary(s.UploadID); ferr == nil && now.Sub(quietSince(fresh)) < retireQuietPeriod {
 			if added {
 				if err := unfinished.drop(up); err != nil {
 					errs = append(errs, fmt.Errorf("the upload of failed cycle %s, whose state a resume saved since, stays "+
@@ -496,11 +503,65 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 			continue
 		}
 		states.forget(s.UploadID)
-		if recorded {
+		if left && stillLeft(ctx, r.p.s3Client, up, unfinished, &errs) {
 			retired = append(retired, up)
 		}
 	}
 	return retired, errs
+}
+
+// quietSince is when s, a failed cycle's state, last showed a sign of life:
+// its last save, or the end of the cycle whose final manifest's write S3 may
+// yet store, whichever is later (the #3177 review, round 2, 6). LastSave
+// comes before that write, so a write that began after it and landed after
+// retireQuietPeriod of it had its upload recorded as unfinished, and a delete
+// of it advised, before its manifest was stored.
+func quietSince(s resume.StateSummary) time.Time {
+	if s.ManifestMayLandAt.After(s.LastSave) {
+		return s.ManifestMayLandAt
+	}
+	return s.LastSave
+}
+
+// stillLeft reports whether upload up, whose state retireCycleStates just
+// retired, still has objects left and no final manifest, checked just
+// before it is retired with a delete advised for it: a write S3 got and
+// stored late may have stored its manifest since the first check (the #3177
+// review, round 2, 6). One that is complete now is dropped from unfinished,
+// and a drop that fails is added to errs.
+//
+// Round 3, 3: a check that fails is no sign that anything is left, so it is
+// false, with the failure added to errs: up stays recorded as unfinished,
+// with no delete advised, until a later cycle's recheck lists it. It counted
+// as no manifest found, so a first check and this one that both failed
+// advised a delete of an upload no listing had seen, which may be a complete
+// version.
+func stillLeft(ctx context.Context, client objectLister, up unfinishedUpload, unfinished *unfinishedUploads,
+	errs *[]error) bool {
+	left, err := leftUnder(ctx, client, up.Bucket, up.Prefix, up.UploadID)
+	switch {
+	case err != nil:
+		*errs = appendUnchecked(*errs, up.UploadID, err)
+		return false
+	case left:
+		return true
+	}
+	if derr := unfinished.drop(up); derr != nil {
+		*errs = append(*errs, fmt.Errorf("the upload of failed cycle %s, whose manifest was stored since, stays "+
+			"recorded as unfinished: %w", up.UploadID, derr))
+	}
+	return false
+}
+
+// appendUnchecked adds to errs, when err, the failure of a listing of what
+// failed cycle id left, is one, that its upload stays recorded as
+// unfinished with no delete advised for it (the #3177 review, round 3, 3).
+func appendUnchecked(errs []error, id string, err error) []error {
+	if err == nil {
+		return errs
+	}
+	return append(errs, fmt.Errorf("list what failed cycle %s left: %w; its upload stays recorded as unfinished, "+
+		"with no delete advised for it, until a later cycle lists it", id, err))
 }
 
 // retireFailedCycles runs retireCycleStates for each of a cycle's runs, logs

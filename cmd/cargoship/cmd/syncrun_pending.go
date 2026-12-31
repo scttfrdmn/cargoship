@@ -54,6 +54,36 @@ func recordPending(p syncRunParams, source string, m *manifest.Manifest, u *pipe
 		p.bucket, u.Sent.Key, m.UploadID)
 }
 
+// mayLandNotes records what a cycle of upload id, whose final manifest's
+// write u it couldn't confirm, leaves for the next cycle and the agent: the
+// version m to look for (recordPending), and when the cycle ended
+// (markMayLand). It returns what the cycle's failure says of them.
+func mayLandNotes(p syncRunParams, source string, m *manifest.Manifest, u *pipeline.ManifestUnconfirmedError,
+	reports *kmsReports, id string) string {
+	note, mark := recordPending(p, source, m, u, reports), markMayLand(id)
+	if note == "" || mark == "" {
+		return note + mark
+	}
+	return note + "; " + mark
+}
+
+// markMayLand records in the state of upload id, a cycle that ended with
+// its final manifest's write one S3 may yet store, that it ended now
+// (resume.MarkManifestMayLand, the #3177 review, round 2, 6). The agent
+// times its retirement of the state, and its record of the upload as
+// unfinished, from then, as the cycle's error says, and not only from the
+// state's last save, which comes before the write. It returns what the
+// cycle's failure says of it: "" when it is recorded, or there is no state,
+// which leaves nothing to retire.
+func markMayLand(id string) string {
+	err := resume.MarkManifestMayLand(id, time.Now())
+	if err == nil || errors.Is(err, resume.ErrStateNotFound) {
+		return ""
+	}
+	return fmt.Sprintf("this cycle's resume state couldn't record when it ended (%v), so the agent times its "+
+		"retirement from the state's last save, which comes before the manifest's write", err)
+}
+
 // pendingEntry is p's manifest cache entry as a pending version is recorded
 // beside it and settled against (#1952): its upload ID, "" when there is
 // none, and whether S3 reported SSE-KMS on the writes that stored it.

@@ -57,6 +57,13 @@ type UploadState struct {
 	// upload is one `cargoship resume` must finish.
 	Completed bool `json:"completed,omitempty"`
 
+	// ManifestMayLandAt is when a run ended whose final manifest's write S3
+	// may yet store (the #3177 review, round 2): one that got no answer, or
+	// that a signal stopped. A ghostship agent times its retirement of the
+	// state, and the record of the upload as unfinished, from it, as well as
+	// from LastSave, which comes before that write. Zero for none.
+	ManifestMayLandAt time.Time `json:"manifest_may_land_at,omitzero"`
+
 	// RefusedParent is set on the state of an upload whose run's check of the
 	// version it builds on, this upload, refused the version the run stored,
 	// and left what it stored (#2055): a ghostship cycle's, or a resume of

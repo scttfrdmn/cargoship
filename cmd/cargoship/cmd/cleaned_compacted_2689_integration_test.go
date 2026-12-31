@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -301,9 +303,38 @@ func TestDelete_APlantedManifestLeavesTheFilesOfTheRootItClaims(t *testing.T) {
 	assert.Len(t, got["data.bin"], 4096, "the real version still restores it")
 }
 
-// notFound2689 matches a 404 in an error, and not the digits of a bucket
-// name: newUploadEmulator's, upload-cmd-<nanoseconds>, has 404 in it at times.
-var notFound2689 = regexp.MustCompile(`(^|\D)404(\D|$)`)
+// notFound2689 matches S3's answer to a missing object in an error, as the
+// SDK says it: "StatusCode: 404", with "NoSuchKey" for a GET and "NotFound"
+// for a HEAD. Not a bare 404 (#3190): the digits of a bucket name
+// (newUploadEmulator's upload-cmd-<nanoseconds>) or of a random upload ID
+// (20261231-6eae404ec65475fd) hold one at times.
+var notFound2689 = regexp.MustCompile(`StatusCode: 404\b|\bNoSuchKey\b|\bNotFound\b`)
+
+// TestNotFound2689_MatchesS3sNotFoundAndNotARandomID pins #3190.
+// notFound2689 matched a bare 404 between non-digits, so a restore's error
+// that named upload 20261231-6eae404ec65475fd (its e404e) read as a 404,
+// and the tests that assert none failed at random. It matches what the SDK
+// says of a missing object, a GET's and a HEAD's, as the emulator answers
+// them, and not a random ID or a bucket name with 404 in it.
+func TestNotFound2689_MatchesS3sNotFoundAndNotARandomID(t *testing.T) {
+	e := newUploadEmulator(t)
+	_, getErr := e.s3.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String("cargoship-test-3190/none")})
+	require.Error(t, getErr)
+	_, headErr := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String("cargoship-test-3190/none")})
+	require.Error(t, headErr)
+	for _, s := range []string{getErr.Error(), headErr.Error()} {
+		assert.Regexp(t, notFound2689, s, "S3's answer to a missing object")
+	}
+	for _, s := range []string{
+		"restore s3://upload-cmd-1/archives/dataset/uploads/20261231-6eae404ec65475fd: list s3://upload-cmd-1/" +
+			"archives/dataset/uploads/: AccessDenied",
+		"verify s3://upload-cmd-1767404123456789/archives/dataset/uploads/20261231-0000000000000404: AccessDenied",
+	} {
+		assert.NotRegexp(t, notFound2689, s, "a random ID or bucket name isn't a 404")
+	}
+}
 
 // TestRestoreAndVerify_NameTheListingS3Denies pins #2689 review, 2. A role
 // whose s3:ListBucket has an s3:prefix condition on archives//dataset is

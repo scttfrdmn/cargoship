@@ -50,6 +50,28 @@ var (
 	balanceTrustKeys manifestKeys
 )
 
+// balanceFailureHelp is the paragraph of balance's help on a failed
+// --execute: what it deletes and keeps, and, of a manifest write S3 may yet
+// store, what it leaves that no manifest names, and when to run it again
+// (#3160, the #3177 review, rounds 2 and 3).
+const balanceFailureHelp = `When --execute fails before the updated manifest is stored, it deletes the
+new chunks it wrote, and the previous manifest stays as it was. Each run's
+new chunks have keys of their own, so its cleanup can't delete another run's,
+and a retry writes new ones. When the manifest's write fails but S3 may still
+store it (no answer, a timeout, or a 5xx), or the manifest can't be read back,
+it deletes nothing. A new chunk it keeps, or can't delete, is named in the
+error. Don't delete one by hand: the manifest S3 may yet store names it.
+Whichever way that write goes, chunks are left that no manifest names, and
+billed: the chunks the run vacated that no other upload names, if S3 stores
+it, or its new chunks, if it doesn't. The error gives the count and bytes of
+each. When the write was conditional on the manifest the run read, run
+balance --execute again to rebalance the upload from the manifest stored
+then; it deletes neither. When it wasn't, as S3 gave no ETag for that
+manifest, the write may still land and replace the manifest a run again
+stores, which then names chunks that run deleted, so the error says to wait
+first, until nothing under the upload's root has been written for 15
+minutes.`
+
 // NewBalanceCmd creates the balance command for analyzing shard balance
 func NewBalanceCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -1585,7 +1607,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		var changed bool
 		var err error
 		if readBack, ours, changed, err = rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix,
-			uploadID, &sent, result.NewChunkKeys, werr, refused); err != nil {
+			uploadID, &sent, leftByRebalance(m, src, prefix, result), werr, refused); err != nil {
 			// #2038 review, Low 2: when the signal stopped the write.
 			if sig := caught(); stoppedBySignal(sig, werr) {
 				return &balanceInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: uploadID},
@@ -1842,8 +1864,9 @@ func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client
 // The read and the deletes run on pipeline.SettleContext, so a balance
 // interrupted at the write still settles (#1791 review).
 func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client,
-	bucket, prefix, uploadID string, sent *manifest.SentObject, newKeys []string, werr error,
+	bucket, prefix, uploadID string, sent *manifest.SentObject, left rebalanceLeft, werr error,
 	refused bool) (stored *manifest.Manifest, src manifest.ManifestSource, changed bool, err error) {
+	newKeys := left.newKeys
 	sctx, cancel := pipeline.SettleContext(ctx)
 	defer cancel()
 	ours, isOurs, serr := sent.Source(sctx, s3Client)
@@ -1853,8 +1876,8 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 	stored, src, rerr := manifest.DownloadFromS3WithOptions(sctx, s3Client, kmsClient, bucket, prefix, uploadID,
 		manifest.DownloadOptions{ETag: true})
 	if rerr != nil && !manifest.IsNotFound(rerr) {
-		return nil, src, false, keptNewChunks(werr, bucket, newKeys, fmt.Sprintf("reading it back failed (%v), so it "+
-			"may be stored and name them", rerr))
+		return nil, src, false, left.kept(sctx, s3Client, kmsClient, bucket, prefix, werr, fmt.Sprintf("reading it "+
+			"back failed (%v), so it may be stored and name them", rerr))
 	}
 	unnamed := newKeys
 	if rerr == nil {
@@ -1866,8 +1889,9 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 		return stored, src, len(unnamed) > 0 || serr == nil, nil
 	}
 	if !refused {
-		return nil, src, false, keptNewChunks(werr, bucket, newKeys, "S3 may have got the write without answering, "+
-			"and such a write can still be stored after the manifest as read back, which doesn't name them")
+		return nil, src, false, left.kept(sctx, s3Client, kmsClient, bucket, prefix, werr, "S3 may have got the write "+
+			"without answering, and such a write can still be stored after the manifest as read back, which doesn't "+
+			"name them")
 	}
 	cause := fmt.Errorf("failed to upload manifest (no vacated chunk was deleted; the previous manifest is intact): %w", werr)
 	switch {
@@ -1887,16 +1911,187 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 }
 
 // keptNewChunks is the error of a balance whose manifest write failed and
-// that keeps the new chunks it wrote, at keys, since the manifest may name
-// them (why).
-func keptNewChunks(werr error, bucket string, keys []string, why string) error {
-	urls := make([]string, len(keys))
-	for i, key := range keys {
+// that keeps the new chunks it wrote, left.newKeys, since the manifest may
+// name them (why).
+//
+// #3160: it said to delete them if the upload's manifest named none of
+// them. S3 can store the write after a read of the manifest that doesn't
+// name them, and the manifest it stores then names what the delete
+// removed. It says not to, and to run balance again, which rebalances the
+// upload from the manifest that is stored then, whichever that is.
+//
+// The #3177 review, round 2: whichever it is, chunks are left that no
+// manifest names, billed: the ones this run vacated, if S3 stores the
+// write, as the run stopped before deleting them, or its new ones, if S3
+// doesn't. It says both, with the count and bytes of each, from what the
+// run wrote and planned, and the root they are under. Round 1 had the next
+// balance delete them, which the review dropped: what may still be named,
+// by a manifest a write in flight stores or a sync child that reuses a
+// chunk, needs the fence #3112 gives, and a chunk left is only billed.
+//
+// Round 3, 1: a balance again is safe at once only when this write was
+// conditional on the manifest this run read (left.conditional): S3 refuses
+// it once that balance has stored its own. A plain one, as a store that gave
+// no ETag for the read makes, can land after a balance again has stored its
+// manifest and deleted the chunks it vacated, and names those. So then it
+// says to wait first, until nothing under the manifest's root has been
+// written for orphanQuietPeriod, when the write has landed or never will.
+// Round 3, 2: the chunks it vacated are those the delete after a stored
+// manifest would remove (settleVacated).
+func keptNewChunks(werr error, bucket string, left rebalanceLeft, why string) error {
+	urls := make([]string, len(left.newKeys))
+	for i, key := range left.newKeys {
 		urls[i] = "s3://" + bucket + "/" + key
 	}
+	again := "Run balance again to rebalance the upload from the manifest stored then: this write was " +
+		"conditional on the manifest this run read, so S3 can't store it over the one a balance again stores"
+	if !left.conditional {
+		again = fmt.Sprintf("This write was a plain one, as S3 gave no ETag for the manifest this run read, so it "+
+			"may still land and replace the manifest a balance again stores, which then names chunks that balance "+
+			"deleted. Run balance again once nothing under %s has been written for %s, when the write has landed "+
+			"or never will: it rebalances the upload from the manifest stored then",
+			keyRoots(bucket, left.id, []string{left.manifestKey}), waitOf(orphanQuietPeriod))
+	}
 	return fmt.Errorf("failed to upload manifest (no vacated chunk was deleted): %w; %s, so the %d new chunk(s) the "+
-		"rebalance wrote are kept: %s. If the upload's manifest names none of them, delete them",
-		werr, why, len(keys), strings.Join(urls, ", "))
+		"rebalance wrote are kept: %s. Don't delete them: S3 may have stored this write, or may still store it, "+
+		"and the manifest it stores names them. This balance deletes nothing, so what it leaves under %s that no "+
+		"manifest names, billed, depends on the write: if S3 stores it, %s; if it doesn't, the %d new chunk(s) it "+
+		"wrote (%d bytes). %s", werr, why, len(left.newKeys), strings.Join(urls, ", "), left.roots(bucket),
+		left.vacated(), len(left.newKeys), left.newBytes, again)
+}
+
+// rebalanceLeft is what a balance of upload id, whose manifest write S3 may
+// yet store, leaves that no manifest names (the #3177 review, round 2): the
+// new chunks it wrote, if S3 doesn't store it, or the chunks it vacated, if
+// it does, at the keys it read them at, with their bytes.
+type rebalanceLeft struct {
+	id                     string
+	newKeys, vacatedKeys   []string
+	newBytes, vacatedBytes int64
+	// obsolete are the keys of the chunks the run vacated
+	// (pipeline.RebalanceResult.ObsoleteChunkKeys), and own the upload's
+	// own roots, from which settleVacated finds vacatedKeys. vacatedErr is
+	// why it couldn't (the #3177 review, round 3, 2).
+	obsolete, own []string
+	vacatedErr    error
+	// conditional is whether the write was conditional on the manifest the
+	// run read (manifest.ManifestSource.GuardsWriteOf), and manifestKey the
+	// key it stores (the #3177 review, round 3, 1).
+	conditional bool
+	manifestKey string
+}
+
+// leftByRebalance is what result, the rebalance of m, read under prefix,
+// which m now records, leaves that no manifest names, whichever way its
+// manifest write, on condition of src, the manifest the run read, goes: the
+// new chunks it wrote, with the sizes m records of them. The chunks it
+// vacated that are left if S3 stores the write are found as the error is
+// made (settleVacated).
+func leftByRebalance(m *manifest.Manifest, src manifest.ManifestSource, prefix string,
+	result *pipeline.RebalanceResult) rebalanceLeft {
+	left := rebalanceLeft{id: m.UploadID, newKeys: result.NewChunkKeys, obsolete: result.ObsoleteChunkKeys,
+		own: balanceOwnRoots(prefix, m), conditional: src.GuardsWriteOf(m, false),
+		manifestKey: manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)}
+	written := make(map[string]bool, len(result.NewChunkKeys))
+	for _, key := range result.NewChunkKeys {
+		written[key] = true
+	}
+	for _, c := range m.Chunks {
+		if written[manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key)] {
+			left.newBytes += c.CompressedSize
+		}
+	}
+	return left
+}
+
+// kept is keptNewChunks of l, once settleVacated has found what the chunks
+// the run vacated leave, on ctx.
+func (l rebalanceLeft) kept(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
+	werr error, why string) error {
+	l.settleVacated(ctx, s3Client, kmsClient, bucket, prefix)
+	return keptNewChunks(werr, bucket, l, why)
+}
+
+// settleVacated finds, of l.obsolete, the chunks the run vacated, those the
+// delete after a stored manifest would remove, with their sizes, as that
+// delete finds them (the #3177 review, round 3, 2): it leaves out each that
+// another upload names, such as a version a prune compacted
+// (vacatedChunksToDelete), each key no object is at, and each outside the
+// upload's own roots, l.own, or in, or beside, an upload root nested in them
+// (keepVacated). A chunk read at its key before #1637 where another upload
+// may store one is never among them (pipeline.RebalanceResult.KeptPriorKeys).
+// Round 2 counted every chunk the run vacated, so one another version names
+// was said to be named by none, and billed. When it can't tell, as a listing
+// fails or a manifest can't be read, vacatedErr says why.
+func (l *rebalanceLeft) settleVacated(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket,
+	prefix string) {
+	if len(l.obsolete) == 0 {
+		return
+	}
+	all, unreadable, lerr := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+	deletable, warning := vacatedChunksToDelete(io.Discard, l.obsolete, all, unreadable, lerr, l.id, prefix)
+	if lerr != nil || len(unreadable) > 0 {
+		l.vacatedErr = errors.New(warning)
+		return
+	}
+	present, _, err := existingObjects(ctx, s3Client, bucket, prefix, deletable, nil)
+	if err != nil {
+		l.vacatedErr = fmt.Errorf("couldn't list which of their keys hold an object: %w", err)
+		return
+	}
+	rest, _, _, _, err := keepVacated(ctx, s3Client, bucket, prefix, l.own, present.only(deletable))
+	if err != nil {
+		l.vacatedErr = fmt.Errorf("unable to look for an upload stored inside this upload's root (%s): %w",
+			nestedUploadsIssue, err)
+		return
+	}
+	l.vacatedKeys, l.vacatedBytes = rest, present.total(rest)
+}
+
+// vacated says what of the chunks the run vacated is left, named by no
+// manifest, if S3 stores the write.
+func (l rebalanceLeft) vacated() string {
+	switch {
+	case l.vacatedErr != nil:
+		return fmt.Sprintf("the chunks this run vacated that no other upload names, which this run can't tell: %v",
+			l.vacatedErr)
+	case len(l.vacatedKeys) > 0:
+		return fmt.Sprintf("the %d chunk(s) this run vacated that no other upload names (%d bytes)",
+			len(l.vacatedKeys), l.vacatedBytes)
+	case len(l.obsolete) == 0:
+		return "none, as this run vacated no chunk"
+	}
+	return "none: another upload names, or may own, each chunk this run vacated"
+}
+
+// roots names the roots, as s3:// URLs in bucket, that l's keys are under
+// (keyRoots).
+func (l rebalanceLeft) roots(bucket string) string {
+	return keyRoots(bucket, l.id, append(append([]string(nil), l.newKeys...), l.vacatedKeys...))
+}
+
+// keyRoots names the roots, as s3:// URLs in bucket, that keys, of upload
+// id, are under: each key's own, up to its uploads/<id>/. A rooted upload's
+// chunks are under /p/uploads/<id>/, not p/uploads/<id>/, as a release
+// before v0.44.0 stored them (manifest.IsRootedPrefix), and its new chunks
+// under the root manifest.ResolveObjectKey gives m.Prefix, so the root
+// named is the one the keys are at, each once.
+func keyRoots(bucket, id string, keys []string) string {
+	dir := "uploads/" + id + "/"
+	var roots []string
+	for _, key := range keys {
+		i := strings.LastIndex(key, dir)
+		if i < 0 {
+			continue
+		}
+		if root := "s3://" + bucket + "/" + key[:i+len(dir)]; !slices.Contains(roots, root) {
+			roots = append(roots, root)
+		}
+	}
+	if len(roots) == 0 {
+		return "the upload"
+	}
+	return strings.Join(roots, " and ")
 }
 
 // vacatedChunksToDelete returns the chunk keys a rebalance of upload self

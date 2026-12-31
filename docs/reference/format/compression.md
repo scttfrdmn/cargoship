@@ -252,12 +252,32 @@ the file with another size fails that file, as an integrity error
 For a file that spans frames, too, it reads the whole chunk, and finds the
 member by the file's `path`, or a duplicate's by content.
 
-On that walk, with verification on, a member whose size isn't *len* stops the
-walk there, as an integrity error. That file fails, and so does each file the
-walk was to restore and hasn't restored yet: those after it in the chunk, and
-those before it still held for the chunk's checksum. They fail with that file's
-error, counted with it. The files restored before it stay restored.
-`--no-verify` skips the check, and writes the member as the archive holds it.
+On that walk, with verification on, a member whose bytes don't match the
+file's checksum fails only that file, as an integrity error. The walk has read
+the member in full, so it goes on to the chunk's other files
+([#3165](https://github.com/scttfrdmn/cargoship/issues/3165)). A member whose
+size isn't *len*, or whose type isn't a regular file's, fails only its file too
+where something proves every file the walk restores from the chunk: its own
+checksum, or the chunk's. The walk skips that member by its header and goes on.
+If the header was the corrupt part, a file past it can only fail its proof, and
+is never restored with another file's bytes. Where something doesn't prove
+every file, such a member stops the walk there. A duplicate of a file whose
+bytes don't match its checksum fails with it, named. A file or a duplicate
+refused for what is at its path, as a directory made there during the restore,
+fails alone too, and the member is still read for the other duplicates. The
+first three files a walk fails this way are reported one by one, and the rest
+together, with their count, up to three of their names, and the first one's
+cause. The walk also stops where the stream itself breaks, as a header that
+claims more bytes than the stream holds
+([#985](https://github.com/scttfrdmn/cargoship/issues/985)) breaks it at the
+next member. The files a stopped walk hasn't restored fail with what stopped
+it: those from where it stopped on in the chunk, and those before it still
+held for the chunk's checksum. They are reported together, with their
+count and up to three of their names, so one broken chunk doesn't crowd out the
+others' errors. The files restored before it stay restored. Before that fix, a
+member of the wrong size stopped every walk, and those files failed with its
+error, counted with it and unnamed. A member of a file the restore didn't ask
+for is skipped by its header, unchecked.
 
 A file whose `s3_key` is empty it fails, named, before it fetches anything,
 with or without `--no-verify`: the manifest records no object for it, so no data

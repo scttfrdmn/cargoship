@@ -194,7 +194,7 @@ func refMemberName(f refFile) string {
 // isn't refLen's fails the file, as BatchRestore's checkMemberSize fails it:
 // the archive holds other bytes than the manifest records (the #3148
 // review, round 5). So does a walk that finds no member for f, as
-// extractChunk's missingEntriesError.
+// BatchRestore's missingEntriesError.
 //
 // A duplicate has no member of its own. Its member is a regular one of its
 // size whose SHA-256 is its duplicate_of_hash, or its checksum when it

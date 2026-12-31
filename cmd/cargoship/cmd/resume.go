@@ -269,7 +269,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			sig := caughtSignal()
 			if interruptedRun(sig, result, err) {
 				stopSignals()
-				return &resumeInterruptedError{&InterruptedError{Signal: sig, UploadID: state.UploadID}, flags}
+				return &resumeInterruptedError{&InterruptedError{Signal: sig, UploadID: state.UploadID, Manifest: manifestMayLandAt(result)}, flags}
 			}
 			// As the run failed on its own (#2038 review), as upload says it.
 			// A run that completed stops once its cost is recorded, below, as
@@ -858,8 +858,15 @@ type resumeInterruptedError struct {
 	flags string
 }
 
-// Error names the signal, and the command that continues the resume.
+// Error names the signal, and the command that continues the resume. #3182:
+// one the signal stopped as it wrote the final manifest, which S3 may yet
+// store, says so, and that the upload mustn't be deleted.
 func (e *resumeInterruptedError) Error() string {
+	if e.Manifest != "" {
+		return fmt.Sprintf("resume of upload %s interrupted by %s as it wrote the final manifest, which S3 may yet store "+
+			"at %s. Nothing was deleted: the chunks stored so far and the resume state are kept; run `cargoship resume "+
+			"%s%s` again: %s", e.UploadID, signalName(e.Signal), e.Manifest, shellArg(e.UploadID), e.flags, resumeFinishes)
+	}
 	return fmt.Sprintf("resume of upload %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
 		"run `cargoship resume %s%s` to continue it", e.UploadID, signalName(e.Signal), shellArg(e.UploadID), e.flags)
 }
