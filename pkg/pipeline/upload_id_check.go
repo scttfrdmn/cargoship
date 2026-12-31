@@ -13,7 +13,10 @@ import (
 // checkUploadIDUnused refuses a fresh upload to S3 whose upload ID is already
 // in use (manifest.RefuseUsedUploadID, #1436). A resume continues its own
 // upload, so it is exempt, as is a resume that found no saved progress and
-// starts over under the interrupted run's ID, whose objects it replaces.
+// starts over under the interrupted run's ID. That one stores its objects at
+// the interrupted run's keys, over what that run stored there, with other
+// bytes when the files changed since, so a final manifest of that run's that
+// S3 stores late names bytes it doesn't record (landedManifestError).
 func (p *Pipeline) checkUploadIDUnused(ctx context.Context) error {
 	if !p.config.UseRealS3 || p.config.ResumeMode || p.config.ResumeUploadID != "" {
 		return nil
@@ -33,27 +36,26 @@ func (p *Pipeline) checkUploadIDUnused(ctx context.Context) error {
 // #3154: a resume's key isn't another upload's. It is the upload's own,
 // whose ID it continues, and its manifest was stored by an earlier run of
 // the upload, whose write S3 got without answering and stored late
-// (#3136), or by another resume of it. So the upload is complete, and a
-// resume run again says so. It said the ID was taken by another upload.
-func (p *Pipeline) manifestWriteError(what string, err error) error {
+// (#3136), or by another resume of it. It said the ID was taken by another
+// upload. What it says of the upload is what it checked against that
+// manifest (landedManifestError).
+func (p *Pipeline) manifestWriteError(ctx context.Context, what string, err error) error {
 	if !errors.Is(err, manifest.ErrManifestExists) {
 		return fmt.Errorf("%s: %w", what, err)
 	}
 	p.uploadIDTaken = true
 	if p.resuming() {
-		return fmt.Errorf("%s: upload %s's final manifest was stored while this resume ran, by an earlier run of the "+
-			"upload, whose write S3 stored late, or by another resume of it, so the upload is complete as that "+
-			"manifest has it. It is kept, and this run's objects are left in place, since it names objects at their "+
-			"keys. Run the resume again: it finds that manifest, and says the upload already completed: %w",
-			what, p.config.UploadID, err)
+		return p.landedManifestError(ctx, what, err)
 	}
 	return fmt.Errorf("%s: upload ID %s was taken by another upload while this one ran; its manifest is kept, "+
 		"and this run's objects are left in place, since that upload's share their keys: %w", what, p.config.UploadID, err)
 }
 
-// resuming reports whether the run continues an upload under its ID: a
-// resume, or one that found no saved progress and starts over under the
-// interrupted run's ID (checkUploadIDUnused).
+// resuming reports whether the run is a resume of an upload under its ID:
+// one that continues it from its saved progress, or one that found none and
+// starts it over, storing its objects at the interrupted run's keys
+// (checkUploadIDUnused). Either may find the upload's own final manifest
+// stored as it runs.
 func (p *Pipeline) resuming() bool {
 	return p.config.ResumeMode || p.config.ResumeUploadID != ""
 }

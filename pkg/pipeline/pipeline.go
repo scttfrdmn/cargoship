@@ -1904,7 +1904,7 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	// err says "failed to upload manifest" already, as the manifest package
 	// wraps it; only another upload's manifest at the key needs saying (#1436).
 	if errors.Is(err, manifest.ErrManifestExists) {
-		err = p.manifestWriteError("final manifest", err)
+		err = p.manifestWriteError(ctx, "final manifest", err)
 	}
 	result.Success = false
 	result.Errors = append(result.Errors, err)

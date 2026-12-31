@@ -55,10 +55,55 @@ func TestManifestWriteFailed_TakenInAResume(t *testing.T) {
 			assert.ErrorContains(t, result.Errors[0], c.want)
 			assert.Contains(t, stderr, c.stderr)
 			if c.resumeID != "" {
-				assert.ErrorContains(t, result.Errors[0], "Run the resume again: it finds that manifest, and says the "+
-					"upload already completed")
+				// Review round 1: the manifest stored can't be read here, so
+				// what this run stored can't be checked against it, and the
+				// upload isn't said to be complete, nor a resume to say so.
+				assert.ErrorContains(t, result.Errors[0], "but it couldn't be read to check it against what this run "+
+					"stored")
+				assert.ErrorContains(t, result.Errors[0], "run `cargoship verify --deep s3://b/uploads/u` on the upload")
+				assert.NotContains(t, result.Errors[0].Error(), "the upload is complete")
+				assert.NotContains(t, result.Errors[0].Error(), "Run the resume again")
 				assert.NotContains(t, result.Errors[0].Error(), "another upload")
 			}
 		})
 	}
+}
+
+// TestCheckLanded pins #3154's review, round 1, in unit: what a resume
+// stored is checked against the manifest stored at its key, object by
+// object. One the manifest names with other bytes, or with nothing to tell
+// them by, differs; one it doesn't name is left, with its size.
+func TestCheckLanded(t *testing.T) {
+	const prefix, bucket = "p", "b"
+	chunk := func(id int, sum string, size int64) manifest.ChunkEntry {
+		return manifest.ChunkEntry{ID: id, S3Key: fmt.Sprintf("uploads/u/shard-0/chunk-%d.tar.zst", id), Checksum: sum,
+			CompressedSize: size}
+	}
+	key := func(id int) string { return fmt.Sprintf("p/uploads/u/shard-0/chunk-%d.tar.zst", id) }
+	ours := &manifest.Manifest{Prefix: prefix, Chunks: []manifest.ChunkEntry{chunk(0, "a", 10), chunk(1, "b", 11),
+		chunk(2, "c", 12), chunk(3, "d", 13)},
+		Files: []manifest.FileEntry{{Path: "x", S3Key: "p/uploads/u/files/x", ObjectETag: `"e1"`, Size: 5},
+			{Path: "y", S3Key: "p/uploads/u/files/y", ObjectETag: `"e2"`, Size: 6}}}
+	stored := &manifest.Manifest{Prefix: prefix, Chunks: []manifest.ChunkEntry{chunk(0, "a", 10), chunk(1, "B", 11),
+		chunk(2, "", 12)},
+		Files: []manifest.FileEntry{{Path: "x", S3Key: "p/uploads/u/files/x", ObjectETag: `"e1"`, Size: 5},
+			{Path: "y", S3Key: "p/uploads/u/files/y", ObjectETag: `"other"`, Size: 6}}}
+	sent := []string{key(0), key(1), key(2), key(3), "p/uploads/u/files/x", "p/uploads/u/files/y"}
+	l := checkLanded(sent, ours, stored, prefix, bucket)
+	assert.Equal(t, []string{key(1), key(2), "p/uploads/u/files/y"}, l.differ,
+		"other bytes, a record with nothing to tell them by, and another ETag")
+	assert.Equal(t, []string{key(3)}, l.unnamed, "a chunk the manifest stored doesn't name")
+	assert.Equal(t, []int64{13}, l.unnamedSizes)
+
+	l = checkLanded([]string{key(0), "p/uploads/u/files/x"}, ours, stored, prefix, bucket)
+	assert.Empty(t, l.differ, "the same bytes, by checksum and by ETag")
+	assert.Empty(t, l.unnamed)
+
+	// A manifest that couldn't be read names nothing that can be told, so
+	// all this run stored is said, with its bytes and first keys.
+	p := &Pipeline{config: &PipelineConfig{S3Bucket: bucket}}
+	all := checkLanded(sent, ours, nil, prefix, bucket)
+	assert.Equal(t, ". This run stored 6 object(s), 57 bytes, which that manifest may not name, and which are billed: "+
+		"s3://b/"+key(0)+", s3://b/"+key(1)+", s3://b/"+key(2)+" (and 3 more)", p.landedSent(all))
+	assert.Empty(t, p.landedSent(landedCheck{}))
 }
