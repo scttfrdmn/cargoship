@@ -106,7 +106,7 @@ func TestCargoShipTransporterIntegration(t *testing.T) {
 func testOptimizedTransporter(t *testing.T, ctx context.Context, s3Client *s3.Client, s3Config awsconfig.S3Config, logger *slog.Logger) {
 	transporter, err := NewOptimizedTransporter(ctx, s3Client, s3Config, logger)
 	require.NoError(t, err)
-	defer transporter.Shutdown(ctx)
+	defer func() { _ = transporter.Shutdown(ctx) }()
 
 	testKey := fmt.Sprintf("%s/optimized-test-%d.txt", transpTestPrefix, time.Now().Unix())
 	testData := strings.Repeat("CargoShip OptimizedTransporter test data with high performance networking between local 10Gbps astrapi.local and 5Gbps internet to AWS S3. ", 1000) // ~140KB
@@ -167,7 +167,7 @@ func testOptimizedTransporter(t *testing.T, ctx context.Context, s3Client *s3.Cl
 
 		initialDuration := time.Since(startTime)
 		require.NoError(t, err)
-		defer reader.Close()
+		defer func() { _ = reader.Close() }()
 
 		// Read content and measure total time
 		content, err := io.ReadAll(reader)
@@ -192,7 +192,7 @@ func testOptimizedTransporter(t *testing.T, ctx context.Context, s3Client *s3.Cl
 
 		duration := time.Since(startTime)
 		require.NoError(t, err)
-		defer reader.Close()
+		defer func() { _ = reader.Close() }()
 
 		content, err := io.ReadAll(reader)
 		require.NoError(t, err)
@@ -379,7 +379,7 @@ func testTransporterPerformanceComparison(t *testing.T, ctx context.Context, s3C
 	t.Run("OptimizedTransporter", func(t *testing.T) {
 		transporter, err := NewOptimizedTransporter(ctx, s3Client, s3Config, logger)
 		require.NoError(t, err)
-		defer transporter.Shutdown(ctx)
+		defer func() { _ = transporter.Shutdown(ctx) }()
 
 		archive := &Archive{
 			Key:          testKeyBase + "-optimized",
@@ -412,7 +412,7 @@ func testTransporterPerformanceComparison(t *testing.T, ctx context.Context, s3C
 		t.Logf("  CUBIC adjustments: %d", stats.CubicAdjustments)
 
 		// Cleanup
-		transporter.DeleteObject(ctx, archive.Key)
+		_ = transporter.DeleteObject(ctx, archive.Key)
 	})
 
 	// Performance comparison analysis
@@ -500,7 +500,7 @@ func testHighBandwidthLargeFileFromAstrapi(t *testing.T, ctx context.Context, s3
 
 	file, err := os.Open(testFile)
 	require.NoError(t, err)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	testKey := fmt.Sprintf("%s/large-file-%d%s", transpTestPrefix, time.Now().Unix(), filepath.Ext(testFile))
 
@@ -511,7 +511,7 @@ func testHighBandwidthLargeFileFromAstrapi(t *testing.T, ctx context.Context, s3
 
 	transporter, err := NewOptimizedTransporter(ctx, s3Client, highBandwidthConfig, logger)
 	require.NoError(t, err)
-	defer transporter.Shutdown(ctx)
+	defer func() { _ = transporter.Shutdown(ctx) }()
 
 	archive := &Archive{
 		Key:          testKey,
@@ -618,7 +618,7 @@ func testHighBandwidthLargeFileFromAstrapi(t *testing.T, ctx context.Context, s3
 		}
 		require.NoError(t, err)
 	}
-	reader.Close()
+	_ = reader.Close()
 
 	downloadDuration := time.Since(downloadStart)
 	downloadThroughputMBps := float64(totalDownloaded) / (1024 * 1024) / downloadDuration.Seconds()
@@ -648,7 +648,7 @@ func testMultipleConcurrentUploads(t *testing.T, ctx context.Context, s3Client *
 
 	transporter, err := NewOptimizedTransporter(ctx, s3Client, s3Config, logger)
 	require.NoError(t, err)
-	defer transporter.Shutdown(ctx)
+	defer func() { _ = transporter.Shutdown(ctx) }()
 
 	// Generate test data
 	testData := strings.Repeat("Concurrent upload test data for CargoShip S3 optimization validation. ", fileSize/100)
@@ -745,6 +745,6 @@ func testMultipleConcurrentUploads(t *testing.T, ctx context.Context, s3Client *
 	// Cleanup concurrent test files
 	for i := 0; i < numUploads; i++ {
 		testKey := fmt.Sprintf("%s/concurrent-test-%d-%d.txt", transpTestPrefix, startTime.Unix(), i)
-		transporter.DeleteObject(ctx, testKey)
+		_ = transporter.DeleteObject(ctx, testKey)
 	}
 }

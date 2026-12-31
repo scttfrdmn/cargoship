@@ -789,7 +789,8 @@ func (b *Builder) SetReplaces(uploadID string) {
 // SetNotBefore records at as the earliest time a read by date counts the
 // version from (Manifest.NotBefore, #3053), when it is later than the
 // version's CreatedAt and than what it records. A full version records the
-// time a read counts the version it replaced from (LineTime). A read counts
+// time a read counts the version it replaced from, by EffectiveTimes over
+// the dataset's members in the listing a read reads. A read counts
 // it from that time only while that version is stored, so a full version
 // that a writer whose clock was behind stored would otherwise count from
 // its own time once that version is deleted or pruned. Thread-safe.
@@ -1092,9 +1093,9 @@ func (b *Builder) UpdateFileS3KeyByPath(path string, shardID int, s3Key, checksu
 // placeholder location the dedup index held then — an empty S3Key and ChunkID
 // -1 — because the file's real location isn't known until its content's first
 // occurrence has been uploaded. Left unpatched, a duplicate has S3Key "" and is
-// unrestorable (restore keys on S3Key; an empty key even aborts the whole
-// restore via the glacier pre-flight). Call after uploads complete, before
-// Finalize.
+// unrestorable: restore keys on S3Key, and fails a file with none, named,
+// before it fetches anything (ErrNotStored, #3163). Call after uploads
+// complete, before Finalize.
 //
 // The index maps a content hash to the first occurrence's PATH (set at scan
 // time, so it's available in both direct and chunked modes); the original's own

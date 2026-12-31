@@ -24,6 +24,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	substrate "github.com/scttfrdmn/substrate/emulator"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 const (
@@ -58,10 +60,10 @@ func TestMain(m *testing.M) {
 		}
 		defer cancel()
 		substrateURL = url
-		os.Setenv("AWS_ENDPOINT_URL", url)
-		os.Setenv("AWS_ACCESS_KEY_ID", "test")
-		os.Setenv("AWS_SECRET_ACCESS_KEY", "test")
-		os.Setenv("AWS_REGION", testRegion)
+		if err := testenv.UseEmulator(url, testRegion); err != nil {
+			fmt.Fprintf(os.Stderr, "emulator env: %v\n", err)
+			os.Exit(1)
+		}
 		if err := createSubstrateBucket(url, testBucket); err != nil {
 			fmt.Fprintf(os.Stderr, "create bucket: %v\n", err)
 			os.Exit(1)
@@ -195,7 +197,7 @@ func testBasicOptimizedOperations(t *testing.T, ctx context.Context, s3Client *s
 	// Create optimized S3 client
 	optimizer, err := NewS3Optimizer(ctx, s3Client, nil, logger)
 	require.NoError(t, err)
-	defer optimizer.Shutdown(ctx)
+	defer func() { _ = optimizer.Shutdown(ctx) }()
 
 	testKey := fmt.Sprintf("%s/basic-test-%d.txt", testPrefix, time.Now().Unix())
 	testData := "Hello, CargoShip S3 Optimization! This is a test file for integration testing."
@@ -280,7 +282,7 @@ func testPerformanceComparison(t *testing.T, ctx context.Context, s3Client *s3.C
 		t.Logf("Regular S3 client upload: %s", regularDuration)
 
 		// Cleanup
-		s3Client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		_, _ = s3Client.DeleteObject(ctx, &s3.DeleteObjectInput{
 			Bucket: aws.String(testBucket),
 			Key:    aws.String(testKey + "-regular"),
 		})
@@ -290,7 +292,7 @@ func testPerformanceComparison(t *testing.T, ctx context.Context, s3Client *s3.C
 	t.Run("OptimizedS3Client", func(t *testing.T) {
 		optimizer, err := NewS3Optimizer(ctx, s3Client, DefaultConfig(), logger)
 		require.NoError(t, err)
-		defer optimizer.Shutdown(ctx)
+		defer func() { _ = optimizer.Shutdown(ctx) }()
 
 		startTime := time.Now()
 
@@ -311,7 +313,7 @@ func testPerformanceComparison(t *testing.T, ctx context.Context, s3Client *s3.C
 		t.Logf("Bandwidth savings: %.1f%%", metrics.BandwidthSavings)
 
 		// Cleanup
-		optimizer.DeleteObjectOptimized(ctx, &s3.DeleteObjectInput{
+		_, _ = optimizer.DeleteObjectOptimized(ctx, &s3.DeleteObjectInput{
 			Bucket: aws.String(testBucket),
 			Key:    aws.String(testKey + "-optimized"),
 		})
@@ -371,7 +373,7 @@ func testLargeFileUpload(t *testing.T, ctx context.Context, s3Client *s3.Client,
 	// Open test file
 	file, err := os.Open(testFile)
 	require.NoError(t, err)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	fileInfo, err := file.Stat()
 	require.NoError(t, err)
@@ -381,7 +383,7 @@ func testLargeFileUpload(t *testing.T, ctx context.Context, s3Client *s3.Client,
 	// Test with optimized client
 	optimizer, err := NewS3Optimizer(ctx, s3Client, DefaultConfig(), logger)
 	require.NoError(t, err)
-	defer optimizer.Shutdown(ctx)
+	defer func() { _ = optimizer.Shutdown(ctx) }()
 
 	startTime := time.Now()
 
@@ -420,7 +422,7 @@ func testLargeFileUpload(t *testing.T, ctx context.Context, s3Client *s3.Client,
 func testBatchOperations(t *testing.T, ctx context.Context, s3Client *s3.Client, logger *slog.Logger) {
 	optimizer, err := NewS3Optimizer(ctx, s3Client, DefaultConfig(), logger)
 	require.NoError(t, err)
-	defer optimizer.Shutdown(ctx)
+	defer func() { _ = optimizer.Shutdown(ctx) }()
 
 	// Create batch PUT requests
 	batchSize := 5
@@ -479,7 +481,7 @@ func testBatchOperations(t *testing.T, ctx context.Context, s3Client *s3.Client,
 
 	// Cleanup batch objects
 	for _, key := range testKeys {
-		optimizer.DeleteObjectOptimized(ctx, &s3.DeleteObjectInput{
+		_, _ = optimizer.DeleteObjectOptimized(ctx, &s3.DeleteObjectInput{
 			Bucket: aws.String(testBucket),
 			Key:    aws.String(key),
 		})
@@ -489,7 +491,7 @@ func testBatchOperations(t *testing.T, ctx context.Context, s3Client *s3.Client,
 func testNetworkConditionsAdaptation(t *testing.T, ctx context.Context, s3Client *s3.Client, logger *slog.Logger) {
 	optimizer, err := NewS3Optimizer(ctx, s3Client, DefaultConfig(), logger)
 	require.NoError(t, err)
-	defer optimizer.Shutdown(ctx)
+	defer func() { _ = optimizer.Shutdown(ctx) }()
 
 	// Test different network conditions
 	conditions := []*NetworkConditions{
@@ -542,7 +544,7 @@ func testNetworkConditionsAdaptation(t *testing.T, ctx context.Context, s3Client
 				condition.Bandwidth, condition.RTT, condition.PacketLoss)
 
 			// Cleanup
-			optimizer.DeleteObjectOptimized(ctx, &s3.DeleteObjectInput{
+			_, _ = optimizer.DeleteObjectOptimized(ctx, &s3.DeleteObjectInput{
 				Bucket: aws.String(testBucket),
 				Key:    aws.String(testKey),
 			})
@@ -597,7 +599,7 @@ func cleanupTestObjects(ctx context.Context, s3Client *s3.Client, bucket, prefix
 
 	// Delete each object
 	for _, obj := range result.Contents {
-		s3Client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		_, _ = s3Client.DeleteObject(ctx, &s3.DeleteObjectInput{
 			Bucket: aws.String(bucket),
 			Key:    obj.Key,
 		})

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -34,14 +35,18 @@ type genFile struct {
 // TestRoundTripProperty is the whole-pipeline integrity invariant (#270 leg 3):
 //
 //	for any source tree:  upload → download → restore  ⇒  every file is
-//	byte-identical to the original (same SHA-256), none missing or extra.
+//	byte-identical to the original (same SHA-256), at the path relative to
+//	the upload root it had, none missing or extra.
 //
 // It plants a deliberately hostile corpus — empty files, a large file, deep
 // nesting, unicode/spaces/dotfiles in names, and both highly-compressible and
 // incompressible content (the compressible case exposed the #275 tail-
-// truncation bug). It runs the REAL pipeline against the emulator and restores
-// through the REAL SelectiveExtractor.BatchRestore, exercising the true
-// upload/restore path end to end.
+// truncation bug) — and files of one size that share a basename at several
+// depths, so a restore that flattens or swaps them fails (#3121). It runs the
+// REAL pipeline against the emulator and restores through the REAL
+// SelectiveExtractor.BatchRestore, exercising the true upload/restore path end
+// to end: every file, as `restore --all` names them, and then a few, as
+// `restore --file` does.
 //
 // Two sub-tests cover both storage paths the pipeline can choose: a small
 // corpus (average file < threshold → direct upload, TotalChunks == 0) and a
@@ -88,6 +93,7 @@ func runRoundTrip(t *testing.T, baseSize int, wantChunked bool) {
 	srcDir := t.TempDir()
 	corpus := plantHostileCorpus(t, srcDir, rng, baseSize)
 	require.NotEmpty(t, corpus)
+	corpus = append(corpus, plantSharedBasenames(t, srcDir, rng, baseSize)...)
 
 	testPrefix := fmt.Sprintf("roundtrip-%d", time.Now().UnixNano())
 	uploadID := fmt.Sprintf("%d-rt", time.Now().UnixNano())
@@ -125,45 +131,57 @@ func runRoundTrip(t *testing.T, baseSize int, wantChunked bool) {
 		require.Equal(t, 0, m.TotalChunks, "expected direct upload but got chunked")
 	}
 
-	// Restore every file via the real BatchRestore path (handles both direct
-	// and chunked manifests). It writes each file to destDir by BASENAME.
-	outDir := t.TempDir()
-	se := manifest.NewSelectiveExtractor(m, s3Client, 0)
-	targets := make([]string, len(corpus))
-	for i, f := range corpus {
-		targets[i] = f.relPath
-	}
-	stats, err := se.BatchRestore(ctx, targets, outDir)
-	require.NoError(t, err)
-	require.Equal(t, int64(len(corpus)), stats.Restored, "every file should restore (failed=%d)", stats.Failed)
-	require.Zero(t, stats.Failed)
-
-	// Index restored files by basename. BatchRestore's output layout differs by
-	// mode (direct writes the basename into destDir; chunked preserves the
-	// source path under destDir), so locate each file by basename wherever it
-	// landed rather than assuming a layout.
-	restoredByBase := indexFilesByBase(t, outDir)
-
-	// #987: the MD5 for DVC, keyed by source-relative path.
+	// The path each file is recorded at, and (#987) the MD5 for DVC, keyed by
+	// source-relative path.
+	recorded := map[string]string{}
 	contentHash := map[string]string{}
 	for _, f := range m.Files {
-		contentHash[filepath.ToSlash(manifest.RelativeToSource(m.SourcePath, f.Path))] = f.ContentHash
+		rel := filepath.ToSlash(manifest.RelativeToSource(m.SourcePath, f.Path))
+		recorded[rel] = f.Path
+		contentHash[rel] = f.ContentHash
 	}
 
-	// Assert byte-identity for each planted file.
-	var totalBytes int
-	for _, want := range corpus {
-		path, ok := restoredByBase[want.base]
-		require.True(t, ok, "restored file not found for %s", want.relPath)
-		got, err := os.ReadFile(path)
-		require.NoError(t, err)
-		assert.Equal(t, want.size, len(got), "size mismatch for %s", want.relPath)
-		assert.Equal(t, want.sum, sha256hex(got),
-			"BYTE MISMATCH after round-trip for %s (integrity invariant failed)", want.relPath)
-		assert.Equal(t, md5Hex(got), contentHash[filepath.ToSlash(want.relPath)], "recorded MD5 of %s", want.relPath)
-		totalBytes += want.size
+	// Restore every file via the real BatchRestore path (handles both direct
+	// and chunked manifests), naming each by the path the manifest records,
+	// as `restore --all` does. The default layout is relative to the upload
+	// root, whatever the mode.
+	all := make([]string, 0, len(m.Files))
+	for _, f := range m.Files {
+		all = append(all, f.Path)
 	}
-	t.Logf("round-trip OK: %d files byte-identical across upload→restore", len(corpus))
+	se := manifest.NewSelectiveExtractor(m, s3Client, 0)
+	totalBytes := restoreAndCheck(t, ctx, se, se.DistinctTargets(all), corpus, contentHash, "full restore", true)
+	t.Logf("round-trip OK: %d files byte-identical across upload→restore, each at its own path", len(corpus))
+
+	// A selective restore writes the files it names at the same paths, and
+	// nothing else: not the files that share their basenames. They are named
+	// as `restore --file` takes them, by recorded path, or by a path suffix
+	// only one file has.
+	selected := []struct {
+		rel    string
+		target string
+	}{
+		{"dup.txt", recorded["dup.txt"]},
+		{"a/dup.txt", recorded["a/dup.txt"]},
+		{"a/b/c/dup.txt", "a/b/c/dup.txt"},
+		{"nested/a/b/c/deep.txt", "nested/a/b/c/deep.txt"},
+		{"same/same", recorded["same/same"]},
+	}
+	byRel := map[string]genFile{}
+	for _, f := range corpus {
+		byRel[f.relPath] = f
+	}
+	var targets []string
+	var want []genFile
+	for _, s := range selected {
+		f, ok := byRel[s.rel]
+		require.True(t, ok, "the corpus plants %s", s.rel)
+		require.NotEmpty(t, s.target, "the manifest records %s", s.rel)
+		targets = append(targets, s.target)
+		want = append(want, f)
+	}
+	se = manifest.NewSelectiveExtractor(m, s3Client, 0)
+	restoreAndCheck(t, ctx, se, targets, want, contentHash, "selective restore", false)
 
 	// Emit a machine-readable evidence marker so the per-release verification
 	// report (scripts/ci/verification-report.sh, #270 leg 3 / sub-issue #5) can
@@ -176,8 +194,105 @@ func runRoundTrip(t *testing.T, baseSize int, wantChunked bool) {
 	t.Logf("VERIFICATION_EVIDENCE mode=%s files=%d bytes=%d chunked=%t", mode, len(corpus), totalBytes, wantChunked)
 }
 
+// restoreAndCheck restores targets into a new directory with se and asserts
+// that exactly the files of want are there, each at its relPath with its own
+// bytes and the MD5 the manifest records (contentHash, by relative path), and
+// nothing else. It returns the bytes restored.
+//
+// counted is whether a file that differs is said with the marker
+// scripts/ci/verification-report.sh counts, "BYTE MISMATCH after round-trip
+// for <path>", which it takes as one file of the sub-test's corpus. Only the
+// full restore says it: the selective restore compares some of the same
+// files again, so it says "selective restore: mismatch for <path>", and a
+// file that differs is counted once (#3178 review).
+func restoreAndCheck(t *testing.T, ctx context.Context, se *manifest.SelectiveExtractor, targets []string,
+	want []genFile, contentHash map[string]string, label string, counted bool) int {
+	t.Helper()
+	outDir := t.TempDir()
+	stats, err := se.BatchRestore(ctx, targets, outDir)
+	require.NoError(t, err, "%s", label)
+	require.Equal(t, int64(len(want)), stats.Restored, "%s: every file should restore (failed=%d)", label, stats.Failed)
+	require.Zero(t, stats.Failed, "%s", label)
+
+	restored := indexFilesByRel(t, outDir)
+	wantRel := make([]string, 0, len(want))
+	for _, f := range want {
+		wantRel = append(wantRel, f.relPath)
+	}
+	gotRel := make([]string, 0, len(restored))
+	for rel := range restored {
+		gotRel = append(gotRel, rel)
+	}
+	require.ElementsMatch(t, wantRel, gotRel,
+		"%s: the restored files are exactly the files named, each at its path relative to the upload root", label)
+
+	mismatch := "%s: mismatch for %s (integrity invariant failed)"
+	if counted {
+		mismatch = "%s: BYTE MISMATCH after round-trip for %s (integrity invariant failed)"
+	}
+	var total int
+	for _, f := range want {
+		got, err := os.ReadFile(restored[f.relPath])
+		require.NoError(t, err)
+		assert.Equal(t, f.size, len(got), "%s: size of %s", label, f.relPath)
+		assert.Equal(t, f.sum, sha256hex(got), mismatch, label, f.relPath)
+		assert.Equal(t, md5Hex(got), contentHash[f.relPath], "%s: recorded MD5 of %s", label, f.relPath)
+		total += f.size
+	}
+	return total
+}
+
+// indexFilesByRel walks dir and maps the slash-separated path, relative to
+// dir, of everything in it that isn't a directory to its full path. Anything
+// there that isn't a regular file fails the test.
+func indexFilesByRel(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	require.NoError(t, filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		require.True(t, d.Type().IsRegular(), "%s is a regular file", rel)
+		out[filepath.ToSlash(rel)] = path
+		return nil
+	}))
+	return out
+}
+
+// plantSharedBasenames writes, under root, files of one size that share a
+// basename at several depths, under two directories of one name, and a file
+// named as its directory is, each with its own random bytes, and returns
+// them. A restore that wrote any of them by basename, or swapped two, fails
+// on them (#3121). Some share the basename of a plantHostileCorpus file
+// (deep.txt). baseSize is plantHostileCorpus's size floor.
+func plantSharedBasenames(t *testing.T, root string, rng *rand.Rand, baseSize int) []genFile {
+	t.Helper()
+	size := 1500
+	if baseSize > size {
+		size = baseSize
+	}
+	var out []genFile
+	for _, rel := range []string{
+		"dup.txt", "a/dup.txt", "a/b/dup.txt", "a/b/c/dup.txt", "x/a/dup.txt",
+		"deep.txt", "nested/deep.txt", "same/same",
+	} {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(abs), 0755))
+		content := make([]byte, size)
+		_, _ = rng.Read(content)
+		require.NoError(t, os.WriteFile(abs, content, 0644))
+		out = append(out, genFile{relPath: rel, base: filepath.Base(filepath.FromSlash(rel)), sum: sha256hex(content), size: size})
+	}
+	return out
+}
+
 // indexFilesByBase walks dir and maps each regular file's basename to its full
-// path (basenames are unique in the test corpus).
+// path. Its callers' corpora have unique basenames: one that doesn't loses
+// all but one file of a basename.
 func indexFilesByBase(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -194,8 +309,10 @@ func indexFilesByBase(t *testing.T, dir string) map[string]string {
 }
 
 // plantHostileCorpus writes a deliberately awkward set of files under root with
-// unique basenames (BatchRestore flattens to basename) and returns their paths
-// + content hashes. baseSize is a per-file size floor: 0 keeps the tiny/edge
+// unique basenames, as some of its callers find a restored file by basename
+// (indexFilesByBase), and returns their paths + content hashes. A restore
+// writes each at its path relative to the upload root (TestRoundTripProperty
+// proves it with plantSharedBasenames). baseSize is a per-file size floor: 0 keeps the tiny/edge
 // sizes (→ direct upload); a large floor pads every file above it so the
 // average clears the direct-upload threshold (→ chunked upload). Files with an
 // intrinsic size above the floor keep it.
@@ -222,7 +339,7 @@ func plantHostileCorpus(t *testing.T, root string, rng *rand.Rand, baseSize int)
 	var out []genFile
 	for _, s := range specs {
 		base := filepath.Base(filepath.FromSlash(s.rel))
-		require.False(t, seenBase[base], "corpus basenames must be unique for basename-flattened restore: %s", base)
+		require.False(t, seenBase[base], "corpus basenames must be unique for callers that find a file by basename: %s", base)
 		seenBase[base] = true
 
 		abs := filepath.Join(root, filepath.FromSlash(s.rel))

@@ -263,14 +263,17 @@ Examples:
 				targetPaths = []string{entry.Path}
 
 			case dvcStage != "":
+				// #3163 (the #3175 review): the stage's files, not their
+				// chunk keys. A file the manifest records no object for has
+				// none, and BatchRestore fails it, named.
 				targetPaths = se.DistinctTargets(se.DVCStagePaths(dvcStage))
-				if len(se.ChunkKeysForPaths(targetPaths)) == 0 {
+				if len(targetPaths) == 0 {
 					return fmt.Errorf("no files found for DVC stage %q", dvcStage)
 				}
 
 			case gitCommit != "":
 				targetPaths = se.DistinctTargets(se.CommitPaths(gitCommit))
-				if len(se.ChunkKeysForPaths(targetPaths)) == 0 {
+				if len(targetPaths) == 0 { // its files, as for a DVC stage
 					return fmt.Errorf("no files found for git commit %q", gitCommit)
 				}
 
