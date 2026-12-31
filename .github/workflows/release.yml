@@ -464,11 +464,14 @@ jobs:
           docker buildx imagetools create "${tags[@]}" "${image}:${ver}-candidate"
           docker buildx imagetools inspect "${image}:${ver}"
 
-  # The docs site's root tree is the newest published release's (docs.yml).
-  # A tag push only builds it, as its release is still a draft then, so the
-  # deploy is started here, once the release is published (#3119). It must be
-  # the first deploy of the commit, or Pages keeps serving the stale one (#898):
-  # see the pending check in docs.yml.
+  # The docs site's root tree is the newest published stable release's
+  # (docs.yml). A tag push only builds it, as its release is still a draft
+  # then, so the deploy is started here, once the release is published
+  # (#3119). It must be the first deploy of the commit, or Pages keeps serving
+  # the stale one (#898): see the pending check in docs.yml. The run is told
+  # which release it is for, and fails rather than deploy until its release
+  # read lists that release (scripts/ci/docs-release-read.sh), so a listing
+  # that lags the publish can't deploy the previous root.
   docs:
     name: Deploy the documentation
     needs: publish
@@ -480,4 +483,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh workflow run docs.yml --ref main
+          TAG: ${{ github.ref_name }}
+        run: gh workflow run docs.yml --ref main -f release_tag="$TAG"

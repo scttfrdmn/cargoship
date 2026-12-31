@@ -19,7 +19,18 @@ on:
   pull_request:
     branches:
       - main
+  # By hand, or from the Release workflow once it publishes a release (#3119).
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: >-
+          Set by the Release workflow: the release it just published. The run
+          fails unless the release listing shows it published, rather than
+          deploy the previous release's root tree. Leave empty for a deploy by
+          hand.
+        required: false
+        default: ''
+        type: string
 
 # The Pages and id-token grants are on the jobs that deploy (build, deploy), so
 # the pull-request job gets neither.
@@ -63,35 +74,36 @@ jobs:
           cache: npm
           cache-dependency-path: docs/package-lock.json
 
-      # Resolve which ref backs the "latest" (root) tree: the newest release tag
-      # whose tree contains the VitePress site. The docs site shipped after the
-      # most recent release tag, so until a release includes it this resolves to
-      # main — root and /dev then track main identically, and the split activates
-      # automatically at the next release. main is always the /dev tree.
+      # Resolve which ref backs the "latest" (root) tree, the newest published
+      # stable release tag whose tree contains the VitePress site, and whether
+      # this run deploys. main is always the /dev tree.
       - name: Resolve latest docs ref
         id: refs
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           # #3119: a tag is a release only once its draft is published, after
-          # the real-AWS lane passes. So "latest" is the newest PUBLISHED
+          # the real-AWS lane passes. So "latest" is the newest PUBLISHED stable
           # release, or the root tree would send its install pins to a release
-          # nobody can download. A failed listing fails the step (here, or in
-          # the script below for an empty one) rather than build an older tree.
+          # nobody can download, or to a prerelease brew and Scoop don't offer.
           #
           # This is the run's ONE release read: "latest" and whether this run
           # deploys both come from it. A second read, of the release or of its
           # Release run, could see a publish this one missed, and the run would
-          # then deploy the release's commit with the previous root (#898).
-          published="${RUNNER_TEMP}/published-releases.txt"
-          gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 1000 \
-            --json tagName --jq '.[].tagName' > "$published"
+          # then deploy the release's commit with the previous root (#898). When
+          # the Release workflow starts this run, it names the release it just
+          # published (release_tag), and the read is retried until it lists it,
+          # or fails the run: it never deploys the previous root. A failed
+          # listing fails the step rather than build an older tree.
+          releases="${RUNNER_TEMP}/published-releases.txt"
+          bash scripts/ci/docs-release-read.sh "$releases" "$RELEASE_TAG"
 
-          # Re-fetch tags before resolving, and after the read, so every release
-          # it saw has its tag here. A release pushes the version-bump commit to
-          # main and the tag seconds later, so the checkout can predate the tag
-          # and would otherwise resolve "latest" to the PREVIOUS release. (v0.17.0
-          # shipped with the root tree stuck on v0.16.1 for exactly this reason.)
+          # Re-fetch tags after the read, so every release it saw has its tag
+          # here. A release pushes the version-bump commit to main and the tag
+          # seconds later, so the checkout can predate the tag and would
+          # otherwise resolve "latest" to the PREVIOUS release. (v0.17.0 shipped
+          # with the root tree stuck on v0.16.1 for exactly this reason.)
           git fetch --tags --force origin
 
           # #898: GitHub Pages serves a commit's FIRST deployment; a later
@@ -102,23 +114,10 @@ jobs:
           # and that is then the first deploy of main's commit. Only a published
           # release, or a main push with no version, lets a push deploy; a draft,
           # a tag with no release and an untagged version.txt all hold. Manual
-          # dispatches always deploy. The cases, and the test that pins them,
-          # are in the script.
+          # dispatches always deploy. The cases, and the tests that pin them,
+          # are in the scripts.
           ver="$(git show "${GITHUB_SHA}:internal/version/version.txt" 2>/dev/null | tr -d '[:space:]' || true)"
-          bash scripts/ci/docs-release-pending.sh "$published" "$ver"
-
-          latest_ref="main"
-          for tag in $(git tag -l 'v*' --sort=-v:refname); do
-            if ! grep -Fxq "$tag" "$published"; then
-              continue
-            fi
-            if git cat-file -e "${tag}:docs/.vitepress/config.mts" 2>/dev/null; then
-              latest_ref="$tag"
-              break
-            fi
-          done
-          echo "latest_ref=${latest_ref}" >> "$GITHUB_OUTPUT"
-          echo "Latest (root) tree builds from: ${latest_ref}"
+          bash scripts/ci/docs-release-refs.sh "$releases" "$ver"
 
       # --- latest (root) tree -------------------------------------------------
       - name: Check out latest docs ref

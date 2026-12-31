@@ -26,6 +26,9 @@ name: Real-AWS Integration
 #   - secret AWS_CI_ROLE_ARN   — IAM role to assume via OIDC (dev account)
 #   - variable AWS_CI_REGION   — region (defaults to us-east-1)
 #   - variable AWS_CI_BUCKET   — pre-existing test bucket
+#   - variable AWS_CI_RELEASE_BUCKET — optional: a second pre-existing test
+#     bucket, for releases' runs only, so they need not queue with the canary
+#     and pre-checks (see the real-aws job's concurrency below)
 # See #289 for standing up a dedicated cargoship-dev account for this.
 #
 # Two jobs, two verdicts (#717). `real-aws` is the verification: it fails when
@@ -84,23 +87,34 @@ jobs:
     permissions:
       id-token: write # required for OIDC role assumption
       contents: read
-    # Serialize the suite: it mutates a single shared test bucket, so two
-    # concurrent runs (e.g. a release landing during the weekly canary) could
-    # corrupt each other's objects. Queue instead of cancelling so both
-    # complete. On this job, not the workflow, so a release's call and the
-    # canary share it, and a re-attach, which touches no bucket, never waits in
-    # it. GitHub keeps one pending job per group: a third run queued behind a
-    # pending release cancels the release's, which then stays a draft until
-    # its failed jobs are re-run.
+    # Why runs queue: the suite can't share a bucket with a concurrent run.
+    # pkg/aws/s3 writes fixed keys at the bucket's root (test/simple.txt,
+    # test-exists.txt, archive-1.txt) and its cleanup deletes every object it
+    # lists at the root (pkg/aws/s3/integration_test.go, cleanupTestEnvironment),
+    # so one run's cleanup deletes another's objects. -p 1 below keeps the
+    # packages of one run apart; this group keeps runs on one bucket apart. The
+    # suite has no per-run prefix, and the CI role can't create buckets, so the
+    # only isolation it supports is a different CARGOSHIP_TEST_BUCKET.
     #
-    # A re-attach skips this job, but the group doesn't count on GitHub
-    # evaluating the `if` before it: were the group resolved first, a re-attach
-    # in the shared group would be that third run and cancel a pending
-    # release's job. So a re-attach names a group of its own, and every other
-    # run (the canary, a release's call, which has no reattach_run_id input,
-    # and a plain dispatch) shares real-aws-integration, without cancelling.
+    # GitHub keeps one pending job per group: a third run queued behind a
+    # pending one cancels it. A release's gate must not be cancelled that way,
+    # so when AWS_CI_RELEASE_BUCKET names a bucket other than AWS_CI_BUCKET, a
+    # release's run tests in it, in a group of its own per tag
+    # (real-aws-release-<tag>) that nothing else joins. Without it, a release
+    # shares real-aws-integration and the shared bucket with the canary and
+    # pre-checks, as before, and the guard step warns that a third run queued
+    # behind a pending release cancels it (the draft then stays unpublished
+    # until its failed jobs are re-run). Two releases' runs at once (say a
+    # failed candidate's re-run while the next tag's lane runs) would share the
+    # release bucket: don't overlap them.
+    #
+    # The canary, plain dispatches (the pre-check) and releases without a
+    # release bucket share real-aws-integration, without cancelling. A
+    # re-attach, which skips this job and touches no bucket, names a group of
+    # its own, so it never joins the shared group, whatever order GitHub
+    # evaluates the job's `if` and group in.
     concurrency:
-      group: ${{ inputs.reattach_run_id && format('real-aws-reattach-{0}', inputs.reattach_run_id) || 'real-aws-integration' }}
+      group: ${{ inputs.reattach_run_id && format('real-aws-reattach-{0}', inputs.reattach_run_id) || inputs.release_tag && vars.AWS_CI_RELEASE_BUCKET && vars.AWS_CI_RELEASE_BUCKET != vars.AWS_CI_BUCKET && format('real-aws-release-{0}', inputs.release_tag) || 'real-aws-integration' }}
       cancel-in-progress: false
     outputs:
       configured: ${{ steps.guard.outputs.configured }}
@@ -110,12 +124,28 @@ jobs:
       # A release can't be verified without the role, so a release's run fails
       # rather than skipping: a skipped suite would let the draft be published
       # unverified (#3119).
+      #
+      # It also picks the bucket, by the same rule as the concurrency group
+      # above: a release's run tests in AWS_CI_RELEASE_BUCKET when that names a
+      # bucket other than AWS_CI_BUCKET, and every other run in AWS_CI_BUCKET.
       - name: Check for AWS role configuration
         id: guard
         env:
           ROLE_ARN: ${{ secrets.AWS_CI_ROLE_ARN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          SHARED_BUCKET: ${{ vars.AWS_CI_BUCKET }}
+          RELEASE_BUCKET: ${{ vars.AWS_CI_RELEASE_BUCKET }}
         run: |
+          bucket="$SHARED_BUCKET"
+          if [ -n "$RELEASE_TAG" ]; then
+            if [ -n "$RELEASE_BUCKET" ] && [ "$RELEASE_BUCKET" != "$SHARED_BUCKET" ]; then
+              bucket="$RELEASE_BUCKET"
+              echo "::notice::${RELEASE_TAG}'s lane runs in its own bucket and concurrency group (real-aws-release-${RELEASE_TAG}): no other run can cancel it while it is pending."
+            else
+              echo "::warning title=Release lane shares the canary's queue::AWS_CI_RELEASE_BUCKET is not set to a bucket of its own, so ${RELEASE_TAG}'s lane shares AWS_CI_BUCKET and the real-aws-integration group with the canary and pre-checks. A third run queued behind it while it is pending cancels it; the draft then stays unpublished until its failed jobs are re-run."
+            fi
+          fi
+          echo "bucket=${bucket}" >> "$GITHUB_OUTPUT"
           if [ -n "$ROLE_ARN" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           elif [ -n "$RELEASE_TAG" ]; then
@@ -234,7 +264,7 @@ jobs:
         env:
           CARGOSHIP_ENABLE_S3_INTEGRATION_TESTS: '1'
           CARGOSHIP_ENABLE_AWS_INTEGRATION_TESTS: 'true'
-          CARGOSHIP_TEST_BUCKET: ${{ vars.AWS_CI_BUCKET }}
+          CARGOSHIP_TEST_BUCKET: ${{ steps.guard.outputs.bucket }}
           AWS_REGION: ${{ vars.AWS_CI_REGION || 'us-east-1' }}
           CARGOSHIP_RELEASE_BINARY: ${{ steps.candidate.outputs.binary }}
           CARGOSHIP_RELEASE_VERSION: ${{ steps.candidate.outputs.version }}
