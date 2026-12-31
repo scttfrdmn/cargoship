@@ -68,10 +68,9 @@ dump:
   surfaces settle.
 - **Experimental → supported** — decide the fate of multi-region (library-only
   today, not wired into `cargoship upload`).
-- **Keep an archive-compatibility guarantee from the format freeze on**
-  (planned for v0.59.0, before beta): from then, every release reads what
-  releases since the freeze wrote. Until then, a release may refuse older data
-  (see [the format freeze](https://cargoship.app/project/maturity#format-freeze)).
+- **Keep an archive-compatibility guarantee from the
+  [format freeze](https://cargoship.app/project/maturity#format-freeze) on** (planned for
+  v0.59.0, before beta). Until then, a release may refuse older data.
 
 Aspirational, and gated on real-world validation rather than a fixed date.
 

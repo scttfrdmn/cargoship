@@ -14,9 +14,11 @@ parse with any language.
 
 **Recovering without CargoShip.** Standard tools (`gunzip`, `jq`, `tar`, `zstd`,
 the AWS CLI) recover an upload whose manifest isn't encrypted, given read access
-to its objects, and `kms:Decrypt` on the key for SSE-KMS objects. An
-`--encrypt-manifest` manifest also needs its KMS key and an AES-256-GCM decrypt
-(see [Encryption](/reference/format/encryption)).
+to its objects, and `kms:Decrypt` on the key for SSE-KMS objects. Objects in
+GLACIER, DEEP_ARCHIVE or an INTELLIGENT_TIERING archive tier must be restored
+first (`s3:RestoreObject`), which can take hours. An `--encrypt-manifest`
+manifest also needs its KMS key and an AES-256-GCM decrypt (see
+[Encryption](/reference/format/encryption)).
 [Manual extraction](/reference/format/archive-layout#manual-extraction-with-standard-tools)
 gives the steps.
 
@@ -193,8 +195,7 @@ follows holds for the format as it stands today.
 - The `version` field governs format compatibility; new minor additions are
   backward compatible and clients ignore unknown fields.
 - This release **reads** manifest versions `2.0` to `2.3` and **writes** the
-  current one (`2.3`). From the format freeze on, every release reads what
-  releases since the freeze wrote.
+  current one (`2.3`).
 
 ## Next
 

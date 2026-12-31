@@ -44,7 +44,8 @@ yet frozen. The archive and manifest format is Alpha until the format freeze
 (planned for v0.59.0, before beta), when the manifest is redesigned once and
 frozen. Until then a release may refuse data written by an older one; v0.58.0
 will refuse data from v0.57.0 and older (see [Upgrading](/start/upgrading)).
-From the freeze on, every release reads what releases since the freeze wrote.
+From the freeze on, every release reads what it and earlier releases since the
+freeze wrote; a release refuses data that needs a newer one.
 
 **Beta** means functional and used, but the command surface, configuration, or
 wire format may change between minor releases (documented per release).

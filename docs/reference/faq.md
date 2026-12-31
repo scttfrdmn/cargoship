@@ -148,10 +148,9 @@ See [Restoring files](/guides/restoring#glacier) and
 
 ## Will archives written today still be readable later?
 
-From the [format freeze](/project/maturity#format-freeze) on (planned for v0.59.0, before beta),
-yes: every release reads what releases since the freeze wrote. Until then, a
-release may refuse data written by an older one; read
-[Upgrading](/start/upgrading) before you upgrade. A
+Yes, from the [format freeze](/project/maturity#format-freeze) on (planned for v0.59.0,
+before beta). Until then, a release may refuse data written by an older one;
+read [Upgrading](/start/upgrading) before you upgrade. A
 manifest from a newer major version is refused with "upgrade cargoship" rather
 than misread, and since v0.51.0 so is one that requires a
 [format feature](/reference/format/#format-features) the reader doesn't know. Since chunks are plain `tar.zst`, with an unencrypted manifest and access to

@@ -188,8 +188,9 @@ Archives use the open `tar.zst` format alongside a JSON manifest, so with an
 unencrypted manifest and access to its objects and keys, an upload stays
 recoverable with standard tools even without CargoShip installed: `gunzip` the
 manifest, read it with `jq`, then unpack the chunks with `tar` and `zstd`. The
-[format spec](https://cargoship.app/reference/format/#recovery-without-cargoship) says exactly what that
-takes, an encrypted manifest included. A small upload's files are stored as
+[format spec](https://cargoship.app/reference/format/#recovery-without-cargoship)
+says what that takes: read access, KMS keys, a restore of archived objects,
+and the decrypt for an encrypted manifest. A small upload's files are stored as
 plain objects. No file is split: one larger than the chunk size gets a chunk
 of its own, so each file comes out of one object whole. By default
 the manifest records a SHA-256 for every chunk and file, so
