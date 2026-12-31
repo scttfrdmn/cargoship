@@ -40,8 +40,10 @@ func TestAssumedShortNames(t *testing.T) {
 // that isn't there yet holds nothing to alias, and the pre-flight doesn't
 // make it, nor write anything in one that is (no probe, #2112 review).
 func TestUnwritableTargets_AShortNameOfAFileThere(t *testing.T) {
-	m := &Manifest{Version: ManifestVersion, SourcePath: "/src", Files: []FileEntry{{Path: "/src/ok.txt"},
-		{Path: "/src/LONGFI~1.TXT"}}}
+	// Stored files: one with no S3Key names no data (#3163), and the
+	// pre-flight refuses it for that.
+	m := &Manifest{Version: ManifestVersion, SourcePath: "/src", Files: []FileEntry{
+		{Path: "/src/ok.txt", S3Key: "chunk-0.tar.zst"}, {Path: "/src/LONGFI~1.TXT", S3Key: "chunk-0.tar.zst"}}}
 	se := NewSelectiveExtractor(m, &mockS3Client{}, 0)
 	targets := []string{"/src/ok.txt", "/src/LONGFI~1.TXT"}
 
