@@ -1,0 +1,293 @@
+//go:build integration
+
+package pipeline
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/chunking"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
+)
+
+// chunkPutFault refuses each chunk PUT after the first pass with 403
+// AccessDenied, as a policy that denies the write would, so the run that
+// sends them fails, and its failure cleanup runs (#3137). headFault, when
+// set, refuses with 403 a HEAD of a key holding it once a chunk PUT was
+// refused, as S3 answers a HEAD of a missing key to a role without
+// s3:ListBucket.
+type chunkPutFault struct {
+	next      http.RoundTripper
+	pass      int64
+	headFault string
+	puts      atomic.Int64
+	refused   atomic.Int64
+}
+
+func (f *chunkPutFault) RoundTrip(r *http.Request) (*http.Response, error) {
+	put := r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/chunk-") && f.puts.Add(1) > f.pass
+	head := f.headFault != "" && r.Method == http.MethodHead && strings.Contains(r.URL.Path, f.headFault) &&
+		f.refused.Load() > 0
+	if !put && !head {
+		return f.next.RoundTrip(r)
+	}
+	if put {
+		f.refused.Add(1)
+	}
+	if r.Body != nil {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_ = r.Body.Close()
+	}
+	body := `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>injected</Message></Error>`
+	if head {
+		body = ""
+	}
+	return &http.Response{
+		StatusCode: http.StatusForbidden, Status: "403 Forbidden",
+		Header: http.Header{"Content-Type": []string{"application/xml"}},
+		Body:   io.NopCloser(strings.NewReader(body)), Request: r,
+	}, nil
+}
+
+// oneRunFixture is an upload of a small chunked tree that the #3137 tests
+// run twice at once.
+type oneRunFixture struct {
+	*modeFixture
+	src, prefix, id string
+	base            PipelineConfig
+}
+
+func newOneRunFixture(t *testing.T, name string) *oneRunFixture {
+	t.Helper()
+	f := &oneRunFixture{modeFixture: newModeFixture(t), src: t.TempDir()}
+	writePrefixedFiles(t, f.src, "a", 200, 40<<10) // 8 MB: several chunks of 1 MiB
+	f.prefix = fmt.Sprintf("one-run-%s-%d", name, time.Now().UnixNano())
+	f.id = fmt.Sprintf("20261230-%016x", time.Now().UnixNano())
+	t.Cleanup(func() { _ = resume.DeleteState(f.id) })
+	f.base = PipelineConfig{
+		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
+		S3Bucket: f.bucket, S3Prefix: f.prefix, S3Region: f.region,
+		UseRealS3: true, S3PartSize: 5 << 20, UploadID: f.id,
+		EnableManifest: true, EnablePartialManifest: true,
+		CleanupOnFailure:            true, // as `cargoship upload --resume` runs
+		PartialManifestSaveInterval: time.Hour, LocalStateSaveInterval: time.Hour,
+		SourcePath: f.src, FileChecksums: true,
+		ChunkingConfig: &chunking.ChunkingConfig{
+			Workers: 1, AvailableMemory: 1 << 30,
+			TargetChunkSize: 1 << 20, MinChunkSize: 512 << 10, MaxChunkSize: 1 << 20,
+		},
+		EnableMultiPrefix: true, ShardCount: 2, WorkersPerPrefix: 1,
+	}
+	RequireChunkedUpload(&f.base)
+	return f
+}
+
+// interrupted leaves the upload as a run stopped after its first chunk
+// leaves it: that chunk stored, the partial manifest that records it, and
+// the local resume state.
+func (f *oneRunFixture) interrupted(t *testing.T) {
+	t.Helper()
+	hold := &holdAfterFirstMatch{next: http.DefaultTransport, marker: "/chunk-"}
+	first := f.base
+	first.S3Client = f.client(hold)
+	p, err := NewPipeline(&first)
+	require.NoError(t, err)
+	interruptAfterFirst(t, p, hold, f.src)
+	partial, err := manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, f.prefix, f.id)
+	require.NoError(t, err, "the stopped run must have saved its partial manifest")
+	require.NotEmpty(t, partial.Chunks, "the stopped run must have recorded a chunk")
+}
+
+// resumed is a resume of the upload as `upload --resume` builds it, whose
+// requests go through rt.
+func (f *oneRunFixture) resumed(t *testing.T, rt http.RoundTripper) *PipelineConfig {
+	t.Helper()
+	cfg := resumeConfig(t, f.base, f.id)
+	cfg.S3Client = f.client(rt)
+	return cfg
+}
+
+// missingChunks returns the chunks upload id's final manifest names that S3
+// doesn't hold, and how many it names.
+func (f *oneRunFixture) missingChunks(t *testing.T, id string) (missing []string, named int) {
+	t.Helper()
+	m, err := manifest.DownloadFromS3(f.ctx, f.plain, f.bucket, f.prefix, id)
+	require.NoError(t, err, "upload %s's final manifest", id)
+	for _, c := range m.Chunks {
+		key := c.S3Key
+		if !strings.HasPrefix(key, f.prefix+"/") {
+			key = objectKeyFor(f.prefix, key)
+		}
+		_, err := f.plain.HeadObject(f.ctx, &s3.HeadObjectInput{Bucket: aws.String(f.bucket), Key: aws.String(key)})
+		if err != nil {
+			missing = append(missing, key)
+		}
+	}
+	return missing, len(m.Chunks)
+}
+
+// onAnotherHost runs fn with a home directory of its own, so a pipeline made
+// in it keeps its local state, and the lock on its upload's runs, where this
+// test's other pipelines don't look: as a run on another host does. The
+// lock is per machine (#3137); runs on two hosts are fenced in v0.59.0
+// (#3112).
+func onAnotherHost(t *testing.T, fn func()) {
+	t.Helper()
+	home, profile := os.Getenv("HOME"), os.Getenv("USERPROFILE")
+	other := t.TempDir()
+	t.Setenv("HOME", other)
+	t.Setenv("USERPROFILE", other)
+	defer func() {
+		_ = os.Setenv("HOME", home)
+		_ = os.Setenv("USERPROFILE", profile)
+	}()
+	fn()
+}
+
+// TestResume_ALosingRunsCleanupKeepsTheWinnersChunks pins #3137 (a): two
+// resumes of one upload take the next chunk IDs from the same partial
+// manifest, so they store at the same keys. The one that failed (R2) deleted,
+// in its failure cleanup, each key it had sent that its own manifest doesn't
+// record: the chunks of the manifest the other (R1) had published. Its
+// cleanup looks for a final manifest of the upload first, and deletes
+// nothing when one is stored. R1 runs as on another host, which the local
+// lock doesn't exclude.
+func TestResume_ALosingRunsCleanupKeepsTheWinnersChunks(t *testing.T) {
+	f := newOneRunFixture(t, "a")
+	f.interrupted(t)
+
+	fault := &chunkPutFault{next: http.DefaultTransport}
+	r2, err := NewPipeline(f.resumed(t, fault)) // made before R1 runs, as a second cron run is
+	require.NoError(t, err)
+
+	r1cfg := f.resumed(t, http.DefaultTransport) // from the state saved here
+	onAnotherHost(t, func() {
+		r1, err := NewPipeline(r1cfg)
+		require.NoError(t, err)
+		res, err := r1.Run(f.ctx, f.src)
+		require.NoError(t, err)
+		require.True(t, res.Success, "R1: %v", res.Errors)
+	})
+
+	res, _ := r2.Run(f.ctx, f.src)
+	require.NotNil(t, res)
+	require.False(t, res.Success, "R2's chunk PUTs are refused, so it fails")
+	require.Positive(t, fault.refused.Load(), "R2 must have sent a chunk PUT")
+
+	missing, named := f.missingChunks(t, f.id)
+	assert.Empty(t, missing, "R1's published manifest names %d of %d chunk(s) R2's failure cleanup deleted",
+		len(missing), named)
+}
+
+// TestResume_WithNoSavedProgressStartsUnderANewID pins #3137 (b): a resume
+// that found no saved progress in S3 ran as a fresh upload under the
+// interrupted run's ID, which is exempt from the check that the ID is
+// unused. The original run (O) may still be going, as it is before its first
+// partial-manifest save, so the two stored at the same keys, and the fresh
+// run's failure cleanup (F) deleted every key it sent: chunks O's manifest
+// names. The resume starts under a new ID now. O runs as on another host.
+func TestResume_WithNoSavedProgressStartsUnderANewID(t *testing.T) {
+	f := newOneRunFixture(t, "b")
+	st := NewUploadState(&f.base) // O's state, saved before its first partial manifest
+	require.NoError(t, resume.SaveState(st))
+
+	fault := &chunkPutFault{next: http.DefaultTransport}
+	fresh, err := NewPipeline(f.resumed(t, fault)) // made before O runs
+	require.NoError(t, err)
+
+	onAnotherHost(t, func() {
+		cfg := f.base
+		cfg.S3Client = f.plain
+		o, err := NewPipeline(&cfg)
+		require.NoError(t, err)
+		res, err := o.Run(f.ctx, f.src)
+		require.NoError(t, err)
+		require.True(t, res.Success, "O: %v", res.Errors)
+	})
+
+	res, _ := fresh.Run(f.ctx, f.src)
+	require.NotNil(t, res)
+	require.False(t, res.Success, "F's chunk PUTs are refused, so it fails")
+	require.Positive(t, fault.refused.Load(), "F must have sent a chunk PUT")
+
+	missing, named := f.missingChunks(t, f.id)
+	assert.Empty(t, missing, "O's published manifest names %d of %d chunk(s) F's failure cleanup deleted",
+		len(missing), named)
+	assert.NotEqual(t, f.id, res.UploadID, "a resume with no saved progress must start under a new upload ID")
+}
+
+// TestUpload_ASecondRunOfAnUploadOnThisMachineIsRefused pins #3137's local
+// lock: nothing stopped a second run of an upload while one ran. A resume of
+// it (here as a cron `upload --resume` would start one) is refused while a
+// run of it on this machine holds its lock, and the refusal names that run's
+// process. The lock is released as the run ends.
+func TestUpload_ASecondRunOfAnUploadOnThisMachineIsRefused(t *testing.T) {
+	f := newOneRunFixture(t, "lock")
+	first := f.base
+	first.S3Client = f.plain
+	running, err := NewPipeline(&first)
+	require.NoError(t, err)
+
+	second := f.base
+	second.S3Client = f.plain
+	second.ResumeMode, second.ResumeUploadID = true, f.id
+	_, err = NewPipeline(&second)
+	require.Error(t, err, "a second run of upload %s on this machine must be refused while one runs", f.id)
+	assert.ErrorContains(t, err, fmt.Sprintf("pid %d", os.Getpid()), "the refusal names the process that holds the lock")
+	assert.ErrorContains(t, err, f.id)
+
+	res, err := running.Run(f.ctx, f.src)
+	require.NoError(t, err)
+	require.True(t, res.Success, "%v", res.Errors)
+
+	again := f.base
+	again.S3Client = f.plain
+	again.ResumeMode, again.ResumeUploadID = true, f.id
+	_, err = NewPipeline(&again)
+	var done *CompletedUploadError
+	assert.True(t, errors.As(err, &done), "once the run ended its lock is released, and a resume finds the upload "+
+		"completed: %v", err)
+}
+
+// TestCleanup_DeletesNothingWhenTheFinalManifestCantBeChecked pins #3137's
+// rule that a failure cleanup that can't tell whether a final manifest of
+// the upload is stored deletes nothing: one another run of the upload wrote
+// would name objects at this run's keys. The HEAD of it is refused here, as
+// S3 refuses one of a missing key to a role without s3:ListBucket. The
+// cleanup deleted the run's stored chunk.
+func TestCleanup_DeletesNothingWhenTheFinalManifestCantBeChecked(t *testing.T) {
+	f := newOneRunFixture(t, "head")
+	fault := &chunkPutFault{next: http.DefaultTransport, pass: 1, headFault: "/uploads/" + f.id + "/manifest"}
+	cfg := f.base
+	cfg.S3Client = f.client(fault)
+	p, err := NewPipeline(&cfg)
+	require.NoError(t, err)
+	res, _ := p.Run(f.ctx, f.src)
+	require.NotNil(t, res)
+	require.False(t, res.Success, "the run's later chunk PUTs are refused, so it fails")
+	require.Positive(t, fault.refused.Load())
+
+	var chunks []string
+	for _, k := range f.keys(t, f.prefix) {
+		if strings.Contains(k, "/chunk-") {
+			chunks = append(chunks, k)
+		}
+	}
+	assert.NotEmpty(t, chunks, "a cleanup that can't check for a final manifest must delete nothing: the run's "+
+		"stored chunk was deleted")
+	assert.False(t, res.Cleaned, "a cleanup that deleted nothing isn't one")
+	assert.True(t, resume.StateExists(f.id), "and the local resume state is kept, for a resume to finish the upload")
+}
