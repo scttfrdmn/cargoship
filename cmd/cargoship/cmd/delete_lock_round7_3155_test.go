@@ -22,30 +22,28 @@ import (
 // tell no lock file was there, in a state directory it could search but
 // not write, or with no state directory, which it couldn't make. A delete
 // takes the lock or is refused now, naming the fix. Round 8: its dry run
-// makes no state directory, so where there is none, no run of this user
-// holds the lock (every run takes it), and the dry run says the delete
-// would make the directory and take the lock there, and goes on; the
-// delete is refused when it can't make it.
+// makes no state directory. Round 9, item 1: where there is none, and the
+// delete can't make it, the dry run went on, saying the delete would make
+// it. It gives the delete's refusal, word for word, in every case now.
 func TestLockDelete_RefusesWhereItCantTakeTheLock(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("a mode keeps a directory from its owner only on Unix, and never from root")
 	}
 	for _, c := range []struct {
-		name    string
-		mode    func(home, cargoship, state string) (dir string, mode os.FileMode) // the directory to chmod, and its mode
-		missing bool                                                               // whether the state directory isn't there
+		name string
+		mode func(home, cargoship, state string) (dir string, mode os.FileMode) // the directory to chmod, and its mode
 	}{
 		{"no lock file, in a state directory it can search but not write", func(_, _, s string) (string, os.FileMode) {
 			return s, 0o500
-		}, false},
+		}},
 		{"no state directory, in one it can't write", func(_, c, s string) (string, os.FileMode) {
 			_ = os.Remove(s)
 			return c, 0o500
-		}, true},
+		}},
 		{"a home directory it can't write", func(h, c, _ string) (string, os.FileMode) {
 			_ = os.RemoveAll(c)
 			return h, 0o500
-		}, true},
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			home := emptyHome(t)
@@ -71,13 +69,9 @@ func TestLockDelete_RefusesWhereItCantTakeTheLock(t *testing.T) {
 			assert.Empty(t, warn.String(), "it doesn't warn that it goes on")
 			var dry error
 			said := captureStdout(t, func() { dry = deleteLocked(id) })
-			if c.missing {
-				require.NoError(t, dry, "no run of this user holds a lock in a state directory that isn't there")
-				assert.Contains(t, said, state+" doesn't exist, and the delete would create it and take the lock there")
-			} else {
-				require.Error(t, dry, "and its dry run says the delete would be refused")
-				assert.Equal(t, err.Error(), dry.Error(), "with the same refusal")
-			}
+			require.Error(t, dry, "and its dry run says the delete would be refused")
+			assert.Equal(t, err.Error(), dry.Error(), "with the same refusal")
+			assert.Empty(t, said, "and says nothing else")
 			_, err = resume.LoadState(id)
 			assert.Error(t, err, "and nothing is made")
 		})
@@ -125,14 +119,27 @@ func TestLockDelete_RefusesALockItCantTake(t *testing.T) {
 // state directory now. Where there is none, it says the delete would make
 // it, and take the lock there, and goes on; the delete makes it, and takes
 // the lock.
+//
+// Round 9, item 2: the dry run said "No run holds the lock", which a
+// missing state directory can't back: a run holds the lock on an open
+// file, so one whose state directory was moved aside or removed as it ran
+// holds it still. It says only that no lock file was found now, and that
+// such a run isn't detected.
 func TestDeleteDryRun_MakesNoStateDirectory(t *testing.T) {
 	home := emptyHome(t)
 	state := filepath.Join(home, ".cargoship", "state")
 	id := fmt.Sprintf("20261231-%016x", time.Now().UnixNano())
 	var dry error
 	said := captureStdout(t, func() { dry = deleteLocked(id) })
-	require.NoError(t, dry, "no run of this user holds a lock in a state directory that isn't there")
-	assert.Contains(t, said, state+" doesn't exist, and the delete would create it and take the lock there")
+	require.NoError(t, dry, "the delete can make the state directory that isn't there, and take the lock in it")
+	for _, want := range []string{
+		"No lock file of upload " + id + "'s runs was found on this machine: " + state + " doesn't exist",
+		"The delete would create it, then create the lock file there and take the lock",
+		"A run of the upload whose state directory was moved or removed while it runs isn't detected",
+	} {
+		assert.Contains(t, said, want)
+	}
+	assert.NotContains(t, said, "No run holds the lock", "a missing state directory can't tell that")
 	_, err := os.Lstat(filepath.Join(home, ".cargoship"))
 	assert.ErrorIs(t, err, fs.ErrNotExist, "the dry run makes nothing")
 

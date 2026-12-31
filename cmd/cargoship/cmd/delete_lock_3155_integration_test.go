@@ -65,10 +65,11 @@ func TestDelete_IsRefusedWhileARunOfTheUploadHoldsItsLock(t *testing.T) {
 // the dry run of a delete took the lock of the upload's runs as the delete
 // does, which made the state directory, ~/.cargoship/state: under sudo,
 // with HOME kept, root's, so every later run of the user was refused. The
-// dry run makes nothing now. With no state directory, no run of this user
-// holds the lock, as every run takes it, so it says the delete would make
-// the directory, and take the lock there, and exits 0; the delete makes it,
-// takes the lock, and deletes the upload.
+// dry run makes nothing now. With no state directory, it says no lock file
+// was found, and that the delete would make the directory and take the
+// lock there, and exits 0; the delete makes it, takes the lock, and deletes
+// the upload. Round 9, item 2: it no longer says no run holds the lock,
+// which a missing state directory can't back.
 func TestDelete_DryRunOnAFreshHomeCreatesNothing(t *testing.T) {
 	e := newUploadEmulator(t)
 	src := t.TempDir()
@@ -82,7 +83,9 @@ func TestDelete_DryRunOnAFreshHomeCreatesNothing(t *testing.T) {
 	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Will delete upload: "+id)
-	assert.Contains(t, out, state+" doesn't exist, and the delete would create it and take the lock there")
+	assert.Contains(t, out, "No lock file of upload "+id+"'s runs was found on this machine: "+state+" doesn't exist")
+	assert.Contains(t, out, "A run of the upload whose state directory was moved or removed while it runs isn't detected")
+	assert.NotContains(t, out, "No run holds the lock")
 	_, err = os.Lstat(filepath.Join(home, ".cargoship"))
 	assert.True(t, errors.Is(err, fs.ErrNotExist), "a dry run must create nothing:\n%s", out)
 

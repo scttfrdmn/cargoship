@@ -122,16 +122,19 @@ func LockUpload(uploadID string) (*UploadLock, error) {
 // LockUploadExisting takes the lock of upload uploadID's runs as LockUpload
 // does, but makes no state directory (#3155 review, round 8): a dry run's,
 // which under sudo, with HOME kept, would leave one root's, and every later
-// run of the user refused. When the state directory isn't there, nothing
-// is, and the error is a *NoStateDirError: every run takes the lock, so no
-// run of this user holds it. Anything else the state directory's MkdirAll
-// would refuse, it refuses with the same error.
+// run of the user refused. When the state directory isn't there, and its
+// MkdirAll would make it, no lock file is there, and the error is a
+// *NoStateDirError. That doesn't tell that no run holds the lock: one whose
+// state directory was moved aside or removed as it ran holds it still, on
+// its open file (#3155 review, round 9). Anything else the MkdirAll would
+// refuse, it refuses with the same error (mkdirAllWould).
 func LockUploadExisting(uploadID string) (*UploadLock, error) {
 	return lockUpload(uploadID, false)
 }
 
 // NoStateDirError is LockUploadExisting's error when the state directory,
-// Dir, isn't there (#3155 review, round 8).
+// Dir, isn't there, and the MkdirAll of a LockUpload would make it (#3155
+// review, rounds 8 and 9).
 type NoStateDirError struct {
 	Dir string
 }
@@ -177,35 +180,82 @@ func takeLock(uploadID, stateDir, path string, last, mkdir bool) (*filelock.Lock
 }
 
 // readyStateDir makes stateDir, as MkdirAll does, when mkdir. Otherwise it
-// makes nothing (#3155 review, round 8): it returns a *NoStateDirError when
-// nothing is at stateDir, nil for a directory, and for anything else the
-// error MkdirAll would give, so a dry run's refusal is the delete's.
+// makes nothing (#3155 review, round 8): it returns nil for a directory, a
+// *NoStateDirError when nothing is at stateDir and the MkdirAll would make
+// it, and otherwise the error the MkdirAll would give (mkdirAllWould), so a
+// dry run's refusal is the delete's.
 func readyStateDir(stateDir string, mkdir bool) error {
 	if mkdir {
 		return os.MkdirAll(stateDir, 0o700)
 	}
-	fi, err := os.Stat(stateDir) // through a link, as MkdirAll looks
+	made, err := mkdirAllWould(stateDir)
 	switch {
-	case err == nil && fi.IsDir():
-		return nil
-	case err == nil:
-		return &fs.PathError{Op: "mkdir", Path: stateDir, Err: syscall.ENOTDIR}
-	}
-	_, lErr := lstat(stateDir)
-	switch {
-	case errors.Is(lErr, fs.ErrNotExist):
+	case err != nil:
+		return err
+	case made:
 		return &NoStateDirError{Dir: stateDir}
-	case lErr == nil: // a link to nothing, which MkdirAll's Mkdir finds there
-		return &fs.PathError{Op: "mkdir", Path: stateDir, Err: errThere()}
 	}
-	return err
+	return nil
 }
 
-// tryLock and lstat are filelock.TryLock and os.Lstat, which a test swaps
-// for an answer a file system gives only in a race, or on a fault (#3155
-// review, round 6).
+// mkdirAllWould is what os.MkdirAll(path) would do, step for step, making
+// nothing (#3155 review, round 9, item 1): made reports that path isn't
+// there and the MkdirAll would make it, and err is the error it would give
+// instead. Round 8 took any path that wasn't there for one the MkdirAll
+// would make, so a dry run went on where the delete is refused: under a
+// home directory that isn't there, in one this user can't write, in a home
+// directory or ~/.cargoship this user can't write, under a ~/.cargoship
+// that is a symbolic link to nothing, or under one that is a file on
+// Windows, whose Stat finds no path under a file.
+func mkdirAllWould(path string) (made bool, err error) {
+	fi, err := stat(path) // through a link, as MkdirAll looks
+	if err == nil {
+		if fi.IsDir() {
+			return false, nil
+		}
+		return false, &fs.PathError{Op: "mkdir", Path: path, Err: syscall.ENOTDIR}
+	}
+	parent := filepath.Dir(path)
+	parentMade := false
+	if parent != path && len(parent) > len(filepath.VolumeName(path)) {
+		if parentMade, err = mkdirAllWould(parent); err != nil {
+			return false, err
+		}
+	}
+	return true, mkdirWould(path, parent, parentMade)
+}
+
+// mkdirWould is the error os.Mkdir(path) would give in parent, a directory
+// that is there, or that the MkdirAll it is a step of would make, when
+// parentMade (mkdirAllWould): something at path that Stat found nothing
+// through, as a symbolic link to nothing; what keeps path from being looked
+// at; or a parent this user can't write (writable).
+func mkdirWould(path, parent string, parentMade bool) error {
+	_, err := lstat(path)
+	switch {
+	case err == nil:
+		return &fs.PathError{Op: "mkdir", Path: path, Err: errThere()}
+	case !errors.Is(err, fs.ErrNotExist):
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			return &fs.PathError{Op: "mkdir", Path: path, Err: pe.Err}
+		}
+		return err
+	case parentMade: // the MkdirAll makes it, so this user can write it
+		return nil
+	}
+	if err := writable(parent); err != nil {
+		return &fs.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	return nil
+}
+
+// tryLock, stat and lstat are filelock.TryLock, os.Stat and os.Lstat,
+// which a test swaps for an answer a file system gives only in a race, on
+// a fault, or on another platform (#3155 review, rounds 6 and 9).
 var (
 	tryLock = filelock.TryLock
+	stat    = os.Stat
 	lstat   = os.Lstat
 )
 

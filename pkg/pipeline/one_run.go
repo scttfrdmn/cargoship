@@ -29,7 +29,8 @@ import (
 // can't be written, went on without it, with a warning, and left no lock
 // file: once the directory was fixed, as the warning said, while the run
 // still went on, a delete took a lock nothing held, and deleted what the
-// run was storing. The refusal names the fix, as the delete's does.
+// run was storing. The refusal names the fix, as the delete's does, and
+// what to mount in a container (containerStateFix).
 func (p *Pipeline) lockUpload(id string) error {
 	l, err := resume.LockUpload(id)
 	switch {
@@ -38,9 +39,29 @@ func (p *Pipeline) lockUpload(id string) error {
 		return nil
 	case errors.Is(err, resume.ErrLockUnwritable):
 		return fmt.Errorf("refusing to run upload %s, so nothing was stored: the lock that keeps a second run of it "+
-			"on this machine out (#3137) can't be taken: %w", id, err)
+			"on this machine out (#3137) can't be taken: %w%s", id, err, containerStateFix())
 	}
 	return err
+}
+
+// containerStateFix is what to mount for a run in a container that can't
+// take its upload's lock, as a fleet agent's: a home directory, or a state
+// directory, that its user can write (#3155 review, round 9, item 3). Until
+// round 8, such an agent went on with a warning every cycle and uploaded;
+// it is refused every cycle now. The compose file `ghostship init` writes
+// mounts its cargoship-state volume at ~/.cargoship, and uid 65532, the
+// image's user, owns it, so an agent run as another user, as the uid that
+// owns the data on a NAS, can't write it. It is "" with no home directory
+// to find the state directory in: the refusal says to set HOME.
+func containerStateFix() string {
+	dir, err := resume.GetStateDir()
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf(". In a container, as a fleet agent's, bind-mount a home directory this user can write, or a "+
+		"directory it can write at %s: the cargoship-state volume of the compose file `ghostship init` writes is "+
+		"owned by uid 65532, the image's user, so an agent run as another user (as user: \"1027:100\") needs one that "+
+		"user owns", dir)
 }
 
 // releaseUploadLocks releases the locks lockUpload took. A lock file it

@@ -1168,14 +1168,26 @@ Since v0.55.0 it also runs the agent with a read-only root filesystem
 the image's own user, `cargoship` (uid 65532), which owns the `cargoship-state`
 volume: the agent keeps its config baseline, resume state and manifest cache there,
 under `$HOME/.cargoship`, and refuses a pulled config it can't save
-([#1419](https://github.com/scttfrdmn/cargoship/issues/1419)). Don't add
+([#1419](https://github.com/scttfrdmn/cargoship/issues/1419)). Since v0.58.0 it
+also refuses every cycle, before it stores anything, when it can't write its state
+directory, `$HOME/.cargoship/state`: each run of an upload takes a lock there
+([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)). The cycle is failed
+in the heartbeat, so `fleet status` shows the writer `HEALTHY NO` with
+`refusing to run upload …` as its last error, and `fleet monitor` alerts on it.
+Don't add
 `user: root` under them: root's home is `/root`, on the read-only filesystem, and
-with no capability root can't write a directory another user owns either.
+with no capability root can't write a directory another user owns either. To run
+the agent as another user, as the NAS user that owns the data
+(`user: "1027:100"`), bind-mount a directory that user owns at the agent's
+`$HOME/.cargoship` in place of the `cargoship-state` volume, which uid 65532 owns.
+The refusal names the state directory, at its own path.
 
 A plain `docker run` also works if you manage the config + credentials yourself
 (mount the signed config's public key and a credentials file at
-`/home/cargoship/.aws/credentials`, and invoke
+`/home/cargoship/.aws/credentials`, and a volume or a directory the container's user
+can write at `/home/cargoship/.cargoship`, and invoke
 `ghostship run --config-url s3://BUCKET/BASE --public-key … --writer-id …`).
+Without a writable `/home/cargoship/.cargoship`, every cycle is refused.
 
 ## Signed config over S3 (pull mode)
 

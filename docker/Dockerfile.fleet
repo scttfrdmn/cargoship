@@ -47,10 +47,22 @@ RUN addgroup -g 65532 -S cargoship \
 #
 # The net it provided was mostly illusory anyway: the compose file `ghostship init`
 # emits always declares the mount explicitly, so reaching the fallback required
-# hand-rolling `docker run` without -v. Losing state there costs a re-upload and
-# is recoverable; silently breaking the cache for every correctly-configured NAS
-# was not. The directory is still created and chowned so the default uid works
-# out of the box.
+# hand-rolling `docker run` without -v.
+#
+# Since v0.58.0 (#3137) the agent can't do without a state directory it can write:
+# every run of an upload takes a lock in it, the lock that keeps a second run of the
+# upload out, and a run that can't take it is refused before it stores anything. So
+# an agent that can't write ~/.cargoship/state fails EVERY cycle, loudly (the cycle
+# is failed in its heartbeat, `fleet status` and `fleet monitor`), until a writable
+# home directory or state directory is mounted. Until v0.58.0 it warned and uploaded.
+# That is a read-only root filesystem with no volume here, or a container run as
+# another uid than 65532 (e.g. `user: "1027:100"`), over the compose file's
+# cargoship-state volume (65532's) or with no home mounted: bind-mount a directory
+# that uid owns at its $HOME/.cargoship (/home/cargoship/.cargoship with the image's
+# HOME); the refusal names the state directory. The directory is still created and
+# chowned so the default uid works out of the box: run as that uid without -v, on a
+# writable root filesystem, the agent works, and loses its state, and with it its
+# manifest cache, when the container is recreated.
 RUN mkdir -p /home/cargoship/.cargoship /etc/cargoship \
  && chown -R cargoship:cargoship /home/cargoship
 

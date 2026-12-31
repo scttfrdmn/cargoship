@@ -1648,11 +1648,16 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   once, so the two reach the same verdict, with one difference: the dry run
   makes no state directory, as one it made under `sudo` with `HOME` kept
   would be root's, and refuse every later run of the user. Where the state
-  directory isn't there, no run of this user holds the lock, as every run
-  takes it, so the dry run says
-  `ℹ️  No run holds the lock of upload <upload-id> on this machine: ~/.cargoship/state doesn't exist, and the delete would create it and take the lock there`
-  and goes on; the delete makes the directory, takes the lock there, and
-  is refused if it can't make it. A dry run leaves no lock file: a lock
+  directory isn't there, and the delete could make it, the dry run says
+  `ℹ️  No lock file of upload <upload-id>'s runs was found on this machine: ~/.cargoship/state doesn't exist. The delete would create it, then create the lock file there and take the lock. A run of the upload whose state directory was moved or removed while it runs isn't detected`
+  and goes on; the delete makes the directory and takes the lock there.
+  Where the delete couldn't make it, the dry run is refused as the delete
+  is, with its message: under a home directory that isn't there, in one
+  this user can't write (as `HOME=/nonexistent`), in a home directory or
+  `~/.cargoship` this user can't write, or under a `~/.cargoship` that isn't
+  a directory. On Windows the dry run can't tell an access control list
+  that keeps this user from making the directory, so there the delete may
+  still be refused. A dry run leaves no lock file: a lock
   file that a run left when it crashed, which no process holds, it takes
   and removes, as a run takes it. A run of the upload that starts as the
   dry run holds the lock is refused, naming the dry run's process: run it
@@ -1709,7 +1714,11 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   upload, and names the delete's dry run, as a reservation left then does.
 
 The lock is per machine: it doesn't stop a run of the same upload on another
-host. Don't run one upload from two hosts at once. Runs on two hosts are
+host. Nor does it see a run whose state directory was moved aside or removed
+while the run went on: that run holds the lock on its open file, so a delete
+makes a new lock file, takes it, and deletes what the run stores. Don't move
+or remove `~/.cargoship/state` while a run uses it.
+Don't run one upload from two hosts at once. Runs on two hosts are
 fenced in S3 from v0.59.0
 ([#3112](https://github.com/scttfrdmn/cargoship/issues/3112)). Until then,
 the final-manifest check above keeps a failed run on one host from deleting

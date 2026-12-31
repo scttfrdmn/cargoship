@@ -156,6 +156,10 @@ least 1% done**; otherwise it starts a new upload. `--resume` resumes a matching
 upload whatever its age or progress. See
 [resuming](/guides/resuming).
 
+The lock that keeps a second run of an upload, or a delete, out while one runs
+is per machine, and doesn't see a run whose `~/.cargoship/state` was moved or
+removed while it ran.
+
 ## Budget store
 
 - **10,000 spend records.** Past that, the oldest are folded into a

@@ -1235,9 +1235,13 @@ func (l *deleteLocks) take(uploads ...string) error {
 
 // lock takes the lock of upload id's runs, as the delete does
 // (resume.LockUpload), or, for a dry run, without making the state
-// directory (#3155 review, round 8). A dry run that finds none says on
-// l.dryNote, once, that the delete would make it and take the lock there,
-// and goes on: every run takes the lock, so no run of this user holds it.
+// directory (#3155 review, round 8). A dry run that finds none, where the
+// delete could make it, says on l.dryNote, once, that no lock file was
+// found, and that the delete would make it and take the lock there, and
+// goes on. Round 9, item 2: it said no run held the lock, which a missing
+// directory can't back. A run holds the lock on an open file, so one whose
+// state directory was moved aside or removed as it ran holds it still, and
+// neither the dry run nor the delete can see it.
 func (l *deleteLocks) lock(id string) (*resume.UploadLock, error) {
 	if l.dryNote == nil {
 		return resume.LockUpload(id)
@@ -1248,8 +1252,9 @@ func (l *deleteLocks) lock(id string) (*resume.UploadLock, error) {
 		return lock, err
 	}
 	if !l.noDir {
-		_, _ = fmt.Fprintf(l.dryNote, "ℹ️  No run holds the lock of upload %s on this machine: %s doesn't exist, and the "+
-			"delete would create it and take the lock there\n", id, missing.Dir)
+		_, _ = fmt.Fprintf(l.dryNote, "ℹ️  No lock file of upload %s's runs was found on this machine: %s doesn't exist. "+
+			"The delete would create it, then create the lock file there and take the lock. A run of the upload whose "+
+			"state directory was moved or removed while it runs isn't detected\n", id, missing.Dir)
 	}
 	l.noDir = true
 	return nil, nil
