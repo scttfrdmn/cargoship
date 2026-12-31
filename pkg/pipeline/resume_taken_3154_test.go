@@ -37,7 +37,7 @@ func TestManifestWriteFailed_TakenInAResume(t *testing.T) {
 		"`cargoship resume u` records the upload as complete. If it fails, and names a read that was refused " +
 		"(AccessDenied, a KMS denial, throttling) or a missing flag, fix that and run it again. If it still fails, or " +
 		"fails any other way, the upload isn't proved: store the source as a new upload with `cargoship upload '' " +
-		"s3://b`. Once that upload verifies, `cargoship resume clean u` removes this one's local state: "
+		"s3://b --force-restart`. Once that upload verifies, `cargoship resume clean u` removes this one's local state: "
 	saveState3154(t, "u")
 	for _, c := range []struct {
 		name         string
@@ -95,7 +95,8 @@ func saveState3154(t *testing.T, id string) {
 // ran. A local state's `cargoship resume clean` comes only after the
 // command that stores the source anew, once that verifies: a failed verify
 // doesn't prove the upload bad, and the state may be the only one of an
-// upload that is complete. A ghostship cycle's names no `cargoship
+// upload that is complete. Round 7: a new `cargoship upload` beside it has
+// --force-restart. A ghostship cycle's names no `cargoship
 // resume`. And the advice isn't sorted by what a failed verify reports,
 // which reports a refused read as a missing object.
 func assertAdvice3154(t *testing.T, text, cycle string) {
@@ -108,6 +109,12 @@ func assertAdvice3154(t *testing.T, text, cycle string) {
 		require.Positive(t, store, "a state is removed only for a new upload: %s", text)
 		if assert.Greater(t, clean, store, "and only after it: %s", text) {
 			assert.Contains(t, text[store:clean], " verifies, ", "once that verifies: %s", text)
+		}
+		// Round 7, 1: a new upload beside the state doesn't look for it, which
+		// in a terminal asks to resume this upload.
+		if upload, ok := strings.CutPrefix(text[store:], "`cargoship upload "); ok {
+			command, _, _ := strings.Cut(upload, "`")
+			assert.True(t, strings.HasSuffix(command, " --force-restart"), "a new upload beside the state: %s", text)
 		}
 	}
 	check := strings.Index(text, "Check it with `cargoship verify --deep ")
@@ -192,7 +199,7 @@ func TestStoredWhileResuming(t *testing.T) {
 			assert.ErrorContains(t, err, "Check it with `cargoship verify --deep s3://b/p/uploads/u --trust-plaintext-"+
 				"manifest --trust-manifest-key 'k 1'`. If that passes, `cargoship resume u --trust-plaintext-manifest "+
 				"--trust-manifest-key 'k 1'` records the upload as complete. "+refused+"store the source as a new "+
-				"upload with `cargoship upload /src s3://b/p`. Once that upload verifies, `cargoship resume clean u` "+
+				"upload with `cargoship upload /src s3://b/p --force-restart`. Once that upload verifies, `cargoship resume clean u` "+
 				"removes this one's local state: ")
 			assert.NotContains(t, err.Error(), "has no local resume state")
 			assertAdvice3154(t, err.Error(), "")
@@ -225,8 +232,8 @@ func TestStoredWhileResuming_AFailedVerifyHasOneWayOn(t *testing.T) {
 		passes, fails string
 	}{
 		{"an upload's, on a host with its state", "", true, "`cargoship resume u` records the upload as complete",
-			"store the source as a new upload with `cargoship upload /src s3://b/p`. Once that upload verifies, " +
-				"`cargoship resume clean u` removes this one's local state"},
+			"store the source as a new upload with `cargoship upload /src s3://b/p --force-restart`. Once that upload " +
+				"verifies, `cargoship resume clean u` removes this one's local state"},
 		{"an upload's, on a host with none", "", false,
 			"the upload is complete as stored, and nothing more needs running",
 			"store the source as a new upload with `cargoship upload /src s3://b/p`"},
@@ -279,10 +286,59 @@ func TestStoredWhileResuming_AStateItCantTellOfIsThere(t *testing.T) {
 	require.NoError(t, os.Chmod(dir, 0o700))
 	assert.True(t, e.Local, "a state it can't tell of is taken as there")
 	assert.Contains(t, e.Error(), "If that passes, `cargoship resume u` records the upload as complete.")
-	assert.Contains(t, e.Error(), "store the source as a new upload with `cargoship upload /src s3://b/p`. Once "+
-		"that upload verifies, `cargoship resume clean u` removes this one's local state: ")
+	assert.Contains(t, e.Error(), "store the source as a new upload with `cargoship upload /src s3://b/p "+
+		"--force-restart`. Once that upload verifies, `cargoship resume clean u` removes this one's local state: ")
 	assertAdvice3154(t, e.Error(), "")
 	assert.True(t, resume.StateExists("u"), "and it is kept")
+}
+
+// TestStoredWhileResuming_TheCycleIsTheStatesRecord pins the #3154
+// review, round 7, 2. `upload --resume` of a sync's or a ghostship cycle's
+// state runs with no SyncCycle, since it doesn't apply the state's
+// settings, so the error gave an upload's advice: a ghostship cycle's named
+// `cargoship resume`, and a sync's a new upload where the dataset takes a
+// `sync --force`. The cycle the advice keys on is the one the state
+// records, and the run's only when no state's settings can be read.
+func TestStoredWhileResuming_TheCycleIsTheStatesRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		state     *resume.UploadSettings // nil: no settings; the state is saved unless absent
+		absent    bool
+		run, want string
+	}{
+		{"a ghostship cycle's state, resumed by upload --resume", &resume.UploadSettings{Cycle: resume.CycleGhostship},
+			false, "", resume.CycleGhostship},
+		{"a sync's state, resumed by upload --resume", &resume.UploadSettings{Cycle: resume.CycleSync}, false, "",
+			resume.CycleSync},
+		{"an upload's state", &resume.UploadSettings{}, false, resume.CycleSync, ""},
+		{"a state that records no settings", nil, false, resume.CycleGhostship, resume.CycleGhostship},
+		{"no state", nil, true, resume.CycleSync, resume.CycleSync},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.absent {
+				require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: "u", Bucket: "b", SourceDir: "/src",
+					Settings: tc.state}))
+				t.Cleanup(func() { _ = resume.DeleteState("u") })
+			}
+			p := &Pipeline{config: &PipelineConfig{S3Bucket: "b", S3Prefix: "p", UploadID: "u", ResumeUploadID: "u",
+				ResumeMode: true, SourcePath: "/src", SyncCycle: tc.run}}
+			var e *ManifestStoredWhileResumingError
+			require.ErrorAs(t, p.storedWhileResuming("final manifest", manifest.ErrManifestExists), &e)
+			assert.Equal(t, tc.want, e.Cycle)
+			assert.Equal(t, p.remedy(!tc.absent, tc.want), e.Remedy)
+			text := e.Error()
+			switch tc.want {
+			case resume.CycleGhostship:
+				assert.Contains(t, text, "If that passes, nothing more needs running, and the agent goes on.")
+				assert.Contains(t, text, "(#3198)")
+			case resume.CycleSync:
+				assert.Contains(t, text, "store the source as a full version with `cargoship sync /src s3://b/p --force`")
+			default:
+				assert.Contains(t, text, "store the source as a new upload with `cargoship upload /src s3://b/p")
+			}
+			assertAdvice3154(t, text, tc.want)
+		})
+	}
 }
 
 // TestRemedy pins what the error of a final manifest stored while a resume
@@ -292,7 +348,9 @@ func TestStoredWhileResuming_AStateItCantTellOfIsThere(t *testing.T) {
 // or a sync's `cargoship sync --force`, with the trust flags its chain
 // takes. Round 6: a local state of the upload is removed by `cargoship
 // resume clean` only once that verifies, not first: a failed verify doesn't
-// prove the upload bad. Round 5, 4: a ghostship cycle's names no command,
+// prove the upload bad. Round 7, 1: and the new upload beside it has
+// --force-restart, or in a terminal it asks to resume this one, which says
+// it already completed. One with no state there needs none. Round 5, 4: a ghostship cycle's names no command,
 // as its agent's next cycle builds on the version at the key (#3198).
 func TestRemedy(t *testing.T) {
 	const clean = ". Once that upload verifies, `cargoship resume clean u` removes this one's local state"
@@ -307,7 +365,10 @@ func TestRemedy(t *testing.T) {
 		{"an upload, on a host with no state", PipelineConfig{S3Prefix: "p"}, false,
 			"store the source as a new upload with `cargoship upload '/s r c' s3://b/p`"},
 		{"an upload's, with its state", PipelineConfig{S3Prefix: "p", TrustFlags: " --trust-plaintext-manifest"}, true,
-			"store the source as a new upload with `cargoship upload '/s r c' s3://b/p`" + clean},
+			"store the source as a new upload with `cargoship upload '/s r c' s3://b/p --force-restart`" + clean},
+		{"an upload's, under a KMS key, with its state", PipelineConfig{S3Prefix: "p", KMSKeyID: "k 1",
+			EncryptManifest: true}, true, "store the source as a new upload with `cargoship upload '/s r c' s3://b/p " +
+			"--kms-key-id 'k 1' --encrypt-manifest --force-restart`" + clean},
 		{"an upload under a KMS key, with an encrypted manifest",
 			PipelineConfig{S3Prefix: "p", KMSKeyID: "k 1", EncryptManifest: true}, false,
 			"store the source as a new upload with `cargoship upload '/s r c' s3://b/p --kms-key-id 'k 1' " +
@@ -331,7 +392,7 @@ func TestRemedy(t *testing.T) {
 			c := tc.config
 			c.S3Bucket, c.UploadID, c.ResumeUploadID, c.SourcePath = "b", "u", "u", "/s r c"
 			p := &Pipeline{config: &c}
-			assert.Equal(t, tc.want, p.remedy(tc.local))
+			assert.Equal(t, tc.want, p.remedy(tc.local, c.SyncCycle))
 			var e *ManifestStoredWhileResumingError
 			require.ErrorAs(t, p.storedWhileResuming("final manifest", manifest.ErrManifestExists), &e)
 			assert.Equal(t, tc.want, e.Remedy)

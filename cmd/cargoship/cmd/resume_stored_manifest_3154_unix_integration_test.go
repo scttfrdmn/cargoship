@@ -88,12 +88,111 @@ func TestResumes_AFinalManifestStoredWhileTheyRan(t *testing.T) {
 			assert.Contains(t, err.Error(), "If it fails, and names a read that was refused (AccessDenied, a KMS denial, "+
 				"throttling) or a missing flag, fix that and run it again. If it still fails, or fails any other way, "+
 				"the upload isn't proved: store the source as a new upload with `cargoship upload "+shellArg(src)+" "+
-				shellArg("s3://"+e.bucket+"/"+prefix)+"`. Once that upload verifies, `cargoship resume clean "+id+
-				"` removes this one's local state: ")
+				shellArg("s3://"+e.bucket+"/"+prefix)+" --force-restart`. Once that upload verifies, `cargoship resume "+
+				"clean "+id+"` removes this one's local state: ")
 			assert.NotContains(t, err.Error(), "corrupt", "a failed verify isn't sorted by what it reports")
 			assert.Equal(t, 1, ExitCode(err), "%v", err)
 			assert.True(t, resume.StateExists(id), "the local state is kept")
 			assert.Equal(t, other, string(e.object(t, key)), "the manifest stored is kept")
+
+			// Round 7, 1: another writer's object at the key doesn't verify, and
+			// the new upload the error names, run as it prints it, stores the
+			// source anew beside the state. Without --force-restart it looked
+			// for the state, which in a terminal asks to resume this upload,
+			// and a yes said it already completed.
+			restored, all := runAdvisedUpload3154(t, e, err.Error(), prefix, id)
+			assert.NotContains(t, all, "Detected interrupted upload", "it doesn't look for the state")
+			assert.NotContains(t, all, "Resuming upload")
+			assert.NotContains(t, all, "already completed")
+			out, err = runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+restored, "--deep", "--region",
+				testRegion)
+			assert.NoError(t, err, "the new upload verifies: %s", out)
+			assert.True(t, resume.StateExists(id), "the state is kept until the clean the error names once it does")
+		})
+	}
+}
+
+// runAdvisedUpload3154 runs the `cargoship upload …` that text, the error of
+// a final manifest stored while a resume of upload id ran, names, as it
+// prints it, with the emulator's region and no budget. It returns the ID of
+// the upload it stored under prefix, and all it printed.
+func runAdvisedUpload3154(t *testing.T, e *uploadEmulator, text, prefix, id string) (string, string) {
+	t.Helper()
+	_, after, ok := strings.Cut(text, "`cargoship upload ")
+	require.True(t, ok, "it names a new upload: %s", text)
+	command, _, _ := strings.Cut(after, "`")
+	all, err := allOutput3154(t, func() (string, error) {
+		var out bytes.Buffer
+		c := NewUploadCmd()
+		c.SetArgs(append(shellWords(t, command), "--region", testRegion, "--ignore-budget"))
+		c.SetOut(&out)
+		c.SetErr(&out)
+		c.SilenceUsage = true
+		err := c.Execute()
+		return out.String(), err
+	})
+	require.NoError(t, err, "`cargoship upload %s`: %s", command, all)
+	var stored []string
+	for _, key := range e.keys(t, prefix) {
+		_, rest, _ := strings.Cut(key, "/uploads/")
+		if up, name, _ := strings.Cut(rest, "/"); up != id && name == manifest.ManifestFileNameGZ {
+			stored = append(stored, up)
+		}
+	}
+	require.Len(t, stored, 1, "it stores one new upload: %s", all)
+	return stored[0], all
+}
+
+// TestUploadResume_AFinalManifestStoredWhileItRanKeysOnTheStatesCycle pins
+// the #3154 review, round 7, 2. `upload --resume` of a sync's or a
+// ghostship cycle's interrupted state doesn't apply the state's settings, so
+// the run's SyncCycle was "", and the error of a final manifest stored at
+// the key gave an upload's advice: a ghostship cycle's named `cargoship
+// resume`, which the agent needs none of, and a sync's a new upload, which
+// isn't a version of the dataset. The cycle it keys on is the one the
+// state records.
+func TestUploadResume_AFinalManifestStoredWhileItRanKeysOnTheStatesCycle(t *testing.T) {
+	for _, tc := range []struct{ name, cycle string }{
+		{"a sync's state", resume.CycleSync},
+		{"a ghostship cycle's state", resume.CycleGhostship},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			src := interruptedSource(t)
+			prefix := fmt.Sprintf("stored-cycle-3154-%d", time.Now().UnixNano())
+			id := fmt.Sprintf("20261231-%016x", time.Now().UnixNano())
+			e.interruptedUploadWith(t, src, prefix, id, func(c *pipeline.PipelineConfig) { c.SyncCycle = tc.cycle })
+			st, err := resume.LoadState(id)
+			require.NoError(t, err)
+			require.Equal(t, tc.cycle, st.Settings.Cycle, "the state records its cycle")
+			key := manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
+			planted := plantAtKey3154(t, e, key, nil, func([]byte) []byte {
+				return []byte("cargoship-test 3154: a final manifest another writer stored")
+			})
+
+			all, err := allOutput3154(t, func() (string, error) { return e.upload(t, src, prefix, "--resume") })
+			require.Error(t, err, all)
+			t.Log(err)
+			require.True(t, planted.Load(), "the resume wrote its final manifest")
+			var stored *pipeline.ManifestStoredWhileResumingError
+			require.True(t, errors.As(err, &stored), "%v\n%s", err, all)
+			assert.Equal(t, tc.cycle, stored.Cycle, "the cycle the state records")
+			assert.True(t, stored.Local)
+			dest := shellArg(src) + " " + shellArg("s3://"+e.bucket+"/"+prefix)
+			switch tc.cycle {
+			case resume.CycleSync:
+				assert.ErrorContains(t, err, "If that passes, `cargoship resume "+id+"` records the upload as complete.")
+				assert.ErrorContains(t, err, "the upload isn't proved: store the source as a full version with "+
+					"`cargoship sync "+dest+" --force`. Once that version verifies, `cargoship resume clean "+id+
+					"` removes this one's local state: ")
+				assert.NotContains(t, err.Error(), "cargoship upload", "a new upload is no version of the dataset")
+			case resume.CycleGhostship:
+				assert.NotContains(t, err.Error(), "cargoship resume", "the agent goes on by itself")
+				assert.ErrorContains(t, err, "If that passes, nothing more needs running, and the agent goes on.")
+				assert.ErrorContains(t, err, "no command yet stores the dataset afresh in a way the agent follows (#3198)")
+			}
+			assert.Equal(t, 1, ExitCode(err), "%v", err)
+			assert.True(t, resume.StateExists(id), "the local state is kept")
 		})
 	}
 }
@@ -195,8 +294,8 @@ func TestResumes_AFinalManifestStoredWhileTheyRanKeepTheTrustFlags(t *testing.T)
 			prev := e.prevManifestFile(t, u.prefix, u.parent)
 			return u.id, manifest.UploadKey(prefix, u.id, manifest.ManifestFileNameGZ), " --trust-plaintext-manifest",
 				[]string{"the upload isn't proved: store the source as a new upload with `cargoship upload " +
-					shellArg(u.src) + " " + shellArg("s3://"+e.bucket+"/"+prefix) + "`. Once that upload verifies, " +
-					"`cargoship resume clean " + u.id + "` removes this one's local state: "},
+					shellArg(u.src) + " " + shellArg("s3://"+e.bucket+"/"+prefix) + " --force-restart`. Once that upload " +
+					"verifies, `cargoship resume clean " + u.id + "` removes this one's local state: "},
 				func() (string, error) {
 					return e.upload(t, u.src, u.prefix, "--resume", "--incremental", "--prev-manifest", prev,
 						"--trust-plaintext-manifest")
@@ -327,8 +426,8 @@ func TestCreateUploadResume_AFinalManifestStoredWhileItRanWithNoLocalState(t *te
 			if tc.local {
 				assert.ErrorContains(t, err, "Check it with `cargoship verify --deep "+url+"`. If that passes, "+
 					"`cargoship resume "+id+"` records the upload as complete. "+refused3154+"store the source as a "+
-					"new upload with `cargoship upload "+dest+"`. Once that upload verifies, `cargoship resume clean "+
-					id+"` removes this one's local state: ")
+					"new upload with `cargoship upload "+dest+" --force-restart`. Once that upload verifies, "+
+					"`cargoship resume clean "+id+"` removes this one's local state: ")
 			} else {
 				assert.ErrorContains(t, err, "This host has no local resume state of the upload.")
 				assert.ErrorContains(t, err, "Check it with `cargoship verify --deep "+url+"`. If that passes, the "+

@@ -126,7 +126,8 @@ func (f *lostManifestFixture) assertStoredWhileResuming(t *testing.T, u lostMani
 		u.uploadID+"` records the upload as complete. If it fails, and names a read that was refused (AccessDenied, "+
 		"a KMS denial, throttling) or a missing flag, fix that and run it again. If it still fails, or fails any "+
 		"other way, the upload isn't proved: store the source as a new upload with `cargoship upload "+
-		shellarg.Quote(u.src)+" "+shellarg.Quote("s3://"+f.bucket+"/"+u.prefix)+"`. Once that upload verifies, "+
+		shellarg.Quote(u.src)+" "+shellarg.Quote("s3://"+f.bucket+"/"+u.prefix)+" --force-restart`. Once that "+
+		"upload verifies, "+
 		"`cargoship resume clean "+u.uploadID+"` removes this one's local state: ")
 	assertAdvice3154(t, text, "")
 	for _, judged := range []string{"the upload is complete", "Run the resume again", "taken by another upload",

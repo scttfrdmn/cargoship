@@ -58,9 +58,9 @@ type ManifestStoredWhileResumingError struct {
 	// `cargoship resume` that reads it, which records the upload as
 	// complete. With none, nothing more needs running.
 	Local bool
-	// Cycle is the sync cycle the resume is (PipelineConfig.SyncCycle), ""
-	// for an upload's. The #3154 review, round 6, 3: a ghostship cycle's
-	// error names no `cargoship resume`, as the agent goes on by itself.
+	// Cycle is the sync cycle the resumed upload is, "" for an upload's
+	// (localState). The #3154 review, round 6, 3: a ghostship cycle's error
+	// names no `cargoship resume`, as the agent goes on by itself.
 	Cycle string
 	// Remedy is what to do when verify --deep still fails once a read it
 	// names as refused, or a missing flag, is fixed (remedy): store the
@@ -126,12 +126,13 @@ func (e *ManifestStoredWhileResumingError) Unwrap() error { return e.Err }
 // was stored at the key (ManifestStoredWhileResumingError). The #3154
 // review, round 4: complete as it is built, with the run's trust flags, so
 // each print of it is the same. Round 5, 2: and with what to run by the
-// local state there is as it is built (localState).
+// local state there is as it is built, and round 7, 2, by the cycle that
+// state records (localState).
 func (p *Pipeline) storedWhileResuming(what string, err error) error {
-	local := localState(p.config.UploadID)
+	local, cycle := localState(p.config.UploadID, p.config.SyncCycle)
 	e := &ManifestStoredWhileResumingError{What: what, UploadID: p.config.UploadID, Err: err,
 		Upload: "s3://" + p.config.S3Bucket + "/" + manifest.UploadsPrefix(p.config.S3Prefix) + p.config.UploadID,
-		Flags:  p.config.TrustFlags, Local: local, Cycle: p.config.SyncCycle, Remedy: p.remedy(local)}
+		Flags:  p.config.TrustFlags, Local: local, Cycle: cycle, Remedy: p.remedy(local, cycle)}
 	sizes := recordedSizes(p.GetManifest(), p.config.S3Prefix, p.config.S3Bucket)
 	dir := "uploads/" + p.config.UploadID + "/"
 	for _, key := range p.sentObjectKeys() {
@@ -154,14 +155,29 @@ func (p *Pipeline) storedWhileResuming(what string, err error) error {
 }
 
 // localState reports whether this host has a local resume state of upload
-// id, or can't tell (the #3154 review, round 5, 2). Only a read that finds
-// no file says it has none: one that fails any other way, as on a state
-// directory it may not read, says nothing of whether one is there.
-// resume.StateExists, false on any error of its stat, would take that for
-// none.
-func localState(id string) bool {
-	_, err := resume.LoadState(id)
-	return !errors.Is(err, resume.ErrStateNotFound)
+// id, or can't tell (the #3154 review, round 5, 2), and the cycle the
+// advice keys on. Only a read that finds no file says it has none: one that
+// fails any other way, as on a state directory it may not read, says
+// nothing of whether one is there. resume.StateExists, false on any error
+// of its stat, would take that for none.
+//
+// The #3154 review, round 7, 2: the cycle is the one the state records
+// (UploadSettings.Cycle), and config's, the run's SyncCycle, only when no
+// state's settings can be read. `upload --resume` of a sync's or a
+// ghostship cycle's state runs with no SyncCycle, as it doesn't apply the
+// state's settings, and its error gave an upload's advice. The cycle is read
+// here, not set on that run's config, since SyncCycle also has a run skip
+// its failure's cleanup and its sweep, and records the cycle in the state
+// it saves.
+func localState(id, config string) (bool, string) {
+	st, err := resume.LoadState(id)
+	switch {
+	case errors.Is(err, resume.ErrStateNotFound):
+		return false, config
+	case err == nil && st.Settings != nil:
+		return true, st.Settings.Cycle
+	}
+	return true, config
 }
 
 // remedy is what a resume does when the verify of the final manifest
@@ -177,13 +193,17 @@ func localState(id string) bool {
 // verifies. A failed verify doesn't prove the upload bad (a read S3 or KMS
 // refused reads as a missing object), and the state may be the only one
 // of an upload that is complete, so a misread failure costs a new upload,
-// never the state.
+// never the state. Round 7, 1: and until then, the new upload is given
+// --force-restart, which skips the look for an interrupted upload of the
+// source. In a terminal, that look finds the state, asks to resume it, and
+// a yes resumes this upload, which says it already completed. A sync looks
+// for no state to resume.
 //
 // Round 5, 4: a ghostship cycle's names no command (#3198). The agent's
 // next cycle builds on the version stored at the key (its pending version,
 // settlePendingVersion), and an agent that can't read the dataset builds
 // on its manifest cache, which a sync run beside it doesn't move.
-func (p *Pipeline) remedy(local bool) string {
+func (p *Pipeline) remedy(local bool, cycle string) string {
 	c := p.config
 	dest := "s3://" + c.S3Bucket
 	if c.S3Prefix != "" {
@@ -191,7 +211,7 @@ func (p *Pipeline) remedy(local bool) string {
 	}
 	at := shellarg.Quote(c.SourcePath) + " " + shellarg.Quote(dest)
 	var store, stored string
-	switch c.SyncCycle {
+	switch cycle {
 	case resume.CycleGhostship:
 		return "the agent's later cycles may build on this version, so the files they leave unchanged may not " +
 			"restore either, and no command yet stores the dataset afresh in a way the agent follows (#3198)"
@@ -199,7 +219,12 @@ func (p *Pipeline) remedy(local bool) string {
 		store, stored = "store the source as a full version with `cargoship sync "+at+" --force"+c.encryptionFlags()+
 			c.TrustFlags+"`", "version"
 	default:
-		store, stored = "store the source as a new upload with `cargoship upload "+at+c.encryptionFlags()+"`", "upload"
+		restart := ""
+		if local {
+			restart = " --force-restart"
+		}
+		store, stored = "store the source as a new upload with `cargoship upload "+at+c.encryptionFlags()+restart+"`",
+			"upload"
 	}
 	if local {
 		store += ". Once that " + stored + " verifies, `cargoship resume clean " + shellarg.Quote(c.UploadID) +
