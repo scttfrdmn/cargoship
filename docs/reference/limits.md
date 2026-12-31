@@ -140,7 +140,7 @@ two writers, such as two `balance` runs or a `dataset prune` and a `sync`,
 can't silently overwrite each other's.
 
 Since v0.58.0, a store that answers such a write `NotImplemented` fails it, and
-nothing is stored. The command exits `1` with
+CargoShip doesn't send it again without its condition. The command exits `1` with
 `this S3-compatible store doesn't support conditional writes (If-None-Match / If-Match), which CargoShip requires so that two writers can't silently overwrite a manifest`,
 followed by the key and the store's answer. Before, the write was sent again as
 a plain `PutObject` (or, for a prune's backup, a plain `CopyObject`), and the

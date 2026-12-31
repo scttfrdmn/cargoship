@@ -196,5 +196,8 @@ func TestConditionalWrites_TheErrorSaysWhatTheStoreLacks(t *testing.T) {
 	i := strings.Index(msg, conditionalWritesUnsupportedText)
 	require.GreaterOrEqual(t, i, 0, msg)
 	assert.Contains(t, msg[i:], "NotImplemented", "the store's own answer is kept")
-	assert.Contains(t, msg[i:], "nothing was stored")
+	assert.Contains(t, msg[i:], "the store refused the conditional write of s3://b/")
+	// The #3146 review, round 2: an earlier attempt, whose answer was lost,
+	// may have stored the write, so the error doesn't say nothing was.
+	assert.NotContains(t, msg, "nothing was stored")
 }

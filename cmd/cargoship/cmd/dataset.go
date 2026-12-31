@@ -1726,7 +1726,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	var sent manifest.SentObject
 	if err := merged.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(src), manifest.RecordSent(&sent),
 		storedUnder); err != nil {
-		return false, compactedWriteFailed(ctx, warn, s3Client, bucket, bakKey, uploadID, err)
+		return false, compactedWriteFailed(ctx, warn, s3Client, bucket, bakKey, uploadID, src, &sent, err)
 	}
 	// #1858 review round 5: and the version's manifest a release before
 	// #1012 stored at the legacy key goes, as balance removes it (#1171), so
@@ -1894,8 +1894,13 @@ func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	copied, err := s3Client.CopyObject(ctx, backup)
 	var apiErr smithy.APIError
 	if err != nil && errors.As(err, &apiErr) && apiErr.ErrorCode() == "NotImplemented" {
-		return "", fmt.Errorf("back up manifest before compaction: %w: nothing was stored at s3://%s/%s: %w",
-			manifest.ErrConditionalWritesUnsupported, bucket, bakKey, err)
+		// The #3146 review, round 2: the 501 is the answer to the copy's
+		// last attempt only. An earlier one, whose answer was lost, may have
+		// stored the backup, which marks no compaction and stops the next
+		// prune, so this run's own goes.
+		removeOwnBackup(ctx, warn, s3Client, bucket, bakKey, run)
+		return "", fmt.Errorf("back up manifest before compaction: %w: the store refused the conditional copy to "+
+			"s3://%s/%s: %w", manifest.ErrConditionalWritesUnsupported, bucket, bakKey, err)
 	}
 	if err == nil {
 		if copied.CopyObjectResult == nil {
@@ -2728,26 +2733,89 @@ func storageOf(sse manifest.StoredSSE) string {
 	return fmt.Sprintf("with %s under KMS key %s", sse.Algorithm, sse.KMSKeyID)
 }
 
-// compactedWriteFailed is the error of the compaction of upload id whose
-// write of the compacted manifest failed with err, once its backup at bakKey
-// was stored. When the write stored nothing, the backup goes too: a writer
-// that can't read its manifests takes a backup's word that the version is
-// compacted (throughCompaction), and a later prune refuses the version as
-// another prune's. Nothing is stored when the manifest changed since prune
-// read it (ErrManifestChanged), or when the store doesn't support the
-// write's condition (ErrConditionalWritesUnsupported, the #3146 review): a
-// store can take If-None-Match on the backup copy and answer the
-// compaction's If-Match 501.
+// compactedWriteFailed is the error of the compaction of upload id, read
+// at src, whose write of the compacted manifest failed with err, once its
+// backup at bakKey was stored. When the write stored nothing, the backup
+// goes too: a writer that can't read its manifests takes a backup's word
+// that the version is compacted (throughCompaction), and a later prune
+// refuses the version as another prune's. Nothing is stored when the
+// manifest changed since prune read it (ErrManifestChanged). A store that
+// doesn't support the write's condition (ErrConditionalWritesUnsupported,
+// the #3146 review) can take If-None-Match on the backup copy and answer the
+// compaction's If-Match 501, which unsupportedCompactedWrite judges.
 func compactedWriteFailed(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, id string,
-	err error) error {
+	src manifest.ManifestSource, sent *manifest.SentObject, err error) error {
 	switch {
 	case errors.Is(err, manifest.ErrManifestChanged):
 		removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
 		return compactionChanged(id, err)
 	case errors.Is(err, manifest.ErrConditionalWritesUnsupported):
-		removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
+		return unsupportedCompactedWrite(ctx, warn, s3Client, bucket, bakKey, id, src, sent, err)
 	}
 	return fmt.Errorf("write compacted manifest: %w", err)
+}
+
+// unsupportedCompactedWrite is the error of the compaction of upload id,
+// read at src, whose write of the compacted manifest, sent, the store
+// answered 501 (err). The 501 is the answer to the write's last attempt
+// only (the #3146 review, round 2): an earlier one, whose answer was lost,
+// may have stored the compaction, which the backup at bakKey then marks.
+// So the backup goes only once the version's manifest reads back as prune
+// read it (stillAsRead). When it reads back as the compaction sent, the
+// compaction is stored, unchecked (compactionUnchecked). Otherwise, or when
+// it can't be read, the backup is kept, and the error says how to tell
+// whether it marks a compaction, and that one may be this prune's, unchecked.
+func unsupportedCompactedWrite(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, id string,
+	src manifest.ManifestSource, sent *manifest.SentObject, err error) error {
+	key := strings.TrimSuffix(bakKey, preCompactBackupSuffix)
+	failed := fmt.Errorf("write compacted manifest: %w", err)
+	why := stillAsRead(ctx, s3Client, bucket, key, src)
+	if why == nil {
+		removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
+		return failed
+	}
+	ours, serr := sent.Stored(ctx, s3Client)
+	switch {
+	case ours:
+		return compactionUnchecked(id, bucket, bakKey, sent, fmt.Errorf("an earlier attempt of the compacted "+
+			"manifest's write, whose answer was lost, stored it, and the store refused the next: %w", failed))
+	case serr != nil:
+		why = fmt.Errorf("%w; and reading it, to tell whether it is the compaction, failed: %v", why, serr)
+	}
+	keep := fmt.Sprintf("it may be this prune's compaction, and whether another command, such as balance, "+
+		"rewrote a version it merges while prune ran can't be told. If one was, and the manifest is this "+
+		"compaction (%s), store the backup there again: the version is then as it was before the compaction, and "+
+		"the backup marks no compaction, so delete it. Otherwise %s", compactionCheck(bucket, key, sent),
+		markCheckedAdvice(bucket, bakKey))
+	return fmt.Errorf("upload %s may be compacted: the store refused the compacted manifest's conditional write, "+
+		"but that is the answer to its last attempt, and an earlier one, whose answer was lost, may have stored it "+
+		"(%v). So the compaction's backup, s3://%s/%s, is kept. %s. Then run prune again: %w", id, why, bucket,
+		bakKey, backupRule(bucket, key, bakKey, seenUnknown, keep), failed)
+}
+
+// stillAsRead returns nil when the object at key, where a compaction of the
+// version read at src is stored, is still as prune read it: the object src
+// names, at the ETag it was read at, or, for a version read at another key
+// (the legacy one, #1858 review round 5), none. Otherwise, or when key can't
+// be read, it says what it found (the #3146 review, round 2).
+func stillAsRead(ctx context.Context, s3Client *s3.Client, bucket, key string, src manifest.ManifestSource) error {
+	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	switch {
+	case src.Key != key && manifest.IsNotFound(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("reading s3://%s/%s again, to tell, failed: %w", bucket, key, err)
+	case src.Key != key:
+		return fmt.Errorf("an object is at s3://%s/%s now, and prune read the version's manifest at s3://%s/%s",
+			bucket, key, bucket, src.Key)
+	case src.ETag == "":
+		return fmt.Errorf("S3 gave no ETag for s3://%s/%s when prune read it, so whether it changed can't be told",
+			bucket, key)
+	case aws.ToString(head.ETag) == src.ETag:
+		return nil
+	}
+	return fmt.Errorf("s3://%s/%s is at ETag %s now, and prune read it at ETag %s", bucket, key,
+		aws.ToString(head.ETag), src.ETag)
 }
 
 // compactionChanged is the error of a compaction of upload id whose manifest
