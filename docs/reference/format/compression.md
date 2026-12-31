@@ -151,16 +151,17 @@ earlier can record a size below 64 KiB, and a resume of it frames the chunks it
 stores at 16 MiB ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)).
 A reader takes each chunk's frames from that chunk's own index.
 
-Cuts normally land on a file boundary, so a small file sits wholly inside one
-frame and a reader can fetch and decode just that frame. **A file larger than
-`--frame-size` does span frames**: since v0.24.4 the archiver also cuts
-*mid-entry* once the frame fills, rather than emitting one unseekable multi-GB
-frame ([#502](https://github.com/scttfrdmn/cargoship/issues/502)). A mid-entry cut
-ends a complete, valid frame — a zstd frame boundary need not align with a tar
-block — so readers are unaffected except that retrieving such a file means
-fetching the *range* of frames its bytes occupy, not a single one. The procedure
-below covers both cases: locate frames by the file's byte range, not by assuming
-one frame holds it.
+**A file of any size may span frames.** The archiver cuts a frame wherever it
+fills: at a file boundary, and since v0.24.4 *mid-entry* too, rather than
+emitting one unseekable multi-GB frame
+([#502](https://github.com/scttfrdmn/cargoship/issues/502)). So a large file spans many
+frames, and a file smaller than `--frame-size` straddles a cut when the frame
+fills while it is written. A mid-entry cut ends a complete, valid frame — a zstd
+frame boundary need not align with a tar block — so readers are unaffected except
+that retrieving such a file means fetching the *range* of frames its bytes
+occupy. The procedure below locates frames by the file's byte range; never
+assume one frame holds a file
+([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)).
 
 The index lives in three additive fields (all `omitempty`):
 
@@ -171,16 +172,20 @@ The index lives in three additive fields (all `omitempty`):
   byte range within the chunk object, for a ranged `GET`), `uncompressed_offset`,
   and `uncompressed_size` (its span in the tar stream).
 - `files[].archive_offset` — the byte offset of the file's data within the
-  uncompressed tar stream (right after its tar header).
+  uncompressed tar stream (right after its tar header). `0` or absent is no
+  usable offset: a tar header always comes first, so a real data start is never
+  `0`. A duplicate ([#970](https://github.com/scttfrdmn/cargoship/issues/970)) has none, nor
+  does a file a balance moved.
 
 Each frame also carries `checksum` — the SHA-256 (hex) of its **compressed**
 bytes, i.e. exactly what a ranged `GET` of `[compressed_offset, compressed_size)`
 returns.
 
-To read a single file with the index: find every frame whose
+To read a single file with the index, when its `archive_offset` isn't `0`: find
+every frame whose
 `[uncompressed_offset, uncompressed_offset+uncompressed_size)` overlaps the file's
-byte range `[archive_offset, archive_offset+size)` — one frame for a file smaller
-than `--frame-size`, several for a larger one; ranged-`GET` each frame's
+byte range `[archive_offset, archive_offset+size)` — one or several, whatever the
+file's size; ranged-`GET` each frame's
 `[compressed_offset, compressed_offset+compressed_size)`;
 **verify the fetched bytes against the frame's `checksum` before decoding**;
 zstd-decode each frame on its own and join them in order; slice the joined bytes
@@ -191,6 +196,11 @@ contiguously, each begins with the zstd magic `0x28 0xB5 0x2F 0xFD`, and each
 `checksum` matches its bytes — all three of which `cargoship verify --deep`
 checks. Readers without frame support decode the whole (concatenated-frame)
 stream exactly as before.
+
+A file whose `archive_offset` is `0` or absent has no usable offset: decode the
+whole chunk and walk the tar to its member. A duplicate has no member of its
+own; its bytes are the member of the file it duplicates, whose SHA-256 is its
+`duplicate_of_hash`.
 
 ## Content-integrity contract (for readers and mount layers)
 

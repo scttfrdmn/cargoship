@@ -408,14 +408,23 @@ type FileEntry struct {
 	// ArchiveOffset is the byte offset of this file's data within the chunk's
 	// uncompressed tar stream (format 2.1, #436). It is the position right after
 	// the tar header (the first data byte), so a random-access reader can locate
-	// the file without a tar walk. A file may span several frames (#3140): the
-	// archiver cuts a frame mid-file once it fills (#502). So the reader takes
-	// every frame of ChunkEntry.Frames whose uncompressed span overlaps
-	// [ArchiveOffset, ArchiveOffset+Size) (Length, when split), decodes each and
-	// joins them in order, then slices at ArchiveOffset minus the first one's
-	// UncompressedOffset for that many bytes. Recorded for every file of a
-	// chunk, framed or plain .tar (#492); zero and absent for a direct upload's
-	// file, which has no enclosing tar.
+	// the file without a tar walk. A file of any size may span several frames
+	// (#3140): the archiver cuts a frame wherever it fills, mid-file too (#502).
+	// So the reader takes every frame of ChunkEntry.Frames whose uncompressed
+	// span overlaps [ArchiveOffset, ArchiveOffset+Size) (Length, when split),
+	// decodes each and joins them in order, then slices at ArchiveOffset minus
+	// the first one's UncompressedOffset for that many bytes. The archiver
+	// records it for each file it writes into a chunk, framed or plain .tar
+	// (#492).
+	//
+	// 0, or absent, is no usable offset: a tar header always comes first, so a
+	// real data start is never 0, and the reader walks the tar instead. A
+	// duplicate (IsDuplicate, #970) has none: it has no member of its own, and
+	// its bytes are the member of the file it duplicates (DuplicateOfHash). A
+	// balance sets a file it moves to 0 (pkg/pipeline rebalance.go), and
+	// Builder.BindChunkFiles clears it when it rebinds a file, until the new
+	// chunk's offset is set. A direct upload's file has none, having no
+	// enclosing tar.
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Mode is the source file's Unix mode bits, as a tar header records them:

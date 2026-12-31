@@ -1265,9 +1265,10 @@ The cap isn't a setting: it is fixed at 256 MiB. What you can change:
 - **The frame size, at upload.** `upload --frame-size` sets it (16 MiB by
   default), for that upload's chunks; uploads already stored keep theirs.
   Smaller frames take less of the cap each, so more are restored at once. A file
-  restores from its frames only when one frame holds all of it, though; a larger
-  file restores from its whole chunk, so frames smaller than your typical file
-  send more files down that path.
+  restores from its frames only when one frame holds all of it, though; a file
+  that spans frames, as a larger one does and a smaller one can, restores from
+  its whole chunk, so frames smaller than your typical file send more files
+  down that path.
 - **`download --workers`**, which lowers the number of chunks and frames at once.
   Raising it doesn't restore more frames at once than the cap allows.
 

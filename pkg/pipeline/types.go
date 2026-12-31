@@ -524,10 +524,10 @@ type PipelineConfig struct {
 	CongestionControl  string
 
 	// #436: FrameSize cuts each compressed chunk's zstd stream into
-	// independently-decodable frames at file boundaries once this many
-	// uncompressed bytes accumulate, writing a random-access frame index into the
-	// manifest (format 2.1). 0 disables framing (a single frame per chunk = the
-	// pre-2.1 layout). Passed through to ArchiverConfig.
+	// independently-decodable frames once this many uncompressed bytes
+	// accumulate, at a file boundary or mid-file (#502), writing a random-access
+	// frame index into the manifest (format 2.1). 0 disables framing (a single
+	// frame per chunk = the pre-2.1 layout). Passed through to ArchiverConfig.
 	FrameSize int64
 
 	// Phase 3.3: Compressed-aware chunking with adaptive sizing and padding

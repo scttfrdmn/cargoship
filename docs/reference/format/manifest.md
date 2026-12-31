@@ -349,10 +349,13 @@ type FileEntry struct {
 	PartIndex  int   `json:"part_index,omitempty"`  // Part index for split files (0 = not split)
 	TotalParts int   `json:"total_parts,omitempty"` // Total parts if split (0 or 1 = not split)
 
-	// Data offset within the chunk's uncompressed tar stream (#436, #492).
-	// Recorded for EVERY file in a chunked upload — framed .tar.zst AND plain
-	// .tar — so a reader can locate a file without walking tar headers. Omitted
-	// only for direct-upload files (each is its own object, no enclosing tar).
+	// Data offset within the chunk's uncompressed tar stream (#436, #492),
+	// right after the file's tar header, so a reader can locate a file without
+	// walking tar headers. The archiver records it for each file it writes
+	// into a chunk, framed .tar.zst and plain .tar. 0 or absent is no usable
+	// offset (a tar header always comes first, so a real data start is never
+	// 0): walk the tar instead. A duplicate (#970), a file a balance moved, and
+	// a direct-upload file (its own object, no enclosing tar) have none.
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Unix mode bits of a direct-upload file (#1241, since v0.47.0). See below.

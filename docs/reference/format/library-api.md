@@ -233,7 +233,13 @@ concatenated zstd frames decode as one stream.
 When `ChunkEntry.Frames` is present, you can skip the whole-chunk download. A
 file may span several frames: the archiver ends a frame at a file boundary, or
 mid-file once it fills ([#502](https://github.com/scttfrdmn/cargoship/issues/502)).
-So read a file's range across every frame that covers it:
+So read a file's range across every frame that covers it. A file whose
+`ArchiveOffset` is 0 has no usable offset, since a tar header always comes first
+and a real data start is never 0. A duplicate
+([#970](https://github.com/scttfrdmn/cargoship/issues/970)) has none, having no member of
+its own: its bytes are the member whose SHA-256 is its `DuplicateOfHash`. Nor
+does a file a balance moved. Read either by the whole-chunk tar walk below. For
+any other file:
 
 1. Take each frame whose `[UncompressedOffset, UncompressedOffset+UncompressedSize)`
    overlaps the file's `[ArchiveOffset, ArchiveOffset+Size)`, in order.
@@ -247,7 +253,8 @@ A reader that decodes only the frame holding `ArchiveOffset` gets a short read
 of a file that spans frames
 ([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)).
 `SelectiveExtractor.BatchRestore` fetches just the one frame for a file that
-lies within one, and reads the whole chunk for a file that spans frames.
+lies within one, and reads the whole chunk for a file that spans frames, and for
+a duplicate.
 :::
 
 ```go

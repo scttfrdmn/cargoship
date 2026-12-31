@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"testing"
@@ -31,10 +32,12 @@ type refFrame struct {
 }
 
 type refFile struct {
-	Path          string `json:"path"`
-	Size          int64  `json:"size"`
-	ChunkID       int    `json:"chunk_id"`
-	ArchiveOffset int64  `json:"archive_offset"`
+	Path            string `json:"path"`
+	Size            int64  `json:"size"`
+	ChunkID         int    `json:"chunk_id"`
+	ArchiveOffset   int64  `json:"archive_offset"`
+	IsDuplicate     bool   `json:"is_duplicate"`
+	DuplicateOfHash string `json:"duplicate_of_hash"`
 }
 
 type refManifest struct {
@@ -46,15 +49,20 @@ type refManifest struct {
 }
 
 // refReadFile is the random-access read docs/reference/format/library-api.md
-// describes, with none of CargoShip's readers: take every frame whose
-// uncompressed span overlaps the file's [archive_offset, archive_offset+size),
-// in order; fetch each one's [compressed_offset, compressed_offset+
-// compressed_size) with a ranged read (obj.ReadAt, as a ranged GET); check its
-// SHA-256 against checksum; zstd-decode it, a frame on its own; join the
-// decoded frames; and slice at archive_offset minus the first frame's
-// uncompressed_offset for size bytes. It returns the bytes and how many frames
-// it read.
-func refReadFile(obj io.ReaderAt, frames []refFrame, f refFile) ([]byte, int, error) {
+// describes, with none of CargoShip's readers. An archive_offset of 0, or
+// none, is no usable offset, so it walks the tar (refWalkTar), and returns 0
+// frames. Otherwise it takes every frame whose uncompressed span overlaps the
+// file's [archive_offset, archive_offset+size), in order; fetches each one's
+// [compressed_offset, compressed_offset+compressed_size) with a ranged read
+// (obj.ReadAt, as a ranged GET); checks its SHA-256 against checksum;
+// zstd-decodes it, a frame on its own; joins the decoded frames; and slices at
+// archive_offset minus the first frame's uncompressed_offset for size bytes.
+// It returns the bytes and how many frames it read.
+func refReadFile(obj io.ReaderAt, objSize int64, frames []refFrame, f refFile) ([]byte, int, error) {
+	if f.ArchiveOffset == 0 {
+		b, err := refWalkTar(io.NewSectionReader(obj, 0, objSize), f)
+		return b, 0, err
+	}
 	dec, err := zstd.NewReader(nil)
 	if err != nil {
 		return nil, 0, err
@@ -96,28 +104,61 @@ func refReadFile(obj io.ReaderAt, frames []refFrame, f refFile) ([]byte, int, er
 	return joined[rel : rel+f.Size], len(covering), nil
 }
 
-// TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm pins
-// #3140. The format docs and FrameEntry's godoc said every file lies
-// entirely within one frame, but the archiver cuts a frame mid-file once it
-// fills (maybeCutMidFile, #502). Here the real framer writes a chunk in which
-// one file, between two small ones, spans three frames, starting and ending
-// inside one. A reader that follows the docs, from the manifest's JSON, reads
-// each file back byte for byte.
-func TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm(t *testing.T) {
-	const frameSize = int64(64 * 1024)
-	files := []struct {
-		path    string
-		content []byte
-	}{
-		{"head.txt", randomBytes(t, 1000)},
-		{"span.dat", randomBytes(t, 2*frameSize+20000)},
-		{"tail.txt", randomBytes(t, 3000)},
+// refWalkTar reads f from the whole chunk object, a zstd stream of the
+// chunk's tar, with no offset: it decodes the stream and walks the tar to
+// f's member, by path, or for a duplicate, which has no member of its own, to
+// the member whose SHA-256 is duplicate_of_hash.
+func refWalkTar(obj io.Reader, f refFile) ([]byte, error) {
+	dec, err := zstd.NewReader(obj)
+	if err != nil {
+		return nil, err
 	}
+	defer dec.Close()
+	tr := tar.NewReader(dec)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("no member of the chunk holds %s", f.Path)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !f.IsDuplicate && hdr.Name != f.Path {
+			continue
+		}
+		b, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, err
+		}
+		if sum := sha256.Sum256(b); f.IsDuplicate && hex.EncodeToString(sum[:]) != f.DuplicateOfHash {
+			continue
+		}
+		return b, nil
+	}
+}
+
+// frameSpanFile is a file of the 3140 fixture: its path and bytes, and for a
+// duplicate, the file it duplicates.
+type frameSpanFile struct {
+	path    string
+	content []byte
+	dupOf   string
+}
+
+// writeFramedChunk writes files, but for duplicates, which have no member of
+// their own, into a tar the real framer frames at frameSize, as the archiver
+// does, and returns the object, the frames and each member's data offset.
+func writeFramedChunk(t *testing.T, frameSize int64, files []frameSpanFile) ([]byte, []manifest.FrameEntry,
+	map[string]int64) {
+	t.Helper()
 	var buf bytes.Buffer
 	fr := newTestFramer(t, &buf, frameSize)
 	job := &Job{}
 	s := &ArchiverStage{}
 	for _, f := range files {
+		if f.dupOf != "" {
+			continue
+		}
 		require.NoError(t, fr.tw.WriteHeader(&tar.Header{Name: f.path, Mode: 0o644, Size: int64(len(f.content))}))
 		fr.recordOffset(job, chunking.File{Path: f.path})
 		require.NoError(t, s.copyFileFramed(fr.tw, fr, bytes.NewReader(f.content)))
@@ -126,44 +167,77 @@ func TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm(t *tes
 	require.NoError(t, fr.tw.Close())
 	require.NoError(t, fr.encoder.Close())
 	fr.finalize()
+	return buf.Bytes(), fr.frames, job.FileArchiveOffsets()
+}
 
-	offsets := job.FileArchiveOffsets()
+// TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm pins
+// #3140. The format docs and FrameEntry's godoc said every file lies
+// entirely within one frame, but the archiver cuts a frame wherever it fills,
+// mid-file too (maybeCutMidFile, #502). Here the real framer, at 2 MiB frames,
+// writes a chunk in which one file spans three frames, starting and ending
+// inside one, and the next, smaller than a frame, straddles a cut. Its
+// manifest also lists a duplicate (#970) and a file a balance moved, whose
+// archive_offset is 0, no usable offset. A reader that follows the docs, from
+// the manifest's JSON, reads each file back byte for byte: by its frames, or
+// for an offset of 0, by walking the tar.
+func TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm(t *testing.T) {
+	const frameSize = int64(2 << 20)
+	files := []frameSpanFile{
+		{path: "head.txt", content: randomBytes(t, 1000)},
+		{path: "span.dat", content: randomBytes(t, 2*frameSize+frameSize*5/8)},
+		{path: "small.dat", content: randomBytes(t, frameSize*3/4)},
+		{path: "tail.txt", content: randomBytes(t, 3000)},
+	}
+	files = append(files, frameSpanFile{path: "copy.txt", content: files[0].content, dupOf: "head.txt"})
+	obj, chunkFrames, offsets := writeFramedChunk(t, frameSize, files)
+
 	m := &manifest.Manifest{UploadID: "20261230-0123456789abcdef", Version: "2.3",
 		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: "p/uploads/20261230-0123456789abcdef/shard-0/chunk-0.tar.zst",
-			Frames: fr.frames}}}
+			Frames: chunkFrames}}}
 	for _, f := range files {
-		m.Files = append(m.Files, manifest.FileEntry{Path: f.path, Size: int64(len(f.content)), ChunkID: 0,
-			ArchiveOffset: offsets[f.path]})
+		e := manifest.FileEntry{Path: f.path, Size: int64(len(f.content)), ChunkID: 0, ArchiveOffset: offsets[f.path]}
+		if f.dupOf != "" {
+			sum := sha256.Sum256(f.content)
+			e.IsDuplicate, e.DuplicateOfHash = true, hex.EncodeToString(sum[:])
+		}
+		m.Files = append(m.Files, e)
 	}
+	m.Files[3].ArchiveOffset = 0 // as pkg/pipeline/rebalance.go leaves a file a balance moves
 	data, err := m.ToJSON()
 	require.NoError(t, err)
 	var ref refManifest
 	require.NoError(t, json.Unmarshal(data, &ref))
 	require.Len(t, ref.Chunks, 1)
 	frames := ref.Chunks[0].Frames
-	require.Len(t, frames, 3, "the chunk is three frames")
+	require.Len(t, frames, 4, "the chunk is four frames")
+	assert.Zero(t, ref.Files[4].ArchiveOffset, "a duplicate has no offset of its own")
 
-	span := ref.Files[1]
-	require.Equal(t, "span.dat", span.Path)
-	for i, f := range frames {
-		assert.False(t, f.UncompressedOffset <= span.ArchiveOffset &&
-			span.ArchiveOffset+span.Size <= f.UncompressedOffset+f.UncompressedSize,
-			"frame %d holds all of span.dat, which should span frames", i)
+	framesHolding := func(f refFile) int {
+		n := 0
+		for _, fr := range frames {
+			if fr.UncompressedOffset < f.ArchiveOffset+f.Size && f.ArchiveOffset < fr.UncompressedOffset+fr.UncompressedSize {
+				n++
+			}
+		}
+		return n
 	}
+	span, small := ref.Files[1], ref.Files[2]
+	require.Equal(t, "span.dat", span.Path)
+	assert.Equal(t, 3, framesHolding(span), "span.dat spans three frames")
 	assert.Greater(t, span.ArchiveOffset, frames[0].UncompressedOffset, "span.dat starts inside its first frame")
-	last := frames[len(frames)-1]
-	assert.Less(t, span.ArchiveOffset+span.Size, last.UncompressedOffset+last.UncompressedSize,
+	assert.Less(t, span.ArchiveOffset+span.Size, frames[2].UncompressedOffset+frames[2].UncompressedSize,
 		"span.dat ends inside its last frame")
+	require.Equal(t, "small.dat", small.Path)
+	assert.Less(t, small.Size, frameSize, "small.dat is smaller than a frame")
+	assert.Equal(t, 2, framesHolding(small), "and straddles a cut")
 
-	obj := bytes.NewReader(buf.Bytes())
+	wantFrames := map[string]int{"head.txt": 1, "span.dat": 3, "small.dat": 2}
 	for i, f := range ref.Files {
-		got, n, err := refReadFile(obj, frames, f)
+		got, n, err := refReadFile(bytes.NewReader(obj), int64(len(obj)), frames, f)
 		require.NoError(t, err, f.Path)
 		assert.Equal(t, len(files[i].content), len(got), "%s: the bytes read", f.Path)
 		assert.True(t, bytes.Equal(files[i].content, got), "%s reads back byte for byte", f.Path)
-		if f.Path == "span.dat" {
-			assert.Equal(t, 3, n, "span.dat is read from three frames")
-		}
+		assert.Equal(t, wantFrames[f.Path], n, "%s: the frames read, 0 for a walk of the tar", f.Path)
 	}
 }
 
