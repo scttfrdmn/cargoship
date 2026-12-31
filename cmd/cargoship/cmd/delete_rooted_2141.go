@@ -140,10 +140,11 @@ func printKeptUnderCleanedRoot(w io.Writer, bucket string, kept []string, upload
 // I1): an object there is rootedOrphanError, and a listing that fails is
 // named. Then under its root under the prefix as path.Join cleaned it, where
 // a direct run before v0.52.0 stored its files (cleanedNotStoredError, the
-// #2572 review, (b)).
+// #2572 review, (b)). It lists those roots, notStoredRoots, and no others.
 func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string,
 	open []*rootedListing, notFound error) error {
-	root, failed := rootHoldingObjects(ctx, c, bucket, rootedOrphanRoots(prefix, uploadID))
+	rooted, cleaned := notStoredRoots(prefix, uploadID)
+	root, failed := rootHoldingObjects(ctx, c, bucket, rooted)
 	switch {
 	case root != "":
 		return rootedOrphanError(ctx, c, bucket, prefix, uploadID, root, notFound)
@@ -153,7 +154,7 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 			"uploads/%s/; whether anything is stored under %s, can't be told (%s); check the upload ID and the prefix "+
 			"(%w)", uploadID, bucket, prefix, uploadID, at, errs, notFound)
 	}
-	if err := cleanedNotStoredError(ctx, c, bucket, prefix, uploadID, notFound); err != nil {
+	if err := cleanedNotStoredError(ctx, c, bucket, prefix, uploadID, cleaned, notFound); err != nil {
 		return err
 	}
 	if len(open) > 0 { // #2484
@@ -166,8 +167,19 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 		"check the upload ID and the prefix (%w)", uploadID, bucket, prefix, uploadID, notFound)
 }
 
+// notStoredRoots returns the roots outside upload uploadID's own
+// uploads/<id>/ under prefix whose objects notStoredError lists, in its
+// order: rooted, its rooted roots (rootedOrphanRoots), then cleaned, its
+// root under the prefix as path.Join cleaned it (cleanedUploadRoot), "" when
+// there is none. The check after a delete's or a prune's deletes names the
+// permission each of those listings takes (removal.unlisted) from them, so
+// a role granted what it names gets past each (#3147 review round 8).
+func notStoredRoots(prefix, uploadID string) (rooted []string, cleaned string) {
+	return rootedOrphanRoots(prefix, uploadID), cleanedUploadRoot(prefix, uploadID)
+}
+
 // cleanedNotStoredError is notStoredError for upload uploadID when objects
-// are stored under its root under prefix as path.Join cleaned it
+// are stored under root, its root under prefix as path.Join cleaned it
 // (cleanedUploadRoot), or whether any are can't be told; nil otherwise (the
 // #2572 review, (b)). A direct run of a release before v0.52.0 to a prefix
 // with a // or a . or .. segment stores nothing under its uploads/<id>/
@@ -177,9 +189,8 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 // stored" of the upload, and to check the upload ID and the prefix, which
 // were right. No manifest binds the objects to the upload, so delete names
 // them and deletes nothing.
-func cleanedNotStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string,
+func cleanedNotStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID, root string,
 	notFound error) error {
-	root := cleanedUploadRoot(prefix, uploadID)
 	if root == "" {
 		return nil
 	}
@@ -732,33 +743,16 @@ func (p *rootedOrphanProbe) judge(w io.Writer, bucket, prefix, uploadID string, 
 	if p == nil {
 		return nil
 	}
-	type failed struct {
-		l     *rootedListing
-		what  string // what of the upload can't be told to be there
-		left  string // what such a release may have left there
-		allow string // the permission the listing takes
-	}
-	var fs []failed
-	for _, l := range p.objects {
-		fs = append(fs, failed{l, "objects of it are", "stored some", "s3:ListBucket on the prefix " + l.root})
-	}
-	for _, l := range p.open {
-		fs = append(fs, failed{l, "multipart uploads of it are open", "left one open",
-			"s3:ListBucketMultipartUploads on the bucket " + bucket})
-	}
-	why := rootedEvidence(uploadID, all)
-	for _, f := range fs {
+	if f := p.stop(bucket, uploadID, all); f != nil {
 		head := fmt.Sprintf("refusing to delete upload %s: it has no manifest, and whether %s under s3://%s/%s too, "+
 			"where %s, can't be told: the listing there failed", uploadID, f.what, bucket, f.l.root,
 			rootedStoredAt(bucket, prefix, f.l.root))
-		switch {
-		case why != "":
+		if f.why != "" {
 			return fmt.Errorf("%s (%w), and such a release may have %s, as %s. Nothing was deleted. Allow %s, and run "+
-				"delete again", head, f.l.err, f.left, why, f.allow)
-		case !isAccessDenied(f.l.err):
-			return fmt.Errorf("%s (%w). Nothing was deleted. Fix the listing (permissions, throttling), and run delete "+
-				"again", head, f.l.err)
+				"delete again", head, f.l.err, f.left, f.why, f.allow)
 		}
+		return fmt.Errorf("%s (%w). Nothing was deleted. Fix the listing (permissions, throttling), and run delete "+
+			"again", head, f.l.err)
 	}
 	// #2988 review, round 5, nit: the bucket, the prefix and the error, which
 	// may quote a key, are written as terminalSafe writes them.
@@ -773,6 +767,44 @@ func (p *rootedOrphanProbe) judge(w io.Writer, bucket, prefix, uploadID string, 
 			"where %s, aren't listed: S3 refused it (%v). None of upload %s is open there, unless one was opened by "+
 			"hand, or the upload's ID was given by hand to a release before v0.51.0: %s", bucket, l.root,
 			rootedStoredAt(bucket, prefix, l.root), l.err, uploadID, noneRootedClause(bucket, prefix))))
+	}
+	return nil
+}
+
+// rootedStop is a failed listing of a rooted root of an upload with no
+// manifest that stops its delete (rootedOrphanProbe.stop).
+type rootedStop struct {
+	l     *rootedListing
+	what  string // what of the upload can't be told to be there
+	left  string // what such a release may have left there
+	allow string // the permission the listing takes
+	why   string // what says such a release may have stored the upload (rootedEvidence); "" when S3 didn't refuse it
+}
+
+// stop returns the first of p's failed listings that stops a delete of
+// upload uploadID in bucket, all being the versions under the prefix, or nil
+// when the delete goes on past each (judge): S3 refused it, and nothing says
+// a release that stored anything there stored the upload (rootedEvidence,
+// #2988 review, round 4). The check after a delete's or a prune's deletes
+// judges what is left of an upload by it too (removal.leftUnjudged, #3147
+// review round 7), so the two can't disagree on a role whose policy covers
+// only p/*.
+func (p *rootedOrphanProbe) stop(bucket, uploadID string, all []*manifest.Manifest) *rootedStop {
+	var fs []rootedStop
+	for _, l := range p.objects {
+		fs = append(fs, rootedStop{l: l, what: "objects of it are", left: "stored some",
+			allow: "s3:ListBucket on the prefix " + l.root})
+	}
+	for _, l := range p.open {
+		fs = append(fs, rootedStop{l: l, what: "multipart uploads of it are open", left: "left one open",
+			allow: "s3:ListBucketMultipartUploads on the bucket " + bucket})
+	}
+	why := rootedEvidence(uploadID, all)
+	for _, f := range fs {
+		if why != "" || !isAccessDenied(f.l.err) {
+			f.why = why
+			return &f
+		}
 	}
 	return nil
 }
