@@ -3976,8 +3976,10 @@ func frameBytes(body []byte, partial bool, fr *FrameEntry) ([]byte, error) {
 }
 
 // findFrame returns the frame whose uncompressed span fully contains
-// [offset, offset+size), or nil if no single frame covers it (#436). Framing cuts
-// only at file boundaries, so a whole file is always contained in one frame.
+// [offset, offset+size), or nil if no single frame covers it (#436). A file
+// may span several frames, since the archiver also cuts a frame mid-file once
+// it fills (#502): no single frame covers such a file, and the caller
+// restores it from the whole chunk (#3140).
 func findFrame(frames []FrameEntry, offset, size int64) *FrameEntry {
 	end := offset + size
 	for i := range frames {

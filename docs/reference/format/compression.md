@@ -181,10 +181,12 @@ To read a single file with the index: find every frame whose
 `[uncompressed_offset, uncompressed_offset+uncompressed_size)` overlaps the file's
 byte range `[archive_offset, archive_offset+size)` — one frame for a file smaller
 than `--frame-size`, several for a larger one; ranged-`GET` each frame's
-`[compressed_offset, compressed_size)`;
+`[compressed_offset, compressed_offset+compressed_size)`;
 **verify the fetched bytes against the frame's `checksum` before decoding**;
-zstd-decode that one frame; slice at `archive_offset − uncompressed_offset` for
-the file's `size` (or `length` for a split part). Frames tile the object
+zstd-decode each frame on its own and join them in order; slice the joined bytes
+at `archive_offset` minus the first frame's `uncompressed_offset` for the file's
+`size` (or `length` for a split part)
+([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)). Frames tile the object
 contiguously, each begins with the zstd magic `0x28 0xB5 0x2F 0xFD`, and each
 `checksum` matches its bytes — all three of which `cargoship verify --deep`
 checks. Readers without frame support decode the whole (concatenated-frame)

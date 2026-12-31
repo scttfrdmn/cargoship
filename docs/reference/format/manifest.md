@@ -732,7 +732,8 @@ type ChunkEntry struct {
 }
 
 // FrameEntry maps one independent zstd frame to the tar bytes it decodes to.
-// Frames tile the chunk object and every file lies entirely within one frame.
+// Frames tile the chunk object. A file may span several frames: a reader
+// assembles its decoded range across the frames that cover it.
 type FrameEntry struct {
 	CompressedOffset   int64  `json:"compressed_offset"`   // byte offset of the frame in the object
 	CompressedSize     int64  `json:"compressed_size"`     // frame length in compressed bytes

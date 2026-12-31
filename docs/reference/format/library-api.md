@@ -230,11 +230,24 @@ example program and reads the whole chunk; it works regardless of framing becaus
 concatenated zstd frames decode as one stream.
 
 ::: tip Random access (format 2.1)
-When `ChunkEntry.Frames` is present, you can skip the whole-chunk download: find
-the frame covering `FileEntry.ArchiveOffset`, ranged-`GET` its
-`[CompressedOffset, CompressedSize)`, zstd-decode that one frame, and slice at
-`ArchiveOffset − UncompressedOffset` for the file's `Size`. `SelectiveExtractor.
-BatchRestore` does this automatically for single-file restores of framed chunks.
+When `ChunkEntry.Frames` is present, you can skip the whole-chunk download. A
+file may span several frames: the archiver ends a frame at a file boundary, or
+mid-file once it fills ([#502](https://github.com/scttfrdmn/cargoship/issues/502)).
+So read a file's range across every frame that covers it:
+
+1. Take each frame whose `[UncompressedOffset, UncompressedOffset+UncompressedSize)`
+   overlaps the file's `[ArchiveOffset, ArchiveOffset+Size)`, in order.
+2. Ranged-`GET` each one's `[CompressedOffset, CompressedOffset+CompressedSize)`,
+   and check the bytes against its `Checksum`.
+3. zstd-decode each frame on its own, and join the decoded frames.
+4. Slice the joined bytes at `ArchiveOffset` minus the first frame's
+   `UncompressedOffset`, for the file's `Size` (a split part's `Length`).
+
+A reader that decodes only the frame holding `ArchiveOffset` gets a short read
+of a file that spans frames
+([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)).
+`SelectiveExtractor.BatchRestore` fetches just the one frame for a file that
+lies within one, and reads the whole chunk for a file that spans frames.
 :::
 
 ```go

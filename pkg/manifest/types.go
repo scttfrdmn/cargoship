@@ -408,10 +408,14 @@ type FileEntry struct {
 	// ArchiveOffset is the byte offset of this file's data within the chunk's
 	// uncompressed tar stream (format 2.1, #436). It is the position right after
 	// the tar header (the first data byte), so a random-access reader can locate
-	// the file without a tar walk: find the frame covering this offset (see
-	// ChunkEntry.Frames), decode that one frame, then slice at
-	// ArchiveOffset-frame.UncompressedOffset for Size (or Length, when split)
-	// bytes. Zero and absent on chunks written without a frame index.
+	// the file without a tar walk. A file may span several frames (#3140): the
+	// archiver cuts a frame mid-file once it fills (#502). So the reader takes
+	// every frame of ChunkEntry.Frames whose uncompressed span overlaps
+	// [ArchiveOffset, ArchiveOffset+Size) (Length, when split), decodes each and
+	// joins them in order, then slices at ArchiveOffset minus the first one's
+	// UncompressedOffset for that many bytes. Recorded for every file of a
+	// chunk, framed or plain .tar (#492); zero and absent for a direct upload's
+	// file, which has no enclosing tar.
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Mode is the source file's Unix mode bits, as a tar header records them:
@@ -696,7 +700,10 @@ func (c *ChunkEntry) WriterVersion(manifestVersion string) string {
 // FrameEntry maps one independent zstd frame within a chunk object to the tar
 // bytes it decodes to (format 2.1, #436). Frames tile the chunk object: they are
 // contiguous in the compressed stream (CompressedOffset ascending, no gaps) and
-// in the uncompressed tar stream, and every file lies entirely within one frame.
+// in the uncompressed tar stream. A frame ends at a file boundary, or mid-file
+// once it fills (#502), so a file may span several frames, and a reader
+// assembles its decoded range across the frames that cover it (#3140; see
+// FileEntry.ArchiveOffset).
 type FrameEntry struct {
 	// CompressedOffset is the byte offset of this frame within the compressed
 	// chunk object (the start of the zstd frame magic). A random-access reader
