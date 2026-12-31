@@ -20,6 +20,12 @@ type prunedNested struct {
 	bucket, datasetID string
 	names             map[string]bool // what the dataset's versions' manifests name
 	allow             bool            // --allow-nested-uploads
+	// #3186: the locks of runs it takes (lock): of the versions it prunes,
+	// pruned, and of the nested uploads it deletes with them.
+	errW   io.Writer // the prune's warnings
+	dryRun bool
+	pruned []string
+	locks  *deleteLocks
 }
 
 // lookForPrunedNested looks for what deletionKeys, what a prune of dataset
@@ -35,10 +41,15 @@ type prunedNested struct {
 func lookForPrunedNested(ctx context.Context, errW io.Writer, client s3.ListObjectsV2APIClient, bucket, prefix,
 	datasetID string, plan *manifest.PrunePlan, deletionKeys []string, allow, dryRun bool) (*prunedNested, error) {
 	p := &prunedNested{nestedUploads: newNestedUploads(prefix, deletionKeys, prunedOwnRoots(prefix, plan)), bucket: bucket,
-		datasetID: datasetID, names: map[string]bool{}, allow: allow}
+		datasetID: datasetID, names: map[string]bool{}, allow: allow, errW: errW, dryRun: dryRun}
 	for _, m := range slices.Concat(plan.Prune, plan.Keep) {
 		if m != nil {
 			namedKeysOf(m, prefix, func(k string) { p.names[k] = true })
+		}
+	}
+	for _, m := range plan.Prune {
+		if m != nil {
+			p.pruned = append(p.pruned, m.UploadID)
 		}
 	}
 	// #2964: a file under a nested root's files/ that none of the dataset's

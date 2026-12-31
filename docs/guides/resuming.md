@@ -1690,7 +1690,15 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   file that a run left when it crashed, which no process holds, it takes
   and removes, as a run takes it. A run of the upload that starts as the
   dry run holds the lock is refused, naming the dry run's process: run it
-  again.
+  again. `cargoship dataset prune` takes the lock of each version it
+  prunes the same way ([#3186](https://github.com/scttfrdmn/cargoship/issues/3186)),
+  and with `--allow-nested-uploads` the lock of each upload stored in a
+  root nested in one's whose objects it deletes with them. A run that holds
+  one, or a lock it can't take, refuses the prune, exit `1`, before it
+  compacts or deletes anything:
+  `refusing to prune dataset <dataset-id>, so nothing was changed: a run of upload <upload-id>, a version it prunes, on this machine is going, …`.
+  Its dry run takes the same locks, without making the state directory,
+  and is refused the same way.
 - **A failed run's cleanup checks for a final manifest first.** Before it
   deletes anything, a failed upload's cleanup checks whether a final
   manifest of the upload is stored. If one is, another run of the upload,

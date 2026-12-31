@@ -360,12 +360,11 @@ func newDatasetPruneCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := nested.refusal("nothing was changed"); err != nil {
+			defer nested.release() // #3186: the locks of the runs of what it deletes, in a dry run too
+			if err := nested.lock(out, "nothing was changed"); err != nil {
 				return err
 			}
-			if allowNested {
-				nested.touched.printTaken(out, bucket, "  ")
-			}
+			nested.printTaken(out)
 
 			if dryRun {
 				strays.print(out, bucket, prefix, saidKept)
@@ -555,7 +554,7 @@ func newDatasetPruneCmd() *cobra.Command {
 			if err := nested.lookAgain(ctx, cmd.ErrOrStderr(), s3Client, deletionKeys); err != nil {
 				return err
 			}
-			if err := nested.refusal("nothing was deleted (the compacted versions are valid)"); err != nil {
+			if err := nested.lock(out, "nothing was deleted (the compacted versions are valid)"); err != nil {
 				return fmt.Errorf("%w (found re-checking just before the deletes)", err)
 			}
 			// #1473: what S3 confirms deleted closes the pruned versions'

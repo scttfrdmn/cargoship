@@ -105,7 +105,7 @@ func TestLockDelete_ADanglingStateDirectoryLinkRefusesTheDryRunAlike(t *testing.
 // the delete is refused, and says whether a run holds it can't be told
 // (#3155 review, round 7).
 func TestLockDelete_RefusesALockItCantTake(t *testing.T) {
-	err := deleteLockRefusal(&bytes.Buffer{}, "u1", "u1", fmt.Errorf("lock upload u1: %w", resume.ErrLockUnwritable))
+	err := deleteLockRefusal(&bytes.Buffer{}, deleteScope("u1"), "u1", fmt.Errorf("lock upload u1: %w", resume.ErrLockUnwritable))
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "so nothing was deleted")
 	assert.ErrorContains(t, err, "can't be told")

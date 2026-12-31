@@ -1188,20 +1188,49 @@ func firstRefusal(refusals ...error) error {
 // refused version's delete do (#3137), so the delete doesn't remove what a
 // run of the upload here stores, or the objects a manifest that run is about
 // to write names, and no run of it starts here until the delete is done. A
-// run on another host isn't under the lock; #3112 fences those.
+// run on another host isn't under the lock; #3112 fences those. A dataset
+// prune takes them too, of the versions it prunes (#3186, pruneScope).
 type deleteLocks struct {
-	warn     io.Writer
-	deleting string
-	dryNote  io.Writer         // a dry run's stdout, nil for the delete: it makes no state directory, and says so here
-	noDir    bool              // a dry run's that found no state directory, and said so
-	held     map[string]func() // each upload whose lock is taken, or gone on without, to its release
+	warn    io.Writer
+	scope   lockScope
+	dryNote io.Writer         // a dry run's stdout, nil for the delete: it makes no state directory, and says so here
+	noDir   bool              // a dry run's that found no state directory, and said so
+	held    map[string]func() // each upload whose lock is taken, or gone on without, to its release
+}
+
+// lockScope is what a deleteLocks takes the locks of runs for, as its
+// refusals, its warning and a dry run's note name it: the delete of an
+// upload (deleteScope), or the prune of a dataset (pruneScope, #3186).
+type lockScope struct {
+	verb     string // "delete"
+	subject  string // "delete of upload <id>"
+	refusing string // "refusing to delete upload <id>, so nothing was deleted"
+	// name is how a refusal names upload id, whose lock a run holds (held)
+	// or can't be taken.
+	name func(id string, held bool) string
+}
+
+// deleteScope is the scope of the locks of the delete of upload uploadID:
+// its own, and each nested upload's it deletes with it.
+func deleteScope(uploadID string) lockScope {
+	return lockScope{verb: "delete", subject: "delete of upload " + uploadID,
+		refusing: "refusing to delete upload " + uploadID + ", so nothing was deleted",
+		name: func(id string, held bool) string {
+			switch {
+			case id == uploadID:
+				return "it"
+			case held:
+				return "upload " + id + ", stored in a root nested in its own, which it deletes with it,"
+			}
+			return "upload " + id + ", which it deletes with it"
+		}}
 }
 
 // lockDelete takes the locks of the delete of upload uploadID, and of each
 // upload of nested whose objects it removes with them (deleteLocks.take). A
 // run that holds one refuses the delete.
 func lockDelete(warn io.Writer, uploadID string, nested ...string) (*deleteLocks, error) {
-	l := &deleteLocks{warn: warn, deleting: uploadID}
+	l := &deleteLocks{warn: warn, scope: deleteScope(uploadID)}
 	if err := l.take(append([]string{uploadID}, nested...)...); err != nil {
 		l.release()
 		return nil, err
@@ -1225,7 +1254,7 @@ func (l *deleteLocks) take(uploads ...string) error {
 			continue
 		}
 		lock, err := l.lock(id)
-		if err = deleteLockRefusal(l.warn, l.deleting, id, err); err != nil {
+		if err = deleteLockRefusal(l.warn, l.scope, id, err); err != nil {
 			return err
 		}
 		l.held[id] = func() { _ = lock.Release() }
@@ -1253,8 +1282,8 @@ func (l *deleteLocks) lock(id string) (*resume.UploadLock, error) {
 	}
 	if !l.noDir {
 		_, _ = fmt.Fprintf(l.dryNote, "ℹ️  No lock file of upload %s's runs was found on this machine: %s doesn't exist. "+
-			"The delete would create it, then create the lock file there and take the lock. A run of the upload whose "+
-			"state directory was moved or removed while it runs isn't detected\n", id, missing.Dir)
+			"The %s would create it, then create the lock file there and take the lock. A run of the upload whose "+
+			"state directory was moved or removed while it runs isn't detected\n", id, missing.Dir, l.scope.verb)
 	}
 	l.noDir = true
 	return nil, nil
@@ -1272,8 +1301,8 @@ func (l *deleteLocks) release() {
 }
 
 // deleteLockRefusal is what err, the error of taking the lock of upload
-// id's runs (resume.LockUpload), does to the delete of upload deleting: nil,
-// to go on, or its refusal.
+// id's runs (resume.LockUpload), does to what takes it under scope s, as the
+// delete of an upload: nil, to go on, or its refusal.
 //
 // #3155 review, rounds 7 and 8: a delete takes the lock, or is refused, as
 // every run does. A lock it can't take (resume.ErrLockUnwritable), as in a
@@ -1281,29 +1310,27 @@ func (l *deleteLocks) release() {
 // directory, can't tell whether a run holds it, as one another user
 // started. It goes on without the lock only for an ID no run takes a lock
 // of, as a run refuses it (resume.ErrInvalidUploadID), with a warning on
-// warn.
-func deleteLockRefusal(warn io.Writer, deleting, id string, err error) error {
-	of := "it"
-	if id != deleting {
-		of = "upload " + id + ", which it deletes with it"
-	}
+// warn. A dataset prune takes the locks of the versions it prunes the same
+// way (#3186).
+func deleteLockRefusal(warn io.Writer, s lockScope, id string, err error) error {
+	of := s.name(id, false)
 	var held *resume.UploadLockedError
 	var unopenable *resume.LockUnopenableError
 	switch {
 	case err == nil:
 		return nil
 	case errors.As(err, &held):
-		return &lockedDeleteError{deleting: deleting, held: held}
+		return &lockedDeleteError{scope: s, held: held}
 	case errors.Is(err, resume.ErrInvalidUploadID):
-		_, _ = fmt.Fprintf(warn, "⚠️  The delete of upload %s goes on without the lock of the runs of %s on this "+
-			"machine: no run takes a lock of that ID, as a run refuses it (%v)\n", deleting, of, err)
+		_, _ = fmt.Fprintf(warn, "⚠️  The %s goes on without the lock of the runs of %s on this "+
+			"machine: no run takes a lock of that ID, as a run refuses it (%v)\n", s.subject, of, err)
 		return nil
 	case errors.As(err, &unopenable):
-		return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: %w", deleting, err)
+		return fmt.Errorf("%s: %w", s.refusing, err)
 	}
-	return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: the lock of the runs of %s on this "+
-		"machine can't be taken, so whether one is going can't be told: %w. Check that no cargoship process of upload "+
-		"%s is running, as any user, and run the delete again once that is fixed", deleting, of, err, id)
+	return fmt.Errorf("%s: the lock of the runs of %s on this machine can't be taken, so whether one is going can't "+
+		"be told: %w. Check that no cargoship process of upload %s is running, as any user, and run the %s again once "+
+		"that is fixed", s.refusing, of, err, id, s.verb)
 }
 
 // deleteLocked is the refusal a dry run of upload uploadID's delete says the
@@ -1316,8 +1343,16 @@ func deleteLockRefusal(warn io.Writer, deleting, id string, err error) error {
 // says on stdout, where it finds none, that the delete would make it. The
 // delete's warnings it doesn't say, as before.
 func deleteLocked(uploadID string, nested ...string) error {
-	l := &deleteLocks{warn: io.Discard, dryNote: termsafe.Stdout(), deleting: uploadID}
-	err := l.take(append([]string{uploadID}, nested...)...)
+	return dryRunLocked(termsafe.Stdout(), deleteScope(uploadID), append([]string{uploadID}, nested...)...)
+}
+
+// dryRunLocked is the refusal a dry run under scope s says what it previews
+// would get for the locks of the runs of uploads it takes: it takes each
+// as that does (deleteLocks.take), without making the state directory,
+// saying on note where it finds none, and releases it at once.
+func dryRunLocked(note io.Writer, s lockScope, uploads ...string) error {
+	l := &deleteLocks{warn: io.Discard, dryNote: note, scope: s}
+	err := l.take(uploads...)
 	l.release()
 	return err
 }
@@ -1339,24 +1374,22 @@ func nestedLocks(allowed bool, touched nestedTouched) []string {
 
 // lockedDeleteError is a delete of upload deleting refused as a run on this
 // machine of an upload whose objects it removes, its own or a nested one,
-// holds the lock of its runs (#3155 review, rounds 3 and 4). It unwraps to
-// the lock's *resume.UploadLockedError.
+// holds the lock of its runs (#3155 review, rounds 3 and 4), or a dataset
+// prune refused as one of a version it prunes, or of a nested upload, does
+// (#3186): its scope says which. It unwraps to the lock's
+// *resume.UploadLockedError.
 type lockedDeleteError struct {
-	deleting string
-	held     *resume.UploadLockedError
+	scope lockScope
+	held  *resume.UploadLockedError
 }
 
 // Error names the upload, the run's process and host, as its lock file
 // records them, and the way on.
 func (e *lockedDeleteError) Error() string {
-	of := "it"
-	if e.held.UploadID != e.deleting {
-		of = "upload " + e.held.UploadID + ", stored in a root nested in its own, which it deletes with it,"
-	}
-	return fmt.Sprintf("refusing to delete upload %s, so nothing was deleted: a run of %s on this machine is going, as "+
-		"%s holds the lock of its runs, %s, and what this delete removes is what that run stores, or what the manifest "+
-		"it writes names (#3137). Let that run finish, or stop it, and run the delete's dry run again. %s", e.deleting,
-		of, e.held.Holder(), e.held.Path, e.held.StaleLock())
+	return fmt.Sprintf("%s: a run of %s on this machine is going, as %s holds the lock of its runs, %s, and what this "+
+		"%s removes is what that run stores, or what the manifest it writes names (#3137). Let that run finish, or "+
+		"stop it, and run the %s's dry run again. %s", e.scope.refusing, e.scope.name(e.held.UploadID, true),
+		e.held.Holder(), e.held.Path, e.scope.verb, e.scope.verb, e.held.StaleLock())
 }
 
 // Unwrap returns the lock's refusal.
