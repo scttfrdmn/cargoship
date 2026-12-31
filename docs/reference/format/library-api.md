@@ -314,9 +314,12 @@ it.
 
 A file whose `S3Key` is empty it fails, named, before it fetches anything,
 whatever `SetVerify` says: the manifest records no object for it, so no data is
-known to hold it. The error wraps `manifest.ErrNotStored`. `UnwritableTargets`
-returns the file and `ChunkKeysForPaths` leaves it out, so a pre-flight asks for
-no object for it ([#3163](https://github.com/scttfrdmn/cargoship/issues/3163)). Before that fix, BatchRestore read
+known to hold it. The error wraps `manifest.ErrNotStored`. That is decided
+first, whatever is at the file's path: `SetExisting(ExistingSkip)` doesn't keep
+it, and a file there doesn't refuse the restore. `UnwritableTargets` returns
+the file, `SkippedTargets` doesn't, `DryRunRefusal` doesn't refuse for it, and
+`ChunkKeysForPaths` leaves it out, so a pre-flight asks for no object for it
+([#3163](https://github.com/scttfrdmn/cargoship/issues/3163)). Before that fix, BatchRestore read
 such a file as a direct upload's object, at the key the read prefix alone
 names, and with `SetVerify(false)` wrote whatever object was there as the file.
 :::

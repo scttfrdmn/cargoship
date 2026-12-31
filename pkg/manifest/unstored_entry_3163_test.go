@@ -112,3 +112,66 @@ func TestBatchRestore_ADirectFileWithNoS3KeyFailsBeforeAnyGet(t *testing.T) {
 		})
 	}
 }
+
+// TestBatchRestore_AFileWithNoS3KeyIsDecidedFirst pins the #3175 review,
+// round 1: a file the manifest records no object for is decided first, as
+// not stored, before the policies that keep or refuse a file at its path,
+// so the pre-flight (UnwritableTargets, SkippedTargets), a dry run
+// (DryRunRefusal) and the restore give it one answer. Under --skip-existing
+// the restore kept it, and the pre-flight both kept it and refused it; as
+// a kept target gone since, it was called gone ("run again"); and under the
+// default policy a file at its path refused the whole restore, where the
+// pre-flight refused only that file.
+func TestBatchRestore_AFileWithNoS3KeyIsDecidedFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		existing ExistingFilePolicy
+		kept     bool // the pre-flight kept it (SetKeptTargets), and it is gone since
+	}{
+		{"skip existing", ExistingSkip, false},
+		{"skip existing, kept and gone since", ExistingSkip, true},
+		{"the default policy", ExistingRefuse, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newDedupFixture(t, false)
+			dup := &fx.m.Files[len(fx.m.Files)-1]
+			dup.S3Key, dup.OriginalS3Key, dup.ChunkID, dup.OriginalChunkID = "", "", -1, -1
+			dest := t.TempDir()
+			there := filepath.Join(dest, filepath.FromSlash(dedupDup))
+			require.NoError(t, os.MkdirAll(filepath.Dir(there), 0o755))
+			require.NoError(t, os.WriteFile(there, []byte("cargoship-test 3175: already there"), 0o644))
+			targets := []string{dedupOrig, dedupDup}
+			se := NewSelectiveExtractor(fx.m, &rangeDownloader{object: fx.object, honorRange: true}, 0).
+				SetVerify(true).SetExisting(tc.existing)
+
+			// The pre-flight and the dry run.
+			refused := se.UnwritableTargets(targets, dest)
+			if assert.Len(t, refused, 1, "the pre-flight refuses it") {
+				assert.Equal(t, dedupDup, refused[0].Target)
+				assert.ErrorIs(t, refused[0].Err, ErrNotStored)
+			}
+			assert.Empty(t, se.SkippedTargets(targets, dest), "the pre-flight doesn't keep it")
+			assert.NoError(t, se.DryRunRefusal(targets, dest), "a dry run doesn't refuse the restore for it")
+
+			// The restore.
+			if tc.kept {
+				se.SetKeptTargets([]string{dedupDup})
+				require.NoError(t, os.Remove(there))
+			}
+			stats, err := se.BatchRestore(restoreCtx(t), targets, dest)
+			require.NoError(t, err, "the restore isn't refused for it")
+			assert.Equal(t, int64(1), stats.Restored, "the original is restored: %v", stats.Errors)
+			assert.Equal(t, int64(1), stats.Failed, "%v", stats.Errors)
+			assert.Zero(t, stats.Skipped, "it isn't kept")
+			assert.Zero(t, stats.KeptGone, "it isn't called gone")
+			require.Len(t, stats.Errors, 1)
+			assert.Contains(t, stats.Errors[0], dedupDup+": the manifest records no object for it (its s3_key is empty)",
+				"it fails as the pre-flight says")
+			if !tc.kept {
+				got, rerr := os.ReadFile(there)
+				require.NoError(t, rerr)
+				assert.Equal(t, "cargoship-test 3175: already there", string(got), "what is at its path is untouched")
+			}
+		})
+	}
+}

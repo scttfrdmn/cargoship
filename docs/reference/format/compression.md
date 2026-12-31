@@ -261,8 +261,10 @@ error, counted with it. The files restored before it stay restored.
 
 A file whose `s3_key` is empty it fails, named, before it fetches anything,
 with or without `--no-verify`: the manifest records no object for it, so no data
-is known to hold it. The restore's pre-flight leaves it out, and its other files
-are restored ([#3163](https://github.com/scttfrdmn/cargoship/issues/3163)). Before that fix, it read such a
+is known to hold it. That is decided first, whatever is at the file's path:
+`--skip-existing` doesn't keep it, and a file there doesn't refuse the restore.
+The restore's pre-flight and `--dry-run` say the same, and its other files are
+restored ([#3163](https://github.com/scttfrdmn/cargoship/issues/3163)). Before that fix, it read such a
 file as a direct upload's object, at the key the read prefix alone names, and
 under `--no-verify` wrote whatever object was there as the file.
 

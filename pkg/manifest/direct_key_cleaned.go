@@ -832,8 +832,8 @@ func (se *SelectiveExtractor) CompactedRootRefused(targets []string) []RefusedTa
 	var refused []RefusedTarget
 	for _, target := range targets {
 		e := se.resolveEntry(target)
-		if e == nil {
-			continue
+		if e == nil || notStored(e) != nil {
+			continue // #3163: one with no key fails as not stored, first (the #3175 review)
 		}
 		if err := keys.CompactedRootErr(se.resolveKey(e.S3Key)); err != nil {
 			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: fmt.Errorf("%s: %w", e.Path, err)})
