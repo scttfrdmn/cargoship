@@ -65,8 +65,9 @@ dump:
   surfaces settle.
 - **Experimental → supported** — decide the fate of multi-region (library-only
   today, not wired into `cargoship upload`).
-- **Uphold the archive-compatibility guarantee** — archives stay readable across
-  releases within the documented format versions.
+- **Keep an archive-compatibility guarantee from beta on.** Once the format is
+  frozen, archives stay readable across releases within the documented format
+  versions. Until beta, a release may refuse older data (see the README).
 
 Aspirational, and gated on real-world validation rather than a fixed date.
 
