@@ -218,7 +218,7 @@ function writeLlmsTxt(outDir: string) {
   const lines: string[] = []
   lines.push('# CargoShip documentation')
   lines.push('')
-  lines.push('> High-performance S3 data archiving. Stream large datasets straight to S3 — sharded, compressed, verifiable, cost-aware — in an open, portable archive format (tar.zst objects + a documented JSON manifest).')
+  lines.push('> Verifiable data archiving at scale. CargoShip archives large directory trees to Amazon S3 in an open format (tar.zst objects + a documented JSON manifest with a SHA-256 for every file and chunk), proves the stored bytes intact with verify --deep, restores one file or all of them, and leaves the data recoverable with standard tools, without CargoShip.')
   lines.push('')
   const link = (item: any) =>
     item.link && item.link.startsWith('/') && !item.link.includes('#')
@@ -238,7 +238,7 @@ function writeLlmsTxt(outDir: string) {
 
 export default defineConfig({
   title: 'CargoShip',
-  description: 'High-performance S3 data archiving.',
+  description: 'Verifiable data archiving at scale. Data worth preserving.',
   lang: 'en-US',
   cleanUrls: true,
   lastUpdated: true,
@@ -277,8 +277,8 @@ export default defineConfig({
     // override via frontmatter). og-cover.png is a user-supplied asset slot.
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:site_name', content: 'CargoShip' }],
-    ['meta', { property: 'og:title', content: 'CargoShip — high-performance S3 data archiving' }],
-    ['meta', { property: 'og:description', content: 'Stream large datasets straight to S3 — sharded, compressed, verifiable, cost-aware, in an open portable format.' }],
+    ['meta', { property: 'og:title', content: 'CargoShip — verifiable data archiving at scale' }],
+    ['meta', { property: 'og:description', content: 'Archive large datasets to S3 in an open format, prove them intact with SHA-256, and restore one file or all of them, with or without CargoShip.' }],
     ['meta', { property: 'og:url', content: SITE_URL + '/' }],
     ['meta', { property: 'og:image', content: SITE_URL + '/og-cover.png' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],

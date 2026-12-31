@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: CargoShip
-  text: High-performance S3 data archiving
-  tagline: Stream large datasets straight to S3 — sharded, compressed, verifiable, and cost-aware. Your data lands in an open, portable archive format you can read with or without CargoShip.
+  text: Verifiable data archiving at scale
+  tagline: Data worth preserving.
   image:
     src: /hero.png
     alt: CargoShip — a container ship sailing on a cloud
@@ -13,50 +13,80 @@ hero:
       text: Quick Start
       link: /start/quickstart
     - theme: alt
-      text: How it works
-      link: /intro/how-it-works
+      text: Verification reports
+      link: /project/verification-reports
     - theme: alt
       text: View on GitHub
       link: https://github.com/scttfrdmn/cargoship
 
+# Icons: Lucide (ISC License), as SVG files in docs/public/icons/ with the
+# license beside them. No icon package: the six files are the whole set.
 features:
-  - icon: 🚢
-    title: Streaming pipeline
-    details: Scanner → Chunker → Archiver → Uploader, connected over io.Pipe. No staging copy of your data is written to local disk, and memory stays bounded regardless of dataset size.
-    link: /intro/how-it-works
-    linkText: How it works
-  - icon: ⚡
-    title: Multi-prefix sharding
-    details: Chunks are spread across several S3 prefixes, each with its own upload workers, so the adaptive shard count (4–32) sets how many uploads run at once.
-    link: /guides/features/sharding
-    linkText: Learn more
-  - icon: 🗜️
-    title: Content-aware compression
-    details: Streaming tar + Zstandard with per-content-type levels, plus optional Magika AI file-type detection to compress smarter.
-    link: /guides/features/compression
-    linkText: Learn more
-  - icon: 💰
-    title: Cost & budget controls
-    details: Estimate before you upload, set cost and volume budgets that upload, sync and fleet agents enforce, and track estimated spend by project, at list prices or net of your contract pricing (EDP, PPA, GDEW).
-    link: /guides/cost/pricing
-    linkText: Learn more
-  - icon: 🔒
-    title: Encryption & integrity
-    details: SSE-KMS for data and manifests, optional envelope-encrypted manifests, and per-file SHA-256 checksums that verify --deep and restore check against the stored bytes.
-    link: /guides/features/encryption
-    linkText: Learn more
-  - icon: 📖
-    title: Open, portable format
+  - icon:
+      src: /icons/archive.svg
+      wrap: true
+    title: Open archive format
     details: Plain tar.zst objects (or one object per file for small uploads) plus a documented, gzipped JSON manifest (v2.3). Extract your data with gunzip, tar and zstd even without CargoShip installed. Each file is stored whole in one object, and KMS-encrypted data needs the key.
     link: /reference/format/
     linkText: Read the spec
+  - icon:
+      src: /icons/shield-check.svg
+      wrap: true
+    title: SHA-256 verification
+    details: By default the manifest records a SHA-256 for every file and chunk. verify --deep re-reads the stored bytes against them, restore checks each file it writes, and every release tag runs a verification lane against real S3.
+    link: /project/verification-reports
+    linkText: See the reports
+  - icon:
+      src: /icons/file-search.svg
+      wrap: true
+    title: Selective recovery
+    details: Restore one file, several, the files of a Git commit or a DVC stage, or everything. CargoShip downloads only the chunks that hold them, and handles Glacier and Deep Archive retrieval.
+    link: /guides/restoring
+    linkText: Restoring files
+  - icon:
+      src: /icons/coins.svg
+      wrap: true
+    title: Cost-aware transfer
+    details: Packing many files into a few compressed chunks cuts S3 requests. Estimate before you upload, and set cost and volume budgets that upload, sync and fleet agents enforce, at list prices or net of your contract pricing (EDP, PPA, GDEW).
+    link: /guides/cost/pricing
+    linkText: Learn more
+  - icon:
+      src: /icons/workflow.svg
+      wrap: true
+    title: Streaming pipeline
+    details: Scanner → Chunker → Archiver → Uploader, connected over io.Pipe and spread across 4–32 S3 prefixes. No staging copy of your data is written to local disk, and memory stays bounded regardless of dataset size.
+    link: /intro/how-it-works
+    linkText: How it works
+  - icon:
+      src: /icons/lock-keyhole.svg
+      wrap: true
+    title: Encryption
+    details: SSE-KMS for data and manifests, and optional envelope-encrypted manifests (upload --encrypt-manifest).
+    link: /guides/features/encryption
+    linkText: Learn more
 ---
+
+Your data will come back. You can prove it. You don't need CargoShip to recover it.
+
+CargoShip archives large directory trees to Amazon S3 in an open format: `tar.zst`
+objects and a documented JSON manifest that, by default, records a SHA-256 for
+every file and chunk. `cargoship verify --deep` re-reads the stored bytes and
+checks them against those hashes, and `cargoship restore` checks each file as it
+writes it, whether that's one file or the whole tree. Without CargoShip, `gunzip`,
+`jq`, `tar` and `zstd` get the data back. Every release tag runs a verification
+lane against real S3, and each release's dated report is on the
+[verification reports](/project/verification-reports) page.
+
+Speed comes second to that, and its claims are scoped to what was measured. On a
+many-small-file corpus (5,000 files, 9.9 MB, one run, 2026-09-11) CargoShip was the
+fastest tool tested and made about 700× fewer S3 requests than `s5cmd`. **On a few
+large files, `s5cmd` is faster.** The [benchmarks](/reference/benchmarks) give the
+numbers and how to reproduce them.
 
 ## Get where you're going
 
-CargoShip archives large research and backup datasets to Amazon S3 and gets them
-back. It is built for trees of many files, where packing them into chunks saves
-time and S3 requests. Pick the path that fits you:
+It is built for research and backup datasets with many files, where packing them
+into chunks saves time and S3 requests. Pick the path that fits you:
 
 - **New here?** Start with [How it works](/intro/how-it-works) for the mental model,
   then run the [Quick Start](/start/quickstart) to upload, verify and restore in a

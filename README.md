@@ -1,32 +1,104 @@
 <div align="center">
   <img src="assets/images/logo.png" alt="CargoShip Logo" width="200" height="200">
   <h1>CargoShip</h1>
-  <p><strong>High-performance S3 data archiving</strong></p>
+  <p><strong>Verifiable data archiving at scale.</strong></p>
+  <p>Open archive format · SHA-256 verification · Selective recovery · Cost-aware transfer</p>
 </div>
 
-[![Go Version](https://img.shields.io/github/go-mod/go-version/scttfrdmn/cargoship)](https://github.com/scttfrdmn/cargoship/blob/main/go.mod)
-[![Go Reference](https://pkg.go.dev/badge/github.com/scttfrdmn/cargoship.svg)](https://pkg.go.dev/github.com/scttfrdmn/cargoship)
+[![Release](https://img.shields.io/github/v/release/scttfrdmn/cargoship?include_prereleases)](https://github.com/scttfrdmn/cargoship/releases)
+[![Tests](https://github.com/scttfrdmn/cargoship/actions/workflows/test.yml/badge.svg)](https://github.com/scttfrdmn/cargoship/actions/workflows/test.yml)
+[![Real-S3 verification](https://github.com/scttfrdmn/cargoship/actions/workflows/real-aws-integration.yml/badge.svg)](https://cargoship.app/project/verification-reports)
 [![License](https://img.shields.io/github/license/scttfrdmn/cargoship)](LICENSE)
-[![GitHub Release](https://img.shields.io/github/v/release/scttfrdmn/cargoship?include_prereleases)](https://github.com/scttfrdmn/cargoship/releases)
-[![Go Report Card](https://goreportcard.com/badge/github.com/scttfrdmn/cargoship)](https://goreportcard.com/report/github.com/scttfrdmn/cargoship)
-[![codecov](https://codecov.io/gh/scttfrdmn/cargoship/branch/main/graph/badge.svg)](https://codecov.io/gh/scttfrdmn/cargoship)
-[![Security](https://github.com/scttfrdmn/cargoship/actions/workflows/security.yml/badge.svg)](https://github.com/scttfrdmn/cargoship/actions/workflows/security.yml)
-[![Build Status](https://github.com/scttfrdmn/cargoship/actions/workflows/test.yml/badge.svg)](https://github.com/scttfrdmn/cargoship/actions)
-[![GitHub Issues](https://img.shields.io/github/issues/scttfrdmn/cargoship)](https://github.com/scttfrdmn/cargoship/issues)
-[![GitHub Pull Requests](https://img.shields.io/github/issues-pr/scttfrdmn/cargoship)](https://github.com/scttfrdmn/cargoship/pulls)
 
-**CargoShip's goal is to be the fastest and most efficient — in both S3
-operations and dollars — way to move many-file datasets into and out of Amazon
-S3.** It packs
-large directory trees into compressed, verifiable, portable archives streamed
-directly to S3, for research and technical datasets with many files, where
-ordinary copy tools create excessive S3 requests, give weak recovery guarantees,
-or make storage costs hard to predict.
+Your data will come back. You can prove it. You don't need CargoShip to recover
+it.
 
-That goal is an aim, not a blanket claim. Where it has been *measured* against
-`s5cmd` and `rclone` is recorded in the
-[capability matrix](https://cargoship.app/project/verification) and the
-[benchmarks](https://cargoship.app/reference/benchmarks). On a many-small-file
+CargoShip archives large directory trees to Amazon S3 in an open format: `tar.zst`
+objects and a documented JSON manifest that, by default, records a SHA-256 for
+every file and chunk. `cargoship verify --deep` re-reads the stored bytes and
+checks them against those hashes, and `cargoship restore` checks each file as it
+writes it, whether that's one file or the whole tree. Without CargoShip, `gunzip`,
+`jq`, `tar` and `zstd` get the data back (see
+[Safety and portability](#safety-and-portability)). It is built for research and
+technical datasets with many files, where one-to-one copy tools make an S3 request
+per file, give weak recovery guarantees, or make storage costs hard to predict.
+
+- **Open archive format.** Archives are `tar.zst` (or plain `.tar`) objects with a
+  gzipped JSON manifest, documented in the [format spec](https://cargoship.app/reference/format/).
+  No file is split across objects.
+- **SHA-256 verification.** By default the manifest records a SHA-256 for every
+  chunk and file. `verify --deep` proves the stored bytes are intact, and `restore`
+  checks every file it writes.
+- **Selective recovery.** Restore one file, several, the files of a Git commit or
+  a DVC stage, or everything (`--all`). CargoShip downloads only the chunks that
+  hold them.
+- **Cost-aware transfer.** Packing many files into a few chunks cuts S3
+  requests. `estimate` prices an upload before you make it, and budgets cap
+  per-project spend and volume.
+
+**Verification evidence:** every release tag runs a verification lane against
+real S3: a hostile corpus round-tripped byte-identical, and the integration
+suites. Each release's dated report is published on the
+**[verification reports](https://cargoship.app/project/verification-reports)**
+page, failures included.
+
+## The round trip
+
+Upload a directory, inspect it, prove it is intact, and restore a single file.
+
+```bash
+# 1. Upload a directory to S3
+cargoship upload /data/project-2024 s3://my-bucket/project-2024 \
+  --storage-class INTELLIGENT_TIERING
+
+# ✅ Upload complete!
+# ...
+# 💡 Next steps:
+#    • Verify upload:     cargoship verify s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57 --deep
+
+# Steps 2–4 address the upload by the URL that upload prints:
+#   s3://<bucket>/<prefix>/uploads/<upload-id>
+
+# 2. Inspect what was uploaded, straight from the manifest (no download)
+cargoship info s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57
+
+# 3. Prove the data is intact: download it and re-hash it against the manifest
+cargoship verify --deep s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57
+
+# 4. Restore a single file (OUTPUT_DIR is positional) without pulling the whole archive
+cargoship restore s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57 ./restored/ \
+  --file results/summary.csv
+```
+
+Plain `cargoship verify`, without `--deep`, checks only that the manifest is
+consistent; it reads none of the stored data. Upload IDs have the form
+`YYYYMMDD-` plus 16 hex digits (8 for an upload made before v0.51.0). The region comes from `--region`, then
+`AWS_REGION` or your profile, then the bucket itself, so you rarely need to pass
+it.
+
+Before you upload, `estimate` prices the storage (from the uncompressed size):
+
+```bash
+cargoship estimate /data/project-2024 --storage-class DEEP_ARCHIVE
+```
+
+See the [quick start](https://cargoship.app/start/quickstart) for a guided
+walkthrough and the [command reference](https://cargoship.app/reference/) for
+every command and flag.
+
+Sharding is chosen automatically from the workload, but you can override it:
+
+```bash
+cargoship upload /data/project-2024 s3://my-bucket/project-2024 --shard-count 16
+```
+
+## Performance, measured and scoped
+
+Speed and request counts come second to the promise above, and every claim about
+them is scoped to what was measured. Where CargoShip has been measured against
+`s5cmd` and `rclone` is recorded in the [capability matrix](https://cargoship.app/project/verification)
+and the [benchmarks](https://cargoship.app/reference/benchmarks), a dated record
+(2026-09-11) that a larger benchmark series will replace. On a many-small-file
 corpus (5,000 files, 9.9 MB, one run) CargoShip was the fastest tool tested and
 made about 700× fewer S3 requests than `s5cmd`. **On a few large files, `s5cmd`
 is faster.** If your data is a handful of big files, CargoShip's value is the
@@ -62,53 +134,6 @@ reads AWS credentials from the standard SDK chain (environment, shared config,
 or IAM role); see [AWS setup](https://cargoship.app/start/aws-setup) for the
 minimal IAM policy and the [installation guide](https://cargoship.app/start/install)
 for more options.
-
-## Example
-
-A complete round trip: estimate, upload, inspect, verify, and restore a single file.
-
-```bash
-# 1. Estimate storage cost before uploading (prices the uncompressed size)
-cargoship estimate /data/project-2024 --storage-class DEEP_ARCHIVE
-
-# 2. Upload a directory to S3
-cargoship upload /data/project-2024 s3://my-bucket/project-2024 \
-  --storage-class INTELLIGENT_TIERING
-
-# ✅ Upload complete!
-# ...
-# 💡 Next steps:
-#    • Verify upload:     cargoship verify s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57 --deep
-
-# Steps 3–5 address the upload by the URL that upload prints:
-#   s3://<bucket>/<prefix>/uploads/<upload-id>
-
-# 3. Inspect what was uploaded, straight from the manifest (no download)
-cargoship info s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57
-
-# 4. Prove the data is intact: download it and re-hash it against the manifest
-cargoship verify --deep s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57
-
-# 5. Restore a single file (OUTPUT_DIR is positional) without pulling the whole archive
-cargoship restore s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57 ./restored/ \
-  --file results/summary.csv
-```
-
-Plain `cargoship verify`, without `--deep`, checks only that the manifest is
-consistent; it reads none of the stored data. Upload IDs have the form
-`YYYYMMDD-` plus 16 hex digits (8 for an upload made before v0.51.0). The region comes from `--region`, then
-`AWS_REGION` or your profile, then the bucket itself, so you rarely need to pass
-it.
-
-See the [quick start](https://cargoship.app/start/quickstart) for a guided
-walkthrough and the [command reference](https://cargoship.app/reference/) for
-every command and flag.
-
-Sharding is chosen automatically from the workload, but you can override it:
-
-```bash
-cargoship upload /data/project-2024 s3://my-bucket/project-2024 --shard-count 16
-```
 
 ## Common commands
 
