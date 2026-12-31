@@ -12,9 +12,9 @@ feedback and development progress.
 ## Guiding goal
 
 CargoShip's first priority is trust: byte-exact, verifiable round-trips, and
-data that can be recovered without CargoShip when its manifest is unencrypted (an
-encrypted one also needs its KMS key; see
-[Encryption](https://cargoship.app/reference/format/encryption)). Speed and cost
+data that can be recovered without CargoShip, with an unencrypted manifest and
+access to its objects and keys (see
+[recovering without CargoShip](https://cargoship.app/reference/format/#recovery-without-cargoship)). Speed and cost
 in S3 requests and dollars come after that. The head-to-head benchmark measures
 CargoShip against `s5cmd`, `rclone` and a `tar` + `zstd` + `aws s3 cp` pipeline;
 a per-file `aws s3 cp` run is planned. Each claim is scoped to what was measured;
@@ -68,9 +68,10 @@ dump:
   surfaces settle.
 - **Experimental → supported** — decide the fate of multi-region (library-only
   today, not wired into `cargoship upload`).
-- **Keep an archive-compatibility guarantee from beta on.** Once the format is
-  frozen, archives stay readable across releases within the documented format
-  versions. Until beta, a release may refuse older data (see the README).
+- **Keep an archive-compatibility guarantee from the format freeze on**
+  (planned for v0.59.0, before beta): from then, every release reads what
+  releases since the freeze wrote. Until then, a release may refuse older data
+  (see [the format freeze](https://cargoship.app/project/maturity#format-freeze)).
 
 Aspirational, and gated on real-world validation rather than a fixed date.
 

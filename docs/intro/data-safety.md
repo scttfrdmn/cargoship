@@ -330,9 +330,9 @@ To protect history against tampering, use S3 Versioning and Object Lock.
   under the prefix, unless you override that check by name.
 - **Restore is atomic per file and refuses to replace files**, as above, and exits
   `75` rather than `0` while Glacier data is still being retrieved.
-- **The format stays readable from beta on, once it is frozen.** From then,
-  archives written by earlier releases restore with later ones; see the
-  [format spec](/reference/format/). Until beta, a release may refuse data
+- **The format stays readable from the [format freeze](/project/maturity#format-freeze) on**
+  (planned for v0.59.0, before beta): from then, archives written since the
+  freeze restore with later releases. Until then, a release may refuse data
   written by an older one; see [Upgrading](/start/upgrading).
 
 ## What CargoShip does not guarantee

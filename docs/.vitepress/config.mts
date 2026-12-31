@@ -218,7 +218,7 @@ function writeLlmsTxt(outDir: string) {
   const lines: string[] = []
   lines.push('# CargoShip documentation')
   lines.push('')
-  lines.push('> Verifiable data archiving at scale. CargoShip archives large directory trees to Amazon S3 in an open format (tar.zst objects + a documented JSON manifest with a SHA-256 for every file and chunk), proves the stored bytes intact with verify --deep, restores one file or all of them, and leaves an upload with an unencrypted manifest recoverable without CargoShip, with gunzip, jq, tar and zstd. An encrypted manifest (upload --encrypt-manifest) also needs its KMS key and an AES-256-GCM decrypt.')
+  lines.push('> Verifiable data archiving at scale. CargoShip archives large directory trees to Amazon S3 in an open format (tar.zst objects + a documented JSON manifest with a SHA-256 for every file and chunk), proves the stored bytes intact with verify --deep, restores one file or all of them, and, with an unencrypted manifest and access to its objects and keys, leaves an upload recoverable without CargoShip, with gunzip, jq, tar and zstd (https://cargoship.app/reference/format/#recovery-without-cargoship).')
   lines.push('')
   const link = (item: any) =>
     item.link && item.link.startsWith('/') && !item.link.includes('#')

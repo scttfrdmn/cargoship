@@ -37,11 +37,14 @@ covered by the release run and that a fix ships. Every release's verification
 evidence is published — see [verification reports](/project/verification-reports#published-reports), and the
 [upgrading page](/start/upgrading) for what each fix changed.
 
-**Alpha — frozen at beta** means functional, documented and covered by the
-release run, but not yet frozen: it may change before beta (the manifest is to
-be redone once, in v0.59.0), and until beta a release may refuse data written
-by an older one. From beta on it is frozen, and later releases read what
-earlier ones wrote.
+<a id="format-freeze"></a>
+
+**Alpha** means functional, documented and covered by the release run, but not
+yet frozen. The archive and manifest format is Alpha until the format freeze
+(planned for v0.59.0, before beta), when the manifest is redesigned once and
+frozen. Until then a release may refuse data written by an older one; v0.58.0
+will refuse data from v0.57.0 and older (see [Upgrading](/start/upgrading)).
+From the freeze on, every release reads what releases since the freeze wrote.
 
 **Beta** means functional and used, but the command surface, configuration, or
 wire format may change between minor releases (documented per release).
@@ -60,12 +63,12 @@ it (and CI enforces those citations resolve) on the
 
 | Capability | Status | What that means |
 |-----------|--------|-----------------|
-| **Archive & manifest format** | **Alpha — frozen at beta** | Documented in the [format spec](/reference/format/). Manifest is `v2.3`; `v2.2`/`v2.1`/`v2.0` remain readable. From beta on, once the format is frozen, your archives won't become unreadable on upgrade; until then, a release may refuse data written by an older one (see [Upgrading](/start/upgrading)). |
-| **Core upload / verify / restore** | **Stable** | The canonical `cargoship upload`, `verify`, `download`, and `restore` paths are covered by integration + regression tests. |
+| **Archive & manifest format** | **Alpha** until the [format freeze](#format-freeze) | Documented in the [format spec](/reference/format/). Manifest is `v2.3`; this release reads `v2.2`/`v2.1`/`v2.0` too. Until the freeze, a release may refuse data written by an older one. |
+| **Core upload / verify / restore** | **Stable** | The canonical `cargoship upload`, `verify`, `download`, and `restore` paths are covered by integration + regression tests. On-disk format: see the format row. |
 | **Cost, budget & lifecycle** | **Stable** | Estimation, budgets/quotas, and lifecycle commands are established. |
 | **Pricing: contract pricing, GDEW, net enforcement** | **Beta** | New in v0.49.0: discounts, price overrides and the GDEW egress waiver under `cost_control.pricing`, with budgets enforced on net. `cost benchmark-compare` has applied the contract to storage and PUT requests since v0.51.0 ([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)). The keys may change between minor releases. See [How CargoShip prices](/guides/cost/pricing). |
 | **Sharding & compression** | **Stable** | Multi-prefix sharding and content-aware zstd are core to the pipeline. |
-| **Encryption (SSE / KMS-envelope manifest)** | **Stable** | See the [security model](/project/security). |
+| **Encryption (SSE / KMS-envelope manifest)** | **Stable** | See the [security model](/project/security). The envelope manifest's on-disk format: see the format row. |
 | **DVC integration** | **Beta** | The Go `dvc` commands and Python plugin work; command surface and metadata may change between minor releases (changes are documented per release). |
 | **Magika AI file detection** | **Beta / opt-in** | Requires `pip install magika`; degrades gracefully when absent. |
 | **Multi-region** | **Experimental** | A library capability in `pkg/multiregion`, **not** wired into `cargoship upload` today — see the [multi-region note](/guides/features/multi-region). Use `--region` + sharding for in-region parallelism. |
@@ -75,12 +78,10 @@ it (and CI enforces those citations resolve) on the
 
 ## Guarantees
 
-- **Archive compatibility** — from beta on, once the format is frozen, archives
-  written by a given release stay readable by later releases within the
-  format-version guarantees in the spec. Until beta, a release may refuse data
-  written by an older one; the [upgrading page](/start/upgrading) says which.
-  This is the guarantee that matters most for archival software, and it's the
-  one we will hold most firmly.
+- **Archive compatibility** — held from the [format freeze](#format-freeze) on;
+  until then a release may refuse data written by an older one. This is the
+  guarantee that matters most for archival software, and it's the one we will
+  hold most firmly.
 - **Versioning** — while pre-1.0, a minor release (`0.Y.0`) may change behaviour;
   each change is listed under "Behaviour changes" in the changelog and on the
   [upgrading page](/start/upgrading). A patch release (`0.Y.Z`) carries fixes, but
@@ -99,7 +100,7 @@ it (and CI enforces those citations resolve) on the
   manifest chain to decide what is safe to delete, which it cannot do for
   `--encrypt-manifest` datasets, so those grow until pruned by hand or by an S3
   lifecycle rule.
-- **Pre-1.0 API churn.** Beta and experimental components may change shape between
+- **Pre-1.0 API churn.** Alpha, beta and experimental components may change shape between
   minor releases; pin a version if you need stability.
 
 ## Using it in production today
@@ -108,8 +109,10 @@ Reasonable if you: pin a specific release, read the [upgrading page](/start/upgr
 before moving to a new one, rely on the **stable** components, keep
 `verify --deep` and a test restore in your workflow (prove the round trip), and
 treat beta/experimental features as opt-in. The archive format's portability —
-plain `tar.zst` objects plus a documented JSON manifest — means your data isn't
-hostage to the tool even if you stop using it.
+plain `tar.zst` objects plus a documented JSON manifest — means that, with an
+unencrypted manifest and access to its objects and keys, your data isn't hostage
+to the tool even if you stop using it
+([recovering without CargoShip](/reference/format/#recovery-without-cargoship)).
 
 Judge the claim on the evidence rather than the label:
 [per-release verification reports](/project/verification-reports#published-reports)

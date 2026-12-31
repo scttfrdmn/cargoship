@@ -27,10 +27,10 @@ chunked paths:
   large files, incompressible and highly-compressible content, deep nesting, unicode /
   spaces / dotfile names).
 - **The archive format is open and portable** — `tar.zst` plus a gzip-compressed JSON
-  manifest, readable with `gunzip`, `jq`, `zstd` and `tar` without CargoShip installed
-  (direct-upload objects are the files themselves; split files need concatenating; an
-  encrypted manifest also needs its KMS key and an AES-256-GCM decrypt; see
-  [Encryption](/reference/format/encryption)). This is the property to check if you care about
+  manifest. With an unencrypted manifest and access to its objects and keys, it's
+  readable with `gunzip`, `jq`, `zstd` and `tar` without CargoShip installed
+  (direct-upload objects are the files themselves; split files need concatenating; see
+  [recovering without CargoShip](/reference/format/#recovery-without-cargoship)). This is the property to check if you care about
   long-term recoverability.
 - **Releases are signed** (cosign keyless) and ship an SPDX SBOM. See
   [verifying a release](https://github.com/scttfrdmn/cargoship/blob/main/SECURITY.md#verifying-a-release).
@@ -117,7 +117,7 @@ not as a public issue.
 ## What we will not pretend
 
 There is no support SLA, no recovery-time objective, and this is pre-1.0 software whose
-components marked Beta or Experimental may change shape between minor releases. The thing we will hold most firmly is
-the [archive-compatibility guarantee](/project/maturity#guarantees): from beta on, once the
-format is frozen, archives written by one release stay readable by later ones within the
-documented format versions. Until then, a release may refuse data written by an older one.
+components marked Alpha, Beta or Experimental may change shape between minor releases. The thing we will hold most firmly is
+the [archive-compatibility guarantee](/project/maturity#guarantees), from the
+[format freeze](/project/maturity#format-freeze) on (planned for v0.59.0, before beta). Until then, a
+release may refuse data written by an older one.

@@ -26,7 +26,7 @@ features:
       src: /icons/archive.svg
       wrap: true
     title: Open archive format
-    details: Plain tar.zst objects (or one object per file for small uploads) plus a documented, gzipped JSON manifest (v2.3). Without CargoShip installed, gunzip, tar and zstd extract your data. SSE-KMS data needs its key, and an encrypted manifest also needs an AES-256-GCM decrypt. Each file is stored whole in one object.
+    details: Plain tar.zst objects (or one object per file for small uploads) plus a documented, gzipped JSON manifest (v2.3). With an unencrypted manifest and access to its objects and keys, gunzip, tar and zstd extract your data without CargoShip installed. Each file is stored whole in one object.
     link: /reference/format/
     linkText: Read the spec
   - icon:
@@ -66,17 +66,15 @@ features:
     linkText: Learn more
 ---
 
-Your data will come back. You can prove it. With an unencrypted manifest, you don't need CargoShip to recover it.
+Your data will come back. You can prove it. With an unencrypted manifest and access to its objects and keys, you don't need CargoShip to [recover it](/reference/format/#recovery-without-cargoship).
 
 CargoShip archives large directory trees to Amazon S3 in an open format: `tar.zst`
 objects and a documented JSON manifest that, by default, records a SHA-256 for
 every file and chunk. `cargoship verify --deep` re-reads the stored bytes and
 checks them against those hashes, and `cargoship restore` checks each file as it
 writes it, whether that's one file or the whole tree. Without CargoShip, `gunzip`,
-`jq`, `tar` and `zstd` get the data back from an upload with an unencrypted
-manifest ([manual extraction](/reference/format/archive-layout#manual-extraction-with-standard-tools)).
-An encrypted manifest (`upload --encrypt-manifest`) also needs its KMS key and an
-AES-256-GCM decrypt ([encryption](/reference/format/encryption)). Every release tag runs a verification
+`jq`, `tar` and `zstd` get the data back, with an unencrypted manifest and access
+to its objects and keys ([recovering without CargoShip](/reference/format/#recovery-without-cargoship)). Every release tag runs a verification
 lane against real S3, and each release's dated report is on the
 [verification reports](/project/verification-reports) page.
 
