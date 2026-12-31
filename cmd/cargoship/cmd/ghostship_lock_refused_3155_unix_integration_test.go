@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,10 +18,10 @@ import (
 // TestGhostshipRun_ACycleThatCantTakeTheLockIsFailedInTheFleetsStatus pins
 // #3155 review, round 9, item 3. Until round 8, a fleet agent that can't
 // write its local resume state directory went on with a warning every
-// cycle, and uploaded. That is an agent run as the NAS user that owns the
-// data (user: "1027:100") with no home directory it can write mounted. Every
-// cycle is refused now, before it stores anything. The refusal names the
-// state directory and what to mount there, and the cycle is failed
+// cycle, and uploaded. Every cycle is refused now, before it stores
+// anything. The refusal names the state directory, as resolved, and what to
+// mount (round 10, item 1: a directory the agent's uid can write at the one
+// that holds it, and not the cause round 9's named), and the cycle is failed
 // everywhere an operator looks. The heartbeat has the source not ok, with
 // the refusal as its last_error. fleet status shows the writer HEALTHY NO,
 // with the refusal as its LAST ERROR. fleet monitor --once alerts on it,
@@ -40,7 +41,8 @@ func TestGhostshipRun_ACycleThatCantTakeTheLockIsFailedInTheFleetsStatus(t *test
 	t.Cleanup(func() { _ = os.Chmod(state, 0o700) })
 	refusal := []string{
 		"refusing to run upload", "so nothing was stored", state,
-		"bind-mount a home directory this user can write, or a directory it can write at " + state,
+		fmt.Sprintf("mount a directory uid %d can write at %s, which holds the state directory, %s,",
+			os.Getuid(), filepath.Dir(state), state),
 	}
 
 	out, err := f.runOnce(t, "w1")

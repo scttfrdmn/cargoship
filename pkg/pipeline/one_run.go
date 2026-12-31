@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
@@ -44,24 +46,36 @@ func (p *Pipeline) lockUpload(id string) error {
 	return err
 }
 
-// containerStateFix is what to mount for a run in a container that can't
-// take its upload's lock, as a fleet agent's: a home directory, or a state
-// directory, that its user can write (#3155 review, round 9, item 3). Until
-// round 8, such an agent went on with a warning every cycle and uploaded;
-// it is refused every cycle now. The compose file `ghostship init` writes
-// mounts its cargoship-state volume at ~/.cargoship, and uid 65532, the
-// image's user, owns it, so an agent run as another user, as the uid that
-// owns the data on a NAS, can't write it. It is "" with no home directory
-// to find the state directory in: the refusal says to set HOME.
+// containerStateFix is what to do about a refusal for the lock in a
+// container, as a fleet agent's (#3155 review, rounds 9 and 10): mount a
+// directory the agent's uid can write at the one that holds its state
+// directory, both named as resolved, or run the agent as the image's user,
+// as the compose file `ghostship init` writes does. Until round 8 such an
+// agent went on with a warning every cycle and uploaded; it is refused
+// every cycle now. It names no cause it can't see. Round 9's blamed the
+// compose file's cargoship-state volume, which uid 65532 owns, for an agent
+// run as another uid, as user: "1027:100"; but the image sets no HOME, and
+// has no passwd entry for such a uid, so Docker gives it HOME=/, and its
+// state directory is /.cargoship/state, on the read-only root filesystem,
+// not on the volume. It is "" with no home directory to find the state
+// directory in: the refusal says to set HOME.
 func containerStateFix() string {
 	dir, err := resume.GetStateDir()
 	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf(". In a container, as a fleet agent's, bind-mount a home directory this user can write, or a "+
-		"directory it can write at %s: the cargoship-state volume of the compose file `ghostship init` writes is "+
-		"owned by uid 65532, the image's user, so an agent run as another user (as user: \"1027:100\") needs one that "+
-		"user owns", dir)
+	return fmt.Sprintf(". In a container, as a fleet agent's, mount a directory %s can write at %s, which holds the "+
+		"state directory, %s, and the agent's manifest cache and config baseline, or run the agent as the image's "+
+		"user, as the compose file `ghostship init` writes does", thisUser(), filepath.Dir(dir), dir)
+}
+
+// thisUser is the user this process runs as, by its uid where it has one:
+// "this user" on Windows.
+func thisUser() string {
+	if uid := os.Getuid(); uid >= 0 {
+		return fmt.Sprintf("uid %d", uid)
+	}
+	return "this user"
 }
 
 // releaseUploadLocks releases the locks lockUpload took. A lock file it

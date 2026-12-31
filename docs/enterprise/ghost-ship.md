@@ -1174,20 +1174,44 @@ directory, `$HOME/.cargoship/state`: each run of an upload takes a lock there
 ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)). The cycle is failed
 in the heartbeat, so `fleet status` shows the writer `HEALTHY NO` with
 `refusing to run upload …` as its last error, and `fleet monitor` alerts on it.
-Don't add
+The refusal names the state directory as the agent resolved it, and the uid it runs
+as. Don't add
 `user: root` under them: root's home is `/root`, on the read-only filesystem, and
-with no capability root can't write a directory another user owns either. To run
-the agent as another user, as the NAS user that owns the data
-(`user: "1027:100"`), bind-mount a directory that user owns at the agent's
-`$HOME/.cargoship` in place of the `cargoship-state` volume, which uid 65532 owns.
-The refusal names the state directory, at its own path.
+with no capability root can't write a directory another user owns either.
 
-A plain `docker run` also works if you manage the config + credentials yourself
-(mount the signed config's public key and a credentials file at
-`/home/cargoship/.aws/credentials`, and a volume or a directory the container's user
+A plain `docker run` also works if you manage the config + credentials yourself:
+run it as the image's user, mount the signed config's public key and a credentials
+file at `/home/cargoship/.aws/credentials`, and a volume or a directory that user
 can write at `/home/cargoship/.cargoship`, and invoke
-`ghostship run --config-url s3://BUCKET/BASE --public-key … --writer-id …`).
-Without a writable `/home/cargoship/.cargoship`, every cycle is refused.
+`ghostship run --config-url s3://BUCKET/BASE --public-key … --writer-id …`.
+Without a writable `/home/cargoship/.cargoship` the agent backs nothing up: it
+doesn't adopt a pulled config it can't save there, and since v0.58.0 a cycle that
+can't write its state directory there is refused.
+
+### Running the agent as another user
+
+The compose file `ghostship init` writes doesn't support running the agent as
+another user than the image's yet, as the NAS user that owns the data
+(`user: "1027:100"`), which a share whose ACLs let only its owner read it needs
+([#705](https://github.com/scttfrdmn/cargoship/issues/705)). Adding `user:` to it
+isn't enough. Such an agent needs at least these changes to the compose file and the
+bundle, which haven't been tested together:
+
+- **`HOME=/home/cargoship` under `environment:`.** The image sets no `HOME`, and has
+  no passwd entry for uid 1027, so Docker gives the agent `HOME=/`. It then looks
+  for its credentials at `/.aws/credentials`, not at the
+  `/home/cargoship/.aws/credentials` the compose file mounts, finds none, and
+  crash-loops on an EC2 IMDS error. Its state directory is `/.cargoship/state`, on
+  the read-only root filesystem, and not on the `cargoship-state` volume.
+- **A directory that uid owns and can write, mounted at
+  `/home/cargoship/.cargoship`** in place of the `cargoship-state` volume. Docker
+  fills a new named volume from the image's `/home/cargoship/.cargoship`, which uid
+  65532 owns, so another uid can't write it. A new directory holds none of the
+  volume's manifest cache: the compose file's comment on the volume says what losing
+  it costs.
+- **`chown 1027:100 aws-credentials`** (keep the mode 0600) in place of
+  `chown 65532:65532`. The file is mounted read-only with its owner and mode on the
+  host, so only its owner can read it.
 
 ## Signed config over S3 (pull mode)
 

@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -75,13 +76,13 @@ func TestNewPipeline_EveryRunRefusesALockItCantTake(t *testing.T) {
 }
 
 // TestNewPipeline_ARefusalForTheLockSaysWhatToMountInAContainer pins #3155
-// review, round 9, item 3. Until round 8, a fleet agent in a container run
-// as a user that can't write its state directory went on with a warning
-// each cycle, and uploaded. That is a user other than the image's (as
-// user: "1027:100") over the compose file's cargoship-state volume, which
-// uid 65532 owns, or one with no home directory mounted. Each cycle is
-// refused now, so the refusal names the state directory and what to mount
-// there: a home directory, or a state directory, that the user can write.
+// review, rounds 9 and 10. Until round 8, a fleet agent in a container that
+// couldn't write its state directory went on with a warning each cycle, and
+// uploaded. Each cycle is refused now, so the refusal names the state
+// directory, as resolved, and what to mount: a directory the agent's uid
+// can write at the one that holds it. Round 9's refusal blamed the compose
+// file's cargoship-state volume, a cause it can't see
+// (TestContainerStateFix_NamesTheStateDirectoryAsResolved).
 func TestNewPipeline_ARefusalForTheLockSaysWhatToMountInAContainer(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("a mode keeps a directory from its owner only on Unix, and never from root")
@@ -99,7 +100,38 @@ func TestNewPipeline_ARefusalForTheLockSaysWhatToMountInAContainer(t *testing.T)
 		_ = p.Close()
 	}
 	require.ErrorIs(t, err, resume.ErrLockUnwritable)
-	assert.ErrorContains(t, err, "In a container, as a fleet agent's, bind-mount a home directory this user can "+
-		"write, or a directory it can write at "+dir)
-	assert.ErrorContains(t, err, "cargoship-state volume", "and why the compose file's volume isn't enough")
+	assert.ErrorContains(t, err, fmt.Sprintf("In a container, as a fleet agent's, mount a directory uid %d can "+
+		"write at %s, which holds the state directory, %s,", os.Getuid(), filepath.Dir(dir), dir))
+	assert.NotContains(t, err.Error(), "cargoship-state", "it names no cause it can't see")
+}
+
+// TestContainerStateFix_NamesTheStateDirectoryAsResolved pins #3155 review,
+// round 10, item 1. Round 9's advice for a fleet agent run as another uid
+// than the image's, as user: "1027:100", was to bind-mount a directory at
+// ~/.cargoship in place of the compose file's cargoship-state volume, which
+// uid 65532 owns, as if that were why. The image sets no HOME, and has no
+// passwd entry for such a uid, so Docker gives it HOME=/: its state
+// directory is /.cargoship/state, on the compose file's read-only root
+// filesystem, and a mount at /home/cargoship/.cargoship does nothing for
+// it. The advice names the directories as resolved, and no cause it can't
+// see.
+func TestContainerStateFix_NamesTheStateDirectoryAsResolved(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a fleet agent's container is Linux; on Windows the home directory is USERPROFILE")
+	}
+	for _, tc := range []struct{ name, home, mount, state string }{
+		{"a uid the image has no passwd entry for", "/", "/.cargoship", "/.cargoship/state"},
+		{"the image's user", "/home/cargoship", "/home/cargoship/.cargoship", "/home/cargoship/.cargoship/state"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", tc.home)
+			fix := containerStateFix()
+			assert.Equal(t, fmt.Sprintf(". In a container, as a fleet agent's, mount a directory uid %d can write "+
+				"at %s, which holds the state directory, %s, and the agent's manifest cache and config baseline, or "+
+				"run the agent as the image's user, as the compose file `ghostship init` writes does",
+				os.Getuid(), tc.mount, tc.state), fix)
+			assert.NotContains(t, fix, "65532", "it names no cause it can't see")
+			assert.NotContains(t, fix, "cargoship-state")
+		})
+	}
 }
