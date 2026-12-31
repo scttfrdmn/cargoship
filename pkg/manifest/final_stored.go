@@ -43,5 +43,5 @@ func HeadUntoldRemedy(bucket string, err error) string {
 		return fmt.Sprintf("S3 answers a HEAD of a missing key with 403 to a role without s3:ListBucket on the "+
 			"bucket, so grant s3:ListBucket on bucket %s, or run from a role that has it", bucket)
 	}
-	return "wait until S3 answers a HEAD of it"
+	return "wait until S3 answers such a HEAD"
 }
