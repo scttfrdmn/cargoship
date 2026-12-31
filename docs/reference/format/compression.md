@@ -250,13 +250,21 @@ and when its size field is `0` for a file that isn't empty. A header that names
 the file with another size fails that file, as an integrity error
 ([#910](https://github.com/scttfrdmn/cargoship/issues/910), [#2646](https://github.com/scttfrdmn/cargoship/issues/2646)).
 For a file that spans frames, too, it reads the whole chunk, and finds the
-member by the file's `path`, or a duplicate's by content. On that walk, with
-verification on, a member whose size isn't *len* fails the file as an
-integrity error; `--no-verify` writes the member as the archive holds it. A
-file whose `s3_key` is empty it reads as a direct upload's object, at the key
-the read prefix alone names: with no object there, the file fails as a failed
+member by the file's `path`, or a duplicate's by content.
+
+On that walk, with verification on, a member whose size isn't *len* stops the
+walk there, as an integrity error. That file fails, and so does each file the
+walk was to restore and hasn't restored yet: those after it in the chunk, and
+those before it still held for the chunk's checksum. They fail with that file's
+error, counted with it. The files restored before it stay restored.
+`--no-verify` skips the check, and writes the member as the archive holds it.
+
+A file whose `s3_key` is empty it reads as a direct upload's object, at the key
+the read prefix alone names. With no object there, the file fails as a failed
 `GET`; with one there, verification fails the file unless the object matches
-its checksum and size, and `--no-verify` writes the object as it is.
+its checksum and size. `--no-verify` writes that object as the file. That is the
+current behaviour, and a bug, tracked as [#3163](https://github.com/scttfrdmn/cargoship/issues/3163) and being
+fixed: a reader must not do the same.
 
 ## Content-integrity contract (for readers and mount layers)
 

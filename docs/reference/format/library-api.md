@@ -225,10 +225,13 @@ copy or a move), pass that prefix as `NewObjectKeys`' `readPrefix`: `Key` and
 
 A chunk is a `tar` stream, optionally wrapped in one or more zstd frames. Branch
 on the key extension (see [Compression](/reference/format/compression)), decode,
-and scan the tar for your target entry. The pattern below is CargoShip's own
-example program's, with the size check the walk needs (below). It reads the
-whole chunk, and works regardless of framing because concatenated zstd frames
-decode as one stream.
+and scan the tar for your target entry. The pattern below is the one CargoShip's
+example program
+([`03-manifest`](https://github.com/scttfrdmn/cargoship/tree/main/examples/library-usage/03-manifest))
+follows: a decoder bounded to the window CargoShip writes ([#2303](https://github.com/scttfrdmn/cargoship/issues/2303)),
+the entry found by name, and its size checked, as the walk must (below). It
+reads the whole chunk, and works regardless of framing because concatenated zstd
+frames decode as one stream.
 
 ::: tip Random access (format 2.1)
 When `ChunkEntry.Frames` is present, you can skip the whole-chunk download. A
@@ -299,13 +302,22 @@ header that names the file with another size fails that file, as an integrity
 error ([#910](https://github.com/scttfrdmn/cargoship/issues/910),
 [#2646](https://github.com/scttfrdmn/cargoship/issues/2646)). For a file that spans
 frames, too, it reads the whole chunk, and finds the member by the file's
-`Path`, or a duplicate's by content. On that walk, with verification on, a
-member whose size isn't *len* fails the file as an integrity error;
-`SetVerify(false)` writes the member as the archive holds it. A file whose
-`S3Key` is empty it reads as a direct upload's object, at the key the read
-prefix alone names: with no object there, the file fails as a failed `GET`;
-with one there, verification fails the file unless the object matches its
-`Checksum` and `Size`, and `SetVerify(false)` writes the object as it is.
+`Path`, or a duplicate's by content.
+
+On that walk, with verification on, a member whose size isn't *len* stops the
+walk there, as an integrity error. That file fails, and so does each file the
+walk was to restore and hasn't restored yet: those after it in the chunk, and
+those before it still held for the chunk's checksum. They fail with that file's
+error, counted with it. The files restored before it stay restored.
+`SetVerify(false)` skips the check, and writes the member as the archive holds
+it.
+
+A file whose `S3Key` is empty it reads as a direct upload's object, at the key
+the read prefix alone names. With no object there, the file fails as a failed
+`GET`; with one there, verification fails the file unless the object matches its
+`Checksum` and `Size`. `SetVerify(false)` writes that object as the file. That
+is the current behaviour, and a bug, tracked as [#3163](https://github.com/scttfrdmn/cargoship/issues/3163) and
+being fixed: a reader must not do the same.
 :::
 
 ```go
@@ -323,7 +335,10 @@ import (
 func extractFile(chunk io.Reader, compressed bool, name string, size int64, w io.Writer) error {
 	var tr *tar.Reader
 	if compressed {
-		zr, err := zstd.NewReader(chunk)
+		// Bounded to the 8 MiB window CargoShip writes: by default a decoder
+		// allocates whatever window a frame declares, up to 512 MiB, so a
+		// corrupt or crafted chunk could make it allocate that (#2303).
+		zr, err := zstd.NewReader(chunk, zstd.WithDecoderMaxWindow(8<<20), zstd.WithDecoderMaxMemory(8<<20))
 		if err != nil {
 			return err
 		}

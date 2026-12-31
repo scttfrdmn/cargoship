@@ -437,10 +437,14 @@ type FileEntry struct {
 	// the manifest records: fail the file, as SelectiveExtractor.writeFrameFile
 	// fails it, as an integrity error (#910, #2646). The walk goes to the
 	// member by the name in 3, and fails the file when there is none
-	// (missingEntriesError), and when the member's size isn't len, as
-	// checkMemberSize does with verification on. BatchRestore takes the
-	// shortcut more narrowly: never for a split part or a duplicate, and only
-	// when one frame holds all of the file's data and the header too (#1427).
+	// (missingEntriesError), and when the member's size isn't len. With
+	// verification on, BatchRestore's walk fails more than the file there:
+	// checkMemberSize's error stops it (extractChunk returns it), and
+	// noteGroupFailure counts every file the walk was to restore and hasn't,
+	// that one, those after it, and those held for the chunk's checksum
+	// before it, as failed with that error. BatchRestore takes the shortcut
+	// more narrowly: never for a split part or a duplicate, and only when one
+	// frame holds all of the file's data and the header too (#1427).
 	//
 	// 0, or absent, is no usable offset: a tar header always comes first, so a
 	// real data start is never 0, and 2 fails. A duplicate (IsDuplicate, #970)

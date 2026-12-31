@@ -9,13 +9,19 @@ the chunk's size.
 ## Running it
 
 ```bash
-go run . /path/to/chunk-0.tar.zst /data/project/notes.txt ./output/
+go run . /path/to/chunk-0.tar.zst /data/project/notes.txt ./output/ 1532
 # writes ./output/notes.txt (the base name only)
 ```
 
 The second argument is the tar entry name. That is the file's `path` in the
-manifest: its absolute source path, in `/` form. Example 2 tells you which chunk
-holds a file, and example 4 downloads the chunk.
+manifest: its absolute source path, in `/` form. The fourth is the size the
+manifest records for it: its `size`, or for a part of a split file the part's
+`length`. Example 2 tells you which chunk holds a file, and example 4 downloads
+the chunk.
+
+The example refuses a member whose tar header records another size than that.
+Such a member holds other bytes than the manifest records: the file changed
+while it was uploaded, or the chunk is corrupt.
 
 ## What a chunk is
 

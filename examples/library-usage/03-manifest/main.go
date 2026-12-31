@@ -4,7 +4,12 @@
 // This is the core operation ObjectFS needs to provide file read access.
 //
 // Usage:
-//   go run main.go <chunk-file.tar.zst> <file-path> <output-dir>
+//   go run main.go <chunk-file.tar.zst> <file-path> <output-dir> <size>
+//
+// <size> is the size the manifest records for the file's tar member: the
+// file's size, or for a part of a split file the part's length. A member
+// whose header records another size holds other bytes than the manifest
+// records, so it is refused (cargoship#3140).
 
 package main
 
@@ -15,18 +20,23 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/klauspost/compress/zstd"
 )
 
 func main() {
-	if len(os.Args) < 4 {
-		log.Fatal("Usage: go run main.go <chunk-file.tar.zst> <file-path> <output-dir>")
+	if len(os.Args) < 5 {
+		log.Fatal("Usage: go run main.go <chunk-file.tar.zst> <file-path> <output-dir> <size>")
 	}
 
 	chunkPath := os.Args[1]
 	filePath := os.Args[2]
 	outputDir := os.Args[3]
+	size, err := strconv.ParseInt(os.Args[4], 10, 64)
+	if err != nil || size < 0 {
+		log.Fatalf("The size must be a byte count, not %q", os.Args[4])
+	}
 
 	fmt.Println("═══════════════════════════════════════════════════════════")
 	fmt.Println("CargoShip File Extraction")
@@ -48,7 +58,7 @@ func main() {
 
 	// Extract the file
 	fmt.Println("Opening chunk...")
-	extractedPath, err := extractFileFromChunk(chunkPath, filePath, outputDir)
+	extractedPath, err := extractFileFromChunk(chunkPath, filePath, outputDir, size)
 	if err != nil {
 		log.Fatalf("Failed to extract file: %v", err)
 	}
@@ -82,8 +92,9 @@ func main() {
 	}
 }
 
-// extractFileFromChunk extracts a specific file from a compressed tar chunk
-func extractFileFromChunk(chunkPath, targetFile, outputDir string) (string, error) {
+// extractFileFromChunk extracts a specific file from a compressed tar chunk.
+// size is the size the manifest records for its member.
+func extractFileFromChunk(chunkPath, targetFile, outputDir string, size int64) (string, error) {
 	// Open chunk file
 	file, err := os.Open(chunkPath) // #nosec G703 -- example CLI: the path is the user's own command-line argument
 	if err != nil {
@@ -117,6 +128,14 @@ func extractFileFromChunk(chunkPath, targetFile, outputDir string) (string, erro
 		// Check if this is the file we're looking for
 		if header.Name != targetFile {
 			continue
+		}
+
+		// A member of another size than the manifest records holds other
+		// bytes: the file changed while it was uploaded, or the chunk is
+		// corrupt. Refuse it rather than write it.
+		if header.Size != size {
+			return "", fmt.Errorf("%s: the archive holds %d bytes, but the manifest records %d",
+				targetFile, header.Size, size)
 		}
 
 		// Found the file! Extract it
