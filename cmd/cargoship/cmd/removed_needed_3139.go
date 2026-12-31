@@ -285,8 +285,10 @@ func (r removal) promoted(ctx context.Context, ids []string) ([]afterManifest, [
 // stores no final one, can't be judged, or nil when nothing of it is left
 // under its uploads/<id>/: a delete of it removed it, as one of an abandoned
 // interrupted upload does, so it restores nothing and needs nothing (#3147
-// review round 4). One of which objects are left, or whose listing fails,
-// can't be judged.
+// review round 4). One of which objects are left, or a multipart upload in
+// progress, as a resume still storing a chunk has, can't be judged; nor one
+// whose listing of either fails (round 5). That is what delete counts as left
+// of an upload with no manifest (loadOrphanUpload).
 func (r removal) leftUnjudged(ctx context.Context, id string) error {
 	for _, root := range uploadRoots(r.prefix, id) {
 		newest, err := newestUnder(ctx, r.s3, r.bucket, root)
@@ -296,6 +298,14 @@ func (r removal) leftUnjudged(ctx context.Context, id string) error {
 		if !newest.IsZero() {
 			return errPartialGone
 		}
+	}
+	open, err := listOpenUploads(ctx, r.s3, r.bucket, r.prefix, id)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w, and listing what is left of it failed: %w", errPartialGone, err)
+	case len(open.keys) > 0:
+		return fmt.Errorf("%w, and %d multipart upload(s) of it are in progress, as a run still storing a chunk "+
+			"leaves one", errPartialGone, len(open.keys))
 	}
 	return nil
 }

@@ -788,8 +788,9 @@ func deleteUnder(e *uploadEmulator, t *testing.T, root string) {
 // manifest is gone by the read after the deletes, with no final one stored,
 // is what a delete of it, abandoned, leaves: when nothing of it is left under
 // its uploads/<id>/, it restores nothing and needs nothing, so it isn't
-// named. When objects of it are left, or they can't be listed, it can't be
-// judged. Then what the error says to do works: delete takes it as an upload
+// named. When objects of it are left, or a multipart upload in progress, as a
+// resume of it still storing a chunk has (round 5), or either can't be
+// listed, it can't be judged. Then what the error says to do works: delete takes it as an upload
 // that saved no manifest, which it removes only once nothing of it is newer
 // than orphanQuietPeriod, and the error named interruptedQuietPeriod.
 //
@@ -798,12 +799,22 @@ func deleteUnder(e *uploadEmulator, t *testing.T, root string) {
 // or all of p, is deleted.
 func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) {
 	for _, c := range []struct {
-		name           string
-		left, failList bool
+		name string
+		// left is whether its objects are left, mpu whether a multipart
+		// upload of it is in progress, and failList, failMPU whether the
+		// listing of those fails.
+		left, mpu, failList, failMPU bool
+		// why is what the error says of it, or "" when it isn't named.
+		why string
 	}{
-		{"nothing of it is left", false, false},
-		{"objects of it are left", true, false},
-		{"what is left of it can't be listed", true, true},
+		{name: "nothing of it is left"},
+		{name: "objects of it are left", left: true},
+		{name: "what is left of it can't be listed", left: true, failList: true,
+			why: "listing what is left of it failed"},
+		{name: "a multipart upload of it is in progress", mpu: true,
+			why: "and 1 multipart upload(s) of it are in progress"},
+		{name: "its multipart uploads can't be listed", failMPU: true,
+			why: "listing what is left of it failed: list the multipart uploads under"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -818,6 +829,9 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 			e.interruptUpload(t, prefix, p)
 			root, partialKey := prefix+"/uploads/"+p+"/", manifest.UploadKey(prefix, p, manifest.PartialManifestFileNameGZ)
 			publish := holdManifestPUT(t, e, prefix, p)
+			if c.mpu {
+				e.openMultipart(t, root+"shard-1/chunk-a-resume-is-storing.tar.zst")
+			}
 			var published, gone, unlisted atomic.Bool
 			frontEmulator(t, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
 				q := r.URL.Query()
@@ -833,7 +847,8 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 					} else {
 						deleteUnder(e, t, root) // a delete of p, abandoned
 					}
-				case c.failList && gone.Load() && q.Has("list-type") && q.Get("prefix") == root:
+				case gone.Load() && q.Get("prefix") == root && (c.failList && q.Has("list-type") ||
+					c.failMPU && r.Method == http.MethodGet && q.Has("uploads")):
 					unlisted.Store(true)
 					answerS3Error3139(w, http.StatusServiceUnavailable, "SlowDown")
 					return
@@ -843,7 +858,7 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 
 			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v1, "--yes", "--region", testRegion)
 			require.True(t, gone.Load(), "p's partial manifest is gone by its read after the deletes:\n%s", out)
-			if !c.left {
+			if !c.left && c.why == "" {
 				require.NoError(t, err, "nothing of p is left, so it needs nothing:\n%s", out)
 				assert.NotContains(t, out, p+" (")
 				return
@@ -852,9 +867,9 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 			msg := err.Error()
 			assert.Contains(t, msg, p+" ("+uploadURL(e.bucket, prefix, p)+"), an interrupted upload: its partial "+
 				"manifest is gone, and no final manifest is stored")
-			if c.failList {
-				require.True(t, unlisted.Load(), msg)
-				assert.Contains(t, msg, "listing what is left of it failed")
+			if c.why != "" {
+				assert.Equal(t, c.failList || c.failMPU, unlisted.Load(), msg)
+				assert.Contains(t, msg, c.why)
 				return
 			}
 

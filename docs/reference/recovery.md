@@ -1523,7 +1523,8 @@ manifest that records something else now, and a version that was an
 interrupted upload then. An interrupted upload whose partial manifest is gone
 by the time it is read may have been finished by a resume meanwhile, so its
 final manifest is read and judged. When it has none, and nothing of it is
-left under its `uploads/<id>/`, a delete of it removed it, as one of an
+left under its `uploads/<id>/`, no object and no multipart upload in
+progress, a delete of it removed it, as one of an
 abandoned interrupted upload does: it restores nothing and needs nothing, so
 it is left out. That check judged every other one, so the check after the
 deletes doesn't name one of them: a manifest `--allow-unreadable` let it
@@ -1565,7 +1566,8 @@ no longer reads ([#3111](https://github.com/scttfrdmn/cargoship/issues/3111)).
 When a manifest new or changed since can't be read, or one its chain names
 can't be (a throttled `GET`, a KMS failure, `AccessDenied`), or an
 interrupted upload's partial manifest is gone with no final one stored, and
-objects of it are left under its `uploads/<id>/` or can't be listed, the
+objects of it, or a multipart upload in progress, as a resume still storing a
+chunk has, are left under its `uploads/<id>/`, or can't be listed, the
 command exits `1` too, with `couldn't confirm that no version needs what it
 removed`, and names each, saying which are interrupted uploads: any of them
 may be one that needs what it removed. Fix what stops each read
