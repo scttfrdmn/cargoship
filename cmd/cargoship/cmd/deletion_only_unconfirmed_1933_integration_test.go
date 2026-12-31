@@ -71,9 +71,13 @@ func newDroppedManifestProxy(t *testing.T, e *uploadEmulator, prefix string, sta
 				closeConn(t, w)
 				return
 			}
+			code := "AccessDenied"
+			if status == http.StatusNotImplemented {
+				code = "NotImplemented" // #3138: a store without conditional writes
+			}
 			w.Header().Set("Content-Type", "application/xml")
 			w.WriteHeader(status)
-			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>` + code + `</Code>` +
 				`<Message>cargoship-test 1933: refused</Message></Error>`))
 		case r.Method == http.MethodGet || r.Method == http.MethodHead:
 			// #3136: every read of the key is counted, one sent on too.

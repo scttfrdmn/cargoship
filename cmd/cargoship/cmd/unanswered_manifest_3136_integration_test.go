@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -112,4 +113,62 @@ func TestRunOneSync_AnUnansweredManifestWriteMayBeStored(t *testing.T) {
 	assert.Equal(t, v1, next.PrevUploadID)
 	assert.Len(t, deletionTestVersions(t, e, p.prefix), 2, "the change is stored once")
 	assertDatasetRestores(t, e, p.prefix, want)
+}
+
+// TestRunOneSync_AWriteOnlyWritersWriteRefusedWith501StoredNothing pins the
+// other side of #3136 for a writer whose role can't read its manifests. A
+// store without conditional writes answers the final manifest's write 501
+// NotImplemented at each attempt, so nothing is stored, and none can be
+// later (#3138). The key isn't read back: the role's read would be denied,
+// and said the version "may or may not be stored", interrupted the cycle,
+// and recorded a pending version for the next cycle to list (#1952). The
+// cycle fails as a refused write does, a pipeline cycle and one that records
+// only deletions alike.
+func TestRunOneSync_AWriteOnlyWritersWriteRefusedWith501StoredNothing(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		deletions bool // the second cycle's only change is a deletion
+		says      string
+	}{
+		{"a pipeline cycle", false, "failed to upload manifest"},
+		{"a deletion-only cycle", true, "record deletions: no manifest was written, so the deletions aren't recorded"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n", "b.txt": "cargoship-test b\n"})
+			p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", nil))
+			p.trackDeletes = c.deletions
+			first, err := runOneSync(ctx, p)
+			require.NoError(t, err)
+			v1 := first.Result.UploadID
+			if c.deletions {
+				require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
+			} else {
+				touchFile(t, src, "a.txt", "cargoship-test a, changed\n", time.Now().Add(-time.Hour))
+			}
+
+			dp := newDroppedManifestProxy(t, e, p.prefix, http.StatusNotImplemented, false, v1)
+			refused := p
+			refused.s3Client = writeOnlyOver(e, dp.url, p.prefix)
+			res, err := runOneSync(ctx, refused)
+			_, puts, reads := dp.counts()
+			require.Positive(t, puts, "the proxy must have answered the version's manifest write")
+			require.Error(t, err)
+			t.Log(err)
+			assert.Zero(t, reads, "a write S3 refused at each attempt isn't read back")
+			assert.Contains(t, err.Error(), c.says)
+			assert.Contains(t, err.Error(), "NotImplemented")
+			assert.NotContains(t, err.Error(), "may or may not be stored")
+			assert.Equal(t, ExitError, ExitCode(err))
+			if res != nil && res.Result != nil {
+				assert.False(t, res.Result.Interrupted, "nothing is stored: the cycle failed")
+				assert.Nil(t, unconfirmedManifest(res.Result))
+			}
+			_, _, pending, perr := p.manifestCache.LoadPending(cacheKeyFor(p))
+			require.NoError(t, perr)
+			assert.False(t, pending, "no version may exist, so none is recorded for the next cycle to look for")
+			assert.Len(t, deletionTestVersions(t, e, p.prefix), 1, "nothing is recorded")
+		})
+	}
 }

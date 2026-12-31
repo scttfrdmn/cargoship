@@ -88,6 +88,10 @@ func TestSettleDeletionOnlyWrite(t *testing.T) {
 		// #3138: a store without conditional writes stored nothing.
 		{"S3 answered 501", sentObject, putResponseError(http.StatusNotImplemented, "NotImplemented"), true,
 			&deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, notStored, false},
+		// A writer that may not read its manifests: a read would be denied,
+		// and say "may or may not be stored" of a write that stored nothing.
+		{"S3 answered 501, the read would be denied", sentObject, putResponseError(http.StatusNotImplemented, "NotImplemented"), true,
+			&deletionManifestGetter{err: putResponseError(http.StatusForbidden, "AccessDenied")}, false, notStored, false},
 		{"a 412 is read back", sentObject, putResponseError(http.StatusPreconditionFailed, "PreconditionFailed"), false,
 			&deletionManifestGetter{body: sentObject.Body, etag: `"e1933"`}, false, recorded, true},
 		{"this version's bytes", sentObject, lost, false, &deletionManifestGetter{body: sentObject.Body, etag: `"e1933"`}, false, recorded, true},
