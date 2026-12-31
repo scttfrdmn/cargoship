@@ -1913,7 +1913,7 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	p.mu.Unlock()
 	// On stderr, as an error is: it used to go to stdout. Not every caller
 	// prints result.Errors, so the line stays.
-	_, _ = fmt.Fprintf(termsafe.Stderr(), "Error: the final manifest wasn't written, so the uploaded chunks can't be restored: %v\n", err)
+	_, _ = fmt.Fprintln(termsafe.Stderr(), p.manifestNotWritten(err))
 	// #1899: every file was stored, and nothing is at the manifest's key, so
 	// the run keeps what a resume needs to write it, as a failed chunk's run
 	// does. Not under another upload's ID (storedOther): its partial manifest
