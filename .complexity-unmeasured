@@ -1,0 +1,8 @@
+# CargoShip complexity ratchet (#3114): the non-test Go files it may leave
+# unmeasured, one a line, "<file> <reason>". scripts/ci/complexity-ratchet.sh
+# exits 2 for any other file that no configuration it measures builds, or that
+# has a generated-code header, and fails for an entry here it measures now.
+# Keep this short: a function in a file listed here can grow unchecked.
+pkg/config/locate_other.go builds only for js, wasip1 and plan9 (!unix && !windows), which CargoShip doesn't ship; a 61-line fallback
+pkg/fleet/baselinelock_other.go builds only for aix, js, wasip1 and plan9, which CargoShip doesn't ship; a 32-line fallback
+pkg/manifestcache/lastscan_other.go builds only for aix, js, wasip1 and plan9, which CargoShip doesn't ship; a 38-line fallback
