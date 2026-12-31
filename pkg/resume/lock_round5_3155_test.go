@@ -40,7 +40,7 @@ func unsearchableStateDir(t *testing.T) string {
 // (LockUnopenableError), naming a file to remove that may not be there,
 // and a fresh run, which goes on without a state directory it can't write,
 // was refused. It is ErrLockUnwritable now, naming the directory and how to
-// fix it, from a dry run's look too.
+// fix it.
 func TestLockUpload_AStateDirectoryItCantSearchIsUnwritable(t *testing.T) {
 	dir := unsearchableStateDir(t)
 	const id = "20261231-00000000000000d5"
@@ -49,20 +49,16 @@ func TestLockUpload_AStateDirectoryItCantSearchIsUnwritable(t *testing.T) {
 		_ = l.Release()
 		t.Fatal("LockUpload took a lock in a directory it can't search")
 	}
-	probe := ProbeUpload(id)
-	for _, got := range []error{err, probe} {
-		var unopenable *LockUnopenableError
-		if !errors.Is(got, ErrLockUnwritable) || errors.As(got, &unopenable) {
-			t.Errorf("= %v, want ErrLockUnwritable: the directory can't be searched, whatever is in it", got)
-			continue
-		}
-		msg := got.Error()
-		if !strings.Contains(msg, dir) || !strings.Contains(msg, "chown") {
-			t.Errorf("= %q, want it to name the directory %s, and how to give it back to this user", msg, dir)
-		}
-		if strings.Contains(msg, "rm ") || strings.Contains(msg, LockExtension) {
-			t.Errorf("= %q, want no lock file named, to remove or not: it may not be there", msg)
-		}
+	var unopenable *LockUnopenableError
+	if !errors.Is(err, ErrLockUnwritable) || errors.As(err, &unopenable) {
+		t.Fatalf("LockUpload = %v, want ErrLockUnwritable: the directory can't be searched, whatever is in it", err)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, dir) || !strings.Contains(msg, "chown") {
+		t.Errorf("LockUpload = %q, want it to name the directory %s, and how to give it back to this user", msg, dir)
+	}
+	if strings.Contains(msg, "rm ") || strings.Contains(msg, LockExtension) {
+		t.Errorf("LockUpload = %q, want no lock file named, to remove or not: it may not be there", msg)
 	}
 }
 

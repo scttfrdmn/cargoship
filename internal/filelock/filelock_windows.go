@@ -74,20 +74,6 @@ func linkCount(f *os.File) (uint64, error) {
 	return uint64(info.NumberOfLinks), nil
 }
 
-// sharedLockHeld reports whether another open handle holds the exclusive
-// lock on f: whether a shared LockFileEx of its lock region, taken without
-// waiting, is refused. One that is taken is released at once.
-func sharedLockHeld(f *os.File) (bool, error) {
-	err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, lockRegion())
-	switch {
-	case errors.Is(err, windows.ERROR_LOCK_VIOLATION):
-		return true, nil
-	case err != nil:
-		return false, err
-	}
-	return false, unlockFile(f)
-}
-
 func unlockFile(f *os.File) error {
 	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, lockRegion())
 }

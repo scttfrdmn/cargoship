@@ -141,62 +141,6 @@ func TryLock(path string, o Options) (*Lock, error) {
 	return &Lock{f: f, path: path, name: o.Name}, nil
 }
 
-// Probe reports whether another open file holds the lock on the file at
-// path, without taking it from anyone or creating anything (#3155 review,
-// round 4): a dry run's look at a lock a run takes. With no file at path, no
-// lock is held, and the error is nil. When one is held, the *HeldError has
-// the holder the file records. The file is opened for reading only, and
-// closed, never removed; anything at path that isn't a regular file, or is a
-// hard link, is refused as TryLock refuses it.
-//
-// The look is a shared lock, taken without waiting and released at once, so
-// two looks don't refuse each other, and it finds what TryLock would find
-// of the same file (#3155 review, round 5): an empty lock file, as one a
-// holder that crashed between creating it and writing its record leaves, is
-// held only when a process holds its lock. A TryLock that meets the look is
-// refused, as by any holder: one of a lock file a holder that crashed left,
-// or of one it has just created, which records no holder yet.
-func Probe(path string, o Options) (*HeldError, error) {
-	if fi, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	} else if err == nil && !fi.Mode().IsRegular() {
-		return nil, notRegular(path, fi.Mode(), o)
-	}
-	f, err := openLock(path, false)
-	switch {
-	case errors.Is(err, fs.ErrNotExist): // released, and removed, since
-		return nil, nil
-	case err != nil:
-		return nil, fmt.Errorf("open %s %s: %w", o.Name, path, err)
-	}
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat %s %s: %w", o.Name, path, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, notRegular(path, fi.Mode(), o)
-	}
-	if err := checkLinks(f, path, o); err != nil {
-		return nil, err
-	}
-	if o.BeforeLock != nil {
-		o.BeforeLock(path)
-	}
-	held, err := sharedLockHeld(f)
-	if err != nil {
-		return nil, fmt.Errorf("look at %s %s: %w", o.Name, path, err)
-	}
-	if !held {
-		return nil, nil
-	}
-	h := &HeldError{Path: path}
-	if r := readRecord(f); r != nil {
-		h.Holder = *r
-	}
-	return h, nil
-}
-
 // openLockFile opens the lock file at path for reading and writing, creating
 // it, or, when it can't be written, for reading only (readOnly). It refuses,
 // with an error wrapping ErrNotRegular, anything at path that isn't a

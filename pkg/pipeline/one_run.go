@@ -23,17 +23,19 @@ import (
 // a refused version's delete is (refusedIncremental), so the command closes
 // the pipeline once its last cleanup or delete is done.
 //
-// When the local resume state directory can't be written, a run that
-// resumes nothing goes on without the lock, and says so: it can save no
-// state there either, so no resume on this machine can find its upload. A
-// resume is refused.
-func (p *Pipeline) lockUpload(id string, resuming bool) error {
+// When the lock can't be taken (resume.ErrLockUnwritable), as when the
+// local resume state directory can't be written, a fresh run goes on
+// without it, and says so: it can save no state there either, so no resume
+// on this machine can find its upload. Every other run, under an ID an
+// upload already has, is refused (#3155 review, round 7): a resume, and one
+// that finds no saved progress and starts the upload over under its ID.
+func (p *Pipeline) lockUpload(id string, fresh bool) error {
 	l, err := resume.LockUpload(id)
 	switch {
 	case err == nil:
 		p.uploadLocks = append(p.uploadLocks, l)
 		return nil
-	case !resuming && errors.Is(err, resume.ErrLockUnwritable):
+	case fresh && errors.Is(err, resume.ErrLockUnwritable):
 		_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Upload %s runs without the lock that keeps a second run of it on "+
 			"this machine out (#3137): %v\n", id, err)
 		return nil

@@ -1609,41 +1609,49 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   past its process, as some network file systems do: remove the file, as the
   message says, and run the command again. A refusal that names no process
   may mean a run is taking the lock right now: run the command again in a
-  moment. When the state directory can't be searched or written, as when a
-  run under `sudo` made it root's, or there is no home directory to find it
-  in (`HOME` unset, as for a systemd system service), a new upload runs
-  without the lock, and warns
+  moment. When the lock can't be taken, as when the state directory can't
+  be searched or written (a run under `sudo` made it root's, or this user
+  can't write the home directory), or there is no home directory to find it
+  in (`HOME` unset, as for a systemd system service), only a new upload,
+  under an ID it draws, runs without the lock, and warns
   `⚠️  Upload <upload-id> runs without the lock that keeps a second run of it on this machine out (#3137): …`,
-  naming the directory and how to fix it; a resume is refused. `cargoship delete` of the upload takes the lock too,
+  naming the directory and how to fix it. Every run under an ID an upload
+  already has is refused, exit `1`: a resume (`cargoship resume`,
+  `upload --resume`, `create upload --resume`), and one that finds no saved
+  progress and starts the upload over under its ID. `cargoship delete` of the upload takes the lock too,
   so it doesn't delete what a run of the upload here is storing: while a
   run holds it, the delete is refused, and its dry run says it would be,
   exit `1`, naming that run's process and host:
   `refusing to delete upload <upload-id>, so nothing was deleted: a run of it on this machine is going, as another process (pid <n> on host <host>, started <time>) holds the lock of its runs, …`.
   With `--allow-nested-uploads` it also takes the lock of each upload
   stored in a root nested in its own, whose objects it deletes with its
-  own. A dry run only looks at each lock, with a shared lock it releases at
-  once: it creates no state directory or lock file, and removes none.
-  A delete goes on without a lock it can't take only when it can tell that
-  no run holds it: no lock file is in a state directory it can search but
-  not write, or there is no state directory, and it can't make one. It
-  warns `⚠️  The delete of upload <upload-id> goes on without the lock that keeps a run of it on this machine out (#3137), which no run holds: …`.
-  In every other case where it can't take the lock, even where a new
-  upload would go on without it, the delete and its dry run are refused,
-  exit `1`: when the state directory is there but can't be searched, as
-  when a run under `sudo` made it root's, when whether it is there can't be
-  told, when there is no home directory, or on any other fault:
-  `refusing to delete upload <upload-id>, so nothing was deleted: whether a run of it on this machine holds the lock of its runs can't be told: … Check that no cargoship process of upload <upload-id> is running, as any user, and run the delete again once that is fixed`.
-  The message names the directory and its fix, or says to set `HOME`. A lock file that is there but
-  can't be opened, as one left by a run of the upload as root under `sudo`,
-  refuses the run, the resume or the delete, because such a run may still be going.
-  Check that no cargoship process of the upload is running, as any user,
-  then remove the file, as the message says. A lock file that this user
-  can't open, and that is gone when it looks again, is one a run released
-  as it looked: the run or the delete tries the lock once more, and when
-  that finds the same, it is refused and says to run it again in a moment.
-  A dry run and the delete reach
-  the same verdict on the same file: a lock file that a run left empty when
-  it crashed, which no process holds, refuses neither.
+  own. A delete takes the lock or is refused: one that can't take it isn't
+  told that no run holds it, since a new upload goes on without the lock
+  where it can't be taken. So the delete and its dry run are refused, exit
+  `1`, whatever the reason: a state directory that can't be searched or
+  written, or made, one that is there but isn't a directory (as a symbolic
+  link to nothing), no home directory, or any other fault:
+  `refusing to delete upload <upload-id>, so nothing was deleted: the lock of the runs of it on this machine can't be taken, so whether one is going can't be told: … Check that no cargoship process of upload <upload-id> is running, as any user, and run the delete again once that is fixed`.
+  The message names the directory and its fix at its own path (for
+  `~/.cargoship/state`: `sudo mkdir -p ~/.cargoship/state`, then
+  `sudo chown -R "$USER" ~/.cargoship`, then
+  `chmod 700 ~/.cargoship ~/.cargoship/state`), or says to set `HOME`. A
+  lock file that is there but can't be opened, as one left by a run of the
+  upload as root under `sudo`, refuses the run, the resume or the delete,
+  because such a run may still be going. Check that no cargoship process of
+  the upload is running, as any user, then remove the file, as the message
+  says. A lock file that this user can't open, and that is gone when it
+  looks again, or whose create is denied and that is gone when it is opened
+  to read, is one a run released as it looked: the run or the delete tries
+  the lock once more, and when that finds the same, the first is refused
+  and says to run it again in a moment, and the second is a lock that
+  can't be taken. A dry run of the delete takes each lock as the delete
+  does, and releases it at once, so the two reach the same verdict on the
+  same state directory, by construction. It may make the state directory,
+  as a run does, and leaves no lock file: a lock file that a run left when
+  it crashed, which no process holds, it takes and removes, as a run takes
+  it. A run of the upload that starts as the dry run holds the lock is
+  refused, naming the dry run's process: run it again.
 - **A failed run's cleanup checks for a final manifest first.** Before it
   deletes anything, a failed upload's cleanup checks whether a final
   manifest of the upload is stored. If one is, another run of the upload,

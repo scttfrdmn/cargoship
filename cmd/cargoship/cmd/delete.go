@@ -1543,10 +1543,10 @@ func lockDelete(warn io.Writer, uploadID string, nested ...string) (*deleteLocks
 // take takes the lock of the runs of each of uploads it doesn't hold yet. A
 // run that holds one refuses the delete (lockedDeleteError), naming that
 // upload; a lock file that can't be opened refuses it too, with the way on
-// (resume.LockUnopenableError), and so does any lock whose holder can't be
-// told (deleteLockRefusal). It goes on without the lock, with a warning on
-// l.warn, only where no run can hold it (resume.ErrNoLockHeld), and for an
-// ID no run takes a lock of, as a run refuses it (resume.ValidateUploadID).
+// (resume.LockUnopenableError), and so does any lock it can't take
+// (deleteLockRefusal). It goes on without the lock, with a warning on
+// l.warn, only for an ID no run takes a lock of, as a run refuses it
+// (resume.ValidateUploadID).
 func (l *deleteLocks) take(uploads ...string) error {
 	if l.held == nil {
 		l.held = map[string]func(){}
@@ -1575,16 +1575,16 @@ func (l *deleteLocks) release() {
 	l.held = nil
 }
 
-// deleteLockRefusal is what err, the error of taking or looking at the lock
-// of upload id's runs (resume.LockUpload, resume.ProbeUpload), does to the
-// delete of upload deleting: nil, to go on, with a warning on warn for a lock
-// it goes on without, or its refusal.
+// deleteLockRefusal is what err, the error of taking the lock of upload
+// id's runs (resume.LockUpload), does to the delete of upload deleting: nil,
+// to go on, or its refusal.
 //
-// #3155 review, round 6: it goes on without the lock only where it can tell
-// that no run holds it (resume.ErrNoLockHeld): no lock file is in a state
-// directory it can search, or there is no state directory. Where a run goes
-// on without it (resume.ErrLockUnwritable), as in a state directory this
-// user can't search, or with no home directory, the delete is refused.
+// #3155 review, round 7: a delete takes the lock, or is refused. A lock it
+// can't take (resume.ErrLockUnwritable), as in a state directory this user
+// can't search or write, or with no home directory, is no sign that no run
+// holds it, as a fresh run of the upload goes on without it there. It goes
+// on without the lock only for an ID no run takes a lock of, as a run
+// refuses it (resume.ErrInvalidUploadID), with a warning on warn.
 func deleteLockRefusal(warn io.Writer, deleting, id string, err error) error {
 	of := "it"
 	if id != deleting {
@@ -1601,30 +1601,25 @@ func deleteLockRefusal(warn io.Writer, deleting, id string, err error) error {
 		_, _ = fmt.Fprintf(warn, "⚠️  The delete of upload %s goes on without the lock of the runs of %s on this "+
 			"machine: no run takes a lock of that ID, as a run refuses it (%v)\n", deleting, of, err)
 		return nil
-	case errors.Is(err, resume.ErrNoLockHeld):
-		_, _ = fmt.Fprintf(warn, "⚠️  The delete of upload %s goes on without the lock that keeps a run of %s on this "+
-			"machine out (#3137), which no run holds: %v\n", deleting, of, err)
-		return nil
 	case errors.As(err, &unopenable):
 		return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: %w", deleting, err)
 	}
-	return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: whether a run of %s on this machine "+
-		"holds the lock of its runs can't be told: %w. Check that no cargoship process of upload %s is running, as "+
-		"any user, and run the delete again once that is fixed", deleting, of, err, id)
+	return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: the lock of the runs of %s on this "+
+		"machine can't be taken, so whether one is going can't be told: %w. Check that no cargoship process of upload "+
+		"%s is running, as any user, and run the delete again once that is fixed", deleting, of, err, id)
 }
 
 // deleteLocked is the refusal a dry run of upload uploadID's delete says the
-// delete would get for the locks it takes (lockDelete), its own and those of
-// nested: it only looks at each (resume.ProbeUpload), and so creates and
-// removes nothing (#3155 review, round 4), and reaches the verdict the
-// delete's lock does on the same file (round 5).
+// delete would get for the locks it takes, its own and those of nested: it
+// takes each as the delete does (lockDelete), and releases it at once, so
+// it reaches the delete's verdict by construction (#3155 review, round 7).
+// Round 4 had it only look at each, which found no lock file through a
+// state directory that is a symbolic link to nothing, where the delete is
+// refused.
 func deleteLocked(uploadID string, nested ...string) error {
-	for _, id := range append([]string{uploadID}, nested...) {
-		if err := deleteLockRefusal(io.Discard, uploadID, id, resume.ProbeUpload(id)); err != nil {
-			return err
-		}
-	}
-	return nil
+	locks, err := lockDelete(io.Discard, uploadID, nested...)
+	locks.release()
+	return err
 }
 
 // nestedLocks is the ID of each upload stored in a root of touched, the

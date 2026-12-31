@@ -28,12 +28,6 @@ func lockFile(*os.File) error {
 	return fmt.Errorf("locking a file isn't supported on %s", runtime.GOOS)
 }
 
-// sharedLockHeld refuses, as lockFile does: this platform has no file lock
-// to look at.
-func sharedLockHeld(*os.File) (bool, error) {
-	return false, fmt.Errorf("locking a file isn't supported on %s", runtime.GOOS)
-}
-
 func unlockFile(*os.File) error { return nil }
 
 // linkCount is 1: this platform has no link count TryLock reads, and it

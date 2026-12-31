@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
-	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // stateDirOfMode gives the test a home directory of its own whose state
@@ -52,7 +51,8 @@ func TestLockDelete_ADirectoryItCantSearchIsRefused(t *testing.T) {
 		assert.ErrorContains(t, e, "so nothing was deleted")
 		assert.ErrorContains(t, e, "can't be told")
 		assert.ErrorContains(t, e, dir, "it names the directory")
-		assert.ErrorContains(t, e, "chmod 700 "+shellarg.Quote(dir), "and its fix, at its own path")
+		assert.ErrorContains(t, e, "chmod 700 "+shellarg.Quote(filepath.Dir(dir))+" "+shellarg.Quote(dir),
+			"and its fix, at its own path")
 		assert.ErrorContains(t, e, "no cargoship process of upload "+id+" is running")
 	}
 }
@@ -68,37 +68,6 @@ func TestLockDelete_NoHomeDirectoryIsRefused(t *testing.T) {
 	id := fmt.Sprintf("20261231-%016x", time.Now().UnixNano())
 	_, err := lockDelete(&bytes.Buffer{}, id)
 	assert.ErrorContains(t, err, "can't be told")
+	assert.ErrorContains(t, err, "set HOME", "and it names the fix")
 	assert.ErrorContains(t, deleteLocked(id), "can't be told")
-}
-
-// TestLockDelete_GoesOnOnlyWhenItCanTellNoRunHoldsTheLock: a delete goes
-// on without the lock only when it can tell that no run holds it: no lock
-// file is in a state directory it can search but not write, or there is no
-// state directory, which it can't make (#3155 review, round 6).
-func TestLockDelete_GoesOnOnlyWhenItCanTellNoRunHoldsTheLock(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		setup func(t *testing.T)
-	}{
-		{"no lock file, in a directory it can search but not write", func(t *testing.T) { stateDirOfMode(t, 0o500) }},
-		{"no state directory, and none can be made", func(t *testing.T) {
-			dir := stateDirOfMode(t, 0o700)
-			require.NoError(t, os.Remove(dir))
-			require.NoError(t, os.Chmod(filepath.Dir(dir), 0o500))
-			t.Cleanup(func() { _ = os.Chmod(filepath.Dir(dir), 0o700) })
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			c.setup(t)
-			id := fmt.Sprintf("20261231-%016x", time.Now().UnixNano())
-			var warn bytes.Buffer
-			locks, err := lockDelete(&warn, id)
-			require.NoError(t, err, "no run holds a lock that has no file")
-			locks.release()
-			assert.Contains(t, warn.String(), "goes on without the lock", "and the delete says so")
-			assert.NoError(t, deleteLocked(id), "so a dry run says nothing refuses it")
-			_, err = resume.LoadState(id)
-			assert.Error(t, err, "and nothing is made")
-		})
-	}
 }
