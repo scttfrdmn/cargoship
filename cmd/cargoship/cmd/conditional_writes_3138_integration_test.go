@@ -128,3 +128,68 @@ func TestPrune_AStoreWithoutConditionalWritesFailsClosed(t *testing.T) {
 	assert.Contains(t, err.Error(), conditionalWritesUnsupported)
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 }
+
+// TestPrune_AStoreWithoutIfMatchLeavesNoBackup pins the #3146 review's first
+// finding. A store that takes If-None-Match, on the backup copy too, but
+// answers If-Match 501 stored the backup, and then refused the compaction's
+// If-Match write. Only a manifest changed since the read removed the backup,
+// so it stayed beside a version that wasn't compacted: a writer that can't
+// read its manifests took it to mean the version was compacted
+// (throughCompaction), and the next prune refused the version as another
+// prune's. The backup now goes, and a prune once the store takes If-Match
+// compacts the version.
+func TestPrune_AStoreWithoutIfMatchLeavesNoBackup(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "no-if-match-prune"
+	want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+	pruned, kept := ids[0], ids[1]
+	before := e.keys(t, prefix)
+	refuse := notImplementedEvery(func(r *http.Request) bool { return r.Header.Get("If-Match") != "" })
+	raceProxy(t, refuse)
+
+	out, err := e.pruneKeeping(t, prefix, dataset, 1)
+	require.True(t, refuse.fired.Load(), "the store refused the compaction's If-Match write:\n%s", out)
+	assert.Empty(t, e.backups(t, prefix), "the backup of a compaction that isn't stored goes")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is deleted")
+	assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID, "the version isn't compacted")
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.Contains(t, err.Error(), conditionalWritesUnsupported)
+	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+
+	refuse.off.Store(true) // the store takes If-Match now
+	out, err = e.pruneKeeping(t, prefix, dataset, 1)
+	require.NoError(t, err, "no backup is left to stop the next prune:\n%s", out)
+	assert.Contains(t, out, "Pruned 1 version(s)")
+	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+}
+
+// TestUpload_AStoreWithoutConditionalWritesStoresNothingWhenItCantReadBack
+// pins the #3146 review's second finding, for a writer whose read-back of
+// its final manifest is denied (AccessDenied), as a write-only role's is. The
+// store answered the conditional write 501, and a plain write followed it.
+// Nothing is stored now, and the error names the store's missing feature.
+// Whether the run then counts as failed or as unconfirmed is #3136's: until
+// it counts a 501 as refused, the denied read-back leaves it unconfirmed. So
+// this asserts only what holds either way.
+func TestUpload_AStoreWithoutConditionalWritesStoresNothingWhenItCantReadBack(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "no-conditional-upload-no-read"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3146 a", "b.txt": "cargoship-test 3146 b"})
+	refuse := notImplementedEvery(func(r *http.Request) bool {
+		return r.Header.Get("If-Match") != "" || r.Header.Get("If-None-Match") != ""
+	})
+	denied := &raceStep{match: func(r *http.Request) bool {
+		return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+manifest.ManifestFileNameGZ)
+	}, status: http.StatusForbidden, every: true}
+	raceProxy(t, refuse, denied)
+
+	out, err := e.upload(t, src, prefix, "--direct-upload=false")
+	require.True(t, refuse.fired.Load(), "the store refused a conditional write:\n%s", out)
+	for _, k := range e.keys(t, prefix) {
+		assert.False(t, strings.HasSuffix(k, "/"+manifest.ManifestFileNameGZ), "no final manifest is stored: %s", k)
+	}
+	require.Error(t, err, out)
+	assert.NotEqual(t, ExitOK, ExitCode(err), "%v", err)
+	assert.Contains(t, err.Error()+out, conditionalWritesUnsupported)
+}
