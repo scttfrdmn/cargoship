@@ -408,29 +408,45 @@ type FileEntry struct {
 	// ArchiveOffset is the byte offset of this file's data within the chunk's
 	// uncompressed tar stream (format 2.1, #436). It is the position right after
 	// the tar header (the first data byte), so a random-access reader can locate
-	// the file without a tar walk. A file of any size may span several frames
-	// (#3140): the archiver cuts a frame wherever it fills, mid-file too (#502).
-	// So the reader takes every frame of ChunkEntry.Frames whose uncompressed
-	// span overlaps the file's tar header and data, [ArchiveOffset-512,
-	// ArchiveOffset+Size) (Length, when split), and decodes each and joins
-	// them in order. The 512 bytes that end at ArchiveOffset must be a tar
-	// header that names the file (a split part's "path.partN"); when they
-	// aren't, the reader walks the tar. Otherwise it slices at ArchiveOffset
-	// minus the first frame's UncompressedOffset for that many bytes. The
-	// archiver records it for each file it writes into a chunk, framed or plain
-	// .tar (#492).
+	// the file without a tar walk. The archiver records it for each file it
+	// writes into a chunk, framed or plain .tar (#492). A file of any size may
+	// span several frames (#3140): the archiver cuts a frame wherever it fills,
+	// mid-file too (#502).
+	//
+	// A frame read is a shortcut. Take it only when all of these hold, and
+	// otherwise walk the tar (the #3148 review, round 3):
+	//
+	//  1. Let len be the part's Length for a split part, and the file's Size
+	//     otherwise.
+	//  2. The frames of ChunkEntry.Frames fully cover [ArchiveOffset-512,
+	//     ArchiveOffset+len), the file's tar header and its data: those that
+	//     overlap it follow one another with no gap, the first starts at or
+	//     before ArchiveOffset-512, and the last ends at or after
+	//     ArchiveOffset+len.
+	//  3. The 512-byte header that ends at ArchiveOffset names the file: its
+	//     Path, or for a split part "{path}.part{N}", N its PartIndex.
+	//  4. The header's size field, when it isn't 0, equals len.
+	//
+	// The read decodes each frame that overlaps the range, in order, joins
+	// them, checks 3 and 4, and slices at ArchiveOffset minus the first
+	// frame's UncompressedOffset for len bytes. A header that names the file
+	// with a size other than len, and not 0, means the archive holds other
+	// bytes than the manifest records: SelectiveExtractor.writeFrameFile fails
+	// the restore, as an integrity error (#910, #2646), and another reader may
+	// walk the tar instead. BatchRestore takes the shortcut more narrowly: never
+	// for a split part or a duplicate, only when one frame holds all of the
+	// file's data and the header too, and not when the header's size field is
+	// 0 for a file that isn't empty (#1427).
 	//
 	// 0, or absent, is no usable offset: a tar header always comes first, so a
-	// real data start is never 0, and the reader walks the tar instead. A
-	// duplicate (IsDuplicate, #970) has none: it has no member of its own, and
-	// its bytes are the member of the file it duplicates (DuplicateOfHash). A
-	// balance sets a file it moves to 0 (pkg/pipeline rebalance.go, since
-	// v0.42.0), and Builder.BindChunkFiles clears it when it rebinds a file,
-	// until the new chunk's offset is set. A direct upload's file has none,
-	// having no enclosing tar. A nonzero offset need not be the file's: a
-	// balance before v0.42.0 kept a moved file's offset into the tar of the
-	// chunk it left (#903). So the header check above is what makes it usable,
-	// as writeFrameFile's is (#1427).
+	// real data start is never 0, and 2 fails. A duplicate (IsDuplicate, #970)
+	// has none: it has no member of its own, and its bytes are the member of the
+	// file it duplicates (DuplicateOfHash). A balance sets a file it moves to 0
+	// (pkg/pipeline rebalance.go, since v0.42.0), and Builder.BindChunkFiles
+	// clears it when it rebinds a file, until the new chunk's offset is set. A
+	// direct upload's file has none, having no enclosing tar. A nonzero offset
+	// need not be the file's: a balance before v0.42.0 kept a moved file's
+	// offset into the tar of the chunk it left (#903), which 2 or 3 catches.
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Mode is the source file's Unix mode bits, as a tar header records them:

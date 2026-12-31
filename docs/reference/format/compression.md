@@ -176,49 +176,68 @@ The index lives in three additive fields (all `omitempty`):
   uncompressed tar stream (right after its tar header). `0` or absent is no
   usable offset: a tar header always comes first, so a real data start is never
   `0`. A duplicate ([#970](https://github.com/scttfrdmn/cargoship/issues/970)) has none, nor,
-  since v0.42.0, does a file a balance moved. A nonzero offset is usable only
-  when the tar header that ends there names the file: a balance before v0.42.0
-  kept a moved file's offset into the tar of the chunk it left
-  ([#903](https://github.com/scttfrdmn/cargoship/issues/903)).
+  since v0.42.0, does a file a balance moved. A nonzero offset need not be the
+  file's: a balance before v0.42.0 kept a moved file's offset into the tar of
+  the chunk it left ([#903](https://github.com/scttfrdmn/cargoship/issues/903)). So a reader takes it only
+  by the rule below.
 
 Each frame also carries `checksum` — the SHA-256 (hex) of its **compressed**
-bytes, i.e. exactly what a ranged `GET` of `[compressed_offset, compressed_size)`
-returns.
+bytes, i.e. exactly what a ranged `GET` of
+`[compressed_offset, compressed_offset+compressed_size)` returns.
 
-To read a single file with the index, when its `archive_offset` isn't `0`: find
-every frame whose
-`[uncompressed_offset, uncompressed_offset+uncompressed_size)` overlaps the file's
-tar header and data, `[archive_offset-512, archive_offset+size)` — one or
-several, whatever the file's size; ranged-`GET` each frame's
+To read a single file with the index: **a frame read is a shortcut. Take it only
+when all of these hold, and otherwise walk the tar.**
+
+1. Let *len* be the part's `length` for a split part, and the file's `size`
+   otherwise.
+2. The frames fully cover `[archive_offset-512, archive_offset+len)`, the file's
+   tar header and its data: the frames that overlap it follow one another with
+   no gap, the first starts at or before `archive_offset-512`, and the last ends
+   at or after `archive_offset+len`.
+3. The 512-byte header that ends at `archive_offset` names the file: its `path`,
+   or for a split part `{path}.part{N}`, where `N` is its `part_index`.
+4. The header's size field, when it isn't `0`, equals *len*.
+
+An `archive_offset` of `0`, or none, fails 2, and a stale one (above) fails 2
+or 3. For the read, take each frame that overlaps the range, in order (one or
+several, whatever the file's size), and ranged-`GET` its
 `[compressed_offset, compressed_offset+compressed_size)`;
 **verify the fetched bytes against the frame's `checksum` before decoding**;
-zstd-decode each frame on its own and join them in order. **Check the 512 bytes
-that end at `archive_offset`**: they must parse as a tar header that names the
-file (a split part's `{path}.part{N}`). If they don't, the offset isn't the
-file's, or the name didn't fit the header block and is in a PAX record: read the
-file sequentially, as below. Otherwise slice the joined bytes at
-`archive_offset` minus the first frame's `uncompressed_offset` for the file's
-`size` (or `length` for a split part)
-([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)). Frames tile the object
-contiguously, each begins with the zstd magic `0x28 0xB5 0x2F 0xFD`, and each
-`checksum` matches its bytes — all three of which `cargoship verify --deep`
-checks. Readers without frame support decode the whole (concatenated-frame)
-stream exactly as before.
+zstd-decode each frame on its own and join them in order; check 3 and 4 on the
+joined bytes; and slice them at `archive_offset` minus the first frame's
+`uncompressed_offset` for *len* bytes
+([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)).
 
-A file whose `archive_offset` is `0` or absent has no usable offset, nor does one
-whose tar header isn't there: decode the whole chunk and walk the tar to its
-member. A duplicate has no member of its own; its bytes are the member of the
+A header that names the file with a size other than *len*, and not `0`, means the
+archive holds other bytes than the manifest records, as for a file that changed
+while a release before [#910](https://github.com/scttfrdmn/cargoship/issues/910) uploaded it. CargoShip's
+restore fails that file, as an integrity error
+([#2646](https://github.com/scttfrdmn/cargoship/issues/2646)). A reader may fail it too, or walk the
+tar and read the member as the archive holds it, which then isn't the size the
+manifest records.
+
+Frames tile the object contiguously, each begins with the zstd magic
+`0x28 0xB5 0x2F 0xFD`, and each `checksum` matches its bytes — all three of
+which `cargoship verify --deep` checks. Readers without frame support decode the
+whole (concatenated-frame) stream exactly as before.
+
+To walk the tar, decode the whole chunk and walk it to the file's member, by the
+name in 3. A duplicate has no member of its own; its bytes are the member of the
 file it duplicates, whose SHA-256 is its `duplicate_of_hash`.
 
-CargoShip's own restore fetches a single frame only when that frame holds all of
-a file's data, and has checked the header since v0.51.0
-([#1427](https://github.com/scttfrdmn/cargoship/issues/1427)): it slices the frame only where
-the 512 bytes before the data, in that frame, are a tar header that names the
-file and records its size. When the header is in an earlier frame, names another
-member, or records a size of 0 (the size is in a PAX record), it reads the whole
-chunk and finds the member by name; a header that names the file with another
-size fails the restore. It reads the whole chunk for a file that spans frames, a
-split part, and a duplicate too.
+CargoShip's own restore (`SelectiveExtractor.BatchRestore`) takes the shortcut
+more narrowly. It never takes it for a split part or a duplicate, and fetches a
+frame only when that one frame holds all of the file's data,
+`[archive_offset, archive_offset+size)`. Since v0.51.0
+([#1427](https://github.com/scttfrdmn/cargoship/issues/1427)) it slices that frame only where the 512
+bytes before the data, in that frame, are a tar header that names the file. It
+walks the tar when the header is in an earlier frame or names another member,
+and when its size field is `0` for a file that isn't empty (the size is in a PAX
+record), which it can't check. A header that names the file with another size
+fails the restore, as an integrity error
+([#910](https://github.com/scttfrdmn/cargoship/issues/910), [#2646](https://github.com/scttfrdmn/cargoship/issues/2646)).
+For a file that spans frames, too, it reads the whole chunk and finds the member
+by name, or a duplicate's by content.
 
 ## Content-integrity contract (for readers and mount layers)
 

@@ -356,10 +356,15 @@ type FileEntry struct {
 	// offset (a tar header always comes first, so a real data start is never
 	// 0): walk the tar instead. A duplicate (#970), a file a balance moved
 	// (since v0.42.0), and a direct-upload file (its own object, no enclosing
-	// tar) have none. A nonzero offset is usable only when the 512-byte tar
-	// header that ends there names the file: a balance before v0.42.0 kept a
-	// moved file's offset into the tar of the chunk it left (#903). When it
-	// doesn't, walk the tar.
+	// tar) have none. A nonzero offset need not be the file's: a balance
+	// before v0.42.0 kept a moved file's offset into the tar of the chunk it
+	// left (#903). A frame read is a shortcut, taken only when all of these
+	// hold, and otherwise walk the tar: (1) len is the part's length for a
+	// split part, and size otherwise; (2) the frames fully cover
+	// [archive_offset-512, archive_offset+len); (3) the 512-byte header that
+	// ends at archive_offset names the file, or a split part's
+	// {path}.part{N}; (4) the header's size field, when it isn't 0, equals
+	// len. See Compression for the read.
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Unix mode bits of a direct-upload file (#1241, since v0.47.0). See below.
