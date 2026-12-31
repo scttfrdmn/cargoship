@@ -1440,20 +1440,14 @@ Examples:
 			}
 
 			duration := time.Since(startTime)
-
-			if left > 0 {
-				termsafe.Printf("\n⚠️  Deletion incomplete: %d object(s) could not be deleted:\n", left)
-				for i, e := range failed {
-					if i == 10 {
-						termsafe.Printf("   ... and %d more\n", len(failed)-10)
-						break
-					}
-					termsafe.Printf("   - %s: %s\n", termsafe.LineFor(termsafe.Stdout(), aws.ToString(e.Key)), aws.ToString(e.Message))
-				}
-			}
-			if left == 0 {
-				termsafe.Printf("\n✅ Deletion complete!\n")
-			}
+			// #3139: and no version stored after the re-checks needs what it
+			// removed, by a listing made now. What the re-check found, and
+			// --allow-dependents or --allow-unreadable let it past, isn't
+			// named again.
+			needed := checkRemovedUnneeded(ctx, s3Client, kmsClient, bucket, prefix, removal{what: "the delete of upload " +
+				termsafe.LineFor(termsafe.Stderr(), uploadID), by: "this delete", ids: []string{uploadID}, keys: confirmed,
+				stranded: again.dependents(), unread: again.unreadable})
+			printDeleteOutcome(left, failed, needed)
 			termsafe.Printf("   Objects deleted:  %d objects\n", len(confirmed))
 			if aborted > 0 {
 				termsafe.Printf("   Aborted:          %d multipart upload(s), and their parts\n", aborted)
@@ -1482,9 +1476,9 @@ Examples:
 
 			if left > 0 {
 				termsafe.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
-				return incompleteDeleteError(uploadID, left, len(objectKeys))
+				return errors.Join(incompleteDeleteError(uploadID, left, len(objectKeys)), needed)
 			}
-			return nil
+			return needed
 		},
 	}
 
@@ -4334,6 +4328,28 @@ func incompleteDeleteError(uploadID string, failed, total int) error {
 func abortRefusedError(where string, abortFailed int) error {
 	return fmt.Errorf("deletion stopped, nothing was deleted: %d multipart upload(s) under %s could not be aborted, "+
 		"so S3 still bills their parts", abortFailed, where)
+}
+
+// printDeleteOutcome says how delete's deletes ended: when left of the
+// objects weren't deleted, how many, with the first ten of S3's failed keys;
+// otherwise that it is done, or, when a version stored while it ran needs
+// what it removed (needed, #3139), that the error names it.
+func printDeleteOutcome(left int, failed []types.Error, needed error) {
+	switch {
+	case left > 0:
+		termsafe.Printf("\n⚠️  Deletion incomplete: %d object(s) could not be deleted:\n", left)
+		for i, e := range failed {
+			if i == 10 {
+				termsafe.Printf("   ... and %d more\n", len(failed)-10)
+				break
+			}
+			termsafe.Printf("   - %s: %s\n", termsafe.LineFor(termsafe.Stdout(), aws.ToString(e.Key)), aws.ToString(e.Message))
+		}
+	case needed != nil:
+		termsafe.Printf("\n⛔ Deleted, but a version stored while the delete ran may not restore now (the error names it).\n")
+	default:
+		termsafe.Printf("\n✅ Deletion complete!\n")
+	}
 }
 
 // printAbortFailures lists up to ten of the multipart uploads delete could

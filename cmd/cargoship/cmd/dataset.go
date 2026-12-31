@@ -930,10 +930,13 @@ held to the same promise; one built on any other records neither, as before.`,
 			if err := refuseMissingKeptObjects(ctx, s3Client, bucket, prefix, plan.Keep, after); err != nil {
 				return err
 			}
-			//    The window from these checks to the deletes below is accepted:
-			//    an upload that starts on a pruned version, or saves its first
-			//    partial manifest, in it isn't seen. It is the same window
-			//    relistUnchanged leaves for a new final version.
+			//    Nothing closes the window from these checks to the deletes
+			//    below: an upload that starts on a pruned version, or saves its
+			//    first partial manifest, in it isn't seen. It is the same window
+			//    relistUnchanged leaves for a new final version. #3139: a final
+			//    version stored in it that needs what the deletes removed is
+			//    named after them (checkRemovedUnneeded); the fence that keeps
+			//    it out is #3112's.
 			// 4. Delete the pruned objects that no kept version references and
 			//    no other manifest here names (#1022): a version compacted by an
 			//    earlier aborted prune, or a legacy dataset that one split in two.
@@ -988,12 +991,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			deleted, confirmed, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, deletionKeys)
 			// #2015: and when a delete failed, or its answer didn't confirm
 			// it, it doesn't say the versions are pruned.
-			if err != nil {
-				_, _ = fmt.Fprintf(out, "⚠️  Prune incomplete: deleted %d of %d object(s); the error names the rest.\n",
-					deleted, len(deletionKeys))
-			} else {
-				_, _ = fmt.Fprintf(out, "✅ Pruned %d version(s); deleted %d object(s).\n", len(plan.Prune), deleted)
-			}
+			printPruneOutcome(out, len(plan.Prune), deleted, len(deletionKeys), err)
 			// #1865: and the chunks a balance of a pruned version stored
 			// under its root while prune ran. Prune deleted the version's
 			// manifest, the only one that names them, and left them, billed.
@@ -1016,8 +1014,14 @@ held to the same promise; one built on any other records neither, as before.`,
 			if allowNested {
 				nested.touched.printDeleted(out, bucket, "  ") // #2935
 			}
-			if err != nil {
-				return err
+			// #3139: and no version stored after the checks above needs what
+			// it removed, by a listing made now: one that builds on a version
+			// it removed, as `upload --incremental` of one or a fork does.
+			needed := checkRemovedUnneeded(ctx, s3Client, kmsClient, bucket, prefix, removal{
+				what: "the prune of dataset " + termsafe.LineFor(termsafe.Stderr(), datasetID), by: "this prune",
+				ids: uploadIDsOf(plan.Prune), keys: confirmed})
+			if failed := errors.Join(err, needed); failed != nil {
+				return failed
 			}
 			return keptByBackup()
 		},
@@ -1071,6 +1075,19 @@ held to the same promise; one built on any other records neither, as before.`,
 			"and verify --deep keeps reporting them. It accepts MISBALANCED and UNRESOLVED files only in a copy, which "+
 			"balance --repair refuses; balance --repair repairs or accepts them in any other version")
 	return cmd
+}
+
+// printPruneOutcome says on out how prune's deletes ended: the count of
+// versions pruned and of objects deleted, or, when the delete failed (err),
+// how many of the planned objects it deleted, and not that the versions are
+// pruned (#2015).
+func printPruneOutcome(out io.Writer, versions, deleted, planned int, err error) {
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "⚠️  Prune incomplete: deleted %d of %d object(s); the error names the rest.\n",
+			deleted, planned)
+		return
+	}
+	_, _ = fmt.Fprintf(out, "✅ Pruned %d version(s); deleted %d object(s).\n", versions, deleted)
 }
 
 // prunedManifestKeys returns the manifest object keys of the pruned versions,
