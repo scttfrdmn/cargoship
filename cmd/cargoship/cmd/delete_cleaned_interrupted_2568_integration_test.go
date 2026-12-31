@@ -154,12 +154,10 @@ func TestDelete_DeletesTheFilesOfAnInterruptedUploadUnderThePrefixCleaned(t *tes
 					assert.Contains(t, out, "\n⚠️ Kept:             "+strconv.Itoa(len(named))+" object(s) under s3://"+e.bucket+"/"+
 						root+"; not deleted, since an upload's manifest is stored in an upload root each is in, so it may "+
 						"be that upload's\n", "%v", args)
-					named = nil
 				case tc.nested:
 					assert.Contains(t, out, "\n⚠️ Kept:             1 object(s) under s3://"+e.bucket+"/"+root+", each in an "+
 						"upload root below this upload's there, so it may be another upload's: one stored at a prefix inside "+
 						"the files/ folder", "%v", args)
-					named = deleted
 				}
 				assert.NotContains(t, out, "such as a copy at the bucket root", "%v: the #2572 review, N4", args)
 				switch {

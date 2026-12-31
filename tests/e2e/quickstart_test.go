@@ -26,6 +26,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	substrate "github.com/scttfrdmn/substrate/emulator"
+
+	"github.com/scttfrdmn/cargoship/internal/testenv"
 )
 
 var (
@@ -52,10 +54,11 @@ func TestMain(m *testing.M) {
 	substrateURL = url
 	// Point the CLI (and its SDK) at the emulator. The endpoint contains
 	// 127.0.0.1:, which the CLI auto-detects to enable path-style addressing.
-	os.Setenv("AWS_ENDPOINT_URL", url)
-	os.Setenv("AWS_ACCESS_KEY_ID", "test")
-	os.Setenv("AWS_SECRET_ACCESS_KEY", "test")
-	os.Setenv("AWS_REGION", "us-east-1")
+	if err := testenv.UseEmulator(url, "us-east-1"); err != nil {
+		cancel()
+		fmt.Fprintf(os.Stderr, "e2e: emulator env: %v\n", err)
+		os.Exit(1)
+	}
 
 	bin, buildErr := buildCargoship()
 	if buildErr != nil {
