@@ -67,7 +67,8 @@ They are short on purpose. A real reader needs to handle more:
   files is a plain `.tar`; read it with `archive/tar` directly. See
   [Compression](https://cargoship.app/reference/format/compression).
 - **Example 03 reads the whole chunk.** A framed chunk (format 2.1) lets a reader
-  fetch only the frame that holds a file; see the random-access tip in the
+  fetch only the frames that hold a file, one or several, after checking the tar
+  header before its data; see the random-access tip in the
   [library reference](https://cargoship.app/reference/format/library-api#extracting-a-file-from-a-chunk).
 - **Nothing here verifies checksums.** Compare a downloaded chunk's SHA-256 with
   its `checksum` in the manifest, when the manifest records one, before you

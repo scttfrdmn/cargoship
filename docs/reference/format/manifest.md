@@ -354,8 +354,12 @@ type FileEntry struct {
 	// walking tar headers. The archiver records it for each file it writes
 	// into a chunk, framed .tar.zst and plain .tar. 0 or absent is no usable
 	// offset (a tar header always comes first, so a real data start is never
-	// 0): walk the tar instead. A duplicate (#970), a file a balance moved, and
-	// a direct-upload file (its own object, no enclosing tar) have none.
+	// 0): walk the tar instead. A duplicate (#970), a file a balance moved
+	// (since v0.42.0), and a direct-upload file (its own object, no enclosing
+	// tar) have none. A nonzero offset is usable only when the 512-byte tar
+	// header that ends there names the file: a balance before v0.42.0 kept a
+	// moved file's offset into the tar of the chunk it left (#903). When it
+	// doesn't, walk the tar.
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Unix mode bits of a direct-upload file (#1241, since v0.47.0). See below.

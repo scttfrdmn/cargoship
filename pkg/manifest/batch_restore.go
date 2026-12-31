@@ -2042,10 +2042,11 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 			se.noteFailure(stats, 1, fmt.Errorf("%s: %w", target, ErrKeptGone))
 			continue
 		}
-		// #436: fetch and decode just this file's frame when the chunk carries a
-		// frame index; otherwise fall through to the whole-chunk group below. A
-		// direct object has no chunk, so frameFor declines it. #1036: files that
-		// share a frame share one fetch.
+		// #436: fetch and decode just the frame that holds all of this file, when
+		// the chunk carries a frame index and one frame does (a file may span
+		// several, #3140); otherwise fall through to the whole-chunk group below.
+		// A direct object has no chunk, so frameFor declines it. #1036: files
+		// that share a frame share one fetch.
 		chunk := chunkByKey[entry.S3Key]
 		if fr := se.frameFor(entry, chunk); fr != nil {
 			k := frameKey{s3Key: chunk.S3Key, offset: fr.CompressedOffset}

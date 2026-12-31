@@ -159,7 +159,8 @@ frames, and a file smaller than `--frame-size` straddles a cut when the frame
 fills while it is written. A mid-entry cut ends a complete, valid frame — a zstd
 frame boundary need not align with a tar block — so readers are unaffected except
 that retrieving such a file means fetching the *range* of frames its bytes
-occupy. The procedure below locates frames by the file's byte range; never
+occupy. The procedure below locates frames by the byte range of the file's tar
+header and data; never
 assume one frame holds a file
 ([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)).
 
@@ -174,8 +175,11 @@ The index lives in three additive fields (all `omitempty`):
 - `files[].archive_offset` — the byte offset of the file's data within the
   uncompressed tar stream (right after its tar header). `0` or absent is no
   usable offset: a tar header always comes first, so a real data start is never
-  `0`. A duplicate ([#970](https://github.com/scttfrdmn/cargoship/issues/970)) has none, nor
-  does a file a balance moved.
+  `0`. A duplicate ([#970](https://github.com/scttfrdmn/cargoship/issues/970)) has none, nor,
+  since v0.42.0, does a file a balance moved. A nonzero offset is usable only
+  when the tar header that ends there names the file: a balance before v0.42.0
+  kept a moved file's offset into the tar of the chunk it left
+  ([#903](https://github.com/scttfrdmn/cargoship/issues/903)).
 
 Each frame also carries `checksum` — the SHA-256 (hex) of its **compressed**
 bytes, i.e. exactly what a ranged `GET` of `[compressed_offset, compressed_size)`
@@ -184,12 +188,16 @@ returns.
 To read a single file with the index, when its `archive_offset` isn't `0`: find
 every frame whose
 `[uncompressed_offset, uncompressed_offset+uncompressed_size)` overlaps the file's
-byte range `[archive_offset, archive_offset+size)` — one or several, whatever the
-file's size; ranged-`GET` each frame's
+tar header and data, `[archive_offset-512, archive_offset+size)` — one or
+several, whatever the file's size; ranged-`GET` each frame's
 `[compressed_offset, compressed_offset+compressed_size)`;
 **verify the fetched bytes against the frame's `checksum` before decoding**;
-zstd-decode each frame on its own and join them in order; slice the joined bytes
-at `archive_offset` minus the first frame's `uncompressed_offset` for the file's
+zstd-decode each frame on its own and join them in order. **Check the 512 bytes
+that end at `archive_offset`**: they must parse as a tar header that names the
+file (a split part's `{path}.part{N}`). If they don't, the offset isn't the
+file's, or the name didn't fit the header block and is in a PAX record: read the
+file sequentially, as below. Otherwise slice the joined bytes at
+`archive_offset` minus the first frame's `uncompressed_offset` for the file's
 `size` (or `length` for a split part)
 ([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)). Frames tile the object
 contiguously, each begins with the zstd magic `0x28 0xB5 0x2F 0xFD`, and each
@@ -197,10 +205,20 @@ contiguously, each begins with the zstd magic `0x28 0xB5 0x2F 0xFD`, and each
 checks. Readers without frame support decode the whole (concatenated-frame)
 stream exactly as before.
 
-A file whose `archive_offset` is `0` or absent has no usable offset: decode the
-whole chunk and walk the tar to its member. A duplicate has no member of its
-own; its bytes are the member of the file it duplicates, whose SHA-256 is its
-`duplicate_of_hash`.
+A file whose `archive_offset` is `0` or absent has no usable offset, nor does one
+whose tar header isn't there: decode the whole chunk and walk the tar to its
+member. A duplicate has no member of its own; its bytes are the member of the
+file it duplicates, whose SHA-256 is its `duplicate_of_hash`.
+
+CargoShip's own restore fetches a single frame only when that frame holds all of
+a file's data, and has checked the header since v0.51.0
+([#1427](https://github.com/scttfrdmn/cargoship/issues/1427)): it slices the frame only where
+the 512 bytes before the data, in that frame, are a tar header that names the
+file and records its size. When the header is in an earlier frame, names another
+member, or records a size of 0 (the size is in a PAX record), it reads the whole
+chunk and finds the member by name; a header that names the file with another
+size fails the restore. It reads the whole chunk for a file that spans frames, a
+split part, and a duplicate too.
 
 ## Content-integrity contract (for readers and mount layers)
 

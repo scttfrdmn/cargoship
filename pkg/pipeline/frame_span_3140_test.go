@@ -52,23 +52,31 @@ type refManifest struct {
 // describes, with none of CargoShip's readers. An archive_offset of 0, or
 // none, is no usable offset, so it walks the tar (refWalkTar), and returns 0
 // frames. Otherwise it takes every frame whose uncompressed span overlaps the
-// file's [archive_offset, archive_offset+size), in order; fetches each one's
-// [compressed_offset, compressed_offset+compressed_size) with a ranged read
-// (obj.ReadAt, as a ranged GET); checks its SHA-256 against checksum;
-// zstd-decodes it, a frame on its own; joins the decoded frames; and slices at
+// file's [archive_offset-512, archive_offset+size), its tar header block and
+// its data, in order; fetches each one's [compressed_offset,
+// compressed_offset+compressed_size) with a ranged read (obj.ReadAt, as a
+// ranged GET); checks its SHA-256 against checksum; zstd-decodes it, a frame
+// on its own; and joins the decoded frames. The 512 bytes that end at
+// archive_offset must be a tar header that names the file: a balance before
+// v0.42.0 kept a moved file's old offset, into another chunk's tar (#903).
+// When they aren't, it walks the tar too. Otherwise it slices at
 // archive_offset minus the first frame's uncompressed_offset for size bytes.
 // It returns the bytes and how many frames it read.
 func refReadFile(obj io.ReaderAt, objSize int64, frames []refFrame, f refFile) ([]byte, int, error) {
-	if f.ArchiveOffset == 0 {
+	walk := func() ([]byte, int, error) {
 		b, err := refWalkTar(io.NewSectionReader(obj, 0, objSize), f)
 		return b, 0, err
+	}
+	const block = 512
+	if f.ArchiveOffset < block {
+		return walk()
 	}
 	dec, err := zstd.NewReader(nil)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer dec.Close()
-	start, end := f.ArchiveOffset, f.ArchiveOffset+f.Size
+	start, end := f.ArchiveOffset-block, f.ArchiveOffset+f.Size
 	var covering []refFrame
 	for _, fr := range frames {
 		if fr.UncompressedOffset < end && fr.UncompressedOffset+fr.UncompressedSize > start {
@@ -100,7 +108,10 @@ func refReadFile(obj io.ReaderAt, objSize int64, frames []refFrame, f refFile) (
 		}
 		joined = append(joined, plain...)
 	}
-	rel := start - covering[0].UncompressedOffset
+	rel := f.ArchiveOffset - covering[0].UncompressedOffset
+	if hdr, err := tar.NewReader(bytes.NewReader(joined[rel-block : rel])).Next(); err != nil || hdr.Name != f.Path {
+		return walk()
+	}
 	return joined[rel : rel+f.Size], len(covering), nil
 }
 
@@ -177,9 +188,12 @@ func writeFramedChunk(t *testing.T, frameSize int64, files []frameSpanFile) ([]b
 // writes a chunk in which one file spans three frames, starting and ending
 // inside one, and the next, smaller than a frame, straddles a cut. Its
 // manifest also lists a duplicate (#970) and a file a balance moved, whose
-// archive_offset is 0, no usable offset. A reader that follows the docs, from
-// the manifest's JSON, reads each file back byte for byte: by its frames, or
-// for an offset of 0, by walking the tar.
+// archive_offset is 0, no usable offset, and a file whose offset is another
+// member's, as a balance before v0.42.0 left one it moved (#903): the tar
+// header before it names another file (the #3148 review, round 2). A reader
+// that follows the docs, from the manifest's JSON, reads each file back byte
+// for byte: by its frames, or for an offset of 0 or one whose header names
+// another file, by walking the tar.
 func TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm(t *testing.T) {
 	const frameSize = int64(2 << 20)
 	files := []frameSpanFile{
@@ -187,6 +201,7 @@ func TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm(t *tes
 		{path: "span.dat", content: randomBytes(t, 2*frameSize+frameSize*5/8)},
 		{path: "small.dat", content: randomBytes(t, frameSize*3/4)},
 		{path: "tail.txt", content: randomBytes(t, 3000)},
+		{path: "moved.txt", content: randomBytes(t, 2000)},
 	}
 	files = append(files, frameSpanFile{path: "copy.txt", content: files[0].content, dupOf: "head.txt"})
 	obj, chunkFrames, offsets := writeFramedChunk(t, frameSize, files)
@@ -203,6 +218,9 @@ func TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm(t *tes
 		m.Files = append(m.Files, e)
 	}
 	m.Files[3].ArchiveOffset = 0 // as pkg/pipeline/rebalance.go leaves a file a balance moves
+	// As a balance before v0.42.0 left one it moved: the offset it had in its
+	// source chunk, which here is head.txt's.
+	m.Files[4].ArchiveOffset = offsets["head.txt"]
 	data, err := m.ToJSON()
 	require.NoError(t, err)
 	var ref refManifest
@@ -210,7 +228,8 @@ func TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm(t *tes
 	require.Len(t, ref.Chunks, 1)
 	frames := ref.Chunks[0].Frames
 	require.Len(t, frames, 4, "the chunk is four frames")
-	assert.Zero(t, ref.Files[4].ArchiveOffset, "a duplicate has no offset of its own")
+	assert.Zero(t, ref.Files[5].ArchiveOffset, "a duplicate has no offset of its own")
+	assert.NotZero(t, ref.Files[4].ArchiveOffset, "moved.txt's offset isn't 0, but is head.txt's")
 
 	framesHolding := func(f refFile) int {
 		n := 0

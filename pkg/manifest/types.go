@@ -411,20 +411,26 @@ type FileEntry struct {
 	// the file without a tar walk. A file of any size may span several frames
 	// (#3140): the archiver cuts a frame wherever it fills, mid-file too (#502).
 	// So the reader takes every frame of ChunkEntry.Frames whose uncompressed
-	// span overlaps [ArchiveOffset, ArchiveOffset+Size) (Length, when split),
-	// decodes each and joins them in order, then slices at ArchiveOffset minus
-	// the first one's UncompressedOffset for that many bytes. The archiver
-	// records it for each file it writes into a chunk, framed or plain .tar
-	// (#492).
+	// span overlaps the file's tar header and data, [ArchiveOffset-512,
+	// ArchiveOffset+Size) (Length, when split), and decodes each and joins
+	// them in order. The 512 bytes that end at ArchiveOffset must be a tar
+	// header that names the file (a split part's "path.partN"); when they
+	// aren't, the reader walks the tar. Otherwise it slices at ArchiveOffset
+	// minus the first frame's UncompressedOffset for that many bytes. The
+	// archiver records it for each file it writes into a chunk, framed or plain
+	// .tar (#492).
 	//
 	// 0, or absent, is no usable offset: a tar header always comes first, so a
 	// real data start is never 0, and the reader walks the tar instead. A
 	// duplicate (IsDuplicate, #970) has none: it has no member of its own, and
 	// its bytes are the member of the file it duplicates (DuplicateOfHash). A
-	// balance sets a file it moves to 0 (pkg/pipeline rebalance.go), and
-	// Builder.BindChunkFiles clears it when it rebinds a file, until the new
-	// chunk's offset is set. A direct upload's file has none, having no
-	// enclosing tar.
+	// balance sets a file it moves to 0 (pkg/pipeline rebalance.go, since
+	// v0.42.0), and Builder.BindChunkFiles clears it when it rebinds a file,
+	// until the new chunk's offset is set. A direct upload's file has none,
+	// having no enclosing tar. A nonzero offset need not be the file's: a
+	// balance before v0.42.0 kept a moved file's offset into the tar of the
+	// chunk it left (#903). So the header check above is what makes it usable,
+	// as writeFrameFile's is (#1427).
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Mode is the source file's Unix mode bits, as a tar header records them:

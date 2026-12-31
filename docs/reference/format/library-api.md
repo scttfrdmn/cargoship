@@ -237,24 +237,37 @@ So read a file's range across every frame that covers it. A file whose
 `ArchiveOffset` is 0 has no usable offset, since a tar header always comes first
 and a real data start is never 0. A duplicate
 ([#970](https://github.com/scttfrdmn/cargoship/issues/970)) has none, having no member of
-its own: its bytes are the member whose SHA-256 is its `DuplicateOfHash`. Nor
-does a file a balance moved. Read either by the whole-chunk tar walk below. For
-any other file:
+its own: its bytes are the member whose SHA-256 is its `DuplicateOfHash`. Nor,
+since v0.42.0, does a file a balance moved. Read either by the whole-chunk tar
+walk below. A nonzero `ArchiveOffset` is usable only when the tar header that
+ends there names the file: a balance before v0.42.0 kept a moved file's offset
+into the tar of the chunk it left
+([#903](https://github.com/scttfrdmn/cargoship/issues/903)). So for any other file:
 
 1. Take each frame whose `[UncompressedOffset, UncompressedOffset+UncompressedSize)`
-   overlaps the file's `[ArchiveOffset, ArchiveOffset+Size)`, in order.
+   overlaps the file's tar header and data, `[ArchiveOffset-512, ArchiveOffset+Size)`,
+   in order.
 2. Ranged-`GET` each one's `[CompressedOffset, CompressedOffset+CompressedSize)`,
    and check the bytes against its `Checksum`.
 3. zstd-decode each frame on its own, and join the decoded frames.
-4. Slice the joined bytes at `ArchiveOffset` minus the first frame's
+4. Parse the 512 bytes that end at `ArchiveOffset` minus the first frame's
+   `UncompressedOffset` as a tar header (`tar.NewReader(...).Next()`). If they
+   aren't one, or it doesn't name the file (a split part's `{path}.part{N}`),
+   read the file by the whole-chunk tar walk below.
+5. Slice the joined bytes at `ArchiveOffset` minus the first frame's
    `UncompressedOffset`, for the file's `Size` (a split part's `Length`).
 
 A reader that decodes only the frame holding `ArchiveOffset` gets a short read
 of a file that spans frames
 ([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)).
-`SelectiveExtractor.BatchRestore` fetches just the one frame for a file that
-lies within one, and reads the whole chunk for a file that spans frames, and for
-a duplicate.
+`SelectiveExtractor.BatchRestore` fetches just the one frame for a file whose
+data lies within one, and slices it only where the 512 bytes before the data, in
+that frame, are a tar header that names the file and records its size (since
+v0.51.0, [#1427](https://github.com/scttfrdmn/cargoship/issues/1427)); a header that names it
+with another size fails the restore. It reads the whole chunk, and finds the
+member by name, for any other file: one that spans frames, or whose header is in
+an earlier frame, names another member, or records a size of 0. It reads the
+whole chunk for a split part and a duplicate too.
 :::
 
 ```go
