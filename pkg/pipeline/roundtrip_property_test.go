@@ -150,7 +150,7 @@ func runRoundTrip(t *testing.T, baseSize int, wantChunked bool) {
 		all = append(all, f.Path)
 	}
 	se := manifest.NewSelectiveExtractor(m, s3Client, 0)
-	totalBytes := restoreAndCheck(t, ctx, se, se.DistinctTargets(all), corpus, contentHash, "full restore")
+	totalBytes := restoreAndCheck(t, ctx, se, se.DistinctTargets(all), corpus, contentHash, "full restore", true)
 	t.Logf("round-trip OK: %d files byte-identical across upload→restore, each at its own path", len(corpus))
 
 	// A selective restore writes the files it names at the same paths, and
@@ -181,7 +181,7 @@ func runRoundTrip(t *testing.T, baseSize int, wantChunked bool) {
 		want = append(want, f)
 	}
 	se = manifest.NewSelectiveExtractor(m, s3Client, 0)
-	restoreAndCheck(t, ctx, se, targets, want, contentHash, "selective restore")
+	restoreAndCheck(t, ctx, se, targets, want, contentHash, "selective restore", false)
 
 	// Emit a machine-readable evidence marker so the per-release verification
 	// report (scripts/ci/verification-report.sh, #270 leg 3 / sub-issue #5) can
@@ -198,8 +198,15 @@ func runRoundTrip(t *testing.T, baseSize int, wantChunked bool) {
 // that exactly the files of want are there, each at its relPath with its own
 // bytes and the MD5 the manifest records (contentHash, by relative path), and
 // nothing else. It returns the bytes restored.
+//
+// counted is whether a file that differs is said with the marker
+// scripts/ci/verification-report.sh counts, "BYTE MISMATCH after round-trip
+// for <path>", which it takes as one file of the sub-test's corpus. Only the
+// full restore says it: the selective restore compares some of the same
+// files again, so it says "selective restore: mismatch for <path>", and a
+// file that differs is counted once (#3178 review).
 func restoreAndCheck(t *testing.T, ctx context.Context, se *manifest.SelectiveExtractor, targets []string,
-	want []genFile, contentHash map[string]string, label string) int {
+	want []genFile, contentHash map[string]string, label string, counted bool) int {
 	t.Helper()
 	outDir := t.TempDir()
 	stats, err := se.BatchRestore(ctx, targets, outDir)
@@ -219,13 +226,16 @@ func restoreAndCheck(t *testing.T, ctx context.Context, se *manifest.SelectiveEx
 	require.ElementsMatch(t, wantRel, gotRel,
 		"%s: the restored files are exactly the files named, each at its path relative to the upload root", label)
 
+	mismatch := "%s: mismatch for %s (integrity invariant failed)"
+	if counted {
+		mismatch = "%s: BYTE MISMATCH after round-trip for %s (integrity invariant failed)"
+	}
 	var total int
 	for _, f := range want {
 		got, err := os.ReadFile(restored[f.relPath])
 		require.NoError(t, err)
 		assert.Equal(t, f.size, len(got), "%s: size of %s", label, f.relPath)
-		assert.Equal(t, f.sum, sha256hex(got),
-			"%s: BYTE MISMATCH after round-trip for %s (integrity invariant failed)", label, f.relPath)
+		assert.Equal(t, f.sum, sha256hex(got), mismatch, label, f.relPath)
 		assert.Equal(t, md5Hex(got), contentHash[f.relPath], "%s: recorded MD5 of %s", label, f.relPath)
 		total += f.size
 	}
