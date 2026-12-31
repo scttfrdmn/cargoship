@@ -522,32 +522,20 @@ real-AWS workflow with `reattach_run_id` set to the Release run's ID.
 
 **Which real-AWS runs can cancel which.** The suite can't share a bucket with a
 concurrent run: `pkg/aws/s3` writes fixed keys at the bucket's root, and its
-cleanup deletes everything it lists there. So runs on one bucket queue in one
-concurrency group, and GitHub keeps one pending job per group: a third run
-queued behind a pending one cancels it, even with `cancel-in-progress: false`.
+cleanup deletes everything it lists there. So every run that tests (the weekly
+canary, a dispatched pre-check and a release's lane) queues in one concurrency
+group, `real-aws-integration`, on `AWS_CI_BUCKET`, with
+`cancel-in-progress: false`. A running job is never cancelled, but GitHub keeps
+one pending job per group: a newer queued run replaces the pending one.
 
-- **A release's lane** runs in the release bucket and the one group
-  `real-aws-release` when the repository variable `AWS_CI_RELEASE_BUCKET` names
-  a bucket other than `AWS_CI_BUCKET`. Only releases' lanes join that group, so
-  the canary and pre-checks never cancel one, and two releases' lanes at once
-  (say a failed candidate's re-run while the next tag's lane runs) queue rather
-  than share the bucket. A third release lane queued while one is pending does
-  cancel the pending one. That is loud: its Release run fails and the draft
-  stays unpublished. Re-running that run's failed jobs runs the lane again.
-- **Without `AWS_CI_RELEASE_BUCKET`,** a release's lane shares
-  `real-aws-integration` and `AWS_CI_BUCKET` with the canary and pre-checks, and
-  its guard step warns. A third run queued behind it while it is pending cancels
-  it, and the draft then stays unpublished until its failed jobs are re-run.
-- **The weekly canary and a dispatched pre-check** share `real-aws-integration`
-  and `AWS_CI_BUCKET`, without cancelling a running job. A third run queued
-  behind a pending one cancels that pending one.
+- **A release's lane** can be replaced that way while it is pending. That is
+  loud: the Release run fails and the draft stays unpublished. Re-run the lane
+  on the tag before the draft is promoted: re-run the Release run's failed
+  jobs, which runs the lane again and then publishes.
+- **The weekly canary and a dispatched pre-check** can be replaced the same way;
+  dispatch the pre-check again.
 - **A re-attach** runs no suite and names a group of its own per Release run, so
-  it never waits on or cancels a suite.
-
-To set up the release bucket, create a second bucket in the same account and
-region as `AWS_CI_BUCKET`, with the same settings (its lifecycle rule included),
-give the CI role the same access to it, and set `AWS_CI_RELEASE_BUCKET` to its
-name.
+  it never waits on or replaces a suite.
 
 The docs deploy that the Release workflow starts after publishing names the
 release (`release_tag`). That run reads the release list again, with backoff,

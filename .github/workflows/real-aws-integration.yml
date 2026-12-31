@@ -26,9 +26,6 @@ name: Real-AWS Integration
 #   - secret AWS_CI_ROLE_ARN   — IAM role to assume via OIDC (dev account)
 #   - variable AWS_CI_REGION   — region (defaults to us-east-1)
 #   - variable AWS_CI_BUCKET   — pre-existing test bucket
-#   - variable AWS_CI_RELEASE_BUCKET — optional: a second pre-existing test
-#     bucket, for releases' runs only, so they need not queue with the canary
-#     and pre-checks (see the real-aws job's concurrency below)
 # See #289 for standing up a dedicated cargoship-dev account for this.
 #
 # Two jobs, two verdicts (#717). `real-aws` is the verification: it fails when
@@ -92,32 +89,24 @@ jobs:
     # test-exists.txt, archive-1.txt) and its cleanup deletes every object it
     # lists at the root (pkg/aws/s3/integration_test.go, cleanupTestEnvironment),
     # so one run's cleanup deletes another's objects. -p 1 below keeps the
-    # packages of one run apart; this group keeps runs on one bucket apart. The
-    # suite has no per-run prefix, and the CI role can't create buckets, so the
-    # only isolation it supports is a different CARGOSHIP_TEST_BUCKET.
+    # packages of one run apart; this group keeps runs apart. Every run that
+    # tests (the canary, a plain dispatch such as the pre-check, and a
+    # release's call) shares real-aws-integration and AWS_CI_BUCKET, with
+    # cancel-in-progress false, so a release's lane runs alone in the bucket.
     #
-    # GitHub keeps one pending job per group: a third run queued behind a
-    # pending one cancels it, whatever cancel-in-progress says (that setting
-    # is about running jobs only). So when AWS_CI_RELEASE_BUCKET names a bucket
-    # other than AWS_CI_BUCKET, every release's run tests in it, in the one
-    # group real-aws-release that only releases' runs join. Two releases' runs
-    # at once (say a failed candidate's re-run while the next tag's lane runs)
-    # then queue rather than share the release bucket, and the canary and
-    # pre-checks never cancel a release's run. A third release run queued while
-    # one is pending still cancels the pending one: its Release run fails, the
-    # draft stays unpublished, and re-running that run's failed jobs runs the
-    # lane again. Without a release bucket, a release shares
-    # real-aws-integration and the shared bucket with the canary and
-    # pre-checks, as before, and the guard step warns that a third run queued
-    # behind a pending release cancels it, with the same remedy.
+    # GitHub keeps one pending job per group: a run queued behind a pending
+    # one cancels it, whatever cancel-in-progress says (that setting is about
+    # running jobs only). So a newer run can replace a pending release lane.
+    # That is loud: the Release run fails and the draft stays unpublished.
+    # Re-run its failed jobs, which runs the lane on the tag again, before the
+    # draft is promoted.
     #
-    # The canary, plain dispatches (the pre-check) and releases without a
-    # release bucket share real-aws-integration, without cancelling a running
-    # job. A re-attach, which skips this job and touches no bucket, names a
-    # group of its own, so it never joins a suite's group, whatever order
-    # GitHub evaluates the job's `if` and group in.
+    # A re-attach skips this job and touches no bucket, but the group doesn't
+    # count on GitHub evaluating the `if` before it: in the shared group a
+    # re-attach could replace a pending release lane. So it names a group of
+    # its own.
     concurrency:
-      group: ${{ inputs.reattach_run_id && format('real-aws-reattach-{0}', inputs.reattach_run_id) || inputs.release_tag && vars.AWS_CI_RELEASE_BUCKET && vars.AWS_CI_RELEASE_BUCKET != vars.AWS_CI_BUCKET && 'real-aws-release' || 'real-aws-integration' }}
+      group: ${{ inputs.reattach_run_id && format('real-aws-reattach-{0}', inputs.reattach_run_id) || 'real-aws-integration' }}
       cancel-in-progress: false
     outputs:
       configured: ${{ steps.guard.outputs.configured }}
@@ -128,10 +117,6 @@ jobs:
       # rather than skipping: a skipped suite would let the draft be published
       # unverified (#3119).
       #
-      # It also picks the bucket, by the same rule as the concurrency group
-      # above: a release's run tests in AWS_CI_RELEASE_BUCKET when that names a
-      # bucket other than AWS_CI_BUCKET, and every other run in AWS_CI_BUCKET.
-      #
       # It refuses a release_tag that isn't a release tag before anything
       # uses it, and doesn't echo it: the later steps name it in messages,
       # outputs and gh calls (#3119).
@@ -140,24 +125,12 @@ jobs:
         env:
           ROLE_ARN: ${{ secrets.AWS_CI_ROLE_ARN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-          SHARED_BUCKET: ${{ vars.AWS_CI_BUCKET }}
-          RELEASE_BUCKET: ${{ vars.AWS_CI_RELEASE_BUCKET }}
         run: |
           tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
           if [ -n "$RELEASE_TAG" ] && ! [[ $RELEASE_TAG =~ $tag_re ]]; then
             echo "::error title=Release not verified::release_tag is not a release tag (vX.Y.Z or vX.Y.Z-PRERELEASE), so it isn't used. The draft stays unpublished."
             exit 1
           fi
-          bucket="$SHARED_BUCKET"
-          if [ -n "$RELEASE_TAG" ]; then
-            if [ -n "$RELEASE_BUCKET" ] && [ "$RELEASE_BUCKET" != "$SHARED_BUCKET" ]; then
-              bucket="$RELEASE_BUCKET"
-              echo "::notice::${RELEASE_TAG}'s lane runs in the release bucket and the real-aws-release group, which only releases' runs join: the canary and pre-checks can't cancel it. A third release run queued while it is pending would."
-            else
-              echo "::warning title=Release lane shares the canary's queue::AWS_CI_RELEASE_BUCKET is not set to a bucket of its own, so ${RELEASE_TAG}'s lane shares AWS_CI_BUCKET and the real-aws-integration group with the canary and pre-checks. A third run queued behind it while it is pending cancels it; the draft then stays unpublished until its failed jobs are re-run."
-            fi
-          fi
-          echo "bucket=${bucket}" >> "$GITHUB_OUTPUT"
           if [ -n "$ROLE_ARN" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           elif [ -n "$RELEASE_TAG" ]; then
@@ -276,7 +249,7 @@ jobs:
         env:
           CARGOSHIP_ENABLE_S3_INTEGRATION_TESTS: '1'
           CARGOSHIP_ENABLE_AWS_INTEGRATION_TESTS: 'true'
-          CARGOSHIP_TEST_BUCKET: ${{ steps.guard.outputs.bucket }}
+          CARGOSHIP_TEST_BUCKET: ${{ vars.AWS_CI_BUCKET }}
           AWS_REGION: ${{ vars.AWS_CI_REGION || 'us-east-1' }}
           CARGOSHIP_RELEASE_BINARY: ${{ steps.candidate.outputs.binary }}
           CARGOSHIP_RELEASE_VERSION: ${{ steps.candidate.outputs.version }}
