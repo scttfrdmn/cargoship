@@ -39,7 +39,8 @@ type balanceRepairOptions struct {
 	// refused is why --repair --execute would be refused, which a dry run
 	// says, and exits 1 (the review of #2665, round 5); nil for none. Round
 	// 6, finding 3: only a repair that changes the manifest is refused, as
-	// nothing else is stored.
+	// nothing else is stored. #3150: so is one whose manifest was read with
+	// no ETag, as balance --execute is (balanceUnguarded).
 	refused error
 }
 
@@ -375,11 +376,6 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 	m *manifest.Manifest, src manifest.ManifestSource, bucket, prefix string, before []manifest.FileEntry,
 	store []manifest.WriteOption) (stored bool, err error) {
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
-	if !src.GuardsWriteOf(m, false) {
-		_, _ = fmt.Fprintf(errOut, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so this repair can't check "+
-			"that no other command, such as a balance or a prune, changed it before the repaired one is stored\n",
-			bucket, termsafe.Line(src.Key))
-	}
 	p("📤 Storing the repaired manifest...\n")
 	var sent manifest.SentObject
 	var ours manifest.ManifestSource

@@ -204,8 +204,8 @@ manifest as the first run stored it, and exits 1, saying another balance
 changed the manifest and to run balance again. When another command, such as a
 prune of the version or a delete, removed the upload meanwhile, it says so, and
 that there is nothing to run again. When the store gave no ETag for the
-manifest, there is nothing to condition the write on: it is a plain one, and
-balance warns that it can't check for another run.
+manifest, there is nothing to condition the write on, so --execute is refused
+before anything is written, exit 1, and a dry run says it would be.
 
 --repair repairs what a balance of a release from v0.31.0 to v0.51.1 did to
 a version prune had compacted (#1940). Such a balance could read a file it
@@ -604,7 +604,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	if balanceRepair {
 		err := runBalanceRepair(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix,
 			balanceRepairOptions{execute: balanceExecute, accept: balanceAccept, json: balanceFormat == "json",
-				store: store, storeAs: storeAs, refused: errOrNil(unknown)})
+				store: store, storeAs: storeAs, refused: errors.Join(errOrNil(unknown), balanceUnguarded(m, src, bucket, prefix))})
 		if !sayRefused(untrusted, unstorable) {
 			return err
 		}
@@ -1600,6 +1600,24 @@ func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string, repai
 		verb, m.UploadID, why, doing, termsafe.Line(recordedBucketOf(m, bucket)), termsafe.Line(m.Prefix))
 }
 
+// balanceUnguarded returns why the store of m, the manifest a balance read
+// at src from bucket under prefix, can't be on condition that it is still
+// the manifest read (manifest.ErrConditionNotApplicable): the store gave no
+// ETag for it (#3150). balance --execute and --repair --execute refuse it
+// before anything is written, and a dry run says they would. Such a store
+// was a plain write, of which balance warned (#1852): of two runs that read
+// the manifest, the one that stored second stored its own over the other's,
+// which named the chunks the other one had deleted. It is nil for a copy,
+// which refuseRelocatedRebalance refuses, and says why.
+func balanceUnguarded(m *manifest.Manifest, src manifest.ManifestSource, bucket, prefix string) error {
+	if copiedUpload(m, "", bucket, prefix) != "" {
+		return nil
+	}
+	at := *m
+	at.Bucket = bucket // where --execute stores it (#2090)
+	return src.CheckRewrite(&at, false)
+}
+
 // recordedBucketOf is the bucket m records, or bucket, where it was read,
 // when it records none.
 func recordedBucketOf(m *manifest.Manifest, bucket string) string {
@@ -1678,12 +1696,12 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			warnSignalOnFailure(errOut, sig, "the balance of "+uploadID)
 		}
 	}()
-	// #1852: a store that gave no ETag leaves the manifest's write nothing to
-	// condition on, so it is a plain one.
-	if !dryRun && !src.GuardsWriteOf(m, false) {
-		_, _ = fmt.Fprintf(errOut, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so this balance can't check "+
-			"that no other command, such as another balance or a prune, changed it before the rebalanced one is stored\n",
-			bucket, termsafe.Line(src.Key))
+	// #3150: a store that gave no ETag leaves the manifest's write nothing to
+	// be on condition of, so --execute is refused before anything is
+	// written, and a dry run says it would be, after its plan. It was a
+	// plain write, of which balance warned (#1852).
+	if err := balanceUnguarded(m, src, bucket, prefix); err != nil && !dryRun {
+		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
 	}
 
 	// #1473: an execution's requests are booked on the new chunks' accrual
@@ -1777,7 +1795,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	pipeline.PrintShardBalance(&result.InitialBalance)
 
 	if dryRun {
-		var wouldRefuse error
+		wouldRefuse := balanceUnguarded(m, src, bucket, prefix) // #3150
 		p("\n🔍 Dry Run Results:\n")
 		p("════════════════════════════════════════\n\n")
 		if result.Plan != nil {
@@ -1792,7 +1810,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 				case !errors.As(err, new(keyRefusal)):
 					return err
 				}
-				wouldRefuse = err
+				wouldRefuse = errors.Join(wouldRefuse, err)
 			}
 			p("\n💡 %s\n", result.Recommendation)
 		} else {

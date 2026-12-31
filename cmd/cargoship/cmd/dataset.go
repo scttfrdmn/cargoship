@@ -686,7 +686,7 @@ held to the same promise; one built on any other records neither, as before.`,
 					"time of the version it continues, which this prune removes.\n", id,
 					plan.NotBefore[id].UTC().Format(time.RFC3339))
 			}
-			if err := checkStamps(ctx, s3Client, bucket, prefix, datasetID, plan, members, sources); err != nil {
+			if err := checkPruneRewrites(ctx, s3Client, bucket, prefix, datasetID, plan, members, sources); err != nil {
 				return err
 			}
 			// #1713 review: compaction bakes a chain's roots into one
@@ -1686,20 +1686,11 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}
 	src := reads[uploadID]
-	// #1852: a store that gave no ETag leaves nothing to check against: the
-	// write is a plain one, and the ancestor isn't checked again.
-	var unchecked []string
-	if !src.GuardsWriteOf(merged, false) {
-		unchecked = append(unchecked, uploadID)
-	}
-	for _, a := range chain[1:] {
-		if reads[a.UploadID].ETag == "" {
-			unchecked = append(unchecked, a.UploadID)
-		}
-	}
-	if len(unchecked) > 0 {
-		_, _ = fmt.Fprintf(warn, "Warning: S3 gave no ETag for the manifest of %s, so compacting upload %s can't check "+
-			"that no other command, such as balance, changed it meanwhile\n", strings.Join(unchecked, ", "), uploadID)
+	// #3150: a store that gave no ETag leaves nothing to check against, so
+	// the compaction is refused, as the prune's check before it wrote
+	// anything refused it of the versions as listed (checkPruneRewrites).
+	if err := compactionUnguarded(chain, reads, bucket, prefix); err != nil {
+		return false, err
 	}
 
 	origKey, origSSE, err := compactionSource(ctx, s3Client, bucket, prefix, uploadID)
@@ -1832,6 +1823,36 @@ func unrecordableCompaction(merged *manifest.Manifest, uploadID string) error {
 		return fmt.Errorf("compaction of %s: %d file(s) an older version stored before v0.52.0 under the "+
 			"prefix with its // or . or .. collapsed, such as %s, are at keys a compacted manifest can't name, so it "+
 			"isn't compacted", uploadID, len(paths), paths[0])
+	}
+	return nil
+}
+
+// compactionUnguarded returns the refusal of the compaction of chain[0], a
+// version under prefix in bucket, of chain, its versions as read (reads, by
+// upload ID), when one was read with no ETag (#3150). The compaction is
+// stored on condition that the version's manifest is still the one read
+// (manifest.IfUnchanged), and each version it merges is checked again once
+// it is stored (undoIfAncestorChanged), both by their ETags. With none,
+// there was nothing to check against: prune warned, stored the compaction
+// with a plain write, over what another command, such as balance, stored
+// meanwhile, and didn't check the version it merged again. A prune checks
+// it before it writes anything, in a dry run too (checkPruneRewrites), and the
+// compaction again of the versions as it reads them.
+func compactionUnguarded(chain []*manifest.Manifest, reads map[string]manifest.ManifestSource, bucket,
+	prefix string) error {
+	id := chain[0].UploadID
+	at := &manifest.Manifest{Bucket: bucket, Prefix: prefix, UploadID: id} // where it is stored (asCompaction)
+	err := reads[id].CheckRewrite(at, false)
+	for _, a := range chain[1:] {
+		if src := reads[a.UploadID]; err == nil && src.ETag == "" {
+			err = fmt.Errorf("the store gave no ETag for s3://%s/%s, the manifest of version %s, which the compaction "+
+				"merges, when it was read, so whether another command, such as balance, stored it again meanwhile "+
+				"can't be checked. S3 gives an ETag for every read; an endpoint in front of it that drops the ETag "+
+				"header, as a proxy or an S3-compatible store may, has to pass it on", bucket, src.Key, a.UploadID)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("compacting upload %s is refused, so nothing of it is stored: %w", id, err)
 	}
 	return nil
 }
@@ -2057,8 +2078,8 @@ func ownBackupUnknownWarning(bucket, bakKey, run string, err error) string {
 // (listed, by upload ID), which its checks, #2432's misbalanced guard among
 // them, judged (#2470). A balance --execute between the two re-keys an entry
 // of a version the guard accepted, and the compaction was built from, and
-// stored, a manifest state no check saw. A version read or listed with no
-// ETag isn't compared: compactVersion warns that it can't check it. One read
+// stored, a manifest state no check saw. A version listed with no ETag isn't
+// compared, and one read with none is refused (compactionUnguarded). One read
 // at another key than it was listed at changed (#2525 review, G1): the
 // listing and the compaction read each version's keys in the same order
 // (manifestReadOrder), going on past one only when nothing is there, and a
@@ -2962,11 +2983,12 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	var why, unknown error
 	for _, a := range ancestors {
 		src := reads[a.UploadID]
-		if src.ETag == "" {
-			continue // nothing to check against; compactVersion warned
-		}
 		head, err := headManifestAgain(ctx, s3Client, bucket, src.Key)
 		switch {
+		case err == nil && src.ETag == "":
+			// #3150: nothing to check against, which compactVersion refuses
+			// before anything is written (compactionUnguarded).
+			unknown = errors.Join(unknown, fmt.Errorf("s3://%s/%s was read with no ETag", bucket, src.Key))
 		case manifest.IsNotFound(err):
 			if removed == "" {
 				removed = a.UploadID

@@ -148,6 +148,17 @@ last writer won
 ([#3138](https://github.com/scttfrdmn/cargoship/issues/3138)). There is no
 setting to turn this off. Use a store that supports conditional writes.
 
+The store, or the endpoint in front of it, must also give each manifest's
+`ETag` when it is read: a rewrite of the manifest is stored with `If-Match`
+that ETag. Since v0.58.0, a rewrite whose read got none is refused before
+anything is written, and the command exits `1` with `… the store gave no ETag
+for …`: `balance --execute` and `balance --repair --execute`, a `dataset prune`
+that compacts or stamps a version, a `delete` that stamps one, and the stage
+annotations of `upload --dvc-auto`. A dry run says it would be refused. Before,
+the rewrite was a plain `PutObject`, with a warning, and the last writer won
+([#3150](https://github.com/scttfrdmn/cargoship/issues/3150)). AWS S3 gives an
+ETag for every read.
+
 ## Resume
 
 An interrupted upload can be resumed from its saved state. In a terminal,
