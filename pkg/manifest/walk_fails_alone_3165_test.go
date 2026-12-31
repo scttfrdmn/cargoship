@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,9 +154,11 @@ func hostileMiddleChunk(t *testing.T, size int64) []byte {
 // TestBatchRestore_AWalkStoppedByItsStreamNamesEachFile pins #3165's other
 // half. A header claiming more than the stream holds (#985) fails its file,
 // and the walk that skips it by that size finds the stream broken: the walk
-// stops there. Each file that fails with it, the files after it and a file
-// held for the chunk's checksum, is named, each with what stopped the walk,
-// where they were counted under one error that named none of them.
+// stops there. The files that fail with it, the files after it and a file
+// held for the chunk's checksum, are named with what stopped the walk, where
+// they were counted under one error that named none of them. They share one
+// entry of RestoreStats.Errors (the #3179 review, round 1, 3), so a walk that
+// leaves many files can't fill the entries' cap.
 func TestBatchRestore_AWalkStoppedByItsStreamNamesEachFile(t *testing.T) {
 	for _, held := range []bool{false, true} {
 		name := "a has a checksum"
@@ -174,13 +177,11 @@ func TestBatchRestore_AWalkStoppedByItsStreamNamesEachFile(t *testing.T) {
 			assert.Equal(t, int64(3-len(failed)), stats.Restored, "%v", stats.Errors)
 			assert.Equal(t, int64(len(failed)), stats.Failed, "%v", stats.Errors)
 			assert.Zero(t, stats.FailedUnnamed(len(stats.Errors)), "each failed file is named: %v", stats.Errors)
-			require.Len(t, stats.Errors, len(failed))
+			require.Len(t, stats.Errors, 2, "b's entry, and one for the files the walk left: %v", stats.Errors)
 			assert.Contains(t, stats.Errors[0], `data/b.txt in chunk "`+walkKey+`": the archive holds 1099511627776 bytes`,
 				"b fails with its own size first")
-			for i, path := range stopped {
-				assert.True(t, strings.HasPrefix(stats.Errors[i+1], path+": "), "%q names %s", stats.Errors[i+1], path)
-				assert.Contains(t, stats.Errors[i+1], `tar read of chunk "`+walkKey+`"`, "with what stopped the walk")
-			}
+			assert.Equal(t, fmt.Sprintf(`tar read of chunk %q: unexpected EOF: %d file(s) not restored: %s`, walkKey,
+				len(stopped), strings.Join(stopped, ", ")), stats.Errors[1], "what stopped the walk, and the files it left")
 			if !held {
 				assertRestored(t, dest, walkFiles[0])
 			}

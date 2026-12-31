@@ -3131,9 +3131,12 @@ func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup,
 // failed with err. The files that failed one by one (writeRefusals: refused
 // as they were written, #2105 item 4, or on a walk, a member that doesn't
 // match the manifest, #3165) are counted one by one, each with its own
-// reason, and the rest with what failed them: one by one too, each named
-// with it, when it stopped a walk (writeRefusals.left, #3165), where they
-// were counted under that one error, unnamed.
+// reason, and the rest with what failed them, in one entry of
+// RestoreStats.Errors. When that stopped a walk, the entry names a few of
+// the files it left (writeRefusals.left, leftUnrestored), where they were
+// counted under it unnamed (#3165). The #3179 review, round 1, 3: one entry,
+// not one a file, which filled the entries' cap (maxRecordedErrors), so
+// another chunk's failure wasn't recorded.
 func (se *SelectiveExtractor) noteGroupFailure(stats *RestoreStats, n int64, err error) {
 	var refusals *writeRefusals
 	if !errors.As(err, &refusals) {
@@ -3143,15 +3146,27 @@ func (se *SelectiveExtractor) noteGroupFailure(stats *RestoreStats, n int64, err
 	for _, r := range refusals.refused {
 		se.noteFailure(stats, 1, r)
 	}
-	rest := n - int64(len(refusals.refused))
-	for _, f := range refusals.left {
-		if rest <= 0 {
-			break
-		}
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", f.Path, refusals.rest))
-		rest--
+	rest, cause := n-int64(len(refusals.refused)), refusals.rest
+	if cause != nil && len(refusals.left) > 0 {
+		cause = leftUnrestored(cause, rest, refusals.left)
 	}
-	se.noteFailure(stats, rest, refusals.rest)
+	se.noteFailure(stats, rest, cause)
+}
+
+// leftUnrestored is cause, what stopped a walk, saying that it left n files
+// unrestored, naming up to three of left, those files, in order of their
+// paths.
+func leftUnrestored(cause error, n int64, left []*FileEntry) error {
+	names := make([]string, 0, len(left))
+	for _, f := range left {
+		names = append(names, f.Path)
+	}
+	sort.Strings(names)
+	const show = 3
+	if len(names) <= show && int64(len(names)) == n {
+		return fmt.Errorf("%w: %d file(s) not restored: %s", cause, n, strings.Join(names, ", "))
+	}
+	return fmt.Errorf("%w: %d file(s) not restored, among them %s", cause, n, strings.Join(names[:min(show, len(names))], ", "))
 }
 
 // maxBufferedObject is the largest object restore reads into memory, and so
@@ -4613,9 +4628,12 @@ func duplicateHash(f *FileEntry) string {
 // or its checksum (memberMismatch). The walk reads that member in full, or
 // skips it unread by its header's size, and goes on. It stops only where the
 // stream breaks, as a header that claims more than the stream holds (#985)
-// breaks it at the next member. Each file it hadn't restored then fails,
-// named with what stopped it (writeRefusals.left): those after that point,
-// and those held for the chunk's checksum before it.
+// breaks it at the next member. Each file it hadn't restored then fails with
+// what stopped it (writeRefusals.left), those after that point and those held
+// for the chunk's checksum before it, in one entry that names a few of them
+// (leftUnrestored). Past a member of the wrong size, a file whose bytes
+// nothing proves fails alone (wanted), and so does a file refused for its
+// path before its member is read (failsAlone): the #3179 review, round 1.
 func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files []*FileEntry, root *os.Root, destDir string) (int, int64, error) {
 	ws := walkState{failing: se.failing}
 	restored, written, err := se.extractChunk(r, s3Key, files, root, destDir, &ws)
@@ -4643,6 +4661,10 @@ type walkState struct {
 	failed  []error
 	done    map[*FileEntry]bool
 	failing func() // SelectiveExtractor.failing
+	// doubted is why the walk can't trust its stream past a member whose
+	// header's size disagreed with the manifest, once one did (wanted), or
+	// nil.
+	doubted error
 }
 
 // fail fails f alone, with err.
@@ -4660,16 +4682,6 @@ func (ws *walkState) finish(f *FileEntry) {
 		ws.done = make(map[*FileEntry]bool)
 	}
 	ws.done[f] = true
-}
-
-// failAlone fails f alone with err, and returns nil, when err fails only its
-// file (failsAlone); otherwise it returns err, which stops the walk.
-func (ws *walkState) failAlone(f *FileEntry, err error) error {
-	if !failsAlone(err) {
-		return err
-	}
-	ws.fail(f, err)
-	return nil
 }
 
 // left returns those of files the walk isn't done with, in their order.
@@ -4695,9 +4707,20 @@ func (e *memberMismatch) Unwrap() error { return e.error }
 // failsAlone is whether err, a walked member's failure, fails only its file:
 // a refusal as it is written (#2105 item 4), or a member that doesn't match
 // the manifest (#3165). Any other stops the walk.
+//
+// The #3179 review, round 1, 2: so does a refusal of the file for what is at
+// its path (errRefusingToRestore), made before its member is read: the tar
+// reader skips the member, and the stream goes on. It stopped the walk.
 func failsAlone(err error) bool {
 	var mismatch *memberMismatch
-	return isWriteRefusal(err) || errors.As(err, &mismatch)
+	return isWriteRefusal(err) || errors.As(err, &mismatch) || errors.Is(err, errRefusingToRestore)
+}
+
+// refusedUnread is whether err, the failure of a file before or as its
+// member is read (prepareRestore, streamMember), left the member unread: a
+// refusal for its path, or as it is written.
+func refusedUnread(err error) bool {
+	return isWriteRefusal(err) || errors.Is(err, errRefusingToRestore)
 }
 
 // wanted returns the file the walk wants of the member hdr, if any. With
@@ -4705,12 +4728,30 @@ func failsAlone(err error) bool {
 // records fails alone, unread, and is no longer wanted (#3165): the tar reader
 // skips the member by its header's size, and the walk reads its bytes only
 // for a duplicate they match.
-func (se *SelectiveExtractor) wanted(want map[string]*FileEntry, hdr *tar.Header, s3Key string, ws *walkState) (*FileEntry, bool) {
+//
+// The #3179 review, round 1, 1: that skip trusts the header the walk has
+// just doubted. When the header's size is the corrupt part, the skip lands
+// inside the member's data, and a member that is itself a tar of the tree
+// holds a header for any file of it. So from the first such member on
+// (ws.doubted), a file is wanted only when its own bytes are proved: by its
+// own checksum, or by the chunk's proof (proved, the held path, #978). Any
+// other fails alone, unread, named with the member that broke the walk's
+// trust. A duplicate is matched by its content hash, which proves it.
+func (se *SelectiveExtractor) wanted(want map[string]*FileEntry, hdr *tar.Header, s3Key string, ws *walkState,
+	proved bool) (*FileEntry, bool) {
 	entry, ok := want[hdr.Name]
 	if !ok || !se.verify {
 		return entry, ok
 	}
-	if err := checkMemberSize(hdr, entry, s3Key); err != nil {
+	err := checkMemberSize(hdr, entry, s3Key)
+	switch {
+	case err != nil && ws.doubted == nil:
+		ws.doubted = fmt.Errorf("%s's size in chunk %q disagreed with the manifest, so what follows can't be trusted",
+			entry.Path, s3Key)
+	case err == nil && ws.doubted != nil && entry.Checksum == "" && !proved:
+		err = &integrityError{fmt.Errorf("%s: not restored: %w", entry.Path, ws.doubted)}
+	}
+	if err != nil {
 		ws.fail(entry, err)
 		delete(want, hdr.Name)
 		return nil, false
@@ -4804,7 +4845,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 			// only "tar read: window size exceeded", naming no chunk.
 			return restored, totalBytes, fmt.Errorf("tar read of chunk %q: %w", s3Key, err)
 		}
-		entry, ok := se.wanted(want, hdr, s3Key, ws)
+		entry, ok := se.wanted(want, hdr, s3Key, ws, proof != nil)
 		dupCandidate := len(dups) > 0 && dupSizes[hdr.Size] && hdr.Typeflag == tar.TypeReg
 		if !ok && !dupCandidate {
 			continue
@@ -4828,14 +4869,15 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 		// #282/#341: the same escape-safe, structure-preserving, symlink-refusing
 		// layout as the direct path.
 		rel, err := se.prepareRestore(root, destDir, entry)
-		if err != nil {
-			return restored, totalBytes, err
-		}
 		hold := proof != nil && entry.Checksum == ""
-		written, _, f, err := se.streamMember(tarReader, s3Key, hdr, entry, root, rel, hold)
+		var written int64
+		var f *atomicFile
+		if err == nil {
+			written, _, f, err = se.streamMember(tarReader, s3Key, hdr, entry, root, rel, hold)
+		}
 		if failsAlone(err) {
-			// #2105 item 4, #3165: the member is read in full, so the stream
-			// goes on.
+			// #2105 item 4, #3165: the member is read in full, or skipped
+			// unread, so the stream goes on.
 			ws.fail(entry, err)
 			delete(want, hdr.Name)
 			continue
@@ -5031,49 +5073,37 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, s3Key string, hdr *tar.
 // temporary file until the call ends, or the scratch file, which becomes the
 // next duplicate instead. #3165: so does a file whose checksum the member
 // doesn't match, entry's (memberMismatch) or a duplicate's. The member is read
-// in full by then, so the walk goes on; a duplicate it would have matched is
-// left to another member, or missing.
+// in full by then, so the walk goes on.
+//
+// The #3179 review, round 1, 2: the duplicates of an entry whose member
+// failed its checksum are of the content it records, so each fails alone
+// with it, named (failDuplicatesOf). They were left unmatched, and then said
+// to be missing from the chunk. An entry refused before its member is read
+// (refusedUnread) fails alone, and the member is spooled for the duplicates,
+// as for no entry: its bytes may be fine.
 func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key string, hdr *tar.Header, entry *FileEntry,
 	dups map[string][]*FileEntry, root *os.Root, destDir string, hold bool, ws *walkState) (_ int, _ int64, _ *heldFile,
 	err error) {
-	var restored int
-	var written int64
-	var src string // a written copy of the member, once one exists
-	var sum []byte
-	var scratch *atomicFile
-	var kept *heldFile
+	var o original
 	if entry != nil {
-		rel, err := se.prepareRestore(root, destDir, entry)
-		if err != nil {
+		if o, err = se.writeOriginal(tr, s3Key, hdr, entry, root, destDir, hold, ws); err != nil {
 			return 0, 0, nil, err
 		}
-		// Finished, not yet published, so that its bytes outlast a refusal.
-		n, s, f, err := se.streamMember(tr, s3Key, hdr, entry, root, rel, true)
-		if err != nil {
-			return 0, 0, nil, ws.failAlone(entry, err)
+		if o.mismatch != nil {
+			failDuplicatesOf(entry, o.mismatch, dups, ws)
+			return 0, 0, nil, nil
 		}
-		src, sum = f.tmp, s
-		if hold {
-			kept = &heldFile{f: f, entry: entry, n: n}
-		} else if err := f.tryPublish(); isWriteRefusal(err) {
-			ws.fail(entry, err)
-			at := len(ws.failed) - 1
-			defer func() { // once the duplicates are copied from it; #2533: its refusal says what it left
-				ws.failed[at] = withLeft(ws.failed[at], f.abort())
-			}()
-		} else if err != nil {
-			return 0, 0, nil, err
-		} else {
-			src = rel
-			restoreModTime(root, rel, entry.ModTime)
-			ws.finish(entry)
-			restored++
-			written += n
+		if o.release != nil {
+			defer o.release() // once the duplicates are copied from it
 		}
-	} else {
+	}
+	restored, written, kept := o.restored, o.written, o.kept
+	src, sum := o.src, o.sum // a written copy of the member, once one exists, and its SHA-256
+	var scratch *atomicFile
+	if src == "" { // no entry, or one refused before its member was read
 		var serr error
 		if scratch, sum, serr = spoolMember(tr, s3Key, hdr, root); serr != nil {
-			return 0, 0, nil, serr
+			return restored, written, kept, serr
 		}
 		se.restoring(scratch)
 		// Whatever happens below, the scratch file does not outlive this call,
@@ -5130,6 +5160,79 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 	}
 	delete(dups, hash)
 	return restored, written, kept, nil
+}
+
+// original is what writeOriginal did with the file a member is of, which
+// duplicates are matched with (writeMemberAndDuplicates).
+type original struct {
+	src      string    // a written copy of the member; "" when it isn't read
+	sum      []byte    // its SHA-256
+	kept     *heldFile // the file, held for the chunk's proof (#978)
+	restored int       // 1 when the file is restored
+	written  int64     // its bytes, when it is
+	// mismatch is the file's failure, alone, when the member, read in full,
+	// doesn't match its checksum (memberMismatch).
+	mismatch error
+	// release, when not nil, removes the copy at src, a file refused as it
+	// was published, once the duplicates are copied from it, and says in its
+	// refusal what that left (#2533).
+	release func()
+}
+
+// writeOriginal writes the member hdr, read from tr, to entry's path in root,
+// under destDir, held for the chunk's proof with hold, or published, and
+// returns what it did (original). A refusal of the file fails it alone, in
+// ws: one before the member is read leaves src "", for the caller to spool
+// the member (the #3179 review, round 1, 2), and one as it is published
+// leaves the copy at src, for the duplicates (#2105 review, L1).
+func (se *SelectiveExtractor) writeOriginal(tr io.Reader, s3Key string, hdr *tar.Header, entry *FileEntry,
+	root *os.Root, destDir string, hold bool, ws *walkState) (original, error) {
+	rel, err := se.prepareRestore(root, destDir, entry)
+	var n int64
+	var sum []byte
+	var f *atomicFile
+	if err == nil {
+		// Finished, not yet published, so that its bytes outlast a refusal.
+		n, sum, f, err = se.streamMember(tr, s3Key, hdr, entry, root, rel, true)
+	}
+	switch {
+	case refusedUnread(err):
+		ws.fail(entry, err)
+		return original{}, nil
+	case failsAlone(err):
+		ws.fail(entry, err)
+		return original{mismatch: err}, nil
+	case err != nil:
+		return original{}, err
+	}
+	o := original{src: f.tmp, sum: sum}
+	if hold {
+		o.kept = &heldFile{f: f, entry: entry, n: n}
+		return o, nil
+	}
+	switch err := f.tryPublish(); {
+	case isWriteRefusal(err):
+		ws.fail(entry, err)
+		at := len(ws.failed) - 1
+		o.release = func() { ws.failed[at] = withLeft(ws.failed[at], f.abort()) } // #2533: its refusal says what it left
+		return o, nil
+	case err != nil:
+		return original{}, err
+	}
+	restoreModTime(root, rel, entry.ModTime)
+	ws.finish(entry)
+	o.src, o.restored, o.written = rel, 1, n
+	return o, nil
+}
+
+// failDuplicatesOf fails alone, in ws, each duplicate in dups of the content
+// entry records, whose member didn't match it (cause): a duplicate is of that
+// content too, so it fails with it, named (the #3179 review, round 1, 2).
+func failDuplicatesOf(entry *FileEntry, cause error, dups map[string][]*FileEntry, ws *walkState) {
+	for _, d := range dups[entry.Checksum] {
+		ws.fail(d, fmt.Errorf("%s: same content as %s, which failed: %w", d.Path, entry.Path, cause))
+	}
+	delete(dups, entry.Checksum)
 }
 
 // scratchLeft is err, writeMemberAndDuplicates's failure, with left, what

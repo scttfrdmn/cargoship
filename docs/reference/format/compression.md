@@ -256,14 +256,22 @@ On that walk, with verification on, a member whose size isn't *len* fails only
 that file, as an integrity error, and so does a member whose bytes don't match
 the file's checksum. The walk reads such a member in full, or skips it by its
 header's size, and goes on to the chunk's other files
-([#3165](https://github.com/scttfrdmn/cargoship/issues/3165)). It stops only
-where the stream itself breaks, as a header that claims more bytes than the
-stream holds ([#985](https://github.com/scttfrdmn/cargoship/issues/985)) breaks
-it at the next member. Each file it hasn't restored by then fails, named, with
-what stopped it: those after that point in the chunk, and those before it still
-held for the chunk's checksum. The files restored before it stay restored.
-Before that fix, such a member stopped the walk, and those files failed with
-its error, counted with it and unnamed.
+([#3165](https://github.com/scttfrdmn/cargoship/issues/3165)). Past a member
+whose size disagreed, the size the walk skipped it by can't be trusted, so a
+later file is restored only where its own checksum, or the chunk's, proves its
+bytes. A file that neither proves fails, named with the member whose size
+disagreed. A duplicate of a file whose bytes don't match its checksum fails with
+it, named. A file refused for what is at its path, as a directory made there
+during the restore, fails alone too, and its member is still read for its
+duplicates. The walk stops only where the stream itself breaks, as a header that
+claims more bytes than the stream holds
+([#985](https://github.com/scttfrdmn/cargoship/issues/985)) breaks it at the
+next member. The files it hasn't restored by then fail with what stopped it:
+those after that point in the chunk, and those before it still held for the
+chunk's checksum. They are reported together, with their count and up to three
+of their names, so one broken chunk doesn't crowd out the others' errors. The
+files restored before it stay restored. Before that fix, such a member stopped
+the walk, and those files failed with its error, counted with it and unnamed.
 `--no-verify` skips the check, and writes the member as the archive holds it.
 
 A file whose `s3_key` is empty it reads as a direct upload's object, at the key
