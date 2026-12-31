@@ -196,7 +196,7 @@ func readyStateDir(stateDir string, mkdir bool) error {
 	case errors.Is(lErr, fs.ErrNotExist):
 		return &NoStateDirError{Dir: stateDir}
 	case lErr == nil: // a link to nothing, which MkdirAll's Mkdir finds there
-		return &fs.PathError{Op: "mkdir", Path: stateDir, Err: syscall.EEXIST}
+		return &fs.PathError{Op: "mkdir", Path: stateDir, Err: errThere()}
 	}
 	return err
 }
