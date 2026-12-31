@@ -861,16 +861,16 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		// unless its manifest may be stored (#1622). The next cycle may then
 		// build on that chunked version and say nothing, so the warning
 		// stands, and the agent logs it with the failure.
-		if !result.Success && unconfirmedManifest(result) == nil {
+		if !result.Success && pendingManifest(result) == nil {
 			res.ModeWarning = ""
 		}
 	}
 	// #1906: every failure returns here, so none drops the note.
 	if err := cycleFailure(ctx, p, result, runErr); err != nil {
 		// #1952: a cycle that can't read its manifests looks for one that may
-		// be stored first.
-		if u := unconfirmedManifest(result); u != nil {
-			err = withNote(err, recordPending(p, deltaSource, pipe.GetManifest(), u, &kms))
+		// be stored first. #3182: one a signal stopped the write of, too.
+		if u := pendingManifest(result); u != nil {
+			err = withNote(err, mayLandNotes(p, deltaSource, pipe.GetManifest(), u, &kms, result.UploadID))
 		}
 		if !resumable && saveNote != "" {
 			// #1965 review N2: nothing resumes this cycle either, and the
@@ -2053,7 +2053,7 @@ func cycleFailure(ctx context.Context, p syncRunParams, result *pipeline.Result,
 	// #2314: the agent's SIGINT or SIGTERM cancelled the cycle's context.
 	if result != nil && result.Interrupted && ctx.Err() != nil && unconfirmedManifest(result) == nil &&
 		(runErr == nil || errors.Is(runErr, context.Canceled)) {
-		return &cycleInterruptedError{uploadID: result.UploadID, cause: context.Cause(ctx)}
+		return &cycleInterruptedError{uploadID: result.UploadID, cause: context.Cause(ctx), manifest: manifestMayLandAt(result)}
 	}
 	switch {
 	case runErr != nil:
@@ -2082,13 +2082,30 @@ func cycleFailure(ctx context.Context, p syncRunParams, result *pipeline.Result,
 // does. The pipeline's line used to say to "run the same command with
 // --resume", which ghostship run doesn't take; this says what the agent does
 // with it. It unwraps to the cancellation.
+//
+// #3182: manifest is the s3:// URL of the final manifest whose write the
+// signal stopped, which S3 may yet store (manifestMayLandAt), "" otherwise.
+// Such a cycle said its next cycle backs the changes up again, and listed
+// the upload for `cargoship delete`, which then removes what the manifest
+// names. Its next cycle builds on the version if the manifest is stored, as
+// after a write it can't confirm (#1622): runOneSync records it for a writer
+// that can't read its manifests (recordPending).
 type cycleInterruptedError struct {
 	uploadID string
 	cause    error // context.Cause of the cycle's context
+	manifest string
 }
 
 // Error says what the cycle kept, and what the agent does next.
 func (e *cycleInterruptedError) Error() string {
+	if e.manifest != "" {
+		return fmt.Sprintf("cycle upload %s interrupted (%v) as it wrote its final manifest, which S3 may yet store at "+
+			"%s. Nothing was deleted: what it stored and its local resume state are kept. The agent doesn't resume "+
+			"it: if S3 stores the manifest, the next cycle builds on that version, and if it doesn't, the next cycle "+
+			"stores the changes again. If no manifest of it is ever stored, the upload is listed among the agent's "+
+			"unfinished uploads once a cycle completes %s or more after this one",
+			e.uploadID, e.cause, e.manifest, waitOf(retireQuietPeriod))
+	}
 	return fmt.Sprintf("cycle upload %s interrupted (%v): what it stored and its local resume state are kept. The agent "+
 		"doesn't resume it: its next cycle backs up the changes again as a new upload, and once a cycle completes it "+
 		"retires this upload's state and lists the upload among its unfinished uploads, for `cargoship delete`",

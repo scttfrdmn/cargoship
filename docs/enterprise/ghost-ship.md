@@ -2048,6 +2048,17 @@ states itself ([#1907](https://github.com/scttfrdmn/cargoship/issues/1907)):
     makes a fresh save look old.
 
   Stop the agent while you list or resume its states, as below.
+- **A cycle stopped as it wrote its final manifest is kept for 15 minutes after it
+  ended.** S3 may still store that write, and the state's last save comes before it.
+  Since v0.58.0 the agent times the 15 minutes from the cycle's end too, and lists the
+  upload again for a stored manifest just before it records it as unfinished and logs a
+  `cargoship delete` for it. An upload whose manifest was stored is complete, and its
+  state is removed with nothing recorded. If either listing fails, the upload stays
+  recorded as unfinished, and the agent logs the failure with no `cargoship delete`; a
+  later cycle's recheck lists it again. Before v0.58.0 the 15 minutes ran from the last
+  save, so a write that landed just after them had a delete of a complete version logged,
+  and an upload whose listing failed had a delete logged that no listing had checked
+  ([#3177](https://github.com/scttfrdmn/cargoship/pull/3177)).
 - **A watch path whose cycles no longer run keeps its states.** The agent retires a watch
   path's states only after that path's own cycles. A state stays held until you remove it
   with `cargoship resume clean <upload-id>` when its watch path:

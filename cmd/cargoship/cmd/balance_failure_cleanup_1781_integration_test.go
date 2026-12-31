@@ -39,6 +39,10 @@ type balanceFaults struct {
 	manifestReplies []int
 	missingReadBack bool // answer every read of a manifest with 404
 	failDeletes     bool // fail every delete of a new chunk
+	// noReadETag has the read the balance plans from give no ETag, as a
+	// store that gives none does (#1852), so its manifest write is a plain
+	// one (the #3177 review, round 3, 1).
+	noReadETag bool
 
 	// afterChunkPut is called after the Nth new chunk is stored, with N.
 	afterChunkPut func(n int)
@@ -172,6 +176,9 @@ func (e *uploadEmulator) rebalanceWith(t *testing.T, ctx context.Context, f *bal
 	})
 	m, src, err := readBalanceManifest(context.Background(), e.s3, e.kms, e.bucket, prefix, id)
 	require.NoError(t, err)
+	if f.noReadETag {
+		src.ETag = ""
+	}
 
 	threshold, yes, tag := balanceThreshold, balanceYes, balanceTagChunks
 	t.Cleanup(func() { balanceThreshold, balanceYes, balanceTagChunks = threshold, yes, tag })
@@ -198,6 +205,19 @@ func (e *uploadEmulator) requireChunksStored(t *testing.T, prefix, id string) {
 	for _, c := range m.Chunks {
 		assert.Contains(t, after, manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key), "a chunk the manifest names must exist")
 	}
+}
+
+// assertKeptChunksWayOn checks the way on err, the error of a balance that
+// kept its new chunks since its manifest write may yet be stored, says
+// (#3160): it said to delete them if the manifest named none, and a
+// manifest stored after that named what the delete removed. It says not
+// to, and to run balance again.
+func assertKeptChunksWayOn(t *testing.T, err error) {
+	t.Helper()
+	assert.ErrorContains(t, err, "Don't delete them: S3 may have stored this write, or may still store it")
+	assert.ErrorContains(t, err, "Run balance again")
+	assert.NotContains(t, err.Error(), "delete them,")
+	assert.NotContains(t, err.Error(), "names none of them")
 }
 
 // unnamedChunks returns the chunk objects under prefix that the stored
@@ -326,6 +346,13 @@ func TestBalanceExecute_UnansweredManifestWriteKeepsTheNewChunks(t *testing.T) {
 				assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+key, "a new chunk kept must be named")
 			}
 			assert.Contains(t, err.Error(), "are kept")
+			assertKeptChunksWayOn(t, err)
+
+			// #3160: and the way on it says: a balance again rebalances the
+			// upload from the manifest stored.
+			out, err = e.rebalanceThrough(t, &balanceFaults{}, prefix, id)
+			require.NoError(t, err, out)
+			e.requireChunksStored(t, prefix, id)
 		})
 	}
 }
@@ -511,4 +538,5 @@ func TestBalanceExecute_UnreadableManifestKeepsTheNewChunks(t *testing.T) {
 		assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+key, "a new chunk kept must be named")
 	}
 	assert.Contains(t, err.Error(), "are kept")
+	assertKeptChunksWayOn(t, err)
 }
