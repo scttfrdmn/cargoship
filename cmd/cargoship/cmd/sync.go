@@ -862,7 +862,7 @@ version instead.
 				// #2314 review: resumable only when the run saved a state. One
 				// stopped before its first write (with no result: the upload
 				// ID check's listing) saved none.
-				return &syncInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID},
+				return &syncInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID, Manifest: manifestMayLandAt(result)},
 					partial: pipelineConfig.EnablePartialManifest, saved: resumableState(pipelineConfig.UploadID),
 					started: syncStored(result), trust: resumeTrustFlags(pipelineConfig.PreviousUploadID, trustPlaintext, trustKeys)}
 			}
@@ -4289,6 +4289,9 @@ func syncStored(result *pipeline.Result) bool {
 // resumable: `cargoship resume` said "failed to load upload state".
 func (e *syncInterruptedError) Error() string {
 	name := signalName(e.Signal)
+	if e.Manifest != "" {
+		return e.manifestMayLand(name)
+	}
 	switch {
 	case !e.saved && !e.started:
 		return fmt.Sprintf("sync upload %s interrupted by %s before it stored anything: nothing is kept and no resume "+
@@ -4316,6 +4319,32 @@ func (e *syncInterruptedError) Error() string {
 		"`cargoship delete` removes them", e.UploadID, name, kept, shellArg(e.UploadID), e.trust, resume)
 }
 
+// manifestMayLand is Error for a sync that the signal named name stopped as
+// it wrote its final manifest, which S3 may yet store at e.Manifest (#3182).
+// The manifest names what the sync stored, so the way on deletes none of it:
+// `cargoship resume` writes the manifest if it isn't stored, and says the
+// upload completed if it is, and a rerun of the sync, as a sync whose
+// manifest can't be confirmed says (syncResultError), builds on the version
+// if it is stored. The !saved case said to `cargoship delete` the upload,
+// and the rerun that its objects stay until a delete removes them. With no
+// resume state, the rerun waits until the write can't land (mayLandSettled).
+func (e *syncInterruptedError) manifestMayLand(name string) string {
+	head := fmt.Sprintf("sync upload %s interrupted by %s as it wrote its final manifest, which S3 may yet store at %s. "+
+		"Nothing was deleted", e.UploadID, name, e.Manifest)
+	if !e.saved {
+		return fmt.Sprintf("%s: what it stored so far is kept, but no resume state was saved, so `cargoship resume` "+
+			"can't continue it. %s", head, mayLandSettled(e.UploadID, e.Manifest, "running the sync again"))
+	}
+	kept := "what it stored so far, its partial manifest and the resume state are kept"
+	if !e.partial {
+		kept = "what it stored so far and the resume state are kept"
+	}
+	return fmt.Sprintf("%s: %s; run `cargoship resume %s%s`: %s. Running the sync again instead finds upload %s as "+
+		"the newest version if its manifest is stored, and if it isn't, uploads the changes again as a new upload, "+
+		"and upload %s's objects stay in S3 with no manifest", head, kept, shellArg(e.UploadID), e.trust, resumeFinishes,
+		e.UploadID, e.UploadID)
+}
+
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
 // 143 for SIGTERM.
 func (e *syncInterruptedError) Unwrap() error { return e.InterruptedError }
@@ -4334,4 +4363,34 @@ func unconfirmedManifest(result *pipeline.Result) *pipeline.ManifestUnconfirmedE
 		}
 	}
 	return nil
+}
+
+// pendingManifest returns result's final manifest write that S3 may yet
+// store, as a *pipeline.ManifestUnconfirmedError, or nil (#3182): one whose
+// write couldn't be confirmed (unconfirmedManifest), or one a signal's
+// cancel stopped with an attempt S3 didn't answer
+// (*pipeline.ManifestWriteInterruptedError, #3160). A caller records either
+// as a version that may be stored, and its advice never says to delete what
+// the manifest would name. The second is still an interruption
+// (interruptedRun), so a command it stopped exits 130 or 143.
+func pendingManifest(result *pipeline.Result) *pipeline.ManifestUnconfirmedError {
+	if u := unconfirmedManifest(result); u != nil || result == nil {
+		return u
+	}
+	for _, err := range result.Errors {
+		var stopped *pipeline.ManifestWriteInterruptedError
+		if errors.As(err, &stopped) {
+			return stopped.Unconfirmed()
+		}
+	}
+	return nil
+}
+
+// manifestMayLandAt is the s3:// URL of result's final manifest, which S3
+// may yet store (pendingManifest), or "" (#3182).
+func manifestMayLandAt(result *pipeline.Result) string {
+	if u := pendingManifest(result); u != nil {
+		return "s3://" + u.Bucket + "/" + u.Key
+	}
+	return ""
 }

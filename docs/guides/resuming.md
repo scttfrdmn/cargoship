@@ -82,6 +82,25 @@ was stored before the signal, the upload is complete. Before v0.51.0 such a sign
 ran the failed-upload cleanup and removed the local state, so `--resume` started
 over.
 
+S3 can still store a write it got and didn't answer, so when the signal
+stops that write, the error says the manifest may yet be stored, and gives
+its URL: `upload <upload-id> interrupted by SIGINT as it wrote its final manifest, which S3 may yet store at s3://...`.
+That manifest would name every object the run stored, so no command's advice
+then says to delete the upload. `--resume` (or `cargoship resume <upload-id>`
+for `sync` and `resume`) writes the manifest if it isn't stored, and says the
+upload already completed if it is. With no local resume state and no partial
+manifest, the error says to wait 15 minutes, until no request of the run can
+still be stored, and then run `cargoship verify` on the upload: if it finds
+the manifest, the upload is complete, and only if it doesn't does the error
+name `cargoship delete`. A `ghostship run` cycle stopped there says the same,
+and its next cycle builds on the version if S3 stored the manifest, or stores
+the changes again if it didn't. A writer whose role can't read its manifests
+lists the manifest's key for that. Before, each of these was an ordinary
+interruption: the cycle stored the change again, as a second version, when
+the write landed, and the advice could name `cargoship delete`, which then
+removed what the manifest names
+([#3182](https://github.com/scttfrdmn/cargoship/issues/3182)).
+
 A signal that lands as a run ends on its own doesn't change how it ended. An
 upload that completed is complete: the command warns that the signal arrived
 after it, and exits `0`. One that failed on its own reports its own error and

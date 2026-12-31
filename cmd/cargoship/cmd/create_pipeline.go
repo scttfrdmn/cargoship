@@ -956,10 +956,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		ranBudgetHold(cmd.ErrOrStderr(), budgetHold, result, cost.UploadLocation(bucket, prefix)) // #2880 review: by what the run stored
 		sig := caughtSignal()
 		if interruptedRun(sig, result, err) {
-			// #2392: saved, or stopped before it saved one.
-			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID,
-				Unsaved: !resumableState(dirConfig.UploadID), Started: result != nil,
-				Partial: result != nil && result.PartialManifestStored, Dir: args[i]}, args, i)
+			// #2392: saved, or stopped before it saved one. #3182: or as it
+			// wrote its final manifest, which S3 may yet store.
+			return interruptedDir(uploadInterrupted(sig, dirConfig.UploadID, result, args[i]), args, i)
 		}
 		if sig != nil {
 			// The run had already completed, and the upload stands; or it
@@ -1215,6 +1214,8 @@ func (e *createInterruptedError) Error() string {
 		"run the same command with --resume and %s as its only SOURCE_DIR to continue it",
 		e.UploadID, e.dir, signalName(e.Signal), e.dir)
 	switch {
+	case e.dir != "" && e.Manifest != "": // #3182
+		msg = e.manifestMayLand()
 	case e.dir != "" && e.Unsaved && !e.Started: // #2392
 		msg = fmt.Sprintf("upload %s of %s interrupted by %s before it stored anything: nothing is kept and no "+
 			"resume state was saved, so uploading %s again is all it takes", e.UploadID, e.dir, signalName(e.Signal), e.dir)
@@ -1239,6 +1240,22 @@ func (e *createInterruptedError) Error() string {
 		msg += ". Not started (upload without --resume): " + strings.Join(e.left, ", ")
 	}
 	return msg
+}
+
+// manifestMayLand is Error's first sentence for a directory whose upload the
+// signal stopped as it wrote its final manifest, which S3 may yet store at
+// e.Manifest (#3182). It names --resume with the directory, which continues
+// the upload from its local resume state or its partial manifest, and never
+// a delete of what the manifest names.
+func (e *createInterruptedError) manifestMayLand() string {
+	head := fmt.Sprintf("upload %s of %s interrupted by %s as it wrote its final manifest, which S3 may yet store at %s. "+
+		"Nothing was deleted", e.UploadID, e.dir, signalName(e.Signal), e.Manifest)
+	if e.Unsaved && !e.Partial {
+		return fmt.Sprintf("%s: what it stored so far is kept, but no resume state was saved, so --resume can't "+
+			"continue it. %s", head, mayLandSettled(e.UploadID, e.Manifest, "uploading "+e.dir+" again"))
+	}
+	return fmt.Sprintf("%s: what it stored so far is kept; run the same command with --resume and %s as its only "+
+		"SOURCE_DIR: %s", head, e.dir, resumeFinishes)
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and

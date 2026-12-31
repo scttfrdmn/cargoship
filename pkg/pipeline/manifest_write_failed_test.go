@@ -119,7 +119,7 @@ func TestManifestWriteFailed(t *testing.T) {
 		{name: "cancelled, stored and ours", getter: &manifestGetter{body: sentManifest.Body}, cancelled: true, wantSuccess: true},
 		// #3160: a cancelled write S3 didn't refuse may yet be stored, read
 		// back or not, and says so.
-		{name: "cancelled, not stored yet", getter: &manifestGetter{err: &types.NoSuchKey{}}, cancelled: true, wantInterrupted: true, wantMayLand: true},
+		{name: "cancelled, not stored yet", getter: &manifestGetter{err: &types.NoSuchKey{}}, cancelled: true, wantInterrupted: true, wantPending: true, wantMayLand: true},
 		{name: "cancelled, can't be told", getter: &manifestGetter{err: errors.New("i/o timeout")}, cancelled: true, wantInterrupted: true, wantMayLand: true},
 		{name: "cancelled, sent nothing", refused: true, getter: &manifestGetter{err: &types.NoSuchKey{}}, cancelled: true, noRead: true, wantInterrupted: true},
 		// A 4xx is S3 refusing the write: nothing was stored, so it isn't read
@@ -196,6 +196,13 @@ func TestManifestWriteFailed(t *testing.T) {
 			if mayLand != nil {
 				assert.Equal(t, "b", mayLand.Bucket)
 				assert.Equal(t, sent.Key, mayLand.Key)
+				// #3182: recorded as a write that may be stored, by what it
+				// sent, so a cycle's next one can look for it.
+				u := mayLand.Unconfirmed()
+				assert.Equal(t, sent.Expected(), u.Sent)
+				assert.NotEmpty(t, u.Sent.Key)
+				assert.Equal(t, c.wantPending, u.ReadErr == nil, "read error: %v", u.ReadErr)
+				assert.Same(t, writeErr, u.WriteErr)
 			}
 			if c.cancelled {
 				assert.ErrorContains(t, result.Errors[0], "upload interrupted while writing the final manifest")

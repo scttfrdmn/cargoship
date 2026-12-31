@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -163,6 +164,21 @@ type InterruptedError struct {
 	// the SOURCE_DIR of a create upload's run, "" for upload's.
 	Partial bool
 	Dir     string
+	// Manifest is the s3:// URL of the final manifest whose write the
+	// signal stopped, which S3 may yet store (manifestMayLandAt, #3182), ""
+	// otherwise. That manifest names every object the run stored, so the
+	// error says to delete none of them.
+	Manifest string
+}
+
+// uploadInterrupted is the *InterruptedError of upload upload's run, which
+// returned result, stopped by sig, and Dir its SOURCE_DIR for create
+// upload's: Unsaved when it saved no resume state (#2392), Started once it
+// reached its stages, Partial when its partial manifest is stored, and
+// Manifest when the signal stopped its final manifest's write (#3182).
+func uploadInterrupted(sig os.Signal, upload string, result *pipeline.Result, dir string) *InterruptedError {
+	return &InterruptedError{Signal: sig, UploadID: upload, Unsaved: !resumableState(upload), Started: result != nil,
+		Partial: result != nil && result.PartialManifestStored, Dir: dir, Manifest: manifestMayLandAt(result)}
 }
 
 // Error names the signal, what is kept, and how the upload continues. #2392:
@@ -172,6 +188,9 @@ type InterruptedError struct {
 // error names that, not only `cargoship delete`.
 func (e *InterruptedError) Error() string {
 	name := signalName(e.Signal)
+	if e.Manifest != "" {
+		return e.manifestMayLand(name)
+	}
 	switch {
 	case e.Unsaved && !e.Started:
 		return fmt.Sprintf("upload %s interrupted by %s before it stored anything: nothing is kept and no resume "+
@@ -193,6 +212,62 @@ func (e *InterruptedError) Error() string {
 	}
 	return fmt.Sprintf("upload %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
 		"run the same command with --resume to continue it", e.UploadID, name)
+}
+
+// manifestMayLand is Error for a run that the signal named name stopped as
+// it wrote its final manifest, which S3 may yet store at e.Manifest (#3182).
+// That manifest names every object the run stored, so the way on deletes
+// none of them: a resume writes it if it isn't stored, and says the upload
+// completed if it is. The Unsaved cases said that `cargoship delete`
+// removes what the upload stored, and a delete before the write landed
+// removed what the manifest then names. With no resume state, nor partial
+// manifest, to continue from, the way on waits until the write can't land
+// (mayLandSettled).
+func (e *InterruptedError) manifestMayLand(name string) string {
+	head := fmt.Sprintf("upload %s interrupted by %s as it wrote its final manifest, which S3 may yet store at %s. "+
+		"Nothing was deleted", e.UploadID, name, e.Manifest)
+	switch {
+	case e.Unsaved && e.Partial && e.Dir != "":
+		return fmt.Sprintf("%s: the chunks stored so far and its partial manifest are kept, but its local resume "+
+			"state isn't; run `cargoship create upload --resume %s` with the same --bucket and --prefix, which finds the "+
+			"upload by its partial manifest: %s", head, shellArg(e.Dir), resumeFinishes)
+	case e.Unsaved && e.Partial:
+		return fmt.Sprintf("%s: what it stored so far and its partial manifest are kept, but no local resume state was "+
+			"saved, so upload --resume can't continue it. `cargoship create upload --resume` of the same source and "+
+			"destination finishes it from its partial manifest: %s", head, resumeFinishes)
+	case e.Unsaved:
+		return fmt.Sprintf("%s: what it stored so far is kept, but no resume state was saved, so --resume can't "+
+			"continue it. %s", head, mayLandSettled(e.UploadID, e.Manifest, "running the same command again"))
+	}
+	return fmt.Sprintf("%s: the chunks stored so far and the resume state are kept; run the same command with --resume: %s",
+		head, resumeFinishes)
+}
+
+// resumeFinishes is what a resume does of an upload whose final manifest S3
+// may yet store (#3182), and why the upload mustn't be deleted.
+const resumeFinishes = "it writes the manifest if it isn't stored, and if it is, says the upload already completed, " +
+	"which it then is. Don't delete the upload: S3 may still store its manifest, which then names what the delete removed"
+
+// mayLandSettled is the way on for upload upload, whose final manifest S3 may
+// yet store at manifest, when nothing can resume it (#3182): again is what
+// uploads it afresh. It waits until no request of the stopped run can still
+// be stored, orphanQuietPeriod, as delete waits for an upload with no
+// manifest, and then the manifest is there or never will be. Only then does
+// it name the delete of what the upload stored.
+func mayLandSettled(upload, manifest, again string) string {
+	return fmt.Sprintf("Wait %s, until no request of the run can still be stored, then run `cargoship verify %s`: if it "+
+		"finds the manifest, the upload is complete. If it finds none, %s uploads it as a new upload, and `cargoship "+
+		"delete` of upload %s then removes what this one stored", waitOf(orphanQuietPeriod), uploadOf(manifest), again,
+		upload)
+}
+
+// uploadOf is the s3://bucket/prefix/uploads/<id> URL of the upload whose
+// manifest is at manifest, an s3:// URL.
+func uploadOf(manifest string) string {
+	if i := strings.LastIndex(manifest, "/"); i > len("s3://") {
+		return manifest[:i]
+	}
+	return manifest
 }
 
 // ExitCode is 128 plus the signal number, the shell's convention for a

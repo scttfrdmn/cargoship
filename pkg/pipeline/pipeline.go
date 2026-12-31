@@ -1893,7 +1893,7 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 		p.finishManifestWrite(ctx)
 		return
 	case ctx.Err() != nil:
-		p.markInterrupted(ctx, result, p.interruptedManifestWrite(sent, stored, err))
+		p.markInterrupted(ctx, result, p.interruptedManifestWrite(sent, stored, err, rerr))
 		return
 	case stored == storedUnknown, stored == storedPending:
 		p.manifestUnconfirmed(ctx, result, sent, err, rerr)
@@ -1925,15 +1925,16 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 
 // interruptedManifestWrite is the error of a run the caller cancelled as it
 // wrote its final manifest, sent, whose write failed with err and left
-// stored at its key (#1439). #3160: when S3 may yet store the write, as an
-// attempt it didn't refuse got no answer (storedPending), or the key
-// couldn't be read (storedUnknown), it is a *ManifestWriteInterruptedError,
-// so a caller doesn't say to delete what the manifest may yet name. A
-// migration said to `cargoship delete` the upload, and removed the files a
-// resume would finish it from.
-func (p *Pipeline) interruptedManifestWrite(sent *manifest.SentObject, stored storedManifest, err error) error {
+// stored at its key, with rerr the read-back's error (#1439). #3160: when S3
+// may yet store the write, as an attempt it didn't refuse got no answer
+// (storedPending), or the key couldn't be read (storedUnknown), it is a
+// *ManifestWriteInterruptedError, so a caller doesn't say to delete what the
+// manifest may yet name. A migration said to `cargoship delete` the upload,
+// and removed the files a resume would finish it from.
+func (p *Pipeline) interruptedManifestWrite(sent *manifest.SentObject, stored storedManifest, err, rerr error) error {
 	if stored == storedPending || stored == storedUnknown {
-		return &ManifestWriteInterruptedError{Bucket: p.config.S3Bucket, Key: sent.Key, Err: err}
+		return &ManifestWriteInterruptedError{Bucket: p.config.S3Bucket, Key: sent.Key, Err: err, ReadErr: rerr,
+			Sent: sent.Expected()}
 	}
 	return fmt.Errorf("upload interrupted while writing the final manifest: %w", err)
 }
@@ -2037,9 +2038,27 @@ func (e *ManifestUnconfirmedError) Unwrap() []error {
 // state is kept: a resume writes the manifest if it isn't stored, and says
 // the upload completed if it is. A delete of the upload, before the write
 // landed, removed what the manifest then names.
+//
+// #3182: it is a write that may be stored, as a *ManifestUnconfirmedError's
+// is, so a caller records it as one (Unconfirmed): a ghostship cycle stopped
+// by the agent's signal records the version for its next cycle to look for,
+// and no caller's advice says to delete the upload.
 type ManifestWriteInterruptedError struct {
 	Bucket, Key string
 	Err         error // the write's error
+	// ReadErr is the read-back's error, nil when the read found nothing at
+	// the key.
+	ReadErr error
+	// Sent is the object the write sent, as a listing would report it
+	// (manifest.SentObject.Expected).
+	Sent manifest.ObjectStamp
+}
+
+// Unconfirmed returns the write as a *ManifestUnconfirmedError, the error of
+// a write that may or may not be stored: what a caller records of one, and
+// what it tells by, is the same for both (#3182).
+func (e *ManifestWriteInterruptedError) Unconfirmed() *ManifestUnconfirmedError {
+	return &ManifestUnconfirmedError{Bucket: e.Bucket, Key: e.Key, WriteErr: e.Err, ReadErr: e.ReadErr, Sent: e.Sent}
 }
 
 // Error says the run was interrupted as it wrote its final manifest, which
