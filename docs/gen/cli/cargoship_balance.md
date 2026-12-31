@@ -125,16 +125,13 @@ new chunks it wrote, and the previous manifest stays as it was. Each run's
 new chunks have keys of their own, so its cleanup can't delete another run's,
 and a retry writes new ones. When the manifest's write fails but S3 may still
 store it (no answer, a timeout, or a 5xx), or the manifest can't be read back,
-the new chunks are kept. A new chunk it keeps, or can't delete, is named in
-the error. Don't delete one by hand: the manifest S3 may yet store names it.
-Run balance --execute again once nothing under the upload's uploads/&lt;id&gt;/
-has been written for 15 minutes, when such a write has landed or never will.
-Before it writes anything, it removes what earlier balances left there that
-the manifest stored then doesn't name: their new chunks, if it doesn't name
-them, or the chunks they vacated, if it does. It removes none while anything
-there was written within those 15 minutes, as another balance may be writing
-it, nor one another upload's manifest names, and none when the manifest
-changes as it looks. --dry-run says what --execute would remove.
+it deletes nothing. A new chunk it keeps, or can't delete, is named in the
+error. Don't delete one by hand: the manifest S3 may yet store names it.
+Whichever way that write goes, chunks are left that no manifest names, and
+billed: the chunks the run vacated, if S3 stores it, or its new chunks, if it
+doesn't. The error gives the count and bytes of each. Run balance --execute
+again to rebalance the upload from the manifest stored then; it deletes
+neither.
 
 SIGINT (Ctrl-C) or SIGTERM stops --execute too. Before the updated manifest's
 write, at the question or while it writes chunks, it deletes the new chunks it

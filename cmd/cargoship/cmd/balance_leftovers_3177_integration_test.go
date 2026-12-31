@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -65,16 +64,18 @@ func (l *lateBalanceManifest) land(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, "the held write is stored late")
 }
 
-// TestBalance_RunAgainRemovesWhatAnUnansweredManifestWriteLeft pins the #3177
-// review: a balance whose manifest write S3 got and didn't answer keeps its
-// new chunks (#3160), and said to run balance again. That left chunks no
-// manifest names, billed for good: the new chunks, if S3 never stored the
-// write, since the next balance numbers its own above a fresh offset; the
-// chunks it vacated, if S3 stored it, since the run stopped before it
-// deleted them. A balance --execute removes them now, once nothing under the
-// upload's root has been written for orphanQuietPeriod, and the upload
-// restores.
-func TestBalance_RunAgainRemovesWhatAnUnansweredManifestWriteLeft(t *testing.T) {
+// TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves pins the #3177
+// review, round 2. A balance whose manifest write S3 got and didn't answer
+// keeps its new chunks (#3160), and leaves chunks no manifest names whichever
+// way the write goes: the chunks it vacated, if S3 stores it, as it stopped
+// before deleting them, and the new chunks, if S3 doesn't. Round 1 had the
+// next balance delete them, which the review dropped: a delete there needs
+// what #3112 fences, and a chunk left is only billed. The run deletes
+// nothing, and its error says both outcomes, with the count and bytes of
+// each, and the root they are under, from what the run wrote and planned.
+// Whichever way the write goes, what is left named by no manifest is what
+// the error said, and a balance again, the way on, deletes none of it.
+func TestBalance_AnUnansweredManifestWriteSaysWhatItLeaves(t *testing.T) {
 	for i, tc := range []struct {
 		name  string
 		lands bool
@@ -88,48 +89,54 @@ func TestBalance_RunAgainRemovesWhatAnUnansweredManifestWriteLeft(t *testing.T) 
 			// vacates.
 			const files = 2
 			prefix, id := balanceUpload(t, e, fmt.Sprintf("leftovers-3177-%d", i), files, 16*1024, 4, "STANDARD")
+			before := e.keys(t, prefix)
+			var vacatedBytes int64
+			var chunks []string
+			for _, k := range before {
+				if strings.Contains(k, "/shard-") {
+					chunks = append(chunks, k)
+					vacatedBytes += e.sizeOf(t, k)
+				}
+			}
+			require.Len(t, chunks, 1, "one chunk, which the rebalance vacates")
 			manifestKey := manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
 			late := &lateBalanceManifest{next: http.DefaultTransport, key: manifestKey}
 			out, err := e.rebalanceThrough(t, &balanceFaults{next: late}, prefix, id)
 			require.Error(t, err, out)
 			t.Logf("error: %v", err)
 			assertKeptChunksWayOn(t, err)
-			root := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id + "/"
-			assert.ErrorContains(t, err, "Run balance again once nothing under "+root+" has been written for 15 minutes")
 			newChunks := rebalanceChunks(e.keys(t, prefix))
 			require.NotEmpty(t, newChunks)
+			var newBytes int64
+			for _, k := range newChunks {
+				newBytes += e.sizeOf(t, k)
+			}
+			root := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id + "/"
+			assert.ErrorContains(t, err, fmt.Sprintf("This balance deletes nothing, so what it leaves under %s that "+
+				"no manifest names, billed, depends on the write: if S3 stores it, the 1 chunk(s) this run vacated "+
+				"(%d bytes); if it doesn't, the %d new chunk(s) it wrote (%d bytes)", root, vacatedBytes,
+				len(newChunks), newBytes))
+			for _, gone := range []string{"Run balance again once", "removes what", "cargoship delete"} {
+				assert.NotContains(t, err.Error(), gone, "no cleanup is promised, and no delete advised")
+			}
+			assert.Subset(t, e.keys(t, prefix), append(chunks, newChunks...), "the run deleted nothing")
+
 			if tc.lands {
 				late.land(t)
 			}
 			left := e.unnamedChunks(t, prefix, id)
-			require.NotEmpty(t, left, "the run leaves chunks no manifest names, or this tests nothing")
 			if tc.lands {
-				for _, key := range left {
-					assert.NotContains(t, key, "/chunk-rebalance-", "what the stored manifest doesn't name is what it vacated")
-				}
+				assert.ElementsMatch(t, chunks, left, "what no manifest names is the chunk the run vacated")
 			} else {
-				assert.ElementsMatch(t, newChunks, left)
+				assert.ElementsMatch(t, newChunks, left, "what no manifest names is the new chunks")
 			}
+
+			// The way on the error says: a balance again, which deletes none
+			// of what is left.
 			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
-
-			// Within the quiet period nothing is removed: another balance
-			// may be writing its chunks there.
 			out, err = runOut(t, NewBalanceCmd(), url, "--execute", "--yes", "--region", testRegion)
 			require.NoError(t, err, out)
-			assert.Contains(t, out, "in place: something there was written")
-			assert.ElementsMatch(t, left, e.unnamedChunks(t, prefix, id))
-
-			// The way on the error says: once the quiet period has passed,
-			// by S3's clock, a balance again removes them.
-			staleListing(t, nil)
-			cargoconfig.ClearGlobalCache()
-			out, err = runOut(t, NewBalanceCmd(), url, "--execute", "--yes", "--region", testRegion)
-			require.NoError(t, err, out)
-			assert.Contains(t, out, fmt.Sprintf("🧹 Removed %d of the %d chunk(s) earlier balances left under %s",
-				len(left), len(left), root))
-			useEndpoint(t, substrateURL)
-			cargoconfig.ClearGlobalCache()
-			assert.Empty(t, e.unnamedChunks(t, prefix, id))
+			assert.Subset(t, e.keys(t, prefix), left, "a balance again deletes none of it")
 			e.requireChunksStored(t, prefix, id)
 
 			dest := t.TempDir()
