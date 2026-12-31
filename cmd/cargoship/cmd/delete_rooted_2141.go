@@ -140,10 +140,11 @@ func printKeptUnderCleanedRoot(w io.Writer, bucket string, kept []string, upload
 // I1): an object there is rootedOrphanError, and a listing that fails is
 // named. Then under its root under the prefix as path.Join cleaned it, where
 // a direct run before v0.52.0 stored its files (cleanedNotStoredError, the
-// #2572 review, (b)).
+// #2572 review, (b)). It lists those roots, notStoredRoots, and no others.
 func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string,
 	open []*rootedListing, notFound error) error {
-	root, failed := rootHoldingObjects(ctx, c, bucket, rootedOrphanRoots(prefix, uploadID))
+	rooted, cleaned := notStoredRoots(prefix, uploadID)
+	root, failed := rootHoldingObjects(ctx, c, bucket, rooted)
 	switch {
 	case root != "":
 		return rootedOrphanError(ctx, c, bucket, prefix, uploadID, root, notFound)
@@ -153,7 +154,7 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 			"uploads/%s/; whether anything is stored under %s, can't be told (%s); check the upload ID and the prefix "+
 			"(%w)", uploadID, bucket, prefix, uploadID, at, errs, notFound)
 	}
-	if err := cleanedNotStoredError(ctx, c, bucket, prefix, uploadID, notFound); err != nil {
+	if err := cleanedNotStoredError(ctx, c, bucket, prefix, uploadID, cleaned, notFound); err != nil {
 		return err
 	}
 	if len(open) > 0 { // #2484
@@ -166,8 +167,19 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 		"check the upload ID and the prefix (%w)", uploadID, bucket, prefix, uploadID, notFound)
 }
 
+// notStoredRoots returns the roots outside upload uploadID's own
+// uploads/<id>/ under prefix whose objects notStoredError lists, in its
+// order: rooted, its rooted roots (rootedOrphanRoots), then cleaned, its
+// root under the prefix as path.Join cleaned it (cleanedUploadRoot), "" when
+// there is none. The check after a delete's or a prune's deletes names the
+// permission each of those listings takes (removal.unlisted) from them, so
+// a role granted what it names gets past each (#3147 review round 8).
+func notStoredRoots(prefix, uploadID string) (rooted []string, cleaned string) {
+	return rootedOrphanRoots(prefix, uploadID), cleanedUploadRoot(prefix, uploadID)
+}
+
 // cleanedNotStoredError is notStoredError for upload uploadID when objects
-// are stored under its root under prefix as path.Join cleaned it
+// are stored under root, its root under prefix as path.Join cleaned it
 // (cleanedUploadRoot), or whether any are can't be told; nil otherwise (the
 // #2572 review, (b)). A direct run of a release before v0.52.0 to a prefix
 // with a // or a . or .. segment stores nothing under its uploads/<id>/
@@ -177,9 +189,8 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 // stored" of the upload, and to check the upload ID and the prefix, which
 // were right. No manifest binds the objects to the upload, so delete names
 // them and deletes nothing.
-func cleanedNotStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string,
+func cleanedNotStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID, root string,
 	notFound error) error {
-	root := cleanedUploadRoot(prefix, uploadID)
 	if root == "" {
 		return nil
 	}

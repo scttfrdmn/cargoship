@@ -365,8 +365,17 @@ func TestRemoval_UnlistedRootedRootStopsAsDeleteStops(t *testing.T) {
 	assert.Contains(t, err.Error(), ", and such a release may have left one open, as its ID, u, may be one")
 	assert.Contains(t, err.Error(), "`cargoship delete` of it can't tell either, so first allow it "+
 		"s3:ListBucketMultipartUploads on the bucket b, and s3:ListBucket on each of the prefixes /p/uploads/u/, "+
-		"/p//uploads/u/, which it lists for what such a release stored of the upload")
+		"/p//uploads/u/, which it lists for what an earlier release stored of the upload")
 	assert.Equal(t, []string{"/p/uploads/u/", "/p//uploads/u/"}, rootedOrphanRoots("p", "u"))
+
+	// Round 8: under a prefix path.Join changes, delete lists the root it
+	// cleans to as well (notStoredRoots), so the list names it.
+	r.prefix = "a//b"
+	err = r.unlisted("u", f)
+	rooted, cleaned := notStoredRoots("a//b", "u")
+	require.Equal(t, "a/b/uploads/u/", cleaned)
+	assert.Contains(t, err.Error(), "s3:ListBucket on each of the prefixes "+strings.Join(rooted, ", ")+", "+cleaned+
+		", which it lists")
 }
 
 // TestRemoval_ListAdviceChecksEveryVersionAndInterruptedUpload pins #3139

@@ -320,16 +320,21 @@ func (r removal) leftUnjudged(ctx context.Context, id string, all []*manifest.Ma
 // one of its rooted roots, stops a delete of it (rootedOrphanProbe.stop): it
 // says what fixes it, so the delete the advice ends with can go on. S3's
 // refusal stops one only when something says a release that stored there
-// may have stored the upload, and then delete lists each of its rooted roots
-// (rootedOrphanRoots), so the fix is each permission those listings take.
+// may have stored the upload, and then delete lists each root notStoredRoots
+// returns, so the fix is each permission those listings take: the round-7
+// list named the rooted roots only, and missed the cleaned one (round 8).
 func (r removal) unlisted(id string, f *rootedStop) error {
 	may, fix := "", "fix the listing (permissions, throttling)"
 	if f.why != "" {
 		may = fmt.Sprintf(", and such a release may have %s, as %s", f.left, f.why)
 	}
 	if isAccessDenied(f.l.err) {
-		fix = fmt.Sprintf("allow it %s, and s3:ListBucket on each of the prefixes %s, which it lists for what such a "+
-			"release stored of the upload", f.allow, strings.Join(rootedOrphanRoots(r.prefix, id), ", "))
+		roots, cleaned := notStoredRoots(r.prefix, id)
+		if cleaned != "" {
+			roots = append(roots, cleaned)
+		}
+		fix = fmt.Sprintf("allow it %s, and s3:ListBucket on each of the prefixes %s, which it lists for what an "+
+			"earlier release stored of the upload", f.allow, strings.Join(roots, ", "))
 	}
 	return fmt.Errorf("%w, and whether %s under s3://%s/%s, where %s, can't be told: the listing there failed (%w)%s. "+
 		"`cargoship delete` of it can't tell either, so first %s", errPartialGone, f.what, r.bucket, f.l.root,
