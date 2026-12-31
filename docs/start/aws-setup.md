@@ -214,12 +214,13 @@ anything, the cleanup checks with a `HeadObject` whether a final manifest of
 the upload is stored, since another run of the same upload may have completed
 it while this one ran
 ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)). S3 answers a
-`HeadObject` of a missing key with 403 to a role without `s3:ListBucket`, and
-a cleanup that can't tell deletes nothing. It keeps what the run stored, with
-its partial manifest and local resume state. A resume makes the same check
-before it writes anything, so it is refused too until the role has
-`s3:ListBucket` on the bucket; then the `cargoship resume <upload-id>` the
-message names continues the upload. The refusal of an incremental resume's
+`HeadObject` with 403 to a role without `s3:GetObject`, and one of a missing
+key to a role without `s3:ListBucket`, and a cleanup that can't tell deletes
+nothing. It keeps what the run stored, with its partial manifest and local
+resume state. A resume makes the same check before it writes anything, so it
+is refused too until the role has `s3:GetObject` and `s3:ListBucket` on the
+bucket; then the `cargoship resume <upload-id>` the message names continues
+the upload. The refusal of an incremental resume's
 version, as when the version it builds on was deleted while it ran, keeps the
 same rule before it deletes what the resume stored.
 

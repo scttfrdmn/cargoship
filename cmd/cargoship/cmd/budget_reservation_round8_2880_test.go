@@ -91,7 +91,7 @@ func TestRefusedRuns_KeepTheReservationOfAWriteS3NeverAnswered(t *testing.T) {
 			}},
 		"a sync whose leftovers' record counts what a listing found": {
 			refuse: func(ctx context.Context, hold *cost.BudgetHold, record func([]rootObject) bool) error {
-				return refusedVersion(ctx, deniedRoot(t, true), "b", "p", "upload-11", []error{changed}, record, hold)
+				return refusedVersion(ctx, deniedRoot(t, true, http.StatusNotFound), "b", "p", "upload-11", []error{changed}, record, hold)
 			}},
 		"a resume of a ghostship cycle that found nothing left": {
 			refuse: func(ctx context.Context, hold *cost.BudgetHold, record func([]rootObject) bool) error {

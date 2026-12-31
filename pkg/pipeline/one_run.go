@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/internal/termsafe"
@@ -70,16 +71,17 @@ func (p *Pipeline) endRun() {
 // stored, written by another run of it, from any host, whose objects are at
 // this run's keys, or whether one is can't be told, as a HEAD that is denied
 // or fails can't (manifest.StoredFinalManifest, the rule every delete under
-// the upload's own uploads/<id>/ keeps). It returns nil when neither key
-// holds a manifest.
+// the upload's own uploads/<id>/ keeps). It returns nil when no key holds a
+// manifest.
 //
 // #3155 review: what a cleanup that can't tell says to run works as it is
 // printed. A resume HEADs the same keys before it writes anything, and is
 // refused when it can't tell either whether the upload completed, so the
-// cleanup names what lets it tell (manifest.HeadUntoldRemedy), s3:ListBucket
-// for a 403. It names no delete: one refuses an upload whose partial
-// manifest was saved in the last five minutes, as keepForResume has just
-// saved it, and lists the upload, which a role without s3:ListBucket can't.
+// cleanup names what lets it tell (manifest.HeadUntoldRemedy). Round 2: it
+// names the resume only when the upload's local resume state is there once
+// keepForResume saved it, and the run took the upload's lock, as a resume
+// must; otherwise, what is left in S3, and the delete's dry run, which reads
+// the same keys (untoldDeleteWay).
 func (p *Pipeline) refuseCleanupOverManifest(ctx context.Context, client headObjectAPI) error {
 	id, bucket := p.config.UploadID, p.config.S3Bucket
 	key, err := manifest.StoredFinalManifest(ctx, client, bucket, p.config.S3Prefix, id)
@@ -91,12 +93,45 @@ func (p *Pipeline) refuseCleanupOverManifest(ctx context.Context, client headObj
 			"of the upload wrote while this one ran; its objects are at this run's keys, so nothing was deleted "+
 			"(#3137)", id, bucket, key)
 	}
-	p.keepForResume(ctx)
-	return fmt.Errorf("cleanup skipped: whether a final manifest of upload %s is stored can't be told (HEAD "+
-		"s3://%s/%s: %w). A final manifest another run of the upload wrote would name objects at this run's keys, so "+
-		"nothing was deleted (#3137), and its partial manifest and local resume state are kept. A resume HEADs the "+
-		"same keys before it writes anything: %s; then `cargoship resume %s` continues the upload", id, bucket, key,
-		err, manifest.HeadUntoldRemedy(bucket, err), shellarg.Quote(id))
+	untold := fmt.Errorf("whether a final manifest of upload %s is stored can't be told (HEAD s3://%s/%s: %w). A "+
+		"final manifest another run of the upload wrote would name objects at this run's keys, so nothing was "+
+		"deleted (#3137)", id, bucket, key, err)
+	remedy := manifest.HeadUntoldRemedy(bucket, err)
+	if why := p.keepForResume(ctx); why != nil {
+		url := "s3://" + bucket + "/" + strings.TrimSuffix(manifest.UploadKey(p.config.S3Prefix, id, ""), "/")
+		return fmt.Errorf("cleanup skipped: %w. What this run stored is left under %s/, with no local resume state on "+
+			"this machine to resume it from: %v. Fix the local resume state directory first, ~/.cargoship/state "+
+			"under HOME, so that a run can save its state and take the upload's lock. %s", untold, url, why,
+			untoldDeleteWay(shellarg.Quote(url), id, remedy))
+	}
+	return fmt.Errorf("cleanup skipped: %w, and its partial manifest and local resume state are kept. A resume HEADs "+
+		"the same keys before it writes anything: %s; then `cargoship resume %s` continues the upload", untold, remedy,
+		shellarg.Quote(id))
+}
+
+// untoldDeleteWay is the way on from a check that can't tell whether a
+// final manifest of upload id is stored, with no resume to continue the
+// upload (#3155 review, round 2): the dry run of the delete of url, its
+// uploads/<id>/, quoted for a shell, which reads the same keys, once remedy
+// (manifest.HeadUntoldRemedy) lets it, and what it tells (DeleteDryRunWay).
+func untoldDeleteWay(url, id, remedy string) string {
+	return fmt.Sprintf("The delete's dry run reads the same keys: %s; then %s", remedy,
+		DeleteDryRunWay("cargoship delete "+url+" --dry-run", "cargoship delete "+url, id))
+}
+
+// DeleteDryRunWay is the way on of a run of upload id that leaves what it
+// stored, with no resume to continue the upload (#3155 review, round 2):
+// check, the dry run of the delete of the upload's uploads/<id>/, lists what
+// S3 holds of it, and del, that delete, deletes it. Both are commands quoted
+// for a shell. A dry run that reads a final manifest of the upload, which
+// another run of it wrote (#3137), says `Will delete upload: <id>`, and then
+// nothing is to be deleted. A delete of an upload written to in the last few
+// minutes is refused, so it is run again later.
+func DeleteDryRunWay(check, del, id string) string {
+	return fmt.Sprintf("`%s` lists what S3 holds of the upload, and deletes nothing. If it says `Will delete upload: "+
+		"%s`, it read a final manifest of the upload, which another run completed: delete nothing. Otherwise delete "+
+		"what it lists, with `%s`; if the dry run says `⛔ This delete would be REFUSED`, as it does of an upload written "+
+		"to in the last few minutes, wait, and run it again", check, termsafe.Line(id), del)
 }
 
 // keepForResume saves what a resume of the upload reads, its partial
@@ -105,7 +140,13 @@ func (p *Pipeline) refuseCleanupOverManifest(ctx context.Context, client headObj
 // stay, and `cargoship resume` continues the upload from them. A fresh run
 // with a cleanup saves neither as it fails (keepResumeState), and may not
 // have saved them yet, as it saves them on an interval.
-func (p *Pipeline) keepForResume(ctx context.Context) {
+//
+// #3155 review, round 2: it returns why no resume on this machine can
+// continue the upload, nil when one can: the run holds no lock of the
+// upload's runs, as when the state directory can't be written or there is
+// no home directory to find it in, so a resume can't take one either, or
+// its local resume state isn't there once saved.
+func (p *Pipeline) keepForResume(ctx context.Context) error {
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
 	defer cancel()
 	if p.config.EnablePartialManifest && p.manifestBuilder != nil {
@@ -113,11 +154,20 @@ func (p *Pipeline) keepForResume(ctx context.Context) {
 			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: failed to save the partial manifest for resume: %v\n", err)
 		}
 	}
+	var saveErr error
 	if p.config.EnableLocalState && p.uploadState != nil {
-		if err := p.saveLocalState(); err != nil {
-			_, _ = fmt.Fprintf(termsafe.Stderr(), "⚠️  Warning: failed to save the local resume state: %v\n", err)
-		}
+		saveErr = p.saveLocalState()
 	}
+	switch {
+	case len(p.uploadLocks) == 0:
+		return errors.New("this run held no lock of the upload's runs, as the local resume state directory can't be " +
+			"written, or there is no home directory to find it in, so a resume can't take one either")
+	case saveErr != nil:
+		return fmt.Errorf("its local resume state couldn't be saved: %w", saveErr)
+	case !resume.StateExists(p.config.UploadID):
+		return errors.New("it saved no local resume state")
+	}
+	return nil
 }
 
 // printKept says what a resumed run's cleanup keeps: the chunks and files

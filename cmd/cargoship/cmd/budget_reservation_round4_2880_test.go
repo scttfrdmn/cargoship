@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -32,9 +33,10 @@ import (
 // under p/uploads/upload-11/. It answers every delete with AccessDenied, as
 // under a policy without s3:DeleteObject, and every listing with the object,
 // or, when list is false, with AccessDenied too. It holds no final manifest
-// of the upload: a HEAD of one is a 404, or a 403 when list is false, as S3
-// answers one of a missing key to a role without s3:ListBucket (#3137).
-func deniedRoot(t *testing.T, list bool) *s3.Client {
+// of the upload, and answers a HEAD of one with head: a 404, as for a role
+// with s3:ListBucket, or a 403, as S3 answers one of a missing key to a role
+// without it, which can't tell that none is stored (#3137).
+func deniedRoot(t *testing.T, list bool, head int) *s3.Client {
 	t.Helper()
 	const key = "p/uploads/upload-11/chunk-0001.tar.zst"
 	denied := func(w http.ResponseWriter) {
@@ -45,10 +47,8 @@ func deniedRoot(t *testing.T, list bool) *s3.Client {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodHead && list: // no final manifest of the upload (#3137)
-			w.WriteHeader(http.StatusNotFound)
-		case r.Method == http.MethodHead: // a missing key, to a role without s3:ListBucket
-			w.WriteHeader(http.StatusForbidden)
+		case r.Method == http.MethodHead:
+			w.WriteHeader(head)
 		case r.Method == http.MethodDelete || r.Method == http.MethodPost && r.URL.Query().Has("delete"):
 			denied(w)
 		case r.Method == http.MethodGet && r.URL.Query().Has("list-type") && !list:
@@ -87,11 +87,21 @@ func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		list      bool // whether S3 lists what the run left
+		head      int  // S3's answer to a HEAD of the upload's final manifest; 0 for 404
 		refuse    refuse
 		resumable bool // whether the refusal leaves the upload to a resume
+		saved     bool // whether the upload has a local resume state
+		sameWayOn bool // whether to check that the error and the reservation agree (#3155 review, round 2)
 	}{
-		"an --incremental whose leftovers' record fails":   {list: true, refuse: incremental(parentRole{}, changed)},
-		"an --incremental whose leftovers can't be listed": {refuse: incremental(parentRole{}, changed)},
+		"an --incremental whose leftovers' record fails": {list: true, refuse: incremental(parentRole{}, changed)},
+		// #3155 review, round 2: with no final manifest of it stored, a
+		// delete that is refused, and leftovers that can't be listed.
+		"an --incremental whose leftovers can't be listed": {refuse: incremental(parentRole{}, changed), sameWayOn: true},
+		// #3155 review, round 2: S3 refuses the HEAD of its final manifest,
+		// so nothing is deleted, and a resume of its local state is the way
+		// on, as the reservation, left unmarked, says.
+		"a resume whose final manifest can't be told": {head: http.StatusForbidden, resumable: true, saved: true,
+			sameWayOn: true, refuse: incremental(parentRole{resumed: "upload-11"}, changed)},
 		"a sync whose leftovers' record fails": {list: true,
 			refuse: func(ctx context.Context, client *s3.Client, record func([]rootObject) bool, hold *cost.BudgetHold) error {
 				return refusedVersion(ctx, client, "b", "p", "upload-11", []error{changed}, record, hold)
@@ -110,6 +120,10 @@ func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, load := sharedCeiling(t)
+			if tc.saved {
+				require.NoError(t, resume.SaveState(state))
+			}
+			head := cmp.Or(tc.head, http.StatusNotFound)
 			ctx := context.Background()
 			mgr := gateManager(t, store)
 			hold, err := enforceBudgetCaps(ctx, io.Discard, mgr, "a", "STANDARD", "us-east-1", load)
@@ -121,13 +135,17 @@ func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 			require.NoError(t, os.WriteFile(store, []byte("{not json"), 0o600)) // the record fails, retried too
 			record := heldRecorder(ctx, io.Discard, mgr, completedCost{projectID: "a", storageClass: "STANDARD",
 				region: "us-east-1", uploadID: "upload-11", location: "s3://b/p", hold: hold})
-			require.Error(t, tc.refuse(ctx, deniedRoot(t, tc.list), record, hold))
+			refused := tc.refuse(ctx, deniedRoot(t, tc.list, head), record, hold)
+			require.Error(t, refused)
 			var warn bytes.Buffer
 			endBudgetHold(&warn, hold)
 			assert.Equal(t, []string{"upload-11"}, heldUploads(t, store), "no record counts what it left, so it stays")
 			require.NoError(t, os.WriteFile(store, budgets, 0o600))
 			_, gated := enforceBudgetCaps(ctx, io.Discard, gateManager(t, store), "a", "STANDARD", "us-east-1", load)
 			require.Error(t, gated, "what it left is counted")
+			if tc.sameWayOn {
+				sameWayOn(t, refused, warn.String(), gated.Error())
+			}
 			if tc.resumable {
 				assert.Contains(t, warn.String(), "`cargoship resume upload-11`")
 				assert.Contains(t, gated.Error(), "`cargoship resume upload-11` there")

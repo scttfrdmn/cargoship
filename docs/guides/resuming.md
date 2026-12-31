@@ -1619,22 +1619,37 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   `cleanup skipped: a final manifest of upload <upload-id> is stored, …`.
   That run may be a resume on another host, or one that found no saved
   progress and started the upload again under its ID while the interrupted
-  run still went on. If S3 refuses or fails the check, as it refuses a
-  `HeadObject` of a missing key to a role without `s3:ListBucket`, the
-  cleanup deletes nothing either. It keeps the partial manifest and the
-  local state, and says
+  run still went on. The check looks at every key a final manifest may
+  have, compressed or not, plaintext or encrypted, at the current and the
+  legacy location, as a resume's check of a completed upload does. If S3
+  refuses or fails the check, the cleanup deletes nothing either. S3 refuses
+  a `HeadObject` with 403 to a role without `s3:GetObject`, or one a bucket
+  policy denies it, and one of a missing key to a role without
+  `s3:ListBucket`. The cleanup keeps the partial manifest and the local
+  state, and says
   `cleanup skipped: whether a final manifest of upload <upload-id> is stored can't be told (…)`.
   A resume makes the same check before it writes anything, and is refused
-  while it can't tell either, so for a 403 the message names `s3:ListBucket`
-  on the bucket: grant it, or run from a role that has it, and the
-  `cargoship resume <upload-id>` it names continues the upload. The same
-  rule holds when the check just before an incremental resume's manifest
-  refuses its version, as when the version it builds on was deleted while
-  it ran: what it stored is deleted only once S3 answers that no final
-  manifest of the upload is stored. Otherwise it says
+  while it can't tell either, so for a 403 the message names `s3:GetObject`
+  and `s3:ListBucket` on the bucket: grant them, or run from a role that
+  has them, and the `cargoship resume <upload-id>` it names continues the
+  upload. For a throttle, a 5xx or a timeout it says to wait until S3
+  answers; for any other answer, to fix what S3 says first. It names that
+  resume only when the run held the upload's lock and its local state is
+  saved. Without them, as with no home directory to find the state
+  directory in, it says what is left under `uploads/<upload-id>/`, that the
+  state directory must be fixed first, and the
+  `cargoship delete s3://<bucket>/<prefix>/uploads/<upload-id> --dry-run`
+  that tells whether another run completed the upload: if it says
+  `Will delete upload: <upload-id>`, delete nothing. The same rule holds
+  when the check just before an incremental resume's manifest refuses its
+  version, as when the version it builds on was deleted while it ran: what
+  it stored is deleted only once S3 answers that no final manifest of the
+  upload is stored. Otherwise it says
   `Nothing was deleted: a final manifest of upload <upload-id> is stored, …`,
   or `Nothing was deleted: whether a final manifest of upload <upload-id> is stored can't be told (…)`,
-  and keeps the local state for the `cargoship resume <upload-id>` it names.
+  and names the `cargoship resume <upload-id>` its kept local state takes
+  up, or, with none, the delete's dry run. Its budget reservation is left
+  as it was, so it names the same resume.
 
 The lock is per machine: it doesn't stop a run of the same upload on another
 host. Don't run one upload from two hosts at once. Runs on two hosts are

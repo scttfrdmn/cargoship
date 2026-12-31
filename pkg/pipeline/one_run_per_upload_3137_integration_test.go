@@ -295,14 +295,15 @@ func TestCleanup_DeletesNothingWhenTheFinalManifestCantBeChecked(t *testing.T) {
 	assert.NotEmpty(t, pm.Chunks, "it records the chunk the run stored")
 }
 
-// listBucketDenied answers a HEAD of a key holding match with 403, as S3
-// answers one of a missing key to a role without s3:ListBucket.
-type listBucketDenied struct {
+// headRefused answers a HEAD of a key holding match with 403, as S3 answers
+// one of a missing key to a role without s3:ListBucket, and any HEAD to one
+// without s3:GetObject.
+type headRefused struct {
 	next  http.RoundTripper
 	match string
 }
 
-func (d listBucketDenied) RoundTrip(r *http.Request) (*http.Response, error) {
+func (d headRefused) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method != http.MethodHead || !strings.Contains(r.URL.Path, d.match) {
 		return d.next.RoundTrip(r)
 	}
@@ -348,7 +349,7 @@ func TestCleanup_ThatCantTellSaysHowAResumeCan(t *testing.T) {
 	assert.Contains(t, said, "s3:ListBucket", "the cleanup must name the permission the resume needs")
 	assert.Contains(t, said, "`cargoship resume "+f.id+"`")
 
-	denied := f.resumed(t, listBucketDenied{next: http.DefaultTransport, match: "/uploads/" + f.id + "/manifest"})
+	denied := f.resumed(t, headRefused{next: http.DefaultTransport, match: "/uploads/" + f.id + "/manifest"})
 	_, err := NewPipeline(denied)
 	require.Error(t, err, "a resume that can't tell whether the upload completed must be refused, as the cleanup "+
 		"says")
@@ -375,4 +376,48 @@ func TestCleanup_ThatCantTellAdvisesNoDeleteThatIsRefused(t *testing.T) {
 	f := newOneRunFixture(t, "nodelete")
 	said := f.cantTellCleanup(t)
 	assert.NotContains(t, said, "cargoship delete", "a delete copied from the advice as it is would be refused")
+}
+
+// TestCleanup_ThatCantTellNamesGetObjectToo pins #3155's review, round 2,
+// finding 5: a HEAD S3 refuses with 403 is one of a missing key to a role
+// without s3:ListBucket, or any to a role without s3:GetObject, or one a
+// bucket policy denies it. The cleanup named s3:ListBucket alone, so a role
+// that had it, and was denied s3:GetObject, as here, where S3 lists the
+// upload but refuses the HEAD, was told to grant what it had, and its resume
+// was refused again. It names both, and with s3:GetObject granted, the
+// resume it names completes the upload.
+func TestCleanup_ThatCantTellNamesGetObjectToo(t *testing.T) {
+	f := newOneRunFixture(t, "getobject")
+	said := f.cantTellCleanup(t)
+	assert.Contains(t, said, "s3:GetObject", "the role has s3:ListBucket: naming it alone leaves the resume refused")
+	assert.Contains(t, said, "`cargoship resume "+f.id+"`")
+
+	// s3:ListBucket granted, s3:GetObject denied: as the advice said before.
+	_, err := NewPipeline(f.resumed(t, headRefused{next: http.DefaultTransport, match: "/uploads/" + f.id + "/manifest"}))
+	require.Error(t, err, "a resume with s3:ListBucket but without s3:GetObject is refused")
+
+	p, err := NewPipeline(f.resumed(t, http.DefaultTransport)) // s3:GetObject granted
+	require.NoError(t, err)
+	res, err := p.Run(f.ctx, f.src)
+	require.NoError(t, err)
+	require.True(t, res.Success, "%v", res.Errors)
+}
+
+// TestCleanup_ThatCantTellNamesNoResumeWithNoStateDirectory pins #3155's
+// review, round 2, finding 4: with no home directory to find the local
+// resume state directory in (HOME unset), the run holds no lock and saves
+// no state, yet a cleanup that couldn't tell named the `cargoship resume`
+// that continues the upload, which has no state to resume, and is refused
+// as it can't take the lock. It says what is left in S3, that the state
+// directory must be fixed first, and the delete's dry run, which tells
+// whether another run completed the upload.
+func TestCleanup_ThatCantTellNamesNoResumeWithNoStateDirectory(t *testing.T) {
+	f := newOneRunFixture(t, "nohome")
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	said := f.cantTellCleanup(t)
+	assert.NotContains(t, said, "cargoship resume", "no resume on this machine can continue the upload")
+	assert.Contains(t, said, "s3://"+f.bucket+"/"+f.prefix+"/uploads/"+f.id, "it says where what is left is")
+	assert.Contains(t, said, "local resume state directory")
+	assert.Contains(t, said, "cargoship delete s3://"+f.bucket+"/"+f.prefix+"/uploads/"+f.id+" --dry-run")
 }

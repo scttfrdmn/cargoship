@@ -33,11 +33,20 @@ func (h *headAnswers) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ..
 }
 
 // TestStoredFinalManifest pins the rule of #3137: a delete of what a run of
-// an upload stored goes ahead only when S3 answers that neither final
-// manifest key holds one, and a HEAD that is refused or fails can't tell.
+// an upload stored goes ahead only when S3 answers that no final manifest
+// key holds one, and a HEAD that is refused or fails can't tell. #3155
+// review, round 2: every key a final manifest may have, as a resume's check
+// of a completed upload HEADs, so one stored only uncompressed, at the
+// legacy location (p//uploads/), is found too.
 func TestStoredFinalManifest(t *testing.T) {
 	plain := UploadKey("p", "u1", ManifestFileNameGZ)
 	encrypted := UploadKey("p", "u1", EncryptedManifestFileNameGZ)
+	legacyPlain := "p//uploads/u1/" + ManifestFileName
+	legacyEncrypted := "p//uploads/u1/" + EncryptedManifestFileName
+	keys := map[string]bool{}
+	for _, k := range ManifestObjectKeys("p", "u1") {
+		keys[k] = true
+	}
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}
 	slow := &smithy.GenericAPIError{Code: "SlowDown", Message: "slow down"}
 	for _, tc := range []struct {
@@ -52,6 +61,8 @@ func TestStoredFinalManifest(t *testing.T) {
 		{"the first HEAD is refused", map[string]error{plain: denied}, plain, denied},
 		{"the second HEAD fails", map[string]error{encrypted: slow}, encrypted, slow},
 		{"a 404 is no manifest", map[string]error{plain: &smithy.GenericAPIError{Code: "NotFound"}}, "", nil},
+		{"one stored only uncompressed, at the legacy location", map[string]error{legacyPlain: nil}, legacyPlain, nil},
+		{"an encrypted one stored only so", map[string]error{legacyEncrypted: nil}, legacyEncrypted, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &headAnswers{answers: tc.answers}
@@ -60,22 +71,51 @@ func TestStoredFinalManifest(t *testing.T) {
 				t.Errorf("StoredFinalManifest = %q, %v; want %q, %v", key, err, tc.key, tc.err)
 			}
 			for _, k := range h.headed {
-				if k != plain && k != encrypted {
+				if !keys[k] {
 					t.Errorf("HEADed %s, which is no final manifest key of the upload", k)
 				}
+			}
+			if tc.key == "" && len(h.headed) != len(keys) {
+				t.Errorf("HEADed %d keys, want all %d a final manifest may have", len(h.headed), len(keys))
 			}
 		})
 	}
 }
 
-// TestHeadUntoldRemedy: a refused HEAD names s3:ListBucket on the bucket,
-// and any other failure the wait for S3 to answer.
+// TestHeadUntoldRemedy pins #3155 review, round 2: a 403 to a HEAD names
+// s3:GetObject as well as s3:ListBucket, since a role with s3:ListBucket and
+// without s3:GetObject, or one a bucket policy denies it, is refused every
+// HEAD, and was told to grant the s3:ListBucket it had. Only a failure in
+// passing (a 5xx, a throttle, a timeout) says to wait; any other answer,
+// which S3 gives each time, says to fix what it says.
 func TestHeadUntoldRemedy(t *testing.T) {
-	got := HeadUntoldRemedy("b", &smithy.GenericAPIError{Code: "Forbidden"})
-	if !strings.Contains(got, "grant s3:ListBucket on bucket b, or run from a role that has it") {
-		t.Errorf("HeadUntoldRemedy(403) = %q", got)
-	}
-	if got := HeadUntoldRemedy("b", &smithy.GenericAPIError{Code: "SlowDown"}); strings.Contains(got, "ListBucket") {
-		t.Errorf("HeadUntoldRemedy(SlowDown) = %q, want no permission named", got)
+	for _, tc := range []struct {
+		name     string
+		err      error
+		want     []string
+		dontWant []string
+	}{
+		{"refused", &smithy.GenericAPIError{Code: "Forbidden"},
+			[]string{"grant s3:GetObject and s3:ListBucket on bucket b, or run from a role that has them",
+				"a bucket policy denies it"}, []string{"wait"}},
+		{"throttled", &smithy.GenericAPIError{Code: "SlowDown"}, []string{"wait until S3 answers"},
+			[]string{"ListBucket", "GetObject"}},
+		{"timed out", context.DeadlineExceeded, []string{"wait until S3 answers"}, nil},
+		{"a permanent answer", &smithy.GenericAPIError{Code: "PermanentRedirect"}, []string{"fix what it says first"},
+			[]string{"wait", "ListBucket"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := HeadUntoldRemedy("b", tc.err)
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("HeadUntoldRemedy(%v) = %q, want %q in it", tc.err, got, w)
+				}
+			}
+			for _, w := range tc.dontWant {
+				if strings.Contains(got, w) {
+					t.Errorf("HeadUntoldRemedy(%v) = %q, want no %q in it", tc.err, got, w)
+				}
+			}
+		})
 	}
 }
