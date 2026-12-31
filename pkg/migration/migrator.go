@@ -180,36 +180,12 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	result.FilesExtracted = extractStats.FilesExtracted
 	result.BytesExtracted = extractStats.BytesExtracted
 
-	// Ensure cleanup of temp directory
-	keepFiles := req.KeepTemp
-	defer func() {
-		if !keepFiles {
-			if err := os.RemoveAll(tempDir); err != nil {
-				slog.Warn("failed to cleanup temp directory",
-					"path", tempDir,
-					"error", err)
-				result.Errors = append(result.Errors, fmt.Errorf("cleanup: %w", err))
-			}
-		}
-	}()
-
-	// #2314 review: a failure from here on, an interruption included, names
-	// the directory KeepTemp kept. Nothing named it, and the error of a
-	// signal before the upload stored anything said it was removed.
-	//
-	// #3136 review, round 1: an upload whose final manifest may or may not
-	// be stored keeps them too, KeepTemp or not, and its resume state, so
-	// `cargoship resume` can finish it: the one way on that deletes nothing.
-	// A manifest S3 got and didn't answer can be stored after a read found
-	// nothing at its key, and a delete of the upload, the way on without
-	// the files, removed what it then names.
-	kept := func(err error) error {
-		if req.KeepTemp || errors.As(err, new(*UnconfirmedUploadError)) {
-			keepFiles = true
-			return &KeptFilesError{Dir: tempDir, Err: err}
-		}
-		return err
-	}
+	// Ensure cleanup of temp directory. #2314 review: a failure from here
+	// on, an interruption included, names the directory KeepTemp kept
+	// (extractedFiles.kept).
+	files := &extractedFiles{dir: tempDir, keep: req.KeepTemp}
+	defer files.remove(result)
+	kept := files.kept
 
 	// #1249: the caller's pre-write check (the budget gate), now that the
 	// size to store is known and before any of it is written.
@@ -708,6 +684,46 @@ func interruptedUpload(ctx context.Context, result *pipeline.Result, runErr erro
 		return nil
 	}
 	return &InterruptedUploadError{UploadID: result.UploadID, Cause: context.Cause(ctx)}
+}
+
+// extractedFiles is the directory a migration extracted its archive into,
+// tempDir, which it removes when it is done unless it keeps the files.
+type extractedFiles struct {
+	dir  string
+	keep bool // KeepTemp, or a failure that keeps them (kept)
+}
+
+// kept is err, the failure of the migration once it extracted the archive,
+// in a *KeptFilesError when the files are kept: with KeepTemp (#2314
+// review), whose failure named nothing, and the error of a signal before
+// the upload stored anything said they were removed.
+//
+// #3136 review, round 1: an upload whose final manifest may or may not be
+// stored (UnconfirmedUploadError) keeps them too, KeepTemp or not, and its
+// resume state, so `cargoship resume` can finish it: the one way on that
+// deletes nothing. A manifest S3 got and didn't answer can be stored after
+// a read found nothing at its key, and a delete of the upload, the way on
+// without the files, removed what it then names.
+func (f *extractedFiles) kept(err error) error {
+	if f.keep || errors.As(err, new(*UnconfirmedUploadError)) {
+		f.keep = true
+		return &KeptFilesError{Dir: f.dir, Err: err}
+	}
+	return err
+}
+
+// remove removes the extracted files, unless they are kept, and records a
+// removal that failed in result.
+func (f *extractedFiles) remove(result *MigrateResult) {
+	if f.keep {
+		return
+	}
+	if err := os.RemoveAll(f.dir); err != nil {
+		slog.Warn("failed to cleanup temp directory",
+			"path", f.dir,
+			"error", err)
+		result.Errors = append(result.Errors, fmt.Errorf("cleanup: %w", err))
+	}
 }
 
 // UnconfirmedUploadError is a migration whose upload's final manifest may or

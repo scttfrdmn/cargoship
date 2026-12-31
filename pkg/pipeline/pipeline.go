@@ -1478,13 +1478,7 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		p.keepResumeState(ctx, false)
 	}
 	if p.manifestBuilder != nil && p.config.UseRealS3 && result.Success {
-		var sent manifest.SentObject
-		var attempts WriteAttempts // #3136: how S3 answered each attempt of the write
-		if err := p.uploadManifest(ctx, &sent, &attempts); err != nil {
-			p.manifestWriteFailed(ctx, result, &sent, attempts.RefusedEach(sent.Bucket, sent.Key), err)
-		} else if stamp, ok := sent.Stamp(); ok {
-			result.ManifestStamp = &stamp // #1830
-		}
+		sent := p.writeFinalManifest(ctx, result)
 		if result.Success {
 			p.manifestMu.Lock()
 			p.storedManifest = sent
@@ -1498,6 +1492,21 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 	}
 
 	return result
+}
+
+// writeFinalManifest writes the final manifest of a run that succeeded,
+// and settles a write that failed by what is stored at its key
+// (manifestWriteFailed), which may fail the run. It returns the object the
+// write sent.
+func (p *Pipeline) writeFinalManifest(ctx context.Context, result *Result) manifest.SentObject {
+	var sent manifest.SentObject
+	var attempts WriteAttempts // #3136: how S3 answered each attempt of the write
+	if err := p.uploadManifest(ctx, &sent, &attempts); err != nil {
+		p.manifestWriteFailed(ctx, result, &sent, attempts.RefusedEach(sent.Bucket, sent.Key), err)
+	} else if stamp, ok := sent.Stamp(); ok {
+		result.ManifestStamp = &stamp // #1830
+	}
+	return sent
 }
 
 // scanError waits for the scanner goroutine to exit and returns its error. The
