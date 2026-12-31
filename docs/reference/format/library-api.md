@@ -309,14 +309,19 @@ that file, as an integrity error, and so does a member whose bytes don't match
 the file's `Checksum`. The walk reads such a member in full, or skips it by its
 header's size, and goes on to the chunk's other files
 ([#3165](https://github.com/scttfrdmn/cargoship/issues/3165)). Past a member
-whose size disagreed, the size the walk skipped it by can't be trusted, so a
-later file is restored only where its own `Checksum`, or the chunk's, proves
-its bytes. A file that neither proves fails, named with the member whose size
-disagreed. A duplicate of a file whose bytes don't match its `Checksum` fails
-with it, named. A file refused for what is at its path, as a directory made
-there during the restore, fails alone too, and its member is still read for its
-duplicates. The walk stops only where the stream itself breaks, as a header that
-claims more bytes than the stream holds
+whose header disagreed with the manifest, the size the walk skipped it by can't
+be trusted, so a later file is restored only where its own `Checksum`, or the
+chunk's, proves its bytes. That is any member of a file the `Manifest` records
+in the chunk, asked for or not, whose header gives another size or a type that
+isn't `tar.TypeReg`. A file that neither proves fails, named with the member
+whose header disagreed. A duplicate of a file whose bytes don't match its
+`Checksum` fails with it, named. A file or a duplicate refused for what is at
+its path, as a directory made there during the restore, fails alone too, and
+the member is still read for the other duplicates. The first three files a walk
+fails this way take an entry of `RestoreStats.Errors` each, and the rest one
+more, which gives the chunk's key, their count, up to three of their names, and
+the first one's cause. The walk stops only where the stream itself breaks, as a
+header that claims more bytes than the stream holds
 ([#985](https://github.com/scttfrdmn/cargoship/issues/985)) breaks it at the
 next member. The files it hasn't restored by then fail with what stopped it:
 those after that point in the chunk, and those before it still held for the

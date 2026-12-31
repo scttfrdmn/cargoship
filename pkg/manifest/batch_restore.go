@@ -335,6 +335,11 @@ type SelectiveExtractor struct {
 	// (#2701), built on first use.
 	bounds chunkBounds
 
+	// members is the manifest's file of each member of its chunks, by the
+	// chunk's key and the member's name (memberEntry), built on first use.
+	membersOnce sync.Once
+	members     map[memberKey]*FileEntry
+
 	// verify enables restore-time integrity checking: each restored file's
 	// content is hashed and compared to the manifest's recorded checksum, and a
 	// mismatch fails that file rather than writing corrupt bytes (#270). On by
@@ -1305,12 +1310,18 @@ func isWriteRefusal(err error) bool {
 
 // commitAs commits the file to rel, inside the same root, instead of the
 // destination it was created for, with mode's permission bits. Like
-// createAtomic it refuses a symlink at rel. A rel the write-time check
-// refuses (refusalAt) is refused before anything else, and a is left as it
-// was, to be committed as another name or aborted (#2105 review, L1).
+// createAtomic it refuses a symlink or a directory at rel (leafRefusal). A
+// rel it refuses so, or that the write-time check refuses (refusalAt), is
+// refused before anything else, and a is left as it was, to be committed as
+// another name or aborted (#2105 review, L1). The #3179 review, round 2, B:
+// a symlink there removed a, and a directory there failed its rename, which
+// removed it too, so the next duplicate it was for had no bytes to be
+// written from.
 func (a *atomicFile) commitAs(rel string, mode os.FileMode) error {
-	if fi, err := a.root.Lstat(rel); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return withLeft(fmt.Errorf("%w %s: destination path is a symlink", errRefusingToRestore, rel), a.abort())
+	if fi, err := a.root.Lstat(rel); err == nil {
+		if err := leafRefusal(rel, fi); err != nil {
+			return err
+		}
 	}
 	if err := a.refusalAt(rel); err != nil {
 		return err
@@ -3137,20 +3148,56 @@ func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup,
 // counted under it unnamed (#3165). The #3179 review, round 1, 3: one entry,
 // not one a file, which filled the entries' cap (maxRecordedErrors), so
 // another chunk's failure wasn't recorded.
+//
+// The #3179 review, round 2, C: so a walk's files that failed one by one
+// take maxWalkEntries entries, one a file, and those after them one more
+// (moreNotRestored). Past a member the walk doubts, each file nothing proves
+// fails alone, and a chunk of them filled the cap the same way.
 func (se *SelectiveExtractor) noteGroupFailure(stats *RestoreStats, n int64, err error) {
 	var refusals *writeRefusals
 	if !errors.As(err, &refusals) {
 		se.noteFailure(stats, n, err)
 		return
 	}
-	for _, r := range refusals.refused {
+	own := refusals.refused
+	if refusals.walked != "" && len(own) > maxWalkEntries {
+		own = own[:maxWalkEntries]
+	}
+	for _, r := range own {
 		se.noteFailure(stats, 1, r)
+	}
+	if more := refusals.refused[len(own):]; len(more) > 0 {
+		se.noteFailure(stats, int64(len(more)), moreNotRestored(refusals.walked, more, refusals.files[len(own):]))
 	}
 	rest, cause := n-int64(len(refusals.refused)), refusals.rest
 	if cause != nil && len(refusals.left) > 0 {
 		cause = leftUnrestored(cause, rest, refusals.left)
 	}
 	se.noteFailure(stats, rest, cause)
+}
+
+// maxWalkEntries is how many entries of RestoreStats.Errors a walk of a
+// chunk takes for the files it failed one by one, one a file, before those
+// after them share one more (moreNotRestored).
+const maxWalkEntries = 3
+
+// moreNotRestored is the one entry of RestoreStats.Errors for the files a
+// walk of the chunk at key failed one by one past its maxWalkEntries: errs,
+// their failures, of files, in the walk's order. It counts them, names up to
+// three, in order of their paths, and gives the first's cause.
+func moreNotRestored(key string, errs []error, files []*FileEntry) error {
+	names := make([]string, 0, len(files))
+	for _, f := range files {
+		names = append(names, f.Path)
+	}
+	sort.Strings(names)
+	const show = 3
+	if len(names) <= show {
+		return fmt.Errorf("%s: %d more file(s) not restored: %s (first cause: %w)", key, len(errs),
+			strings.Join(names, ", "), errs[0])
+	}
+	return fmt.Errorf("%s: %d more file(s) not restored, among them %s (first cause: %w)", key, len(errs),
+		strings.Join(names[:show], ", "), errs[0])
 }
 
 // leftUnrestored is cause, what stopped a walk, saying that it left n files
@@ -4634,6 +4681,11 @@ func duplicateHash(f *FileEntry) string {
 // (leftUnrestored). Past a member of the wrong size, a file whose bytes
 // nothing proves fails alone (wanted), and so does a file refused for its
 // path before its member is read (failsAlone): the #3179 review, round 1.
+// Round 2: the member that breaks the walk's trust may be any the manifest
+// records in the chunk, asked for or not (memberDoubt); a duplicate refused
+// for its path fails alone too; and a walk's files that fail alone take a
+// few entries of RestoreStats.Errors, and one more for the rest
+// (noteGroupFailure).
 func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files []*FileEntry, root *os.Root, destDir string) (int, int64, error) {
 	ws := walkState{failing: se.failing}
 	restored, written, err := se.extractChunk(r, s3Key, files, root, destDir, &ws)
@@ -4648,7 +4700,7 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 		err, left = missingEntriesError(left, s3Key), nil
 	}
 	if len(ws.failed) > 0 || len(left) > 0 {
-		err = &writeRefusals{refused: ws.failed, rest: err, left: left}
+		err = &writeRefusals{refused: ws.failed, rest: err, left: left, walked: s3Key, files: ws.failedFiles}
 	}
 	return restored, written, err
 }
@@ -4658,11 +4710,12 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 // (#2105 item 4, #3165), and which files it is done with, restored or
 // failed, so that each it isn't done with when it stops is named (left).
 type walkState struct {
-	failed  []error
-	done    map[*FileEntry]bool
-	failing func() // SelectiveExtractor.failing
+	failed      []error
+	failedFiles []*FileEntry // the file each of failed is of
+	done        map[*FileEntry]bool
+	failing     func() // SelectiveExtractor.failing
 	// doubted is why the walk can't trust its stream past a member whose
-	// header's size disagreed with the manifest, once one did (wanted), or
+	// header disagreed with the manifest, once one did (memberDoubt), or
 	// nil.
 	doubted error
 }
@@ -4670,6 +4723,7 @@ type walkState struct {
 // fail fails f alone, with err.
 func (ws *walkState) fail(f *FileEntry, err error) {
 	ws.failed = append(ws.failed, err)
+	ws.failedFiles = append(ws.failedFiles, f)
 	ws.finish(f)
 	if ws.failing != nil {
 		ws.failing()
@@ -4718,7 +4772,9 @@ func failsAlone(err error) bool {
 
 // refusedUnread is whether err, the failure of a file before or as its
 // member is read (prepareRestore, streamMember), left the member unread: a
-// refusal for its path, or as it is written.
+// refusal for its path, or as it is written. A duplicate's such refusal
+// leaves the bytes it was to be written from, for the next duplicate (the
+// #3179 review, round 2, B).
 func refusedUnread(err error) bool {
 	return isWriteRefusal(err) || errors.Is(err, errRefusingToRestore)
 }
@@ -4736,19 +4792,23 @@ func refusedUnread(err error) bool {
 // (ws.doubted), a file is wanted only when its own bytes are proved: by its
 // own checksum, or by the chunk's proof (proved, the held path, #978). Any
 // other fails alone, unread, named with the member that broke the walk's
-// trust. A duplicate is matched by its content hash, which proves it.
+// trust. A duplicate is matched by its content hash, which proves it. Round
+// 2, A: any member the manifest records in the chunk breaks that trust when
+// its header disagrees, wanted or not (memberDoubt).
 func (se *SelectiveExtractor) wanted(want map[string]*FileEntry, hdr *tar.Header, s3Key string, ws *walkState,
 	proved bool) (*FileEntry, bool) {
 	entry, ok := want[hdr.Name]
-	if !ok || !se.verify {
+	if !se.verify {
 		return entry, ok
 	}
+	if ws.doubted == nil {
+		ws.doubted = se.memberDoubt(hdr, s3Key, entry)
+	}
+	if !ok {
+		return nil, false
+	}
 	err := checkMemberSize(hdr, entry, s3Key)
-	switch {
-	case err != nil && ws.doubted == nil:
-		ws.doubted = fmt.Errorf("%s's size in chunk %q disagreed with the manifest, so what follows can't be trusted",
-			entry.Path, s3Key)
-	case err == nil && ws.doubted != nil && entry.Checksum == "" && !proved:
+	if err == nil && ws.doubted != nil && entry.Checksum == "" && !proved {
 		err = &integrityError{fmt.Errorf("%s: not restored: %w", entry.Path, ws.doubted)}
 	}
 	if err != nil {
@@ -4757,6 +4817,51 @@ func (se *SelectiveExtractor) wanted(want map[string]*FileEntry, hdr *tar.Header
 		return nil, false
 	}
 	return entry, true
+}
+
+// memberDoubt is why a walk of the chunk at s3Key can't trust its stream
+// past the member hdr, or nil. The #3179 review, round 2, A: whenever the
+// member is of a file the manifest records in that chunk (entry, the file
+// the walk wants of it, else memberEntry), asked for or not, and its header
+// disagrees with the manifest: it claims another size, or a type with no
+// data, which the tar reader skips by none whatever size it claims. The
+// walk doubted only a member it wanted, so one not asked for was skipped by
+// its header unchecked. A member the manifest records no file for, as a
+// chunk's padding, or an older version's member of a path a newer one
+// stores, is nothing to check.
+func (se *SelectiveExtractor) memberDoubt(hdr *tar.Header, s3Key string, entry *FileEntry) error {
+	if entry == nil {
+		if entry = se.memberEntry(s3Key, hdr.Name); entry == nil {
+			return nil
+		}
+	}
+	if hdr.Typeflag != tar.TypeReg {
+		return fmt.Errorf("%s's header in chunk %q isn't a regular file's, as the manifest records it, so what "+
+			"follows can't be trusted", entry.Path, s3Key)
+	}
+	if memberSizeMismatch(hdr.Size, entry) != "" {
+		return fmt.Errorf("%s's size in chunk %q disagreed with the manifest, so what follows can't be trusted",
+			entry.Path, s3Key)
+	}
+	return nil
+}
+
+// memberKey is a member of a chunk: the chunk's key and the member's name.
+type memberKey struct{ s3Key, name string }
+
+// memberEntry returns the file of se's manifest the member name of the chunk
+// at s3Key holds, or nil. A duplicate has no member (#970).
+func (se *SelectiveExtractor) memberEntry(s3Key, name string) *FileEntry {
+	se.membersOnce.Do(func() {
+		se.members = make(map[memberKey]*FileEntry, len(se.manifest.Files))
+		for i := range se.manifest.Files {
+			f := &se.manifest.Files[i]
+			if k := (memberKey{f.S3Key, f.Path}); f.S3Key != "" && !f.IsDuplicate && se.members[k] == nil {
+				se.members[k] = f
+			}
+		}
+	})
+	return se.members[memberKey{s3Key, name}]
 }
 
 // extractChunk is extractFromChunk, adding to ws each file it fails alone,
@@ -5080,7 +5185,9 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, s3Key string, hdr *tar.
 // with it, named (failDuplicatesOf). They were left unmatched, and then said
 // to be missing from the chunk. An entry refused before its member is read
 // (refusedUnread) fails alone, and the member is spooled for the duplicates,
-// as for no entry: its bytes may be fine.
+// as for no entry: its bytes may be fine. Round 2, B: so does a duplicate
+// refused for its path (prepareRestore, copyContained, commitAs), which
+// stopped the walk, and the next is written from the same bytes.
 func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key string, hdr *tar.Header, entry *FileEntry,
 	dups map[string][]*FileEntry, root *os.Root, destDir string, hold bool, ws *walkState) (_ int, _ int64, _ *heldFile,
 	err error) {
@@ -5125,25 +5232,19 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 			continue
 		}
 		rel, err := se.prepareRestore(root, destDir, d)
-		if err != nil {
-			return restored, written, kept, err
-		}
-		// #1431: the header is the original's, so its mode is the original's.
-		// A duplicate that records a mode of its own gets that one; one
-		// recorded before #1431 records none, and gets the original's.
-		dupMode := hdr.Mode
-		if m, ok := d.RecordedMode(); ok {
-			dupMode = int64(m)
-		}
-		mode := restoreMode(root, rel, dupMode, true)
-		if scratch != nil {
-			if err = scratch.commitAs(rel, mode); !isWriteRefusal(err) {
-				scratch = nil // committed, or removed
+		if err == nil {
+			if scratch != nil {
+				if err = scratch.commitAs(rel, duplicateMode(root, rel, hdr, d)); !refusedUnread(err) {
+					scratch = nil // committed, or removed
+				}
+			} else {
+				err = se.copyContained(root, src, rel, duplicateMode(root, rel, hdr, d))
 			}
-		} else {
-			err = se.copyContained(root, src, rel, mode)
 		}
-		if isWriteRefusal(err) {
+		if refusedUnread(err) {
+			// The #3179 review, round 2, B: refused for its path, as it is
+			// refused as it is written, it fails alone, and the next is
+			// written from the same bytes.
 			ws.fail(d, err)
 			continue
 		}
@@ -5160,6 +5261,18 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, s3Key strin
 	}
 	delete(dups, hash)
 	return restored, written, kept, nil
+}
+
+// duplicateMode is the mode d, a duplicate of the member hdr, is restored to
+// rel with. #1431: the header is the original's, so its mode is the
+// original's. A duplicate that records a mode of its own gets that one; one
+// recorded before #1431 records none, and gets the original's.
+func duplicateMode(root *os.Root, rel string, hdr *tar.Header, d *FileEntry) os.FileMode {
+	mode := hdr.Mode
+	if m, ok := d.RecordedMode(); ok {
+		mode = int64(m)
+	}
+	return restoreMode(root, rel, mode, true)
 }
 
 // original is what writeOriginal did with the file a member is of, which

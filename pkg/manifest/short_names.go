@@ -389,11 +389,16 @@ func (e *aliasedWriteError) Unwrap() error { return e.error }
 // #3179 review, round 1). rest is what failed the chunk's other files that
 // weren't restored, if anything, and left those files, when rest stopped a
 // walk, so that its entry names some of them (#3165). noteGroupFailure
-// counts each.
+// counts each. walked is the key of the chunk a walk of which failed them,
+// with files, the file each of refused is of, so that past a few of them the
+// rest take one entry (the #3179 review, round 2, C); "" for a direct
+// upload's object.
 type writeRefusals struct {
 	refused []error
 	rest    error
 	left    []*FileEntry
+	walked  string
+	files   []*FileEntry
 }
 
 // Error is each refusal, then rest if there is one, a line each.

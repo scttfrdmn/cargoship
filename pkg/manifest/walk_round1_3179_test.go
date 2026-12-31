@@ -48,17 +48,13 @@ func checksumOf(b []byte) string {
 	return hex.EncodeToString(s[:])
 }
 
-// TestBatchRestore_PastAMemberOfTheWrongSizeOnlyProvedFilesAreRestored pins
-// the #3179 review, round 1, 1. A member whose header's size disagrees with
-// the manifest fails alone (#3165), and the tar reader then skips it by that
-// size: the header the walk just doubted. Here the header's size is the
-// corrupt part (0, where the member is a tar of the tree, as the manifest
-// records its size), so the skip lands inside the member, on a header for
-// data/c.txt, of c's size and other bytes. c records no checksum (#548), and
-// the chunk none either (from before #271), so nothing proves them, and they
-// were restored as c. Now c fails, named with the member that broke the
-// walk's trust, and d, which records its checksum, is still restored.
-func TestBatchRestore_PastAMemberOfTheWrongSizeOnlyProvedFilesAreRestored(t *testing.T) {
+// doubtingChunk is a .tar.zst chunk of data/a.txt, b, c and d, and the
+// manifest of them. b's header, of type typeflag, claims none of b's bytes,
+// which are a tar of the tree, as the manifest records b's size: a header
+// for data/c.txt, of c's size and other bytes. Only d records its checksum,
+// and the chunk none (from before #271), so nothing else proves a file.
+func doubtingChunk(t *testing.T, typeflag byte) ([]byte, *Manifest, []framedFile) {
+	t.Helper()
 	a := framedFile{"data/a.txt", []byte("cargoship-test 3179 a, before the member")}
 	c := framedFile{"data/c.txt", []byte("cargoship-test 3179 c, the file itself")}
 	notC := framedFile{"data/c.txt", []byte("cargoship-test 3179 X, in the member b")}
@@ -72,20 +68,34 @@ func TestBatchRestore_PastAMemberOfTheWrongSizeOnlyProvedFilesAreRestored(t *tes
 	var raw bytes.Buffer
 	tw := tar.NewWriter(&raw)
 	tarMember(t, tw, a)
-	require.NoError(t, tw.WriteHeader(&tar.Header{Name: b.name, Mode: 0o644, Size: 0, Typeflag: tar.TypeReg}))
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: b.name, Mode: 0o644, Size: 0, Typeflag: typeflag}))
 	require.NoError(t, tw.Flush())
 	raw.Write(b.content) // under b's header, which claims none of it
 	tarMember(t, tw, c)
 	tarMember(t, tw, d)
 	require.NoError(t, tw.Close())
-	object := zstdOf(t, raw.Bytes())
 
 	files := []framedFile{a, b, c, d}
 	m := framedManifest(walkKey, files, nil, nil)
 	m.ChecksumAlgorithm = ChecksumAlgorithmSHA256 // the chunk records no checksum: it can't prove a file
 	m.Files[3].Checksum = checksumOf(d.content)
 	m.TotalFiles, m.TotalChunks = int64(len(m.Files)), 1
+	return zstdOf(t, raw.Bytes()), m, files
+}
 
+// TestBatchRestore_PastAMemberOfTheWrongSizeOnlyProvedFilesAreRestored pins
+// the #3179 review, round 1, 1. A member whose header's size disagrees with
+// the manifest fails alone (#3165), and the tar reader then skips it by that
+// size: the header the walk just doubted. Here the header's size is the
+// corrupt part (0, where the member is a tar of the tree, as the manifest
+// records its size), so the skip lands inside the member, on a header for
+// data/c.txt, of c's size and other bytes. c records no checksum (#548), and
+// the chunk none either (from before #271), so nothing proves them, and they
+// were restored as c. Now c fails, named with the member that broke the
+// walk's trust, and d, which records its checksum, is still restored.
+func TestBatchRestore_PastAMemberOfTheWrongSizeOnlyProvedFilesAreRestored(t *testing.T) {
+	object, m, files := doubtingChunk(t, tar.TypeReg)
+	a, b, c, d := files[0], files[1], files[2], files[3]
 	stats, dest := walkRestore(t, m, object, a.name, b.name, c.name, d.name)
 	assert.Equal(t, int64(2), stats.Restored, "a and d are restored: %v", stats.Errors)
 	assert.Equal(t, int64(2), stats.Failed, "b and c fail: %v", stats.Errors)
@@ -131,12 +141,13 @@ func TestBatchRestore_TheDuplicatesOfAnOriginalThatFailsItsChecksumFailWithIt(t 
 	assertAbsent(t, dest, dedupOrig, dedupDup)
 }
 
-// obstructingDownloader is d, which makes a directory at at, once, as the
-// restore fetches its first object: after the restore's check of the
-// destination, as another process may.
+// obstructingDownloader is d, which makes a directory at at, or a file with
+// file, once, as the restore fetches its first object: after the restore's
+// check of the destination, as another process may.
 type obstructingDownloader struct {
 	d    S3Downloader
 	at   string
+	file bool
 	once sync.Once
 	err  error
 }
@@ -144,7 +155,15 @@ type obstructingDownloader struct {
 // GetObject makes the directory, then gets the object from d.
 func (o *obstructingDownloader) GetObject(ctx context.Context, in *s3.GetObjectInput,
 	opts ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
-	o.once.Do(func() { o.err = os.MkdirAll(o.at, 0o700) })
+	o.once.Do(func() {
+		if !o.file {
+			o.err = os.MkdirAll(o.at, 0o700)
+			return
+		}
+		if o.err = os.MkdirAll(filepath.Dir(o.at), 0o700); o.err == nil {
+			o.err = os.WriteFile(o.at, []byte("cargoship-test 3179 a file in the way"), 0o600)
+		}
+	})
 	if o.err != nil {
 		return nil, o.err
 	}
