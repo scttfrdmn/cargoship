@@ -1726,14 +1726,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	var sent manifest.SentObject
 	if err := merged.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(src), manifest.RecordSent(&sent),
 		storedUnder); err != nil {
-		if errors.Is(err, manifest.ErrManifestChanged) {
-			// Nothing of this compaction is stored, so its backup goes too:
-			// a writer that can't read its manifests takes a backup's word
-			// that the version is compacted (throughCompaction).
-			removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
-			return false, compactionChanged(uploadID, err)
-		}
-		return false, fmt.Errorf("write compacted manifest: %w", err)
+		return false, compactedWriteFailed(ctx, warn, s3Client, bucket, bakKey, uploadID, err)
 	}
 	// #1858 review round 5: and the version's manifest a release before
 	// #1012 stored at the legacy key goes, as balance removes it (#1171), so
@@ -2733,6 +2726,28 @@ func storageOf(sse manifest.StoredSSE) string {
 		return "outside KMS"
 	}
 	return fmt.Sprintf("with %s under KMS key %s", sse.Algorithm, sse.KMSKeyID)
+}
+
+// compactedWriteFailed is the error of the compaction of upload id whose
+// write of the compacted manifest failed with err, once its backup at bakKey
+// was stored. When the write stored nothing, the backup goes too: a writer
+// that can't read its manifests takes a backup's word that the version is
+// compacted (throughCompaction), and a later prune refuses the version as
+// another prune's. Nothing is stored when the manifest changed since prune
+// read it (ErrManifestChanged), or when the store doesn't support the
+// write's condition (ErrConditionalWritesUnsupported, the #3146 review): a
+// store can take If-None-Match on the backup copy and answer the
+// compaction's If-Match 501.
+func compactedWriteFailed(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, id string,
+	err error) error {
+	switch {
+	case errors.Is(err, manifest.ErrManifestChanged):
+		removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
+		return compactionChanged(id, err)
+	case errors.Is(err, manifest.ErrConditionalWritesUnsupported):
+		removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
+	}
+	return fmt.Errorf("write compacted manifest: %w", err)
 }
 
 // compactionChanged is the error of a compaction of upload id whose manifest
