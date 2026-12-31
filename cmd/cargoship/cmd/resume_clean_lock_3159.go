@@ -22,15 +22,21 @@ import (
 // and so does one it can't take, which can't tell whether a run holds it.
 // No run of an upload starts while the clean holds its lock.
 type cleanLocks struct {
+	lock   cleanLocker
 	held   map[string]*resume.UploadLock
 	failed int // the locks it couldn't take, other than ones a run holds
 }
 
-// take takes the lock of upload id's runs (cleanLock), and reports whether
+// cleanLocker takes the lock of upload id's runs for a clean of its state:
+// cleanLock, or in a test one that a run's write of the state comes just
+// before (#3159 review, round 2).
+type cleanLocker func(id string) (l *resume.UploadLock, held bool, err error)
+
+// take takes the lock of upload id's runs (c.lock), and reports whether
 // the clean may remove its state. One a run holds, or one it can't take,
 // it says on warn that it keeps, and why.
 func (c *cleanLocks) take(warn io.Writer, id string) bool {
-	l, held, err := cleanLock(id)
+	l, held, err := c.lock(id)
 	if err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  Kept the resume state of upload %s: %s\n", termsafe.Line(id), termsafe.Line(err.Error()))
 		if !held {
@@ -45,6 +51,34 @@ func (c *cleanLocks) take(warn io.Writer, id string) bool {
 		c.held[id] = l
 	}
 	return true
+}
+
+// fresh takes the lock of upload id's runs (take), reads its state again
+// holding it, and returns that read where qualifies, the clean's test of a
+// state it removes, holds of it. The clean decides from that read alone
+// (#3159 review, round 2): its listing chose the state from a read made
+// before the take, and a run that completed the upload, or stored its
+// state again, in between was judged on what it no longer was. A state
+// gone by then, or one that no longer qualifies, it skips silently,
+// releasing the lock; one it can't read again it keeps, and says so on
+// warn, as the listing skips one it can't read.
+func (c *cleanLocks) fresh(warn io.Writer, id string, qualifies func(*resume.UploadState) bool) *resume.UploadState {
+	if !c.take(warn, id) {
+		return nil
+	}
+	s, err := resume.LoadState(id)
+	switch {
+	case err == nil && qualifies(s):
+		return s
+	case err != nil && !errors.Is(err, resume.ErrStateNotFound):
+		_, _ = fmt.Fprintf(warn, "⚠️  Kept the resume state of upload %s: it can't be read again under the lock of its "+
+			"runs: %s\n", termsafe.Line(id), termsafe.Line(err.Error()))
+	}
+	if l, ok := c.held[id]; ok {
+		_ = l.Release()
+		delete(c.held, id)
+	}
+	return nil
 }
 
 // release releases each lock c holds, which removes its lock file.

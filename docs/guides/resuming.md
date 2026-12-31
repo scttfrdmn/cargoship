@@ -1873,6 +1873,19 @@ upload in, so:
   `… the lock of its runs on this machine can't be taken, so whether a run of it is going can't be told: …`
   with the way on, and fails (exit `1`), as for a state it couldn't remove.
 
+Once it holds an upload's lock, the clean reads that upload's state again,
+and decides from that read alone what it does. The listing only finds the
+candidates. A run can complete the upload, or store its state again,
+between the listing and the take. The clean then judges the state as that
+run left it. A state just completed is removed as a completed one, and its
+budget reservation isn't marked as one whose unfinished state is gone. A
+state that no longer meets the form's test, completed for `--completed`,
+completed or of age for the others, is kept. So is one removed in the
+meantime. Both are skipped silently. `resume clean ID` of a state removed in
+the meantime fails with `remove the resume state of upload <upload-id>: it was removed meanwhile: …`.
+A state it can't read again it keeps, with
+`⚠️  Kept the resume state of upload <upload-id>: it can't be read again under the lock of its runs: …`.
+
 A run that stopped after it stored data leaves a budget reservation for 7
 days, saying to resume the upload, and the default clean removes its state
 after 24 hours. Without the state that resume fails. Since v0.57.0, a clean

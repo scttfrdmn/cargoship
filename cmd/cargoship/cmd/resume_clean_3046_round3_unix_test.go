@@ -43,7 +43,7 @@ func TestResumeClean_ClearsTheMarkOfAStateItCouldntRemove(t *testing.T) {
 
 			var err error
 			if form == "resume clean ID" {
-				err = cleanUploadState(context.Background(), io.Discard, io.Discard, os.Hostname, id, false)
+				err = cleanUploadState(context.Background(), io.Discard, io.Discard, os.Hostname, cleanLock, id, false)
 			} else {
 				_, _, err = cleanOld(os.Hostname, 24*time.Hour)
 			}
@@ -71,7 +71,7 @@ func TestResumeClean_KeepsTheMarkOfAStateItCantSeeOnlyOnceRemoved(t *testing.T) 
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // as the state directory is made
 
 	var warn bytes.Buffer
-	err = cleanUploadState(context.Background(), io.Discard, &warn, os.Hostname, id, false)
+	err = cleanUploadState(context.Background(), io.Discard, &warn, os.Hostname, cleanLock, id, false)
 	require.NoError(t, os.Chmod(dir, 0o700)) //nolint:gosec // as the state directory is made
 	require.Error(t, err, "it couldn't remove the state")
 	assert.True(t, resume.StateExists(id))
@@ -92,7 +92,7 @@ func TestResumeClean_ClearsOnlyItsOwnMarkOfATwin(t *testing.T) {
 	twinMarkedByItsRun(t, store, id)
 	lockStateDir(t)
 
-	err := cleanUploadState(context.Background(), io.Discard, io.Discard, os.Hostname, id, false)
+	err := cleanUploadState(context.Background(), io.Discard, io.Discard, os.Hostname, cleanLock, id, false)
 	require.Error(t, err, "it couldn't remove the state")
 	removed := 0
 	for _, r := range reservationsInFile(t, store) {
