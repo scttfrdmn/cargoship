@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -27,6 +28,27 @@ func holdLock3186(t *testing.T, id string) *resume.UploadLock {
 	return l
 }
 
+// onAnotherMachine3186 runs f with a home directory of its own, as a
+// command on another machine has, so it takes its own locks of upload runs
+// (#3186), then puts the home directory back. Nothing else may run in the
+// process meanwhile, as nothing does while a race step runs its command.
+func onAnotherMachine3186(t *testing.T, f func()) {
+	t.Helper()
+	other := t.TempDir()
+	for _, v := range []string{"HOME", "USERPROFILE"} {
+		was, had := os.LookupEnv(v)
+		_ = os.Setenv(v, other)
+		defer func() {
+			if had {
+				_ = os.Setenv(v, was)
+				return
+			}
+			_ = os.Unsetenv(v)
+		}()
+	}
+	f()
+}
+
 // refusedPrune3186 runs dataset prune of dataset ds under prefix, keeping
 // the newest version, with args, as a dry run and then a prune, and fails
 // unless each is refused, exit 1, with each of want in its refusal, and
@@ -36,7 +58,7 @@ func (e *uploadEmulator) refusedPrune3186(t *testing.T, prefix, ds string, args 
 	before := e.keys(t, prefix)
 	for _, dry := range [][]string{{"--dry-run"}, nil} {
 		stdout, stderr, err := e.pruneSplit(t, prefix, ds, 1, append(dry, args...)...)
-		t.Logf("%v stdout:\n%s\nstderr:\n%s", dry, stdout, stderr)
+		t.Logf("%v stdout:\n%s\nstderr:\n%s\nerror: %v", dry, stdout, stderr, err)
 		require.Error(t, err, "%v: the prune must be refused", dry)
 		assert.Equal(t, ExitError, ExitCode(err), "%v: %v", dry, err)
 		assert.ErrorContains(t, err, "refusing to prune dataset "+ds+", so nothing was changed", "%v", dry)
@@ -75,11 +97,14 @@ func TestPrune_IsRefusedWhileARunOfAPrunedVersionHoldsItsLock(t *testing.T) {
 // TestPrune_WithNestedUploadsIsRefusedWhileARunOfOneHoldsItsLock pins
 // #3186, as #3155 review, round 4, item 3 did for delete: with
 // --allow-nested-uploads, prune deletes the objects of an upload stored
-// inside a pruned version's root with it, so it takes that upload's lock
-// too, and is refused, naming it, while a run of it holds the lock.
+// inside a pruned version's root with it, here B's manifest, which v1's
+// names (as TestPrune_RefusesOverAnUploadStoredInsideAPrunedVersionsRoot
+// plants it), so it takes that upload's lock too, and is refused, naming
+// it, while a run of it holds the lock.
 func TestPrune_WithNestedUploadsIsRefusedWhileARunOfOneHoldsItsLock(t *testing.T) {
 	e := newUploadEmulator(t)
 	n := e.nest2935(t, fmt.Sprintf("prune-lock-nested-3186-%d", time.Now().UnixNano()), false)
+	e.plantKey2662(t, n.prefix, n.v1, n.bRoot()+manifest.ManifestFileNameGZ)
 	run := holdLock3186(t, n.b.UploadID)
 
 	e.refusedPrune3186(t, n.prefix, n.v2.DatasetID, []string{"--" + allowNestedUploadsFlag},
