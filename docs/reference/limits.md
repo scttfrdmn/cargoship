@@ -152,12 +152,21 @@ The store, or the endpoint in front of it, must also give each manifest's
 `ETag` when it is read: a rewrite of the manifest is stored with `If-Match`
 that ETag. Since v0.58.0, a rewrite whose read got none is refused before
 anything is written, and the command exits `1` with `… the store gave no ETag
-for …`: `balance --execute` and `balance --repair --execute`, a `dataset prune`
-that compacts or stamps a version, a `delete` that stamps one, and the stage
-annotations of `upload --dvc-auto`. A dry run says it would be refused. Before,
-the rewrite was a plain `PutObject`, with a warning, and the last writer won
-([#3150](https://github.com/scttfrdmn/cargoship/issues/3150)). AWS S3 gives an
-ETag for every read.
+for …`: `balance --execute` that moves files and `balance --repair --execute`
+that changes something, a `dataset prune` that compacts or stamps a version, a
+`delete` that stamps one, and the stage annotations of `upload --dvc-auto`. A
+dry run says it would be refused. A run that would store no manifest, as a
+balance of a balanced upload, isn't refused. Before, the rewrite was a plain
+`PutObject`, with a warning, and the last writer won
+([#3150](https://github.com/scttfrdmn/cargoship/issues/3150)). So is a
+`dataset prune` that deletes versions while a version it keeps was listed with
+no ETag, as whether its manifest changed meanwhile can't be told. A write that
+puts a manifest back, should a later step take it, is on condition of the ETag
+of the manifest the command stored: when the response to that write gave none,
+the command stops before the step and says so, as `balance` does before it
+removes a version's pre-v0.44.0 copy, and an undo of a compaction that can't
+be sent names the backup and the command that puts it back. AWS S3 gives an
+ETag for every read and write.
 
 ## Resume
 

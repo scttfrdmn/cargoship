@@ -39,8 +39,21 @@ type KeptLegacyManifest struct {
 type LegacyRemoveOption func(*legacyRemoval)
 
 type legacyRemoval struct {
-	kept *[]KeptLegacyManifest
-	head **s3.HeadObjectOutput
+	kept         *[]KeptLegacyManifest
+	head         **s3.HeadObjectOutput
+	unrestorable error
+}
+
+// UnlessRestorable makes RemoveLegacyManifests delete nothing when err isn't
+// nil, and return it, wrapped, naming the copy, once it finds a legacy copy
+// it would delete: err is why the restore, which stores current again should
+// the delete take it, can't run, as its write would be on condition of an
+// ETag the caller doesn't hold (the #3184 review, round 1). Such a restore
+// ran only after the delete, and failed, leaving the version with no
+// manifest. With no legacy copy there it deletes nothing anyway, and err is
+// not returned.
+func UnlessRestorable(err error) LegacyRemoveOption {
+	return func(o *legacyRemoval) { o.unrestorable = err }
 }
 
 // KeepLegacyCopiesStoredAfter makes RemoveLegacyManifests leave in place
@@ -122,6 +135,10 @@ func RemoveLegacyManifests(ctx context.Context, c LegacyManifestAPI, bucket, pre
 				*o.kept = append(*o.kept, KeptLegacyManifest{Key: key, Stored: at, CurrentStored: cur})
 				continue
 			}
+		}
+		if o.unrestorable != nil {
+			return removed, fmt.Errorf("the legacy manifest %s isn't deleted, as %s couldn't be stored again should "+
+				"deleting it take that too: %w", key, current, o.unrestorable)
 		}
 		if _, err := c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err != nil {
 			return removed, fmt.Errorf("delete legacy manifest %s: %w", key, err)

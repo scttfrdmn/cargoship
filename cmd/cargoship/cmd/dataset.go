@@ -1766,12 +1766,15 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 		// SSE-KMS bucket gives it another ETag, and the errors below gave
 		// the first's, which no object has then.
 		var again manifest.SentObject
+		// The #3184 review, round 1: the restore is on condition of the
+		// compaction's ETag, so with none for it nothing is deleted that it
+		// would put back.
 		if _, err := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, prefix, uploadID, current,
 			func(ctx context.Context) error {
 				restoring = true
 				return merged.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(stored), manifest.RecordSent(&again),
 					storedUnder)
-			}); err != nil {
+			}, pipeline.UnlessRestorable(unrestorableWrite(stored, "the compaction of "+uploadID))); err != nil {
 			cause := fmt.Errorf("remove the manifest of %s a release before v0.44.0 stored at s3://%s/%s: %w",
 				uploadID, bucket, origKey, err)
 			if restoring {
@@ -3019,7 +3022,7 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	var undo manifest.SentObject
 	var other bool // another command's manifest is there
 	undoErr := func() error {
-		ours, ok, err := sent.Source(ctx, s3Client)
+		ours, ok, err := compactionThere(ctx, s3Client, sent)
 		if err != nil {
 			return err
 		}
@@ -3098,6 +3101,22 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
 	return fmt.Errorf("%s: upload %s builds on its versions as before, each of them still stored, and nothing is deleted; "+
 		"run prune again to plan against the versions as they are now: %w", undone, id, why)
+}
+
+// compactionThere reads the compaction sent stored back, as its undo is on
+// condition that it is still the manifest there (SentObject.Source), and
+// reports whether it is. The #3184 review, round 1: the undo is on
+// condition of an ETag this run holds. The read-back is of the compaction's
+// bytes, so the object there is the one its write stored, whose ETag the
+// write's response gave, which it takes when the read gave none: a store
+// that gives none on a GET refused the undo, once the compaction stood.
+func compactionThere(ctx context.Context, s3Client *s3.Client, sent *manifest.SentObject) (manifest.ManifestSource,
+	bool, error) {
+	ours, ok, err := sent.Source(ctx, s3Client)
+	if ok && ours.ETag == "" {
+		ours.ETag = sent.ETag
+	}
+	return ours, ok, err
 }
 
 // compactAgain stores compacted, the compaction of its upload, again over
@@ -3352,6 +3371,19 @@ func undoFailed(id, run, rewritten, bucket, bakKey string, sent *manifest.SentOb
 			"https://github.com/scttfrdmn/cargoship/issues/1940: %w", failed, id, bucket, key, bucket, bakKey,
 			shellArg("s3://"+bucket+"/"+strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ)),
 			backupRule(bucket, key, bakKey, seenUnknown, ""), cause)
+	case errors.Is(cause, manifest.ErrConditionNotApplicable):
+		// The #3184 review, round 1: the store gave no ETag for the
+		// compaction, so the undo, on condition that it is still there,
+		// isn't sent. It was a plain write.
+		return fmt.Errorf("%s The undo's write can't be on condition that the compaction is still the manifest there, "+
+			"as the store gave no ETag for it, so it isn't sent: the compaction stands at s3://%s/%s, and it may name "+
+			"chunks that are gone. The version's manifest from before the compaction is kept at s3://%s/%s. First "+
+			"check that the manifest at s3://%s/%s is still this compaction: %s. If it is, put the backup back: %s. "+
+			"The version is then as it was before the compaction: its manifest is a copy of the backup, which builds on "+
+			"the version before it, so the backup marks no compaction: delete it (`aws s3api delete-object --bucket %s "+
+			"--key %s`), and run prune again: until then a prune keeps the versions it builds on: %w", failed, bucket,
+			key, bucket, bakKey, bucket, key, compactionCheck(bucket, key, id, run, sent),
+			putBackupBackCommand(bucket, bakKey, key), shellArg(bucket), shellArg(bakKey), cause)
 	}
 	return fmt.Errorf("%s First check that the manifest at s3://%s/%s is still this compaction: %s. Only then store "+
 		"the backup s3://%s/%s there again: another command, such as a balance of upload %s, may have stored its "+

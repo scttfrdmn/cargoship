@@ -204,8 +204,8 @@ manifest as the first run stored it, and exits 1, saying another balance
 changed the manifest and to run balance again. When another command, such as a
 prune of the version or a delete, removed the upload meanwhile, it says so, and
 that there is nothing to run again. When the store gave no ETag for the
-manifest, there is nothing to condition the write on, so --execute is refused
-before anything is written, exit 1, and a dry run says it would be.
+manifest, there is nothing to condition the write on, so a balance that moves
+files is refused before anything is written, exit 1, as its dry run says.
 
 --repair repairs what a balance of a release from v0.31.0 to v0.51.1 did to
 a version prune had compacted (#1940). Such a balance could read a file it
@@ -1604,7 +1604,9 @@ func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string, repai
 // at src from bucket under prefix, can't be on condition that it is still
 // the manifest read (manifest.ErrConditionNotApplicable): the store gave no
 // ETag for it (#3150). balance --execute and --repair --execute refuse it
-// before anything is written, and a dry run says they would. Such a store
+// before anything is written, and a dry run says they would, but of a run
+// that stores nothing, a balance that moves no file or a repair that changes
+// nothing (the #3184 review, round 1), which isn't refused. Such a store
 // was a plain write, of which balance warned (#1852): of two runs that read
 // the manifest, the one that stored second stored its own over the other's,
 // which named the chunks the other one had deleted. It is nil for a copy,
@@ -1617,6 +1619,54 @@ func balanceUnguarded(m *manifest.Manifest, src manifest.ManifestSource, bucket,
 	at.Bucket = bucket // where --execute stores it (#2090)
 	return src.CheckRewrite(&at, false)
 }
+
+// balanceRefused is balance --execute's refusal of upload uploadID, whose
+// manifest m it read at src from bucket under prefix, once its plan moves
+// files, which it confirms before it writes anything: the store gave no
+// ETag for the manifest (balanceUnguarded, #3150). nil when it isn't
+// refused. A balance that moves nothing stores nothing, and isn't (the
+// #3184 review, round 1).
+func balanceRefused(m *manifest.Manifest, src manifest.ManifestSource, bucket, prefix, uploadID string) error {
+	if err := balanceUnguarded(m, src, bucket, prefix); err != nil {
+		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
+	}
+	return nil
+}
+
+// planUnguarded is what a dry run says --execute would refuse of plan, a
+// balance's of m, read at src from bucket under prefix (balanceRefused):
+// balanceUnguarded for a plan, nil for none, which moves nothing and stores
+// nothing (the #3184 review, round 1).
+func planUnguarded(plan *pipeline.RebalancePlan, m *manifest.Manifest, src manifest.ManifestSource, bucket,
+	prefix string) error {
+	if plan == nil {
+		return nil
+	}
+	return balanceUnguarded(m, src, bucket, prefix)
+}
+
+// unrestorableWrite returns why what, a manifest this run stored as ours,
+// can't be stored again on condition that it is still the object stored
+// there, as the restore after a pre-#1012 copy's removal is
+// (pipeline.UnlessRestorable): the store gave no ETag for it, in the
+// response to its write or as it was read back (the #3184 review, round 1).
+// It is nil when ours has an ETag. Such a restore ran only once the copy was
+// deleted, and its refusal left the version with no manifest.
+func unrestorableWrite(ours manifest.ManifestSource, what string) error {
+	if ours.ETag != "" {
+		return nil
+	}
+	return &unrestorableError{fmt.Errorf("%s is stored at s3://%s/%s, but the store gave no ETag for it, in the "+
+		"response to its write or as it was read back, so it can't be stored again on condition that it is still "+
+		"that object, and nothing after its write ran: %w", what, ours.Bucket, termsafe.Line(ours.Key),
+		manifest.ErrConditionNotApplicable)}
+}
+
+// unrestorableError is unrestorableWrite's error, so a caller tells the
+// removal it stopped from the removal's own failures.
+type unrestorableError struct{ error }
+
+func (e *unrestorableError) Unwrap() error { return e.error }
 
 // recordedBucketOf is the bucket m records, or bucket, where it was read,
 // when it records none.
@@ -1696,14 +1746,6 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			warnSignalOnFailure(errOut, sig, "the balance of "+uploadID)
 		}
 	}()
-	// #3150: a store that gave no ETag leaves the manifest's write nothing to
-	// be on condition of, so --execute is refused before anything is
-	// written, and a dry run says it would be, after its plan. It was a
-	// plain write, of which balance warned (#1852).
-	if err := balanceUnguarded(m, src, bucket, prefix); err != nil && !dryRun {
-		return fmt.Errorf("refusing to balance %s, so nothing was changed: %w", uploadID, err)
-	}
-
 	// #1473: an execution's requests are booked on the new chunks' accrual
 	// entry, as an upload's are on its own.
 	var counter *requestCounter
@@ -1726,6 +1768,16 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		CompressionType:    m.CompressionType,
 		TagChunks:          balanceTagChunks, // #1077: opt-in lifecycle tag on new chunks
 		Confirm: func(class types.StorageClass, sources []pipeline.SourceChunk) error {
+			// #3150: a store that gave no ETag leaves the manifest's write
+			// nothing to be on condition of, so --execute is refused before
+			// anything is written, and a dry run says it would be, after its
+			// plan. It was a plain write, of which balance warned (#1852).
+			// The #3184 review, round 1: only a balance that moves files,
+			// which RebalanceShards confirms here, stores the manifest. One
+			// that moves nothing was refused too, where it exited 0.
+			if confirmErr = balanceRefused(m, src, bucket, prefix, uploadID); confirmErr != nil {
+				return confirmErr
+			}
 			// The #2641 review, round 4: before anything is written, none of
 			// them is moved out of a KMS key.
 			if confirmErr = refuseMoveOutOfKMS(ctx, s3Client, keys, bucket, uploadID,
@@ -1795,7 +1847,9 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	pipeline.PrintShardBalance(&result.InitialBalance)
 
 	if dryRun {
-		wouldRefuse := balanceUnguarded(m, src, bucket, prefix) // #3150
+		// #3150, and the #3184 review, round 1: of a plan that moves files,
+		// which --execute refuses to store (Confirm).
+		wouldRefuse := planUnguarded(result.Plan, m, src, bucket, prefix)
 		p("\n🔍 Dry Run Results:\n")
 		p("════════════════════════════════════════\n\n")
 		if result.Plan != nil {
@@ -1977,11 +2031,13 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// #2096 review, L2: whether the manifest is being stored again, so a
 	// failure of that write isn't said to be one to remove the copy.
 	var restoring bool
+	// The #3184 review, round 1: the restore is on condition of ours, so with
+	// no ETag for it nothing is deleted that it would put back.
 	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
 		func(ctx context.Context) error {
 			restoring = true
 			return restore(ctx)
-		})
+		}, pipeline.UnlessRestorable(unrestorableWrite(ours, "the updated manifest of "+m.UploadID)))
 	for _, key := range legacy {
 		p("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, termsafe.Line(key))
 	}
@@ -2000,6 +2056,9 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 				result.ObsoleteChunkKeys)
 		}
 		switch {
+		case errors.As(lerr, new(*unrestorableError)):
+			return fmt.Errorf("rebalanced, but its pre-#1012 copy is kept, and the chunks this run vacated are left in "+
+				"place, as that copy names them: %w", lerr)
 		case errors.Is(lerr, manifest.ErrManifestChanged) && manifest.IsNotFound(lerr):
 			// #1858 review round 8: the If-Match of the restore found no
 			// manifest there, so the upload was deleted meanwhile.

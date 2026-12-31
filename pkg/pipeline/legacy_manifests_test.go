@@ -3,6 +3,8 @@ package pipeline
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -174,6 +176,50 @@ func TestRemoveLegacyManifests(t *testing.T) {
 			t.Errorf("deleted %v", f.deleted)
 		}
 	})
+}
+
+// TestRemoveLegacyManifests_UnlessRestorable pins the #3184 review, round
+// 1: with UnlessRestorable(err), a legacy copy is kept, and err returned,
+// naming it, before anything is deleted, as the restore that stores the
+// manifest again, should the delete take it too, can't run. On a store that
+// shares the bodies the delete took it, and the restore, on condition of an
+// ETag the caller didn't hold, failed after: the version had no manifest.
+// With no legacy copy, nothing is deleted anyway, and err isn't returned.
+func TestRemoveLegacyManifests_UnlessRestorable(t *testing.T) {
+	const (
+		current = "backups/uploads/u1/manifest.json.gz"
+		legacy  = "backups//uploads/u1/manifest.json.gz"
+	)
+	why := errors.New("the write's response gave no ETag")
+	for _, copied := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a legacy copy %v", copied), func(t *testing.T) {
+			f := &foldingStore{etags: map[string]string{}, bodies: map[string][]byte{}, foldBodies: true}
+			if copied {
+				f.put(legacy, "old", []byte("the old manifest"))
+			}
+			f.put(current, "new", []byte("the rebalanced manifest"))
+			removed, err := RemoveLegacyManifests(context.Background(), f, "b", "backups/", "u1", current,
+				func(context.Context) error { t.Error("restore called"); return nil }, UnlessRestorable(why))
+			if len(removed) != 0 || len(f.deleted) != 0 {
+				t.Errorf("removed %v, deleted %v", removed, f.deleted)
+			}
+			if !copied {
+				if err != nil {
+					t.Errorf("err = %v, want nil: there is nothing to delete", err)
+				}
+				return
+			}
+			if !errors.Is(err, why) {
+				t.Fatalf("err = %v, want one wrapping %v", err, why)
+			}
+			if want := "the legacy manifest " + legacy + " isn't deleted"; !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want it to say %q", err, want)
+			}
+			if string(f.bodies[f.bodyKey(current)]) != "the rebalanced manifest" {
+				t.Error("the manifest isn't as it was stored")
+			}
+		})
+	}
 }
 
 // TestRemoveLegacyManifests_KeepsACopyStoredAfterTheManifest pins #2063

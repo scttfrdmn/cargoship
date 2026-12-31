@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -62,5 +64,29 @@ func TestStampable_AManifestReadWithNoETag(t *testing.T) {
 		require.ErrorAs(t, err, &u)
 		assert.Contains(t, err.Error(), "the store gave no ETag for its manifest s3://b/p/uploads/v4/manifest.json.gz "+
 			"when "+by+" read it")
+	}
+}
+
+// TestUndoFailed_ACompactionTheStoreGaveNoETagFor pins the #3184 review,
+// round 1, B, 4: an undo refused as the store gave no ETag for the
+// compaction (manifest.ErrConditionNotApplicable) says that the compaction
+// stands, that it may name chunks that are gone, where the backup is, and
+// the one command, quoted for the shell, that puts it back.
+func TestUndoFailed_ACompactionTheStoreGaveNoETagFor(t *testing.T) {
+	const bucket, id = "b", "u-tgt"
+	key := manifest.UploadKey("p", id, manifest.ManifestFileNameGZ)
+	bakKey := key + preCompactBackupSuffix
+	sent := &manifest.SentObject{Bucket: bucket, Key: key, Body: []byte("the compaction")}
+	cause := fmt.Errorf("undo: %w", manifest.ErrConditionNotApplicable)
+	err := undoFailed(id, "run-3184", "u-anc", bucket, bakKey, sent, errors.New("its manifest changed"), cause, false)
+	require.ErrorIs(t, err, manifest.ErrConditionNotApplicable)
+	for _, want := range []string{
+		"the compaction stands at s3://" + bucket + "/" + key + ", and it may name chunks that are gone",
+		"The version's manifest from before the compaction is kept at s3://" + bucket + "/" + bakKey,
+		"First check that the manifest at s3://" + bucket + "/" + key + " is still this compaction",
+		"If it is, put the backup back: `aws s3api copy-object --bucket " + shellArg(bucket) + " --key " +
+			shellArg(key) + " --copy-source " + shellArg(bucket+"/"+bakKey) + " --metadata-directive REPLACE",
+	} {
+		assert.Contains(t, err.Error(), want)
 	}
 }
