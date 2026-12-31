@@ -1480,8 +1480,9 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 	}
 	if p.manifestBuilder != nil && p.config.UseRealS3 && result.Success {
 		var sent manifest.SentObject
-		if err := p.uploadManifest(ctx, &sent); err != nil {
-			p.manifestWriteFailed(ctx, result, &sent, err)
+		var attempts WriteAttempts // #3136: how S3 answered each attempt of the write
+		if err := p.uploadManifest(ctx, &sent, &attempts); err != nil {
+			p.manifestWriteFailed(ctx, result, &sent, attempts.RefusedEach(), err)
 		} else if stamp, ok := sent.Stamp(); ok {
 			result.ManifestStamp = &stamp // #1830
 		}
@@ -1513,8 +1514,9 @@ func (p *Pipeline) scanError() error {
 }
 
 // uploadManifest finalizes and uploads the manifest to S3. It records in sent
-// the object it sends, so a failed write can be read back (#1622).
-func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject) error {
+// the object it sends, so a failed write can be read back (#1622), and in
+// attempts each request the write sends (#3136).
+func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject, attempts *WriteAttempts) error {
 	builder := p.manifestBuilder.(*manifest.Builder)
 
 	// Issue #108: Export deduplication metadata if enabled
@@ -1585,7 +1587,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 	}
 
 	// Get S3 client
-	s3Client := p.config.S3Client.(*s3.Client)
+	s3Client := attempts.Client(p.config.S3Client.(*s3.Client))
 
 	// Check if manifest encryption is enabled (Issue #163)
 	//
@@ -1797,6 +1799,9 @@ const (
 	storedNone                          // nothing is there, or the write sent nothing
 	storedOurs                          // the object this run sent
 	storedOther                         // another object: another upload's manifest
+	// storedPending: nothing is there yet, but S3 got an attempt of the
+	// write it didn't refuse, which it can still store (#3136).
+	storedPending
 )
 
 // finalManifestStored reads the final manifest's key back after a write that
@@ -1831,9 +1836,15 @@ func (p *Pipeline) finalManifestStored(ctx context.Context, sent *manifest.SentO
 // error, which says it stored nothing: AccessDenied, a disabled KMS key,
 // EntityTooLarge. The conditional write's 412 PreconditionFailed and 409
 // ConditionalRequestConflict are the exception, since they say an object is
-// at the key. A transport error, a lost response or a 5xx says neither, so
-// only those are read back (#1622). A deletion-only sync version, whose
-// manifest the pipeline doesn't write, settles its write by it too (#1933).
+// at the key. 501 NotImplemented, a store's answer to a conditional write it
+// doesn't implement, stored nothing either (#3138). A transport error, a lost
+// response or another 5xx says neither, so only those are read back (#1622).
+// A deletion-only sync version, whose manifest the pipeline doesn't write,
+// settles its write by it too (#1933).
+//
+// #3136: err is the last attempt's. An earlier one S3 didn't refuse can be
+// stored all the same, so a write is settled as stored nothing only when
+// S3 refused each attempt too (WriteAttempts.RefusedEach).
 func WriteRefused(err error) bool {
 	var re *awshttp.ResponseError
 	if !errors.As(err, &re) {
@@ -1843,7 +1854,7 @@ func WriteRefused(err error) bool {
 	case http.StatusPreconditionFailed, http.StatusConflict:
 		return false
 	default:
-		return status >= 400 && status < 500
+		return refusedStatus(status)
 	}
 }
 
@@ -1856,32 +1867,23 @@ func WriteRefused(err error) bool {
 // source, and wrote nothing.
 //
 //   - This run's manifest: the upload is complete.
-//   - Nothing, or another upload's manifest (#1436): the run failed. Cleanup
-//     may run, except over another upload's objects (uploadIDTaken).
-//   - It can't be told: the run is interrupted, so nothing is deleted and the
-//     resume state is kept (manifestUnconfirmed).
+//   - Nothing, when S3 refused each attempt of the write, or another
+//     upload's manifest (#1436): the run failed. Cleanup may run, except
+//     over another upload's objects (uploadIDTaken).
+//   - It can't be told, or nothing is there yet but an attempt S3 didn't
+//     refuse can still be stored (#3136): the run is interrupted, so nothing
+//     is deleted and the resume state is kept (manifestUnconfirmed).
 //
-// The key isn't read when the write already settled it: S3 refused the write
-// (WriteRefused), so nothing is stored, or the write's own check found
-// another upload's manifest there (sent.Taken). A read could only fail or say
-// so again, and a failed one made such a run "may or may not be stored".
+// refusedEach is whether S3 refused each request the write sent
+// (WriteAttempts.RefusedEach); manifestWriteStored says how it settles
+// the write.
 //
 // A write the caller cancelled (#1439) is an interrupted run unless the
 // manifest is this run's. The key is read on a context the cancel didn't
 // reach.
-func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent *manifest.SentObject, err error) {
-	var stored storedManifest
-	var rerr error
-	switch {
-	case sent != nil && sent.Taken:
-		stored = storedOther
-	case WriteRefused(err):
-		stored = storedNone
-	default:
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
-		defer cancel()
-		stored, rerr = p.finalManifestStored(rctx, sent)
-	}
+func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent *manifest.SentObject, refusedEach bool,
+	err error) {
+	stored, rerr := p.manifestWriteStored(ctx, sent, refusedEach, err)
 	switch {
 	case stored == storedOurs:
 		p.infof("✅ Manifest uploaded: s3://%s/%s (stored; the response to its write was lost)\n", p.config.S3Bucket, sent.Key)
@@ -1893,7 +1895,7 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	case ctx.Err() != nil:
 		p.markInterrupted(ctx, result, fmt.Errorf("upload interrupted while writing the final manifest: %w", err))
 		return
-	case stored == storedUnknown:
+	case stored == storedUnknown, stored == storedPending:
 		p.manifestUnconfirmed(ctx, result, sent, err, rerr)
 		return
 	case stored == storedOther && !errors.Is(err, manifest.ErrManifestExists):
@@ -1921,12 +1923,47 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	}
 }
 
+// manifestWriteStored is what is at the final manifest's key after its
+// write, of sent, failed with err (#1622), and the read-back's error.
+// refusedEach is whether S3 refused each request the write sent.
+//
+// The key isn't read when the write already settled it: the write's own
+// check found another upload's manifest there (sent.Taken), or S3 refused
+// the write (WriteRefused) at each attempt, so nothing is stored. A read
+// could only fail or say so again, and a failed one made such a run "may or
+// may not be stored".
+//
+// #3136: nor does nothing at the key settle a write S3 didn't refuse at each
+// attempt. An attempt it got and didn't answer, or answered with a 5xx, can
+// be stored after the read, and a run that took the read for the write's
+// end deleted what the manifest then published names. Such a write is
+// storedPending. The last attempt's refusal doesn't settle it either: a
+// retry's 403 doesn't undo the attempt before it.
+func (p *Pipeline) manifestWriteStored(ctx context.Context, sent *manifest.SentObject, refusedEach bool,
+	err error) (storedManifest, error) {
+	switch {
+	case sent != nil && sent.Taken:
+		return storedOther, nil
+	case refusedEach && WriteRefused(err):
+		return storedNone, nil
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer cancel()
+	stored, rerr := p.finalManifestStored(rctx, sent)
+	if stored == storedNone && !refusedEach && sent != nil && sent.Key != "" {
+		return storedPending, nil
+	}
+	return stored, rerr
+}
+
 // manifestUnconfirmed ends a run whose final manifest, sent, may or may not
 // be stored (#1622): its write failed with werr, and reading the key back
-// failed with rerr. A stored manifest would name every object the run stored,
-// so the run is interrupted, not failed: nothing is cleaned up, and the resume
-// state is kept. It prints nothing: the caller reports the error in
-// result.Errors, with what to run next.
+// failed with rerr, or, for a nil rerr, found nothing there though an
+// attempt of the write S3 didn't refuse can still be stored (#3136). A
+// stored manifest would name every object the run stored, so the run is
+// interrupted, not failed: nothing is cleaned up, and the resume state is
+// kept. It prints nothing: the caller reports the error in result.Errors,
+// with what to run next.
 func (p *Pipeline) manifestUnconfirmed(ctx context.Context, result *Result, sent *manifest.SentObject, werr, rerr error) {
 	p.markInterrupted(ctx, result, &ManifestUnconfirmedError{Bucket: p.config.S3Bucket, Key: sent.Key, WriteErr: werr,
 		ReadErr: rerr, Sent: sent.Expected()})
@@ -1935,13 +1972,18 @@ func (p *Pipeline) manifestUnconfirmed(ctx context.Context, result *Result, sent
 // ManifestUnconfirmedError is the error of a run whose final manifest may or
 // may not be stored (#1622): its write failed, as a write does when the
 // response to every attempt is lost, and its key couldn't be read back to
-// tell. Nothing was deleted, and the run's Result is Interrupted: a rerun
-// finishes the upload. Its message doesn't say how to rerun; each caller
-// adds that, since upload, resume and sync each rerun differently.
+// tell, or was read back with nothing there while an attempt S3 didn't
+// refuse can still be stored (#3136). Nothing was deleted, and the run's
+// Result is Interrupted: a rerun finishes the upload. Its message doesn't
+// say how to rerun; each caller adds that, since upload, resume and sync
+// each rerun differently.
 type ManifestUnconfirmedError struct {
 	Bucket, Key string
 	WriteErr    error // the write's error
-	ReadErr     error // the read-back's
+	// ReadErr is the read-back's error. It is nil when the read found
+	// nothing at the key, but an attempt of the write that S3 didn't
+	// refuse can still be stored there (#3136).
+	ReadErr error
 	// Sent is the object the write sent, as a listing would report it
 	// (manifest.SentObject.Expected), so a caller that can list the key,
 	// but not read it, can tell later whether it was stored (#1952).
@@ -1951,13 +1993,24 @@ type ManifestUnconfirmedError struct {
 // Error says the final manifest may or may not be stored, why, and that
 // nothing was deleted.
 func (e *ManifestUnconfirmedError) Error() string {
+	if e.ReadErr == nil {
+		return fmt.Sprintf("the final manifest s3://%s/%s may or may not be stored: its write failed (%v), and a read "+
+			"of the key found nothing there, but S3 got an attempt of the write that it didn't refuse, which it can "+
+			"still store, so the manifest may yet appear. Nothing was deleted, so every object it would name is kept",
+			e.Bucket, e.Key, e.WriteErr)
+	}
 	return fmt.Sprintf("the final manifest s3://%s/%s may or may not be stored: its write failed (%v), and reading it back "+
 		"failed (%v). Nothing was deleted, so every object it would name is kept",
 		e.Bucket, e.Key, e.WriteErr, e.ReadErr)
 }
 
-// Unwrap returns the write's error and the read-back's.
-func (e *ManifestUnconfirmedError) Unwrap() []error { return []error{e.WriteErr, e.ReadErr} }
+// Unwrap returns the write's error and the read-back's, if it failed.
+func (e *ManifestUnconfirmedError) Unwrap() []error {
+	if e.ReadErr == nil {
+		return []error{e.WriteErr}
+	}
+	return []error{e.WriteErr, e.ReadErr}
+}
 
 // markInterrupted records on result that the caller cancelled the run (#1244)
 // and saves its resume state. Nothing is cleaned up on a cancelled context.

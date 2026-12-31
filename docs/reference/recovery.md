@@ -470,19 +470,39 @@ then run it again without `--dry-run`.
 Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept. Run the same command with --resume: it writes the manifest if it isn't stored, and if it is, says the upload already completed, which it then is
 ```
 
+Or, when the key was read back and nothing was there:
+
+```
+Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/manifest.json.gz may or may not be stored: its write failed (…), and a read of the key found nothing there, but S3 got an attempt of the write that it didn't refuse, which it can still store, so the manifest may yet appear. Nothing was deleted, so every object it would name is kept. Run the same command with --resume: …
+```
+
 A write can fail after S3 stored it: the response, and the response to every
 retry, was lost, as when the network drops. So when the final manifest's write
 fails, `upload` and `sync` read the manifest's key back before they delete
 anything ([#1622](https://github.com/scttfrdmn/cargoship/issues/1622)). They
-skip the read when the write's error already settles it: S3 answered it with a
-4xx such as `AccessDenied` (other than `412` and `409`), so nothing is stored,
-or the write's own check found another upload's manifest at the key.
+skip the read when the write already settles it: S3 answered each attempt of
+it with a 4xx such as `AccessDenied` (other than `412` and `409`), or with
+`501 NotImplemented`, so nothing is stored, or the write's own check found
+another upload's manifest at the key. One refused retry doesn't settle it:
+the SDK retries an attempt that got no answer, or a `5xx`, and S3 can still
+store that attempt
+([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)).
 
 - **The manifest stored there is this run's**, byte for byte: the upload is
   complete, and the run says
   `✅ Manifest uploaded: … (stored; the response to its write was lost)`.
 - **Another upload's manifest is stored there**: the run failed, as above.
-- **Nothing is stored there**: the run failed. With cleanup on, as in a
+- **Nothing is stored there, and S3 got an attempt it didn't refuse**: one
+  whose answer was lost, or was a `5xx`. S3 can store such an attempt after
+  the read, so the manifest may yet appear. The run deletes nothing and keeps
+  its resume state, as when the key can't be read back (below), and its error
+  says `may or may not be stored … the manifest may yet appear`. Rerun as
+  below: a resume finds the manifest if it has appeared, and writes it if
+  not. Before v0.58.0 the run failed and, with cleanup on, deleted what it
+  stored, so a write S3 stored later published a manifest that named deleted
+  data ([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)).
+- **Nothing is stored there, and S3 refused each attempt**, or the write sent
+  none: the run failed. With cleanup on, as in a
   default `upload` or `sync`, it deletes what it stored, as above, and says
   `Upload incomplete: every file was stored, but the final manifest was not written, so the next run uploads them again`.
   Since v0.52.0 a run with cleanup off (`create upload --cleanup-on-failure=false`,
@@ -537,7 +557,10 @@ failed write the same way
 at the key is the version recorded. A key that can't be read back fails with
 the message above, and `sync` adds
 `Run sync again: if the manifest is stored, it finds upload <upload-id> as the newest version; if not, it records the deletions again`.
-Nothing at the key fails with
+So, since v0.58.0, does nothing at the key after an attempt S3 didn't refuse,
+with `… the manifest may yet appear` in the message
+([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)). Nothing at the
+key after S3 refused each attempt fails with
 `record deletions: no manifest was written, so the deletions aren't recorded: …`.
 In v0.51.1 each failed with only `record deletions: …`, so a version S3 had
 stored failed its sync, and nothing said a version might exist.

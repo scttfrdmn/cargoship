@@ -1612,13 +1612,20 @@ v0.52.0 a resumed run saved no local state, so `resume list`, and the prompt's
 1% rule, showed the first run's progress however far later runs got.
 
 A run that stored every file but whose final manifest's write failed with
-nothing stored, as when S3 answers `AccessDenied`, keeps its state too since
+nothing stored, as when S3 answers `AccessDenied` to each attempt, keeps its
+state too since
 v0.52.0, when its cleanup is off (`create upload --cleanup-on-failure=false`,
 or a [`ghostship`](/enterprise/ghost-ship) cycle) or it is itself a resumed
 run ([#1899](https://github.com/scttfrdmn/cargoship/issues/1899)). It says
 `Upload incomplete: every file was stored, but the final manifest was not written; resuming the upload writes it`.
 Fix the cause, for example grant `s3:PutObject` on
 `uploads/<upload-id>/manifest.json.gz`, then run `cargoship resume <upload-id>`.
+A write S3 got and didn't refuse, whose answer was lost or was a `5xx`, may
+yet be stored though nothing is at the key when the run reads it back. Since
+v0.58.0 such a run keeps its state and everything it stored, whatever its
+cleanup setting, and says the manifest "may yet appear"
+([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)); the resume
+finds the manifest if it has, and writes it if not.
 See [the final manifest's write failed](/reference/recovery#may-or-may-not-be-stored-the-final-manifest-s-write-failed).
 
 ## Cleaning up

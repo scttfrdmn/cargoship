@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -81,6 +82,10 @@ func TestFinalManifestStored(t *testing.T) {
 // failed completes the upload when the manifest stored is this run's,
 // interrupts it (keeping everything) when that can't be told, and fails it
 // otherwise, keeping another upload's objects (#1436).
+//
+// #3136: nothing at the key fails it only when S3 refused each attempt of
+// the write (refused). An attempt it didn't refuse can still be stored, so
+// the run is interrupted, as when the key can't be read.
 func TestManifestWriteFailed(t *testing.T) {
 	lost := errors.New("read tcp: connection reset by peer")
 	exists := func(cause error) error {
@@ -89,6 +94,7 @@ func TestManifestWriteFailed(t *testing.T) {
 	for _, c := range []struct {
 		name            string
 		writeErr        error
+		refused         bool // S3 refused each attempt of the write (WriteAttempts.RefusedEach)
 		taken           bool // the write compared the object at the key and found another upload's
 		getter          *manifestGetter
 		cancelled       bool
@@ -96,18 +102,28 @@ func TestManifestWriteFailed(t *testing.T) {
 		wantSuccess     bool
 		wantInterrupted bool
 		wantTaken       bool
+		wantPending     bool // the read found nothing, but the write may yet be stored
 	}{
 		{name: "stored and ours", getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
 		{name: "can't be told", getter: &manifestGetter{err: errors.New("i/o timeout")}, wantInterrupted: true},
-		{name: "not stored", getter: &manifestGetter{err: &types.NoSuchKey{}}},
+		{name: "unanswered, nothing there yet", getter: &manifestGetter{err: &types.NoSuchKey{}}, wantInterrupted: true, wantPending: true},
+		// Each attempt was refused: none can be stored later. A write
+		// that sent nothing is one, as when it failed before its first.
+		{name: "sent nothing, nothing there", refused: true, getter: &manifestGetter{err: &types.NoSuchKey{}}},
 		{name: "another upload's", getter: &manifestGetter{body: []byte("cargoship-test other")}, wantTaken: true},
 		{name: "cancelled, stored and ours", getter: &manifestGetter{body: sentManifest.Body}, cancelled: true, wantSuccess: true},
 		{name: "cancelled, not stored", getter: &manifestGetter{err: &types.NoSuchKey{}}, cancelled: true, wantInterrupted: true},
 		// A 4xx is S3 refusing the write: nothing was stored, so it isn't read
 		// back, though a read would say this run's bytes are there.
-		{name: "refused, 403", writeErr: responseError(http.StatusForbidden, "AccessDenied"), getter: &manifestGetter{body: sentManifest.Body}, noRead: true},
-		{name: "refused, 400", writeErr: responseError(http.StatusBadRequest, "KMS.DisabledException"), getter: &manifestGetter{err: errors.New("i/o timeout")}, noRead: true},
-		{name: "refused, cancelled", writeErr: responseError(http.StatusForbidden, "AccessDenied"), getter: &manifestGetter{body: sentManifest.Body}, cancelled: true, noRead: true, wantInterrupted: true},
+		{name: "refused, 403", writeErr: responseError(http.StatusForbidden, "AccessDenied"), refused: true, getter: &manifestGetter{body: sentManifest.Body}, noRead: true},
+		{name: "refused, 400", writeErr: responseError(http.StatusBadRequest, "KMS.DisabledException"), refused: true, getter: &manifestGetter{err: errors.New("i/o timeout")}, noRead: true},
+		{name: "refused, cancelled", writeErr: responseError(http.StatusForbidden, "AccessDenied"), refused: true, getter: &manifestGetter{body: sentManifest.Body}, cancelled: true, noRead: true, wantInterrupted: true},
+		// #3138: a store without conditional writes answers 501, and stores nothing.
+		{name: "refused, 501", writeErr: responseError(http.StatusNotImplemented, "NotImplemented"), refused: true, getter: &manifestGetter{body: sentManifest.Body}, noRead: true},
+		// #3136: a 403 after an attempt S3 didn't refuse is read back, and
+		// nothing there yet doesn't settle it.
+		{name: "403 after an unanswered attempt, stored", writeErr: responseError(http.StatusForbidden, "AccessDenied"), getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
+		{name: "403 after an unanswered attempt, nothing there yet", writeErr: responseError(http.StatusForbidden, "AccessDenied"), getter: &manifestGetter{err: &types.NoSuchKey{}}, wantInterrupted: true, wantPending: true},
 		// The write read the key back already and found another upload's.
 		{name: "taken, compared by the write", writeErr: exists(responseError(http.StatusPreconditionFailed, "PreconditionFailed")), taken: true, getter: &manifestGetter{err: errors.New("i/o timeout")}, noRead: true, wantTaken: true},
 		// A 412 the write couldn't compare, a 409 and a 5xx can follow an
@@ -115,7 +131,7 @@ func TestManifestWriteFailed(t *testing.T) {
 		{name: "412, the write's read-back failed", writeErr: exists(responseError(http.StatusPreconditionFailed, "PreconditionFailed")), getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
 		{name: "409", writeErr: exists(responseError(http.StatusConflict, "ConditionalRequestConflict")), getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
 		{name: "503", writeErr: responseError(http.StatusServiceUnavailable, "SlowDown"), getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
-		{name: "500, not stored", writeErr: responseError(http.StatusInternalServerError, "InternalError"), getter: &manifestGetter{err: &types.NoSuchKey{}}},
+		{name: "500, nothing there yet", writeErr: responseError(http.StatusInternalServerError, "InternalError"), getter: &manifestGetter{err: &types.NoSuchKey{}}, wantInterrupted: true, wantPending: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := &Pipeline{config: &PipelineConfig{S3Client: c.getter, S3Bucket: "b", UploadID: "u", Quiet: true}}
@@ -131,7 +147,7 @@ func TestManifestWriteFailed(t *testing.T) {
 			if writeErr == nil {
 				writeErr = lost
 			}
-			stderr := captureStderr(t, func() { p.manifestWriteFailed(ctx, result, &sent, writeErr) })
+			stderr := captureStderr(t, func() { p.manifestWriteFailed(ctx, result, &sent, c.refused, writeErr) })
 			// A run that failed says so on stderr. An unconfirmed one prints
 			// nothing: the CLI reports it, with what to run next.
 			if c.wantSuccess || c.wantInterrupted {
@@ -157,6 +173,11 @@ func TestManifestWriteFailed(t *testing.T) {
 			var unconfirmed *ManifestUnconfirmedError
 			assert.Equal(t, c.wantInterrupted && !c.cancelled, errors.As(result.Errors[0], &unconfirmed),
 				"only a manifest that can't be told is unconfirmed: %v", result.Errors[0])
+			if unconfirmed != nil {
+				// #3136: a read that found nothing isn't a failed read.
+				assert.Equal(t, c.wantPending, unconfirmed.ReadErr == nil, "read error: %v", unconfirmed.ReadErr)
+				assert.Equal(t, c.wantPending, strings.Contains(result.Errors[0].Error(), "may yet appear"))
+			}
 			if c.wantTaken {
 				assert.ErrorIs(t, result.Errors[0], manifest.ErrManifestExists)
 			}
@@ -193,6 +214,9 @@ func TestWriteRefused(t *testing.T) {
 		{"412", responseError(http.StatusPreconditionFailed, "PreconditionFailed"), false},
 		{"301", responseError(http.StatusMovedPermanently, "PermanentRedirect"), false},
 		{"500", responseError(http.StatusInternalServerError, "InternalError"), false},
+		{"501, a conditional write the store doesn't implement (#3138)", responseError(http.StatusNotImplemented, "NotImplemented"), true},
+		{"501, wrapped", fmt.Errorf("conditional writes unsupported: %w", responseError(http.StatusNotImplemented, "NotImplemented")), true},
+		{"502", responseError(http.StatusBadGateway, "BadGateway"), false},
 		{"503", responseError(http.StatusServiceUnavailable, "SlowDown"), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -211,4 +235,17 @@ func TestManifestUnconfirmedError(t *testing.T) {
 	assert.NotContains(t, err.Error(), "rerun", "each caller says how to rerun")
 	assert.ErrorIs(t, err, werr)
 	assert.ErrorIs(t, err, rerr)
+
+	// #3136: a read that found nothing, while an attempt S3 didn't refuse
+	// can still be stored, says the manifest may yet appear, and wraps no
+	// read error, so no caller takes the upload for one that isn't there.
+	pending := &ManifestUnconfirmedError{Bucket: "b", Key: "k", WriteErr: werr}
+	assert.Contains(t, pending.Error(), "s3://b/k may or may not be stored")
+	assert.Contains(t, pending.Error(), "found nothing there")
+	assert.Contains(t, pending.Error(), "may yet appear")
+	assert.Contains(t, pending.Error(), "Nothing was deleted")
+	assert.NotContains(t, pending.Error(), "<nil>")
+	assert.ErrorIs(t, pending, werr)
+	assert.Equal(t, []error{werr}, pending.Unwrap())
+	assert.False(t, manifest.IsNotFound(pending))
 }

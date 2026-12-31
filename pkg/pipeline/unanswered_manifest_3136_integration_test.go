@@ -179,25 +179,44 @@ func TestUpload_ManifestWriteAnsweredWithAServerErrorThenRefusedIsUnconfirmed(t 
 // attempt of the final manifest's PUT with a 4xx, a retried one too
 // (RequestTimeout), so nothing is stored and none can be later. The run
 // failed, and its cleanup deletes what it stored, as before #3136, without
-// reading the key back.
+// reading the key back. So does a store that answers each conditional write
+// 501 NotImplemented, as one without conditional writes does: it stored
+// nothing either (#3138).
 func TestUpload_ManifestWriteRefusedAtEachAttemptIsCleanedUp(t *testing.T) {
-	f := newLostManifestFixture(t, false)
-	u := newLostManifestUpload(t, "refused-3136", false)
-	hook := &manifestKeyHook{next: http.DefaultTransport, key: f.manifestKey(u),
-		put: func(_ int, r *http.Request) (*http.Response, error) {
-			return s3ErrorResponse(r, http.StatusBadRequest, "RequestTimeout"), nil
-		},
-		read: func(_ int, r *http.Request) (*http.Response, error) {
-			return s3ErrorResponse(r, http.StatusForbidden, "AccessDenied"), nil
-		}}
+	for _, c := range []struct {
+		name    string
+		status  int
+		code    string
+		retried bool // the SDK retries the answer
+	}{
+		{"RequestTimeout, at each attempt", http.StatusBadRequest, "RequestTimeout", true},
+		{"501 NotImplemented, a store without conditional writes", http.StatusNotImplemented, "NotImplemented", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newLostManifestFixture(t, false)
+			u := newLostManifestUpload(t, "refused-3136", false)
+			hook := &manifestKeyHook{next: http.DefaultTransport, key: f.manifestKey(u),
+				put: func(_ int, r *http.Request) (*http.Response, error) {
+					return s3ErrorResponse(r, c.status, c.code), nil
+				},
+				read: func(_ int, r *http.Request) (*http.Response, error) {
+					return s3ErrorResponse(r, http.StatusForbidden, "AccessDenied"), nil
+				}}
 
-	r := f.runWith(t, u, hook)
-	puts, reads := hook.counts()
-	require.Greater(t, puts, 1, "the SDK must have retried the RequestTimeout")
-	assert.Zero(t, reads, "a write S3 refused at each attempt is not read back")
-	assert.False(t, r.Success)
-	assert.False(t, r.Interrupted, "S3 refused each attempt, so the manifest is not stored: the run failed")
-	assert.NotContains(t, errorsText(r), "may or may not be stored")
-	assert.Empty(t, f.keys(t, u.prefix), "the failed upload deletes what it stored")
-	assert.True(t, r.Cleaned)
+			r := f.runWith(t, u, hook)
+			puts, reads := hook.counts()
+			if c.retried {
+				require.Greater(t, puts, 1, "the SDK must have retried the %s", c.code)
+			} else {
+				require.Positive(t, puts)
+			}
+			assert.Zero(t, reads, "a write S3 refused at each attempt is not read back")
+			assert.False(t, r.Success)
+			assert.False(t, r.Interrupted, "S3 refused each attempt, so the manifest is not stored: the run failed")
+			assert.Contains(t, errorsText(r), c.code)
+			assert.NotContains(t, errorsText(r), "may or may not be stored")
+			assert.Empty(t, f.keys(t, u.prefix), "the failed upload deletes what it stored")
+			assert.True(t, r.Cleaned)
+		})
+	}
 }

@@ -11,7 +11,6 @@ import (
 	"io"
 	"math"
 	"net"
-	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -19,7 +18,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -1858,14 +1856,10 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	p("📤 Uploading updated manifest...\n")
 	// #1791 review: the write's requests are recorded, to tell a write S3
 	// refused from one that may yet be stored (rebalancedManifestWriteFailed).
-	attempts := &putAttempts{}
-	writeClient := s3.New(s3Client.Options(), func(o *s3.Options) {
-		attempts.next = o.HTTPClient
-		if attempts.next == nil {
-			attempts.next = awshttp.NewBuildableClient()
-		}
-		o.HTTPClient = attempts
-	})
+	// #3136: as the final manifest's write records them; a 501 is a refusal
+	// too (#3138).
+	var attempts pipeline.WriteAttempts
+	writeClient := attempts.Client(s3Client)
 	// #1791 review round 2: on condition that the manifest is the one this
 	// run read. Two overlapping balances each stored theirs, so the last
 	// one's left the other's new chunks named by nothing, silently. Now the
@@ -1878,7 +1872,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	var readBack *manifest.Manifest
 	if werr := m.UploadToS3(ctx, writeClient, true, append([]manifest.WriteOption{manifest.IfUnchanged(src),
 		manifest.RecordSent(&sent)}, store...)...); werr != nil {
-		refused := attempts.refusedEach() || errors.Is(werr, manifest.ErrManifestChanged)
+		refused := attempts.RefusedEach() || errors.Is(werr, manifest.ErrManifestChanged)
 		var changed bool
 		var err error
 		if readBack, ours, changed, err = rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix,
@@ -2194,37 +2188,6 @@ func keptNewChunks(werr error, bucket string, keys []string, why string) error {
 	return fmt.Errorf("failed to upload manifest (no vacated chunk was deleted): %w; %s, so the %d new chunk(s) the "+
 		"rebalance wrote are kept: %s. If the upload's manifest names none of them, delete them",
 		werr, why, len(keys), strings.Join(urls, ", "))
-}
-
-// putAttempts records the requests a write sends (#1791 review), to tell a
-// write S3 refused, which stored nothing, from one that may have been stored
-// though it failed: the SDK retries a request that got no answer, and a
-// retry's refusal doesn't undo an earlier attempt.
-type putAttempts struct {
-	next    s3.HTTPClient
-	mu      sync.Mutex
-	sent    int // requests sent
-	refused int // of those, the ones S3 answered with a 4xx
-}
-
-// Do sends r with next, and records whether S3 answered with a refusal.
-func (a *putAttempts) Do(r *http.Request) (*http.Response, error) {
-	resp, err := a.next.Do(r)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.sent++
-	if err == nil && resp.StatusCode >= 400 && resp.StatusCode < 500 {
-		a.refused++
-	}
-	return resp, err
-}
-
-// refusedEach reports whether S3 refused every request the write sent, which
-// is so of a write refused before it sent any: either way, nothing was stored.
-func (a *putAttempts) refusedEach() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.refused == a.sent
 }
 
 // vacatedChunksToDelete returns the chunk keys a rebalance of upload self
