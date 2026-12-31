@@ -5,20 +5,19 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"path"
 	"path/filepath"
-	"slices"
+	"strconv"
 	"strings"
 )
 
-// key names a function: its package directory, and its name after its
-// receiver's type ("ManifestStorageGuard.sealedWalk"). A package may hold
-// several init and _ functions, so those are named with their file too
-// ("init@locate_unix.go"). Two builds may each have their own function of a
-// name (stat in stat_unix.go and in stat_windows.go): they share the key.
-type key struct {
-	pkg, fn string
-}
+// key names one function declaration: its file, and its name after its
+// receiver's type, "cmd/cargoship/cmd/upload.go:NewUploadCmd" or
+// "pkg/fleet/guard.go:ManifestStorageGuard.sealedWalk". A file may hold
+// several init and _ functions, which are numbered in the order they are
+// declared: "pkg/config/locate.go:init#2". So two functions of a name in two
+// files, one for each of two builds, are two entries, and a function that is
+// renamed or moved to another file is a new key.
+type key string
 
 // metrics are a function's four numbers. In the baseline, and from over, a
 // zero is a number within its threshold.
@@ -35,25 +34,16 @@ func (m metrics) over(t thresholds) metrics {
 	return o
 }
 
-// maxMetrics is each number's higher of a and b.
-func maxMetrics(a, b metrics) metrics {
-	var m metrics
-	for i := range m {
-		m[i] = max(a[i], b[i])
-	}
-	return m
-}
-
-// function is one function the reports name: where it is declared, and its
-// numbers, the highest of its declarations'. Its cognitive and nestif
-// complexity are zero unless a linter reported them, which they do only at
-// or over the threshold.
+// function is one function the reports name: the line it is declared on, and
+// its numbers. Its cognitive and nestif complexity are zero unless a linter
+// reported them, which they do only at or over the threshold.
 type function struct {
-	at []string // file:line of each declaration
-	m  metrics
+	line int
+	m    metrics
 }
 
-// decl is one declaration of a function, in one file.
+// decl is one function declaration the reports name, and what they say of
+// it.
 type decl struct {
 	src *source
 	fd  *ast.FuncDecl
@@ -66,6 +56,7 @@ type source struct {
 	fset   *token.FileSet
 	cmap   ast.CommentMap
 	funcs  []*ast.FuncDecl
+	keys   map[*ast.FuncDecl]key
 	byLine map[int]*ast.FuncDecl // by the func keyword's and the name's lines
 }
 
@@ -99,9 +90,9 @@ func (tr *tree) funcFor(f finding) (*source, *ast.FuncDecl, error) {
 func (tr *tree) keyOf(f finding) (key, error) {
 	src, fd, err := tr.funcFor(f)
 	if err != nil {
-		return key{}, err
+		return "", err
 	}
-	return src.keyOf(fd), nil
+	return src.keys[fd], nil
 }
 
 // measure finds each function the findings name in the checkout at root and
@@ -112,6 +103,7 @@ func measure(root string, findings []finding, t thresholds) (map[key]*function, 
 
 // measure finds each function the findings name and counts it.
 func (tr *tree) measure(findings []finding, t thresholds) (map[key]*function, error) {
+	out := map[key]*function{}
 	decls := map[*ast.FuncDecl]*decl{}
 	var order []*decl
 	for _, f := range findings {
@@ -129,29 +121,13 @@ func (tr *tree) measure(findings []finding, t thresholds) (map[key]*function, er
 			return nil, err
 		}
 	}
-	return byKey(order), nil
+	for _, d := range order {
+		out[d.src.keys[d.fd]] = &function{line: d.src.fset.Position(d.fd.Pos()).Line, m: d.m}
+	}
+	return out, nil
 }
 
-// byKey merges the declarations that share a key, each number the highest.
-func byKey(decls []*decl) map[key]*function {
-	out := map[key]*function{}
-	for _, d := range decls {
-		k := d.src.keyOf(d.fd)
-		fn := out[k]
-		if fn == nil {
-			fn = &function{}
-			out[k] = fn
-		}
-		fn.at = append(fn.at, fmt.Sprintf("%s:%d", d.src.name, d.src.fset.Position(d.fd.Pos()).Line))
-		fn.m = maxMetrics(fn.m, d.m)
-	}
-	for _, fn := range out {
-		slices.Sort(fn.at)
-	}
-	return out
-}
-
-// parseSource parses one file the reports name.
+// parseSource parses one file the reports name, and keys its functions.
 func parseSource(root, name string) (*source, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(name)), nil, parser.ParseComments|parser.SkipObjectResolution)
@@ -162,15 +138,28 @@ func parseSource(root, name string) (*source, error) {
 		name:   filepath.ToSlash(name),
 		fset:   fset,
 		cmap:   ast.NewCommentMap(fset, file, file.Comments),
+		keys:   map[*ast.FuncDecl]key{},
 		byLine: map[int]*ast.FuncDecl{},
 	}
+	ordinals := map[string]int{}
 	for _, d := range file.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
-			src.funcs = append(src.funcs, fd)
-			// gocognit reports at the func keyword, funlen at the name.
-			src.byLine[fset.Position(fd.Pos()).Line] = fd
-			src.byLine[fset.Position(fd.Name.Pos()).Line] = fd
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Body == nil {
+			continue
 		}
+		src.funcs = append(src.funcs, fd)
+		// gocognit reports at the func keyword, funlen at the name.
+		src.byLine[fset.Position(fd.Pos()).Line] = fd
+		src.byLine[fset.Position(fd.Name.Pos()).Line] = fd
+		fn := fd.Name.Name
+		if r := receiver(fd); r != "" {
+			fn = r + "." + fn
+		}
+		if fn == "init" || fn == "_" {
+			ordinals[fn]++
+			fn += "#" + strconv.Itoa(ordinals[fn])
+		}
+		src.keys[fd] = key(src.name + ":" + fn)
 	}
 	return src, nil
 }
@@ -191,18 +180,6 @@ func (s *source) funcFor(f finding) (*ast.FuncDecl, error) {
 	}
 	return nil, fmt.Errorf("%s: nestif reports an if outside every func (in a package-level function literal?), "+
 		"and the baseline keys by func", f)
-}
-
-// keyOf names a function for the baseline.
-func (s *source) keyOf(fd *ast.FuncDecl) key {
-	name := fd.Name.Name
-	if r := receiver(fd); r != "" {
-		name = r + "." + name
-	}
-	if name == "init" || name == "_" {
-		name += "@" + path.Base(s.name)
-	}
-	return key{pkg: path.Dir(s.name), fn: name}
 }
 
 // receiver is the name of a method's receiver type, without its pointer or

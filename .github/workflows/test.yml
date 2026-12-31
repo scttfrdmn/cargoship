@@ -666,6 +666,13 @@ jobs:
           echo "event $EVENT_NAME: new code is measured against $base"
           bash scripts/ci/complexity-ratchet.sh --check --base "$base"
 
+      # The script's own end-to-end test, which needs golangci-lint and so
+      # skips itself in the -short test lanes: a nested module's new code
+      # must reach its new-code check.
+      - name: Test the complexity ratchet's script
+        if: ${{ !cancelled() }}
+        run: go test -count=1 -run TestScriptNestedModule ./scripts/ci/complexityratchet
+
   # Validate the release config on every PR (#381). release.yml pins goreleaser
   # to '~> v2', so a property deprecated today can be REMOVED by an upstream
   # minor release on its own schedule — and without this lane the first sign of

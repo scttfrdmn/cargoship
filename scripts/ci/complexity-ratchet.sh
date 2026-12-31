@@ -13,9 +13,10 @@
 #      and 3.
 #   2. New and changed code: golangci-lint runs gocognit, nestif and funlen and
 #      keeps the findings on the lines this change touches (--new-from-rev at
-#      the merge base). Code that already existed is grandfathered, and so is a
-#      function in the baseline that is within its numbers there (a renamed
-#      one, say): step 3 judges those.
+#      the merge base). Code that already existed is grandfathered, and so is
+#      a gocognit or funlen finding at the func line of a function in the
+#      baseline that is within its numbers there (a renamed one, say): step 3
+#      judges those. A nestif finding, a new if chain, always fails.
 #   3. No growth: gocognit and funlen report a function at its func line, and
 #      nestif an if at its if line. An edit inside an existing function, or an
 #      if nested inside an existing if, never touches those lines, so step 2
@@ -34,11 +35,15 @@
 # linux/amd64, darwin/arm64, windows/amd64 and freebsd/amd64, and for
 # linux/amd64 with every custom tag (integration, e2e, and any other tag a
 # non-test file's //go:build names); each nested module for linux/amd64.
-# CGO_ENABLED=0 throughout, so the result is the same on every machine. A
-# function in several files, one for each of several builds, takes the
-# highest of its declarations' numbers. Before trusting the reports,
-# complexityratchet checks that some configuration builds every non-test Go
-# file and that none is generated. A file that fails that is exit 2, unless
+# Every go and golangci-lint run has the same environment: CGO_ENABLED=0,
+# GOFLAGS, GOEXPERIMENT and GOWORK off, GOTOOLCHAIN=local. So the result is
+# the same on every machine. The baseline keys a function by its
+# declaration, file and name.
+#
+# Before trusting the reports, complexityratchet checks, with go list's word
+# for what each configuration builds, that some configuration builds every
+# non-test Go file, that none is generated, and that go list reports no
+# package error. A file that fails that is exit 2, unless
 # .complexity-unmeasured lists it with the reason.
 #
 # Usage:
@@ -63,6 +68,12 @@ set -euo pipefail
 # reports nothing at all: the new-code check would pass everything.
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$REPO_ROOT"
+
+# Each go and golangci-lint run below builds what CI's does, whatever the
+# caller's environment says. The loop sets GOOS and GOARCH for each
+# configuration; unset, they are the host's, which the program is built for.
+export GOFLAGS='' GOEXPERIMENT='' GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0
+unset GOOS GOARCH
 
 BASELINE_FILE=".complexity-baseline"
 ALLOWLIST_FILE=".complexity-unmeasured"
@@ -205,6 +216,23 @@ lint() {
   fi
 }
 
+# built writes what the go command builds in one module for one
+# configuration: each non-test file, and each package error, a line. Its
+# arguments are the module's directory, the list, then go list's.
+BUILT_TEMPLATE='{{if .Error}}error {{.ImportPath}} {{printf "%q" .Error.Err}}
+{{end}}{{range .GoFiles}}{{$.Dir}}/{{.}}
+{{end}}{{range .CgoFiles}}{{$.Dir}}/{{.}}
+{{end}}'
+built() {
+  local dir="$1" list="$2" rc=0
+  shift 2
+  (cd "$dir" && go list -e -f "$BUILT_TEMPLATE" "$@" ./... >"$list") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "complexity-ratchet: go list failed (exit $rc) in $dir" >&2
+    exit 2
+  fi
+}
+
 # Steps 2 and 3, for each configuration.
 args=(-baseline "$BASELINE_FILE" -allowlist "$ALLOWLIST_FILE" -config .golangci.yml
   -sources "$tmp/sources.list" -nolint "$tmp/nolint.list")
@@ -213,17 +241,18 @@ n=0
 for c in "${configs[@]}"; do
   read -r dir platform tagset <<<"$c"
   n=$((n + 1))
-  flags=()
-  if [ -n "$tagset" ]; then flags=(--build-tags="$tagset"); fi
-  export GOOS="${platform%/*}" GOARCH="${platform#*/}" CGO_ENABLED=0
+  flags=() goflags=()
+  if [ -n "$tagset" ]; then flags=(--build-tags="$tagset") goflags=(-tags="$tagset"); fi
+  export GOOS="${platform%/*}" GOARCH="${platform#*/}"
+  built "$dir" "$tmp/built-$n.list" ${goflags[@]+"${goflags[@]}"}
   if [ -n "$base" ]; then
     lint "$dir" "$tmp/new-$n.json" ${flags[@]+"${flags[@]}"} --new-from-rev="$base"
     args+=(-new "$tmp/new-$n.json")
   fi
   lint "$dir" "$tmp/all-$n.json" ${flags[@]+"${flags[@]}"}
-  args+=(-lint "$tmp/all-$n.json" -build "$c")
+  args+=(-lint "$tmp/all-$n.json" -built "$tmp/built-$n.list")
 done
-unset GOOS GOARCH CGO_ENABLED
+unset GOOS GOARCH
 
 case "$MODE" in
   update) args+=(-update) ;;

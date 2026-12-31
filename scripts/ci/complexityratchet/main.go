@@ -19,30 +19,34 @@
 //
 // funlen reports only one of its two counts, statements first, so this
 // program counts both the way funlen does, and checks each count funlen
-// reports against its own. A function declared in several files, one for
-// each of several builds, takes the highest of its declarations' numbers.
+// reports against its own. The baseline keys each function by its
+// declaration, "<file>:<func>", so a rename or a move needs a baseline edit.
 //
 // It also refuses:
 //
-//   - the new-code reports' findings, but for a function in the baseline that
-//     is within its baseline numbers: a renamed one, say, which the baseline
-//     check owns;
+//   - the new-code reports' findings, but for a gocognit or funlen finding
+//     in a function the baseline holds that is within its baseline numbers:
+//     a renamed one, or one whose signature changed, which the baseline
+//     check owns. A nestif finding in new code is never dropped: a new if
+//     chain below the function's highest nestif complexity would pass the
+//     baseline check unseen;
 //   - every //nolint that would silence gocognit, nestif or funlen;
-//   - a non-test file no configuration builds, or that golangci-lint skips as
-//     generated, unless the allowlist names it with a reason. That is exit 2,
-//     since the reports can't say what is in it.
+//   - a non-test file that no configuration builds, by the go command's
+//     word, or that golangci-lint skips as generated, unless the allowlist
+//     names it with a reason; and a package error go list reports. Both are
+//     exit 2, since the reports can't say what is in the files.
 //
-// The baseline holds one function a line, "<package dir> <func> <cognitive>
+// The baseline holds one function a line, "<file>:<func> <cognitive>
 // <nestif> <lines> <statements>", where "-" is a number within its threshold.
 //
 // Usage:
 //
-//	complexityratchet -lint FILE... -sources LIST -build CONFIG... [-new FILE...] [-nolint LIST]
+//	complexityratchet -lint FILE... -built FILE... -sources LIST [-new FILE...] [-nolint LIST]
 //	    [-allowlist FILE] [-baseline FILE] [-config FILE] [-root DIR] [-update | -init]
 //	complexityratchet -write-config FILE [-config FILE]
 //
-// -lint and -new are given once for each build configuration, and -build
-// names each: "DIR GOOS/GOARCH [TAGS]". -write-config writes the
+// -lint, -new and -built are given once for each build configuration: -built
+// is what go list says the configuration builds. -write-config writes the
 // golangci-lint config the script's runs use.
 //
 // Exit status: 0 = no function grew and none is new, 1 = one did, or a
@@ -62,7 +66,7 @@ import (
 // options are the command line's settings.
 type options struct {
 	reports, newReports    []string
-	builds                 []buildConfig
+	builtLists             []string
 	sources, nolint        string
 	allowlist, writeConfig string
 	baseline, config, root string
@@ -152,7 +156,11 @@ func load(opts options) (inputs, error) {
 // the allowlist names it, and lists the allowlist's entries for files that
 // are measured now.
 func checkCoverage(opts options) ([]string, error) {
-	hidden, err := findHidden(opts.root, opts.sources, opts.builds)
+	built, err := readBuilt(opts.root, opts.builtLists)
+	if err != nil {
+		return nil, err
+	}
+	hidden, err := findHidden(opts.root, opts.sources, built)
 	if err != nil {
 		return nil, err
 	}
@@ -183,9 +191,11 @@ func (in inputs) nolintFails() []string {
 
 // refusals are the failures besides the baseline's: the //nolint comments,
 // the allowlist's stale entries, and the findings in new and changed code.
-// A new-code finding in a function the baseline holds is the baseline
-// check's: if the function is within its baseline numbers, as a renamed one
-// is, it passes.
+// A gocognit or funlen finding in new code, at a func line, in a function
+// the baseline holds is the baseline check's: if the function is within its
+// baseline numbers, as a renamed one is, it passes. A nestif finding always
+// fails: it is a new if chain, and the baseline holds only a function's
+// highest.
 func (in inputs) refusals(base map[key]metrics) ([]string, error) {
 	out := append(in.nolintFails(), in.stale...)
 	for _, f := range in.added {
@@ -193,7 +203,8 @@ func (in inputs) refusals(base map[key]metrics) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if was, known := base[k]; known && in.cur[k] != nil && within(in.cur[k].m.over(in.t), was) {
+		was, known := base[k]
+		if f.linter != "nestif" && known && in.cur[k] != nil && within(in.cur[k].m.over(in.t), was) {
 			continue
 		}
 		out = append(out, "new or changed code is over a threshold: "+f.String())
@@ -233,12 +244,8 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 		func(s string) error { o.reports = append(o.reports, s); return nil })
 	fs.Func("new", "golangci-lint's JSON report of the same linters on new and changed code (once for each build configuration)",
 		func(s string) error { o.newReports = append(o.newReports, s); return nil })
-	fs.Func("build", `a build configuration the reports cover: "DIR GOOS/GOARCH [TAGS]", DIR the module's (required; once for each)`,
-		func(s string) error {
-			c, err := parseBuild(s)
-			o.builds = append(o.builds, c)
-			return err
-		})
+	fs.Func("built", "what go list says one build configuration builds: a file a line, or a package error (required; once for each)",
+		func(s string) error { o.builtLists = append(o.builtLists, s); return nil })
 	fs.StringVar(&o.sources, "sources", "", "a file listing the tree's non-test Go files, one a line (required)")
 	fs.StringVar(&o.nolint, "nolint", "", "a file listing the Go files, one a line, to check for a //nolint that silences the ratchet's linters")
 	fs.StringVar(&o.allowlist, "allowlist", ".complexity-unmeasured", "the files the ratchet may leave unmeasured, each with the reason")
@@ -258,8 +265,8 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 		return o, nil
 	case len(o.reports) == 0:
 		return o, errors.New("-lint is required")
-	case o.sources == "" || len(o.builds) == 0:
-		return o, errors.New("-sources and -build are required")
+	case o.sources == "" || len(o.builtLists) == 0:
+		return o, errors.New("-sources and -built are required")
 	case o.update && o.init:
 		return o, errors.New("-update and -init don't combine")
 	}

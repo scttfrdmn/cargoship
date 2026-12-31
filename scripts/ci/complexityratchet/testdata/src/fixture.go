@@ -73,3 +73,7 @@ func counted(c bool, ch chan int) {
 }
 
 func run(f func()) { f() }
+
+func init() {
+	fmt.Println("two")
+}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -14,17 +13,19 @@ import (
 // the file has.
 var defaultHeader = []string{
 	"# CargoShip complexity ratchet baseline (#3114): scripts/ci/complexity-ratchet.sh.",
-	"# Format: <package dir> <func> <cognitive complexity> <nestif complexity> <lines> <statements>.",
+	"# Format: <file>:<func> <cognitive complexity> <nestif complexity> <lines> <statements>,",
+	"# where <func> is Recv.name for a method, and init#N or _#N for a file's Nth init or _.",
 	"# Each is a function that was over a threshold in .golangci.yml when the ratchet",
 	"# began, and a number is its ceiling: \"-\" means within the threshold. Its nestif",
 	"# complexity is its most nested if's. A function may shrink but not grow, and no",
 	"# function may be added.",
 	"# Lower it with: scripts/ci/complexity-ratchet.sh --update (it never raises).",
-	"# A renamed or moved function: edit its name here by hand, in the same change.",
+	"# A renamed or moved function, or one whose file is renamed: edit its key here by",
+	"# hand, in the same change.",
 }
 
 // baselineFields is the number of fields a baseline line has.
-const baselineFields = 2 + len(metrics{})
+const baselineFields = 1 + len(metrics{})
 
 // readBaseline reads the baseline's header comment and its functions.
 func readBaseline(path string) ([]string, map[key]metrics, error) {
@@ -47,7 +48,7 @@ func readBaseline(path string) ([]string, map[key]metrics, error) {
 			return nil, nil, fmt.Errorf("%s:%d: %w", path, i+1, err)
 		}
 		if _, dup := base[k]; dup {
-			return nil, nil, fmt.Errorf("%s:%d: %s %s is listed twice", path, i+1, k.pkg, k.fn)
+			return nil, nil, fmt.Errorf("%s:%d: %s is listed twice", path, i+1, k)
 		}
 		base[k] = m
 	}
@@ -58,23 +59,26 @@ func readBaseline(path string) ([]string, map[key]metrics, error) {
 func parseEntry(line string) (key, metrics, error) {
 	fields := strings.Fields(line)
 	if len(fields) != baselineFields {
-		return key{}, metrics{}, fmt.Errorf("want <package dir> <func> <cognitive> <nestif> <lines> <statements>, got %q", line)
+		return "", metrics{}, fmt.Errorf("want <file>:<func> <cognitive> <nestif> <lines> <statements>, got %q", line)
 	}
 	var m metrics
-	for i, s := range fields[2:] {
+	for i, s := range fields[1:] {
 		if s == "-" {
 			continue
 		}
 		n, err := strconv.Atoi(s)
 		if err != nil || n <= 0 {
-			return key{}, metrics{}, fmt.Errorf("%s of %s is %q, not a count or -", metricDefs[i].name, fields[1], s)
+			return "", metrics{}, fmt.Errorf("%s of %s is %q, not a count or -", metricDefs[i].name, fields[0], s)
 		}
 		m[i] = n
 	}
 	if m == (metrics{}) {
-		return key{}, metrics{}, fmt.Errorf("%s is within every threshold: it doesn't belong in the baseline", fields[1])
+		return "", metrics{}, fmt.Errorf("%s is within every threshold: it doesn't belong in the baseline", fields[0])
 	}
-	return key{pkg: fields[0], fn: fields[1]}, m, nil
+	if file, fn, ok := strings.Cut(fields[0], ".go:"); !ok || file == "" || fn == "" {
+		return "", metrics{}, fmt.Errorf("%q is not <file>:<func>", fields[0])
+	}
+	return key(fields[0]), m, nil
 }
 
 // writeBaseline writes the header, or the default one, and the functions in
@@ -88,7 +92,7 @@ func writeBaseline(path string, header []string, base map[key]metrics) error {
 		b.WriteString(h + "\n")
 	}
 	for _, k := range sortedKeys(base) {
-		b.WriteString(k.pkg + " " + k.fn)
+		b.WriteString(string(k))
 		for _, n := range base[k] {
 			b.WriteString(" " + count(n))
 		}
@@ -119,32 +123,31 @@ func compare(cur map[key]*function, base map[key]metrics, t thresholds) verdict 
 	var v verdict
 	for _, k := range sortedKeys(cur) {
 		fn := cur[k]
-		at := strings.Join(fn.at, ", ")
 		now := fn.m.over(t)
 		was, known := base[k]
 		if !known {
-			v.fails = append(v.fails, fmt.Sprintf("%s %s (%s) is over the thresholds and isn't in the baseline: %s",
-				k.pkg, k.fn, at, describe(now, t)))
+			v.fails = append(v.fails, fmt.Sprintf("%s (line %d) is over the thresholds and isn't in the baseline: %s",
+				k, fn.line, describe(now, t)))
 			continue
 		}
 		for i := range now {
 			switch {
 			case now[i] == 0 || now[i] == was[i]:
 			case was[i] == 0:
-				v.fails = append(v.fails, fmt.Sprintf("%s %s (%s): %s is %d (%s), and it was within the threshold",
-					k.pkg, k.fn, at, metricDefs[i].name, now[i], t.bound(i)))
+				v.fails = append(v.fails, fmt.Sprintf("%s (line %d): %s is %d (%s), and it was within the threshold",
+					k, fn.line, metricDefs[i].name, now[i], t.bound(i)))
 			case now[i] > was[i]:
-				v.fails = append(v.fails, fmt.Sprintf("%s %s (%s): %s rose to %d from its baseline %d",
-					k.pkg, k.fn, at, metricDefs[i].name, now[i], was[i]))
+				v.fails = append(v.fails, fmt.Sprintf("%s (line %d): %s rose to %d from its baseline %d",
+					k, fn.line, metricDefs[i].name, now[i], was[i]))
 			}
 		}
 		if lowered := minMetrics(was, now); lowered != was {
-			v.notes = append(v.notes, fmt.Sprintf("%s %s went down (%s); --update lowers its baseline", k.pkg, k.fn, describe(lowered, t)))
+			v.notes = append(v.notes, fmt.Sprintf("%s went down (%s); --update lowers its baseline", k, describe(lowered, t)))
 		}
 	}
 	for _, k := range sortedKeys(base) {
 		if cur[k] == nil {
-			v.notes = append(v.notes, fmt.Sprintf("%s %s is within every threshold now, or gone; --update drops it", k.pkg, k.fn))
+			v.notes = append(v.notes, fmt.Sprintf("%s is within every threshold now, or gone (renamed or moved? edit its key); --update drops it", k))
 		}
 	}
 	return v
@@ -202,9 +205,7 @@ func describe(m metrics, t thresholds) string {
 	return strings.Join(parts, ", ")
 }
 
-// sortedKeys orders a map's keys by package, then function.
+// sortedKeys orders a map's keys.
 func sortedKeys[V any](m map[key]V) []key {
-	return slices.SortedFunc(maps.Keys(m), func(a, b key) int {
-		return cmp.Or(cmp.Compare(a.pkg, b.pkg), cmp.Compare(a.fn, b.fn))
-	})
+	return slices.Sorted(maps.Keys(m))
 }

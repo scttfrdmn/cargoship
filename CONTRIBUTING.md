@@ -90,17 +90,21 @@ Our pre-commit hook automatically runs:
 | `funlen` | 100 lines or 60 statements |
 
 The functions that were already over them when they were added (#3114) are
-**grandfathered**. They are listed in `.complexity-baseline` with their numbers,
-and they may shrink but not grow. All other code must meet the thresholds.
+**grandfathered**. They are listed in `.complexity-baseline`, one declaration a
+line (`cmd/cargoship/cmd/upload.go:NewUploadCmd 810 56 1447 67`: file and
+name, then cognitive complexity, nestif complexity, lines and statements, with
+`-` for a number within its threshold). They may
+shrink but not grow. All other code must meet the thresholds.
 `scripts/ci/complexity-ratchet.sh` enforces this in the pre-commit hook and in
 CI's Lint job:
 
 1. **New and changed code.** golangci-lint runs the three linters and keeps the
    findings on the lines your change touches. Locally, that is against the merge
    base with `main` or `origin/main`, whichever is newer. In CI, it is against a
-   PR's base branch, or a push's previous tip. A grandfathered function that is
-   within its baseline numbers is left to the second check, so renaming one
-   passes, once you edit its name in the baseline.
+   PR's base branch, or a push's previous tip. A gocognit or funlen finding at
+   the `func` line of a grandfathered function that is within its baseline
+   numbers passes: a changed signature, or a rename once the baseline is edited.
+   A nestif finding never passes: it is a new `if` chain.
 2. **No growth.** gocognit and funlen report a function at its `func` line, and
    nestif reports an `if` at its `if` line. An edit inside an existing function,
    or an `if` nested inside an existing one, doesn't touch those lines. So the
@@ -117,17 +121,18 @@ windows/amd64 and freebsd/amd64, and for linux/amd64 with the custom build tags
 (`integration`, `e2e`, and any other tag a non-test file's `//go:build` line
 names). They measure each nested module (`benchmarks/cargohold`,
 `examples/library-usage/*`) for linux/amd64. So a function in a `_windows.go`
-file or an `e2e`-tagged file is held to the thresholds too. A function declared
-in several files, one for each of several builds, takes the highest of its
-declarations' numbers.
+file or an `e2e`-tagged file is held to the thresholds too. Every run has the
+same environment (`CGO_ENABLED=0`, `GOTOOLCHAIN=local`, and no `GOFLAGS`,
+`GOEXPERIMENT` or `GOWORK`), so your machine measures what CI does.
 
-Every non-test Go file must be one of those builds, and must not carry a
-generated-code header (`// Code generated ... DO NOT EDIT.`), which golangci-lint
-skips. Otherwise the ratchet stops with exit 2 and names the file. A file that
-legitimately can't be measured goes in `.complexity-unmeasured`, with the reason.
-Today that is three small fallbacks that build only for platforms CargoShip
-doesn't ship. Keep that list short: a function in a listed file can grow
-unchecked.
+`go list` says which files each of those builds compiles. Every non-test Go
+file must be in one of them, and must not carry a generated-code header
+(`// Code generated ... DO NOT EDIT.`), which golangci-lint skips. Otherwise the
+ratchet stops with exit 2 and names the file. It also stops on a package error
+from `go list`. A file that legitimately can't be measured goes in
+`.complexity-unmeasured`, with the reason. Today that is three small fallbacks
+that build only for platforms CargoShip doesn't ship. Keep that list short: a
+function in a listed file can grow unchecked.
 
 The ratchet runs golangci-lint with a config of its own, which takes only the
 four thresholds from `.golangci.yml`. An `exclusions` entry in `.golangci.yml`
@@ -136,9 +141,13 @@ can't hide a function from it.
 When you shrink a grandfathered function, lower the baseline: run
 `scripts/ci/complexity-ratchet.sh --update` and commit `.complexity-baseline`.
 `--update` only lowers numbers and drops the functions that are now within every
-threshold. It never raises a number or adds a function. If you rename or move a
-grandfathered function without shrinking it, edit its name in the baseline by
-hand in the same change, so review sees it.
+threshold. It never raises a number or adds a function.
+
+**A rename or a move needs a baseline edit.** The baseline keys a function by
+its file and name, so renaming a grandfathered function, moving it to another
+file, or renaming its file makes it a new function that isn't in the baseline.
+Edit its key by hand in the same change, keeping its numbers, so review sees
+it. A file's second `init` is `init#2`.
 
 `.golangci.yml` sets the three linters' thresholds but doesn't enable them. A
 bare `golangci-lint run` (and `make lint`) runs errcheck, govet, ineffassign,
@@ -146,6 +155,24 @@ staticcheck and unused over the whole tree, as the hook and CI do, and must
 report nothing. Run the ratchet itself with
 `bash scripts/ci/complexity-ratchet.sh`. It needs golangci-lint v2: CI pins
 v2.15.0, and `make install-tools` installs it.
+
+The ratchet's job is to catch complexity growth that happens in the normal
+course of work, reliably. It is not a security boundary. Each of these gets
+past it, but needs a deliberate act that review can see:
+
+- editing `.complexity-baseline` to raise a number or add a function, or
+  carrying a function's numbers onto a new key that isn't a rename;
+- listing a file in `.complexity-unmeasured`, or giving a hand-written file a
+  generated-code header (which then needs a list entry);
+- raising a threshold in `.golangci.yml`;
+- editing the script, the program in `scripts/ci/complexityratchet`, or the
+  CI step, or committing with `--no-verify` (CI still runs the check);
+- moving code into a package-level function literal (`var f = func() {...}`),
+  which gocognit and funlen don't measure;
+- putting code in a `_test.go` file, which the thresholds exempt, or under
+  `testdata/`, which nothing builds;
+- deleting a grandfathered function and writing a new one under the same file
+  and name, within the old numbers.
 
 The thresholds tighten as the alpha reset (#3111) and the redesigns (#3109,
 #3112) split the big functions. The goal is no function over cognitive
