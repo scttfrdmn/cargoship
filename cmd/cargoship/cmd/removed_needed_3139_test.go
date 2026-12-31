@@ -44,14 +44,24 @@ func gone3139(prefix string, ms ...*manifest.Manifest) map[string]bool {
 	return gone
 }
 
+// after3139 is ms as the check after the deletes lists them, each final, or
+// partial.
+func after3139(partial bool, ms ...*manifest.Manifest) []afterManifest {
+	out := make([]afterManifest, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, afterManifest{m: m, partial: partial})
+	}
+	return out
+}
+
 // TestJudge_NamesWhatNeedsWhatTheRunMayHaveRemoved pins #3139 review round
-// 2's rule for each version and interrupted upload stored since a run's last
-// check before its deletes: judged as restore reads it, by its whole chain
-// and the view of its dataset that chain merges to, it needs what the run
-// may have removed when its chain runs through a version whose manifest the
-// run sent a delete of, or its view reads an object the run did. One built on
-// such a version needs it too, through its view, unless it replaces what that
-// one reads; one whose chain can't be read can't be judged.
+// 2's rule for each version and interrupted upload new or changed since a
+// run's last check before its deletes: judged as restore reads it, by its
+// whole chain and the view of its dataset that chain merges to, it needs what
+// the run may have removed when its chain runs through a version whose
+// manifest the run sent a delete of, or its view reads an object the run did.
+// One built on such a version needs it too, through its view, unless it
+// replaces what that one reads; one whose chain can't be read can't be judged.
 func TestJudge_NamesWhatNeedsWhatTheRunMayHaveRemoved(t *testing.T) {
 	const p = "p"
 	v1 := direct3139(p, "v1", "", "a.txt", "b.txt")
@@ -69,7 +79,8 @@ func TestJudge_NamesWhatNeedsWhatTheRunMayHaveRemoved(t *testing.T) {
 		direct3139(p, "n6", "u1", "e.txt"),
 		direct3139(p, "n7", "", "f.txt", "a.txt=v1"),
 	}
-	partials := []*manifest.Manifest{direct3139(p, "i1", "v1", "g.txt"), direct3139(p, "i2", "w1", "g.txt")}
+	listed := slices.Concat(after3139(false, finals...), after3139(true, direct3139(p, "i1", "v1", "g.txt"),
+		direct3139(p, "i2", "w1", "g.txt"), direct3139(p, "i3", "u1", "g.txt")))
 	unreadable := errors.New("AccessDenied")
 	fetchOf := func(stored []*manifest.Manifest) manifest.ChainFetcher {
 		return func(ctx context.Context, id string) (*manifest.Manifest, error) {
@@ -80,7 +91,7 @@ func TestJudge_NamesWhatNeedsWhatTheRunMayHaveRemoved(t *testing.T) {
 		}
 	}
 
-	needs, unjudged := judge(t.Context(), p, finals, partials, gone, fetchOf(stored))
+	needs, unjudged := judge(t.Context(), p, listed, gone, fetchOf(stored))
 	assert.Equal(t, []neededVersion{
 		{id: "n1", parent: "v1", through: "v1"},
 		{id: "n2", parent: "n1", through: "v1"},
@@ -88,14 +99,61 @@ func TestJudge_NamesWhatNeedsWhatTheRunMayHaveRemoved(t *testing.T) {
 		{id: "n7", reads: 1},
 		{id: "i1", parent: "v1", through: "v1", interrupted: true},
 	}, needs)
-	require.Len(t, unjudged, 1)
-	assert.Equal(t, "n6", unjudged[0].UploadID)
-	assert.ErrorIs(t, unjudged[0].Err, unreadable, "the read of its chain that failed is why")
+	require.Len(t, unjudged, 2)
+	assert.Equal(t, "n6", unjudged[0].id)
+	assert.False(t, unjudged[0].partial)
+	assert.ErrorIs(t, unjudged[0].err, unreadable, "the read of its chain that failed is why")
+	assert.Equal(t, unjudgedUpload{id: "i3", partial: true, err: unjudged[1].err}, unjudged[1],
+		"an interrupted upload it can't judge is said to be one")
 
-	needs, unjudged = judge(t.Context(), p, finals, partials, gone3139(p, direct3139(p, "x1", "", "x.txt")),
+	needs, unjudged = judge(t.Context(), p, listed, gone3139(p, direct3139(p, "x1", "", "x.txt")),
 		fetchOf(append(stored, v1)))
 	assert.Empty(t, needs, "nothing needs what a run that removed nothing they read removed")
-	assert.Len(t, unjudged, 1, "and one whose chain can't be read still can't be judged")
+	assert.Len(t, unjudged, 2, "and one whose chain can't be read still can't be judged")
+}
+
+// TestCheckedBefore_NewOrChanged pins #3139 review round 3's widened rule:
+// the check after the deletes judges each manifest it lists that is new or
+// changed since the last check before them, by upload ID, kind and where it
+// was read from, with its ETag, not by upload ID alone. A version that check
+// saw that a prune, a balance or a stamp stored again since, or an
+// interrupted upload a resume finished since, is judged again; one stored at
+// the same key with the same ETag isn't. A partial manifest's read gives no
+// ETag, so one is compared by what it records.
+func TestCheckedBefore_NewOrChanged(t *testing.T) {
+	const p = "p"
+	src := func(id, etag string) manifest.ManifestSource {
+		return manifest.ManifestSource{Key: manifest.UploadKey(p, id, manifest.ManifestFileNameGZ), ETag: etag}
+	}
+	same, restamped, rekeyed, untagged, unseen, finished :=
+		direct3139(p, "same", ""), direct3139(p, "restamped", ""), direct3139(p, "rekeyed", ""),
+		direct3139(p, "untagged", ""), direct3139(p, "unseen", ""), direct3139(p, "finished", "v1")
+	keptPartial, grownPartial, newPartial :=
+		direct3139(p, "kept", "v1", "a.txt"), direct3139(p, "grown", "v1", "a.txt"), direct3139(p, "new", "v1")
+	b := checkedBefore{
+		finals: map[string]manifest.ManifestSource{"same": src("same", `"e1"`), "restamped": src("restamped", `"e1"`),
+			"rekeyed": src("rekeyed", `"e1"`), "untagged": src("untagged", "")},
+		partials: map[string]*manifest.Manifest{"kept": direct3139(p, "kept", "v1", "a.txt"),
+			"grown": direct3139(p, "grown", "v1"), "finished": direct3139(p, "finished", "v1")},
+		passed: map[string]bool{"allowed": true},
+	}
+	now := map[string]manifest.ManifestSource{"same": src("same", `"e1"`), "restamped": src("restamped", `"e2"`),
+		"rekeyed":  {Key: manifest.UploadKey(p, "rekeyed", manifest.ManifestFileName), ETag: `"e1"`},
+		"untagged": src("untagged", ""), "unseen": src("unseen", `"e1"`), "finished": src("finished", `"e3"`)}
+
+	got := b.newOrChanged([]*manifest.Manifest{same, restamped, rekeyed, untagged, unseen, finished}, now,
+		[]*manifest.Manifest{keptPartial, grownPartial, newPartial})
+	assert.Equal(t, slices.Concat(after3139(false, restamped, rekeyed, untagged, unseen, finished),
+		after3139(true, grownPartial, newPartial)), got)
+	assert.Equal(t, []string{"a", "b"}, b.unpassed([]string{"a", "allowed", "b"}), "one it was let past isn't read")
+}
+
+// TestVanished pins which listed interrupted uploads a read found gone: those
+// it neither read nor couldn't read, whose final manifest the check reads
+// then (#3139 review round 3, removal.promoted).
+func TestVanished(t *testing.T) {
+	assert.Equal(t, []string{"c"}, vanished([]string{"a", "b", "c"}, []*manifest.Manifest{{UploadID: "a"}},
+		[]unreadableManifest{{UploadID: "b"}}))
 }
 
 // TestJudge_ACleanedCopyThePruneDeletedIsWhatItRemoved pins #3139 review
@@ -113,8 +171,7 @@ func TestJudge_ACleanedCopyThePruneDeletedIsWhatItRemoved(t *testing.T) {
 	require.True(t, ok, "%s has a cleaned copy", own[0])
 	require.NotEqual(t, own[0], copyKey)
 
-	needs, unjudged := judge(t.Context(), p, []*manifest.Manifest{n}, nil, map[string]bool{copyKey: true},
-		inMemoryFetch(nil))
+	needs, unjudged := judge(t.Context(), p, after3139(false, n), map[string]bool{copyKey: true}, inMemoryFetch(nil))
 	assert.Equal(t, []neededVersion{{id: "n1", reads: 1}}, needs, "the prune deleted %s, the copy of %s", copyKey, own[0])
 	assert.Empty(t, unjudged)
 }
@@ -146,9 +203,14 @@ func TestSentDeletes_RecordsEachKeySentWhateverTheAnswer(t *testing.T) {
 
 // TestRemoval_RefusalNamesEachVersionAndWhatToDo pins #3139's error: it
 // names each version with its URL and why it needs what the run removed, what
-// still restores, and what to do. It never says to delete a version it names
-// (review round 1, finding 1): a full version stores the source as it is now,
-// so one named may hold the only copy of a file.
+// it judged and what it can't see, and what to do. It never says to delete a
+// version it names (review round 1, finding 1): a full version stores the
+// source as it is now, so one named may hold the only copy of a file. An
+// interrupted upload restores nothing, so it says how to delete one once a
+// full version holds its files.
+//
+// Review round 3, finding 3: it claimed "every other one stored since
+// restores as before", which a version stored after its listing belies.
 func TestRemoval_RefusalNamesEachVersionAndWhatToDo(t *testing.T) {
 	r := removal{bucket: "b", prefix: "p", what: "the delete of upload v1", by: "this delete"}
 	assert.NoError(t, r.refusal(2, nil), "nothing needs it")
@@ -159,45 +221,98 @@ func TestRemoval_RefusalNamesEachVersionAndWhatToDo(t *testing.T) {
 	require.Error(t, err)
 	msg := err.Error()
 	for _, want := range []string{
-		"the delete of upload v1 deleted 2 object(s), but 4 version(s) stored under s3://b/p since its checks before " +
-			"the deletes need what it removed, counting each object it sent a delete of, whether or not S3 confirmed " +
-			"it:\n",
+		"the delete of upload v1 deleted 2 object(s), but 4 version(s) or interrupted upload(s) under s3://b/p, " +
+			"stored or stored again since its checks before the deletes, need what it removed, counting each object " +
+			"it sent a delete of, whether or not S3 confirmed it:\n",
 		"  - v2 (s3://b/p/uploads/v2) builds on upload v1, whose manifest this delete removed\n",
 		"  - v3 (s3://b/p/uploads/v3) builds on upload v2, whose chain runs through upload v1, whose manifest this " +
 			"delete removed\n",
 		"  - c1 (s3://b/p/uploads/c1) reads 1 object(s) this delete removed\n",
 		"  - i1 (s3://b/p/uploads/i1) is an interrupted upload, with a partial manifest only, that builds on upload " +
-			"v1, whose manifest this delete removed: a resume of it would record a version that doesn't restore\n",
-		"Each version those checks saw is as they found it, and every other one stored since restores as before.",
+			"v1, whose manifest this delete removed: no resume of it can record a version that restores\n",
+		"Of the others this check listed, none stored or stored again since its checks before the deletes needs " +
+			"it, and those checks judged the rest. This check can't see a version or an interrupted upload whose manifest is " +
+			"stored after its listing, and may miss one stored while it lists: nothing keeps one from being stored " +
+			"while a delete or a prune runs, and the fence that will is planned (#3112).",
 		"`cargoship sync --force`",
 		"Keep the versions named here.",
 		"`cargoship verify --deep`",
 		"Remove one only once the source or a newer version holds what it stored.",
+		"Don't resume an interrupted upload named here. An interrupted upload has a partial manifest only, so " +
+			"nothing restores from it, and verify can't check it. Store its files in full from the machine that ran " +
+			"it (`cargoship sync --force`, or the upload, without --incremental), and then `cargoship delete` of its " +
+			"URL removes what it stored, once nothing of it is newer than 5 minutes.",
 		"/PREFIX/uploads/",
 	} {
 		assert.Contains(t, msg, want)
 	}
-	assert.NotContains(t, msg, "cargoship delete", "it never says to delete a version it names")
+	assert.NotContains(t, msg, "restores as before", "it doesn't claim what it can't see")
+
+	err = r.refusal(2, []neededVersion{{id: "v2", parent: "v1", through: "v1"}})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "cargoship delete", "naming versions only, it never says to delete one")
+	assert.NotContains(t, err.Error(), "  4. ")
 }
 
 // TestRemoval_AVersionItCantJudgeIsAnIncompleteCheck pins review round 1,
-// finding 2, as round 2 has it: a version stored since the run's checks that
-// can't be read, or whose chain can't, as a throttle, a KMS failure or a
-// denial leaves it, is no version that needs what the run removed, but the
-// check couldn't rule it out, so it says that, and doesn't name it among
-// those that need it.
+// finding 2, as rounds 2 and 3 have it: a version or an interrupted upload
+// new or changed since the run's checks that can't be read, or whose chain
+// can't, as a throttle, a KMS failure or a denial leaves it, is no version
+// that needs what the run removed, but the check couldn't rule it out, so it
+// says that, and doesn't name it among those that need it. verify reads a
+// final manifest only, so it says what to do about an interrupted upload
+// instead (review round 3, finding 4).
 func TestRemoval_AVersionItCantJudgeIsAnIncompleteCheck(t *testing.T) {
 	r := removal{bucket: "b", prefix: "p", what: "the prune of dataset d", by: "this prune"}
 	assert.NoError(t, r.unjudgedRefusal(3, nil))
 
-	err := r.unjudgedRefusal(3, []unreadableManifest{{UploadID: "u1", Err: errors.New("SlowDown")}})
+	err := r.unjudgedRefusal(3, []unjudgedUpload{{id: "u1", err: errors.New("SlowDown")},
+		{id: "i1", partial: true, err: errPartialGone}})
 	require.Error(t, err)
 	msg := err.Error()
-	assert.Contains(t, msg, "the prune of dataset d deleted 3 object(s), but couldn't confirm that no version needs "+
-		"what it removed: 1 manifest(s) stored under s3://b/p since its checks before the deletes couldn't be read")
-	assert.Contains(t, msg, "  - u1 (s3://b/p/uploads/u1): SlowDown")
-	assert.Contains(t, msg, "`cargoship verify --deep`")
+	for _, want := range []string{
+		"the prune of dataset d deleted 3 object(s), but couldn't confirm that no version needs what it removed: " +
+			"2 upload(s) under s3://b/p, stored or stored again since its checks before the deletes, couldn't be " +
+			"read, or their chains couldn't",
+		"  - u1 (s3://b/p/uploads/u1): SlowDown\n",
+		"  - i1 (s3://b/p/uploads/i1), an interrupted upload: its partial manifest is gone, and no final manifest " +
+			"is stored\n",
+		"then run `cargoship verify --deep` on each version named here. Don't resume an interrupted upload named " +
+			"here: it may need what was removed. An interrupted upload has a partial manifest only",
+		"the fence that will is planned (#3112).",
+	} {
+		assert.Contains(t, msg, want)
+	}
 	assert.NotContains(t, msg, "need what it removed", "it isn't named among the versions that need it")
+
+	err = r.unjudgedRefusal(3, []unjudgedUpload{{id: "u1", err: errors.New("SlowDown")}})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "cargoship delete", "naming versions only, it never says to delete one")
+}
+
+// TestRemoval_ListAdviceChecksEveryVersionAndInterruptedUpload pins #3139
+// review round 3, finding 4: once the listing after the deletes fails, the
+// check can't tell which versions were stored since, so its advice lists every
+// upload there, as listUploadIDs tells versions from interrupted uploads, and
+// checks every version, a fork of an older one too, and says what to do about
+// each interrupted upload, which verify can't check. It named the newest
+// version of each dataset only, which misses a fork.
+func TestRemoval_ListAdviceChecksEveryVersionAndInterruptedUpload(t *testing.T) {
+	r := removal{bucket: "b", prefix: "p/q"}
+	assert.Equal(t, "Once S3 lists it, list every upload there, as `aws s3 ls s3://b/p/q/ --recursive` does: "+
+		"each uploads/<id>/ that holds manifest.json.gz, manifest.json, manifest.encrypted.json.gz or "+
+		"manifest.encrypted.json is a version, and each that holds only manifest.partial.json.gz or "+
+		"manifest.partial.encrypted.json.gz is an interrupted upload. Run `cargoship verify --deep "+
+		"s3://b/p/q/uploads/<id>` on each version, every fork and older version too, as this check can't tell which "+
+		"were stored since. Don't resume an interrupted upload: it may need what was removed. "+interruptedRemedy,
+		r.listAdvice())
+	for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName,
+		manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName} {
+		assert.True(t, isFinalManifestName(name), "%s is a version's, as listUploadIDs reads it", name)
+	}
+	for _, name := range []string{manifest.PartialManifestFileNameGZ, manifest.PartialEncryptedManifestFileNameGZ} {
+		assert.True(t, isPartialManifestName(name), "%s is an interrupted upload's, as listUploadIDs reads it", name)
+	}
 }
 
 // TestRemoval_CheckedWithNothingSentListsNothing pins that a run that sent no
@@ -207,14 +322,6 @@ func TestRemoval_CheckedWithNothingSentListsNothing(t *testing.T) {
 	assert.NoError(t, r.checked(context.Background(), nil, nil))
 	failure := errors.New("deletion incomplete")
 	assert.Equal(t, failure, r.checked(context.Background(), nil, failure))
-}
-
-// TestSeenOf is the IDs of the manifests and the IDs given.
-func TestSeenOf(t *testing.T) {
-	assert.Equal(t, map[string]bool{"a": true, "b": true, "c": true},
-		seenOf([]*manifest.Manifest{{UploadID: "a"}, {UploadID: "b"}}, "c"))
-	r := removal{seen: seenOf(nil, "a")}
-	assert.Equal(t, []string{"b"}, r.unseen([]string{"a", "b"}))
 }
 
 // TestPrintDeleteOutcome_SaysWhenAVersionNeedsWhatItRemoved pins delete's

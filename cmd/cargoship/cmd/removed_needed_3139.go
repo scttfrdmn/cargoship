@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,10 +29,9 @@ import (
 // what it builds on, and its sync exits 0. The check doesn't prevent that; it
 // names each such version, exit 1, with what still restores and what to do.
 //
-// #3139 review round 2: it judges only what the last check before the
-// deletes didn't see, by one rule. Every upload that check listed was judged
-// by it, and by --allow-dependents or --allow-unreadable, so the check after
-// the deletes never names one again.
+// #3139 review rounds 2 and 3: it judges, by one rule, each manifest it lists
+// that is new or changed since the last check before the deletes. That check
+// judged every other one, with --allow-dependents or --allow-unreadable.
 type removal struct {
 	s3             *s3.Client
 	kms            *kms.Client
@@ -38,48 +39,65 @@ type removal struct {
 	// what names the run in its errors: "the delete of upload X", "the prune
 	// of dataset D". by names it in a line: "this delete", "this prune".
 	what, by string
-	// before are the manifests the last check before the deletes read, and
-	// seen the ID of every upload it listed: those, the ones it couldn't
-	// read, and the run's own.
-	before []*manifest.Manifest
-	seen   map[string]bool
+	// before is what the last check before the deletes read.
+	before checkedBefore
 	// sent is what the run deletes through, which records every key it
 	// sends a delete of.
 	sent *sentDeletes
 }
 
+// checkedBefore is what the last check before a run's deletes read, which the
+// check after them judges again only once it has changed.
+type checkedBefore struct {
+	// manifests are every manifest it read.
+	manifests []*manifest.Manifest
+	// finals are where it read each final manifest from, with its ETag, and
+	// partials each partial manifest it read, by upload ID.
+	finals   map[string]manifest.ManifestSource
+	partials map[string]*manifest.Manifest
+	// passed are the uploads it was let go past unread (--allow-unreadable),
+	// and the run's own.
+	passed map[string]bool
+}
+
 // deleteRemoval is the removal of delete's upload uploadID under prefix, with
 // g, the guard's re-check just before the deletes.
 func deleteRemoval(s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, g *deleteGuard) removal {
-	seen := seenOf(g.all, uploadID)
+	passed := map[string]bool{uploadID: true}
 	for _, u := range g.unreadable {
-		seen[u.UploadID] = true
+		passed[u.UploadID] = true
 	}
 	return removal{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix,
 		what: "the delete of upload " + termsafe.LineFor(termsafe.Stderr(), uploadID), by: "this delete",
-		before: g.all, seen: seen, sent: &sentDeletes{DeleteAPI: s3Client}}
+		before: checkedBefore{manifests: g.all, finals: g.sources, partials: partialsOf(g.all, g.finals), passed: passed},
+		sent:   &sentDeletes{DeleteAPI: s3Client}}
 }
 
 // pruneRemoval is the removal of the prune of dataset datasetID under prefix,
-// whose last checks before the deletes read the final manifests after and
-// listed the interrupted uploads interrupted.
+// whose last checks before the deletes read the final manifests after, from
+// sources, and the partial manifests partials.
 func pruneRemoval(s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, datasetID string,
-	after []*manifest.Manifest, interrupted []string) removal {
+	after []*manifest.Manifest, sources map[string]manifest.ManifestSource, partials []*manifest.Manifest) removal {
 	return removal{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix,
 		what: "the prune of dataset " + termsafe.LineFor(termsafe.Stderr(), datasetID), by: "this prune",
-		before: after, seen: seenOf(after, interrupted...), sent: &sentDeletes{DeleteAPI: s3Client}}
+		before: checkedBefore{manifests: slices.Concat(after, partials), finals: sources,
+			partials: partialsOf(partials, nil)},
+		sent: &sentDeletes{DeleteAPI: s3Client}}
 }
 
-// seenOf is the set of the upload IDs of ms and of ids.
-func seenOf(ms []*manifest.Manifest, ids ...string) map[string]bool {
-	seen := make(map[string]bool, len(ms)+len(ids))
-	for _, m := range ms {
-		seen[m.UploadID] = true
+// partialsOf maps the upload ID of each of all that isn't among finals to it.
+func partialsOf(all, finals []*manifest.Manifest) map[string]*manifest.Manifest {
+	final := make(map[*manifest.Manifest]bool, len(finals))
+	for _, m := range finals {
+		final[m] = true
 	}
-	for _, id := range ids {
-		seen[id] = true
+	out := map[string]*manifest.Manifest{}
+	for _, m := range all {
+		if !final[m] {
+			out[m.UploadID] = m
+		}
 	}
-	return seen
+	return out
 }
 
 // sentDeletes is DeleteAPI's DeleteObjects that records each key of each
@@ -101,9 +119,25 @@ func (s *sentDeletes) DeleteObjects(ctx context.Context, in *s3.DeleteObjectsInp
 	return s.DeleteAPI.DeleteObjects(ctx, in, optFns...)
 }
 
-// neededVersion is a version, or an interrupted upload, stored since the
-// last check before the deletes, that needs what they may have removed: its
-// chain runs through through, a version whose manifest they did, as it
+// afterManifest is a manifest the check after the deletes judges: a final
+// one, a version, or a partial one, an interrupted upload's.
+type afterManifest struct {
+	m       *manifest.Manifest
+	partial bool
+}
+
+// unjudgedUpload is an upload the check after the deletes couldn't judge,
+// with why: its manifest, or one its chain names, couldn't be read. partial
+// is whether it is an interrupted upload, with a partial manifest only.
+type unjudgedUpload struct {
+	id      string
+	partial bool
+	err     error
+}
+
+// neededVersion is a version, or an interrupted upload, new or changed since
+// the last check before the deletes, that needs what they may have removed:
+// its chain runs through through, a version whose manifest they did, as it
 // builds on parent; or its dataset reads reads of the objects they did.
 type neededVersion struct {
 	id, parent, through string
@@ -114,7 +148,7 @@ type neededVersion struct {
 // checked returns failure, how the deletes ended (nil when every one went),
 // joined with the errors of a listing of the manifests under the prefix made
 // now that S3 has confirmed deleting confirmed: the versions and interrupted
-// uploads stored since the last check that need what the run may have
+// uploads new or changed since the last check that need what the run may have
 // removed (refusal), and the ones it couldn't judge (unjudgedRefusal). The
 // run may have removed every key it sent a delete of, and those S3 confirmed:
 // prune's sweep of a pruned version's root (sweepPrunedRoots) deletes
@@ -135,29 +169,117 @@ func (r removal) checked(ctx context.Context, confirmed []string, failure error)
 	}
 	finalIDs, interruptedIDs, err := listUploadIDs(ctx, r.s3, r.bucket, r.prefix)
 	if err != nil {
-		return errors.Join(failure, r.unconfirmed(len(confirmed), fmt.Sprintf("listing the versions under %s again "+
-			"failed: %s", r.at(), termsafe.LineFor(termsafe.Stderr(), err.Error())), "Once it lists, run `cargoship "+
-			"verify --deep` on the newest version of each dataset there (`cargoship dataset versions` lists them)"))
+		return errors.Join(failure, r.unconfirmed(len(confirmed), fmt.Sprintf("listing the uploads under %s again "+
+			"failed: %s", r.at(), termsafe.LineFor(termsafe.Stderr(), err.Error())), r.listAdvice()))
 	}
-	finals, unreadable, _ := readFinalManifestSources(ctx, r.s3, r.kms, r.bucket, r.prefix, r.unseen(finalIDs))
-	partials, unreadablePartials := readPartialManifests(ctx, r.s3, r.kms, r.bucket, r.prefix, r.unseen(interruptedIDs))
-	unreadable = dropDataFilesAtManifestKeys(r.bucket, r.prefix, slices.Concat(r.before, finals),
-		append(unreadable, unreadablePartials...))
-	needs, unjudged := judge(ctx, r.prefix, finals, partials, gone, r.fetcher(finals))
+	listed, unjudged := r.changedSince(ctx, finalIDs, interruptedIDs)
+	needs, unresolved := judge(ctx, r.prefix, listed, gone, r.fetcher(listed))
 	return errors.Join(failure, r.refusal(len(confirmed), needs),
-		r.unjudgedRefusal(len(confirmed), append(unreadable, unjudged...)))
+		r.unjudgedRefusal(len(confirmed), append(unjudged, unresolved...)))
 }
 
-// unseen returns ids less those the last check before the deletes listed.
-func (r removal) unseen(ids []string) []string {
-	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return r.seen[id] })
+// changedSince reads the manifests listed after the deletes, finalIDs and
+// interruptedIDs, but the uploads the last check before them was let past,
+// and returns those new or changed since that check (before.newOrChanged),
+// and those it couldn't read. An interrupted upload whose partial manifest is
+// gone by its read may have been resumed to a final one meanwhile, which it
+// reads then (promoted).
+func (r removal) changedSince(ctx context.Context, finalIDs, interruptedIDs []string) ([]afterManifest,
+	[]unjudgedUpload) {
+	finalIDs, interruptedIDs = r.before.unpassed(finalIDs), r.before.unpassed(interruptedIDs)
+	finals, unreadable, sources := readFinalManifestSources(ctx, r.s3, r.kms, r.bucket, r.prefix, finalIDs)
+	partials, unreadablePartials := readPartialManifests(ctx, r.s3, r.kms, r.bucket, r.prefix, interruptedIDs)
+	listed := r.before.newOrChanged(finals, sources, partials)
+	promoted, unjudged := r.promoted(ctx, vanished(interruptedIDs, partials, unreadablePartials))
+	unreadable = dropDataFilesAtManifestKeys(r.bucket, r.prefix, slices.Concat(r.before.manifests, finals, partials),
+		append(unreadable, unreadablePartials...))
+	for _, u := range unreadable {
+		unjudged = append(unjudged, unjudgedUpload{id: u.UploadID, partial: slices.Contains(interruptedIDs, u.UploadID),
+			err: u.Err})
+	}
+	return append(listed, promoted...), unjudged
+}
+
+// unpassed returns ids less the uploads the check was let past.
+func (b checkedBefore) unpassed(ids []string) []string {
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return b.passed[id] })
+}
+
+// newOrChanged returns, of finals, read from sources, and partials, the
+// manifests the check wasn't shown as they are now: a final manifest it
+// didn't read from the same key with the same ETag, as one a prune, a balance
+// or a stamp stores again has another, or that was a partial one then; and a
+// partial manifest it didn't read, or read with other content. A partial
+// manifest's read gives no ETag.
+func (b checkedBefore) newOrChanged(finals []*manifest.Manifest, sources map[string]manifest.ManifestSource,
+	partials []*manifest.Manifest) []afterManifest {
+	var out []afterManifest
+	for _, m := range finals {
+		was, ok := b.finals[m.UploadID]
+		now := sources[m.UploadID]
+		if !ok || was.Key != now.Key || was.ETag == "" || was.ETag != now.ETag {
+			out = append(out, afterManifest{m: m})
+		}
+	}
+	for _, m := range partials {
+		if was, ok := b.partials[m.UploadID]; !ok || !sameContent(was, m) {
+			out = append(out, afterManifest{m: m, partial: true})
+		}
+	}
+	return out
+}
+
+// sameContent reports whether a and b record the same content.
+func sameContent(a, b *manifest.Manifest) bool {
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(ja, jb)
+}
+
+// vanished returns the interrupted uploads among ids that neither partials
+// nor unreadable hold: those whose partial manifest a read found gone.
+func vanished(ids []string, partials []*manifest.Manifest, unreadable []unreadableManifest) []string {
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		return slices.ContainsFunc(partials, func(m *manifest.Manifest) bool { return m.UploadID == id }) ||
+			slices.ContainsFunc(unreadable, func(u unreadableManifest) bool { return u.UploadID == id })
+	})
+}
+
+// errPartialGone is why an interrupted upload whose partial manifest is gone,
+// with no final one stored, can't be judged.
+var errPartialGone = errors.New("its partial manifest is gone, and no final manifest is stored")
+
+// promoted reads the final manifest of each of ids, interrupted uploads whose
+// partial manifest was gone once listed, as a resume that finished stores
+// its final manifest and then deletes its partial one: one stored is a new
+// version. One neither of whose manifests can be read can't be judged.
+func (r removal) promoted(ctx context.Context, ids []string) ([]afterManifest, []unjudgedUpload) {
+	var listed []afterManifest
+	var unjudged []unjudgedUpload
+	for _, id := range ids {
+		m, _, err := manifest.DownloadFromS3WithOptions(ctx, r.s3, r.kms, r.bucket, r.prefix, id, manifest.DownloadOptions{})
+		switch {
+		case manifest.IsNotFound(err):
+			unjudged = append(unjudged, unjudgedUpload{id: id, partial: true, err: errPartialGone})
+		case err != nil:
+			unjudged = append(unjudged, unjudgedUpload{id: id, partial: true, err: err})
+		default:
+			listed = append(listed, afterManifest{m: m})
+		}
+	}
+	return listed, unjudged
 }
 
 // fetcher reads a version a chain names as restore reads it
-// (resolveEffectiveManifest): from S3 now, once, apart from read, the ones
-// read already.
-func (r removal) fetcher(read []*manifest.Manifest) manifest.ChainFetcher {
-	byID := byUploadID(read)
+// (resolveEffectiveManifest): from S3 now, once, apart from the finals of
+// read, which it read just now.
+func (r removal) fetcher(read []afterManifest) manifest.ChainFetcher {
+	byID := map[string]*manifest.Manifest{}
+	for _, l := range read {
+		if !l.partial {
+			byID[l.m.UploadID] = l.m
+		}
+	}
 	return func(ctx context.Context, id string) (*manifest.Manifest, error) {
 		if m, ok := byID[id]; ok {
 			return m, nil
@@ -172,26 +294,25 @@ func (r removal) fetcher(read []*manifest.Manifest) manifest.ChainFetcher {
 	}
 }
 
-// judge returns, of finals and partials, read from prefix, the ones that need
-// gone, the keys a run may have removed, and the ones it couldn't judge, each
-// with why. Each is judged as restore reads it, through fetch: its whole
-// chain, and the view of its dataset that chain merges to
-// (manifest.MergeChain). It needs gone when its chain runs through a version
-// whose manifest is at a key in gone, or its view names an object at one, by
-// the rule by which prune keeps an object another manifest names
-// (namedObjectsOf), so the check is never narrower than what a prune deletes.
-// A version built on one that needs gone needs it too: its view holds that
-// one's files that it doesn't replace. One whose chain can't be read can't be
-// judged.
-func judge(ctx context.Context, prefix string, finals, partials []*manifest.Manifest, gone map[string]bool,
-	fetch manifest.ChainFetcher) (needs []neededVersion, unjudged []unreadableManifest) {
-	for i, m := range slices.Concat(finals, partials) {
-		v, err := judgeOne(ctx, prefix, m, gone, fetch)
+// judge returns, of listed, read from prefix, the ones that need gone, the
+// keys a run may have removed, and the ones it couldn't judge, each with why.
+// Each is judged as restore reads it, through fetch: its whole chain, and the
+// view of its dataset that chain merges to (manifest.MergeChain). It needs
+// gone when its chain runs through a version whose manifest is at a key in
+// gone, or its view names an object at one, by the rule by which prune keeps
+// an object another manifest names (namedObjectsOf), so the check is never
+// narrower than what a prune deletes. A version built on one that needs gone
+// needs it too: its view holds that one's files that it doesn't replace. One
+// whose chain can't be read can't be judged.
+func judge(ctx context.Context, prefix string, listed []afterManifest, gone map[string]bool,
+	fetch manifest.ChainFetcher) (needs []neededVersion, unjudged []unjudgedUpload) {
+	for _, l := range listed {
+		v, err := judgeOne(ctx, prefix, l.m, gone, fetch)
 		switch {
 		case err != nil:
-			unjudged = append(unjudged, unreadableManifest{UploadID: m.UploadID, Err: err})
+			unjudged = append(unjudged, unjudgedUpload{id: l.m.UploadID, partial: l.partial, err: err})
 		case v.through != "" || v.reads > 0:
-			v.interrupted = i >= len(finals)
+			v.interrupted = l.partial
 			needs = append(needs, v)
 		}
 	}
@@ -231,12 +352,20 @@ func (r removal) at() string {
 	return termsafe.LineFor(termsafe.Stderr(), prefixURL(r.bucket, r.prefix))
 }
 
+// unseenAfter is what the check after the deletes can't see: the limit every
+// error of it states, rather than say that what it doesn't name restores.
+const unseenAfter = "This check can't see a version or an interrupted upload whose manifest is stored after its " +
+	"listing, and may miss one stored while it lists: nothing keeps one from being stored while a delete or a prune " +
+	"runs, and the fence that will is planned (#3112)."
+
 // refusal returns the error that names needs, the versions that need what r
-// removed, deleted of them, with why, what still restores and what to do, or
-// nil when there are none. It never says to delete one: its own objects are
-// still stored, and a full version stores the source as it is now, not as
-// that version saw it, so it may hold the only copy of some files. Each ID
-// and URL is as termsafe.LineFor writes it to stderr (#3054).
+// removed, deleted of them, with why, what it judged and can't see, and what
+// to do, or nil when there are none. It never says to delete a version: its
+// own objects are still stored, and a full version stores the source as it is
+// now, not as that version saw it, so it may hold the only copy of some
+// files. An interrupted upload restores nothing, so when it names one it says
+// how to delete one once a full version holds its files. Each ID and URL is as
+// termsafe.LineFor writes it to stderr (#3054).
 func (r removal) refusal(deleted int, needs []neededVersion) error {
 	if len(needs) == 0 {
 		return nil
@@ -247,20 +376,34 @@ func (r removal) refusal(deleted int, needs []neededVersion) error {
 		_, _ = fmt.Fprintf(&b, "\n  - %s (%s) %s", termsafe.LineFor(w, v.id),
 			termsafe.LineFor(w, uploadURL(r.bucket, r.prefix, v.id)), r.why(w, v))
 	}
-	return fmt.Errorf("%s deleted %d object(s), but %d version(s) stored under %s since its checks before the "+
-		"deletes need what it removed, counting each object it sent a delete of, whether or not S3 confirmed it:%s\n"+
-		"Each version those checks saw is as they found it, and every other one stored since restores as before. "+
-		"Nothing keeps a version from being stored while a delete or a prune runs (#3139). What to do:\n"+
+	interrupted := ""
+	if slices.ContainsFunc(needs, func(v neededVersion) bool { return v.interrupted }) {
+		interrupted = "  4. Don't resume an interrupted upload named here. " + interruptedRemedy + "\n"
+	}
+	return fmt.Errorf("%s deleted %d object(s), but %d version(s) or interrupted upload(s) under %s, stored or "+
+		"stored again since its checks before the deletes, need what it removed, counting each object it sent a "+
+		"delete of, whether or not S3 confirmed it:%s\n"+
+		"Of the others this check listed, none stored or stored again since its checks before the deletes needs it, "+
+		"and those checks judged the rest. %s "+
+		"What to do:\n"+
 		"  1. Now, run `cargoship sync --force` from the dataset's source, with the sync's usual flags (or the "+
-		"upload, without --incremental), so later versions don't build on these. Don't resume an interrupted upload "+
-		"named here.\n"+
+		"upload, without --incremental), so later versions don't build on these.\n"+
 		"  2. Keep the versions named here. Their own objects are still stored, and a full version holds the source "+
 		"as it is now, not as they saw it. `cargoship verify --deep` of one that only reads objects it removed names "+
 		"them, and so the files that don't restore from it; restore and verify refuse one built on a version that is "+
 		"gone, as its chain can't be read.\n"+
-		"  3. Remove one only once the source or a newer version holds what it stored.\n%s",
-		r.what, deleted, len(needs), r.at(), b.String(), rootedUnchecked)
+		"  3. Remove one only once the source or a newer version holds what it stored.\n%s%s",
+		r.what, deleted, len(needs), r.at(), b.String(), unseenAfter, interrupted, rootedUnchecked)
 }
+
+// interruptedRemedy is what to do about an interrupted upload the check names
+// or couldn't judge, which verify can't check, as it reads a final manifest
+// only. delete removes one (#1625) once its partial manifest, and anything
+// else of it, is 5 minutes old (interruptedQuietPeriod).
+const interruptedRemedy = "An interrupted upload has a partial manifest only, so nothing restores from it, and " +
+	"verify can't check it. Store its files in full from the machine that ran it (`cargoship sync --force`, or the " +
+	"upload, without --incremental), and then `cargoship delete` of its URL removes what it stored, once nothing " +
+	"of it is newer than 5 minutes."
 
 // why says how v needs what r removed, each ID as termsafe.LineFor writes it
 // to w.
@@ -277,40 +420,64 @@ func (r removal) why(w io.Writer, v neededVersion) string {
 	}
 	if v.interrupted {
 		return "is an interrupted upload, with a partial manifest only, that " + why +
-			": a resume of it would record a version that doesn't restore"
+			": no resume of it can record a version that restores"
 	}
 	return why
 }
 
 // unjudgedRefusal returns the error that the check after deleted objects
-// were deleted couldn't judge unjudged, versions or interrupted uploads
-// stored since the last check before the deletes, or nil when there are none.
-// A manifest a throttle, a KMS failure or a denial keeps from being read, or
-// a chain through one, is no version that needs what was removed, but it may
-// be one, so the check is incomplete.
-func (r removal) unjudgedRefusal(deleted int, unjudged []unreadableManifest) error {
+// were deleted couldn't judge unjudged, versions or interrupted uploads new
+// or changed since the last check before the deletes, or nil when there are
+// none. A manifest a throttle, a KMS failure or a denial keeps from being
+// read, or a chain through one, is no version that needs what was removed,
+// but it may be one, so the check is incomplete.
+func (r removal) unjudgedRefusal(deleted int, unjudged []unjudgedUpload) error {
 	if len(unjudged) == 0 {
 		return nil
 	}
 	w := termsafe.Stderr()
 	var b strings.Builder
+	then := "Fix what stops each read (s3:GetObject, or kms:Decrypt on its key), then run `cargoship verify --deep` " +
+		"on each version named here."
 	for _, u := range unjudged {
-		_, _ = fmt.Fprintf(&b, "\n  - %s (%s): %s", termsafe.LineFor(w, u.UploadID),
-			termsafe.LineFor(w, uploadURL(r.bucket, r.prefix, u.UploadID)), termsafe.LineFor(w, fmt.Sprint(u.Err)))
+		kind := ""
+		if u.partial {
+			kind = ", an interrupted upload"
+		}
+		_, _ = fmt.Fprintf(&b, "\n  - %s (%s)%s: %s", termsafe.LineFor(w, u.id),
+			termsafe.LineFor(w, uploadURL(r.bucket, r.prefix, u.id)), kind, termsafe.LineFor(w, fmt.Sprint(u.err)))
 	}
-	return r.unconfirmed(deleted, fmt.Sprintf("%d manifest(s) stored under %s since its checks before the deletes "+
-		"couldn't be read, or their chains couldn't, so any of them may be a version or an interrupted upload that "+
-		"needs it:%s", len(unjudged), r.at(), b.String()),
-		"Fix what stops each read (s3:GetObject, or kms:Decrypt on its key), then run `cargoship verify --deep` on "+
-			"each URL, and don't resume one until it can be read")
+	if slices.ContainsFunc(unjudged, func(u unjudgedUpload) bool { return u.partial }) {
+		then += " Don't resume an interrupted upload named here: it may need what was removed. " + interruptedRemedy
+	}
+	return r.unconfirmed(deleted, fmt.Sprintf("%d upload(s) under %s, stored or stored again since its checks before "+
+		"the deletes, couldn't be read, or their chains couldn't, so any of them may be a version or an interrupted "+
+		"upload that needs it:%s", len(unjudged), r.at(), b.String()), then)
+}
+
+// listAdvice is what to do when the listing after the deletes fails: list
+// every upload under the prefix, and check each, as the check can't tell
+// which were stored since. A version's uploads/<id>/ holds a final manifest
+// (isFinalManifestName), and an interrupted upload's a partial one only
+// (isPartialManifestName), as listUploadIDs tells them apart.
+func (r removal) listAdvice() string {
+	w := termsafe.Stderr()
+	return fmt.Sprintf("Once S3 lists it, list every upload there, as `aws s3 ls %s/ --recursive` does: each "+
+		"uploads/<id>/ that holds %s, %s, %s or %s is a version, and each that holds only %s or %s is an "+
+		"interrupted upload. Run `cargoship verify --deep %s` on each version, every fork and older version too, as "+
+		"this check can't tell which were stored since. Don't resume an interrupted upload: it may need what was "+
+		"removed. %s", termsafe.LineFor(w, prefixURL(r.bucket, r.prefix)), manifest.ManifestFileNameGZ,
+		manifest.ManifestFileName, manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName,
+		manifest.PartialManifestFileNameGZ, manifest.PartialEncryptedManifestFileNameGZ,
+		termsafe.LineFor(w, uploadURL(r.bucket, r.prefix, "<id>")), interruptedRemedy)
 }
 
 // unconfirmed is the error of a check after deleted objects were deleted that
 // couldn't show that no version needs what r removed: why, and then, what to
 // do.
 func (r removal) unconfirmed(deleted int, why, then string) error {
-	return fmt.Errorf("%s deleted %d object(s), but couldn't confirm that no version needs what it removed: %s\n%s.\n%s",
-		r.what, deleted, why, then, rootedUnchecked)
+	return fmt.Errorf("%s deleted %d object(s), but couldn't confirm that no version needs what it removed: %s\n%s\n"+
+		"%s\n%s", r.what, deleted, why, then, unseenAfter, rootedUnchecked)
 }
 
 // rootedUnchecked is the limit of the check after the deletes that its errors

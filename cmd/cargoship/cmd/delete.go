@@ -1417,9 +1417,10 @@ Examples:
 				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys, strays.bound(inCleaned, prefix, uploadID), rootedRoots)
 			var confirmed []string
 			defer func() { rec.record(ctx, termsafe.Stdout(), cmd.ErrOrStderr(), confirmed) }()
-			// #3139: however the deletes end, no version stored since the
-			// re-check may need what they may have removed, by a listing made
-			// then. Every upload the re-check listed was judged by it.
+			// #3139: however the deletes end, a listing made then names each
+			// version or interrupted upload new or changed since the re-check
+			// that needs what they may have removed. The re-check judged the
+			// rest, and the stamps above, stored since it, are judged again.
 			removed := deleteRemoval(s3Client, kmsClient, bucket, prefix, uploadID, again)
 
 			progress := func(done int) { termsafe.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }

@@ -914,7 +914,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			if err != nil {
 				return err
 			}
-			interrupted, err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, after, deletionKeys)
+			partials, err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, after, deletionKeys)
 			if err != nil {
 				return fmt.Errorf("%w; aborting before any delete (the compacted versions are valid)", err)
 			}
@@ -989,7 +989,7 @@ held to the same promise; one built on any other records neither, as before.`,
 			// stored there, whole (prunedCleanedLeft.bound).
 			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.ClosePrune, pruned, deletionKeys,
 				strays.bound(cleaned, prefix))
-			removed := pruneRemoval(s3Client, kmsClient, bucket, prefix, datasetID, after, interrupted) // #3139
+			removed := pruneRemoval(s3Client, kmsClient, bucket, prefix, datasetID, after, afterSources, partials) // #3139
 			deleted, confirmed, err := deleteS3ObjectsConfirmed(ctx, removed.sent, bucket, deletionKeys)
 			// #2015: and when a delete failed, or its answer didn't confirm
 			// it, it doesn't say the versions are pruned.
@@ -1016,10 +1016,11 @@ held to the same promise; one built on any other records neither, as before.`,
 			if allowNested {
 				nested.touched.printDeleted(out, bucket, "  ") // #2935
 			}
-			// #3139: and, however the deletes ended, no version or interrupted
-			// upload stored since the checks above needs what they may have
-			// removed, by a listing made now: one that builds on a version
-			// they removed, as `upload --incremental` of one or a fork does.
+			// #3139: and, however the deletes ended, a listing made now names
+			// each version or interrupted upload new or changed since the
+			// checks above that needs what they may have removed: one that
+			// builds on a version they removed, as `upload --incremental` of
+			// one or a fork does, or a kept one stored again meanwhile.
 			if failed := removed.checked(ctx, confirmed, err); failed != nil {
 				return failed
 			}
@@ -3757,21 +3758,21 @@ func relistUnchanged(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Cl
 // (readPartialManifests), could be one that does, so it refuses the prune as
 // an unreadable final manifest does (#919).
 //
-// #3139: it returns the IDs of the interrupted uploads it listed too, which
-// the check after the deletes doesn't judge again (removal.checked).
+// #3139: it returns the partial manifests it read too, which the check after
+// the deletes judges again only once they have changed (removal.checked).
 func interruptedRefusal(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
-	plan *manifest.PrunePlan, all []*manifest.Manifest, deletionKeys []string) ([]string, error) {
+	plan *manifest.PrunePlan, all []*manifest.Manifest, deletionKeys []string) ([]*manifest.Manifest, error) {
 	_, ids, err := listUploadIDs(ctx, s3Client, bucket, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("unable to list the interrupted uploads under this prefix, so nothing was changed: %w", err)
 	}
 	partials, unreadable := readPartialManifests(ctx, s3Client, kmsClient, bucket, prefix, ids)
 	if len(unreadable) > 0 {
-		return ids, unreadablePartialsRefusal(bucket, prefix, unreadable)
+		return partials, unreadablePartialsRefusal(bucket, prefix, unreadable)
 	}
 	stranded := strandedInterrupted(plan, all, partials, prefix, deletionKeys)
 	if len(stranded) == 0 {
-		return ids, nil
+		return partials, nil
 	}
 	var b strings.Builder
 	for _, s := range stranded {
@@ -3779,7 +3780,7 @@ func interruptedRefusal(ctx context.Context, s3Client *s3.Client, kmsClient *kms
 			"command again with --resume), or delete it (`cargoship delete %s`).", s.id, s.why, shellArg(s.id),
 			shellArg(uploadURL(bucket, prefix, s.id)))
 	}
-	return ids, fmt.Errorf("refusing to prune: %d interrupted upload(s), with a partial manifest only, need what this prune "+
+	return partials, fmt.Errorf("refusing to prune: %d interrupted upload(s), with a partial manifest only, need what this prune "+
 		"removes, and a resume would then record a version that can't be restored:%s\nResume or delete each one, then "+
 		"run prune again", len(stranded), b.String())
 }

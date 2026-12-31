@@ -1495,7 +1495,7 @@ the answer doesn't confirm.
 ### Delete or prune: a version stored while it ran may not restore
 
 ```
-Error: the delete of upload 20260721-a1b2c3d4e5f60718 deleted 12 object(s), but 1 version(s) stored under s3://BUCKET/PREFIX since its checks before the deletes need what it removed, counting each object it sent a delete of, whether or not S3 confirmed it:
+Error: the delete of upload 20260721-a1b2c3d4e5f60718 deleted 12 object(s), but 1 version(s) or interrupted upload(s) under s3://BUCKET/PREFIX, stored or stored again since its checks before the deletes, need what it removed, counting each object it sent a delete of, whether or not S3 confirmed it:
   - 20260721-0f1e2d3c4b5a6978 (s3://BUCKET/PREFIX/uploads/20260721-0f1e2d3c4b5a6978) builds on upload 20260721-a1b2c3d4e5f60718, whose manifest this delete removed
 …
 ```
@@ -1507,24 +1507,31 @@ version checks that version once, just before it stores its own manifest. So
 when a `delete` of that version runs at the same time, each can pass its check,
 and both go ahead. A prune and an `upload --incremental` or a fork that builds
 on a version the prune removes can do the same, and so can a run that saves an
-interrupted upload's partial manifest. The version stored then builds on one
-that is gone, so it doesn't restore, and the sync or upload that stored it
-exits `0`.
+interrupted upload's partial manifest, a resume that finishes one, and a
+command that stores a version's manifest again, as a balance or another
+prune does. The version stored then may build on one that is gone, so it
+doesn't restore, and the command that stored it exits `0`.
 
 Since v0.58.0 `delete` and `dataset prune` list the manifests under the
 prefix again once their deletes are done, final and partial, whether every
 delete succeeded or one failed
-([#3139](https://github.com/scttfrdmn/cargoship/issues/3139)). They judge only
-the versions and interrupted uploads stored since their checks before the
-deletes. Those checks judged every other one, with `--allow-dependents` or
-`--allow-unreadable` where those were given, so the check after the deletes
-never names one of them. It judges each new one as `restore` reads it: by its
-whole chain, and by the files of the dataset that chain merges to. It counts
-as removed every object the command sent a delete of, whether or not S3
-confirmed it, as a delete S3 applied whose answer was lost removed the object
-all the same. That costs a LIST of the prefix's `uploads/` for each 1,000
-objects there, and a GET of each new manifest and of each version its chain
-names. They exit `1` and name, with its URL and why, each new one that:
+([#3139](https://github.com/scttfrdmn/cargoship/issues/3139)). They judge each
+manifest that listing finds that is new or changed since their last check
+before the deletes: one that check didn't read, a version's manifest read
+from another key or with another ETag (stored again since), a partial
+manifest that records something else now, and a version that was an
+interrupted upload then. An interrupted upload whose partial manifest is gone
+by the time it is read may have been finished by a resume meanwhile, so its
+final manifest is read and judged. That check judged every other one, with
+`--allow-dependents` or `--allow-unreadable` where those were given, so the
+check after the deletes doesn't name one of them. It judges each one as
+`restore` reads it: by its whole chain, and by the files of the dataset that
+chain merges to. It counts as removed every object the command sent a delete
+of, whether or not S3 confirmed it, as a delete S3 applied whose answer was
+lost removed the object all the same. That costs a LIST of the prefix's
+`uploads/` for each 1,000 objects there, and a GET of each manifest there and
+of each version a judged one's chain names. They exit `1` and name, with its
+URL and why, each version or interrupted upload that:
 
 - builds on a version whose manifest they removed, however far down its
   chain;
@@ -1534,26 +1541,49 @@ names. They exit `1` and name, with its URL and why, each new one that:
   merged, and a version reads the files of the one it builds on that it
   doesn't replace.
 
-When that listing fails, or a manifest stored since can't be read, or a
-version its chain names can't be (a throttled `GET`, a KMS failure,
-`AccessDenied`), the command exits `1` too, with `couldn't confirm that no
-version needs what it removed`: any of those may be such a version. Fix what
-stops the read, then run `cargoship verify --deep` on each URL it names, or,
-for a failed listing, on the newest version of each dataset there. Don't
-resume an interrupted upload before it can be judged. The check doesn't list
-the manifests a release before v0.44.0 stored under `/PREFIX/uploads/`
+Of the others that listing finds, none that is new or changed since the check
+before the deletes needs what they removed, and that check judged the rest.
+The check after the deletes can't see a version or an interrupted upload whose
+manifest is stored after its listing, and may miss one stored while it lists:
+nothing keeps one from being stored while a `delete` or a prune runs. The
+fence that will is planned for v0.59.0
+([#3112](https://github.com/scttfrdmn/cargoship/issues/3112)). Until then,
+don't run `delete` or `dataset prune` on a dataset while a sync, an upload, a
+resume or a balance writes to it. The check doesn't list the manifests a
+release before v0.44.0 stored under `/PREFIX/uploads/`
 ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)), which v0.58.0
 no longer reads ([#3111](https://github.com/scttfrdmn/cargoship/issues/3111)).
 
-This detects the case after the deletes; it doesn't prevent it. A fence that
-keeps a `delete` or a prune from removing a version that a sync or an upload is
-building on is planned for v0.59.0
-([#3112](https://github.com/scttfrdmn/cargoship/issues/3112)). Until then,
-don't run `delete` or `dataset prune` on a dataset while a sync or an upload
-builds on it.
+When a manifest new or changed since can't be read, or one its chain names
+can't be (a throttled `GET`, a KMS failure, `AccessDenied`), or an
+interrupted upload's partial manifest is gone with no final one stored, the
+command exits `1` too, with `couldn't confirm that no version needs what it
+removed`, and names each, saying which are interrupted uploads: any of them
+may be one that needs what it removed. Fix what stops each read
+(`s3:GetObject`, or `kms:Decrypt` on its key), then run
+`cargoship verify --deep s3://BUCKET/PREFIX/uploads/<id>` on each version it
+names. `verify` reads a final manifest only, so it can't check an interrupted
+upload; for one, see step 4 below.
 
-Every version the error doesn't name restores as before. What to do about
-the ones it names:
+When the listing after the deletes fails, the command exits `1` with
+`couldn't confirm that no version needs what it removed: listing the uploads
+under s3://BUCKET/PREFIX again failed`. It can't tell which versions were
+stored since, so check every upload under the prefix once S3 lists it:
+
+1. List every object under it, as `aws s3 ls s3://BUCKET/PREFIX/ --recursive`
+   does. Each `uploads/<id>/` that holds `manifest.json.gz`,
+   `manifest.json`, `manifest.encrypted.json.gz` or
+   `manifest.encrypted.json` is a version. Each that holds only
+   `manifest.partial.json.gz` or `manifest.partial.encrypted.json.gz` is an
+   interrupted upload.
+2. Run `cargoship verify --deep s3://BUCKET/PREFIX/uploads/<id>` on each
+   version: every fork, and every older version, not only the newest of each
+   dataset, as a fork of an older version may be the one that needs what was
+   removed. `verify` takes several URLs.
+3. Don't resume an interrupted upload; see step 4 below.
+
+What to do about the versions and interrupted uploads the error names, or
+that a `verify --deep` refuses:
 
 1. **Store a full version now.** Run `cargoship sync --force` from the
    dataset's source, with the sync's usual flags, or, for a version an
@@ -1566,8 +1596,6 @@ the ones it names:
    objects are missing` where objects it reads are gone, though its chain is
    whole ([#2196](https://github.com/scttfrdmn/cargoship/issues/2196)). When
    the versions named are a fork off the newest one, syncs go on as before.
-   Don't resume an interrupted upload the error names: its resume would
-   record a version that doesn't restore.
 2. **Keep the versions it names.** Their own objects are still stored under
    their `uploads/<id>/`, and the full version holds the source as it is now,
    not as they saw it: a file the source has changed or lost since may be
@@ -1579,6 +1607,14 @@ the ones it names:
    stored.
 3. **Removing one is optional cleanup.** Do it only once you have checked
    that the source, or a newer version, holds every file it stored.
+4. **Don't resume an interrupted upload it names.** An interrupted upload has
+   a partial manifest only, so nothing restores from it, and `verify` can't
+   check it; a resume of one the error names can't record a version that
+   restores. Store its files in full from the machine that ran it
+   (`cargoship sync --force`, or the upload without `--incremental`), then
+   `cargoship delete s3://BUCKET/PREFIX/uploads/<id>` removes what it stored.
+   `delete` refuses an interrupted upload any of whose objects is newer than
+   5 minutes, as its run may still be going.
 
 ### `sync` exits non-zero
 
@@ -1698,8 +1734,8 @@ the ones it names:
   `delete` or a `dataset prune` from removing the version after it: the sync
   then exits `0`, and the version it stored doesn't restore. Since v0.58.0 the
   `delete` or prune lists the versions again once its deletes are done, and
-  exits `1` naming that version
-  ([#3139](https://github.com/scttfrdmn/cargoship/issues/3139)); see
+  exits `1` naming that version when its manifest was stored before that
+  listing ([#3139](https://github.com/scttfrdmn/cargoship/issues/3139)); see
   [a version stored while it ran](#delete-or-prune-a-version-stored-while-it-ran-may-not-restore)
   for what to do: run `sync --force` then, and keep the version it names.
   That detects it after the fact. A fence that keeps the two apart is planned

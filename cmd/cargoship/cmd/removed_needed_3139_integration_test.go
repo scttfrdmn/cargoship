@@ -11,6 +11,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -157,37 +159,49 @@ const (
 	applyThenTimeOut
 )
 
-// deleteObjectsProxy fronts the emulator for the commands a test runs, and
-// calls at with the count of DeleteObjects requests so far at each one,
-// before the emulator gets it, which answers it as at says. A request that
-// fails isn't tried again (AWS_MAX_ATTEMPTS).
-func deleteObjectsProxy(t *testing.T, at func(n int) deleteAnswer) {
+// frontEmulator fronts the emulator for the commands a test runs: serve
+// answers each request, and forward passes it to the emulator, and its answer
+// back. A request that fails isn't tried again (AWS_MAX_ATTEMPTS).
+func frontEmulator(t *testing.T, serve func(w http.ResponseWriter, r *http.Request, forward http.Handler)) {
 	t.Helper()
 	target, err := url.Parse(substrateURL)
 	require.NoError(t, err)
 	rp := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serve(w, r, rp) }))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+}
+
+// answerS3Error3139 answers a request with S3's error code, at status.
+func answerS3Error3139(w http.ResponseWriter, status int, code string) {
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>`+code+`</Code>`+
+		`<Message>cargoship-test 3139</Message><RequestId>3139</RequestId></Error>`)
+}
+
+// deleteObjectsProxy fronts the emulator (frontEmulator), and calls at with
+// the count of DeleteObjects requests so far at each one, before the emulator
+// gets it, which answers it as at says.
+func deleteObjectsProxy(t *testing.T, at func(n int) deleteAnswer) {
+	t.Helper()
 	var n atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	frontEmulator(t, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
 		answer := forwardDelete
 		if isDeleteObjects(r) {
 			answer = at(int(n.Add(1)))
 		}
 		switch answer {
 		case denyDelete:
-			w.Header().Set("Content-Type", "application/xml")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>`+
-				`<Message>cargoship-test 3139 denied</Message><RequestId>3139</RequestId></Error>`)
+			answerS3Error3139(w, http.StatusForbidden, "AccessDenied")
 		case applyThenTimeOut:
-			rp.ServeHTTP(httptest.NewRecorder(), r)
+			forward.ServeHTTP(httptest.NewRecorder(), r)
 			w.WriteHeader(http.StatusGatewayTimeout)
 		default:
-			rp.ServeHTTP(w, r)
+			forward.ServeHTTP(w, r)
 		}
-	}))
-	t.Cleanup(srv.Close)
-	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
-	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	})
 }
 
 // TestDelete_ADeleteThatFailsOutrightStillChecksWhatItRemoved pins review
@@ -281,7 +295,7 @@ func TestDelete_AManifestItCantReadOnceItHasDeletedIsAnIncompleteCheck(t *testin
 	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v1, "--yes", "--region", testRegion)
 	require.True(t, published.Load())
 	require.Error(t, err, "a manifest the check can't read may need what the delete removed:\n%s", out)
-	assert.Contains(t, err.Error(), "couldn't confirm that no version needs what it removed: 1 manifest(s) stored under")
+	assert.Contains(t, err.Error(), "couldn't confirm that no version needs what it removed: 1 upload(s) under")
 	assert.Contains(t, err.Error(), other)
 	assert.NotContains(t, err.Error(), "need what it removed", "it isn't named among those that need it")
 	assert.NotContains(t, out, "Deletion complete")
@@ -434,16 +448,196 @@ func TestDelete_AVersionStoredOnAnUnreadableOneIsAnIncompleteCheck(t *testing.T)
 	v1, u, n := vs[0].UploadID, vs[1].UploadID, vs[2].UploadID
 	require.Equal(t, u, vs[2].PreviousManifestID, "n builds on u")
 	published := publishAtFirstDelete(t, true, holdManifestPUT(t, e, prefix, n))
-	unreadableVersion3139(t, e, prefix, u)
+	readable := unreadableVersion3139(t, e, prefix, u)
 
 	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v1, "--yes", "--allow-unreadable",
 		"--region", testRegion)
 	require.True(t, published.Load(), out)
 	require.Error(t, err, "n, stored during the delete on u, which can't be read, can't be judged:\n%s", out)
-	assert.Contains(t, err.Error(), "couldn't confirm that no version needs what it removed: 1 manifest(s) stored under")
+	assert.Contains(t, err.Error(), "couldn't confirm that no version needs what it removed: 1 upload(s) under")
 	assert.Contains(t, err.Error(), n+" ("+uploadURL(e.bucket, prefix, n)+"): resolve chain: fetch ancestor")
 	assert.NotContains(t, err.Error(), u+" (", "u, which the re-check saw, isn't named")
 	assert.NotContains(t, err.Error(), "need what it removed", "n isn't named among those that need it")
+
+	// #3139 review round 3, finding 4: what it says to do finds the version
+	// that doesn't restore. Once what stops the read is fixed, verify --deep of
+	// the version it names refuses it: its chain runs through v1.
+	require.Contains(t, err.Error(), "then run `cargoship verify --deep` on each version named here")
+	readable()
+	out, err = runOut(t, NewVerifyCmd(), uploadURL(e.bucket, prefix, n), "--deep", "--region", testRegion)
+	require.Error(t, err, "n builds on u, which builds on v1, which is gone:\n%s", out)
+}
+
+// TestDelete_AnInterruptedUploadAResumeFinishesWhileItChecksIsNamed pins
+// #3139 review round 3, finding 1: an interrupted upload the listing after
+// the deletes finds, whose partial manifest is gone by the time it is read,
+// was skipped, as if it had been deleted. A resume that finished it in
+// between stored its final manifest, and then deleted its partial one, so it
+// is a version now, which may need what the deletes removed. Its final
+// manifest is read then, and judged.
+//
+// x builds on v1. Its partial manifest is held until the delete of v1 sends
+// its first DeleteObjects, and its resume finishes at the first read of that
+// partial manifest after.
+func TestDelete_AnInterruptedUploadAResumeFinishesWhileItChecksIsNamed(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "f4-3139-promoted"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3139 a\n"})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.txt", "cargoship-test 3139 b\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix))
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 2)
+	v1, x := vs[0].UploadID, vs[1].UploadID
+	finalKey := manifest.UploadKey(prefix, x, manifest.ManifestFileNameGZ)
+	partialKey := manifest.UploadKey(prefix, x, manifest.PartialManifestFileNameGZ)
+	final := e.object(t, finalKey)
+	e.interruptUpload(t, prefix, x)
+	publish := holdManifestPUT(t, e, prefix, x)
+	var published, finished atomic.Bool
+	frontEmulator(t, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
+		switch {
+		case isDeleteObjects(r) && !published.Swap(true):
+			publish()
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+partialKey) && published.Load() &&
+			!finished.Swap(true):
+			// The resume finishes: its final manifest, then the partial's delete.
+			_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+				Key: aws.String(finalKey), Body: bytes.NewReader(final)})
+			assert.NoError(t, err)
+			_, err = e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
+				Key: aws.String(partialKey)})
+			assert.NoError(t, err)
+		}
+		forward.ServeHTTP(w, r)
+	})
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v1, "--yes", "--region", testRegion)
+	require.True(t, finished.Load(), "x's resume finished between the listing and the read of its partial "+
+		"manifest:\n%s", out)
+	require.Error(t, err, "x, a version now, builds on v1, which the delete removed:\n%s", out)
+	assert.Contains(t, err.Error(), x+" ("+uploadURL(e.bucket, prefix, x)+") builds on upload "+v1+
+		", whose manifest this delete removed\n")
+	assert.NotContains(t, err.Error(), "is an interrupted upload", "x is a version now")
+	assert.NotContains(t, out, "Deletion complete")
+}
+
+// TestDelete_AListingThatFailsAfterItsDeletesSaysHowToCheckEveryUpload pins
+// #3139 review round 3, finding 4: once the listing after the deletes fails,
+// what the error says to do finds each upload stored since that needs what
+// they removed. It said to verify the newest version of each dataset, which
+// misses a fork of an older one, and an interrupted upload, which verify
+// can't check. It now says how to list every upload there, and to verify
+// each version, and what to do about each interrupted upload.
+//
+// p, an interrupted upload, and f, a version, both build on v1; v3, a full
+// version, is the newest. The manifests of p and f are held until the delete
+// of v1 sends its first DeleteObjects, and the listing after fails.
+func TestDelete_AListingThatFailsAfterItsDeletesSaysHowToCheckEveryUpload(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "f4-3139-unlisted"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3139 a\n"})
+	require.NoError(t, e.sync(t, src, prefix))
+	at := time.Now().Add(-time.Hour)
+	touchFile(t, src, "b.txt", "cargoship-test 3139 b\n", at)
+	require.NoError(t, e.sync(t, src, prefix))
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 2)
+	v1, p := vs[0].UploadID, vs[1].UploadID
+	e.interruptUpload(t, prefix, p)
+	holdP := holdManifestPUT(t, e, prefix, p)
+	touchFile(t, src, "c.txt", "cargoship-test 3139 c\n", at.Add(time.Minute))
+	require.NoError(t, e.sync(t, src, prefix))
+	vs = deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 2)
+	f := vs[1].UploadID
+	require.Equal(t, v1, vs[1].PreviousManifestID, "f builds on v1")
+	holdF := holdManifestPUT(t, e, prefix, f)
+	require.NoError(t, e.sync(t, src, prefix, "--force"))
+	vs = deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 2)
+	v3 := vs[1].UploadID
+	require.Empty(t, vs[1].PreviousManifestID, "v3 is a full version")
+
+	var deleting, listed, done atomic.Bool
+	frontEmulator(t, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
+		if isDeleteObjects(r) && !deleting.Swap(true) {
+			holdP()
+			holdF()
+		}
+		if q := r.URL.Query(); deleting.Load() && !done.Load() && q.Has("list-type") &&
+			q.Get("prefix") == prefix+"/uploads/" {
+			listed.Store(true)
+			answerS3Error3139(w, http.StatusServiceUnavailable, "SlowDown")
+			return
+		}
+		forward.ServeHTTP(w, r)
+	})
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v1, "--yes", "--region", testRegion)
+	done.Store(true) // S3 lists it again
+	require.True(t, listed.Load(), out)
+	require.Error(t, err, "the listing after the deletes failed:\n%s", out)
+	msg := err.Error()
+	assert.Contains(t, msg, "couldn't confirm that no version needs what it removed: listing the uploads under "+
+		prefixURL(e.bucket, prefix)+" again failed")
+	assert.NotContains(t, msg, "newest version", "a fork needn't be the newest version")
+	assert.Contains(t, msg, "the fence that will is planned (#3112)")
+
+	// What it says to do, exactly as it says it: list every upload there, as
+	// `aws s3 ls --recursive` does, and tell the versions from the
+	// interrupted uploads by the manifests it names.
+	ls := regexp.MustCompile("`aws s3 ls (s3://[^ ]+/) --recursive`").FindStringSubmatch(msg)
+	require.Len(t, ls, 2, msg)
+	require.Equal(t, prefixURL(e.bucket, prefix)+"/", ls[1])
+	kinds := regexp.MustCompile(`uploads/<id>/ that holds (.+?) is a version, and each that holds only (.+?) is an ` +
+		`interrupted upload\.`).FindStringSubmatch(msg)
+	require.Len(t, kinds, 3, msg)
+	names := func(list string) []string { return strings.Split(strings.ReplaceAll(list, " or ", ", "), ", ") }
+	verify := regexp.MustCompile("`cargoship verify --deep ([^`]+)` on each version").FindStringSubmatch(msg)
+	require.Len(t, verify, 2, msg)
+	held := map[string][]string{}
+	pager := s3.NewListObjectsV2Paginator(e.s3, &s3.ListObjectsV2Input{Bucket: aws.String(e.bucket),
+		Prefix: aws.String(prefix + "/")})
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(t.Context())
+		require.NoError(t, err)
+		for _, o := range page.Contents {
+			id, name, ok := strings.Cut(strings.TrimPrefix(aws.ToString(o.Key), prefix+"/uploads/"), "/")
+			if ok {
+				held[id] = append(held[id], name)
+			}
+		}
+	}
+	var versions, interrupted []string
+	for id, has := range held {
+		switch {
+		case slices.ContainsFunc(names(kinds[1]), func(n string) bool { return slices.Contains(has, n) }):
+			versions = append(versions, id)
+		case slices.ContainsFunc(names(kinds[2]), func(n string) bool { return slices.Contains(has, n) }):
+			interrupted = append(interrupted, id)
+		}
+	}
+	assert.ElementsMatch(t, []string{f, v3}, versions, "v1 is deleted")
+	assert.Equal(t, []string{p}, interrupted)
+
+	// Verifying each version finds f, which builds on v1; v3 restores.
+	for _, id := range versions {
+		out, err := runOut(t, NewVerifyCmd(), strings.ReplaceAll(verify[1], "<id>", id), "--deep", "--region", testRegion)
+		if id == f {
+			assert.Error(t, err, "f builds on v1, which is gone:\n%s", out)
+		} else {
+			assert.NoError(t, err, "v3 builds on nothing:\n%s", out)
+		}
+	}
+	// And for p, which verify can't check, what it says to do: its files in
+	// full, and then the delete of what it stored, once nothing of it is newer
+	// than 5 minutes.
+	require.Contains(t, msg, "Don't resume an interrupted upload: it may need what was removed. "+interruptedRemedy)
+	require.NoError(t, e.sync(t, src, prefix, "--force"))
+	staleListingTo(t, substrateURL, nil)
+	out, err = runOut(t, NewDeleteCmd(), uploadURL(e.bucket, prefix, p), "--yes", "--region", testRegion)
+	require.NoError(t, err, "the delete of p removes what it stored:\n%s", out)
+	assert.Empty(t, e.keysUnder(t, prefix, p))
 }
 
 // TestPrune_AVersionPublishedDuringItsDeletesIsNamed pins #3139 for dataset
@@ -499,4 +693,48 @@ func TestPrune_AVersionPublishedDuringItsDeletesIsNamed(t *testing.T) {
 		left[m.UploadID] = true
 	}
 	assert.Equal(t, map[string]bool{fork: true, v2: true, v3: true}, left, "v1 is pruned; the rest are stored")
+}
+
+// TestPrune_AKeptVersionStoredAgainDuringItsDeletesIsNamed pins #3139
+// review round 3, finding 2: the check after the deletes judged only what the
+// checks before them hadn't listed, by upload ID, so a version they saw that
+// was stored again before the listing after, as a concurrent prune, a balance
+// or a stamp stores one, was trusted as they found it. It is judged by where
+// it was read from, with its ETag, so one stored again is judged again.
+//
+// v2 builds on v1, and v3 on v2. The prune of v1 compacts v2, and deletes
+// v1's object of a.txt, which v2 replaces. v3 is stored again, naming that
+// object, at the prune's first DeleteObjects.
+func TestPrune_AKeptVersionStoredAgainDuringItsDeletesIsNamed(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "f4-3139-restored"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3139 a\n", "b.txt": "cargoship-test 3139 b\n"})
+	require.NoError(t, e.sync(t, src, prefix))
+	at := time.Now().Add(-time.Hour)
+	touchFile(t, src, "a.txt", "cargoship-test 3139 a, v2's\n", at)
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.txt", "cargoship-test 3139 b, v3's\n", at.Add(time.Minute))
+	require.NoError(t, e.sync(t, src, prefix))
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 3)
+	v1, v3 := vs[0], vs[2]
+	i := slices.IndexFunc(v1.Files, func(f manifest.FileEntry) bool { return strings.HasSuffix(f.Path, "a.txt") })
+	require.GreaterOrEqual(t, i, 0)
+	oldA := v1.Files[i]
+	require.NotEmpty(t, oldA.S3Key, "v1 stored a.txt as an object of its own")
+	oldA.Path += ".3139"
+	dataset, err := manifest.DatasetIDOf(t.Context(), v1, nil)
+	require.NoError(t, err)
+
+	published := publishAtFirstDelete(t, true, func() {
+		v3.Files = append(v3.Files, oldA)
+		e.storeManifest2777(t, v3)
+	})
+	out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix, "--dataset-id", dataset,
+		"--keep-last", "2", "--force", "--region", testRegion)
+	require.True(t, published.Load(), "v3 was stored again during the prune:\n%s", out)
+	require.Error(t, err, "v3, stored again during the prune, names v1's a.txt, which it removed:\n%s", out)
+	assert.Contains(t, err.Error(), v3.UploadID+" ("+uploadURL(e.bucket, prefix, v3.UploadID)+") reads 1 object(s) "+
+		"this prune removed")
+	assert.NotContains(t, err.Error(), vs[1].UploadID+" (", "v2, which its checks saw as it is, isn't judged again")
 }
