@@ -225,9 +225,10 @@ copy or a move), pass that prefix as `NewObjectKeys`' `readPrefix`: `Key` and
 
 A chunk is a `tar` stream, optionally wrapped in one or more zstd frames. Branch
 on the key extension (see [Compression](/reference/format/compression)), decode,
-and scan the tar for your target entry. The pattern below mirrors CargoShip's own
-example program and reads the whole chunk; it works regardless of framing because
-concatenated zstd frames decode as one stream.
+and scan the tar for your target entry. The pattern below is CargoShip's own
+example program's, with the size check the walk needs (below). It reads the
+whole chunk, and works regardless of framing because concatenated zstd frames
+decode as one stream.
 
 ::: tip Random access (format 2.1)
 When `ChunkEntry.Frames` is present, you can skip the whole-chunk download. A
@@ -236,28 +237,25 @@ mid-file once it fills ([#502](https://github.com/scttfrdmn/cargoship/issues/502
 `ArchiveOffset` 0 is no usable offset, since a tar header always comes first and
 a real data start is never 0. A duplicate
 ([#970](https://github.com/scttfrdmn/cargoship/issues/970)) has none, having no member of
-its own: its bytes are its original's member, in the chunk its `S3Key` names,
-which since v0.24.3 is its original's, as `OriginalS3Key` records too
-([#481](https://github.com/scttfrdmn/cargoship/issues/481)). That member is a regular one of its `Size`
-whose SHA-256 is its `DuplicateOfHash`, or its `Checksum` when it records no
-`DuplicateOfHash`. Nor,
-since v0.42.0, does a file a balance moved. A nonzero `ArchiveOffset` need not
-be the file's: a balance before v0.42.0 kept a moved file's offset into the tar
-of the chunk it left ([#903](https://github.com/scttfrdmn/cargoship/issues/903)).
+its own, nor, since v0.42.0, does a file a balance moved. A nonzero
+`ArchiveOffset` need not be the file's: a balance before v0.42.0 kept a moved
+file's offset into the tar of the chunk it left
+([#903](https://github.com/scttfrdmn/cargoship/issues/903)).
 
 **A frame read is a shortcut. Take it only when all of these hold, and otherwise
 walk the tar** (the whole-chunk read below):
 
-1. Let *len* be the part's `Length` for a split part, and the file's `Size`
-   otherwise.
+1. Let *len* be the part's `Length` for a split part (`TotalParts > 1`) that
+   records one, and the file's `Size` otherwise.
 2. The frames fully cover `[ArchiveOffset-512, ArchiveOffset+len)`, the file's
    tar header and its data: the frames that overlap it follow one another with
    no gap, the first starts at or before `ArchiveOffset-512`, and the last ends
    at or after `ArchiveOffset+len`.
 3. The 512-byte header that ends at `ArchiveOffset` names the file: its `Path`,
    or for a split part `{path}.part{N}`, where `N` is its `PartIndex`.
-4. The header's size field isn't 0, unless *len* is 0: a 0 for a file that
-   isn't empty is a size in a PAX record, which the 512 bytes don't hold.
+4. The header's size field isn't 0, unless *len* is 0. A 0 for a file that
+   isn't empty may be a size in a PAX record, which the 512 bytes don't hold,
+   so the walk reads it.
 
 For the read, take each frame whose
 `[UncompressedOffset, UncompressedOffset+UncompressedSize)` overlaps the range,
@@ -269,8 +267,23 @@ the first frame's `UncompressedOffset` as a tar header
 (`tar.NewReader(...).Next()`); and slice the joined bytes at `ArchiveOffset`
 minus the first frame's `UncompressedOffset`, for *len* bytes. A header that
 names the file with a size that is neither *len* nor 0 means the archive holds
-other bytes than the manifest records: fail the file, as CargoShip does, or walk
-the tar and read the member as the archive holds it.
+other bytes than the manifest records: fail the file, as CargoShip does.
+
+To walk the tar, read the whole chunk the file's `S3Key` names to the file's
+member, by the name in 3, as `extractFile` below does. Fail the file when no
+member has that name, and when the member's `hdr.Size` isn't *len*: the archive
+holds other bytes than the manifest records.
+
+A duplicate's `S3Key`, `ChunkID` and `ShardID` are its original's, as
+`OriginalS3Key`, `OriginalChunkID` and `OriginalShardID` record, only when it
+records a `DuplicateOfHash` and v0.24.3 or later wrote the manifest
+([#481](https://github.com/scttfrdmn/cargoship/issues/481)). Even then the upload sets them only when it
+finds its original stored, and a duplicate it doesn't set has the scan's empty
+`S3Key`. An empty `S3Key` names no chunk, so the duplicate's chunk is unknown:
+fail that file, loudly. Otherwise its member, in the chunk its `S3Key` names, is
+a regular one of its `Size` whose SHA-256 is its `DuplicateOfHash`, or its
+`Checksum` when it records no `DuplicateOfHash`; fail the file when none
+matches.
 
 A reader that decodes only the frame holding `ArchiveOffset` gets a short read
 of a file that spans frames
@@ -281,27 +294,33 @@ frame holds all of the file's data, `[ArchiveOffset, ArchiveOffset+Size)`. Since
 v0.51.0 ([#1427](https://github.com/scttfrdmn/cargoship/issues/1427)) it slices that frame only
 where the 512 bytes before the data, in that frame, are a tar header that names
 the file. It walks the tar when the header is in an earlier frame or names
-another member, and when its size field is 0 for a file that isn't empty (the
-size is in a PAX record), which it can't check. A header that names the file
-with another size fails the restore, as an integrity error
-([#910](https://github.com/scttfrdmn/cargoship/issues/910),
+another member, and when its size field is 0 for a file that isn't empty. A
+header that names the file with another size fails that file, as an integrity
+error ([#910](https://github.com/scttfrdmn/cargoship/issues/910),
 [#2646](https://github.com/scttfrdmn/cargoship/issues/2646)). For a file that spans
-frames, too, it reads the whole chunk and finds the member by name, or a
-duplicate's by content.
+frames, too, it reads the whole chunk, and finds the member by the file's
+`Path`, or a duplicate's by content. On that walk, with verification on, a
+member whose size isn't *len* fails the file as an integrity error;
+`SetVerify(false)` writes the member as the archive holds it. A file whose
+`S3Key` is empty it reads as a direct upload's object, at the key the read
+prefix alone names: with no object there, the file fails as a failed `GET`;
+with one there, verification fails the file unless the object matches its
+`Checksum` and `Size`, and `SetVerify(false)` writes the object as it is.
 :::
 
 ```go
 import (
 	"archive/tar"
+	"fmt"
 	"io"
-	"strings"
 
 	"github.com/klauspost/compress/zstd"
 )
 
 // extractFile writes the tar entry `name` from a chunk reader into `w`.
 // `compressed` should be true for a .tar.zst chunk, false for a plain .tar.
-func extractFile(chunk io.Reader, compressed bool, name string, w io.Writer) error {
+// `size` is the entry's size the manifest records, *len* above.
+func extractFile(chunk io.Reader, compressed bool, name string, size int64, w io.Writer) error {
 	var tr *tar.Reader
 	if compressed {
 		zr, err := zstd.NewReader(chunk)
@@ -322,10 +341,15 @@ func extractFile(chunk io.Reader, compressed bool, name string, w io.Writer) err
 		if err != nil {
 			return err
 		}
-		if hdr.Name == name {
-			_, err := io.Copy(w, tr)
-			return err
+		if hdr.Name != name {
+			continue
 		}
+		if hdr.Size != size {
+			return fmt.Errorf("%s: the archive holds %d bytes, but the manifest records %d",
+				name, hdr.Size, size)
+		}
+		_, err = io.Copy(w, tr)
+		return err
 	}
 }
 ```

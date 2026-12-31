@@ -360,12 +360,13 @@ type FileEntry struct {
 	// before v0.42.0 kept a moved file's offset into the tar of the chunk it
 	// left (#903). A frame read is a shortcut, taken only when all of these
 	// hold, and otherwise walk the tar: (1) len is the part's length for a
-	// split part, and size otherwise; (2) the frames fully cover
-	// [archive_offset-512, archive_offset+len); (3) the 512-byte header that
-	// ends at archive_offset names the file, or a split part's
+	// split part that records one, and size otherwise; (2) the frames fully
+	// cover [archive_offset-512, archive_offset+len); (3) the 512-byte header
+	// that ends at archive_offset names the file, or a split part's
 	// {path}.part{N}; (4) the header's size field isn't 0, unless len is 0
-	// (a 0 for a file that isn't empty is a size in a PAX record). See
-	// Compression for the read.
+	// (a 0 for a file that isn't empty may be a size in a PAX record, which
+	// the walk reads). The walk fails the file when its member's size isn't
+	// len. See Compression for the read.
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Unix mode bits of a direct-upload file (#1241, since v0.47.0). See below.
@@ -696,13 +697,15 @@ Readers should treat this map as open-ended and ignore keys they do not use.
 ### Deduplication fields on a file
 
 When deduplication is active and a file is a byte-for-byte duplicate of another,
-`IsDuplicate` is `true` and the `Original*` fields point at the stored copy
-(`OriginalChunkID` / `OriginalShardID` / `OriginalS3Key`) so a reader can resolve
-the duplicate to its real bytes without a second copy existing in S3. Since
-v0.24.3 the duplicate's own `S3Key`, `ChunkID` and `ShardID` are the same as
-those ([#481](https://github.com/scttfrdmn/cargoship/issues/481)). Its bytes are a member of that chunk: the
-regular member of its `Size` whose SHA-256 is its `DuplicateOfHash`, or its
-`Checksum` when it records no `DuplicateOfHash`.
+`IsDuplicate` is `true`, and no second copy of its bytes exists in S3. Its
+`S3Key`, `ChunkID` and `ShardID`, and its `OriginalS3Key`, `OriginalChunkID` and
+`OriginalShardID`, name the stored copy's chunk only when it records a
+`DuplicateOfHash`, v0.24.3 or later wrote the manifest
+([#481](https://github.com/scttfrdmn/cargoship/issues/481)), and the upload found its original stored.
+Otherwise its `S3Key` is empty, which names no chunk, so a reader fails that
+file. Its bytes are a member of the chunk its `S3Key` names: the regular member
+of its `Size` whose SHA-256 is its `DuplicateOfHash`, or its `Checksum` when it
+records no `DuplicateOfHash`.
 
 ## `ChunkEntry`
 
