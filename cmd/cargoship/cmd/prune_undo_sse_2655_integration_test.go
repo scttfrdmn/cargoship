@@ -54,7 +54,7 @@ func TestUndoIfAncestorChanged_StoresTheUndoAsTheCompaction(t *testing.T) {
 		Key: manifest.UploadKey(prefix, "u-anc", manifest.ManifestFileNameGZ), ETag: `"0123456789abcdef0123456789abcdef"`}}
 
 	var warn strings.Builder
-	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor},
+	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", "run-1", []*manifest.Manifest{ancestor},
 		reads, &sent, original, &compacted, nil, sse, sse)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "so the compaction is undone")

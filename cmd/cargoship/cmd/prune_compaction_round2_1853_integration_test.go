@@ -544,7 +544,7 @@ func TestUndoIfAncestorChanged_KeepsAManifestRewrittenBeforeItsWrite(t *testing.
 	bakKey := sent.Key + preCompactBackupSuffix
 	var warn strings.Builder
 	marked := false
-	err = undoIfAncestorChanged(ctx, &warn, client, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads, &sent,
+	err = undoIfAncestorChanged(ctx, &warn, client, e.bucket, prefix, bakKey, "u-tgt", "run-1", []*manifest.Manifest{ancestor}, reads, &sent,
 		original, &compacted, func() { marked = true }, manifest.StoredSSE{}, manifest.StoredSSE{})
 	require.True(t, hook.done.Load(), "the undo writes")
 	require.Error(t, err)

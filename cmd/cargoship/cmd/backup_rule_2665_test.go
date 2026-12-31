@@ -56,17 +56,17 @@ func TestBackupAdvice_NamesTheBranchOfTheVersionsManifest(t *testing.T) {
 			seenCompaction, "the backup marks the compaction: restore it (S3 RestoreObject), and once it is restored, record on " +
 				"the backup that its compaction is checked"},
 		{"a backup left beside a version that builds on its parent",
-			leftoverBackupError("u1", bucket, key, bak, time.Now(), cause).Error(), seenParent, drop},
+			leftoverBackupError("u1", bucket, key, bak, "run-1", time.Now(), cause).Error(), seenParent, drop},
 		{"a backup this prune can't tell is its own", ownBackupUnknownWarning(bucket, bak, "run-1", cause), seenUnknown, drop},
-		{"a compaction that can't be checked", compactionUnchecked("u1", bucket, bak, sent, cause).Error(), seenCompaction, keep},
+		{"a compaction that can't be checked", compactionUnchecked("u1", "run-1", bucket, bak, sent, cause).Error(), seenCompaction, keep},
 		{"a compaction another command's manifest replaced",
 			compactionNotRestored("u1", bucket, key, bak, manifest.ErrManifestChanged).Error(), seenUnknown, drop},
 		{"a compaction stored again that can't be told",
 			compactionNotRestored("u1", bucket, key, bak, cause).Error(), seenUnknown, drop},
-		{"an undo another command's manifest stopped", undoFailed("u1", "u0", bucket, bak, sent, cause, cause, true).Error(),
+		{"an undo another command's manifest stopped", undoFailed("u1", "run-1", "u0", bucket, bak, sent, cause, cause, true).Error(),
 			seenUnknown, drop},
 		{"an undo of a version removed meanwhile",
-			undoFailed("u1", "u0", bucket, bak, sent, cause, &s3types.NoSuchKey{}, false).Error(), seenGone, ""},
+			undoFailed("u1", "run-1", "u0", bucket, bak, sent, cause, &s3types.NoSuchKey{}, false).Error(), seenGone, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Contains(t, tc.msg, branches[tc.seen])
@@ -96,7 +96,7 @@ func TestBackupAdvice_NamesTheBranchOfTheVersionsManifest(t *testing.T) {
 
 	// An undo that can be stored over the compaction leaves the backup's
 	// copy as the manifest, which builds on the version before it.
-	msg := undoFailed("u1", "u0", bucket, bak, sent, cause, cause, false).Error()
+	msg := undoFailed("u1", "run-1", "u0", bucket, bak, sent, cause, cause, false).Error()
 	assert.Contains(t, msg, "which builds on the version before it, so the backup marks no compaction: delete it")
 	assert.NotContains(t, strings.ToLower(msg), "copy the backup elsewhere")
 }

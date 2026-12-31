@@ -26,8 +26,6 @@ func TestRecordSent_RecordsTheStoredObject(t *testing.T) {
 	}{
 		{name: "plain write"},
 		{name: "conditional write", opts: []WriteOption{CreateOnly()}},
-		{name: "a store without conditional writes", status: http.StatusNotImplemented, code: "NotImplemented",
-			opts: []WriteOption{CreateOnly()}},
 	} {
 		var sent SentObject
 		store := &conditionalStore{status: c.status, code: c.code}
@@ -46,9 +44,13 @@ func TestRecordSent_RecordsTheStoredObject(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, `"cargoship-test-read-back"`, stamp.ETag, "the response to the PUT that stored it was lost")
 
-	sent = SentObject{}
-	taken := &conditionalStore{status: http.StatusPreconditionFailed, code: "PreconditionFailed"}
-	require.Error(t, m.UploadToS3(ctx, storeClient(t, taken), true, CreateOnly(), RecordSent(&sent)))
-	_, ok = sent.Stamp()
-	assert.False(t, ok, "a write that failed stored nothing it can vouch for")
+	for _, refused := range []*conditionalStore{
+		{status: http.StatusPreconditionFailed, code: "PreconditionFailed"},
+		{status: http.StatusNotImplemented, code: "NotImplemented"}, // #3138: a store without conditional writes
+	} {
+		sent = SentObject{}
+		require.Error(t, m.UploadToS3(ctx, storeClient(t, refused), true, CreateOnly(), RecordSent(&sent)), refused.code)
+		_, ok = sent.Stamp()
+		assert.False(t, ok, "a write that failed stored nothing it can vouch for (%s)", refused.code)
+	}
 }
