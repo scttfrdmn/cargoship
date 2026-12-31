@@ -760,13 +760,23 @@ When the manifest's write fails, `balance` reads the manifest back first:
   so every new chunk is kept and named in the error.
 
 When the new chunks are kept, the error says
-`Don't delete them: S3 may have stored this write, or may still store it, and the manifest it stores names them. Run balance again to rebalance the upload from the manifest stored then`.
-Run `balance` again: it rebalances the upload from the manifest S3 has
-stored by then, whichever write that is. Before v0.58.0 the error said
-`If the upload's manifest names none of them, delete them`, but S3 can store
-the write after a read of the manifest that doesn't name them, and the
-manifest it stored then named the chunks the delete removed
-([#3160](https://github.com/scttfrdmn/cargoship/issues/3160)).
+`Don't delete them: S3 may have stored this write, or may still store it, and the manifest it stores names them. Run balance again once nothing under s3://<bucket>/<prefix>/uploads/<upload-id>/ has been written for 15 minutes`.
+Run `balance --execute` again then: it rebalances the upload from the
+manifest S3 has stored by then, whichever write that is. Before it writes
+anything, it removes what earlier balances left under the upload's
+`uploads/<upload-id>/` that that manifest doesn't name: the new chunks, if
+the write never landed, or the chunks the balance vacated, if it did, since
+it stopped before it deleted them. It removes none while anything there was
+written within the last 15 minutes, as another balance may be writing it,
+none another upload's manifest names, and none if the manifest changes as it
+looks, and says so. `--dry-run` says what `--execute` would remove. Before
+v0.58.0 the error said `If the upload's manifest names none of them, delete them`,
+but S3 can store the write after a read of the manifest that doesn't name
+them, and the manifest it stored then named the chunks the delete removed
+([#3160](https://github.com/scttfrdmn/cargoship/issues/3160)). And a balance
+run again left those chunks, billed, named by nothing, since it numbers its
+new chunks above a fresh offset
+([#3177](https://github.com/scttfrdmn/cargoship/pull/3177)).
 
 Before v0.52.0, the new chunks were left in place, billed, with nothing naming
 them.

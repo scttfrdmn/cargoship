@@ -50,6 +50,26 @@ var (
 	balanceTrustKeys manifestKeys
 )
 
+// balanceFailureHelp is the paragraph of balance's help on a failed
+// --execute: what it deletes and keeps, and, for the new chunks of a
+// manifest write S3 may yet store, how the next balance removes what is
+// left (#3160, the #3177 review).
+const balanceFailureHelp = `When --execute fails before the updated manifest is stored, it deletes the
+new chunks it wrote, and the previous manifest stays as it was. Each run's
+new chunks have keys of their own, so its cleanup can't delete another run's,
+and a retry writes new ones. When the manifest's write fails but S3 may still
+store it (no answer, a timeout, or a 5xx), or the manifest can't be read back,
+the new chunks are kept. A new chunk it keeps, or can't delete, is named in
+the error. Don't delete one by hand: the manifest S3 may yet store names it.
+Run balance --execute again once nothing under the upload's uploads/<id>/
+has been written for 15 minutes, when such a write has landed or never will.
+Before it writes anything, it removes what earlier balances left there that
+the manifest stored then doesn't name: their new chunks, if it doesn't name
+them, or the chunks they vacated, if it does. It removes none while anything
+there was written within those 15 minutes, as another balance may be writing
+it, nor one another upload's manifest names, and none when the manifest
+changes as it looks. --dry-run says what --execute would remove.`
+
 // NewBalanceCmd creates the balance command for analyzing shard balance
 func NewBalanceCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -171,13 +191,7 @@ over its limit, and never refuses. A balance whose manifest isn't stored
 records nothing, and budget reconcile counts any new chunks it kept in the
 upload's own entry, reported as unattributed.
 
-When --execute fails before the updated manifest is stored, it deletes the
-new chunks it wrote, and the previous manifest stays as it was. Each run's
-new chunks have keys of their own, so its cleanup can't delete another run's,
-and a retry writes new ones. When the manifest's write fails but S3 may still
-store it (no answer, a timeout, or a 5xx), or the manifest can't be read back,
-the new chunks are kept. A new chunk it keeps, or can't delete, is named in
-the error: once the upload's manifest doesn't name it, delete it.
+` + balanceFailureHelp + `
 
 SIGINT (Ctrl-C) or SIGTERM stops --execute too. Before the updated manifest's
 write, at the question or while it writes chunks, it deletes the new chunks it
@@ -678,7 +692,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		// would refuse to move files out of a KMS key says so with the
 		// rest, exit 1.
 		if backup == nil {
-			if err := runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun,
+			if err := rebalanceAfterLeftovers(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun,
 				storedAs, reads, store...); err != nil {
 				var would *balanceWouldRefuse
 				if !errors.As(err, &would) {
@@ -2145,8 +2159,8 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 	stored, src, rerr := manifest.DownloadFromS3WithOptions(sctx, s3Client, kmsClient, bucket, prefix, uploadID,
 		manifest.DownloadOptions{ETag: true})
 	if rerr != nil && !manifest.IsNotFound(rerr) {
-		return nil, src, false, keptNewChunks(werr, bucket, newKeys, fmt.Sprintf("reading it back failed (%v), so it "+
-			"may be stored and name them", rerr))
+		return nil, src, false, keptNewChunks(werr, bucket, newKeys, uploadRootURL(bucket, prefix, uploadID),
+			fmt.Sprintf("reading it back failed (%v), so it may be stored and name them", rerr))
 	}
 	unnamed := newKeys
 	if rerr == nil {
@@ -2158,8 +2172,9 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 		return stored, src, len(unnamed) > 0 || serr == nil, nil
 	}
 	if !refused {
-		return nil, src, false, keptNewChunks(werr, bucket, newKeys, "S3 may have got the write without answering, "+
-			"and such a write can still be stored after the manifest as read back, which doesn't name them")
+		return nil, src, false, keptNewChunks(werr, bucket, newKeys, uploadRootURL(bucket, prefix, uploadID),
+			"S3 may have got the write without answering, and such a write can still be stored after the manifest as "+
+				"read back, which doesn't name them")
 	}
 	cause := fmt.Errorf("failed to upload manifest (no vacated chunk was deleted; the previous manifest is intact): %w", werr)
 	switch {
@@ -2180,22 +2195,35 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 
 // keptNewChunks is the error of a balance whose manifest write failed and
 // that keeps the new chunks it wrote, at keys, since the manifest may name
-// them (why).
+// them (why). root is the upload's own root, as an s3:// URL.
 //
 // #3160: it said to delete them if the upload's manifest named none of
 // them. S3 can store the write after a read of the manifest that doesn't
 // name them, and the manifest it stores then names what the delete
 // removed. It says not to, and to run balance again, which rebalances the
-// upload from the manifest that is stored then, whichever that is.
-func keptNewChunks(werr error, bucket string, keys []string, why string) error {
+// upload from the manifest that is stored then, whichever that is. The
+// #3177 review: whichever it is, it leaves chunks no manifest names, the
+// new ones or the ones this run vacated, so the balance again waits until
+// the write has landed or never will, and removes them
+// (removeBalanceLeftovers).
+func keptNewChunks(werr error, bucket string, keys []string, root, why string) error {
 	urls := make([]string, len(keys))
 	for i, key := range keys {
 		urls[i] = "s3://" + bucket + "/" + key
 	}
 	return fmt.Errorf("failed to upload manifest (no vacated chunk was deleted): %w; %s, so the %d new chunk(s) the "+
 		"rebalance wrote are kept: %s. Don't delete them: S3 may have stored this write, or may still store it, "+
-		"and the manifest it stores names them. Run balance again to rebalance the upload from the manifest "+
-		"stored then", werr, why, len(keys), strings.Join(urls, ", "))
+		"and the manifest it stores names them. Run balance again once nothing under %s has been written for %s, "+
+		"when the write has landed or never will: it rebalances the upload from the manifest stored then, and "+
+		"removes what this run left that that manifest doesn't name, these new chunks if it doesn't name them, or "+
+		"the chunks this run vacated if it does", werr, why, len(keys), strings.Join(urls, ", "), root,
+		waitOf(orphanQuietPeriod))
+}
+
+// uploadRootURL is the s3:// URL of upload uploadID's own root under prefix
+// in bucket.
+func uploadRootURL(bucket, prefix, uploadID string) string {
+	return "s3://" + bucket + "/" + manifest.UploadsPrefix(prefix) + uploadID + "/"
 }
 
 // vacatedChunksToDelete returns the chunk keys a rebalance of upload self
