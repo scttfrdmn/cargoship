@@ -484,7 +484,7 @@ func TestPrune_AFailedHEADOfTheDataIsNoPassForTheBackupsKey(t *testing.T) {
 	require.Error(t, err, out)
 	assert.Equal(t, ExitError, ExitCode(err))
 	assert.ErrorContains(t, err, "so nothing was changed")
-	assert.ErrorContains(t, err, "503", "the HEAD's failure is said")
+	assert.ErrorContains(t, err, "StatusCode: 503", "the HEAD's failure is said, not a 503 in an ID (#3190)")
 	assert.Zero(t, backups.Load(), "no backup is stored under the writer's key")
 	assert.Equal(t, before, e.keys(t, prefix), "nothing is stored, and nothing deleted")
 	assert.Equal(t, writers, e.manifestSSEKey(t, prefix, head.UploadID))
