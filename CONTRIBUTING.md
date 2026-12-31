@@ -524,14 +524,16 @@ real-AWS workflow with `reattach_run_id` set to the Release run's ID.
 concurrent run: `pkg/aws/s3` writes fixed keys at the bucket's root, and its
 cleanup deletes everything it lists there. So runs on one bucket queue in one
 concurrency group, and GitHub keeps one pending job per group: a third run
-queued behind a pending one cancels it.
+queued behind a pending one cancels it, even with `cancel-in-progress: false`.
 
-- **A release's lane** runs in its own bucket and group
-  (`real-aws-release-<tag>`) when the repository variable
-  `AWS_CI_RELEASE_BUCKET` names a bucket other than `AWS_CI_BUCKET`. Nothing else
-  joins that group, so nothing cancels it. Two releases' lanes at once would
-  share that bucket, so don't overlap them, for example by re-running a failed
-  candidate's jobs while the next tag's lane runs.
+- **A release's lane** runs in the release bucket and the one group
+  `real-aws-release` when the repository variable `AWS_CI_RELEASE_BUCKET` names
+  a bucket other than `AWS_CI_BUCKET`. Only releases' lanes join that group, so
+  the canary and pre-checks never cancel one, and two releases' lanes at once
+  (say a failed candidate's re-run while the next tag's lane runs) queue rather
+  than share the bucket. A third release lane queued while one is pending does
+  cancel the pending one. That is loud: its Release run fails and the draft
+  stays unpublished. Re-running that run's failed jobs runs the lane again.
 - **Without `AWS_CI_RELEASE_BUCKET`,** a release's lane shares
   `real-aws-integration` and `AWS_CI_BUCKET` with the canary and pre-checks, and
   its guard step warns. A third run queued behind it while it is pending cancels
@@ -550,7 +552,9 @@ name.
 The docs deploy that the Release workflow starts after publishing names the
 release (`release_tag`). That run reads the release list again, with backoff,
 until it shows the release as published, and fails rather than deploy the
-previous root (`scripts/ci/docs-release-read.sh`). The root tree is the newest
+previous root (`scripts/ci/docs-release-read.sh`). It refuses a `release_tag`
+that isn't `vX.Y.Z` or `vX.Y.Z-PRERELEASE` before reading anything, as the
+real-AWS lane's guard does. The root tree is the newest
 published stable release; a published prerelease never becomes the root, but it
 does count as published, so it doesn't hold `main`'s deploys.
 

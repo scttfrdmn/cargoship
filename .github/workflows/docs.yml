@@ -120,8 +120,12 @@ jobs:
           bash scripts/ci/docs-release-refs.sh "$releases" "$ver"
 
       # --- latest (root) tree -------------------------------------------------
+      # The ref is a tag name, so it reaches the shell through env, never
+      # spliced into the script (#3119).
       - name: Check out latest docs ref
-        run: git checkout --detach "${{ steps.refs.outputs.latest_ref }}"
+        env:
+          LATEST_REF: ${{ steps.refs.outputs.latest_ref }}
+        run: git checkout --detach "$LATEST_REF"
 
       # Regenerate the vendored CLI reference from the live cobra tree and fail
       # if it drifts from what's committed. Keeps docs/gen/cli/ authoritative.

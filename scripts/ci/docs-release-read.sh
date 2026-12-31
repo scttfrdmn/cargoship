@@ -24,7 +24,8 @@
 # Reads GITHUB_REPOSITORY. Calls gh, which needs GH_TOKEN.
 #
 # Exit codes: 0 = OUT_FILE written; 1 = the listing failed, or RELEASE_TAG
-# never showed as published; 2 = usage error.
+# never showed as published; 2 = usage error, or a RELEASE_TAG that isn't
+# vX.Y.Z or vX.Y.Z-PRERELEASE (refused unread, and not echoed).
 
 set -euo pipefail
 
@@ -34,6 +35,14 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
 fi
 out=$1
 want=${2:-}
+# A dispatch by hand can pass any string as release_tag, and the tag is then
+# named in the run's messages, so refuse anything but a release tag before
+# using it, without echoing it.
+tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+if [ -n "$want" ] && ! [[ $want =~ $tag_re ]]; then
+  echo "::error::RELEASE_TAG is not a release tag (vX.Y.Z or vX.Y.Z-PRERELEASE), so it isn't used"
+  exit 2
+fi
 if [ -z "${GITHUB_REPOSITORY:-}" ]; then
   echo "::error::GITHUB_REPOSITORY is not set" >&2
   exit 1

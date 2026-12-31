@@ -97,24 +97,27 @@ jobs:
     # only isolation it supports is a different CARGOSHIP_TEST_BUCKET.
     #
     # GitHub keeps one pending job per group: a third run queued behind a
-    # pending one cancels it. A release's gate must not be cancelled that way,
-    # so when AWS_CI_RELEASE_BUCKET names a bucket other than AWS_CI_BUCKET, a
-    # release's run tests in it, in a group of its own per tag
-    # (real-aws-release-<tag>) that nothing else joins. Without it, a release
-    # shares real-aws-integration and the shared bucket with the canary and
+    # pending one cancels it, whatever cancel-in-progress says (that setting
+    # is about running jobs only). So when AWS_CI_RELEASE_BUCKET names a bucket
+    # other than AWS_CI_BUCKET, every release's run tests in it, in the one
+    # group real-aws-release that only releases' runs join. Two releases' runs
+    # at once (say a failed candidate's re-run while the next tag's lane runs)
+    # then queue rather than share the release bucket, and the canary and
+    # pre-checks never cancel a release's run. A third release run queued while
+    # one is pending still cancels the pending one: its Release run fails, the
+    # draft stays unpublished, and re-running that run's failed jobs runs the
+    # lane again. Without a release bucket, a release shares
+    # real-aws-integration and the shared bucket with the canary and
     # pre-checks, as before, and the guard step warns that a third run queued
-    # behind a pending release cancels it (the draft then stays unpublished
-    # until its failed jobs are re-run). Two releases' runs at once (say a
-    # failed candidate's re-run while the next tag's lane runs) would share the
-    # release bucket: don't overlap them.
+    # behind a pending release cancels it, with the same remedy.
     #
     # The canary, plain dispatches (the pre-check) and releases without a
-    # release bucket share real-aws-integration, without cancelling. A
-    # re-attach, which skips this job and touches no bucket, names a group of
-    # its own, so it never joins the shared group, whatever order GitHub
-    # evaluates the job's `if` and group in.
+    # release bucket share real-aws-integration, without cancelling a running
+    # job. A re-attach, which skips this job and touches no bucket, names a
+    # group of its own, so it never joins a suite's group, whatever order
+    # GitHub evaluates the job's `if` and group in.
     concurrency:
-      group: ${{ inputs.reattach_run_id && format('real-aws-reattach-{0}', inputs.reattach_run_id) || inputs.release_tag && vars.AWS_CI_RELEASE_BUCKET && vars.AWS_CI_RELEASE_BUCKET != vars.AWS_CI_BUCKET && format('real-aws-release-{0}', inputs.release_tag) || 'real-aws-integration' }}
+      group: ${{ inputs.reattach_run_id && format('real-aws-reattach-{0}', inputs.reattach_run_id) || inputs.release_tag && vars.AWS_CI_RELEASE_BUCKET && vars.AWS_CI_RELEASE_BUCKET != vars.AWS_CI_BUCKET && 'real-aws-release' || 'real-aws-integration' }}
       cancel-in-progress: false
     outputs:
       configured: ${{ steps.guard.outputs.configured }}
@@ -128,6 +131,10 @@ jobs:
       # It also picks the bucket, by the same rule as the concurrency group
       # above: a release's run tests in AWS_CI_RELEASE_BUCKET when that names a
       # bucket other than AWS_CI_BUCKET, and every other run in AWS_CI_BUCKET.
+      #
+      # It refuses a release_tag that isn't a release tag before anything
+      # uses it, and doesn't echo it: the later steps name it in messages,
+      # outputs and gh calls (#3119).
       - name: Check for AWS role configuration
         id: guard
         env:
@@ -136,11 +143,16 @@ jobs:
           SHARED_BUCKET: ${{ vars.AWS_CI_BUCKET }}
           RELEASE_BUCKET: ${{ vars.AWS_CI_RELEASE_BUCKET }}
         run: |
+          tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+          if [ -n "$RELEASE_TAG" ] && ! [[ $RELEASE_TAG =~ $tag_re ]]; then
+            echo "::error title=Release not verified::release_tag is not a release tag (vX.Y.Z or vX.Y.Z-PRERELEASE), so it isn't used. The draft stays unpublished."
+            exit 1
+          fi
           bucket="$SHARED_BUCKET"
           if [ -n "$RELEASE_TAG" ]; then
             if [ -n "$RELEASE_BUCKET" ] && [ "$RELEASE_BUCKET" != "$SHARED_BUCKET" ]; then
               bucket="$RELEASE_BUCKET"
-              echo "::notice::${RELEASE_TAG}'s lane runs in its own bucket and concurrency group (real-aws-release-${RELEASE_TAG}): no other run can cancel it while it is pending."
+              echo "::notice::${RELEASE_TAG}'s lane runs in the release bucket and the real-aws-release group, which only releases' runs join: the canary and pre-checks can't cancel it. A third release run queued while it is pending would."
             else
               echo "::warning title=Release lane shares the canary's queue::AWS_CI_RELEASE_BUCKET is not set to a bucket of its own, so ${RELEASE_TAG}'s lane shares AWS_CI_BUCKET and the real-aws-integration group with the canary and pre-checks. A third run queued behind it while it is pending cancels it; the draft then stays unpublished until its failed jobs are re-run."
             fi
@@ -397,13 +409,20 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
           RESULT: ${{ needs.real-aws.result }}
         run: |
+          # The tag goes into GITHUB_OUTPUT and gh calls, and this job runs
+          # even when the guard refused it, so it is checked here too. Neither
+          # refusal echoes the value (#3119).
+          tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
           if [ -z "$REATTACH_RUN_ID" ]; then
+            if ! [[ $RELEASE_TAG =~ $tag_re ]]; then
+              echo "::error::release_tag is not a release tag (vX.Y.Z or vX.Y.Z-PRERELEASE), so it isn't used"; exit 1
+            fi
             run_id="$GITHUB_RUN_ID"
             tag="$RELEASE_TAG"
             verdict="$RESULT"
           else
             case "$REATTACH_RUN_ID" in
-              *[!0-9]*) echo "::error::reattach_run_id must be a numeric run ID, got '$REATTACH_RUN_ID'"; exit 1 ;;
+              *[!0-9]*) echo "::error::reattach_run_id must be a numeric run ID"; exit 1 ;;
             esac
             run="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${REATTACH_RUN_ID}")"
             path="$(jq -r .path <<<"$run")"
@@ -415,8 +434,8 @@ jobs:
             if [ "$path" != ".github/workflows/release.yml" ]; then
               echo "::error::run ${REATTACH_RUN_ID} is a run of ${path}, not of the Release workflow"; exit 1
             fi
-            if [ "$event" != "push" ] || [[ "$tag" != v* ]]; then
-              echo "::error::run ${REATTACH_RUN_ID} is not a release-tag run (event=${event}, ref=${tag})"; exit 1
+            if [ "$event" != "push" ] || ! [[ $tag =~ $tag_re ]]; then
+              echo "::error::run ${REATTACH_RUN_ID} is not a release-tag run (event=${event}, or its ref isn't vX.Y.Z or vX.Y.Z-PRERELEASE)"; exit 1
             fi
             # The report attests the run's commit; refuse a tag that has moved since.
             tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${tag}" --jq .sha)"

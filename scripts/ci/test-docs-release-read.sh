@@ -41,9 +41,12 @@ STUB
 chmod +x "$work/bin/gh"
 
 # check NAME RELEASE_TAG WANT_EXIT WANT_READS WANT_FILE ANSWER...
-# WANT_FILE is the file the script must write, or "-" for none.
+# WANT_FILE is the file the script must write, or "-" for none. RELEASE_TAG
+# goes through printf %b, so "\n" in it is a newline. A refused tag (exit 2)
+# must not be echoed.
 check() {
-  local name=$1 tag=$2 want_exit=$3 want_reads=$4 want_file=$5
+  local name=$1 tag want_exit=$3 want_reads=$4 want_file=$5
+  tag=$(printf '%b' "$2")
   shift 5
   local dir="$work/case" out="$work/case/releases" got_exit=0 got_reads i=0
   rm -rf "$dir"
@@ -77,6 +80,16 @@ check() {
     failed=1
     return
   fi
+  if [ "$want_exit" -eq 2 ]; then
+    if [ -n "$tag" ] && grep -qF -- "$tag" "$dir/stdout"; then
+      echo "FAIL: ${name}: echoed the refused tag"
+      sed 's/^/    /' "$dir/stdout"
+      failed=1
+      return
+    fi
+    echo "ok: ${name}"
+    return
+  fi
   if ! grep -qx -- '--exclude-drafts' "$dir/args"; then
     echo "FAIL: ${name}: the listing doesn't exclude drafts"
     failed=1
@@ -96,8 +109,17 @@ check "a lagging listing is read again"          v0.58.0      0    3     "$new" 
 check "a failed listing is read again"           v0.58.0      0    2     "$new"  FAIL "$new"
 check "a release that never shows fails"         v0.58.0      1    4     -       "$old"
 check "a listing that keeps failing fails"       v0.58.0      1    4     -       FAIL
-check "a tag only as a prefix doesn't count"     v0.58        1    4     -       "$new"
+check "a tag only as a prefix doesn't count"     v0.58.0      1    4     -       'v0.58.0-rc.1 true\nv0.57.0 false\n'
 check "a published rc counts"                    v0.58.0-rc.1 0    1     'v0.58.0-rc.1 true\nv0.57.0 false\n' 'v0.58.0-rc.1 true\nv0.57.0 false\n'
+check "an rc tag passes the check, then waits"   v0.58.0-rc.2 0    2     'v0.58.0-rc.2 true\n' 'v0.57.0 false\n' 'v0.58.0-rc.2 true\n'
+# A tag that isn't vX.Y.Z or vX.Y.Z-PRERELEASE is refused before any read,
+# and isn't echoed.
+check "a tag short of vX.Y.Z is refused unread"  v0.58        2    0     -       "$new"
+check "a tag with a newline is refused unread"   'v0.58.0\nv0.57.0' 2 0  -       "$new"
+# shellcheck disable=SC2016 # the $( is the input under test, unexpanded on purpose
+check "a tag with \$( is refused unread"         'v0.58.0$(touch pwned)' 2 0 - "$new"
+check "a tag with a space is refused unread"     'v0.58.0 true' 2 0      -       "$new"
+check "a tag without its v is refused unread"    0.58.0       2    0     -       "$new"
 
 # Usage errors exit 2.
 got_exit=0
