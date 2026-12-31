@@ -197,7 +197,8 @@ func (se *SelectiveExtractor) answersRefusal(targets []string, destDir string) e
 		if err, ok := existing[key]; ok {
 			return err
 		}
-		_, _, err = se.existingDecided(root, destDir, withoutSuperseded(entries, superseded))
+		// #3163: one with no object fails first, as not stored (stored, the #3175 review).
+		_, _, err = se.existingDecided(root, destDir, withoutSuperseded(stored(entries), superseded))
 		existing[key] = err
 		return err
 	}

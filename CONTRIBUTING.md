@@ -75,7 +75,7 @@ Our pre-commit hook automatically runs:
 - **Dependency verification** - Ensures all tools are available
 - **Go module consistency** - Validates module integrity
 - **Security scanning** - Checks for vulnerabilities
-- **Linting** - `golangci-lint`, then `staticcheck` on its own (it ignores `//nolint` comments); zero violations required
+- **Linting** - `golangci-lint`, on the default build and on the integration and e2e builds (`--build-tags integration,e2e`), then `staticcheck` on its own (it ignores `//nolint` comments); zero violations required
 - **Complexity ratchet** - new code must meet the complexity thresholds, and no grandfathered function may grow (see below)
 - **Test execution** - Full test suite with coverage
 
@@ -158,9 +158,10 @@ Edit its key by hand in the same change, keeping its numbers, so review sees
 it. A file's second `init` is `init#2`.
 
 `.golangci.yml` sets the three linters' thresholds but doesn't enable them. A
-bare `golangci-lint run` (and `make lint`) runs errcheck, govet, ineffassign,
-staticcheck and unused over the whole tree, as the hook and CI do, and must
-report nothing. Run the ratchet itself with
+bare `golangci-lint run` runs errcheck, govet, ineffassign, staticcheck and
+unused over the whole tree, and `golangci-lint run --build-tags
+integration,e2e` over the files behind those tags, which the bare run doesn't
+build. `make lint`, the hook and CI run both, and both must report nothing. Run the ratchet itself with
 `bash scripts/ci/complexity-ratchet.sh`. It needs golangci-lint v2: CI pins
 v2.16.0, and `make install-tools` installs it.
 
