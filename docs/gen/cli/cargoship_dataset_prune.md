@@ -247,6 +247,22 @@ with a trailing slash stored it. The first check doesn't list again the
 uploads of the versions prune removes, which it listed for the plan; a dry
 run lists those too.
 
+Once its deletes are done, whether each succeeded or not, it lists the
+manifests under the prefix again, final and partial, and exits 1 naming each
+version or interrupted upload stored, or stored again, since its last check
+before the deletes that builds on a version whose manifest it removed, or
+reads an object it sent a delete of, with what to do. It exits 1 too, with
+"couldn't confirm that no version needs what it removed", when it can't read
+one, or a version its chain names, or the listing fails, or when anything
+is left of an interrupted upload whose partial manifest went meanwhile, or
+what is left can't be listed. It can't see one stored after that listing: nothing keeps one from being stored
+while it runs until the fence of
+https://github.com/scttfrdmn/cargoship/issues/3112, so until then don't run
+it on a dataset while a sync, an upload, a resume or a balance writes to it.
+Nor does it read the manifests a release before v0.44.0 stored under
+/PREFIX/uploads/. What to do on each exit 1:
+https://cargoship.app/reference/recovery#delete-or-prune-a-version-stored-while-it-ran-may-not-restore
+
 A version's manifest names what prune deletes, and anyone who may write
 under the prefix can store one that names any object of the bucket
 (https://github.com/scttfrdmn/cargoship/issues/2662). So prune judges each
