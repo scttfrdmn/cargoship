@@ -15,7 +15,8 @@
   could check, with the evidence named. It is not a proof, and it holds only
   under the claim's assumptions.
 - **Code baseline.** `main` at `238785d31` (2026-12-31). Every `file:line` refers
-  to that commit. Paths are relative to the repository root.
+  to that commit. They were checked again at `0e0e7a4ce`, which changes none of the
+  cited files. Paths are relative to the repository root.
 - **Source.** The external review of `main` at `9bcdf60a5` (2026-12-30) proposed
   CS-01 to CS-14 and a risk register. Its statements about the code were treated
   as hypotheses and checked against `238785d31`. Section 9 lists where the code
@@ -166,7 +167,7 @@ time best-effort and ignores a failure: `chmod` (`pkg/manifest/batch_restore.go:
 file, a failure to apply claimed metadata, as an outcome separate from the bytes'
 integrity class. Until then, the mode and the time are "recorded exactly, applied
 best-effort", and the contract's restore claims (CS-03) cover bytes and paths only.
-No issue covers this yet.
+Pending #3209.
 
 **Excluded, never claimed:**
 
@@ -287,11 +288,11 @@ them too.
 | P1 | **One key layout.** Every object of an upload is at `<p>/uploads/<id>/<name>`, where `<p>` is a canonical prefix (P2), with an optional `writers/<writer-id>` segment (`pkg/pipeline/writer.go:30-39`), and `<name>` is one of: `manifest.json.gz` or `manifest.encrypted.json.gz` (final); `manifest.partial.json.gz` or `manifest.partial.encrypted.json.gz` (partial, `pkg/manifest/partial_encryption.go:22-26`); `shard-<n>/chunk-<m>.tar[.zst]` (`pkg/pipeline/archiver.go:997-1012`); `files/<path>` (`pkg/pipeline/direct_uploader.go:859`). Readers resolve only this layout, by the key the manifest records. | **Not met.** Readers also try the pre-#1012 location (`pkg/manifest/keys.go:47-59`, `:342-354`), the rooted layout (`pkg/manifest/keys.go:72-245`), cleaned-prefix direct files (`pkg/manifest/direct_key_cleaned.go`), full-URL and bucket-qualified chunk keys (`pkg/manifest/deep_verify.go:325-345`), and the uncompressed manifest names, 4 names at 2 locations (`pkg/manifest/keys.go:365-373`). | #3167, #3168. One final-manifest name per upload: #3112. |
 | P2 | **Canonical prefixes.** The prefix an upload is stored under has no leading or trailing `/` and no empty, `.` or `..` segment. | **Not met.** `x//y`, `x/./y` and `x/../y` are stored as typed (`cmd/cargoship/cmd/root_detour_prefix.go:34-35`). Refused today: a prefix that cleans to the bucket root or above it (`:36-51`), and a writer-id upload whose prefix has a `.` or `..` segment (`:62-77`). | #3167 |
 | P3 | **Conditional writes enforced, failing closed.** Every final-manifest write is `If-None-Match: *`; every manifest rewrite is `If-Match` on the ETag read, or `If-None-Match` on a key a read tries first. A store that doesn't implement them, or a read with no ETag, fails the write; nothing is sent without its condition. | **Met for manifests.** Final: `pkg/pipeline/pipeline.go:1511`, `:1520`; deletion-only version: `cmd/cargoship/cmd/sync_deletions.go:79`. Rewrites: `cmd/cargoship/cmd/upload.go:4645-4647`, `cmd/cargoship/cmd/dataset.go:1324`, `:1360`, `:2679`, `:2687`, `:2762`, `cmd/cargoship/cmd/balance.go:1659`, `:1728`, `:1740`, `cmd/cargoship/cmd/balance_repair.go:446`, `:520`. Compaction backup copy: `cmd/cargoship/cmd/dataset.go:1545-1552`. A 501 fails closed: `pkg/manifest/write_once.go:387-389` (#3138, merged). A read with no ETag fails closed: `pkg/manifest/write_once.go:303-310` (#3150, merged). Data objects and partial manifests (`pkg/pipeline/pipeline.go:2302-2335`) are unconditional PUTs; P6 covers them. | Merged: #3138, #3150 |
-| P4 | **SHA-256 coverage required.** Every chunk carries a whole-object SHA-256 or a SHA-256 on every frame; every direct file carries its own; `checksum_algorithm` is `sha256`; a reader refuses a manifest that lacks any of these. | **Not met.** Writer: every chunk is covered (`pkg/pipeline/s3_multiprefix_uploader.go:615-617`; `pkg/pipeline/archiver.go:853-855`), but `--no-file-checksums` (`cmd/cargoship/cmd/upload.go:2119`) leaves a direct file with none (`pkg/pipeline/direct_uploader.go:640`, `:676`). Reader: checksums are optional (`pkg/manifest/validate.go:786`), an empty algorithm counts as sha256 on restore (`pkg/manifest/manifest.go:80-83`), and an entry with no digest is restored unverified (`pkg/manifest/batch_restore.go:587`, `:4571`). | #3166 removes "" meaning sha256. **No issue** covers the writer's opt-out or a reader's refusal. |
+| P4 | **SHA-256 coverage required.** Every chunk carries a whole-object SHA-256 or a SHA-256 on every frame; every direct file carries its own; `checksum_algorithm` is `sha256`; a reader refuses a manifest that lacks any of these. | **Not met.** Writer: every chunk is covered (`pkg/pipeline/s3_multiprefix_uploader.go:615-617`; `pkg/pipeline/archiver.go:853-855`), but `--no-file-checksums` (`cmd/cargoship/cmd/upload.go:2119`) leaves a direct file with none (`pkg/pipeline/direct_uploader.go:640`, `:676`). Reader: checksums are optional (`pkg/manifest/validate.go:786`), an empty algorithm counts as sha256 on restore (`pkg/manifest/manifest.go:80-83`), and an entry with no digest is restored unverified (`pkg/manifest/batch_restore.go:587`, `:4571`). | #3166 removes "" meaning sha256; #3207 requires SHA-256 coverage (the writer's opt-out and a reader's refusal). |
 | P5 | **No legacy readers.** A reader accepts only data written at or after the v0.58.0 floor. | **Not met.** Formats 2.0–2.2 are read (`pkg/manifest/manifest.go:24-32`; `manifestAtLeast`, `pkg/manifest/batch_restore.go:4024`); a version with no parseable major is accepted (`pkg/manifest/manifest.go:1546-1553`); `binding_version` 0 is decrypted unbound (`pkg/encryption/kms.go:219-227`); the storage guard compares S3 `Last-Modified` with release dates (`pkg/manifest/source.go:360`, `:368`, `:4043`, `:5128`; `pkg/manifest/partial_encryption.go:192`); an ancestor with no dataset ID is followed (`pkg/manifest/effective.go:125-128`). | #3166 (the floor, in progress), #3167, #3168, #3169, #3170, #3171, #3173 |
-| P6 | **One writer per upload.** At most one run of an upload ID writes at a time, on any host. | **Partly met.** Per machine: an exclusive lock for the command's lifetime, taken before anything is stored; `delete` takes it too (`pkg/pipeline/one_run.go:36-47`; `pkg/resume/lock.go:118`; #3137, merged). A failed run's cleanup deletes nothing while any final manifest of the upload is stored (`pkg/pipeline/one_run.go:123-153`). **Across hosts: not met.** Data keys are not attempt-unique, and the window between that check and the deletes remains (#3155). | #3112 (fencing) |
-| P7 | **No overrides.** The run uses none of: `restore --no-verify` (`cmd/cargoship/cmd/restore.go:560`), `upload --no-file-checksums` (`cmd/cargoship/cmd/upload.go:2119`), `--allow-dependents`, `--allow-unreadable`, `--allow-outside-objects`, `--allow-nested-uploads`, `--allow-relocated`, `--allow-dropping-files`, `--allow-undated-replacement`, `--accept-unresolved` (`cmd/cargoship/cmd/delete.go:1123-1147`; `cmd/cargoship/cmd/dataset.go:622-660`), `--allow-mixed-roots` and `--allow-relocated` on reads (`cmd/cargoship/cmd/restore.go:943-955`), `--trust-plaintext-manifest` and `--trust-manifest-key` (`cmd/cargoship/cmd/verify.go:672-685`), and a `sync` or `ghostship run` with `--max-delete-percent 100`, which turns the skip cap off (`cmd/cargoship/cmd/sync.go:982`; `pkg/pipeline/skipped_files.go:335-351`, `:364`; an `upload` has no opt-in, and its cap is 50 %). | Each is opt-in today. | (a choice of scope, not an issue) |
-| P8 | **A stable environment.** No other principal writes, overwrites or deletes an upload's keys, and no lifecycle rule expires them (A-S3-09); the KMS keys stay usable (A-KMS-01). | Not checked by the code; external. `cargoship lifecycle` can install a rule that deletes every object after 2555 days, and says so (`pkg/aws/lifecycle/manager.go:151`, `:225-234`). | (operator obligation) |
+| P6 | **One writer per upload.** At most one run of an upload ID writes at a time, on any host. | **Partly met.** Per user state directory: an exclusive lock for the command's lifetime, taken before anything is stored; `delete` takes it too (`pkg/pipeline/one_run.go:36-47`; `pkg/resume/lock.go:118`; #3137, merged). The lock file is `<id>.lock` in `GetStateDir()`, which is `$HOME/.cargoship/state` (`pkg/resume/state.go:33-38`), so it excludes only runs that share a HOME. A failed run's cleanup deletes nothing while any final manifest of the upload is stored (`pkg/pipeline/one_run.go:123-153`). **Not met for two state directories, on one host or on two:** two users, `sudo` with another HOME, or two containers each with its own HOME don't exclude each other. Data keys are not attempt-unique, and the window between the cleanup's check and its deletes remains (#3155). | #3112 (fencing) |
+| P7 | **No overrides.** The run uses none of: `restore --no-verify` (`cmd/cargoship/cmd/restore.go:560`), `upload --no-file-checksums` (`cmd/cargoship/cmd/upload.go:2119`), `--allow-dependents`, `--allow-unreadable`, `--allow-outside-objects`, `--allow-nested-uploads`, `--allow-relocated`, `--allow-dropping-files`, `--allow-undated-replacement`, `--accept-unresolved` (`cmd/cargoship/cmd/delete.go:1123-1147`; `cmd/cargoship/cmd/dataset.go:622-660`), `--allow-mixed-roots` and `--allow-relocated` on reads (`cmd/cargoship/cmd/restore.go:943-955`), `--trust-plaintext-manifest` and `--trust-manifest-key` (`cmd/cargoship/cmd/verify.go:672-685`), and `--max-delete-percent 100` on a `sync`, a `ghostship run` watch path, or an `upload --incremental`, which turns the skip cap off (`cmd/cargoship/cmd/sync.go:982`; `cmd/cargoship/cmd/upload.go:1407-1412`, `:2151`, `:4132-4144`; `pkg/pipeline/skipped_files.go:335-351`, `:364`). A plain `upload` has no opt-in, and its cap is 50 %. | Each is opt-in today. | (a choice of scope, not an issue) |
+| P8 | **A stable environment.** No other principal writes, overwrites or deletes an upload's keys, and no lifecycle rule expires them (A-S3-09). The bucket has versioning and Object Lock off, so a delete removes the object (A-S3-07). The KMS keys stay usable (A-KMS-01). | Not checked by the code; external. `cargoship lifecycle` can install a rule that deletes every object after 2555 days, and says so (`pkg/aws/lifecycle/manager.go:151`, `:225-234`). `cargoship fleet lock-status` rates versioning that is off as Critical and recommends versioning and Object Lock (`pkg/fleet/immutability.go:137-158`). A fleet that follows that advice is outside P (G-12). | (operator obligation) |
 | P9 | **No destructive maintenance concurrent with publication.** No prune, delete or balance of a dataset runs while a version of it is being published. | **Not met.** A version published during a delete or prune is named after the deletes, not prevented (`cmd/cargoship/cmd/removed_needed_3139.go:169-195`; #3139, merged). | #3112, #3134 |
 
 Maintainer sign-off on the profile: ☐
@@ -303,8 +304,8 @@ data, unless noted.
 
 | # | Case | Refused at |
 |---|---|---|
-| R-01 | A manifest that requires a format feature this build doesn't know | `pkg/manifest/manifest.go:1346`, `:1462-1490`; also when it doesn't decode, `:1414-1427` |
-| R-02 | A manifest of a newer major format version | `pkg/manifest/manifest.go:1343`, `:1546-1559` |
+| R-01 | A manifest that requires a format feature this build doesn't know. A duplicate or case-variant key can hide the requirement (G-13). | `pkg/manifest/manifest.go:1346`, `:1462-1490`; also when it doesn't decode, `:1414-1427` |
+| R-02 | A manifest of a newer major format version. A duplicate or case-variant key can hide the version (G-13). | `pkg/manifest/manifest.go:1343`, `:1546-1559` |
 | R-03 | A manifest with more entries than the safety limits | `pkg/manifest/manifest.go:1351`; `pkg/manifest/limits.go:117-125` |
 | R-04 | A manifest whose unstored entries name an object or no placeable path | `pkg/manifest/manifest.go:1354`, `:1365-1394` |
 | R-05 | A manifest read as upload X that records another upload ID (without `--allow-relocated`) | `pkg/manifest/source.go:159-164` |
@@ -313,7 +314,7 @@ data, unless noted.
 | R-08 | A manifest rewrite whose read got no ETag, or was of another bucket, or of a key a read doesn't try after the one written | `pkg/manifest/write_once.go:295-322` |
 | R-09 | An `--encrypt-manifest` upload that can't be encrypted (no plaintext fallback) | `pkg/pipeline/pipeline.go:1498-1517` |
 | R-10 | A fresh upload whose ID already has an object under it. **Passes without a word** when listing is denied (`pkg/manifest/upload_id.go:87-89`). | `pkg/manifest/upload_id.go:82-99` |
-| R-11 | A second run of an upload on the same machine, or a run that can't take the upload's lock | `pkg/pipeline/one_run.go:36-47` |
+| R-11 | A second run of an upload that shares the first run's state directory (the same HOME), or a run that can't take the upload's lock | `pkg/pipeline/one_run.go:36-47`; `pkg/resume/state.go:33-38` |
 | R-12 | A failed run's cleanup while any final manifest of the upload is stored, or whether one is can't be told | `pkg/pipeline/one_run.go:123-153`; `pkg/manifest/final_stored.go:27-37` |
 | R-13 | File splitting (a library caller's `EnableFileSplitting`) | `pkg/pipeline/pipeline.go:87-90` |
 | R-14 | A source name that isn't valid UTF-8 (the scan fails; no manifest) | `pkg/pipeline/scanner.go:701-708` |
@@ -336,14 +337,16 @@ listed with what removes it.
 | G-01 | Non-canonical prefixes (`x//y`, `x/./y`, `x/../y`) | `cmd/cargoship/cmd/root_detour_prefix.go:34-35` | #3167 |
 | G-02 | Legacy key layouts and alternate keys | P1 row | #3167, #3168 |
 | G-03 | Formats 2.0–2.2, unbound encrypted manifests, date-based trust excuses, nil-field chain rules | P5 row | #3166, #3170, #3173 |
-| G-04 | Manifests without SHA-256 coverage; `--no-file-checksums` | P4 row | #3166 (part); the rest has no issue |
-| G-05 | Two runs of one upload on two hosts | P6 row | #3112 |
+| G-04 | Manifests without SHA-256 coverage; `--no-file-checksums` | P4 row | #3166 (part), #3207 |
+| G-05 | Two runs of one upload with different state directories: on two hosts, or on one host under two HOMEs (two users, `sudo` with another HOME, two containers) | P6 row | #3112 |
 | G-06 | A prune, delete or balance of a dataset while a version of it is published | P9 row | #3112, #3134 |
 | G-07 | Two final-manifest names stored for one upload (create-only holds per key, not per upload) | `pkg/manifest/keys.go:365-373` | #3112 |
 | G-08 | Trust decisions on evidence weaker than SHA-256: the incremental MD5 skip, balance writes not read back, `migrate --delete-original` by size | `pkg/pipeline/incremental.go:261-279`; `pkg/pipeline/rebalance.go:1342-1353`; `pkg/migration/verify.go:63-75` | #3141 |
 | G-09 | A manifest with split-file entries (`TotalParts > 1`): no writer makes one, and no reader refuses one | `pkg/pipeline/pipeline.go:87-90`; not refused on read (not found) | (no issue) |
 | G-10 | Library-only paths: the single-prefix uploader and `FollowSymlinks` | `pkg/pipeline/pipeline.go:145-148`; `pkg/pipeline/scanner.go:663` | not reachable from the CLI |
 | G-11 | The overrides of P7 | P7 row | (a choice of scope) |
+| G-12 | A bucket with versioning or Object Lock on, as `cargoship fleet lock-status` recommends. CargoShip deletes by key only (no delete in `pkg/` or `cmd/` names a version ID), so on such a bucket a delete leaves the object as a noncurrent version behind a delete marker, still stored and billed. A delete that named a locked version would fail. Retention and deletion then follow the bucket's rules, which the model doesn't describe. | `pkg/fleet/immutability.go:137-158`; A-S3-07 | (a choice of scope; the model would need object versions) |
+| G-13 | A malformed manifest that `encoding/json` decodes leniently: duplicate keys (the last wins) and keys that differ only in case. `{"required_features":["x"],"REQUIRED_FEATURES":[]}` passes the required-features check. | `pkg/manifest/manifest.go:1337`, `:1346`; A-U-03 | #3208 |
 
 ### 5.5 Excluded by the dataset definition
 
@@ -447,13 +450,16 @@ fails a check made at read time.
 - Not checked:
   - a path named twice in one manifest is tolerated (`pkg/manifest/batch_restore.go:2765`);
   - split-file entries are not refused on read (G-09);
-  - checksums are optional (`pkg/manifest/validate.go:744-787`).
+  - checksums are optional (`pkg/manifest/validate.go:744-787`; #3207);
+  - a JSON key given twice, or in two cases, is decoded leniently, so each check
+    above reads only the value `encoding/json` kept (`pkg/manifest/manifest.go:1337`;
+    A-U-03, G-13).
 - Tested (unit): `TestFromJSON_RequiredFeatures`
   (`pkg/manifest/required_features_1504_test.go:36`), `TestValidateManifestCounts`
   (`pkg/manifest/limits_test.go:121`), `TestDeepVerify_FrameUncompressedSpans`
   (`pkg/manifest/frame_span_test.go:39`).
 
-**Pending:** #3166, #3170, and the format model, #3133.
+**Pending:** #3166, #3170, #3207, #3208, and the format model, #3133.
 
 Maintainer sign-off: ☐
 
@@ -484,7 +490,7 @@ per file.
     (`pkg/manifest/batch_restore.go:587`, `:4571`, `:4958-4974`). That is reachable
     on `main` for a direct upload made with `--no-file-checksums` (P4).
 
-**Pending:** P4 (#3166, plus an issue not yet filed).
+**Pending:** P4 (#3166, #3207).
 
 Maintainer sign-off: ☐
 
@@ -496,17 +502,28 @@ Also serves: Byte identity.
 `p` in `S ∩ dom D(v)`, the same bytes at the same path as a full restore, and
 writes nothing for a path outside `D(v)`.
 
+**Narrowing (proposed).** The statement is made only for a `v` whose full restore
+to the destination is not refused as a whole. A full restore can be refused where
+a selective one writes: the collision check compares only the files being
+restored (`pkg/manifest/batch_restore.go:2480-2486`). With `A.txt` and `a.txt` in
+`D(v)` and a destination that ignores case, a full restore is refused, and
+`restore --file A.txt` writes `A.txt`. The same holds for the existing-file
+refusal (`:472-476`), which also looks only at the files being restored.
+
 **Assumptions.** As CS-03.
 
 **Outcome classes.** Integrity, per file, as CS-03.
 
-**Current state: met, on the evidence of an emulator test (no model).**
+**Current state: partly met.** The statement as written is not met, for the
+reason above. The narrowed statement is met on the evidence of an emulator test,
+with no model.
 - Selective and full restores share one per-entry routine
   (`pkg/manifest/batch_restore.go:1979-1990`).
 - The physical route can differ, a frame or the whole chunk
   (`frameFor`, `:4421-4438`), and each route checks its digests.
 - Tested (emulator): the selective half of `TestRoundTripProperty`
-  (`pkg/pipeline/roundtrip_property_test.go:156-184`).
+  (`pkg/pipeline/roundtrip_property_test.go:156-184`). Its sources don't hold two
+  names that differ only in case.
 - Not checked in this review: how a requested path absent from `D(v)` is
   answered.
 
@@ -566,8 +583,9 @@ A-W-04, A-W-06, A-W-10, A-W-11, A-W-12, A-U-01, A-U-04.
 - An encrypted manifest never falls back to plaintext
   (`pkg/pipeline/pipeline.go:1498-1517`).
 - A resume reuses a stored chunk by its key and size (CS-08).
-- **Not met across hosts.** The lock is per machine (P6), and a second host's run
-  of the same upload ID writes the same data keys.
+- **Not met for two runs with different state directories**, on two hosts or
+  under two HOMEs on one host. The lock is per user state directory (P6), and the
+  second run of the upload ID writes the same data keys.
 - Tested (emulator):
   - `TestUpload_UnansweredManifestWriteThatLandsLateKeepsItsData`
     (`pkg/pipeline/unanswered_manifest_3136_integration_test.go:99`);
@@ -610,6 +628,17 @@ absent.
     manifest was saved (`cmd/cargoship/cmd/delete.go:3400`), or 15 minutes with no
     write for one that saved none (`:3733`). A write storage accepts later than
     that is not excluded (A-U-02).
+- A resume's sweep, which runs once the resume's manifest is published, has no
+  quiet period for data objects. It deletes a data object no manifest names only
+  when S3 dates it before the resume started (`pkg/pipeline/resume_sweep.go:102-109`;
+  `sweepCutoff`, `:417-422`). Its 15-minute quiet period applies only to
+  aborting multipart uploads (`:29`, `:110-112`). So the sweep doesn't delete an
+  object that a stopped run's PUT stores after the resume started. Such an
+  object is kept and named by no manifest. No quiet period excludes the late
+  PUT itself (A-U-02); CS-08 covers one that lands at a key the resume wrote.
+  The argument also rests on one final-manifest name per upload (P1, G-07): the
+  resume's create-only write then settles the stopped run's manifest write,
+  which can't land at that key afterwards.
 - Tested (emulator): `TestUpload_ManifestWriteAnsweredWithAServerErrorThenRefusedIsUnconfirmed`
   and `TestUpload_ManifestWriteRefusedAtEachAttemptIsCleanedUp`
   (`pkg/pipeline/unanswered_manifest_3136_integration_test.go:155`, `:194`);
@@ -630,14 +659,24 @@ for a path only when:
 - the source file is evidenced unchanged since its bytes were stored, and
 - the stored object is evidenced to be the one recorded.
 
-**Assumptions.** A-S3-06, A-S3-07, A-S3-09, A-W-10, A-OS-07, A-CRY-01, A-U-01.
+**Assumptions.** A-S3-06, A-S3-07, A-S3-09, A-W-10, A-OS-07, A-CRY-01, A-U-01, A-U-02.
 
 **Outcome classes.** Publication, as CS-06.
 
 **Current state: partly met.**
 - A partial manifest is written only at its own key
   (`pkg/pipeline/pipeline.go:2302`), never at a final one.
-- One run per upload per machine (`pkg/pipeline/one_run.go:36-47`).
+- One run per upload per user state directory (`pkg/pipeline/one_run.go:36-47`;
+  `pkg/resume/state.go:33-38`). Two HOMEs on one host, or two hosts, aren't
+  excluded (P6).
+- A PUT of a stopped run that lands late, at a chunk key the resume also stored
+  (keys are `shard-<n>/chunk-<m>`, `pkg/pipeline/archiver.go:997-1012`), replaces
+  the resume's object. The resume's manifest then records a digest the object
+  doesn't match. A verify or a restore detects this (CS-11), but nothing prevents
+  it (A-U-01, A-U-02).
+- A-S3-07: on a bucket with versioning on (G-12), a key that a resume deletes or
+  overwrites keeps its old bytes as a noncurrent version. Listings, and so a
+  resume's evidence, see only current versions.
 - Source evidence:
   - a resume re-reads each stored file that has a checksum, by SHA-256
     (`pkg/pipeline/resume_recheck.go:25-67`);
@@ -708,7 +747,7 @@ cleanup or a run's post-publication cleanup deletes is disjoint from:
 
 A prune or a balance leaves `D(v)` unchanged for every retained `v`.
 
-**Assumptions.** A-S3-01, A-S3-07, A-S3-09, A-D-01, A-D-02, A-D-03, A-D-04, A-W-07, A-U-02, A-U-05.
+**Assumptions.** A-S3-01, A-S3-07, A-S3-09, A-D-01, A-D-02, A-D-03, A-D-04, A-W-07, A-U-01, A-U-02, A-U-05.
 
 **Outcome classes.** Publication, for the manifests these operations rewrite.
 
@@ -717,7 +756,15 @@ A prune or a balance leaves `D(v)` unchanged for every retained `v`.
   (`pkg/manifest/prune.go:546-560`), and a delete refuses a version others depend
   on (`cmd/cargoship/cmd/delete.go:3132-3163`).
 - After publication, a run deletes only what its manifest doesn't name
-  (`pkg/pipeline/pipeline.go:1543-1555`).
+  (`pkg/pipeline/pipeline.go:1543-1555`). A resume's sweep deletes such a data
+  object only when S3 dates it before the resume started
+  (`pkg/pipeline/resume_sweep.go:102-109`, `:417-422`). No quiet period applies
+  to data objects. A run of the same upload with another state directory that is
+  still writing has the objects it stored before the cutoff deleted (A-U-01).
+- A-S3-07: "deleted" here means removed from the bucket. On a bucket with
+  versioning on (G-12), every delete leaves a noncurrent version, so a deleted
+  object is still stored and billed, and only the current-version view is as
+  this claim describes.
 - **Concurrency: not met.** A version published during a delete or prune is named
   after the deletes, not prevented (`cmd/cargoship/cmd/removed_needed_3139.go:169-195`).
 - A balance deletes vacated chunks without reading back the new ones
@@ -784,7 +831,7 @@ whole restore.
 - The default policy refuses (`:472-476`); collisions are refused (`:2484-2486`).
 - Not claimed:
   - a rename's durability across a crash (the directory isn't synced, A-OS-03);
-  - metadata, which is best-effort (D1).
+  - metadata, which is best-effort (D1; pending #3209).
 - Tested (unit):
   - `TestBatchRestore_FailedRestoreKeepsExistingFile` and `TestAtomicFile_AbortAndCommit`
     (`pkg/manifest/restore_atomic_test.go:58`, `:105`);
@@ -805,13 +852,18 @@ refused with one message naming the release that can read it (#3111).
 releases. A supported relocation or conversion keeps `D(v)` and the archive's
 trust context.
 
-**Assumptions.** A-R-01, A-KMS-02, A-CRY-02.
+**Assumptions.** A-R-01, A-KMS-02, A-CRY-02, A-U-03.
 
 **Outcome classes.** Refusal: the reader names the release.
 
 **Current state:**
-- (a) **met:** `pkg/manifest/manifest.go:1335-1358`, `:1414-1427`, `:1462-1490`,
-  `:1546-1559`.
+- (a) **partly met; pending #3208.** The checks are at
+  `pkg/manifest/manifest.go:1335-1358`, `:1414-1427`, `:1462-1490` and
+  `:1546-1559`, but they read the struct `encoding/json` fills
+  (`:1337`, `:1343`, `:1346`). That decoder folds case and keeps the last of a
+  duplicated key, so `{"required_features":["x"],"REQUIRED_FEATURES":[]}` passes
+  `checkRequiredFeatures`, and a version can be hidden the same way (G-13). A
+  version whose major number doesn't parse is accepted (`:1552-1553`).
 - (b) **not met; pending #3166.** See P5.
 - (c) **pending #3112.** No format is frozen yet. Relocation is by
   `--allow-relocated` (`cmd/cargoship/cmd/restore.go:943-947`); there is no
@@ -866,7 +918,7 @@ that uses only:
 - Tested (unit): `TestIndependentReader` (`pkg/manifest/independent_reader_test.go:27`).
 - A reader against archives written by released binaries is #3122 (v0.59.0).
 
-**Pending:** #3122.
+**Pending:** #3122, #3208 (A-U-03).
 
 Maintainer sign-off: ☐
 
@@ -896,8 +948,9 @@ The review was of `9bcdf60a5`; these were checked at `238785d31`.
 4. **MD5** (review §1: "for DVC interoperability only"). `upload --incremental`
    also skips a file on an MD5 match (`pkg/pipeline/incremental.go:261-279`; #3141).
 5. **Same-ID writers** (review §4, P0: "a concurrency risk to test, not a
-   demonstrated data-loss exploit"). It was demonstrated (#3137) and fixed for one
-   machine. It is still open across hosts (P6).
+   demonstrated data-loss exploit"). It was demonstrated (#3137) and fixed for runs
+   that share a user state directory (one HOME). It is still open for two HOMEs
+   on one host and for two hosts (P6).
 6. **Settling a write by absence** (review §2, step 6: "definite refusal/absence
    ⇒ failure"). Since #3136, absence after an attempt that storage didn't refuse is
    unknown, not failure (`pkg/pipeline/pipeline.go:1849-1872`).
