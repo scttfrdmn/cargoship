@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -62,14 +63,20 @@ func (e *UploadLockedError) Holder() string {
 // StaleLock is the recovery from a lock no process holds: none, as the
 // system releases a lock as its process exits, but where the lock file is
 // on a file system that keeps a lock past its process, removing the file.
+//
+// #3155 review, round 5: a lock file that records no holder is one a run
+// may be taking right now, which records itself once it holds the lock, so
+// the recovery says first to run again in a moment.
 func (e *UploadLockedError) StaleLock() string {
-	gone := "if no run of it is going"
-	if e.PID > 0 {
-		gone = fmt.Sprintf("if no process %d is running", e.PID)
+	taking, gone := "", fmt.Sprintf("if no process %d is running", e.PID)
+	if e.PID <= 0 {
+		taking = "Its lock file records no holder yet, as when a run of it is taking the lock right now, which " +
+			"records itself once it holds it: run this again in a moment. "
+		gone = "if no run of it is going"
 	}
-	return fmt.Sprintf("A run that crashed holds no lock, since the system releases it as the process exits, "+
+	return fmt.Sprintf("%sA run that crashed holds no lock, since the system releases it as the process exits, "+
 		"however it exits; %s, the lock file is on a file system that keeps a lock past its process, as some network "+
-		"file systems do: remove it (rm %s), and run this again", gone, shellarg.Quote(e.Path))
+		"file systems do: remove it (rm %s), and run this again", taking, gone, shellarg.Quote(e.Path))
 }
 
 // UploadLock is a held lock on one upload's runs on this machine (#3137).
@@ -98,7 +105,7 @@ func LockUpload(uploadID string) (*UploadLock, error) {
 		return nil, err
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return nil, fmt.Errorf("%w: create %s: %w", ErrLockUnwritable, stateDir, err)
+		return nil, fmt.Errorf("lock upload %s: %w", uploadID, unwritableDir(stateDir, err))
 	}
 	l, err := filelock.TryLock(path, uploadLockOptions)
 	if err != nil {
@@ -109,12 +116,13 @@ func LockUpload(uploadID string) (*UploadLock, error) {
 
 // ProbeUpload reports whether a run of upload uploadID on this machine holds
 // the lock of its runs, as LockUpload finds it, without taking it or creating
-// anything (#3155 review, round 4): a dry run's look, which a run that takes
-// the lock then isn't refused for (filelock.Probe). It returns nil when no
-// lock file is there, or none holds it, and the errors LockUpload returns
-// otherwise: a *UploadLockedError when a run holds it, a
-// *LockUnopenableError for one that can't be opened, and one wrapping
-// ErrLockUnwritable when there is no home directory to look in.
+// anything (#3155 review, round 4): a dry run's look, a shared lock released
+// at once (filelock.Probe), which reaches LockUpload's verdict on the same
+// file (round 5). It returns nil when no lock file is there, or none holds
+// it, and the errors LockUpload returns otherwise: a *UploadLockedError when
+// a run holds it, a *LockUnopenableError for one that is there but can't be
+// opened, and one wrapping ErrLockUnwritable for a state directory that
+// can't be searched or written, or no home directory to look in.
 func ProbeUpload(uploadID string) error {
 	_, path, err := lockPath(uploadID)
 	if err != nil {
@@ -155,17 +163,46 @@ func lockPath(uploadID string) (stateDir, path string, err error) {
 // lockError is the error of upload uploadID's lock at path for err, what
 // filelock gave as it took or looked at it (doing): a *UploadLockedError
 // when another process holds it, and a *LockUnopenableError when the file is
-// there but can't be opened (#3155 review, round 4).
+// there but can't be opened (#3155 review, round 4). Round 5: a permission
+// error of a lock file that isn't there, or can't be seen, as in a state
+// directory this user can't search, is the directory's, which can't be
+// written (ErrLockUnwritable, unwritableDir), as is a lock file that can't
+// be created.
 func lockError(uploadID, path, doing string, err error) error {
 	var held *filelock.HeldError
 	switch {
 	case errors.As(err, &held):
 		h := held.Holder
 		return &UploadLockedError{UploadID: uploadID, Path: path, Host: h.Host, PID: h.PID, Started: h.Started}
-	case !errors.Is(err, ErrLockUnwritable) && errors.Is(err, fs.ErrPermission):
-		return &LockUnopenableError{UploadID: uploadID, Path: path, Err: err}
+	case errors.Is(err, ErrLockUnwritable):
+		return fmt.Errorf("%s upload %s: %w", doing, uploadID, unwritableDir(filepath.Dir(path), err))
+	case errors.Is(err, fs.ErrPermission):
+		if _, lErr := os.Lstat(path); lErr == nil {
+			return &LockUnopenableError{UploadID: uploadID, Path: path, Err: err}
+		}
+		return fmt.Errorf("%s upload %s: %w", doing, uploadID, unwritableDir(filepath.Dir(path), err))
 	}
 	return fmt.Errorf("%s upload %s: %w", doing, uploadID, err)
+}
+
+// unwritableDir is the error, wrapping ErrLockUnwritable, of dir, the state
+// directory, which a lock can't be taken in for err (#3155 review, round 5):
+// it names the directory, why, and, for a directory this user may not
+// search or write, as one a run under sudo made root's, how to give it, and
+// the ~/.cargoship it is in, back.
+func unwritableDir(dir string, err error) error {
+	why := err
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		why = pe.Err
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("%w: %s (%v)", ErrLockUnwritable, dir, why)
+	}
+	return fmt.Errorf("%w: %s can't be searched or written by this user (%v), as when a run under sudo made it, "+
+		"or the directory it is in, root's: give them back to this user, and the mode that lets only this user in "+
+		"(sudo chown -R \"$USER\" %s, then chmod 700 %s)", ErrLockUnwritable, dir, why,
+		shellarg.Quote(filepath.Dir(dir)), shellarg.Quote(dir))
 }
 
 // LockUnopenableError means the lock file of upload UploadID's runs on this

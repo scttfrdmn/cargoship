@@ -23,8 +23,20 @@ func TestProbe(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "a lock file a holder is taking", held: true, setup: func(t *testing.T, path string) {
+		// #3155 review, round 5: as a holder that crashed between creating
+		// its lock file and writing its record leaves it.
+		{name: "an empty lock file a crashed holder left", setup: func(t *testing.T, path string) {
 			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "a held lock file that records no holder yet", held: true, setup: func(t *testing.T, path string) {
+			l, err := TryLock(path, testOptions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = l.Close() })
+			if err := l.f.Truncate(0); err != nil { // as between the holder's lock and its record
 				t.Fatal(err)
 			}
 		}},

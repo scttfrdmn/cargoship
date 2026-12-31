@@ -149,12 +149,13 @@ func TryLock(path string, o Options) (*Lock, error) {
 // closed, never removed; anything at path that isn't a regular file, or is a
 // hard link, is refused as TryLock refuses it.
 //
-// An empty lock file is one a holder is taking: TryLock creates it, then
-// locks it, then writes its record. Probe takes it to be held, without the
-// look at its lock that would refuse that holder its lock. Otherwise the
-// look is a shared lock, taken without waiting and released at once, so
-// two looks don't refuse each other; a TryLock that meets it, of a lock
-// file a holder that crashed left, is refused, as by any holder.
+// The look is a shared lock, taken without waiting and released at once, so
+// two looks don't refuse each other, and it finds what TryLock would find
+// of the same file (#3155 review, round 5): an empty lock file, as one a
+// holder that crashed between creating it and writing its record leaves, is
+// held only when a process holds its lock. A TryLock that meets the look is
+// refused, as by any holder: one of a lock file a holder that crashed left,
+// or of one it has just created, which records no holder yet.
 func Probe(path string, o Options) (*HeldError, error) {
 	if fi, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -178,9 +179,6 @@ func Probe(path string, o Options) (*HeldError, error) {
 	}
 	if err := checkLinks(f, path, o); err != nil {
 		return nil, err
-	}
-	if fi.Size() == 0 {
-		return &HeldError{Path: path}, nil
 	}
 	if o.BeforeLock != nil {
 		o.BeforeLock(path)

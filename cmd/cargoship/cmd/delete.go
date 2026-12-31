@@ -1609,8 +1609,9 @@ func deleteLockRefusal(warn io.Writer, deleting, id string, err error) error {
 
 // deleteLocked is the refusal a dry run of upload uploadID's delete says the
 // delete would get for the locks it takes (lockDelete), its own and those of
-// nested: it only looks at each (resume.ProbeUpload), and so creates nothing,
-// and takes no lock a run is taking then (#3155 review, round 4).
+// nested: it only looks at each (resume.ProbeUpload), and so creates and
+// removes nothing (#3155 review, round 4), and reaches the verdict the
+// delete's lock does on the same file (round 5).
 func deleteLocked(uploadID string, nested ...string) error {
 	for _, id := range append([]string{uploadID}, nested...) {
 		if err := deleteLockRefusal(io.Discard, uploadID, id, resume.ProbeUpload(id)); err != nil {

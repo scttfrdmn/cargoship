@@ -1607,24 +1607,28 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   taken by the next run of that upload. If the message names a process that
   isn't running, the state directory is on a file system that keeps a lock
   past its process, as some network file systems do: remove the file, as the
-  message says, and run the command again. When the state directory can't
-  be written, or there is no home directory to find it in (`HOME` unset, as
-  for a systemd system service), a new upload runs without the lock, and
-  warns
-  `⚠️  Upload <upload-id> runs without the lock that keeps a second run of it on this machine out (#3137): …`;
-  a resume is refused. `cargoship delete` of the upload takes the lock too,
+  message says, and run the command again. A refusal that names no process
+  may mean a run is taking the lock right now: run the command again in a
+  moment. When the state directory can't be searched or written, as when a
+  run under `sudo` made it root's, or there is no home directory to find it
+  in (`HOME` unset, as for a systemd system service), a new upload runs
+  without the lock, and warns
+  `⚠️  Upload <upload-id> runs without the lock that keeps a second run of it on this machine out (#3137): …`,
+  naming the directory and how to fix it; a resume is refused. `cargoship delete` of the upload takes the lock too,
   so it doesn't delete what a run of the upload here is storing: while a
   run holds it, the delete is refused, and its dry run says it would be,
   exit `1`, naming that run's process and host:
   `refusing to delete upload <upload-id>, so nothing was deleted: a run of it on this machine is going, as another process (pid <n> on host <host>, started <time>) holds the lock of its runs, …`.
   With `--allow-nested-uploads` it also takes the lock of each upload
   stored in a root nested in its own, whose objects it deletes with its
-  own. A dry run only looks at each lock: it takes none, creates no state
-  directory or lock file, and removes none. A lock file that is there but
+  own. A dry run only looks at each lock, with a shared lock it releases at
+  once: it creates no state directory or lock file, and removes none. A lock file that is there but
   can't be opened, as one left by a run of the upload as root under `sudo`,
   refuses the run or the delete, because such a run may still be going.
   Check that no cargoship process of the upload is running, as any user,
-  then remove the file, as the message says.
+  then remove the file, as the message says. A dry run and the delete reach
+  the same verdict on the same file: a lock file that a run left empty when
+  it crashed, which no process holds, refuses neither.
 - **A failed run's cleanup checks for a final manifest first.** Before it
   deletes anything, a failed upload's cleanup checks whether a final
   manifest of the upload is stored. If one is, another run of the upload,

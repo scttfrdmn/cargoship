@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -41,11 +42,15 @@ func emptyHome(t *testing.T) string {
 // runs on this machine, and released it, which created the lock file, and
 // removed it, so a run of the upload that started then was refused, naming
 // the dry run's process. A dry run only looks now: it opens a lock file
-// that is there, and takes no lock a run is taking.
+// that is there, and takes a shared lock of it, at once released. Round 5:
+// it looks at an empty lock file too, as a real lock finds it, so a run
+// whose lock file it opens between the run's creating and locking it is
+// refused, the race the review accepted. That refusal names no process, as
+// the look records none, and says to run again in a moment.
 func TestDeleteDryRun_LeavesTheLockToARunOfTheUpload(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("a Windows lock file a look has open isn't removed as its run releases it, and the next run takes " +
-			"it as it finds it, so a look can meet that run as it locks it")
+		t.Skip("a Windows lock file a look has open isn't removed as its run releases it, so the next run's " +
+			"refusal, when it meets a look, names the run before it")
 	}
 	emptyHome(t)
 	id := fmt.Sprintf("20261231-%016x", time.Now().UnixNano())
@@ -75,8 +80,13 @@ func TestDeleteDryRun_LeavesTheLockToARunOfTheUpload(t *testing.T) {
 	close(stop)
 	<-done
 	require.Positive(t, looks)
-	assert.Empty(t, refused, "a run of the upload must not be refused for a dry run of its delete (%d of 2000 were, "+
-		"over %d looks)", len(refused), looks)
+	t.Logf("%d of 2000 runs met a look as they took the lock, over %d looks", len(refused), looks)
+	for _, err := range refused {
+		var held *resume.UploadLockedError
+		require.ErrorAs(t, err, &held, "a run is refused only as it meets a look, as by any holder")
+		assert.Zero(t, held.PID, "a look records no process, so the refusal names none: %v", err)
+		assert.ErrorContains(t, err, "run this again in a moment", "and says to run again")
+	}
 }
 
 // TestDeleteDryRun_CreatesNothing pins #3155 review, round 4, item 1: a dry
@@ -146,4 +156,23 @@ func TestLockDelete_GoesOnForAnIDNoRunTakes(t *testing.T) {
 	assert.NoError(t, deleteLocked(id), "so a dry run says nothing refuses it")
 	_, err = os.Stat(filepath.Join(home, ".cargoship", "state"))
 	assert.ErrorIs(t, err, fs.ErrNotExist, "and creates nothing")
+}
+
+// TestDeleteDryRun_AgreesWithTheDeleteOnAnEmptyLockFile pins #3155 review,
+// round 5, item 1: a run that crashed between creating its lock file and
+// writing its record leaves it empty, and the dry run took any empty lock
+// file to be held, so it said the delete would be refused, every time,
+// while the delete took the lock and went ahead. The dry run looks at its
+// lock now, as at any other, so both go ahead.
+func TestDeleteDryRun_AgreesWithTheDeleteOnAnEmptyLockFile(t *testing.T) {
+	emptyHome(t)
+	id := fmt.Sprintf("20261231-%016x", time.Now().UnixNano())
+	path := lockFileOf(t, id)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, nil, 0o600)) // as a run that crashed leaves it
+
+	assert.NoError(t, deleteLocked(id), "no process holds the lock, so the dry run says nothing refuses the delete")
+	locks, err := lockDelete(io.Discard, id)
+	require.NoError(t, err, "as the delete, which takes the lock")
+	locks.release()
 }
