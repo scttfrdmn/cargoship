@@ -545,7 +545,15 @@ func TestAgentBudget_AFailedReloadIsTriedOncePerCycleAndBackedOff(t *testing.T) 
 					"once", c, at)
 			}
 			assert.Greater(t, len(starts), nLoaded, "some cycles waited")
-			assert.Less(t, time.Since(began), time.Duration(nLoaded+5)*bound,
+			// A store that didn't answer delays the cycles by its bound once in
+			// each load. Once for each source would take at least sources times
+			// that, as a bound never ends early, so that is the limit: it fails
+			// that whatever the runner's speed, and gives the right behaviour
+			// sources times its waits. A limit of five bounds over the waits
+			// left too little for a busy runner (#3196).
+			took := time.Since(began)
+			t.Logf("the %d loads took %v, with a %v bound", nLoaded, took, bound)
+			assert.Less(t, took, time.Duration(nLoaded*sources)*bound,
 				"a store that didn't answer delayed the cycles by its bound once in each load, not once for each source")
 		})
 	}
@@ -608,7 +616,15 @@ func TestAgentBudget_AGatedAgentLoadsAgainEachCycle(t *testing.T) {
 				}
 				assert.Equal(t, 1, loads-before, "cycle %d loads again, once for its %d sources", c, sources)
 			}
-			assert.Less(t, time.Since(began), time.Duration(failing+3)*bound,
+			// A store that didn't answer delays each cycle by its bound once.
+			// Once for each source would take at least sources times that, as
+			// a bound never ends early, so that is the limit: it fails that
+			// whatever the runner's speed, and gives the right behaviour sources
+			// times its waits. 800 ms for five 100 ms waits failed on a busy
+			// macOS runner at 861 ms (#3196).
+			took := time.Since(began)
+			t.Logf("the %d failing cycles took %v, with a %v bound", failing, took, bound)
+			assert.Less(t, took, time.Duration(failing*sources)*bound,
 				"a store that didn't answer delayed each cycle by its bound once, not once for each source")
 
 			// The store recovers and answers as a healthy one does, so its load
