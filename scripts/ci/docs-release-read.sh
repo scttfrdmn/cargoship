@@ -37,9 +37,9 @@ out=$1
 want=${2:-}
 # A dispatch by hand can pass any string as release_tag, and the tag is then
 # named in the run's messages, so refuse anything but a release tag before
-# using it, without echoing it.
-tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
-if [ -n "$want" ] && ! [[ $want =~ $tag_re ]]; then
+# using it, without echoing it. The pattern is release-tag-ok.sh's.
+here=$(cd "$(dirname "$0")" && pwd)
+if [ -n "$want" ] && ! bash "$here/release-tag-ok.sh" "$want"; then
   echo "::error::RELEASE_TAG is not a release tag (vX.Y.Z or vX.Y.Z-PRERELEASE), so it isn't used"
   exit 2
 fi

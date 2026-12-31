@@ -8,6 +8,11 @@
 # run, not deploy the previous root. A push or a dispatch by hand reads once.
 # Each case checks the exit code, the number of reads and the file written.
 #
+# It also pins scripts/ci/release-tag-ok.sh, the one release-tag pattern the
+# read checks RELEASE_TAG with: its cases, that every check of a release tag
+# calls it and none keeps a copy of the pattern, and that release.yml runs it
+# before anything builds a draft.
+#
 # Exit codes: 0 = every case passed; 1 = a case failed.
 
 set -euo pipefail
@@ -112,6 +117,8 @@ check "a listing that keeps failing fails"       v0.58.0      1    4     -      
 check "a tag only as a prefix doesn't count"     v0.58.0      1    4     -       'v0.58.0-rc.1 true\nv0.57.0 false\n'
 check "a published rc counts"                    v0.58.0-rc.1 0    1     'v0.58.0-rc.1 true\nv0.57.0 false\n' 'v0.58.0-rc.1 true\nv0.57.0 false\n'
 check "an rc tag passes the check, then waits"   v0.58.0-rc.2 0    2     'v0.58.0-rc.2 true\n' 'v0.57.0 false\n' 'v0.58.0-rc.2 true\n'
+check "an inner hyphen passes the check"         v0.58.0-rc-1 0    1     'v0.58.0-rc-1 true\n' 'v0.58.0-rc-1 true\n'
+check "a beta tag passes the check"              v0.58.0-beta.2 0  1     'v0.58.0-beta.2 true\n' 'v0.58.0-beta.2 true\n'
 # A tag that isn't vX.Y.Z or vX.Y.Z-PRERELEASE is refused before any read,
 # and isn't echoed.
 check "a tag short of vX.Y.Z is refused unread"  v0.58        2    0     -       "$new"
@@ -120,6 +127,8 @@ check "a tag with a newline is refused unread"   'v0.58.0\nv0.57.0' 2 0  -      
 check "a tag with \$( is refused unread"         'v0.58.0$(touch pwned)' 2 0 - "$new"
 check "a tag with a space is refused unread"     'v0.58.0 true' 2 0      -       "$new"
 check "a tag without its v is refused unread"    0.58.0       2    0     -       "$new"
+check "build metadata is refused unread"         v0.58.0+build.1 2 0     -       "$new"
+check "an empty prerelease is refused unread"    v0.58.0-     2    0     -       "$new"
 
 # Usage errors exit 2.
 got_exit=0
@@ -129,6 +138,74 @@ if [ "$got_exit" -ne 2 ]; then
   failed=1
 else
   echo "ok: no arguments is a usage error"
+fi
+
+# release-tag-ok.sh itself: exit 0 or 2, and never a word of output.
+tag_ok="$here/release-tag-ok.sh"
+# tag_case NAME WANT_EXIT ARG...
+tag_case() {
+  local name=$1 want=$2 got=0 out
+  shift 2
+  out=$(bash "$tag_ok" "$@" 2>&1) || got=$?
+  if [ "$got" -ne "$want" ] || [ -n "$out" ]; then
+    echo "FAIL: release-tag-ok: ${name}: exit ${got} (want ${want}), output '${out}' (want none)"
+    failed=1
+  else
+    echo "ok: release-tag-ok: ${name}"
+  fi
+}
+tag_case "a stable tag"        0 v0.58.0
+tag_case "an rc with a dot"    0 v0.58.0-rc.1
+tag_case "an inner hyphen"     0 v0.58.0-rc-1
+tag_case "a beta"              0 v0.58.0-beta.2
+tag_case "build metadata"      2 v0.58.0+build.1
+# shellcheck disable=SC2016 # the $( is the input under test, unexpanded on purpose
+tag_case "a refused tag"       2 'v0.58.0$(x)'
+tag_case "no tag"              2
+tag_case "two tags"            2 v0.58.0 v0.58.1
+
+# One pattern, defined once: each check of a release tag calls the script,
+# and none of them, nor any other workflow or CI script, keeps a copy of an
+# anchored tag pattern (^v<major>.<minor>.<patch>). Version strings matched
+# inside other text, as check-doc-versions.sh does, aren't tag checks.
+repo=$(cd "$here/../.." && pwd)
+for caller in scripts/ci/docs-release-read.sh .github/workflows/release.yml .github/workflows/real-aws-integration.yml; do
+  if ! grep -q 'release-tag-ok\.sh' "$repo/$caller"; then
+    echo "FAIL: ${caller} doesn't call release-tag-ok.sh"
+    failed=1
+  fi
+done
+want_calls=3 # the guard, attach-report's release_tag, and a re-attach's ref
+got_calls=$(grep -c 'bash scripts/ci/release-tag-ok\.sh' "$repo/.github/workflows/real-aws-integration.yml" || true)
+if [ "$got_calls" -ne "$want_calls" ]; then
+  echo "FAIL: real-aws-integration.yml runs release-tag-ok.sh ${got_calls} times (want ${want_calls})"
+  failed=1
+fi
+if copies=$(grep -rlF -- '^v[0-9]+\.[0-9]+\.[0-9]+' "$repo/.github/workflows" "$repo/scripts/ci" | grep -v '/release-tag-ok\.sh$' | grep -v '/test-docs-release-read\.sh$'); then
+  echo "FAIL: a copy of the release-tag pattern outside release-tag-ok.sh: $(echo "$copies" | tr '\n' ' ')"
+  failed=1
+else
+  echo "ok: the release-tag pattern is defined once"
+fi
+
+# release.yml checks the tag before anything builds: in the goreleaser job,
+# the check comes before every step that uses an action other than checkout,
+# goreleaser's among them.
+order=$(awk '
+  /^  goreleaser:$/ { injob = 1; next }
+  injob && /^  [A-Za-z0-9_-]+:$/ { injob = 0 }
+  !injob { next }
+  /release-tag-ok\.sh/ && !check { check = NR }
+  /uses: / && !/uses: actions\/checkout@/ && !first { first = NR }
+  /uses: goreleaser\/goreleaser-action@/ && !gr { gr = NR }
+  END { printf "%d %d %d\n", check, first, gr }
+' "$repo/.github/workflows/release.yml")
+read -r check_line first_line gr_line <<<"$order"
+if [ "$check_line" -eq 0 ] || [ "$gr_line" -eq 0 ] || [ "$check_line" -ge "$first_line" ] || [ "$check_line" -ge "$gr_line" ]; then
+  echo "FAIL: release.yml's goreleaser job doesn't check the tag before it builds (check at line ${check_line}, first non-checkout action at ${first_line}, goreleaser at ${gr_line})"
+  failed=1
+else
+  echo "ok: release.yml checks the tag (line ${check_line}) before any build step (line ${first_line}) and goreleaser (line ${gr_line})"
 fi
 
 if [ "$failed" -ne 0 ]; then

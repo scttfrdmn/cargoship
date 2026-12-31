@@ -540,11 +540,17 @@ one pending job per group: a newer queued run replaces the pending one.
 The docs deploy that the Release workflow starts after publishing names the
 release (`release_tag`). That run reads the release list again, with backoff,
 until it shows the release as published, and fails rather than deploy the
-previous root (`scripts/ci/docs-release-read.sh`). It refuses a `release_tag`
-that isn't `vX.Y.Z` or `vX.Y.Z-PRERELEASE` before reading anything, as the
-real-AWS lane's guard does. The root tree is the newest
+previous root (`scripts/ci/docs-release-read.sh`). The root tree is the newest
 published stable release; a published prerelease never becomes the root, but it
 does count as published, so it doesn't hold `main`'s deploys.
+
+**Release tags.** A release tag is `vX.Y.Z` or `vX.Y.Z-PRERELEASE`, where
+PRERELEASE is letters, digits, dots and hyphens (`v0.58.0-rc.1`,
+`v0.58.0-rc-1`); build metadata (`+…`) is refused. The pattern lives only in
+`scripts/ci/release-tag-ok.sh`. The Release workflow checks the pushed tag with
+it before it builds anything, so a tag the later checks would refuse fails
+without a draft. The real-AWS lane's guard and attach-report, and the docs
+deploy's release read, check `release_tag` with it before using it.
 
 ## 🤝 Community
 

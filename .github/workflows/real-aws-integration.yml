@@ -113,21 +113,25 @@ jobs:
       report_name: ${{ steps.report.outputs.name }}
       tests_outcome: ${{ steps.tests.outcome }}
     steps:
+      # First, so the guard can run the release-tag check from the checkout.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       # A release can't be verified without the role, so a release's run fails
       # rather than skipping: a skipped suite would let the draft be published
       # unverified (#3119).
       #
       # It refuses a release_tag that isn't a release tag before anything
       # uses it, and doesn't echo it: the later steps name it in messages,
-      # outputs and gh calls (#3119).
+      # outputs and gh calls (#3119). The pattern is release-tag-ok.sh's, the
+      # one release.yml checks before it builds the draft.
       - name: Check for AWS role configuration
         id: guard
         env:
           ROLE_ARN: ${{ secrets.AWS_CI_ROLE_ARN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
-          if [ -n "$RELEASE_TAG" ] && ! [[ $RELEASE_TAG =~ $tag_re ]]; then
+          if [ -n "$RELEASE_TAG" ] && ! bash scripts/ci/release-tag-ok.sh "$RELEASE_TAG"; then
             echo "::error title=Release not verified::release_tag is not a release tag (vX.Y.Z or vX.Y.Z-PRERELEASE), so it isn't used. The draft stays unpublished."
             exit 1
           fi
@@ -140,10 +144,6 @@ jobs:
             echo "AWS_CI_ROLE_ARN not set — skipping real-AWS suite (expected on forks)."
             echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Checkout code
-        if: steps.guard.outputs.configured == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
         if: steps.guard.outputs.configured == 'true'
@@ -374,6 +374,10 @@ jobs:
       contents: write # upload the release asset, to a draft too
       actions: read   # read the report artifact (and, to re-attach, the earlier run)
     steps:
+      # For the release-tag check, release-tag-ok.sh.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Resolve the run and tag
         id: target
         env:
@@ -383,11 +387,10 @@ jobs:
           RESULT: ${{ needs.real-aws.result }}
         run: |
           # The tag goes into GITHUB_OUTPUT and gh calls, and this job runs
-          # even when the guard refused it, so it is checked here too. Neither
-          # refusal echoes the value (#3119).
-          tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+          # even when the guard refused it, so it is checked here too, with
+          # release-tag-ok.sh. No refusal echoes what it refused (#3119).
           if [ -z "$REATTACH_RUN_ID" ]; then
-            if ! [[ $RELEASE_TAG =~ $tag_re ]]; then
+            if ! bash scripts/ci/release-tag-ok.sh "$RELEASE_TAG"; then
               echo "::error::release_tag is not a release tag (vX.Y.Z or vX.Y.Z-PRERELEASE), so it isn't used"; exit 1
             fi
             run_id="$GITHUB_RUN_ID"
@@ -405,10 +408,10 @@ jobs:
             # A release's suite runs in the Release workflow's run, which calls
             # this workflow (#3119), so the report is that run's.
             if [ "$path" != ".github/workflows/release.yml" ]; then
-              echo "::error::run ${REATTACH_RUN_ID} is a run of ${path}, not of the Release workflow"; exit 1
+              echo "::error::run ${REATTACH_RUN_ID} is not a run of the Release workflow"; exit 1
             fi
-            if [ "$event" != "push" ] || ! [[ $tag =~ $tag_re ]]; then
-              echo "::error::run ${REATTACH_RUN_ID} is not a release-tag run (event=${event}, or its ref isn't vX.Y.Z or vX.Y.Z-PRERELEASE)"; exit 1
+            if [ "$event" != "push" ] || ! bash scripts/ci/release-tag-ok.sh "$tag"; then
+              echo "::error::run ${REATTACH_RUN_ID} is not a release-tag run: not a tag push, or its ref isn't vX.Y.Z or vX.Y.Z-PRERELEASE"; exit 1
             fi
             # The report attests the run's commit; refuse a tag that has moved since.
             tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${tag}" --jq .sha)"

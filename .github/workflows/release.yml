@@ -67,6 +67,20 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The trigger takes any v*.*.* tag, but the real-AWS lane's guard and
+      # attach-report, and the docs deploy, take only what release-tag-ok.sh
+      # does. Checked here, before anything is built, a tag they would refuse
+      # fails the release without a draft, rather than leave a draft that can
+      # never be published (#3119). The message doesn't echo the tag.
+      - name: Check the tag is a release tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! bash scripts/ci/release-tag-ok.sh "$TAG"; then
+            echo "::error title=Not a release tag::the pushed tag is not vX.Y.Z or vX.Y.Z-PRERELEASE (letters, digits, dots and hyphens; no +build metadata). Nothing was built. Push a tag of that form."
+            exit 1
+          fi
+
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
