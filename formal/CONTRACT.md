@@ -136,8 +136,10 @@ is no "capture unknown" class for a published version.
 | **unavailable** | The object can't be read now. | `archived` (`pkg/manifest/deep_verify.go:62-66`). Today `missing` (`:40-41`, `:1455-1458`, `:2275-2282`) covers both an object that is absent and any other failed fetch (403, 5xx, timeout, a KMS refusal). The contract proposes splitting "absent" from "temporarily unavailable". |
 | **mismatch** | The bytes differ from the recorded digest, or don't decode as the manifest describes. | `mismatch` (`pkg/manifest/deep_verify.go:37-39`, `:2287-2292`). |
 
-Before any verify or restore, a published version's integrity is not yet
-checked: an upload doesn't read its chunks back (A-S3-03).
+Until a `verify --deep` or a restore with verification on reads the objects, a
+published version's integrity is not checked: an upload doesn't read its chunks
+back (A-S3-03), and a plain `verify` doesn't download the stored objects or
+recompute their checksums (`cmd/cargoship/cmd/verify.go:434`).
 
 ## 4. Decisions
 
@@ -671,9 +673,12 @@ for a path only when:
   excluded (P6).
 - A PUT of a stopped run that lands late, at a chunk key the resume also stored
   (keys are `shard-<n>/chunk-<m>`, `pkg/pipeline/archiver.go:997-1012`), replaces
-  the resume's object. The resume's manifest then records a digest the object
-  doesn't match. A verify or a restore detects this (CS-11), but nothing prevents
-  it (A-U-01, A-U-02).
+  the resume's object. When the late object's bytes differ from the resume's,
+  the resume's manifest then records a digest the object doesn't match, and
+  `verify --deep` or a restore with verification on detects it (CS-11). A plain
+  `verify` doesn't, because it doesn't download the stored objects or recompute
+  their checksums (`cmd/cargoship/cmd/verify.go:434`). Nothing prevents the
+  replacement (A-U-01, A-U-02).
 - A-S3-07: on a bucket with versioning on (G-12), a key that a resume deletes or
   overwrites keeps its old bytes as a noncurrent version. Listings, and so a
   resume's evidence, see only current versions.
