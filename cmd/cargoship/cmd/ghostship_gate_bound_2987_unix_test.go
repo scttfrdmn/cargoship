@@ -237,6 +237,7 @@ func TestAgentBudget_TheLoadAgainNamesTheGateThatGaveUp(t *testing.T) {
 func TestAgentBudget_AStrandedReadIsTheStoresOnlyCall(t *testing.T) {
 	for _, name := range []string{"budgets.json", "budgets\x1b[2J.json"} {
 		t.Run(termsafe.Line(name), func(t *testing.T) {
+			record, gate := costRecordBound, cycleGateBound // an agent's own, for once the stall is over
 			shortGateBound(t, 100*time.Millisecond)
 			shortBound(t, 100*time.Millisecond) // a load again's, were one started
 			path := filepath.Join(t.TempDir(), name)
@@ -247,7 +248,9 @@ func TestAgentBudget_AStrandedReadIsTheStoresOnlyCall(t *testing.T) {
 			var loads, loading atomic.Int64
 			load := b.load
 			b.load = func(ctx context.Context, warn io.Writer, ignore bool) (*cost.Manager, error) {
-				loads.Add(1)
+				if loads.Add(1) == 1 {
+					time.Sleep(slowLoad) // as a loaded runner's first load after the stall (#3196)
+				}
 				loading.Add(1)
 				defer loading.Add(-1)
 				return load(ctx, warn, ignore)
@@ -272,6 +275,12 @@ func TestAgentBudget_AStrandedReadIsTheStoresOnlyCall(t *testing.T) {
 			assert.Zero(t, loads.Load(), "no load of the store started while the read was out")
 			assert.Zero(t, loading.Load(), "none is out")
 
+			// The stall is over, and the store answers as a healthy one does,
+			// so its load and its gate's read get an agent's bounds back. Under
+			// the 100 ms one, a loaded race runner's load took longer and was
+			// given up on, and the next poll loaded again (#3196).
+			shortBound(t, record)
+			shortGateBound(t, gate)
 			release()
 			var got *cost.Manager
 			require.Eventually(t, func() bool { // once the read given up on returns
@@ -303,6 +312,7 @@ func TestAgentBudget_AStrandedCallHoldsTheAgentWhereverItsStoreResolves(t *testi
 		{"the store configured doesn't resolve", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			record, gate := costRecordBound, cycleGateBound // an agent's own, for once the stall is over
 			shortGateBound(t, 100*time.Millisecond)
 			shortBound(t, 100*time.Millisecond) // a load again's, were one started
 			dir := t.TempDir()
@@ -314,7 +324,9 @@ func TestAgentBudget_AStrandedCallHoldsTheAgentWhereverItsStoreResolves(t *testi
 			var loads atomic.Int64
 			load := b.load
 			b.load = func(ctx context.Context, warn io.Writer, ignore bool) (*cost.Manager, error) {
-				loads.Add(1)
+				if loads.Add(1) == 1 {
+					time.Sleep(slowLoad) // as a loaded runner's first load after the stall (#3196)
+				}
 				return load(ctx, warn, ignore)
 			}
 			_, release := stallLocalStore(t, path, body)
@@ -338,6 +350,12 @@ func TestAgentBudget_AStrandedCallHoldsTheAgentWhereverItsStoreResolves(t *testi
 			}
 			assert.Zero(t, loads.Load(), "no second call started")
 
+			// The stall is over, and the store answers as a healthy one does,
+			// so its load and its gate's read get an agent's bounds back. Under
+			// the 100 ms one, a loaded race runner's load took longer and was
+			// given up on, and the next poll loaded again (#3196).
+			shortBound(t, record)
+			shortGateBound(t, gate)
 			release()
 			var (
 				got *cost.Manager
