@@ -120,6 +120,7 @@ func TestRefusedRuns_LeaveNoResumeAsTheWayOn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, load := sharedCeiling(t)
+			t.Setenv("USERPROFILE", os.Getenv("HOME")) // this case's own state directory on Windows too
 			if tc.saved {
 				require.NoError(t, resume.SaveState(state))
 			}

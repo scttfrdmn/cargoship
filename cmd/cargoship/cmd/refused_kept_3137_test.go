@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -71,6 +72,7 @@ func keptRefusal(t *testing.T, client *s3.Client, role parentRole, state *resume
 	result *pipeline.Result) (warn, gated string, refused error) {
 	t.Helper()
 	store, load := sharedCeiling(t)
+	t.Setenv("USERPROFILE", os.Getenv("HOME")) // this test's own state directory on Windows too
 	if state != nil {
 		require.NoError(t, resume.SaveState(state))
 	}
