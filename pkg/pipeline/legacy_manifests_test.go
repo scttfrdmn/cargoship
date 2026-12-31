@@ -322,51 +322,55 @@ func TestRemoveLegacyManifests_RecordsHowTheManifestWasStored(t *testing.T) {
 	}
 }
 
-// TestRemoveLegacyManifests_AnEmptyETagMatchesNothing pins the #3184 review,
-// round 2, 1. A legacy copy whose HEAD reports current's ETag is current,
-// on a store that keeps both keys as one object, and is left alone. When the
-// store gave neither HEAD an ETag, "" matched "", so a copy was taken for
-// current and left, unsaid: the guard of UnlessRestorable was never reached,
-// and a balance deleted the chunks the copy still names. Two objects are the
-// same only by ETags that are given and equal, so such a copy is refused
-// with UnlessRestorable, and deleted without it, whether or not the store
-// keeps the keys apart.
-func TestRemoveLegacyManifests_AnEmptyETagMatchesNothing(t *testing.T) {
+// TestRemoveLegacyManifests_AnEmptyETagProvesNothing pins the #3184 review,
+// rounds 2 and 3. A legacy copy whose HEAD reports current's ETag is
+// current, on a store that keeps both keys as one object, and is left
+// alone. When a HEAD gave no ETag, "" matched "", so a copy was taken for
+// current and left, unsaid (round 2), and then every such key was a copy to
+// delete: on a store that folds the keys, and gives no ETag on a HEAD, the
+// delete took current, and the restore's If-Match found nothing (round 3).
+// An empty ETag proves nothing either way now: a key whose HEAD, or
+// current's, gave none is kept, and the error says why, whether or not the
+// store keeps the keys apart. With UnlessRestorable it is refused as before.
+func TestRemoveLegacyManifests_AnEmptyETagProvesNothing(t *testing.T) {
 	const (
 		current = "backups/uploads/u1/manifest.json.gz"
 		legacy  = "backups//uploads/u1/manifest.json.gz"
 	)
 	why := errors.New("cargoship-test 3184: the write's response gave no ETag")
 	for _, tc := range []struct {
-		name         string
-		foldKeys     bool
-		unrestorable error
+		name               string
+		foldKeys           bool
+		currentTag, oldTag string // what each HEAD gives
+		unrestorable       error
 	}{
-		{"two objects, unrestorable", false, why},
-		{"one object, unrestorable", true, why},
-		{"two objects, restorable", false, nil},
+		{"one object, no ETag, unrestorable", true, "", "", why},
+		{"two objects, no ETag, unrestorable", false, "", "", why},
+		{"one object, no ETag", true, "", "", nil},
+		{"two objects, no ETag", false, "", "", nil},
+		{"two objects, none for current", false, "", "old", nil},
+		{"two objects, none for the copy", false, "new", "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &foldingStore{etags: map[string]string{}, bodies: map[string][]byte{}, foldKeys: tc.foldKeys}
-			f.put(legacy, "", []byte("the old manifest"))
-			f.put(current, "", []byte("the rebalanced manifest"))
+			if !tc.foldKeys {
+				f.put(legacy, tc.oldTag, []byte("the old manifest"))
+			}
+			f.put(current, tc.currentTag, []byte("the rebalanced manifest"))
 			restored := false
 			removed, err := RemoveLegacyManifests(context.Background(), f, "b", "backups/", "u1", current,
 				func(context.Context) error { restored = true; return nil }, UnlessRestorable(tc.unrestorable))
-			if tc.unrestorable != nil {
-				if !errors.Is(err, why) {
-					t.Fatalf("err = %v, want the copy refused, wrapping %v", err, why)
-				}
-				if len(removed) != 0 || len(f.deleted) != 0 || restored {
-					t.Errorf("removed %v, deleted %v, restored %v: nothing is deleted", removed, f.deleted, restored)
-				}
-				return
+			switch {
+			case tc.unrestorable != nil && !errors.Is(err, why):
+				t.Errorf("err = %v, want the copy refused, wrapping %v", err, why)
+			case tc.unrestorable == nil && (err == nil || !strings.Contains(err.Error(), "the store gave no ETag")):
+				t.Errorf("err = %v, want the key kept, as the store gave no ETag to tell it from %s", err, current)
 			}
-			if err != nil {
-				t.Fatalf("err = %v", err)
+			if len(removed) != 0 || len(f.deleted) != 0 || restored {
+				t.Errorf("removed %v, deleted %v, restored %v: nothing is deleted", removed, f.deleted, restored)
 			}
-			if len(removed) != 1 || removed[0] != legacy {
-				t.Errorf("removed %v, want the legacy copy", removed)
+			if _, ok := f.etags[f.metaKey(current)]; !ok {
+				t.Error("the current manifest is gone")
 			}
 		})
 	}

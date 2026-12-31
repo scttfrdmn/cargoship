@@ -224,7 +224,9 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 // the read got no ETag (balanceUnguarded) nothing is removed that it would
 // put back. Round 2, 3: and that kept each copy and failed the run, exit 1,
 // before its findings, though it stores nothing (Rule A). Each copy is kept
-// with a warning now, in a dry run too, and the run goes on.
+// with a warning now, in a dry run too, and the run goes on. Round 3: so is
+// a key the store gave no ETag to tell from the manifest
+// (pipeline.UntoldLegacyCopiesError), which may be the manifest itself.
 func rerunLegacyCopies(ctx context.Context, w io.Writer, s3Client *s3.Client, m *manifest.Manifest,
 	src manifest.ManifestSource, bucket, prefix string, execute bool) error {
 	unguarded := balanceUnguarded(m, src, bucket, prefix)
@@ -232,7 +234,18 @@ func rerunLegacyCopies(ctx context.Context, w io.Writer, s3Client *s3.Client, m 
 		if !execute {
 			return nil
 		}
-		return removeLegacyRepairCopies(ctx, w, s3Client, m, src, bucket, "", nil, false, nil)
+		err := removeLegacyRepairCopies(ctx, w, s3Client, m, src, bucket, "", nil, false, nil)
+		if untold := (*pipeline.UntoldLegacyCopiesError)(nil); errors.As(err, &untold) {
+			for _, key := range untold.Keys {
+				_, _ = fmt.Fprintf(w, "⚠️  Kept the pre-#1012 manifest s3://%s/%s: the store gave no ETag on a HEAD of it, "+
+					"or of the manifest s3://%s/%s, so whether it is a copy, which names the chunks an earlier balance "+
+					"--repair moved this version's files out of, or the manifest itself under another key, as on a store "+
+					"that keeps both keys as one object, can't be told. Run balance --repair --execute again once the "+
+					"store gives the ETags, to remove it\n", bucket, termsafe.Line(key), bucket, termsafe.Line(untold.Current))
+			}
+			return nil
+		}
+		return err
 	}
 	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
 	var kept []pipeline.KeptLegacyManifest
@@ -503,7 +516,7 @@ func removeLegacyRepairCopies(ctx context.Context, w io.Writer, s3Client *s3.Cli
 	switch {
 	case lerr == nil:
 		return nil
-	case unrestorable != nil && errors.Is(lerr, unrestorable):
+	case unrestorable != nil && errors.Is(lerr, unrestorable), errors.As(lerr, new(*pipeline.UntoldLegacyCopiesError)):
 		return fmt.Errorf("%sa pre-#1012 manifest of %s, which names the chunks the repair moved its files out of, is "+
 			"kept: %w", lead, m.UploadID, lerr)
 	case errors.Is(lerr, manifest.ErrManifestChanged) && manifest.IsNotFound(lerr):

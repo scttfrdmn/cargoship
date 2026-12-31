@@ -2056,9 +2056,11 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 				result.ObsoleteChunkKeys)
 		}
 		switch {
-		case errors.As(lerr, new(*unrestorableError)):
+		case errors.As(lerr, new(*unrestorableError)), errors.As(lerr, new(*pipeline.UntoldLegacyCopiesError)):
+			// The #3184 review, round 3: an untold key may be the manifest
+			// itself.
 			return fmt.Errorf("rebalanced, but its pre-#1012 copy is kept, and the chunks this run vacated are left in "+
-				"place, as that copy names them: %w", lerr)
+				"place, as that copy may name them: %w", lerr)
 		case errors.Is(lerr, manifest.ErrManifestChanged) && manifest.IsNotFound(lerr):
 			// #1858 review round 8: the If-Match of the restore found no
 			// manifest there, so the upload was deleted meanwhile.
