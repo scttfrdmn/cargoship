@@ -789,7 +789,8 @@ func (b *Builder) SetReplaces(uploadID string) {
 // SetNotBefore records at as the earliest time a read by date counts the
 // version from (Manifest.NotBefore, #3053), when it is later than the
 // version's CreatedAt and than what it records. A full version records the
-// time a read counts the version it replaced from (LineTime). A read counts
+// time a read counts the version it replaced from, by EffectiveTimes over
+// the dataset's members in the listing a read reads. A read counts
 // it from that time only while that version is stored, so a full version
 // that a writer whose clock was behind stored would otherwise count from
 // its own time once that version is deleted or pruned. Thread-safe.
