@@ -47,6 +47,20 @@ func lockFile(f *os.File) error {
 	return err
 }
 
+// sharedLockHeld reports whether another open file holds the exclusive lock
+// on f: whether a shared flock of it, taken without waiting, is refused. One
+// that is taken is released at once.
+func sharedLockHeld(f *os.File) (bool, error) {
+	err := unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB) // #nosec G115 -- a file descriptor fits an int
+	switch {
+	case errors.Is(err, unix.EWOULDBLOCK):
+		return true, nil
+	case err != nil:
+		return false, err
+	}
+	return false, unlockFile(f)
+}
+
 func unlockFile(f *os.File) error {
 	return unix.Flock(int(f.Fd()), unix.LOCK_UN) // #nosec G115 -- a file descriptor fits an int
 }

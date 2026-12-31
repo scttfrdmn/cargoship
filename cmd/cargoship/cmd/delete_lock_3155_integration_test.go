@@ -5,6 +5,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,4 +59,57 @@ func TestDelete_IsRefusedWhileARunOfTheUploadHoldsItsLock(t *testing.T) {
 	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 	require.NoError(t, err, "once the run released the lock, the delete goes on: %s", out)
 	assert.Empty(t, e.keys(t, prefix))
+}
+
+// TestDelete_DryRunOnAFreshHomeCreatesNoStateDirectory pins #3155 review,
+// round 4, item 1: the dry run of a delete took the lock of the upload's
+// runs, which created the state directory, ~/.cargoship/state, on a machine
+// that had none. It only looks for a lock file now.
+func TestDelete_DryRunOnAFreshHomeCreatesNoStateDirectory(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("cargoship-test 3155 dry run\n"), 0o600))
+	prefix := fmt.Sprintf("delete-dry-3155-%d", time.Now().UnixNano())
+	id := e.uploadedIDWith(t, src, prefix)
+	home := emptyHome(t)
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--dry-run")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Will delete upload: "+id)
+	_, err = os.Stat(filepath.Join(home, ".cargoship", "state"))
+	assert.ErrorIs(t, err, fs.ErrNotExist, "a dry run must create no state directory:\n%s", out)
+}
+
+// TestDelete_WithNestedUploadsIsRefusedWhileARunOfOneHoldsItsLock pins #3155
+// review, round 4, item 3: a delete with --allow-nested-uploads took only
+// the lock of its own upload's runs, and deleted the objects of an upload
+// stored inside its root too, while a run of that one on this machine held
+// its lock. It takes the lock of each upload whose objects it deletes now,
+// and is refused, naming it, while a run holds one; its dry run says so.
+func TestDelete_WithNestedUploadsIsRefusedWhileARunOfOneHoldsItsLock(t *testing.T) {
+	e := newUploadEmulator(t)
+	n := e.nest2877(t, fmt.Sprintf("nest-lock-3155-%d", time.Now().UnixNano()), false)
+	before := e.keys(t, n.prefix)
+	run, err := resume.LockUpload(n.b) // as a run of the nested upload on this machine holds it
+	require.NoError(t, err)
+	pid := fmt.Sprintf("pid %d", os.Getpid())
+	flag := "--" + allowNestedUploadsFlag
+
+	out, err := runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--dry-run", flag)
+	require.Error(t, err, "the dry run of a delete that would be refused exits 1: %s", out)
+	assert.Contains(t, out, "⛔ This delete would be REFUSED")
+	assert.Contains(t, out, "upload "+n.b, "it names the nested upload whose run holds its lock")
+	assert.Contains(t, out, pid)
+
+	out, err = runOut(t, NewDeleteCmd(), n.url(e.bucket), "--region", testRegion, "--yes", flag)
+	require.Error(t, err, "a delete of what a run of a nested upload stores must be refused: %s", out)
+	t.Log(err)
+	assert.ErrorContains(t, err, "upload "+n.b, "it names the nested upload")
+	assert.ErrorContains(t, err, pid, "and its run's process")
+	assert.ErrorContains(t, err, "nothing was deleted")
+	assert.ElementsMatch(t, before, e.keys(t, n.prefix), "nothing may be deleted while a run of a nested upload holds its lock")
+
+	require.NoError(t, run.Release())
+	deletedWithFlag2877(t, n.url(e.bucket), e.bucket, n.bRoot())
+	assert.Empty(t, keysUnder2877(e.keys(t, n.prefix), n.aRoot()))
 }

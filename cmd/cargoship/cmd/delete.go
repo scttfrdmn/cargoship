@@ -1081,7 +1081,7 @@ Examples:
 				// round 3: a run of the upload on this machine holds its lock.
 				if printRefusals(interrupted.refusal(uploadID), orphan.refusal(uploadID), open.refusal(bucket, uploadID),
 					drops.refusal(prefixURL(bucket, prefix), allowDropping), misbalanced.refusal("delete", misbalancedWhy),
-					nestedRefusal(), stampsRefusal, deleteLocked(uploadID)) || refused {
+					nestedRefusal(), stampsRefusal, deleteLocked(uploadID, nestedLocks(allowNested, touched)...)) || refused {
 					return ErrSilent
 				}
 				return nil
@@ -1102,11 +1102,12 @@ Examples:
 			}
 			// #3155 review, round 3: held until the delete is done, as every
 			// delete under the upload's uploads/<id>/ holds it (#3137).
-			release, err := lockDelete(cmd.ErrOrStderr(), uploadID)
+			// Round 4: and of each nested upload it deletes with it.
+			locks, err := lockDelete(cmd.ErrOrStderr(), uploadID, nestedLocks(allowNested, touched)...)
 			if err != nil {
 				return err
 			}
-			defer release()
+			defer locks.release()
 
 			// Confirmation prompt (unless --yes)
 			if !yes {
@@ -1319,7 +1320,7 @@ Examples:
 					"upload %s, which --%s deletes with it: %v\n", named, allowNestedUploadsFlag, err)
 			}
 			touched = nested.touching(slices.Concat(objectKeys, mpuKeys(open.stale)))
-			if err := nestedRefusal(); err != nil {
+			if err := firstRefusal(nestedRefusal(), locks.take(nestedLocks(allowNested, touched)...)); err != nil {
 				return fmt.Errorf("%w (found re-checking just before the delete)", err)
 			}
 			// #3053: then, after every re-check, the full versions whose
@@ -1517,59 +1518,143 @@ func firstRefusal(refusals ...error) error {
 	return nil
 }
 
-// lockDelete takes the lock of upload uploadID's runs on this machine for
-// its delete (#3155 review, round 3): every delete under the upload's
-// uploads/<id>/ holds it, as a run's failure cleanup and a refused
-// version's delete do (#3137), so the delete doesn't remove what a run of
-// the upload here stores, or the objects a manifest that run is about to
-// write names, and no run of it starts here until the delete is done. A run
-// that holds it refuses the delete (lockedDeleteError). It returns what
-// releases the lock once the delete is done. When the local resume state
-// directory can't be written, the delete goes on without the lock, with a
-// warning on warn, as a run that can't write it does (pipeline.lockUpload).
-// A run on another host isn't under the lock; #3112 fences those.
-func lockDelete(warn io.Writer, uploadID string) (release func(), err error) {
-	l, err := resume.LockUpload(uploadID)
-	var held *resume.UploadLockedError
-	switch {
-	case err == nil:
-		return func() { _ = l.Release() }, nil
-	case errors.As(err, &held):
-		return nil, &lockedDeleteError{held: held}
-	case errors.Is(err, resume.ErrLockUnwritable):
-		_, _ = fmt.Fprintf(warn, "⚠️  The delete of upload %s goes on without the lock that keeps a run of it on this "+
-			"machine out (#3137): %v\n", uploadID, err)
-		return func() {}, nil
-	}
-	return nil, fmt.Errorf("refusing to delete upload %s, so nothing was deleted: %w", uploadID, err)
+// deleteLocks are the locks a delete of upload deleting holds of the runs on
+// this machine of each upload whose objects it removes (#3155 review, rounds
+// 3 and 4): its own, and with --allow-nested-uploads each upload's stored in
+// a root nested in its own. Every delete under an upload's uploads/<id>/
+// holds the lock of that upload's runs, as a run's failure cleanup and a
+// refused version's delete do (#3137), so the delete doesn't remove what a
+// run of the upload here stores, or the objects a manifest that run is about
+// to write names, and no run of it starts here until the delete is done. A
+// run on another host isn't under the lock; #3112 fences those.
+type deleteLocks struct {
+	warn     io.Writer
+	deleting string
+	held     map[string]func() // each upload whose lock is taken, or gone on without, to its release
 }
 
-// deleteLocked is the refusal a dry run of upload uploadID's delete says the
-// delete would get from lockDelete: nil when the lock can be taken, which
-// it releases at once.
-func deleteLocked(uploadID string) error {
-	release, err := lockDelete(io.Discard, uploadID)
-	if err != nil {
-		return err
+// lockDelete takes the locks of the delete of upload uploadID, and of each
+// upload of nested whose objects it removes with them (deleteLocks.take). A
+// run that holds one refuses the delete.
+func lockDelete(warn io.Writer, uploadID string, nested ...string) (*deleteLocks, error) {
+	l := &deleteLocks{warn: warn, deleting: uploadID}
+	if err := l.take(append([]string{uploadID}, nested...)...); err != nil {
+		l.release()
+		return nil, err
 	}
-	release()
+	return l, nil
+}
+
+// take takes the lock of the runs of each of uploads it doesn't hold yet. A
+// run that holds one refuses the delete (lockedDeleteError), naming that
+// upload; a lock file that can't be opened refuses it too, with the way on
+// (resume.LockUnopenableError). It goes on without the lock, with a warning
+// on l.warn, when the local resume state directory can't be written, as a
+// run that can't write it does (pipeline.lockUpload), and for an ID no run
+// takes a lock of, as a run refuses it (resume.ValidateUploadID).
+func (l *deleteLocks) take(uploads ...string) error {
+	if l.held == nil {
+		l.held = map[string]func(){}
+	}
+	for _, id := range uploads {
+		if _, ok := l.held[id]; ok {
+			continue
+		}
+		lock, err := resume.LockUpload(id)
+		if err = deleteLockRefusal(l.warn, l.deleting, id, err); err != nil {
+			return err
+		}
+		l.held[id] = func() { _ = lock.Release() }
+	}
 	return nil
 }
 
-// lockedDeleteError is a delete of an upload refused as a run of it on this
-// machine holds the lock of its runs (#3155 review, round 3). It unwraps to
+// release releases each lock l holds. It is safe on a nil l.
+func (l *deleteLocks) release() {
+	if l == nil {
+		return
+	}
+	for _, r := range l.held {
+		r()
+	}
+	l.held = nil
+}
+
+// deleteLockRefusal is what err, the error of taking or looking at the lock
+// of upload id's runs (resume.LockUpload, resume.ProbeUpload), does to the
+// delete of upload deleting: nil, to go on, with a warning on warn for a lock
+// it goes on without, or its refusal.
+func deleteLockRefusal(warn io.Writer, deleting, id string, err error) error {
+	of := "it"
+	if id != deleting {
+		of = "upload " + id + ", which it deletes with it"
+	}
+	var held *resume.UploadLockedError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &held):
+		return &lockedDeleteError{deleting: deleting, held: held}
+	case errors.Is(err, resume.ErrInvalidUploadID):
+		_, _ = fmt.Fprintf(warn, "⚠️  The delete of upload %s goes on without the lock of the runs of %s on this "+
+			"machine: no run takes a lock of that ID, as a run refuses it (%v)\n", deleting, of, err)
+		return nil
+	case errors.Is(err, resume.ErrLockUnwritable):
+		_, _ = fmt.Fprintf(warn, "⚠️  The delete of upload %s goes on without the lock that keeps a run of %s on this "+
+			"machine out (#3137): %v\n", deleting, of, err)
+		return nil
+	}
+	return fmt.Errorf("refusing to delete upload %s, so nothing was deleted: %w", deleting, err)
+}
+
+// deleteLocked is the refusal a dry run of upload uploadID's delete says the
+// delete would get for the locks it takes (lockDelete), its own and those of
+// nested: it only looks at each (resume.ProbeUpload), and so creates nothing,
+// and takes no lock a run is taking then (#3155 review, round 4).
+func deleteLocked(uploadID string, nested ...string) error {
+	for _, id := range append([]string{uploadID}, nested...) {
+		if err := deleteLockRefusal(io.Discard, uploadID, id, resume.ProbeUpload(id)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// nestedLocks is the ID of each upload stored in a root of touched, the
+// nested roots whose objects a delete removes, which it takes the lock of
+// with its own when allowed (--allow-nested-uploads): without it, a delete
+// that touches one is refused.
+func nestedLocks(allowed bool, touched nestedTouched) []string {
+	if !allowed {
+		return nil
+	}
+	ids := make([]string, 0, len(touched.roots))
+	for _, r := range touched.roots {
+		ids = append(ids, path.Base(strings.TrimSuffix(r.root, "/")))
+	}
+	return ids
+}
+
+// lockedDeleteError is a delete of upload deleting refused as a run on this
+// machine of an upload whose objects it removes, its own or a nested one,
+// holds the lock of its runs (#3155 review, rounds 3 and 4). It unwraps to
 // the lock's *resume.UploadLockedError.
 type lockedDeleteError struct {
-	held *resume.UploadLockedError
+	deleting string
+	held     *resume.UploadLockedError
 }
 
 // Error names the upload, the run's process and host, as its lock file
 // records them, and the way on.
 func (e *lockedDeleteError) Error() string {
-	return fmt.Sprintf("refusing to delete upload %s, so nothing was deleted: a run of it on this machine is going, as %s "+
-		"holds the lock of its runs, %s, and what this delete removes is what that run stores, or what the manifest it "+
-		"writes names (#3137). Let that run finish, or stop it, and run the delete's dry run again. %s",
-		e.held.UploadID, e.held.Holder(), e.held.Path, e.held.StaleLock())
+	of := "it"
+	if e.held.UploadID != e.deleting {
+		of = "upload " + e.held.UploadID + ", stored in a root nested in its own, which it deletes with it,"
+	}
+	return fmt.Sprintf("refusing to delete upload %s, so nothing was deleted: a run of %s on this machine is going, as "+
+		"%s holds the lock of its runs, %s, and what this delete removes is what that run stores, or what the manifest "+
+		"it writes names (#3137). Let that run finish, or stop it, and run the delete's dry run again. %s", e.deleting,
+		of, e.held.Holder(), e.held.Path, e.held.StaleLock())
 }
 
 // Unwrap returns the lock's refusal.

@@ -1617,6 +1617,14 @@ happening ([#3137](https://github.com/scttfrdmn/cargoship/issues/3137)):
   run holds it, the delete is refused, and its dry run says it would be,
   exit `1`, naming that run's process and host:
   `refusing to delete upload <upload-id>, so nothing was deleted: a run of it on this machine is going, as another process (pid <n> on host <host>, started <time>) holds the lock of its runs, …`.
+  With `--allow-nested-uploads` it also takes the lock of each upload
+  stored in a root nested in its own, whose objects it deletes with its
+  own. A dry run only looks at each lock: it takes none, creates no state
+  directory or lock file, and removes none. A lock file that is there but
+  can't be opened, as one left by a run of the upload as root under `sudo`,
+  refuses the run or the delete, because such a run may still be going.
+  Check that no cargoship process of the upload is running, as any user,
+  then remove the file, as the message says.
 - **A failed run's cleanup checks for a final manifest first.** Before it
   deletes anything, a failed upload's cleanup checks whether a final
   manifest of the upload is stored. If one is, another run of the upload,

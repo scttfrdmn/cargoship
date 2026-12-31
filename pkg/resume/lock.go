@@ -3,6 +3,7 @@ package resume
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -92,33 +93,110 @@ type UploadLock struct {
 // there is no home directory to find the state directory in, the error
 // wraps ErrLockUnwritable.
 func LockUpload(uploadID string) (*UploadLock, error) {
-	stateDir, err := GetStateDir()
-	if err != nil {
-		// #3155 review: no home directory to find, as for a systemd system
-		// service with HOME unset, is no state directory to write either.
-		return nil, fmt.Errorf("%w: %w", ErrLockUnwritable, err)
-	}
-	path, err := statePath(stateDir, uploadID)
+	stateDir, path, err := lockPath(uploadID)
 	if err != nil {
 		return nil, err
 	}
-	path = strings.TrimSuffix(path, StateFileExtension) + LockExtension
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("%w: create %s: %w", ErrLockUnwritable, stateDir, err)
 	}
-	l, err := filelock.TryLock(path, filelock.Options{
-		Name: "upload lock", Owner: "cargoship", Again: "run it again", Unwritable: ErrLockUnwritable,
-	})
+	l, err := filelock.TryLock(path, uploadLockOptions)
+	if err != nil {
+		return nil, lockError(uploadID, path, "lock", err)
+	}
+	return &UploadLock{l: l}, nil
+}
+
+// ProbeUpload reports whether a run of upload uploadID on this machine holds
+// the lock of its runs, as LockUpload finds it, without taking it or creating
+// anything (#3155 review, round 4): a dry run's look, which a run that takes
+// the lock then isn't refused for (filelock.Probe). It returns nil when no
+// lock file is there, or none holds it, and the errors LockUpload returns
+// otherwise: a *UploadLockedError when a run holds it, a
+// *LockUnopenableError for one that can't be opened, and one wrapping
+// ErrLockUnwritable when there is no home directory to look in.
+func ProbeUpload(uploadID string) error {
+	_, path, err := lockPath(uploadID)
+	if err != nil {
+		return err
+	}
+	held, err := filelock.Probe(path, uploadLockOptions)
+	if held != nil {
+		err = held
+	}
+	if err != nil {
+		return lockError(uploadID, path, "look at the lock of", err)
+	}
+	return nil
+}
+
+// uploadLockOptions are the options of an upload's lock (filelock.TryLock).
+var uploadLockOptions = filelock.Options{
+	Name: "upload lock", Owner: "cargoship", Again: "run it again", Unwritable: ErrLockUnwritable,
+}
+
+// lockPath is the state directory, and the lock file in it, of upload
+// uploadID's runs. An ID that can't name a state file is refused with an
+// error wrapping ErrInvalidUploadID: no run of it takes a lock.
+func lockPath(uploadID string) (stateDir, path string, err error) {
+	stateDir, err = GetStateDir()
+	if err != nil {
+		// #3155 review: no home directory to find, as for a systemd system
+		// service with HOME unset, is no state directory to write either.
+		return "", "", fmt.Errorf("%w: %w", ErrLockUnwritable, err)
+	}
+	path, err = statePath(stateDir, uploadID)
+	if err != nil {
+		return "", "", err
+	}
+	return stateDir, strings.TrimSuffix(path, StateFileExtension) + LockExtension, nil
+}
+
+// lockError is the error of upload uploadID's lock at path for err, what
+// filelock gave as it took or looked at it (doing): a *UploadLockedError
+// when another process holds it, and a *LockUnopenableError when the file is
+// there but can't be opened (#3155 review, round 4).
+func lockError(uploadID, path, doing string, err error) error {
 	var held *filelock.HeldError
 	switch {
 	case errors.As(err, &held):
 		h := held.Holder
-		return nil, &UploadLockedError{UploadID: uploadID, Path: path, Host: h.Host, PID: h.PID, Started: h.Started}
-	case err != nil:
-		return nil, fmt.Errorf("lock upload %s: %w", uploadID, err)
+		return &UploadLockedError{UploadID: uploadID, Path: path, Host: h.Host, PID: h.PID, Started: h.Started}
+	case !errors.Is(err, ErrLockUnwritable) && errors.Is(err, fs.ErrPermission):
+		return &LockUnopenableError{UploadID: uploadID, Path: path, Err: err}
 	}
-	return &UploadLock{l: l}, nil
+	return fmt.Errorf("%s upload %s: %w", doing, uploadID, err)
 }
+
+// LockUnopenableError means the lock file of upload UploadID's runs on this
+// machine is there, at Path, but this process may not open it (Err), as one
+// a run of the upload as another user left, root's under sudo (#3155 review,
+// round 4). Whether a run holds the lock can't be told, and a run of the
+// upload as that user may still be going, so what needs the lock is refused.
+type LockUnopenableError struct {
+	UploadID string
+	Path     string
+	Err      error
+}
+
+// Error names the file, why it can't be opened, and the way on: as for a
+// stale lock (UploadLockedError.StaleLock), check that no run of the upload
+// is going, then remove the file.
+func (e *LockUnopenableError) Error() string {
+	why := e.Err
+	var pe *fs.PathError
+	if errors.As(e.Err, &pe) {
+		why = pe.Err
+	}
+	return fmt.Sprintf("the lock file of upload %s's runs on this machine, %s, is there but can't be opened (%v), so "+
+		"whether a run of it holds the lock can't be told: a run of it as another user, as root under sudo, leaves "+
+		"such a file, and may still be going. Check that no cargoship process of upload %s is running, as any user; "+
+		"then remove the file (rm %s, with sudo if rm is refused), and run this again", e.UploadID, e.Path, why,
+		e.UploadID, shellarg.Quote(e.Path))
+}
+
+// Unwrap returns why the file can't be opened.
+func (e *LockUnopenableError) Unwrap() error { return e.Err }
 
 // Release releases the lock and removes its lock file. It is safe to call
 // more than once.
