@@ -120,3 +120,54 @@ func keyPath(open []yamlKey, k string) string {
 	}
 	return strings.Join(append(parts, k), ".")
 }
+
+// lintConfig is the golangci-lint config the ratchet's runs use, with the
+// four thresholds to fill in. It takes nothing else from .golangci.yml: no
+// exclusions.paths or exclusions.rules entry there can hide a function from
+// the ratchet, as a //nolint would. It excludes test files only, and
+// generated files only by the standard header ("strict", golangci-lint
+// v2's default), which the ratchet refuses unless allowlisted. Paths are
+// relative to the directory golangci-lint runs in, not to this file's.
+const lintConfig = `# Written by complexityratchet -write-config for scripts/ci/complexity-ratchet.sh
+# (#3114). Only the thresholds come from .golangci.yml.
+version: "2"
+run:
+  tests: false
+  relative-path-mode: wd
+linters:
+  default: none
+  enable:
+    - gocognit
+    - nestif
+    - funlen
+  settings:
+    gocognit:
+      min-complexity: %d
+    nestif:
+      min-complexity: %d
+    funlen:
+      lines: %d
+      statements: %d
+      ignore-comments: true
+  exclusions:
+    generated: strict
+    rules:
+      - path: _test\.go
+        linters:
+          - gocognit
+          - nestif
+          - funlen
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+`
+
+// writeLintConfig writes the ratchet's golangci-lint config.
+func writeLintConfig(path string, t thresholds) error {
+	data := fmt.Sprintf(lintConfig, t[cognitive], t[nesting], t[lines], t[statements])
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		return fmt.Errorf("write the lint config: %w", err)
+	}
+	return nil
+}

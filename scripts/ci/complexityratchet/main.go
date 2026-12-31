@@ -19,25 +19,35 @@
 //
 // funlen reports only one of its two counts, statements first, so this
 // program counts both the way funlen does, and checks each count funlen
-// reports against its own. A function declared once for each of several
-// builds (stat in stat_unix.go and stat_windows.go) takes the highest of its
-// declarations' numbers.
+// reports against its own. A function declared in several files, one for
+// each of several builds, takes the highest of its declarations' numbers.
 //
-// It also refuses the findings of the new-code reports, and every //nolint
-// that would silence gocognit, nestif or funlen, since that would hide a
-// function from both checks.
+// It also refuses:
+//
+//   - the new-code reports' findings, but for a function in the baseline that
+//     is within its baseline numbers: a renamed one, say, which the baseline
+//     check owns;
+//   - every //nolint that would silence gocognit, nestif or funlen;
+//   - a non-test file no configuration builds, or that golangci-lint skips as
+//     generated, unless the allowlist names it with a reason. That is exit 2,
+//     since the reports can't say what is in it.
 //
 // The baseline holds one function a line, "<package dir> <func> <cognitive>
 // <nestif> <lines> <statements>", where "-" is a number within its threshold.
 //
 // Usage:
 //
-//	complexityratchet -lint FILE... [-new FILE...] [-nolint LIST] [-baseline FILE] [-config FILE] [-root DIR] [-update | -init]
+//	complexityratchet -lint FILE... -sources LIST -build CONFIG... [-new FILE...] [-nolint LIST]
+//	    [-allowlist FILE] [-baseline FILE] [-config FILE] [-root DIR] [-update | -init]
+//	complexityratchet -write-config FILE [-config FILE]
 //
-// -lint and -new may be given once for each build configuration.
+// -lint and -new are given once for each build configuration, and -build
+// names each: "DIR GOOS/GOARCH [TAGS]". -write-config writes the
+// golangci-lint config the script's runs use.
 //
 // Exit status: 0 = no function grew and none is new, 1 = one did, or a
-// finding or //nolint was refused, 2 = usage or input error.
+// finding or //nolint was refused, 2 = usage or input error, or a file the
+// ratchet can't measure.
 package main
 
 import (
@@ -46,24 +56,30 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 // options are the command line's settings.
 type options struct {
 	reports, newReports    []string
-	nolint                 string
+	builds                 []buildConfig
+	sources, nolint        string
+	allowlist, writeConfig string
 	baseline, config, root string
 	update, init           bool
 }
 
 // inputs are what the ratchet judges: the thresholds, the functions over
-// them, the findings in new and changed code, and the //nolint comments that
-// would silence its linters.
+// them, the findings in new and changed code, the //nolint comments that
+// would silence its linters, and the allowlist's entries for files it now
+// measures.
 type inputs struct {
 	t      thresholds
+	tree   *tree
 	cur    map[key]*function
 	added  []finding
 	hidden []string
+	stale  []string
 }
 
 func main() {
@@ -79,12 +95,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return inputError(stderr, err)
 	}
+	if opts.writeConfig != "" {
+		t, err := readThresholds(opts.config)
+		if err == nil {
+			err = writeLintConfig(opts.writeConfig, t)
+		}
+		if err != nil {
+			return inputError(stderr, err)
+		}
+		return 0
+	}
 	in, err := load(opts)
 	if err != nil {
 		return inputError(stderr, err)
 	}
 	if (opts.update || opts.init) && len(in.hidden) > 0 {
-		printFails(stderr, in.refusals())
+		printFails(stderr, in.nolintFails())
 		_, _ = fmt.Fprintln(stderr, "complexityratchet: not writing the baseline while a //nolint hides functions from it")
 		return 1
 	}
@@ -94,19 +120,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return check(opts, in, stdout, stderr)
 }
 
-// load reads the thresholds, the reports and the //nolint list, and measures
-// the functions the reports name.
+// load reads the thresholds, the reports, the //nolint list and the
+// allowlist, checks that the reports could see every file, and measures the
+// functions they name.
 func load(opts options) (inputs, error) {
-	var in inputs
+	in := inputs{tree: newTree(opts.root)}
 	var err error
 	if in.t, err = readThresholds(opts.config); err != nil {
+		return in, err
+	}
+	if in.stale, err = checkCoverage(opts); err != nil {
 		return in, err
 	}
 	findings, err := readReports(opts.reports)
 	if err != nil {
 		return in, err
 	}
-	if in.cur, err = measure(opts.root, findings, in.t); err != nil {
+	if in.cur, err = in.tree.measure(findings, in.t); err != nil {
 		return in, err
 	}
 	if in.added, err = readReports(opts.newReports); err != nil {
@@ -118,17 +148,67 @@ func load(opts options) (inputs, error) {
 	return in, err
 }
 
-// refusals are the failures that need no baseline: the //nolint comments and
-// the findings in new and changed code.
-func (in inputs) refusals() []string {
+// checkCoverage fails unless the reports could see every non-test file, or
+// the allowlist names it, and lists the allowlist's entries for files that
+// are measured now.
+func checkCoverage(opts options) ([]string, error) {
+	hidden, err := findHidden(opts.root, opts.sources, opts.builds)
+	if err != nil {
+		return nil, err
+	}
+	allow, err := readAllowlist(opts.allowlist)
+	if err != nil {
+		return nil, err
+	}
+	if missing := unlisted(hidden, allow); len(missing) > 0 {
+		return nil, fmt.Errorf("the ratchet can't measure these files, and %s doesn't list them:\n  %s\n"+
+			"Build each in a configuration scripts/ci/complexity-ratchet.sh measures, or list it in %s with the reason",
+			opts.allowlist, strings.Join(missing, "\n  "), opts.allowlist)
+	}
+	var out []string
+	for _, name := range stale(hidden, allow) {
+		out = append(out, fmt.Sprintf("%s lists %s, which the ratchet measures now (or which is gone): remove it", opts.allowlist, name))
+	}
+	return out, nil
+}
+
+// nolintFails are the //nolint comments' failures.
+func (in inputs) nolintFails() []string {
 	var out []string
 	for _, h := range in.hidden {
 		out = append(out, "a //nolint that silences gocognit, nestif or funlen hides the function from the ratchet: "+h)
 	}
+	return out
+}
+
+// refusals are the failures besides the baseline's: the //nolint comments,
+// the allowlist's stale entries, and the findings in new and changed code.
+// A new-code finding in a function the baseline holds is the baseline
+// check's: if the function is within its baseline numbers, as a renamed one
+// is, it passes.
+func (in inputs) refusals(base map[key]metrics) ([]string, error) {
+	out := append(in.nolintFails(), in.stale...)
 	for _, f := range in.added {
+		k, err := in.tree.keyOf(f)
+		if err != nil {
+			return nil, err
+		}
+		if was, known := base[k]; known && in.cur[k] != nil && within(in.cur[k].m.over(in.t), was) {
+			continue
+		}
 		out = append(out, "new or changed code is over a threshold: "+f.String())
 	}
-	return out
+	return out, nil
+}
+
+// within reports whether each of m's numbers is at or below was's.
+func within(m, was metrics) bool {
+	for i := range m {
+		if m[i] > was[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // inputError reports an error the ratchet can't judge past, and is exit 2.
@@ -153,7 +233,16 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 		func(s string) error { o.reports = append(o.reports, s); return nil })
 	fs.Func("new", "golangci-lint's JSON report of the same linters on new and changed code (once for each build configuration)",
 		func(s string) error { o.newReports = append(o.newReports, s); return nil })
+	fs.Func("build", `a build configuration the reports cover: "DIR GOOS/GOARCH [TAGS]", DIR the module's (required; once for each)`,
+		func(s string) error {
+			c, err := parseBuild(s)
+			o.builds = append(o.builds, c)
+			return err
+		})
+	fs.StringVar(&o.sources, "sources", "", "a file listing the tree's non-test Go files, one a line (required)")
 	fs.StringVar(&o.nolint, "nolint", "", "a file listing the Go files, one a line, to check for a //nolint that silences the ratchet's linters")
+	fs.StringVar(&o.allowlist, "allowlist", ".complexity-unmeasured", "the files the ratchet may leave unmeasured, each with the reason")
+	fs.StringVar(&o.writeConfig, "write-config", "", "write the golangci-lint config the ratchet's runs use, and do nothing else")
 	fs.StringVar(&o.baseline, "baseline", ".complexity-baseline", "the baseline file")
 	fs.StringVar(&o.config, "config", ".golangci.yml", "the golangci-lint config to read the thresholds from")
 	fs.StringVar(&o.root, "root", ".", "the directory the reports' file names are relative to")
@@ -165,8 +254,12 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	switch {
 	case fs.NArg() > 0:
 		return o, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	case o.writeConfig != "":
+		return o, nil
 	case len(o.reports) == 0:
 		return o, errors.New("-lint is required")
+	case o.sources == "" || len(o.builds) == 0:
+		return o, errors.New("-sources and -build are required")
 	case o.update && o.init:
 		return o, errors.New("-update and -init don't combine")
 	}
@@ -179,8 +272,12 @@ func check(opts options, in inputs, stdout, stderr io.Writer) int {
 	if err != nil {
 		return inputError(stderr, err)
 	}
+	fails, err := in.refusals(base)
+	if err != nil {
+		return inputError(stderr, err)
+	}
 	v := compare(in.cur, base, in.t)
-	fails := append(in.refusals(), v.fails...)
+	fails = append(fails, v.fails...)
 	if opts.update {
 		lowered := lower(in.cur, base, in.t)
 		if err := writeBaseline(opts.baseline, header, lowered); err != nil {

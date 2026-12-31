@@ -98,7 +98,9 @@ CI's Lint job:
 1. **New and changed code.** golangci-lint runs the three linters and keeps the
    findings on the lines your change touches. Locally, that is against the merge
    base with `main` or `origin/main`, whichever is newer. In CI, it is against a
-   PR's base branch, or a push's previous tip.
+   PR's base branch, or a push's previous tip. A grandfathered function that is
+   within its baseline numbers is left to the second check, so renaming one
+   passes, once you edit its name in the baseline.
 2. **No growth.** gocognit and funlen report a function at its `func` line, and
    nestif reports an `if` at its `if` line. An edit inside an existing function,
    or an `if` nested inside an existing one, doesn't touch those lines. So the
@@ -110,11 +112,26 @@ CI's Lint job:
    golangci-lint honours: a bare `//nolint`, `//nolint:all`, `//nolint: funlen`,
    `//nolint:errcheck, GOCOGNIT`. It would hide a function from both checks.
 
-Both checks measure the linux/amd64, darwin/arm64 and windows/amd64 builds, each
-with no build tags and with the custom ones (`integration`, `e2e`, and any other
-tag a non-test file's `//go:build` line names). So a function in a `_windows.go`
+Both checks measure the root module for linux/amd64, darwin/arm64,
+windows/amd64 and freebsd/amd64, and for linux/amd64 with the custom build tags
+(`integration`, `e2e`, and any other tag a non-test file's `//go:build` line
+names). They measure each nested module (`benchmarks/cargohold`,
+`examples/library-usage/*`) for linux/amd64. So a function in a `_windows.go`
 file or an `e2e`-tagged file is held to the thresholds too. A function declared
-once for each of several builds takes the highest of its declarations' numbers.
+in several files, one for each of several builds, takes the highest of its
+declarations' numbers.
+
+Every non-test Go file must be one of those builds, and must not carry a
+generated-code header (`// Code generated ... DO NOT EDIT.`), which golangci-lint
+skips. Otherwise the ratchet stops with exit 2 and names the file. A file that
+legitimately can't be measured goes in `.complexity-unmeasured`, with the reason.
+Today that is three small fallbacks that build only for platforms CargoShip
+doesn't ship. Keep that list short: a function in a listed file can grow
+unchecked.
+
+The ratchet runs golangci-lint with a config of its own, which takes only the
+four thresholds from `.golangci.yml`. An `exclusions` entry in `.golangci.yml`
+can't hide a function from it.
 
 When you shrink a grandfathered function, lower the baseline: run
 `scripts/ci/complexity-ratchet.sh --update` and commit `.complexity-baseline`.

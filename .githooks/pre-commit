@@ -108,8 +108,9 @@ run_linting() {
     # The complexity ratchet (#3114): gocognit, nestif and funlen on the code
     # this branch changes since its merge base with main or origin/main,
     # whichever is newer (a worktree's main can lag), and no function in
-    # .complexity-baseline may grow. It measures the linux, darwin and windows
-    # builds, with and without the custom build tags.
+    # .complexity-baseline may grow. It measures every build that holds a
+    # non-test file (see the script's header), with a golangci-lint config of
+    # its own.
     log_info "Running the complexity ratchet..."
     if ! bash scripts/ci/complexity-ratchet.sh --check; then
         log_error "The complexity ratchet failed (see above). New code must meet the thresholds"

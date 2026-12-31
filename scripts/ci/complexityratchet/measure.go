@@ -69,21 +69,53 @@ type source struct {
 	byLine map[int]*ast.FuncDecl // by the func keyword's and the name's lines
 }
 
-// measure finds each function the findings name and counts it.
+// tree is the checkout the reports are about. It parses each file they name
+// once.
+type tree struct {
+	root  string
+	files map[string]*source
+}
+
+// newTree is the checkout at root.
+func newTree(root string) *tree {
+	return &tree{root: root, files: map[string]*source{}}
+}
+
+// funcFor finds the function a finding is about, and the file it is in.
+func (tr *tree) funcFor(f finding) (*source, *ast.FuncDecl, error) {
+	src := tr.files[f.file]
+	if src == nil {
+		var err error
+		if src, err = parseSource(tr.root, f.file); err != nil {
+			return nil, nil, err
+		}
+		tr.files[f.file] = src
+	}
+	fd, err := src.funcFor(f)
+	return src, fd, err
+}
+
+// keyOf names the function a finding is about.
+func (tr *tree) keyOf(f finding) (key, error) {
+	src, fd, err := tr.funcFor(f)
+	if err != nil {
+		return key{}, err
+	}
+	return src.keyOf(fd), nil
+}
+
+// measure finds each function the findings name in the checkout at root and
+// counts it.
 func measure(root string, findings []finding, t thresholds) (map[key]*function, error) {
-	files := map[string]*source{}
+	return newTree(root).measure(findings, t)
+}
+
+// measure finds each function the findings name and counts it.
+func (tr *tree) measure(findings []finding, t thresholds) (map[key]*function, error) {
 	decls := map[*ast.FuncDecl]*decl{}
 	var order []*decl
 	for _, f := range findings {
-		src := files[f.file]
-		if src == nil {
-			var err error
-			if src, err = parseSource(root, f.file); err != nil {
-				return nil, err
-			}
-			files[f.file] = src
-		}
-		fd, err := src.funcFor(f)
+		src, fd, err := tr.funcFor(f)
 		if err != nil {
 			return nil, err
 		}

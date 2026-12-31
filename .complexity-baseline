@@ -6,6 +6,7 @@
 # function may be added.
 # Lower it with: scripts/ci/complexity-ratchet.sh --update (it never raises).
 # A renamed or moved function: edit its name here by hand, in the same change.
+benchmarks/cargohold generateEntropyData - 5 - -
 cmd/cargoship-cost parseSize - 5 - -
 cmd/cargoship/cmd NewAccessCheckCmd 31 - 133 -
 cmd/cargoship/cmd NewBalanceCmd - - 314 -
@@ -99,6 +100,8 @@ cmd/cargoship/cmd storedCopies 31 - - -
 cmd/cargoship/cmd syncManifestStore.guardedChainShown 35 - - -
 cmd/cargoship/cmd validateConfig 118 6 345 213
 examples/basic-upload run - - - 61
+examples/library-usage/01-simple-upload main - - - 61
+examples/library-usage/04-multiregion main - - - 67
 internal/yamlkeys entryWalk.entries 33 - - -
 pkg/aws/access principalIsWildcard - 6 - -
 pkg/aws/config PricingConfig.Validate 40 - - -

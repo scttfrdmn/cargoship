@@ -642,12 +642,12 @@ jobs:
           "$sc" -tags 'integration e2e' ./...
 
       # The complexity ratchet (#3114), with the golangci-lint the action put
-      # on PATH, over the linux, darwin and windows builds with and without the
-      # custom build tags. It runs last, and unless the job was cancelled, so
-      # its failure and a staticcheck failure don't hide each other. A PR's
-      # new code is what it changes against its base branch. A push's is what
-      # it changed since the branch's previous tip; a new branch, whose
-      # previous tip is all zeros, falls back to HEAD~1.
+      # on PATH, over every build that holds a non-test file, nested modules
+      # included (see the script's header). It runs last, and unless the job
+      # was cancelled, so its failure and a staticcheck failure don't hide
+      # each other. A PR's new code is what it changes against its base
+      # branch. A push's is what it changed since the branch's previous tip;
+      # a new branch, whose previous tip is all zeros, falls back to HEAD~1.
       - name: Check the complexity ratchet
         if: ${{ !cancelled() }}
         env:

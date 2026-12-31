@@ -17,9 +17,10 @@ linters:
   settings:
     # The complexity ratchet's thresholds. These linters aren't enabled above:
     # the grandfathered functions would fail every whole-tree run.
-    # scripts/ci/complexity-ratchet.sh runs them with --enable-only, on new and
-    # changed code and against .complexity-baseline. The thresholds tighten as
-    # the reset (#3111) and the redesigns split the big functions.
+    # scripts/ci/complexity-ratchet.sh reads these four numbers and runs the
+    # three linters with a config of its own, so no exclusion here applies to
+    # them. The thresholds tighten as the reset (#3111) and the redesigns
+    # split the big functions.
     gocognit:
       min-complexity: 30
     nestif:
@@ -28,19 +29,16 @@ linters:
       lines: 100
       statements: 60
   exclusions:
-    rules:
-      # Tests keep the default linters, not the complexity ones.
-      - path: _test\.go
-        linters:
-          - gocognit
-          - nestif
-          - funlen
+    # Skip only files with the standard "// Code generated ... DO NOT EDIT."
+    # header (v2's default, named so it can't change unseen). "lax" would also
+    # skip any file whose comments say "do not edit" or "code generated".
+    generated: strict
 
 issues:
-  # Show every finding: the ratchet reads them all, and the defaults (50 a
-  # linter, 3 of the same text) would cut its report short.
+  # Show every finding: the defaults (50 a linter, 3 of the same text) cut a
+  # report short.
   max-issues-per-linter: 0
   max-same-issues: 0
-  # gocognit and funlen both report a function at its func line, and the
-  # default (one finding a line) drops one of the two.
+  # Two linters can report on one line (govet and staticcheck on a Printf
+  # call), and the default (one finding a line) drops one of the two.
   uniq-by-line: false

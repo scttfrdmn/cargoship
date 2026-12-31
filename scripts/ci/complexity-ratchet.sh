@@ -13,7 +13,9 @@
 #      and 3.
 #   2. New and changed code: golangci-lint runs gocognit, nestif and funlen and
 #      keeps the findings on the lines this change touches (--new-from-rev at
-#      the merge base). Code that already existed is grandfathered.
+#      the merge base). Code that already existed is grandfathered, and so is a
+#      function in the baseline that is within its numbers there (a renamed
+#      one, say): step 3 judges those.
 #   3. No growth: gocognit and funlen report a function at its func line, and
 #      nestif an if at its if line. An edit inside an existing function, or an
 #      if nested inside an existing if, never touches those lines, so step 2
@@ -23,13 +25,21 @@
 #      complexity, its lines and its statements. None may grow, and no
 #      function may join it.
 #
-# Steps 2 and 3 run once for each build configuration below: linux/amd64,
-# darwin/arm64 and windows/amd64, each with no build tags and with every
-# custom tag (integration, e2e, and any other tag a non-test file's
-# //go:build names), so a function in a _windows.go file or an e2e-tagged file
-# is checked too. complexityratchet takes each function's highest numbers over
-# the configurations. CGO_ENABLED=0 throughout, so the result is the same on
-# every machine.
+# golangci-lint runs with a config complexityratchet writes: .golangci.yml's
+# thresholds and nothing else from it, so none of its exclusions can hide a
+# function. It excludes test files, and generated files only by the standard
+# "// Code generated ... DO NOT EDIT." header.
+#
+# Steps 2 and 3 run once for each build configuration: the root module for
+# linux/amd64, darwin/arm64, windows/amd64 and freebsd/amd64, and for
+# linux/amd64 with every custom tag (integration, e2e, and any other tag a
+# non-test file's //go:build names); each nested module for linux/amd64.
+# CGO_ENABLED=0 throughout, so the result is the same on every machine. A
+# function in several files, one for each of several builds, takes the
+# highest of its declarations' numbers. Before trusting the reports,
+# complexityratchet checks that some configuration builds every non-test Go
+# file and that none is generated. A file that fails that is exit 2, unless
+# .complexity-unmeasured lists it with the reason.
 #
 # Usage:
 #   complexity-ratchet.sh [--check]    All three steps (default).
@@ -44,7 +54,8 @@
 #                                      with main and origin/main, since a worktree's
 #                                      main can lag origin/main.
 #
-# Exit codes: 0 = ok, 1 = a finding or a function grew, 2 = usage or tool error.
+# Exit codes: 0 = ok, 1 = a finding or a function grew, 2 = usage or tool
+# error, or a file the ratchet can't measure.
 set -euo pipefail
 
 # pwd -P: the physical path. Run from a directory reached through a symlink,
@@ -54,11 +65,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$REPO_ROOT"
 
 BASELINE_FILE=".complexity-baseline"
-# The linters the ratchet runs. .golangci.yml sets their thresholds but doesn't
-# enable them, so a plain golangci-lint run (CI's Lint job and the pre-commit
-# hook) runs only the rest.
-RATCHET_LINTERS="gocognit,nestif,funlen"
-PLATFORMS=(linux/amd64 darwin/arm64 windows/amd64)
+ALLOWLIST_FILE=".complexity-unmeasured"
+# The root module's platforms. Each nested module is measured for the first.
+PLATFORMS=(linux/amd64 darwin/arm64 windows/amd64 freebsd/amd64)
 # The non-test files the ratchet measures: what its linters check.
 GO_FILES=(-- '*.go' ':(exclude)*_test.go' ':(exclude)**/testdata/**')
 
@@ -88,13 +97,28 @@ version="$(golangci-lint version --short 2>/dev/null || true)"
 case "$version" in
   2.*|v2.*) ;;
   *)
-    echo "complexity-ratchet: golangci-lint ${version:-of unknown version} can't read .golangci.yml's version 2 schema (CI uses v2.15.0)" >&2
+    echo "complexity-ratchet: golangci-lint ${version:-of unknown version} can't read a version 2 config (CI uses v2.15.0)" >&2
     exit 2
     ;;
 esac
 
 tmp="$(mktemp -d -t cargoship-complexity.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
+
+if ! go build -o "$tmp/complexityratchet" ./scripts/ci/complexityratchet; then
+  echo "complexity-ratchet: can't build scripts/ci/complexityratchet" >&2
+  exit 2
+fi
+"$tmp/complexityratchet" -write-config "$tmp/golangci.yml" -config .golangci.yml
+
+# git_files lists the working tree's files that match a pathspec, untracked
+# ones included and deleted ones left out.
+git_files() {
+  local f
+  git ls-files --cached --others --exclude-standard "$@" | sort -u | while IFS= read -r f; do
+    if [ -f "$f" ]; then printf '%s\n' "$f"; fi
+  done
+}
 
 # grep_files runs git grep over the working tree, untracked files included,
 # and treats no match as no output. Any other failure is exit 2.
@@ -107,13 +131,9 @@ grep_files() {
   fi
 }
 
-# With CGO_ENABLED=0 a cgo file would go unmeasured, unseen.
-cgo="$(grep_files -l '^import "C"' "${GO_FILES[@]}")"
-if [ -n "$cgo" ]; then
-  echo "complexity-ratchet: these files use cgo, which the ratchet measures with CGO_ENABLED=0 and so can't see:" >&2
-  echo "$cgo" >&2
-  exit 2
-fi
+git_files "${GO_FILES[@]}" >"$tmp/sources.list"
+# The nested modules: each go.mod's directory but the root's.
+git_files -- '*go.mod' ':(exclude)**/testdata/**' | sed -n 's#/go\.mod$##p' >"$tmp/modules.list"
 
 # The custom build tags: integration and e2e, and every name a non-test
 # file's //go:build line holds that isn't an OS, an architecture, a Go
@@ -127,6 +147,12 @@ for tag in $(sed 's#^//go:build##' "$tmp/build-lines" | tr -c '[:alnum:]_.\n' '\
   case "$known ${tags//,/ } " in *" $tag "*) continue ;; esac
   tags="$tags,$tag"
 done
+
+# The configurations, as "DIR PLATFORM [TAGS]".
+configs=()
+for platform in "${PLATFORMS[@]}"; do configs+=(". $platform"); done
+configs+=(". ${PLATFORMS[0]} $tags")
+while IFS= read -r dir; do configs+=("$dir ${PLATFORMS[0]}"); done <"$tmp/modules.list"
 
 # Step 1. golangci-lint reads "nolint" case-sensitively, but its linter list
 # case-insensitively, so this lists every file that mentions nolint in any
@@ -161,42 +187,44 @@ if [ "$MODE" = "check" ]; then
   echo "New and changed code: what differs from ${base:0:12} (${stat# }${stat:+, }plus untracked files)"
 fi
 
-# lint runs the ratchet's linters for one configuration and writes their
-# findings to a JSON report. Its arguments are the report, then golangci-lint's.
+# lint runs the ratchet's linters in one module for one configuration, and
+# writes their findings, with paths from the repository root, to a JSON
+# report. Its arguments are the module's directory, the report, then
+# golangci-lint's.
 lint() {
-  local report="$1" rc=0
-  shift
-  golangci-lint run --allow-serial-runners --enable-only="$RATCHET_LINTERS" --tests=false \
-    --issues-exit-code=0 --show-stats=false --output.json.path="$report" "$@" || rc=$?
+  local dir="$1" report="$2" rc=0
+  shift 2
+  local prefix=()
+  if [ "$dir" != . ]; then prefix=(--path-prefix="$dir"); fi
+  (cd "$dir" && golangci-lint run --config "$tmp/golangci.yml" --allow-serial-runners \
+    --issues-exit-code=0 --show-stats=false --output.json.path="$report" \
+    ${prefix[@]+"${prefix[@]}"} "$@") || rc=$?
   if [ "$rc" -ne 0 ]; then
-    echo "complexity-ratchet: golangci-lint failed (exit $rc) on $report" >&2
+    echo "complexity-ratchet: golangci-lint failed (exit $rc) in $dir for $report" >&2
     exit 2
   fi
 }
 
 # Steps 2 and 3, for each configuration.
-args=(-baseline "$BASELINE_FILE" -config .golangci.yml -nolint "$tmp/nolint.list")
-echo "Measuring ${PLATFORMS[*]}, each with no build tags and with $tags"
-for platform in "${PLATFORMS[@]}"; do
-  for tagset in "" "$tags"; do
-    name="${platform/\//-}${tagset:+-tagged}"
-    flags=()
-    if [ -n "$tagset" ]; then flags=(--build-tags="$tagset"); fi
-    export GOOS="${platform%/*}" GOARCH="${platform#*/}" CGO_ENABLED=0
-    if [ -n "$base" ]; then
-      lint "$tmp/new-$name.json" ${flags[@]+"${flags[@]}"} --new-from-rev="$base"
-      args+=(-new "$tmp/new-$name.json")
-    fi
-    lint "$tmp/all-$name.json" ${flags[@]+"${flags[@]}"}
-    args+=(-lint "$tmp/all-$name.json")
-  done
+args=(-baseline "$BASELINE_FILE" -allowlist "$ALLOWLIST_FILE" -config .golangci.yml
+  -sources "$tmp/sources.list" -nolint "$tmp/nolint.list")
+echo "Measuring ${#configs[@]} configurations: ${PLATFORMS[*]}; ${PLATFORMS[0]} with $tags; and $(wc -l <"$tmp/modules.list" | tr -d ' ') nested modules"
+n=0
+for c in "${configs[@]}"; do
+  read -r dir platform tagset <<<"$c"
+  n=$((n + 1))
+  flags=()
+  if [ -n "$tagset" ]; then flags=(--build-tags="$tagset"); fi
+  export GOOS="${platform%/*}" GOARCH="${platform#*/}" CGO_ENABLED=0
+  if [ -n "$base" ]; then
+    lint "$dir" "$tmp/new-$n.json" ${flags[@]+"${flags[@]}"} --new-from-rev="$base"
+    args+=(-new "$tmp/new-$n.json")
+  fi
+  lint "$dir" "$tmp/all-$n.json" ${flags[@]+"${flags[@]}"}
+  args+=(-lint "$tmp/all-$n.json" -build "$c")
 done
 unset GOOS GOARCH CGO_ENABLED
 
-if ! go build -o "$tmp/complexityratchet" ./scripts/ci/complexityratchet; then
-  echo "complexity-ratchet: can't build scripts/ci/complexityratchet" >&2
-  exit 2
-fi
 case "$MODE" in
   update) args+=(-update) ;;
   init) args+=(-init) ;;

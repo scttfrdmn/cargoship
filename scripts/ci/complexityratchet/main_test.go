@@ -387,11 +387,12 @@ func matchAll(t *testing.T, what string, got, want []string) {
 	}
 }
 
-// tree is a checkout for run: the fixture, a config whose limits only
+// checkout is a tree for run: the fixture, a config whose limits only
 // counted is over (cognitive 9 > 5, nestif 4 >= 3, 32 lines > 10, 23
-// statements > 10), and the reports golangci-lint writes for it, one a build
-// configuration. It returns the arguments to run the ratchet on it.
-func tree(t *testing.T) (dir string, args []string) {
+// statements > 10), the reports golangci-lint writes for it, one a build
+// configuration, and the list of its sources. It returns the arguments to run
+// the ratchet on it.
+func checkout(t *testing.T) (dir string, args []string) {
 	t.Helper()
 	dir = t.TempDir()
 	src, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(fixtureName)))
@@ -409,7 +410,12 @@ func tree(t *testing.T) (dir string, args []string) {
 		gocognit,
 		{"funlen", "Function 'counted' has too many statements (23 > 10)", fixtureName, countedLine},
 	})
-	return dir, []string{"-lint", linux, "-lint", windows, "-config", cfg, "-root", dir, "-baseline", filepath.Join(dir, "baseline")}
+	sources := writeFile(t, dir, "sources.list", fixtureName+"\n")
+	return dir, []string{
+		"-lint", linux, "-build", ". linux/amd64", "-lint", windows, "-build", ". windows/amd64",
+		"-sources", sources, "-allowlist", filepath.Join(dir, "allowlist"),
+		"-config", cfg, "-root", dir, "-baseline", filepath.Join(dir, "baseline"),
+	}
 }
 
 // runIn runs the command with args and returns its exit status and output.
@@ -445,21 +451,44 @@ func TestRun(t *testing.T) {
 			wantOut: "src other is within every threshold now, or gone"},
 		{name: "went down", baseline: "src counted 12 5 40 23\n", wantCode: 0,
 			wantOut: "NOTE: src counted went down"},
-		{name: "new code over a threshold", baseline: "src counted 9 4 32 23\n", wantCode: 1,
-			extra: func(t *testing.T, dir string) []string {
-				return []string{"-new", writeReport(t, dir, "new.json", []finding{{"nestif", nestifText("4"), fixtureName, countedIf}})}
-			},
+		{name: "new code in a new function", baseline: "src other 40 - - -\n", wantCode: 1,
+			extra:   newCode(finding{"nestif", nestifText("4"), fixtureName, countedIf}),
 			wantErr: "FAIL: new or changed code is over a threshold: src/fixture.go:38: `if c` has complex nested blocks (complexity: 4) (nestif)"},
+		{name: "new code in a grandfathered function within its baseline", baseline: "src counted 9 4 32 23\n", wantCode: 0,
+			extra:   newCode(finding{"nestif", nestifText("4"), fixtureName, countedIf}),
+			wantOut: "Complexity ratchet OK"},
+		{name: "renamed, its baseline line edited", baseline: "src counted 9 4 32 23\n", wantCode: 0,
+			extra:   newCode(finding{"gocognit", "cognitive complexity 9 of func `counted` is high (> 5)", fixtureName, countedLine}),
+			wantOut: "Complexity ratchet OK"},
+		{name: "renamed and grown", baseline: "src counted 8 4 32 23\n", wantCode: 1,
+			extra:   newCode(finding{"gocognit", "cognitive complexity 9 of func `counted` is high (> 5)", fixtureName, countedLine}),
+			wantErr: "FAIL: new or changed code is over a threshold: src/fixture.go:37: cognitive complexity 9"},
+		{name: "renamed, its baseline line not edited", baseline: "src old 9 4 32 23\n", wantCode: 1,
+			extra:   newCode(finding{"gocognit", "cognitive complexity 9 of func `counted` is high (> 5)", fixtureName, countedLine}),
+			wantErr: "isn't in the baseline"},
+		{name: "a new-code finding outside a func", baseline: "src counted 9 4 32 23\n", wantCode: 2,
+			extra:   newCode(finding{"gocognit", "cognitive complexity 9 of func `counted` is high (> 5)", fixtureName, 5}),
+			wantErr: "no func there"},
 		{name: "new code within", baseline: "src counted 9 4 32 23\n", wantCode: 0,
-			extra: func(t *testing.T, dir string) []string {
-				return []string{"-new", writeReport(t, dir, "new.json", nil)}
-			},
+			extra:   newCode(),
 			wantOut: "Complexity ratchet OK"},
 		{name: "a nolint", baseline: "src counted 9 4 32 23\n", wantCode: 1,
 			extra:   nolintArgs("//nolint:errcheck, funlen // too long\n"),
 			wantErr: "hides the function from the ratchet: src/hidden.go:3: //nolint:errcheck, funlen // too long"},
 		{name: "a nolint of another linter", baseline: "src counted 9 4 32 23\n", wantCode: 0,
 			extra:   nolintArgs("//nolint:errcheck // fine\n"),
+			wantOut: "Complexity ratchet OK"},
+		{name: "a stale allowlist entry", baseline: "src counted 9 4 32 23\n", wantCode: 1,
+			extra: func(t *testing.T, dir string) []string {
+				writeFile(t, dir, "allowlist", "src/fixture.go a reason\n")
+				return nil
+			},
+			wantErr: "lists src/fixture.go, which the ratchet measures now (or which is gone): remove it"},
+		{name: "a file no configuration builds", baseline: "src counted 9 4 32 23\n", wantCode: 2,
+			extra:   unbuilt(""),
+			wantErr: "can't measure these files, and " /* the allowlist path follows */},
+		{name: "a file no configuration builds, allowlisted", baseline: "src counted 9 4 32 23\n", wantCode: 0,
+			extra:   unbuilt("src/fixture_plan9.go plan9 only\n"),
 			wantOut: "Complexity ratchet OK"},
 		{name: "update lowers", baseline: "# kept\nsrc counted 12 5 40 23\nsrc other 40 - - -\n", wantCode: 0,
 			extra:   flags("-update"),
@@ -475,6 +504,11 @@ func TestRun(t *testing.T) {
 				return append(nolintArgs("// nolint: GOCOGNIT\n")(t, dir), "-update")
 			},
 			wantErr: "not writing the baseline while a //nolint hides functions", fileHolds: "src counted 12 5 40 23\n"},
+		{name: "update refuses a file no configuration builds", baseline: "src counted 12 5 40 23\n", wantCode: 2,
+			extra: func(t *testing.T, dir string) []string {
+				return append(unbuilt("")(t, dir), "-update")
+			},
+			wantErr: "can't measure these files", fileHolds: "src counted 12 5 40 23\n"},
 		{name: "init refuses an existing baseline", baseline: "src counted 9 4 32 23\n", wantCode: 2,
 			extra:   flags("-init"),
 			wantErr: "-init writes only a first baseline"},
@@ -490,7 +524,7 @@ func TestRun(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir, args := tree(t)
+			dir, args := checkout(t)
 			path := filepath.Join(dir, "baseline")
 			if !tt.noBaseline {
 				writeFile(t, dir, "baseline", tt.baseline)
@@ -532,6 +566,14 @@ func flags(args ...string) func(*testing.T, string) []string {
 	return func(*testing.T, string) []string { return args }
 }
 
+// newCode writes a new-code report of findings and returns its -new
+// argument.
+func newCode(findings ...finding) func(*testing.T, string) []string {
+	return func(t *testing.T, dir string) []string {
+		return []string{"-new", writeReport(t, dir, "new.json", findings)}
+	}
+}
+
 // nolintArgs writes src/hidden.go, with comment on its third line, and a
 // list naming it, and returns the -nolint argument.
 func nolintArgs(comment string) func(*testing.T, string) []string {
@@ -541,14 +583,28 @@ func nolintArgs(comment string) func(*testing.T, string) []string {
 	}
 }
 
+// unbuilt adds src/fixture_plan9.go, which neither configuration builds, to
+// the sources, and writes the allowlist.
+func unbuilt(allowlist string) func(*testing.T, string) []string {
+	return func(t *testing.T, dir string) []string {
+		writeFile(t, dir, "src/fixture_plan9.go", "package fixture\n\nfunc plan9() {}\n")
+		writeFile(t, dir, "allowlist", allowlist)
+		return []string{"-sources", writeFile(t, dir, "sources2.list", fixtureName+"\nsrc/fixture_plan9.go\n")}
+	}
+}
+
 func TestRunUsage(t *testing.T) {
-	_, args := tree(t)
+	_, args := checkout(t)
 	tests := []struct {
 		name    string
 		args    []string
 		wantErr string
 	}{
 		{"no report", []string{"-baseline", "x"}, "-lint is required"},
+		{"no sources", []string{"-lint", "x.json", "-build", ". linux/amd64"}, "-sources and -build are required"},
+		{"no build", []string{"-lint", "x.json", "-sources", "x.list"}, "-sources and -build are required"},
+		{"a bad build", append(args, "-build", "linux/amd64"), `want "DIR GOOS/GOARCH [TAGS]"`},
+		{"a bad platform", append(args, "-build", ". linux"), "want GOOS/GOARCH"},
 		{"an argument", append(args, "extra"), `unexpected argument "extra"`},
 		{"update and init", append(args, "-update", "-init"), "don't combine"},
 		{"an unknown flag", []string{"-nope"}, "flag provided but not defined"},
@@ -557,7 +613,9 @@ func TestRunUsage(t *testing.T) {
 		{"a missing report", append(args, "-lint", "missing.json"), "read report"},
 		{"a missing new-code report", append(args, "-new", "missing.json"), "read report"},
 		{"a missing nolint list", append(args, "-nolint", "missing.list"), "read the //nolint file list"},
+		{"a missing source list", append(args, "-sources", "missing.list"), "read the source file list"},
 		{"a missing source", append(args, "-root", t.TempDir()), "parse src/fixture.go"},
+		{"write-config with a missing config", []string{"-write-config", filepath.Join(t.TempDir(), "x.yml"), "-config", "missing.yml"}, "read thresholds"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -566,5 +624,38 @@ func TestRunUsage(t *testing.T) {
 				t.Fatalf("exit %d, stderr %q; want 2 and %q", code, stderr, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestWriteConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeFile(t, dir, ".golangci.yml", config("31", "6", "101", "61"))
+	out := filepath.Join(dir, "ratchet.yml")
+	if code, _, stderr := runIn("-write-config", out, "-config", cfg); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"gocognit:\n      min-complexity: 31\n",
+		"nestif:\n      min-complexity: 6\n",
+		"lines: 101\n      statements: 61\n",
+		"relative-path-mode: wd\n",
+		"generated: strict\n",
+		"- path: _test\\.go\n",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the config lacks %q:\n%s", want, data)
+		}
+	}
+	// The ratchet's config takes nothing but the thresholds: no other rule,
+	// and no path, can hide a function.
+	if strings.Count(string(data), "- path:") != 1 || strings.Contains(string(data), "paths:") {
+		t.Errorf("the config has an exclusion besides _test.go:\n%s", data)
+	}
+	if err := writeLintConfig(filepath.Join(dir, "missing", "x.yml"), thresholds{1, 1, 1, 1}); err == nil {
+		t.Error("writeLintConfig() into a missing directory: no error")
 	}
 }
