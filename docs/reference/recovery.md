@@ -1495,8 +1495,8 @@ the answer doesn't confirm.
 ### Delete or prune: a version stored while it ran may not restore
 
 ```
-Error: the delete of upload 20260721-a1b2c3d4e5f60718 deleted 12 object(s), but 1 version(s) under s3://BUCKET/PREFIX that its checks before the deletes didn't name need what it removed:
-  - 20260721-0f1e2d3c4b5a6978 (s3://BUCKET/PREFIX/uploads/20260721-0f1e2d3c4b5a6978) builds on upload 20260721-a1b2c3d4e5f60718, whose objects this delete removed
+Error: the delete of upload 20260721-a1b2c3d4e5f60718 deleted 12 object(s), but 1 version(s) stored under s3://BUCKET/PREFIX since its checks before the deletes need what it removed, counting each object it sent a delete of, whether or not S3 confirmed it:
+  - 20260721-0f1e2d3c4b5a6978 (s3://BUCKET/PREFIX/uploads/20260721-0f1e2d3c4b5a6978) builds on upload 20260721-a1b2c3d4e5f60718, whose manifest this delete removed
 …
 ```
 
@@ -1514,30 +1514,34 @@ exits `0`.
 Since v0.58.0 `delete` and `dataset prune` list the manifests under the
 prefix again once their deletes are done, final and partial, whether every
 delete succeeded or one failed
-([#3139](https://github.com/scttfrdmn/cargoship/issues/3139)). That costs what
-each of their checks before the deletes costs: a LIST of the prefix's
-`uploads/` for each 1,000 objects there, and a GET of each manifest. They exit
-`1` and name, with its URL and why, each version or interrupted upload that
-then needs what they removed:
+([#3139](https://github.com/scttfrdmn/cargoship/issues/3139)). They judge only
+the versions and interrupted uploads stored since their checks before the
+deletes. Those checks judged every other one, with `--allow-dependents` or
+`--allow-unreadable` where those were given, so the check after the deletes
+never names one of them. It judges each new one as `restore` reads it: by its
+whole chain, and by the files of the dataset that chain merges to. It counts
+as removed every object the command sent a delete of, whether or not S3
+confirmed it, as a delete S3 applied whose answer was lost removed the object
+all the same. That costs a LIST of the prefix's `uploads/` for each 1,000
+objects there, and a GET of each new manifest and of each version its chain
+names. They exit `1` and name, with its URL and why, each new one that:
 
-- one that builds on a version they removed;
-- one whose own entries name an object they deleted, as a compaction names
-  the objects of the versions it merged;
-- one that builds on either of those, however far down the chain.
+- builds on a version whose manifest they removed, however far down its
+  chain;
+- reads an object they removed, at any key `dataset prune` counts it at: its
+  own, its other keys, and the copy a resume kept under the prefix as
+  `path.Join` cleaned it. A compaction reads the objects of the versions it
+  merged, and a version reads the files of the one it builds on that it
+  doesn't replace.
 
-A version the check before the deletes found, which `delete
---allow-dependents` let it strand, isn't named again, nor one that check read
-that builds on such a version, nor a manifest `--allow-unreadable` let it go
-past. A version stored later on one of those is.
-
-When that listing fails, or a manifest it lists can't be read (a throttled
-`GET`, a KMS failure, `AccessDenied`), the command exits `1` too, with
-`couldn't confirm that no version needs what it removed`: the manifest it
-can't read may be such a version. Fix what stops the read, then run
-`cargoship verify --deep` on each URL it names, or, for a failed listing, on
-the newest version of each dataset there. Don't resume an interrupted upload
-before its partial manifest can be read. The check doesn't read the manifests
-a release before v0.44.0 stored under `/PREFIX/uploads/`
+When that listing fails, or a manifest stored since can't be read, or a
+version its chain names can't be (a throttled `GET`, a KMS failure,
+`AccessDenied`), the command exits `1` too, with `couldn't confirm that no
+version needs what it removed`: any of those may be such a version. Fix what
+stops the read, then run `cargoship verify --deep` on each URL it names, or,
+for a failed listing, on the newest version of each dataset there. Don't
+resume an interrupted upload before it can be judged. The check doesn't list
+the manifests a release before v0.44.0 stored under `/PREFIX/uploads/`
 ([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)), which v0.58.0
 no longer reads ([#3111](https://github.com/scttfrdmn/cargoship/issues/3111)).
 
@@ -1567,8 +1571,8 @@ the ones it names:
 2. **Keep the versions it names.** Their own objects are still stored under
    their `uploads/<id>/`, and the full version holds the source as it is now,
    not as they saw it: a file the source has changed or lost since may be
-   stored only in one of them. For one that only names objects the run
-   deleted, `cargoship verify --deep s3://BUCKET/PREFIX/uploads/<id>` names
+   stored only in one of them. For one that only reads objects the run
+   removed, `cargoship verify --deep s3://BUCKET/PREFIX/uploads/<id>` names
    those objects, and so the files that don't restore from it; the rest of
    its files do. `restore` and `verify` refuse one that builds on a version
    that is gone, as its chain can't be read, though its own objects stay

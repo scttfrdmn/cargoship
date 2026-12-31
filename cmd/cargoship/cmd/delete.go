@@ -1417,16 +1417,15 @@ Examples:
 				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys, strays.bound(inCleaned, prefix, uploadID), rootedRoots)
 			var confirmed []string
 			defer func() { rec.record(ctx, termsafe.Stdout(), cmd.ErrOrStderr(), confirmed) }()
-			// #3139: however the deletes end, no version stored after the
-			// re-checks may need what S3 confirmed they removed, by a listing
-			// made then. What the re-check found, and --allow-dependents or
-			// --allow-unreadable let it past, isn't named again.
+			// #3139: however the deletes end, no version stored since the
+			// re-check may need what they may have removed, by a listing made
+			// then. Every upload the re-check listed was judged by it.
 			removed := deleteRemoval(s3Client, kmsClient, bucket, prefix, uploadID, again)
 
 			progress := func(done int) { termsafe.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
 			first := append(append([]string(nil), dataKeys...), unlisted...)
 			var failed []types.Error
-			confirmed, failed, err = deleteKeyBatches(ctx, s3Client, bucket, first, 0, progress)
+			confirmed, failed, err = deleteKeyBatches(ctx, removed.sent, bucket, first, 0, progress)
 			if err != nil {
 				return removed.checked(ctx, confirmed, fmt.Errorf("deletion incomplete: %d of %d objects deleted, "+
 					"the manifest was kept: %w", len(confirmed), len(objectKeys), err))
@@ -1436,7 +1435,7 @@ Examples:
 			// failure.
 			left := manifest.UnconfirmedCount(first, confirmed, failed)
 			if left == 0 {
-				mconfirmed, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, len(confirmed), progress)
+				mconfirmed, mfailed, err := deleteKeyBatches(ctx, removed.sent, bucket, manifestKeys, len(confirmed), progress)
 				confirmed = append(confirmed, mconfirmed...)
 				if err != nil {
 					return removed.checked(ctx, confirmed, fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w",
@@ -3482,15 +3481,25 @@ func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix 
 // #1637), and the copy of a direct file a resume kept under the prefix as
 // path.Join cleaned it (manifest.CleanedCopyKey, #2126).
 func namedKeysOf(m *manifest.Manifest, readPrefix string, name func(string)) {
+	namedObjectsOf(m, readPrefix, func(keys []string) {
+		for _, k := range keys {
+			name(k)
+		}
+	})
+}
+
+// namedObjectsOf calls name once for each object among m's own entries, read
+// from readPrefix, with every key namedKeysOf names it at. #3139's check
+// after the deletes counts by it the objects a version reads that a delete or
+// a prune removed.
+func namedObjectsOf(m *manifest.Manifest, readPrefix string, name func(keys []string)) {
 	at := manifest.NewObjectKeys(m, readPrefix)
 	for _, k := range manifest.OwnObjectKeys(m, readPrefix) {
-		name(k)
-		for _, alt := range at.Alternates(k) {
-			name(alt)
-		}
+		keys := append([]string{k}, at.Alternates(k)...)
 		if c, _, ok := manifest.CleanedCopyKey(readPrefix, k); ok {
-			name(c)
+			keys = append(keys, c)
 		}
+		name(keys)
 	}
 }
 
@@ -3504,8 +3513,8 @@ func deleteS3Objects(ctx context.Context, s3Client *s3.Client, bucket string, ke
 
 // deleteS3ObjectsConfirmed is deleteS3Objects, with the keys S3 confirmed
 // deleted (deleteKeyBatches), for the budget store's record of the deletion
-// (#1473).
-func deleteS3ObjectsConfirmed(ctx context.Context, s3Client *s3.Client, bucket string, keys []string) (int, []string, error) {
+// (#1473). Prune deletes through a sentDeletes, for #3139's check after.
+func deleteS3ObjectsConfirmed(ctx context.Context, s3Client s3DeleteObjectsAPI, bucket string, keys []string) (int, []string, error) {
 	confirmed, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
 	if err != nil {
 		return len(confirmed), confirmed, err
@@ -4347,7 +4356,8 @@ func printDeleteOutcome(left int, failed []types.Error, needed error) {
 			termsafe.Printf("   - %s: %s\n", termsafe.LineFor(termsafe.Stdout(), aws.ToString(e.Key)), aws.ToString(e.Message))
 		}
 	case needed != nil:
-		termsafe.Printf("\n⛔ Deleted, but a version stored while the delete ran may not restore now (the error names it).\n")
+		termsafe.Printf("\n⛔ Deleted, but a version stored while the delete ran may not restore now (the error names it, " +
+			"or why it couldn't tell).\n")
 	default:
 		termsafe.Printf("\n✅ Deletion complete!\n")
 	}
