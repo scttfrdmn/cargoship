@@ -117,6 +117,12 @@ jobs:
       - name: Check the tap push script
         run: bash scripts/ci/test-push-tap-file.sh
 
+      # Whether a docs run deploys is decided by a script (#898, #3119). A wrong
+      # "deploy" serves the previous release's root tree for that commit, and
+      # nothing on the run's page shows it, so check its cases here.
+      - name: Check the docs deploy decision
+        run: bash scripts/ci/test-docs-release-pending.sh
+
       # The pre-commit hook's quality report linted twice and counted the
       # issues with `grep -c ':' || echo 0`, so a lint that timed out under
       # load broke its score arithmetic (#1947). Check it against stub linters.

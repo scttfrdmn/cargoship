@@ -458,7 +458,25 @@ draft's own linux/amd64 binary. Only when they pass does it publish the draft,
 then push the Homebrew cask, the Scoop manifest and the image's version and
 `latest` tags, and start the docs deploy (#3119). A tag can't be moved or
 deleted, so a failed candidate stays a draft, and its fix ships as the next
-patch. The post-release
+patch.
+
+**A draft holds the docs deploys.** While `version.txt` on `main` names a
+release that isn't published (its tag isn't pushed yet, its draft isn't made
+yet, or the draft is waiting or failed), each push to `main` builds the docs
+but doesn't deploy them. GitHub Pages serves a commit's first deployment, so
+the deploy the Release workflow starts once it publishes must be the first one
+of `main`'s commit, or the site keeps the previous release's root tree (#898).
+A failed candidate's draft therefore holds `main`'s docs deploys until it is
+published, by re-running the Release run's failed jobs. To give a candidate up,
+delete its draft with `gh release delete vX.Y.Z --yes`. Leave out
+`--cleanup-tag`, because the tag can't be deleted. Deleting the draft doesn't
+end the hold by itself: a tag with no release looks the same as one whose
+Release run hasn't made its draft yet. To deploy `main` before the next release
+is published, run the Deploy Documentation workflow by hand, which always
+deploys. Don't run it while a draft may still be published, since that deploy
+would then be the commit's first.
+
+The post-release
 verification-report row is likewise filled via a follow-up PR; the live
 verification-reports page is built from `main`, so it shows the row once that
 PR merges (#717).

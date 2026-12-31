@@ -92,8 +92,15 @@ jobs:
     # it. GitHub keeps one pending job per group: a third run queued behind a
     # pending release cancels the release's, which then stays a draft until
     # its failed jobs are re-run.
+    #
+    # A re-attach skips this job, but the group doesn't count on GitHub
+    # evaluating the `if` before it: were the group resolved first, a re-attach
+    # in the shared group would be that third run and cancel a pending
+    # release's job. So a re-attach names a group of its own, and every other
+    # run (the canary, a release's call, which has no reattach_run_id input,
+    # and a plain dispatch) shares real-aws-integration, without cancelling.
     concurrency:
-      group: real-aws-integration
+      group: ${{ inputs.reattach_run_id && format('real-aws-reattach-{0}', inputs.reattach_run_id) || 'real-aws-integration' }}
       cancel-in-progress: false
     outputs:
       configured: ${{ steps.guard.outputs.configured }}
