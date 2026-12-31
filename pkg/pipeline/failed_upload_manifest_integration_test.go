@@ -111,7 +111,7 @@ func TestUpload_FailedChunkWritesNoFinalManifest(t *testing.T) {
 		WorkersPerPrefix:  2,
 	})
 	require.NoError(t, err)
-	result, runErr := p.Run(ctx, src)
+	result, runErr := runClosed(ctx, p, src)
 	require.NoError(t, runErr)
 	require.Positive(t, transport.failed.Load(), "the injected failure must have fired")
 	require.False(t, result.Success, "a run with a failed chunk must not succeed")

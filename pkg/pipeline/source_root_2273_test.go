@@ -90,7 +90,7 @@ func TestRun_ReadsTheRootItHolds(t *testing.T) {
 				return io.TeeReader(r, b)
 			}
 
-			result, err := p.Run(context.Background(), docs)
+			result, err := runClosed(context.Background(), p, docs)
 			if refused != nil {
 				if runtime.GOOS != "windows" || !errors.Is(refused, fs.ErrPermission) {
 					t.Fatalf("rename %s away: %v", swapped, refused)

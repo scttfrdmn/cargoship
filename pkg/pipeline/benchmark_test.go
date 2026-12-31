@@ -122,7 +122,7 @@ func BenchmarkPipeline_SmallFiles_10K(b *testing.B) {
 		}
 
 		ctx := context.Background()
-		result, err := pipeline.Run(ctx, tmpDir)
+		result, err := runClosed(ctx, pipeline, tmpDir)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -255,7 +255,7 @@ func BenchmarkPipeline_SmallFiles_Varied(b *testing.B) {
 				}
 
 				ctx := context.Background()
-				result, err := pipeline.Run(ctx, tmpDir)
+				result, err := runClosed(ctx, pipeline, tmpDir)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -322,7 +322,7 @@ func BenchmarkPipeline_WorkerScaling(b *testing.B) {
 				}
 
 				ctx := context.Background()
-				result, err := pipeline.Run(ctx, tmpDir)
+				result, err := runClosed(ctx, pipeline, tmpDir)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -395,7 +395,7 @@ func BenchmarkPipeline_MemoryProfile(b *testing.B) {
 		}
 
 		ctx := context.Background()
-		result, err := pipeline.Run(ctx, tmpDir)
+		result, err := runClosed(ctx, pipeline, tmpDir)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -507,7 +507,7 @@ func BenchmarkPipeline_LargeFiles_100_56GB(b *testing.B) {
 		}
 
 		ctx := context.Background()
-		result, err := pipeline.Run(ctx, testDataDir)
+		result, err := runClosed(ctx, pipeline, testDataDir)
 		if err != nil {
 			b.Fatal(err)
 		}

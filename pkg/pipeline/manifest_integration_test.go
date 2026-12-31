@@ -84,7 +84,7 @@ func TestManifestIntegration_Generation(t *testing.T) {
 	pipeline, err := NewPipeline(pipelineConfig)
 	require.NoError(t, err)
 
-	result, err := pipeline.Run(ctx, tmpDir)
+	result, err := runClosed(ctx, pipeline, tmpDir)
 	require.NoError(t, err)
 	assert.True(t, result.Success)
 
@@ -286,7 +286,7 @@ func TestManifestIntegration_QueryAPI(t *testing.T) {
 	pipeline, err := NewPipeline(pipelineConfig)
 	require.NoError(t, err)
 
-	result, err := pipeline.Run(ctx, tmpDir)
+	result, err := runClosed(ctx, pipeline, tmpDir)
 	require.NoError(t, err)
 	assert.True(t, result.Success)
 

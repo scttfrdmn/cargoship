@@ -68,7 +68,7 @@ func (e *collisionEnv) upload(t *testing.T, client *s3.Client, src, prefix, uplo
 		EnableMultiPrefix: true, ShardCount: 2, WorkersPerPrefix: 1,
 	})
 	require.NoError(t, err)
-	return p.Run(context.Background(), src)
+	return runClosed(context.Background(), p, src)
 }
 
 // keys lists every object under prefix.

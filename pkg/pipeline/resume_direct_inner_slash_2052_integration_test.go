@@ -111,7 +111,7 @@ func TestResume_SweepsAStoppedDirectRunUnderAnInnerDoubleSlash(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		_, _ = p.Run(ctx, src)
+		_, _ = runClosed(ctx, p, src)
 	}()
 	require.Eventually(t, func() bool {
 		_, done, held := gate.state()
@@ -155,7 +155,7 @@ func TestResume_SweepsAStoppedDirectRunUnderAnInnerDoubleSlash(t *testing.T) {
 	cfg.S3Client = f.client(http.DefaultTransport)
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	r, err := runClosed(f.ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	assert.Equal(t, int64(1), r.Swept.Objects, "the resume sweeps the stopped run's copy of d00000.dat (%s)", gone)

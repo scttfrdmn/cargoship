@@ -439,7 +439,7 @@ func runIncrementalChainTorture(t *testing.T, rng *rand.Rand, forceChunked bool)
 		}
 		p, err := NewPipeline(pc)
 		require.NoError(t, err)
-		result, err := p.Run(ctx, srcDir)
+		result, err := runClosed(ctx, p, srcDir)
 		require.NoError(t, err)
 		require.True(t, result.Success, "upload %s should succeed", uploadID)
 	}
@@ -615,7 +615,7 @@ func runDatasetPruneGC(t *testing.T) {
 		}
 		p, perr := NewPipeline(pc)
 		require.NoError(t, perr)
-		res, rerr := p.Run(ctx, srcDir)
+		res, rerr := runClosed(ctx, p, srcDir)
 		require.NoError(t, rerr)
 		require.True(t, res.Success, "upload %s should succeed", uploadID)
 	}
@@ -738,7 +738,7 @@ func runDirectCrossUploadIsolation(t *testing.T) {
 		}
 		p, perr := NewPipeline(pc)
 		require.NoError(t, perr)
-		result, rerr := p.Run(ctx, srcDir)
+		result, rerr := runClosed(ctx, p, srcDir)
 		require.NoError(t, rerr)
 		require.True(t, result.Success, "upload %s should succeed", uploadID)
 	}
@@ -820,7 +820,7 @@ func tortureRoundTrip(t *testing.T, corpus []genFile, srcDir string, mutate func
 
 	p, err := NewPipeline(pc)
 	require.NoError(t, err)
-	result, err := p.Run(ctx, srcDir)
+	result, err := runClosed(ctx, p, srcDir)
 	require.NoError(t, err)
 	require.True(t, result.Success, "upload should succeed")
 
@@ -921,7 +921,7 @@ func runResumeTorture(t *testing.T, rng *rand.Rand) {
 	// Run 1: full upload.
 	p1, err := NewPipeline(newCfg(false))
 	require.NoError(t, err)
-	r1, err := p1.Run(ctx, src)
+	r1, err := runClosed(ctx, p1, src)
 	require.NoError(t, err)
 	require.True(t, r1.Success)
 

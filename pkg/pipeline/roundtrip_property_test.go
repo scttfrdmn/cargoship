@@ -107,7 +107,7 @@ func runRoundTrip(t *testing.T, baseSize int, wantChunked bool) {
 
 	p, err := NewPipeline(pc)
 	require.NoError(t, err)
-	result, err := p.Run(ctx, srcDir)
+	result, err := runClosed(ctx, p, srcDir)
 	require.NoError(t, err)
 	require.True(t, result.Success, "upload should succeed")
 

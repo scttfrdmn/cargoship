@@ -109,7 +109,7 @@ func TestRun_AStreamedChunkReportsTheBytesItSent(t *testing.T) {
 				Transporter: rec,
 			})
 			require.NoError(t, err)
-			result, err := p.Run(ctx, src)
+			result, err := runClosed(ctx, p, src)
 			require.NoError(t, err)
 			require.True(t, result.Success, "the run stores the upload: %v", result.Errors)
 

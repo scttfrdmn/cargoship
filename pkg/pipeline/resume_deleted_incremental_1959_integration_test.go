@@ -66,7 +66,7 @@ func TestResume_AStoredFileDeletedFromAnIncrementalVersion(t *testing.T) {
 			}
 			p, err := NewPipeline(cfg(f.plain, parentID))
 			require.NoError(t, err)
-			r, err := p.Run(f.ctx, src)
+			r, err := runClosed(f.ctx, p, src)
 			require.NoError(t, err)
 			require.True(t, r.Success, "parent errors: %v", r.Errors)
 			parent := map[string][]byte{}
@@ -96,7 +96,7 @@ func TestResume_AStoredFileDeletedFromAnIncrementalVersion(t *testing.T) {
 
 			p, err = NewPipeline(version(f.client(&failOneChunk{next: http.DefaultTransport}), false))
 			require.NoError(t, err)
-			r, err = p.Run(f.ctx, src)
+			r, err = runClosed(f.ctx, p, src)
 			require.NoError(t, err)
 			require.False(t, r.Success)
 			partial, err := manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, prefix, id)
@@ -116,7 +116,7 @@ func TestResume_AStoredFileDeletedFromAnIncrementalVersion(t *testing.T) {
 
 			p, err = NewPipeline(version(f.plain, true))
 			require.NoError(t, err)
-			r, err = p.Run(f.ctx, src)
+			r, err = runClosed(f.ctx, p, src)
 			require.NoError(t, err)
 			require.True(t, r.Success, "resume errors: %v", r.Errors)
 

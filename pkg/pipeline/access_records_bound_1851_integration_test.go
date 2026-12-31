@@ -77,7 +77,7 @@ func (u *boundUpload) interrupt(t *testing.T, cfg *PipelineConfig, ready func() 
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		_, _ = p.Run(ctx, u.src)
+		_, _ = runClosed(ctx, p, u.src)
 	}()
 	require.Eventually(t, ready, 30*time.Second, 20*time.Millisecond, msg)
 	cancel()
@@ -151,7 +151,7 @@ func (u *boundUpload) assertDeepArchive(t *testing.T, st *resume.UploadState) {
 	cfg.S3Client = u.f.plain
 	p, err := NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(u.f.ctx, u.src)
+	r, err := runClosed(u.f.ctx, p, u.src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	classes := classesUnder(t, u.f, u.prefix, u.uploadID)

@@ -140,7 +140,7 @@ func TestUpload_ResumedRunSavesLocalState(t *testing.T) {
 		defer interrupt()
 		done := make(chan *Result, 1)
 		go func() {
-			r, _ := p.Run(runCtx, src)
+			r, _ := runClosed(runCtx, p, src)
 			done <- r
 		}()
 		require.Eventually(t, func() bool { return h.ready() && storedFiles(p) > counted }, 30*time.Second, 10*time.Millisecond,
@@ -187,7 +187,7 @@ func TestUpload_ResumedRunSavesLocalState(t *testing.T) {
 	assert.GreaterOrEqual(t, third.TotalFiles, second.TotalFiles)
 
 	// The upload completes from there, and removes the state.
-	done, err := newPipeline(plain, true).Run(ctx, src)
+	done, err := runClosed(ctx, newPipeline(plain, true), src)
 	require.NoError(t, err)
 	require.True(t, done.Success, "resume errors: %v", done.Errors)
 	assert.False(t, resume.StateExists(uploadID), "a completed upload removes its state")

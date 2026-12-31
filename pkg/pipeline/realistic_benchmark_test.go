@@ -228,7 +228,7 @@ func benchmarkRealisticWorkload(
 
 		// Run upload
 		startUpload := time.Now()
-		result, err := pipeline.Run(ctx, tmpDir)
+		result, err := runClosed(ctx, pipeline, tmpDir)
 		if err != nil {
 			b.Fatalf("Pipeline failed: %v", err)
 		}
@@ -487,7 +487,7 @@ func BenchmarkRealistic_MixedWorkload_10GB(b *testing.B) {
 		}
 
 		startUpload := time.Now()
-		result, err := pipeline.Run(ctx, tmpDir)
+		result, err := runClosed(ctx, pipeline, tmpDir)
 		if err != nil {
 			b.Fatalf("Pipeline failed: %v", err)
 		}

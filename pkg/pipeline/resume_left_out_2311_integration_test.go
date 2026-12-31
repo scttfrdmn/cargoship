@@ -66,7 +66,7 @@ func TestResume_RemovesTheStoppedRunsObjectOfAFileItLeavesOut(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		_, _ = p.Run(ctx, src)
+		_, _ = runClosed(ctx, p, src)
 	}()
 	require.Eventually(t, func() bool {
 		_, done, held := gate.state()
@@ -114,7 +114,7 @@ func TestResume_RemovesTheStoppedRunsObjectOfAFileItLeavesOut(t *testing.T) {
 	cfg.S3Client = f.client(puts)
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	r, err := runClosed(f.ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	assert.Equal(t, map[string]SkipReason{filepath.Base(path): SkipChanged}, skippedReasons(r.SkippedFiles))

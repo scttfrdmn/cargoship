@@ -87,7 +87,7 @@ func TestResume_AutoTierKeepsStoredTiers(t *testing.T) {
 	}
 
 	// Run 1 stops with chunk 0 unstored.
-	r1, err := newPipe(f.client(failChunkZero{next: http.DefaultTransport}), false).Run(f.ctx, src)
+	r1, err := runClosed(f.ctx, newPipe(f.client(failChunkZero{next: http.DefaultTransport}), false), src)
 	require.NoError(t, err)
 	require.False(t, r1.Success)
 	partial, err := manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, prefix, uploadID)
@@ -114,7 +114,7 @@ func TestResume_AutoTierKeepsStoredTiers(t *testing.T) {
 		require.NoError(t, os.Chtimes(p, time.Now(), info.ModTime()))
 	}
 
-	r2, err := newPipe(f.plain, true).Run(f.ctx, src)
+	r2, err := runClosed(f.ctx, newPipe(f.plain, true), src)
 	require.NoError(t, err)
 	require.True(t, r2.Success, "resume errors: %v", r2.Errors)
 	assert.Equal(t, stored, r2.ChunksSkipped, "every chunk run 1 stored is skipped, not uploaded again")

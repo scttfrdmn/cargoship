@@ -82,6 +82,23 @@ type RunResult struct {
 	ByteIdentical bool   `json:"byte_identical"`
 }
 
+// uploadLeg runs pc's pipeline on srcDir, and returns its result and how
+// long the run took. The pipeline is closed once it ran, which releases the
+// lock of its upload's runs on this machine (#3137, #3155 review, round 3).
+func uploadLeg(ctx context.Context, pc *pipeline.PipelineConfig, srcDir string) (*pipeline.Result, time.Duration, error) {
+	p, err := pipeline.NewPipeline(pc)
+	if err != nil {
+		return nil, 0, fmt.Errorf("new pipeline: %w", err)
+	}
+	defer func() { _ = p.Close() }()
+	start := time.Now()
+	res, err := p.Run(ctx, srcDir)
+	if err != nil {
+		return nil, 0, fmt.Errorf("upload run: %w", err)
+	}
+	return res, time.Since(start), nil
+}
+
 // Run plants the profile, uploads it with the instrumented client, restores it,
 // verifies byte-identity, and computes speed + cost. The caller builds Client
 // with opts.Counter.Instrument applied before NewFromConfig, and owns bucket
@@ -121,15 +138,9 @@ func Run(ctx context.Context, opts Options) (*RunResult, error) {
 
 	// --- Upload leg ---
 	opts.Counter.Reset()
-	p, err := pipeline.NewPipeline(pc)
+	res, upDur, err := uploadLeg(ctx, pc, opts.SrcDir)
 	if err != nil {
-		return nil, fmt.Errorf("new pipeline: %w", err)
-	}
-	upStart := time.Now()
-	res, err := p.Run(ctx, opts.SrcDir)
-	upDur := time.Since(upStart)
-	if err != nil {
-		return nil, fmt.Errorf("upload run: %w", err)
+		return nil, err
 	}
 	if !res.Success {
 		return nil, fmt.Errorf("upload did not succeed (%d failed jobs)", len(res.FailedJobs))

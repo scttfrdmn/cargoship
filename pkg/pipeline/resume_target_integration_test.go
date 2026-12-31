@@ -92,7 +92,7 @@ func TestResume_RefusesAnotherTargetsUpload(t *testing.T) {
 		savePartial(t, id, src, bucket, prefix+"/") // a prefix recorded with its slash is the same prefix
 		p, err := NewPipeline(resumeConfig(id))
 		require.NoError(t, err)
-		_, err = p.Run(ctx, other)
+		_, err = runClosed(ctx, p, other)
 		require.Error(t, err, "Run must scan the source the resumed upload records")
 		assert.Contains(t, err.Error(), "refusing to resume")
 	})

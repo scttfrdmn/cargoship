@@ -75,7 +75,7 @@ func TestResume_DropsTheStoredChunkItReplaced(t *testing.T) {
 		return p
 	}
 
-	r1, err := newPipe(flaky, false).Run(ctx, src)
+	r1, err := runClosed(ctx, newPipe(flaky, false), src)
 	require.NoError(t, err)
 	require.False(t, r1.Success)
 	partial, err := manifest.DownloadPartialManifestFromS3(ctx, plain, bucket, prefix, uploadID)
@@ -103,7 +103,7 @@ func TestResume_DropsTheStoredChunkItReplaced(t *testing.T) {
 	later := time.Now().Add(time.Hour)
 	require.NoError(t, os.Chtimes(p, later, later))
 
-	r2, err := newPipe(plain, true).Run(ctx, src)
+	r2, err := runClosed(ctx, newPipe(plain, true), src)
 	require.NoError(t, err)
 	require.True(t, r2.Success, "resume errors: %v", r2.Errors)
 

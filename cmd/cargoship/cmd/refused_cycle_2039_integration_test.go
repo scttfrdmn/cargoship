@@ -401,7 +401,8 @@ func TestResume_ARefusedResumeOfACycleDeletesNothingAndIsCounted(t *testing.T) {
 		humanize.IBytes(uint64(bytes)), e.bucket, prefix, id))
 	them := plural(len(left), "it", "them")
 	assert.Contains(t, err.Error(), "billed, and the budget counts "+them+"; a role with s3:DeleteObject can delete "+them+
-		": "+strings.Join(names, ", ")+". Upload "+id+"'s local resume state is kept")
+		": "+strings.Join(names, ", ")+". With such a role, "+refusedDeleteWay(e.bucket, prefix, id)+". Upload "+id+
+		"'s local resume state is kept")
 	assert.NotContains(t, err.Error(), "were deleted")
 	assert.True(t, resume.StateExists(id), "nothing deleted what the upload's state names, so it is kept")
 	st, err := resume.LoadState(id)

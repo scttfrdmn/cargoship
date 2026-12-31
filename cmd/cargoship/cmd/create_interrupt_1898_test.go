@@ -73,7 +73,7 @@ func TestNotStartedDir(t *testing.T) {
 				"Not started (upload without --resume): b, c"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := notStartedDir(syscall.SIGINT, tc.args, tc.i, "")
+			err := notStartedDir(syscall.SIGINT, tc.args, tc.i, "", nil)
 			require.Error(t, err)
 			assert.Equal(t, tc.want, err.Error())
 			assert.NotContains(t, err.Error(), "--resume and", "it names no upload to resume")
@@ -93,7 +93,7 @@ func TestNotStartedDir(t *testing.T) {
 // the command again with --resume, and names the upload.
 func TestNotStartedDir_AResume(t *testing.T) {
 	const id = "20261207-0123456789abcdef"
-	err := notStartedDir(syscall.SIGINT, []string{"a"}, 0, id)
+	err := notStartedDir(syscall.SIGINT, []string{"a"}, 0, id, nil)
 	require.Error(t, err)
 	assert.Equal(t, "upload "+id+" interrupted by SIGINT: the chunks stored so far and the resume state are kept; "+
 		"run the same command with --resume to continue it", err.Error())

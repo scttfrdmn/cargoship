@@ -84,7 +84,7 @@ func (w writerUpload) run(t *testing.T, uploadID string, includeOnly, deleted []
 	}
 	p, err := NewPipeline(pc)
 	require.NoError(t, err)
-	res, err := p.Run(context.Background(), w.srcDir)
+	res, err := runClosed(context.Background(), p, w.srcDir)
 	require.NoError(t, err)
 	require.True(t, res.Success, "writer %s upload %s should succeed", w.writerID, uploadID)
 	return res

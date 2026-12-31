@@ -825,6 +825,9 @@ version instead.
 			if err != nil {
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
+			// #3155 review, round 3: the lock of the upload's runs (#3137) is
+			// held past a refused version's delete (refusedVersion), as upload's is.
+			defer func() { _ = pipe.Close() }()
 			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
 			// #1773: the version this sync builds on, as it is stored now, beside
 			// the resume state, as `upload --incremental` saves it (#1625): a
@@ -834,12 +837,7 @@ version instead.
 
 			// Inform user about filtered upload
 			if !quiet {
-				if len(includeFiles) > 0 {
-					termsafe.Printf("📤 Uploading %d changed files (skipping %d unchanged)\n\n",
-						len(includeFiles), len(delta.Same))
-				} else {
-					termsafe.Println("📤 Performing full upload (first sync)")
-				}
+				printSyncUpload(len(includeFiles), len(delta.Same))
 			}
 
 			// #2314: SIGINT or SIGTERM stops the run as it stops upload's
@@ -3137,22 +3135,39 @@ func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uplo
 	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
 		said, _ := leftCounted(ctx, client, bucket, prefix, uploadID, record)
-		return fmt.Errorf("sync failed: %w. The objects this sync stored are left under s3://%s/%s%s/%s, and nothing names them: %v",
-			changed, bucket, manifest.UploadsPrefix(prefix), uploadID, said, err)
+		// #3155 review, round 3: with the way on the reservation names.
+		return fmt.Errorf("sync failed: %w. The objects this sync stored are left under s3://%s/%s%s/%s, and nothing names "+
+			"them: %v. With a role that may list and delete them, %s", changed, bucket, manifest.UploadsPrefix(prefix),
+			uploadID, said, err, refusedDeleteWay(bucket, prefix, uploadID))
 	}
 	nothingLeft(record) // #2880 review
-	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted%s", changed, unansweredLeft(hold))
+	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted%s", changed,
+		unansweredLeft(hold, bucket, prefix, uploadID))
+}
+
+// printSyncUpload says what a sync uploads: the changed files, changed of
+// them, skipping the unchanged ones, or, with none to upload by name, the
+// whole source, as its first sync does.
+func printSyncUpload(changed, unchanged int) {
+	if changed > 0 {
+		termsafe.Printf("📤 Uploading %d changed files (skipping %d unchanged)\n\n", changed, unchanged)
+		return
+	}
+	termsafe.Println("📤 Performing full upload (first sync)")
 }
 
 // unansweredLeft is what a refused run's failure adds once its delete
 // removed what a listing found (#2880 review, round 8): when the run sent a
 // write S3 never answered as stored (BudgetHold.Unanswered), S3 may store
 // it after that, so the run's budget reservation stays; "" otherwise.
-func unansweredLeft(hold *cost.BudgetHold) string {
+// #3155 review, round 3: with the way on that reservation names, the dry
+// run of the delete of upload uploadID, stored under s3://bucket/prefix.
+func unansweredLeft(hold *cost.BudgetHold, bucket, prefix, uploadID string) string {
 	if !hold.Unanswered() {
 		return ""
 	}
-	return ", but S3 never answered a write it sent, which it may store after the delete, so its budget reservation stays"
+	return ", but S3 never answered a write it sent, which it may store after the delete, so its budget reservation " +
+		"stays. If it stores it, " + refusedDeleteWay(bucket, prefix, uploadID)
 }
 
 // nothingLeft tells record, a refused version's (heldRecorder), that none

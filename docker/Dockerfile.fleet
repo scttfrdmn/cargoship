@@ -47,10 +47,30 @@ RUN addgroup -g 65532 -S cargoship \
 #
 # The net it provided was mostly illusory anyway: the compose file `ghostship init`
 # emits always declares the mount explicitly, so reaching the fallback required
-# hand-rolling `docker run` without -v. Losing state there costs a re-upload and
-# is recoverable; silently breaking the cache for every correctly-configured NAS
-# was not. The directory is still created and chowned so the default uid works
-# out of the box.
+# hand-rolling `docker run` without -v.
+#
+# An agent that can't write $HOME/.cargoship backs nothing up: it doesn't adopt a
+# pulled config it can't save there (#1419), and since v0.58.0 (#3137) a cycle that
+# can't write its state directory there, $HOME/.cargoship/state, is refused before it
+# stores anything (the cycle is failed in its heartbeat, `fleet status` and `fleet
+# monitor`): every run of an upload takes a lock in it, the lock that keeps a second
+# run of the upload out. Until v0.58.0 that cycle warned and uploaded. The refusal
+# names the state directory as the agent resolved it, and the uid it runs as.
+#
+# This image sets no HOME, so Docker sets it from the image's passwd entry for the
+# container's uid: /home/cargoship for cargoship (65532), and / for a uid it has no
+# entry for, as `user: "1027:100"`, whose credentials are then looked for at
+# /.aws/credentials and whose state directory is /.cargoship/state, on the emitted
+# compose's read-only root filesystem, not on its cargoship-state volume. That
+# compose file doesn't support running the agent as another uid yet: the
+# "Running the agent as another user" section of docs/enterprise/ghost-ship.md lists
+# the changes such an agent needs (HOME, a directory that uid can write at
+# /home/cargoship/.cargoship, the credentials file owned by it), untested together.
+#
+# The directory is still created and chowned so the default uid works out of the
+# box: run as that uid without -v, on a writable root filesystem, the agent works,
+# and loses its state, and with it its manifest cache, when the container is
+# recreated.
 RUN mkdir -p /home/cargoship/.cargoship /etc/cargoship \
  && chown -R cargoship:cargoship /home/cargoship
 

@@ -63,7 +63,7 @@ func TestUpload_RecordsTheCompressionItAchieved(t *testing.T) {
 				EnableMultiPrefix: true, ShardCount: 2, WorkersPerPrefix: 1,
 			})
 			require.NoError(t, err)
-			r, err := p.Run(context.Background(), src)
+			r, err := runClosed(context.Background(), p, src)
 			require.NoError(t, err)
 			require.True(t, r.Success, "%v", r.Errors)
 

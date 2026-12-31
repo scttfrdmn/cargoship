@@ -153,7 +153,7 @@ func BenchmarkPipeline_MixedWorkload(b *testing.B) {
 
 	for i := 0; i < b.N; i++ {
 		ctx := context.Background()
-		result, err := pipeline.Run(ctx, testDir)
+		result, err := runClosed(ctx, pipeline, testDir)
 		if err != nil {
 			b.Fatalf("Pipeline failed: %v", err)
 		}
@@ -298,7 +298,7 @@ func BenchmarkPipeline_BurstyPattern(b *testing.B) {
 
 	for i := 0; i < b.N; i++ {
 		ctx := context.Background()
-		result, err := pipeline.Run(ctx, testDir)
+		result, err := runClosed(ctx, pipeline, testDir)
 		if err != nil {
 			b.Fatalf("Pipeline failed: %v", err)
 		}

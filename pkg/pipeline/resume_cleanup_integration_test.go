@@ -73,7 +73,7 @@ func TestResume_FailedResumeKeepsEarlierProgress(t *testing.T) {
 			EnableMultiPrefix: true, ShardCount: 4, WorkersPerPrefix: 2,
 		})
 		require.NoError(t, err)
-		r, err := p.Run(ctx, src)
+		r, err := runClosed(ctx, p, src)
 		require.NoError(t, err)
 		return r
 	}

@@ -1,14 +1,19 @@
 //go:build windows
 
-package fleet
+package filelock
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 
 	"golang.org/x/sys/windows"
 )
+
+// removeHeld: an open file can't be removed here, so Remove removes the lock
+// file once it released the lock.
+const removeHeld = false
 
 // openLock opens the lock file at path, for reading and writing and created
 // when missing (write), or for reading only, sharing reads and writes as
@@ -37,14 +42,14 @@ func openLock(path string, write bool) (*os.File, error) {
 	}
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		_ = windows.CloseHandle(h)
-		return nil, lockNotRegular(path, fs.ModeIrregular)
+		return nil, fmt.Errorf("%s is a reparse point, %w", path, ErrNotRegular)
 	}
 	return os.NewFile(uintptr(h), path), nil
 }
 
 // lockRegion is the byte range LockFileEx locks: one byte at 4 GiB, past the
 // record at the start of the file. A Windows lock is mandatory, so locking
-// the bytes the record is in would stop a second agent from reading it.
+// the bytes the record is in would stop a second holder from reading it.
 // Locking past the end of a file is allowed.
 func lockRegion() *windows.Overlapped { return &windows.Overlapped{OffsetHigh: 1} }
 
@@ -55,7 +60,7 @@ func lockFile(f *os.File) error {
 	err := windows.LockFileEx(windows.Handle(f.Fd()),
 		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, lockRegion())
 	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-		return errLockHeld
+		return errHeld
 	}
 	return err
 }

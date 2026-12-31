@@ -115,7 +115,7 @@ func interruptAfterFirst(t *testing.T, p *Pipeline, hold *holdAfterFirstMatch, s
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = p.Run(ctx, src)
+		_, _ = runClosed(ctx, p, src)
 	}()
 	require.Eventually(t, func() bool { return hold.heldRequests() > 0 }, 30*time.Second, 10*time.Millisecond,
 		"the first run must store one object and be holding the next")
@@ -218,7 +218,7 @@ func TestResume_KeepsChunkedMode(t *testing.T) {
 	cfg.S3Client = f.plain
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	r, err := runClosed(f.ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	assertSingleModeNoOrphans(t, f, prefix, uploadID, false)
@@ -257,7 +257,7 @@ func TestResume_KeepsDirectMode(t *testing.T) {
 	cfg.S3Client = f.plain
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
-	r, err := p.Run(f.ctx, src)
+	r, err := runClosed(f.ctx, p, src)
 	require.NoError(t, err)
 	require.True(t, r.Success, "errors: %v", r.Errors)
 	assertSingleModeNoOrphans(t, f, prefix, uploadID, true)

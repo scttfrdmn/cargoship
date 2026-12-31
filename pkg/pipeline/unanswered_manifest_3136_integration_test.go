@@ -184,6 +184,13 @@ func TestUpload_ManifestWriteAnsweredWithAServerErrorThenRefusedIsUnconfirmed(t 
 // reading the key back. So does a store that answers each conditional write
 // 501 NotImplemented, as one without conditional writes does: it stored
 // nothing either (#3138).
+//
+// #3137: before it deletes anything, the cleanup HEADs the final manifest's
+// keys, as another run of the upload may have stored its manifest there,
+// whose objects are at this run's keys. It deletes only once S3 says none
+// is: the HEAD is answered as for a principal with s3:ListBucket, and that
+// HEAD is the one read of the key. A read-back of the write would be a
+// second.
 func TestUpload_ManifestWriteRefusedAtEachAttemptIsCleanedUp(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -201,7 +208,13 @@ func TestUpload_ManifestWriteRefusedAtEachAttemptIsCleanedUp(t *testing.T) {
 				put: func(_ int, r *http.Request) (*http.Response, error) {
 					return s3ErrorResponse(r, c.status, c.code), nil
 				},
+				// What S3 answers a GET of a missing key without s3:ListBucket.
+				// #3137: the cleanup's HEAD goes to S3, which says no manifest is
+				// stored, as it does with s3:ListBucket.
 				read: func(_ int, r *http.Request) (*http.Response, error) {
+					if r.Method == http.MethodHead {
+						return nil, nil
+					}
 					return s3ErrorResponse(r, http.StatusForbidden, "AccessDenied"), nil
 				}}
 
@@ -212,7 +225,8 @@ func TestUpload_ManifestWriteRefusedAtEachAttemptIsCleanedUp(t *testing.T) {
 			} else {
 				require.Positive(t, puts)
 			}
-			assert.Zero(t, reads, "a write S3 refused at each attempt is not read back")
+			assert.Equal(t, 1, reads, "a write S3 refused at each attempt is not read back: the one read is the "+
+				"cleanup's check for another run's final manifest (#3137)")
 			assert.False(t, r.Success)
 			assert.False(t, r.Interrupted, "S3 refused each attempt, so the manifest is not stored: the run failed")
 			assert.Contains(t, errorsText(r), c.code)
@@ -254,6 +268,13 @@ func refusedDial(t *testing.T, r *http.Request, addr string) error {
 // The run failed, and its cleanup deletes what it stored, as before #3136,
 // without reading the key back: a network that dropped before the write
 // fails the read too, which made the run "may or may not be stored".
+//
+// #3137: before it deletes anything, the cleanup HEADs the final manifest's
+// keys, as another run of the upload may have stored its manifest there,
+// whose objects are at this run's keys. That HEAD is the one read of the
+// key; a read-back of the write would be a second. When the HEAD can't
+// connect either, the cleanup can't tell, so it deletes nothing, and keeps
+// the objects and the resume state a resume finishes the upload from.
 func TestUpload_ManifestWriteThatNeverConnectedIsCleanedUp(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -275,11 +296,25 @@ func TestUpload_ManifestWriteThatNeverConnectedIsCleanedUp(t *testing.T) {
 			r := f.runWith(t, u, hook)
 			puts, reads := hook.counts()
 			require.Equal(t, 3, puts, "the SDK retries a dial that failed")
-			assert.Zero(t, reads, "a write that sent nothing is not read back")
 			assert.False(t, r.Success)
 			assert.False(t, r.Interrupted, "no attempt of the manifest's write was sent: the run failed")
 			assert.Contains(t, errorsText(r), "connection refused")
 			assert.NotContains(t, errorsText(r), "may or may not be stored")
+			if c.readsFail {
+				// #3137: the cleanup can't tell whether another run of the
+				// upload stored its manifest at the key, so it deletes
+				// nothing, and keeps what a resume finishes the upload from.
+				assert.Positive(t, reads, "the cleanup checks for another run's final manifest")
+				assert.Contains(t, errorsText(r), "cleanup skipped")
+				assert.NotEmpty(t, f.keys(t, u.prefix), "a cleanup that can't check deletes nothing")
+				assert.True(t, f.exists(f.partialKey(u)), "the partial manifest is kept")
+				assert.False(t, r.Cleaned)
+				_, serr := resume.LoadState(u.uploadID)
+				assert.NoError(t, serr, "and the local resume state is kept")
+				return
+			}
+			assert.Equal(t, 1, reads, "a write that sent nothing is not read back: the one read is the cleanup's "+
+				"check for another run's final manifest (#3137)")
 			assert.Empty(t, f.keys(t, u.prefix), "the failed upload deletes what it stored")
 			assert.True(t, r.Cleaned)
 		})
