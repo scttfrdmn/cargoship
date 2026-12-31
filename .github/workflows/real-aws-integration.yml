@@ -134,9 +134,11 @@ jobs:
           ROLE_ARN: ${{ secrets.AWS_CI_ROLE_ARN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if [ -n "$RELEASE_TAG" ] && ! bash scripts/ci/release-tag-ok.sh "$RELEASE_TAG"; then
-            echo "::error title=Release not verified::release_tag is not a release tag (vX.Y.Z or vX.Y.Z-PRERELEASE), so it isn't used. The draft stays unpublished."
-            exit 1
+          if [ -n "$RELEASE_TAG" ]; then
+            if ! bash scripts/ci/release-tag-ok.sh "$RELEASE_TAG"; then
+              echo "::error title=Release not verified::release_tag is not a release tag (vX.Y.Z or vX.Y.Z-PRERELEASE), so it isn't used. The draft stays unpublished."
+              exit 1
+            fi
           fi
           if [ -n "$ROLE_ARN" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
@@ -397,7 +399,8 @@ jobs:
           # release-tag-ok.sh. No refusal echoes what it refused (#3119).
           if [ -z "$REATTACH_RUN_ID" ]; then
             if ! bash scripts/ci/release-tag-ok.sh "$RELEASE_TAG"; then
-              echo "::error::release_tag is not a release tag (vX.Y.Z or vX.Y.Z-PRERELEASE), so it isn't used"; exit 1
+              echo "::error::release_tag is not a release tag (vX.Y.Z or vX.Y.Z-PRERELEASE), so it isn't used"
+              exit 1
             fi
             run_id="$GITHUB_RUN_ID"
             tag="$RELEASE_TAG"
@@ -416,8 +419,12 @@ jobs:
             if [ "$path" != ".github/workflows/release.yml" ]; then
               echo "::error::run ${REATTACH_RUN_ID} is not a run of the Release workflow"; exit 1
             fi
-            if [ "$event" != "push" ] || ! bash scripts/ci/release-tag-ok.sh "$tag"; then
-              echo "::error::run ${REATTACH_RUN_ID} is not a release-tag run: not a tag push, or its ref isn't vX.Y.Z or vX.Y.Z-PRERELEASE"; exit 1
+            if [ "$event" != "push" ]; then
+              echo "::error::run ${REATTACH_RUN_ID} is not a release-tag run: it wasn't started by a tag push"; exit 1
+            fi
+            if ! bash scripts/ci/release-tag-ok.sh "$tag"; then
+              echo "::error::run ${REATTACH_RUN_ID} is not a release-tag run: its ref isn't vX.Y.Z or vX.Y.Z-PRERELEASE"
+              exit 1
             fi
             # The report attests the run's commit; refuse a tag that has moved since.
             tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${tag}" --jq .sha)"

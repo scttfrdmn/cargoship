@@ -164,33 +164,11 @@ tag_case "a refused tag"       2 'v0.58.0$(x)'
 tag_case "no tag"              2
 tag_case "two tags"            2 v0.58.0 v0.58.1
 
-# One pattern, defined once: each check of a release tag calls the script,
-# and none of them, nor any other workflow or CI script, keeps a copy of an
-# anchored tag pattern (^v<major>.<minor>.<patch>). Version strings matched
-# inside other text, as check-doc-versions.sh does, aren't tag checks.
-#
-# A call is a line that runs the script, not a comment naming it: lines that
-# start with # (after leading space) don't count.
+# One pattern, defined once: no workflow or CI script but release-tag-ok.sh
+# keeps a copy of an anchored tag pattern (^v<major>.<minor>.<patch>).
+# Version strings matched inside other text, as check-doc-versions.sh does,
+# aren't tag checks.
 repo=$(cd "$here/../.." && pwd)
-# calls FILE ERE: how many non-comment lines of FILE match ERE.
-calls() {
-  awk -v re="$2" '/^[[:space:]]*#/ { next } $0 ~ re { n++ } END { print n + 0 }' "$1"
-}
-# check_calls FILE ERE WANT
-check_calls() {
-  local got
-  got=$(calls "$repo/$1" "$2")
-  if [ "$got" -ne "$3" ]; then
-    echo "FAIL: ${1} runs release-tag-ok.sh ${got} times (want ${3})"
-    failed=1
-  else
-    echo "ok: ${1} runs release-tag-ok.sh ${3} time(s)"
-  fi
-}
-check_calls scripts/ci/docs-release-read.sh 'bash "[$]here/release-tag-ok[.]sh"' 1
-check_calls .github/workflows/release.yml 'bash scripts/ci/release-tag-ok[.]sh' 1
-# the guard, attach-report's release_tag, and a re-attach's ref
-check_calls .github/workflows/real-aws-integration.yml 'bash scripts/ci/release-tag-ok[.]sh' 3
 if copies=$(grep -rlF -- '^v[0-9]+\.[0-9]+\.[0-9]+' "$repo/.github/workflows" "$repo/scripts/ci" | grep -v '/release-tag-ok\.sh$' | grep -v '/test-docs-release-read\.sh$'); then
   echo "FAIL: a copy of the release-tag pattern outside release-tag-ok.sh: $(echo "$copies" | tr '\n' ' ')"
   failed=1
@@ -198,25 +176,178 @@ else
   echo "ok: the release-tag pattern is defined once"
 fi
 
-# release.yml checks the tag before anything builds: in the goreleaser job,
-# the check's call comes before every step that uses an action other than
-# checkout, goreleaser's among them. Comment lines don't count.
-order=$(awk '
-  /^  goreleaser:$/ { injob = 1; next }
-  injob && /^  [A-Za-z0-9_-]+:$/ { injob = 0 }
-  !injob { next }
-  /^[[:space:]]*#/ { next }
-  /bash scripts\/ci\/release-tag-ok\.sh/ && !check { check = NR }
-  /uses: / && !/uses: actions\/checkout@/ && !first { first = NR }
-  /uses: goreleaser\/goreleaser-action@/ && !gr { gr = NR }
-  END { printf "%d %d %d\n", check, first, gr }
-' "$repo/.github/workflows/release.yml")
-read -r check_line first_line gr_line <<<"$order"
-if [ "$check_line" -eq 0 ] || [ "$gr_line" -eq 0 ] || [ "$check_line" -ge "$first_line" ] || [ "$check_line" -ge "$gr_line" ]; then
-  echo "FAIL: release.yml's goreleaser job doesn't check the tag before it builds (check at line ${check_line}, first non-checkout action at ${first_line}, goreleaser at ${gr_line})"
+# The structure test: every required release-tag check is in place.
+#
+# It guards against exactly these, and leaves anything else to review:
+#   - deletion: a required call is gone (a comment naming the script is not a
+#     call);
+#   - reordering: release.yml's check runs after a build step, the real-AWS
+#     guard's after a step that uses the tag, or docs-release-read.sh's after
+#     its first release read;
+#   - skipping: the step that holds a call has an if: or continue-on-error:,
+#     its job has a continue-on-error:, or attach-report's job if: isn't the
+#     one this PR set;
+#   - error-swallowing: a call isn't the exact shape
+#       if ! bash scripts/ci/release-tag-ok.sh "$VAR"; then
+#         echo "::error…"
+#         exit 1
+#       fi
+#     (exit 2 and bash "$here/release-tag-ok.sh" "$want" in
+#     docs-release-read.sh), for example with || true, || :, ; true or & on
+#     the call;
+#   - the wrong job: the calls aren't 1 in release.yml's goreleaser job, 1 in
+#     the real-AWS job's guard step and 2 in attach-report, or there's one in
+#     any other job.
+#
+# It reads the workflows with awk over step blocks, from one "- " item at a
+# job's step indent to the next. There is no YAML library on every runner.
+
+wf_release="$repo/.github/workflows/release.yml"
+wf_realaws="$repo/.github/workflows/real-aws-integration.yml"
+read_script="$repo/scripts/ci/docs-release-read.sh"
+
+# steps FILE: one tab-separated record per step of every job, and one per job.
+#   S job step-number first-line skip exact loose mentions-tag uses name
+#   J job continue-on-error if
+# skip is 1 when the step has an if: or continue-on-error:. exact counts the
+# calls in the required shape, loose any other non-comment line that names
+# release-tag-ok.sh. mentions-tag is 1 when the step names release_tag.
+steps() {
+  awk '
+    function flush() {
+      if (job != "" && n > 0)
+        printf "S\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\n", job, n, first, skip, exact, loose, tag, uses, name
+    }
+    function endjob() {
+      flush()
+      if (job != "") printf "J\t%s\t%s\t%s\n", job, coe, jif
+      n = 0; skip = exact = loose = tag = 0; uses = "-"; name = "-"; coe = "-"; jif = "-"; pend = 0
+    }
+    BEGIN { job = ""; n = 0; uses = "-"; name = "-"; coe = "-"; jif = "-" }
+    /^jobs:/ { injobs = 1; next }
+    !injobs { next }
+    /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+      endjob(); job = $1; sub(/:$/, "", job); next
+    }
+    job == "" { next }
+    /^    continue-on-error:/ { coe = $0; sub(/^    continue-on-error:[[:space:]]*/, "", coe); next }
+    /^    if:/ { jif = $0; sub(/^    if:[[:space:]]*/, "", jif); next }
+    /^      - / {
+      flush(); n++; first = NR; skip = exact = loose = tag = 0; uses = "-"; name = "-"; pend = 0
+    }
+    n == 0 { next }
+    /^[[:space:]]*#/ { next }
+    /^      - (if|continue-on-error):/ || /^        (if|continue-on-error):/ { skip = 1 }
+    /^      - uses:/ || /^        uses:/ { uses = $0; sub(/^.*uses:[[:space:]]*/, "", uses); sub(/[[:space:]].*$/, "", uses) }
+    /^      - name:/ { name = $0; sub(/^      - name:[[:space:]]*/, "", name) }
+    /release_tag|RELEASE_TAG/ { tag = 1 }
+    pend == 1 { if ($0 ~ /^[[:space:]]*echo "::error/) pend = 2; else { loose++; pend = 0 }; next }
+    pend == 2 { if ($0 ~ /^[[:space:]]*exit 1$/) pend = 3; else { loose++; pend = 0 }; next }
+    pend == 3 { if ($0 ~ /^[[:space:]]*fi$/) exact++; else loose++; pend = 0; next }
+    /^[[:space:]]*if ! bash scripts\/ci\/release-tag-ok\.sh "\$[A-Za-z_]+"; then$/ { pend = 1; next }
+    /release-tag-ok\.sh/ { loose++ }
+    END { endjob() }
+  ' "$1"
+}
+
+# structure_fail MESSAGE
+structure_failed=0
+structure_fail() {
+  echo "FAIL: structure: $1"
+  structure_failed=1
   failed=1
-else
-  echo "ok: release.yml checks the tag (line ${check_line}) before any build step (line ${first_line}) and goreleaser (line ${gr_line})"
+}
+
+# job_calls RECORDS JOB: the job's exact and loose calls, "EXACT LOOSE".
+job_calls() {
+  awk -F'\t' -v j="$2" '$1 == "S" && $2 == j { e += $6; l += $7 } END { printf "%d %d\n", e, l }' <<<"$1"
+}
+
+# check_job RECORDS FILE JOB WANT_EXACT
+check_job() {
+  local recs=$1 file=$2 job=$3 want=$4 exact loose skipped coe
+  read -r exact loose <<<"$(job_calls "$recs" "$job")"
+  if [ "$exact" -ne "$want" ] || [ "$loose" -ne 0 ]; then
+    structure_fail "${file}'s ${job} job has ${exact} call(s) in the required shape (want ${want}) and ${loose} other line(s) naming release-tag-ok.sh (want 0)"
+  fi
+  skipped=$(awk -F'\t' -v j="$job" '$1 == "S" && $2 == j && $6 > 0 && $5 == 1 { print $10 }' <<<"$recs")
+  if [ -n "$skipped" ]; then
+    structure_fail "${file}'s ${job} job: a step holding a call has an if: or continue-on-error: (${skipped})"
+  fi
+  coe=$(awk -F'\t' -v j="$job" '$1 == "J" && $2 == j { print $3 }' <<<"$recs")
+  if [ "$coe" != "-" ]; then
+    structure_fail "${file}'s ${job} job has continue-on-error: ${coe}"
+  fi
+}
+
+# check_no_other_jobs RECORDS FILE JOB...: no job but these has a call.
+check_no_other_jobs() {
+  local recs=$1 file=$2 others
+  shift 2
+  others=$(awk -F'\t' -v keep=" $* " '$1 == "S" && ($6 + $7) > 0 && index(keep, " " $2 " ") == 0 { print $2 }' <<<"$recs" | sort -u | tr '\n' ' ')
+  if [ -n "$others" ]; then
+    structure_fail "${file}: a job that shouldn't check the tag does: ${others}"
+  fi
+}
+
+rel=$(steps "$wf_release")
+check_job "$rel" release.yml goreleaser 1
+check_no_other_jobs "$rel" release.yml goreleaser
+# The check's step comes before every step that uses an action other than
+# checkout, so before setup-go and goreleaser.
+order=$(awk -F'\t' '
+  $1 == "S" && $2 == "goreleaser" {
+    if ($6 > 0 && !call) call = $3
+    if ($9 != "-" && $9 !~ /^actions\/checkout@/ && !build) build = $3
+    if ($9 ~ /^goreleaser\/goreleaser-action@/) gr = $3
+  }
+  END { printf "%d %d %d\n", call, build, gr }' <<<"$rel")
+read -r call_step build_step gr_step <<<"$order"
+if [ "$call_step" -eq 0 ] || [ "$gr_step" -eq 0 ] || [ "$call_step" -ge "$build_step" ] || [ "$call_step" -ge "$gr_step" ]; then
+  structure_fail "release.yml's goreleaser job doesn't check the tag before it builds (check in step ${call_step}, first build step ${build_step}, goreleaser step ${gr_step})"
+fi
+
+ra=$(steps "$wf_realaws")
+check_job "$ra" real-aws-integration.yml real-aws 1
+check_job "$ra" real-aws-integration.yml attach-report 2
+check_no_other_jobs "$ra" real-aws-integration.yml real-aws attach-report
+# In both jobs, the first step that names release_tag holds a call, and in
+# the real-AWS job that step is the guard.
+for job in real-aws attach-report; do
+  first_tag=$(awk -F'\t' -v j="$job" '$1 == "S" && $2 == j && $8 == 1 { print $3 "\t" $6 "\t" $10; exit }' <<<"$ra")
+  IFS=$'\t' read -r tag_step tag_calls tag_name <<<"$first_tag"
+  if [ -z "$first_tag" ] || [ "$tag_calls" -eq 0 ]; then
+    structure_fail "real-aws-integration.yml's ${job} job uses the tag (step ${tag_step:-none}, ${tag_name:-none}) before it checks it"
+  elif [ "$job" = real-aws ] && [ "$tag_name" != "Check for AWS role configuration" ]; then
+    structure_fail "real-aws-integration.yml's real-aws job checks the tag in '${tag_name}', not the guard"
+  fi
+done
+# attach-report's if: is this PR's, and must stay it: on a release's run the
+# job runs whatever the suite did, so the check always runs.
+want_if="\${{ !cancelled() && (inputs.reattach_run_id || inputs.release_tag != '') }}"
+got_if=$(awk -F'\t' '$1 == "J" && $2 == "attach-report" { print $4 }' <<<"$ra")
+if [ "$got_if" != "$want_if" ]; then
+  structure_fail "real-aws-integration.yml's attach-report job if: is '${got_if}', want '${want_if}'"
+fi
+
+# docs-release-read.sh: one call, in the shape, before the first release read.
+read_shape=$(awk '
+  /^[[:space:]]*#/ { next }
+  pend == 1 { if ($0 ~ /^[[:space:]]*echo "::error/) pend = 2; else { loose++; pend = 0 }; next }
+  pend == 2 { if ($0 ~ /^[[:space:]]*exit 2$/) pend = 3; else { loose++; pend = 0 }; next }
+  pend == 3 { if ($0 ~ /^[[:space:]]*fi$/) { exact++; if (!at) at = callnr } else loose++; pend = 0; next }
+  /^[[:space:]]*if ! bash "\$here\/release-tag-ok\.sh" "\$want"; then$/ { pend = 1; callnr = NR; next }
+  /release-tag-ok\.sh/ { loose++ }
+  /gh release list/ && !readnr { readnr = NR }
+  END { printf "%d %d %d %d\n", exact, loose, at, readnr }' "$read_script")
+read -r r_exact r_loose r_at r_read <<<"$read_shape"
+if [ "$r_exact" -ne 1 ] || [ "$r_loose" -ne 0 ]; then
+  structure_fail "docs-release-read.sh has ${r_exact} call(s) in the required shape (want 1) and ${r_loose} other line(s) naming release-tag-ok.sh (want 0)"
+elif [ "$r_read" -eq 0 ] || [ "$r_at" -ge "$r_read" ]; then
+  structure_fail "docs-release-read.sh checks the tag at line ${r_at}, not before its first release read (line ${r_read})"
+fi
+if [ "$structure_failed" -eq 0 ]; then
+  echo "ok: structure: each release-tag check is in place, in its job, unskippable and unswallowed"
 fi
 
 if [ "$failed" -ne 0 ]; then
