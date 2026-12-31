@@ -111,6 +111,12 @@ jobs:
       - name: Check the verification report script
         run: bash scripts/ci/test-verification-report.sh
 
+      # The Homebrew cask and the Scoop manifest are pushed by a script that
+      # runs only after a release is published (#3119), so check it against a
+      # stub gh here.
+      - name: Check the tap push script
+        run: bash scripts/ci/test-push-tap-file.sh
+
       # The pre-commit hook's quality report linted twice and counted the
       # issues with `grep -c ':' || echo 0`, so a lint that timed out under
       # load broke its score arithmetic (#1947). Check it against stub linters.

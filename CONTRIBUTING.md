@@ -216,6 +216,9 @@ complexity 30.
    AWS_REGION=us-east-1 \
      go test -tags integration -p 1 -v ./... -timeout 30m
    ```
+   `tests/artifact` runs a binary through `upload`, `verify` and `restore --all`:
+   one it builds, or the one `CARGOSHIP_RELEASE_BINARY` names (an absolute path),
+   as the Release workflow names the draft's own (#3119).
    It creates and deletes real objects (and costs a little money), and some suites
    empty the whole test bucket, so never point it at a bucket that holds data.
    `-p 1` keeps packages from cleaning up each other's objects in the shared
@@ -449,7 +452,13 @@ since links to it may be anywhere. So v0.53.0's subsections keep the
 before this rule: don't rename them to `{#v0-53-0-*}`. Once the release-prep
 pull request merges,
 the annotated `vX.Y.Z` tag is created on the resulting `main` commit, which fires
-the release, real-AWS verification, and docs workflows. The post-release
+the Release and docs workflows. The Release workflow builds a draft release,
+verifies its signature and notarization, and runs the real-AWS lane against the
+draft's own linux/amd64 binary. Only when they pass does it publish the draft,
+then push the Homebrew cask, the Scoop manifest and the image's version and
+`latest` tags, and start the docs deploy (#3119). A tag can't be moved or
+deleted, so a failed candidate stays a draft, and its fix ships as the next
+patch. The post-release
 verification-report row is likewise filled via a follow-up PR; the live
 verification-reports page is built from `main`, so it shows the row once that
 PR merges (#717).
@@ -483,11 +492,14 @@ Two release-prep checks keep the framing from missing a release's changes:
   `scripts/ci/check-doc-versions.sh` fails a tree whose `version.txt` names a
   release without one.
 
-The real-AWS workflow has two jobs. **Real-AWS integration** fails only when
-verification fails. **Attach report to release** uploads the report, passed or
-failed, once the release is published, and fails only when that upload fails.
-To re-attach a report without re-running the suite, dispatch the workflow with
-`reattach_run_id` set to the tag run's ID.
+The real-AWS workflow has two jobs, which the Release workflow calls as
+**Real-AWS verification**. **Real-AWS integration** fails only when
+verification fails: the suite, or a release binary that wasn't the one tested.
+**Attach report to release** uploads the report to the draft, passed or failed,
+and fails only when that upload fails. Publishing needs both. When only the
+attach failed, re-run the Release run's failed jobs: that attaches the report and
+publishes. To re-attach a report without re-running anything, dispatch the
+real-AWS workflow with `reattach_run_id` set to the Release run's ID.
 
 ## 🤝 Community
 

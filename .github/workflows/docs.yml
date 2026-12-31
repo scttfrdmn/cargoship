@@ -42,6 +42,7 @@ jobs:
       contents: read
       pages: write
       id-token: write
+      actions: read # see whether a release's Release run has finished (#3119)
     outputs:
       release_pending: ${{ steps.refs.outputs.release_pending }}
     steps:
@@ -70,6 +71,8 @@ jobs:
       # automatically at the next release. main is always the /dev tree.
       - name: Resolve latest docs ref
         id: refs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Re-fetch tags before resolving. A release pushes the version-bump
           # commit to main and the tag seconds later, so the main-push run's
@@ -80,8 +83,21 @@ jobs:
           # wins the `pages` concurrency group. (v0.17.0 shipped with the root
           # tree stuck on v0.16.1 for exactly this reason.)
           git fetch --tags --force origin
+          # #3119: a tag is a release only once its draft is published, after
+          # the real-AWS lane passes, and a draft whose lane failed stays one
+          # for good. So "latest" is the newest PUBLISHED release, or the root
+          # tree would send its install pins to a release nobody can download.
+          # A failed listing fails the step rather than build an older tree.
+          published="$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')"
+          if [ -z "$published" ]; then
+            echo "::error::no published release found: the release listing failed or is empty"
+            exit 1
+          fi
           latest_ref="main"
           for tag in $(git tag -l 'v*' --sort=-v:refname); do
+            if ! grep -Fxq "$tag" <<<"$published"; then
+              continue
+            fi
             if git cat-file -e "${tag}:docs/.vitepress/config.mts" 2>/dev/null; then
               latest_ref="$tag"
               break
@@ -90,20 +106,44 @@ jobs:
           echo "latest_ref=${latest_ref}" >> "$GITHUB_OUTPUT"
           echo "Latest (root) tree builds from: ${latest_ref}"
 
-          # #898: a release-prep merge and its tag are the SAME commit. If this
-          # main-push run deploys first, it publishes the PREVIOUS tag's root
-          # tree, and GitHub Pages then keeps serving that deployment even after
-          # the tag run deploys the same SHA (marked active, not served; a forced
-          # redeploy didn't help either). So while a release is pending -- the
-          # version at HEAD has no tag yet -- build (the drift gates still run)
-          # but leave the deploy to the tag run, which is then the first deploy
-          # for this commit. Tag runs and manual dispatches always deploy.
+          # #898: a release-prep merge and its tag are the SAME commit. If a run
+          # deploys it with the PREVIOUS release's root tree first, GitHub Pages
+          # keeps serving that deployment even after a later run deploys the
+          # same SHA (marked active, not served; a forced redeploy didn't help
+          # either). So while a release is pending, build (the drift gates still
+          # run) but don't deploy. The Release workflow's docs job starts a
+          # deploy once it publishes the release (#3119), which is then the
+          # first deploy for this commit. Manual dispatches always deploy.
+          #
+          # Pending: a tag push whose release isn't published yet (its draft
+          # waits on the real-AWS lane), and a main push whose version.txt names
+          # a release that isn't published, while its tag isn't pushed or its
+          # Release run hasn't finished. A Release run that finished without
+          # publishing failed its candidate, which stays a draft: then main
+          # deploys, with the previous release as latest. An unreadable run
+          # state counts as pending, since a stale deploy can't be undone.
           pending=false
-          if [ "${GITHUB_REF_TYPE}" = "branch" ] && [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            ver="$(git show "${GITHUB_SHA}:internal/version/version.txt" 2>/dev/null | tr -d '[:space:]')"
-            if [ -n "$ver" ] && ! git rev-parse -q --verify "refs/tags/v${ver}" >/dev/null; then
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if ! grep -Fxq "${GITHUB_REF_NAME}" <<<"$published"; then
               pending=true
-              echo "::notice::Release v${ver} is pending (version.txt bumped, tag not pushed yet): building only; the v${ver} tag run will deploy (#898)."
+              echo "::notice::Release ${GITHUB_REF_NAME} is not published yet: building only; the Release workflow deploys once it publishes it (#3119, #898)."
+            fi
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "branch" ]; then
+            ver="$(git show "${GITHUB_SHA}:internal/version/version.txt" 2>/dev/null | tr -d '[:space:]')"
+            if [ -n "$ver" ] && ! grep -Fxq "v${ver}" <<<"$published"; then
+              if ! git rev-parse -q --verify "refs/tags/v${ver}" >/dev/null; then
+                pending=true
+                echo "::notice::Release v${ver} is pending (version.txt bumped, tag not pushed yet): building only; the Release workflow deploys once it publishes it (#898)."
+              else
+                status="$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --branch "v${ver}" --event push \
+                  --limit 1 --json status --jq '.[0].status // "none"' 2>/dev/null || echo unknown)"
+                if [ "$status" != completed ]; then
+                  pending=true
+                  echo "::notice::Release v${ver} is not published yet (its Release run: ${status}): building only; the Release workflow deploys once it publishes it (#3119, #898)."
+                else
+                  echo "::warning::Release v${ver}'s Release run finished without publishing it: deploying, with ${latest_ref} as latest (#3119)."
+                fi
+              fi
             fi
           fi
           echo "release_pending=${pending}" >> "$GITHUB_OUTPUT"

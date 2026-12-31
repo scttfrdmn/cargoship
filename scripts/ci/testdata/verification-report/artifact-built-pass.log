@@ -1,0 +1,28 @@
+=== RUN   TestRoundTripProperty
+=== RUN   TestRoundTripProperty/direct_upload
+    roundtrip_property_test.go:119: mode: TotalChunks=0, files=10 (baseSize=0 bytes)
+    roundtrip_property_test.go:166: round-trip OK: 10 files byte-identical across upload→restore
+    roundtrip_property_test.go:176: VERIFICATION_EVIDENCE mode=direct files=10 bytes=1059513 chunked=false
+=== RUN   TestRoundTripProperty/chunked_upload
+    roundtrip_property_test.go:119: mode: TotalChunks=2, files=10 (baseSize=6291456 bytes)
+    roundtrip_property_test.go:166: round-trip OK: 10 files byte-identical across upload→restore
+    roundtrip_property_test.go:176: VERIFICATION_EVIDENCE mode=chunked files=10 bytes=62914560 chunked=true
+--- PASS: TestRoundTripProperty (1.80s)
+    --- PASS: TestRoundTripProperty/direct_upload (0.36s)
+    --- PASS: TestRoundTripProperty/chunked_upload (1.44s)
+PASS
+ok  	github.com/scttfrdmn/cargoship/pkg/pipeline	105.336s
+=== RUN   TestMonitorBudgets_SeesSpendRecordedByAnotherProcess
+--- PASS: TestMonitorBudgets_SeesSpendRecordedByAnotherProcess (0.45s)
+PASS
+ok  	github.com/scttfrdmn/cargoship/pkg/aws/cost	12.345s
+=== RUN   TestReleaseBinaryRoundTrip
+=== RUN   TestReleaseBinaryRoundTrip/direct
+    roundtrip_test.go:100: VERIFICATION_ARTIFACT source=build sha256=771f3ddc878f2e86c5f02e2d3b5d6f49449982bbe98d6bebf5dac763c22ca5f1 mode=direct files=10 bytes=360472
+=== RUN   TestReleaseBinaryRoundTrip/chunked
+    roundtrip_test.go:100: VERIFICATION_ARTIFACT source=build sha256=771f3ddc878f2e86c5f02e2d3b5d6f49449982bbe98d6bebf5dac763c22ca5f1 mode=chunked files=10 bytes=56623104
+--- PASS: TestReleaseBinaryRoundTrip (1.50s)
+    --- PASS: TestReleaseBinaryRoundTrip/direct (0.69s)
+    --- PASS: TestReleaseBinaryRoundTrip/chunked (0.81s)
+PASS
+ok  	github.com/scttfrdmn/cargoship/tests/artifact	13.016s
