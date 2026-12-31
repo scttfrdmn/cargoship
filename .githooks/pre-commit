@@ -98,6 +98,14 @@ run_linting() {
         log_error "Development rules require zero linting violations."
         exit 1
     fi
+    # #3183: and the files behind the integration and e2e tags, which the run
+    # above doesn't build, as CI's Lint job lints them. Neither run covers
+    # the other: some files build only without the tags.
+    if ! golangci-lint run --build-tags integration,e2e; then
+        log_error "Linting the integration and e2e builds failed. Please fix the issues above before committing."
+        log_error "Development rules require zero linting violations."
+        exit 1
+    fi
 
     # #1947: the quality report scores this run, and doesn't lint again: its
     # second run, with a 2m timeout, timed out under load and failed the hook.

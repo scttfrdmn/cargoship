@@ -134,7 +134,7 @@ repairs everything, or nothing earlier was wrong.
 - [ ] I have performed a self-review of my code
 - [ ] I have commented my code, particularly in hard-to-understand areas
 - [ ] My changes generate no new warnings or errors
-- [ ] I have run `golangci-lint run` and fixed all issues
+- [ ] I have run `golangci-lint run` and `golangci-lint run --build-tags integration,e2e` (or `make lint`) and fixed all issues
 
 ### Documentation
 

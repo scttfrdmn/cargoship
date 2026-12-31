@@ -448,8 +448,14 @@ func TestBatchRestore_AnUnstoredCopyDecidesNothing(t *testing.T) {
 				m.Files = slices.Clone(c1.Files)
 				m.Files[unstored].S3Key = ""
 				stored := m.Files[1-unstored]
-				dest, stats, err := restore1972(t, &m, []*Manifest{c1})
+				// The #3175 review: the pre-flight leaves it out too, and
+				// doesn't say it fails as not stored (#3163).
+				var refused []RefusedTarget
+				dest, stats, err := restore1972(t, &m, []*Manifest{c1}, func(se *SelectiveExtractor) {
+					refused = se.UnwritableTargets(paths(m.Files), t.TempDir())
+				})
 				require.NoError(t, err)
+				assert.Empty(t, refused, "the pre-flight refuses no copy")
 				assert.Zero(t, stats.Failed, "%v", stats.Errors)
 				assert.Equal(t, stored.Size, sizeOf(t, dest, "x.txt"), "the stored copy")
 				assert.Equal(t, []string{m.Files[unstored].Path + ": left out for " + stored.Path + ", which is stored, as this copy never was"},

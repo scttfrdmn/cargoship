@@ -620,6 +620,18 @@ jobs:
           version: v2.16.0
           args: --timeout=10m
 
+      # #3183: the same linters over the files behind the integration and e2e
+      # tags, which the run above doesn't build, with the golangci-lint it put
+      # on PATH: the tags the integration lanes and the e2e lane build with, as
+      # staticcheck's second run below takes them. No lane builds torture.
+      # Neither run covers the other: some files build only without the tags
+      # (//go:build !integration). Without it, 89 findings in tagged test
+      # files went unseen. It runs unless the job was cancelled, so its
+      # failure and the run above's don't hide each other.
+      - name: Run golangci-lint on the integration and e2e builds
+        if: ${{ !cancelled() }}
+        run: golangci-lint run --build-tags integration,e2e --timeout=10m
+
       # staticcheck on its own, as the pre-commit hook runs it (#1536, #1566).
       # golangci-lint above runs staticcheck's checks and `unused`, but it
       # honors //nolint, and 13 `//nolint:unused` comments once hid unused fields

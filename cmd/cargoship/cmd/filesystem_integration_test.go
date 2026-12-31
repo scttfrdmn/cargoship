@@ -266,7 +266,7 @@ func (s *IntegrationTestSuite) CreateTestFile(name string, size int64) string {
 
 	file, err := os.Create(path)
 	require.NoError(s.t, err, "Failed to create test file %s", name)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	// Write random data
 	written := int64(0)
@@ -317,7 +317,7 @@ func (s *IntegrationTestSuite) CreateTestFileWithContent(name string, content []
 func (s *IntegrationTestSuite) CalculateChecksum(path string) string {
 	file, err := os.Open(path)
 	require.NoError(s.t, err, "Failed to open file for checksum: %s", path)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	hash := sha256.New()
 	_, err = io.Copy(hash, file)
@@ -345,7 +345,7 @@ func (s *IntegrationTestSuite) UploadToS3(localPath, s3Key string) string {
 
 	file, err := os.Open(localPath)
 	require.NoError(s.t, err, "Failed to open file for upload: %s", localPath)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	// Use the SDK transfer manager rather than a bare PutObject: S3 caps a single
 	// PutObject at 5 GiB, and this suite uploads larger archives. transfermanager
@@ -386,14 +386,14 @@ func (s *IntegrationTestSuite) DownloadFromS3(s3Key, localName string) string {
 		Key:    aws.String(s3Key),
 	})
 	require.NoError(s.t, err, "Failed to download from S3: %s", s3Key)
-	defer output.Body.Close()
+	defer func() { _ = output.Body.Close() }()
 
 	dir := filepath.Join(s.TempDir, "downloads")
 	require.NoError(s.t, os.MkdirAll(dir, 0755))
 	localPath := filepath.Join(dir, localName)
 	file, err := os.Create(localPath)
 	require.NoError(s.t, err, "Failed to create local file: %s", localPath)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	_, err = io.Copy(file, output.Body)
 	require.NoError(s.t, err, "Failed to write downloaded file: %s", localPath)
@@ -1010,9 +1010,9 @@ func TestIntegration_LargeFiles(t *testing.T) {
 			}
 
 			// Cleanup large files to save disk space
-			os.Remove(largeFilePath)
-			os.Remove(archivePath)
-			os.Remove(downloadedPath)
+			_ = os.Remove(largeFilePath)
+			_ = os.Remove(archivePath)
+			_ = os.Remove(downloadedPath)
 		})
 	}
 
@@ -1189,7 +1189,7 @@ func (s *IntegrationTestSuite) CreateRepeatingTextFile(name string, size int64) 
 	path := filepath.Join(s.TestDataDir, name)
 	file, err := os.Create(path)
 	require.NoError(s.t, err, "Failed to create repeating text file %s", name)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	// Pattern that compresses very well
 	pattern := []byte("The quick brown fox jumps over the lazy dog. 1234567890 ABCDEFGHIJKLMNOPQRSTUVWXYZ.\n")
@@ -1220,7 +1220,7 @@ func (s *IntegrationTestSuite) CreateMixedFile(name string, size int64) string {
 	path := filepath.Join(s.TestDataDir, name)
 	file, err := os.Create(path)
 	require.NoError(s.t, err, "Failed to create mixed file %s", name)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	written := int64(0)
 	buf := make([]byte, 64*1024) // 64KB buffer
@@ -1316,7 +1316,7 @@ func TestIntegration_DeduplicationEffectiveness(t *testing.T) {
 		extractDir := suite.ExtractArchive(downloadedPath)
 
 		// Cleanup archive to prevent filename collisions in next test
-		defer os.Remove(archivePath)
+		defer func() { _ = os.Remove(archivePath) }()
 
 		// Verify all files maintain integrity
 		for filename, expectedChecksum := range checksums {
@@ -1384,7 +1384,7 @@ func TestIntegration_DeduplicationEffectiveness(t *testing.T) {
 		extractDir := suite.ExtractArchive(downloadedPath)
 
 		// Cleanup archive
-		defer os.Remove(archivePath)
+		defer func() { _ = os.Remove(archivePath) }()
 
 		// Verify all files
 		for filename, expectedChecksum := range checksums {
@@ -1447,7 +1447,7 @@ func TestIntegration_DeduplicationEffectiveness(t *testing.T) {
 		extractDir := suite.ExtractArchive(downloadedPath)
 
 		// Cleanup archive
-		defer os.Remove(archivePath)
+		defer func() { _ = os.Remove(archivePath) }()
 
 		// Verify all files
 		for filename, expectedChecksum := range checksums {
@@ -1468,7 +1468,7 @@ func (s *IntegrationTestSuite) CreateFileWithPattern(name, pattern string, size 
 	path := filepath.Join(s.TestDataDir, name)
 	file, err := os.Create(path)
 	require.NoError(s.t, err, "Failed to create pattern file %s", name)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	patternBytes := []byte(pattern)
 	written := int64(0)
@@ -1533,7 +1533,7 @@ func BenchmarkIntegration_CompressionSpeed(b *testing.B) {
 				totalCompressedSize += compressedSize
 
 				// Cleanup archive
-				os.Remove(archivePath)
+				_ = os.Remove(archivePath)
 			}
 
 			b.StopTimer()
@@ -1602,7 +1602,7 @@ func BenchmarkIntegration_S3Throughput(b *testing.B) {
 
 			for i := 0; i < b.N; i++ {
 				downloadedPath := suite.DownloadFromS3(s3Key, fmt.Sprintf("downloaded-%d.dat", i))
-				os.Remove(downloadedPath) // Cleanup
+				_ = os.Remove(downloadedPath) // Cleanup
 			}
 
 			b.StopTimer()
@@ -1635,7 +1635,7 @@ func BenchmarkIntegration_S3Throughput(b *testing.B) {
 				b.Fatalf("Checksum mismatch: expected %s, got %s", fileChecksum, downloadedChecksum)
 			}
 
-			os.Remove(downloadedPath)
+			_ = os.Remove(downloadedPath)
 		}
 
 		b.StopTimer()
@@ -1696,8 +1696,8 @@ func BenchmarkIntegration_MemoryEfficiency(b *testing.B) {
 				archivePath := suite.CreateArchive(filepath.Dir(testFile), "tar.zst")
 
 				// Cleanup
-				os.Remove(testFile)
-				os.Remove(archivePath)
+				_ = os.Remove(testFile)
+				_ = os.Remove(archivePath)
 
 				// Force GC to get accurate memory readings
 				runtime.GC()
@@ -1736,7 +1736,7 @@ func BenchmarkIntegration_DeduplicationOverhead(b *testing.B) {
 
 		for i := 0; i < b.N; i++ {
 			testDir := filepath.Join(suite.TempDir, fmt.Sprintf("dedup-bench-%d", i))
-			os.MkdirAll(testDir, 0755)
+			require.NoError(b, os.MkdirAll(testDir, 0755))
 
 			origTestDataDir := suite.TestDataDir
 			suite.TestDataDir = testDir
@@ -1750,8 +1750,8 @@ func BenchmarkIntegration_DeduplicationOverhead(b *testing.B) {
 			archivePath := suite.CreateArchive(testDir, "tar.zst")
 
 			// Cleanup
-			os.RemoveAll(testDir)
-			os.Remove(archivePath)
+			_ = os.RemoveAll(testDir)
+			_ = os.Remove(archivePath)
 
 			suite.TestDataDir = origTestDataDir
 		}
@@ -1769,7 +1769,7 @@ func BenchmarkIntegration_DeduplicationOverhead(b *testing.B) {
 
 		for i := 0; i < b.N; i++ {
 			testDir := filepath.Join(suite.TempDir, fmt.Sprintf("nodedup-bench-%d", i))
-			os.MkdirAll(testDir, 0755)
+			require.NoError(b, os.MkdirAll(testDir, 0755))
 
 			origTestDataDir := suite.TestDataDir
 			suite.TestDataDir = testDir
@@ -1783,8 +1783,8 @@ func BenchmarkIntegration_DeduplicationOverhead(b *testing.B) {
 			archivePath := suite.CreateArchive(testDir, "tar.zst")
 
 			// Cleanup
-			os.RemoveAll(testDir)
-			os.Remove(archivePath)
+			_ = os.RemoveAll(testDir)
+			_ = os.Remove(archivePath)
 
 			suite.TestDataDir = origTestDataDir
 		}
@@ -1819,7 +1819,7 @@ func BenchmarkIntegration_EndToEnd(b *testing.B) {
 
 	for i := 0; i < b.N; i++ {
 		testDir := filepath.Join(suite.TempDir, fmt.Sprintf("e2e-%d", i))
-		os.MkdirAll(testDir, 0755)
+		require.NoError(b, os.MkdirAll(testDir, 0755))
 
 		origTestDataDir := suite.TestDataDir
 		suite.TestDataDir = testDir
@@ -1853,10 +1853,10 @@ func BenchmarkIntegration_EndToEnd(b *testing.B) {
 		}
 
 		// Cleanup
-		os.RemoveAll(testDir)
-		os.Remove(archivePath)
-		os.Remove(downloadedPath)
-		os.RemoveAll(extractDir)
+		_ = os.RemoveAll(testDir)
+		_ = os.Remove(archivePath)
+		_ = os.Remove(downloadedPath)
+		_ = os.RemoveAll(extractDir)
 
 		suite.TestDataDir = origTestDataDir
 	}
@@ -1897,7 +1897,7 @@ func TestIntegration_S3BucketNotFound(t *testing.T) {
 	ctx := context.Background()
 	file, err := os.Open(testFile)
 	require.NoError(t, err)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	_, uploadErr := suite.S3Client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String(suite.S3Bucket),
@@ -1934,11 +1934,11 @@ func TestIntegration_CorruptedArchive(t *testing.T) {
 	// Copy file manually
 	srcFile, err := os.Open(archivePath)
 	require.NoError(t, err)
-	defer srcFile.Close()
+	defer func() { _ = srcFile.Close() }()
 
 	dstFile, err := os.Create(corruptedPath)
 	require.NoError(t, err)
-	defer dstFile.Close()
+	defer func() { _ = dstFile.Close() }()
 
 	_, err = io.Copy(dstFile, srcFile)
 	require.NoError(t, err)
@@ -1983,7 +1983,7 @@ func TestIntegration_InvalidPermissions(t *testing.T) {
 	// Remove write permissions
 	err = os.Chmod(restrictedDir, 0555)
 	require.NoError(t, err)
-	defer os.Chmod(restrictedDir, 0755) // Restore for cleanup
+	defer func() { _ = os.Chmod(restrictedDir, 0755) }() // Restore for cleanup
 
 	// Try to create a file in restricted directory
 	testFile := filepath.Join(restrictedDir, "test.dat")
@@ -2015,7 +2015,7 @@ func TestIntegration_NetworkTimeout(t *testing.T) {
 
 	file, err := os.Open(testFile)
 	require.NoError(t, err)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	s3Key := "test/timeout-test.dat"
 	_, uploadErr := suite.S3Client.PutObject(ctx, &s3.PutObjectInput{
@@ -2036,7 +2036,7 @@ func TestIntegration_NetworkTimeout(t *testing.T) {
 	ctx2 := context.Background()
 	file2, err := os.Open(testFile)
 	require.NoError(t, err)
-	defer file2.Close()
+	defer func() { _ = file2.Close() }()
 
 	_, uploadErr2 := suite.S3Client.PutObject(ctx2, &s3.PutObjectInput{
 		Bucket: aws.String(suite.S3Bucket),
@@ -2079,7 +2079,7 @@ func TestIntegration_PartialUploadCleanup(t *testing.T) {
 			uploadDone <- openErr
 			return
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 
 		_, uploadErr := suite.S3Client.PutObject(ctx, &s3.PutObjectInput{
 			Bucket: aws.String(suite.S3Bucket),
@@ -2152,7 +2152,7 @@ func TestIntegration_ConcurrentUploads(t *testing.T) {
 				errChan <- fmt.Errorf("file %d: %w", idx, err)
 				return
 			}
-			defer file.Close()
+			defer func() { _ = file.Close() }()
 
 			s3Key := fmt.Sprintf("test/concurrent/file-%d.dat", idx)
 			_, err = suite.S3Client.PutObject(context.Background(), &s3.PutObjectInput{
