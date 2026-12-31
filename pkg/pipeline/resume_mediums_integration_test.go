@@ -4,6 +4,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -211,6 +212,10 @@ func TestUpload_SignalDuringFinalManifestIsAnInterrupt(t *testing.T) {
 
 	assert.False(t, r.Success)
 	assert.True(t, r.Interrupted, "a signal during the final manifest write is an interrupt, not a failure")
+	// #3160: and S3 may yet store the write it got and didn't answer, so
+	// the run says so, for a caller not to advise deleting the upload.
+	var mayLand *ManifestWriteInterruptedError
+	assert.True(t, errors.As(errors.Join(r.Errors...), &mayLand), "errors: %v", r.Errors)
 	_, serr := resume.LoadState(uploadID)
 	assert.NoError(t, serr, "the interrupted run must keep its local resume state")
 	assert.True(t, e.exists(t, manifest.UploadKey(prefix, uploadID, manifest.PartialManifestFileNameGZ)),

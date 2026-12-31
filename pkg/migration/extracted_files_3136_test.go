@@ -1,6 +1,7 @@
 package migration
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -25,6 +26,12 @@ func TestExtractedFiles_Kept(t *testing.T) {
 		Err: &pipeline.ManifestUnconfirmedError{Bucket: "b", Key: "p/uploads/u-3136/manifest.json.gz",
 			WriteErr: errors.New("cargoship-test 3136: write")}})
 	other := errors.New("cargoship-test 3136: upload failed")
+	// #3160: a cancel that stopped the write of the final manifest, which
+	// S3 may yet store, and one that stopped the upload elsewhere.
+	atTheManifest := fmt.Errorf("upload failed: %w", &InterruptedUploadError{UploadID: "u-3160", Cause: context.Canceled,
+		Manifest: &pipeline.ManifestWriteInterruptedError{Bucket: "b", Key: "p/uploads/u-3160/manifest.json.gz",
+			Err: context.Canceled}})
+	stopped := fmt.Errorf("upload failed: %w", &InterruptedUploadError{UploadID: "u-3160", Cause: context.Canceled})
 	for _, c := range []struct {
 		name     string
 		keepTemp bool
@@ -35,6 +42,9 @@ func TestExtractedFiles_Kept(t *testing.T) {
 		{"KeepTemp, an unconfirmed manifest", true, unconfirmed, true},
 		{"an unconfirmed manifest", false, unconfirmed, true},
 		{"a failure of its own", false, other, false},
+		{"interrupted as it wrote the final manifest", false, atTheManifest, true},
+		{"interrupted elsewhere", false, stopped, false},
+		{"KeepTemp, interrupted elsewhere", true, stopped, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := &extractedFiles{dir: "/x/cargoship-migrate-3136", keep: c.keepTemp}

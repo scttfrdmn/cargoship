@@ -2181,14 +2181,21 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 // keptNewChunks is the error of a balance whose manifest write failed and
 // that keeps the new chunks it wrote, at keys, since the manifest may name
 // them (why).
+//
+// #3160: it said to delete them if the upload's manifest named none of
+// them. S3 can store the write after a read of the manifest that doesn't
+// name them, and the manifest it stores then names what the delete
+// removed. It says not to, and to run balance again, which rebalances the
+// upload from the manifest that is stored then, whichever that is.
 func keptNewChunks(werr error, bucket string, keys []string, why string) error {
 	urls := make([]string, len(keys))
 	for i, key := range keys {
 		urls[i] = "s3://" + bucket + "/" + key
 	}
 	return fmt.Errorf("failed to upload manifest (no vacated chunk was deleted): %w; %s, so the %d new chunk(s) the "+
-		"rebalance wrote are kept: %s. If the upload's manifest names none of them, delete them",
-		werr, why, len(keys), strings.Join(urls, ", "))
+		"rebalance wrote are kept: %s. Don't delete them: S3 may have stored this write, or may still store it, "+
+		"and the manifest it stores names them. Run balance again to rebalance the upload from the manifest "+
+		"stored then", werr, why, len(keys), strings.Join(urls, ", "))
 }
 
 // vacatedChunksToDelete returns the chunk keys a rebalance of upload self

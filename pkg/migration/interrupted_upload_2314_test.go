@@ -25,6 +25,10 @@ func TestInterruptedUpload(t *testing.T) {
 	caused, cancelCause := context.WithCancelCause(context.Background())
 	cancelCause(why)
 	interrupted := &pipeline.Result{UploadID: "u-2314", Interrupted: true}
+	mayLand := &pipeline.ManifestWriteInterruptedError{Bucket: "b", Key: "p/uploads/u-2314/manifest.json.gz",
+		Err: context.Canceled}
+	atTheManifest := &pipeline.Result{UploadID: "u-2314", Interrupted: true,
+		Errors: []error{errors.New("cargoship-test 3160: a chunk"), mayLand}}
 
 	for _, tc := range []struct {
 		name   string
@@ -34,6 +38,9 @@ func TestInterruptedUpload(t *testing.T) {
 		cause  error // nil: not an interruption
 	}{
 		{"a cancelled run", cancelled, interrupted, nil, context.Canceled},
+		// #3160: the cancel stopped the write of the final manifest, which
+		// S3 may yet store.
+		{"a cancelled run whose final manifest may yet be stored", cancelled, atTheManifest, nil, context.Canceled},
 		{"a run cancelled with a cause", caused, interrupted, nil, why},
 		{"a cancelled run whose scan failed with the cancel", cancelled, interrupted, context.Canceled, context.Canceled},
 		{"a run that failed on its own as it was cancelled", cancelled, interrupted, errors.New("cargoship-test 2314: scan"), nil},
@@ -52,6 +59,12 @@ func TestInterruptedUpload(t *testing.T) {
 			assert.Equal(t, "u-2314", stopped.UploadID)
 			assert.ErrorIs(t, err, tc.cause)
 			assert.ErrorContains(t, err, "upload u-2314 interrupted")
+			if tc.result != atTheManifest {
+				assert.Nil(t, stopped.Manifest, "the cancel didn't stop a manifest write")
+				return
+			}
+			assert.Same(t, mayLand, stopped.Manifest, "the cancel stopped the final manifest's write")
+			assert.ErrorContains(t, err, "s3://b/p/uploads/u-2314/manifest.json.gz")
 		})
 	}
 }

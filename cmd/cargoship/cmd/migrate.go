@@ -345,11 +345,15 @@ Examples:
 // UploadID is the upload the signal stopped, or "" when it came before the
 // upload started, which stores nothing. tempDir is where --keep-temp kept
 // the extracted files, "" when they were removed. state says what became of
-// the upload's local resume state once its files were removed.
+// the upload's local resume state once its files were removed. manifest is
+// set when the signal stopped the write of the upload's final manifest,
+// which S3 may yet store (#3160): the files and the state are kept, and the
+// way on is `cargoship resume`.
 type migrateInterruptedError struct {
 	*InterruptedError
-	tempDir string
-	state   string
+	tempDir  string
+	state    string
+	manifest bool
 }
 
 // newMigrateInterruptedError is the error of a migration that sig stopped,
@@ -363,7 +367,10 @@ func newMigrateInterruptedError(sig os.Signal, err error) error {
 	var stopped *migration.InterruptedUploadError
 	if errors.As(err, &stopped) {
 		e.UploadID = stopped.UploadID
-		if e.tempDir == "" {
+		// #3160: a resume finishes the upload whose manifest S3 may yet
+		// store, so its state is kept, as the migrator keeps its files.
+		e.manifest = stopped.Manifest != nil
+		if e.tempDir == "" && !e.manifest {
 			e.state = dropSourcelessState(stopped.UploadID)
 		}
 	}
@@ -395,6 +402,12 @@ func (e *migrateInterruptedError) Error() string {
 		return fmt.Sprintf("migration interrupted by %s before it stored anything: the extracted files are removed, and "+
 			"the original archive is kept. Run the same command again to migrate it", name)
 	}
+	if e.manifest {
+		return fmt.Sprintf("migration interrupted by %s as it wrote the final manifest of upload %s, which S3 may yet "+
+			"store: the upload keeps what it stored, its partial manifest and its local resume state, the extracted "+
+			"files are kept, and the original archive is kept. %s", name, e.UploadID, resumeTheMigration(e.UploadID,
+			e.tempDir))
+	}
 	if e.tempDir != "" {
 		return fmt.Sprintf("migration interrupted by %s: upload %s keeps what it stored, its partial manifest and its "+
 			"local resume state, and the original archive is kept. --keep-temp kept the extracted files in %s: run "+
@@ -425,16 +438,29 @@ func unconfirmedMigration(err error) error {
 	if !errors.As(err, &u) {
 		return nil
 	}
-	remove := "the extracted files"
+	var dir string
 	var kept *migration.KeptFilesError
 	if errors.As(err, &kept) {
-		remove = kept.Dir
+		dir = kept.Dir
 	}
 	return fmt.Errorf("migration failed: %w. The original archive is kept, and so is the upload's local resume "+
-		"state. Run `cargoship resume %s`: it writes the manifest from the kept files if it "+
-		"isn't stored, and if it is, says the upload already completed, which it then is. Then remove %s. Don't "+
-		"delete the upload: S3 may still store its manifest, which then names what the delete removed. Running the "+
-		"migration again instead stores the archive as a second upload", err, shellArg(u.UploadID), remove)
+		"state. %s", err, resumeTheMigration(u.UploadID, dir))
+}
+
+// resumeTheMigration is the way on from a migration whose upload, id, may
+// have its final manifest stored, or may yet (#3136 review, #3160): the
+// extracted files, in dir ("" when it isn't known), and the resume state are
+// kept, and `cargoship resume`, which deletes nothing, finishes the upload.
+// A delete of the upload removed what a manifest S3 stored after it names.
+func resumeTheMigration(id, dir string) string {
+	remove := "the extracted files"
+	if dir != "" {
+		remove = dir
+	}
+	return fmt.Sprintf("Run `cargoship resume %s`: it writes the manifest from the kept files if it isn't stored, and "+
+		"if it is, says the upload already completed, which it then is. Then remove %s. Don't delete the upload: S3 "+
+		"may still store its manifest, which then names what the delete removed. Running the migration again "+
+		"instead stores the archive as a second upload", shellArg(id), remove)
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and

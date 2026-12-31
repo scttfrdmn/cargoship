@@ -757,8 +757,16 @@ When the manifest's write fails, `balance` reads the manifest back first:
   was refused before it was sent. Nothing was stored, so the new chunks the
   manifest as read back doesn't name are deleted.
 - **The write got no answer, timed out or got a 5xx:** S3 may still store it,
-  so every new chunk is kept and named in the error. Once the upload's manifest
-  doesn't name one, delete it.
+  so every new chunk is kept and named in the error.
+
+When the new chunks are kept, the error says
+`Don't delete them: S3 may have stored this write, or may still store it, and the manifest it stores names them. Run balance again to rebalance the upload from the manifest stored then`.
+Run `balance` again: it rebalances the upload from the manifest S3 has
+stored by then, whichever write that is. Before v0.58.0 the error said
+`If the upload's manifest names none of them, delete them`, but S3 can store
+the write after a read of the manifest that doesn't name them, and the
+manifest it stored then named the chunks the delete removed
+([#3160](https://github.com/scttfrdmn/cargoship/issues/3160)).
 
 Before v0.52.0, the new chunks were left in place, billed, with nothing naming
 them.

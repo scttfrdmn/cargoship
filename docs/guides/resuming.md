@@ -150,7 +150,17 @@ its open multipart uploads, and exits `130` or `143`. Neither takes
   upload stores anything, while the archive is downloaded and extracted or as
   the upload starts, stops the migration with nothing stored. Past the
   extraction, `--keep-temp` keeps the files then too, and the error names
-  their directory.
+  their directory. A signal while the upload's final manifest is being
+  written, which S3 may still store, keeps the extracted files and the
+  resume state, `--keep-temp` or not, and the error says
+  `migration interrupted by SIGINT as it wrote the final manifest of upload <upload-id>, which S3 may yet store`:
+  run `cargoship resume <upload-id>`, which writes the manifest if it isn't
+  stored and says the upload already completed if it is, then remove the
+  directory the error names. Don't delete the upload: the manifest S3 stores
+  names what the delete removed. Before v0.58.0 the error said to run the
+  migration again and `cargoship delete` the upload, and without
+  `--keep-temp` removed the files and the state
+  ([#3160](https://github.com/scttfrdmn/cargoship/issues/3160)).
 
 Before v0.54.0 a signal killed both mid-run. Neither saved a checkpoint, the
 multipart upload of a chunk in flight was left open, billing its parts, and
