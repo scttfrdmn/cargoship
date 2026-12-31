@@ -255,6 +255,11 @@ func parseSize(sizeStr string) (int64, error) {
 		numStr = strings.TrimSuffix(sizeStr, "TB")
 	} else if strings.HasSuffix(sizeStr, "GB") {
 		multiplier = 1024 * 1024 * 1024
+		if strings.HasPrefix(sizeStr, "0") {
+			if len(sizeStr) > 8 {
+				multiplier++
+			}
+		}
 		numStr = strings.TrimSuffix(sizeStr, "GB")
 	} else if strings.HasSuffix(sizeStr, "MB") {
 		multiplier = 1024 * 1024
