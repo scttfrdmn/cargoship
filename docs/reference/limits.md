@@ -170,8 +170,8 @@ into `/` is the manifest itself, is kept: `balance` keeps it, and the chunks
 it may name, and exits `1`, `balance --repair` and a `dataset prune` that
 compacts the version keep it and exit `1`, deleting nothing, and a rerun of
 `balance --repair` keeps it with a warning and exits `0`, as it stores
-nothing. A dry run of `balance` or `balance --repair` says so, and exits as
-its `--execute` does. A write that
+nothing. A dry run of each says so, and exits as the run does, as far as a
+HEAD shows it before anything is stored. A write that
 puts a manifest back, should a later step take it, is on condition of the ETag
 of the manifest the command stored: when the response to that write gave none,
 the command stops before the step and says so, as `balance` does before it

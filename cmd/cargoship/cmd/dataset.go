@@ -376,8 +376,7 @@ func newDatasetPruneCmd() *cobra.Command {
 					plan.CompactIDs, all, nil); err != nil {
 					return err
 				}
-				_, _ = fmt.Fprintln(out, "\n🔍 Dry run — nothing deleted.")
-				return keptByBackup()
+				return endPruneDryRun(ctx, out, s3Client, bucket, prefix, plan.CompactIDs, sources, keptByBackup())
 			}
 			// #1454: confirm, delete and count the objects that exist, as
 			// delete does (#1310). Most deletion keys are names a version may
@@ -1414,6 +1413,39 @@ func unrecordableCompaction(merged *manifest.Manifest, uploadID string) error {
 			"isn't compacted", uploadID, len(paths), paths[0])
 	}
 	return nil
+}
+
+// endPruneDryRun ends a prune --dry-run of the compactions of ids, the
+// versions as listed (listed, by upload ID), under prefix in bucket, whose
+// result so far is result (keptByBackup). Of each version read at another
+// key than the one its compaction is stored at, as a release before v0.44.0
+// stored one at "<prefix>//uploads/", it says the pre-#1012 keys the prune
+// keeps once it has stored the compaction, as a HEAD gives no ETag to tell
+// them from it, and that the prune then exits 1, deleting nothing
+// (sayKeptOnExecute; compactVersion's compactionUnchecked). The #3184
+// review, round 5: the prune made that check only after it stored the
+// compaction, and its dry run, which made none, exited 0. Then it says
+// nothing is deleted, and returns result, or ErrSilent, exit 1, for such a
+// key.
+func endPruneDryRun(ctx context.Context, out io.Writer, s3Client *s3.Client, bucket, prefix string, ids []string,
+	listed map[string]manifest.ManifestSource, result error) error {
+	keeps := false
+	for _, id := range ids {
+		if listed[id].Key == manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ) {
+			continue // stored in place: nothing to remove (compactVersion)
+		}
+		k, err := sayKeptOnExecute(ctx, out, s3Client, bucket, &manifest.Manifest{Prefix: prefix, UploadID: id},
+			"the prune without --dry-run", "the compaction of "+id, ", deleting nothing")
+		if err != nil {
+			return fmt.Errorf("check the pre-#1012 copies of the manifest of %s: %w", id, err)
+		}
+		keeps = keeps || k
+	}
+	_, _ = fmt.Fprintln(out, "\n🔍 Dry run — nothing deleted.")
+	if result == nil && keeps {
+		return ErrSilent
+	}
+	return result
 }
 
 // compactionUnguarded returns the refusal of the compaction of chain[0], a
