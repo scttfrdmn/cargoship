@@ -425,23 +425,28 @@ type FileEntry struct {
 	//     ArchiveOffset+len.
 	//  3. The 512-byte header that ends at ArchiveOffset names the file: its
 	//     Path, or for a split part "{path}.part{N}", N its PartIndex.
-	//  4. The header's size field, when it isn't 0, equals len.
+	//  4. The header's size field isn't 0, unless len is 0: a 0 for a file
+	//     that isn't empty is a size in a PAX record, which the 512 bytes
+	//     don't hold (writeFrameFile, the #3148 review, round 4).
 	//
 	// The read decodes each frame that overlaps the range, in order, joins
 	// them, checks 3 and 4, and slices at ArchiveOffset minus the first
 	// frame's UncompressedOffset for len bytes. A header that names the file
-	// with a size other than len, and not 0, means the archive holds other
+	// with a size that is neither len nor 0 means the archive holds other
 	// bytes than the manifest records: SelectiveExtractor.writeFrameFile fails
 	// the restore, as an integrity error (#910, #2646), and another reader may
 	// walk the tar instead. BatchRestore takes the shortcut more narrowly: never
-	// for a split part or a duplicate, only when one frame holds all of the
-	// file's data and the header too, and not when the header's size field is
-	// 0 for a file that isn't empty (#1427).
+	// for a split part or a duplicate, and only when one frame holds all of
+	// the file's data and the header too (#1427).
 	//
 	// 0, or absent, is no usable offset: a tar header always comes first, so a
 	// real data start is never 0, and 2 fails. A duplicate (IsDuplicate, #970)
-	// has none: it has no member of its own, and its bytes are the member of the
-	// file it duplicates (DuplicateOfHash). A balance sets a file it moves to 0
+	// has none: it has no member of its own. Its bytes are a member of the chunk
+	// its S3Key names, which Builder.PatchDuplicateLocations sets, with ChunkID
+	// and ShardID, to its original's, as OriginalS3Key, OriginalChunkID and
+	// OriginalShardID record too (#481): the regular member of its Size whose
+	// SHA-256 is its DuplicateOfHash, or its Checksum when DuplicateOfHash is
+	// empty (duplicateHash). A balance sets a file it moves to 0
 	// (pkg/pipeline rebalance.go, since v0.42.0), and Builder.BindChunkFiles
 	// clears it when it rebinds a file, until the new chunk's offset is set. A
 	// direct upload's file has none, having no enclosing tar. A nonzero offset

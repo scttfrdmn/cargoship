@@ -34,6 +34,8 @@ type refFrame struct {
 type refFile struct {
 	Path            string `json:"path"`
 	Size            int64  `json:"size"`
+	Checksum        string `json:"checksum"`
+	S3Key           string `json:"s3_key"`
 	Length          int64  `json:"length"`
 	PartIndex       int    `json:"part_index"`
 	TotalParts      int    `json:"total_parts"`
@@ -47,6 +49,7 @@ type refManifest struct {
 	Files  []refFile `json:"files"`
 	Chunks []struct {
 		ID     int        `json:"id"`
+		S3Key  string     `json:"s3_key"`
 		Frames []refFrame `json:"frames"`
 	} `json:"chunks"`
 }
@@ -64,7 +67,9 @@ type refManifest struct {
 //     file's tar header and its data.
 //  3. The 512-byte header that ends at archive_offset names the file: its
 //     path, or for a split part {path}.part{N}.
-//  4. The header's size field, when it isn't 0, equals len.
+//  4. The header's size field isn't 0, unless len is 0: a 0 for a file that
+//     isn't empty is a size in a PAX record, which the 512 bytes don't hold
+//     (the #3148 review, round 4).
 //
 // An archive_offset of 0, or none, is no usable offset, and so is one that
 // a balance before v0.42.0 kept, into the tar of the chunk the file left
@@ -74,9 +79,10 @@ type refManifest struct {
 // ranged GET); checks its SHA-256 against checksum; zstd-decodes it, a frame
 // on its own; joins the decoded frames; checks 3 and 4; and slices at
 // archive_offset minus the first frame's uncompressed_offset for len bytes.
-// A header that names the file with another size fails, as BatchRestore
-// fails it (#910, #2646): the archive holds other bytes than the manifest
-// records. A reader may walk the tar instead.
+// A header that names the file with another size, not 0, fails, as
+// BatchRestore fails it (#910, #2646): the archive holds other bytes than
+// the manifest records. A reader may walk the tar instead. Each check is
+// writeFrameFile's.
 func refReadFile(obj io.ReaderAt, objSize int64, frames []refFrame, f refFile) ([]byte, int, error) {
 	walk := func() ([]byte, int, error) {
 		b, err := refWalkTar(io.NewSectionReader(obj, 0, objSize), f)
@@ -125,10 +131,10 @@ func refReadFile(obj io.ReaderAt, objSize int64, frames []refFrame, f refFile) (
 	}
 	rel := f.ArchiveOffset - covering[0].UncompressedOffset
 	hdr, err := tar.NewReader(bytes.NewReader(joined[rel-block : rel])).Next()
-	if err != nil || hdr.Name != refMemberName(f) {
+	if err != nil || hdr.Name != refMemberName(f) || (hdr.Size == 0 && n != 0) {
 		return walk()
 	}
-	if hdr.Size != 0 && hdr.Size != n {
+	if hdr.Size != n {
 		return nil, len(covering), fmt.Errorf("%s: its tar header records %d bytes, and the manifest %d", f.Path,
 			hdr.Size, n)
 	}
@@ -160,11 +166,20 @@ func refMemberName(f refFile) string {
 	return f.Path
 }
 
-// refWalkTar reads f from the whole chunk object, a zstd stream of the
-// chunk's tar, with no offset: it decodes the stream and walks the tar to
-// f's member, by name (refMemberName), or for a duplicate, which has no
-// member of its own, to the member whose SHA-256 is duplicate_of_hash.
+// refWalkTar reads f from the whole chunk object, the chunk its s3_key
+// names, a zstd stream of the chunk's tar, with no offset: it decodes the
+// stream and walks the tar to f's member, by name (refMemberName). A
+// duplicate has no member of its own, and Builder.PatchDuplicateLocations
+// sets its s3_key and chunk_id to its original's, as original_s3_key and
+// original_chunk_id record. Its member is a regular one of its size whose
+// SHA-256 is its duplicate_of_hash, or its checksum when it records no
+// duplicate_of_hash (duplicateHash), as BatchRestore's extractChunk matches
+// it (the #3148 review, round 4).
 func refWalkTar(obj io.Reader, f refFile) ([]byte, error) {
+	want := f.DuplicateOfHash
+	if want == "" {
+		want = f.Checksum
+	}
 	dec, err := zstd.NewReader(obj)
 	if err != nil {
 		return nil, err
@@ -182,11 +197,14 @@ func refWalkTar(obj io.Reader, f refFile) ([]byte, error) {
 		if !f.IsDuplicate && hdr.Name != refMemberName(f) {
 			continue
 		}
+		if f.IsDuplicate && (hdr.Typeflag != tar.TypeReg || hdr.Size != f.Size) {
+			continue
+		}
 		b, err := io.ReadAll(tr)
 		if err != nil {
 			return nil, err
 		}
-		if sum := sha256.Sum256(b); f.IsDuplicate && hex.EncodeToString(sum[:]) != f.DuplicateOfHash {
+		if sum := sha256.Sum256(b); f.IsDuplicate && hex.EncodeToString(sum[:]) != want {
 			continue
 		}
 		return b, nil
@@ -203,6 +221,51 @@ type frameSpanFile struct {
 	partIndex  int
 	totalParts int
 	fullSize   int64
+	// paxSize writes the member's size in a PAX record, with 0 in its
+	// header's own size field, as a tar writer does for one too large for
+	// that field.
+	paxSize bool
+}
+
+// paxSizeHeaders returns the tar blocks of a member named name whose size,
+// size, is in a PAX record: a PAX extended header whose record says so, and
+// a ustar header whose own size field is 0. Go's tar writer puts the size
+// there only for a member of 8 GiB or more, and refuses a "size" record it is
+// given, so the test writes the blocks itself.
+func paxSizeHeaders(t *testing.T, name string, size int64) []byte {
+	t.Helper()
+	record := func(kv string) string {
+		// A PAX record is "<len> <key>=<value>\n", len counting itself.
+		for n := len(kv) + 3; ; n++ {
+			if r := fmt.Sprintf("%d %s\n", n, kv); len(r) == n {
+				return r
+			}
+		}
+	}
+	rec := record(fmt.Sprintf("size=%d", size))
+	block := func(name string, size int64, flag byte) []byte {
+		b := make([]byte, 512)
+		copy(b[0:100], name)
+		copy(b[100:108], "0000644\x00")
+		copy(b[108:116], "0000000\x00")
+		copy(b[116:124], "0000000\x00")
+		copy(b[124:136], fmt.Sprintf("%011o\x00", size))
+		copy(b[136:148], "00000000000\x00")
+		b[156] = flag
+		copy(b[257:265], "ustar\x0000")
+		copy(b[148:156], "        ")
+		var sum int64
+		for _, c := range b {
+			sum += int64(c)
+		}
+		copy(b[148:156], fmt.Sprintf("%06o\x00 ", sum))
+		return b
+	}
+	out := block("PaxHeaders.0/"+name, int64(len(rec)), tar.TypeXHeader)
+	data := make([]byte, (len(rec)+511)/512*512)
+	copy(data, rec)
+	out = append(out, data...)
+	return append(out, block(name, 0, tar.TypeReg)...)
 }
 
 // writeFramedChunk writes files, but for duplicates, which have no member of
@@ -226,6 +289,20 @@ func writeFramedChunk(t *testing.T, frameSize int64, files []frameSpanFile) ([]b
 			hdr.Name = fmt.Sprintf("%s.part%d", f.path, f.partIndex)
 			hdr.PAXRecords = map[string]string{"CARGOSHIP.part_index": fmt.Sprint(f.partIndex),
 				"CARGOSHIP.total_parts": fmt.Sprint(f.totalParts), "CARGOSHIP.original_path": f.path}
+		}
+		if f.paxSize {
+			// The blocks go under the tar writer, which has written its last
+			// member's padding, so the next header it writes follows them.
+			require.NoError(t, fr.tw.Flush())
+			_, err := fr.cwU.Write(paxSizeHeaders(t, f.path, int64(len(f.content))))
+			require.NoError(t, err)
+			fr.recordOffset(job, chunking.File{Path: f.path})
+			padded := make([]byte, (len(f.content)+511)/512*512)
+			copy(padded, f.content)
+			_, err = fr.cwU.Write(padded)
+			require.NoError(t, err)
+			require.NoError(t, fr.maybeCut())
+			continue
 		}
 		require.NoError(t, fr.tw.WriteHeader(hdr))
 		fr.recordOffset(job, chunking.File{Path: f.path, PartIndex: f.partIndex, TotalParts: f.totalParts})
@@ -251,7 +328,11 @@ func writeFramedChunk(t *testing.T, frameSize int64, files []frameSpanFile) ([]b
 // adds a file whose offset is past the end of the chunk's tar, which the
 // frames don't cover; one whose header records another size than the
 // manifest's, as before #910; and a split part near the chunk's end, whose
-// Size, the whole file's, runs past it, and whose Length doesn't. A reader
+// Size, the whole file's, runs past it, and whose Length doesn't. Round 4
+// adds a file whose size is in a PAX record, with 0 in its header's size
+// field, which is walked, as writeFrameFile walks it; and a duplicate that
+// records no duplicate_of_hash, found by its checksum among two members of
+// its size. A reader
 // that follows the docs' one rule, from the manifest's JSON, reads each file
 // back byte for byte, by its frames or by walking the tar, and refuses the
 // one whose size doesn't match.
@@ -265,28 +346,38 @@ func TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm(t *tes
 		{path: "moved.txt", content: randomBytes(t, 2000)},
 		{path: "far.txt", content: randomBytes(t, 1000)},
 		{path: "shrunk.txt", content: randomBytes(t, 1500)},
+		{path: "pax.dat", content: randomBytes(t, 1200), paxSize: true},
 		{path: "big.bin", content: randomBytes(t, 3000), partIndex: 1, totalParts: 3, fullSize: 3 * frameSize},
 	}
-	files = append(files, frameSpanFile{path: "copy.txt", content: files[0].content, dupOf: "head.txt"})
+	files = append(files, frameSpanFile{path: "copy.txt", content: files[0].content, dupOf: "head.txt"},
+		frameSpanFile{path: "copy2.txt", content: files[5].content, dupOf: "far.txt"})
 	obj, chunkFrames, offsets := writeFramedChunk(t, frameSize, files)
 
 	m := &manifest.Manifest{UploadID: "20261230-0123456789abcdef", Version: "2.3",
 		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: "p/uploads/20261230-0123456789abcdef/shard-0/chunk-0.tar.zst",
 			Frames: chunkFrames}}}
+	chunkKey := m.Chunks[0].S3Key
 	for _, f := range files {
 		key := chunking.File{Path: f.path, PartIndex: f.partIndex, TotalParts: f.totalParts}
-		e := manifest.FileEntry{Path: f.path, Size: int64(len(f.content)), ChunkID: 0,
+		e := manifest.FileEntry{Path: f.path, Size: int64(len(f.content)), ChunkID: 0, S3Key: chunkKey,
 			ArchiveOffset: offsets[fileChecksumKey(key)]}
 		if f.totalParts > 1 {
 			e.Size, e.Offset, e.Length = f.fullSize, int64(f.partIndex)*int64(len(f.content)), int64(len(f.content))
 			e.PartIndex, e.TotalParts = f.partIndex, f.totalParts
 		}
 		if f.dupOf != "" {
+			// As Builder.PatchDuplicateLocations leaves one: at its
+			// original's chunk, which original_* name too.
 			sum := sha256.Sum256(f.content)
 			e.IsDuplicate, e.DuplicateOfHash = true, hex.EncodeToString(sum[:])
+			e.OriginalS3Key, e.OriginalChunkID = chunkKey, 0
 		}
 		m.Files = append(m.Files, e)
 	}
+	// The #3148 review, round 4: a duplicate that records no
+	// duplicate_of_hash, whose hash is then its checksum (duplicateHash).
+	// Two members, head.txt and far.txt, have its size.
+	m.Files[10].Checksum, m.Files[10].DuplicateOfHash = m.Files[10].DuplicateOfHash, ""
 	m.Files[3].ArchiveOffset = 0 // as pkg/pipeline/rebalance.go leaves a file a balance moves
 	// As a balance before v0.42.0 left one it moved: the offset it had in its
 	// source chunk, which here is head.txt's.
@@ -305,8 +396,9 @@ func TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm(t *tes
 	require.Len(t, ref.Chunks, 1)
 	frames := ref.Chunks[0].Frames
 	require.Len(t, frames, 4, "the chunk is four frames")
-	assert.Zero(t, ref.Files[8].ArchiveOffset, "a duplicate has no offset of its own")
-	part := ref.Files[7]
+	assert.Zero(t, ref.Files[9].ArchiveOffset, "a duplicate has no offset of its own")
+	assert.Empty(t, ref.Files[10].DuplicateOfHash, "copy2.txt records no duplicate_of_hash")
+	part := ref.Files[8]
 	require.Equal(t, "big.bin", part.Path)
 	assert.Greater(t, part.ArchiveOffset+part.Size, last.UncompressedOffset+last.UncompressedSize,
 		"a split part's size, the whole file's, runs past the chunk's end; its length doesn't")
@@ -334,6 +426,9 @@ func TestFrameIndex_AFileSpanningThreeFramesReadsByTheDocumentedAlgorithm(t *tes
 	wantFrames := map[string]int{"head.txt": 1, "span.dat": 3, "small.dat": 2, "big.bin": 1}
 	for i, f := range ref.Files {
 		t.Run(f.Path, func(t *testing.T) {
+			// The chunk to read is the one the file's s3_key names; a
+			// duplicate's is its original's.
+			require.Equal(t, ref.Chunks[0].S3Key, f.S3Key)
 			got, n, err := refReadFile(bytes.NewReader(obj), int64(len(obj)), frames, f)
 			if f.Path == "shrunk.txt" {
 				// The header names it, with 1500 bytes, and the manifest

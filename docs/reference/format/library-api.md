@@ -236,7 +236,11 @@ mid-file once it fills ([#502](https://github.com/scttfrdmn/cargoship/issues/502
 `ArchiveOffset` 0 is no usable offset, since a tar header always comes first and
 a real data start is never 0. A duplicate
 ([#970](https://github.com/scttfrdmn/cargoship/issues/970)) has none, having no member of
-its own: its bytes are the member whose SHA-256 is its `DuplicateOfHash`. Nor,
+its own: its bytes are its original's member, in the chunk its `S3Key` names,
+which since v0.24.3 is its original's, as `OriginalS3Key` records too
+([#481](https://github.com/scttfrdmn/cargoship/issues/481)). That member is a regular one of its `Size`
+whose SHA-256 is its `DuplicateOfHash`, or its `Checksum` when it records no
+`DuplicateOfHash`. Nor,
 since v0.42.0, does a file a balance moved. A nonzero `ArchiveOffset` need not
 be the file's: a balance before v0.42.0 kept a moved file's offset into the tar
 of the chunk it left ([#903](https://github.com/scttfrdmn/cargoship/issues/903)).
@@ -252,7 +256,8 @@ walk the tar** (the whole-chunk read below):
    at or after `ArchiveOffset+len`.
 3. The 512-byte header that ends at `ArchiveOffset` names the file: its `Path`,
    or for a split part `{path}.part{N}`, where `N` is its `PartIndex`.
-4. The header's size field, when it isn't 0, equals *len*.
+4. The header's size field isn't 0, unless *len* is 0: a 0 for a file that
+   isn't empty is a size in a PAX record, which the 512 bytes don't hold.
 
 For the read, take each frame whose
 `[UncompressedOffset, UncompressedOffset+UncompressedSize)` overlaps the range,
@@ -263,7 +268,7 @@ frames; check 3 and 4 by parsing the 512 bytes that end at `ArchiveOffset` minus
 the first frame's `UncompressedOffset` as a tar header
 (`tar.NewReader(...).Next()`); and slice the joined bytes at `ArchiveOffset`
 minus the first frame's `UncompressedOffset`, for *len* bytes. A header that
-names the file with a size other than *len*, and not 0, means the archive holds
+names the file with a size that is neither *len* nor 0 means the archive holds
 other bytes than the manifest records: fail the file, as CargoShip does, or walk
 the tar and read the member as the archive holds it.
 

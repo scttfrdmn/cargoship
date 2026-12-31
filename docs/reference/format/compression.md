@@ -196,7 +196,8 @@ when all of these hold, and otherwise walk the tar.**
    at or after `archive_offset+len`.
 3. The 512-byte header that ends at `archive_offset` names the file: its `path`,
    or for a split part `{path}.part{N}`, where `N` is its `part_index`.
-4. The header's size field, when it isn't `0`, equals *len*.
+4. The header's size field isn't `0`, unless *len* is `0`: a `0` for a file that
+   isn't empty is a size in a PAX record, which the 512 bytes don't hold.
 
 An `archive_offset` of `0`, or none, fails 2, and a stale one (above) fails 2
 or 3. For the read, take each frame that overlaps the range, in order (one or
@@ -208,7 +209,7 @@ joined bytes; and slice them at `archive_offset` minus the first frame's
 `uncompressed_offset` for *len* bytes
 ([#3140](https://github.com/scttfrdmn/cargoship/issues/3140)).
 
-A header that names the file with a size other than *len*, and not `0`, means the
+A header that names the file with a size that is neither *len* nor `0` means the
 archive holds other bytes than the manifest records, as for a file that changed
 while a release before [#910](https://github.com/scttfrdmn/cargoship/issues/910) uploaded it. CargoShip's
 restore fails that file, as an integrity error
@@ -221,9 +222,15 @@ Frames tile the object contiguously, each begins with the zstd magic
 which `cargoship verify --deep` checks. Readers without frame support decode the
 whole (concatenated-frame) stream exactly as before.
 
-To walk the tar, decode the whole chunk and walk it to the file's member, by the
-name in 3. A duplicate has no member of its own; its bytes are the member of the
-file it duplicates, whose SHA-256 is its `duplicate_of_hash`.
+To walk the tar, decode the whole chunk the file's `s3_key` names and walk it to
+the file's member, by the name in 3. A duplicate has no member of its own. Since
+v0.24.3 its `s3_key`, `chunk_id` and `shard_id` are its original's, as
+`original_s3_key`, `original_chunk_id` and `original_shard_id` record too
+([#481](https://github.com/scttfrdmn/cargoship/issues/481)), so the chunk to walk is the original's. Its
+member is a regular file of the duplicate's `size` whose SHA-256 is its
+`duplicate_of_hash`, or its `checksum` when it records no `duplicate_of_hash`:
+CargoShip hashes each member of that size to find it
+([#970](https://github.com/scttfrdmn/cargoship/issues/970)).
 
 CargoShip's own restore (`SelectiveExtractor.BatchRestore`) takes the shortcut
 more narrowly. It never takes it for a split part or a duplicate, and fetches a

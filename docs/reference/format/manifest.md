@@ -363,8 +363,9 @@ type FileEntry struct {
 	// split part, and size otherwise; (2) the frames fully cover
 	// [archive_offset-512, archive_offset+len); (3) the 512-byte header that
 	// ends at archive_offset names the file, or a split part's
-	// {path}.part{N}; (4) the header's size field, when it isn't 0, equals
-	// len. See Compression for the read.
+	// {path}.part{N}; (4) the header's size field isn't 0, unless len is 0
+	// (a 0 for a file that isn't empty is a size in a PAX record). See
+	// Compression for the read.
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Unix mode bits of a direct-upload file (#1241, since v0.47.0). See below.
@@ -697,7 +698,11 @@ Readers should treat this map as open-ended and ignore keys they do not use.
 When deduplication is active and a file is a byte-for-byte duplicate of another,
 `IsDuplicate` is `true` and the `Original*` fields point at the stored copy
 (`OriginalChunkID` / `OriginalShardID` / `OriginalS3Key`) so a reader can resolve
-the duplicate to its real bytes without a second copy existing in S3.
+the duplicate to its real bytes without a second copy existing in S3. Since
+v0.24.3 the duplicate's own `S3Key`, `ChunkID` and `ShardID` are the same as
+those ([#481](https://github.com/scttfrdmn/cargoship/issues/481)). Its bytes are a member of that chunk: the
+regular member of its `Size` whose SHA-256 is its `DuplicateOfHash`, or its
+`Checksum` when it records no `DuplicateOfHash`.
 
 ## `ChunkEntry`
 
