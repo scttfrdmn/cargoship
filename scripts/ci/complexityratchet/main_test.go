@@ -210,7 +210,7 @@ func TestMeasure(t *testing.T) {
 	want := map[key]metrics{
 		"src/fixture.go:plain":         {7, 0, 2, 2}, // two declarations, two entries
 		"src/fixture_windows.go:plain": {0, 0, 3, 3},
-		"src/fixture.go:counted":       {9, 6, 32, 23},
+		"src/fixture.go:counted":       {9, 12, 32, 23}, // nestif: 4 + 6 + 2, every chain
 		"src/fixture.go:Server.Handle": {2, 0, 1, 1},
 		"src/fixture.go:Set.Add":       {3, 0, 1, 1},
 		"src/fixture.go:init#1":        {4, 0, 1, 1},
@@ -346,16 +346,16 @@ func TestCompareAndLower(t *testing.T) {
 			wantFails: []string{"cognitive complexity rose to 41 from its baseline 40"},
 			wantLower: map[key]metrics{k: {40, 6, 120, 0}}},
 		{name: "nested deeper", now: metrics{40, 8, 120, 50}, base: map[key]metrics{k: {40, 6, 120, 0}},
-			wantFails: []string{"nestif complexity rose to 8 from its baseline 6"},
+			wantFails: []string{"nestif total rose to 8 from its baseline 6"},
 			wantLower: map[key]metrics{k: {40, 6, 120, 0}}},
 		{name: "nested to the limit", now: metrics{40, 5, 120, 50}, base: map[key]metrics{k: {40, 0, 120, 0}},
-			wantFails: []string{"nestif complexity is 5 (>= 5), and it was within the threshold"},
+			wantFails: []string{"nestif total is 5 (>= 5), and it was within the threshold"},
 			wantLower: map[key]metrics{k: {40, 0, 120, 0}}},
 		{name: "grew past a threshold", now: metrics{40, 0, 120, 61}, base: map[key]metrics{k: {40, 0, 120, 0}},
 			wantFails: []string{"statements is 61 (> 60), and it was within the threshold"},
 			wantLower: map[key]metrics{k: {40, 0, 120, 0}}},
 		{name: "new", now: metrics{0, 5, 101, 10}, base: map[key]metrics{},
-			wantFails: []string{"isn't in the baseline: nestif complexity 5 (>= 5), lines 101 (> 100)"},
+			wantFails: []string{"isn't in the baseline: nestif total 5 (>= 5), lines 101 (> 100)"},
 			wantLower: map[key]metrics{}},
 		{name: "went down", now: metrics{35, 0, 90, 10}, base: map[key]metrics{k: {40, 7, 120, 0}},
 			wantNotes: []string{"went down (cognitive complexity 35 (> 30))"},
@@ -441,6 +441,7 @@ func TestRun(t *testing.T) {
 		wantCode   int
 		wantOut    string
 		wantErr    string
+		errLacks   string
 		fileHolds  string // what the baseline holds after the run, if it is checked
 		fileLacks  string
 		noBaseline bool
@@ -450,21 +451,27 @@ func TestRun(t *testing.T) {
 		{name: "grew", baseline: "src/fixture.go:counted 8 4 32 23\n", wantCode: 1,
 			wantErr: "src/fixture.go:counted (line 37): cognitive complexity rose to 9 from its baseline 8"},
 		{name: "nested deeper", baseline: "src/fixture.go:counted 9 3 32 23\n", wantCode: 1,
-			wantErr: "src/fixture.go:counted (line 37): nestif complexity rose to 4 from its baseline 3"},
+			wantErr: "src/fixture.go:counted (line 37): nestif total rose to 4 from its baseline 3"},
 		{name: "grew past a threshold", baseline: "src/fixture.go:counted 9 4 32 -\n", wantCode: 1,
 			wantErr: "statements is 23 (> 10), and it was within the threshold"},
 		{name: "new", baseline: "src/fixture.go:other 40 - - -\n", wantCode: 1,
 			wantErr: "src/fixture.go:counted (line 37) is over the thresholds and isn't in the baseline: " +
-				"cognitive complexity 9 (> 5), nestif complexity 4 (>= 3), lines 32 (> 10), statements 23 (> 10)",
+				"cognitive complexity 9 (> 5), nestif total 4 (>= 3), lines 32 (> 10), statements 23 (> 10)",
 			wantOut: "src/fixture.go:other is within every threshold now, or gone"},
 		{name: "went down", baseline: "src/fixture.go:counted 12 5 40 23\n", wantCode: 0,
 			wantOut: "NOTE: src/fixture.go:counted went down"},
 		{name: "new code in a new function", baseline: "src/fixture.go:other 40 - - -\n", wantCode: 1,
 			extra:   newCode(finding{"nestif", nestifText("4"), fixtureName, countedIf}),
 			wantErr: "FAIL: new or changed code is over a threshold: src/fixture.go:38: `if c` has complex nested blocks (complexity: 4) (nestif)"},
-		{name: "a new if chain in a grandfathered function, within its baseline", baseline: "src/fixture.go:counted 9 4 32 23\n", wantCode: 1,
+		{name: "an if chain's head edited in a grandfathered function, nothing grown", baseline: "src/fixture.go:counted 9 4 32 23\n", wantCode: 0,
 			extra:   newCode(finding{"nestif", nestifText("4"), fixtureName, countedIf}),
-			wantErr: "FAIL: new or changed code is over a threshold: src/fixture.go:38: `if c` has complex nested blocks (complexity: 4) (nestif)"},
+			wantOut: "Complexity ratchet OK", errLacks: "new or changed code"},
+		{name: "a new if chain in a grandfathered function", baseline: "src/fixture.go:counted 9 4 32 23\n", wantCode: 1,
+			extra: func(t *testing.T, dir string) []string {
+				chain := finding{"nestif", nestifText("3"), fixtureName, countedFor}
+				return append(newCode(chain)(t, dir), "-lint", writeReport(t, dir, "chain.json", []finding{chain}))
+			},
+			wantErr: "src/fixture.go:counted (line 37): nestif total rose to 7 from its baseline 4", errLacks: "new or changed code"},
 		{name: "a changed signature in a grandfathered function, within its baseline", baseline: "src/fixture.go:counted 9 4 32 23\n", wantCode: 0,
 			extra:   newCode(finding{"funlen", "Function 'counted' has too many statements (23 > 10)", fixtureName, countedLine}),
 			wantOut: "Complexity ratchet OK"},
@@ -562,6 +569,9 @@ func TestRun(t *testing.T) {
 			}
 			if !strings.Contains(stderr, tt.wantErr) {
 				t.Errorf("stderr = %q, want it to hold %q", stderr, tt.wantErr)
+			}
+			if tt.errLacks != "" && strings.Contains(stderr, tt.errLacks) {
+				t.Errorf("stderr = %q, want it to lack %q", stderr, tt.errLacks)
 			}
 			if tt.noBaseline && tt.fileHolds == "" {
 				if _, err := os.Stat(path); err == nil {

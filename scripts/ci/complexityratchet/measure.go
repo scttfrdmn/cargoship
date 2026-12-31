@@ -35,8 +35,8 @@ func (m metrics) over(t thresholds) metrics {
 }
 
 // function is one function the reports name: the line it is declared on, and
-// its numbers. Its cognitive and nestif complexity are zero unless a linter
-// reported them, which they do only at or over the threshold.
+// its numbers. Its cognitive complexity and nestif total are zero unless a
+// linter reported them, which they do only at or over the threshold.
 type function struct {
 	line int
 	m    metrics
@@ -210,7 +210,10 @@ func receiver(fd *ast.FuncDecl) string {
 // apply records what a finding reports, after checking it against this
 // declaration and .golangci.yml: that it names this function, reports over
 // the limit the config sets, and, for funlen, counts what this program
-// counts. A function's nestif complexity is its most nested if's.
+// counts. A function's nestif total is the sum of what nestif reports for its
+// if chains, each at or over the threshold. So a chain that grows, or a new
+// one at the threshold, raises it, wherever it is in the function, and an
+// edit that grows nothing leaves it alone.
 func (d *decl) apply(f finding, t thresholds) error {
 	r, err := parseFinding(f)
 	if err != nil {
@@ -223,7 +226,7 @@ func (d *decl) apply(f finding, t thresholds) error {
 		if !t.isOver(nesting, r.n) {
 			return fmt.Errorf("%s: nestif reports %d, within .golangci.yml's limit %d: was the config changed under the report?", f, r.n, t[nesting])
 		}
-		d.m[nesting] = max(d.m[nesting], r.n)
+		d.m[nesting] += r.n
 		return nil
 	case r.name != name && !strings.HasSuffix(r.name, "."+name):
 		return fmt.Errorf("%s: %s reports %s, and the func there is %s", f, f.linter, r.name, name)

@@ -13,18 +13,19 @@
 #      and 3.
 #   2. New and changed code: golangci-lint runs gocognit, nestif and funlen and
 #      keeps the findings on the lines this change touches (--new-from-rev at
-#      the merge base). Code that already existed is grandfathered, and so is
-#      a gocognit or funlen finding at the func line of a function in the
-#      baseline that is within its numbers there (a renamed one, say): step 3
-#      judges those. A nestif finding, a new if chain, always fails.
+#      the merge base). Code that already existed is grandfathered. In a
+#      function the baseline holds, step 3 judges a nestif finding, and a
+#      gocognit or funlen finding at the func line when the function is within
+#      its numbers there (a renamed one, say). Any other finding fails.
 #   3. No growth: gocognit and funlen report a function at its func line, and
-#      nestif an if at its if line. An edit inside an existing function, or an
-#      if nested inside an existing if, never touches those lines, so step 2
-#      alone lets the biggest functions grow. golangci-lint measures the whole
-#      tree, and complexityratchet compares each function over a threshold
-#      with .complexity-baseline: its cognitive complexity, its highest nestif
-#      complexity, its lines and its statements. None may grow, and no
-#      function may join it.
+#      nestif an if chain at its first if. An edit inside an existing
+#      function, or an if nested inside an existing one, never touches those
+#      lines, so step 2 alone lets the biggest functions grow. golangci-lint
+#      measures the whole tree, and complexityratchet compares each function
+#      over a threshold with .complexity-baseline: its cognitive complexity,
+#      its nestif total (the sum over its if chains at or over the threshold),
+#      its lines and its statements. None may grow, and no function may join
+#      it.
 #
 # golangci-lint runs with a config complexityratchet writes: .golangci.yml's
 # thresholds and nothing else from it, so none of its exclusions can hide a
@@ -74,13 +75,21 @@ cd "$REPO_ROOT"
 # configuration; unset, they are the host's, which the program is built for.
 export GOFLAGS='' GOEXPERIMENT='' GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0
 unset GOOS GOARCH
+# core.quotePath=false for every git command, golangci-lint's included.
+# Otherwise git quotes a name that isn't plain ASCII ("caf\303\251.go") in
+# its diff and its list of untracked files, and --new-from-rev skips the
+# file. This adds to the caller's GIT_CONFIG_* settings, not replacing them.
+gc="${GIT_CONFIG_COUNT:-0}"
+export "GIT_CONFIG_KEY_$gc=core.quotePath" "GIT_CONFIG_VALUE_$gc=false" GIT_CONFIG_COUNT=$((gc + 1))
 
 BASELINE_FILE=".complexity-baseline"
 ALLOWLIST_FILE=".complexity-unmeasured"
 # The root module's platforms. Each nested module is measured for the first.
 PLATFORMS=(linux/amd64 darwin/arm64 windows/amd64 freebsd/amd64)
-# The non-test files the ratchet measures: what its linters check.
-GO_FILES=(-- '*.go' ':(exclude)*_test.go' ':(exclude)**/testdata/**')
+# The non-test files the ratchet measures: what its linters check. Without
+# glob magic, "**/testdata/**" needs a slash before testdata, and so misses a
+# testdata directory at the root.
+GO_FILES=(-- '*.go' ':(exclude)*_test.go' ':(exclude,glob)**/testdata/**')
 
 MODE="check"
 BASE_REV=""
@@ -123,19 +132,21 @@ fi
 "$tmp/complexityratchet" -write-config "$tmp/golangci.yml" -config .golangci.yml
 
 # git_files lists the working tree's files that match a pathspec, untracked
-# ones included and deleted ones left out.
+# ones included and deleted ones left out. -z: otherwise git quotes a name
+# that isn't plain ASCII ("caf\303\251.go"), and the name matches no file.
 git_files() {
   local f
-  git ls-files --cached --others --exclude-standard "$@" | sort -u | while IFS= read -r f; do
+  git ls-files -z --cached --others --exclude-standard "$@" | tr '\0' '\n' | sort -u | while IFS= read -r f; do
     if [ -f "$f" ]; then printf '%s\n' "$f"; fi
   done
 }
 
 # grep_files runs git grep over the working tree, untracked files included,
-# and treats no match as no output. Any other failure is exit 2.
+# and treats no match as no output. Any other failure is exit 2. It passes
+# -z for the same reason as git_files: the names -l lists come unquoted.
 grep_files() {
   local rc=0
-  git grep --untracked "$@" || rc=$?
+  git grep --untracked -z "$@" | tr '\0' '\n' || rc=$?
   if [ "$rc" -gt 1 ]; then
     echo "complexity-ratchet: git grep failed (exit $rc)" >&2
     exit 2
@@ -144,7 +155,7 @@ grep_files() {
 
 git_files "${GO_FILES[@]}" >"$tmp/sources.list"
 # The nested modules: each go.mod's directory but the root's.
-git_files -- '*go.mod' ':(exclude)**/testdata/**' | sed -n 's#/go\.mod$##p' >"$tmp/modules.list"
+git_files -- ':(glob)**/go.mod' ':(exclude,glob)**/testdata/**' | sed -n 's#/go\.mod$##p' >"$tmp/modules.list"
 
 # The custom build tags: integration and e2e, and every name a non-test
 # file's //go:build line holds that isn't an OS, an architecture, a Go

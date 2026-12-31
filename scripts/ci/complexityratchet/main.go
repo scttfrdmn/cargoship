@@ -13,7 +13,8 @@
 // four numbers with the baseline:
 //
 //   - cognitive complexity, as gocognit reports it;
-//   - nestif complexity: the highest nestif reports for any if in the function;
+//   - the nestif total: the sum of what nestif reports for the function's if
+//     chains, each at or over the threshold;
 //   - lines, as funlen counts them: the body, less its comment lines;
 //   - statements, as funlen counts them.
 //
@@ -24,12 +25,12 @@
 //
 // It also refuses:
 //
-//   - the new-code reports' findings, but for a gocognit or funlen finding
-//     in a function the baseline holds that is within its baseline numbers:
-//     a renamed one, or one whose signature changed, which the baseline
-//     check owns. A nestif finding in new code is never dropped: a new if
-//     chain below the function's highest nestif complexity would pass the
-//     baseline check unseen;
+//   - the new-code reports' findings, but for those in a function the
+//     baseline holds that the baseline check owns: a nestif finding, which
+//     the function's nestif total counts, and a gocognit or funlen finding
+//     when the function is within its baseline numbers (a renamed one, or
+//     one whose signature changed). A function the baseline doesn't hold
+//     fails on any finding;
 //   - every //nolint that would silence gocognit, nestif or funlen;
 //   - a non-test file that no configuration builds, by the go command's
 //     word, or that golangci-lint skips as generated, unless the allowlist
@@ -37,7 +38,8 @@
 //     exit 2, since the reports can't say what is in the files.
 //
 // The baseline holds one function a line, "<file>:<func> <cognitive>
-// <nestif> <lines> <statements>", where "-" is a number within its threshold.
+// <nestif total> <lines> <statements>", where "-" is a number within its
+// threshold.
 //
 // Usage:
 //
@@ -191,11 +193,11 @@ func (in inputs) nolintFails() []string {
 
 // refusals are the failures besides the baseline's: the //nolint comments,
 // the allowlist's stale entries, and the findings in new and changed code.
-// A gocognit or funlen finding in new code, at a func line, in a function
-// the baseline holds is the baseline check's: if the function is within its
-// baseline numbers, as a renamed one is, it passes. A nestif finding always
-// fails: it is a new if chain, and the baseline holds only a function's
-// highest.
+// A finding in new code in a function the baseline holds is the baseline
+// check's when that check sees everything the finding could: always for
+// nestif, since the nestif total counts every chain, and for gocognit or
+// funlen, which report at the func line, when the function is within its
+// baseline numbers, as a renamed one is.
 func (in inputs) refusals(base map[key]metrics) ([]string, error) {
 	out := append(in.nolintFails(), in.stale...)
 	for _, f := range in.added {
@@ -204,7 +206,7 @@ func (in inputs) refusals(base map[key]metrics) ([]string, error) {
 			return nil, err
 		}
 		was, known := base[k]
-		if f.linter != "nestif" && known && in.cur[k] != nil && within(in.cur[k].m.over(in.t), was) {
+		if known && (f.linter == "nestif" || in.cur[k] != nil && within(in.cur[k].m.over(in.t), was)) {
 			continue
 		}
 		out = append(out, "new or changed code is over a threshold: "+f.String())

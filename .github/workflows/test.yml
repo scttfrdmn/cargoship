@@ -666,12 +666,12 @@ jobs:
           echo "event $EVENT_NAME: new code is measured against $base"
           bash scripts/ci/complexity-ratchet.sh --check --base "$base"
 
-      # The script's own end-to-end test, which needs golangci-lint and so
-      # skips itself in the -short test lanes: a nested module's new code
-      # must reach its new-code check.
+      # The script's own end-to-end tests, which need golangci-lint and so
+      # skip themselves in the -short test lanes: a nested module's new code,
+      # a testdata directory at the root, and file names that aren't ASCII.
       - name: Test the complexity ratchet's script
         if: ${{ !cancelled() }}
-        run: go test -count=1 -run TestScriptNestedModule ./scripts/ci/complexityratchet
+        run: go test -count=1 -v -run '^TestScript$' ./scripts/ci/complexityratchet
 
   # Validate the release config on every PR (#381). release.yml pins goreleaser
   # to '~> v2', so a property deprecated today can be REMOVED by an upstream

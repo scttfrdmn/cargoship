@@ -1,10 +1,10 @@
 # CargoShip complexity ratchet baseline (#3114): scripts/ci/complexity-ratchet.sh.
-# Format: <file>:<func> <cognitive complexity> <nestif complexity> <lines> <statements>,
+# Format: <file>:<func> <cognitive complexity> <nestif total> <lines> <statements>,
 # where <func> is Recv.name for a method, and init#N or _#N for a file's Nth init or _.
 # Each is a function that was over a threshold in .golangci.yml when the ratchet
 # began, and a number is its ceiling: "-" means within the threshold. Its nestif
-# complexity is its most nested if's. A function may shrink but not grow, and no
-# function may be added.
+# total is the sum of nestif's numbers for its if chains at or over the threshold.
+# A function may shrink but not grow, and no function may be added.
 # Lower it with: scripts/ci/complexity-ratchet.sh --update (it never raises).
 # A renamed or moved function, or one whose file is renamed: edit its key here by
 # hand, in the same change.
@@ -16,7 +16,7 @@ cmd/cargoship/cmd/alerts_cli.go:runAlertsConfigure - - 107 75
 cmd/cargoship/cmd/analyze.go:outputAnalysisTable 70 23 287 168
 cmd/cargoship/cmd/balance.go:NewBalanceCmd - - 314 -
 cmd/cargoship/cmd/balance.go:runBalance 93 13 216 143
-cmd/cargoship/cmd/balance.go:runRebalancing 79 7 273 157
+cmd/cargoship/cmd/balance.go:runRebalancing 79 13 273 157
 cmd/cargoship/cmd/balance_contained_3010.go:chunkReadCheck.mark 35 - - -
 cmd/cargoship/cmd/balance_repair.go:runBalanceRepair 57 14 - 66
 cmd/cargoship/cmd/browse.go:newBrowseCmd 67 - 228 -
@@ -38,7 +38,7 @@ cmd/cargoship/cmd/cost.go:runExhaustion - 8 - -
 cmd/cargoship/cmd/cost.go:runForecast - - - 62
 cmd/cargoship/cmd/cost.go:runProjectSummary - - 112 66
 cmd/cargoship/cmd/create_pipeline.go:autoDetectResumeUploadID 52 - - -
-cmd/cargoship/cmd/create_pipeline.go:runCreateUpload 264 38 582 369
+cmd/cargoship/cmd/create_pipeline.go:runCreateUpload 264 76 582 369
 cmd/cargoship/cmd/dataset.go:compactVersion 35 - 125 85
 cmd/cargoship/cmd/dataset.go:keptObjectsMissingIn 39 - - -
 cmd/cargoship/cmd/dataset.go:newDatasetDiffCmd 47 - 105 -
@@ -46,13 +46,13 @@ cmd/cargoship/cmd/dataset.go:newDatasetListCmd 32 - - -
 cmd/cargoship/cmd/dataset.go:newDatasetPruneCmd 173 - 831 -
 cmd/cargoship/cmd/dataset.go:newDatasetVersionsCmd 33 - - -
 cmd/cargoship/cmd/dataset.go:pruneTrust.trustedSSE - 7 - -
-cmd/cargoship/cmd/delete.go:NewDeleteCmd 422 13 1115 -
+cmd/cargoship/cmd/delete.go:NewDeleteCmd 422 21 1115 -
 cmd/cargoship/cmd/delete.go:containedKeys 34 - - -
 cmd/cargoship/cmd/delete.go:existingObjectsIn 39 - - -
 cmd/cargoship/cmd/delete.go:listOrphanState 32 - - -
 cmd/cargoship/cmd/deletion_accrual.go:deletionRecord.sweptKept 41 - - -
 cmd/cargoship/cmd/download.go:NewDownloadCmd 100 6 286 -
-cmd/cargoship/cmd/estimate.go:outputTable 87 9 297 148
+cmd/cargoship/cmd/estimate.go:outputTable 87 24 297 148
 cmd/cargoship/cmd/estimate.go:runEstimate - - - 62
 cmd/cargoship/cmd/fleet.go:newFleetMonitorCmd 141 - 311 -
 cmd/cargoship/cmd/fleet.go:newFleetStatusCmd - - 126 -
@@ -60,7 +60,7 @@ cmd/cargoship/cmd/ghostship.go:newGhostshipIAMPolicyCmd - - 119 -
 cmd/cargoship/cmd/ghostship.go:newGhostshipSignConfigCmd 46 - 127 -
 cmd/cargoship/cmd/ghostship.go:newGhostshipValidateConfigCmd 79 9 161 -
 cmd/cargoship/cmd/ghostship_init.go:newGhostshipInitCmd 40 - 155 -
-cmd/cargoship/cmd/ghostship_run.go:newGhostshipRunCmd 617 40 889 -
+cmd/cargoship/cmd/ghostship_run.go:newGhostshipRunCmd 617 100 889 -
 cmd/cargoship/cmd/ghostship_scuttle.go:newGhostshipScuttleCmd 61 10 184 -
 cmd/cargoship/cmd/info.go:NewInfoCmd 65 7 225 -
 cmd/cargoship/cmd/lifecycle.go:dataObjectKeys 47 - - -
@@ -74,7 +74,7 @@ cmd/cargoship/cmd/misbalanced_guard.go:misbalancedGuard.refusal 31 - - -
 cmd/cargoship/cmd/prune_containment.go:judgePrunedOutside 71 6 121 74
 cmd/cargoship/cmd/prune_containment.go:keptElsewhere 32 - - -
 cmd/cargoship/cmd/prune_key_continuity_2657.go:pruneTrust.keyContinuity 71 - 144 92
-cmd/cargoship/cmd/restore.go:NewRestoreCmd 144 15 425 -
+cmd/cargoship/cmd/restore.go:NewRestoreCmd 144 29 425 -
 cmd/cargoship/cmd/restore_jobs.go:judgeDownload 43 - - 68
 cmd/cargoship/cmd/restore_jobs.go:newRestoreJobsCheckCmd 65 6 165 -
 cmd/cargoship/cmd/restore_jobs.go:newRestoreJobsDownloadCmd 69 - 225 -
@@ -86,7 +86,7 @@ cmd/cargoship/cmd/scuttle_cleaned.go:rootedNamedBy 42 - - -
 cmd/cargoship/cmd/scuttle_cleaned.go:rootedRootUnclaimed 35 - - -
 cmd/cargoship/cmd/scuttle_cleaned.go:rootedSweepHeld 82 - 130 98
 cmd/cargoship/cmd/setup.go:runSetupWith - 6 - -
-cmd/cargoship/cmd/sync.go:NewSyncCmd 288 22 644 -
+cmd/cargoship/cmd/sync.go:NewSyncCmd 288 29 644 -
 cmd/cargoship/cmd/syncrun.go:checkCachedParent 76 - 152 104
 cmd/cargoship/cmd/syncrun.go:checkRewrites 61 5 116 69
 cmd/cargoship/cmd/syncrun.go:listExpired 38 - - -
@@ -96,10 +96,10 @@ cmd/cargoship/cmd/syncrun.go:syncManifestStore.guardedChainShown 35 - - -
 cmd/cargoship/cmd/syncrun_encryption.go:listPrefixUploads 36 - - -
 cmd/cargoship/cmd/syncrun_pending.go:settlePendingVersion - - 103 67
 cmd/cargoship/cmd/syncrun_pruned.go:manifestsListed 35 - - -
-cmd/cargoship/cmd/upload.go:NewUploadCmd 810 56 1447 67
+cmd/cargoship/cmd/upload.go:NewUploadCmd 810 180 1447 67
 cmd/cargoship/cmd/upload.go:checkIncrementalParentData 36 15 - -
 cmd/cargoship/cmd/upload.go:incrementalGuard - 9 - -
-cmd/cargoship/cmd/verify.go:NewVerifyCmd 131 17 339 -
+cmd/cargoship/cmd/verify.go:NewVerifyCmd 131 23 339 -
 cmd/cargoship/cmd/verify.go:runDeepVerify 56 8 132 78
 examples/basic-upload/main.go:run - - - 61
 examples/library-usage/01-simple-upload/main.go:main - - - 61
@@ -118,7 +118,7 @@ pkg/aws/cost/forecasting.go:ForecastEngine.generateLinearForecast - - 136 83
 pkg/aws/cost/gate.go:BudgetExceededError.projectionText - - - 64
 pkg/aws/cost/gate.go:windowGate.check 39 - - -
 pkg/aws/cost/hand.go:handTarget 51 - - 74
-pkg/aws/cost/hand.go:planHand 71 10 125 78
+pkg/aws/cost/hand.go:planHand 71 18 125 78
 pkg/aws/cost/manager.go:Manager.GetBudgetStatus - 7 - -
 pkg/aws/cost/manager.go:Manager.RecordOperationCost - 7 - -
 pkg/aws/cost/pricing.go:PricingManager.estimateArchival - - 130 87
@@ -207,7 +207,7 @@ pkg/pipeline/compression_detector.go:CompressionDetector.ShouldCompress - 8 - -
 pkg/pipeline/pipeline.go:NewPipeline 122 57 226 117
 pkg/pipeline/pipeline.go:Pipeline.Run 40 - 112 78
 pkg/pipeline/pipeline.go:Pipeline.cleanupPartialUpload 48 - 129 84
-pkg/pipeline/pipeline.go:Pipeline.startStages 122 40 301 83
+pkg/pipeline/pipeline.go:Pipeline.startStages 122 63 301 83
 pkg/pipeline/pipeline.go:Pipeline.uploadManifest - 5 - -
 pkg/pipeline/pipeline.go:Pipeline.waitForCompletion - - - 77
 pkg/pipeline/rebalance.go:RebalanceShards - - 125 70
@@ -219,7 +219,7 @@ pkg/pipeline/resume_sweep.go:Pipeline.unnamedObjects 35 - - -
 pkg/pipeline/resume_sweep_legacy.go:Pipeline.keptLegacy 32 - 112 78
 pkg/pipeline/resume_sweep_legacy.go:Pipeline.refuseOverLegacyWith 43 - 104 72
 pkg/pipeline/s3_multiprefix_uploader.go:S3MultiPrefixUploaderStage.processJob 71 5 190 112
-pkg/pipeline/s3_uploader.go:S3UploaderStage.Process 76 6 143 94
+pkg/pipeline/s3_uploader.go:S3UploaderStage.Process 76 12 143 94
 pkg/pipeline/scanner.go:ScannerStage.processBatch 42 7 101 -
 pkg/pipeline/scanner.go:ScannerStage.run 41 5 - -
 pkg/pipeline/scanner.go:ScannerStage.streamFiles 101 - 147 -

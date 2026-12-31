@@ -13,12 +13,12 @@ import (
 // the file has.
 var defaultHeader = []string{
 	"# CargoShip complexity ratchet baseline (#3114): scripts/ci/complexity-ratchet.sh.",
-	"# Format: <file>:<func> <cognitive complexity> <nestif complexity> <lines> <statements>,",
+	"# Format: <file>:<func> <cognitive complexity> <nestif total> <lines> <statements>,",
 	"# where <func> is Recv.name for a method, and init#N or _#N for a file's Nth init or _.",
 	"# Each is a function that was over a threshold in .golangci.yml when the ratchet",
 	"# began, and a number is its ceiling: \"-\" means within the threshold. Its nestif",
-	"# complexity is its most nested if's. A function may shrink but not grow, and no",
-	"# function may be added.",
+	"# total is the sum of nestif's numbers for its if chains at or over the threshold.",
+	"# A function may shrink but not grow, and no function may be added.",
 	"# Lower it with: scripts/ci/complexity-ratchet.sh --update (it never raises).",
 	"# A renamed or moved function, or one whose file is renamed: edit its key here by",
 	"# hand, in the same change.",
@@ -59,7 +59,7 @@ func readBaseline(path string) ([]string, map[key]metrics, error) {
 func parseEntry(line string) (key, metrics, error) {
 	fields := strings.Fields(line)
 	if len(fields) != baselineFields {
-		return "", metrics{}, fmt.Errorf("want <file>:<func> <cognitive> <nestif> <lines> <statements>, got %q", line)
+		return "", metrics{}, fmt.Errorf("want <file>:<func> <cognitive> <nestif total> <lines> <statements>, got %q", line)
 	}
 	var m metrics
 	for i, s := range fields[1:] {

@@ -27,7 +27,7 @@ type metricDef struct {
 // metricDefs are the four numbers' definitions.
 var metricDefs = [4]metricDef{
 	cognitive:  {"cognitive complexity", "linters.settings.gocognit.min-complexity", false},
-	nesting:    {"nestif complexity", "linters.settings.nestif.min-complexity", true},
+	nesting:    {"nestif total", "linters.settings.nestif.min-complexity", true},
 	lines:      {"lines", "linters.settings.funlen.lines", false},
 	statements: {"statements", "linters.settings.funlen.statements", false},
 }

@@ -91,8 +91,8 @@ Our pre-commit hook automatically runs:
 
 The functions that were already over them when they were added (#3114) are
 **grandfathered**. They are listed in `.complexity-baseline`, one declaration a
-line (`cmd/cargoship/cmd/upload.go:NewUploadCmd 810 56 1447 67`: file and
-name, then cognitive complexity, nestif complexity, lines and statements, with
+line (`cmd/cargoship/cmd/upload.go:NewUploadCmd 810 180 1447 67`: file and
+name, then cognitive complexity, nestif total, lines and statements, with
 `-` for a number within its threshold). They may
 shrink but not grow. All other code must meet the thresholds.
 `scripts/ci/complexity-ratchet.sh` enforces this in the pre-commit hook and in
@@ -101,17 +101,21 @@ CI's Lint job:
 1. **New and changed code.** golangci-lint runs the three linters and keeps the
    findings on the lines your change touches. Locally, that is against the merge
    base with `main` or `origin/main`, whichever is newer. In CI, it is against a
-   PR's base branch, or a push's previous tip. A gocognit or funlen finding at
-   the `func` line of a grandfathered function that is within its baseline
-   numbers passes: a changed signature, or a rename once the baseline is edited.
-   A nestif finding never passes: it is a new `if` chain.
+   PR's base branch, or a push's previous tip. Any finding in a function that
+   isn't in the baseline fails. In a grandfathered function, the second check
+   judges a nestif finding, and a gocognit or funlen finding at the `func` line
+   when the function is within its baseline numbers (a changed signature, or a
+   rename once the baseline is edited).
 2. **No growth.** gocognit and funlen report a function at its `func` line, and
-   nestif reports an `if` at its `if` line. An edit inside an existing function,
-   or an `if` nested inside an existing one, doesn't touch those lines. So the
-   ratchet also measures the whole tree. It fails if a baselined function's
-   cognitive complexity, nestif complexity (its most nested `if`'s), line count
-   or statement count rose, or if a function that isn't in the baseline is over
-   a threshold.
+   nestif reports an `if` chain at its first `if`. An edit inside an existing
+   function, or an `if` nested inside an existing one, doesn't touch those
+   lines. So the ratchet also measures the whole tree. It fails if a baselined
+   function's cognitive complexity, nestif total, line count or statement count
+   rose, or if a function that isn't in the baseline is over a threshold. The
+   **nestif total** is the sum of nestif's numbers for the function's `if`
+   chains at or over the threshold. So a chain that grows, or a new one at the
+   threshold, raises it wherever it is, and an edit, a move or a reindent that
+   grows nothing leaves it alone.
 3. **No `//nolint`** that silences these three linters, in any form
    golangci-lint honours: a bare `//nolint`, `//nolint:all`, `//nolint: funlen`,
    `//nolint:errcheck, GOCOGNIT`. It would hide a function from both checks.
@@ -168,7 +172,7 @@ past it, but needs a deliberate act that review can see:
 - editing the script, the program in `scripts/ci/complexityratchet`, or the
   CI step, or committing with `--no-verify` (CI still runs the check);
 - moving code into a package-level function literal (`var f = func() {...}`),
-  which gocognit and funlen don't measure;
+  which none of the three linters measures;
 - putting code in a `_test.go` file, which the thresholds exempt, or under
   `testdata/`, which nothing builds;
 - deleting a grandfathered function and writing a new one under the same file
