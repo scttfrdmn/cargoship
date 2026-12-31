@@ -102,7 +102,7 @@ func TestPrune_ACompactionAnEarlierAttemptStoredKeepsItsBackup(t *testing.T) {
 				return []*raceStep{other, refuse, none}
 			},
 			want: []string{"may be compacted", "found an object there that isn't the compaction it sent, and then none",
-				"If it is any other object, the manifest changed since",
+				"If it matches none of these, the manifest changed since",
 				"may be the compaction this prune sent"},
 			not: []string{"is gone: another command", "No object is at", "the backup marks none: delete it",
 				"is gone, so the backup marks no compaction: delete it", "still answers Not Found"},

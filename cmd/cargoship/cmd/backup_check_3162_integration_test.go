@@ -25,10 +25,13 @@ func (e *uploadEmulator) manifestETag3162(t *testing.T, prefix, id string) strin
 }
 
 // etagCheck3162 is the check a prune message gives that the manifest at key
-// is still the object prune read, whose ETag was etag (#3162).
+// is still the object prune read (#3162), whose ETag `aws s3api head-object
+// --query ETag --output text` prints as etag, in S3's quotes (the #3201
+// review, round 2).
 func etagCheck3162(bucket, key, etag string) string {
-	return "its ETag is " + etag + " (`aws s3api head-object --bucket " + shellArg(bucket) + " --key " +
-		shellArg(key) + "`)"
+	return "read its ETag (`aws s3api head-object --bucket " + shellArg(bucket) + " --key " + shellArg(key) +
+		" --query ETag --output text`), and compare it to " + etag + " (or to " + strings.Trim(etag, `"`) +
+		", on a store that gives ETags without quotes)"
 }
 
 // assertNoManifestParse3162 checks that msg gives no check that reads a
@@ -83,7 +86,7 @@ func TestPrune_APinsAdviceChecksTheManifestPruneRead_3162(t *testing.T) {
 	require.NotEqual(t, listed, now, "another command stored the manifest again")
 	assert.Contains(t, stderr, etagCheck3162(e.bucket, key, listed), "the ETag of the manifest prune read")
 	assert.NotContains(t, stderr, now, "not the ETag of one it didn't")
-	assert.Contains(t, stderr, "If it is any other object, the manifest changed since")
+	assert.Contains(t, stderr, "If it doesn't match, the manifest changed since")
 	assertNoManifestParse3162(t, stderr)
 
 	// The advice, followed: the HEAD shows another ETag, so prune is run
@@ -93,7 +96,7 @@ func TestPrune_APinsAdviceChecksTheManifestPruneRead_3162(t *testing.T) {
 	assert.Contains(t, stderr, etagCheck3162(e.bucket, key, now))
 	// The HEAD shows it, so the backup marks the compaction, and is marked
 	// checked, as the advice's copy-object does.
-	assert.Contains(t, stderr, "If it is, the backup marks the compaction: record on the backup that its compaction "+
+	assert.Contains(t, stderr, "If it matches, the backup marks the compaction: record on the backup that its compaction "+
 		"is checked")
 	_, err = e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{
 		Bucket: aws.String(e.bucket), Key: aws.String(bak), CopySource: aws.String(e.bucket + "/" + bak),
@@ -125,7 +128,7 @@ func TestPrune_ALeftoverBackupsDryRunExitsAsTheRunDoes_3162(t *testing.T) {
 	require.NoError(t, err)
 	before := e.keys(t, prefix)
 	read := etagCheck3162(e.bucket, key, e.manifestETag3162(t, prefix, kept))
-	del := "If it is, the backup marks no compaction: delete it (`aws s3api delete-object --bucket " + shellArg(e.bucket) +
+	del := "If it matches, the backup marks no compaction: delete it (`aws s3api delete-object --bucket " + shellArg(e.bucket) +
 		" --key " + shellArg(bak) + "`)"
 
 	stdout, stderr, err := e.pruneSplit(t, prefix, dataset, 1, "--dry-run")

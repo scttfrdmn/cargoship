@@ -463,18 +463,32 @@ compaction prune sent, and gives the check that the manifest is still that
 object, as it may have changed by the time you act: its ETag, which
 
 ```bash
-aws s3api head-object --bucket BUCKET --key PREFIX/uploads/ID/manifest.json.gz
+aws s3api head-object --bucket BUCKET --key PREFIX/uploads/ID/manifest.json.gz --query ETag --output text
 ```
 
-shows, compared with the one the message names. For a compaction the store
-gave no ETag for, it is the manifest's SHA-256: a download to a file, and the
-platform's hash of it (`shasum -a 256` on Unix, `Get-FileHash -Algorithm
-SHA256` in PowerShell). If it is that object, take its branch. If it is any
-other object, the manifest changed since: neither mark the backup nor delete
-it, and run prune again, which reads it again and says which. So too if the
-check can't be made (S3 refuses the read, or the key is gone), or where prune
-couldn't tell. Where the store gave no ETag for the manifest prune read,
-nothing tells that it is still that object, and the message takes no branch.
+prints, compared with the value the message names, such as `"0123abcd"`, in
+S3's quotes, or the same value without them, on a store that gives ETags
+without quotes. Prune names it in that form whatever form it read the ETag in:
+a store's listing may give it without the quotes its HEAD gives. For a
+compaction the store gave no ETag for, it is the manifest's SHA-256: a download
+to a file, and the platform's hash of it (`shasum -a 256` on Unix,
+`Get-FileHash -Algorithm SHA256` in PowerShell). If it matches, take its
+branch. If it doesn't, the manifest changed since: neither mark the backup nor delete it,
+and run prune again, which reads the manifest again, and names the backup with
+what to do with it. So too if the check can't be made (S3 refuses the read, or
+the key is gone), or where prune couldn't tell. Where the store gave no ETag
+for the manifest prune read, nothing tells that it is still that object, and
+the message takes no branch.
+
+Every prune, and its dry run, names each `.pre-compact.bak` its listing finds
+beside a version it keeps, with what to do with it, and exits `1`: one beside a
+version that builds on the version before it, which it doesn't compact, and
+one beside a compaction that records no check, whether or not it keeps a
+version the prune would remove. A backup beside a version it compacts is named
+where it stops that compaction, and one beside a version it removes is beside
+no version once that is removed. Before v0.58.0 prune named a backup only where
+it kept a version or stopped a compaction, so one beside a version it kept and
+didn't compact was never named again.
 
 Each check is a plain command, quoted for the platform's shell, that runs as
 it is in a POSIX shell and in PowerShell. Before v0.58.0 the check read the

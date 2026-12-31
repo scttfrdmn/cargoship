@@ -17,7 +17,7 @@ import (
 // needs gunzip and jq, and whose test skipped Windows. A message now names
 // what prune read, or sent, of the manifest, and gives the check that the
 // manifest is still that object: its ETag, which `aws s3api head-object`
-// shows, or, for a compaction sent with none, its SHA-256. Each command is
+// prints, or, for a compaction sent with none, its SHA-256. Each command is
 // one plain command, quoted for the platform's shell, which each shell of
 // the platform this runs on reads back as it is, Windows' too. A manifest
 // that is another object changed since, and prune is run again. Where prune
@@ -34,11 +34,11 @@ func TestBackupAdvice_ChecksTheObjectPruneReadWithPlainCommands_3162(t *testing.
 	pin := backupPin{of: "u2", key: bak, manifestKey: key, manifestETag: etag, stored: time.Unix(0, 0)}
 	unreadPin := pin
 	unreadPin.manifestETag = ""
-	marks := "If it is, the backup marks the compaction: "
-	drops := "If it is, the backup marks no compaction: delete it (`aws s3api delete-object --bucket " + shellArg(bucket) +
-		" --key " + shellArg(bak) + "`)"
-	changed := "If it is any other object, the manifest changed since: neither mark the backup nor delete it, and run " +
-		"prune again"
+	marks := "If it matches, the backup marks the compaction: "
+	drops := "If it matches, the backup marks no compaction: delete it (`aws s3api delete-object --bucket " +
+		shellArg(bucket) + " --key " + shellArg(bak) + "`)"
+	changed := "If it doesn't match, the manifest changed since: neither mark the backup nor delete it, and run " +
+		"prune again, which reads the manifest again, and names the backup with what to do with it"
 	noETag := "but S3 gave no ETag for it, so nothing tells whether the manifest there now is that object. So neither " +
 		"mark the backup nor delete it"
 	unknown := "which prune can't tell: neither mark the backup nor delete it, and run prune again once the manifest " +
@@ -90,15 +90,17 @@ func TestBackupAdvice_ChecksTheObjectPruneReadWithPlainCommands_3162(t *testing.
 			case tc.check != "":
 				// The check names the ETag of the object prune read, or
 				// sent, and its command reads back as it is.
-				lead := "Check whether it is that object: its ETag is " + tc.check + " (`"
+				lead := "Check whether it is still that object: read its ETag (`"
 				at := strings.Index(tc.msg, lead)
 				if at < 0 {
 					t.Fatalf("%q isn't in %s", lead, tc.msg)
 				}
 				rest := tc.msg[at+len(lead):]
 				head := rest[:strings.Index(rest, "`")]
-				plainCommandsReadBack(t, "`"+head+"`", [][]string{{"aws", "s3api", "head-object", "--bucket", bucket,
-					"--key", key}})
+				plainCommandsReadBack(t, "`"+head+"`", [][]string{headETagCommand3201(bucket, key)})
+				if got, want := comparedETag3201(t, rest), `"`+manifest.ETagValue(tc.check)+`"`; got != want {
+					t.Errorf("the check compares the ETag to %s, not %s: %s", got, want, tc.msg)
+				}
 				if then := strings.Index(rest, ". "+tc.then); then < 0 || strings.Contains(rest[:then], ". If ") {
 					t.Errorf("the check isn't followed by %q: %s", tc.then, rest)
 				}
@@ -108,7 +110,8 @@ func TestBackupAdvice_ChecksTheObjectPruneReadWithPlainCommands_3162(t *testing.
 			case tc.then == marks:
 				// A compaction sent with no ETag is checked by its SHA-256
 				// (TestPruneAdvice_CommandsArePlainAndReadBack_3146).
-				check := "Check whether it is that object: " + compactionCheck(bucket, key, "u2", run, plain) + ". " + marks
+				check := "Check whether it is still that object: " + compactionCheck(bucket, key, "u2", run, plain) +
+					". " + marks
 				if !strings.Contains(tc.msg, check) {
 					t.Errorf("%q isn't in %s", check, tc.msg)
 				}

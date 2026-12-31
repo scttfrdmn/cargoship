@@ -37,8 +37,9 @@ func TestBackupAdvice_NamesTheBranchOfTheVersionsManifest(t *testing.T) {
 		seenParent:     "built on the version before it when prune read it",
 		seenGone:       "is gone, so the backup marks no compaction",
 	}
-	keep := "If it is, the backup marks the compaction: record on the backup that its compaction is checked"
-	drop := "If it is, the backup marks no compaction: delete it (`aws s3api delete-object --bucket bk --key " + bak + "`)"
+	keep := "If it matches, the backup marks the compaction: record on the backup that its compaction is checked"
+	drop := "If it matches, the backup marks no compaction: delete it (`aws s3api delete-object --bucket bk --key " + bak +
+		"`)"
 	for _, tc := range []struct {
 		name string
 		msg  string
@@ -52,7 +53,7 @@ func TestBackupAdvice_NamesTheBranchOfTheVersionsManifest(t *testing.T) {
 			manifestETag: read.ETag}), seenCompaction, keep},
 		{"a backup that can't be read", unreadableBackupError(bucket, bak, read, cause).Error(), seenCompaction, keep},
 		{"an archived backup", archivedBackupError(bucket, bak, read, "the GLACIER storage class", cause).Error(),
-			seenCompaction, "If it is, the backup marks the compaction: restore it (S3 RestoreObject), and once it is " +
+			seenCompaction, "If it matches, the backup marks the compaction: restore it (S3 RestoreObject), and once it is " +
 				"restored, record on the backup that its compaction is checked"},
 		{"a backup left beside a version that builds on its parent",
 			leftoverBackupError("u1", bucket, key, bak, "run-1", read.ETag, time.Now(), cause).Error(), seenParent, drop},
@@ -85,14 +86,17 @@ func TestBackupAdvice_NamesTheBranchOfTheVersionsManifest(t *testing.T) {
 			case tc.branch == "":
 				assert.Contains(t, tc.msg, "Whether the backup marks a compaction depends on the version's manifest, "+
 					"s3://bk/"+key+", which prune can't tell: neither mark the backup nor delete it, and run prune again "+
-					"once the manifest can be read")
+					"once the manifest can be read, which reads the manifest again, and names the backup with what to "+
+					"do with it")
 				assert.NotContains(t, tc.msg, keep)
 				assert.NotContains(t, tc.msg, drop)
 			default:
-				assert.Contains(t, tc.msg, "Check whether it is that object: its ETag is ")
+				assert.Contains(t, tc.msg, "Check whether it is still that object: read its ETag (`aws s3api "+
+					"head-object --bucket bk --key "+key+" --query ETag --output text`), and compare it to \"etag-")
 				assert.Contains(t, tc.msg, tc.branch)
-				assert.Contains(t, tc.msg, "If it is any other object, the manifest changed since: neither mark the "+
-					"backup nor delete it, and run prune again, which reads it again and says which")
+				assert.Contains(t, tc.msg, "If it doesn't match, the manifest changed since: neither mark the "+
+					"backup nor delete it, and run prune again, which reads the manifest again, and names the backup "+
+					"with what to do with it")
 				other := map[bool]string{true: drop, false: keep}[tc.branch != drop]
 				assert.NotContains(t, tc.msg, other, "only the branch of the object prune read or sent")
 			}

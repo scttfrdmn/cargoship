@@ -79,7 +79,7 @@ func newDatasetPruneCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			all, unreadable, sources, err := listUploadManifestSources(ctx, s3Client, kmsClient, bucket, prefix)
+			all, unreadable, sources, backups, err := listUploadManifestsAndBackups(ctx, s3Client, kmsClient, bucket, prefix)
 			if err != nil {
 				return err
 			}
@@ -134,26 +134,15 @@ func newDatasetPruneCmd() *cobra.Command {
 			}
 
 			// #1858 review round 3: and the versions that the backup of a
-			// compaction that may still be undone builds on, read after the
-			// manifests. Its undo chains the compacted version to them again.
-			// #2802: read before the plan, which is made once, with them. A
-			// plan made first without them returned its refusal, as of a
-			// compaction of a version whose parent a backup pins, which the
-			// plan with them doesn't make, and the pins were never read.
-			newest, older := manifest.KeptByKeepLast(members, keepLast)
-			pins, err := backupChains(ctx, s3Client, bucket, prefix, newest, byUploadID(all), sources, nil)
-			if err != nil {
-				return fmt.Errorf("unable to read the backups beside the kept versions, so nothing was changed: %w", err)
-			}
-			pinned := pinnedVersions(older, pins)
-			ids := make([]string, len(pinned))
-			for i, m := range pinned {
-				ids[i] = m.UploadID
-			}
-			plan, err := manifest.PlanKeepLast(ctx, members, keepLast, fetch, ids...)
+			// compaction that may still be undone builds on, and the other
+			// backups beside the versions it keeps (the #3201 review, round
+			// 2), in a dry run too.
+			planned, err := planPrune(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, keepLast, members, all,
+				sources, backups, fetch)
 			if err != nil {
 				return err
 			}
+			plan, pins, pinned := planned.plan, planned.pins, planned.pinned
 			// #2154: and none of its compactions merges a version whose keys
 			// name the bucket it was copied from, before it writes anything,
 			// in a dry run too.
@@ -175,12 +164,7 @@ func newDatasetPruneCmd() *cobra.Command {
 			}
 			// keptByBackup is the result of a prune that went as planned once
 			// pinned were kept.
-			keptByBackup := func() error {
-				if len(pinned) > 0 {
-					return ErrSilent
-				}
-				return nil
-			}
+			keptByBackup := planned.result
 			if len(plan.Prune) == 0 {
 				printPins()
 				also := ""

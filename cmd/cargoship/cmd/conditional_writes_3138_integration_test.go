@@ -169,7 +169,7 @@ func TestPrune_AStoreWithoutIfMatchKeepsTheBackup(t *testing.T) {
 	read := etagCheck3162(e.bucket, manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ),
 		e.manifestETag3162(t, prefix, kept))
 	assert.Contains(t, err.Error(), "built on the version before it when prune read it (it records a "+
-		"previous_manifest_id). Check whether it is that object: "+read+". If it is, the backup marks no compaction: "+
+		"previous_manifest_id). Check whether it is still that object: "+read+". If it matches, the backup marks no compaction: "+
 		"delete it")
 	assert.Contains(t, err.Error(), "Or it may be the compaction this prune sent")
 	assertNoManifestParse3162(t, err.Error())

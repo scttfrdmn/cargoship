@@ -187,19 +187,30 @@ func seenRead(seen manifestSeen, bucket, key, etag string) seenObject {
 
 // readCheck says how to tell that the manifest at key is still the object
 // prune read, whose ETag S3 gave as etag: by that ETag, which `aws s3api
-// head-object` shows. "" when S3 gave none (manifest.ETagGiven): nothing
+// head-object` prints. "" when S3 gave none (manifest.ETagGiven): nothing
 // then tells.
 //
 // #3162: the check read the manifest's content, `(set -o pipefail; aws s3
 // cp … - | gunzip | jq -er …)`, a pipe PowerShell doesn't run, which needs
 // gunzip and jq. Whether a manifest is a compaction is what prune read of
 // it; what the user checks is only that the manifest is still that object.
+//
+// The #3201 review, round 2: it named the ETag as prune read it, and the
+// command printed JSON, where S3's quoted ETag is "\"…\"", and a store's
+// listing may give it without the quotes that its HEAD gives: the two
+// never matched, and the user, told the manifest changed, ran prune again,
+// which said the same. The command prints the ETag alone (--query ETag
+// --output text), and the value to compare it to is in that form: the ETag
+// as manifest.ETagValue reads it, in S3's quotes, or bare on a store that
+// gives ETags without them.
 func readCheck(bucket, key, etag string) string {
 	if !manifest.ETagGiven(etag) {
 		return ""
 	}
-	return fmt.Sprintf("its ETag is %s (`aws s3api head-object --bucket %s --key %s`)", etag, shellArg(bucket),
-		shellArg(key))
+	v := manifest.ETagValue(etag)
+	return fmt.Sprintf("read its ETag (`aws s3api head-object --bucket %s --key %s --query ETag --output text`), "+
+		"and compare it to \"%s\" (or to %s, on a store that gives ETags without quotes)", shellArg(bucket),
+		shellArg(key), v, v)
 }
 
 // backupRule says what to do with the backup at bakKey of the version
@@ -234,11 +245,11 @@ func backupRule(bucket, key, bakKey, keep string, seen ...seenObject) string {
 	}
 	if len(seen) == 0 {
 		return fmt.Sprintf("Whether the backup marks a compaction depends on the version's manifest, %s, which prune "+
-			"can't tell: neither mark the backup nor delete it, and run prune again once the manifest can be read: a "+
-			"prune the backup stops reads it, and says which, with how to check it", at)
+			"can't tell: neither mark the backup nor delete it, and run prune again once the manifest can be read, "+
+			"which %s", at, backupNamedAgain)
 	}
 	var b strings.Builder
-	checked := false
+	checked := 0
 	for i, o := range seen {
 		lead := "Or it "
 		if i == 0 {
@@ -250,17 +261,29 @@ func backupRule(bucket, key, bakKey, keep string, seen ...seenObject) string {
 				"is that object. ", lead, what)
 			continue
 		}
-		checked = true
-		_, _ = fmt.Fprintf(&b, "%s%s. Check whether it is that object: %s. If it is, %s. ", lead, what, o.check, branch)
+		checked++
+		_, _ = fmt.Fprintf(&b, "%s%s. Check whether it is still that object: %s. If it matches, %s. ", lead, what,
+			o.check, branch)
 	}
-	if !checked {
+	if checked == 0 {
 		return b.String() + "So neither mark the backup nor delete it: which it marks can be told only on a store " +
 			"that gives ETags"
 	}
-	return b.String() + "If it is any other object, the manifest changed since: neither mark the backup nor delete " +
-		"it, and run prune again, which reads it again and says which. If it can't be checked (S3 refuses the read, " +
-		"or the key is gone), neither mark the backup nor delete it, and run prune again once the manifest can be read"
+	unmatched := "If it doesn't match"
+	if checked > 1 {
+		unmatched = "If it matches none of these"
+	}
+	return b.String() + unmatched + ", the manifest changed since: neither mark the backup nor delete it, and run " +
+		"prune again, which " + backupNamedAgain + ". If it can't be checked (S3 refuses the read, or the key is " +
+		"gone), neither mark the backup nor delete it, and run prune again once the manifest can be read"
 }
+
+// backupNamedAgain is what a prune run again does of a backup another's
+// advice named (backupRule): every prune, and its dry run, names each
+// backup its listing finds beside a version of the dataset that it keeps,
+// with what to do with it by what it reads of the version's manifest then
+// (sayBackups, the #3201 review, round 2).
+const backupNamedAgain = "reads the manifest again, and names the backup with what to do with it"
 
 // seenBranch returns what seen is of a version's manifest, as backupRule
 // says it, and what to do with the backup at bakKey beside it: keep it, as

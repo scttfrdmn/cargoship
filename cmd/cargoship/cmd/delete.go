@@ -4578,12 +4578,22 @@ func listUploadManifestsChecked(ctx context.Context, s3Client *s3.Client, kmsCli
 // by upload ID, the object each manifest was read from, with its ETag.
 func listUploadManifestSources(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string) ([]*manifest.Manifest,
 	[]unreadableManifest, map[string]manifest.ManifestSource, error) {
-	ids, _, err := listUploadIDs(ctx, s3Client, bucket, prefix)
+	manifests, unreadable, sources, _, err := listUploadManifestsAndBackups(ctx, s3Client, kmsClient, bucket, prefix)
+	return manifests, unreadable, sources, err
+}
+
+// listUploadManifestsAndBackups is listUploadManifestSources, and also
+// returns the .pre-compact.bak objects its listing found beside the
+// manifests (listUploadKeys), which a prune names (sayBackups, the #3201
+// review, round 2).
+func listUploadManifestsAndBackups(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket,
+	prefix string) ([]*manifest.Manifest, []unreadableManifest, map[string]manifest.ManifestSource, []listedBackup, error) {
+	ids, _, backups, err := listUploadKeys(ctx, s3Client, bucket, prefix)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	manifests, unreadable, sources := readFinalManifestSources(ctx, s3Client, kmsClient, bucket, prefix, ids)
-	return manifests, dropDataFilesAtManifestKeys(bucket, prefix, manifests, unreadable), sources, nil
+	return manifests, dropDataFilesAtManifestKeys(bucket, prefix, manifests, unreadable), sources, backups, nil
 }
 
 // listUploadIDs returns the IDs of the uploads under prefix that have a final
@@ -4591,6 +4601,23 @@ func listUploadManifestSources(ctx context.Context, s3Client *s3.Client, kmsClie
 // uploads, which resume finishes (#1625). Each is in list order. It lists the
 // locations listUploadManifestsChecked describes.
 func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix string) (final, interrupted []string, err error) {
+	final, interrupted, _, err = listUploadKeys(ctx, s3Client, bucket, prefix)
+	return final, interrupted, err
+}
+
+// listedBackup is a .pre-compact.bak a listing of an uploads prefix found
+// (listUploadKeys): its key, the upload whose manifest it is beside, and
+// when it was stored, which is when its compaction began.
+type listedBackup struct {
+	key, id string
+	stored  time.Time
+}
+
+// listUploadKeys is listUploadIDs, and also returns, in list order, the
+// backups a compaction leaves beside a manifest.json.gz (preCompactBackupSuffix)
+// that its listing found, under each of the uploads prefixes.
+func listUploadKeys(ctx context.Context, s3Client *s3.Client, bucket, prefix string) (final, interrupted []string,
+	backups []listedBackup, err error) {
 	seen := make(map[string]bool)
 	partial := make(map[string]bool)
 	var partialOrder []string
@@ -4602,7 +4629,7 @@ func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix stri
 		for paginator.HasMorePages() {
 			page, err := paginator.NextPage(ctx)
 			if err != nil {
-				return nil, nil, fmt.Errorf("failed to list uploads: %w", err)
+				return nil, nil, nil, fmt.Errorf("failed to list uploads: %w", err)
 			}
 			for _, obj := range page.Contents {
 				// Only final manifest objects tell us an upload's identity and
@@ -4610,6 +4637,9 @@ func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix stri
 				id, name, ok := manifest.UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
 				switch {
 				case !ok:
+				case name == manifest.ManifestFileNameGZ+preCompactBackupSuffix:
+					backups = append(backups, listedBackup{key: aws.ToString(obj.Key), id: id,
+						stored: aws.ToTime(obj.LastModified)})
 				case isFinalManifestName(name) && !seen[id]:
 					seen[id] = true
 					final = append(final, id)
@@ -4625,7 +4655,7 @@ func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix stri
 			interrupted = append(interrupted, id)
 		}
 	}
-	return final, interrupted, nil
+	return final, interrupted, backups, nil
 }
 
 // readFinalManifestSources reads the final manifest of each upload in ids,

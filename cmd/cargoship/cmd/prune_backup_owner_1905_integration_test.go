@@ -117,9 +117,9 @@ func TestPrune_ALeftoverBackupStopsTheCompaction(t *testing.T) {
 	// backup marks nothing, and the advice is to delete it, not to keep it.
 	assert.Contains(t, err.Error(), "built on the version before it when prune read it")
 	// #3162: told by the ETag of the manifest prune read.
-	assert.Contains(t, err.Error(), "Check whether it is that object: "+etagCheck3162(e.bucket, key,
+	assert.Contains(t, err.Error(), "Check whether it is still that object: "+etagCheck3162(e.bucket, key,
 		e.manifestETag3162(t, prefix, kept)))
-	assert.Contains(t, err.Error(), "If it is, the backup marks no compaction: delete it (`aws s3api delete-object --bucket "+
+	assert.Contains(t, err.Error(), "If it matches, the backup marks no compaction: delete it (`aws s3api delete-object --bucket "+
 		e.bucket+" --key "+key+preCompactBackupSuffix+"`)")
 	assert.NotContains(t, err.Error(), "copy the backup elsewhere")
 
