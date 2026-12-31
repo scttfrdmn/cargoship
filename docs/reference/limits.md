@@ -130,6 +130,24 @@ completes. On the 5,000-file benchmark corpus, a chunked upload made 7 requests
 where per-file tools made 5,000 or more
 ([benchmarks](/reference/benchmarks)).
 
+## S3-compatible stores
+
+A store set with `AWS_ENDPOINT_URL` must support S3's conditional writes,
+`If-None-Match: *` and `If-Match` on `PutObject`, and `If-None-Match: *` on
+`CopyObject`. AWS S3 supports all three. CargoShip stores each manifest with
+one of them, so that a new upload can't replace another upload's manifest and
+two writers, such as two `balance` runs or a `dataset prune` and a `sync`,
+can't silently overwrite each other's.
+
+Since v0.58.0, a store that answers such a write `NotImplemented` fails it, and
+CargoShip doesn't send it again without its condition. The command exits `1` with
+`this S3-compatible store doesn't support conditional writes (If-None-Match / If-Match), which CargoShip requires so that two writers can't silently overwrite a manifest`,
+followed by the key and the store's answer. Before, the write was sent again as
+a plain `PutObject` (or, for a prune's backup, a plain `CopyObject`), and the
+last writer won
+([#3138](https://github.com/scttfrdmn/cargoship/issues/3138)). There is no
+setting to turn this off. Use a store that supports conditional writes.
+
 ## Resume
 
 An interrupted upload can be resumed from its saved state. In a terminal,

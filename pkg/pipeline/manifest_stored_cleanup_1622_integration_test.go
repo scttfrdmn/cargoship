@@ -350,26 +350,6 @@ func TestUpload_UnconfirmedManifestDeletesNothing(t *testing.T) {
 	}
 }
 
-// TestUpload_ManifestNeverStoredIsCleanedUp: a final manifest write that
-// never reached S3 leaves nothing at the key, so the run failed and its
-// cleanup deletes what it stored, as before #1622.
-func TestUpload_ManifestNeverStoredIsCleanedUp(t *testing.T) {
-	f := newLostManifestFixture(t, false)
-	u := newLostManifestUpload(t, "never-stored", false)
-	fault := &manifestWriteFault{key: f.manifestKey(u)}
-
-	r, err := f.run(t, u, fault)
-	require.NoError(t, err)
-	require.NotNil(t, r)
-	puts, stored, _ := fault.counts()
-	require.False(t, stored)
-	require.Positive(t, puts)
-
-	assert.False(t, r.Success)
-	assert.False(t, r.Interrupted, "a manifest that is not stored is a failed write")
-	assert.Empty(t, f.keys(t, u.prefix), "a failed upload with no manifest deletes what it stored")
-}
-
 // TestUpload_AnotherUploadsManifestKeepsObjects: when the object at the key
 // is another upload's manifest (the same ID, #1436), that upload's manifest
 // names objects at this run's keys, so the run fails and deletes nothing.

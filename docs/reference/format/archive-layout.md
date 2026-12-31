@@ -32,8 +32,9 @@ chunk-{m}.tar.zst
 - **Compression:** the tar stream wrapped in Zstandard — **or none**, in which
   case the object is a plain `.tar`. See below. The zstd stream is cut into
   independently decodable frames every `--frame-size` bytes (16 MiB by default;
-  `0` gives a single frame) — between files, and *within* a large file so it never
-  becomes one unseekable multi-GB frame — and the manifest records a random-access
+  `0` gives a single frame) — between files, or *within* a file where the frame
+  fills, so a large file never becomes one unseekable multi-GB frame and a file
+  of any size may span frames — and the manifest records a random-access
   frame index (format 2.1, see [Compression](/reference/format/compression)).
   Concatenated frames are a valid zstd stream, so a whole-object decode
   (`zstd -d`) is unaffected.

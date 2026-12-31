@@ -1380,43 +1380,38 @@ Examples:
 				[]uploadAt{{prefix: prefix, id: uploadID}}, objectKeys, strays.bound(inCleaned, prefix, uploadID), rootedRoots)
 			var confirmed []string
 			defer func() { rec.record(ctx, termsafe.Stdout(), cmd.ErrOrStderr(), confirmed) }()
+			// #3139: however the deletes end, a listing made then names each
+			// version or interrupted upload new or changed since the re-check
+			// that needs what they may have removed. The re-check judged the
+			// rest, and the stamps above, stored since it, are judged again.
+			removed := deleteRemoval(s3Client, kmsClient, bucket, prefix, uploadID, again)
 
 			progress := func(done int) { termsafe.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
 			first := append(append([]string(nil), dataKeys...), unlisted...)
 			var failed []types.Error
-			confirmed, failed, err = deleteKeyBatches(ctx, s3Client, bucket, first, 0, progress)
+			confirmed, failed, err = deleteKeyBatches(ctx, removed.sent, bucket, first, 0, progress)
 			if err != nil {
-				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", len(confirmed), len(objectKeys), err)
+				return removed.checked(ctx, confirmed, fmt.Errorf("deletion incomplete: %d of %d objects deleted, "+
+					"the manifest was kept: %w", len(confirmed), len(objectKeys), err))
 			}
 			// #2035 review round 3, Low 2: a refusal whose key XML misread
 			// is no key sent; once every key sent is deleted, it is no
 			// failure.
 			left := manifest.UnconfirmedCount(first, confirmed, failed)
 			if left == 0 {
-				mconfirmed, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, len(confirmed), progress)
+				mconfirmed, mfailed, err := deleteKeyBatches(ctx, removed.sent, bucket, manifestKeys, len(confirmed), progress)
 				confirmed = append(confirmed, mconfirmed...)
 				if err != nil {
-					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", len(confirmed), len(objectKeys), err)
+					return removed.checked(ctx, confirmed, fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w",
+						len(confirmed), len(objectKeys), err))
 				}
 				failed = append(failed, mfailed...)
 				left = manifest.UnconfirmedCount(objectKeys, confirmed, failed)
 			}
 
 			duration := time.Since(startTime)
-
-			if left > 0 {
-				termsafe.Printf("\n⚠️  Deletion incomplete: %d object(s) could not be deleted:\n", left)
-				for i, e := range failed {
-					if i == 10 {
-						termsafe.Printf("   ... and %d more\n", len(failed)-10)
-						break
-					}
-					termsafe.Printf("   - %s: %s\n", termsafe.LineFor(termsafe.Stdout(), aws.ToString(e.Key)), aws.ToString(e.Message))
-				}
-			}
-			if left == 0 {
-				termsafe.Printf("\n✅ Deletion complete!\n")
-			}
+			needed := removed.checked(ctx, confirmed, nil)
+			printDeleteOutcome(left, failed, needed)
 			termsafe.Printf("   Objects deleted:  %d objects\n", len(confirmed))
 			if aborted > 0 {
 				termsafe.Printf("   Aborted:          %d multipart upload(s), and their parts\n", aborted)
@@ -1445,9 +1440,9 @@ Examples:
 
 			if left > 0 {
 				termsafe.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
-				return incompleteDeleteError(uploadID, left, len(objectKeys))
+				return errors.Join(incompleteDeleteError(uploadID, left, len(objectKeys)), needed)
 			}
-			return nil
+			return needed
 		},
 	}
 
@@ -3617,15 +3612,25 @@ func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix 
 // #1637), and the copy of a direct file a resume kept under the prefix as
 // path.Join cleaned it (manifest.CleanedCopyKey, #2126).
 func namedKeysOf(m *manifest.Manifest, readPrefix string, name func(string)) {
+	namedObjectsOf(m, readPrefix, func(keys []string) {
+		for _, k := range keys {
+			name(k)
+		}
+	})
+}
+
+// namedObjectsOf calls name once for each object among m's own entries, read
+// from readPrefix, with every key namedKeysOf names it at. #3139's check
+// after the deletes counts by it the objects a version reads that a delete or
+// a prune removed.
+func namedObjectsOf(m *manifest.Manifest, readPrefix string, name func(keys []string)) {
 	at := manifest.NewObjectKeys(m, readPrefix)
 	for _, k := range manifest.OwnObjectKeys(m, readPrefix) {
-		name(k)
-		for _, alt := range at.Alternates(k) {
-			name(alt)
-		}
+		keys := append([]string{k}, at.Alternates(k)...)
 		if c, _, ok := manifest.CleanedCopyKey(readPrefix, k); ok {
-			name(c)
+			keys = append(keys, c)
 		}
+		name(keys)
 	}
 }
 
@@ -3639,8 +3644,8 @@ func deleteS3Objects(ctx context.Context, s3Client *s3.Client, bucket string, ke
 
 // deleteS3ObjectsConfirmed is deleteS3Objects, with the keys S3 confirmed
 // deleted (deleteKeyBatches), for the budget store's record of the deletion
-// (#1473).
-func deleteS3ObjectsConfirmed(ctx context.Context, s3Client *s3.Client, bucket string, keys []string) (int, []string, error) {
+// (#1473). Prune deletes through a sentDeletes, for #3139's check after.
+func deleteS3ObjectsConfirmed(ctx context.Context, s3Client s3DeleteObjectsAPI, bucket string, keys []string) (int, []string, error) {
 	confirmed, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
 	if err != nil {
 		return len(confirmed), confirmed, err
@@ -4051,31 +4056,11 @@ type orphanState struct {
 // (rootedOrphanProbe).
 func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string) (orphanState, error) {
 	var st orphanState
-	for _, root := range uploadRoots(prefix, uploadID) {
-		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
-		for pages.HasMorePages() {
-			page, err := pages.NextPage(ctx)
-			if err != nil {
-				return st, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
-			}
-			if t, ok := awsmiddleware.GetServerTime(page.ResultMetadata); ok && st.now.IsZero() {
-				st.now = t
-			}
-			for _, o := range page.Contents {
-				st.objects++
-				lm := aws.ToTime(o.LastModified)
-				if lm.After(st.written) {
-					st.written = lm
-				}
-				if st.oldest.IsZero() || lm.Before(st.oldest) {
-					st.oldest = lm
-				}
-				if name := strings.TrimPrefix(aws.ToString(o.Key), root); isFinalManifestName(name) || isPartialManifestName(name) {
-					st.manifest = true
-				}
-			}
-		}
-	}
+	// #3147 review round 6: the multipart uploads first, then the objects, so
+	// a chunk whose multipart upload completes between the two listings is in
+	// one of them: listed the other way round, it was in neither, and a look,
+	// or the re-check just before the delete, took a run still storing it for
+	// one that had stopped. S3's clock is the first listing's.
 	open, err := listOpenUploads(ctx, client, bucket, prefix, uploadID)
 	if err != nil {
 		return st, err
@@ -4095,11 +4080,39 @@ func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, upl
 			open.add(rooted)
 		}
 	}
-	st.open = open
-	if st.now.IsZero() {
-		st.now = open.now
+	st.open, st.now = open, open.now
+	for _, root := range uploadRoots(prefix, uploadID) {
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return st, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			}
+			for _, o := range page.Contents {
+				st.objects++
+				lm := aws.ToTime(o.LastModified)
+				if lm.After(st.written) {
+					st.written = lm
+				}
+				if st.oldest.IsZero() || lm.Before(st.oldest) {
+					st.oldest = lm
+				}
+				if name := strings.TrimPrefix(aws.ToString(o.Key), root); isFinalManifestName(name) || isPartialManifestName(name) {
+					st.manifest = true
+				}
+			}
+		}
 	}
 	return st, nil
+}
+
+// holdsNothing reports whether st, an upload's with no manifest, holds no
+// object and no multipart upload in progress: nothing of it is stored under
+// its uploads/<id>/, nor in progress under its rooted roots, as delete finds
+// an upload (loadOrphanUpload), and as the check after a delete's or a
+// prune's deletes finds what is left of one (removal.leftUnjudged).
+func (st *orphanState) holdsNothing() bool {
+	return st.objects == 0 && st.open.active.IsZero() && len(st.open.stale) == 0
 }
 
 // openUploads is what multipart uploads are in progress under an upload's
@@ -4466,6 +4479,29 @@ func abortRefusedError(where string, abortFailed int) error {
 		"so S3 still bills their parts", abortFailed, where)
 }
 
+// printDeleteOutcome says how delete's deletes ended: when left of the
+// objects weren't deleted, how many, with the first ten of S3's failed keys;
+// otherwise that it is done, or, when a version stored while it ran needs
+// what it removed (needed, #3139), that the error names it.
+func printDeleteOutcome(left int, failed []types.Error, needed error) {
+	switch {
+	case left > 0:
+		termsafe.Printf("\n⚠️  Deletion incomplete: %d object(s) could not be deleted:\n", left)
+		for i, e := range failed {
+			if i == 10 {
+				termsafe.Printf("   ... and %d more\n", len(failed)-10)
+				break
+			}
+			termsafe.Printf("   - %s: %s\n", termsafe.LineFor(termsafe.Stdout(), aws.ToString(e.Key)), aws.ToString(e.Message))
+		}
+	case needed != nil:
+		termsafe.Printf("\n⛔ Deleted, but a version stored while the delete ran may not restore now (the error names it, " +
+			"or why it couldn't tell).\n")
+	default:
+		termsafe.Printf("\n✅ Deletion complete!\n")
+	}
+}
+
 // printAbortFailures lists up to ten of the multipart uploads delete could
 // not abort, with why.
 func printAbortFailures(failed []abortFailure) {
@@ -4568,7 +4604,7 @@ func loadOrphanUpload(ctx context.Context, s3Client *s3.Client, bucket, prefix, 
 	if err != nil {
 		return st, nil, fmt.Errorf("upload %s has no manifest, and what is stored under it can't be looked for: %w", uploadID, err)
 	}
-	if st.objects == 0 && st.open.active.IsZero() && len(st.open.stale) == 0 {
+	if st.holdsNothing() {
 		return st, nil, notFound
 	}
 	if st.manifest {

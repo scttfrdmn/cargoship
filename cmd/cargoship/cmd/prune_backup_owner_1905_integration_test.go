@@ -154,25 +154,30 @@ func TestPrune_TheBackupAnAnswerWasLostForIsItsOwn(t *testing.T) {
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 }
 
-// TestPrune_AStoreWithoutAConditionalCopyBacksUpAsBefore pins #1905's
-// fallback: a store that doesn't implement If-None-Match on a copy
-// (NotImplemented) gets the backup copy without it.
-func TestPrune_AStoreWithoutAConditionalCopyBacksUpAsBefore(t *testing.T) {
+// TestPrune_AStoreWithoutAConditionalCopyFailsClosed pins #3138's part of
+// #1905's backup: a store that doesn't implement If-None-Match on a copy
+// (NotImplemented) got the backup copy without it, so a second prune's
+// backup replaced the first's. The prune now stops there, naming the
+// store's missing feature, and exits 1: it compacts nothing, deletes
+// nothing, and leaves no backup.
+func TestPrune_AStoreWithoutAConditionalCopyFailsClosed(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "no-conditional-copy"
 	want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
-	kept := ids[1]
-	refuse := s3ErrorStep(func(r *http.Request) bool { return isBackupStore(r) && r.Header.Get("If-None-Match") != "" },
-		http.StatusNotImplemented, "NotImplemented")
+	pruned, kept := ids[0], ids[1]
+	before := e.keys(t, prefix)
+	refuse := notImplementedEvery(func(r *http.Request) bool { return isBackupStore(r) && r.Header.Get("If-None-Match") != "" })
 	raceProxy(t, refuse)
 
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
 	require.True(t, refuse.fired.Load(), "the store refused the conditional copy:\n%s", out)
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "Pruned 1 version(s)")
-	bak := e.backups(t, prefix)
-	require.Len(t, bak, 1)
-	assert.Equal(t, compactionChecked, e.backupHead(t, bak[0]).Metadata[compactionMetaKey])
+	assert.Empty(t, e.backups(t, prefix), "no backup is stored without its condition")
+	assert.Equal(t, before, e.keys(t, prefix), "nothing is deleted")
+	assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID, "the version isn't compacted")
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.Contains(t, err.Error(), conditionalWritesUnsupported)
+	assert.Contains(t, err.Error(), "NotImplemented")
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 }
 

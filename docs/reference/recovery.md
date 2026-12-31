@@ -470,19 +470,44 @@ then run it again without `--dry-run`.
 Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept. Run the same command with --resume: it writes the manifest if it isn't stored, and if it is, says the upload already completed, which it then is
 ```
 
+Or, when the key was read back and nothing was there:
+
+```
+Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/manifest.json.gz may or may not be stored: its write failed (…), and a read of the key found nothing there, but S3 got an attempt of the write that it didn't refuse, which it can still store, so the manifest may yet appear. Nothing was deleted, so every object it would name is kept. Run the same command with --resume: …
+```
+
 A write can fail after S3 stored it: the response, and the response to every
 retry, was lost, as when the network drops. So when the final manifest's write
 fails, `upload` and `sync` read the manifest's key back before they delete
 anything ([#1622](https://github.com/scttfrdmn/cargoship/issues/1622)). They
-skip the read when the write's error already settles it: S3 answered it with a
-4xx such as `AccessDenied` (other than `412` and `409`), so nothing is stored,
-or the write's own check found another upload's manifest at the key.
+skip the read when the write already settles it: each attempt of it stored
+nothing, so nothing is stored, or the write's own check found another
+upload's manifest at the key. An attempt stored nothing when S3 answered it
+with a 4xx such as `AccessDenied`, or with `501 NotImplemented`, or when its
+connection was never made, as when the endpoint's name didn't resolve or its
+dial was refused, so none of it was sent. A `412` or `409` isn't such an
+answer: each says an object is at the key, or is about to be. Nor is a reset
+or a timeout once the connection was made. One refused retry doesn't settle
+it: the SDK retries an attempt that got no answer, or a `5xx`, and S3 can
+still store that attempt
+([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)).
 
 - **The manifest stored there is this run's**, byte for byte: the upload is
   complete, and the run says
   `✅ Manifest uploaded: … (stored; the response to its write was lost)`.
 - **Another upload's manifest is stored there**: the run failed, as above.
-- **Nothing is stored there**: the run failed. With cleanup on, as in a
+- **Nothing is stored there, and S3 got an attempt it didn't refuse**: one
+  whose answer was lost, or was a `5xx`, `412` or `409`. S3 can store such an
+  attempt after the read, or the object a `412` or `409` says is at the key,
+  so the manifest may yet appear. The run deletes nothing and keeps
+  its resume state, as when the key can't be read back (below), and its error
+  says `may or may not be stored … the manifest may yet appear`. Rerun as
+  below: a resume finds the manifest if it has appeared, and writes it if
+  not. Before v0.58.0 the run failed and, with cleanup on, deleted what it
+  stored, so a write S3 stored later published a manifest that named deleted
+  data ([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)).
+- **Each attempt stored nothing**: S3 refused it, or it was never sent, as
+  above. The run doesn't read the key, and failed. With cleanup on, as in a
   default `upload` or `sync`, it deletes what it stored, as above, and says
   `Upload incomplete: every file was stored, but the final manifest was not written, so the next run uploads them again`.
   Since v0.52.0 a run with cleanup off (`create upload --cleanup-on-failure=false`,
@@ -502,16 +527,19 @@ or the write's own check found another upload's manifest at the key.
   [above](#already-completed-nothing-to-resume)). After `cargoship resume <upload-id>`,
   run it again. After `sync`, run `sync` again. If the manifest is stored, it
   finds that version; if not, it uploads the changes again, and the first run's
-  objects stay under `uploads/<upload-id>/` with no manifest, for
-  `cargoship delete` to remove. After `migrate`, which keeps the original
-  archive, check the upload with
-  `cargoship verify s3://<bucket>/<prefix>/uploads/<upload-id>` before you
-  migrate again, which stores the archive as a second upload: if it verifies,
-  the migration is complete; if not, `cargoship delete` it, then migrate
-  again. With `--keep-temp`, `cargoship resume <upload-id>` finishes it from
-  the kept files instead. Before v0.54.0 `migrate` said only
+  objects stay under `uploads/<upload-id>/`, so its version restores if its
+  manifest appears later. After `migrate`, which keeps the original archive,
+  run `cargoship resume <upload-id>`. Since v0.58.0 `migrate` keeps the
+  extracted files and the upload's resume state for it, with `--keep-temp` or
+  without, and says where the files are: remove them once the resume
+  completes. Before v0.54.0 `migrate` said only
   `pipeline completed with errors: 1 errors`
-  ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)). A [`ghostship`](/enterprise/ghost-ship) agent
+  ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)). Before
+  v0.58.0, without `--keep-temp`, it removed the extracted files and said to
+  check the upload with `cargoship verify`, and if it wasn't stored, to
+  `cargoship delete` it. Don't delete an upload whose manifest may yet
+  appear: a manifest stored after the delete names objects that are gone
+  ([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)). A [`ghostship`](/enterprise/ghost-ship) agent
   logs the error, and its next cycle is the rerun. Since v0.52.0 an agent
   whose role can't read its manifests, as a policy made before v0.51.0 can't,
   records the version first, beside its manifest cache entry
@@ -537,7 +565,10 @@ failed write the same way
 at the key is the version recorded. A key that can't be read back fails with
 the message above, and `sync` adds
 `Run sync again: if the manifest is stored, it finds upload <upload-id> as the newest version; if not, it records the deletions again`.
-Nothing at the key fails with
+So, since v0.58.0, does nothing at the key after an attempt S3 didn't refuse,
+with `… the manifest may yet appear` in the message
+([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)). A write each
+of whose attempts stored nothing, as above, fails without a read, with
 `record deletions: no manifest was written, so the deletions aren't recorded: …`.
 In v0.51.1 each failed with only `record deletions: …`, so a version S3 had
 stored failed its sync, and nothing said a version might exist.
@@ -1492,6 +1523,153 @@ deleted objects that were still stored.
 Each `HEAD` is a request, billed as a `GET` is; there is one only for a key
 the answer doesn't confirm.
 
+### Delete or prune: a version stored while it ran may not restore
+
+```
+Error: the delete of upload 20260721-a1b2c3d4e5f60718 deleted 12 object(s), but 1 version(s) or interrupted upload(s) under s3://BUCKET/PREFIX, stored or stored again since its checks before the deletes, need what it removed, counting each object it sent a delete of, whether or not S3 confirmed it:
+  - 20260721-0f1e2d3c4b5a6978 (s3://BUCKET/PREFIX/uploads/20260721-0f1e2d3c4b5a6978) builds on upload 20260721-a1b2c3d4e5f60718, whose manifest this delete removed
+…
+```
+
+`delete` and `dataset prune` check the versions under the prefix again just
+before they delete, but nothing keeps a version from being stored after that
+check: S3 has no lock across objects. A cron `sync` that builds on the newest
+version checks that version once, just before it stores its own manifest. So
+when a `delete` of that version runs at the same time, each can pass its check,
+and both go ahead. A prune and an `upload --incremental` or a fork that builds
+on a version the prune removes can do the same, and so can a run that saves an
+interrupted upload's partial manifest, a resume that finishes one, and a
+command that stores a version's manifest again, as a balance or another
+prune does. The version stored then may build on one that is gone, so it
+doesn't restore, and the command that stored it exits `0`.
+
+Since v0.58.0 `delete` and `dataset prune` list the manifests under the
+prefix again once their deletes are done, final and partial, whether every
+delete succeeded or one failed
+([#3139](https://github.com/scttfrdmn/cargoship/issues/3139)). They judge each
+manifest that listing finds that is new or changed since their last check
+before the deletes: one that check didn't read, a version's manifest read
+from another key or with another ETag (stored again since), a partial
+manifest that records something else now, and a version that was an
+interrupted upload then. An interrupted upload whose partial manifest is gone
+by the time it is read may have been finished by a resume meanwhile, so its
+final manifest is read and judged. When it has none, and nothing of it is
+left that `cargoship delete` of it would remove, no object under its
+`uploads/<id>/` and no multipart upload in progress there or under
+`/PREFIX/uploads/<id>/` and `/PREFIX//uploads/<id>/`, a delete of it removed
+it, as one of an abandoned interrupted upload does: it restores nothing and
+needs nothing, so it is left out. Like `cargoship delete`, it lists the
+multipart uploads before the objects, so a chunk a resume finishes storing
+between the two listings is in one of them. When S3 refuses the listing of
+those two roots, as it does to a role whose policy covers only `PREFIX/*`, it
+goes on, as `cargoship delete` does, unless the upload's ID, or a version
+under the prefix, says an earlier release may have stored it there. The
+objects a release before v0.52.0 stored of it under those roots, or under the
+prefix with its `//` collapsed, aren't counted: `cargoship delete` never
+removes them, and no run of this release writes there. That check judged every other one, so the check after the
+deletes doesn't name one of them: a manifest `--allow-unreadable` let it
+past, and a dependent `--allow-dependents` let it strand, even once its
+manifest changes, as a running interrupted upload saves its partial manifest
+every 30 seconds. It judges each one as
+`restore` reads it: by its whole chain, and by the files of the dataset that
+chain merges to. It counts as removed every object the command sent a delete
+of, whether or not S3 confirmed it, as a delete S3 applied whose answer was
+lost removed the object all the same. That costs a LIST of the prefix's
+`uploads/` for each 1,000 objects there, and a GET of each manifest there and
+of each version a judged one's chain names. They exit `1` and name, with its
+URL and why, each version or interrupted upload that:
+
+- builds on a version whose manifest they removed, however far down its
+  chain;
+- reads an object they removed, at any key `dataset prune` counts it at: its
+  own, its other keys, and the copy a resume kept under the prefix as
+  `path.Join` cleaned it. A compaction reads the objects of the versions it
+  merged, and a version reads the files of the one it builds on that it
+  doesn't replace.
+
+Of the others that listing finds, none that is new or changed since the check
+before the deletes, and that the check after could judge, needs what they
+removed, and the check before judged the rest. When the check after couldn't
+judge some, its error says so, and names them below the ones that need what
+was removed.
+The check after the deletes can't see a version or an interrupted upload whose
+manifest is stored after its listing, and may miss one stored while it lists:
+nothing keeps one from being stored while a `delete` or a prune runs. The
+fence that will is planned for v0.59.0
+([#3112](https://github.com/scttfrdmn/cargoship/issues/3112)). Until then,
+don't run `delete` or `dataset prune` on a dataset while a sync, an upload, a
+resume or a balance writes to it. The check doesn't list the manifests a
+release before v0.44.0 stored under `/PREFIX/uploads/`
+([#2141](https://github.com/scttfrdmn/cargoship/issues/2141)), which v0.58.0
+no longer reads ([#3111](https://github.com/scttfrdmn/cargoship/issues/3111)).
+
+When a manifest new or changed since can't be read, or one its chain names
+can't be (a throttled `GET`, a KMS failure, `AccessDenied`), or an
+interrupted upload's partial manifest is gone with no final one stored, and
+objects of it, or a multipart upload in progress, as a resume still storing a
+chunk has, are left that `cargoship delete` of it would remove, or can't be
+listed (the error says what to allow or fix first), the
+command exits `1` too, with `couldn't confirm that no version needs what it
+removed`, and names each, saying which are interrupted uploads: any of them
+may be one that needs what it removed. Fix what stops each read
+(`s3:GetObject`, or `kms:Decrypt` on its key), then run
+`cargoship verify --deep s3://BUCKET/PREFIX/uploads/<id>` on each version it
+names. `verify` reads a final manifest only, so it can't check an interrupted
+upload; for one, see step 4 below.
+
+When the listing after the deletes fails, the command exits `1` with
+`couldn't confirm that no version needs what it removed: listing the uploads
+under s3://BUCKET/PREFIX again failed`. It can't tell which versions were
+stored since, so check every upload under the prefix once S3 lists it:
+
+1. List every object under it, as `aws s3 ls s3://BUCKET/PREFIX/ --recursive`
+   does. Each `uploads/<id>/` that holds `manifest.json.gz`,
+   `manifest.json`, `manifest.encrypted.json.gz` or
+   `manifest.encrypted.json` is a version. Each that holds only
+   `manifest.partial.json.gz` or `manifest.partial.encrypted.json.gz` is an
+   interrupted upload.
+2. Run `cargoship verify --deep s3://BUCKET/PREFIX/uploads/<id>` on each
+   version: every fork, and every older version, not only the newest of each
+   dataset, as a fork of an older version may be the one that needs what was
+   removed. `verify` takes several URLs.
+3. Don't resume an interrupted upload; see step 4 below.
+
+What to do about the versions and interrupted uploads the error names, or
+that a `verify --deep` refuses:
+
+1. **Store a full version now.** Run `cargoship sync --force` from the
+   dataset's source, with the sync's usual flags, or, for a version an
+   `upload --incremental` stored, that upload without `--incremental`. It
+   uploads every file, and builds on no version, so later versions don't
+   build on the ones named. `sync` builds on the dataset's newest version.
+   When that version is one named, or builds on one, a `sync` without
+   `--force` is refused until then, and names `--force`: `cannot read the
+   previous sync state` where a version it builds on is gone, and `… of those
+   objects are missing` where objects it reads are gone, though its chain is
+   whole ([#2196](https://github.com/scttfrdmn/cargoship/issues/2196)). When
+   the versions named are a fork off the newest one, syncs go on as before.
+2. **Keep the versions it names.** Their own objects are still stored under
+   their `uploads/<id>/`, and the full version holds the source as it is now,
+   not as they saw it: a file the source has changed or lost since may be
+   stored only in one of them. For one that only reads objects the run
+   removed, `cargoship verify --deep s3://BUCKET/PREFIX/uploads/<id>` names
+   those objects, and so the files that don't restore from it; the rest of
+   its files do. `restore` and `verify` refuse one that builds on a version
+   that is gone, as its chain can't be read, though its own objects stay
+   stored.
+3. **Removing one is optional cleanup.** Do it only once you have checked
+   that the source, or a newer version, holds every file it stored.
+4. **Don't resume an interrupted upload it names.** An interrupted upload has
+   a partial manifest only, so nothing restores from it, and `verify` can't
+   check it; a resume of one the error names can't record a version that
+   restores. Store its files in full from the machine that ran it
+   (`cargoship sync --force`, or the upload without `--incremental`), then
+   `cargoship delete s3://BUCKET/PREFIX/uploads/<id>` removes what it stored,
+   once nothing of it is newer than the wait the error names, as its run may
+   still be going: 5 minutes for one with a partial manifest, and 15 minutes
+   for one whose partial manifest is gone, which `delete` takes as an upload
+   that saved no manifest.
+
 ### `sync` exits non-zero
 
 - **A chunk failed.** No new version was written, so nothing claims the failed
@@ -1605,6 +1783,19 @@ the answer doesn't confirm.
   `cargoship delete` of that version, or a `dataset prune` that compacted it, ran
   at the same time. The sync records nothing, deletes what it stored, and names
   that version. Run `sync` again: it builds on the dataset as it is then.
+  The sync checks that version once, just before it stores its own manifest,
+  so this catches only a change made before that check. Nothing keeps a
+  `delete` or a `dataset prune` from removing the version after it: the sync
+  then exits `0`, and the version it stored doesn't restore. Since v0.58.0 the
+  `delete` or prune lists the versions again once its deletes are done, and
+  exits `1` naming that version when its manifest was stored before that
+  listing ([#3139](https://github.com/scttfrdmn/cargoship/issues/3139)); see
+  [a version stored while it ran](#delete-or-prune-a-version-stored-while-it-ran-may-not-restore)
+  for what to do: run `sync --force` then, and keep the version it names.
+  That detects it after the fact. A fence that keeps the two apart is planned
+  for v0.59.0 ([#3112](https://github.com/scttfrdmn/cargoship/issues/3112)).
+  Until then, don't run `delete` or `dataset prune` on a dataset while a sync
+  or an upload builds on it.
 - **"no ETag was reported for s3://…, the manifest of upload …"** (since
   v0.52.0, [#1978](https://github.com/scttfrdmn/cargoship/issues/1978)). The read
   of the version the sync builds on came back without an `ETag` header, so a

@@ -91,7 +91,8 @@ type Job struct {
 	// #436: per-file data offset within the chunk's uncompressed tar stream,
 	// captured by the archiver's framer, keyed like fileChecksums (path, or
 	// "path#part" for split parts). Read into FileEntry.ArchiveOffset by the
-	// uploader when the chunk is recorded. Populated only when framing is active.
+	// uploader when the chunk is recorded. Populated for every chunk, framed or
+	// plain .tar (#492).
 	fileArchiveOffsets   map[string]int64
 	fileArchiveOffsetsMu sync.Mutex
 
@@ -142,7 +143,7 @@ func (j *Job) SetFileArchiveOffset(key string, offset int64) {
 }
 
 // FileArchiveOffsets returns a copy of the captured per-file archive offsets, or
-// nil if none were captured (framing disabled).
+// nil if none were captured.
 func (j *Job) FileArchiveOffsets() map[string]int64 {
 	j.fileArchiveOffsetsMu.Lock()
 	defer j.fileArchiveOffsetsMu.Unlock()
@@ -529,10 +530,10 @@ type PipelineConfig struct {
 	CongestionControl  string
 
 	// #436: FrameSize cuts each compressed chunk's zstd stream into
-	// independently-decodable frames at file boundaries once this many
-	// uncompressed bytes accumulate, writing a random-access frame index into the
-	// manifest (format 2.1). 0 disables framing (a single frame per chunk = the
-	// pre-2.1 layout). Passed through to ArchiverConfig.
+	// independently-decodable frames once this many uncompressed bytes
+	// accumulate, at a file boundary or mid-file (#502), writing a random-access
+	// frame index into the manifest (format 2.1). 0 disables framing (a single
+	// frame per chunk = the pre-2.1 layout). Passed through to ArchiverConfig.
 	FrameSize int64
 
 	// Phase 3.3: Compressed-aware chunking with adaptive sizing and padding
@@ -967,8 +968,9 @@ type ArchiverConfig struct {
 	// max-throughput bulk uploads (adds a SHA-256 pass over each file's bytes).
 	FileChecksums bool
 
-	// #436: FrameSize cuts each compressed chunk into random-access zstd frames at
-	// file boundaries once this many uncompressed bytes accumulate. 0 = single
+	// #436: FrameSize cuts each compressed chunk into random-access zstd frames
+	// once this many uncompressed bytes accumulate, at a file boundary or
+	// mid-file (#502), so a file may span several frames (#3140). 0 = single
 	// frame per chunk (pre-2.1 layout, no frame index). Read by the archiver's
 	// framer.
 	FrameSize int64

@@ -349,10 +349,24 @@ type FileEntry struct {
 	PartIndex  int   `json:"part_index,omitempty"`  // Part index for split files (0 = not split)
 	TotalParts int   `json:"total_parts,omitempty"` // Total parts if split (0 or 1 = not split)
 
-	// Data offset within the chunk's uncompressed tar stream (#436, #492).
-	// Recorded for EVERY file in a chunked upload — framed .tar.zst AND plain
-	// .tar — so a reader can locate a file without walking tar headers. Omitted
-	// only for direct-upload files (each is its own object, no enclosing tar).
+	// Data offset within the chunk's uncompressed tar stream (#436, #492),
+	// right after the file's tar header, so a reader can locate a file without
+	// walking tar headers. The archiver records it for each file it writes
+	// into a chunk, framed .tar.zst and plain .tar. 0 or absent is no usable
+	// offset (a tar header always comes first, so a real data start is never
+	// 0): walk the tar instead. A duplicate (#970), a file a balance moved
+	// (since v0.42.0), and a direct-upload file (its own object, no enclosing
+	// tar) have none. A nonzero offset need not be the file's: a balance
+	// before v0.42.0 kept a moved file's offset into the tar of the chunk it
+	// left (#903). A frame read is a shortcut, taken only when all of these
+	// hold, and otherwise walk the tar: (1) len is the part's length for a
+	// split part that records one, and size otherwise; (2) the frames fully
+	// cover [archive_offset-512, archive_offset+len); (3) the 512-byte header
+	// that ends at archive_offset names the file, or a split part's
+	// {path}.part{N}; (4) the header's size field isn't 0, unless len is 0
+	// (a 0 for a file that isn't empty may be a size in a PAX record, which
+	// the walk reads). The walk fails the file when its member's size isn't
+	// len. See Compression for the read.
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Unix mode bits of a direct-upload file (#1241, since v0.47.0). See below.
@@ -683,9 +697,15 @@ Readers should treat this map as open-ended and ignore keys they do not use.
 ### Deduplication fields on a file
 
 When deduplication is active and a file is a byte-for-byte duplicate of another,
-`IsDuplicate` is `true` and the `Original*` fields point at the stored copy
-(`OriginalChunkID` / `OriginalShardID` / `OriginalS3Key`) so a reader can resolve
-the duplicate to its real bytes without a second copy existing in S3.
+`IsDuplicate` is `true`, and no second copy of its bytes exists in S3. Its
+`S3Key`, `ChunkID` and `ShardID`, and its `OriginalS3Key`, `OriginalChunkID` and
+`OriginalShardID`, name the stored copy's chunk only when it records a
+`DuplicateOfHash`, v0.24.3 or later wrote the manifest
+([#481](https://github.com/scttfrdmn/cargoship/issues/481)), and the upload found its original stored.
+Otherwise its `S3Key` is empty, which names no chunk, so a reader fails that
+file. Its bytes are a member of the chunk its `S3Key` names: the regular member
+of its `Size` whose SHA-256 is its `DuplicateOfHash`, or its `Checksum` when it
+records no `DuplicateOfHash`.
 
 ## `ChunkEntry`
 
@@ -732,7 +752,8 @@ type ChunkEntry struct {
 }
 
 // FrameEntry maps one independent zstd frame to the tar bytes it decodes to.
-// Frames tile the chunk object and every file lies entirely within one frame.
+// Frames tile the chunk object. A file may span several frames: a reader
+// assembles its decoded range across the frames that cover it.
 type FrameEntry struct {
 	CompressedOffset   int64  `json:"compressed_offset"`   // byte offset of the frame in the object
 	CompressedSize     int64  `json:"compressed_size"`     // frame length in compressed bytes

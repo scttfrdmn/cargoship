@@ -408,10 +408,60 @@ type FileEntry struct {
 	// ArchiveOffset is the byte offset of this file's data within the chunk's
 	// uncompressed tar stream (format 2.1, #436). It is the position right after
 	// the tar header (the first data byte), so a random-access reader can locate
-	// the file without a tar walk: find the frame covering this offset (see
-	// ChunkEntry.Frames), decode that one frame, then slice at
-	// ArchiveOffset-frame.UncompressedOffset for Size (or Length, when split)
-	// bytes. Zero and absent on chunks written without a frame index.
+	// the file without a tar walk. The archiver records it for each file it
+	// writes into a chunk, framed or plain .tar (#492). A file of any size may
+	// span several frames (#3140): the archiver cuts a frame wherever it fills,
+	// mid-file too (#502).
+	//
+	// A frame read is a shortcut. Take it only when all of these hold, and
+	// otherwise walk the tar (the #3148 review, round 3):
+	//
+	//  1. Let len be the part's Length for a split part (TotalParts > 1) that
+	//     records one, and the file's Size otherwise (recordedMemberSize).
+	//  2. The frames of ChunkEntry.Frames fully cover [ArchiveOffset-512,
+	//     ArchiveOffset+len), the file's tar header and its data: those that
+	//     overlap it follow one another with no gap, the first starts at or
+	//     before ArchiveOffset-512, and the last ends at or after
+	//     ArchiveOffset+len.
+	//  3. The 512-byte header that ends at ArchiveOffset names the file: its
+	//     Path, or for a split part "{path}.part{N}", N its PartIndex.
+	//  4. The header's size field isn't 0, unless len is 0: a 0 for a file
+	//     that isn't empty may be a size in a PAX record, which the 512
+	//     bytes don't hold, so the walk reads it (writeFrameFile, the #3148
+	//     review, rounds 4 and 5).
+	//
+	// The read decodes each frame that overlaps the range, in order, joins
+	// them, checks 3 and 4, and slices at ArchiveOffset minus the first frame's
+	// UncompressedOffset for len bytes. A header that names the file with a
+	// size that is neither len nor 0 means the archive holds other bytes than
+	// the manifest records: fail the file, as SelectiveExtractor.writeFrameFile
+	// fails it, as an integrity error (#910, #2646). The walk goes to the
+	// member by the name in 3, and fails the file when there is none
+	// (missingEntriesError), and when the member's size isn't len. With
+	// verification on, BatchRestore's walk fails more than the file there:
+	// checkMemberSize's error stops it (extractChunk returns it), and
+	// noteGroupFailure counts every file the walk was to restore and hasn't,
+	// that one, those after it, and those held for the chunk's checksum
+	// before it, as failed with that error. BatchRestore takes the shortcut
+	// more narrowly: never for a split part or a duplicate, and only when one
+	// frame holds all of the file's data and the header too (#1427).
+	//
+	// 0, or absent, is no usable offset: a tar header always comes first, so a
+	// real data start is never 0, and 2 fails. A duplicate (IsDuplicate, #970)
+	// has none: it has no member of its own. Builder.PatchDuplicateLocations
+	// sets its S3Key, ChunkID and ShardID to its original's, as OriginalS3Key,
+	// OriginalChunkID and OriginalShardID record too, only when it records a
+	// DuplicateOfHash, since v0.24.3 (#481), and only when it finds the
+	// original stored; otherwise it keeps the scan's empty S3Key, which names
+	// no chunk, so a reader fails that file. Its bytes are a member of the
+	// chunk its S3Key names: the regular member of its Size whose SHA-256 is
+	// its DuplicateOfHash, or its Checksum when DuplicateOfHash is empty
+	// (duplicateHash). A balance sets a file it moves to 0
+	// (pkg/pipeline rebalance.go, since v0.42.0), and Builder.BindChunkFiles
+	// clears it when it rebinds a file, until the new chunk's offset is set. A
+	// direct upload's file has none, having no enclosing tar. A nonzero offset
+	// need not be the file's: a balance before v0.42.0 kept a moved file's
+	// offset into the tar of the chunk it left (#903), which 2 or 3 catches.
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Mode is the source file's Unix mode bits, as a tar header records them:
@@ -696,7 +746,10 @@ func (c *ChunkEntry) WriterVersion(manifestVersion string) string {
 // FrameEntry maps one independent zstd frame within a chunk object to the tar
 // bytes it decodes to (format 2.1, #436). Frames tile the chunk object: they are
 // contiguous in the compressed stream (CompressedOffset ascending, no gaps) and
-// in the uncompressed tar stream, and every file lies entirely within one frame.
+// in the uncompressed tar stream. A frame ends at a file boundary, or mid-file
+// once it fills (#502), so a file may span several frames, and a reader
+// assembles its decoded range across the frames that cover it (#3140; see
+// FileEntry.ArchiveOffset).
 type FrameEntry struct {
 	// CompressedOffset is the byte offset of this frame within the compressed
 	// chunk object (the start of the zstd frame magic). A random-access reader

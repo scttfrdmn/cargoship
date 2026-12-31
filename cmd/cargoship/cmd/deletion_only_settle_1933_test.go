@@ -61,34 +61,57 @@ func putResponseError(status int, code string) error {
 func TestSettleDeletionOnlyWrite(t *testing.T) {
 	sentObject := manifest.SentObject{Bucket: "b", Key: "p/uploads/u/manifest.json.gz", Body: []byte("cargoship-test 1933 manifest")}
 	lost := errors.New("failed to upload manifest to S3: request send failed: EOF")
+	unsent := errors.New("get credentials: the SSO session has expired (cargoship-test 3136)")
+	dialFailed := errors.New("request send failed: dial tcp 127.0.0.1:1: connect: connection refused (cargoship-test 3136)")
+	forbidden := putResponseError(http.StatusForbidden, "AccessDenied")
 	const (
 		recorded  = "recorded"
 		unknown   = "may be stored"
+		pending   = "nothing there yet" // #3136: an attempt S3 didn't refuse can still be stored
 		notStored = "not stored"
 		other     = "another upload's"
 	)
 	for _, c := range []struct {
-		name   string
-		sent   manifest.SentObject
-		werr   error
-		getter *deletionManifestGetter
-		cancel bool // the caller's context is cancelled
-		want   string
-		reads  bool
+		name    string
+		sent    manifest.SentObject
+		werr    error
+		refused bool // S3 refused each attempt of the write, or it sent none
+		getter  *deletionManifestGetter
+		cancel  bool // the caller's context is cancelled
+		want    string
+		reads   bool
 	}{
-		{"the write sent nothing", manifest.SentObject{}, lost, &deletionManifestGetter{body: sentObject.Body}, false, notStored, false},
+		{"the write sent nothing", manifest.SentObject{}, lost, true, &deletionManifestGetter{body: sentObject.Body}, false, notStored, false},
 		{"its own check found another upload's manifest", func() manifest.SentObject { s := sentObject; s.Taken = true; return s }(),
-			manifest.ErrManifestExists, &deletionManifestGetter{body: sentObject.Body}, false, notStored, false},
-		{"S3 refused it", sentObject, putResponseError(http.StatusForbidden, "AccessDenied"),
+			manifest.ErrManifestExists, false, &deletionManifestGetter{body: sentObject.Body}, false, notStored, false},
+		{"S3 refused it", sentObject, forbidden, true,
 			&deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, notStored, false},
-		{"a 412 is read back", sentObject, putResponseError(http.StatusPreconditionFailed, "PreconditionFailed"),
+		// #3138: a store without conditional writes stored nothing.
+		{"S3 answered 501", sentObject, putResponseError(http.StatusNotImplemented, "NotImplemented"), true,
+			&deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, notStored, false},
+		// A writer that may not read its manifests: a read would be denied,
+		// and say "may or may not be stored" of a write that stored nothing.
+		{"S3 answered 501, the read would be denied", sentObject, putResponseError(http.StatusNotImplemented, "NotImplemented"), true,
+			&deletionManifestGetter{err: putResponseError(http.StatusForbidden, "AccessDenied")}, false, notStored, false},
+		{"a 412 is read back", sentObject, putResponseError(http.StatusPreconditionFailed, "PreconditionFailed"), false,
 			&deletionManifestGetter{body: sentObject.Body, etag: `"e1933"`}, false, recorded, true},
-		{"this version's bytes", sentObject, lost, &deletionManifestGetter{body: sentObject.Body, etag: `"e1933"`}, false, recorded, true},
-		{"this version's bytes, the caller cancelled", sentObject, context.Canceled,
+		{"this version's bytes", sentObject, lost, false, &deletionManifestGetter{body: sentObject.Body, etag: `"e1933"`}, false, recorded, true},
+		{"this version's bytes, the caller cancelled", sentObject, context.Canceled, false,
 			&deletionManifestGetter{body: sentObject.Body, etag: `"e1933"`}, true, recorded, true},
-		{"other bytes", sentObject, lost, &deletionManifestGetter{body: []byte("cargoship-test another upload")}, false, other, true},
-		{"no object at the key", sentObject, lost, &deletionManifestGetter{err: &types.NoSuchKey{}}, false, notStored, true},
-		{"the read fails", sentObject, lost, &deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, unknown, true},
+		{"other bytes", sentObject, lost, false, &deletionManifestGetter{body: []byte("cargoship-test another upload")}, false, other, true},
+		{"no object at the key, the write unanswered", sentObject, lost, false, &deletionManifestGetter{err: &types.NoSuchKey{}}, false, pending, true},
+		{"no object at the key, a 403 after an unanswered attempt", sentObject, forbidden, false,
+			&deletionManifestGetter{err: &types.NoSuchKey{}}, false, pending, true},
+		// #3136 review, round 1: a write that sent nothing isn't read back
+		// either; a network that dropped before it fails the read too.
+		{"nothing sent, the read would fail", sentObject, unsent, true,
+			&deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, notStored, false},
+		{"each attempt's dial refused, the read would fail", sentObject, dialFailed, true,
+			&deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, notStored, false},
+		// A 409 or a 412 says an object is at the key, or is about to be.
+		{"no object at the key after a 409", sentObject, putResponseError(http.StatusConflict, "ConditionalRequestConflict"), false,
+			&deletionManifestGetter{err: &types.NoSuchKey{}}, false, pending, true},
+		{"the read fails", sentObject, lost, false, &deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, unknown, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -97,7 +120,7 @@ func TestSettleDeletionOnlyWrite(t *testing.T) {
 				cancel()
 			}
 			sent := c.sent
-			err := settleDeletionOnlyWrite(ctx, c.getter, &sent, c.werr)
+			err := settleDeletionOnlyWrite(ctx, c.getter, &sent, c.refused, c.werr)
 			if c.reads {
 				assert.Equal(t, 1, c.getter.gets, "it reads the key back once")
 				assert.Equal(t, sentObject.Key, c.getter.key, "it reads the key the write sent to")
@@ -119,6 +142,18 @@ func TestSettleDeletionOnlyWrite(t *testing.T) {
 				assert.Contains(t, err.Error(), "record deletions: ")
 				assert.Contains(t, err.Error(), "may or may not be stored")
 				assert.Contains(t, err.Error(), "i/o timeout")
+				assert.Error(t, u.ReadErr)
+				return
+			case pending:
+				require.ErrorAs(t, err, &u)
+				assert.Equal(t, sentObject.Key, u.Key)
+				assert.ErrorIs(t, err, c.werr)
+				assert.NoError(t, u.ReadErr, "the read found nothing; it didn't fail")
+				assert.False(t, manifest.IsNotFound(err), "the version may exist")
+				assert.Contains(t, err.Error(), "record deletions: ")
+				assert.Contains(t, err.Error(), "may or may not be stored")
+				assert.Contains(t, err.Error(), "may yet appear")
+				assert.NotContains(t, err.Error(), "no manifest was written")
 				return
 			}
 			require.Error(t, err)
