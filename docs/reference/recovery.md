@@ -1523,13 +1523,19 @@ manifest that records something else now, and a version that was an
 interrupted upload then. An interrupted upload whose partial manifest is gone
 by the time it is read may have been finished by a resume meanwhile, so its
 final manifest is read and judged. When it has none, and nothing of it is
-left where `cargoship delete` of it looks, no object and no multipart upload
-in progress under its `uploads/<id>/` or under `/PREFIX/uploads/<id>/` and
-`/PREFIX//uploads/<id>/`, a delete of it removed it, as one of an
-abandoned interrupted upload does: it restores nothing and needs nothing, so
-it is left out. Like `cargoship delete`, it lists the multipart uploads
-before the objects, so a chunk a resume finishes storing between the two
-listings is in one of them. That check judged every other one, so the check after the
+left that `cargoship delete` of it would remove, no object under its
+`uploads/<id>/` and no multipart upload in progress there or under
+`/PREFIX/uploads/<id>/` and `/PREFIX//uploads/<id>/`, a delete of it removed
+it, as one of an abandoned interrupted upload does: it restores nothing and
+needs nothing, so it is left out. Like `cargoship delete`, it lists the
+multipart uploads before the objects, so a chunk a resume finishes storing
+between the two listings is in one of them. When S3 refuses the listing of
+those two roots, as it does to a role whose policy covers only `PREFIX/*`, it
+goes on, as `cargoship delete` does, unless the upload's ID, or a version
+under the prefix, says an earlier release may have stored it there. The
+objects a release before v0.52.0 stored of it under those roots, or under the
+prefix with its `//` collapsed, aren't counted: `cargoship delete` never
+removes them, and no run of this release writes there. That check judged every other one, so the check after the
 deletes doesn't name one of them: a manifest `--allow-unreadable` let it
 past, and a dependent `--allow-dependents` let it strand, even once its
 manifest changes, as a running interrupted upload saves its partial manifest
@@ -1570,7 +1576,8 @@ When a manifest new or changed since can't be read, or one its chain names
 can't be (a throttled `GET`, a KMS failure, `AccessDenied`), or an
 interrupted upload's partial manifest is gone with no final one stored, and
 objects of it, or a multipart upload in progress, as a resume still storing a
-chunk has, are left where `cargoship delete` of it looks, or can't be listed, the
+chunk has, are left that `cargoship delete` of it would remove, or can't be
+listed (the error says what to allow or fix first), the
 command exits `1` too, with `couldn't confirm that no version needs what it
 removed`, and names each, saying which are interrupted uploads: any of them
 may be one that needs what it removed. Fix what stops each read

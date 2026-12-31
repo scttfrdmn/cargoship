@@ -770,6 +770,34 @@ func datedListingTo(t *testing.T, to string, age time.Duration) {
 	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
 }
 
+// scopedListingTo, when scoped, points the CLI at a proxy in front of the
+// endpoint it is pointed at that refuses each listing outside prefix/, as S3
+// refuses one to a role whose policy covers only prefix/*, and calls
+// refused(true) at each of a rooted root's.
+func scopedListingTo(t *testing.T, scoped bool, prefix string, refused func(bool)) {
+	t.Helper()
+	if !scoped {
+		return
+	}
+	target, err := url.Parse(os.Getenv("AWS_ENDPOINT_URL"))
+	require.NoError(t, err)
+	rp := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if (q.Has("list-type") || r.Method == http.MethodGet && q.Has("uploads")) &&
+			!strings.HasPrefix(q.Get("prefix"), prefix+"/") {
+			if strings.HasPrefix(q.Get("prefix"), "/") {
+				refused(true)
+			}
+			answerS3Error3139(w, http.StatusForbidden, "AccessDenied")
+			return
+		}
+		rp.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+}
+
 // deleteUnder deletes from the emulator every object under root, as a
 // handler may, which can't stop the test.
 func deleteUnder(e *uploadEmulator, t *testing.T, root string) {
@@ -812,9 +840,15 @@ func (e *uploadEmulator) openChunk3139(t *testing.T, key string) func() {
 // named. When objects of it are left, or a multipart upload in progress, as a
 // resume of it still storing a chunk has (round 5), under its rooted roots
 // too, or one completes between the listings, or they can't be listed, it
-// can't be judged: what is left is what delete finds (round 6). Then what the error says to do works: delete takes it as an upload
-// that saved no manifest, which it removes only once nothing of it is newer
-// than orphanQuietPeriod, and the error named interruptedQuietPeriod.
+// can't be judged: what is left is what delete finds (round 6). What is left
+// is what delete would remove, under the same role (round 7): S3's refusal
+// of a listing of its rooted roots to a role whose policy covers only p/*,
+// which delete goes on past, leaves nothing, and neither do the files a
+// direct upload before v0.52.0 stored of it under the prefix as path.Join
+// cleans it, which delete never removes. Then what the error says to do
+// works, under the same role: delete takes it as an upload that saved no
+// manifest, which it removes only once nothing of it is newer than
+// orphanQuietPeriod, and the error named interruptedQuietPeriod.
 //
 // p builds on v1. Its partial manifest is held until delete of v1 sends its
 // first DeleteObjects; at the first read of it after, the partial manifest,
@@ -826,10 +860,17 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 		// its own uploads/<id>/ and "/" for the rooted /p/uploads/<id>/, a
 		// multipart upload of it is in progress under, when mpu, which
 		// completes at the first listing of those under its uploads/<id>/
-		// when completes; and failList, failMPU are whether the listing of
-		// the objects, or of the multipart uploads, fails.
-		left, mpu, completes, failList, failMPU bool
-		mpuAt                                   string
+		// when completes; and failList, failMPU, failRooted are whether the
+		// listing of the objects, or of the multipart uploads, under its
+		// uploads/<id>/, or of those under its rooted roots, fails.
+		left, mpu, completes, failList, failMPU, failRooted bool
+		mpuAt                                               string
+		// scoped is whether the role's policy covers only p/*, so S3
+		// refuses each listing outside it, the rooted roots' among them,
+		// to the delete and to what the error says to do (round 7). cleaned
+		// is whether the prefix has a //, and the files a direct upload
+		// before v0.52.0 stored of p are under it as path.Join cleans it.
+		scoped, cleaned bool
 		// why is what the error says of it, or "" when it isn't named.
 		why string
 	}{
@@ -845,10 +886,27 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 			why: "and 1 object(s) and 0 multipart upload(s) in progress of it are left"},
 		{name: "its multipart uploads can't be listed", failMPU: true,
 			why: "listing what is left of it failed: list the multipart uploads under"},
+		// Round 7: delete goes on past S3's refusal of a listing of a
+		// rooted root of an upload with no manifest when nothing says a
+		// release that stored there stored it, so the check does; and
+		// what it says to do works under the same role.
+		{name: "nothing of it is left, and a role scoped to the prefix can't list its rooted roots", scoped: true},
+		{name: "objects of it are left, and a role scoped to the prefix can't list its rooted roots", left: true,
+			scoped: true},
+		{name: "its rooted roots' multipart uploads can't be listed", failRooted: true,
+			why: "`cargoship delete` of it can't tell either, so first fix the listing (permissions, throttling)"},
+		// Round 7: delete never removes what a direct upload before
+		// v0.52.0 stored of it under the prefix as path.Join cleans it,
+		// and no resume writes there, so it isn't left.
+		{name: "nothing of it is left but a direct upload's files under the prefix as path.Join cleans it",
+			cleaned: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
-			const prefix = "f4-3139-gone"
+			prefix := "f4-3139-gone"
+			if c.cleaned {
+				prefix = "f4-3139//gone"
+			}
 			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3139 a\n"})
 			require.NoError(t, e.sync(t, src, prefix))
 			touchFile(t, src, "b.txt", "cargoship-test 3139 b\n", time.Now().Add(-time.Hour))
@@ -863,10 +921,27 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 			if c.mpu {
 				complete = e.openChunk3139(t, c.mpuAt+root+"shard-1/chunk-a-resume-is-storing.tar.zst")
 			}
-			var published, gone, unlisted, completed atomic.Bool
+			if c.cleaned {
+				cleaned := cleanedUploadRoot(prefix, p)
+				require.Equal(t, "f4-3139/gone/uploads/"+p+"/", cleaned)
+				e.putObject(t, cleaned+"files/a.txt", "cargoship-test 3139 a, stored before v0.52.0")
+			}
+			var published, gone, unlisted, completed, refused atomic.Bool
 			frontEmulator(t, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
 				q := r.URL.Query()
+				listing := q.Has("list-type") || r.Method == http.MethodGet && q.Has("uploads")
 				switch {
+				case c.scoped && listing && !strings.HasPrefix(q.Get("prefix"), prefix+"/"):
+					if strings.HasPrefix(q.Get("prefix"), "/") {
+						refused.Store(true)
+					}
+					answerS3Error3139(w, http.StatusForbidden, "AccessDenied")
+					return
+				case c.failRooted && gone.Load() && r.Method == http.MethodGet && q.Has("uploads") &&
+					strings.HasPrefix(q.Get("prefix"), "/"):
+					unlisted.Store(true)
+					answerS3Error3139(w, http.StatusServiceUnavailable, "SlowDown")
+					return
 				case isDeleteObjects(r) && !published.Swap(true):
 					publish()
 				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+partialKey) && published.Load() &&
@@ -892,6 +967,7 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 
 			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v1, "--yes", "--region", testRegion)
 			require.True(t, gone.Load(), "p's partial manifest is gone by its read after the deletes:\n%s", out)
+			assert.Equal(t, c.scoped, refused.Load(), "S3 refused a listing of p's rooted roots:\n%s", out)
 			if !c.left && c.why == "" {
 				require.NoError(t, err, "nothing of p is left, so it needs nothing:\n%s", out)
 				assert.NotContains(t, out, p+" (")
@@ -902,7 +978,7 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 			assert.Contains(t, msg, p+" ("+uploadURL(e.bucket, prefix, p)+"), an interrupted upload: its partial "+
 				"manifest is gone, and no final manifest is stored")
 			if c.why != "" {
-				assert.Equal(t, c.failList || c.failMPU, unlisted.Load(), msg)
+				assert.Equal(t, c.failList || c.failMPU || c.failRooted, unlisted.Load(), msg)
 				assert.Equal(t, c.completes, completed.Load(), msg)
 				assert.Contains(t, msg, c.why)
 				return
@@ -917,14 +993,19 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 			wait := time.Duration(minutes) * time.Minute
 			require.NoError(t, e.sync(t, src, prefix, "--force"))
 			datedListingTo(t, substrateURL, wait-time.Minute)
+			scopedListingTo(t, c.scoped, prefix, refused.Store)
 			out, err = runOut(t, NewDeleteCmd(), uploadURL(e.bucket, prefix, p), "--yes", "--region", testRegion)
 			require.Error(t, err, "a minute before the wait it named, delete refuses p:\n%s", out)
 			assert.Contains(t, err.Error(), "it has no manifest, and an object under it was written")
 			require.NotEmpty(t, e.keysUnder(t, prefix, p))
 			datedListingTo(t, substrateURL, wait+30*time.Second)
+			refused.Store(false)
+			scopedListingTo(t, c.scoped, prefix, refused.Store)
 			out, err = runOut(t, NewDeleteCmd(), uploadURL(e.bucket, prefix, p), "--yes", "--region", testRegion)
 			require.NoError(t, err, "once the wait it named has passed, delete removes what is left of p:\n%s", out)
 			assert.Empty(t, e.keysUnder(t, prefix, p))
+			assert.Equal(t, c.scoped, refused.Load(), "S3 refused delete's listing of p's rooted roots, which it "+
+				"went past:\n%s", out)
 		})
 	}
 }

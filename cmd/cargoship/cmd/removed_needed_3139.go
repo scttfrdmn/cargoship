@@ -198,9 +198,9 @@ func (r removal) changedSince(ctx context.Context, finalIDs, interruptedIDs []st
 	finals, unreadable, sources := readFinalManifestSources(ctx, r.s3, r.kms, r.bucket, r.prefix, finalIDs)
 	partials, unreadablePartials := readPartialManifests(ctx, r.s3, r.kms, r.bucket, r.prefix, interruptedIDs)
 	listed := r.before.newOrChanged(finals, sources, partials)
-	promoted, unjudged := r.promoted(ctx, vanished(interruptedIDs, partials, unreadablePartials))
-	unreadable = dropDataFilesAtManifestKeys(r.bucket, r.prefix, slices.Concat(r.before.manifests, finals, partials),
-		append(unreadable, unreadablePartials...))
+	all := slices.Concat(r.before.manifests, finals, partials)
+	promoted, unjudged := r.promoted(ctx, vanished(interruptedIDs, partials, unreadablePartials), all)
+	unreadable = dropDataFilesAtManifestKeys(r.bucket, r.prefix, all, append(unreadable, unreadablePartials...))
 	for _, u := range unreadable {
 		unjudged = append(unjudged, unjudgedUpload{id: u.UploadID, partial: slices.Contains(interruptedIDs, u.UploadID),
 			err: u.Err})
@@ -261,15 +261,17 @@ var errPartialGone = errors.New("its partial manifest is gone, and no final mani
 // partial manifest was gone once listed, as a resume that finished stores
 // its final manifest and then deletes its partial one: one stored is a new
 // version. One neither of whose manifests can be read can't be judged, but
-// for one of which nothing is left (leftUnjudged).
-func (r removal) promoted(ctx context.Context, ids []string) ([]afterManifest, []unjudgedUpload) {
+// for one of which nothing is left (leftUnjudged), all being the manifests
+// under the prefix.
+func (r removal) promoted(ctx context.Context, ids []string, all []*manifest.Manifest) ([]afterManifest,
+	[]unjudgedUpload) {
 	var listed []afterManifest
 	var unjudged []unjudgedUpload
 	for _, id := range ids {
 		m, _, err := manifest.DownloadFromS3WithOptions(ctx, r.s3, r.kms, r.bucket, r.prefix, id, manifest.DownloadOptions{})
 		switch {
 		case manifest.IsNotFound(err):
-			if why := r.leftUnjudged(ctx, id); why != nil {
+			if why := r.leftUnjudged(ctx, id, all); why != nil {
 				unjudged = append(unjudged, unjudgedUpload{id: id, partial: true, err: why})
 			}
 		case err != nil:
@@ -285,12 +287,21 @@ func (r removal) promoted(ctx context.Context, ids []string) ([]afterManifest, [
 // stores no final one, can't be judged, or nil when nothing of it is left: a
 // delete of it removed it, as one of an abandoned interrupted upload does, so
 // it restores nothing and needs nothing (#3147 review round 4). What is left
-// is what delete finds of an upload with no manifest, by the same listings
-// (listOrphanState, holdsNothing, storedElsewhere, round 6): an object, or a
-// multipart upload in progress, as a resume still storing a chunk has, under
-// its roots, rooted ones too. One of which something is left, or whose
-// listing fails, can't be judged.
-func (r removal) leftUnjudged(ctx context.Context, id string) error {
+// is what `cargoship delete` of it would remove or abort, under the same role,
+// found by the same functions (rounds 6 and 7): an object under its roots, or
+// a multipart upload in progress, as a resume still storing a chunk has,
+// there or under its rooted roots (listOrphanState, holdsNothing). A listing
+// of those that fails leaves it unjudged, but one under a rooted root that
+// delete goes on past (rootedOrphanProbe.stop, all being the manifests under
+// the prefix): S3 refused it, as to a role whose policy covers only p/*, and
+// nothing says a release that stored anything there stored the upload. What
+// delete never removes of an upload with no manifest isn't looked at: the
+// objects under its rooted roots, and under its root under the prefix as
+// path.Join cleaned it, on which delete refuses and names the removal by hand
+// (rootedOrphanError, cleanedNotStoredError). Only a release before v0.52.0
+// stored them, and no resume by this one writes there, so the advice to
+// delete what is left would never clear it.
+func (r removal) leftUnjudged(ctx context.Context, id string, all []*manifest.Manifest) error {
 	st, err := listOrphanState(ctx, r.s3, r.bucket, r.prefix, id)
 	switch {
 	case err != nil:
@@ -299,10 +310,30 @@ func (r removal) leftUnjudged(ctx context.Context, id string) error {
 		return fmt.Errorf("%w, and %d object(s) and %d multipart upload(s) in progress of it are left", errPartialGone,
 			st.objects, len(st.open.keys))
 	}
-	if err := storedElsewhere(ctx, r.s3, r.bucket, r.prefix, id, st.rootedOpen, errPartialGone); err != nil {
-		return fmt.Errorf("%w, and %w", errPartialGone, err)
+	if f := (&rootedOrphanProbe{open: st.rootedOpen}).stop(r.bucket, id, all); f != nil {
+		return r.unlisted(id, f)
 	}
 	return nil
+}
+
+// unlisted is leftUnjudged's error for upload id when f, a failed listing of
+// one of its rooted roots, stops a delete of it (rootedOrphanProbe.stop): it
+// says what fixes it, so the delete the advice ends with can go on. S3's
+// refusal stops one only when something says a release that stored there
+// may have stored the upload, and then delete lists each of its rooted roots
+// (rootedOrphanRoots), so the fix is each permission those listings take.
+func (r removal) unlisted(id string, f *rootedStop) error {
+	may, fix := "", "fix the listing (permissions, throttling)"
+	if f.why != "" {
+		may = fmt.Sprintf(", and such a release may have %s, as %s", f.left, f.why)
+	}
+	if isAccessDenied(f.l.err) {
+		fix = fmt.Sprintf("allow it %s, and s3:ListBucket on each of the prefixes %s, which it lists for what such a "+
+			"release stored of the upload", f.allow, strings.Join(rootedOrphanRoots(r.prefix, id), ", "))
+	}
+	return fmt.Errorf("%w, and whether %s under s3://%s/%s, where %s, can't be told: the listing there failed (%w)%s. "+
+		"`cargoship delete` of it can't tell either, so first %s", errPartialGone, f.what, r.bucket, f.l.root,
+		rootedStoredAt(r.bucket, r.prefix, f.l.root), f.l.err, may, fix)
 }
 
 // fetcher reads a version a chain names as restore reads it
