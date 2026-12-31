@@ -62,6 +62,7 @@ func TestSettleDeletionOnlyWrite(t *testing.T) {
 	sentObject := manifest.SentObject{Bucket: "b", Key: "p/uploads/u/manifest.json.gz", Body: []byte("cargoship-test 1933 manifest")}
 	lost := errors.New("failed to upload manifest to S3: request send failed: EOF")
 	unsent := errors.New("get credentials: the SSO session has expired (cargoship-test 3136)")
+	dialFailed := errors.New("request send failed: dial tcp 127.0.0.1:1: connect: connection refused (cargoship-test 3136)")
 	forbidden := putResponseError(http.StatusForbidden, "AccessDenied")
 	const (
 		recorded  = "recorded"
@@ -101,7 +102,15 @@ func TestSettleDeletionOnlyWrite(t *testing.T) {
 		{"no object at the key, the write unanswered", sentObject, lost, false, &deletionManifestGetter{err: &types.NoSuchKey{}}, false, pending, true},
 		{"no object at the key, a 403 after an unanswered attempt", sentObject, forbidden, false,
 			&deletionManifestGetter{err: &types.NoSuchKey{}}, false, pending, true},
-		{"no object at the key, nothing sent", sentObject, unsent, true, &deletionManifestGetter{err: &types.NoSuchKey{}}, false, notStored, true},
+		// #3136 review, round 1: a write that sent nothing isn't read back
+		// either; a network that dropped before it fails the read too.
+		{"nothing sent, the read would fail", sentObject, unsent, true,
+			&deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, notStored, false},
+		{"each attempt's dial refused, the read would fail", sentObject, dialFailed, true,
+			&deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, notStored, false},
+		// A 409 or a 412 says an object is at the key, or is about to be.
+		{"no object at the key after a 409", sentObject, putResponseError(http.StatusConflict, "ConditionalRequestConflict"), false,
+			&deletionManifestGetter{err: &types.NoSuchKey{}}, false, pending, true},
 		{"the read fails", sentObject, lost, false, &deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, unknown, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

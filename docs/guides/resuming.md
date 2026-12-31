@@ -1620,8 +1620,10 @@ run ([#1899](https://github.com/scttfrdmn/cargoship/issues/1899)). It says
 `Upload incomplete: every file was stored, but the final manifest was not written; resuming the upload writes it`.
 Fix the cause, for example grant `s3:PutObject` on
 `uploads/<upload-id>/manifest.json.gz`, then run `cargoship resume <upload-id>`.
-A write S3 got and didn't refuse, whose answer was lost or was a `5xx`, may
-yet be stored though nothing is at the key when the run reads it back. Since
+A write S3 got and didn't refuse, whose answer was lost or was a `5xx`,
+`412` or `409`, may yet be stored though nothing is at the key when the run
+reads it back. A write whose every attempt failed to connect sent nothing, and
+is cleaned up as a refused one is. Since
 v0.58.0 such a run keeps its state and everything it stored, whatever its
 cleanup setting, and says the manifest "may yet appear"
 ([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)); the resume

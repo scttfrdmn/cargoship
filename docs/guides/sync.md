@@ -893,8 +893,9 @@ not be stored"; run `sync` again (see
 [Recovery](/reference/recovery#may-or-may-not-be-stored-the-final-manifest-s-write-failed)).
 Since v0.58.0 so does a sync that finds nothing at the key after S3 got an
 attempt of the write it didn't refuse, one whose answer was lost or was a
-`5xx`: S3 can still store that attempt, and the error says the manifest "may
-yet appear" ([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)).
+`5xx`, `412` or `409`: S3 can still store that attempt, and the error says the
+manifest "may yet appear"
+([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)).
 Before, such a sync deleted what it stored, and a write S3 stored later
 published a version that named deleted objects.
 In v0.51.0 and v0.51.1 such a sync deleted the changed files' objects, which the

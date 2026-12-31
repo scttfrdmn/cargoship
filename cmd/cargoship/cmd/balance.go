@@ -1854,10 +1854,11 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 
 	// Upload updated manifest
 	p("📤 Uploading updated manifest...\n")
-	// #1791 review: the write's requests are recorded, to tell a write S3
-	// refused from one that may yet be stored (rebalancedManifestWriteFailed).
-	// #3136: as the final manifest's write records them; a 501 is a refusal
-	// too (#3138).
+	// #1791 review: the write's attempts are recorded, to tell a write that
+	// stored nothing from one that may yet be stored
+	// (rebalancedManifestWriteFailed). #3136: as the final manifest's write
+	// records them: a 501 is a refusal too (#3138), and an attempt that never
+	// connected sent nothing; a 412 or 409 isn't one, nor is a read.
 	var attempts pipeline.WriteAttempts
 	writeClient := attempts.Client(s3Client)
 	// #1791 review round 2: on condition that the manifest is the one this
@@ -1865,14 +1866,14 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// one's left the other's new chunks named by nothing, silently. Now the
 	// later write fails with ErrManifestChanged, which stored nothing: no
 	// attempt of it was stored, and none still in flight can be. That counts
-	// as refused whatever attempts recorded, which also counts the 412's
-	// read-back and any earlier attempt that got no answer.
+	// as refused whatever attempts recorded: the 412 that answers a write
+	// whose manifest changed, and any earlier attempt that got no answer.
 	var sent manifest.SentObject
 	ours := manifest.ManifestSource{}
 	var readBack *manifest.Manifest
 	if werr := m.UploadToS3(ctx, writeClient, true, append([]manifest.WriteOption{manifest.IfUnchanged(src),
 		manifest.RecordSent(&sent)}, store...)...); werr != nil {
-		refused := attempts.RefusedEach() || errors.Is(werr, manifest.ErrManifestChanged)
+		refused := attempts.RefusedEach(sent.Bucket, sent.Key) || errors.Is(werr, manifest.ErrManifestChanged)
 		var changed bool
 		var err error
 		if readBack, ours, changed, err = rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix,

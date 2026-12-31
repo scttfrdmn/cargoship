@@ -181,8 +181,9 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	result.BytesExtracted = extractStats.BytesExtracted
 
 	// Ensure cleanup of temp directory
+	keepFiles := req.KeepTemp
 	defer func() {
-		if !req.KeepTemp {
+		if !keepFiles {
 			if err := os.RemoveAll(tempDir); err != nil {
 				slog.Warn("failed to cleanup temp directory",
 					"path", tempDir,
@@ -195,8 +196,16 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	// #2314 review: a failure from here on, an interruption included, names
 	// the directory KeepTemp kept. Nothing named it, and the error of a
 	// signal before the upload stored anything said it was removed.
+	//
+	// #3136 review, round 1: an upload whose final manifest may or may not
+	// be stored keeps them too, KeepTemp or not, and its resume state, so
+	// `cargoship resume` can finish it: the one way on that deletes nothing.
+	// A manifest S3 got and didn't answer can be stored after a read found
+	// nothing at its key, and a delete of the upload, the way on without
+	// the files, removed what it then names.
 	kept := func(err error) error {
-		if req.KeepTemp {
+		if req.KeepTemp || errors.As(err, new(*UnconfirmedUploadError)) {
+			keepFiles = true
 			return &KeptFilesError{Dir: tempDir, Err: err}
 		}
 		return err
@@ -703,9 +712,12 @@ func interruptedUpload(ctx context.Context, result *pipeline.Result, runErr erro
 
 // UnconfirmedUploadError is a migration whose upload's final manifest may or
 // may not be stored (#1622): its write failed, and reading it back failed
-// too. Nothing was deleted, and the original archive is kept. UploadID names
-// the upload, so the caller can say how to check whether it is stored before
-// a re-run stores the archive again as a second upload (#2314 review).
+// too, or found nothing there while an attempt S3 didn't refuse can still be
+// stored (#3136). Nothing was deleted, and the original archive is kept.
+// UploadID names the upload, so the caller can say how to finish it before a
+// re-run stores the archive again as a second upload (#2314 review). Migrate
+// returns it in a *KeptFilesError, KeepTemp or not: the extracted files and
+// the upload's resume state are kept, for `cargoship resume` (#3136 review).
 type UnconfirmedUploadError struct {
 	UploadID string
 	Err      *pipeline.ManifestUnconfirmedError
@@ -721,7 +733,9 @@ func (e *UnconfirmedUploadError) Unwrap() error { return e.Err }
 
 // KeptFilesError is the failure, or the interruption, of a migration with
 // KeepTemp after it extracted the archive: Dir holds the extracted files,
-// which are kept (#2314 review).
+// which are kept (#2314 review). So is the failure of one whose upload's
+// final manifest may or may not be stored (UnconfirmedUploadError), KeepTemp
+// or not (#3136 review).
 type KeptFilesError struct {
 	Dir string
 	Err error

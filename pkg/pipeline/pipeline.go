@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -1482,7 +1481,7 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		var sent manifest.SentObject
 		var attempts WriteAttempts // #3136: how S3 answered each attempt of the write
 		if err := p.uploadManifest(ctx, &sent, &attempts); err != nil {
-			p.manifestWriteFailed(ctx, result, &sent, attempts.RefusedEach(), err)
+			p.manifestWriteFailed(ctx, result, &sent, attempts.RefusedEach(sent.Bucket, sent.Key), err)
 		} else if stamp, ok := sent.Stamp(); ok {
 			result.ManifestStamp = &stamp // #1830
 		}
@@ -1843,19 +1842,11 @@ func (p *Pipeline) finalManifestStored(ctx context.Context, sent *manifest.SentO
 // settles its write by it too (#1933).
 //
 // #3136: err is the last attempt's. An earlier one S3 didn't refuse can be
-// stored all the same, so a write is settled as stored nothing only when
-// S3 refused each attempt too (WriteAttempts.RefusedEach).
+// stored all the same, so the final manifest's write is settled by each of
+// its attempts (WriteAttempts.RefusedEach), not by err.
 func WriteRefused(err error) bool {
 	var re *awshttp.ResponseError
-	if !errors.As(err, &re) {
-		return false
-	}
-	switch status := re.HTTPStatusCode(); status {
-	case http.StatusPreconditionFailed, http.StatusConflict:
-		return false
-	default:
-		return refusedStatus(status)
-	}
+	return errors.As(err, &re) && refusedStatus(re.HTTPStatusCode())
 }
 
 // manifestWriteFailed settles a run whose final manifest write returned err,
@@ -1874,7 +1865,7 @@ func WriteRefused(err error) bool {
 //     refuse can still be stored (#3136): the run is interrupted, so nothing
 //     is deleted and the resume state is kept (manifestUnconfirmed).
 //
-// refusedEach is whether S3 refused each request the write sent
+// refusedEach is whether each attempt of the write stored nothing
 // (WriteAttempts.RefusedEach); manifestWriteStored says how it settles
 // the write.
 //
@@ -1883,7 +1874,7 @@ func WriteRefused(err error) bool {
 // reach.
 func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent *manifest.SentObject, refusedEach bool,
 	err error) {
-	stored, rerr := p.manifestWriteStored(ctx, sent, refusedEach, err)
+	stored, rerr := p.manifestWriteStored(ctx, sent, refusedEach)
 	switch {
 	case stored == storedOurs:
 		p.infof("✅ Manifest uploaded: s3://%s/%s (stored; the response to its write was lost)\n", p.config.S3Bucket, sent.Key)
@@ -1924,33 +1915,35 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 }
 
 // manifestWriteStored is what is at the final manifest's key after its
-// write, of sent, failed with err (#1622), and the read-back's error.
-// refusedEach is whether S3 refused each request the write sent.
+// write, of sent, failed (#1622), and the read-back's error.
+// refusedEach is whether each attempt of the write stored nothing
+// (WriteAttempts.RefusedEach): S3 refused it, or it was never sent.
 //
 // The key isn't read when the write already settled it: the write's own
-// check found another upload's manifest there (sent.Taken), or S3 refused
-// the write (WriteRefused) at each attempt, so nothing is stored. A read
-// could only fail or say so again, and a failed one made such a run "may or
-// may not be stored".
+// check found another upload's manifest there (sent.Taken), or no attempt
+// of it can be stored, so nothing is. A read could only fail or say so
+// again, and a failed one made such a run "may or may not be stored": a
+// network that dropped before the write was sent fails the read too.
 //
-// #3136: nor does nothing at the key settle a write S3 didn't refuse at each
-// attempt. An attempt it got and didn't answer, or answered with a 5xx, can
-// be stored after the read, and a run that took the read for the write's
-// end deleted what the manifest then published names. Such a write is
-// storedPending. The last attempt's refusal doesn't settle it either: a
-// retry's 403 doesn't undo the attempt before it.
-func (p *Pipeline) manifestWriteStored(ctx context.Context, sent *manifest.SentObject, refusedEach bool,
-	err error) (storedManifest, error) {
+// #3136: nor does nothing at the key settle any other write. An attempt S3
+// got and didn't answer, or answered with a 5xx, can be stored after the
+// read, and a run that took the read for the write's end deleted what the
+// manifest then published names. So can the object a 412 or a 409 says is
+// at the key, or about to be. Such a write is storedPending. The last
+// attempt's refusal doesn't settle it either: a retry's 403 doesn't undo
+// the attempt before it.
+func (p *Pipeline) manifestWriteStored(ctx context.Context, sent *manifest.SentObject,
+	refusedEach bool) (storedManifest, error) {
 	switch {
 	case sent != nil && sent.Taken:
 		return storedOther, nil
-	case refusedEach && WriteRefused(err):
+	case refusedEach:
 		return storedNone, nil
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
 	defer cancel()
 	stored, rerr := p.finalManifestStored(rctx, sent)
-	if stored == storedNone && !refusedEach && sent != nil && sent.Key != "" {
+	if stored == storedNone {
 		return storedPending, nil
 	}
 	return stored, rerr

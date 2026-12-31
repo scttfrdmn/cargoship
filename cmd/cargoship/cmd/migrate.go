@@ -265,7 +265,7 @@ Examples:
 				warnMigrateSignal(cmd.ErrOrStderr(), late, result, migrateErr)
 			})
 			defer held.end()
-			if u := unconfirmedMigration(err, destBucket, destPrefix); u != nil {
+			if u := unconfirmedMigration(err); u != nil {
 				return u // #2314 review
 			}
 			if err != nil {
@@ -408,28 +408,33 @@ func (e *migrateInterruptedError) Error() string {
 }
 
 // unconfirmedMigration is the error of a migration, which failed with err,
-// whose upload's final manifest may or may not be stored in bucket under
-// prefix (#1622), or nil. #2314 review: it said "pipeline completed with
-// errors: 1 errors", so a re-run stored the archive again as a second upload.
-// With --keep-temp, `cargoship resume` finishes the upload from the kept
-// files; without, their resume state is removed with them.
-func unconfirmedMigration(err error, bucket, prefix string) error {
+// whose upload's final manifest may or may not be stored (#1622), or nil.
+// #2314 review: it said "pipeline completed with errors: 1 errors", so a
+// re-run stored the archive again as a second upload.
+//
+// #3136 review, round 1: the way on is `cargoship resume`, which deletes
+// nothing: it writes the manifest from the extracted files the migration
+// kept, KeepTemp or not (migration.KeptFilesError), if it isn't stored, and
+// says the upload already completed if it is. Without --keep-temp the files
+// were removed, and the way on was to verify the upload, and if it wasn't
+// stored, `cargoship delete` it. A manifest S3 got and didn't answer can be
+// stored after the read found nothing at its key (#3136), and it then named
+// what the delete removed.
+func unconfirmedMigration(err error) error {
 	var u *migration.UnconfirmedUploadError
 	if !errors.As(err, &u) {
 		return nil
 	}
-	upload := "s3://" + bucket + "/" + manifest.UploadsPrefix(prefix) + u.UploadID
+	remove := "the extracted files"
 	var kept *migration.KeptFilesError
 	if errors.As(err, &kept) {
-		return fmt.Errorf("migration failed: %w. The original archive is kept. Run `cargoship resume %s`: it writes "+
-			"the manifest from the kept files if it isn't stored, and if it is, says the upload already completed, "+
-			"which it then is. Running the migration again instead stores the archive as a second upload",
-			err, shellArg(u.UploadID))
+		remove = kept.Dir
 	}
-	return fmt.Errorf("migration failed: %w. The original archive is kept. The extracted files are removed, so the "+
-		"upload can't be resumed%s. Before you run the migration again, which stores the archive as a second upload, check whether upload %s "+
-		"is stored with `cargoship verify %s`: if it is, the migration is complete; if not, `cargoship delete` "+
-		"upload %s, then run it again", err, dropSourcelessState(u.UploadID), u.UploadID, shellArg(upload), u.UploadID)
+	return fmt.Errorf("migration failed: %w. The original archive is kept, and so is the upload's local resume "+
+		"state. Run `cargoship resume %s`: it writes the manifest from the kept files if it "+
+		"isn't stored, and if it is, says the upload already completed, which it then is. Then remove %s. Don't "+
+		"delete the upload: S3 may still store its manifest, which then names what the delete removed. Running the "+
+		"migration again instead stores the archive as a second upload", err, shellArg(u.UploadID), remove)
 }
 
 // Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and

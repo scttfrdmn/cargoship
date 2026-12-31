@@ -88,6 +88,7 @@ func TestFinalManifestStored(t *testing.T) {
 // the run is interrupted, as when the key can't be read.
 func TestManifestWriteFailed(t *testing.T) {
 	lost := errors.New("read tcp: connection reset by peer")
+	dialRefusedErr := errors.New("request send failed: dial tcp 127.0.0.1:1: connect: connection refused")
 	exists := func(cause error) error {
 		return fmt.Errorf("%w: s3://b/k: %w", manifest.ErrManifestExists, cause)
 	}
@@ -107,9 +108,12 @@ func TestManifestWriteFailed(t *testing.T) {
 		{name: "stored and ours", getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
 		{name: "can't be told", getter: &manifestGetter{err: errors.New("i/o timeout")}, wantInterrupted: true},
 		{name: "unanswered, nothing there yet", getter: &manifestGetter{err: &types.NoSuchKey{}}, wantInterrupted: true, wantPending: true},
-		// Each attempt was refused: none can be stored later. A write
-		// that sent nothing is one, as when it failed before its first.
-		{name: "sent nothing, nothing there", refused: true, getter: &manifestGetter{err: &types.NoSuchKey{}}},
+		// Each attempt stored nothing: none can be stored later, so the key
+		// isn't read. A write that sent nothing is one, as when it failed
+		// before its first, and so is one each of whose dials was refused
+		// (#3136 review, round 1), when a read would fail too.
+		{name: "sent nothing", refused: true, getter: &manifestGetter{err: &types.NoSuchKey{}}, noRead: true},
+		{name: "each dial refused, a read would fail", writeErr: dialRefusedErr, refused: true, getter: &manifestGetter{err: dialRefusedErr}, noRead: true},
 		{name: "another upload's", getter: &manifestGetter{body: []byte("cargoship-test other")}, wantTaken: true},
 		{name: "cancelled, stored and ours", getter: &manifestGetter{body: sentManifest.Body}, cancelled: true, wantSuccess: true},
 		{name: "cancelled, not stored", getter: &manifestGetter{err: &types.NoSuchKey{}}, cancelled: true, wantInterrupted: true},
@@ -130,6 +134,9 @@ func TestManifestWriteFailed(t *testing.T) {
 		// attempt that stored it.
 		{name: "412, the write's read-back failed", writeErr: exists(responseError(http.StatusPreconditionFailed, "PreconditionFailed")), getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
 		{name: "409", writeErr: exists(responseError(http.StatusConflict, "ConditionalRequestConflict")), getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
+		// #3136 review, round 1: and nothing there yet doesn't settle them.
+		{name: "409, nothing there yet", writeErr: exists(responseError(http.StatusConflict, "ConditionalRequestConflict")), getter: &manifestGetter{err: &types.NoSuchKey{}}, wantInterrupted: true, wantPending: true},
+		{name: "412, nothing there yet", writeErr: exists(responseError(http.StatusPreconditionFailed, "PreconditionFailed")), getter: &manifestGetter{err: &types.NoSuchKey{}}, wantInterrupted: true, wantPending: true},
 		{name: "503", writeErr: responseError(http.StatusServiceUnavailable, "SlowDown"), getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
 		{name: "500, nothing there yet", writeErr: responseError(http.StatusInternalServerError, "InternalError"), getter: &manifestGetter{err: &types.NoSuchKey{}}, wantInterrupted: true, wantPending: true},
 	} {
