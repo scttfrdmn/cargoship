@@ -39,7 +39,7 @@ func TestManifestWriteFailed_RecordsTheStampItReadBack(t *testing.T) {
 	result := &Result{Success: true}
 	sent := sentManifest
 	_ = captureStderr(t, func() {
-		p.manifestWriteFailed(context.Background(), result, &sent, errors.New("read tcp: connection reset by peer"))
+		p.manifestWriteFailed(context.Background(), result, &sent, false, errors.New("read tcp: connection reset by peer"))
 	})
 	require.True(t, result.Success, "errors: %v", result.Errors)
 	require.NotNil(t, result.ManifestStamp, "the manifest the read-back found is recorded")

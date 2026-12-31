@@ -71,15 +71,24 @@ func newDroppedManifestProxy(t *testing.T, e *uploadEmulator, prefix string, sta
 				closeConn(t, w)
 				return
 			}
+			code := "AccessDenied"
+			if status == http.StatusNotImplemented {
+				code = "NotImplemented" // #3138: a store without conditional writes
+			}
 			w.Header().Set("Content-Type", "application/xml")
 			w.WriteHeader(status)
-			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>` + code + `</Code>` +
 				`<Message>cargoship-test 1933: refused</Message></Error>`))
-		case readsFail && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		case r.Method == http.MethodGet || r.Method == http.MethodHead:
+			// #3136: every read of the key is counted, one sent on too.
 			dp.mu.Lock()
 			dp.reads++
 			dp.mu.Unlock()
-			closeConn(t, w)
+			if readsFail {
+				closeConn(t, w)
+				return
+			}
+			proxy.ServeHTTP(w, r)
 		default:
 			proxy.ServeHTTP(w, r)
 		}
@@ -113,10 +122,16 @@ func deletionTree1933(t *testing.T) (src string, want map[string]string) {
 // manifest is the version recorded, one that can't be read back may or may
 // not be stored, and one that isn't stored says no manifest was written. The
 // next sync, on a working network, builds on what is stored.
+//
+// #3136: nothing at the key says no manifest was written only when S3
+// refused each attempt. A write whose connection closed may have reached S3,
+// which can still store it, so it may or may not be stored too; the next
+// sync, finding only the version before, records the deletions again.
 func TestSync_ADeletionOnlyVersionWhoseWriteFailedSaysWhatIsStored(t *testing.T) {
 	const (
 		recorded = "recorded"
 		unknown  = "may be stored"
+		pending  = "nothing there yet"
 		none     = "not stored"
 	)
 	for _, c := range []struct {
@@ -135,10 +150,10 @@ func TestSync_ADeletionOnlyVersionWhoseWriteFailedSaysWhatIsStored(t *testing.T)
 			lp := newLostManifestProxy(t, e, prefix, true, v1)
 			return lp.url, func() (bool, int) { _, _, stored, reads := lp.counts(); return stored, reads }
 		}, unknown},
-		{"nothing is stored", func(t *testing.T, e *uploadEmulator, prefix, v1 string) (string, func() (bool, int)) {
+		{"the connection closes, nothing is stored", func(t *testing.T, e *uploadEmulator, prefix, v1 string) (string, func() (bool, int)) {
 			dp := newDroppedManifestProxy(t, e, prefix, 0, false, v1)
 			return dp.url, func() (bool, int) { _, _, reads := dp.counts(); return false, reads }
-		}, none},
+		}, pending},
 		// S3 refused the write, so it isn't read back: a writer that may
 		// not read its manifests would otherwise say it may be stored.
 		{"S3 refuses the write", func(t *testing.T, e *uploadEmulator, prefix, v1 string) (string, func() (bool, int)) {
@@ -182,6 +197,16 @@ func TestSync_ADeletionOnlyVersionWhoseWriteFailedSaysWhatIsStored(t *testing.T)
 					v2+" as the newest version; if not, it records the deletions again")
 				assert.NotContains(t, err.Error(), "no manifest was written", "the manifest may be stored")
 				assert.Equal(t, ExitError, ExitCode(err))
+			case pending:
+				require.Error(t, err, "a sync whose version may yet be stored must fail")
+				t.Log(err)
+				assert.Positive(t, reads, "the sync must have read its manifest's key back")
+				assert.Contains(t, err.Error(), "may or may not be stored")
+				assert.Contains(t, err.Error(), "may yet appear")
+				assert.Contains(t, err.Error(), "Run sync again: if the manifest is stored, it finds upload ")
+				assert.NotContains(t, err.Error(), "no manifest was written", "the manifest may yet be stored")
+				assert.Equal(t, ExitError, ExitCode(err))
+				assert.Equal(t, []string{v1}, after, "the proxy stored nothing")
 			case none:
 				require.Error(t, err)
 				t.Log(err)
@@ -200,7 +225,7 @@ func TestSync_ADeletionOnlyVersionWhoseWriteFailedSaysWhatIsStored(t *testing.T)
 			require.NoError(t, runSyncCmd(t, e, src, prefix, "--track-deletes"))
 			final := syncUploadIDs(t, e, prefix)
 			assert.Len(t, final, 2, "the deletion must be recorded once")
-			if c.want != none {
+			if c.want == recorded || c.want == unknown {
 				assert.Equal(t, after, final, "the next sync has nothing new to record")
 			}
 			versions := deletionTestVersions(t, e, prefix)
@@ -341,10 +366,11 @@ func TestGhostshipRun_ADeletionOnlyVersionThatMayBeStoredIsInTheHeartbeat(t *tes
 // manifest may be stored, the version may exist, so the cycle logs the
 // warning at WARN with its failure, and the heartbeat carries it (#1854),
 // as the latest cycle's alone (#1889 item 7). A cycle that returned no
-// result lost it. When no manifest is stored, as when the connection closes
-// or S3 refuses the write, no version exists, so nothing is mixed: the cycle
-// returns no result, and neither the log nor the heartbeat warns (#1933
-// review, N2).
+// result lost it. When no manifest is stored, as when S3 refuses the write,
+// no version exists, so nothing is mixed: the cycle returns no result, and
+// neither the log nor the heartbeat warns (#1933 review, N2). A write whose
+// connection closed may yet be stored, though nothing is there when it is
+// read back, so it warns as a stored one does (#3136).
 func TestGhostshipRun_ADeletionOnlyVersionThatMayBeStoredKeepsItsModeWarning(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -361,7 +387,7 @@ func TestGhostshipRun_ADeletionOnlyVersionThatMayBeStoredKeepsItsModeWarning(t *
 		{"the connection closes", func(t *testing.T, e *uploadEmulator, prefix, v1 string) (string, func() (bool, int)) {
 			dp := newDroppedManifestProxy(t, e, prefix, 0, false, v1)
 			return dp.url, func() (bool, int) { _, puts, reads := dp.counts(); return puts > 0, reads }
-		}, false},
+		}, true},
 		{"S3 refuses the write", func(t *testing.T, e *uploadEmulator, prefix, v1 string) (string, func() (bool, int)) {
 			dp := newDroppedManifestProxy(t, e, prefix, http.StatusForbidden, false, v1)
 			return dp.url, func() (bool, int) { _, puts, reads := dp.counts(); return puts > 0, reads }

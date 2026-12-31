@@ -470,19 +470,44 @@ then run it again without `--dry-run`.
 Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept. Run the same command with --resume: it writes the manifest if it isn't stored, and if it is, says the upload already completed, which it then is
 ```
 
+Or, when the key was read back and nothing was there:
+
+```
+Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/manifest.json.gz may or may not be stored: its write failed (…), and a read of the key found nothing there, but S3 got an attempt of the write that it didn't refuse, which it can still store, so the manifest may yet appear. Nothing was deleted, so every object it would name is kept. Run the same command with --resume: …
+```
+
 A write can fail after S3 stored it: the response, and the response to every
 retry, was lost, as when the network drops. So when the final manifest's write
 fails, `upload` and `sync` read the manifest's key back before they delete
 anything ([#1622](https://github.com/scttfrdmn/cargoship/issues/1622)). They
-skip the read when the write's error already settles it: S3 answered it with a
-4xx such as `AccessDenied` (other than `412` and `409`), so nothing is stored,
-or the write's own check found another upload's manifest at the key.
+skip the read when the write already settles it: each attempt of it stored
+nothing, so nothing is stored, or the write's own check found another
+upload's manifest at the key. An attempt stored nothing when S3 answered it
+with a 4xx such as `AccessDenied`, or with `501 NotImplemented`, or when its
+connection was never made, as when the endpoint's name didn't resolve or its
+dial was refused, so none of it was sent. A `412` or `409` isn't such an
+answer: each says an object is at the key, or is about to be. Nor is a reset
+or a timeout once the connection was made. One refused retry doesn't settle
+it: the SDK retries an attempt that got no answer, or a `5xx`, and S3 can
+still store that attempt
+([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)).
 
 - **The manifest stored there is this run's**, byte for byte: the upload is
   complete, and the run says
   `✅ Manifest uploaded: … (stored; the response to its write was lost)`.
 - **Another upload's manifest is stored there**: the run failed, as above.
-- **Nothing is stored there**: the run failed. With cleanup on, as in a
+- **Nothing is stored there, and S3 got an attempt it didn't refuse**: one
+  whose answer was lost, or was a `5xx`, `412` or `409`. S3 can store such an
+  attempt after the read, or the object a `412` or `409` says is at the key,
+  so the manifest may yet appear. The run deletes nothing and keeps
+  its resume state, as when the key can't be read back (below), and its error
+  says `may or may not be stored … the manifest may yet appear`. Rerun as
+  below: a resume finds the manifest if it has appeared, and writes it if
+  not. Before v0.58.0 the run failed and, with cleanup on, deleted what it
+  stored, so a write S3 stored later published a manifest that named deleted
+  data ([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)).
+- **Each attempt stored nothing**: S3 refused it, or it was never sent, as
+  above. The run doesn't read the key, and failed. With cleanup on, as in a
   default `upload` or `sync`, it deletes what it stored, as above, and says
   `Upload incomplete: every file was stored, but the final manifest was not written, so the next run uploads them again`.
   Since v0.52.0 a run with cleanup off (`create upload --cleanup-on-failure=false`,
@@ -502,16 +527,19 @@ or the write's own check found another upload's manifest at the key.
   [above](#already-completed-nothing-to-resume)). After `cargoship resume <upload-id>`,
   run it again. After `sync`, run `sync` again. If the manifest is stored, it
   finds that version; if not, it uploads the changes again, and the first run's
-  objects stay under `uploads/<upload-id>/` with no manifest, for
-  `cargoship delete` to remove. After `migrate`, which keeps the original
-  archive, check the upload with
-  `cargoship verify s3://<bucket>/<prefix>/uploads/<upload-id>` before you
-  migrate again, which stores the archive as a second upload: if it verifies,
-  the migration is complete; if not, `cargoship delete` it, then migrate
-  again. With `--keep-temp`, `cargoship resume <upload-id>` finishes it from
-  the kept files instead. Before v0.54.0 `migrate` said only
+  objects stay under `uploads/<upload-id>/`, so its version restores if its
+  manifest appears later. After `migrate`, which keeps the original archive,
+  run `cargoship resume <upload-id>`. Since v0.58.0 `migrate` keeps the
+  extracted files and the upload's resume state for it, with `--keep-temp` or
+  without, and says where the files are: remove them once the resume
+  completes. Before v0.54.0 `migrate` said only
   `pipeline completed with errors: 1 errors`
-  ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)). A [`ghostship`](/enterprise/ghost-ship) agent
+  ([#2314](https://github.com/scttfrdmn/cargoship/issues/2314)). Before
+  v0.58.0, without `--keep-temp`, it removed the extracted files and said to
+  check the upload with `cargoship verify`, and if it wasn't stored, to
+  `cargoship delete` it. Don't delete an upload whose manifest may yet
+  appear: a manifest stored after the delete names objects that are gone
+  ([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)). A [`ghostship`](/enterprise/ghost-ship) agent
   logs the error, and its next cycle is the rerun. Since v0.52.0 an agent
   whose role can't read its manifests, as a policy made before v0.51.0 can't,
   records the version first, beside its manifest cache entry
@@ -537,7 +565,10 @@ failed write the same way
 at the key is the version recorded. A key that can't be read back fails with
 the message above, and `sync` adds
 `Run sync again: if the manifest is stored, it finds upload <upload-id> as the newest version; if not, it records the deletions again`.
-Nothing at the key fails with
+So, since v0.58.0, does nothing at the key after an attempt S3 didn't refuse,
+with `… the manifest may yet appear` in the message
+([#3136](https://github.com/scttfrdmn/cargoship/issues/3136)). A write each
+of whose attempts stored nothing, as above, fails without a read, with
 `record deletions: no manifest was written, so the deletions aren't recorded: …`.
 In v0.51.1 each failed with only `record deletions: …`, so a version S3 had
 stored failed its sync, and nothing said a version might exist.

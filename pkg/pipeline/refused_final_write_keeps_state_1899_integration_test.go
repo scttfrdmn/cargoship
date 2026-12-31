@@ -41,6 +41,9 @@ import (
 func TestManifestWriteFailed_KeepsTheResumeStateWhenNothingIsStored(t *testing.T) {
 	f := newModeFixture(t)
 	lost := errors.New("read tcp: connection reset by peer")
+	// #3136: a write whose every attempt S3 refused, or that sent none, is
+	// the one a read-back of nothing settles as not stored.
+	unsent := errors.New("get credentials: the SSO session has expired (cargoship-test #1899)")
 	refused := responseError(http.StatusForbidden, "AccessDenied")
 	other := []byte("cargoship-test #1899 another upload's manifest")
 	const resumes = "every file was stored, but the final manifest was not written; resuming the upload writes it"
@@ -55,7 +58,7 @@ func TestManifestWriteFailed_KeepsTheResumeStateWhenNothingIsStored(t *testing.T
 		says     string // the line it prints, or "" for none
 	}{
 		{name: "refused, 403", writeErr: refused, kept: true, says: resumes},
-		{name: "not stored, read back", writeErr: lost, kept: true, says: resumes},
+		{name: "sent nothing, read back", writeErr: unsent, kept: true, says: resumes},
 		{name: "refused, cleanup on", writeErr: refused, cleanup: true,
 			says: "every file was stored, but the final manifest was not written, so the next run uploads them again"},
 		{name: "refused, a resumed run with cleanup on", writeErr: refused, cleanup: true, resumed: true, kept: true, says: resumes},
@@ -87,7 +90,12 @@ func TestManifestWriteFailed_KeepsTheResumeStateWhenNothingIsStored(t *testing.T
 
 			var stdout string
 			stderr := captureStderr(t, func() {
-				stdout = stdoutOf(t, func() { p.manifestWriteFailed(context.Background(), result, &sent, tc.writeErr) })
+				// Each attempt refused, or none sent; the lost ones find
+				// another upload's manifest.
+				refusedEach := tc.writeErr != lost
+				stdout = stdoutOf(t, func() {
+					p.manifestWriteFailed(context.Background(), result, &sent, refusedEach, tc.writeErr)
+				})
 			})
 			assert.False(t, result.Success)
 			assert.False(t, result.Interrupted, "the run failed; it wasn't interrupted")

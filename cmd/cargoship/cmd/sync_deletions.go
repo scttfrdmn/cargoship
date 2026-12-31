@@ -75,9 +75,10 @@ func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletion
 		m.Encryption.ManifestKMSKeyID = v.enc.kmsKeyID
 	}
 	var sent manifest.SentObject
-	if werr := m.UploadToS3WithEncryption(ctx, client, v.enc.manifestKMS(), true, manifest.CreateOnly(),
+	var attempts pipeline.WriteAttempts // #3136: how S3 answered each attempt of the write
+	if werr := m.UploadToS3WithEncryption(ctx, attempts.Client(client), v.enc.manifestKMS(), true, manifest.CreateOnly(),
 		manifest.RecordSent(&sent)); werr != nil {
-		switch err := settleDeletionOnlyWrite(ctx, client, &sent, werr); {
+		switch err := settleDeletionOnlyWrite(ctx, client, &sent, attempts.RefusedEach(sent.Bucket, sent.Key), werr); {
 		case errors.As(err, new(*pipeline.ManifestUnconfirmedError)):
 			return m, nil, err // the version may exist
 		case err != nil:
@@ -106,17 +107,25 @@ const deletionReadBackTimeout = 30 * time.Second
 //     is in sent, so the write has a Stamp.
 //   - It can't be told: a *pipeline.ManifestUnconfirmedError, which says the
 //     manifest may or may not be stored.
-//   - Nothing: an error that says no manifest was written.
+//   - Nothing yet (#3136): a *pipeline.ManifestUnconfirmedError with no
+//     ReadErr, since an attempt S3 got and didn't refuse can still be
+//     stored, and the version with it. So can the object a 412 or a 409
+//     says is at the key, or about to be.
 //   - Another upload's manifest (#1436): manifest.ErrManifestExists.
 //
-// The key isn't read when the write settled it: it sent nothing, S3 refused
-// it (pipeline.WriteRefused), or its own check found another upload's
-// manifest there (sent.Taken). A writer that may not read its manifests
-// would otherwise say a refused write may be stored. The key is read on a
-// context the caller's cancel didn't reach (#1439).
-func settleDeletionOnlyWrite(ctx context.Context, client manifest.ObjectGetter, sent *manifest.SentObject, werr error) error {
+// refusedEach is whether each attempt of the write stored nothing
+// (pipeline.WriteAttempts.RefusedEach): S3 refused it, or it was never
+// sent, as the pipeline settles its final manifest's write. Then nothing is
+// stored, and the error says no manifest was written, without a read of
+// the key; nor is it read when the write's own check found another
+// upload's manifest there (sent.Taken). A writer that may not read its
+// manifests would otherwise say a refused write may be stored, and a
+// network that dropped before the write was sent fails the read too. The
+// key is read on a context the caller's cancel didn't reach (#1439).
+func settleDeletionOnlyWrite(ctx context.Context, client manifest.ObjectGetter, sent *manifest.SentObject,
+	refusedEach bool, werr error) error {
 	notStored := fmt.Errorf("record deletions: no manifest was written, so the deletions aren't recorded: %w", werr)
-	if sent.Key == "" || sent.Taken || pipeline.WriteRefused(werr) {
+	if sent.Key == "" || sent.Taken || refusedEach {
 		return notStored
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deletionReadBackTimeout)
@@ -129,7 +138,7 @@ func settleDeletionOnlyWrite(ctx context.Context, client manifest.ObjectGetter, 
 		return fmt.Errorf("record deletions: %w: s3://%s/%s (the write failed: %w)", manifest.ErrManifestExists,
 			sent.Bucket, sent.Key, werr)
 	case manifest.IsNotFound(rerr):
-		return notStored
+		rerr = nil // #3136: nothing there yet, but an attempt S3 didn't refuse can still be stored
 	}
 	return fmt.Errorf("record deletions: %w",
 		&pipeline.ManifestUnconfirmedError{Bucket: sent.Bucket, Key: sent.Key, WriteErr: werr, ReadErr: rerr,
