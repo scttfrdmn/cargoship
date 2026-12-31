@@ -128,8 +128,18 @@ new chunks it wrote, and the previous manifest stays as it was. Each run's
 new chunks have keys of their own, so its cleanup can't delete another run's,
 and a retry writes new ones. When the manifest's write fails but S3 may still
 store it (no answer, a timeout, or a 5xx), or the manifest can't be read back,
-the new chunks are kept. A new chunk it keeps, or can't delete, is named in
-the error: once the upload's manifest doesn't name it, delete it.
+it deletes nothing. A new chunk it keeps, or can't delete, is named in the
+error. Don't delete one by hand: the manifest S3 may yet store names it.
+Whichever way that write goes, chunks are left that no manifest names, and
+billed: the chunks the run vacated that no other upload names, if S3 stores
+it, or its new chunks, if it doesn't. The error gives the count and bytes of
+each. When the write was conditional on the manifest the run read, run
+balance --execute again to rebalance the upload from the manifest stored
+then; it deletes neither. When it wasn't, as S3 gave no ETag for that
+manifest, the write may still land and replace the manifest a run again
+stores, which then names chunks that run deleted, so the error says to wait
+first, until nothing under the upload's root has been written for 15
+minutes.
 
 SIGINT (Ctrl-C) or SIGTERM stops --execute too. Before the updated manifest's
 write, at the question or while it writes chunks, it deletes the new chunks it

@@ -104,6 +104,7 @@ func TestManifestWriteFailed(t *testing.T) {
 		wantInterrupted bool
 		wantTaken       bool
 		wantPending     bool // the read found nothing, but the write may yet be stored
+		wantMayLand     bool // a cancelled write that may yet be stored (#3160)
 	}{
 		{name: "stored and ours", getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
 		{name: "can't be told", getter: &manifestGetter{err: errors.New("i/o timeout")}, wantInterrupted: true},
@@ -116,7 +117,11 @@ func TestManifestWriteFailed(t *testing.T) {
 		{name: "each dial refused, a read would fail", writeErr: dialRefusedErr, refused: true, getter: &manifestGetter{err: dialRefusedErr}, noRead: true},
 		{name: "another upload's", getter: &manifestGetter{body: []byte("cargoship-test other")}, wantTaken: true},
 		{name: "cancelled, stored and ours", getter: &manifestGetter{body: sentManifest.Body}, cancelled: true, wantSuccess: true},
-		{name: "cancelled, not stored", getter: &manifestGetter{err: &types.NoSuchKey{}}, cancelled: true, wantInterrupted: true},
+		// #3160: a cancelled write S3 didn't refuse may yet be stored, read
+		// back or not, and says so.
+		{name: "cancelled, not stored yet", getter: &manifestGetter{err: &types.NoSuchKey{}}, cancelled: true, wantInterrupted: true, wantPending: true, wantMayLand: true},
+		{name: "cancelled, can't be told", getter: &manifestGetter{err: errors.New("i/o timeout")}, cancelled: true, wantInterrupted: true, wantMayLand: true},
+		{name: "cancelled, sent nothing", refused: true, getter: &manifestGetter{err: &types.NoSuchKey{}}, cancelled: true, noRead: true, wantInterrupted: true},
 		// A 4xx is S3 refusing the write: nothing was stored, so it isn't read
 		// back, though a read would say this run's bytes are there.
 		{name: "refused, 403", writeErr: responseError(http.StatusForbidden, "AccessDenied"), refused: true, getter: &manifestGetter{body: sentManifest.Body}, noRead: true},
@@ -184,6 +189,23 @@ func TestManifestWriteFailed(t *testing.T) {
 				// #3136: a read that found nothing isn't a failed read.
 				assert.Equal(t, c.wantPending, unconfirmed.ReadErr == nil, "read error: %v", unconfirmed.ReadErr)
 				assert.Equal(t, c.wantPending, strings.Contains(result.Errors[0].Error(), "may yet appear"))
+			}
+			var mayLand *ManifestWriteInterruptedError
+			assert.Equal(t, c.wantMayLand, errors.As(result.Errors[0], &mayLand),
+				"only a cancelled write that may yet be stored says so: %v", result.Errors[0])
+			if mayLand != nil {
+				assert.Equal(t, "b", mayLand.Bucket)
+				assert.Equal(t, sent.Key, mayLand.Key)
+				// #3182: recorded as a write that may be stored, by what it
+				// sent, so a cycle's next one can look for it.
+				u := mayLand.Unconfirmed()
+				assert.Equal(t, sent.Expected(), u.Sent)
+				assert.NotEmpty(t, u.Sent.Key)
+				assert.Equal(t, c.wantPending, u.ReadErr == nil, "read error: %v", u.ReadErr)
+				assert.Same(t, writeErr, u.WriteErr)
+			}
+			if c.cancelled {
+				assert.ErrorContains(t, result.Errors[0], "upload interrupted while writing the final manifest")
 			}
 			if c.wantTaken {
 				assert.ErrorIs(t, result.Errors[0], manifest.ErrManifestExists)

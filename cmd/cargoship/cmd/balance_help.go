@@ -121,13 +121,7 @@ over its limit, and never refuses. A balance whose manifest isn't stored
 records nothing, and budget reconcile counts any new chunks it kept in the
 upload's own entry, reported as unattributed.
 
-When --execute fails before the updated manifest is stored, it deletes the
-new chunks it wrote, and the previous manifest stays as it was. Each run's
-new chunks have keys of their own, so its cleanup can't delete another run's,
-and a retry writes new ones. When the manifest's write fails but S3 may still
-store it (no answer, a timeout, or a 5xx), or the manifest can't be read back,
-the new chunks are kept. A new chunk it keeps, or can't delete, is named in
-the error: once the upload's manifest doesn't name it, delete it.
+` + balanceFailureHelp + `
 
 SIGINT (Ctrl-C) or SIGTERM stops --execute too. Before the updated manifest's
 write, at the question or while it writes chunks, it deletes the new chunks it

@@ -759,8 +759,44 @@ When the manifest's write fails, `balance` reads the manifest back first:
   was refused before it was sent. Nothing was stored, so the new chunks the
   manifest as read back doesn't name are deleted.
 - **The write got no answer, timed out or got a 5xx:** S3 may still store it,
-  so every new chunk is kept and named in the error. Once the upload's manifest
-  doesn't name one, delete it.
+  so every new chunk is kept and named in the error.
+
+When the new chunks are kept, the error says
+`Don't delete them: S3 may have stored this write, or may still store it, and the manifest it stores names them`.
+The run deletes nothing. Whichever way the write goes, it leaves chunks that
+no manifest names, and they stay billed. The error gives both outcomes, with
+the count and bytes of each, and the root they are under:
+
+> This balance deletes nothing, so what it leaves under s3://&lt;bucket&gt;/&lt;prefix&gt;/uploads/&lt;upload-id&gt;/ that no manifest names, billed, depends on the write: if S3 stores it, the N chunk(s) this run vacated that no other upload names (X bytes); if it doesn't, the M new chunk(s) it wrote (Y bytes)
+
+If S3 stores the write, the chunks the balance vacated are left, since it
+stopped before it deleted them. The count is the chunks the balance would
+have deleted once the manifest was stored. A chunk another upload names,
+such as a version that `dataset prune` compacted, isn't counted, and
+neither is one that another upload may own. If the balance can't list the
+other uploads, the error says it can't tell. If S3 doesn't store the write,
+its new chunks are left.
+
+When to run `balance --execute` again depends on the write:
+
+- **The write was conditional on the manifest the balance read.** Run it
+  again now. It rebalances the upload from the manifest S3 has stored by
+  then, whichever write that is. S3 refuses the earlier write once the new
+  run has stored its manifest, so the earlier write can't replace it.
+- **The write was a plain one,** because S3 gave no ETag for the manifest
+  the balance read. The error says
+  `Run balance again once nothing under s3://<bucket>/<prefix>/uploads/<upload-id>/ has been written for 15 minutes`.
+  Until then, the earlier write may still land and replace the manifest a
+  new run stores. That manifest would then name chunks the new run deleted.
+
+Either way, the new run deletes neither set.
+
+Before v0.58.0 the error said `If the upload's manifest names none of them, delete them`.
+But S3 can store the write after a read of the manifest that doesn't name
+them, and the manifest it stored then named the chunks the delete removed
+([#3160](https://github.com/scttfrdmn/cargoship/issues/3160)). The error
+didn't say what was left
+([#3177](https://github.com/scttfrdmn/cargoship/pull/3177)).
 
 Before v0.52.0, the new chunks were left in place, billed, with nothing naming
 them.

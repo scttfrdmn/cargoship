@@ -296,6 +296,7 @@ func TestBalanceExecute_ASignalAsTheManifestIsWrittenKeepsTheChunks(t *testing.T
 	assert.Equal(t, ExitInterrupted, ExitCode(err), "%v", err)
 	assert.ErrorContains(t, err, "balance of "+id+" interrupted by SIGINT as it stored its updated manifest")
 	assert.ErrorContains(t, err, "new chunk(s) the rebalance wrote are kept")
+	assertKeptChunksWayOn(t, err) // #3160
 	assert.Equal(t, etag, e.manifestETag(t, prefix, id), "the manifest is as it was")
 	for _, k := range rebalanceChunks(e.keys(t, prefix)) {
 		assert.ErrorContains(t, err, "s3://"+e.bucket+"/"+k, "each chunk kept is named")

@@ -1776,10 +1776,9 @@ Examples:
 				if metricsCollector != nil {
 					metricsCollector.RecordUploadError(ctx, pipelineConfig.UploadID, "interrupted", "pipeline")
 				}
-				// #2392: saved, or stopped before it saved one.
-				return &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID,
-					Unsaved: !resumableState(pipelineConfig.UploadID), Started: result != nil,
-					Partial: result != nil && result.PartialManifestStored}
+				// #2392: saved, or stopped before it saved one. #3182: or as it
+				// wrote its final manifest, which S3 may yet store.
+				return uploadInterrupted(sig, pipelineConfig.UploadID, result, "")
 			}
 			// The run failed on its own, and that failure is reported (#2038
 			// review). One that completed stands, and stops once its cost is

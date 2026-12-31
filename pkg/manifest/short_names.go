@@ -382,12 +382,22 @@ type aliasedWriteError struct{ error }
 // Unwrap returns the refusal.
 func (e *aliasedWriteError) Unwrap() error { return e.error }
 
-// writeRefusals are the files of a chunk refused one by one as they were
-// written (aliasedWriteError), and rest, what failed the chunk's other
-// files that weren't restored, if anything. noteGroupFailure counts each.
+// writeRefusals are the files of a chunk that failed one by one, each with
+// its own reason: refused as they were written (aliasedWriteError), or, on a
+// walk of the chunk, a member that doesn't match the manifest (memberMismatch,
+// #3165), or a file refused for its path (the #3179 review, round 1). rest is what failed the chunk's other files that
+// weren't restored, if anything, and left those files, when rest stopped a
+// walk, so that its entry names some of them (#3165). noteGroupFailure
+// counts each. walked is the key of the chunk a walk of which failed them,
+// with files, the file each of refused is of, so that past a few of them the
+// rest take one entry (the #3179 review, round 2, C); "" for a direct
+// upload's object.
 type writeRefusals struct {
 	refused []error
 	rest    error
+	left    []*FileEntry
+	walked  string
+	files   []*FileEntry
 }
 
 // Error is each refusal, then rest if there is one, a line each.

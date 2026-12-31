@@ -660,13 +660,23 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 // wrapped neither the cancel nor the upload ID, so a caller could tell an
 // interruption from a failure of its own only by its signal handler, and
 // couldn't name the upload left in S3.
+//
+// #3160: Manifest is set when the cancel stopped the write of the upload's
+// final manifest, which S3 may yet store. Migrate then keeps the extracted
+// files, KeepTemp or not, and the resume state, so `cargoship resume` can
+// finish the upload: the one way on that deletes nothing.
 type InterruptedUploadError struct {
 	UploadID string
 	Cause    error
+	Manifest *pipeline.ManifestWriteInterruptedError
 }
 
-// Error names the upload and the cause.
+// Error names the upload and the cause, and the manifest S3 may yet store.
 func (e *InterruptedUploadError) Error() string {
+	if e.Manifest != nil {
+		return fmt.Sprintf("upload %s interrupted: %v, as it wrote its final manifest, which S3 may yet store at "+
+			"s3://%s/%s", e.UploadID, e.Cause, e.Manifest.Bucket, e.Manifest.Key)
+	}
 	return fmt.Sprintf("upload %s interrupted: %v", e.UploadID, e.Cause)
 }
 
@@ -678,12 +688,19 @@ func (e *InterruptedUploadError) Unwrap() error { return e.Cause }
 // for a run that succeeded or failed on its own. A run stopped for the
 // cancel finds ctx done and is marked interrupted (pipeline.Result
 // Interrupted); one that failed otherwise as the cancel came returns its own
-// error.
+// error. A cancel that stopped the write of the final manifest, which S3
+// may yet store, sets Manifest (#3160).
 func interruptedUpload(ctx context.Context, result *pipeline.Result, runErr error) error {
 	if result == nil || !result.Interrupted || ctx.Err() == nil || (runErr != nil && !errors.Is(runErr, context.Canceled)) {
 		return nil
 	}
-	return &InterruptedUploadError{UploadID: result.UploadID, Cause: context.Cause(ctx)}
+	stopped := &InterruptedUploadError{UploadID: result.UploadID, Cause: context.Cause(ctx)}
+	for _, rerr := range result.Errors {
+		if errors.As(rerr, &stopped.Manifest) {
+			break
+		}
+	}
+	return stopped
 }
 
 // extractedFiles is the directory a migration extracted its archive into,
@@ -704,8 +721,12 @@ type extractedFiles struct {
 // deletes nothing. A manifest S3 got and didn't answer can be stored after
 // a read found nothing at its key, and a delete of the upload, the way on
 // without the files, removed what it then names.
+//
+// #3160: and so does an upload a cancel stopped as it wrote its final
+// manifest, which S3 may yet store (InterruptedUploadError.Manifest).
 func (f *extractedFiles) kept(err error) error {
-	if f.keep || errors.As(err, new(*UnconfirmedUploadError)) {
+	var stopped *InterruptedUploadError
+	if f.keep || errors.As(err, new(*UnconfirmedUploadError)) || errors.As(err, &stopped) && stopped.Manifest != nil {
 		f.keep = true
 		return &KeptFilesError{Dir: f.dir, Err: err}
 	}
