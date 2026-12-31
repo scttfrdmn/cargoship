@@ -95,7 +95,7 @@ func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		ContentType:       aws.String("application/json"),
 		ContentEncoding:   aws.String("gzip"),
 	}
-	if etag != "" {
+	if manifest.ETagGiven(etag) {
 		in.CopySourceIfMatch = aws.String(etag)
 	}
 	err := setBackupSSE(ctx, s3Client, bucket, bakKey, sse, in)
@@ -524,7 +524,7 @@ func byUploadID(ms []*manifest.Manifest) map[string]*manifest.Manifest {
 // --execute does.
 func keptListedWithNoETag(keep []*manifest.Manifest, sources map[string]manifest.ManifestSource, bucket string) error {
 	for _, m := range keep {
-		if src := sources[m.UploadID]; m.PreviousManifestID == "" && src.ETag == "" {
+		if src := sources[m.UploadID]; m.PreviousManifestID == "" && !manifest.ETagGiven(src.ETag) {
 			return fmt.Errorf("refusing to delete anything: the store gave no ETag for the manifest of version %s, "+
 				"which this prune keeps, s3://%s/%s, when prune listed it, so whether another command stored another "+
 				"manifest of it while prune checked it, such as the undo of a compaction, can't be told, and nothing "+
@@ -599,7 +599,7 @@ func keptChainsRefusal(ctx context.Context, s3Client *s3.Client, bucket, prefix 
 			return fmt.Errorf("refusing to delete anything: whether the manifest of version %s, which this prune keeps, is "+
 				"still the one listed can't be told, so nothing was deleted: %w", m.UploadID, err)
 		}
-		if err != nil || aws.ToString(head.ETag) != src.ETag {
+		if err != nil || !manifest.SameETag(aws.ToString(head.ETag), src.ETag) {
 			return fmt.Errorf("refusing to delete anything: the manifest of version %s, which this prune keeps, changed while "+
 				"prune checked it (another command stored another manifest of it, such as the undo of a compaction), so "+
 				"nothing was deleted; run prune again to plan against the versions as they are now", m.UploadID)

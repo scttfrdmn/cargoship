@@ -10,6 +10,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -173,17 +174,41 @@ type ObjectStamp struct {
 }
 
 // SameObject reports whether s and o are one stored object: the same key,
-// size and ETag. The #3184 review, round 2, 1: an ETag that is given, as
-// with none, "" matched "".
+// size and ETag (SameETag). The #3184 review, round 2, 1: an ETag that is
+// given, as with none, "" matched "".
 func (s ObjectStamp) SameObject(o ObjectStamp) bool {
-	etag := strings.Trim(s.ETag, `"`)
-	return s.Key == o.Key && s.Size == o.Size && etag != "" && etag == strings.Trim(o.ETag, `"`)
+	return s.Key == o.Key && s.Size == o.Size && SameETag(s.ETag, o.ETag)
+}
+
+// ETagValue is etag as an ETag test compares it: with the whitespace and
+// the double quotes around it trimmed. A store or a proxy in front of it
+// may give one object's ETag quoted in one answer and bare in another (the
+// #3184 review, round 4, 1). It is for comparisons only: an If-Match, or a
+// CopySourceIfMatch, sends the ETag as the store gave it.
+func ETagValue(etag string) string {
+	return strings.TrimFunc(etag, func(r rune) bool { return r == '"' || unicode.IsSpace(r) })
+}
+
+// ETagGiven reports whether etag is an ETag: something is left of it once
+// ETagValue trims it. One of only quotes, or whitespace, is none, as "" is
+// (the #3184 review, round 4, 1): a write on condition of it, If-Match: "",
+// matches nothing.
+func ETagGiven(etag string) bool { return ETagValue(etag) != "" }
+
+// SameETag reports whether a and b are both given (ETagGiven) and are one
+// ETag, by ETagValue. With none, nothing tells two objects apart, so an
+// ETag that isn't given matches nothing, not even another that isn't (the
+// #3184 review, rounds 2 and 4).
+func SameETag(a, b string) bool {
+	v := ETagValue(a)
+	return v != "" && v == ETagValue(b)
 }
 
 // Stamp is the object a successful write stored (#1830). ok is false when
-// the write failed, or sent nothing.
+// the write failed, or sent nothing, or its response gave no ETag
+// (ETagGiven).
 func (s *SentObject) Stamp() (stamp ObjectStamp, ok bool) {
-	if s == nil || s.ETag == "" {
+	if s == nil || !ETagGiven(s.ETag) {
 		return ObjectStamp{}, false
 	}
 	return ObjectStamp{Key: s.Key, Size: int64(len(s.Body)), ETag: s.ETag}, true
@@ -275,7 +300,7 @@ func unchangedCondition(cond *s3.PutObjectInput, src ManifestSource, order []str
 			src.Bucket, src.Key)
 	}
 	if src.Key == key {
-		if src.ETag == "" {
+		if !ETagGiven(src.ETag) { // the #3184 review, round 4, 1: nor one of quotes alone
 			return fmt.Errorf("%w: the write stores s3://%s/%s, where the manifest was read, but the store gave no ETag "+
 				"for it when it was read, so the write can't be on condition that it is still the manifest read "+
 				"(If-Match), and nothing is sent. S3 gives an ETag for every read; an endpoint in front of it that "+

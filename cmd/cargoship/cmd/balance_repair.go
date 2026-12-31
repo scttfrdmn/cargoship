@@ -174,6 +174,15 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 		return reported(repairDry, false, refused, fmt.Errorf("refusing to balance %s, so nothing was changed: %w",
 			m.UploadID, refused))
 	}
+	// The #3184 review, round 4, 2: and of the pre-#1012 copy --execute keeps
+	// once it has stored the repair, which it then exits 1 on.
+	var keeps bool
+	if !opt.execute && r.Changed() && refused == nil {
+		if keeps, err = sayKeptOnExecute(ctx, text, s3Client, bucket, m, "balance --repair --execute",
+			"the repaired manifest", ", which names the chunks the repair moves its files out of"); err != nil {
+			return reported(repairDry, false, nil, err)
+		}
+	}
 	state, stored := repairDry, false
 	if opt.execute && r.Changed() {
 		store, err := opt.storeOf(ctx)
@@ -205,7 +214,7 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 		return ErrSilent
 	}
 	switch {
-	case !opt.execute && r.Failed():
+	case !opt.execute && (r.Failed() || keeps):
 		return ErrSilent
 	case opt.execute && !r.Marked && (len(r.Unrepaired) > 0 || len(r.Unresolved) > 0):
 		return ErrSilent
@@ -227,14 +236,19 @@ func runBalanceRepair(ctx context.Context, cmd *cobra.Command, m *manifest.Manif
 // with a warning now, in a dry run too, and the run goes on. Round 3: so is
 // a key the store gave no ETag to tell from the manifest
 // (pipeline.UntoldLegacyCopiesError), which may be the manifest itself.
+// Round 4, 2: in a dry run too, which checked nothing, with HEADs alone
+// (pipeline.UntoldLegacyCopies).
 func rerunLegacyCopies(ctx context.Context, w io.Writer, s3Client *s3.Client, m *manifest.Manifest,
 	src manifest.ManifestSource, bucket, prefix string, execute bool) error {
 	unguarded := balanceUnguarded(m, src, bucket, prefix)
+	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
 	if unguarded == nil {
-		if !execute {
-			return nil
+		var err error
+		if execute {
+			err = removeLegacyRepairCopies(ctx, w, s3Client, m, src, bucket, "", nil, false, nil)
+		} else {
+			err = pipeline.UntoldLegacyCopies(ctx, s3Client, bucket, m.Prefix, m.UploadID, current)
 		}
-		err := removeLegacyRepairCopies(ctx, w, s3Client, m, src, bucket, "", nil, false, nil)
 		if untold := (*pipeline.UntoldLegacyCopiesError)(nil); errors.As(err, &untold) {
 			for _, key := range untold.Keys {
 				_, _ = fmt.Fprintf(w, "⚠️  Kept the pre-#1012 manifest s3://%s/%s: the store gave no ETag on a HEAD of it, "+
@@ -247,7 +261,6 @@ func rerunLegacyCopies(ctx context.Context, w io.Writer, s3Client *s3.Client, m 
 		}
 		return err
 	}
-	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
 	var kept []pipeline.KeptLegacyManifest
 	copies, err := pipeline.LegacyManifestCopies(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
 		pipeline.KeepLegacyCopiesStoredAfter(&kept))

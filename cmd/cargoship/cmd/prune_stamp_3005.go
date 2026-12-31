@@ -73,7 +73,7 @@ func stampable(ctx context.Context, by string, s3Client *s3.Client, bucket, pref
 			"s3://%s/%s, where %s stores a manifest, and a stamp stored there would leave the one read beside it",
 			bucket, src.Key, bucket, key, by)}
 	}
-	if src.ETag == "" {
+	if !manifest.ETagGiven(src.ETag) {
 		return manifest.StoredSSE{}, &unstampable{why: fmt.Sprintf("the store gave no ETag for its manifest s3://%s/%s "+
 			"when %s read it, so a stamp can't be stored on condition that it is still the manifest read. S3 gives an "+
 			"ETag for every read; an endpoint in front of it that drops the ETag header, as a proxy or an "+
@@ -83,7 +83,7 @@ func stampable(ctx context.Context, by string, s3Client *s3.Client, bucket, pref
 	if err != nil {
 		return manifest.StoredSSE{}, fmt.Errorf("read how its manifest s3://%s/%s is stored: %w", bucket, key, err)
 	}
-	if aws.ToString(head.ETag) != src.ETag {
+	if !manifest.SameETag(aws.ToString(head.ETag), src.ETag) {
 		return manifest.StoredSSE{}, &unstampable{why: fmt.Sprintf("its manifest s3://%s/%s isn't the one %s "+
 			"checked (ETag %s when listed, %s now): another command, such as balance, stored it again meanwhile",
 			bucket, key, by, src.ETag, aws.ToString(head.ETag)), then: runAgain(by)}
@@ -150,14 +150,15 @@ func stampVersion(ctx context.Context, by string, warn io.Writer, s3Client *s3.C
 	if err != nil {
 		return false, fmt.Errorf("read its manifest: %w", err)
 	}
-	if was, ok := listed[id]; ok && was.ETag == "" {
+	if was, ok := listed[id]; ok && !manifest.ETagGiven(was.ETag) {
 		// The #3184 review, round 2, 1: two reads are of one object only by
 		// ETags given and equal. With none for the listing, it was taken for
 		// the one read.
 		return false, &unstampable{why: fmt.Sprintf("the store gave no ETag for its manifest s3://%s/%s when %s "+
 			"listed it, so whether the manifest read now is the one %s checked can't be told", bucket, was.Key, by, by)}
 	}
-	if was, ok := listed[id]; ok && (was.Key != src.Key || src.ETag != "" && was.ETag != src.ETag) {
+	if was, ok := listed[id]; ok && (was.Key != src.Key ||
+		manifest.ETagGiven(src.ETag) && !manifest.SameETag(was.ETag, src.ETag)) {
 		return false, &unstampable{why: fmt.Sprintf("its manifest isn't the one %s checked (listed at %s with ETag "+
 			"%s, read at %s with ETag %s): another command, such as balance, stored it again meanwhile", by, was.Key,
 			was.ETag, src.Key, src.ETag), then: runAgain(by)}

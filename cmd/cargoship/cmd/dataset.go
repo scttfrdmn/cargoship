@@ -1847,7 +1847,7 @@ func compactionUnguarded(chain []*manifest.Manifest, reads map[string]manifest.M
 	at := &manifest.Manifest{Bucket: bucket, Prefix: prefix, UploadID: id} // where it is stored (asCompaction)
 	err := reads[id].CheckRewrite(at, false)
 	for _, a := range chain[1:] {
-		if src := reads[a.UploadID]; err == nil && src.ETag == "" {
+		if src := reads[a.UploadID]; err == nil && !manifest.ETagGiven(src.ETag) {
 			err = fmt.Errorf("the store gave no ETag for s3://%s/%s, the manifest of version %s, which the compaction "+
 				"merges, when it was read, so whether another command, such as balance, stored it again meanwhile "+
 				"can't be checked. S3 gives an ETag for every read; an endpoint in front of it that drops the ETag "+
@@ -1930,7 +1930,7 @@ func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		ContentType:       aws.String("application/json"),
 		ContentEncoding:   aws.String("gzip"),
 	}
-	if origKey == src.Key && src.ETag != "" {
+	if origKey == src.Key && manifest.ETagGiven(src.ETag) {
 		backup.CopySourceIfMatch = aws.String(src.ETag)
 	}
 	if err := setBackupSSE(ctx, s3Client, bucket, origKey, sse, backup); err != nil {
@@ -1962,7 +1962,7 @@ func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	if backup.CopySourceIfMatch != nil {
 		head, herr := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(origKey)})
 		switch {
-		case manifest.IsNotFound(herr) || (herr == nil && aws.ToString(head.ETag) != src.ETag):
+		case manifest.IsNotFound(herr) || (herr == nil && !manifest.SameETag(aws.ToString(head.ETag), src.ETag)):
 			// #1948 review round 2: an attempt of the copy may have been
 			// stored before the manifest changed, its answer lost, so the
 			// retry's 412 is for this run's own backup, which stays beside
@@ -2093,7 +2093,8 @@ func changedSinceListed(id string, chain []*manifest.Manifest, reads, listed map
 	for _, m := range chain {
 		was, ok := listed[m.UploadID]
 		now := reads[m.UploadID]
-		if !ok || (was.Key == now.Key && (was.ETag == "" || now.ETag == "" || was.ETag == now.ETag)) {
+		if !ok || (was.Key == now.Key && (!manifest.ETagGiven(was.ETag) || !manifest.ETagGiven(now.ETag) ||
+			manifest.SameETag(was.ETag, now.ETag))) {
 			continue
 		}
 		how := fmt.Sprintf("ETag %s when listed, %s now", was.ETag, now.ETag)
@@ -2237,7 +2238,7 @@ func (j judgedChain) sameAs(chain []*manifest.Manifest, srcs map[string]manifest
 	}
 	for i, m := range chain {
 		now, was := srcs[m.UploadID], j.srcs[i]
-		if m.UploadID != j.ids[i] || now.Key != was.Key || now.ETag == "" || now.ETag != was.ETag {
+		if m.UploadID != j.ids[i] || now.Key != was.Key || !manifest.SameETag(now.ETag, was.ETag) {
 			return false
 		}
 	}
@@ -2762,7 +2763,7 @@ func manifestStoredAs(ctx context.Context, s3Client *s3.Client, bucket, id, orig
 		return manifest.StoredSSE{}, fmt.Errorf("compaction of %s: read how its manifest s3://%s/%s is stored: %w", id,
 			bucket, origKey, err)
 	}
-	if origKey == src.Key && src.ETag != "" && aws.ToString(head.ETag) != src.ETag {
+	if origKey == src.Key && manifest.ETagGiven(src.ETag) && !manifest.SameETag(aws.ToString(head.ETag), src.ETag) {
 		return manifest.StoredSSE{}, compactionChanged(id, fmt.Errorf("s3://%s/%s is not the object read", bucket,
 			origKey))
 	}
@@ -2917,7 +2918,7 @@ func compactedWriteState(ctx context.Context, s3Client *s3.Client, bucket, bakKe
 	case getNone:
 		return fmt.Sprintf("Reading s3://%s/%s again, prune found no object there, and then one: another command, such "+
 			"as balance, stored it meanwhile", bucket, key), rule
-	case src.Key == key && src.ETag != "" && aws.ToString(head.ETag) == src.ETag:
+	case src.Key == key && manifest.SameETag(aws.ToString(head.ETag), src.ETag):
 		return fmt.Sprintf("When prune read it again, s3://%s/%s was still the manifest it read (ETag %s)", bucket,
 			key, src.ETag), rule
 	}
@@ -2988,7 +2989,7 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		src := reads[a.UploadID]
 		head, err := headManifestAgain(ctx, s3Client, bucket, src.Key)
 		switch {
-		case err == nil && src.ETag == "":
+		case err == nil && !manifest.ETagGiven(src.ETag):
 			// #3150: nothing to check against, which compactVersion refuses
 			// before anything is written (compactionUnguarded).
 			unknown = errors.Join(unknown, fmt.Errorf("s3://%s/%s was read with no ETag", bucket, src.Key))
@@ -2998,7 +2999,7 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 			}
 		case err != nil:
 			unknown = errors.Join(unknown, fmt.Errorf("check s3://%s/%s again: %w", bucket, src.Key, err))
-		case aws.ToString(head.ETag) != src.ETag:
+		case !manifest.SameETag(aws.ToString(head.ETag), src.ETag):
 			if rewritten == "" {
 				rewritten, why = a.UploadID, fmt.Errorf("s3://%s/%s is not the object read", bucket, src.Key)
 			}
@@ -3113,7 +3114,7 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 func compactionThere(ctx context.Context, s3Client *s3.Client, sent *manifest.SentObject) (manifest.ManifestSource,
 	bool, error) {
 	ours, ok, err := sent.Source(ctx, s3Client)
-	if ok && ours.ETag == "" {
+	if ok && !manifest.ETagGiven(ours.ETag) {
 		ours.ETag = sent.ETag
 	}
 	return ours, ok, err
@@ -3128,7 +3129,7 @@ func compactionThere(ctx context.Context, s3Client *s3.Client, sent *manifest.Se
 // reports whether it stored it, or why not.
 func compactAgain(ctx context.Context, s3Client *s3.Client, bucket, prefix string, compacted *manifest.Manifest,
 	undo *manifest.SentObject, sse manifest.StoredSSE) (bool, string) {
-	if undo.ETag == "" {
+	if !manifest.ETagGiven(undo.ETag) {
 		return false, "S3 gave no ETag for the undo, so a write over it can't be on condition that it is still there"
 	}
 	missing, err := keptObjectsMissing(ctx, s3Client, bucket, prefix, []*manifest.Manifest{compacted},
@@ -3306,7 +3307,7 @@ func compactionUnchecked(id, run, bucket, bakKey string, sent *manifest.SentObje
 // and the advice says to stop when the download fails, and to compare only
 // a file this download wrote.
 func compactionCheck(bucket, key, id, run string, sent *manifest.SentObject) string {
-	if sent.ETag != "" {
+	if manifest.ETagGiven(sent.ETag) {
 		return fmt.Sprintf("its ETag is %s (`aws s3api head-object --bucket %s --key %s`)", sent.ETag,
 			shellArg(bucket), shellArg(key))
 	}

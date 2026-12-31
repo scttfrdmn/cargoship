@@ -163,12 +163,15 @@ balance of a balanced upload, isn't refused. Before, the rewrite was a plain
 no ETag, as whether its manifest changed meanwhile can't be told, and its dry
 run says the same. Two reads are of one object only when the store gave both
 an ETag and the ETags are equal, and of two objects only when it gave both and
-they differ: with none, on a HEAD of either, nothing tells. So a version's
-pre-v0.44.0 copy, which on a store that folds `//` into `/` is the manifest
-itself, is kept: `balance` keeps it, and the chunks it may name, and exits `1`,
-`balance --repair` and a `dataset prune` that compacts the version keep it and
-exit `1`, deleting nothing, and a rerun of `balance --repair` keeps it with a
-warning and exits `0`, as it stores nothing. A write that
+they differ: with none, on a HEAD of either, nothing tells. An ETag of only
+quotes is none, and one ETag quoted in one answer and bare in another is the
+same ETag. So a version's pre-v0.44.0 copy, which on a store that folds `//`
+into `/` is the manifest itself, is kept: `balance` keeps it, and the chunks
+it may name, and exits `1`, `balance --repair` and a `dataset prune` that
+compacts the version keep it and exit `1`, deleting nothing, and a rerun of
+`balance --repair` keeps it with a warning and exits `0`, as it stores
+nothing. A dry run of `balance` or `balance --repair` says so, and exits as
+its `--execute` does. A write that
 puts a manifest back, should a later step take it, is on condition of the ETag
 of the manifest the command stored: when the response to that write gave none,
 the command stops before the step and says so, as `balance` does before it

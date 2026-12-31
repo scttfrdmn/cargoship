@@ -3693,7 +3693,7 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 		again := &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, objects: now}
 		if err := again.checkData(m); !errors.As(err, &lost) {
 			if err == nil {
-				if src.ETag == "" {
+				if !manifest.ETagGiven(src.ETag) {
 					return fmt.Errorf("no ETag was reported for s3://%s/%s, the manifest of %s, when it was read to "+
 						"check that its data objects are stored, so a rewrite of it after the read can't be told (#1796). "+
 						"Its data objects changed between a listing of them and the read, as a `cargoship balance "+
@@ -3737,7 +3737,7 @@ func holdIncrementalRead(ctx context.Context, p *syncParent, role parentRole, sr
 	if listed, ok := p.objects[src.Key]; !ok || listed != "" {
 		return nil
 	}
-	if src.ETag == "" {
+	if !manifest.ETagGiven(src.ETag) {
 		return fmt.Errorf("no ETag was reported for s3://%s/%s, the manifest of %s, when it was read to check "+
 			"that its data objects are stored, and the listing of its objects gave none either, so a rewrite of it "+
 			"after the read can't be told (#2026), and this run stored nothing. S3 reports one for every read; an "+
@@ -3811,7 +3811,7 @@ func dropStoredSinceTheRead(now, first map[string]string, order []string, read s
 // other (manifest.ObjectStamp.SameObject). The check at the write compares
 // listings, so a rewrite between the read and the listing is seen there.
 func readETag(listed, read string) string {
-	if strings.Trim(listed, `"`) == strings.Trim(read, `"`) {
+	if manifest.SameETag(listed, read) {
 		return listed
 	}
 	return read
