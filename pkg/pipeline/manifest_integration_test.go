@@ -101,7 +101,7 @@ func TestManifestIntegration_Generation(t *testing.T) {
 
 	manifestResult, err := s3Client.GetObject(ctx, getObjectInput)
 	require.NoError(t, err, "Manifest should be uploaded to S3")
-	defer manifestResult.Body.Close()
+	defer func() { _ = manifestResult.Body.Close() }()
 
 	// Read manifest bytes
 	manifestBytes, err := readAll(manifestResult.Body)
@@ -299,7 +299,7 @@ func TestManifestIntegration_QueryAPI(t *testing.T) {
 
 	manifestResult, err := s3Client.GetObject(ctx, getObjectInput)
 	require.NoError(t, err)
-	defer manifestResult.Body.Close()
+	defer func() { _ = manifestResult.Body.Close() }()
 
 	manifestBytes, err := readAll(manifestResult.Body)
 	require.NoError(t, err)
