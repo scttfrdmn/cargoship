@@ -21,6 +21,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -783,14 +784,35 @@ func deleteUnder(e *uploadEmulator, t *testing.T, root string) {
 	}
 }
 
+// openChunk3139 starts a multipart upload at key and stores its one part, as
+// a run storing a chunk does, and returns what completes it, which a handler
+// may call.
+func (e *uploadEmulator) openChunk3139(t *testing.T, key string) func() {
+	t.Helper()
+	ctx := context.Background()
+	mpu, err := e.s3.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(key)})
+	require.NoError(t, err)
+	part, err := e.s3.UploadPart(ctx, &s3.UploadPartInput{Bucket: aws.String(e.bucket), Key: aws.String(key),
+		UploadId: mpu.UploadId, PartNumber: aws.Int32(1), Body: bytes.NewReader([]byte("cargoship-test 3139 part"))})
+	require.NoError(t, err)
+	return func() {
+		_, err := e.s3.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(key), UploadId: mpu.UploadId, MultipartUpload: &types.CompletedMultipartUpload{
+				Parts: []types.CompletedPart{{ETag: part.ETag, PartNumber: aws.Int32(1)}}}})
+		assert.NoError(t, err)
+	}
+}
+
 // TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks pins #3147
 // review round 4, findings 4 and 1. An interrupted upload whose partial
 // manifest is gone by the read after the deletes, with no final one stored,
 // is what a delete of it, abandoned, leaves: when nothing of it is left under
 // its uploads/<id>/, it restores nothing and needs nothing, so it isn't
 // named. When objects of it are left, or a multipart upload in progress, as a
-// resume of it still storing a chunk has (round 5), or either can't be
-// listed, it can't be judged. Then what the error says to do works: delete takes it as an upload
+// resume of it still storing a chunk has (round 5), under its rooted roots
+// too, or one completes between the listings, or they can't be listed, it
+// can't be judged: what is left is what delete finds (round 6). Then what the error says to do works: delete takes it as an upload
 // that saved no manifest, which it removes only once nothing of it is newer
 // than orphanQuietPeriod, and the error named interruptedQuietPeriod.
 //
@@ -800,10 +822,14 @@ func deleteUnder(e *uploadEmulator, t *testing.T, root string) {
 func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) {
 	for _, c := range []struct {
 		name string
-		// left is whether its objects are left, mpu whether a multipart
-		// upload of it is in progress, and failList, failMPU whether the
-		// listing of those fails.
-		left, mpu, failList, failMPU bool
+		// left is whether its objects are left; mpuAt is the root, "" for
+		// its own uploads/<id>/ and "/" for the rooted /p/uploads/<id>/, a
+		// multipart upload of it is in progress under, when mpu, which
+		// completes at the first listing of those under its uploads/<id>/
+		// when completes; and failList, failMPU are whether the listing of
+		// the objects, or of the multipart uploads, fails.
+		left, mpu, completes, failList, failMPU bool
+		mpuAt                                   string
 		// why is what the error says of it, or "" when it isn't named.
 		why string
 	}{
@@ -812,7 +838,11 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 		{name: "what is left of it can't be listed", left: true, failList: true,
 			why: "listing what is left of it failed"},
 		{name: "a multipart upload of it is in progress", mpu: true,
-			why: "and 1 multipart upload(s) of it are in progress"},
+			why: "and 0 object(s) and 1 multipart upload(s) in progress of it are left"},
+		{name: "a multipart upload of it is in progress under its rooted root", mpu: true, mpuAt: "/",
+			why: "and 0 object(s) and 1 multipart upload(s) in progress of it are left"},
+		{name: "its multipart upload completes between the listings", mpu: true, completes: true,
+			why: "and 1 object(s) and 0 multipart upload(s) in progress of it are left"},
 		{name: "its multipart uploads can't be listed", failMPU: true,
 			why: "listing what is left of it failed: list the multipart uploads under"},
 	} {
@@ -829,10 +859,11 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 			e.interruptUpload(t, prefix, p)
 			root, partialKey := prefix+"/uploads/"+p+"/", manifest.UploadKey(prefix, p, manifest.PartialManifestFileNameGZ)
 			publish := holdManifestPUT(t, e, prefix, p)
+			complete := func() {}
 			if c.mpu {
-				e.openMultipart(t, root+"shard-1/chunk-a-resume-is-storing.tar.zst")
+				complete = e.openChunk3139(t, c.mpuAt+root+"shard-1/chunk-a-resume-is-storing.tar.zst")
 			}
-			var published, gone, unlisted atomic.Bool
+			var published, gone, unlisted, completed atomic.Bool
 			frontEmulator(t, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
 				q := r.URL.Query()
 				switch {
@@ -847,6 +878,9 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 					} else {
 						deleteUnder(e, t, root) // a delete of p, abandoned
 					}
+				case c.completes && gone.Load() && r.Method == http.MethodGet && q.Has("uploads") &&
+					q.Get("prefix") == root && !completed.Swap(true):
+					complete() // the resume's chunk is stored, between the two listings of the old order
 				case gone.Load() && q.Get("prefix") == root && (c.failList && q.Has("list-type") ||
 					c.failMPU && r.Method == http.MethodGet && q.Has("uploads")):
 					unlisted.Store(true)
@@ -869,6 +903,7 @@ func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) 
 				"manifest is gone, and no final manifest is stored")
 			if c.why != "" {
 				assert.Equal(t, c.failList || c.failMPU, unlisted.Load(), msg)
+				assert.Equal(t, c.completes, completed.Load(), msg)
 				assert.Contains(t, msg, c.why)
 				return
 			}

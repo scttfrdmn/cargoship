@@ -134,14 +134,30 @@ func printKeptUnderCleanedRoot(w io.Writer, bucket string, kept []string, upload
 
 // notStoredError is delete's error for upload uploadID when nothing of it is
 // stored under prefix in bucket (#2331): notFound is the manifest read's.
+// It looks elsewhere first (storedElsewhere).
+func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string,
+	open []*rootedListing, notFound error) error {
+	if err := storedElsewhere(ctx, c, bucket, prefix, uploadID, open, notFound); err != nil {
+		return err
+	}
+	return fmt.Errorf("no manifest is stored for upload %s under s3://%s/%s, and nothing else is stored under its uploads/%s/; "+
+		"check the upload ID and the prefix (%w)", uploadID, bucket, prefix, uploadID, notFound)
+}
+
+// storedElsewhere is notStoredError's error for upload uploadID, of which
+// nothing is stored under its uploads/<id>/ under prefix, when something of
+// it is stored elsewhere, or whether it is can't be told, and nil otherwise.
 // It looks under the upload's rooted roots (rootedOrphanRoots) first, where
 // a run of a release before v0.44.0 for s3://b//p stored it, as it said
 // "nothing else is stored" of an upload stored only there (the #2472 review,
 // I1): an object there is rootedOrphanError, and a listing that fails is
 // named. Then under its root under the prefix as path.Join cleaned it, where
 // a direct run before v0.52.0 stored its files (cleanedNotStoredError, the
-// #2572 review, (b)).
-func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string,
+// #2572 review, (b)). open are the listings of the multipart uploads under
+// its rooted roots that failed (orphanState.rootedOpen, #2484). The check
+// after a delete's or a prune's deletes finds what is left of an upload by
+// it too (removal.leftUnjudged, #3147 review round 6).
+func storedElsewhere(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, uploadID string,
 	open []*rootedListing, notFound error) error {
 	root, failed := rootHoldingObjects(ctx, c, bucket, rootedOrphanRoots(prefix, uploadID))
 	switch {
@@ -162,8 +178,7 @@ func notStoredError(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, pr
 			"uploads/%s/; whether a multipart upload of it is open under %s, can't be told (%s); check the upload ID and "+
 			"the prefix (%w)", uploadID, bucket, prefix, uploadID, at, errs, notFound)
 	}
-	return fmt.Errorf("no manifest is stored for upload %s under s3://%s/%s, and nothing else is stored under its uploads/%s/; "+
-		"check the upload ID and the prefix (%w)", uploadID, bucket, prefix, uploadID, notFound)
+	return nil
 }
 
 // cleanedNotStoredError is notStoredError for upload uploadID when objects

@@ -3926,31 +3926,11 @@ type orphanState struct {
 // (rootedOrphanProbe).
 func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string) (orphanState, error) {
 	var st orphanState
-	for _, root := range uploadRoots(prefix, uploadID) {
-		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
-		for pages.HasMorePages() {
-			page, err := pages.NextPage(ctx)
-			if err != nil {
-				return st, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
-			}
-			if t, ok := awsmiddleware.GetServerTime(page.ResultMetadata); ok && st.now.IsZero() {
-				st.now = t
-			}
-			for _, o := range page.Contents {
-				st.objects++
-				lm := aws.ToTime(o.LastModified)
-				if lm.After(st.written) {
-					st.written = lm
-				}
-				if st.oldest.IsZero() || lm.Before(st.oldest) {
-					st.oldest = lm
-				}
-				if name := strings.TrimPrefix(aws.ToString(o.Key), root); isFinalManifestName(name) || isPartialManifestName(name) {
-					st.manifest = true
-				}
-			}
-		}
-	}
+	// #3147 review round 6: the multipart uploads first, then the objects, so
+	// a chunk whose multipart upload completes between the two listings is in
+	// one of them: listed the other way round, it was in neither, and a look,
+	// or the re-check just before the delete, took a run still storing it for
+	// one that had stopped. S3's clock is the first listing's.
 	open, err := listOpenUploads(ctx, client, bucket, prefix, uploadID)
 	if err != nil {
 		return st, err
@@ -3970,11 +3950,39 @@ func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, upl
 			open.add(rooted)
 		}
 	}
-	st.open = open
-	if st.now.IsZero() {
-		st.now = open.now
+	st.open, st.now = open, open.now
+	for _, root := range uploadRoots(prefix, uploadID) {
+		pages := s3list.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return st, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			}
+			for _, o := range page.Contents {
+				st.objects++
+				lm := aws.ToTime(o.LastModified)
+				if lm.After(st.written) {
+					st.written = lm
+				}
+				if st.oldest.IsZero() || lm.Before(st.oldest) {
+					st.oldest = lm
+				}
+				if name := strings.TrimPrefix(aws.ToString(o.Key), root); isFinalManifestName(name) || isPartialManifestName(name) {
+					st.manifest = true
+				}
+			}
+		}
 	}
 	return st, nil
+}
+
+// holdsNothing reports whether st, an upload's with no manifest, holds no
+// object and no multipart upload in progress: nothing of it is stored under
+// its uploads/<id>/, nor in progress under its rooted roots, as delete finds
+// an upload (loadOrphanUpload), and as the check after a delete's or a
+// prune's deletes finds what is left of one (removal.leftUnjudged).
+func (st *orphanState) holdsNothing() bool {
+	return st.objects == 0 && st.open.active.IsZero() && len(st.open.stale) == 0
 }
 
 // openUploads is what multipart uploads are in progress under an upload's
@@ -4466,7 +4474,7 @@ func loadOrphanUpload(ctx context.Context, s3Client *s3.Client, bucket, prefix, 
 	if err != nil {
 		return st, nil, fmt.Errorf("upload %s has no manifest, and what is stored under it can't be looked for: %w", uploadID, err)
 	}
-	if st.objects == 0 && st.open.active.IsZero() && len(st.open.stale) == 0 {
+	if st.holdsNothing() {
 		return st, nil, notFound
 	}
 	if st.manifest {

@@ -282,30 +282,25 @@ func (r removal) promoted(ctx context.Context, ids []string) ([]afterManifest, [
 }
 
 // leftUnjudged returns why upload id, whose partial manifest is gone and which
-// stores no final one, can't be judged, or nil when nothing of it is left
-// under its uploads/<id>/: a delete of it removed it, as one of an abandoned
-// interrupted upload does, so it restores nothing and needs nothing (#3147
-// review round 4). One of which objects are left, or a multipart upload in
-// progress, as a resume still storing a chunk has, can't be judged; nor one
-// whose listing of either fails (round 5). That is what delete counts as left
-// of an upload with no manifest (loadOrphanUpload).
+// stores no final one, can't be judged, or nil when nothing of it is left: a
+// delete of it removed it, as one of an abandoned interrupted upload does, so
+// it restores nothing and needs nothing (#3147 review round 4). What is left
+// is what delete finds of an upload with no manifest, by the same listings
+// (listOrphanState, holdsNothing, storedElsewhere, round 6): an object, or a
+// multipart upload in progress, as a resume still storing a chunk has, under
+// its roots, rooted ones too. One of which something is left, or whose
+// listing fails, can't be judged.
 func (r removal) leftUnjudged(ctx context.Context, id string) error {
-	for _, root := range uploadRoots(r.prefix, id) {
-		newest, err := newestUnder(ctx, r.s3, r.bucket, root)
-		if err != nil {
-			return fmt.Errorf("%w, and listing what is left of it failed: %w", errPartialGone, err)
-		}
-		if !newest.IsZero() {
-			return errPartialGone
-		}
-	}
-	open, err := listOpenUploads(ctx, r.s3, r.bucket, r.prefix, id)
+	st, err := listOrphanState(ctx, r.s3, r.bucket, r.prefix, id)
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w, and listing what is left of it failed: %w", errPartialGone, err)
-	case len(open.keys) > 0:
-		return fmt.Errorf("%w, and %d multipart upload(s) of it are in progress, as a run still storing a chunk "+
-			"leaves one", errPartialGone, len(open.keys))
+	case !st.holdsNothing():
+		return fmt.Errorf("%w, and %d object(s) and %d multipart upload(s) in progress of it are left", errPartialGone,
+			st.objects, len(st.open.keys))
+	}
+	if err := storedElsewhere(ctx, r.s3, r.bucket, r.prefix, id, st.rootedOpen, errPartialGone); err != nil {
+		return fmt.Errorf("%w, and %w", errPartialGone, err)
 	}
 	return nil
 }
