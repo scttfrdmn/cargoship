@@ -515,6 +515,25 @@ func byUploadID(ms []*manifest.Manifest) map[string]*manifest.Manifest {
 	return out
 }
 
+// keptListedWithNoETag returns the refusal of a prune to delete anything
+// when a self-contained version of keep, which it keeps, was listed with no
+// ETag (sources, by upload ID), or nil. The #3184 review, round 1: nothing
+// to compare is no answer. keptChainsRefusal skipped such a version, and a
+// prune deleted the versions an undo had made it build on again since it
+// was listed. Round 2: a dry run refuses it too (checkPruneRewrites), as
+// --execute does.
+func keptListedWithNoETag(keep []*manifest.Manifest, sources map[string]manifest.ManifestSource, bucket string) error {
+	for _, m := range keep {
+		if src := sources[m.UploadID]; m.PreviousManifestID == "" && src.ETag == "" {
+			return fmt.Errorf("refusing to delete anything: the store gave no ETag for the manifest of version %s, "+
+				"which this prune keeps, s3://%s/%s, when prune listed it, so whether another command stored another "+
+				"manifest of it while prune checked it, such as the undo of a compaction, can't be told, and nothing "+
+				"was deleted: %w", m.UploadID, bucket, termsafe.Line(src.Key), manifest.ErrConditionNotApplicable)
+		}
+	}
+	return nil
+}
+
 // keptChainsRefusal returns the refusal of a prune of plan to delete
 // anything once it has listed the manifests again, after, read from
 // sources, or nil (#1858 review round 3). own are the versions the prune
@@ -570,17 +589,11 @@ func keptChainsRefusal(ctx context.Context, s3Client *s3.Client, bucket, prefix 
 			"version it compacts until it has checked the compaction, builds on it. Nothing was deleted. Run prune "+
 			"again once that prune is done. %s", p.UploadID, pin.of, pin.String(bucket), interruptedCompactionAdvice(bucket, pin))
 	}
+	if err := keptListedWithNoETag(self, sources, bucket); err != nil {
+		return err
+	}
 	for _, m := range self {
 		src := sources[m.UploadID]
-		if src.ETag == "" {
-			// The #3184 review, round 1: nothing to compare is no answer. It
-			// was skipped, and a prune deleted the versions an undo had made
-			// the version build on again since it was listed.
-			return fmt.Errorf("refusing to delete anything: the store gave no ETag for the manifest of version %s, "+
-				"which this prune keeps, s3://%s/%s, when prune listed it, so whether another command stored another "+
-				"manifest of it while prune checked it, such as the undo of a compaction, can't be told, and nothing "+
-				"was deleted: %w", m.UploadID, bucket, termsafe.Line(src.Key), manifest.ErrConditionNotApplicable)
-		}
 		head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(src.Key)})
 		if err != nil && !manifest.IsNotFound(err) {
 			return fmt.Errorf("refusing to delete anything: whether the manifest of version %s, which this prune keeps, is "+

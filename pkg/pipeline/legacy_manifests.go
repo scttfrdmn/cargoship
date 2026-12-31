@@ -89,8 +89,9 @@ func RecordCurrentHead(head **s3.HeadObjectOutput) LegacyRemoveOption {
 // deleted chunks.
 //
 // Some S3-compatible stores fold "//" into "/", so the legacy key and current
-// can be one object. A legacy key that reports current's ETag is that object
-// and is left alone. A store can also fold only the object bodies, keeping
+// can be one object. A legacy key that reports current's ETag, one S3 gave
+// both, is that object and is left alone; with no ETag, nothing tells it is,
+// so it is a copy (legacyCopies). A store can also fold only the object bodies, keeping
 // each key's metadata apart, as the Substrate emulator did before v0.136.0
 // (#2142): after deleting, current is read back, and if it no longer holds
 // what was written, restore stores it again.
@@ -100,20 +101,73 @@ func RecordCurrentHead(head **s3.HeadObjectOutput) LegacyRemoveOption {
 // It returns the keys it deleted.
 func RemoveLegacyManifests(ctx context.Context, c LegacyManifestAPI, bucket, prefix, uploadID, current string,
 	restore func(context.Context) error, opts ...LegacyRemoveOption) ([]string, error) {
+	o := legacyRemovalOf(opts)
+	head, copies, err := legacyCopies(ctx, c, bucket, prefix, uploadID, current, o)
+	if err != nil {
+		return nil, err
+	}
+	if len(copies) > 0 && o.unrestorable != nil {
+		return nil, fmt.Errorf("the legacy manifest %s isn't deleted, as %s couldn't be stored again should "+
+			"deleting it take that too: %w", copies[0], current, o.unrestorable)
+	}
+	var removed []string
+	for _, key := range copies {
+		if _, err := c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err != nil {
+			return removed, fmt.Errorf("delete legacy manifest %s: %w", key, err)
+		}
+		removed = append(removed, key)
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+
+	if intact, err := objectHolds(ctx, c, bucket, current, aws.ToInt64(head.ContentLength)); err != nil || !intact {
+		if rerr := restore(ctx); rerr != nil {
+			return removed, fmt.Errorf("the manifest %s did not survive removing its legacy copies, and storing it again failed: %w", current, rerr)
+		}
+	}
+	return removed, nil
+}
+
+// LegacyManifestCopies returns the keys of the legacy copies of an upload's
+// manifest that RemoveLegacyManifests, with opts, would delete, deleting
+// none, so that a run that can't delete them, or a dry run, says which it
+// keeps (the #3184 review, round 2, 3). UnlessRestorable doesn't apply.
+func LegacyManifestCopies(ctx context.Context, c LegacyManifestAPI, bucket, prefix, uploadID, current string,
+	opts ...LegacyRemoveOption) ([]string, error) {
+	_, copies, err := legacyCopies(ctx, c, bucket, prefix, uploadID, current, legacyRemovalOf(opts))
+	return copies, err
+}
+
+// legacyRemovalOf is opts applied.
+func legacyRemovalOf(opts []LegacyRemoveOption) legacyRemoval {
 	var o legacyRemoval
 	for _, opt := range opts {
 		opt(&o)
 	}
+	return o
+}
+
+// legacyCopies returns current's HEAD, recorded in o.head, and the keys of
+// the legacy copies of the upload's manifest to delete, each one stored
+// that isn't current and that o doesn't keep (o.kept), as
+// RemoveLegacyManifests says.
+//
+// The #3184 review, round 2, 1: a copy is current only by ETags that S3
+// gave both HEADs, and that are equal. With none given, "" matched "", and
+// a copy was taken for current and left, unsaid: UnlessRestorable's guard
+// was never reached, and a balance deleted the chunks the copy names.
+func legacyCopies(ctx context.Context, c LegacyManifestAPI, bucket, prefix, uploadID, current string,
+	o legacyRemoval) (*s3.HeadObjectOutput, []string, error) {
 	head, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(current)})
 	if err != nil {
-		return nil, fmt.Errorf("check the stored manifest %s before removing its legacy copies: %w", current, err)
+		return nil, nil, fmt.Errorf("check the stored manifest %s before removing its legacy copies: %w", current, err)
 	}
 	if o.head != nil {
 		*o.head = head
 	}
-	etag, size := aws.ToString(head.ETag), aws.ToInt64(head.ContentLength)
-
-	var removed []string
+	etag := aws.ToString(head.ETag)
+	var copies []string
 	normalized := manifest.UploadsPrefix(prefix)
 	for _, key := range manifest.ManifestObjectKeys(prefix, uploadID) {
 		if key == current || strings.HasPrefix(key, normalized) {
@@ -124,9 +178,9 @@ func RemoveLegacyManifests(ctx context.Context, c LegacyManifestAPI, bucket, pre
 			if isObjectNotFound(err) {
 				continue
 			}
-			return removed, fmt.Errorf("check legacy manifest %s: %w", key, err)
+			return head, nil, fmt.Errorf("check legacy manifest %s: %w", key, err)
 		}
-		if aws.ToString(h.ETag) == etag {
+		if etag != "" && aws.ToString(h.ETag) == etag {
 			continue // the store keeps both keys as one object: it is current
 		}
 		if o.kept != nil {
@@ -136,25 +190,9 @@ func RemoveLegacyManifests(ctx context.Context, c LegacyManifestAPI, bucket, pre
 				continue
 			}
 		}
-		if o.unrestorable != nil {
-			return removed, fmt.Errorf("the legacy manifest %s isn't deleted, as %s couldn't be stored again should "+
-				"deleting it take that too: %w", key, current, o.unrestorable)
-		}
-		if _, err := c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err != nil {
-			return removed, fmt.Errorf("delete legacy manifest %s: %w", key, err)
-		}
-		removed = append(removed, key)
+		copies = append(copies, key)
 	}
-	if len(removed) == 0 {
-		return nil, nil
-	}
-
-	if intact, err := objectHolds(ctx, c, bucket, current, size); err != nil || !intact {
-		if rerr := restore(ctx); rerr != nil {
-			return removed, fmt.Errorf("the manifest %s did not survive removing its legacy copies, and storing it again failed: %w", current, rerr)
-		}
-	}
-	return removed, nil
+	return head, copies, nil
 }
 
 // objectHolds reports whether key reads back as size bytes.

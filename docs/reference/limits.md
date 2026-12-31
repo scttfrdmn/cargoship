@@ -160,7 +160,12 @@ balance of a balanced upload, isn't refused. Before, the rewrite was a plain
 `PutObject`, with a warning, and the last writer won
 ([#3150](https://github.com/scttfrdmn/cargoship/issues/3150)). So is a
 `dataset prune` that deletes versions while a version it keeps was listed with
-no ETag, as whether its manifest changed meanwhile can't be told. A write that
+no ETag, as whether its manifest changed meanwhile can't be told, and its dry
+run says the same. Two reads are of one object only when the store gave both
+an ETag and the ETags are equal: with none, nothing tells, so `balance` keeps a
+version's pre-v0.44.0 copy that it can't remove safely, and the chunks that copy
+names, and a rerun of `balance --repair` keeps it with a warning and exits `0`,
+as it stores nothing. A write that
 puts a manifest back, should a later step take it, is on condition of the ETag
 of the manifest the command stored: when the response to that write gave none,
 the command stops before the step and says so, as `balance` does before it

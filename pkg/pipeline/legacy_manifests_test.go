@@ -321,3 +321,102 @@ func TestRemoveLegacyManifests_RecordsHowTheManifestWasStored(t *testing.T) {
 		t.Errorf("the restore found the HEAD before the removal recorded as %q, want the manifest's ETag", atRestore)
 	}
 }
+
+// TestRemoveLegacyManifests_AnEmptyETagMatchesNothing pins the #3184 review,
+// round 2, 1. A legacy copy whose HEAD reports current's ETag is current,
+// on a store that keeps both keys as one object, and is left alone. When the
+// store gave neither HEAD an ETag, "" matched "", so a copy was taken for
+// current and left, unsaid: the guard of UnlessRestorable was never reached,
+// and a balance deleted the chunks the copy still names. Two objects are the
+// same only by ETags that are given and equal, so such a copy is refused
+// with UnlessRestorable, and deleted without it, whether or not the store
+// keeps the keys apart.
+func TestRemoveLegacyManifests_AnEmptyETagMatchesNothing(t *testing.T) {
+	const (
+		current = "backups/uploads/u1/manifest.json.gz"
+		legacy  = "backups//uploads/u1/manifest.json.gz"
+	)
+	why := errors.New("cargoship-test 3184: the write's response gave no ETag")
+	for _, tc := range []struct {
+		name         string
+		foldKeys     bool
+		unrestorable error
+	}{
+		{"two objects, unrestorable", false, why},
+		{"one object, unrestorable", true, why},
+		{"two objects, restorable", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &foldingStore{etags: map[string]string{}, bodies: map[string][]byte{}, foldKeys: tc.foldKeys}
+			f.put(legacy, "", []byte("the old manifest"))
+			f.put(current, "", []byte("the rebalanced manifest"))
+			restored := false
+			removed, err := RemoveLegacyManifests(context.Background(), f, "b", "backups/", "u1", current,
+				func(context.Context) error { restored = true; return nil }, UnlessRestorable(tc.unrestorable))
+			if tc.unrestorable != nil {
+				if !errors.Is(err, why) {
+					t.Fatalf("err = %v, want the copy refused, wrapping %v", err, why)
+				}
+				if len(removed) != 0 || len(f.deleted) != 0 || restored {
+					t.Errorf("removed %v, deleted %v, restored %v: nothing is deleted", removed, f.deleted, restored)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if len(removed) != 1 || removed[0] != legacy {
+				t.Errorf("removed %v, want the legacy copy", removed)
+			}
+		})
+	}
+}
+
+// TestLegacyManifestCopies_DeletesNothing pins the #3184 review, round 2,
+// 3: LegacyManifestCopies names the copies RemoveLegacyManifests would
+// delete, by the same rules, and deletes none, so a dry run can say what a
+// run keeps. A copy that is current, by ETags given and equal, isn't one; a
+// copy S3 stored after current, with KeepLegacyCopiesStoredAfter, is kept.
+func TestLegacyManifestCopies_DeletesNothing(t *testing.T) {
+	const (
+		current = "backups/uploads/u1/manifest.json.gz"
+		legacy  = "backups//uploads/u1/manifest.json.gz"
+	)
+	stored := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		etag       string // the copy's, current's is "cur"
+		foldKeys   bool
+		copyStored time.Time
+		want, kept int
+	}{
+		{"another object", "old", false, stored.Add(-time.Hour), 1, 0},
+		{"one object", "cur", true, stored, 0, 0},
+		{"no ETag", "", false, stored.Add(-time.Hour), 1, 0},
+		{"stored after current", "old", false, stored.Add(time.Hour), 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &foldingStore{etags: map[string]string{}, bodies: map[string][]byte{}, foldKeys: tc.foldKeys,
+				modified: map[string]time.Time{}}
+			f.put(legacy, tc.etag, []byte("the old manifest"))
+			f.modified[f.metaKey(legacy)] = tc.copyStored
+			f.put(current, "cur", []byte("the rebalanced manifest"))
+			f.modified[f.metaKey(current)] = stored
+			if tc.etag == "" {
+				f.etags[f.metaKey(current)] = ""
+			}
+			var kept []KeptLegacyManifest
+			copies, err := LegacyManifestCopies(context.Background(), f, "b", "backups/", "u1", current,
+				KeepLegacyCopiesStoredAfter(&kept))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(copies) != tc.want || len(kept) != tc.kept {
+				t.Errorf("copies %v, kept %v; want %d and %d", copies, kept, tc.want, tc.kept)
+			}
+			if len(f.deleted) != 0 {
+				t.Errorf("deleted %v", f.deleted)
+			}
+		})
+	}
+}

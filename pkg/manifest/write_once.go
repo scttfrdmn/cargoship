@@ -173,9 +173,11 @@ type ObjectStamp struct {
 }
 
 // SameObject reports whether s and o are one stored object: the same key,
-// size and ETag.
+// size and ETag. The #3184 review, round 2, 1: an ETag that is given, as
+// with none, "" matched "".
 func (s ObjectStamp) SameObject(o ObjectStamp) bool {
-	return s.Key == o.Key && s.Size == o.Size && strings.Trim(s.ETag, `"`) == strings.Trim(o.ETag, `"`)
+	etag := strings.Trim(s.ETag, `"`)
+	return s.Key == o.Key && s.Size == o.Size && etag != "" && etag == strings.Trim(o.ETag, `"`)
 }
 
 // Stamp is the object a successful write stored (#1830). ok is false when

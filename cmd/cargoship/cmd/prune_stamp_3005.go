@@ -99,7 +99,8 @@ func stampable(ctx context.Context, by string, s3Client *s3.Client, bucket, pref
 // prefix, of plan, made from members, the dataset's versions, as listed
 // (listed, by upload ID), when it can't store one of the kept versions it
 // compacts (plan.CompactIDs, compactionUnguarded, #3150) or stamps
-// (plan.StampIDs, stampable), before it writes anything, in a dry run too.
+// (plan.StampIDs, stampable), or can't tell is unchanged before it deletes
+// (keptListedWithNoETag), before it writes anything, in a dry run too.
 func checkPruneRewrites(ctx context.Context, s3Client *s3.Client, bucket, prefix, datasetID string, plan *manifest.PrunePlan,
 	members []*manifest.Manifest, listed map[string]manifest.ManifestSource) error {
 	fetch := inMemoryFetch(members)
@@ -121,7 +122,10 @@ func checkPruneRewrites(ctx context.Context, s3Client *s3.Client, bucket, prefix
 			return stampRefusal(datasetID, id, plan, members, "refusing to prune", "so nothing was changed", nil, err)
 		}
 	}
-	return nil
+	// The #3184 review, round 2, 2: and a kept version that --execute's
+	// check before the deletes (keptChainsRefusal) refuses, as it was listed
+	// with no ETag. A dry run exited 0 for a prune --execute refused.
+	return keptListedWithNoETag(plan.Keep, listed, bucket)
 }
 
 // stampVersion stores kept version id's manifest under prefix in bucket
@@ -146,7 +150,14 @@ func stampVersion(ctx context.Context, by string, warn io.Writer, s3Client *s3.C
 	if err != nil {
 		return false, fmt.Errorf("read its manifest: %w", err)
 	}
-	if was, ok := listed[id]; ok && (was.Key != src.Key || was.ETag != "" && src.ETag != "" && was.ETag != src.ETag) {
+	if was, ok := listed[id]; ok && was.ETag == "" {
+		// The #3184 review, round 2, 1: two reads are of one object only by
+		// ETags given and equal. With none for the listing, it was taken for
+		// the one read.
+		return false, &unstampable{why: fmt.Sprintf("the store gave no ETag for its manifest s3://%s/%s when %s "+
+			"listed it, so whether the manifest read now is the one %s checked can't be told", bucket, was.Key, by, by)}
+	}
+	if was, ok := listed[id]; ok && (was.Key != src.Key || src.ETag != "" && was.ETag != src.ETag) {
 		return false, &unstampable{why: fmt.Sprintf("its manifest isn't the one %s checked (listed at %s with ETag "+
 			"%s, read at %s with ETag %s): another command, such as balance, stored it again meanwhile", by, was.Key,
 			was.ETag, src.Key, src.ETag), then: runAgain(by)}
