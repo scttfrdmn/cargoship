@@ -14,13 +14,17 @@ import (
 // the file has.
 var defaultHeader = []string{
 	"# CargoShip complexity ratchet baseline (#3114): scripts/ci/complexity-ratchet.sh.",
-	"# Format: <package dir> <func> <cognitive complexity> <lines> <statements>.",
+	"# Format: <package dir> <func> <cognitive complexity> <nestif complexity> <lines> <statements>.",
 	"# Each is a function that was over a threshold in .golangci.yml when the ratchet",
-	"# began, and a number is its ceiling: \"-\" means within the threshold. A",
-	"# function may shrink but not grow, and no function may be added.",
+	"# began, and a number is its ceiling: \"-\" means within the threshold. Its nestif",
+	"# complexity is its most nested if's. A function may shrink but not grow, and no",
+	"# function may be added.",
 	"# Lower it with: scripts/ci/complexity-ratchet.sh --update (it never raises).",
 	"# A renamed or moved function: edit its name here by hand, in the same change.",
 }
+
+// baselineFields is the number of fields a baseline line has.
+const baselineFields = 2 + len(metrics{})
 
 // readBaseline reads the baseline's header comment and its functions.
 func readBaseline(path string) ([]string, map[key]metrics, error) {
@@ -31,7 +35,6 @@ func readBaseline(path string) ([]string, map[key]metrics, error) {
 	var header []string
 	base := map[key]metrics{}
 	for i, raw := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
-		n := i + 1
 		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "#") || line == "" {
 			if len(base) == 0 {
@@ -41,10 +44,10 @@ func readBaseline(path string) ([]string, map[key]metrics, error) {
 		}
 		k, m, err := parseEntry(line)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s:%d: %w", path, n, err)
+			return nil, nil, fmt.Errorf("%s:%d: %w", path, i+1, err)
 		}
 		if _, dup := base[k]; dup {
-			return nil, nil, fmt.Errorf("%s:%d: %s %s is listed twice", path, n, k.pkg, k.fn)
+			return nil, nil, fmt.Errorf("%s:%d: %s %s is listed twice", path, i+1, k.pkg, k.fn)
 		}
 		base[k] = m
 	}
@@ -54,8 +57,8 @@ func readBaseline(path string) ([]string, map[key]metrics, error) {
 // parseEntry reads one baseline line.
 func parseEntry(line string) (key, metrics, error) {
 	fields := strings.Fields(line)
-	if len(fields) != 5 {
-		return key{}, metrics{}, fmt.Errorf("want <package dir> <func> <cognitive> <lines> <statements>, got %q", line)
+	if len(fields) != baselineFields {
+		return key{}, metrics{}, fmt.Errorf("want <package dir> <func> <cognitive> <nestif> <lines> <statements>, got %q", line)
 	}
 	var m metrics
 	for i, s := range fields[2:] {
@@ -64,7 +67,7 @@ func parseEntry(line string) (key, metrics, error) {
 		}
 		n, err := strconv.Atoi(s)
 		if err != nil || n <= 0 {
-			return key{}, metrics{}, fmt.Errorf("%s of %s is %q, not a count or -", metricNames[i], fields[1], s)
+			return key{}, metrics{}, fmt.Errorf("%s of %s is %q, not a count or -", metricDefs[i].name, fields[1], s)
 		}
 		m[i] = n
 	}
@@ -85,8 +88,11 @@ func writeBaseline(path string, header []string, base map[key]metrics) error {
 		b.WriteString(h + "\n")
 	}
 	for _, k := range sortedKeys(base) {
-		m := base[k]
-		fmt.Fprintf(&b, "%s %s %s %s %s\n", k.pkg, k.fn, count(m[cognitive]), count(m[lines]), count(m[statements]))
+		b.WriteString(k.pkg + " " + k.fn)
+		for _, n := range base[k] {
+			b.WriteString(" " + count(n))
+		}
+		b.WriteString("\n")
 	}
 	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
 		return fmt.Errorf("write baseline: %w", err)
@@ -113,22 +119,23 @@ func compare(cur map[key]*function, base map[key]metrics, t thresholds) verdict 
 	var v verdict
 	for _, k := range sortedKeys(cur) {
 		fn := cur[k]
+		at := strings.Join(fn.at, ", ")
 		now := fn.m.over(t)
 		was, known := base[k]
 		if !known {
 			v.fails = append(v.fails, fmt.Sprintf("%s %s (%s) is over the thresholds and isn't in the baseline: %s",
-				k.pkg, k.fn, fn.at, describe(now, t)))
+				k.pkg, k.fn, at, describe(now, t)))
 			continue
 		}
 		for i := range now {
 			switch {
 			case now[i] == 0 || now[i] == was[i]:
 			case was[i] == 0:
-				v.fails = append(v.fails, fmt.Sprintf("%s %s (%s): %s is %d, over its threshold %d, and it was within it",
-					k.pkg, k.fn, fn.at, metricNames[i], now[i], t[i]))
+				v.fails = append(v.fails, fmt.Sprintf("%s %s (%s): %s is %d (%s), and it was within the threshold",
+					k.pkg, k.fn, at, metricDefs[i].name, now[i], t.bound(i)))
 			case now[i] > was[i]:
 				v.fails = append(v.fails, fmt.Sprintf("%s %s (%s): %s rose to %d from its baseline %d",
-					k.pkg, k.fn, fn.at, metricNames[i], now[i], was[i]))
+					k.pkg, k.fn, at, metricDefs[i].name, now[i], was[i]))
 			}
 		}
 		if lowered := minMetrics(was, now); lowered != was {
@@ -186,7 +193,7 @@ func describe(m metrics, t thresholds) string {
 	var parts []string
 	for i, n := range m {
 		if n > 0 {
-			parts = append(parts, fmt.Sprintf("%s %d (> %d)", metricNames[i], n, t[i]))
+			parts = append(parts, fmt.Sprintf("%s %d (%s)", metricDefs[i].name, n, t.bound(i)))
 		}
 	}
 	if len(parts) == 0 {

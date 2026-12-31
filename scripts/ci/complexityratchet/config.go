@@ -7,26 +7,49 @@ import (
 	"strings"
 )
 
-// The three numbers the ratchet compares, as indexes into metrics and
+// The four numbers the ratchet compares, as indexes into metrics and
 // thresholds.
 const (
 	cognitive = iota
+	nesting
 	lines
 	statements
 )
 
-// metricNames name the numbers in messages.
-var metricNames = [3]string{"cognitive complexity", "lines", "statements"}
+// metricDef describes one number: its name in messages, the .golangci.yml
+// setting its limit is read from, and whether the linter reports a number
+// equal to the limit (nestif does) or only above it.
+type metricDef struct {
+	name, setting string
+	atLimit       bool
+}
 
-// thresholds are the limits .golangci.yml sets: a number above its limit is
-// over it.
-type thresholds [3]int
+// metricDefs are the four numbers' definitions.
+var metricDefs = [4]metricDef{
+	cognitive:  {"cognitive complexity", "linters.settings.gocognit.min-complexity", false},
+	nesting:    {"nestif complexity", "linters.settings.nestif.min-complexity", true},
+	lines:      {"lines", "linters.settings.funlen.lines", false},
+	statements: {"statements", "linters.settings.funlen.statements", false},
+}
 
-// thresholdKeys are the .golangci.yml settings each limit is read from.
-var thresholdKeys = [3]string{
-	"linters.settings.gocognit.min-complexity",
-	"linters.settings.funlen.lines",
-	"linters.settings.funlen.statements",
+// thresholds are the limits .golangci.yml sets, as it writes them.
+type thresholds [4]int
+
+// isOver reports whether n is over metric i's threshold: at or above it for
+// nestif, which reports its limit itself, and above it for the rest.
+func (t thresholds) isOver(i, n int) bool {
+	if metricDefs[i].atLimit {
+		return n >= t[i]
+	}
+	return n > t[i]
+}
+
+// bound writes metric i's threshold as a message gives it: "> 30" or ">= 5".
+func (t thresholds) bound(i int) string {
+	if metricDefs[i].atLimit {
+		return fmt.Sprintf(">= %d", t[i])
+	}
+	return fmt.Sprintf("> %d", t[i])
 }
 
 // yamlKey is one open mapping key while reading the config.
@@ -35,7 +58,7 @@ type yamlKey struct {
 	name   string
 }
 
-// readThresholds reads the three limits from .golangci.yml. It understands
+// readThresholds reads the four limits from .golangci.yml. It understands
 // the block mappings that file is written in and nothing more. A limit it
 // can't find is an error, not a default, so a reshaped config can't loosen
 // the ratchet unseen.
@@ -61,10 +84,10 @@ func readThresholds(path string) (thresholds, error) {
 		values[keyPath(open, k)] = v
 	}
 	var t thresholds
-	for i, setting := range thresholdKeys {
-		n, err := strconv.Atoi(values[setting])
+	for i, def := range metricDefs {
+		n, err := strconv.Atoi(values[def.setting])
 		if err != nil || n <= 0 {
-			return thresholds{}, fmt.Errorf("%s: %s is %q, not a positive limit", path, setting, values[setting])
+			return thresholds{}, fmt.Errorf("%s: %s is %q, not a positive limit", path, def.setting, values[def.setting])
 		}
 		t[i] = n
 	}

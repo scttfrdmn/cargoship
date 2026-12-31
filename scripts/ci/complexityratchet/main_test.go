@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,7 +17,11 @@ const (
 	addLine     = 26
 	initLine    = 30
 	countedLine = 37
+	countedIf   = 38               // counted's if
+	countedFor  = 44               // a line inside counted, for a second nestif finding
 	fixtureName = "src/fixture.go" // under testdata
+	windowsName = "src/fixture_windows.go"
+	windowsLine = 9 // its plain
 )
 
 // writeFile writes a file under dir and returns its path.
@@ -33,7 +38,7 @@ func writeFile(t *testing.T, dir, name, content string) string {
 }
 
 // writeReport writes findings as golangci-lint's JSON report.
-func writeReport(t *testing.T, dir string, findings []finding) string {
+func writeReport(t *testing.T, dir, name string, findings []finding) string {
 	t.Helper()
 	type pos struct {
 		Filename string
@@ -52,22 +57,21 @@ func writeReport(t *testing.T, dir string, findings []finding) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return writeFile(t, dir, "report.json", string(data))
+	return writeFile(t, dir, name, string(data))
 }
 
 // config is a .golangci.yml with the given limits, laid out as the real one is.
-func config(cognitive, lines, statements string) string {
+func config(cognitive, nesting, lines, statements string) string {
 	return `version: "2"
 linters:
   default: none
   enable:
-    - gocognit
-    - funlen
+    - errcheck
   settings:
     gocognit:
       min-complexity: ` + cognitive + `
     nestif:
-      min-complexity: 99 # not one the ratchet reads
+      min-complexity: ` + nesting + `
     funlen:
       lines: ` + lines + `
       statements: ` + statements + `
@@ -81,6 +85,11 @@ issues:
 `
 }
 
+// nestifText is nestif's message for an if of the given complexity.
+func nestifText(n string) string {
+	return "`if c` has complex nested blocks (complexity: " + n + ")"
+}
+
 func TestReadThresholds(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -88,13 +97,15 @@ func TestReadThresholds(t *testing.T) {
 		want    thresholds
 		wantErr string
 	}{
-		{name: "the real layout", content: config("30", "100", "60"), want: thresholds{30, 100, 60}},
-		{name: "quoted, with a comment", content: config(`"25" # tighter`, "'80'", "50"), want: thresholds{25, 80, 50}},
-		{name: "a limit missing", content: strings.Replace(config("30", "100", "60"), "      statements: 60\n", "", 1),
+		{name: "the real layout", content: config("30", "5", "100", "60"), want: thresholds{30, 5, 100, 60}},
+		{name: "quoted, with a comment", content: config(`"25" # tighter`, "4", "'80'", "50"), want: thresholds{25, 4, 80, 50}},
+		{name: "a limit missing", content: strings.Replace(config("30", "5", "100", "60"), "      statements: 60\n", "", 1),
 			wantErr: "linters.settings.funlen.statements is \"\""},
-		{name: "not a number", content: config("thirty", "100", "60"), wantErr: "min-complexity is \"thirty\""},
-		{name: "zero", content: config("30", "0", "60"), wantErr: "funlen.lines is \"0\""},
-		{name: "under another key", content: strings.Replace(config("30", "100", "60"), "  settings:", "  other:", 1),
+		{name: "nestif's limit missing", content: strings.Replace(config("30", "5", "100", "60"), "    nestif:\n      min-complexity: 5\n", "", 1),
+			wantErr: "linters.settings.nestif.min-complexity is \"\""},
+		{name: "not a number", content: config("thirty", "5", "100", "60"), wantErr: "gocognit.min-complexity is \"thirty\""},
+		{name: "zero", content: config("30", "5", "0", "60"), wantErr: "funlen.lines is \"0\""},
+		{name: "under another key", content: strings.Replace(config("30", "5", "100", "60"), "  settings:", "  other:", 1),
 			wantErr: "not a positive limit"},
 	}
 	for _, tt := range tests {
@@ -117,6 +128,32 @@ func TestReadThresholds(t *testing.T) {
 	}
 }
 
+// TestThresholds checks that nestif's limit counts as over, as nestif
+// reports it, and the others' don't.
+func TestThresholds(t *testing.T) {
+	limits := thresholds{30, 5, 100, 60}
+	tests := []struct {
+		metric, n int
+		want      bool
+		bound     string
+	}{
+		{cognitive, 30, false, "> 30"},
+		{cognitive, 31, true, "> 30"},
+		{nesting, 4, false, ">= 5"},
+		{nesting, 5, true, ">= 5"},
+		{lines, 100, false, "> 100"},
+		{statements, 61, true, "> 60"},
+	}
+	for _, tt := range tests {
+		if got := limits.isOver(tt.metric, tt.n); got != tt.want {
+			t.Errorf("isOver(%s, %d) = %v, want %v", metricDefs[tt.metric].name, tt.n, got, tt.want)
+		}
+		if got := limits.bound(tt.metric); got != tt.bound {
+			t.Errorf("bound(%s) = %q, want %q", metricDefs[tt.metric].name, got, tt.bound)
+		}
+	}
+}
+
 // TestCounting checks the counts against what funlen v0.2.0 reported for the
 // fixture, with its limits set to 1.
 func TestCounting(t *testing.T) {
@@ -136,7 +173,7 @@ func TestCounting(t *testing.T) {
 		{75, -1, 1}, // a one-line func: funlen subtracts the func line from the brace line, less one
 	}
 	for _, tt := range tests {
-		fd := src.funcs[tt.line]
+		fd := src.byLine[tt.line]
 		if fd == nil {
 			t.Fatalf("no func at line %d", tt.line)
 		}
@@ -150,11 +187,16 @@ func TestCounting(t *testing.T) {
 }
 
 func TestMeasure(t *testing.T) {
-	limits := thresholds{1, 1, 1}
+	limits := thresholds{1, 1, 1, 1}
 	findings := []finding{
+		{"gocognit", "cognitive complexity 7 of func `plain` is high (> 1)", fixtureName, plainLine},
 		{"funlen", "Function 'plain' has too many statements (2 > 1)", fixtureName, plainLine},
+		{"funlen", "Function 'plain' has too many statements (3 > 1)", windowsName, windowsLine},
 		{"funlen", "Function 'counted' has too many statements (23 > 1)", fixtureName, countedLine},
 		{"gocognit", "cognitive complexity 9 of func `counted` is high (> 1)", fixtureName, countedLine},
+		{"nestif", nestifText("4"), fixtureName, countedIf},
+		{"nestif", nestifText("6"), fixtureName, countedFor},
+		{"nestif", nestifText("2"), fixtureName, countedFor + 2},
 		{"gocognit", "cognitive complexity 2 of func `(*Server).Handle` is high (> 1)", fixtureName, handleLine},
 		{"gocognit", "cognitive complexity 3 of func `(*Set[T]).Add` is high (> 1)", fixtureName, addLine},
 		{"gocognit", "cognitive complexity 4 of func `init` is high (> 1)", fixtureName, initLine},
@@ -164,11 +206,11 @@ func TestMeasure(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[key]metrics{
-		{"src", "plain"}:           {0, 2, 2},
-		{"src", "counted"}:         {9, 32, 23},
-		{"src", "Server.Handle"}:   {2, 1, 1},
-		{"src", "Set.Add"}:         {3, 1, 1},
-		{"src", "init@fixture.go"}: {4, 1, 1},
+		{"src", "plain"}:           {7, 0, 3, 3}, // each number the higher of its two declarations'
+		{"src", "counted"}:         {9, 6, 32, 23},
+		{"src", "Server.Handle"}:   {2, 0, 1, 1},
+		{"src", "Set.Add"}:         {3, 0, 1, 1},
+		{"src", "init@fixture.go"}: {4, 0, 1, 1},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("measure() found %d functions, want %d: %v", len(got), len(want), got)
@@ -178,13 +220,16 @@ func TestMeasure(t *testing.T) {
 			t.Errorf("measure()[%v] = %v, want %v", k, got[k], m)
 		}
 	}
-	if at := got[key{"src", "counted"}].at; at != "src/fixture.go:37" {
+	if at := got[key{"src", "counted"}].at; !slices.Equal(at, []string{"src/fixture.go:37"}) {
 		t.Errorf("counted is at %q, want src/fixture.go:37", at)
+	}
+	if at := got[key{"src", "plain"}].at; !slices.Equal(at, []string{"src/fixture.go:14", "src/fixture_windows.go:9"}) {
+		t.Errorf("plain is at %q, want both its declarations", at)
 	}
 }
 
 func TestMeasureErrors(t *testing.T) {
-	limits := thresholds{1, 1, 1}
+	limits := thresholds{1, 3, 1, 1}
 	tests := []struct {
 		name    string
 		f       finding
@@ -194,7 +239,11 @@ func TestMeasureErrors(t *testing.T) {
 		{"another name", finding{"funlen", "Function 'other' has too many statements (2 > 1)", fixtureName, plainLine}, "reports other"},
 		{"another limit", finding{"funlen", "Function 'plain' has too many statements (2 > 9)", fixtureName, plainLine}, "limit for statements is 9"},
 		{"another count", finding{"funlen", "Function 'plain' is too long (3 > 1)", fixtureName, plainLine}, "no longer matches funlen's"},
-		{"the other linter's message", finding{"funlen", "cognitive complexity 2 of func `plain` is high (> 1)", fixtureName, plainLine}, "other linter's"},
+		{"the other linter's message", finding{"funlen", "cognitive complexity 2 of func `plain` is high (> 1)", fixtureName, plainLine},
+			"wrote a message of gocognit's"},
+		{"nestif's message from gocognit", finding{"gocognit", nestifText("4"), fixtureName, countedLine}, "wrote a message of nestif's"},
+		{"an if outside every func", finding{"nestif", nestifText("4"), fixtureName, 1}, "outside every func"},
+		{"nestif within the limit", finding{"nestif", nestifText("2"), fixtureName, countedIf}, "within .golangci.yml's limit 3"},
 		{"an unknown message", finding{"gocognit", "something else", fixtureName, plainLine}, "can't read"},
 		{"a missing file", finding{"funlen", "Function 'x' is too long (2 > 1)", "src/missing.go", 1}, "parse src/missing.go"},
 	}
@@ -208,27 +257,34 @@ func TestMeasureErrors(t *testing.T) {
 	}
 }
 
-func TestReadReport(t *testing.T) {
+func TestReadReports(t *testing.T) {
 	dir := t.TempDir()
-	good := writeReport(t, dir, []finding{{"gocognit", "cognitive complexity 31 of func `f` is high (> 30)", "a.go", 3}})
-	got, err := readReport(good)
-	if err != nil || len(got) != 1 || got[0] != (finding{"gocognit", "cognitive complexity 31 of func `f` is high (> 30)", "a.go", 3}) {
-		t.Fatalf("readReport() = %v, %v", got, err)
+	a := finding{"gocognit", "cognitive complexity 31 of func `f` is high (> 30)", "b.go", 3}
+	b := finding{"nestif", nestifText("5"), "a.go", 9}
+	c := finding{"funlen", "Function 'g' is too long (101 > 100)", "a.go", 2}
+	linux := writeReport(t, dir, "linux.json", []finding{a, b})
+	windows := writeReport(t, dir, "windows.json", []finding{b, c}) // b in both: one finding
+	got, err := readReports([]string{linux, windows})
+	if err != nil || !slices.Equal(got, []finding{c, b, a}) {
+		t.Fatalf("readReports() = %v, %v; want %v, sorted and deduped", got, err, []finding{c, b, a})
 	}
 	empty := writeFile(t, dir, "empty.json", `{"Issues":null}`)
-	if got, err := readReport(empty); err != nil || len(got) != 0 {
-		t.Errorf("readReport() of no issues = %v, %v; want none", got, err)
+	if got, err := readReports([]string{empty}); err != nil || len(got) != 0 {
+		t.Errorf("readReports() of no issues = %v, %v; want none", got, err)
+	}
+	if got, err := readReports(nil); err != nil || len(got) != 0 {
+		t.Errorf("readReports() of no reports = %v, %v; want none", got, err)
 	}
 	other := writeFile(t, dir, "other.json", `{"Issues":[{"FromLinter":"typecheck","Text":"undefined: x","Pos":{"Filename":"a.go","Line":1}}]}`)
-	if _, err := readReport(other); err == nil || !strings.Contains(err.Error(), "didn't measure the whole tree") {
-		t.Errorf("readReport() of a typecheck finding: error = %v", err)
+	if _, err := readReports([]string{linux, other}); err == nil || !strings.Contains(err.Error(), "didn't measure the whole tree") {
+		t.Errorf("readReports() of a typecheck finding: error = %v", err)
 	}
 	bad := writeFile(t, dir, "bad.json", `{"Issues":`)
-	if _, err := readReport(bad); err == nil {
-		t.Error("readReport() of broken JSON: no error")
+	if _, err := readReports([]string{bad}); err == nil {
+		t.Error("readReports() of broken JSON: no error")
 	}
-	if _, err := readReport(filepath.Join(dir, "missing.json")); err == nil {
-		t.Error("readReport() of a missing file: no error")
+	if _, err := readReports([]string{filepath.Join(dir, "missing.json")}); err == nil {
+		t.Error("readReports() of a missing file: no error")
 	}
 }
 
@@ -238,11 +294,11 @@ func TestReadBaseline(t *testing.T) {
 		content string
 		wantErr string
 	}{
-		{"too few fields", "pkg f 1 2\n", "want <package dir>"},
-		{"not a count", "pkg f 1 x -\n", "lines of f is \"x\""},
-		{"a zero", "pkg f 0 - -\n", "not a count or -"},
-		{"all within", "pkg f - - -\n", "doesn't belong in the baseline"},
-		{"twice", "pkg f 31 - -\npkg f 32 - -\n", "listed twice"},
+		{"too few fields", "pkg f 1 2 3\n", "want <package dir>"},
+		{"not a count", "pkg f 1 - x -\n", "lines of f is \"x\""},
+		{"a zero", "pkg f 0 - - -\n", "not a count or -"},
+		{"all within", "pkg f - - - -\n", "doesn't belong in the baseline"},
+		{"twice", "pkg f 31 - - -\npkg f 32 - - -\n", "listed twice"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -252,7 +308,7 @@ func TestReadBaseline(t *testing.T) {
 			}
 		})
 	}
-	path := writeFile(t, t.TempDir(), "baseline", "# one\n# two\n\npkg A.f 31 - 70\n# later\nother g - 120 -\n")
+	path := writeFile(t, t.TempDir(), "baseline", "# one\n# two\n\npkg A.f 31 6 - 70\n# later\nother g - - 120 -\n")
 	header, base, err := readBaseline(path)
 	if err != nil {
 		t.Fatal(err)
@@ -260,38 +316,44 @@ func TestReadBaseline(t *testing.T) {
 	if strings.Join(header, "|") != "# one|# two|" {
 		t.Errorf("header = %q", header)
 	}
-	want := map[key]metrics{{"pkg", "A.f"}: {31, 0, 70}, {"other", "g"}: {0, 120, 0}}
+	want := map[key]metrics{{"pkg", "A.f"}: {31, 6, 0, 70}, {"other", "g"}: {0, 0, 120, 0}}
 	if len(base) != 2 || base[key{"pkg", "A.f"}] != want[key{"pkg", "A.f"}] || base[key{"other", "g"}] != want[key{"other", "g"}] {
 		t.Errorf("readBaseline() = %v, want %v", base, want)
 	}
 }
 
 func TestCompareAndLower(t *testing.T) {
-	limits := thresholds{30, 100, 60}
+	limits := thresholds{30, 5, 100, 60}
 	k := key{"pkg", "f"}
 	tests := []struct {
 		name      string
-		now       metrics // what was measured; a zero cognitive is gocognit's silence
+		now       metrics // what was measured; a zero cognitive or nestif is the linter's silence
 		base      map[key]metrics
 		wantFails []string
 		wantNotes []string
 		wantLower map[key]metrics
 	}{
-		{name: "unchanged", now: metrics{40, 120, 50}, base: map[key]metrics{k: {40, 120, 0}},
-			wantLower: map[key]metrics{k: {40, 120, 0}}},
-		{name: "grew", now: metrics{41, 120, 50}, base: map[key]metrics{k: {40, 120, 0}},
+		{name: "unchanged", now: metrics{40, 6, 120, 50}, base: map[key]metrics{k: {40, 6, 120, 0}},
+			wantLower: map[key]metrics{k: {40, 6, 120, 0}}},
+		{name: "grew", now: metrics{41, 6, 120, 50}, base: map[key]metrics{k: {40, 6, 120, 0}},
 			wantFails: []string{"cognitive complexity rose to 41 from its baseline 40"},
-			wantLower: map[key]metrics{k: {40, 120, 0}}},
-		{name: "grew past a threshold", now: metrics{40, 120, 61}, base: map[key]metrics{k: {40, 120, 0}},
-			wantFails: []string{"statements is 61, over its threshold 60, and it was within it"},
-			wantLower: map[key]metrics{k: {40, 120, 0}}},
-		{name: "new", now: metrics{0, 101, 10}, base: map[key]metrics{},
-			wantFails: []string{"isn't in the baseline: lines 101 (> 100)"},
+			wantLower: map[key]metrics{k: {40, 6, 120, 0}}},
+		{name: "nested deeper", now: metrics{40, 8, 120, 50}, base: map[key]metrics{k: {40, 6, 120, 0}},
+			wantFails: []string{"nestif complexity rose to 8 from its baseline 6"},
+			wantLower: map[key]metrics{k: {40, 6, 120, 0}}},
+		{name: "nested to the limit", now: metrics{40, 5, 120, 50}, base: map[key]metrics{k: {40, 0, 120, 0}},
+			wantFails: []string{"nestif complexity is 5 (>= 5), and it was within the threshold"},
+			wantLower: map[key]metrics{k: {40, 0, 120, 0}}},
+		{name: "grew past a threshold", now: metrics{40, 0, 120, 61}, base: map[key]metrics{k: {40, 0, 120, 0}},
+			wantFails: []string{"statements is 61 (> 60), and it was within the threshold"},
+			wantLower: map[key]metrics{k: {40, 0, 120, 0}}},
+		{name: "new", now: metrics{0, 5, 101, 10}, base: map[key]metrics{},
+			wantFails: []string{"isn't in the baseline: nestif complexity 5 (>= 5), lines 101 (> 100)"},
 			wantLower: map[key]metrics{}},
-		{name: "went down", now: metrics{35, 90, 10}, base: map[key]metrics{k: {40, 120, 0}},
+		{name: "went down", now: metrics{35, 0, 90, 10}, base: map[key]metrics{k: {40, 7, 120, 0}},
 			wantNotes: []string{"went down (cognitive complexity 35 (> 30))"},
-			wantLower: map[key]metrics{k: {35, 0, 0}}},
-		{name: "gone", now: metrics{}, base: map[key]metrics{k: {40, 120, 0}},
+			wantLower: map[key]metrics{k: {35, 0, 0, 0}}},
+		{name: "gone", now: metrics{}, base: map[key]metrics{k: {40, 6, 120, 0}},
 			wantNotes: []string{"within every threshold now, or gone"},
 			wantLower: map[key]metrics{}},
 	}
@@ -299,7 +361,7 @@ func TestCompareAndLower(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cur := map[key]*function{}
 			if tt.now != (metrics{}) {
-				cur[k] = &function{at: "f.go:1", m: tt.now}
+				cur[k] = &function{at: []string{"f.go:1"}, m: tt.now}
 			}
 			v := compare(cur, tt.base, limits)
 			matchAll(t, "fails", v.fails, tt.wantFails)
@@ -326,8 +388,9 @@ func matchAll(t *testing.T, what string, got, want []string) {
 }
 
 // tree is a checkout for run: the fixture, a config whose limits only
-// counted is over (cognitive 9 > 5, 32 lines > 10, 23 statements > 10), and
-// the report golangci-lint writes for it.
+// counted is over (cognitive 9 > 5, nestif 4 >= 3, 32 lines > 10, 23
+// statements > 10), and the reports golangci-lint writes for it, one a build
+// configuration. It returns the arguments to run the ratchet on it.
 func tree(t *testing.T) (dir string, args []string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -336,12 +399,17 @@ func tree(t *testing.T) (dir string, args []string) {
 		t.Fatal(err)
 	}
 	writeFile(t, dir, fixtureName, string(src))
-	cfg := writeFile(t, dir, ".golangci.yml", config("5", "10", "10"))
-	report := writeReport(t, dir, []finding{
-		{"gocognit", "cognitive complexity 9 of func `counted` is high (> 5)", fixtureName, countedLine},
+	cfg := writeFile(t, dir, ".golangci.yml", config("5", "3", "10", "10"))
+	gocognit := finding{"gocognit", "cognitive complexity 9 of func `counted` is high (> 5)", fixtureName, countedLine}
+	linux := writeReport(t, dir, "linux.json", []finding{
+		gocognit,
+		{"nestif", nestifText("4"), fixtureName, countedIf},
+	})
+	windows := writeReport(t, dir, "windows.json", []finding{
+		gocognit,
 		{"funlen", "Function 'counted' has too many statements (23 > 10)", fixtureName, countedLine},
 	})
-	return dir, []string{"-lint", report, "-config", cfg, "-root", dir, "-baseline", filepath.Join(dir, "baseline")}
+	return dir, []string{"-lint", linux, "-lint", windows, "-config", cfg, "-root", dir, "-baseline", filepath.Join(dir, "baseline")}
 }
 
 // runIn runs the command with args and returns its exit status and output.
@@ -355,36 +423,69 @@ func TestRun(t *testing.T) {
 	tests := []struct {
 		name       string
 		baseline   string // "" writes none
-		extra      []string
+		extra      func(t *testing.T, dir string) []string
 		wantCode   int
 		wantOut    string
 		wantErr    string
-		wantFile   string // the baseline after the run, if it is checked
-		fileHolds  string
+		fileHolds  string // what the baseline holds after the run, if it is checked
 		fileLacks  string
 		noBaseline bool
 	}{
-		{name: "within its baseline", baseline: "src counted 9 32 23\n", wantCode: 0,
+		{name: "within its baseline", baseline: "src counted 9 4 32 23\n", wantCode: 0,
 			wantOut: "Complexity ratchet OK: 1 functions over the thresholds"},
-		{name: "grew", baseline: "src counted 8 32 23\n", wantCode: 1,
+		{name: "grew", baseline: "src counted 8 4 32 23\n", wantCode: 1,
 			wantErr: "src counted (src/fixture.go:37): cognitive complexity rose to 9 from its baseline 8"},
-		{name: "grew past a threshold", baseline: "src counted 9 32 -\n", wantCode: 1,
-			wantErr: "statements is 23, over its threshold 10, and it was within it"},
-		{name: "new", baseline: "src other 40 - -\n", wantCode: 1,
-			wantErr: "src counted (src/fixture.go:37) is over the thresholds and isn't in the baseline: cognitive complexity 9 (> 5), lines 32 (> 10), statements 23 (> 10)",
+		{name: "nested deeper", baseline: "src counted 9 3 32 23\n", wantCode: 1,
+			wantErr: "src counted (src/fixture.go:37): nestif complexity rose to 4 from its baseline 3"},
+		{name: "grew past a threshold", baseline: "src counted 9 4 32 -\n", wantCode: 1,
+			wantErr: "statements is 23 (> 10), and it was within the threshold"},
+		{name: "new", baseline: "src other 40 - - -\n", wantCode: 1,
+			wantErr: "src counted (src/fixture.go:37) is over the thresholds and isn't in the baseline: " +
+				"cognitive complexity 9 (> 5), nestif complexity 4 (>= 3), lines 32 (> 10), statements 23 (> 10)",
 			wantOut: "src other is within every threshold now, or gone"},
-		{name: "went down", baseline: "src counted 12 40 23\n", wantCode: 0,
+		{name: "went down", baseline: "src counted 12 5 40 23\n", wantCode: 0,
 			wantOut: "NOTE: src counted went down"},
-		{name: "update lowers", baseline: "# kept\nsrc counted 12 40 23\nsrc other 40 - -\n", extra: []string{"-update"}, wantCode: 0,
-			wantOut: "Updated", fileHolds: "# kept\nsrc counted 9 32 23\n", fileLacks: "other"},
-		{name: "update never raises", baseline: "src counted 8 32 23\n", extra: []string{"-update"}, wantCode: 1,
-			wantErr: "rose to 9 from its baseline 8", fileHolds: "src counted 8 32 23\n"},
-		{name: "update never adds", baseline: "src other 40 - -\n", extra: []string{"-update"}, wantCode: 1,
+		{name: "new code over a threshold", baseline: "src counted 9 4 32 23\n", wantCode: 1,
+			extra: func(t *testing.T, dir string) []string {
+				return []string{"-new", writeReport(t, dir, "new.json", []finding{{"nestif", nestifText("4"), fixtureName, countedIf}})}
+			},
+			wantErr: "FAIL: new or changed code is over a threshold: src/fixture.go:38: `if c` has complex nested blocks (complexity: 4) (nestif)"},
+		{name: "new code within", baseline: "src counted 9 4 32 23\n", wantCode: 0,
+			extra: func(t *testing.T, dir string) []string {
+				return []string{"-new", writeReport(t, dir, "new.json", nil)}
+			},
+			wantOut: "Complexity ratchet OK"},
+		{name: "a nolint", baseline: "src counted 9 4 32 23\n", wantCode: 1,
+			extra:   nolintArgs("//nolint:errcheck, funlen // too long\n"),
+			wantErr: "hides the function from the ratchet: src/hidden.go:3: //nolint:errcheck, funlen // too long"},
+		{name: "a nolint of another linter", baseline: "src counted 9 4 32 23\n", wantCode: 0,
+			extra:   nolintArgs("//nolint:errcheck // fine\n"),
+			wantOut: "Complexity ratchet OK"},
+		{name: "update lowers", baseline: "# kept\nsrc counted 12 5 40 23\nsrc other 40 - - -\n", wantCode: 0,
+			extra:   flags("-update"),
+			wantOut: "Updated", fileHolds: "# kept\nsrc counted 9 4 32 23\n", fileLacks: "other"},
+		{name: "update never raises", baseline: "src counted 8 4 32 23\n", wantCode: 1,
+			extra:   flags("-update"),
+			wantErr: "rose to 9 from its baseline 8", fileHolds: "src counted 8 4 32 23\n"},
+		{name: "update never adds", baseline: "src other 40 - - -\n", wantCode: 1,
+			extra:   flags("-update"),
 			wantErr: "isn't in the baseline", fileLacks: "counted"},
-		{name: "init refuses an existing baseline", baseline: "src counted 9 32 23\n", extra: []string{"-init"}, wantCode: 2,
+		{name: "update refuses under a nolint", baseline: "src counted 12 5 40 23\n", wantCode: 1,
+			extra: func(t *testing.T, dir string) []string {
+				return append(nolintArgs("// nolint: GOCOGNIT\n")(t, dir), "-update")
+			},
+			wantErr: "not writing the baseline while a //nolint hides functions", fileHolds: "src counted 12 5 40 23\n"},
+		{name: "init refuses an existing baseline", baseline: "src counted 9 4 32 23\n", wantCode: 2,
+			extra:   flags("-init"),
 			wantErr: "-init writes only a first baseline"},
-		{name: "init writes a first one", noBaseline: true, extra: []string{"-init"}, wantCode: 0,
+		{name: "init writes a first one", noBaseline: true, wantCode: 0,
+			extra:   flags("-init"),
 			wantOut: "Wrote", fileHolds: "# CargoShip complexity ratchet baseline (#3114)", fileLacks: "other"},
+		{name: "init refuses under a nolint", noBaseline: true, wantCode: 1,
+			extra: func(t *testing.T, dir string) []string {
+				return append(nolintArgs("//nolint\n")(t, dir), "-init")
+			},
+			wantErr: "not writing the baseline"},
 		{name: "no baseline", noBaseline: true, wantCode: 2, wantErr: "read baseline"},
 	}
 	for _, tt := range tests {
@@ -394,7 +495,10 @@ func TestRun(t *testing.T) {
 			if !tt.noBaseline {
 				writeFile(t, dir, "baseline", tt.baseline)
 			}
-			code, stdout, stderr := runIn(append(args, tt.extra...)...)
+			if tt.extra != nil {
+				args = append(args, tt.extra(t, dir)...)
+			}
+			code, stdout, stderr := runIn(args...)
 			if code != tt.wantCode {
 				t.Fatalf("exit %d, want %d\nstdout: %s\nstderr: %s", code, tt.wantCode, stdout, stderr)
 			}
@@ -403,6 +507,11 @@ func TestRun(t *testing.T) {
 			}
 			if !strings.Contains(stderr, tt.wantErr) {
 				t.Errorf("stderr = %q, want it to hold %q", stderr, tt.wantErr)
+			}
+			if tt.noBaseline && tt.fileHolds == "" {
+				if _, err := os.Stat(path); err == nil {
+					t.Error("the run wrote a baseline")
+				}
 			}
 			if tt.fileHolds == "" && tt.fileLacks == "" {
 				return
@@ -415,6 +524,20 @@ func TestRun(t *testing.T) {
 				t.Errorf("baseline = %q, want it to hold %q and not %q", data, tt.fileHolds, tt.fileLacks)
 			}
 		})
+	}
+}
+
+// flags returns fixed extra arguments.
+func flags(args ...string) func(*testing.T, string) []string {
+	return func(*testing.T, string) []string { return args }
+}
+
+// nolintArgs writes src/hidden.go, with comment on its third line, and a
+// list naming it, and returns the -nolint argument.
+func nolintArgs(comment string) func(*testing.T, string) []string {
+	return func(t *testing.T, dir string) []string {
+		writeFile(t, dir, "src/hidden.go", "package fixture\n\n"+comment+"func hidden() {}\n")
+		return []string{"-nolint", writeFile(t, dir, "nolint.list", "src/hidden.go\n")}
 	}
 }
 
@@ -432,6 +555,8 @@ func TestRunUsage(t *testing.T) {
 		{"help", []string{"-h"}, "Usage of complexityratchet"},
 		{"a missing config", append(args, "-config", "missing.yml"), "read thresholds"},
 		{"a missing report", append(args, "-lint", "missing.json"), "read report"},
+		{"a missing new-code report", append(args, "-new", "missing.json"), "read report"},
+		{"a missing nolint list", append(args, "-nolint", "missing.list"), "read the //nolint file list"},
 		{"a missing source", append(args, "-root", t.TempDir()), "parse src/fixture.go"},
 	}
 	for _, tt := range tests {

@@ -99,13 +99,22 @@ CI's Lint job:
    findings on the lines your change touches. Locally, that is against the merge
    base with `main` or `origin/main`, whichever is newer. In CI, it is against a
    PR's base branch, or a push's previous tip.
-2. **No growth.** gocognit and funlen report a function at its `func` line, and an
-   edit inside an existing function doesn't touch that line. So the ratchet also
-   measures the whole tree. It fails if a baselined function's cognitive
-   complexity, line count or statement count rose, or if a function that isn't in
-   the baseline is over a threshold.
-3. **No `//nolint`** for these three linters, and no bare `//nolint`. Either would
-   hide a function from both checks.
+2. **No growth.** gocognit and funlen report a function at its `func` line, and
+   nestif reports an `if` at its `if` line. An edit inside an existing function,
+   or an `if` nested inside an existing one, doesn't touch those lines. So the
+   ratchet also measures the whole tree. It fails if a baselined function's
+   cognitive complexity, nestif complexity (its most nested `if`'s), line count
+   or statement count rose, or if a function that isn't in the baseline is over
+   a threshold.
+3. **No `//nolint`** that silences these three linters, in any form
+   golangci-lint honours: a bare `//nolint`, `//nolint:all`, `//nolint: funlen`,
+   `//nolint:errcheck, GOCOGNIT`. It would hide a function from both checks.
+
+Both checks measure the linux/amd64, darwin/arm64 and windows/amd64 builds, each
+with no build tags and with the custom ones (`integration`, `e2e`, and any other
+tag a non-test file's `//go:build` line names). So a function in a `_windows.go`
+file or an `e2e`-tagged file is held to the thresholds too. A function declared
+once for each of several builds takes the highest of its declarations' numbers.
 
 When you shrink a grandfathered function, lower the baseline: run
 `scripts/ci/complexity-ratchet.sh --update` and commit `.complexity-baseline`.
@@ -114,10 +123,12 @@ threshold. It never raises a number or adds a function. If you rename or move a
 grandfathered function without shrinking it, edit its name in the baseline by
 hand in the same change, so review sees it.
 
-A bare `golangci-lint run` (and `make lint`) reports only what your branch
-changed since `origin/main`, so the grandfathered findings don't bury yours. The
-hook and CI also run errcheck, govet, ineffassign, staticcheck and unused over
-the whole tree.
+`.golangci.yml` sets the three linters' thresholds but doesn't enable them. A
+bare `golangci-lint run` (and `make lint`) runs errcheck, govet, ineffassign,
+staticcheck and unused over the whole tree, as the hook and CI do, and must
+report nothing. Run the ratchet itself with
+`bash scripts/ci/complexity-ratchet.sh`. It needs golangci-lint v2: CI pins
+v2.15.0, and `make install-tools` installs it.
 
 The thresholds tighten as the alpha reset (#3111) and the redesigns (#3109,
 #3112) split the big functions. The goal is no function over cognitive

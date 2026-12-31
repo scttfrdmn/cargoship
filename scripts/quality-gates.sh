@@ -210,7 +210,7 @@ generate_report() {
         echo "================================"
         echo
         echo "Go Version: $(go version)"
-        echo "golangci-lint Version: $(golangci-lint version --format short 2>/dev/null || echo 'not available')"
+        echo "golangci-lint Version: $(golangci-lint version --short 2>/dev/null || echo 'not available')"
         echo
         echo "Test Coverage:"
         if [ -f coverage.out ]; then

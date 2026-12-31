@@ -7,53 +7,73 @@ import (
 	"go/token"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 // key names a function: its package directory, and its name after its
 // receiver's type ("ManifestStorageGuard.sealedWalk"). A package may hold
 // several init and _ functions, so those are named with their file too
-// ("init@locate_unix.go").
+// ("init@locate_unix.go"). Two builds may each have their own function of a
+// name (stat in stat_unix.go and in stat_windows.go): they share the key.
 type key struct {
 	pkg, fn string
 }
 
-// metrics are a function's three numbers. In the baseline, and from over, a
+// metrics are a function's four numbers. In the baseline, and from over, a
 // zero is a number within its threshold.
-type metrics [3]int
+type metrics [4]int
 
 // over keeps the numbers that are over their thresholds and zeroes the rest.
 func (m metrics) over(t thresholds) metrics {
 	var o metrics
 	for i := range m {
-		if m[i] > t[i] {
+		if t.isOver(i, m[i]) {
 			o[i] = m[i]
 		}
 	}
 	return o
 }
 
-// function is one function the report names: where it is, and its numbers.
-// Its cognitive complexity is zero unless gocognit reported it, which it does
-// only above the threshold.
+// maxMetrics is each number's higher of a and b.
+func maxMetrics(a, b metrics) metrics {
+	var m metrics
+	for i := range m {
+		m[i] = max(a[i], b[i])
+	}
+	return m
+}
+
+// function is one function the reports name: where it is declared, and its
+// numbers, the highest of its declarations'. Its cognitive and nestif
+// complexity are zero unless a linter reported them, which they do only at
+// or over the threshold.
 type function struct {
-	at   string // file:line
-	decl *ast.FuncDecl
-	m    metrics
+	at []string // file:line of each declaration
+	m  metrics
 }
 
-// source is one parsed file and its functions by line.
+// decl is one declaration of a function, in one file.
+type decl struct {
+	src *source
+	fd  *ast.FuncDecl
+	m   metrics
+}
+
+// source is one parsed file and its functions.
 type source struct {
-	name  string // the report's name for it, with slashes
-	fset  *token.FileSet
-	cmap  ast.CommentMap
-	funcs map[int]*ast.FuncDecl
+	name   string // the report's name for it, with slashes
+	fset   *token.FileSet
+	cmap   ast.CommentMap
+	funcs  []*ast.FuncDecl
+	byLine map[int]*ast.FuncDecl // by the func keyword's and the name's lines
 }
 
-// measure finds each function the report names and counts it.
+// measure finds each function the findings name and counts it.
 func measure(root string, findings []finding, t thresholds) (map[key]*function, error) {
 	files := map[string]*source{}
-	out := map[key]*function{}
+	decls := map[*ast.FuncDecl]*decl{}
+	var order []*decl
 	for _, f := range findings {
 		src := files[f.file]
 		if src == nil {
@@ -63,18 +83,43 @@ func measure(root string, findings []finding, t thresholds) (map[key]*function, 
 			}
 			files[f.file] = src
 		}
-		fn, err := src.function(f, out)
+		fd, err := src.funcFor(f)
 		if err != nil {
 			return nil, err
 		}
-		if err := fn.apply(f, t); err != nil {
+		d := decls[fd]
+		if d == nil {
+			d = &decl{src: src, fd: fd, m: metrics{lines: src.lines(fd), statements: countStatements(fd.Body.List)}}
+			decls[fd] = d
+			order = append(order, d)
+		}
+		if err := d.apply(f, t); err != nil {
 			return nil, err
 		}
 	}
-	return out, nil
+	return byKey(order), nil
 }
 
-// parseSource parses one file the report names.
+// byKey merges the declarations that share a key, each number the highest.
+func byKey(decls []*decl) map[key]*function {
+	out := map[key]*function{}
+	for _, d := range decls {
+		k := d.src.keyOf(d.fd)
+		fn := out[k]
+		if fn == nil {
+			fn = &function{}
+			out[k] = fn
+		}
+		fn.at = append(fn.at, fmt.Sprintf("%s:%d", d.src.name, d.src.fset.Position(d.fd.Pos()).Line))
+		fn.m = maxMetrics(fn.m, d.m)
+	}
+	for _, fn := range out {
+		slices.Sort(fn.at)
+	}
+	return out
+}
+
+// parseSource parses one file the reports name.
 func parseSource(root, name string) (*source, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(name)), nil, parser.ParseComments|parser.SkipObjectResolution)
@@ -82,41 +127,38 @@ func parseSource(root, name string) (*source, error) {
 		return nil, fmt.Errorf("parse %s: %w", name, err)
 	}
 	src := &source{
-		name:  filepath.ToSlash(name),
-		fset:  fset,
-		cmap:  ast.NewCommentMap(fset, file, file.Comments),
-		funcs: map[int]*ast.FuncDecl{},
+		name:   filepath.ToSlash(name),
+		fset:   fset,
+		cmap:   ast.NewCommentMap(fset, file, file.Comments),
+		byLine: map[int]*ast.FuncDecl{},
 	}
 	for _, d := range file.Decls {
 		if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+			src.funcs = append(src.funcs, fd)
 			// gocognit reports at the func keyword, funlen at the name.
-			src.funcs[fset.Position(fd.Pos()).Line] = fd
-			src.funcs[fset.Position(fd.Name.Pos()).Line] = fd
+			src.byLine[fset.Position(fd.Pos()).Line] = fd
+			src.byLine[fset.Position(fd.Name.Pos()).Line] = fd
 		}
 	}
 	return src, nil
 }
 
-// function returns the function a finding names, counting it the first time.
-func (s *source) function(f finding, seen map[key]*function) (*function, error) {
-	fd := s.funcs[f.line]
-	if fd == nil {
-		return nil, fmt.Errorf("%s:%d: %s reports a function, and there is no func there", f.file, f.line, f.linter)
-	}
-	k := s.keyOf(fd)
-	if fn := seen[k]; fn != nil {
-		if fn.decl != fd {
-			return nil, fmt.Errorf("%s:%d and %s are both %s %s, and the baseline can't tell them apart", f.file, f.line, fn.at, k.pkg, k.fn)
+// funcFor finds the function a finding is about: the one declared on its
+// line for gocognit and funlen, and the one around its if for nestif.
+func (s *source) funcFor(f finding) (*ast.FuncDecl, error) {
+	if f.linter != "nestif" {
+		if fd := s.byLine[f.line]; fd != nil {
+			return fd, nil
 		}
-		return fn, nil
+		return nil, fmt.Errorf("%s: %s reports a function, and there is no func there", f, f.linter)
 	}
-	fn := &function{
-		at:   fmt.Sprintf("%s:%d", s.name, s.fset.Position(fd.Pos()).Line),
-		decl: fd,
-		m:    metrics{lines: s.lines(fd), statements: countStatements(fd.Body.List)},
+	for _, fd := range s.funcs {
+		if s.fset.Position(fd.Pos()).Line <= f.line && f.line <= s.fset.Position(fd.End()).Line {
+			return fd, nil
+		}
 	}
-	seen[k] = fn
-	return fn, nil
+	return nil, fmt.Errorf("%s: nestif reports an if outside every func (in a package-level function literal?), "+
+		"and the baseline keys by func", f)
 }
 
 // keyOf names a function for the baseline.
@@ -156,28 +198,34 @@ func receiver(fd *ast.FuncDecl) string {
 	}
 }
 
-// apply records what a finding reports, after checking that it names this
-// function, sets the limit .golangci.yml does, and, for funlen, counts what
-// this program counts.
-func (fn *function) apply(f finding, t thresholds) error {
+// apply records what a finding reports, after checking it against this
+// declaration and .golangci.yml: that it names this function, reports over
+// the limit the config sets, and, for funlen, counts what this program
+// counts. A function's nestif complexity is its most nested if's.
+func (d *decl) apply(f finding, t thresholds) error {
 	r, err := parseFinding(f)
 	if err != nil {
 		return err
 	}
-	name := fn.decl.Name.Name
+	name := d.fd.Name.Name
+	def := metricDefs[r.metric]
 	switch {
-	case (r.metric == cognitive) != (f.linter == "gocognit"):
-		return fmt.Errorf("%s:%d: %s wrote a message of the other linter's: %q", f.file, f.line, f.linter, f.text)
+	case r.metric == nesting:
+		if !t.isOver(nesting, r.n) {
+			return fmt.Errorf("%s: nestif reports %d, within .golangci.yml's limit %d: was the config changed under the report?", f, r.n, t[nesting])
+		}
+		d.m[nesting] = max(d.m[nesting], r.n)
+		return nil
 	case r.name != name && !strings.HasSuffix(r.name, "."+name):
-		return fmt.Errorf("%s:%d: %s reports %s, and the func there is %s", f.file, f.line, f.linter, r.name, name)
+		return fmt.Errorf("%s: %s reports %s, and the func there is %s", f, f.linter, r.name, name)
 	case r.of != t[r.metric]:
-		return fmt.Errorf("%s:%d: %s's limit for %s is %d and .golangci.yml's is %d: was the config changed under the report?",
-			f.file, f.line, f.linter, metricNames[r.metric], r.of, t[r.metric])
-	case r.metric != cognitive && r.n != fn.m[r.metric]:
-		return fmt.Errorf("%s:%d: funlen counts %d %s in %s, and the ratchet counts %d: its counting no longer matches funlen's",
-			f.file, f.line, r.n, metricNames[r.metric], name, fn.m[r.metric])
+		return fmt.Errorf("%s: %s's limit for %s is %d and .golangci.yml's is %d: was the config changed under the report?",
+			f, f.linter, def.name, r.of, t[r.metric])
+	case r.metric != cognitive && r.n != d.m[r.metric]:
+		return fmt.Errorf("%s: funlen counts %d %s in %s, and the ratchet counts %d: its counting no longer matches funlen's",
+			f, r.n, def.name, name, d.m[r.metric])
 	}
-	fn.m[r.metric] = r.n
+	d.m[r.metric] = r.n
 	return nil
 }
 

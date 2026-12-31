@@ -1,26 +1,25 @@
 # golangci-lint v2 configuration (#3114). CI pins v2.15.0 (the Lint job in
-# .github/workflows/test.yml); the pre-commit hook uses the golangci-lint on PATH.
+# .github/workflows/test.yml), as do `make install-tools` and
+# .pre-commit-config.yaml; the pre-commit hook uses the golangci-lint on PATH.
 version: "2"
 
 linters:
   default: none
+  # golangci-lint's default set, named so that adding the config changes
+  # nothing it already caught. A bare `golangci-lint run` runs these over the
+  # whole tree, as CI's Lint job and the pre-commit hook do.
   enable:
-    # golangci-lint's default set, named so that adding the config changes
-    # nothing it already caught. These run over the whole tree.
     - errcheck
     - govet
     - ineffassign
     - staticcheck
     - unused
-    # The complexity ratchet. Existing code is grandfathered: CI and the hook
-    # run these through scripts/ci/complexity-ratchet.sh, on new and changed
-    # code, and hold the functions already over them to .complexity-baseline.
-    # The thresholds tighten as the reset (#3111) and the redesigns split the
-    # big functions.
-    - gocognit
-    - nestif
-    - funlen
   settings:
+    # The complexity ratchet's thresholds. These linters aren't enabled above:
+    # the grandfathered functions would fail every whole-tree run.
+    # scripts/ci/complexity-ratchet.sh runs them with --enable-only, on new and
+    # changed code and against .complexity-baseline. The thresholds tighten as
+    # the reset (#3111) and the redesigns split the big functions.
     gocognit:
       min-complexity: 30
     nestif:
@@ -45,8 +44,3 @@ issues:
   # gocognit and funlen both report a function at its func line, and the
   # default (one finding a line) drops one of the two.
   uniq-by-line: false
-  # A bare `golangci-lint run` reports only what this branch changed, so the
-  # grandfathered findings don't bury it. CI and the hook override this: they
-  # run the default linters over the whole tree (--new-from-merge-base=) and
-  # the complexity linters against an explicit base.
-  new-from-merge-base: origin/main

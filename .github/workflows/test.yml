@@ -611,14 +611,14 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
-      # Every linter .golangci.yml enables except the complexity three, over
-      # the whole tree: --new-from-merge-base= overrides the config's new-code
-      # default for a bare run, so these gate all the code (#3114).
+      # The linters .golangci.yml enables, over the whole tree. It sets the
+      # complexity ratchet's thresholds without enabling its linters, which the
+      # ratchet step below runs (#3114).
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.15.0
-          args: --timeout=10m --disable=gocognit,nestif,funlen --new-from-merge-base=
+          args: --timeout=10m
 
       # staticcheck on its own, as the pre-commit hook runs it (#1536, #1566).
       # golangci-lint above runs staticcheck's checks and `unused`, but it
@@ -642,11 +642,12 @@ jobs:
           "$sc" -tags 'integration e2e' ./...
 
       # The complexity ratchet (#3114), with the golangci-lint the action put
-      # on PATH. It runs last, and unless the job was cancelled, so its failure
-      # and a staticcheck failure don't hide each other. A PR's new code is
-      # what it changes against its base branch. A push's is what it changed
-      # since the branch's previous tip; a new branch, whose previous tip is
-      # all zeros, falls back to HEAD~1.
+      # on PATH, over the linux, darwin and windows builds with and without the
+      # custom build tags. It runs last, and unless the job was cancelled, so
+      # its failure and a staticcheck failure don't hide each other. A PR's
+      # new code is what it changes against its base branch. A push's is what
+      # it changed since the branch's previous tip; a new branch, whose
+      # previous tip is all zeros, falls back to HEAD~1.
       - name: Check the complexity ratchet
         if: ${{ !cancelled() }}
         env:
