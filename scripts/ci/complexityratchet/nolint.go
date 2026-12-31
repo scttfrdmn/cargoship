@@ -16,7 +16,7 @@ var nolintDirective = regexp.MustCompile(`^nolint( |:|$)`)
 
 // silences reports whether a comment is a //nolint directive that would
 // silence gocognit, nestif or funlen. It parses the comment the way
-// golangci-lint v2.15 does (pkg/result/processors/nolint_filter.go):
+// golangci-lint v2.16 does (pkg/result/processors/nolint_filter.go):
 //
 //   - the slashes and spaces before "nolint" are dropped, so "// nolint" is a
 //     directive;

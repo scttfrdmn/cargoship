@@ -52,7 +52,7 @@ check_dependencies() {
     
     if ! command -v golangci-lint &> /dev/null; then
         log_error "golangci-lint is not installed. Please install it:"
-        log_error "  curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b \$(go env GOPATH)/bin v2.15.0"
+        log_error "  curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b \$(go env GOPATH)/bin v2.16.0"
         exit 1
     fi
     

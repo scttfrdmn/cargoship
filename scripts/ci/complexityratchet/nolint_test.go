@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestSilences checks each form of //nolint that golangci-lint v2.15 honours
+// TestSilences checks each form of //nolint that golangci-lint v2.16 honours
 // for gocognit, nestif or funlen, and the ones it doesn't.
 func TestSilences(t *testing.T) {
 	tests := []struct {

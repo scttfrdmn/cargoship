@@ -28,7 +28,7 @@ repos:
 
   # golangci-lint for comprehensive linting
   - repo: https://github.com/golangci/golangci-lint
-    rev: v2.15.0 # CI's pin; .golangci.yml is a version 2 config (#3114)
+    rev: v2.16.0 # CI's pin; .golangci.yml is a version 2 config (#3114)
     hooks:
       - id: golangci-lint
         name: golangci-lint

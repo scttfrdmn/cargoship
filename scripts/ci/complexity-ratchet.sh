@@ -101,14 +101,14 @@ while [ $# -gt 0 ]; do
 done
 
 if ! command -v golangci-lint >/dev/null 2>&1; then
-  echo "complexity-ratchet: golangci-lint is not on PATH (CI uses v2.15.0)" >&2
+  echo "complexity-ratchet: golangci-lint is not on PATH (CI uses v2.16.0)" >&2
   exit 2
 fi
 version="$(golangci-lint version --short 2>/dev/null || true)"
 case "$version" in
   2.*|v2.*) ;;
   *)
-    echo "complexity-ratchet: golangci-lint ${version:-of unknown version} can't read a version 2 config (CI uses v2.15.0)" >&2
+    echo "complexity-ratchet: golangci-lint ${version:-of unknown version} can't read a version 2 config (CI uses v2.16.0)" >&2
     exit 2
     ;;
 esac

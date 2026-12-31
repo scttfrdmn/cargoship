@@ -154,7 +154,7 @@ bare `golangci-lint run` (and `make lint`) runs errcheck, govet, ineffassign,
 staticcheck and unused over the whole tree, as the hook and CI do, and must
 report nothing. Run the ratchet itself with
 `bash scripts/ci/complexity-ratchet.sh`. It needs golangci-lint v2: CI pins
-v2.15.0, and `make install-tools` installs it.
+v2.16.0, and `make install-tools` installs it.
 
 The ratchet's job is to catch complexity growth that happens in the normal
 course of work, reliably. It is not a security boundary. Each of these gets

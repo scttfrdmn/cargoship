@@ -1,4 +1,4 @@
-# golangci-lint v2 configuration (#3114). CI pins v2.15.0 (the Lint job in
+# golangci-lint v2 configuration (#3114). CI pins v2.16.0 (the Lint job in
 # .github/workflows/test.yml), as do `make install-tools` and
 # .pre-commit-config.yaml; the pre-commit hook uses the golangci-lint on PATH.
 version: "2"
