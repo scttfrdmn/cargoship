@@ -309,20 +309,23 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 // it is read here, before the run saves any (Pipeline.resumedCycle): the
 // #3154 review, round 8. The new state a run starts records the run's
 // cycle, which `upload --resume` of a cycle's state, or a start-over,
-// doesn't set, so its saves overwrite the cycle the upload was.
+// doesn't set, so its saves overwrite the cycle the upload was. Round 9:
+// only a state of this source and destination says what cycle this upload
+// is, so one recording another's returns "".
 func localUploadState(config *PipelineConfig) (*resume.UploadState, string) {
 	if config.ResumeUploadID == "" {
 		return NewUploadState(config), ""
 	}
 	st, err := resume.LoadState(config.ResumeUploadID)
+	ours := err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
+		sameSourcePath(st.SourceDir, config.SourcePath)
 	var cycle string
-	if err == nil && st.Settings != nil {
+	if ours && st.Settings != nil {
 		cycle = st.Settings.Cycle
 	}
 	switch {
 	case !config.ResumeMode:
-	case err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
-		sameSourcePath(st.SourceDir, config.SourcePath):
+	case ours:
 		keepRunProject(st, config)
 		return st, cycle
 	case err == nil:

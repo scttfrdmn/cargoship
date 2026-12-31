@@ -293,21 +293,26 @@ func TestStoredWhileResuming_AStateItCantTellOfIsThere(t *testing.T) {
 }
 
 // TestStoredWhileResuming_TheCycleIsTheOneTheRunStartedWith pins the #3154
-// review, rounds 7 and 8: the cycle the advice keys on is the first of the
-// one the resumed upload's local state recorded as the run started
-// (localUploadState, Pipeline.resumedCycle) and the run's (SyncCycle).
+// review, rounds 7 to 9: the cycle the advice keys on is the run's
+// (SyncCycle), or, for a run with none, the one the local state of this
+// upload, of this source and destination, recorded as the run started
+// (localUploadState, Pipeline.resumedCycle).
 //
 // Round 7: `upload --resume` of a sync's or a ghostship cycle's state runs
 // with no SyncCycle, so the advice was an upload's. Round 8, 1: round 7 read
 // the cycle from the state there as the error is built, which may be the
 // new one the run saved over it, recording the run's "": a start-over, as
 // a resume with no saved progress in S3 is (#1439), saves one. Round 8, 2:
-// and an upload's "" a state recorded beat a sync run's cycle.
+// and an upload's "" a state recorded beat a sync run's cycle. Round 9: and
+// a state's beat the run's, as a ghostship cycle's did a sync run's, and
+// one of another source and destination gave its cycle to a run of this
+// one, which no agent of that cycle watches.
 func TestStoredWhileResuming_TheCycleIsTheOneTheRunStartedWith(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		state    *resume.UploadSettings // what the state saved before the run records; nil: no settings
 		absent   bool                   // no state before the run
+		other    bool                   // the state is of another source and destination (/a to s3://b/p1)
 		over     bool                   // the run starts over under the ID (ResumeMode cleared), saving a new state
 		gone     bool                   // the state is gone as the error is built
 		run      string                 // the run's SyncCycle
@@ -329,11 +334,24 @@ func TestStoredWhileResuming_TheCycleIsTheOneTheRunStartedWith(t *testing.T) {
 			wantHere: true},
 		{name: "no state", absent: true, run: resume.CycleSync, want: resume.CycleSync},
 		{name: "an upload's state", state: &resume.UploadSettings{}, wantHere: true},
+		{name: "a ghostship cycle's state, resumed by a sync run",
+			state: &resume.UploadSettings{Cycle: resume.CycleGhostship}, run: resume.CycleSync, want: resume.CycleSync,
+			wantHere: true},
+		{name: "a ghostship cycle's state of another source and destination, resumed by a run with no cycle",
+			state: &resume.UploadSettings{Cycle: resume.CycleGhostship}, other: true, wantHere: true},
+		{name: "a ghostship cycle's state of another source and destination, resumed by a sync run",
+			state: &resume.UploadSettings{Cycle: resume.CycleGhostship}, other: true, run: resume.CycleSync,
+			want: resume.CycleSync, wantHere: true},
+		{name: "a ghostship cycle's state of another source and destination, which the run's start-over saves over",
+			state: &resume.UploadSettings{Cycle: resume.CycleGhostship}, other: true, over: true, wantHere: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !tc.absent {
-				require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: "u", Bucket: "b", Prefix: "p",
-					SourceDir: "/src", Settings: tc.state}))
+				saved := &resume.UploadState{UploadID: "u", Bucket: "b", Prefix: "p", SourceDir: "/src", Settings: tc.state}
+				if tc.other {
+					saved.Prefix, saved.SourceDir = "p1", "/a"
+				}
+				require.NoError(t, resume.SaveState(saved))
 			}
 			t.Cleanup(func() { _ = resume.DeleteState("u") })
 			cfg := &PipelineConfig{S3Bucket: "b", S3Prefix: "p", UploadID: "u", ResumeUploadID: "u",

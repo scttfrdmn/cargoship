@@ -347,8 +347,9 @@ type Pipeline struct {
 	// resumedCycle is the cycle (resume.UploadSettings.Cycle) the local
 	// resume state of the upload a resume continues recorded as the run
 	// started, before any of its saves (localUploadState): "" for an
-	// upload's, or with no state to read. The #3154 review, round 8: the
-	// advice of a final manifest stored while a resume ran keys on it, as the
+	// upload's, with no state to read, or for a state of another source or
+	// destination. The #3154 review, rounds 8 and 9: the advice of a final
+	// manifest stored while a run with no cycle resumed keys on it, as the
 	// state at its ID may since be one this run saved, which records the
 	// run's cycle (ManifestStoredWhileResumingError.Cycle).
 	resumedCycle string
