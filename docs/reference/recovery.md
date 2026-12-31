@@ -1522,9 +1522,14 @@ from another key or with another ETag (stored again since), a partial
 manifest that records something else now, and a version that was an
 interrupted upload then. An interrupted upload whose partial manifest is gone
 by the time it is read may have been finished by a resume meanwhile, so its
-final manifest is read and judged. That check judged every other one, with
-`--allow-dependents` or `--allow-unreadable` where those were given, so the
-check after the deletes doesn't name one of them. It judges each one as
+final manifest is read and judged. When it has none, and nothing of it is
+left under its `uploads/<id>/`, a delete of it removed it, as one of an
+abandoned interrupted upload does: it restores nothing and needs nothing, so
+it is left out. That check judged every other one, so the check after the
+deletes doesn't name one of them: a manifest `--allow-unreadable` let it
+past, and a dependent `--allow-dependents` let it strand, even once its
+manifest changes, as a running interrupted upload saves its partial manifest
+every 30 seconds. It judges each one as
 `restore` reads it: by its whole chain, and by the files of the dataset that
 chain merges to. It counts as removed every object the command sent a delete
 of, whether or not S3 confirmed it, as a delete S3 applied whose answer was
@@ -1542,7 +1547,10 @@ URL and why, each version or interrupted upload that:
   doesn't replace.
 
 Of the others that listing finds, none that is new or changed since the check
-before the deletes needs what they removed, and that check judged the rest.
+before the deletes, and that the check after could judge, needs what they
+removed, and the check before judged the rest. When the check after couldn't
+judge some, its error says so, and names them below the ones that need what
+was removed.
 The check after the deletes can't see a version or an interrupted upload whose
 manifest is stored after its listing, and may miss one stored while it lists:
 nothing keeps one from being stored while a `delete` or a prune runs. The
@@ -1556,7 +1564,8 @@ no longer reads ([#3111](https://github.com/scttfrdmn/cargoship/issues/3111)).
 
 When a manifest new or changed since can't be read, or one its chain names
 can't be (a throttled `GET`, a KMS failure, `AccessDenied`), or an
-interrupted upload's partial manifest is gone with no final one stored, the
+interrupted upload's partial manifest is gone with no final one stored, and
+objects of it are left under its `uploads/<id>/` or can't be listed, the
 command exits `1` too, with `couldn't confirm that no version needs what it
 removed`, and names each, saying which are interrupted uploads: any of them
 may be one that needs what it removed. Fix what stops each read
@@ -1612,9 +1621,11 @@ that a `verify --deep` refuses:
    check it; a resume of one the error names can't record a version that
    restores. Store its files in full from the machine that ran it
    (`cargoship sync --force`, or the upload without `--incremental`), then
-   `cargoship delete s3://BUCKET/PREFIX/uploads/<id>` removes what it stored.
-   `delete` refuses an interrupted upload any of whose objects is newer than
-   5 minutes, as its run may still be going.
+   `cargoship delete s3://BUCKET/PREFIX/uploads/<id>` removes what it stored,
+   once nothing of it is newer than the wait the error names, as its run may
+   still be going: 5 minutes for one with a partial manifest, and 15 minutes
+   for one whose partial manifest is gone, which `delete` takes as an upload
+   that saved no manifest.
 
 ### `sync` exits non-zero
 

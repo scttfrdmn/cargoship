@@ -213,11 +213,11 @@ func TestSentDeletes_RecordsEachKeySentWhateverTheAnswer(t *testing.T) {
 // restores as before", which a version stored after its listing belies.
 func TestRemoval_RefusalNamesEachVersionAndWhatToDo(t *testing.T) {
 	r := removal{bucket: "b", prefix: "p", what: "the delete of upload v1", by: "this delete"}
-	assert.NoError(t, r.refusal(2, nil), "nothing needs it")
+	assert.NoError(t, r.refusal(2, nil, 0), "nothing needs it")
 
 	err := r.refusal(2, []neededVersion{{id: "v2", parent: "v1", through: "v1"},
 		{id: "v3", parent: "v2", through: "v1"}, {id: "c1", reads: 1},
-		{id: "i1", parent: "v1", through: "v1", interrupted: true}})
+		{id: "i1", parent: "v1", through: "v1", interrupted: true}}, 0)
 	require.Error(t, err)
 	msg := err.Error()
 	for _, want := range []string{
@@ -248,10 +248,24 @@ func TestRemoval_RefusalNamesEachVersionAndWhatToDo(t *testing.T) {
 	}
 	assert.NotContains(t, msg, "restores as before", "it doesn't claim what it can't see")
 
-	err = r.refusal(2, []neededVersion{{id: "v2", parent: "v1", through: "v1"}})
+	err = r.refusal(2, []neededVersion{{id: "v2", parent: "v1", through: "v1"}}, 0)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "cargoship delete", "naming versions only, it never says to delete one")
 	assert.NotContains(t, err.Error(), "  4. ")
+}
+
+// TestRemoval_RefusalBesideOnesItCouldntJudgeSaysSo pins #3147 review round
+// 4, finding 3: checked joins the refusal with unjudgedRefusal, so an error
+// that said none of the others needs what was removed then named some it
+// couldn't judge. Beside those, it speaks only of the others it could judge.
+func TestRemoval_RefusalBesideOnesItCouldntJudgeSaysSo(t *testing.T) {
+	r := removal{bucket: "b", prefix: "p", what: "the delete of upload v1", by: "this delete"}
+	err := r.refusal(2, []neededVersion{{id: "v2", parent: "v1", through: "v1"}}, 1)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Of the others this check listed and could judge, none stored or stored again "+
+		"since its checks before the deletes needs it, and those checks judged the rest; 1 it couldn't judge are "+
+		"named below.")
+	assert.NotContains(t, err.Error(), "Of the others this check listed, none")
 }
 
 // TestRemoval_AVersionItCantJudgeIsAnIncompleteCheck pins review round 1,
@@ -277,17 +291,35 @@ func TestRemoval_AVersionItCantJudgeIsAnIncompleteCheck(t *testing.T) {
 		"  - u1 (s3://b/p/uploads/u1): SlowDown\n",
 		"  - i1 (s3://b/p/uploads/i1), an interrupted upload: its partial manifest is gone, and no final manifest " +
 			"is stored\n",
-		"then run `cargoship verify --deep` on each version named here. Don't resume an interrupted upload named " +
-			"here: it may need what was removed. An interrupted upload has a partial manifest only",
+		"then run `cargoship verify --deep` on each version named here. " + goneRemedy(),
 		"the fence that will is planned (#3112).",
 	} {
 		assert.Contains(t, msg, want)
 	}
 	assert.NotContains(t, msg, "need what it removed", "it isn't named among the versions that need it")
 
+	assert.NotContains(t, msg, interruptedRemedy(), "i1 has no partial manifest now")
+
+	err = r.unjudgedRefusal(3, []unjudgedUpload{{id: "i2", partial: true, err: errors.New("SlowDown")}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Don't resume an interrupted upload named here: it may need what was removed. "+
+		interruptedRemedy())
+	assert.NotContains(t, err.Error(), goneRemedy())
+
 	err = r.unjudgedRefusal(3, []unjudgedUpload{{id: "u1", err: errors.New("SlowDown")}})
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "cargoship delete", "naming versions only, it never says to delete one")
+}
+
+// TestRemedies_NameTheWaitDeleteApplies pins #3147 review round 4, finding 1:
+// each remedy names the wait the delete it advises applies, from its
+// constant: an interrupted upload, with a partial manifest, waits
+// interruptedQuietPeriod, and one whose partial manifest is gone, which
+// delete takes as an upload that saved none, orphanQuietPeriod.
+func TestRemedies_NameTheWaitDeleteApplies(t *testing.T) {
+	assert.Contains(t, interruptedRemedy(), "once nothing of it is newer than 5 minutes.")
+	assert.Contains(t, goneRemedy(), "once nothing of it is newer than 15 minutes.")
+	assert.Equal(t, "15 minutes", waitOf(orphanQuietPeriod))
 }
 
 // TestRemoval_ListAdviceChecksEveryVersionAndInterruptedUpload pins #3139
@@ -304,7 +336,7 @@ func TestRemoval_ListAdviceChecksEveryVersionAndInterruptedUpload(t *testing.T) 
 		"manifest.encrypted.json is a version, and each that holds only manifest.partial.json.gz or "+
 		"manifest.partial.encrypted.json.gz is an interrupted upload. Run `cargoship verify --deep "+
 		"s3://b/p/q/uploads/<id>` on each version, every fork and older version too, as this check can't tell which "+
-		"were stored since. Don't resume an interrupted upload: it may need what was removed. "+interruptedRemedy,
+		"were stored since. Don't resume an interrupted upload: it may need what was removed. "+interruptedRemedy(),
 		r.listAdvice())
 	for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName,
 		manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName} {

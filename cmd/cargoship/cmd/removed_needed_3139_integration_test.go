@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -632,7 +633,7 @@ func TestDelete_AListingThatFailsAfterItsDeletesSaysHowToCheckEveryUpload(t *tes
 	// And for p, which verify can't check, what it says to do: its files in
 	// full, and then the delete of what it stored, once nothing of it is newer
 	// than 5 minutes.
-	require.Contains(t, msg, "Don't resume an interrupted upload: it may need what was removed. "+interruptedRemedy)
+	require.Contains(t, msg, "Don't resume an interrupted upload: it may need what was removed. "+interruptedRemedy())
 	require.NoError(t, e.sync(t, src, prefix, "--force"))
 	staleListingTo(t, substrateURL, nil)
 	out, err = runOut(t, NewDeleteCmd(), uploadURL(e.bucket, prefix, p), "--yes", "--region", testRegion)
@@ -737,4 +738,217 @@ func TestPrune_AKeptVersionStoredAgainDuringItsDeletesIsNamed(t *testing.T) {
 	assert.Contains(t, err.Error(), v3.UploadID+" ("+uploadURL(e.bucket, prefix, v3.UploadID)+") reads 1 object(s) "+
 		"this prune removed")
 	assert.NotContains(t, err.Error(), vs[1].UploadID+" (", "v2, which its checks saw as it is, isn't judged again")
+}
+
+// datedListingTo points the CLI at a proxy in front of the endpoint to whose
+// listings date every object age ago, as if nothing had been written since:
+// the clock delete's quiet periods are judged by, as S3's own clock is now.
+func datedListingTo(t *testing.T, to string, age time.Duration) {
+	t.Helper()
+	target, err := url.Parse(to)
+	require.NoError(t, err)
+	at := []byte("<LastModified>" + time.Now().Add(-age).UTC().Format("2006-01-02T15:04:05.000Z") + "</LastModified>")
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if !resp.Request.URL.Query().Has("list-type") {
+			return nil
+		}
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return err
+		}
+		_ = resp.Body.Close()
+		body = lastModifiedRE.ReplaceAll(body, at)
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		resp.ContentLength = int64(len(body))
+		resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+		return nil
+	}
+	srv := httptest.NewServer(proxy)
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+}
+
+// deleteUnder deletes from the emulator every object under root, as a
+// handler may, which can't stop the test.
+func deleteUnder(e *uploadEmulator, t *testing.T, root string) {
+	ctx := context.Background()
+	out, err := e.s3.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(e.bucket), Prefix: aws.String(root)})
+	if !assert.NoError(t, err) {
+		return
+	}
+	for _, o := range out.Contents {
+		_, err := e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: o.Key})
+		assert.NoError(t, err)
+	}
+}
+
+// TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks pins #3147
+// review round 4, findings 4 and 1. An interrupted upload whose partial
+// manifest is gone by the read after the deletes, with no final one stored,
+// is what a delete of it, abandoned, leaves: when nothing of it is left under
+// its uploads/<id>/, it restores nothing and needs nothing, so it isn't
+// named. When objects of it are left, or they can't be listed, it can't be
+// judged. Then what the error says to do works: delete takes it as an upload
+// that saved no manifest, which it removes only once nothing of it is newer
+// than orphanQuietPeriod, and the error named interruptedQuietPeriod.
+//
+// p builds on v1. Its partial manifest is held until delete of v1 sends its
+// first DeleteObjects; at the first read of it after, the partial manifest,
+// or all of p, is deleted.
+func TestDelete_AnInterruptedUploadWhosePartialIsGoneOnceItChecks(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		left, failList bool
+	}{
+		{"nothing of it is left", false, false},
+		{"objects of it are left", true, false},
+		{"what is left of it can't be listed", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "f4-3139-gone"
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3139 a\n"})
+			require.NoError(t, e.sync(t, src, prefix))
+			touchFile(t, src, "b.txt", "cargoship-test 3139 b\n", time.Now().Add(-time.Hour))
+			require.NoError(t, e.sync(t, src, prefix))
+			vs := deletionTestVersions(t, e, prefix)
+			require.Len(t, vs, 2)
+			v1, p := vs[0].UploadID, vs[1].UploadID
+			e.interruptUpload(t, prefix, p)
+			root, partialKey := prefix+"/uploads/"+p+"/", manifest.UploadKey(prefix, p, manifest.PartialManifestFileNameGZ)
+			publish := holdManifestPUT(t, e, prefix, p)
+			var published, gone, unlisted atomic.Bool
+			frontEmulator(t, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
+				q := r.URL.Query()
+				switch {
+				case isDeleteObjects(r) && !published.Swap(true):
+					publish()
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+partialKey) && published.Load() &&
+					!gone.Swap(true):
+					if c.left {
+						_, err := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{
+							Bucket: aws.String(e.bucket), Key: aws.String(partialKey)})
+						assert.NoError(t, err)
+					} else {
+						deleteUnder(e, t, root) // a delete of p, abandoned
+					}
+				case c.failList && gone.Load() && q.Has("list-type") && q.Get("prefix") == root:
+					unlisted.Store(true)
+					answerS3Error3139(w, http.StatusServiceUnavailable, "SlowDown")
+					return
+				}
+				forward.ServeHTTP(w, r)
+			})
+
+			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v1, "--yes", "--region", testRegion)
+			require.True(t, gone.Load(), "p's partial manifest is gone by its read after the deletes:\n%s", out)
+			if !c.left {
+				require.NoError(t, err, "nothing of p is left, so it needs nothing:\n%s", out)
+				assert.NotContains(t, out, p+" (")
+				return
+			}
+			require.Error(t, err, out)
+			msg := err.Error()
+			assert.Contains(t, msg, p+" ("+uploadURL(e.bucket, prefix, p)+"), an interrupted upload: its partial "+
+				"manifest is gone, and no final manifest is stored")
+			if c.failList {
+				require.True(t, unlisted.Load(), msg)
+				assert.Contains(t, msg, "listing what is left of it failed")
+				return
+			}
+
+			// What it says to do: its files in full, then the delete of what is
+			// left of it, once nothing of it is newer than the wait it names.
+			waits := regexp.MustCompile(`once nothing of it is newer than (\d+) minutes`).FindAllStringSubmatch(msg, -1)
+			require.Len(t, waits, 1, msg)
+			minutes, err := strconv.Atoi(waits[0][1])
+			require.NoError(t, err)
+			wait := time.Duration(minutes) * time.Minute
+			require.NoError(t, e.sync(t, src, prefix, "--force"))
+			datedListingTo(t, substrateURL, wait-time.Minute)
+			out, err = runOut(t, NewDeleteCmd(), uploadURL(e.bucket, prefix, p), "--yes", "--region", testRegion)
+			require.Error(t, err, "a minute before the wait it named, delete refuses p:\n%s", out)
+			assert.Contains(t, err.Error(), "it has no manifest, and an object under it was written")
+			require.NotEmpty(t, e.keysUnder(t, prefix, p))
+			datedListingTo(t, substrateURL, wait+30*time.Second)
+			out, err = runOut(t, NewDeleteCmd(), uploadURL(e.bucket, prefix, p), "--yes", "--region", testRegion)
+			require.NoError(t, err, "once the wait it named has passed, delete removes what is left of p:\n%s", out)
+			assert.Empty(t, e.keysUnder(t, prefix, p))
+		})
+	}
+}
+
+// TestDelete_ADependentItWasAllowedToStrandIsntNamedOnceItChanges pins #3147
+// review round 4, finding 2: a delete with --allow-dependents exited 1
+// naming a dependent the user let it strand, once that one's manifest
+// changed, as a running interrupted upload saves its partial manifest every
+// 30 seconds. The check doesn't judge one again.
+//
+// p, an interrupted upload, builds on v1. Its run saves its partial manifest
+// again at the delete of v1's first DeleteObjects.
+func TestDelete_ADependentItWasAllowedToStrandIsntNamedOnceItChanges(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "f4-3139-allowed"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3139 a\n"})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.txt", "cargoship-test 3139 b\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix))
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 2)
+	v1, m := vs[0].UploadID, vs[1]
+	p := m.UploadID
+	e.interruptUpload(t, prefix, p)
+	published := publishAtFirstDelete(t, true, func() {
+		saved := m.Files[0]
+		saved.Path += ".3139"
+		m.Files = append(m.Files, saved)
+		body, err := m.ToJSONCompressed()
+		assert.NoError(t, err)
+		_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(manifest.UploadKey(prefix, p, manifest.PartialManifestFileNameGZ)), Body: bytes.NewReader(body)})
+		assert.NoError(t, err)
+	})
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v1, "--yes", "--allow-dependents",
+		"--region", testRegion)
+	require.True(t, published.Load(), "p's partial manifest was saved again during the delete:\n%s", out)
+	require.NoError(t, err, "p, which --allow-dependents let it strand, isn't named:\n%s", out)
+	assert.Contains(t, out, "Deletion complete!")
+	assert.NotContains(t, e.keys(t, prefix), manifest.UploadKey(prefix, v1, manifest.ManifestFileNameGZ), "v1 is deleted")
+}
+
+// TestDelete_AnErrorThatNamesSomeAndCouldntJudgeOthersSaysWhichItJudged
+// pins #3147 review round 4, finding 3: one error said that none of the
+// others needs what the delete removed, and then named one it couldn't
+// judge. It speaks only of the others it could judge.
+//
+// v2 builds on v1; its manifest PUT is held, and junk is stored at another
+// upload's manifest key, at the delete of v1's first DeleteObjects.
+func TestDelete_AnErrorThatNamesSomeAndCouldntJudgeOthersSaysWhichItJudged(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "f4-3139-both"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 3139 a\n"})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "b.txt", "cargoship-test 3139 b\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix))
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 2)
+	v1, v2 := vs[0].UploadID, vs[1].UploadID
+	const other = "20261230-0123456789abcdef"
+	publish := holdManifestPUT(t, e, prefix, v2)
+	published := publishAtFirstDelete(t, true, func() {
+		publish()
+		e.putObject(t, manifest.UploadKey(prefix, other, manifest.ManifestFileNameGZ), "cargoship-test 3139 not a manifest")
+	})
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+v1, "--yes", "--region", testRegion)
+	require.True(t, published.Load(), out)
+	require.Error(t, err, out)
+	msg := err.Error()
+	assert.Contains(t, msg, v2+" ("+uploadURL(e.bucket, prefix, v2)+") builds on upload "+v1)
+	assert.Contains(t, msg, "couldn't confirm that no version needs what it removed: 1 upload(s) under")
+	assert.Contains(t, msg, other)
+	assert.Contains(t, msg, "Of the others this check listed and could judge, none")
+	assert.NotContains(t, msg, "Of the others this check listed, none", "it couldn't judge them all")
 }
